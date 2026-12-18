@@ -102,7 +102,6 @@ workspace = true
 [dependencies]
 anyhow = "1.0"
 clap = { version = "4.6", features = ["derive", "wrap_help"] }
-microscope-agent = { path = "crates/microscope-agent" }
 microscope-cli = { path = "crates/microscope-cli" }
 microscope-data = { path = "crates/microscope-data" }
 microscope-engine = { path = "crates/microscope-engine" }
@@ -113,6 +112,9 @@ aws-lc-rs = "1.19"
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
 twox-hash = { version = "2.1", default-features = false, features = ["std", "xxhash3_64", "xxhash3_128"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+microscope-agent = { path = "crates/microscope-agent" }
 
 [dev-dependencies]
 anstyle = "1.0"

@@ -300,7 +300,12 @@ fn login_via_browser(agent: &ureq::Agent, server: &Server, no_browser: bool) -> 
     eprintln!("Confirmation code: {}", started.user_code);
 
     if !no_browser {
-        let _ = std::process::Command::new("xdg-open")
+        let opener = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        let _ = std::process::Command::new(opener)
             .arg(&verify_url)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())

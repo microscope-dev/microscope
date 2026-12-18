@@ -14,7 +14,7 @@ impl From<NixSignal> for Signal {
     }
 }
 
-pub(crate) fn decode_wait_status(pid: Pid, status: i32) -> Result<WaitEvent, Errno> {
+pub fn decode_wait_status(pid: Pid, status: i32) -> Result<WaitEvent, Errno> {
     let tid = super::thread_id(pid);
     let signal = |number| Signal::new(number).ok_or(Errno::EINVAL);
     if libc::WIFEXITED(status) {

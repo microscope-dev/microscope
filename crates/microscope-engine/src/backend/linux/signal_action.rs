@@ -267,7 +267,7 @@ mod tests {
         }
     }
 
-    fn registers(registers: Registers) -> [u64; GENERAL_REGISTER_COUNT] {
+    fn registers(registers: &Registers) -> [u64; GENERAL_REGISTER_COUNT] {
         registers.general_registers()
     }
 
@@ -408,7 +408,7 @@ mod tests {
         let error = open_inspector(&edge, pid, 0, &mut pending).unwrap_err();
         assert!(error.to_string().contains("seccomp"), "{error}");
         assert!(pending.is_none());
-        assert_eq!(registers(edge.registers(tid).unwrap()), registers(before));
+        assert_eq!(registers(&edge.registers(tid).unwrap()), registers(&before));
         assert_eq!(
             edge.read_word(tid, before.program_counter().get()).unwrap(),
             code
@@ -480,7 +480,7 @@ mod tests {
             }
             let mut pending = None;
             let outcome = query_stopped(&edge, pid, Signal::SIGUSR1, &mut pending, &wait);
-            assert_eq!(registers(edge.registers(tid).unwrap()), registers(before));
+            assert_eq!(registers(&edge.registers(tid).unwrap()), registers(&before));
             assert_eq!(
                 edge.read_word(tid, before.program_counter().get()).unwrap(),
                 code

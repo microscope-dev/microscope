@@ -13,6 +13,17 @@ const ELF_MAGIC: &[u8; 4] = b"\x7fELF";
 /// `e_type` of an ELF core dump.
 const ET_CORE: u16 = 4;
 
+/// Mach-O 64-bit / 32-bit / universal (fat) magics and `MH_CORE` file type.
+const MH_MAGIC_64: u32 = 0xfeed_facf;
+const MH_CIGAM_64: u32 = 0xcffa_edfe;
+const MH_MAGIC: u32 = 0xfeed_face;
+const MH_CIGAM: u32 = 0xcefa_edfe;
+const FAT_MAGIC: u32 = 0xcafe_babe;
+const FAT_CIGAM: u32 = 0xbeba_feca;
+const FAT_MAGIC_64: u32 = 0xcafe_babf;
+const FAT_CIGAM_64: u32 = 0xbfba_feca;
+const MH_CORE: u32 = 4;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     /// Nothing yet: the page chooses what to debug.
@@ -262,6 +273,42 @@ fn kind(path: &Path) -> Result<Kind, String> {
         });
     }
 
+    if let Some(&[a, b, c, d]) = head.get(..4) {
+        let magic_be = u32::from_be_bytes([a, b, c, d]);
+        if matches!(magic_be, MH_MAGIC_64 | MH_CIGAM_64 | MH_MAGIC | MH_CIGAM) {
+            let little = matches!(magic_be, MH_CIGAM_64 | MH_CIGAM);
+            let Some(&[f0, f1, f2, f3]) = head.get(12..16) else {
+                return Err(format!("{} is a truncated Mach-O file", path.display()));
+            };
+            let filetype = if little {
+                u32::from_le_bytes([f0, f1, f2, f3])
+            } else {
+                u32::from_be_bytes([f0, f1, f2, f3])
+            };
+            return Ok(if filetype == MH_CORE {
+                Kind::Core
+            } else {
+                Kind::Program
+            });
+        }
+        if matches!(
+            magic_be,
+            FAT_MAGIC | FAT_CIGAM | FAT_MAGIC_64 | FAT_CIGAM_64
+        ) && let Some(&[n0, n1, n2, n3]) = head.get(4..8)
+        {
+            // Distinguish Mach-O universal binaries (small nfat_arch) from Java class files
+            // (0xCAFEBABE followed by minor/major bytecode version >= 45).
+            let nfat = if matches!(magic_be, FAT_MAGIC | FAT_MAGIC_64) {
+                u32::from_be_bytes([n0, n1, n2, n3])
+            } else {
+                u32::from_le_bytes([n0, n1, n2, n3])
+            };
+            if (1..=32).contains(&nfat) {
+                return Ok(Kind::Program);
+            }
+        }
+    }
+
     if metadata.permissions().mode() & 0o111 != 0 {
         return Ok(Kind::Program);
     }
@@ -494,5 +541,31 @@ mod tests {
         ] {
             says(flagged, flag);
         }
+    }
+
+    #[test]
+    fn macho_executables_fat_binaries_and_cores_are_told_apart() {
+        let files = Files::new("macho-kinds");
+
+        // 64-bit little-endian Mach-O executable (MH_MAGIC_64, MH_EXECUTE = 2).
+        let mut macho_exec = [0_u8; 32];
+        macho_exec[..4].copy_from_slice(&0xfeed_facf_u32.to_le_bytes());
+        macho_exec[12..16].copy_from_slice(&2_u32.to_le_bytes());
+        let exec_path = files.write("macho_exec", &macho_exec, 0o755);
+
+        // 64-bit little-endian Mach-O core dump (MH_MAGIC_64, MH_CORE = 4).
+        let mut macho_core = [0_u8; 32];
+        macho_core[..4].copy_from_slice(&0xfeed_facf_u32.to_le_bytes());
+        macho_core[12..16].copy_from_slice(&4_u32.to_le_bytes());
+        let core_path = files.write("macho_core", &macho_core, 0o600);
+
+        // Universal / fat Mach-O binary (FAT_MAGIC big-endian 0xcafebabe).
+        let mut fat_bin = [0_u8; 32];
+        fat_bin[..4].copy_from_slice(&[0xca, 0xfe, 0xba, 0xbe]);
+        let fat_path = files.write("fat_bin", &fat_bin, 0o755);
+
+        assert_eq!(kind(&exec_path), Ok(Kind::Program));
+        assert_eq!(kind(&core_path), Ok(Kind::Core));
+        assert_eq!(kind(&fat_path), Ok(Kind::Program));
     }
 }

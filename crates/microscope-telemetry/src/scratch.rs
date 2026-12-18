@@ -11,6 +11,7 @@ impl Scratch {
             u64::from_le_bytes(name)
         ));
         std::fs::create_dir(&path).unwrap();
+        let path = std::fs::canonicalize(&path).unwrap();
         Self(path)
     }
 

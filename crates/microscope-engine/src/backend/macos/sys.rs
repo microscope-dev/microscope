@@ -50,10 +50,17 @@ const CTL_KERN: c_int = 1;
 const KERN_PROCARGS2: c_int = 49;
 
 const PROC_ALL_PIDS: c_uint = 1;
+const PROC_PIDLISTFDS: c_int = 1;
 const PROC_PIDTBSDINFO: c_int = 3;
+const PROC_PIDTASKINFO: c_int = 4;
 #[cfg(test)]
 const PROC_PIDTHREADINFO: c_int = 5;
 const PROC_PIDLISTTHREADS: c_int = 6;
+const PROC_PIDFDSOCKETINFO: c_int = 3;
+const PROX_FDTYPE_SOCKET: u32 = 2;
+const SOCKINFO_TCP: i32 = 2;
+const IPPROTO_TCP: i32 = 6;
+const TSI_S_LISTEN: i32 = 1;
 const PROC_PIDPATHINFO_MAXSIZE: usize = 4096;
 
 #[repr(C)]
@@ -171,6 +178,13 @@ unsafe extern "C" {
         buffer: *mut c_void,
         buffersize: c_int,
     ) -> c_int;
+    fn proc_pidfdinfo(
+        pid: c_int,
+        fd: c_int,
+        flavor: c_int,
+        buffer: *mut c_void,
+        buffersize: c_int,
+    ) -> c_int;
     fn proc_pidpath(pid: c_int, buffer: *mut c_void, buffersize: u32) -> c_int;
     fn mkfifo(path: *const c_char, mode: u16) -> c_int;
     fn access(path: *const c_char, mode: c_int) -> c_int;
@@ -198,6 +212,21 @@ pub struct ProcessSummary {
     pub name: String,
     pub path: Option<PathBuf>,
     pub start_time_us: u64,
+}
+
+/// Process resource counters from `proc_pidinfo(PROC_PIDTASKINFO)`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ProcessTaskStats {
+    pub rss_bytes: u64,
+    pub total_cpu_ns: u64,
+    pub threads: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct ProcFdInfo {
+    proc_fd: i32,
+    proc_fdtype: u32,
 }
 
 fn c_path(path: &Path) -> io::Result<CString> {
@@ -435,6 +464,116 @@ pub fn process_threads(pid: u32) -> Vec<u64> {
         }
         cap = cap.saturating_mul(2);
     }
+}
+
+/// Reads resident memory, CPU time, and thread count for `pid` via `PROC_PIDTASKINFO`.
+#[must_use]
+pub fn process_task_stats(pid: u32) -> Option<ProcessTaskStats> {
+    let raw = c_int::try_from(pid).ok()?;
+    let mut buf = [0_u8; 96];
+    let size = c_int::try_from(buf.len()).ok()?;
+    // SAFETY: `buf` is 96 bytes matching `sizeof(struct proc_taskinfo)` on Darwin arm64.
+    let n = unsafe {
+        proc_pidinfo(
+            raw,
+            PROC_PIDTASKINFO,
+            0,
+            buf.as_mut_ptr().cast::<c_void>(),
+            size,
+        )
+    };
+    if usize::try_from(n).ok()? < buf.len() {
+        return None;
+    }
+    let u64_at = |off: usize| -> Option<u64> {
+        let bytes: [u8; 8] = buf.get(off..off + 8)?.try_into().ok()?;
+        Some(u64::from_ne_bytes(bytes))
+    };
+    let thread_bytes: [u8; 4] = buf.get(84..88)?.try_into().ok()?;
+    let rss_bytes = u64_at(8)?;
+    let total_user = u64_at(16)?;
+    let total_system = u64_at(24)?;
+    let threads = u32::try_from(i32::from_ne_bytes(thread_bytes))
+        .unwrap_or(1)
+        .max(1);
+    Some(ProcessTaskStats {
+        rss_bytes,
+        total_cpu_ns: total_user.saturating_add(total_system),
+        threads,
+    })
+}
+
+/// Returns all local TCP listening ports owned by `pid` via `PROC_PIDLISTFDS`
+/// and `PROC_PIDFDSOCKETINFO`.
+#[must_use]
+pub fn list_listening_tcp_ports(pid: u32) -> Vec<u16> {
+    let Ok(raw) = c_int::try_from(pid) else {
+        return Vec::new();
+    };
+    // SAFETY: Passing NULL queries the byte size required for `PROC_PIDLISTFDS`.
+    let needed = unsafe { proc_pidinfo(raw, PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+    if needed <= 0 {
+        return Vec::new();
+    }
+    let count = (usize::try_from(needed).unwrap_or(0) / size_of::<ProcFdInfo>()).saturating_add(16);
+    let mut fds = vec![ProcFdInfo::default(); count];
+    let bytes = c_int::try_from(fds.len().saturating_mul(size_of::<ProcFdInfo>())).unwrap_or(0);
+    // SAFETY: `fds` has capacity `bytes`.
+    let actual = unsafe {
+        proc_pidinfo(
+            raw,
+            PROC_PIDLISTFDS,
+            0,
+            fds.as_mut_ptr().cast::<c_void>(),
+            bytes,
+        )
+    };
+    if actual <= 0 {
+        return Vec::new();
+    }
+    let used = usize::try_from(actual).unwrap_or(0) / size_of::<ProcFdInfo>();
+    fds.truncate(used);
+
+    let mut ports = Vec::new();
+    let mut sock_buf = [0_u8; 792];
+    let sock_size = c_int::try_from(sock_buf.len()).unwrap_or(0);
+    for entry in &fds {
+        if entry.proc_fdtype != PROX_FDTYPE_SOCKET {
+            continue;
+        }
+        // SAFETY: `sock_buf` is 792 bytes matching `sizeof(struct socket_fdinfo)` on Darwin arm64.
+        let n = unsafe {
+            proc_pidfdinfo(
+                raw,
+                entry.proc_fd,
+                PROC_PIDFDSOCKETINFO,
+                sock_buf.as_mut_ptr().cast::<c_void>(),
+                sock_size,
+            )
+        };
+        if usize::try_from(n).unwrap_or(0) < sock_buf.len() {
+            continue;
+        }
+        let read_i32 = |off: usize| -> Option<i32> {
+            let bytes: [u8; 4] = sock_buf.get(off..off + 4)?.try_into().ok()?;
+            Some(i32::from_ne_bytes(bytes))
+        };
+        if read_i32(180) != Some(IPPROTO_TCP)
+            || read_i32(256) != Some(SOCKINFO_TCP)
+            || read_i32(344) != Some(TSI_S_LISTEN)
+        {
+            continue;
+        }
+        if let Some(raw_port) = read_i32(268) {
+            let port = u16::from_be(u16::try_from(raw_port & 0xffff).unwrap_or(0));
+            if port > 0 {
+                ports.push(port);
+            }
+        }
+    }
+    ports.sort_unstable();
+    ports.dedup();
+    ports
 }
 
 /// Reads the raw `KERN_PROCARGS2` buffer for `pid` and splits it into

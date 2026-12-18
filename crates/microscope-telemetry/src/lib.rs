@@ -168,18 +168,20 @@ impl Default for TelemetryConfig {
                 budget_mib: DEFAULT_LOGS_BUDGET_MIB,
             },
             journald: JournaldConfig {
-                enabled: true,
+                enabled: cfg!(target_os = "linux"),
                 paths: vec![
                     PathBuf::from("/var/log/journal"),
                     PathBuf::from("/run/log/journal"),
                 ],
                 budget_mib: DEFAULT_JOURNALD_BUDGET_MIB,
             },
-            kmsg: KmsgConfig { enabled: true },
+            kmsg: KmsgConfig {
+                enabled: cfg!(target_os = "linux"),
+            },
             host_metrics: HostMetricsConfig {
                 enabled: true,
                 interval_secs: 15,
-                lifecycle_bpf: true,
+                lifecycle_bpf: cfg!(target_os = "linux"),
             },
             k8s: K8sConfig { enabled: true },
             normalizer_budget_mib: DEFAULT_NORMALIZER_BUDGET_MIB,
@@ -959,14 +961,17 @@ mod tests {
     #[test]
     fn memory_budget_validation_fails_fast_with_breakdown() {
         let cfg = TelemetryConfig::default();
-        // Default telemetry total is 128 MiB + 32 MiB profiler = 160 MiB.
-        assert_eq!(cfg.total_telemetry_mib(), 128);
-        assert!(validate_memory_budget(true, Some(160), &cfg).is_ok());
-        let err = validate_memory_budget(true, Some(128), &cfg).unwrap_err();
-        assert!(err.contains("160 MiB"));
+        // Default telemetry total is 128 MiB on Linux (112 MiB on macOS without journald)
+        // plus 32 MiB profiler.
+        let expected_telemetry = if cfg!(target_os = "linux") { 128 } else { 112 };
+        let expected_total = expected_telemetry + 32;
+        assert_eq!(cfg.total_telemetry_mib(), expected_telemetry);
+        assert!(validate_memory_budget(true, Some(expected_total), &cfg).is_ok());
+        let err = validate_memory_budget(true, Some(expected_telemetry), &cfg).unwrap_err();
+        assert!(err.contains(&format!("{expected_total} MiB")));
         assert!(err.contains("profiler=32 MiB"));
         assert!(err.contains("normalizer=32 MiB"));
-        assert!(err.contains("limits.memory_mib=128 MiB"));
+        assert!(err.contains(&format!("limits.memory_mib={expected_telemetry} MiB")));
     }
 
     #[test]

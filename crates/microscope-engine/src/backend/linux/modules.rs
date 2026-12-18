@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use nix::unistd::Pid;
 
 use crate::backend::FileIdentity;
-pub(crate) use crate::control::modules::{identify_mapped_module, mapped_module_load_bias};
+pub use crate::control::modules::{identify_mapped_module, mapped_module_load_bias};
 use crate::control::{LinuxError, backend_error};
 pub use crate::target::traits::{AnonymousCode, ModuleMapping, ProcessMappings};
 use crate::{LoadBias, Result};

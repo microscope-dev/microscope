@@ -26,7 +26,10 @@ use crate::debug_info::DebugInfo;
 use crate::group::following as group_following;
 use crate::{Error, ModuleImage, NameMatch, NamedProcess, ProcessId, Result};
 
-pub use sys::{ProcessSummary, hostname, list_user_processes, os_product_version};
+pub use sys::{
+    ProcessSummary, ProcessTaskStats, hostname, list_listening_tcp_ports, list_user_processes,
+    os_product_version, process_task_stats,
+};
 
 pub const LIVE_DEBUG_UNAVAILABLE: &str =
     "live macOS debugging is not yet enabled in this build (lands in Phase 4)";

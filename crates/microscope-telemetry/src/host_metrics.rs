@@ -409,9 +409,9 @@ fn collect_filesystems(
         labels.insert("device".to_owned(), dev.to_owned());
         labels.insert("mountpoint".to_owned(), mount.to_owned());
         labels.insert("fstype".to_owned(), fstype.to_owned());
-        #[allow(clippy::cast_precision_loss)]
+        #[allow(clippy::cast_precision_loss, clippy::cast_lossless)]
         let bsize = st.fragment_size() as f64;
-        #[allow(clippy::cast_precision_loss)]
+        #[allow(clippy::cast_precision_loss, clippy::cast_lossless)]
         let items = [
             (
                 "node_filesystem_size_bytes",
@@ -971,6 +971,7 @@ mod tests {
         assert_eq!(logs[1].attrs["process.exit_code"], "37");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn collects_real_host_procfs_psi_and_self_process_metrics() {
         let self_pid = std::process::id();

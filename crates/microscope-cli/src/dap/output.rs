@@ -11,7 +11,8 @@ use super::session::Client;
 const CHUNK: usize = 32 * 1024;
 
 pub fn pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
-    Ok(nix::unistd::pipe2(nix::fcntl::OFlag::O_CLOEXEC)?)
+    let (read, write) = std::io::pipe()?;
+    Ok((OwnedFd::from(read), OwnedFd::from(write)))
 }
 
 pub struct Forwarder(JoinHandle<()>);

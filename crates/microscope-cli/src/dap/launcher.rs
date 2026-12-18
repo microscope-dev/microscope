@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
 use clap::Parser;
+#[cfg(target_os = "linux")]
 use nix::sys::personality::{self, Persona};
 
 /// Runs a program in a terminal for the microscope debug adapter.
@@ -51,6 +52,7 @@ fn launch(args: &LauncherArgs) -> io::Error {
 
     match adapter.read(&mut traced) {
         Ok(1) => {
+            #[cfg(target_os = "linux")]
             if let Ok(persona) = personality::get() {
                 let _ = personality::set(persona | Persona::ADDR_NO_RANDOMIZE);
             }

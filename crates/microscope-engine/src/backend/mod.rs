@@ -46,11 +46,37 @@ pub use linux::{
 
 #[cfg(target_os = "macos")]
 pub use macos::{
-    Asleep, ControllerJoin, GroupBackend, RunningTls, ThreadFiles, WakeSignal, bpf, perf,
-    process_exited, process_start_time, processes_named, running_thread_pointers, spawn_controller,
-    spawn_group, syscalls as syscall_engines, target_thread_id, target_thread_ids,
-    thread_start_time, trace_on_exec,
+    Asleep, ControllerJoin, GroupBackend, ProcessSummary, ProcessTaskStats, RunningTls,
+    ThreadFiles, WakeSignal, bpf, list_listening_tcp_ports, list_user_processes, perf,
+    process_exited, process_start_time, process_task_stats, processes_named,
+    running_thread_pointers, spawn_controller, spawn_group, syscalls as syscall_engines,
+    target_thread_id, target_thread_ids, thread_start_time, trace_on_exec,
 };
+
+pub fn hostname() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string("/proc/sys/kernel/hostname")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::hostname()
+    }
+}
+
+pub fn os_product_version() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        None
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::os_product_version()
+    }
+}
 
 #[must_use]
 pub fn watchpoint_capabilities() -> crate::protocol::WatchpointCapabilities {
@@ -854,13 +880,14 @@ pub fn open_in_sysroot(
 ) -> std::io::Result<(std::fs::File, PathBuf, PathBuf)> {
     #[cfg(target_os = "linux")]
     {
-        let _ = sysroot_path;
         use std::os::fd::AsRawFd as _;
 
         use nix::errno::Errno;
         use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
 
         const RESOLVE_ATTEMPTS: usize = 16;
+
+        let _ = sysroot_path;
 
         let how = OpenHow::new()
             .flags(OFlag::O_PATH | OFlag::O_CLOEXEC)

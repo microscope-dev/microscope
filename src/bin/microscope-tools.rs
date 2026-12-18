@@ -16,6 +16,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+#[cfg(target_os = "linux")]
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -58,6 +59,8 @@ impl From<DumpSection> for Section {
     }
 }
 
+#[path = "microscope-tools/report.rs"]
+mod report;
 #[path = "microscope-tools/smoke.rs"]
 mod smoke;
 
@@ -513,9 +516,17 @@ fn run(args: Args) -> Result<bool> {
         Tool::Overhead(overhead) => run_overhead(&overhead),
         Tool::SyscallOverhead(args) => run_syscall_overhead(&args),
         Tool::BpfVerified { syscall_filter } => {
-            let verified = microscope::tools::bpf_verified::measure(&syscall_filter)?;
-            println!("{}", serde_json::to_string_pretty(&verified)?);
-            Ok(true)
+            #[cfg(target_os = "linux")]
+            {
+                let verified = microscope::tools::bpf_verified::measure(&syscall_filter)?;
+                println!("{}", serde_json::to_string_pretty(&verified)?);
+                Ok(true)
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = syscall_filter;
+                bail!("bpf-verified is only supported on Linux");
+            }
         }
         Tool::ChunkBench {
             captures,
@@ -524,7 +535,7 @@ fn run(args: Args) -> Result<bool> {
             sections,
             json,
         } => {
-            chunk_bench(&captures, &layouts, &levels, &sections, json)?;
+            report::chunk_bench(&captures, &layouts, &levels, &sections, json)?;
             Ok(true)
         }
         Tool::SnapshotPause(pause) => run_snapshot_pause(&pause, args.cache.as_deref()),
@@ -537,21 +548,37 @@ fn run(args: Args) -> Result<bool> {
             examples,
             replay_only,
         } => {
-            print!(
-                "{}",
-                microscope::tools::unwind_oracle::run(
-                    &microscope::tools::unwind_oracle::Options {
-                        program,
-                        args,
-                        copies,
-                        keep_every,
-                        rounds,
-                        examples,
-                        replay_only,
-                    }
-                )?
-            );
-            Ok(true)
+            #[cfg(target_os = "linux")]
+            {
+                print!(
+                    "{}",
+                    microscope::tools::unwind_oracle::run(
+                        &microscope::tools::unwind_oracle::Options {
+                            program,
+                            args,
+                            copies,
+                            keep_every,
+                            rounds,
+                            examples,
+                            replay_only,
+                        }
+                    )?
+                );
+                Ok(true)
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (
+                    program,
+                    args,
+                    copies,
+                    keep_every,
+                    rounds,
+                    examples,
+                    replay_only,
+                );
+                bail!("unwind-oracle is only supported on Linux");
+            }
         }
         Tool::Heap { profile, rows } => {
             print!("{}", heap_text(&profile, rows)?);
@@ -560,6 +587,7 @@ fn run(args: Args) -> Result<bool> {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn run_overhead(args: &OverheadArgs) -> Result<bool> {
     use microscope::tools::overhead;
     let options = overhead::Options {
@@ -717,6 +745,12 @@ fn run_snapshot_pause(args: &SnapshotPauseArgs, cache: Option<&Path>) -> Result<
     Ok(true)
 }
 
+#[cfg(not(target_os = "linux"))]
+fn run_overhead(_args: &OverheadArgs) -> Result<bool> {
+    bail!("overhead benchmark is only supported on Linux")
+}
+
+#[cfg(target_os = "linux")]
 fn run_syscall_overhead(args: &SyscallOverheadArgs) -> Result<bool> {
     use microscope::tools::syscall_overhead;
     use std::fmt::Write as _;
@@ -763,6 +797,12 @@ fn run_syscall_overhead(args: &SyscallOverheadArgs) -> Result<bool> {
     Ok(true)
 }
 
+#[cfg(not(target_os = "linux"))]
+fn run_syscall_overhead(_args: &SyscallOverheadArgs) -> Result<bool> {
+    bail!("syscall-overhead benchmark is only supported on Linux")
+}
+
+#[cfg(target_os = "linux")]
 fn overhead_table(
     summaries: &[microscope::tools::overhead::Summary],
     base: Option<&[microscope::tools::overhead::Summary]>,
@@ -1254,7 +1294,7 @@ fn run_bench(args: &BenchArgs, sweep: &[usize]) -> Result<bool> {
         programs: results,
     };
 
-    print!("{}", bench_text(&report));
+    print!("{}", report::bench_text(&report));
 
     if let Some(out) = &args.out {
         std::fs::write(out, serde_json::to_string_pretty(&report)?)?;
@@ -1262,234 +1302,8 @@ fn run_bench(args: &BenchArgs, sweep: &[usize]) -> Result<bool> {
 
     if let Some(base) = &args.compare {
         let base: BenchReport = serde_json::from_str(&std::fs::read_to_string(base)?)?;
-        print!("\n{}", compare_text(&base, &report));
+        print!("\n{}", report::compare_text(&base, &report));
     }
 
     Ok(true)
-}
-
-#[expect(clippy::cast_precision_loss, reason = "reported approximately")]
-fn bench_text(report: &BenchReport) -> String {
-    let mut text = String::new();
-    let provenance = &report.provenance;
-    let _ = writeln!(
-        text,
-        "{}{} on {} ({} cpus), kernel {}",
-        provenance.commit.get(..12).unwrap_or(&provenance.commit),
-        if provenance.dirty { "+dirty" } else { "" },
-        provenance.cpu,
-        provenance.cpus,
-        provenance.kernel
-    );
-    let _ = writeln!(
-        text,
-        "{:<34} {:>9} {:>15} {:>9} {:>9} {:>11} {:>10} {:>10} {:>14}",
-        "program",
-        "size MB",
-        "wall ms (spread)",
-        "cpu ms",
-        "rss MB",
-        "allocs",
-        "peak MB",
-        "kept MB",
-        "instructions"
-    );
-
-    for program in &report.programs {
-        let spread = match (program.wall_ms.first(), program.wall_ms.last()) {
-            (Some(low), Some(high)) => format!("{low:.0}-{high:.0}"),
-            _ => "-".to_owned(),
-        };
-
-        let mb = |bytes: Option<f64>| {
-            bytes.map_or_else(|| "-".to_owned(), |bytes| format!("{:.1}", bytes / 1e6))
-        };
-
-        let _ = writeln!(
-            text,
-            "{:<34} {:>9.1} {:>6.1} {:>8} {:>9.1} {:>9} {:>11} {:>10} {:>10} {:>14}{}",
-            program.label(),
-            program.bytes as f64 / 1e6,
-            program.ready_ms_median,
-            spread,
-            program.cpu_ms_median,
-            mb(program.peak_rss_bytes_median.map(|bytes| bytes as f64)),
-            program
-                .allocations
-                .map_or_else(|| "-".to_owned(), |count| count.to_string()),
-            mb(program.peak_heap_growth_bytes.map(|bytes| bytes as f64)),
-            mb(program.retained_heap_bytes.map(|bytes| bytes as f64)),
-            program
-                .callgrind_instructions
-                .or(program.instructions)
-                .map_or_else(|| "-".to_owned(), |count| count.to_string()),
-            match &program.outcome {
-                Ok(()) => String::new(),
-                Err(error) => format!("  FAILED: {error}"),
-            }
-        );
-    }
-
-    text
-}
-
-#[expect(clippy::cast_precision_loss, reason = "reported approximately")]
-#[expect(clippy::too_many_lines, reason = "one row for each measure")]
-fn compare_text(base: &BenchReport, new: &BenchReport) -> String {
-    let mut text = String::new();
-    let comparable = Provenance {
-        commit: String::new(),
-        dirty: false,
-        ..base.provenance.clone()
-    } == Provenance {
-        commit: String::new(),
-        dirty: false,
-        ..new.provenance.clone()
-    };
-
-    if !comparable {
-        let _ = writeln!(
-            text,
-            "the runs' machines, toolchains, or builds differ, so only deterministic counts compare"
-        );
-    }
-
-    let base_programs = base
-        .programs
-        .iter()
-        .map(|program| (program.label(), program))
-        .collect::<BTreeMap<_, _>>();
-    let _ = writeln!(
-        text,
-        "{:<28} {:<14} {:>14} {:>14} {:>9}",
-        "program", "measure", "base", "new", "change"
-    );
-
-    for program in &new.programs {
-        let label = program.label();
-        let Some(before) = base_programs.get(&label) else {
-            continue;
-        };
-
-        let same_input = before.digest == program.digest;
-        let mut row = |measure: &str, old: Option<f64>, now: Option<f64>, noise: f64| {
-            let (Some(old), Some(now)) = (old, now) else {
-                return;
-            };
-
-            let change = if old == 0.0 {
-                0.0
-            } else {
-                (now - old) / old * 100.0
-            };
-
-            let flag = if change.abs() <= noise { " ~" } else { "" };
-            let _ = writeln!(
-                text,
-                "{label:<28} {measure:<14} {old:>14.1} {now:>14.1} {change:>+8.1}%{flag}"
-            );
-        };
-
-        if comparable {
-            let spread =
-                |result: &ProgramResult| match (result.wall_ms.first(), result.wall_ms.last()) {
-                    (Some(low), Some(high)) if *low > 0.0 => (high - low) / low * 100.0,
-                    _ => 0.0,
-                };
-            let noise = spread(before).max(spread(program)).max(3.0);
-            row(
-                "wall ms",
-                Some(before.ready_ms_median),
-                Some(program.ready_ms_median),
-                noise,
-            );
-            row(
-                "cpu ms",
-                Some(before.cpu_ms_median),
-                Some(program.cpu_ms_median),
-                noise,
-            );
-            row(
-                "rss MB",
-                before.peak_rss_bytes_median.map(|bytes| bytes as f64 / 1e6),
-                program
-                    .peak_rss_bytes_median
-                    .map(|bytes| bytes as f64 / 1e6),
-                2.0,
-            );
-        }
-
-        if same_input {
-            row(
-                "allocations",
-                before.allocations.map(|count| count as f64),
-                program.allocations.map(|count| count as f64),
-                0.0,
-            );
-            row(
-                "kept MB",
-                before.retained_heap_bytes.map(|bytes| bytes as f64 / 1e6),
-                program.retained_heap_bytes.map(|bytes| bytes as f64 / 1e6),
-                0.5,
-            );
-            row(
-                "callgrind Ir",
-                before.callgrind_instructions.map(|count| count as f64),
-                program.callgrind_instructions.map(|count| count as f64),
-                0.1,
-            );
-        } else {
-            let _ = writeln!(
-                text,
-                "{label:<28} rebuilt since the base: only times compare"
-            );
-        }
-    }
-
-    text
-}
-
-fn chunk_bench(
-    captures: &[PathBuf],
-    layouts: &[microscope::tools::chunk_bench::Layout],
-    levels: &[i32],
-    sections: &[usize],
-    json: bool,
-) -> Result<()> {
-    let mut rows = Vec::new();
-    for capture in captures {
-        rows.extend(microscope::tools::chunk_bench::measure(
-            capture, layouts, levels, sections,
-        )?);
-    }
-
-    if json {
-        println!("{}", serde_json::to_string_pretty(&rows)?);
-        return Ok(());
-    }
-
-    println!(
-        "{:<8} {:>5} {:>8} {:>12} {:>12} {:>7} {:>12} {:>10} {:>10}  file",
-        "layout", "level", "section", "raw", "compressed", "share", "a day", "enc MB/s", "dec MB/s"
-    );
-    for row in &rows {
-        let day = row
-            .per_day()
-            .map_or_else(|| "-".to_owned(), |bytes| format!("{:.1} MB", bytes / 1e6));
-        println!(
-            "{:<8} {:>5} {:>8} {:>12} {:>12} {:>6.1}% {:>12} {:>10.0} {:>10.0}  {}",
-            format!("{:?}", row.layout).to_lowercase(),
-            row.level,
-            row.section,
-            row.raw,
-            row.compressed,
-            row.share() * 100.0,
-            day,
-            row.encode_mb_per_second(),
-            row.decode_mb_per_second(),
-            row.file
-        );
-    }
-
-    Ok(())
 }

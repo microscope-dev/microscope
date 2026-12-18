@@ -4,7 +4,7 @@ mod scripted_runtime;
 mod session_model;
 mod traps;
 
-pub(crate) use scripted_runtime::{FlatUnwindInfo, ScriptedRuntime, scripted_runtime};
+pub use scripted_runtime::{FlatUnwindInfo, ScriptedRuntime, scripted_runtime};
 use traps::{hit_harness, site_hit};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -306,6 +306,7 @@ fn virtual_step_image() -> Arc<ModuleImage> {
     ))
 }
 
+#[allow(clippy::too_many_lines)]
 #[test]
 fn stop_classifier_preserves_signal_and_trap_provenance() {
     let metadata = |code| {
@@ -441,7 +442,7 @@ const EXIT_EVENT: i32 =
     crate::target::signals::Signal::SIGTRAP.number() | (crate::target::events::EVENT_EXIT << 8);
 
 #[derive(Default)]
-pub(crate) struct FakeTrace {
+pub struct FakeTrace {
     actions: RefCell<Vec<String>>,
     pub(crate) memory_write_failure: RefCell<Option<u32>>,
     registers: RefCell<BTreeMap<Pid, [u64; 8]>>,
@@ -1140,7 +1141,7 @@ impl RuntimeEnvOps for FakeTrace {
     }
 }
 
-pub(crate) struct WatchHarness {
+pub struct WatchHarness {
     pub(crate) controller: Controller<FakeTrace>,
     events: broadcast::Receiver<DebuggerEvent>,
     pub(crate) threads: Vec<Pid>,
@@ -1344,7 +1345,7 @@ impl WatchHarness {
     }
 }
 
-pub(crate) fn watch_harness(thread_count: i32) -> WatchHarness {
+pub fn watch_harness(thread_count: i32) -> WatchHarness {
     let image = virtual_step_image();
     let threads = (0..thread_count)
         .map(|offset| Pid::new(u64::try_from(5000 + offset).unwrap_or(5000)))

@@ -90,7 +90,7 @@ mod tests {
     use iced_x86::{Code, Decoder, DecoderOptions, Register};
 
     #[inline(never)]
-    fn leaf(value: u64) -> u64 {
+    const fn leaf(value: u64) -> u64 {
         std::hint::black_box(value).wrapping_add(1)
     }
 

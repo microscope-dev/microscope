@@ -290,16 +290,18 @@ mod tests {
     fn default_filters_stop_exactly_where_the_default_policy_does() {
         let selection = Selection::default();
         for name in [
-            "SIGSEGV", "SIGABRT", "SIGINT", "SIGUSR1", "SIGTERM", "SIGPIPE", "SIG34",
+            "SIGSEGV", "SIGABRT", "SIGINT", "SIGUSR1", "SIGTERM", "SIGPIPE",
         ] {
             assert!(selection.stops(code(name)), "{name}");
         }
+        #[cfg(target_os = "linux")]
+        assert!(selection.stops(code("SIG34")), "SIG34");
 
-        for name in [
-            "SIGALRM", "SIGURG", "SIGCHLD", "SIGWINCH", "SIGPROF", "SIGPWR",
-        ] {
+        for name in ["SIGALRM", "SIGURG", "SIGCHLD", "SIGWINCH", "SIGPROF"] {
             assert!(!selection.stops(code(name)), "{name}");
         }
+        #[cfg(target_os = "linux")]
+        assert!(!selection.stops(code("SIGPWR")), "SIGPWR");
 
         let advertised = filters();
         let defaults = advertised

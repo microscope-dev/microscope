@@ -34,7 +34,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[
 #[command(
     name = "microscope",
     version,
-    about = "Debug, profile, and query the telemetry of Linux x86-64 programs",
+    about = "Debug, profile, and query the telemetry of Linux and macOS programs",
     after_help = EXIT_CODES,
     subcommand_value_name = "COMMAND",
     disable_help_subcommand = true

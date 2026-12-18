@@ -72,30 +72,27 @@ check *args:
         fi
 
         if [[ "$(uname -s)" == Darwin ]]; then
-            portable_args=()
-            for pkg in {{portable_crates}}; do
-                portable_args+=(-p "$pkg")
-            done
-            scoped_portable=0
+            scoped_darwin=0
             if (( ${#pkg_args[@]} > 0 )); then
-                scoped_portable=1
+                scoped_darwin=1
                 for (( i = 1; i < ${#pkg_args[@]}; i += 2 )); do
-                    if [[ " {{portable_crates}} " != *" ${pkg_args[$i]} "* ]]; then
-                        scoped_portable=0
+                    if [[ "${pkg_args[$i]}" == "microscope-agent" ]]; then
+                        scoped_darwin=0
                         break
                     fi
                 done
             fi
-            if (( scoped_portable == 1 )); then
+            if (( scoped_darwin == 1 )); then
                 MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" XDG_CONFIG_HOME="$PWD/target/test-config" \
                     cargo nextest run --profile check --test-threads "$test_threads" "${pkg_args[@]}" \
                     --lib --status-level fail --final-status-level slow --failure-output immediate
-                cargo check --quiet "${portable_args[@]}" --lib
+                cargo check --quiet --workspace --exclude microscope-agent --lib --bins
             else
                 MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" XDG_CONFIG_HOME="$PWD/target/test-config" \
-                    cargo nextest run --profile check "${portable_args[@]}" \
+                    cargo nextest run --profile check --workspace --exclude microscope --exclude microscope-agent \
                     --test-threads "$test_threads" --lib --status-level fail --final-status-level slow \
                     --failure-output immediate "$@"
+                cargo check --quiet --workspace --exclude microscope-agent --bins
             fi
         elif (( ${#pkg_args[@]} > 0 )); then
             MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" XDG_CONFIG_HOME="$PWD/target/test-config" \
@@ -366,7 +363,11 @@ lint:
     ./scripts/test-hygiene.sh
     ./scripts/arch-hygiene.sh
     cargo fmt --check
-    cargo clippy --all-targets --all-features -- -D warnings
+    if [[ "$(uname -s)" == Darwin ]]; then
+        cargo clippy --workspace --exclude microscope-agent --lib --bins -- -D warnings
+    else
+        cargo clippy --all-targets --all-features -- -D warnings
+    fi
     env -u RUSTFLAGS cargo clippy --quiet -p microscope-primitives -p microscope-syscalls -p microscope-capture -p microscope-data -p microscope-wasm --target wasm32-unknown-unknown -- -D warnings
     if [[ "$(uname -s)" == Linux ]]; then
         darwin_args=()

@@ -373,22 +373,6 @@ fn detaching_disarms_every_thread_first_and_never_redelivers_a_watch_trap() {
 
 #[test]
 fn ending_a_session_lets_through_a_waiter_blocked_on_a_full_queue() {
-    let mut harness = watch_harness(2);
-    harness.attached();
-    let sender = harness.controller.message_sender.clone();
-    let filler = WaitEvent::Exited(Pid::new(9000), 0);
-    while sender.try_send(ControllerMessage::Wait(filler)).is_ok() {}
-    let held = WaitEvent::Exited(Pid::new(9001), 0);
-    let stop = Arc::new(AtomicBool::new(false));
-    let handle = thread::spawn({
-        let stop = Arc::clone(&stop);
-        move || {
-            let _ = sender.blocking_send(ControllerMessage::Wait(held));
-            while !stop.load(Ordering::Acquire) {
-                thread::park();
-            }
-        }
-    });
     struct FakeWaiter {
         stop: Arc<AtomicBool>,
         handle: thread::JoinHandle<()>,
@@ -407,6 +391,23 @@ fn ending_a_session_lets_through_a_waiter_blocked_on_a_full_queue() {
             self.handle.join().map_err(|_| Error::BackendThreadPanicked)
         }
     }
+
+    let mut harness = watch_harness(2);
+    harness.attached();
+    let sender = harness.controller.message_sender.clone();
+    let filler = WaitEvent::Exited(Pid::new(9000), 0);
+    while sender.try_send(ControllerMessage::Wait(filler)).is_ok() {}
+    let held = WaitEvent::Exited(Pid::new(9001), 0);
+    let stop = Arc::new(AtomicBool::new(false));
+    let handle = thread::spawn({
+        let stop = Arc::clone(&stop);
+        move || {
+            let _ = sender.blocking_send(ControllerMessage::Wait(held));
+            while !stop.load(Ordering::Acquire) {
+                thread::park();
+            }
+        }
+    });
     harness.inferior().waiter = Some(Waiter::new(Box::new(FakeWaiter { stop, handle })));
 
     let (ended, end) = std::sync::mpsc::channel();

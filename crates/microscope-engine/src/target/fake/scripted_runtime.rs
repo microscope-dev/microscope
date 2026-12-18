@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Debug, Default)]
-pub(crate) struct ScriptedRuntime {
+pub struct ScriptedRuntime {
     pub(crate) agent: Option<Arc<dyn crate::runtime_model::RuntimeAgent>>,
     pub(super) internal: Vec<crate::runtime_model::HookPlace>,
     pub(super) events: std::sync::Mutex<
@@ -409,7 +409,7 @@ impl crate::runtime_model::InterpretedRuntime for ScriptedRuntime {
     }
 }
 
-pub(crate) struct FlatUnwindInfo;
+pub struct FlatUnwindInfo;
 
 impl UnwindInfo for FlatUnwindInfo {
     fn cfa(
@@ -431,10 +431,7 @@ impl UnwindInfo for FlatUnwindInfo {
     }
 }
 
-pub(crate) fn scripted_runtime(
-    harness: &WatchHarness,
-    runtime: ScriptedRuntime,
-) -> Arc<ScriptedRuntime> {
+pub fn scripted_runtime(harness: &WatchHarness, runtime: ScriptedRuntime) -> Arc<ScriptedRuntime> {
     let runtime = Arc::new(runtime);
     let image = Arc::clone(&harness.controller.modules.main.image);
     harness

@@ -38,10 +38,74 @@ use cli::session::{Session, Target};
 use cli::terminal::{ColorChoice, Role};
 use cli::{Cli, Renderers};
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MacosVersionSupport {
+    Supported,
+    Warn(String),
+    Unsupported(String),
+}
+
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+pub(crate) fn validate_macos_version(version: &str) -> MacosVersionSupport {
+    let trimmed = version.trim();
+    let Some(major) = trimmed
+        .split('.')
+        .next()
+        .and_then(|part| part.parse::<u32>().ok())
+    else {
+        return MacosVersionSupport::Warn(format!(
+            "unrecognized macOS version '{trimmed}'; continuing on a best-effort basis"
+        ));
+    };
+    if major <= 14 {
+        return MacosVersionSupport::Unsupported(format!(
+            "macOS {trimmed} is not supported (macOS 14 and older are out of support; macOS 26+ is officially supported, macOS 15 is best-effort)"
+        ));
+    }
+    if major == 15 {
+        return MacosVersionSupport::Warn(format!(
+            "macOS {trimmed} is best-effort; officially supported versions are macOS 26 and 27"
+        ));
+    }
+    if matches!(major, 26 | 27) {
+        return MacosVersionSupport::Supported;
+    }
+    MacosVersionSupport::Warn(format!(
+        "macOS {trimmed} is outside the tested versions (macOS 26-27); continuing on a best-effort basis"
+    ))
+}
+
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(clippy::missing_const_for_fn, clippy::unnecessary_wraps)
+)]
+fn check_host_os_version() -> std::result::Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(version) = microscope_engine::backend::os_product_version() {
+            match validate_macos_version(&version) {
+                MacosVersionSupport::Supported => {}
+                MacosVersionSupport::Warn(message) => {
+                    eprintln!("warning: {message}");
+                }
+                MacosVersionSupport::Unsupported(message) => {
+                    return Err(message);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[must_use]
 pub fn main() -> ExitCode {
     main_with_agent(|_| {
-        eprintln!("error: agent subcommand is not linked in this binary");
+        let caps = microscope_engine::target::capability::PlatformCapabilities::host();
+        if let microscope_engine::target::capability::Support::No(reason) = caps.fleet_agent {
+            eprintln!("error: {reason}");
+        } else {
+            eprintln!("error: agent subcommand is not linked in this binary");
+        }
         ExitCode::from(2)
     })
 }
@@ -54,6 +118,11 @@ pub fn main_with_agent(
     #[allow(unsafe_code, reason = "mimalloc's options are set unsynchronized")]
     unsafe {
         microscope_engine::timings::alloc::return_freed_memory_promptly();
+    }
+
+    if let Err(message) = check_host_os_version() {
+        eprintln!("error: {message}");
+        return ExitCode::from(2);
     }
 
     // Internal helper modes run before starting the Tokio runtime or flight
@@ -575,5 +644,42 @@ fn run_config(args: &ConfigArgs) -> Result<bool> {
 
             Ok(true)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MacosVersionSupport, validate_macos_version};
+
+    #[test]
+    fn macos_version_gate_matches_support_policy() {
+        assert!(matches!(
+            validate_macos_version("14.7.1"),
+            MacosVersionSupport::Unsupported(_)
+        ));
+        assert!(matches!(
+            validate_macos_version("13.6"),
+            MacosVersionSupport::Unsupported(_)
+        ));
+        assert!(matches!(
+            validate_macos_version("15.5"),
+            MacosVersionSupport::Warn(_)
+        ));
+        assert_eq!(
+            validate_macos_version("26.0"),
+            MacosVersionSupport::Supported
+        );
+        assert_eq!(
+            validate_macos_version("27.0.1"),
+            MacosVersionSupport::Supported
+        );
+        assert!(matches!(
+            validate_macos_version("28.0"),
+            MacosVersionSupport::Warn(_)
+        ));
+        assert!(matches!(
+            validate_macos_version("unknown"),
+            MacosVersionSupport::Warn(_)
+        ));
     }
 }

@@ -1,9 +1,13 @@
+#[cfg(target_os = "linux")]
 pub mod bpf_verified;
 pub mod chunk_bench;
 pub use microscope_debuginfo::dump;
+#[cfg(target_os = "linux")]
 pub mod overhead;
 pub mod snapshot_pause;
+#[cfg(target_os = "linux")]
 pub mod syscall_overhead;
+#[cfg(target_os = "linux")]
 pub mod unwind_oracle;
 
 use std::path::{Path, PathBuf};

@@ -16,8 +16,6 @@ const READ_CHUNK: u64 = 64 * 1024;
 
 const MAX_INSTRUCTIONS: i64 = 16 * 1024;
 
-const PAGE_SIZE: u64 = 4096;
-
 impl Session {
     #[expect(
         clippy::indexing_slicing,
@@ -43,7 +41,8 @@ impl Session {
                 .map_err(error)?;
             bytes.extend_from_slice(&read.bytes);
             if let MemoryReadCompletion::Incomplete { next_address, .. } = read.completion {
-                let page_end = (next_address.get() / PAGE_SIZE + 1) * PAGE_SIZE;
+                let page_size = microscope_engine::backend::page_size() as u64;
+                let page_end = (next_address.get() / page_size + 1) * page_size;
                 unreadable = (page_end - next_address.get()).min(requested - bytes.len() as u64);
                 break;
             }

@@ -174,7 +174,7 @@ pub async fn run(args: &WebArgs) -> Result<()> {
 
     let listener = bind(args.host, args.port).await?;
     let address = listener.local_addr().context("the listening address")?;
-    let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").ok();
+    let hostname = microscope_engine::backend::hostname();
     let origins = Origins::new(address, hostname.as_deref().map(str::trim));
     let tokens = Tokens::mint().context("failed to mint access tokens")?;
     let link = |role| {
@@ -315,7 +315,12 @@ fn load_request(target: &Target) -> Result<Option<(&'static str, Value)>> {
 }
 
 fn open(link: &str) {
-    let opened = std::process::Command::new("xdg-open")
+    let browser_cmd = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let opened = std::process::Command::new(browser_cmd)
         .arg(link)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())

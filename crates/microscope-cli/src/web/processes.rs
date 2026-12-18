@@ -1,5 +1,6 @@
 //! The processes a page may attach to: this user's, read from /proc.
 
+#[cfg(target_os = "linux")]
 use std::path::Path;
 
 use serde::Serialize;
@@ -17,6 +18,7 @@ pub struct Process {
 }
 
 /// What /proc/<pid>/stat says, from the fields after the command name.
+#[cfg(any(test, target_os = "linux"))]
 #[derive(Debug, PartialEq, Eq)]
 struct Stat {
     cpu_ticks: u64,
@@ -27,6 +29,7 @@ struct Stat {
 
 /// Parses /proc/<pid>/stat. The command name is in parentheses and may hold spaces and
 /// parentheses itself, so the fields start after the last `)`.
+#[cfg(any(test, target_os = "linux"))]
 fn parse_stat(text: &str) -> Option<Stat> {
     let rest = text.get(text.rfind(')')? + 1..)?;
     // Field 3 (state) is the first one after the name; utime is field 14.
@@ -40,6 +43,7 @@ fn parse_stat(text: &str) -> Option<Stat> {
     })
 }
 
+#[cfg(any(test, target_os = "linux"))]
 fn owner(status: &str) -> Option<u32> {
     let line = status.lines().find(|line| line.starts_with("Uid:"))?;
     // Real, effective, saved, filesystem: ptrace checks them all against ours, so use the real one.
@@ -56,7 +60,82 @@ fn command_line(bytes: &[u8]) -> String {
 }
 
 /// Lists this user's processes other than microscope itself, busiest first.
+#[cfg_attr(target_os = "macos", allow(clippy::unnecessary_wraps))]
 pub fn list() -> std::io::Result<Vec<Process>> {
+    #[cfg(target_os = "linux")]
+    {
+        list_linux()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Ok(list_macos())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn list_macos() -> Vec<Process> {
+    let microscope_pid = std::process::id();
+    let mut found = Vec::new();
+    for proc in microscope_engine::backend::list_user_processes() {
+        if proc.pid == microscope_pid {
+            continue;
+        }
+        let raw_cmdline = microscope_engine::backend::process_cmdline(
+            microscope_engine::ProcessId::new(u64::from(proc.pid)),
+        );
+        let argv0_name = raw_cmdline.as_deref().ok().and_then(|bytes| {
+            let first = bytes.split(|&b| b == 0).next()?;
+            let text = std::str::from_utf8(first).ok()?;
+            std::path::Path::new(text)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|n| !n.is_empty())
+                .map(str::to_owned)
+        });
+        let command = raw_cmdline
+            .as_deref()
+            .ok()
+            .map(command_line)
+            .unwrap_or_default();
+        let command = if command.is_empty() {
+            proc.path
+                .as_ref()
+                .map_or_else(|| proc.name.clone(), |p| p.display().to_string())
+        } else {
+            command
+        };
+        if command.is_empty() {
+            continue;
+        }
+        let stats = microscope_engine::backend::process_task_stats(proc.pid);
+        let threads = stats.map_or_else(
+            || {
+                u32::try_from(microscope_engine::backend::live_process_threads(proc.pid).len())
+                    .unwrap_or(1)
+                    .max(1)
+            },
+            |s| s.threads,
+        );
+        let rss_bytes = stats.map_or(0, |s| s.rss_bytes);
+        found.push(Process {
+            pid: proc.pid,
+            name: argv0_name.unwrap_or(proc.name),
+            command,
+            threads,
+            rss_bytes,
+            cpu_percent: 0.0,
+        });
+    }
+    found.sort_by(|a, b| {
+        b.cpu_percent
+            .total_cmp(&a.cpu_percent)
+            .then(a.pid.cmp(&b.pid))
+    });
+    found
+}
+
+#[cfg(target_os = "linux")]
+fn list_linux() -> std::io::Result<Vec<Process>> {
     let microscope_pid = std::process::id();
     let user = rustix::process::getuid().as_raw();
     let ticks = nix::unistd::sysconf(nix::unistd::SysconfVar::CLK_TCK)
@@ -97,6 +176,7 @@ pub fn list() -> std::io::Result<Vec<Process>> {
     Ok(found)
 }
 
+#[cfg(target_os = "linux")]
 #[expect(
     clippy::cast_precision_loss,
     reason = "tick counts fit an f64 well enough for a percentage"

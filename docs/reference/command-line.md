@@ -3,7 +3,7 @@
 <!-- Generated from the command line itself. To update it, run
      MICROSCOPE_UPDATE_CLI_REFERENCE=1 cargo test -p microscope-cli reference -->
 
-`microscope`: Debug, profile, and query the telemetry of Linux x86-64 programs.
+`microscope`: Debug, profile, and query the telemetry of Linux and macOS programs.
 
 `microscope help COMMAND` prints what this page says about a command, and
 `microscope help --json` prints every command and option as JSON.

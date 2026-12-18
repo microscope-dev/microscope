@@ -365,7 +365,7 @@ impl ControlOps for LinuxPtrace {
     fn event_message(&self, thread: ThreadId) -> Result<i64> {
         self.assert_owner_thread();
         let pid = linux_tid(thread)?;
-        ptrace::getevent(pid).map(i64::from).map_err(sys_err)
+        ptrace::getevent(pid).map_err(sys_err)
     }
 
     fn signal_metadata(

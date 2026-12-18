@@ -245,11 +245,7 @@ fn generate_run_id(now_ns: i64) -> String {
 }
 
 fn local_hostname() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/hostname")
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "localhost".to_owned())
+    microscope_engine::backend::hostname().unwrap_or_else(|| "localhost".to_owned())
 }
 
 fn build_telemetry_config(
@@ -668,70 +664,102 @@ async fn wait_termination_signal() {
     }
 }
 
-/// Collects `root_pid` and all recursive descendant PIDs via `/proc/<pid>/task/*/children`.
+/// Collects `root_pid` and all recursive descendant PIDs.
 #[must_use]
 pub fn collect_descendant_pids(root_pid: u32) -> Vec<u32> {
-    let mut visited = BTreeSet::new();
-    let mut stack = vec![root_pid];
-    while let Some(pid) = stack.pop() {
-        if !visited.insert(pid) {
-            continue;
-        }
-        let task_dir = format!("/proc/{pid}/task");
-        let Ok(entries) = std::fs::read_dir(task_dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let children_path = entry.path().join("children");
-            if let Ok(text) = std::fs::read_to_string(children_path) {
-                for tok in text.split_whitespace() {
-                    if let Ok(child) = tok.parse::<u32>() {
-                        stack.push(child);
+    #[cfg(target_os = "linux")]
+    {
+        let mut visited = BTreeSet::new();
+        let mut stack = vec![root_pid];
+        while let Some(pid) = stack.pop() {
+            if !visited.insert(pid) {
+                continue;
+            }
+            let task_dir = format!("/proc/{pid}/task");
+            let Ok(entries) = std::fs::read_dir(task_dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let children_path = entry.path().join("children");
+                if let Ok(text) = std::fs::read_to_string(children_path) {
+                    for tok in text.split_whitespace() {
+                        if let Ok(child) = tok.parse::<u32>() {
+                            stack.push(child);
+                        }
                     }
                 }
             }
         }
+        visited.into_iter().collect()
     }
-    visited.into_iter().collect()
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut by_parent: std::collections::BTreeMap<u32, Vec<u32>> =
+            std::collections::BTreeMap::new();
+        for proc in microscope_engine::backend::list_user_processes() {
+            by_parent.entry(proc.ppid).or_default().push(proc.pid);
+        }
+        let mut visited = BTreeSet::new();
+        let mut stack = vec![root_pid];
+        while let Some(pid) = stack.pop() {
+            if !visited.insert(pid) {
+                continue;
+            }
+            if let Some(children) = by_parent.get(&pid) {
+                stack.extend(children.iter().copied());
+            }
+        }
+        visited.into_iter().collect()
+    }
 }
 
-/// Scans `/proc/<pid>/fd` sockets against `/proc/<pid>/net/tcp` and `tcp6` (`state == 0A`)
-/// to return all local TCP listening ports owned by `pids`.
+/// Returns all local TCP listening ports owned by `pids`.
 #[must_use]
 pub fn find_listening_tcp_ports(pids: &[u32]) -> BTreeSet<u16> {
-    let mut socket_inodes = BTreeSet::new();
-    for &pid in pids {
-        let fd_dir = format!("/proc/{pid}/fd");
-        let Ok(entries) = std::fs::read_dir(fd_dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let Ok(target) = std::fs::read_link(entry.path()) else {
+    #[cfg(target_os = "linux")]
+    {
+        let mut socket_inodes = BTreeSet::new();
+        for &pid in pids {
+            let fd_dir = format!("/proc/{pid}/fd");
+            let Ok(entries) = std::fs::read_dir(fd_dir) else {
                 continue;
             };
-            let s = target.to_string_lossy();
-            if let Some(rest) = s.strip_prefix("socket:[")
-                && let Some(ino_str) = rest.strip_suffix(']')
-                && let Ok(ino) = ino_str.parse::<u64>()
-            {
-                socket_inodes.insert(ino);
+            for entry in entries.flatten() {
+                let Ok(target) = std::fs::read_link(entry.path()) else {
+                    continue;
+                };
+                let s = target.to_string_lossy();
+                if let Some(rest) = s.strip_prefix("socket:[")
+                    && let Some(ino_str) = rest.strip_suffix(']')
+                    && let Ok(ino) = ino_str.parse::<u64>()
+                {
+                    socket_inodes.insert(ino);
+                }
             }
         }
-    }
-    if socket_inodes.is_empty() {
-        return BTreeSet::new();
-    }
+        if socket_inodes.is_empty() {
+            return BTreeSet::new();
+        }
 
-    let mut ports = BTreeSet::new();
-    if let Some(&first_pid) = pids.first() {
-        for table in ["tcp", "tcp6"] {
-            let path = format!("/proc/{first_pid}/net/{table}");
-            if let Ok(text) = std::fs::read_to_string(path) {
-                parse_proc_net_tcp_listen(&text, &socket_inodes, &mut ports);
+        let mut ports = BTreeSet::new();
+        if let Some(&first_pid) = pids.first() {
+            for table in ["tcp", "tcp6"] {
+                let path = format!("/proc/{first_pid}/net/{table}");
+                if let Ok(text) = std::fs::read_to_string(path) {
+                    parse_proc_net_tcp_listen(&text, &socket_inodes, &mut ports);
+                }
             }
         }
+        ports
     }
-    ports
+    #[cfg(target_os = "macos")]
+    {
+        let mut ports = BTreeSet::new();
+        for &pid in pids {
+            ports.extend(microscope_engine::backend::list_listening_tcp_ports(pid));
+        }
+        ports
+    }
 }
 
 /// Parses `/proc/<pid>/net/tcp{,6}` lines for `state == 0A` (`TCP_LISTEN`) matching `inodes`.

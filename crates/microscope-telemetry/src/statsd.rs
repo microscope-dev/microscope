@@ -4,20 +4,22 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     hash::{BuildHasherDefault, Hasher},
-    io::IoSliceMut,
     net::{IpAddr, SocketAddr},
-    os::fd::AsRawFd as _,
     os::unix::net::UnixDatagram as StdUnixDatagram,
     path::Path,
     sync::{Arc, RwLock},
     time::Duration,
 };
+#[cfg(target_os = "linux")]
+use std::{io::IoSliceMut, os::fd::AsRawFd as _};
 
+use nix::sys::socket::{setsockopt, sockopt::RcvBuf};
+#[cfg(target_os = "linux")]
 use nix::{
     cmsg_space,
     sys::socket::{
-        ControlMessageOwned, MsgFlags, SockaddrStorage, UnixCredentials, recvmsg, setsockopt,
-        sockopt::{PassCred, RcvBuf, RxqOvfl},
+        ControlMessageOwned, MsgFlags, SockaddrStorage, UnixCredentials, recvmsg,
+        sockopt::{PassCred, RxqOvfl},
     },
 };
 use tokio::{
@@ -716,8 +718,16 @@ pub async fn run_udp_listener(
 ) -> anyhow::Result<(SocketAddr, tokio::task::JoinHandle<()>)> {
     let socket = UdpSocket::bind(bind_addr).await?;
     // Linux doubles SO_RCVBUF. At 960 bytes per datagram, 6 MiB covers 131 ms at 50k/s.
-    setsockopt(&socket, RcvBuf, &(3 * 1024 * 1024))?;
-    setsockopt(&socket, RxqOvfl, &1)?;
+    // macOS caps SO_RCVBUF below 3 MiB by default (kern.ipc.maxsockbuf), so treat as best-effort.
+    #[cfg(target_os = "linux")]
+    {
+        setsockopt(&socket, RcvBuf, &(3 * 1024 * 1024))?;
+        setsockopt(&socket, RxqOvfl, &1)?;
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = setsockopt(&socket, RcvBuf, &(3 * 1024 * 1024));
+    }
     let local_addr = socket.local_addr()?;
     let task = tokio::spawn(async move {
         let mut dropped = 0_u32;
@@ -755,6 +765,7 @@ pub async fn run_udp_listener(
     Ok((local_addr, task))
 }
 
+#[cfg(target_os = "linux")]
 fn recv_udp(socket: &UdpSocket, buf: &mut [u8]) -> std::io::Result<(usize, IpAddr, Option<u32>)> {
     let mut iov = [IoSliceMut::new(buf)];
     let mut control = cmsg_space!(u32);
@@ -779,8 +790,15 @@ fn recv_udp(socket: &UdpSocket, buf: &mut [u8]) -> std::io::Result<(usize, IpAdd
     Ok((msg.bytes, peer, overflow))
 }
 
-/// Reads a single datagram + kernel-verified `SCM_CREDENTIALS` PID from a
-/// non-blocking Unix datagram socket using safe `nix::sys::socket::recvmsg`.
+#[cfg(not(target_os = "linux"))]
+fn recv_udp(socket: &UdpSocket, buf: &mut [u8]) -> std::io::Result<(usize, IpAddr, Option<u32>)> {
+    let (len, peer) = socket.try_recv_from(buf)?;
+    Ok((len, peer.ip(), None))
+}
+
+/// Reads a single datagram + kernel-verified `SCM_CREDENTIALS` PID (on Linux)
+/// from a non-blocking Unix datagram socket.
+#[cfg(target_os = "linux")]
 pub fn recv_uds_with_cred(
     sock: &StdUnixDatagram,
     buf: &mut [u8],
@@ -805,7 +823,17 @@ pub fn recv_uds_with_cred(
     Ok((msg.bytes, pid))
 }
 
-/// Binds a Unix datagram socket with `SO_PASSCRED` enabled (zero `unsafe`) and
+/// Reads a single datagram from a Unix datagram socket (no `SCM_CREDENTIALS` on non-Linux).
+#[cfg(not(target_os = "linux"))]
+pub fn recv_uds_with_cred(
+    sock: &StdUnixDatagram,
+    buf: &mut [u8],
+) -> std::io::Result<(usize, Option<u32>)> {
+    let bytes = sock.recv(buf)?;
+    Ok((bytes, None))
+}
+
+/// Binds a Unix datagram socket (with `SO_PASSCRED` enabled on Linux) and
 /// spawns a reader thread feeding the 10s `StatsD` aggregator.
 pub fn spawn_uds_listener(
     path: &Path,
@@ -819,6 +847,7 @@ pub fn spawn_uds_listener(
     }
     let _ = std::fs::remove_file(path);
     let sock = StdUnixDatagram::bind(path)?;
+    #[cfg(target_os = "linux")]
     setsockopt(&sock, PassCred, &true)?;
     sock.set_read_timeout(Some(Duration::from_millis(200)))?;
 
@@ -943,6 +972,7 @@ mod tests {
         let dir = crate::scratch::Scratch::new();
         let sock_path = dir.path().join("dogstatsd.sock");
         let srv = StdUnixDatagram::bind(&sock_path).unwrap();
+        #[cfg(target_os = "linux")]
         setsockopt(&srv, PassCred, &true).unwrap();
 
         let cli = StdUnixDatagram::unbound().unwrap();
@@ -951,7 +981,10 @@ mod tests {
 
         let mut buf = [0_u8; 1024];
         let (n, pid) = recv_uds_with_cred(&srv, &mut buf).unwrap();
+        #[cfg(target_os = "linux")]
         assert_eq!(pid, Some(std::process::id()));
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(pid, None);
         let parsed = parse_statsd_packet(&buf[..n]);
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].name, "jobs.done");

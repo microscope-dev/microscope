@@ -326,7 +326,7 @@ fn record(args: &RecordArgs, color: ColorChoice) -> Result<i32> {
         .map(|target| {
             let process = super::super::session::attached(target)?;
             u32::try_from(process.get())
-                .map_err(|_| anyhow::anyhow!("process {process} is not a Linux process id"))
+                .map_err(|_| anyhow::anyhow!("process {process} is not a valid process id"))
         })
         .transpose()?;
     let stop = Arc::new(AtomicBool::new(false));

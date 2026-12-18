@@ -213,8 +213,8 @@ for crate, forbidden in FORBIDDEN_EDGES.items():
 # 5. Intra-crate module boundaries
 # ---------------------------------------------------------------------------
 def strip_cfg_test_tail(text: str) -> str:
-    idx = text.find("#[cfg(test)]")
-    return text if idx == -1 else text[:idx]
+    m = re.search(r"#\[cfg\((?:test|all\(\s*test\b[^)]*\))\)\]", text)
+    return text if not m else text[: m.start()]
 
 
 linux_backend_dir = Path("crates/microscope-engine/src/backend/linux")
@@ -243,6 +243,158 @@ if dap_dir.exists():
         prod = strip_cfg_test_tail(path.read_text(encoding="utf-8"))
         if re.search(r"\bReplUi\b", prod):
             errors.append(f"module-boundary: {path} must not reference ReplUi")
+
+# ---------------------------------------------------------------------------
+# 6. Cross-OS engine neutrality, backend isolation, cfg allowlist, and host-tool policy
+# ---------------------------------------------------------------------------
+NEUTRAL_ENGINE_DIRS = (
+    "control",
+    "inspect",
+    "profiler",
+    "group",
+    "process_atlas",
+    "core_file",
+    "target",
+    "arch",
+)
+FORBIDDEN_NEUTRAL_RE = re.compile(
+    r"\b(?:crate::backend::(?:linux|macos)|nix::|libc::|mach2::)"
+)
+for sub in NEUTRAL_ENGINE_DIRS:
+    sub_dir = Path("crates/microscope-engine/src") / sub
+    if not sub_dir.exists():
+        continue
+    for path in sorted(sub_dir.rglob("*.rs")):
+        if is_ignored_test_or_gen(path):
+            continue
+        prod = strip_cfg_test_tail(path.read_text(encoding="utf-8"))
+        # Ignore comments so doc comments describing Linux/macOS APIs don't false-positive.
+        code_lines = [
+            line for line in prod.splitlines() if not line.lstrip().startswith("//")
+        ]
+        code = "\n".join(code_lines)
+        match = FORBIDDEN_NEUTRAL_RE.search(code)
+        if match:
+            errors.append(
+                f"os-neutrality: {path} references `{match.group(0)}` in OS-neutral production code"
+            )
+
+# backend/linux/ and backend/macos/ must never import each other.
+for own, other in (("linux", "macos"), ("macos", "linux")):
+    own_dir = Path(f"crates/microscope-engine/src/backend/{own}")
+    if not own_dir.exists():
+        continue
+    other_re = re.compile(rf"\b(?:crate::backend|super)::{other}\b")
+    for path in sorted(own_dir.rglob("*.rs")):
+        if is_ignored_test_or_gen(path):
+            continue
+        prod = strip_cfg_test_tail(path.read_text(encoding="utf-8"))
+        if re.search(r"\bcrate::profiler\b", prod):
+            errors.append(f"module-boundary: {path} must not import crate::profiler")
+        code = "\n".join(
+            line for line in prod.splitlines() if not line.lstrip().startswith("//")
+        )
+        if other_re.search(code):
+            errors.append(f"backend-isolation: {path} must not import backend::{other}")
+
+# cfg(target_os / cfg(target_arch production allowlist.
+CFG_TARGET_ALLOWLIST = {
+    # Infra allocator / timing / thread-pool / ring host hooks
+    "crates/microscope-infra/src/timings/mod.rs",
+    "crates/microscope-infra/src/timings/alloc.rs",
+    "crates/microscope-infra/src/timings/counters.rs",
+    "crates/microscope-infra/src/timings/cpu.rs",
+    "crates/microscope-infra/src/pool.rs",
+    "crates/microscope-infra/src/ring.rs",
+    # Debuginfo mmap backing & host-arch default
+    "crates/microscope-debuginfo/src/image/backing.rs",
+    "crates/microscope-debuginfo/src/debug_info/mod.rs",
+    "crates/microscope-debuginfo/src/debug_info/dwarf/mod.rs",
+    # Build scripts
+    "crates/microscope-engine/build.rs",
+    "crates/microscope-lang-python/build.rs",
+    "crates/microscope-lang-node/build.rs",
+    # Telemetry host OS adapters
+    "crates/microscope-telemetry/src/statsd.rs",
+    "crates/microscope-telemetry/src/host_metrics.rs",
+    "crates/microscope-telemetry/src/lib.rs",
+    # CLI host OS adapters
+    "crates/microscope-cli/src/views.rs",
+    "crates/microscope-cli/src/lib.rs",
+    "crates/microscope-cli/src/dap/launcher.rs",
+    "crates/microscope-cli/src/telemetry_cli/mod.rs",
+    "crates/microscope-cli/src/telemetry_cli/run_local.rs",
+    "crates/microscope-cli/src/web/mod.rs",
+    "crates/microscope-cli/src/web/processes.rs",
+    "crates/microscope-cli/src/cli/auth.rs",
+    # Developer tools & root binary entrypoints
+    "crates/microscope-tools/src/tools/mod.rs",
+    "src/lib.rs",
+    "src/main.rs",
+    "src/bin/microscope-tools.rs",
+}
+CFG_TARGET_RE = re.compile(
+    r"\bcfg(?:_attr)?!\s*\((?![^)]*target_arch\s*=\s*\"wasm32\")[^)]*target_(?:os|arch)"
+    r"|\bcfg\s*\((?![^)]*target_arch\s*=\s*\"wasm32\")[^)]*target_(?:os|arch)"
+)
+TEST_ONLY_FILES = {
+    "crates/microscope-engine/src/control/inspector/connections.rs",
+}
+for path in sorted(prod_files):
+    rel = path.as_posix()
+    if (
+        rel.startswith("crates/microscope-engine/src/backend/")
+        or rel in CFG_TARGET_ALLOWLIST
+        or rel in TEST_ONLY_FILES
+    ):
+        continue
+    # Skip Linux-only fleet agent crate (not built on macOS) and WASM crate.
+    if rel.startswith("crates/microscope-agent/") or rel.startswith("crates/microscope-wasm/"):
+        continue
+    prod = strip_cfg_test_tail(path.read_text(encoding="utf-8"))
+    code = "\n".join(
+        line for line in prod.splitlines() if not line.lstrip().startswith("//")
+    )
+    if CFG_TARGET_RE.search(code):
+        errors.append(
+            f"cfg-hygiene: {rel} uses target_os/target_arch outside engine/src/backend/ and the allowlist"
+        )
+
+# PlatformCapabilities::for_os must match TargetOs exhaustively with no wildcard arm.
+cap_file = Path("crates/microscope-engine/src/target/capability.rs")
+if cap_file.exists():
+    cap_text = cap_file.read_text(encoding="utf-8")
+    m = re.search(r"pub const fn for_os\s*\([^)]*\)\s*->\s*Self\s*\{(.*?)\n    \}", cap_text, re.S)
+    if not m:
+        errors.append("capabilities: could not locate PlatformCapabilities::for_os")
+    elif re.search(r"^\s*_\s*=>", m.group(1), re.M):
+        errors.append("capabilities: PlatformCapabilities::for_os must not have a wildcard `_ =>` arm")
+
+# Host binary invocations outside /nix/store must stay within the AGENTS.md macOS allowlist.
+ALLOWED_HOST_TOOLS = {
+    "/usr/bin/lldb",
+    "/usr/bin/codesign",
+    "/usr/bin/security",
+    "/usr/sbin/spctl",
+    "/usr/bin/pkgbuild",
+    "/usr/bin/productbuild",
+    "/usr/bin/xcrun",
+    "/usr/bin/sample",
+    "/usr/bin/vmmap",
+    "/usr/bin/leaks",
+}
+HOST_CMD_RE = re.compile(r'Command::new\(\s*"(/(?:usr|opt)/[^"]+)"\s*\)')
+FORBIDDEN_PREFIX_RE = re.compile(r'Command::new\(\s*"(?:/opt/homebrew|/usr/local)/[^"]*"\s*\)')
+for path in sorted(prod_files):
+    prod = strip_cfg_test_tail(path.read_text(encoding="utf-8"))
+    for match in FORBIDDEN_PREFIX_RE.finditer(prod):
+        errors.append(f"host-tool-policy: {path} invokes forbidden host prefix: {match.group(0)}")
+    for match in HOST_CMD_RE.finditer(prod):
+        tool = match.group(1)
+        if tool not in ALLOWED_HOST_TOOLS:
+            errors.append(
+                f"host-tool-policy: {path} invokes unallowlisted host binary `{tool}`"
+            )
 
 if errors:
     for err in errors:

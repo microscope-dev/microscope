@@ -370,6 +370,8 @@ impl Phase {
 }
 
 pub(super) fn capabilities() -> Value {
+    let platform = microscope_engine::target::capability::PlatformCapabilities::host();
+    let supports_watchpoints = platform.hardware_layout.watchpoint_slots > 0;
     json!({
         "supportsConfigurationDoneRequest": true,
         "supportsFunctionBreakpoints": true,
@@ -393,8 +395,8 @@ pub(super) fn capabilities() -> Value {
         "supportsReadMemoryRequest": true,
         "supportsSteppingGranularity": true,
         "supportsSingleThreadExecutionRequests": true,
-        "supportsDataBreakpoints": true,
-        "supportsDataBreakpointBytes": true,
+        "supportsDataBreakpoints": supports_watchpoints,
+        "supportsDataBreakpointBytes": supports_watchpoints,
         "breakpointModes": super::super::watch::modes(),
         "supportsModulesRequest": true,
         "supportsLoadedSourcesRequest": true,
