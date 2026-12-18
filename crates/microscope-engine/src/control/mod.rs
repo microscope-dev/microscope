@@ -91,7 +91,6 @@ use dispatch::{
     scoped_threads, validate_image_current, validate_process, validate_public_stop,
     validate_resumable, validate_stopped_thread,
 };
-use memory::MemoryAccessError;
 pub use types::{
     ActiveExecution, BreakpointOwner, BreakpointSite, Inferior, LinuxError, NativeThreadState,
     SessionLease, TraceThread, WatchRecord, WatchState,

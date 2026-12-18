@@ -19,6 +19,54 @@ const REPORT: u64 = LIBRARY_BIAS + 0x100;
 const CONTROL: u64 = LIBRARY_BIAS + 0x200;
 const SLOT: u64 = 0x9000;
 
+pub(super) const AGENT_LIBRARY: &str = "/tmp/agent/hook.so";
+
+#[derive(Debug)]
+pub(super) struct LoggedFiles {
+    log: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl LoggedFiles {
+    pub(super) const fn new(log: Arc<std::sync::Mutex<Vec<String>>>) -> Self {
+        Self { log }
+    }
+
+    pub(super) fn log(&self, entry: String) {
+        self.log.lock().expect("the log").push(entry);
+    }
+}
+
+impl AgentFiles for LoggedFiles {
+    fn library(&self) -> std::result::Result<&str, Arc<str>> {
+        Ok(AGENT_LIBRARY)
+    }
+
+    fn script(&mut self, generation: u64, _source: &str) -> std::result::Result<String, Arc<str>> {
+        self.log(format!("file {generation}"));
+        Ok(format!("/tmp/agent/agent-{generation}.py"))
+    }
+
+    fn anchor(&mut self, thread: Pid) -> std::result::Result<(), Arc<str>> {
+        self.log(format!("anchor {thread}"));
+        Ok(())
+    }
+
+    fn acknowledge(&mut self, generation: u64) -> std::result::Result<(), Arc<str>> {
+        self.log(format!("drop file {generation}"));
+        Ok(())
+    }
+
+    fn close(&mut self) -> std::result::Result<(), Arc<str>> {
+        self.log("close files".to_owned());
+        Ok(())
+    }
+
+    fn close_after_target_exit(&mut self) -> std::result::Result<(), Arc<str>> {
+        self.log("remove files".to_owned());
+        Ok(())
+    }
+}
+
 type Log = Arc<Mutex<Vec<String>>>;
 
 fn log(log: &Log, entry: String) {
@@ -130,8 +178,9 @@ impl Run {
                 set.iter().copied().find(|pid| kernel.running.contains(pid))
             };
 
+            let sigstop = Signal::sigstop(self.harness.trace().target().os);
             if let Some((pid, status)) = queued {
-                if status == WaitEvent::Stopped(pid, Signal::LINUX_SIGSTOP) {
+                if status == WaitEvent::Stopped(pid, sigstop) {
                     self.signal_info(pid, crate::target::events::SI_TKILL);
                 }
                 self.wait(status);
@@ -141,7 +190,7 @@ impl Run {
             } else if let Some(pid) = running(&self.kernel.stop_requested, &self.kernel) {
                 self.kernel.stop_requested.remove(&pid);
                 self.signal_info(pid, crate::target::events::SI_TKILL);
-                self.wait(WaitEvent::Stopped(pid, Signal::LINUX_SIGSTOP));
+                self.wait(WaitEvent::Stopped(pid, sigstop));
             } else if let Some(pid) = running(&self.kernel.interrupted, &self.kernel) {
                 self.wait(WaitEvent::PtraceEvent(
                     pid,
@@ -374,8 +423,8 @@ fn exported(id: u32, name: &str, address: u64) -> crate::SymbolInfo {
 }
 
 impl Session {
-    fn new() -> Self {
-        let mut run = Run::new(watch_harness(2));
+    fn new(personality: TargetPersonality) -> Self {
+        let mut run = Run::new(watch_harness_with(2, personality));
         let agent = Arc::new(ScriptedAgent {
             log: Arc::clone(&run.harness.trace().agent_log),
             entries: [ImageAddress::new(ENTRY)],
@@ -493,7 +542,7 @@ impl Session {
             let _ = self.resume()();
         }
         self.runtime.reports(Ok(event));
-        self.run.harness.trace().set_pc(OTHER, address + 1);
+        self.run.harness.trace().set_trap_pc(OTHER, address);
         self.run
             .signal_info(OTHER, crate::target::events::SI_KERNEL);
         self.run
@@ -665,9 +714,9 @@ fn sites(text: &str) -> BTreeSet<u64> {
 }
 
 impl Case {
-    fn new() -> Self {
+    fn new(personality: TargetPersonality) -> Self {
         Self {
-            session: Session::new(),
+            session: Session::new(personality),
             agent: Agent::default(),
             breakpoints: BTreeMap::new(),
             next_breakpoint: 1,
@@ -985,7 +1034,19 @@ proptest! {
         steps in prop::collection::vec(step(), 1..32),
         detach in any::<bool>(),
     ) {
-        let mut case = Case::new();
+        let mut case = Case::new(TargetPersonality::LinuxPtrace);
+        for step in steps {
+            case.apply(step);
+        }
+        case.end(if detach { End::Detach } else { End::Exit });
+    }
+
+    #[test]
+    fn the_controller_agrees_with_its_agent_on_darwin_mach(
+        steps in prop::collection::vec(step(), 1..32),
+        detach in any::<bool>(),
+    ) {
+        let mut case = Case::new(TargetPersonality::DarwinMach);
         for step in steps {
             case.apply(step);
         }

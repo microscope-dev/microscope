@@ -49,8 +49,8 @@ fn shutdown(harness: &mut WatchHarness) -> (bool, Reader) {
     (running, reader(receiver))
 }
 
-fn idle() -> WatchHarness {
-    let mut harness = watch_harness(1);
+fn idle_with(personality: TargetPersonality) -> WatchHarness {
+    let mut harness = watch_harness_with(1, personality);
     let pid = harness.threads[0];
     let (_, mut killed) = kill(&mut harness);
     harness
@@ -60,6 +60,10 @@ fn idle() -> WatchHarness {
     harness.trace().take_actions();
     harness.published();
     harness
+}
+
+fn idle() -> WatchHarness {
+    idle_with(TargetPersonality::LinuxPtrace)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -566,7 +570,10 @@ impl Session {
                 self.harness.trace().clone.replace(None);
                 running
             }
-            Step::ChildStop => self.wait(WaitEvent::Stopped(CHILD, Signal::LINUX_SIGSTOP)),
+            Step::ChildStop => {
+                let sigstop = Signal::sigstop(self.harness.trace().target().os);
+                self.wait(WaitEvent::Stopped(CHILD, sigstop))
+            }
         };
     }
 
@@ -681,6 +688,33 @@ fn a_drained_session_says_how_its_program_ended() {
     ]);
 }
 
+struct DarwinSession(Session);
+
+impl StateMachineTest for DarwinSession {
+    type SystemUnderTest = Self;
+    type Reference = Model;
+
+    fn init_test(model: &Model) -> Self {
+        Self(Session {
+            harness: idle_with(TargetPersonality::DarwinMach),
+            replies: Vec::new(),
+            running: true,
+            before: model.clone(),
+        })
+    }
+
+    fn apply(mut state: Self, model: &Model, step: Step) -> Self {
+        state.0.step(step);
+        state.0.check(model, step);
+        state.0.before = model.clone();
+        state
+    }
+
+    fn teardown(state: Self, model: Model) {
+        <Session as StateMachineTest>::teardown(state.0, model);
+    }
+}
+
 prop_state_machine! {
     #![proptest_config(ProptestConfig {
         cases: 1024,
@@ -689,6 +723,9 @@ prop_state_machine! {
 
     #[test]
     fn every_lifecycle_request_is_answered_as_the_session_rules_say(sequential 1..32 => Session);
+
+    #[test]
+    fn every_lifecycle_request_is_answered_on_darwin_mach(sequential 1..32 => DarwinSession);
 }
 
 /// Randomized state machine over multi-thread `waitpid` / signal / `PTRACE_EVENT_CLONE` /
@@ -1067,9 +1104,10 @@ mod multi_thread {
                             fault_address: None,
                         },
                     );
+                    let sigusr1 = Signal::sigusr1(self.harness.trace().target().os);
                     self.harness
                         .controller
-                        .handle_wait(WaitEvent::Stopped(pid, Signal::LINUX_SIGUSR1));
+                        .handle_wait(WaitEvent::Stopped(pid, sigusr1));
                 }
                 MtStep::Interrupt => {
                     let (reply, receiver) = tokio::sync::oneshot::channel();
@@ -1184,6 +1222,30 @@ mod multi_thread {
         }
     }
 
+    struct DarwinMtSession(MtSession);
+
+    impl StateMachineTest for DarwinMtSession {
+        type SystemUnderTest = Self;
+        type Reference = MtModel;
+
+        fn init_test(_model: &MtModel) -> Self {
+            let mut harness = watch_harness_with(1, TargetPersonality::DarwinMach);
+            let leader = harness.threads[0];
+            harness.start_continue();
+            Self(MtSession {
+                harness,
+                leader,
+                kill_reply: None,
+            })
+        }
+
+        fn apply(mut state: Self, model: &MtModel, step: MtStep) -> Self {
+            state.0.step(step);
+            state.0.check(model, step);
+            state
+        }
+    }
+
     prop_state_machine! {
         #![proptest_config(ProptestConfig {
             cases: 512,
@@ -1192,5 +1254,8 @@ mod multi_thread {
 
         #[test]
         fn multi_thread_waitpid_and_signal_races_preserve_controller_invariants(sequential 1..24 => MtSession);
+
+        #[test]
+        fn multi_thread_waitpid_and_signal_races_preserve_invariants_on_darwin_mach(sequential 1..24 => DarwinMtSession);
     }
 }

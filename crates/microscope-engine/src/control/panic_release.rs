@@ -11,12 +11,8 @@ use crate::ThreadId as Pid;
 use tokio::sync::mpsc::error::TryRecvError;
 
 use super::debug_registers::CONTROL_REGISTER;
-use super::memory::holding_word;
 use super::session::{Orphans, Session, Shutdown};
-use super::{
-    BREAKPOINT_OPCODE, Controller, ControllerMessage, Ending, Inferior, Signal, Tracked, WaitEvent,
-    Waiter,
-};
+use super::{Controller, ControllerMessage, Ending, Inferior, Signal, Tracked, WaitEvent, Waiter};
 use crate::target::traits::LiveTraceOps;
 
 use crate::VirtualAddress;
@@ -171,9 +167,10 @@ fn release_threads_after_panic<P: LiveTraceOps>(
         restore_every_trap(ctrl, memory, sites);
     }
 
+    let arch = ctrl.ptrace.target().architecture;
     let traps: BTreeSet<VirtualAddress> = sites
         .iter()
-        .filter(|&&(_, original)| original.first_byte() != BREAKPOINT_OPCODE)
+        .filter(|&&(_, original)| !original.is_trap(arch))
         .map(|&(address, _)| address)
         .collect();
     for &pid in &stopped {
@@ -423,19 +420,7 @@ fn restore_every_trap<P: LiveTraceOps>(
     sites: &[(VirtualAddress, crate::arch::SavedTrap)],
 ) {
     for &(address, original) in sites {
-        let (word_address, offset) = holding_word(address.get());
-        let Ok(word) = ctrl.ptrace.read_memory_word(pid, word_address) else {
-            continue;
-        };
-
-        let mut bytes = word.to_ne_bytes();
-        let byte = offset.of(&mut bytes);
-        if *byte == BREAKPOINT_OPCODE {
-            *byte = original.first_byte();
-            let _ = ctrl
-                .ptrace
-                .write_word(pid, word_address, u64::from_ne_bytes(bytes));
-        }
+        let _ = ctrl.ptrace.restore_trap_bytes(pid, address, original);
     }
 }
 fn rewind_over_trap<P: LiveTraceOps>(

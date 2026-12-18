@@ -19,7 +19,7 @@ use crate::ThreadId as Pid;
 
 use super::memory::read_logical_block;
 use super::trap::Trap;
-use super::{BREAKPOINT_OPCODE, Controller, RuntimeModule};
+use super::{Controller, RuntimeModule};
 use crate::protocol::DebuggerEvent;
 use crate::target::traits::AnonymousCode;
 use crate::target::traits::{LiveTraceOps, TargetRead};
@@ -395,13 +395,26 @@ fn compare_in<P: TargetRead>(
         ) else {
             return (length, traps);
         };
+        let trap = crate::arch::SavedTrap::trap_for(ptrace.target().architecture);
         for (offset, (original, copied)) in original.iter().zip(&copied).enumerate() {
             let offset = offset as u64;
             if original != copied {
-                let trap_site = sites.get(&VirtualAddress::new(source + length + offset));
-                if *copied != BREAKPOINT_OPCODE
-                    || !trap_site.is_some_and(|site| site.trap == Trap::Installed)
-                {
+                let target_addr = source + length + offset;
+                let covering = sites
+                    .range(
+                        VirtualAddress::new(target_addr.saturating_sub(3))
+                            ..=VirtualAddress::new(target_addr),
+                    )
+                    .find(|&(&site_addr, site)| {
+                        site.trap == Trap::Installed
+                            && target_addr < site_addr.get().saturating_add(site.saved.len_u64())
+                    });
+                let expected = covering.and_then(|(&site_addr, _)| {
+                    usize::try_from(target_addr - site_addr.get())
+                        .ok()
+                        .and_then(|idx| trap.get_byte(idx))
+                });
+                if Some(*copied) != expected {
                     return (length + offset, traps);
                 }
                 traps.push(CopiedTrap {

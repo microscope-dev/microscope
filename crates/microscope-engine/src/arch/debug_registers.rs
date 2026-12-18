@@ -325,6 +325,20 @@ impl DebugRegisterPlan {
 
         Ok(owners)
     }
+
+    /// Resolves watchpoint owners matching a slotless hardware watchpoint fault
+    /// address (used on `AArch64`, where `FAR_EL1` / Mach `code[1]` reports the
+    /// accessed address rather than a DR6 slot bitmask).
+    #[must_use]
+    pub fn owners_for_address(&self, address: u64) -> BTreeSet<WatchpointId> {
+        let mut owners = BTreeSet::new();
+        for slot in self.slots.iter().flatten() {
+            if address >= slot.chunk.address && address < slot.chunk.end() {
+                owners.extend(slot.owners.iter().copied());
+            }
+        }
+        owners
+    }
 }
 
 pub const fn status_has_hits(status: u64) -> bool {

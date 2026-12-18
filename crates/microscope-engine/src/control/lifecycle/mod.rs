@@ -8,7 +8,6 @@ use std::sync::Arc;
 
 use super::signals::Signal;
 use crate::ThreadId as Pid;
-use crate::target::errno::TargetErrno as Errno;
 use crate::target::events::WaitEvent;
 
 use crate::protocol::{
@@ -20,12 +19,11 @@ use crate::{Error, Result, VirtualAddress};
 
 use super::RunPhase;
 use super::breakpoints::install_logical_breakpoint;
-use super::memory::holding_word;
 use super::session::{Session, Startup, Traced};
 use super::{
-    ActiveExecution, ActiveKind, BREAKPOINT_OPCODE, ClassifiedStop, Controller, ExpectedStop,
-    Inferior, InferiorOrigin, LinuxError, MemoryAccessError, NativeThreadState, Start, StopBarrier,
-    TraceThread, Tracked, Waiter, backend_error, debug_thread_id, is_superseded, process_id,
+    ActiveExecution, ActiveKind, ClassifiedStop, Controller, ExpectedStop, Inferior,
+    InferiorOrigin, LinuxError, NativeThreadState, Start, StopBarrier, TraceThread, Tracked,
+    Waiter, backend_error, debug_thread_id, is_superseded, process_id,
 };
 use crate::target::traits::{LiveTraceOps, is_vanished_tracee};
 
@@ -1217,32 +1215,7 @@ fn scrub<P: LiveTraceOps>(
     let mut cleaned = Ok(());
 
     for &(address, saved) in sites {
-        let (word_address, offset) = holding_word(address.get());
-        let word = match ctrl.ptrace.read_memory_word(child, word_address) {
-            Ok(word) => word,
-            Err(MemoryAccessError::Inaccessible) => continue,
-            Err(MemoryAccessError::Fatal(error)) => {
-                cleaned = Err(error);
-                break;
-            }
-
-            Err(MemoryAccessError::Partial { .. }) => {
-                cleaned = Err(backend_error(LinuxError::System(Errno::EIO)));
-                break;
-            }
-        };
-
-        let mut bytes = word.to_ne_bytes();
-
-        let byte = offset.of(&mut bytes);
-        if *byte != BREAKPOINT_OPCODE {
-            continue;
-        }
-
-        *byte = saved.first_byte();
-        cleaned = ctrl
-            .ptrace
-            .write_word(child, word_address, u64::from_ne_bytes(bytes));
+        cleaned = ctrl.ptrace.restore_trap_bytes(child, address, saved);
         if cleaned.is_err() {
             break;
         }

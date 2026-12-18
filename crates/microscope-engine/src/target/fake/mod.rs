@@ -1,9 +1,12 @@
 mod agent_model;
+mod darwin_mach;
 mod lifecycle;
 mod scripted_runtime;
 mod session_model;
 mod traps;
 
+use agent_model::LoggedFiles;
+pub use darwin_mach::TargetPersonality;
 pub use scripted_runtime::{FlatUnwindInfo, ScriptedRuntime, scripted_runtime};
 use traps::{hit_harness, site_hit};
 
@@ -238,7 +241,7 @@ fn user_breakpoint_supersedes_a_coincident_exception_barrier() {
     assert!(harness.trace().take_actions().is_empty());
 }
 
-fn virtual_step_image() -> Arc<ModuleImage> {
+fn virtual_step_image_for(target: crate::TargetDescription) -> Arc<ModuleImage> {
     let range = (0x10, 0x20);
     let instances = [
         (0, None, None, (0, 0x100)),
@@ -253,7 +256,7 @@ fn virtual_step_image() -> Arc<ModuleImage> {
 
     Arc::new(ModuleImage::new(
         PathBuf::from("/test/inline"),
-        crate::TargetDescription::X86_64,
+        target,
         AddressRange {
             start: ImageAddress::new(0),
             end: ImageAddress::new(0x100),
@@ -443,6 +446,7 @@ const EXIT_EVENT: i32 =
 
 #[derive(Default)]
 pub struct FakeTrace {
+    pub(crate) personality: TargetPersonality,
     actions: RefCell<Vec<String>>,
     pub(crate) memory_write_failure: RefCell<Option<u32>>,
     registers: RefCell<BTreeMap<Pid, [u64; 8]>>,
@@ -497,50 +501,6 @@ pub struct FakeTrace {
     pub(super) agent_log: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
-#[derive(Debug)]
-pub(super) struct LoggedFiles {
-    log: Arc<std::sync::Mutex<Vec<String>>>,
-}
-
-pub(super) const AGENT_LIBRARY: &str = "/tmp/agent/hook.so";
-
-impl LoggedFiles {
-    fn log(&self, entry: String) {
-        self.log.lock().expect("the log").push(entry);
-    }
-}
-
-impl AgentFiles for LoggedFiles {
-    fn library(&self) -> std::result::Result<&str, Arc<str>> {
-        Ok(AGENT_LIBRARY)
-    }
-
-    fn script(&mut self, generation: u64, _source: &str) -> std::result::Result<String, Arc<str>> {
-        self.log(format!("file {generation}"));
-        Ok(format!("/tmp/agent/agent-{generation}.py"))
-    }
-
-    fn anchor(&mut self, thread: Pid) -> std::result::Result<(), Arc<str>> {
-        self.log(format!("anchor {thread}"));
-        Ok(())
-    }
-
-    fn acknowledge(&mut self, generation: u64) -> std::result::Result<(), Arc<str>> {
-        self.log(format!("drop file {generation}"));
-        Ok(())
-    }
-
-    fn close(&mut self) -> std::result::Result<(), Arc<str>> {
-        self.log("close files".to_owned());
-        Ok(())
-    }
-
-    fn close_after_target_exit(&mut self) -> std::result::Result<(), Arc<str>> {
-        self.log("remove files".to_owned());
-        Ok(())
-    }
-}
-
 impl FakeTrace {
     fn record(&self, action: String) {
         self.actions.borrow_mut().push(action);
@@ -581,9 +541,27 @@ impl FakeTrace {
     }
 
     fn put_byte(&self, address: VirtualAddress, byte: u8) {
+        self.put_trap_bytes(address, &[byte]);
+    }
+
+    fn put_trap_bytes(&self, address: VirtualAddress, bytes: &[u8]) {
         let mut memory = self.memory.borrow_mut();
-        let word = memory.entry(address.get()).or_default();
-        *word = (*word & !0xff) | u64::from(byte);
+        let base = address.get() & !7;
+        let offset = usize::try_from(address.get() - base).unwrap_or(0);
+        let word = memory.entry(base).or_default();
+        let mut raw = word.to_ne_bytes();
+        if let Some(slice) = raw.get_mut(offset..offset + bytes.len()) {
+            slice.copy_from_slice(bytes);
+        }
+        *word = u64::from_ne_bytes(raw);
+    }
+
+    pub(crate) fn set_trap_pc(&self, pid: Pid, trap_address: u64) {
+        let pc = match self.personality {
+            TargetPersonality::LinuxPtrace => trap_address + 1,
+            TargetPersonality::DarwinMach => trap_address,
+        };
+        self.set_pc(pid, pc);
     }
 
     fn fail_at(&self, request: &'static str) -> Result<()> {
@@ -653,6 +631,10 @@ impl FakeTrace {
 }
 
 impl TargetRead for FakeTrace {
+    fn target(&self) -> crate::TargetDescription {
+        self.personality.target_description()
+    }
+
     fn target_thread_id(
         &self,
         _process: ProcessId,
@@ -696,15 +678,30 @@ impl TargetRead for FakeTrace {
 
     fn registers(&self, pid: Pid) -> Result<Registers> {
         self.reach(pid, "registers")?;
-        let mut registers = Registers::from_general_registers([0; GENERAL_REGISTER_COUNT]);
-        registers.set_program_counter(VirtualAddress::new(
+        let pc = VirtualAddress::new(
             self.program_counters
                 .borrow()
                 .get(&pid)
                 .copied()
                 .unwrap_or(0x5000),
-        ));
-        registers.set_stack_pointer(self.stack_pointers.borrow().get(&pid).copied().unwrap_or(0));
+        );
+        let sp = self.stack_pointers.borrow().get(&pid).copied().unwrap_or(0);
+        let mut registers = match self.personality {
+            TargetPersonality::LinuxPtrace => {
+                Registers::from_general_registers([0; GENERAL_REGISTER_COUNT])
+            }
+            TargetPersonality::DarwinMach => Registers::Aarch64(crate::arch::aarch64::Registers {
+                x: [0; 29],
+                fp: 0,
+                lr: 0,
+                sp,
+                pc: pc.get(),
+                cpsr: 0,
+                tpidrro: 0,
+            }),
+        };
+        registers.set_program_counter(pc);
+        registers.set_stack_pointer(sp);
         Ok(registers)
     }
 }
@@ -781,9 +778,10 @@ impl ControlOps for FakeTrace {
                 .insert(pid, WaitEvent::Stopped(pid, Signal::SIGTRAP));
         } else if self.queued_stops.borrow_mut().remove(&pid) {
             self.set_siginfo(pid, crate::target::events::SI_TKILL, None);
-            self.unreaped
-                .borrow_mut()
-                .insert(pid, WaitEvent::Stopped(pid, Signal::LINUX_SIGSTOP));
+            self.unreaped.borrow_mut().insert(
+                pid,
+                WaitEvent::Stopped(pid, Signal::sigstop(self.target().os)),
+            );
         }
 
         Ok(())
@@ -861,10 +859,12 @@ impl ControlOps for FakeTrace {
             )
             .into());
         }
-        let queued = match signal {
-            Signal::SIGTRAP => &self.queued_traps,
-            Signal::LINUX_SIGSTOP => &self.queued_stops,
-            _ => return Ok(false),
+        let queued = if signal == Signal::SIGTRAP {
+            &self.queued_traps
+        } else if signal == Signal::sigstop(self.target().os) {
+            &self.queued_stops
+        } else {
+            return Ok(false);
         };
         Ok(queued.borrow().contains(&pid))
     }
@@ -930,11 +930,12 @@ impl ControlOps for FakeTrace {
         }
 
         self.record(format!("install_site {address}"));
-        self.put_byte(address, BREAKPOINT_OPCODE);
+        let trap = crate::arch::SavedTrap::trap_for(self.target().architecture);
+        self.put_trap_bytes(address, trap.as_slice());
         sites.insert(
             address,
             BreakpointSite {
-                saved: crate::arch::SavedTrap::from_byte(0x90),
+                saved: self.personality.nop_trap(),
                 trap: Trap::Installed,
                 owners: BTreeSet::from([owner]),
             },
@@ -951,7 +952,7 @@ impl ControlOps for FakeTrace {
     ) -> Result<()> {
         self.reach(pid, "lift_breakpoint")?;
         self.record(format!("remove_site {address}"));
-        self.put_byte(address, 0x90);
+        self.put_trap_bytes(address, self.personality.nop_trap().as_slice());
         sites.get_mut(&address).expect("known site").trap = Trap::Lifted(lift);
         Ok(())
     }
@@ -964,7 +965,8 @@ impl ControlOps for FakeTrace {
     ) -> Result<()> {
         self.reach(pid, "reinstall_breakpoint")?;
         self.record(format!("reinstall_site {address}"));
-        self.put_byte(address, BREAKPOINT_OPCODE);
+        let trap = crate::arch::SavedTrap::trap_for(self.target().architecture);
+        self.put_trap_bytes(address, trap.as_slice());
         sites.get_mut(&address).expect("known site").trap = Trap::Installed;
         Ok(())
     }
@@ -977,7 +979,7 @@ impl ControlOps for FakeTrace {
     ) -> Result<BreakpointSite> {
         self.reach(pid, "remove_breakpoint")?;
         self.record(format!("remove_site {address}"));
-        self.put_byte(address, 0x90);
+        self.put_trap_bytes(address, self.personality.nop_trap().as_slice());
         Ok(sites.remove(&address).expect("known site"))
     }
 }
@@ -1068,7 +1070,7 @@ impl ProcessDiscovery for FakeTrace {
                 }
 
                 let tables = crate::model::seal(
-                    crate::TargetDescription::X86_64,
+                    self.target(),
                     AddressRange {
                         start: ImageAddress::new(0),
                         end: ImageAddress::new(0x1000),
@@ -1123,9 +1125,7 @@ impl RuntimeEnvOps for FakeTrace {
         pid: ProcessId,
         _library: &[u8],
     ) -> std::result::Result<Box<dyn AgentFiles>, Arc<str>> {
-        let files = LoggedFiles {
-            log: Arc::clone(&self.agent_log),
-        };
+        let files = LoggedFiles::new(Arc::clone(&self.agent_log));
         files.log(format!("create files in {}", pid.get()));
         Ok(Box::new(files))
     }
@@ -1282,8 +1282,9 @@ impl WatchHarness {
                     fault_address: None,
                 },
             );
+            let sigstop = Signal::sigstop(self.trace().target().os);
             self.controller
-                .process_wait(WaitEvent::Stopped(pid, Signal::LINUX_SIGSTOP))
+                .process_wait(WaitEvent::Stopped(pid, sigstop))
                 .expect("debugger stop");
         }
     }
@@ -1313,7 +1314,7 @@ impl WatchHarness {
     }
 
     pub(crate) fn hit_at(&mut self, pid: Pid, address: u64) -> Result<()> {
-        self.trace().set_pc(pid, address + 1);
+        self.trace().set_trap_pc(pid, address);
         self.trap(
             pid,
             crate::target::events::SI_KERNEL,
@@ -1346,7 +1347,11 @@ impl WatchHarness {
 }
 
 pub fn watch_harness(thread_count: i32) -> WatchHarness {
-    let image = virtual_step_image();
+    watch_harness_with(thread_count, TargetPersonality::LinuxPtrace)
+}
+
+pub fn watch_harness_with(thread_count: i32, personality: TargetPersonality) -> WatchHarness {
+    let image = virtual_step_image_for(personality.target_description());
     let threads = (0..thread_count)
         .map(|offset| Pid::new(u64::try_from(5000 + offset).unwrap_or(5000)))
         .collect::<Vec<_>>();
@@ -1355,12 +1360,16 @@ pub fn watch_harness(thread_count: i32) -> WatchHarness {
     let executable = crate::backend::ExecutableSource {
         display_path: Arc::new(PathBuf::from("/test/watch")),
         launch_path: Arc::new(PathBuf::from("/test/watch")),
-        data: sectionless_elf(),
+        data: personality.sectionless_executable(),
         identity: FileIdentity { inode: 0 },
         process_start_time: None,
         debug_files: crate::debug_info::DebugFileSearch::default(),
     }
     .described();
+    let trace = FakeTrace {
+        personality,
+        ..FakeTrace::default()
+    };
     let mut controller = Controller::new(
         SessionLease::detached(),
         executable,
@@ -1375,7 +1384,7 @@ pub fn watch_harness(thread_count: i32) -> WatchHarness {
             events: events.into(),
         },
         watch::Sender::new(Arc::clone(&image)),
-        FakeTrace::default(),
+        trace,
     );
     let pid = threads[0];
     let stopped = || TraceThread {

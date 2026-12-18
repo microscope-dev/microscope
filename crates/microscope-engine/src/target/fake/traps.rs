@@ -1053,7 +1053,14 @@ fn glibc_signal_trampoline_expressions_find_the_kernels_saved_registers() {
         }
     }
 
-    let libraries = std::env::var_os("GLIBC_LIBRARIES").expect("the flake names glibc");
+    let Some(libraries) = std::env::var_os("GLIBC_LIBRARIES") else {
+        assert_ne!(
+            crate::backend::HOST_OS,
+            crate::TargetOs::Linux,
+            "the flake names glibc"
+        );
+        return;
+    };
     let debug = crate::debug_info::load_module(
         &std::path::Path::new(&libraries).join("libc.so.6"),
         crate::ModuleImageId::new(1),

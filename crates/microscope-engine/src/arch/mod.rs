@@ -62,6 +62,23 @@ impl SavedTrap {
     }
 
     #[must_use]
+    pub fn is_trap(self, arch: Architecture) -> bool {
+        let trap = Self::trap_for(arch);
+        self.len == trap.len && self.as_slice() == trap.as_slice()
+    }
+
+    #[must_use]
+    pub fn is_program_trap_bytes(arch: Architecture, bytes: &[u8]) -> bool {
+        match arch {
+            Architecture::X86_64 => bytes.first().copied() == Some(x86_64::BREAKPOINT_OPCODE),
+            Architecture::Aarch64 => bytes
+                .get(..4)
+                .and_then(|s| <[u8; 4]>::try_from(s).ok())
+                .is_some_and(|b| (u32::from_le_bytes(b) & 0xffe0_001f) == 0xd420_0000),
+        }
+    }
+
+    #[must_use]
     #[expect(clippy::indexing_slicing, reason = "len is bounded to 1..=4")]
     pub fn as_slice(&self) -> &[u8] {
         let len = (self.len as usize).min(4);

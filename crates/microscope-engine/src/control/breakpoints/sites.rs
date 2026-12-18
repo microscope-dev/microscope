@@ -11,11 +11,9 @@ use crate::{
     BreakpointLocation, Error, LineNumber, ManagedLocation, Result, TrapAddress, VirtualAddress,
 };
 
-use super::super::memory::{MemoryAccessError, holding_word, patch_byte, remove_site_owner};
+use super::super::memory::{MemoryAccessError, holding_word, remove_site_owner};
 use super::super::trap::{Lift, Trap, TrapEvent};
-use super::super::{
-    BREAKPOINT_OPCODE, BreakpointOwner, Controller, Inferior, LinuxError, backend_error,
-};
+use super::super::{BreakpointOwner, Controller, Inferior, LinuxError, backend_error};
 use crate::target::traits::{ControlOps, LiveTraceOps, TargetRead, is_vanished_tracee};
 
 pub fn remove_breakpoint_owner<P: LiveTraceOps>(
@@ -149,16 +147,9 @@ fn scrub_moved_sites<P: LiveTraceOps>(
             continue;
         };
 
-        let destination = destination.get();
-        if site.saved.first_byte() != BREAKPOINT_OPCODE
-            && memory_byte(ptrace, pid, destination)? == Some(BREAKPOINT_OPCODE)
-        {
-            patch_byte(
-                VirtualAddress::new(destination),
-                site.saved.first_byte(),
-                |word| ptrace.read_word(pid, word),
-                |word, value| ptrace.write_word(pid, word, value),
-            )?;
+        let arch = ptrace.target().architecture;
+        if !site.saved.is_trap(arch) {
+            ptrace.restore_trap_bytes(pid, destination, site.saved)?;
         }
 
         lost.push(address);
@@ -187,27 +178,31 @@ pub fn reconcile_sites<P: LiveTraceOps>(
 
     let page = |address: VirtualAddress| address.get() / PAGE_BYTES;
 
+    let arch = ctrl.ptrace.target().architecture;
+    let trap = crate::arch::SavedTrap::trap_for(arch);
+    let trap_len = trap.len_usize();
     let pages = installed.chunk_by(|(one, _), (other, _)| page(*one) == page(*other));
     for (sites, first, end) in pages.filter_map(site_span) {
         let block = usize::try_from(end - first)
             .ok()
             .and_then(|size| ctrl.ptrace.read_block(pid, first, size));
         for &(address, saved) in sites {
-            let byte = match &block {
-                Some(bytes) => Some(
-                    usize::try_from(address.get() - first)
-                        .ok()
-                        .and_then(|offset| bytes.get(offset).copied())
-                        .ok_or_else(|| {
-                            Error::internal("a site lies within the block read over it")
-                        })?,
-                ),
-                None => memory_byte(&ctrl.ptrace, pid, address.get())?,
+            let current = match &block {
+                Some(bytes) => {
+                    let offset = usize::try_from(address.get() - first).ok();
+                    Some(
+                        offset
+                            .and_then(|o| bytes.get(o..o + trap_len))
+                            .and_then(crate::arch::SavedTrap::from_slice)
+                            .ok_or_else(|| {
+                                Error::internal("a site lies within the block read over it")
+                            })?,
+                    )
+                }
+                None => memory_trap_bytes(&ctrl.ptrace, pid, address.get(), trap_len)?,
             };
 
-            if byte != Some(BREAKPOINT_OPCODE)
-                && (byte.is_none() || saved.first_byte() != BREAKPOINT_OPCODE)
-            {
+            if current != Some(trap) && (current.is_none() || !saved.is_trap(arch)) {
                 lost.push(address);
             }
         }
@@ -298,6 +293,27 @@ fn site_span(sites: &[InstalledSite]) -> Option<(&[InstalledSite], u64, u64)> {
     let (first, _) = sites.first()?;
     let (last, last_saved) = sites.last()?;
     Some((sites, first.get(), last.get() + last_saved.len_u64()))
+}
+
+pub fn memory_trap_bytes(
+    ptrace: &impl TargetRead,
+    pid: Pid,
+    address: u64,
+    len: usize,
+) -> Result<Option<crate::arch::SavedTrap>> {
+    if len == 1 {
+        return Ok(memory_byte(ptrace, pid, address)?.map(crate::arch::SavedTrap::from_byte));
+    }
+    let mut out = [0_u8; 4];
+    for (idx, slot) in out.iter_mut().take(len).enumerate() {
+        let Some(byte) = memory_byte(ptrace, pid, address.wrapping_add(idx as u64))? else {
+            return Ok(None);
+        };
+        *slot = byte;
+    }
+    Ok(crate::arch::SavedTrap::from_slice(
+        out.get(..len).unwrap_or_default(),
+    ))
 }
 
 pub fn memory_byte(ptrace: &impl TargetRead, pid: Pid, address: u64) -> Result<Option<u8>> {

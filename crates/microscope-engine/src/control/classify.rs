@@ -10,9 +10,10 @@ use crate::protocol::{StopReason, WatchpointId};
 
 use super::trap::Trap;
 use super::{
-    BREAKPOINT_OPCODE, ClassifiedStop, Controller, ExpectedStop, NativeThreadState, PendingSignal,
-    RawStopRecord, SignalMetadata, TRAP_HARDWARE_BREAKPOINT, TRAP_UNKNOWN,
+    ClassifiedStop, Controller, ExpectedStop, NativeThreadState, PendingSignal, RawStopRecord,
+    SignalMetadata, TRAP_HARDWARE_BREAKPOINT, TRAP_UNKNOWN,
 };
+use crate::arch::SavedTrap;
 use crate::target::traits::LiveTraceOps;
 
 pub(super) fn classify_stop<P: LiveTraceOps>(
@@ -40,13 +41,13 @@ pub(super) fn classify_stop<P: LiveTraceOps>(
         });
     let expected_trace =
         signal == Signal::SIGTRAP && siginfo.as_ref().is_ok_and(is_single_step_trap) && stepping;
-    let code = siginfo.as_ref().ok().map(|metadata| metadata.code);
     let watch = if signal == Signal::SIGTRAP {
-        watch_status(ctrl, pid, code)
+        watch_status(ctrl, pid, siginfo.as_ref().ok())
     } else {
         WatchStatus::Absent
     };
 
+    let code = siginfo.as_ref().ok().map(|metadata| metadata.code);
     let trap = signal == Signal::SIGTRAP
         && !expected_trace
         && code == Some(crate::target::events::SI_KERNEL);
@@ -80,16 +81,35 @@ pub(super) fn classify_stop<P: LiveTraceOps>(
         stop => stop,
     }
 }
-fn watch_status<P: LiveTraceOps>(ctrl: &Controller<P>, pid: Pid, code: Option<i32>) -> WatchStatus {
+fn watch_status<P: LiveTraceOps>(
+    ctrl: &Controller<P>,
+    pid: Pid,
+    siginfo: Option<&SignalMetadata>,
+) -> WatchStatus {
     let Some(inferior) = ctrl.session.inferior() else {
         return WatchStatus::Absent;
     };
 
+    let code = siginfo.map(|metadata| metadata.code);
     let consult = code == Some(TRAP_HARDWARE_BREAKPOINT)
         || (code == Some(crate::target::events::TRAP_TRACE)
             && !inferior.traps.watch.plan.is_empty());
     if !consult {
         return WatchStatus::Absent;
+    }
+
+    if ctrl.ptrace.target().architecture == crate::Architecture::Aarch64 {
+        let Some(fault_address) = siginfo.and_then(|metadata| metadata.fault_address) else {
+            return WatchStatus::Absent;
+        };
+        let owners = inferior.traps.watch.plan.owners_for_address(fault_address);
+        return if owners.is_empty() {
+            WatchStatus::Unknown(format!(
+                "hardware watchpoint fault at {fault_address:#x} matches no armed watchpoint"
+            ))
+        } else {
+            WatchStatus::Hits(owners)
+        };
     }
 
     let status = match ctrl
@@ -138,14 +158,13 @@ fn normalize_breakpoint_pc<P: LiveTraceOps>(
     Some(address)
 }
 fn rewind_removed_trap<P: LiveTraceOps>(ctrl: &Controller<P>, pid: Pid) -> bool {
+    let arch = ctrl.ptrace.target().architecture;
     let rewind = || {
         let inferior = ctrl.session.inferior()?;
         let mut registers = ctrl.ptrace.registers(pid).ok()?;
         let address = registers.breakpoint_address()?;
         let original = *inferior.traps.former_sites.get(&address)?;
-        if original.first_byte() == BREAKPOINT_OPCODE
-            || inferior.traps.breakpoints.contains_key(&address)
-        {
+        if original.is_trap(arch) || inferior.traps.breakpoints.contains_key(&address) {
             return None;
         }
 
@@ -156,22 +175,25 @@ fn rewind_removed_trap<P: LiveTraceOps>(ctrl: &Controller<P>, pid: Pid) -> bool 
     rewind().is_some()
 }
 fn program_trap<P: LiveTraceOps>(ctrl: &Controller<P>, pid: Pid) -> Option<VirtualAddress> {
+    let arch = ctrl.ptrace.target().architecture;
     let address = ctrl.ptrace.registers(pid).ok()?.breakpoint_address()?;
     let ours = ctrl
         .session
         .inferior()
         .and_then(|inferior| inferior.traps.breakpoints.get(&address))
-        .is_some_and(|site| {
-            site.trap == Trap::Installed && site.saved.first_byte() != BREAKPOINT_OPCODE
-        });
+        .is_some_and(|site| site.trap == Trap::Installed && !site.saved.is_trap(arch));
     if ours {
         return None;
     }
 
-    let byte = super::breakpoints::memory_byte(&ctrl.ptrace, pid, address.get()).ok()??;
-    (byte == BREAKPOINT_OPCODE).then_some(address)
+    let expected_len = SavedTrap::trap_for(arch).len_usize();
+    let bytes =
+        super::breakpoints::memory_trap_bytes(&ctrl.ptrace, pid, address.get(), expected_len)
+            .ok()??;
+    SavedTrap::is_program_trap_bytes(arch, bytes.as_slice()).then_some(address)
 }
 fn rewind_carried_trap<P: LiveTraceOps>(ctrl: &Controller<P>, pid: Pid) -> bool {
+    let arch = ctrl.ptrace.target().architecture;
     let rewind = || {
         let inferior = ctrl.session.inferior()?;
         let mut registers = ctrl.ptrace.registers(pid).ok()?;
@@ -182,9 +204,11 @@ fn rewind_carried_trap<P: LiveTraceOps>(ctrl: &Controller<P>, pid: Pid) -> bool 
                 return false;
             };
 
-            inferior.traps.breakpoints.get(&source).is_some_and(|site| {
-                site.trap == Trap::Installed && site.saved.first_byte() != BREAKPOINT_OPCODE
-            })
+            inferior
+                .traps
+                .breakpoints
+                .get(&source)
+                .is_some_and(|site| site.trap == Trap::Installed && !site.saved.is_trap(arch))
         });
         if !carried {
             return None;

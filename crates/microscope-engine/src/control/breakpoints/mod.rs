@@ -20,7 +20,7 @@ use sites::resolve_in_image;
 pub use sites::{
     MovedCode, cleanup_plan_breakpoints, forget_removed_site, install_additional_plan_breakpoints,
     install_logical_breakpoint, install_plan_breakpoint, lift_all_traps, managed_locations,
-    memory_byte, reconcile_sites, reinstall_all_traps, remove_breakpoint_owner,
+    memory_trap_bytes, reconcile_sites, reinstall_all_traps, remove_breakpoint_owner,
     remove_breakpoint_owner_from, remove_logical_breakpoint, restore_active_breakpoints,
     runtime_breakpoint_address, trap_addresses,
 };

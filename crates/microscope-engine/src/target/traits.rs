@@ -284,6 +284,41 @@ pub trait ControlOps: TargetRead {
             |word, value| self.write_word(thread, word, value),
         )
     }
+
+    /// Restores `original` instruction bytes at `address` if memory currently holds
+    /// this target's software breakpoint trap (used during fork scrubbing, code-copy
+    /// cleanup, and panic release).
+    fn restore_trap_bytes(
+        &self,
+        thread: ThreadId,
+        address: VirtualAddress,
+        original: crate::arch::SavedTrap,
+    ) -> Result<()> {
+        let trap = crate::arch::SavedTrap::trap_for(self.target().architecture);
+        let len = usize::from(trap.len);
+        let base = address.get() & !7;
+        let offset = usize::try_from(address.get() - base).unwrap_or(0);
+        if offset + len > 8 {
+            return Ok(());
+        }
+        let word = match self.read_memory_word(thread, base) {
+            Ok(word) => word,
+            Err(MemoryAccessError::Inaccessible) => return Ok(()),
+            Err(MemoryAccessError::Fatal(error)) => return Err(error),
+            Err(MemoryAccessError::Partial { .. }) => {
+                return Err(backend_error(LinuxError::System(TargetErrno::EIO)));
+            }
+        };
+        let mut bytes = word.to_ne_bytes();
+        let Some(slice) = bytes.get_mut(offset..offset + len) else {
+            return Ok(());
+        };
+        if slice != trap.as_slice() {
+            return Ok(());
+        }
+        slice.copy_from_slice(original.as_slice());
+        self.write_word(thread, base, u64::from_ne_bytes(bytes))
+    }
 }
 
 /// Process spawning, thread/mapping discovery, and debuginfo module loading.
