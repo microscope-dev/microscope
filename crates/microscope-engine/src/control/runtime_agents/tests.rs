@@ -1,5 +1,6 @@
 use super::*;
 use crate::ExitStatus;
+use crate::runtime_model::TargetProcessId;
 use crate::target::fake::{ScriptedRuntime, WatchHarness, watch_harness};
 use std::sync::Mutex;
 

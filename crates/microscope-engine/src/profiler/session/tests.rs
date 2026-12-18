@@ -458,7 +458,7 @@ fn macos_record_options_resolution_matches_platform_contract() {
         .expect("default macOS options resolve cleanly");
     assert_eq!(default_opts.source, SampleSource::Clock { rate: 999 });
     assert_eq!(default_opts.syscalls.level, SyscallLevel::Off);
-    assert!(matches!(default_opts.walk, Walk::Unable(_)));
+    assert_eq!(default_opts.walk, Walk::IfAble);
     assert!(
         notes
             .iter()

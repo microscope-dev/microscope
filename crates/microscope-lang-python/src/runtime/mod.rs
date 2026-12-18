@@ -12,6 +12,7 @@ mod expressions;
 mod frames;
 mod gil;
 mod hook;
+mod hook_macho;
 mod injection;
 mod instances;
 mod library;
@@ -129,6 +130,7 @@ pub fn detect(
         .map_err(|reason| format!("the Python frames cannot be read: {reason}").into());
 
     Some(Ok(Arc::new(PythonRuntime {
+        target: image.target(),
         version: runtime.version,
         reading,
         free_threaded,
@@ -220,6 +222,7 @@ fn types(
 
 #[derive(Debug)]
 struct PythonRuntime {
+    target: microscope_core::TargetDescription,
     version: PyVersion,
 
     reading: Result<Reading, Arc<str>>,

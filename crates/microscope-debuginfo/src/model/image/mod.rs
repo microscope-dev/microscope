@@ -82,6 +82,10 @@ pub enum ThreadLocal {
     Slot(ImageAddress),
 
     Dynamic(u64),
+
+    /// Mach-O `__DATA,__thread_vars` (`S_THREAD_LOCAL_VARIABLES`) 24-byte
+    /// `tlv_descriptor` address (`{ thunk, key, offset }`).
+    MachOTlv(ImageAddress),
 }
 
 struct TypeNames<'a>(&'a crate::image::types::TypeTable);

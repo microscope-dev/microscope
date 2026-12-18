@@ -437,6 +437,11 @@ impl Events {
     }
 
     #[must_use]
+    pub(super) fn shared(&self) -> Arc<SamplerShared> {
+        Arc::clone(&self.shared)
+    }
+
+    #[must_use]
     pub fn event_ids(&self) -> &[(u64, u32)] {
         &self.event_ids
     }

@@ -177,19 +177,8 @@ impl RecordOptions {
             notes.push(note);
         }
 
-        match self.walk {
-            Walk::IfAble => {
-                self.walk =
-                    Walk::Unable("BPF interpreter stack walking requires Linux eBPF".into());
-            }
-            Walk::Always => {
-                return Err(RecordError::Unsupported(
-                    "BPF interpreter stack walking is not supported on macOS: requires Linux eBPF"
-                        .to_owned(),
-                ));
-            }
-            Walk::Never | Walk::Unable(_) => {}
-        }
+        // macOS supports userspace interpreter stack walking (Python, and later
+        // V8/Go) directly inside `SamplerSession` without Linux eBPF.
 
         match self.source {
             SampleSource::Event {

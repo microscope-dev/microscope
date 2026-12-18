@@ -303,7 +303,7 @@ impl World {
 
         for (index, tasks) in (0..).zip(shards) {
             let shard = array + index * shard_size;
-            self.memory.write(shard + lock.offset, 0, lock.size);
+            self.memory.write(shard + lock.offset(), 0, lock.size());
             let cells = tasks
                 .iter()
                 .map(|&(id, state)| self.cell(vtable, id, state, list))
@@ -375,7 +375,7 @@ impl World {
         let first = room - 1;
 
         self.memory
-            .write(inner + guarded.lock.offset, 0, guarded.lock.size);
+            .write(inner + guarded.lock.offset(), 0, guarded.lock.size());
         self.memory.word(deque + head, first);
         self.memory
             .word(deque + len, u64::try_from(queued.len()).expect("a few"));
@@ -764,20 +764,17 @@ fn tokio_1_54s_blocking_queues_are_found_within_their_variant() {
     )
     .expect("the fixture's pool mutex");
     let (lock_in_mutex, queue_in_mutex) =
-        (one.lock.offset - shared.offset, one.queue - shared.offset);
+        (one.lock.offset() - shared.offset, one.queue - shared.offset);
     let mutex_size = super::records::size(module().as_ref(), shared.ty).expect("a size");
 
     assert_eq!(at, INNER_IMPL_AT);
     let locked_mutex = INNER_IMPL_AT + VARIANT_AT + MUTEX_AT;
-    assert_eq!(locked.lock.offset, locked_mutex + lock_in_mutex);
+    assert_eq!(locked.lock.offset(), locked_mutex + lock_in_mutex);
     assert_eq!(locked.queue, locked_mutex + queue_in_mutex);
-    assert_eq!(
-        (locked.lock.size, locked.lock.held),
-        (one.lock.size, one.lock.held)
-    );
+    assert_eq!(locked.lock.size(), one.lock.size());
 
     let first_shard = INNER_IMPL_AT + VARIANT_AT + SHARDS_AT;
-    assert_eq!(sharded.lock.offset, first_shard + lock_in_mutex);
+    assert_eq!(sharded.lock.offset(), first_shard + lock_in_mutex);
     assert_eq!(sharded.queue, first_shard + queue_in_mutex);
     assert_eq!(stride, mutex_size);
 }
@@ -796,7 +793,7 @@ fn a_sharded_pool_reports_its_held_shard_and_unknown_tags() {
     let last = shard(SHARDS - 1);
     world
         .memory
-        .write(inner + last.lock.offset, 1, last.lock.size);
+        .write(inner + last.lock.offset(), 1, last.lock.size());
     let (all, gaps) = world.tasks(64, true);
     let numbers = all.iter().map(|task| task.number).collect::<Vec<_>>();
     assert_eq!(numbers, [1, 20, 21, 22]);
@@ -852,7 +849,7 @@ fn a_queue_read_mid_push_is_the_change_its_lock_reports() {
         world.memory.word(deque + len, 3);
         world
             .memory
-            .write(inner + lock.offset, u64::from(held), lock.size);
+            .write(inner + lock.offset(), u64::from(held), lock.size());
 
         let (listed, gaps) = world.tasks(64, true);
         let numbers = listed.iter().map(|task| task.number).collect::<Vec<_>>();
@@ -1047,13 +1044,13 @@ fn locks_are_held_as_their_mutex_says() {
     };
 
     for lock in locks(&module()) {
-        assert_eq!((lock.size, lock.held), (4, u64::from(u32::MAX)), "{lock:?}");
+        assert_eq!(lock.size(), 4, "{lock:?}");
         assert!(lock.is_held(1) && lock.is_held(2), "{lock:?}");
         assert!(!lock.is_held(0), "{lock:?}");
     }
 
     for lock in locks(&parking_lot) {
-        assert_eq!((lock.size, lock.held), (1, 1), "{lock:?}");
+        assert_eq!(lock.size(), 1, "{lock:?}");
         assert!(lock.is_held(0b01) && lock.is_held(0b11), "{lock:?}");
         assert!(!lock.is_held(0b00) && !lock.is_held(0b10), "{lock:?}");
     }
@@ -1270,11 +1267,11 @@ fn pages_list_every_task_once(
             }
             Damage::HeldLock => world
                 .memory
-                .write(shard_at(shard) + lock.offset, 1, lock.size),
+                .write(shard_at(shard) + lock.offset(), 1, lock.size()),
             Damage::HeldLockBrokenBack => {
                 world
                     .memory
-                    .write(shard_at(shard) + lock.offset, 1, lock.size);
+                    .write(shard_at(shard) + lock.offset(), 1, lock.size());
                 world.memory.word(header + TRAILER + prev, header + 1);
                 cut = Some((shard, node));
             }

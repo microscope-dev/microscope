@@ -122,6 +122,32 @@ pub trait TargetRead {
             .collect()
     }
 
+    /// Returns the target-namespace process ID (`os.getpid()` inside the target).
+    ///
+    /// On Linux this reads the main thread's PID-namespace TID via
+    /// `target_thread_ids` (since thread-group leader TID == PID). On macOS,
+    /// where `main_thread` is a 64-bit Mach thread ID distinct from the BSD PID
+    /// and there are no PID namespaces, the macOS backend overrides this to
+    /// return `process.get()` directly.
+    fn target_process_id(
+        &self,
+        process: ProcessId,
+        main_thread: ThreadId,
+    ) -> std::result::Result<crate::runtime_model::TargetProcessId, &'static str> {
+        let mut identities = self
+            .target_thread_ids(process, &[main_thread])
+            .into_iter()
+            .filter(|(host, _)| *host == main_thread);
+        let (_, target) = identities
+            .next()
+            .ok_or("the target process's PID namespace identity is unproven")?;
+        if identities.next().is_some() {
+            return Err("the target process's PID namespace identity is ambiguous");
+        }
+        crate::runtime_model::TargetProcessId::new(target.get())
+            .ok_or("the target process id is invalid")
+    }
+
     fn read_word(&self, thread: ThreadId, address: u64) -> Result<u64>;
 
     fn read_memory_word(

@@ -688,6 +688,10 @@ pub fn load_symbols_for_pcs<'data, R: object::ReadRef<'data>>(
 pub fn load_thread_locals<'data, R: object::ReadRef<'data>>(
     object: &object::File<'data, R>,
 ) -> BTreeMap<Arc<str>, Result<ThreadLocal, Arc<str>>> {
+    if matches!(object, object::File::MachO64(_)) {
+        return crate::debug_info::macho::load_thread_locals(object);
+    }
+
     let object::File::Elf64(elf) = object else {
         return BTreeMap::new();
     };

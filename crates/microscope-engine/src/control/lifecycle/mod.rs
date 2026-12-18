@@ -506,6 +506,16 @@ pub(super) fn handle_initial_stop<P: LiveTraceOps>(
         .inferior()
         .is_none_or(|inferior| inferior.origin.owned());
     ctrl.ptrace.set_options(pid, owned)?;
+    // The thread is now stopped at its initial launch trap; mark it settled
+    // before `load_main_image` -> `refresh_libraries` so pre-loaded runtimes
+    // (e.g. macOS `libpython*.dylib` already mapped by dyld) can arm their
+    // entry hooks without `write_for_runtime` seeing `Starting`.
+    if let Some(inferior) = ctrl.session.inferior_mut()
+        && let Ok(thread) = inferior.thread_mut(pid)
+    {
+        thread.state = NativeThreadState::Stopped;
+        thread.expected = ExpectedStop::None;
+    }
     super::run_control::refresh_thread_names(ctrl);
     let tgid = ctrl.session.inferior().ok_or(Error::NotRunning)?.tgid;
     let load_bias = executable_load_bias(ctrl, tgid)?;

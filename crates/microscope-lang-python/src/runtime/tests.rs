@@ -976,6 +976,7 @@ fn a_stops_threads_are_in_the_order_of_their_ids_not_their_native_ids() {
     ]);
 
     let model = super::PythonRuntime {
+        target: microscope_core::TargetDescription::X86_64,
         free_threaded: false,
         entries: Vec::new(),
         evaluation: Vec::new(),
@@ -1051,6 +1052,7 @@ fn a_thread_whose_frames_change_while_read_is_read_again() {
             process.memory.popping = Some((at, torn.clone(), std::cell::Cell::new(popping)));
 
             let model = super::PythonRuntime {
+                target: microscope_core::TargetDescription::X86_64,
                 free_threaded: false,
                 entries: Vec::new(),
                 evaluation: Vec::new(),
@@ -1107,6 +1109,7 @@ fn an_unreadable_runtime_finds_its_loop_and_says_why_its_frames_are_missing() {
     let reason: Arc<str> =
         "the Python frames cannot be read: CPython 3.16.0 is not supported".into();
     let model = super::PythonRuntime {
+        target: microscope_core::TargetDescription::X86_64,
         free_threaded: false,
         entries: Vec::new(),
         evaluation: Vec::new(),
@@ -1230,6 +1233,7 @@ fn agent_reports_are_read_from_the_calling_threads_registers() {
     use microscope_debuginfo::unwind::{ARGUMENTS, RegisterFile};
     use microscope_runtimes::runtime_model::{HookEvent, HookPlace, RuntimeAgent as _};
     let model = super::PythonRuntime {
+        target: microscope_core::TargetDescription::X86_64,
         free_threaded: false,
         entries: Vec::new(),
         evaluation: Vec::new(),
@@ -1358,6 +1362,7 @@ fn unreadable_runtime_reports_breakpoint_problem_and_refuses_arming() {
     let reason: Arc<str> =
         "the Python frames cannot be read: CPython 3.16.0 is not supported".into();
     let model = super::PythonRuntime {
+        target: microscope_core::TargetDescription::X86_64,
         free_threaded: false,
         entries: Vec::new(),
         evaluation: Vec::new(),
@@ -1386,6 +1391,7 @@ fn unreadable_runtime_reports_breakpoint_problem_and_refuses_arming() {
 
     let process = Process::new(layout());
     let bootstrapped_unreadable = super::PythonRuntime {
+        target: microscope_core::TargetDescription::X86_64,
         version: crate::layout::PyVersion(0x030c_00b3),
         reading: Err(Arc::clone(&reason)),
         ..model

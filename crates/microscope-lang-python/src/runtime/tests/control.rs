@@ -269,6 +269,7 @@ fn partial_unresumed_publication_is_retired_but_foreign_and_incomplete_state_is_
 fn a_python_function_breakpoint_needs_a_name() {
     use microscope_runtimes::runtime_model::InterpretedRuntime as _;
     let model = super::super::PythonRuntime {
+        target: microscope_core::TargetDescription::X86_64,
         version: crate::layout::PyVersion(0x030e_00f0),
         reading: Err("not needed to resolve".into()),
         free_threaded: false,
@@ -300,6 +301,7 @@ fn a_python_function_breakpoint_needs_a_name() {
 fn a_python_line_breakpoint_path_ignores_its_dot_components() {
     use microscope_runtimes::runtime_model::InterpretedRuntime as _;
     let model = super::super::PythonRuntime {
+        target: microscope_core::TargetDescription::X86_64,
         version: crate::layout::PyVersion(0x030e_00f0),
         reading: Err("not needed to resolve".into()),
         free_threaded: false,

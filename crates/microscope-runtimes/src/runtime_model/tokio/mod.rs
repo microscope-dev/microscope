@@ -22,7 +22,7 @@ use super::{
 
 use microscope_core::{ImageAddress, TaskState, ThreadId, TypeReference, VirtualAddress};
 use microscope_debuginfo::ThreadLocal;
-use microscope_debuginfo::unwind::{ARGUMENTS, RegisterFile};
+use microscope_debuginfo::unwind::{RegisterFile, arguments};
 
 pub(super) const TASK_NOUN: (&str, &str) = ("task", "tasks");
 
@@ -686,8 +686,11 @@ impl super::TaskRuntime for TokioRuntime {
             .iter()
             .find(|(entry, _)| *entry == starter)
             .ok_or("tokio starts no task there")?;
+        let [_, second, ..] = *arguments(self.image.target().architecture) else {
+            return Err("the architecture has fewer than two argument registers".into());
+        };
         let header = registers
-            .get(ARGUMENTS[1])
+            .get(second)
             .map(VirtualAddress::new)
             .ok_or("the task being started is unavailable")?;
         self.started(stop, header, schedules)
@@ -808,8 +811,10 @@ impl super::AsyncFutureRuntime for TokioRuntime {
         entry: VirtualAddress,
         registers: &RegisterFile,
     ) -> bool {
-        let (Some(header), Some(argument)) = (task.task.locator, registers.get(ARGUMENTS[0]))
-        else {
+        let [first, ..] = *arguments(self.image.target().architecture) else {
+            return false;
+        };
+        let (Some(header), Some(argument)) = (task.task.locator, registers.get(first)) else {
             return false;
         };
 

@@ -291,7 +291,10 @@ pub fn go_role(name: &str, facts: Option<GoFunctionFacts>, generated: bool) -> C
     }
 
     let signal_handler = matches!(name, "runtime.sigtramp" | "runtime.cgoSigtramp");
-    if facts.is_some_and(|facts| facts.top_frame) && !signal_handler {
+    if (facts.is_some_and(|facts| facts.top_frame)
+        || matches!(name, "runtime.mstart_stub" | "runtime.mstart_stub.abi0"))
+        && !signal_handler
+    {
         return CodeRole::Outermost;
     }
 

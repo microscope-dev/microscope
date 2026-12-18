@@ -157,6 +157,7 @@ fn awaits(process: &Process, types: Types, task: u64) -> Awaits {
 
 fn model(process: &Process, types: &Types, runtime: u64) -> super::super::PythonRuntime {
     super::super::PythonRuntime {
+        target: microscope_core::TargetDescription::X86_64,
         free_threaded: false,
         entries: Vec::new(),
         evaluation: Vec::new(),

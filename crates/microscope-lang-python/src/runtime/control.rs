@@ -335,7 +335,7 @@ impl PythonRuntime {
 
 impl RuntimeAgent for PythonRuntime {
     fn library(&self) -> Vec<u8> {
-        hook::library()
+        hook::library_for(self.target)
     }
 
     fn control_symbol(&self) -> &'static str {
@@ -484,7 +484,10 @@ impl RuntimeAgent for PythonRuntime {
         if hook != microscope_runtimes::runtime_model::HookPlace::Companion(hook::SYMBOL) {
             return Err("not Python's agent hook".into());
         }
-        let [first, second, third, ..] = microscope_debuginfo::unwind::ARGUMENTS;
+        let args = microscope_debuginfo::unwind::arguments(self.target.architecture);
+        let [first, second, third, ..] = *args else {
+            return Err("architecture has fewer than three C-ABI argument registers".into());
+        };
         let argument = |register| {
             registers.get(register).ok_or_else(|| -> Arc<str> {
                 format!("Python agent hook argument register {register} is unavailable").into()

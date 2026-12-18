@@ -236,21 +236,83 @@ pub struct Owned {
     pub head: u64,
 }
 
+/// Offset of the owning thread-id word inside Darwin's 64-byte `pthread_mutex_t`
+/// (`_pthread_mutex_s` `mtx_tid`: `0` when unlocked or freshly initialized,
+/// non-zero owner thread identifier while locked).
+const DARWIN_PTHREAD_MUTEX_OWNER_OFFSET: u64 = 24;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Lock {
-    pub offset: u64,
-    pub size: usize,
-    pub held: u64,
+pub enum Lock {
+    Inline {
+        offset: u64,
+        size: usize,
+        held: u64,
+    },
+    /// Darwin `std::sys::sync::mutex::pthread::Mutex` (`OnceBox<pthread_mutex_t>`):
+    /// pointer at `offset` is null until first lock, and points to a 64-byte
+    /// `pthread_mutex_t` thereafter.
+    PthreadOnceBox {
+        offset: u64,
+    },
 }
 
 impl Lock {
+    pub const fn offset(self) -> u64 {
+        match self {
+            Self::Inline { offset, .. } | Self::PthreadOnceBox { offset } => offset,
+        }
+    }
+
+    #[cfg(test)]
+    pub const fn size(self) -> usize {
+        match self {
+            Self::Inline { size, .. } => size,
+            Self::PthreadOnceBox { .. } => 8,
+        }
+    }
+
+    #[cfg(test)]
     pub const fn is_held(self, state: u64) -> bool {
-        state & self.held != 0
+        match self {
+            Self::Inline { held, .. } => state & held != 0,
+            Self::PthreadOnceBox { .. } => state != 0,
+        }
+    }
+
+    pub fn shifted(self, by: u64) -> Result<Self, Missing> {
+        let offset = records::within(by, self.offset())?;
+        Ok(match self {
+            Self::Inline { size, held, .. } => Self::Inline { offset, size, held },
+            Self::PthreadOnceBox { .. } => Self::PthreadOnceBox { offset },
+        })
+    }
+
+    pub fn read_is_held(
+        self,
+        stop: &dyn super::super::RuntimeStop,
+        base: microscope_core::VirtualAddress,
+    ) -> Option<bool> {
+        match self {
+            Self::Inline { offset, size, held } => {
+                let state = records::read(stop, base.wrapping_add(offset), size)?;
+                Some(state & held != 0)
+            }
+            Self::PthreadOnceBox { offset } => {
+                let ptr = records::pointer(stop, base.wrapping_add(offset))?;
+                if ptr == records::NULL {
+                    return Some(false);
+                }
+                let owner =
+                    records::word(stop, ptr.wrapping_add(DARWIN_PTHREAD_MUTEX_OWNER_OFFSET))?;
+                Some(owner != 0)
+            }
+        }
     }
 }
 
-/// Resolves Tokio's mutex wrapper, supporting both `parking_lot` (`__1`,
-/// 1-byte lock state) and `std::sync::Mutex` (`__0`, 4-byte futex word).
+/// Resolves Tokio's mutex wrapper, supporting `parking_lot` (`__1`, 1-byte lock
+/// state), Linux `std::sync::Mutex` (`__0`, 4-byte futex word), and Darwin
+/// `std::sync::Mutex` (`__0`, 8-byte `OnceBox<pthread_mutex_t>`).
 fn mutex(
     image: &dyn RuntimeImage,
     ty: TypeReference,
@@ -265,24 +327,35 @@ fn mutex(
         (&["__0", "inner"], &["__0", "data", "value"])
     };
 
-    let (size, held, kind) = if parking_lot {
-        (1, 0b1, "byte")
-    } else {
-        (4, u64::from(u32::MAX), "futex word")
-    };
-
     let lock = records::field(image, mutex.ty, state)?;
-    if records::size(image, lock.ty)? != size as u64 {
-        return Err(format!("{what}'s lock is not a {kind}").into());
-    }
+    let lock_size = records::size(image, lock.ty)?;
+    let lock_offset = records::within(mutex.offset, lock.offset)?;
+    let resolved_lock = if parking_lot {
+        if lock_size != 1 {
+            return Err(format!("{what}'s lock is not a byte").into());
+        }
+        Lock::Inline {
+            offset: lock_offset,
+            size: 1,
+            held: 0b1,
+        }
+    } else if lock_size == 4 {
+        Lock::Inline {
+            offset: lock_offset,
+            size: 4,
+            held: u64::from(u32::MAX),
+        }
+    } else if lock_size == 8 && records::field(image, lock.ty, &["pal"]).is_ok() {
+        Lock::PthreadOnceBox {
+            offset: lock_offset,
+        }
+    } else {
+        return Err(format!("{what}'s lock is not a futex word or pthread OnceBox").into());
+    };
 
     let data = records::field(image, mutex.ty, data)?;
     Ok((
-        Lock {
-            offset: records::within(mutex.offset, lock.offset)?,
-            size,
-            held,
-        },
+        resolved_lock,
         Field {
             offset: records::within(mutex.offset, data.offset)?,
             ty: data.ty,
@@ -457,10 +530,7 @@ pub struct Guarded {
 impl Guarded {
     pub(super) fn shifted(self, by: u64) -> Result<Self, Missing> {
         Ok(Self {
-            lock: Lock {
-                offset: records::within(by, self.lock.offset)?,
-                ..self.lock
-            },
+            lock: self.lock.shifted(by)?,
             queue: records::within(by, self.queue)?,
         })
     }

@@ -60,6 +60,13 @@ const _: () = assert!(
     "the string table ends before the hash table"
 );
 
+pub fn library_for(target: microscope_core::TargetDescription) -> Vec<u8> {
+    match target.os {
+        microscope_core::TargetOs::Macos => super::hook_macho::library(),
+        microscope_core::TargetOs::Linux => library(),
+    }
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one fixed ELF layout keeps offsets auditable together"

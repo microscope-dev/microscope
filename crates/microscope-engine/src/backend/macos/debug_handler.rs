@@ -115,7 +115,13 @@ pub(super) struct ProcessState {
     pub(super) stopped: BTreeSet<ThreadId>,
     /// Newly discovered Darwin threads whose synthetic birth `SIGSTOP` is in
     /// flight to `Controller`; resuming them must not touch `stopped`/`suspend`.
+    /// Newly discovered Darwin threads whose synthetic `EVENT_CLONE` + `SIGSTOP`
+    /// resume ack should not drop `SuspendToken`.
     pub(super) starting_threads: BTreeSet<ThreadId>,
+    /// Synthetic `EVENT_CLONE` acks queued on `anchor` (`main_tid`) so
+    /// `Controller`'s `continue_execution(anchor)` after each synthetic clone
+    /// event does not prematurely reply to `anchor`'s real held exception.
+    pub(super) pending_clone_acks: BTreeMap<ThreadId, usize>,
     /// Last `SignalMetadata` delivered to `Controller` for each thread.
     pub(super) siginfo: BTreeMap<ThreadId, SignalMetadata>,
     /// Queued `event_message` values (e.g. `EVENT_CLONE` new thread IDs).
@@ -212,6 +218,16 @@ impl ProcessState {
 
     pub(super) fn maybe_resume_target(&mut self, resumed_tid: ThreadId, single_step: bool) {
         if !single_step && self.starting_threads.remove(&resumed_tid) {
+            return;
+        }
+        if !single_step
+            && let Some(count) = self.pending_clone_acks.get_mut(&resumed_tid)
+            && *count > 0
+        {
+            *count -= 1;
+            if *count == 0 {
+                self.pending_clone_acks.remove(&resumed_tid);
+            }
             return;
         }
         self.stopped.remove(&resumed_tid);
@@ -413,6 +429,7 @@ impl ExceptionHandler for DebugExceptionHandler {
             for new_tid in added {
                 if st.initial_stop_seen {
                     st.starting_threads.insert(new_tid);
+                    *st.pending_clone_acks.entry(anchor).or_insert(0) += 1;
                     st.event_messages
                         .entry(anchor)
                         .or_default()

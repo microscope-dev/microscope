@@ -1,0 +1,465 @@
+//! Live macOS arm64 end-to-end tests for Phase 7 language runtimes:
+//! - Rust panic hook (`X0`/`X1`) and Tokio async task inspection (`ThreadLocal::MachOTlv`
+//!   + Darwin `Lock::PthreadOnceBox`) in live debugging.
+//! - Go 1.27 goroutines (`runtime.tls_g` `ThreadLocal::Slot`, `GoArchRegs`,
+//!   `SIGURG=16`/`SIGBUS=10`, `runtime.mstart_stub` Outermost, panic hook, and
+//!   profiler goroutine snapshots).
+//! - Python 3.14 (`__DATA,PyRuntime`, `macos-arm64-3.14`, ad-hoc signed arm64
+//!   `hook.dylib` breakpoints, live frames, and profiler Python stack walking).
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use crate::profiler::{RecordOptions, SampleSource, StackView, Stopping, record};
+use crate::{BreakpointSpec, Debugger, LaunchOptions, LineNumber, StopReason};
+
+static SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let id = SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "microscope-runtime-test-{}-{tag}-{id}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir).expect("create temp dir");
+    fs::canonicalize(&dir).unwrap_or(dir)
+}
+
+fn tokio_fixture_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/rust/tokio")
+}
+
+fn build_tokio_fixtures() -> (PathBuf, PathBuf) {
+    let manifest_dir = tokio_fixture_dir();
+    let target_dir = std::env::temp_dir().join("microscope-macos-tokio-fixture-target");
+    let status = Command::new("cargo")
+        .current_dir(&manifest_dir)
+        .args([
+            "build",
+            "--offline",
+            "-p",
+            "workers",
+            "-p",
+            "panics",
+            "--target-dir",
+        ])
+        .arg(&target_dir)
+        .status()
+        .or_else(|_| {
+            Command::new("cargo")
+                .current_dir(&manifest_dir)
+                .args(["build", "-p", "workers", "-p", "panics", "--target-dir"])
+                .arg(&target_dir)
+                .status()
+        })
+        .expect("build tokio fixtures");
+    let status = if status.success() {
+        status
+    } else {
+        Command::new("cargo")
+            .current_dir(&manifest_dir)
+            .args(["build", "-p", "workers", "-p", "panics", "--target-dir"])
+            .arg(&target_dir)
+            .status()
+            .expect("build tokio fixtures online")
+    };
+    assert!(status.success(), "cargo build tokio fixtures failed");
+    (
+        target_dir.join("debug/workers"),
+        target_dir.join("debug/panics"),
+    )
+}
+
+/// 1) Live Tokio runtime + Rust panic hook on macOS arm64: builds the real
+///    `tests/fixtures/rust/tokio/{workers,panics}` binaries with full DWARF to
+///    verify `ThreadLocal::MachOTlv`, Darwin `Lock::PthreadOnceBox`, live async
+///    task inspection, and Rust panic argument decoding (`X0`/`X1`).
+#[tokio::test]
+async fn live_macos_tokio_debugger_and_rust_panic() {
+    let (workers_bin, panics_bin) = build_tokio_fixtures();
+
+    // 1a) Live Tokio async task inspection via `ThreadLocal::MachOTlv` +
+    //     Darwin `Lock::PthreadOnceBox`.
+    {
+        let debugger = Debugger::new(&workers_bin).expect("create debugger for tokio workers");
+        let handle = debugger.handle();
+
+        handle
+            .add_breakpoint(BreakpointSpec::Function("truth_reached".into()))
+            .await
+            .expect("set truth_reached breakpoint");
+
+        let reason = handle.run().await.expect("launch tokio workers");
+        assert!(
+            matches!(reason, StopReason::Breakpoint { .. }),
+            "expected breakpoint at truth_reached, got {reason:?}"
+        );
+
+        let page = handle
+            .tasks(None, 64)
+            .await
+            .expect("read live Tokio tasks on macOS arm64");
+        eprintln!(
+            "macOS Tokio live tasks: count={} gaps={:?} first={:?}",
+            page.tasks.len(),
+            page.gaps,
+            page.tasks.first()
+        );
+        assert!(
+            page.tasks.len() >= 8,
+            "expected >= 8 live Tokio tasks on macOS arm64, got {} (gaps={:?})",
+            page.tasks.len(),
+            page.gaps
+        );
+
+        let _ = handle.kill().await;
+    }
+
+    // 1b) Live Rust panic exception hook on arm64 (`X0`/`X1`).
+    {
+        let debugger = Debugger::new(&panics_bin).expect("create Rust panic debugger");
+        let handle = debugger.handle();
+
+        let reason = handle
+            .run_with(LaunchOptions {
+                arguments: vec!["main".into()],
+                ..LaunchOptions::default()
+            })
+            .await
+            .expect("launch Rust panic fixture");
+        eprintln!("macOS Rust panic stop: {reason:?}");
+        assert!(
+            matches!(
+                &reason,
+                StopReason::LanguageException(exc)
+                    if exc.message.contains("in main")
+                        || exc.value.as_deref().is_some_and(|v| v.contains("in main"))
+            ),
+            "expected Rust panic LanguageException, got {reason:?}"
+        );
+
+        let _ = handle.kill().await;
+    }
+}
+
+/// 2) Live Go 1.27.1 darwin/arm64 debugger + goroutine inspection + panic hook +
+///    profiler goroutine snapshots.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end Go debugger, goroutine, panic, and profiler integration test"
+)]
+async fn live_macos_go_debugger_goroutines_panic_and_profiler() {
+    let dir = temp_dir("go");
+    let src = dir.join("main.go");
+    let bin = dir.join("go_fixture");
+    fs::write(dir.join("go.mod"), "module gofixture\n\ngo 1.24\n").expect("write go.mod");
+    fs::write(
+        &src,
+        r#"package main
+
+import (
+	"os"
+	"sync"
+	"time"
+)
+
+//go:noinline
+func burnWorker(n int) uint64 {
+	var acc uint64 = 1
+	for i := 0; i < n; i++ {
+		acc = acc*6364136223846793005 + 1442695040888963407
+	}
+	return acc
+}
+
+//go:noinline
+func stopMarker(v int) int {
+	return v + 1
+}
+
+func blockedWorker(ready chan<- struct{}, done <-chan struct{}) {
+	ready <- struct{}{}
+	<-done
+}
+
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == "panic" {
+		panic("boom from macos arm64 go")
+	}
+	if len(os.Args) > 1 && os.Args[1] == "profile" {
+		var wg sync.WaitGroup
+		for i := 0; i < 4; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_ = burnWorker(80000000)
+			}()
+		}
+		wg.Wait()
+		return
+	}
+	ready := make(chan struct{}, 4)
+	done := make(chan struct{})
+	for i := 0; i < 4; i++ {
+		go blockedWorker(ready, done)
+	}
+	for i := 0; i < 4; i++ {
+		<-ready
+	}
+	time.Sleep(10 * time.Millisecond)
+	_ = stopMarker(41)
+	close(done)
+}
+"#,
+    )
+    .expect("write main.go");
+
+    let build = Command::new("go")
+        .current_dir(&dir)
+        .args(["build", "-gcflags=all=-N -l", "-o"])
+        .arg(&bin)
+        .arg("main.go")
+        .status()
+        .expect("run go build");
+    assert!(build.success(), "go build failed");
+
+    // 2a) Live debugging + goroutine enumeration via `runtime.tls_g` + `runtime.allgs`.
+    {
+        let debugger = Debugger::new(&bin).expect("create Go debugger");
+        let handle = debugger.handle();
+
+        handle
+            .add_breakpoint(BreakpointSpec::Function("main.stopMarker".into()))
+            .await
+            .expect("set Go breakpoint");
+
+        let hit = handle.run().await.expect("run Go target");
+        assert!(
+            matches!(hit, StopReason::Breakpoint { .. }),
+            "expected breakpoint at main.stopMarker, got {hit:?}"
+        );
+
+        let bt = handle.backtrace().await.expect("unwind Go frames");
+        assert!(
+            bt.frames.iter().any(|f| f
+                .function
+                .as_ref()
+                .is_some_and(|fn_| fn_.name.as_ref() == "main.stopMarker")),
+            "expected main.stopMarker in Go frames: {bt:?}"
+        );
+
+        let tasks = handle
+            .program_tasks(None, 64)
+            .await
+            .expect("enumerate live Go goroutines");
+        eprintln!(
+            "macOS Go live goroutines: count={} gaps={:?} first={:?}",
+            tasks.tasks.len(),
+            tasks.gaps,
+            tasks.tasks.first()
+        );
+        assert!(
+            tasks.tasks.len() >= 5,
+            "expected >= 5 program goroutines (main + 4 workers), got {} (gaps={:?})",
+            tasks.tasks.len(),
+            tasks.gaps
+        );
+
+        let _ = handle.kill().await;
+    }
+
+    // 2b) Go panic exception hook (`runtime.gopanic` on arm64 X0/X1).
+    {
+        let debugger = Debugger::new(&bin).expect("create Go panic debugger");
+        let handle = debugger.handle();
+        let stops = crate::ExceptionStops::default()
+            .with("raised", true)
+            .expect("enable Go raised panic filter");
+        let _ = handle
+            .set_exception_stops(stops)
+            .await
+            .expect("set exception stops");
+        let stop = handle
+            .run_with(LaunchOptions {
+                arguments: vec!["panic".into()],
+                ..LaunchOptions::default()
+            })
+            .await
+            .expect("run Go panic target");
+        eprintln!("macOS Go panic stop: {stop:?}");
+        assert!(
+            matches!(
+                &stop,
+                StopReason::LanguageException(exc)
+                    if exc.message.contains("boom from macos arm64 go")
+                        || exc.value.as_deref().is_some_and(|v| v.contains("boom from macos arm64 go"))
+            ),
+            "expected Go panic LanguageException with message, got {stop:?}"
+        );
+
+        let _ = handle.kill().await;
+    }
+
+    // 2c) Go profiler + goroutine snapshots.
+    {
+        let mut cmd = Command::new(&bin);
+        cmd.arg("profile");
+        let options = RecordOptions {
+            source: SampleSource::Clock { rate: 499 },
+            fallback_to_clock: false,
+            off_cpu: true,
+            snapshots: Some(Duration::from_millis(50)),
+            stopping: Stopping::Allowed,
+            ..RecordOptions::default()
+        };
+        let recording = record(cmd, &options).expect("record Go binary");
+        assert!(recording.status.success());
+        let top = recording.profile.top(StackView::Code);
+        eprintln!(
+            "macOS Go profile: samples={} tasks={} top={:?}",
+            recording.profile.samples(),
+            recording.profile.tasks().len(),
+            &top[..top.len().min(6)]
+        );
+        assert!(
+            top.iter().any(|f| f.name.contains("burnWorker")),
+            "expected main.burnWorker in Go profile; top={top:?}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// 3) Live Python 3.14 on macOS arm64: verifies `__DATA,PyRuntime` detection,
+///    `macos-arm64-3.14` layout, profiler Python stack walking, and live
+///    Python breakpoint + frame inspection via our ad-hoc signed `hook.dylib`.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end Python 3.14 profiler and live debugger breakpoint integration test"
+)]
+async fn live_macos_python_314_profiler_and_debugger() {
+    let dir = temp_dir("python");
+    let script = dir.join("workload.py");
+    fs::write(
+        &script,
+        r#"import sys
+
+def py_hot_leaf(n):
+    total = 0
+    for i in range(n):
+        total = (total + i * 3) & 0xffffffff
+    return total
+
+def py_outer_driver():
+    acc = 0
+    for _ in range(40):
+        acc += py_hot_leaf(100000)
+    return acc
+
+def py_bp_target(val):
+    doubled = val * 2
+    return doubled + 1
+
+if len(sys.argv) > 1 and sys.argv[1] == "debug":
+    ans = py_bp_target(21)
+    print(ans)
+else:
+    print(py_outer_driver())
+"#,
+    )
+    .expect("write workload.py");
+
+    let py_exe = PathBuf::from(
+        String::from_utf8(
+            Command::new("python3")
+                .args(["-c", "import sys; print(sys.executable)"])
+                .output()
+                .expect("locate python3")
+                .stdout,
+        )
+        .expect("utf8 path")
+        .trim(),
+    );
+
+    // 3a) Profiler userspace Python stack walking on macOS arm64.
+    {
+        let mut cmd = Command::new(&py_exe);
+        cmd.arg(&script);
+        let options = RecordOptions {
+            source: SampleSource::Clock { rate: 499 },
+            fallback_to_clock: false,
+            off_cpu: false,
+            ..RecordOptions::default()
+        };
+        let recording = record(cmd, &options).expect("record Python 3.14 script");
+        assert!(recording.status.success());
+        let top = recording.profile.top(StackView::Code);
+        eprintln!(
+            "macOS Python 3.14 profile: samples={} top={:?}",
+            recording.profile.samples(),
+            &top[..top.len().min(8)]
+        );
+        assert!(
+            top.iter().any(|f| f.name.contains("py_hot_leaf")),
+            "expected py_hot_leaf in Python profile; top={top:?}"
+        );
+        assert!(
+            top.iter().any(|f| f.name.contains("py_outer_driver")),
+            "expected py_outer_driver in Python profile; top={top:?}"
+        );
+    }
+
+    // 3b) Live Python debugger breakpoint via ad-hoc signed arm64 `hook.dylib`.
+    {
+        let debugger = Debugger::new(&py_exe).expect("create Python debugger");
+        let handle = debugger.handle();
+
+        let bp = handle
+            .add_breakpoint_with(
+                BreakpointSpec::Source {
+                    path: script.clone(),
+                    line: LineNumber::new(16).expect("line 16"), // `doubled = val * 2`
+                },
+                crate::BreakpointOptions {
+                    pending: true,
+                    ..crate::BreakpointOptions::default()
+                },
+            )
+            .await
+            .expect("set Python source breakpoint");
+        eprintln!("macOS Python breakpoint added: {bp:?}");
+
+        let hit = handle
+            .run_with(LaunchOptions {
+                arguments: vec![script.as_os_str().to_os_string(), "debug".into()],
+                ..LaunchOptions::default()
+            })
+            .await
+            .expect("run python3");
+        eprintln!("macOS Python breakpoint stop: {hit:?}");
+        assert!(
+            matches!(hit, StopReason::Breakpoint { .. }),
+            "expected Python breakpoint stop, got {hit:?}"
+        );
+
+        let bt = handle.backtrace().await.expect("unwind Python frames");
+        eprintln!("macOS Python frames: {bt:?}");
+        assert!(
+            bt.frames.iter().any(|f| {
+                f.recorded
+                    .as_ref()
+                    .is_some_and(|r| r.function.as_ref() == "py_bp_target")
+            }),
+            "expected py_bp_target in live Python frames: {bt:?}"
+        );
+
+        let _ = handle.kill().await;
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

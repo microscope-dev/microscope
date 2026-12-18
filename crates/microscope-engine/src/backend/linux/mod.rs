@@ -110,9 +110,16 @@ pub fn process_start_time(process: i32) -> Option<u64> {
 
 pub fn target_thread_ids(
     process: u32,
-    threads: &[u32],
-) -> Vec<(u32, crate::runtime_model::TargetThreadId)> {
-    proc_status::target_thread_ids(process, threads)
+    threads: &[crate::ThreadId],
+) -> Vec<(crate::ThreadId, crate::runtime_model::TargetThreadId)> {
+    let raw: Vec<u32> = threads
+        .iter()
+        .filter_map(|thread| u32::try_from(thread.get()).ok())
+        .collect();
+    proc_status::target_thread_ids(process, &raw)
+        .into_iter()
+        .map(|(tid, target)| (crate::ThreadId::new(u64::from(tid)), target))
+        .collect()
 }
 
 pub fn target_thread_id(process: u32, thread: u32) -> Option<crate::runtime_model::TargetThreadId> {

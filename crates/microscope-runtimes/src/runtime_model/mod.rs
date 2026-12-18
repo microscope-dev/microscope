@@ -92,6 +92,10 @@ pub struct ImageSymbol {
 /// Kept as a narrow trait over [`ModuleImage`] so runtime models stay decoupled
 /// from DWARF/ELF internals and can be tested with synthetic images.
 pub trait RuntimeImage: std::fmt::Debug {
+    fn target(&self) -> microscope_core::TargetDescription {
+        microscope_core::TargetDescription::X86_64
+    }
+
     fn producers(&self) -> Vec<&str>;
 
     fn constant(&self, name: &str) -> Option<IntegerValue>;
@@ -251,6 +255,57 @@ pub trait RuntimeStop {
                 i64::from_le_bytes(word)
             }
             ThreadLocal::Dynamic(offset) => return self.module_thread_local(thread, offset),
+            ThreadLocal::MachOTlv(descriptor) => {
+                // Mach-O 24-byte `tlv_descriptor`:
+                // - macOS 15/26/27 compact thunk (`ldr w*, [x0, #8]`):
+                //   `{ thunk: u64, key: u32, offset: u32, metadata: u64 }`.
+                // - macOS 14 (`ldr x*, [x0, #8]`):
+                //   `{ thunk: u64, key: u64, offset: u64 }`.
+                let mut desc = [0_u8; 24];
+                if !self.read(self.load_bias().wrapping_load(descriptor), &mut desc) {
+                    return Err("the Mach-O thread-local descriptor is unreadable".into());
+                }
+                let raw_thunk = u64::from_le_bytes([
+                    desc[0], desc[1], desc[2], desc[3], desc[4], desc[5], desc[6], desc[7],
+                ]);
+                let thunk = raw_thunk & 0x0000_7fff_ffff_ffff;
+                let mut insn_bytes = [0_u8; 4];
+                let compact_32 = thunk != 0
+                    && self.read(VirtualAddress::new(thunk), &mut insn_bytes)
+                    && (u32::from_le_bytes(insn_bytes) & 0xffff_ffe0) == 0xb940_0800;
+                let (key, offset) = if compact_32 {
+                    (
+                        u64::from(u32::from_le_bytes([desc[8], desc[9], desc[10], desc[11]])),
+                        u64::from(u32::from_le_bytes([desc[12], desc[13], desc[14], desc[15]])),
+                    )
+                } else {
+                    (
+                        u64::from_le_bytes([
+                            desc[8], desc[9], desc[10], desc[11], desc[12], desc[13], desc[14],
+                            desc[15],
+                        ]),
+                        u64::from_le_bytes([
+                            desc[16], desc[17], desc[18], desc[19], desc[20], desc[21], desc[22],
+                            desc[23],
+                        ]),
+                    )
+                };
+                let pointer = self
+                    .thread_pointer(thread)
+                    .ok_or("the thread's thread pointer is unreadable")?;
+                let slot_addr = pointer.wrapping_add(key.wrapping_mul(8));
+                let mut base_bytes = [0_u8; 8];
+                if !self.read(VirtualAddress::new(slot_addr), &mut base_bytes) {
+                    return Err("the thread's Mach-O TLV slot is unreadable".into());
+                }
+                let base = u64::from_le_bytes(base_bytes);
+                if base == 0 {
+                    return Err(
+                        "the thread-local variable is not yet initialized on this thread".into(),
+                    );
+                }
+                return Ok(VirtualAddress::new(base.wrapping_add(offset)));
+            }
         };
         let pointer = self
             .thread_pointer(thread)
@@ -543,6 +598,10 @@ pub fn detect(
 }
 
 impl RuntimeImage for ModuleImage {
+    fn target(&self) -> microscope_core::TargetDescription {
+        Self::target(self)
+    }
+
     fn producers(&self) -> Vec<&str> {
         Self::producers(self).collect()
     }

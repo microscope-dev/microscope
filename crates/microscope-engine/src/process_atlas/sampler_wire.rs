@@ -103,13 +103,11 @@ pub struct RawPyLayout {
 
 impl RawPyLayout {
     pub fn of_process(self, pid: u32, runtime: u64) -> Result<Self, String> {
-        use std::os::unix::fs::MetadataExt;
-        let namespace = std::fs::metadata(format!("/proc/{pid}/ns/pid"))
-            .map_err(|error| format!("its pid namespace cannot be read: {error}"))?;
+        let (ns_dev, ns_ino) = crate::backend::pid_namespace_id(pid)?;
         Ok(Self {
             runtime,
-            ns_dev: namespace.dev(),
-            ns_ino: namespace.ino(),
+            ns_dev,
+            ns_ino,
             ..self
         })
     }
@@ -186,10 +184,10 @@ impl RawV8Layout {
                 self.isolate_place = V8_ISOLATE_SLOT;
                 self.isolate_slot = bias.wrapping_load(slot).get();
             }
-            crate::ThreadLocal::Dynamic(_) => {
+            crate::ThreadLocal::Dynamic(_) | crate::ThreadLocal::MachOTlv(_) => {
                 return Err(
-                    "the module keeps the current isolate in its dynamic block of \
-                            thread-local storage, which the walker does not read",
+                    "the module keeps the current isolate in a dynamic/Mach-O TLS block, \
+                            which the BPF walker does not read",
                 );
             }
         }
@@ -418,8 +416,8 @@ pub fn go_layout(
             let bias = bias.ok_or("runtime.tlsg slot is not yet mapped")?;
             (GO_TLS_SLOT, 0, bias.wrapping_load(slot).get())
         }
-        crate::ThreadLocal::Dynamic(_) => {
-            return Err("runtime.tlsg uses dynamic TLS, which the walker does not read");
+        crate::ThreadLocal::Dynamic(_) | crate::ThreadLocal::MachOTlv(_) => {
+            return Err("runtime.tlsg uses dynamic/Mach-O TLS, which the BPF walker does not read");
         }
     };
     debug_assert_ne!(tls_place, GO_TLS_UNPLACED);

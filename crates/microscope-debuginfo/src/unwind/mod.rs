@@ -43,6 +43,14 @@ pub const fn frame_pointer(arch: Architecture) -> DwarfRegister {
 }
 
 #[must_use]
+pub const fn arguments(arch: Architecture) -> &'static [DwarfRegister] {
+    match arch {
+        Architecture::X86_64 => &x86_64::ARGUMENTS,
+        Architecture::Aarch64 => &aarch64::ARGUMENTS,
+    }
+}
+
+#[must_use]
 pub const fn call_clobbered_registers(arch: Architecture) -> &'static [DwarfRegister] {
     match arch {
         Architecture::X86_64 => &x86_64::CALL_CLOBBERED_REGISTERS,

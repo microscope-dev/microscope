@@ -63,6 +63,7 @@ fn model_with(
     types: Result<[microscope_core::ImageAddress; 23], Arc<str>>,
 ) -> super::super::PythonRuntime {
     super::super::PythonRuntime {
+        target: microscope_core::TargetDescription::X86_64,
         free_threaded: false,
         entries: Vec::new(),
         evaluation: Vec::new(),

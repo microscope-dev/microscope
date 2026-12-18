@@ -11,7 +11,7 @@ use std::sync::Arc;
 use super::{RuntimeException, RuntimeHook, RuntimeImage, RuntimeModel, RuntimeStop};
 
 use microscope_core::{ExceptionFilter, ImageAddress, LanguageExceptionKind, VirtualAddress};
-use microscope_debuginfo::unwind::{ARGUMENTS, RegisterFile};
+use microscope_debuginfo::unwind::{RegisterFile, arguments};
 
 pub const EXCEPTION_FILTERS: [ExceptionFilter; 1] = [PANIC];
 
@@ -317,8 +317,9 @@ impl RuntimeModel for RustRuntime {
                 value: None,
             }),
             PanicAbi::CorePanicFmt => {
-                if let (Some(ptr), Some(tagged_len)) =
-                    (registers.get(ARGUMENTS[0]), registers.get(ARGUMENTS[1]))
+                if let [first, second, ..] = *arguments(self.image.target().architecture)
+                    && let (Some(ptr), Some(tagged_len)) =
+                        (registers.get(first), registers.get(second))
                     && (tagged_len & 1) == 1
                 {
                     let len = tagged_len >> 1;
@@ -354,7 +355,10 @@ impl RuntimeModel for RustRuntime {
                     image: self.image.as_ref(),
                 };
 
-                let (data, vtable) = (argument(ARGUMENTS[0])?, argument(ARGUMENTS[1])?);
+                let [first, second, ..] = *arguments(self.image.target().architecture) else {
+                    return Err("the architecture has fewer than two argument registers".into());
+                };
+                let (data, vtable) = (argument(first)?, argument(second)?);
 
                 let size = payload.word(past(vtable, VTABLE_SIZE)?)?;
                 if size > 1 << 12 {
@@ -381,6 +385,7 @@ mod tests {
     use crate::runtime_model::{ImageSymbol, Member};
     use crate::test_strategies::hostile_address;
     use microscope_core::IntegerValue;
+    use microscope_debuginfo::unwind::ARGUMENTS;
 
     const DATA: u64 = 0x1000;
     const VTABLE: u64 = 0x2000;

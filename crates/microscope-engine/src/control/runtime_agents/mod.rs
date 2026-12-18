@@ -22,7 +22,6 @@ use super::{Controller, Edit, debug_pid, debug_thread_id};
 use crate::RuntimeId;
 use crate::runtime_model::{
     AgentFailure, AgentRequestTicket, AgentRetirement, AgentRetirementProof, Arming, HookPlace,
-    TargetProcessId,
 };
 use crate::target::traits::AgentFiles;
 use crate::target::traits::LiveTraceOps;
@@ -565,18 +564,9 @@ fn configure_agent<P: LiveTraceOps>(
         |stop| agent.eligible_thread(stop, preferred, arming),
     )?;
 
-    let mut identities = ctrl
+    let process = ctrl
         .ptrace
-        .target_thread_ids(inferior.tgid, &[inferior.main_thread])
-        .into_iter()
-        .filter(|(host, _)| *host == inferior.main_thread);
-    let (_, target) = identities
-        .next()
-        .ok_or("the target process's PID namespace identity is unproven")?;
-    if identities.next().is_some() {
-        return Err("the target process's PID namespace identity is ambiguous".into());
-    }
-    let process = TargetProcessId::new(target.get()).ok_or("the target process id is invalid")?;
+        .target_process_id(inferior.tgid, inferior.main_thread)?;
     let reader = debug_pid(thread).map_err(|error| Arc::<str>::from(error.to_string()))?;
 
     if let Some(files) = installation.files.as_mut() {

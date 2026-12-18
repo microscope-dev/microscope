@@ -648,6 +648,82 @@ pub fn has_thread_local_storage<'data, R: ReadRef<'data>>(object: &object::File<
     })
 }
 
+/// Extracts Mach-O `__DATA,__thread_vars` (`S_THREAD_LOCAL_VARIABLES`) TLV
+/// descriptors as [`crate::model::ThreadLocal::MachOTlv`] entries.
+///
+/// Each Mach-O symbol in an `S_THREAD_LOCAL_VARIABLES` section points to its
+/// 24-byte `tlv_descriptor` (`{ thunk, key, offset }`). One leading Mach-O
+/// underscore is stripped so names match Rust/C++ demanglers and runtime queries.
+pub fn load_thread_locals<'data, R: ReadRef<'data>>(
+    object: &object::File<'data, R>,
+) -> std::collections::BTreeMap<
+    std::sync::Arc<str>,
+    Result<crate::model::ThreadLocal, std::sync::Arc<str>>,
+> {
+    use object::ObjectSymbol as _;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+
+    let mut tlv_sections = BTreeSet::new();
+    for section in object.sections() {
+        if matches!(
+            section.flags(),
+            SectionFlags::MachO { flags }
+                if (flags & macho::SECTION_TYPE) == macho::S_THREAD_LOCAL_VARIABLES
+        ) {
+            tlv_sections.insert(section.index().0);
+        }
+    }
+    if tlv_sections.is_empty() {
+        return BTreeMap::new();
+    }
+
+    let mut addrs = BTreeMap::<Arc<str>, Option<u64>>::new();
+    for symbol in object.symbols() {
+        let object::SymbolSection::Section(sec_idx) = symbol.section() else {
+            continue;
+        };
+        if !tlv_sections.contains(&sec_idx.0) {
+            continue;
+        }
+        let Ok(raw_name) = symbol.name() else {
+            continue;
+        };
+        if raw_name.is_empty() {
+            continue;
+        }
+        let name = raw_name.strip_prefix('_').unwrap_or(raw_name);
+        let addr = symbol.address();
+        addrs
+            .entry(Arc::from(name))
+            .and_modify(|existing| {
+                if *existing != Some(addr) {
+                    *existing = None;
+                }
+            })
+            .or_insert(Some(addr));
+    }
+
+    addrs
+        .into_iter()
+        .map(|(name, addr)| {
+            let place = addr.map_or_else(
+                || {
+                    Err(Arc::<str>::from(
+                        "several thread-local variables have its name",
+                    ))
+                },
+                |a| {
+                    Ok(crate::model::ThreadLocal::MachOTlv(
+                        microscope_core::ImageAddress::new(a),
+                    ))
+                },
+            );
+            (name, place)
+        })
+        .collect()
+}
+
 /// Returns `true` if `section` belongs to a writable Mach-O segment (`VM_PROT_WRITE`).
 #[must_use]
 pub fn is_section_writable<'data, R: ReadRef<'data>>(

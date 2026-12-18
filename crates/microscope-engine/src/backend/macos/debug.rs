@@ -111,6 +111,7 @@ impl MacosDebugBackend {
             held: BTreeMap::new(),
             stopped: BTreeSet::from([main_tid]),
             starting_threads: BTreeSet::new(),
+            pending_clone_acks: BTreeMap::new(),
             siginfo,
             event_messages,
             stepping: BTreeMap::new(),
@@ -203,6 +204,7 @@ impl MacosDebugBackend {
             held: BTreeMap::new(),
             stopped: BTreeSet::new(),
             starting_threads: BTreeSet::new(),
+            pending_clone_acks: BTreeMap::new(),
             siginfo: BTreeMap::new(),
             event_messages: BTreeMap::new(),
             stepping: BTreeMap::new(),
@@ -291,6 +293,15 @@ impl TargetRead for MacosDebugBackend {
         thread: ThreadId,
     ) -> Option<crate::runtime_model::TargetThreadId> {
         crate::runtime_model::TargetThreadId::new(thread.get())
+    }
+
+    fn target_process_id(
+        &self,
+        process: ProcessId,
+        _main_thread: ThreadId,
+    ) -> std::result::Result<crate::runtime_model::TargetProcessId, &'static str> {
+        crate::runtime_model::TargetProcessId::new(process.get())
+            .ok_or("the target process id is invalid")
     }
 
     fn read_word(&self, _thread: ThreadId, address: u64) -> Result<u64> {
@@ -906,6 +917,7 @@ impl ProcessDiscovery for MacosDebugBackend {
                 held: BTreeMap::new(),
                 stopped: BTreeSet::new(),
                 starting_threads: BTreeSet::new(),
+                pending_clone_acks: BTreeMap::new(),
                 siginfo: BTreeMap::new(),
                 event_messages: BTreeMap::new(),
                 stepping: BTreeMap::new(),
@@ -1108,6 +1120,14 @@ impl ProcessDiscovery for MacosDebugBackend {
 }
 
 impl RuntimeEnvOps for MacosDebugBackend {
+    fn agent_files(
+        &self,
+        _process: ProcessId,
+        library: &[u8],
+    ) -> std::result::Result<Box<dyn crate::target::traits::AgentFiles>, Arc<str>> {
+        super::agent_files::create(library)
+    }
+
     fn python_launch(
         &self,
         executable: &Path,

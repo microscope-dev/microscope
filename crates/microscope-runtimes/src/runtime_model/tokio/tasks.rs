@@ -262,10 +262,9 @@ impl TokioRuntime {
             .wrapping_add(index.wrapping_mul(owned.shard_size));
         let unreadable = || Arc::<str>::from(format!("the shard at {at:#x} is unreadable"));
         let lock = owned.shard_lock;
-        let state =
-            records::read(stop, at.wrapping_add(lock.offset), lock.size).ok_or_else(unreadable)?;
+        let locked = lock.read_is_held(stop, at).ok_or_else(unreadable)?;
         let head = records::pointer(stop, at.wrapping_add(owned.head)).ok_or_else(unreadable)?;
-        Ok((head, lock.is_held(state)))
+        Ok((head, locked))
     }
 
     fn node(
@@ -619,13 +618,10 @@ impl TokioRuntime {
         let mut queued = Vec::new();
         let mut locked = false;
         for guarded in guards {
-            let lock = records::read(
-                stop,
-                inner.wrapping_add(guarded.lock.offset),
-                guarded.lock.size,
-            )
-            .ok_or_else(unreadable)?;
-            let changing = guarded.lock.is_held(lock);
+            let changing = guarded
+                .lock
+                .read_is_held(stop, inner)
+                .ok_or_else(unreadable)?;
             locked |= changing;
 
             let deque = inner.wrapping_add(guarded.queue);

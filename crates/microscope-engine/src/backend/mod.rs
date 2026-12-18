@@ -625,6 +625,21 @@ pub fn identify_mmap(
     perf::identify(mmap)
 }
 
+pub fn pid_namespace_id(pid: u32) -> std::result::Result<(u64, u64), String> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let namespace = std::fs::metadata(format!("/proc/{pid}/ns/pid"))
+            .map_err(|error| format!("its pid namespace cannot be read: {error}"))?;
+        Ok((namespace.dev(), namespace.ino()))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = pid;
+        Ok((0, 0))
+    }
+}
+
 pub fn own_vdso() -> Option<(Vec<u8>, u64)> {
     #[cfg(target_os = "linux")]
     {

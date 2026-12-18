@@ -3,12 +3,12 @@
 
 use std::sync::Arc;
 
+use super::GoArchRegs;
 use super::layout::{Missing, constant, member, offset, symbol};
 use super::types::TypeTables;
 use super::{read_unsigned, word};
 use crate::runtime_model::{RuntimeException, RuntimeHook, RuntimeImage, RuntimeStop};
 use microscope_core::{ExceptionFilter, ImageAddress, LanguageExceptionKind, VirtualAddress};
-use microscope_debuginfo::unwind::x86_64::{RAX, RBX};
 use microscope_debuginfo::unwind::{DwarfRegister, RegisterFile};
 
 pub const EXCEPTION_FILTERS: [ExceptionFilter; 3] = [UNHANDLED, FATAL, PANIC];
@@ -185,6 +185,7 @@ impl Layout {
 pub fn exception(
     hooks: &Hooks,
     layout: &Result<Layout, Missing>,
+    regs: GoArchRegs,
     stop: &dyn RuntimeStop,
     hook: ImageAddress,
     registers: &RegisterFile,
@@ -201,7 +202,7 @@ pub fn exception(
     };
 
     if Some(hook) == hooks.fatal_panic {
-        let panic = argument(RAX)?;
+        let panic = argument(regs.arg0)?;
         let message = reader.panics(panic, 0)?;
         return Ok(RuntimeException {
             message: message.trim_end_matches('\n').into(),
@@ -211,13 +212,15 @@ pub fn exception(
 
     if Some(hook) == hooks.panic {
         return Ok(RuntimeException {
-            message: reader.raised(argument(RAX)?, argument(RBX)?)?.into(),
+            message: reader
+                .raised(argument(regs.arg0)?, argument(regs.arg1)?)?
+                .into(),
             value: None,
         });
     }
 
     if hooks.throws.contains(&hook) {
-        let text = reader.text(argument(RAX)?, argument(RBX)?)?;
+        let text = reader.text(argument(regs.arg0)?, argument(regs.arg1)?)?;
         return Ok(RuntimeException {
             message: format!("fatal error: {}", indented(&text)).into(),
             value: None,
@@ -226,7 +229,7 @@ pub fn exception(
 
     if Some(hook) == hooks.fatal_signal {
         return Ok(RuntimeException {
-            message: reader.signal(argument(RAX)? & u64::from(u32::MAX))?,
+            message: reader.signal(argument(regs.arg0)? & u64::from(u32::MAX))?,
             value: None,
         });
     }

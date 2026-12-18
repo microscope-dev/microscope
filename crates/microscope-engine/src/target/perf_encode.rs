@@ -106,6 +106,32 @@ pub fn encode_sample_aarch64(
     let _ = finish_record(out, start);
 }
 
+/// Encodes a `RECORD_SAMPLE` carrying an opaque interpreted/runtime stack
+/// payload (`Record::Output` in `perf_decode`) for `outputs`-registered IDs.
+pub fn encode_output(
+    out: &mut Vec<u8>,
+    identifier: u64,
+    pid: u32,
+    tid: u32,
+    time: u64,
+    cpu: u32,
+    data: &[u8],
+) {
+    let Ok(size) = u32::try_from(data.len()) else {
+        return;
+    };
+    let start = push_header(out, RECORD_SAMPLE, MISC_USER);
+    out.extend_from_slice(&identifier.to_le_bytes());
+    out.extend_from_slice(&pid.to_le_bytes());
+    out.extend_from_slice(&tid.to_le_bytes());
+    out.extend_from_slice(&time.to_le_bytes());
+    out.extend_from_slice(&cpu.to_le_bytes());
+    out.extend_from_slice(&0_u32.to_le_bytes());
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(data);
+    let _ = finish_record(out, start);
+}
+
 /// Encodes a `RECORD_MMAP2` mapping event for a Mach-O executable or dylib.
 #[expect(
     clippy::too_many_arguments,

@@ -105,6 +105,7 @@ pub const PLACE_SLOT: u8 = 1;
 pub const PLACE_UNKNOWN: u8 = 2;
 
 pub const PLACE_DYNAMIC: u8 = 3;
+pub const PLACE_MACHO_TLV: u8 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the image's facts do not fit an image")]
@@ -194,6 +195,7 @@ pub fn add_to(
                 Ok(ThreadLocal::Offset(offset)) => (PLACE_OFFSET, offset.cast_unsigned(), NONE),
                 Ok(ThreadLocal::Slot(address)) => (PLACE_SLOT, address.get(), NONE),
                 Ok(ThreadLocal::Dynamic(offset)) => (PLACE_DYNAMIC, *offset, NONE),
+                Ok(ThreadLocal::MachOTlv(address)) => (PLACE_MACHO_TLV, address.get(), NONE),
                 Err(reason) => (PLACE_UNKNOWN, 0, push(reason)?),
             };
 
@@ -343,6 +345,7 @@ impl<'a> FactsView<'a> {
             PLACE_OFFSET => Ok(ThreadLocal::Offset(record.value.get().cast_signed())),
             PLACE_SLOT => Ok(ThreadLocal::Slot(ImageAddress::new(record.value.get()))),
             PLACE_DYNAMIC => Ok(ThreadLocal::Dynamic(record.value.get())),
+            PLACE_MACHO_TLV => Ok(ThreadLocal::MachOTlv(ImageAddress::new(record.value.get()))),
             _ => Err(self.strings.get(StrId(record.reason.get())).into()),
         }
     }
@@ -395,7 +398,9 @@ pub(super) fn validate(image: &Image) -> Result<(), String> {
     if !thread_locals.iter().all(|record| {
         strings.contains(StrId(record.name.get()))
             && match record.place {
-                PLACE_OFFSET | PLACE_SLOT | PLACE_DYNAMIC => record.reason.get() == NONE,
+                PLACE_OFFSET | PLACE_SLOT | PLACE_DYNAMIC | PLACE_MACHO_TLV => {
+                    record.reason.get() == NONE
+                }
                 PLACE_UNKNOWN => {
                     record.value.get() == 0 && strings.contains(StrId(record.reason.get()))
                 }

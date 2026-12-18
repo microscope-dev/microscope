@@ -116,15 +116,22 @@ pub mod sampler {
     }
 
     #[derive(Debug)]
-    pub struct Sampler;
+    pub struct Sampler {
+        shared: std::sync::Arc<super::super::sampler::SamplerShared>,
+    }
 
     impl Sampler {
-        pub fn load(
-            _events: &perf::Events,
-            _kernel: bool,
-        ) -> Result<(Self, Vec<u64>), SamplerError> {
-            Err(SamplerError::Unavailable(
-                "BPF interpreter stack walking requires Linux eBPF".to_owned(),
+        pub fn load(events: &perf::Events, kernel: bool) -> Result<(Self, Vec<u64>), SamplerError> {
+            if kernel {
+                return Err(SamplerError::Unavailable(
+                    "kernel stack walking requires Linux eBPF".to_owned(),
+                ));
+            }
+            Ok((
+                Self {
+                    shared: events.shared(),
+                },
+                vec![super::super::sampler::INTERPRETED_EVENT_ID],
             ))
         }
 
@@ -132,34 +139,27 @@ pub mod sampler {
             None
         }
 
-        pub fn set_layout(
-            &mut self,
-            _tgid: u32,
-            _layout: &RawPyLayout,
-        ) -> Result<(), SamplerError> {
-            Err(SamplerError::Unavailable(
-                "Linux eBPF unavailable".to_owned(),
-            ))
+        pub fn set_layout(&mut self, tgid: u32, layout: &RawPyLayout) -> Result<(), SamplerError> {
+            self.shared.set_py_layout(tgid, *layout);
+            Ok(())
         }
 
         pub fn set_v8_layout(
             &mut self,
-            _tgid: u32,
-            _layout: &RawV8Layout,
+            tgid: u32,
+            layout: &RawV8Layout,
         ) -> Result<(), SamplerError> {
-            Err(SamplerError::Unavailable(
-                "Linux eBPF unavailable".to_owned(),
-            ))
+            self.shared.set_v8_layout(tgid, *layout);
+            Ok(())
         }
 
         pub fn set_go_layout(
             &mut self,
-            _tgid: u32,
-            _layout: &RawGoLayout,
+            tgid: u32,
+            layout: &RawGoLayout,
         ) -> Result<(), SamplerError> {
-            Err(SamplerError::Unavailable(
-                "Linux eBPF unavailable".to_owned(),
-            ))
+            self.shared.set_go_layout(tgid, *layout);
+            Ok(())
         }
 
         pub fn set_threads(
@@ -167,12 +167,14 @@ pub mod sampler {
             _tgid: u32,
             _threads: &[(u32, u64, u64)],
         ) -> Result<(), SamplerError> {
-            Err(SamplerError::Unavailable(
-                "Linux eBPF unavailable".to_owned(),
-            ))
+            // macOS userspace walker resolves `PyThreadState*` directly via
+            // `pthread_threadid_np` and caches it per thread in `SamplerSession`.
+            Ok(())
         }
 
-        pub fn forget(&mut self, _tgid: u32) {}
+        pub fn forget(&mut self, tgid: u32) {
+            self.shared.forget_walker(tgid);
+        }
 
         pub fn lost(&self) -> Result<u64, SamplerError> {
             Ok(0)
@@ -180,13 +182,11 @@ pub mod sampler {
     }
 
     pub fn check_namespace() -> Result<(), SamplerError> {
-        Err(SamplerError::Unavailable(
-            "BPF interpreter stack walking requires Linux eBPF".to_owned(),
-        ))
+        Ok(())
     }
 
     #[must_use]
     pub fn unwalkable() -> Option<String> {
-        Some("BPF interpreter stack walking requires Linux eBPF".to_owned())
+        None
     }
 }

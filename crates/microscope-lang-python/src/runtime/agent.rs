@@ -25,7 +25,20 @@ pub fn script_name(generation: u64) -> String {
 
 #[must_use]
 pub fn is_script_filename(filename: &str) -> bool {
-    let Some(rest) = filename.strip_prefix("/tmp/") else {
+    let rest = filename
+        .strip_prefix("/tmp/")
+        .or_else(|| filename.strip_prefix("/private/tmp/"))
+        .or_else(|| {
+            // Darwin per-user `$TMPDIR`: `/var/folders/<xx>/<yy>/T/<dir>/<file>`
+            // (or canonicalized `/private/var/folders/<xx>/<yy>/T/<dir>/<file>`).
+            let after_var = filename
+                .strip_prefix("/private/var/folders/")
+                .or_else(|| filename.strip_prefix("/var/folders/"))?;
+            let (_, after_a) = after_var.split_once('/')?;
+            let (_, after_b) = after_a.split_once('/')?;
+            after_b.strip_prefix("T/")
+        });
+    let Some(rest) = rest else {
         return false;
     };
     let Some((directory, file)) = rest.split_once('/') else {

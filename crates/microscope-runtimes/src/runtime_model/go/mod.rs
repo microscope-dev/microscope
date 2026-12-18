@@ -19,12 +19,59 @@ use super::{
     TaskLabels, TaskPage, TaskRef, TaskStarter, ThreadActivity, Unbound,
 };
 
-use microscope_debuginfo::unwind::x86_64::{R12, RAX, RBP, RDI, RIP, RSI, RSP};
+use microscope_debuginfo::unwind::aarch64;
+use microscope_debuginfo::unwind::x86_64::{R12, RAX, RBP, RBX, RDI, RIP, RSI, RSP};
 use microscope_debuginfo::unwind::{DwarfRegister, RegisterFile};
 
 use microscope_core::{
-    AddressRange, ImageAddress, StackSegment, TaskState, ThreadId, VirtualAddress,
+    AddressRange, Architecture, ImageAddress, StackSegment, TargetOs, TaskState, ThreadId,
+    VirtualAddress,
 };
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct GoArchRegs {
+    pub pc: DwarfRegister,
+    pub sp: DwarfRegister,
+    pub fp: DwarfRegister,
+    pub lr: Option<DwarfRegister>,
+    pub arg0: DwarfRegister,
+    pub arg1: DwarfRegister,
+    pub arg0_name: &'static str,
+    pub c_arg0: DwarfRegister,
+    pub c_arg0_name: &'static str,
+    pub sp_name: &'static str,
+}
+
+impl GoArchRegs {
+    pub(super) const fn for_arch(arch: Architecture) -> Self {
+        match arch {
+            Architecture::X86_64 => Self {
+                pc: RIP,
+                sp: RSP,
+                fp: RBP,
+                lr: None,
+                arg0: RAX,
+                arg1: RBX,
+                arg0_name: "rax",
+                c_arg0: RDI,
+                c_arg0_name: "rdi",
+                sp_name: "rsp",
+            },
+            Architecture::Aarch64 => Self {
+                pc: aarch64::PC,
+                sp: aarch64::SP,
+                fp: aarch64::FP,
+                lr: Some(aarch64::LR),
+                arg0: aarch64::X0,
+                arg1: aarch64::X1,
+                arg0_name: "x0",
+                c_arg0: aarch64::X0,
+                c_arg0_name: "x0",
+                sp_name: "sp",
+            },
+        }
+    }
+}
 
 const VERIFIED: (u64, u64) = (1, 27);
 
@@ -32,19 +79,32 @@ pub(super) const TASK_NOUN: (&str, &str) = ("goroutine", "goroutines");
 
 pub(super) use exceptions::EXCEPTION_FILTERS;
 
-const SIGURG: i32 = 23;
-
-const SIGBUS: i32 = 7;
+const LINUX_SIGURG: i32 = 23;
+const LINUX_SIGBUS: i32 = 7;
+const MACOS_SIGURG: i32 = 16;
+const MACOS_SIGBUS: i32 = 10;
 const SIGFPE: i32 = 8;
 const SIGSEGV: i32 = 11;
 
 /// Signals owned by the Go runtime: `SIGURG` drives async goroutine preemption
 /// and can be deferred during stepping; `SIGBUS`, `SIGFPE`, and `SIGSEGV` are
 /// caught by Go's signal handler to turn faults into panics.
-const SIGNALS: RuntimeSignals = RuntimeSignals {
-    deferrable: &[SIGURG],
-    handled: &[SIGBUS, SIGFPE, SIGSEGV],
+const LINUX_SIGNALS: RuntimeSignals = RuntimeSignals {
+    deferrable: &[LINUX_SIGURG],
+    handled: &[LINUX_SIGBUS, SIGFPE, SIGSEGV],
 };
+
+const MACOS_SIGNALS: RuntimeSignals = RuntimeSignals {
+    deferrable: &[MACOS_SIGURG],
+    handled: &[MACOS_SIGBUS, SIGFPE, SIGSEGV],
+};
+
+const fn signals_for(os: TargetOs) -> RuntimeSignals {
+    match os {
+        TargetOs::Macos => MACOS_SIGNALS,
+        TargetOs::Linux => LINUX_SIGNALS,
+    }
+}
 
 const STRIPPED: &str = "the program has no debug information describing Go's runtime";
 
@@ -60,6 +120,7 @@ const MAX_LABELS: u64 = 64;
 pub fn detect(
     image: Arc<dyn RuntimeImage + Send + Sync>,
 ) -> Option<Result<Arc<dyn RuntimeModel>, Unbound>> {
+    let signals = signals_for(image.target().os);
     let Some(version) = image
         .producers()
         .iter()
@@ -68,7 +129,7 @@ pub fn detect(
         return image.has_function("runtime.goexit").then(|| {
             Err(Unbound {
                 reason: STRIPPED.into(),
-                deferrable: SIGNALS.deferrable,
+                deferrable: signals.deferrable,
             })
         });
     };
@@ -78,7 +139,7 @@ pub fn detect(
             .map(|model| Arc::new(model) as Arc<dyn RuntimeModel>)
             .map_err(|reason| Unbound {
                 reason,
-                deferrable: SIGNALS.deferrable,
+                deferrable: signals.deferrable,
             }),
     )
 }
@@ -150,6 +211,7 @@ impl GoRuntime {
         };
 
         let starting = code("runtime.settls").into_iter().collect();
+        let regs = GoArchRegs::for_arch(image.target().architecture);
 
         Ok(Self {
             layout: Layout::bind(image.as_ref()),
@@ -159,12 +221,15 @@ impl GoRuntime {
             interfaces: types::Interfaces::bind(image.as_ref()),
             copystack: layout::symbol(image.as_ref(), "runtime.copystack").ok(),
             newproc1: layout::symbol(image.as_ref(), "runtime.newproc1").ok(),
-            call_outs: [("runtime.cgocall", RAX, "rax"), ("crosscall2", RDI, "rdi")]
-                .into_iter()
-                .filter_map(|(name, register, register_name)| {
-                    Some((code(name)?.start, register, register_name))
-                })
-                .collect(),
+            call_outs: [
+                ("runtime.cgocall", regs.arg0, regs.arg0_name),
+                ("crosscall2", regs.c_arg0, regs.c_arg0_name),
+            ]
+            .into_iter()
+            .filter_map(|(name, register, register_name)| {
+                Some((code(name)?.start, register, register_name))
+            })
+            .collect(),
             image,
             unverified,
             starting,
@@ -403,7 +468,7 @@ impl GoRuntime {
 
 impl RuntimeModel for GoRuntime {
     fn signals(&self) -> RuntimeSignals {
-        SIGNALS
+        signals_for(self.image.target().os)
     }
 
     fn hooks(&self) -> &[RuntimeHook] {
@@ -416,7 +481,8 @@ impl RuntimeModel for GoRuntime {
         hook: ImageAddress,
         registers: &RegisterFile,
     ) -> Result<RuntimeException, Arc<str>> {
-        exceptions::exception(&self.hooks, &self.exceptions, stop, hook, registers)
+        let regs = GoArchRegs::for_arch(self.image.target().architecture);
+        exceptions::exception(&self.hooks, &self.exceptions, regs, stop, hook, registers)
     }
 
     fn dynamic_value(
@@ -508,10 +574,17 @@ impl super::TaskRuntime for GoRuntime {
             .into());
         }
 
-        let mut registers = RegisterFile::new([(RIP, pc), (RSP, sp)]);
+        let regs = GoArchRegs::for_arch(self.image.target().architecture);
+        let mut registers = RegisterFile::new([(regs.pc, pc), (regs.sp, sp)]);
 
         if bp != 0 {
-            registers.set(RBP, bp);
+            registers.set(regs.fp, bp);
+        }
+        if let (Some(lr_reg), Some(lr_off)) = (regs.lr, layout.sched_lr)
+            && let Ok(lr) = word(lr_off)
+            && lr != 0
+        {
+            registers.set(lr_reg, lr);
         }
 
         Ok(Some(TaskContext::Saved {
@@ -536,8 +609,9 @@ impl super::TaskRuntime for GoRuntime {
         _starter: ImageAddress,
         registers: &RegisterFile,
     ) -> Result<Option<StartedTask>, Arc<str>> {
+        let regs = GoArchRegs::for_arch(self.image.target().architecture);
         let g = registers
-            .get(RAX)
+            .get(regs.arg0)
             .ok_or("the goroutine newproc1 returns is unavailable")?;
         if !self.allgs(stop)?.contains(&g) {
             return Err(format!("newproc1 returns {g:#x}, which is no goroutine").into());
@@ -593,8 +667,9 @@ impl super::StackSwitchingRuntime for GoRuntime {
         stop: &dyn RuntimeStop,
         registers: &RegisterFile,
     ) -> Result<u64, Arc<str>> {
+        let regs = GoArchRegs::for_arch(self.image.target().architecture);
         let g = registers
-            .get(RAX)
+            .get(regs.arg0)
             .ok_or("the goroutine copystack moves is unavailable")?;
         if !self.allgs(stop)?.contains(&g) {
             return Err(format!("copystack moves {g:#x}, which is no goroutine").into());
@@ -639,6 +714,10 @@ impl super::StackSwitchingRuntime for GoRuntime {
     /// Returns [`Crossing::Stay`] when the unwinder is already on the target
     /// side of the transition, and [`Crossing::Outermost`] at `runtime.clone`'s
     /// child stack boundary or when no user goroutine (`curg`) is bound.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "handles all Go runtime stack-switch crossings in one dispatch table"
+    )]
     fn cross(
         &self,
         stop: &dyn RuntimeStop,
@@ -646,7 +725,10 @@ impl super::StackSwitchingRuntime for GoRuntime {
         frame: &RegisterFile,
         after_call: bool,
     ) -> Result<Crossing, Arc<str>> {
-        let pc = frame.get(RIP).ok_or("the frame's instruction is unknown")?;
+        let regs = GoArchRegs::for_arch(self.image.target().architecture);
+        let pc = frame
+            .get(regs.pc)
+            .ok_or("the frame's instruction is unknown")?;
         let name = self
             .image
             .function_name(stop.load_bias().wrapping_unload(VirtualAddress::new(pc)));
@@ -681,16 +763,18 @@ impl super::StackSwitchingRuntime for GoRuntime {
                 }
 
                 let mut registers = frame.clone();
-                registers.set(RSP, r12);
+                registers.set(regs.sp, r12);
                 return Ok(Crossing::Resume(registers));
             }
 
             Some("runtime.clone") => {
-                return Ok(if register(RSP, "rsp")? == register(RSI, "rsi")? {
-                    Crossing::Outermost
-                } else {
-                    Crossing::Stay
-                });
+                return Ok(
+                    if register(regs.sp, regs.sp_name)? == register(RSI, "rsi")? {
+                        Crossing::Outermost
+                    } else {
+                        Crossing::Stay
+                    },
+                );
             }
             Some("gogo") => Switch::Resumes,
             name => {
@@ -707,7 +791,9 @@ impl super::StackSwitchingRuntime for GoRuntime {
             .thread_gs(stop, thread)?
             .ok_or("the thread runs no goroutine")?;
 
-        let on_system = self.stack(stop, gs.g0)?.contains(&register(RSP, "rsp")?);
+        let on_system = self
+            .stack(stop, gs.g0)?
+            .contains(&register(regs.sp, regs.sp_name)?);
 
         match switch {
             Switch::Resumes if on_system => return Ok(Crossing::Stay),
@@ -740,21 +826,27 @@ impl super::StackSwitchingRuntime for GoRuntime {
             return Err("the thread's goroutine saved no registers when it switched".into());
         }
 
-        let mut registers = RegisterFile::new([(RSP, sp)]);
+        let mut registers = RegisterFile::new([(regs.sp, sp)]);
         if bp != 0 {
-            registers.set(RBP, bp);
+            registers.set(regs.fp, bp);
+        }
+        if let (Some(lr_reg), Some(lr_off)) = (regs.lr, layout.sched_lr)
+            && let Ok(lr) = read(lr_off)
+            && lr != 0
+        {
+            registers.set(lr_reg, lr);
         }
 
         Ok(match switch {
             Switch::Returns => {
-                registers.set(RIP, pc);
+                registers.set(regs.pc, pc);
                 Crossing::Resume(registers)
             }
             Switch::Abandons | Switch::Resumes if saved_pc == 0 => {
                 return Err("the thread's goroutine saved no instruction".into());
             }
             Switch::Abandons | Switch::Resumes => {
-                registers.set(RIP, saved_pc);
+                registers.set(regs.pc, saved_pc);
                 Crossing::Continue(registers)
             }
         })
@@ -774,7 +866,8 @@ impl GoRuntime {
         frame: &RegisterFile,
         after_call: bool,
     ) -> Result<Crossing, Arc<str>> {
-        let sp = frame.get(RSP).ok_or("the frame's rsp is unknown")?;
+        let regs = GoArchRegs::for_arch(self.image.target().architecture);
+        let sp = frame.get(regs.sp).ok_or("the frame's sp is unknown")?;
         let gs = self
             .thread_gs(stop, thread)?
             .ok_or("the thread runs no goroutine")?;
@@ -808,7 +901,7 @@ impl GoRuntime {
         };
 
         let mut registers = frame.clone();
-        registers.set(RSP, caller);
+        registers.set(regs.sp, caller);
         Ok(Crossing::Resume(registers))
     }
 
@@ -818,7 +911,8 @@ impl GoRuntime {
         thread: ThreadId,
         frame: &RegisterFile,
     ) -> Result<Crossing, Arc<str>> {
-        let sp = frame.get(RSP).ok_or("the frame's rsp is unknown")?;
+        let regs = GoArchRegs::for_arch(self.image.target().architecture);
+        let sp = frame.get(regs.sp).ok_or("the frame's sp is unknown")?;
         let gs = self
             .thread_gs(stop, thread)?
             .ok_or("the thread runs no goroutine")?;
@@ -840,7 +934,7 @@ impl GoRuntime {
         }
 
         let mut registers = frame.clone();
-        registers.set(RSP, saved);
+        registers.set(regs.sp, saved);
         Ok(Crossing::Resume(registers))
     }
 }

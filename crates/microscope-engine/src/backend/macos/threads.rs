@@ -4,9 +4,21 @@
 
 use crate::arch::aarch64;
 use crate::arch::{FloatingRegisters, Registers};
+use crate::control::{LinuxError, backend_error};
+use crate::target::errno::TargetErrno;
 use crate::{Error, Result};
 
-use super::sys::{self, ArmDebugState64, SendRight, ThreadBasicInfo};
+use super::sys::{self, ArmDebugState64, KernError, SendRight, ThreadBasicInfo};
+
+fn map_thread_error(op: &str, err: KernError) -> Error {
+    // KERN_TERMINATED (37) / KERN_INVALID_ARGUMENT (4) / MACH_SEND_INVALID_DEST
+    // indicate the Mach thread exited concurrently — map to ESRCH like Linux ptrace.
+    if matches!(err.0, 4 | 37 | 0x1000_0003) {
+        backend_error(LinuxError::System(TargetErrno::ESRCH))
+    } else {
+        Error::internal(format!("{op} failed: {err}"))
+    }
+}
 use super::task::MacosTask;
 use super::wire::ArmThreadState64;
 
@@ -44,9 +56,8 @@ pub fn list_threads(task: &MacosTask) -> Result<Vec<MacosThread>> {
 }
 
 pub fn read_registers(port: &SendRight) -> Result<Registers> {
-    let state = sys::thread_get_state64(port).map_err(|e| {
-        Error::internal(format!("thread_get_state(ARM_THREAD_STATE64) failed: {e}"))
-    })?;
+    let state = sys::thread_get_state64(port)
+        .map_err(|e| map_thread_error("thread_get_state(ARM_THREAD_STATE64)", e))?;
     let tsd_base = sys::thread_identifier_info(port).map_or(0, |(_, h)| h & !7);
     Ok(Registers::Aarch64(state.to_registers(tsd_base)))
 }
@@ -59,12 +70,12 @@ pub fn write_registers(port: &SendRight, registers: &Registers) -> Result<()> {
     };
     let state = ArmThreadState64::from_registers(arm);
     sys::thread_set_state64(port, &state)
-        .map_err(|e| Error::internal(format!("thread_set_state(ARM_THREAD_STATE64) failed: {e}")))
+        .map_err(|e| map_thread_error("thread_set_state(ARM_THREAD_STATE64)", e))
 }
 
 pub fn read_floating_registers(port: &SendRight) -> Result<FloatingRegisters> {
     let raw = sys::thread_get_neon_state64(port)
-        .map_err(|e| Error::internal(format!("thread_get_state(ARM_NEON_STATE64) failed: {e}")))?;
+        .map_err(|e| map_thread_error("thread_get_state(ARM_NEON_STATE64)", e))?;
     let mut v = [[0_u8; 16]; 32];
     for (idx, dst) in v.iter_mut().enumerate() {
         let off = idx * 16;

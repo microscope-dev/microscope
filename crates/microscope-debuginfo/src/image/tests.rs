@@ -1448,7 +1448,7 @@ fn validation_rejects_facts_that_disagree() {
         ),
         (
             "an unknown place",
-            local(|l| l[0].place = 4),
+            local(|l| l[0].place = 5),
             "thread-local variable",
         ),
         (

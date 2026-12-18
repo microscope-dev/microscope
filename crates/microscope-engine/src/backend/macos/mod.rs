@@ -4,6 +4,7 @@
 //! Mach sampling (Phase 5), and Mach syscall stub breakpoints (Phase 8) plug
 //! into this module cleanly without introducing `unsafe` outside [`sys`].
 
+mod agent_files;
 pub mod bpf;
 mod debug;
 mod debug_handler;
@@ -15,6 +16,8 @@ pub(crate) mod exceptions;
 mod group;
 pub mod perf;
 pub(crate) mod posix;
+#[cfg(test)]
+mod runtime_tests;
 pub(crate) mod sampler;
 #[cfg(test)]
 mod sampler_tests;
@@ -280,16 +283,11 @@ pub fn running_thread_pointers(_pid: u32) -> std::result::Result<Vec<(u32, u64)>
 #[must_use]
 pub fn target_thread_ids(
     _process: u32,
-    threads: &[u32],
-) -> Vec<(u32, crate::runtime_model::TargetThreadId)> {
+    threads: &[crate::ThreadId],
+) -> Vec<(crate::ThreadId, crate::runtime_model::TargetThreadId)> {
     threads
         .iter()
-        .filter_map(|&tid| {
-            Some((
-                tid,
-                crate::runtime_model::TargetThreadId::new(u64::from(tid))?,
-            ))
-        })
+        .filter_map(|&tid| Some((tid, crate::runtime_model::TargetThreadId::new(tid.get())?)))
         .collect()
 }
 

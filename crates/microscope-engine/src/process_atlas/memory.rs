@@ -172,13 +172,10 @@ impl RuntimeStop for LiveProcessMemory<'_> {
     ) -> Vec<(crate::ThreadId, runtime_model::TargetThreadId)> {
         let threads = threads
             .iter()
+            .copied()
             .filter(|thread| self.threads.binary_search(thread).is_ok())
-            .filter_map(|thread| u32::try_from(thread.get()).ok())
             .collect::<Vec<_>>();
         crate::backend::target_thread_ids(self.pid, &threads)
-            .into_iter()
-            .map(|(thread, target)| (crate::ThreadId::new(u64::from(thread)), target))
-            .collect()
     }
 
     fn memory(&self) -> Option<&crate::runtime_model::StopMemory> {

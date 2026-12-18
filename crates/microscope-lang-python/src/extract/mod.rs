@@ -25,6 +25,7 @@ use crate::layout::{
 use microscope_core::{AddressRange, CodeRole, FunctionInfo, ImageAddress, SymbolInfo};
 
 pub(super) const RUNTIME_SECTION: &str = ".PyRuntime";
+pub(super) const MACHO_RUNTIME_SECTION: &str = "PyRuntime";
 
 const COOKIE: &[u8; 8] = b"xdebugpy";
 
@@ -167,6 +168,7 @@ fn runtime_section<'data, 'file, R: object::ReadRef<'data>>(
 ) -> Option<object::Section<'data, 'file, R>> {
     object
         .section_by_name(RUNTIME_SECTION)
+        .or_else(|| object.section_by_name(MACHO_RUNTIME_SECTION))
         .filter(|section| section.size() > 0)
 }
 
@@ -177,7 +179,9 @@ pub fn early_runtime<'data, R: object::ReadRef<'data>>(
     let code_type = object
         .dynamic_symbols()
         .chain(object.symbols())
-        .find(|symbol| symbol.is_definition() && symbol.name() == Ok("PyCode_Type"))
+        .find(|symbol| {
+            symbol.is_definition() && matches!(symbol.name(), Ok("PyCode_Type" | "_PyCode_Type"))
+        })
         .map(|symbol| ImageAddress::new(symbol.address()));
     Some((runtime, code_type))
 }
@@ -191,7 +195,8 @@ pub fn runtime<'data, R: object::ReadRef<'data>>(
         end: ImageAddress::new(section.address().saturating_add(section.size())),
     };
     let bytes = section.data().ok().filter(|bytes| !bytes.is_empty());
-    let (version, flags, layout) = describe(bytes, py_version(object));
+    let is_macho = matches!(object, object::File::MachO64(_));
+    let (version, flags, layout) = describe(bytes, py_version(object), is_macho);
     debug_assert_eq!(
         flags & !(FREE_THREADED | TARGET_TABLE | GENERATED_TABLE),
         0,
@@ -222,6 +227,7 @@ pub fn runtime<'data, R: object::ReadRef<'data>>(
 fn describe(
     bytes: Option<&[u8]>,
     symbol: Option<u32>,
+    is_macho: bool,
 ) -> (PyVersion, u16, Result<PythonLayout, Arc<str>>) {
     let Some(table) = bytes.filter(|bytes| bytes.starts_with(COOKIE)) else {
         let Some(version) = symbol.map(PyVersion) else {
@@ -238,9 +244,9 @@ fn describe(
         let layout = if version.minor() >= 13 {
             Err(format!("CPython {version} has no offsets table in its .PyRuntime section").into())
         } else if version.major() == 3 && version.minor() == 12 && version.is_final() {
-            generated_minor(version, false)
+            generated_minor(version, false, is_macho)
         } else {
-            generated_exactly(version, false)
+            generated_exactly(version, false, is_macho)
         };
         return (version, GENERATED_TABLE, layout);
     };
@@ -291,7 +297,15 @@ fn describe(
         );
     }
 
-    (version, flags, from_table(version, free_threaded, table))
+    (
+        version,
+        flags,
+        from_table(version, free_threaded, table, is_macho),
+    )
+}
+
+fn matches_platform(name: &str, is_macho: bool) -> bool {
+    name.starts_with("macos-") == is_macho
 }
 
 /// Distro and standalone builds can differ in compile-time options that shift
@@ -302,6 +316,7 @@ fn from_table(
     version: PyVersion,
     free_threaded: bool,
     table: &[u8],
+    is_macho: bool,
 ) -> Result<PythonLayout, Arc<str>> {
     let build = if free_threaded { "free-threaded " } else { "" };
     let schema = match (version.major(), version.minor()) {
@@ -357,6 +372,7 @@ fn from_table(
             .filter(|generated| {
                 PyVersion(generated.version).minor() == version.minor()
                     && generated.free_threaded == free_threaded
+                    && matches_platform(generated.name, is_macho)
             })
             .map(|generated| (generated.name, generated.layout()))
             .collect::<Vec<_>>();
@@ -369,7 +385,7 @@ fn from_table(
         }
         candidates
     } else {
-        vec![("", generated_exactly(version, free_threaded)?)]
+        vec![("", generated_exactly(version, free_threaded, is_macho)?)]
     };
 
     let builds = candidates
@@ -408,30 +424,41 @@ fn from_table(
 
 /// Matches a final CPython 3.12 release (which predates `_Py_DebugOffsets`)
 /// against the checked 3.12 generated layout, preferring an exact patch match.
-fn generated_minor(version: PyVersion, free_threaded: bool) -> Result<PythonLayout, Arc<str>> {
-    if let Ok(exact) = generated_exactly(version, free_threaded) {
+fn generated_minor(
+    version: PyVersion,
+    free_threaded: bool,
+    is_macho: bool,
+) -> Result<PythonLayout, Arc<str>> {
+    if let Ok(exact) = generated_exactly(version, free_threaded, is_macho) {
         return Ok(exact);
     }
 
     let mut matching = layouts::GENERATED.iter().filter(|generated| {
         PyVersion(generated.version).minor() == version.minor()
             && generated.free_threaded == free_threaded
+            && matches_platform(generated.name, is_macho)
     });
     let Some(first) = matching.next() else {
-        return generated_exactly(version, free_threaded);
+        return generated_exactly(version, free_threaded, is_macho);
     };
     let layout = first.layout();
     if matching.any(|other| other.layout() != layout) {
-        return generated_exactly(version, free_threaded);
+        return generated_exactly(version, free_threaded, is_macho);
     }
     Ok(layout)
 }
 
-fn generated_exactly(version: PyVersion, free_threaded: bool) -> Result<PythonLayout, Arc<str>> {
+fn generated_exactly(
+    version: PyVersion,
+    free_threaded: bool,
+    is_macho: bool,
+) -> Result<PythonLayout, Arc<str>> {
     layouts::GENERATED
         .iter()
         .find(|generated| {
-            generated.version == version.0 && generated.free_threaded == free_threaded
+            generated.version == version.0
+                && generated.free_threaded == free_threaded
+                && matches_platform(generated.name, is_macho)
         })
         .map(Generated::layout)
         .ok_or_else(|| {
@@ -441,6 +468,7 @@ fn generated_exactly(version: PyVersion, free_threaded: bool) -> Result<PythonLa
                     .filter(|generated| {
                         PyVersion(generated.version).minor() == version.minor()
                             && generated.free_threaded == free_threaded
+                            && matches_platform(generated.name, is_macho)
                     })
                     .map(|generated| {
                         format!("{} ({})", PyVersion(generated.version), generated.name)
@@ -614,7 +642,9 @@ fn py_version<'data, R: object::ReadRef<'data>>(object: &object::File<'data, R>)
     let symbol = object
         .dynamic_symbols()
         .chain(object.symbols())
-        .find(|symbol| symbol.name() == Ok("Py_Version") && symbol.is_definition())?;
+        .find(|symbol| {
+            matches!(symbol.name(), Ok("Py_Version" | "_Py_Version")) && symbol.is_definition()
+        })?;
     let address = symbol.address();
     let section = object.section_by_index(symbol.section_index()?).ok()?;
     let bytes = section.data_range(address, 4).ok()??;
@@ -628,7 +658,10 @@ pub fn is_asyncio<'data, R: object::ReadRef<'data>>(object: &object::File<'data,
     object
         .symbols()
         .chain(object.dynamic_symbols())
-        .any(|symbol| symbol.name() == Ok("PyInit__asyncio") && symbol.is_definition())
+        .any(|symbol| {
+            matches!(symbol.name(), Ok("PyInit__asyncio" | "_PyInit__asyncio"))
+                && symbol.is_definition()
+        })
 }
 
 pub fn assign_roles(
@@ -697,7 +730,9 @@ mod tests {
     fn a_table_is_completed_by_the_build_it_agrees_with() {
         let static_types = |name| {
             let (version, bytes) = table_of(name, schemas::V3_14);
-            let layout = describe(Some(&bytes), Some(version)).2.expect("a layout");
+            let layout = describe(Some(&bytes), Some(version), false)
+                .2
+                .expect("a layout");
             layout.field(Field::InterpreterStaticTypes)
         };
         let older = generated("3.14").expect("3.14 is in the matrix");
@@ -713,7 +748,9 @@ mod tests {
 
         let thread_size = |name| {
             let (version, bytes) = table_of(name, schemas::V3_13);
-            let layout = describe(Some(&bytes), Some(version)).2.expect("a layout");
+            let layout = describe(Some(&bytes), Some(version), false)
+                .2
+                .expect("a layout");
             layout.field(Field::ThreadSize)
         };
         let py313 = generated("3.13").expect("3.13 is in the matrix");
@@ -736,7 +773,7 @@ mod tests {
                 .expect("3.14's table places the GIL");
         bytes[at..at + 8].copy_from_slice(&1u64.to_le_bytes());
 
-        let refused = describe(Some(&bytes), Some(version))
+        let refused = describe(Some(&bytes), Some(version), false)
             .2
             .expect_err("no build agrees");
         assert!(
@@ -755,14 +792,14 @@ mod tests {
                 .expect("3.14's table places co_qualname");
         bytes[at..at + 8].copy_from_slice(&u64::from(u32::MAX).to_le_bytes());
 
-        let refused = describe(Some(&bytes), Some(version))
+        let refused = describe(Some(&bytes), Some(version), false)
             .2
             .expect_err("no structure is that long");
         assert!(refused.contains("past any structure"), "{refused}");
 
         let (version, mut bytes) = table_of("3.14", schemas::V3_14);
         bytes[16..24].copy_from_slice(&2u64.to_le_bytes());
-        let refused = describe(Some(&bytes), Some(version))
+        let refused = describe(Some(&bytes), Some(version), false)
             .2
             .expect_err("2 is no flag");
         assert!(refused.contains("free_threaded"), "{refused}");
@@ -770,7 +807,7 @@ mod tests {
 
     #[test]
     fn versions_microscope_has_not_checked_are_refused_by_name() {
-        let refused = |bytes: Option<&[u8]>, symbol| match describe(bytes, symbol).2 {
+        let refused = |bytes: Option<&[u8]>, symbol| match describe(bytes, symbol, false).2 {
             Err(reason) => reason.to_string(),
             Ok(_) => panic!("{symbol:x?} was read"),
         };
@@ -823,7 +860,7 @@ mod tests {
             (0x030c_0ef0, "3.12.14".to_string()),
             (checked.version, PyVersion(checked.version).to_string()),
         ] {
-            let (version, flags, layout) = describe(Some(&[1, 0, 0, 0]), Some(raw));
+            let (version, flags, layout) = describe(Some(&[1, 0, 0, 0]), Some(raw), false);
             assert_eq!(version.to_string(), expected);
             assert_eq!(flags, GENERATED_TABLE);
             let layout = validated(version, false, layout.expect("a layout")).expect("valid");

@@ -14,9 +14,11 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::process_atlas::interpreted_walk;
+use crate::process_atlas::sampler_wire::{RawGoLayout, RawPyLayout, RawV8Layout};
 use crate::target::perf_decode::AARCH64_DWARF_REGISTERS;
 use crate::target::perf_encode::{
-    encode_comm, encode_exit, encode_fork, encode_lost_samples, encode_mmap2,
+    encode_comm, encode_exit, encode_fork, encode_lost_samples, encode_mmap2, encode_output,
     encode_sample_aarch64, encode_switch,
 };
 use crate::target::perf_types::{Blocks, Counts};
@@ -33,6 +35,18 @@ const TH_STATE_RUNNING: i32 = 1;
 
 /// Synthetic event identifier stamped into emitted `perf` records.
 pub const CLOCK_EVENT_ID: u64 = 1;
+
+/// Synthetic event identifier stamped into emitted userspace interpreted stack
+/// `Record::Output` records (`Python`, and later `V8`/`Go`).
+pub const INTERPRETED_EVENT_ID: u64 = 2;
+
+/// Per-process runtime stack-walking layouts registered via [`Walker`].
+#[derive(Debug, Default, Clone)]
+pub struct ProcessWalkerState {
+    pub python: Option<RawPyLayout>,
+    pub v8: Option<RawV8Layout>,
+    pub go: Option<RawGoLayout>,
+}
 
 /// Configuration for a macOS [`SamplerSession`].
 #[derive(Debug, Clone, Copy)]
@@ -51,6 +65,7 @@ struct ThreadState {
     last_sp: u64,
     stack_end: u64,
     cached_stack: Vec<u8>,
+    py_state: u64,
     name_emitted: bool,
 }
 
@@ -75,6 +90,8 @@ struct ScratchThread {
     stack: Vec<u8>,
     reused_stack: bool,
     discovered_stack_end: Option<u64>,
+    interpreted_record: Vec<u8>,
+    resolved_py_state: u64,
 }
 
 /// Shared state between `perf::Events` (consumer) and the sampler thread (producer).
@@ -92,6 +109,8 @@ pub struct SamplerShared {
     suspend_ns_samples: Mutex<Vec<u64>>,
     tid_map: Arc<DarwinTidMap>,
     pending_tasks: Mutex<Vec<(u32, u32, Arc<MacosTask>)>>,
+    has_interpreted: AtomicBool,
+    interpreted: Mutex<BTreeMap<u32, ProcessWalkerState>>,
 }
 
 impl std::fmt::Debug for SamplerShared {
@@ -121,7 +140,48 @@ impl SamplerShared {
             suspend_ns_samples: Mutex::new(Vec::new()),
             tid_map,
             pending_tasks: Mutex::new(Vec::new()),
+            has_interpreted: AtomicBool::new(false),
+            interpreted: Mutex::new(BTreeMap::new()),
         }))
+    }
+
+    pub fn set_py_layout(&self, pid: u32, layout: RawPyLayout) {
+        if let Ok(mut map) = self.interpreted.lock() {
+            map.entry(pid).or_default().python = Some(layout);
+            self.has_interpreted.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn set_v8_layout(&self, pid: u32, layout: RawV8Layout) {
+        if let Ok(mut map) = self.interpreted.lock() {
+            map.entry(pid).or_default().v8 = Some(layout);
+            self.has_interpreted.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn set_go_layout(&self, pid: u32, layout: RawGoLayout) {
+        if let Ok(mut map) = self.interpreted.lock() {
+            map.entry(pid).or_default().go = Some(layout);
+            self.has_interpreted.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn forget_walker(&self, pid: u32) {
+        if let Ok(mut map) = self.interpreted.lock() {
+            map.remove(&pid);
+            self.has_interpreted
+                .store(!map.is_empty(), Ordering::Release);
+        }
+    }
+
+    fn py_layout_for(&self, pid: u32) -> Option<RawPyLayout> {
+        if !self.has_interpreted.load(Ordering::Acquire) {
+            return None;
+        }
+        self.interpreted
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&pid).and_then(|s| s.python))
     }
 
     pub fn set_running(&self, on: bool) {
@@ -629,6 +689,7 @@ fn sample_process(
 
     // Enumerate thread ports BEFORE `task_suspend2` so `task_threads` +
     // `mach_vm_deallocate` happen while the target is still running at full speed.
+    let py_layout = shared.py_layout_for(proc.pid);
     let Ok(Ok(ports)) = proc.task.with_port(sys::task_threads) else {
         return;
     };
@@ -645,10 +706,8 @@ fn sample_process(
                 continue;
             };
             let port_raw = port.as_raw();
-            let prev = proc
-                .port_to_tid
-                .get(&port_raw)
-                .and_then(|tid| proc.threads.get(tid));
+            let prev_tid = proc.port_to_tid.get(&port_raw).copied();
+            let prev = prev_tid.and_then(|tid| proc.threads.get(&tid));
 
             if live_count == scratch.len() {
                 scratch.push(ScratchThread {
@@ -660,6 +719,8 @@ fn sample_process(
                     stack: vec![0_u8; config.stack_bytes],
                     reused_stack: false,
                     discovered_stack_end: None,
+                    interpreted_record: Vec::new(),
+                    resolved_py_state: 0,
                 });
             }
             let Some(slot) = scratch.get_mut(live_count) else {
@@ -667,6 +728,8 @@ fn sample_process(
             };
             slot.port_idx = port_idx;
             slot.port_raw = port_raw;
+            slot.interpreted_record.clear();
+            slot.resolved_py_state = 0;
             for i in 0..29 {
                 if let (Some(dst), Some(&src)) = (slot.regs.get_mut(i), arm.x.get(i)) {
                     *dst = src;
@@ -717,6 +780,26 @@ fn sample_process(
                     slot.discovered_stack_end = Some(0);
                 }
             }
+            if let Some(ref layout) = py_layout {
+                let native_tid =
+                    prev_tid.or_else(|| sys::thread_identifier_info(port).ok().map(|(id, _)| id));
+                if let Some(native_tid) = native_tid {
+                    let known_state = prev.map_or(0, |p| p.py_state);
+                    let capture_tid = prev.map_or(proc.pid, |p| p.capture_tid);
+                    let read_fn = |addr: u64, dst: &mut [u8]| {
+                        sys::mach_vm_read(task_port, addr, dst).is_ok_and(|n| n == dst.len())
+                    };
+                    slot.resolved_py_state = interpreted_walk::walk_python(
+                        layout,
+                        capture_tid,
+                        proc.pid,
+                        native_tid,
+                        known_state,
+                        &read_fn,
+                        &mut slot.interpreted_record,
+                    );
+                }
+            }
             live_count += 1;
         }
         // `_suspend` drops right here -> `task_resume2` BEFORE port metadata & deallocation!
@@ -756,6 +839,7 @@ fn sample_process(
                 last_sp: 0,
                 stack_end: 0,
                 cached_stack: Vec::new(),
+                py_state: 0,
                 name_emitted: false,
             });
         let first_sample = entry.last_sp == 0;
@@ -780,6 +864,9 @@ fn sample_process(
         entry.prev_cpu_us = cpu_us;
         let on_cpu = cpu_delta_us > 0 || (first_sample && basic.run_state == TH_STATE_RUNNING);
 
+        if item.resolved_py_state != 0 {
+            entry.py_state = item.resolved_py_state;
+        }
         if let Some(new_end) = item.discovered_stack_end {
             entry.stack_end = new_end;
         }
@@ -827,6 +914,22 @@ fn sample_process(
             } else {
                 item.stack.get(..item.stack_len).unwrap_or_default()
             };
+            if !item.interpreted_record.is_empty() {
+                // Ensure `RawRecord.tid` (offset 8..12) matches `entry.capture_tid`.
+                let mut payload = item.interpreted_record.clone();
+                if let Some(tid_slot) = payload.get_mut(8..12) {
+                    tid_slot.copy_from_slice(&entry.capture_tid.to_le_bytes());
+                }
+                encode_output(
+                    out,
+                    INTERPRETED_EVENT_ID,
+                    proc.pid,
+                    entry.capture_tid,
+                    tick_ns,
+                    0,
+                    &payload,
+                );
+            }
             encode_sample_aarch64(
                 out,
                 CLOCK_EVENT_ID,

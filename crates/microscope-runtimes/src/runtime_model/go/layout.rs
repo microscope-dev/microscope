@@ -134,6 +134,7 @@ pub struct Goroutines {
     pub sched_sp: u64,
     pub sched_pc: u64,
     pub sched_bp: u64,
+    pub sched_lr: Option<u64>,
     pub gopc: u64,
     pub startpc: u64,
     pub parent_goid: Option<u64>,
@@ -157,6 +158,7 @@ impl Goroutines {
             sched_sp: g(&["sched", "sp"], 8)?,
             sched_pc: g(&["sched", "pc"], 8)?,
             sched_bp: g(&["sched", "bp"], 8)?,
+            sched_lr: g(&["sched", "lr"], 8).ok(),
             gopc: g(&["gopc"], 8)?,
             startpc: g(&["startpc"], 8)?,
             parent_goid: g(&["parentGoid"], 8).ok(),
@@ -184,14 +186,20 @@ pub struct Threads {
 impl Threads {
     fn bind(image: &dyn RuntimeImage) -> Result<Self, Missing> {
         let tls_g = match image.thread_local("runtime.tlsg") {
-            // Static Linux `x86_64` Go binaries without a `runtime.tlsg` symbol
-            // store the current `g` pointer at `fs:-8`.
-            None => ThreadLocal::Offset(-8),
             Some(Ok(place)) => place,
             Some(Err(reason)) => {
                 return Err(
                     format!("the goroutine's place, runtime.tlsg, is unknown: {reason}").into(),
                 );
+            }
+            None => {
+                // Darwin Go stores the pthread TLS slot offset in global `runtime.tls_g`;
+                // static Linux `x86_64` Go binaries without `runtime.tlsg` use `fs:-8`.
+                image
+                    .symbol("runtime.tls_g")
+                    .map_or(ThreadLocal::Offset(-8), |slot| {
+                        ThreadLocal::Slot(slot.address)
+                    })
             }
         };
 
@@ -204,7 +212,7 @@ impl Threads {
             m_g0: m(&["g0"])?,
             m_gsignal: m(&["gsignal"])?,
             m_curg: m(&["curg"])?,
-            m_vdso_sp: m(&["vdsoSP"])?,
+            m_vdso_sp: m(&["vdsoSP"]).unwrap_or(0),
         })
     }
 }

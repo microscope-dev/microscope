@@ -243,6 +243,24 @@ fn launches_bootstrapped_python(executable: &Path) -> bool {
         return false;
     }
     let data = object::ReadCache::new(file);
+    if let Ok(macho) = object::read::macho::MachOFile64::<object::Endianness, _>::parse(&data) {
+        if let Ok(imports) = macho.imports()
+            && imports.iter().any(|import| {
+                let lib = import.library();
+                [
+                    b"libpython3.12".as_slice(),
+                    b"libpython3.13",
+                    b"Python.framework/Versions/3.12",
+                    b"Python.framework/Versions/3.13",
+                ]
+                .iter()
+                .any(|needle| memchr::memmem::find(lib, needle).is_some())
+            })
+        {
+            return true;
+        }
+        return false;
+    }
     let Ok(elf) = object::read::elf::ElfFile64::<object::Endianness, _>::parse(&data) else {
         return false;
     };

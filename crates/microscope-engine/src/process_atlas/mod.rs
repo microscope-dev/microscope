@@ -5,6 +5,7 @@
 //! `backend/linux -> profiler` reverse dependency.
 
 pub mod access;
+pub mod interpreted_walk;
 pub mod intervals;
 pub mod maps;
 pub mod memory;
