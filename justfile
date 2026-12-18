@@ -71,39 +71,23 @@ check *args:
             fi
         fi
 
-        if [[ "$(uname -s)" == Darwin ]]; then
-            scoped_darwin=0
-            if (( ${#pkg_args[@]} > 0 )); then
-                scoped_darwin=1
-                for (( i = 1; i < ${#pkg_args[@]}; i += 2 )); do
-                    if [[ "${pkg_args[$i]}" == "microscope-agent" ]]; then
-                        scoped_darwin=0
-                        break
-                    fi
-                done
-            fi
-            if (( scoped_darwin == 1 )); then
-                MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" XDG_CONFIG_HOME="$PWD/target/test-config" \
-                    cargo nextest run --profile check --test-threads "$test_threads" "${pkg_args[@]}" \
-                    --lib --status-level fail --final-status-level slow --failure-output immediate
-                cargo check --quiet --workspace --exclude microscope-agent --lib --bins
-            else
-                MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" XDG_CONFIG_HOME="$PWD/target/test-config" \
-                    cargo nextest run --profile check --workspace --exclude microscope --exclude microscope-agent \
-                    --test-threads "$test_threads" --lib --status-level fail --final-status-level slow \
-                    --failure-output immediate "$@"
-                cargo check --quiet --workspace --exclude microscope-agent --bins
-            fi
-        elif (( ${#pkg_args[@]} > 0 )); then
+        if (( ${#pkg_args[@]} > 0 )); then
             MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" XDG_CONFIG_HOME="$PWD/target/test-config" \
                 cargo nextest run --profile check --test-threads "$test_threads" "${pkg_args[@]}" \
                 --lib --status-level fail --final-status-level slow --failure-output immediate
-            cargo check --quiet --workspace --exclude microscope --lib
+            if [[ "$(uname -s)" == Darwin ]]; then
+                cargo check --quiet --workspace --lib --bins
+            else
+                cargo check --quiet --workspace --exclude microscope --lib
+            fi
         else
             MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" XDG_CONFIG_HOME="$PWD/target/test-config" \
                 cargo nextest run --profile check --workspace --exclude microscope \
                 --test-threads "$test_threads" --lib --status-level fail --final-status-level slow \
                 --failure-output immediate "$@"
+            if [[ "$(uname -s)" == Darwin ]]; then
+                cargo check --quiet --workspace --bins
+            fi
         fi
     )
     rust_rc=$?
@@ -169,6 +153,20 @@ dev *ARGS="":
 [group('focused')]
 [script]
 test *ARGS:
+    ulimit -c 0
+    test_threads="$(nproc)"
+    if (( test_threads > {{max_test_threads}} )); then test_threads={{max_test_threads}}; fi
+    if [[ "$(uname -s)" == Darwin ]]; then
+        if (( $# == 0 )); then
+            MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" \
+                ./scripts/nextest.sh --profile darwin --workspace --exclude microscope --lib --tests --test-threads "$test_threads"
+            CARGO_TARGET_DIR="$PWD/target/sdk-probes" cargo test --quiet --manifest-path sdk/rust-probes/Cargo.toml --features c
+        else
+            MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" \
+                ./scripts/nextest.sh --test-threads "$test_threads" "$@"
+        fi
+        exit 0
+    fi
     needs_fixtures=1
     for arg in "$@"; do
         if [[ "$arg" == "--lib" ]]; then needs_fixtures=0; fi
@@ -177,9 +175,6 @@ test *ARGS:
     if (( needs_fixtures )); then
         just cache-warm
     fi
-    ulimit -c 0
-    test_threads="$(nproc)"
-    if (( test_threads > {{max_test_threads}} )); then test_threads={{max_test_threads}}; fi
     MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" \
         ./scripts/nextest.sh --test-threads "$test_threads" "$@"
     if (( $# == 0 )); then
@@ -407,7 +402,7 @@ lint:
     ./scripts/arch-hygiene.sh
     cargo fmt --check
     if [[ "$(uname -s)" == Darwin ]]; then
-        cargo clippy --workspace --exclude microscope-agent --lib --bins -- -D warnings
+        cargo clippy --workspace --lib --bins -- -D warnings
     else
         cargo clippy --all-targets --all-features -- -D warnings
     fi
@@ -580,9 +575,16 @@ web-test *ARGS: web-lint (wasm "wasm-dev")
 [script]
 web-e2e *ARGS: web-build
     cargo build --quiet --profile test --bin microscope
+    if [[ "$(uname -s)" == Darwin ]]; then
+        ./scripts/sign.sh --debugger ./target/debug/microscope >/dev/null
+    fi
     node web/bundle-size.ts
     export MICROSCOPE_E2E_SKIP_SERVICES="${MICROSCOPE_E2E_SKIP_SERVICES:-1}"
-    cd web && ./node_modules/.bin/playwright test "$@"
+    if [[ "$(uname -s)" == Darwin ]] && (( $# == 0 )); then
+        cd web && ./node_modules/.bin/playwright test e2e/audit-checks.spec.ts e2e/dashboards.spec.ts e2e/dock.spec.ts
+    else
+        cd web && ./node_modules/.bin/playwright test "$@"
+    fi
 
 [private]
 [script]

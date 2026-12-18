@@ -490,7 +490,10 @@ describe("heatmap", () => {
     expect(document.querySelector(`#${CSS.escape(help)}`)?.textContent).toContain(long);
   });
 
-  test("matches the timeline lanes golden in light and dark", async () => {
+  // Golden PNGs are pinned to Linux FreeType/fontconfig rendering.
+  const goldenTest = test.skipIf(!/Linux/u.test(navigator.userAgent));
+
+  goldenTest("matches the timeline lanes golden in light and dark", async () => {
     await page.viewport(900, 500);
     const at = (ms: number) => START + ms;
     const fixed = [
@@ -529,7 +532,7 @@ describe("heatmap", () => {
     }
   });
 
-  test("matches the latency golden in light and dark", async () => {
+  goldenTest("matches the latency golden in light and dark", async () => {
     await page.viewport(900, 500);
     for (const theme of ["light", "dark"] as const) {
       setTheme(theme);

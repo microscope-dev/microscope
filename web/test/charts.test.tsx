@@ -344,8 +344,11 @@ describe("time series", () => {
     expect(found).toBe(true);
   });
 
+  // Golden PNGs are pinned to Linux FreeType/fontconfig rendering.
+  const goldenTest = test.skipIf(!/Linux/u.test(navigator.userAgent));
+
   for (const theme of ["light", "dark"] as const) {
-    test(`matches the ${theme} golden`, async () => {
+    goldenTest(`matches the ${theme} golden`, async () => {
       await page.viewport(800, 400);
       setTheme(theme);
       await document.fonts.load("11px 'IBM Plex Sans'");
@@ -358,7 +361,7 @@ describe("time series", () => {
 
   // Few points draw as segments rather than per-pixel bars, so they get their own golden.
   for (const theme of ["light", "dark"] as const) {
-    test(`matches the ${theme} golden for sparse line, step, and area series`, async () => {
+    goldenTest(`matches the ${theme} golden for sparse line, step, and area series`, async () => {
       await page.viewport(800, 400);
       setTheme(theme);
       await document.fonts.load("11px 'IBM Plex Sans'");

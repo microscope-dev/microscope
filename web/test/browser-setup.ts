@@ -5,7 +5,7 @@ import "../src/styles/palette.css";
 import "../src/styles/semantic.css";
 import "../src/styles/density.css";
 import "../src/styles/base.css";
-import { afterEach, beforeEach, expect } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect } from "vitest";
 
 import { clearToasts } from "../src/ui/Toast";
 import { cleanup } from "./render";
@@ -23,6 +23,14 @@ console.warn = (...args: unknown[]) => {
   }
   warn(...args);
 };
+
+beforeAll(async () => {
+  await Promise.all([
+    document.fonts.load('400 13px "IBM Plex Sans"'),
+    document.fonts.load('600 13px "IBM Plex Sans"'),
+    document.fonts.load('400 13px "JetBrains Mono"'),
+  ]);
+});
 
 beforeEach(() => {
   solidWarnings.length = 0;

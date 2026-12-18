@@ -139,7 +139,7 @@ test("Control+Enter runs the panel's SQL without inserting a newline", async ({ 
       await expect(rows).toHaveCount(3);
       const sql = editor.getByLabel("SQL", { exact: true });
       await sql.click();
-      await page.keyboard.press("Control+a");
+      await page.keyboard.press("ControlOrMeta+a");
       const query = "SELECT ts, severity, body FROM logs ORDER BY ts DESC LIMIT 2";
       await page.keyboard.type(query);
       await expect(rows).toHaveCount(0);

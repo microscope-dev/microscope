@@ -342,12 +342,15 @@ describe("flamegraph", () => {
     expectBudget("50k-frame flamegraph hit test", each, "median", 0.2);
   });
 
+  // Golden PNGs are pinned to Linux FreeType/fontconfig rendering.
+  const goldenTest = test.skipIf(!/Linux/u.test(navigator.userAgent));
+
   for (const [mode, diff] of [
     ["standard", false],
     ["diff", true],
   ] as const) {
     for (const theme of ["light", "dark"] as const) {
-      test(`matches the ${mode} ${theme} golden`, async () => {
+      goldenTest(`matches the ${mode} ${theme} golden`, async () => {
         await page.viewport(900, 500);
         setTheme(theme);
         await document.fonts.load("11px 'JetBrains Mono'");
@@ -361,7 +364,7 @@ describe("flamegraph", () => {
 
   // The goldens above draw icicles, root at the top; this one stands the graph on its root.
   for (const theme of ["light", "dark"] as const) {
-    test(`matches the root-at-the-bottom ${theme} golden`, async () => {
+    goldenTest(`matches the root-at-the-bottom ${theme} golden`, async () => {
       await page.viewport(900, 500);
       setTheme(theme);
       await document.fonts.load("11px 'JetBrains Mono'");

@@ -63,4 +63,7 @@ if (( ! skip_build )); then
     fi
 fi
 
+if [[ "$(uname -s)" == Darwin ]]; then
+    exec cargo nextest run "${run_args[@]}" "$@"
+fi
 exec "$(dirname "${BASH_SOURCE[0]}")/contained.sh" setarch "$(uname -m)" cargo nextest run "${run_args[@]}" "$@"

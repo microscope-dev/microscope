@@ -1398,11 +1398,23 @@
         packages = darwinCorePackages;
       });
 
-      darwinWeb = darwinPkgs.mkShell (darwinCoreEnv // {
+      darwinChromiumOnly = darwinPkgs.playwright-driver.browsers.override {
+        withFirefox = false;
+        withWebkit = false;
+        withFfmpeg = false;
+      };
+
+      darwinWebEnv = {
+        PLAYWRIGHT_BROWSERS_PATH = "${darwinChromiumOnly}";
+        PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
+        PLAYWRIGHT_DRIVER_VERSION = darwinPkgs.playwright-driver.version;
+      };
+
+      darwinWeb = darwinPkgs.mkShell (darwinCoreEnv // darwinWebEnv // {
         packages = darwinCorePackages;
       });
 
-      darwinDefault = darwinPkgs.mkShell (darwinCoreEnv // {
+      darwinDefault = darwinPkgs.mkShell (darwinCoreEnv // darwinWebEnv // {
         MICROSCOPE_ZIG_VERSION = zigVersion;
         packages = darwinCorePackages ++ [
           darwinGoStable

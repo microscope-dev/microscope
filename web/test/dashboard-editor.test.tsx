@@ -18,6 +18,9 @@ const board: Dashboard = {
 };
 const cloud: Source = { name: "Hosted", scope: { org: 1 }, inputs: [], kind: "cloud" };
 const button = (name: string) => page.getByRole("button", { name, exact: true });
+const mod = /Mac/u.test(navigator.userAgent) ? "Meta" : "Control";
+const selectAll = `{${mod}>}a{/${mod}}`;
+const undo = `{${mod}>}z{/${mod}}`;
 // The radio itself is visually hidden; people click its tile.
 const chart = (name: string) => page.getByText(name, { exact: true });
 afterEach(() => {
@@ -179,7 +182,7 @@ test("hosted uses the WASM catalog and switches to the run schema without changi
   await button("Use SQL").click();
   await expect.element(sql).toHaveTextContent("SELECT duration FROM spans");
   await sql.click();
-  await userEvent.keyboard("{Control>}a{/Control}SELECT dur");
+  await userEvent.keyboard(`${selectAll}SELECT dur`);
   await page.getByRole("option", { name: /duration/u }).click();
   await expect.element(sql).toHaveTextContent("SELECT duration");
 });
@@ -192,13 +195,13 @@ test("Format SQL preserves literals and comments and undoes in one step", async 
   const text = () => (sql.element() as HTMLElement).innerText;
   await sql.click();
   await userEvent.keyboard(
-    "{Control>}a{/Control}SELECT ts,body  FROM logs -- FROM{Enter}WHERE body = 'a  FROM b' LIMIT 5",
+    `${selectAll}SELECT ts,body  FROM logs -- FROM{Enter}WHERE body = 'a  FROM b' LIMIT 5`,
   );
   const original = text();
   await button("Format SQL").click();
   expect(text()).toBe("SELECT ts, body\nFROM logs -- FROM\nWHERE body = 'a  FROM b'\nLIMIT 5");
   await button("Format SQL").click();
-  await userEvent.keyboard("{Control>}z{/Control}");
+  await userEvent.keyboard(undo);
   expect(text()).toBe(original);
 });
 
@@ -209,9 +212,9 @@ test("typing over a multi-line selection leaves no trailing line", async () => {
   const sql = page.getByLabelText("SQL", { exact: true });
   const lines = () => Array.from(sql.element().querySelectorAll(".cm-line"), (l) => l.textContent);
   await sql.click();
-  await userEvent.keyboard("{Control>}a{/Control}SELECT ts{Enter}FROM logs");
+  await userEvent.keyboard(`${selectAll}SELECT ts{Enter}FROM logs`);
   expect(lines()).toEqual(["SELECT ts", "FROM logs"]);
-  await userEvent.keyboard("{Control>}a{/Control}SELECT 1");
+  await userEvent.keyboard(`${selectAll}SELECT 1`);
   expect(lines()).toEqual(["SELECT 1"]);
 });
 
@@ -222,7 +225,7 @@ test("FROM offers only tables and WHERE offers the selected table's columns", as
   const sql = page.getByLabelText("SQL", { exact: true });
   await sql.click();
   await expect.poll(() => root.querySelectorAll("aside summary").length).toBeGreaterThan(0);
-  await userEvent.keyboard("{Control>}a{/Control}SELECT * FROM ");
+  await userEvent.keyboard(`${selectAll}SELECT * FROM `);
   const options = () =>
     Array.from(
       root.querySelectorAll('[role="listbox"] [role="option"]'),
