@@ -100,6 +100,7 @@ pub fn read_proc_maps_bytes(pid: u32) -> std::io::Result<Vec<u8>> {
 }
 
 /// Reads `/proc/<pid>/maps` as UTF-8 text with zombie-leader `task/*/maps` fallback.
+#[allow(dead_code)]
 pub fn read_proc_maps_string(pid: u32) -> std::io::Result<String> {
     let bytes = read_proc_maps_bytes(pid)?;
     String::from_utf8(bytes)
@@ -107,6 +108,7 @@ pub fn read_proc_maps_string(pid: u32) -> std::io::Result<String> {
 }
 
 /// Finds the contiguous `[vdso]` virtual-address range inside `/proc/<pid>/maps` text.
+#[allow(dead_code)]
 #[must_use]
 pub fn vdso_mapping(maps: &str) -> Option<Range<u64>> {
     let mut mapping: Option<Range<u64>> = None;
@@ -124,6 +126,7 @@ pub fn vdso_mapping(maps: &str) -> Option<Range<u64>> {
 }
 
 /// Reads the current process's `[vdso]` image and its ELF link base address.
+#[allow(dead_code)]
 #[must_use]
 pub fn own_vdso() -> Option<(Vec<u8>, u64)> {
     crate::backend::own_vdso()

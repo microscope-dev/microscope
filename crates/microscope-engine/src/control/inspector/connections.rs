@@ -12,7 +12,6 @@ use crate::target::fake::{
     FlatUnwindInfo, ScriptedRuntime, WatchHarness, scripted_runtime, watch_harness,
 };
 use crate::{ImageAddress, RuntimeId};
-use rustix::net::{AddressFamily, SocketType};
 
 const HOOK: u64 = 0x50;
 
@@ -44,7 +43,16 @@ fn scrub(text: &str) -> String {
         rest = after.trim_start_matches(|c: char| c.is_ascii_digit());
     }
     scrubbed.push_str(rest);
-    scrubbed
+    let mut normalized = String::new();
+    let mut tail = scrubbed.as_str();
+    while let Some(at) = tail.find("(os error ") {
+        let (before, after) = tail.split_at(at + "(os error ".len());
+        normalized.push_str(before);
+        normalized.push_str("ERRNO");
+        tail = after.trim_start_matches(|c: char| c.is_ascii_digit());
+    }
+    normalized.push_str(tail);
+    normalized
 }
 
 impl Node {
@@ -121,13 +129,8 @@ impl Node {
     }
 
     fn refusing(&mut self) -> SocketAddr {
-        let socket =
-            rustix::net::socket(AddressFamily::INET, SocketType::STREAM, None).expect("socket");
-        rustix::net::bind(&socket, &SocketAddr::from(([127, 0, 0, 1], 0))).expect("bind");
-        let address = rustix::net::getsockname(&socket)
-            .expect("the bound address")
-            .try_into()
-            .expect("an IPv4 address");
+        let (socket, address) =
+            crate::backend::bind_unlistening_tcp_socket().expect("bind unlistening socket");
         self.refusing.push(socket);
         address
     }
@@ -336,6 +339,7 @@ fn phase(name: &str) -> Node {
         }
         "refused" => {
             let address = node.refusing();
+            #[cfg(target_os = "linux")]
             assert!(
                 TcpListener::bind(address).is_err(),
                 "another socket can take the refused port"
@@ -464,11 +468,11 @@ const EXPECTED: &[&str] = &[
     "connected / listing, one listener: - -> (b1 waiting for Node's inspector to set the breakpoint) messages [] requests [] published [] native [continue 5000 None, continue 5001 None, set_registers 5000 rip=0x50, set_registers 5000 rip=0x0, interrupt 5001]",
     "connected / node closes: - -> (b1 the inspector connection closed: the inspector closed the connection) messages [reply, reply, reply, reply, reply, reply, reply, reply, closed: the inspector closed the connection] requests [] published [BreakpointsChanged, BreakpointsChanged] native []",
     "connected / stale close: - -> (b1 waiting for Node's inspector to set the breakpoint) messages [] requests [] published [] native []",
-    "refused / add: ok -> (b1 the inspector connection closed: cannot connect to 127.0.0.1:PORT: Connection refused (os error 111); b2 the inspector connection closed: cannot connect to 127.0.0.1:PORT: Connection refused (os error 111)) messages [] requests [] published [BreakpointsChanged] native []",
-    "refused / open: - -> (b1 the inspector connection closed: cannot connect to 127.0.0.1:PORT: Connection refused (os error 111)) messages [] requests [] published [] native []",
-    "refused / listing, no sockets: - -> (b1 the inspector connection closed: cannot connect to 127.0.0.1:PORT: Connection refused (os error 111)) messages [] requests [] published [] native [continue 5000 None, continue 5001 None, set_registers 5000 rip=0x50, set_registers 5000 rip=0x0, interrupt 5001]",
-    "refused / listing, one listener: - -> (b1 the inspector connection closed: cannot connect to 127.0.0.1:PORT: Connection refused (os error 111)) messages [] requests [] published [] native [continue 5000 None, continue 5001 None, set_registers 5000 rip=0x50, set_registers 5000 rip=0x0, interrupt 5001]",
-    "refused / stale close: - -> (b1 the inspector connection closed: cannot connect to 127.0.0.1:PORT: Connection refused (os error 111)) messages [] requests [] published [] native []",
+    "refused / add: ok -> (b1 the inspector connection closed: cannot connect to 127.0.0.1:PORT: Connection refused (os error ERRNO); b2 the inspector connection closed: cannot connect to 127.0.0.1:PORT: Connection refused (os error ERRNO)) messages [] requests [] published [BreakpointsChanged] native []",
+    "refused / open: - -> (b1 the inspector connection closed: cannot connect to 127.0.0.1:PORT: Connection refused (os error ERRNO)) messages [] requests [] published [] native []",
+    "refused / listing, no sockets: - -> (b1 the inspector connection closed: cannot connect to 127.0.0.1:PORT: Connection refused (os error ERRNO)) messages [] requests [] published [] native [continue 5000 None, continue 5001 None, set_registers 5000 rip=0x50, set_registers 5000 rip=0x0, interrupt 5001]",
+    "refused / listing, one listener: - -> (b1 the inspector connection closed: cannot connect to 127.0.0.1:PORT: Connection refused (os error ERRNO)) messages [] requests [] published [] native [continue 5000 None, continue 5001 None, set_registers 5000 rip=0x50, set_registers 5000 rip=0x0, interrupt 5001]",
+    "refused / stale close: - -> (b1 the inspector connection closed: cannot connect to 127.0.0.1:PORT: Connection refused (os error ERRNO)) messages [] requests [] published [] native []",
     "closed by node / add: ok -> (b1 the inspector connection closed: the inspector closed the connection; b2 the inspector connection closed: the inspector closed the connection) messages [] requests [] published [BreakpointsChanged] native []",
     "closed by node / open: - -> (b1 the inspector connection closed: the inspector closed the connection) messages [] requests [] published [] native []",
     "closed by node / listing, no sockets: - -> (b1 the inspector connection closed: the inspector closed the connection) messages [] requests [] published [] native [continue 5000 None, continue 5001 None, set_registers 5000 rip=0x50, set_registers 5000 rip=0x0, interrupt 5001]",

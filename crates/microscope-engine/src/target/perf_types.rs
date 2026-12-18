@@ -263,6 +263,18 @@ pub enum MapError {
     Unreadable(std::io::Error),
 }
 
+impl std::fmt::Display for MapError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Absent => formatter.write_str("the process wrote none"),
+            Self::Stale => formatter.write_str(
+                "it was made before the process began, by an earlier process with its pid",
+            ),
+            Self::Unreadable(error) => write!(formatter, "it cannot be read: {error}"),
+        }
+    }
+}
+
 /// Filled and reusable byte blocks exchanged between a ring reader and the processor.
 #[derive(Debug, Default)]
 pub struct Blocks {

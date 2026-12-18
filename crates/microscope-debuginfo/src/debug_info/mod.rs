@@ -343,13 +343,20 @@ pub fn check_architecture(info: &DebugInfo) -> Result<()> {
 }
 
 pub fn check_architecture_target(target: microscope_core::TargetDescription) -> Result<()> {
+    check_architecture_for(target, HOST_ARCHITECTURE)
+}
+
+pub fn check_architecture_for(
+    target: microscope_core::TargetDescription,
+    expected: microscope_core::Architecture,
+) -> Result<()> {
     let architecture = target.architecture;
-    if architecture != HOST_ARCHITECTURE {
+    if architecture != expected {
         return Err(microscope_core::Error::UnsupportedFile(
             format!(
                 "it is a program for {}, and this debugger debugs {} programs",
                 architecture_name(architecture),
-                architecture_name(HOST_ARCHITECTURE)
+                architecture_name(expected)
             )
             .into(),
         ));

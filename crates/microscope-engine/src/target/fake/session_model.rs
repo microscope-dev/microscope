@@ -566,7 +566,7 @@ impl Session {
                 self.harness.trace().clone.replace(None);
                 running
             }
-            Step::ChildStop => self.wait(WaitEvent::Stopped(CHILD, Signal::SIGSTOP)),
+            Step::ChildStop => self.wait(WaitEvent::Stopped(CHILD, Signal::LINUX_SIGSTOP)),
         };
     }
 
@@ -1069,7 +1069,7 @@ mod multi_thread {
                     );
                     self.harness
                         .controller
-                        .handle_wait(WaitEvent::Stopped(pid, Signal::SIGUSR1));
+                        .handle_wait(WaitEvent::Stopped(pid, Signal::LINUX_SIGUSR1));
                 }
                 MtStep::Interrupt => {
                     let (reply, receiver) = tokio::sync::oneshot::channel();

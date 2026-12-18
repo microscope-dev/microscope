@@ -118,12 +118,6 @@ pub(super) fn url_pattern(path: &str) -> String {
     pattern
 }
 
-pub(crate) fn loopback_listeners(
-    pid: crate::ProcessId,
-) -> std::result::Result<Vec<SocketAddr>, Arc<str>> {
-    crate::backend::loopback_listeners(pid)
-}
-
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn listeners(table: &str, inodes: &BTreeSet<u64>) -> Vec<SocketAddr> {
     const LISTEN: &str = "0A";

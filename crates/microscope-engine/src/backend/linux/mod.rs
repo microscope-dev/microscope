@@ -23,7 +23,6 @@ pub(crate) mod native;
 pub mod perf;
 mod proc_status;
 mod process_names;
-pub(crate) mod reaped;
 pub(crate) mod signals;
 mod sys;
 pub mod syscalls;
@@ -31,6 +30,7 @@ pub(crate) mod tls;
 mod tracer;
 mod wait_hub;
 
+pub(crate) use super::reaped;
 pub use proc_status::{Asleep, ThreadFiles};
 pub use process_names::processes_named;
 pub use tls::RunningTls;

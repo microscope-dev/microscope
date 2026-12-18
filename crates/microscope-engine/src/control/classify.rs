@@ -31,7 +31,8 @@ pub(super) fn classify_stop<P: LiveTraceOps>(
             || matches!(thread.expected, ExpectedStop::UserStep { .. })
     });
     let starting = thread.is_some_and(|thread| matches!(thread.state, NativeThreadState::Starting));
-    let debugger_requested = signal == Signal::SIGSTOP
+    let target_os = ctrl.ptrace.target().os;
+    let debugger_requested = signal == Signal::sigstop(target_os)
         && thread.is_some_and(|thread| thread.debugger_stop_pending)
         && siginfo.as_ref().is_ok_and(|metadata| {
             metadata.code == crate::target::events::SI_TKILL
@@ -59,7 +60,8 @@ pub(super) fn classify_stop<P: LiveTraceOps>(
         .then(|| program_trap(ctrl, pid))
         .flatten();
 
-    match classify_stop_evidence(
+    match classify_stop_evidence_for(
+        target_os,
         signal,
         status,
         siginfo,
@@ -219,11 +221,11 @@ pub(super) const fn visible_stop_priority(reason: &StopReason) -> u8 {
     }
 }
 
-pub(super) const fn is_stopping_signal(signal: Signal) -> bool {
-    matches!(
-        signal,
-        Signal::SIGSTOP | Signal::SIGTSTP | Signal::SIGTTIN | Signal::SIGTTOU
-    )
+pub(super) fn is_stopping_signal_for(os: crate::TargetOs, signal: Signal) -> bool {
+    signal == Signal::sigstop(os)
+        || signal == Signal::sigtstp(os)
+        || signal == Signal::sigttin(os)
+        || signal == Signal::sigttou(os)
 }
 
 #[derive(Debug)]
@@ -235,6 +237,7 @@ pub(crate) enum WatchStatus {
     Unknown(String),
 }
 
+#[cfg(test)]
 #[expect(
     clippy::too_many_arguments,
     clippy::fn_params_excessive_bools,
@@ -252,11 +255,44 @@ pub(crate) fn classify_stop_evidence(
     program_trap: Option<VirtualAddress>,
     watch: WatchStatus,
 ) -> ClassifiedStop {
+    classify_stop_evidence_for(
+        crate::TargetOs::Linux,
+        signal,
+        status,
+        siginfo,
+        stepping,
+        starting,
+        debugger_requested,
+        breakpoint,
+        removed,
+        program_trap,
+        watch,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    clippy::fn_params_excessive_bools,
+    reason = "the pure classifier receives every piece of native stop evidence explicitly"
+)]
+pub(crate) fn classify_stop_evidence_for(
+    os: crate::TargetOs,
+    signal: Signal,
+    status: String,
+    siginfo: std::result::Result<SignalMetadata, Errno>,
+    stepping: bool,
+    starting: bool,
+    debugger_requested: bool,
+    breakpoint: Option<VirtualAddress>,
+    removed: bool,
+    program_trap: Option<VirtualAddress>,
+    watch: WatchStatus,
+) -> ClassifiedStop {
     if is_superseded(&siginfo) {
         return ClassifiedStop::Superseded;
     }
 
-    if signal == Signal::SIGSTOP && starting {
+    if signal == Signal::sigstop(os) && starting {
         return ClassifiedStop::ThreadStart;
     }
 
@@ -319,7 +355,9 @@ pub(crate) fn classify_stop_evidence(
             })
         }
         // Under PTRACE_SEIZE, PTRACE_GETSIGINFO returning EINVAL on a stopping signal identifies a group-stop.
-        Err(Errno::EINVAL) if is_stopping_signal(signal) => ClassifiedStop::GroupStop(signal),
+        Err(Errno::EINVAL) if is_stopping_signal_for(os, signal) => {
+            ClassifiedStop::GroupStop(signal)
+        }
         outcome => ClassifiedStop::Unclassifiable(RawStopRecord {
             status,
             siginfo: outcome,

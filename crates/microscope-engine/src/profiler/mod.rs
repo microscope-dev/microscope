@@ -420,11 +420,9 @@ impl Default for RecordOptions {
 
 #[derive(Debug, thiserror::Error)]
 pub enum RecordError {
-    #[cfg(target_os = "linux")]
     #[error(transparent)]
     Launch(#[from] crate::backend::perf::LaunchError),
 
-    #[cfg(target_os = "linux")]
     #[error(transparent)]
     Attach(#[from] crate::backend::perf::OpenError),
 

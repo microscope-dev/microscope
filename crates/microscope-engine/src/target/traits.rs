@@ -91,10 +91,8 @@ impl Waiter {
     }
 
     pub fn stop_and_join(self, mut serve: impl FnMut()) -> Result<()> {
-        match self.driver {
-            Some(driver) => driver.stop_and_join(&mut serve),
-            None => Ok(()),
-        }
+        self.driver
+            .map_or(Ok(()), |driver| driver.stop_and_join(&mut serve))
     }
 }
 

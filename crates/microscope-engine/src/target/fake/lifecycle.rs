@@ -127,7 +127,7 @@ fn a_new_thread_that_cannot_be_armed_never_runs() {
     harness.trace().take_actions();
     harness
         .controller
-        .process_wait(WaitEvent::Stopped(child, Signal::SIGSTOP))
+        .process_wait(WaitEvent::Stopped(child, Signal::LINUX_SIGSTOP))
         .expect("thread start");
     harness.settle_requested_stops();
 
@@ -806,7 +806,7 @@ fn a_fork_child_loses_each_trap_it_inherited_even_one_lifted_since() {
     harness.store(HIT_SITE, u64::from(BREAKPOINT_OPCODE));
     harness
         .controller
-        .process_wait(WaitEvent::Stopped(child, Signal::SIGSTOP))
+        .process_wait(WaitEvent::Stopped(child, Signal::LINUX_SIGSTOP))
         .expect("child's first stop");
     assert_eq!(
         harness.trace().take_actions(),
@@ -841,7 +841,7 @@ fn a_fork_child_loses_a_trap_whose_word_reaches_an_unmapped_page() {
     harness.trace().take_actions();
     harness
         .controller
-        .process_wait(WaitEvent::Stopped(child, Signal::SIGSTOP))
+        .process_wait(WaitEvent::Stopped(child, Signal::LINUX_SIGSTOP))
         .expect("child's first stop");
 
     let actions = harness.trace().take_actions();
@@ -874,7 +874,7 @@ fn a_fork_whose_parent_is_killed_before_its_event_still_cleans_the_child() {
     harness.store(HIT_SITE, u64::from(BREAKPOINT_OPCODE));
 
     for status in [
-        WaitEvent::Stopped(child, Signal::SIGSTOP),
+        WaitEvent::Stopped(child, Signal::LINUX_SIGSTOP),
         WaitEvent::PtraceEvent(parent, Signal::SIGTRAP, crate::target::events::EVENT_FORK),
         WaitEvent::PtraceEvent(parent, Signal::SIGTRAP, crate::target::events::EVENT_EXIT),
         WaitEvent::Signaled(parent, Signal::SIGKILL, false),
@@ -929,7 +929,7 @@ fn a_panic_releases_an_attached_process_as_a_detach_would() {
         .borrow_mut()
         .push_back(ControllerMessage::Wait(WaitEvent::Stopped(
             signaled,
-            Signal::SIGUSR1,
+            Signal::LINUX_SIGUSR1,
         )));
     harness.trace().take_actions();
 

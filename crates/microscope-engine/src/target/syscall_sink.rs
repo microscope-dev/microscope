@@ -9,7 +9,6 @@ pub trait Sink {
 
     fn attached(&mut self, _process: u32) {}
 
-    #[cfg(target_os = "linux")]
     fn attached_by(&mut self, _attachment: &crate::backend::syscall_engines::bpf::Attachment) {}
 
     fn in_flight(&mut self, _calls: &[InFlight]) {}
@@ -22,7 +21,6 @@ pub trait Sink {
 
     fn end_segment(&mut self, _time: u64) {}
 
-    #[cfg(target_os = "linux")]
     fn shed(&self) -> crate::backend::syscall_engines::bpf::Shed {
         crate::backend::syscall_engines::bpf::Shed::default()
     }

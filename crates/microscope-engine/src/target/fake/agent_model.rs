@@ -131,7 +131,7 @@ impl Run {
             };
 
             if let Some((pid, status)) = queued {
-                if status == WaitEvent::Stopped(pid, Signal::SIGSTOP) {
+                if status == WaitEvent::Stopped(pid, Signal::LINUX_SIGSTOP) {
                     self.signal_info(pid, crate::target::events::SI_TKILL);
                 }
                 self.wait(status);
@@ -141,7 +141,7 @@ impl Run {
             } else if let Some(pid) = running(&self.kernel.stop_requested, &self.kernel) {
                 self.kernel.stop_requested.remove(&pid);
                 self.signal_info(pid, crate::target::events::SI_TKILL);
-                self.wait(WaitEvent::Stopped(pid, Signal::SIGSTOP));
+                self.wait(WaitEvent::Stopped(pid, Signal::LINUX_SIGSTOP));
             } else if let Some(pid) = running(&self.kernel.interrupted, &self.kernel) {
                 self.wait(WaitEvent::PtraceEvent(
                     pid,

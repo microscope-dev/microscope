@@ -117,14 +117,14 @@ pub(crate) struct TrapManager {
 }
 
 impl TrapManager {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn for_os(os: crate::TargetOs) -> Self {
         Self {
             breakpoints: breakpoints::UserBreakpoints::default(),
             next_breakpoint_id: 1,
             next_watchpoint_id: 1,
             catchpoints: BTreeMap::new(),
             next_catchpoint_id: 1,
-            signals: SignalPolicies::default(),
+            signals: SignalPolicies::for_os(os),
             exec_stops: false,
         }
     }

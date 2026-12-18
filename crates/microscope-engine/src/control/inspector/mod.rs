@@ -32,7 +32,6 @@ use crate::{Error, Result, RuntimeId, VirtualAddress};
 use microscope_lang_node::inspector_protocol;
 
 pub(super) use protocol::is_script_frame;
-pub(crate) use protocol::loopback_listeners;
 
 static GENERATIONS: AtomicU64 = AtomicU64::new(1);
 

@@ -86,19 +86,6 @@ pub fn is_anonymous_code(mmap: &decode::Mmap<'_>) -> bool {
 }
 
 /// Parses a `/tmp/perf-<pid>.map` file if it is newer than `started`.
-
-impl std::fmt::Display for MapError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Absent => formatter.write_str("the process wrote none"),
-            Self::Stale => formatter.write_str(
-                "it was made before the process began, by an earlier process with its pid",
-            ),
-            Self::Unreadable(error) => write!(formatter, "it cannot be read: {error}"),
-        }
-    }
-}
-
 #[cfg(test)]
 pub fn read_map(pid: u32, from: u64, limit: u64) -> Result<(String, Vec<u8>), MapError> {
     read_map_with_identity(pid, None, None, from, limit)

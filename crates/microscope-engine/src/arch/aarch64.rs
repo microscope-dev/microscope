@@ -1,4 +1,4 @@
-//! AArch64 (`arm64`) register state, register snapshots, and hardware
+//! `AArch64` (`arm64`) register state, register snapshots, and hardware
 //! breakpoint/watchpoint (`DBGBCR`/`DBGWCR`) register encoders.
 
 use std::sync::Arc;
@@ -20,7 +20,7 @@ pub const BREAKPOINT_OPCODE_BYTES: [u8; 4] = BREAKPOINT_OPCODE.to_le_bytes();
 /// `svc #0x80` Darwin syscall instruction encoding (`0xd400_1001`, little-endian).
 pub const DARWIN_SVC_OPCODE: u32 = 0xd400_1001;
 
-/// Index of `pc` in the AArch64 `RegisterSnapshot` descriptor table (`x0..=x28`, `fp`, `lr`, `sp`, `pc`).
+/// Index of `pc` in the `AArch64` `RegisterSnapshot` descriptor table (`x0..=x28`, `fp`, `lr`, `sp`, `pc`).
 pub const PROGRAM_COUNTER_ID: u32 = 32;
 
 /// Number of hardware breakpoint register pairs (`__bvr`/`__bcr`) on Apple Silicon.
@@ -29,7 +29,7 @@ pub const HARDWARE_BREAKPOINT_SLOTS: usize = 6;
 /// Number of hardware watchpoint register pairs (`__wvr`/`__wcr`) on Apple Silicon.
 pub const HARDWARE_WATCHPOINT_SLOTS: usize = 4;
 
-/// Maximum byte width covered by a single ARMv8 byte-address-select watchpoint slot.
+/// Maximum byte width covered by a single `ARMv8` byte-address-select watchpoint slot.
 pub const MAX_WATCHPOINT_SLOT_BYTES: u64 = 8;
 
 /// Bit 0 (`SS`) of `MDSCR_EL1` enables single-step exception after one instruction.
@@ -117,7 +117,7 @@ impl Registers {
         self.x[0]
     }
 
-    /// On AArch64, `brk #0` traps with `pc` pointing directly at the trap instruction.
+    /// On `AArch64`, `brk #0` traps with `pc` pointing directly at the trap instruction.
     #[must_use]
     pub const fn breakpoint_address(&self) -> Option<VirtualAddress> {
         Some(VirtualAddress::new(self.pc))
@@ -227,17 +227,19 @@ impl Registers {
                 continue;
             };
             let dwarf = DwarfRegister::new(number);
-            let value = match caller {
-                Some(file) => file.get(dwarf),
-                None => registers.and_then(|r| match number {
-                    0..=28 => r.x.get(usize::from(number)).copied(),
-                    29 => Some(r.fp),
-                    30 => Some(r.lr),
-                    31 => Some(r.sp),
-                    32 => Some(r.pc),
-                    _ => None,
-                }),
-            };
+            let value = caller.map_or_else(
+                || {
+                    registers.and_then(|r| match number {
+                        0..=28 => r.x.get(usize::from(number)).copied(),
+                        29 => Some(r.fp),
+                        30 => Some(r.lr),
+                        31 => Some(r.sp),
+                        32 => Some(r.pc),
+                        _ => None,
+                    })
+                },
+                |file| file.get(dwarf),
+            );
             out.push(RegisterValue {
                 register: descriptor,
                 bytes: value.map(|v| Arc::from(v.to_le_bytes())),
@@ -309,23 +311,14 @@ impl Registers {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FloatingRegisters {
     pub v: [[u8; 16]; 32],
     pub fpsr: u32,
     pub fpcr: u32,
 }
 
-impl Default for FloatingRegisters {
-    fn default() -> Self {
-        Self {
-            v: [[0; 16]; 32],
-            fpsr: 0,
-            fpcr: 0,
-        }
-    }
-}
-
+#[must_use]
 pub const fn is_floating_register(dwarf: DwarfRegister) -> bool {
     matches!(dwarf.number(), 64..=95)
 }
@@ -391,7 +384,7 @@ fn general_descriptor(number: u16) -> Option<RegisterDescriptor> {
     })
 }
 
-/// ARMv8 hardware breakpoint control register (`DBGBCR_EL1`) encoding for EL0
+/// `ARMv8` hardware breakpoint control register (`DBGBCR_EL1`) encoding for EL0
 /// instruction-address match (E=1, PMC=0b10 for EL0, BAS=0b1111 for 4-byte A64).
 #[must_use]
 pub const fn encode_bcr_enabled() -> u64 {
@@ -399,7 +392,7 @@ pub const fn encode_bcr_enabled() -> u64 {
     1 | (0b10 << 1) | (0b1111 << 5)
 }
 
-/// ARMv8 hardware watchpoint address and control register (`DBGWVR`/`DBGWCR`)
+/// `ARMv8` hardware watchpoint address and control register (`DBGWVR`/`DBGWCR`)
 /// encoding for an aligned 1..=8 byte watchpoint at `address` with `length` bytes.
 ///
 /// Returns `None` if `length == 0`, `length > 8`, or the range crosses an 8-byte

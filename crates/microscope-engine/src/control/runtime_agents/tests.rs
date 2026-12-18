@@ -277,7 +277,7 @@ fn a_cleanup_failure_reaches_a_shutdown_that_waits_for_fork_children() {
             .controller
             .handle_wait(super::super::WaitEvent::Stopped(
                 child,
-                super::super::Signal::SIGSTOP,
+                super::super::Signal::LINUX_SIGSTOP,
             )),
         "the controller ends with the last child released"
     );

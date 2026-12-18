@@ -452,6 +452,7 @@ fn load_observed<P: LiveTraceOps>(
         .collect()
 }
 
+#[allow(dead_code)]
 pub fn identify_mapped_module(mapping: &ModuleMapping) -> Option<(PathBuf, LoadBias)> {
     if mapping.deleted {
         return None;
@@ -547,6 +548,7 @@ fn read_word_offset(
     )
 }
 
+#[allow(dead_code)]
 pub fn mapped_module_load_bias(mapping: &ModuleMapping) -> Result<LoadBias> {
     let page_size = crate::backend::page_size() as u64;
     debug_assert!(page_size.is_power_of_two(), "a page is {page_size} bytes");

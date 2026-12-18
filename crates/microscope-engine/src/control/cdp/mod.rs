@@ -4,18 +4,17 @@
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
-use rustix::event::{EventfdFlags, PollFd, PollFlags};
-use rustix::io::Errno;
-use rustix::net::{AddressFamily, SocketFlags, SocketType};
 use serde_json::{Value, json};
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{HandshakeError, Message, WebSocket};
+
+use crate::backend::WakeSignal;
 
 pub(super) const MAX_MESSAGE: usize = 64 << 20;
 
@@ -115,7 +114,7 @@ struct Shared {
 
     outstanding: AtomicUsize,
 
-    wake: OwnedFd,
+    wake: WakeSignal,
 }
 
 struct Outgoing {
@@ -132,7 +131,7 @@ impl Connection {
         path: &str,
         sink: impl FnMut(Incoming) -> bool + Send + 'static,
     ) -> io::Result<Self> {
-        let wake = rustix::event::eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?;
+        let wake = WakeSignal::new()?;
         let shared = Arc::new(Shared {
             ended: Mutex::new(None),
             closing: AtomicBool::new(false),
@@ -258,7 +257,7 @@ impl Drop for Connection {
 
 impl Shared {
     fn wake(&self) {
-        let _ = rustix::io::write(&self.wake, &1_u64.to_ne_bytes());
+        self.wake.signal();
     }
 
     fn closing(&self) -> bool {
@@ -278,7 +277,7 @@ impl Read for QuickAck {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let read = self.0.read(buffer)?;
         if read > 0 {
-            rustix::net::sockopt::set_tcp_quickack(&self.0, true)?;
+            crate::backend::set_tcp_quickack(&self.0)?;
         }
         Ok(read)
     }
@@ -344,12 +343,7 @@ impl Transport {
                 Err(error) => return format!("cannot write a request: {error}").into(),
             };
 
-            let flags = if blocked {
-                PollFlags::IN | PollFlags::OUT
-            } else {
-                PollFlags::IN
-            };
-            match wait(socket.get_ref().0.as_fd(), flags, shared) {
+            match wait(socket.get_ref().0.as_fd(), true, blocked, shared) {
                 Ok(false) => continue,
                 Ok(true) => {}
                 Err(error) => return format!("cannot poll the inspector socket: {error}").into(),
@@ -604,11 +598,9 @@ fn close(socket: &mut WebSocket<QuickAck>) -> bool {
     }
 
     loop {
-        let flags = match socket.flush() {
-            Ok(()) => PollFlags::IN,
-            Err(tungstenite::Error::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {
-                PollFlags::IN | PollFlags::OUT
-            }
+        let writable = match socket.flush() {
+            Ok(()) => false,
+            Err(tungstenite::Error::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => true,
             Err(tungstenite::Error::ConnectionClosed) => return true,
             Err(_) => return false,
         };
@@ -627,13 +619,8 @@ fn close(socket: &mut WebSocket<QuickAck>) -> bool {
         let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else {
             return false;
         };
-        let Ok(left) = rustix::event::Timespec::try_from(left) else {
+        if crate::backend::poll_socket(socket.get_ref().0.as_fd(), true, writable, left).is_err() {
             return false;
-        };
-        let mut fds = [PollFd::from_borrowed_fd(socket.get_ref().0.as_fd(), flags)];
-        match rustix::event::poll(&mut fds, Some(&left)) {
-            Ok(_) | Err(Errno::INTR) => {}
-            Err(_) => return false,
         }
     }
 }
@@ -647,28 +634,16 @@ fn receiver_stopped() -> Arc<str> {
 }
 
 fn connect(address: SocketAddr, shared: &Shared) -> io::Result<Option<TcpStream>> {
-    let family = if address.is_ipv4() {
-        AddressFamily::INET
-    } else {
-        AddressFamily::INET6
-    };
-    let socket = rustix::net::socket_with(
-        family,
-        SocketType::STREAM,
-        SocketFlags::NONBLOCK | SocketFlags::CLOEXEC,
-        None,
-    )?;
-    match rustix::net::connect(&socket, &address) {
-        Ok(()) | Err(Errno::INPROGRESS) => {}
-        Err(error) => return Err(error.into()),
-    }
+    let socket = crate::backend::connect_nonblocking_socket(address)?;
 
-    while !wait(socket.as_fd(), PollFlags::OUT, shared)? {
+    while !wait(socket.as_fd(), false, true, shared)? {
         if shared.closing() {
             return Ok(None);
         }
     }
-    rustix::net::sockopt::socket_error(&socket)??;
+    if let Some(error) = crate::backend::socket_error(socket.as_fd())? {
+        return Err(error);
+    }
 
     let stream = TcpStream::from(socket);
     stream.set_nodelay(true)?;
@@ -695,7 +670,7 @@ fn handshake(
             }
             Err(HandshakeError::Interrupted(middle)) => {
                 loop {
-                    match wait(middle.get_ref().get_ref().0.as_fd(), PollFlags::IN, shared) {
+                    match wait(middle.get_ref().get_ref().0.as_fd(), true, false, shared) {
                         Ok(true) => break,
                         Ok(false) if shared.closing() => return Ok(None),
                         Ok(false) => {}
@@ -710,28 +685,21 @@ fn handshake(
     }
 }
 
-fn wait(socket: BorrowedFd<'_>, flags: PollFlags, shared: &Shared) -> io::Result<bool> {
+fn wait(
+    socket: BorrowedFd<'_>,
+    readable: bool,
+    writable: bool,
+    shared: &Shared,
+) -> io::Result<bool> {
     if shared.closing() {
         return Ok(false);
     }
-    let mut fds = [
-        PollFd::from_borrowed_fd(socket, flags),
-        PollFd::new(&shared.wake, PollFlags::IN),
-    ];
-    loop {
-        match rustix::event::poll(&mut fds, None) {
-            Ok(_) => break,
-            Err(Errno::INTR) => {}
-            Err(error) => return Err(error.into()),
-        }
+    let (socket_ready, wake_ready) =
+        crate::backend::poll_socket_and_wake(socket, readable, writable, &shared.wake)?;
+    if wake_ready {
+        shared.wake.drain();
     }
-
-    if !fds[1].revents().is_empty() {
-        let mut count = [0; 8];
-
-        let _ = rustix::io::read(&shared.wake, &mut count);
-    }
-    Ok(!fds[0].revents().is_empty())
+    Ok(socket_ready)
 }
 
 #[derive(Debug)]

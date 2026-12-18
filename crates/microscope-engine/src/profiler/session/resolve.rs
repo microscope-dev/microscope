@@ -33,23 +33,23 @@ impl RecordNote {
 impl std::fmt::Display for RecordNote {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            #[cfg(target_os = "linux")]
             Self::SyscallsUnavailable {
                 why,
                 needs_capabilities: true,
-            } => write!(
-                f,
-                "system calls not recorded ({why}); run `{}` or use --allow-stopping or --syscalls off",
-                crate::backend::syscall_engines::bpf::setcap_command()
-            ),
-            #[cfg(not(target_os = "linux"))]
-            Self::SyscallsUnavailable {
-                why,
-                needs_capabilities: true,
-            } => write!(
-                f,
-                "system calls not recorded ({why}); use --allow-stopping or --syscalls off"
-            ),
+            } => {
+                let cmd = crate::backend::syscall_engines::bpf::setcap_command();
+                if cmd.is_empty() {
+                    write!(
+                        f,
+                        "system calls not recorded ({why}); use --allow-stopping or --syscalls off"
+                    )
+                } else {
+                    write!(
+                        f,
+                        "system calls not recorded ({why}); run `{cmd}` or use --allow-stopping or --syscalls off"
+                    )
+                }
+            }
             Self::SyscallsUnavailable {
                 why,
                 needs_capabilities: false,
@@ -86,18 +86,9 @@ impl RecordOptions {
         if caps.os == crate::TargetOs::Macos {
             return self.resolve_macos(caps);
         }
-        #[cfg(target_os = "linux")]
-        {
-            self.resolve_linux(caps)
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = caps;
-            Ok(Vec::new())
-        }
+        self.resolve_linux(caps)
     }
 
-    #[cfg(target_os = "linux")]
     fn resolve_linux(
         &mut self,
         caps: &PlatformCapabilities,
@@ -234,7 +225,6 @@ impl RecordOptions {
         Ok(notes)
     }
 
-    #[cfg(target_os = "linux")]
     pub(crate) fn resolve_cycles_fallback_with<F>(&mut self, probe: F) -> Option<RecordNote>
     where
         F: FnOnce(bool) -> std::io::Result<crate::target::perf_types::SamplingPrecision>,
@@ -252,15 +242,7 @@ impl RecordOptions {
         };
         match probe(self.kernel_stacks) {
             Err(error) if crate::backend::perf::is_hardware_fallback_error(&error) => {
-                let detail = match error.raw_os_error() {
-                    Some(nix::libc::EACCES | nix::libc::EPERM) => {
-                        let paranoid =
-                            std::fs::read_to_string("/proc/sys/kernel/perf_event_paranoid")
-                                .map_or_else(|_| "unknown".to_owned(), |t| t.trim().to_owned());
-                        format!("{error}; perf_event_paranoid is {paranoid}")
-                    }
-                    _ => error.to_string(),
-                };
+                let detail = crate::backend::hardware_cycles_error_detail(&error);
                 let why = format!(
                     "hardware cycles unavailable ({detail}); fell back to cpu-clock (software-clock)"
                 );
@@ -282,6 +264,5 @@ impl RecordOptions {
     }
 }
 
-#[cfg(target_os = "linux")]
 const BESIDE_SNAPSHOTS: &str = "without the BPF privileges only ptrace could trace them, and ptrace \
      cannot share the program with snapshots that stop it";

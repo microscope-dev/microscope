@@ -247,17 +247,17 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_source_map_refuses_a_pipe_even_when_it_contains_valid_json() {
+        use std::io::Write as _;
         use std::os::fd::AsRawFd as _;
-        let (read, write) = nix::unistd::pipe().expect("pipe");
+        let (read, mut write) = std::io::pipe().expect("pipe");
         let json = br#"{"version":3,"sources":["app.ts"],"names":[],"mappings":"AAAA"}"#;
-        nix::unistd::write(&write, json).expect("the map bytes");
+        write.write_all(json).expect("the map bytes");
         drop(write);
         let map = ScriptMap::new(
             "/srv/app.js".into(),
-            format!("/proc/self/fd/{}", read.as_raw_fd()).into(),
+            format!("/dev/fd/{}", read.as_raw_fd()).into(),
         );
         let reason = map
             .map()

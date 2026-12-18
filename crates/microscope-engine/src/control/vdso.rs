@@ -78,7 +78,7 @@ fn read_vdso<P: TargetRead>(
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use crate::core_file::elf::elf_build_id;

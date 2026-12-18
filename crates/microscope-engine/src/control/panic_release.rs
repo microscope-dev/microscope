@@ -143,12 +143,13 @@ fn release_threads_after_panic<P: LiveTraceOps>(
         },
     );
 
+    let sigstop = Signal::sigstop(ctrl.ptrace.target().os);
     let signal_for = |pid: Pid, seen: &Seen| {
         let thread = inferior.threads.get(&pid);
         seen.signals
             .get(&pid)
             .copied()
-            .filter(|&signal| signal != Signal::SIGSTOP || !seen.debugger_stops.contains(&pid))
+            .filter(|&signal| signal != sigstop || !seen.debugger_stops.contains(&pid))
             .or_else(|| {
                 thread
                     .filter(|_| !seen.delivered.contains(&pid))
@@ -369,7 +370,7 @@ fn drain_debugger_stops_for_release<P: LiveTraceOps>(
         .filter(|pid| seen.debugger_stops.contains(pid) && !seen.gone.contains(pid))
         .filter(|&pid| {
             ctrl.ptrace
-                .queued_signal(pid, Signal::SIGSTOP)
+                .queued_signal(pid, Signal::sigstop(ctrl.ptrace.target().os))
                 .unwrap_or(false)
         })
         .collect();

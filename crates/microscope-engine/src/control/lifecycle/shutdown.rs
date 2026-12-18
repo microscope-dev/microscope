@@ -281,7 +281,10 @@ pub(crate) fn drain_requested_stops<P: LiveTraceOps>(ctrl: &mut Controller<P>) -
 
     let mut queued = Vec::new();
     for pid in candidates {
-        if ctrl.ptrace.queued_signal(pid, Signal::SIGSTOP)? {
+        if ctrl
+            .ptrace
+            .queued_signal(pid, Signal::sigstop(ctrl.ptrace.target().os))?
+        {
             queued.push(pid);
         } else {
             inferior.thread_mut(pid)?.debugger_stop_pending = false;

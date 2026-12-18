@@ -380,12 +380,7 @@ fn close_ends_the_thread_and_answers_outstanding_requests() {
         Err(RecvTimeoutError::Disconnected)
     );
 
-    let running = || {
-        std::fs::read_dir("/proc/self/task")
-            .expect("tasks")
-            .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok())
-            .any(|comm| comm.trim() == "cdp")
-    };
+    let running = || crate::backend::has_thread_named("cdp");
     let started = Instant::now();
     while running() {
         assert!(

@@ -654,7 +654,7 @@ pub enum RootOrigin {
 }
 
 impl StackRoot {
-    pub fn of_thread(pid: Pid) -> Self {
+    pub const fn of_thread(pid: Pid) -> Self {
         Self {
             context: ExecutionContext::Thread(debug_thread_id(pid)),
             origin: RootOrigin::Thread(pid),

@@ -107,11 +107,11 @@ fn a_visible_stop_during_an_internal_stop_wins_and_the_declined_hit_counts_once(
     harness.trace().set_siginfo(second, 0, Some(1));
     harness
         .controller
-        .process_wait(WaitEvent::Stopped(second, Signal::SIGUSR1))
+        .process_wait(WaitEvent::Stopped(second, Signal::LINUX_SIGUSR1))
         .expect("signal stop");
     assert!(matches!(
         harness.public_reason(),
-        Some(StopReason::Exception(exception)) if exception.code == Signal::SIGUSR1.code()
+        Some(StopReason::Exception(exception)) if exception.code == Signal::LINUX_SIGUSR1.code()
     ));
     let declined = harness.thread(first);
     assert_eq!(declined.reason, None);
@@ -190,7 +190,7 @@ fn a_breakpoint_hit_where_a_signal_interrupted_a_step_is_stepped_over() {
     deliver(&mut harness, pid, child_exited);
     assert_eq!(
         harness.trace().take_actions().last(),
-        Some(&format!("continue {pid} Some({child_exited:?})"))
+        Some(&format!("continue {pid} Some(SIGCHLD)"))
     );
 
     harness.hit(pid).expect("the trap at the guard");
@@ -1019,7 +1019,7 @@ fn a_pause_waits_only_for_threads_that_will_report() {
                     .set_siginfo(worker, crate::target::events::SI_USER, Some(0));
                 harness
                     .controller
-                    .process_wait(WaitEvent::Stopped(worker, Signal::SIGSTOP))
+                    .process_wait(WaitEvent::Stopped(worker, Signal::LINUX_SIGSTOP))
                     .expect("the worker's first stop");
                 worker
             }
@@ -1133,7 +1133,7 @@ fn a_followed_fork_child_is_scrubbed_and_handed_over_still_traced_whichever_stop
         let following = harness.follow_forks(child);
         let fork =
             WaitEvent::PtraceEvent(parent, Signal::SIGTRAP, crate::target::events::EVENT_FORK);
-        let first_stop = WaitEvent::Stopped(child, Signal::SIGSTOP);
+        let first_stop = WaitEvent::Stopped(child, Signal::LINUX_SIGSTOP);
         let order = if child_first {
             [first_stop, fork]
         } else {
@@ -1174,7 +1174,7 @@ fn a_handed_over_child_is_not_taken_for_a_lost_one_as_its_parent_exits() {
     let following = harness.follow_forks(child);
     for status in [
         WaitEvent::PtraceEvent(parent, Signal::SIGTRAP, crate::target::events::EVENT_FORK),
-        WaitEvent::Stopped(child, Signal::SIGSTOP),
+        WaitEvent::Stopped(child, Signal::LINUX_SIGSTOP),
     ] {
         assert!(harness.controller.handle_wait(status));
     }

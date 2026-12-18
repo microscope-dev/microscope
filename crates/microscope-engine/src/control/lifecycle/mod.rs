@@ -176,9 +176,10 @@ pub(super) fn launch<P: LiveTraceOps>(
     reply: Reply<ExecutionId>,
 ) {
     restore_launched_program(ctrl);
-    if let Err(error) =
-        crate::debug_info::check_architecture_target(ctrl.modules.main.image.target())
-    {
+    if let Err(error) = crate::debug_info::check_architecture_for(
+        ctrl.modules.main.image.target(),
+        ctrl.ptrace.target().architecture,
+    ) {
         let _ = reply.send(Err(error));
         return;
     }
@@ -339,9 +340,10 @@ pub(super) fn attach<P: LiveTraceOps>(
     reply: Reply<StopId>,
 ) {
     restore_launched_program(ctrl);
-    if let Err(error) =
-        crate::debug_info::check_architecture_target(ctrl.modules.main.image.target())
-    {
+    if let Err(error) = crate::debug_info::check_architecture_for(
+        ctrl.modules.main.image.target(),
+        ctrl.ptrace.target().architecture,
+    ) {
         let _ = reply.send(Err(error));
         return;
     }
@@ -592,7 +594,11 @@ fn replace_main_program<P: LiveTraceOps>(
         .next()
         .ok_or_else(|| Error::internal("a load for the program"))?
         .map_err(|error| unloadable(error.to_string()))?;
-    crate::debug_info::check_architecture(&debug).map_err(|error| unloadable(error.to_string()))?;
+    crate::debug_info::check_architecture_for(
+        debug.image.target(),
+        ctrl.ptrace.target().architecture,
+    )
+    .map_err(|error| unloadable(error.to_string()))?;
     let image_base = debug.image.address_range().start.get();
     let load_bias = ctrl
         .ptrace

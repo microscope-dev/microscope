@@ -24,7 +24,7 @@ pub(crate) use crate::inspect::frames;
 pub(crate) use crate::inspect::holdings;
 pub(crate) use crate::inspect::presentation;
 pub(crate) use crate::inspect::runtimes;
-pub(crate) use crate::inspect::{PublicStop, StopCaches, allocate_stop_id, selected_frame};
+pub(crate) use crate::inspect::{PublicStop, StopCaches, selected_frame};
 use crate::protocol::{ExceptionInfo, ExecutionId, ProcessId, Reply, Request, StopId};
 pub(crate) use crate::target::events::{
     PendingSignal, SignalMetadata, TRAP_HARDWARE_BREAKPOINT, TRAP_UNKNOWN, WaitEvent,
@@ -126,6 +126,10 @@ pub(crate) const fn debug_thread_id(tid: ThreadId) -> ThreadId {
 }
 
 #[inline]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "legacy call sites still propagate Result with ?"
+)]
 pub(crate) const fn debug_pid(tid: ThreadId) -> Result<ThreadId> {
     Ok(tid)
 }
@@ -199,11 +203,13 @@ pub(crate) enum Start {
         release: Box<dyn FnOnce() + Send>,
         reply: Reply<ExecutionId>,
     },
+    #[allow(dead_code)]
     Adopt {
         pid: ProcessId,
         launched: bool,
         reply: Reply<StopId>,
     },
+    #[allow(dead_code)]
     AdoptExec {
         pid: ProcessId,
         launched: bool,
@@ -259,7 +265,7 @@ impl<P: TargetRead> Controller<P> {
                 executable.debug_files,
                 executable.kept,
             ),
-            traps: sub_engines::TrapManager::new(),
+            traps: sub_engines::TrapManager::for_os(ptrace.target().os),
             steps: sub_engines::StepEngine::default(),
             runtimes: sub_engines::RuntimeCoordinator::default(),
             inbox: MessageInbox {
@@ -500,6 +506,7 @@ impl<P: TargetRead> Controller<P> {
             .push_front(ControllerMessage::Request(request));
     }
 
+    #[allow(dead_code)]
     pub(crate) fn poll_queue(&self, context: &mut std::task::Context<'_>) -> bool {
         match self.inbox.messages.borrow_mut().poll_recv(context) {
             std::task::Poll::Ready(Some(message)) => {

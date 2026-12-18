@@ -46,6 +46,10 @@ pub struct HardwareLayout {
     pub watch_timing: WatchTiming,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag represents an independent OS capability contract dimension"
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlatformCapabilities {
     pub os: TargetOs,
@@ -69,6 +73,10 @@ pub struct PlatformCapabilities {
 impl PlatformCapabilities {
     /// Exhaustive per-OS capability table (mechanically checked to contain no wildcard arm).
     #[must_use]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "hardware breakpoint/watchpoint slot counts are <= 16"
+    )]
     pub const fn for_os(os: TargetOs) -> Self {
         match os {
             TargetOs::Linux => Self {

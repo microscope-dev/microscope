@@ -5,13 +5,15 @@ use super::super::tasks::Snapshot;
 use super::*;
 use crate::backend::perf;
 use crate::capture::records::{FrameKind, NONE};
-use crate::process_atlas::{mapped_executable_paths, uncover};
+#[cfg(target_os = "linux")]
+use crate::process_atlas::mapped_executable_paths;
+use crate::process_atlas::uncover;
 use crate::{CodeRole, LoadBias, ModuleId};
 
 #[test]
 fn command_is_read_from_argv_at_a_comm_or_fork_before_any_sample() {
     let pid = Pid::new(std::process::id());
-    let expected = std::fs::read(format!("/proc/{pid}/cmdline"))
+    let expected = crate::backend::process_cmdline(crate::ProcessId::new(u64::from(pid.get())))
         .unwrap()
         .split(|byte| *byte == 0)
         .filter(|argument| !argument.is_empty())
@@ -812,6 +814,7 @@ fn mmap_record(pid: u32, mapped: &perf::Mapped, time: u64) -> Vec<u8> {
     record
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_live_read_finds_code_mapped_before_it_whatever_the_drain_held_back() {
     const MS: u64 = 1_000_000;
@@ -1545,6 +1548,7 @@ fn parallel_sample_run_matches_sequential_ingestion() {
     assert_eq!(par_pairs, seq_pairs);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn mapped_executable_paths_discovers_shared_libraries_for_self() {
     let pid = std::process::id();

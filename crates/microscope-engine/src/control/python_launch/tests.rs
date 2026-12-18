@@ -75,7 +75,7 @@ fn only_cpython_3_12_and_3_13_are_bootstrapped() {
         .expect("a bootstrap for 3.12");
 
     let fifo = launch.directory.join("fifo");
-    nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRUSR).expect("a FIFO");
+    crate::backend::mkfifo_0600(&fifo).expect("a FIFO");
     assert!(!launches_bootstrapped_python(&fifo));
     std::fs::remove_file(&fifo).expect("remove the FIFO");
 

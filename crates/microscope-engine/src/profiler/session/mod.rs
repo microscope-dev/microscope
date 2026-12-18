@@ -493,9 +493,7 @@ fn run_attached(
     watch: &mut Watch<'_>,
 ) -> Result<Attachment, RecordError> {
     let Some(&lead_pid) = pids.first() else {
-        return Err(
-            perf::OpenError::NoProcess(std::io::Error::from_raw_os_error(nix::libc::ESRCH)).into(),
-        );
+        return Err(perf::OpenError::NoProcess(crate::backend::esrch_error()).into());
     };
     let follow_descendants = mode.follow_descendants();
     let mut options = resolved(options)?;
@@ -1278,10 +1276,7 @@ fn stack_copy(
 const WATERMARK_DELAY: u64 = 20_000_000;
 
 pub(super) fn monotonic() -> u64 {
-    nix::time::clock_gettime(nix::time::ClockId::CLOCK_MONOTONIC).map_or(0, |time| {
-        u64::try_from(time.tv_sec()).unwrap_or(0) * 1_000_000_000
-            + u64::try_from(time.tv_nsec()).unwrap_or(0)
-    })
+    crate::backend::monotonic_ns()
 }
 
 pub(super) fn which(program: &Path) -> Option<PathBuf> {

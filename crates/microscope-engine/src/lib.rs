@@ -70,7 +70,7 @@ pub mod agent_hooks {
             crate::backend::perf::descendants(pid)
         }
     }
-    pub use crate::backend::linux::bpf::lifecycle::{LifecycleBpf, LifecycleEvent, LifecycleKind};
+    pub use crate::backend::bpf::lifecycle::{LifecycleBpf, LifecycleEvent, LifecycleKind};
     pub use crate::debug_info::DebugFileSearch;
     pub use crate::model::Pid;
     pub const SMALLEST_BPF_RING: usize =
@@ -78,11 +78,17 @@ pub mod agent_hooks {
 }
 use microscope_data::analysis;
 #[doc(hidden)]
+#[allow(
+    clippy::must_use_candidate,
+    clippy::return_self_not_must_use,
+    clippy::too_long_first_doc_paragraph
+)]
 pub mod arch;
 #[doc(hidden)]
 #[allow(
     private_interfaces,
     clippy::len_without_is_empty,
+    clippy::missing_const_for_fn,
     clippy::must_use_candidate,
     clippy::new_without_default,
     clippy::result_unit_err,
@@ -95,6 +101,7 @@ pub mod backend;
     clippy::len_without_is_empty,
     clippy::must_use_candidate,
     clippy::new_without_default,
+    clippy::redundant_pub_crate,
     clippy::result_unit_err,
     clippy::return_self_not_must_use,
     clippy::should_implement_trait,
@@ -105,6 +112,7 @@ pub(crate) mod control;
     clippy::len_without_is_empty,
     clippy::must_use_candidate,
     clippy::new_without_default,
+    clippy::redundant_pub_crate,
     clippy::result_unit_err,
     clippy::return_self_not_must_use,
     clippy::should_implement_trait,
@@ -113,6 +121,11 @@ pub(crate) mod control;
 pub(crate) mod core_file;
 mod handle;
 mod stop_view;
+#[allow(
+    clippy::must_use_candidate,
+    clippy::return_self_not_must_use,
+    clippy::too_long_first_doc_paragraph
+)]
 pub mod target;
 
 pub use handle::DebuggerHandle;
@@ -121,16 +134,19 @@ pub use stop_view::{StopContext, StopView, StoppedSelection};
     clippy::len_without_is_empty,
     clippy::must_use_candidate,
     clippy::new_without_default,
+    clippy::redundant_pub_crate,
     clippy::result_unit_err,
     clippy::return_self_not_must_use,
     clippy::should_implement_trait,
     clippy::too_long_first_doc_paragraph
 )]
 pub(crate) mod inspect;
+#[allow(clippy::redundant_pub_crate)]
 pub(crate) mod process_atlas;
 pub mod runtime_extensions;
 pub(crate) use microscope_data::capture;
 
+#[allow(clippy::redundant_pub_crate)]
 mod group;
 
 pub mod profiler;
@@ -144,9 +160,7 @@ pub use backend::syscall_engines;
 pub(crate) use microscope_primitives::test_strategies;
 
 #[doc(hidden)]
-pub mod unsafe_parts {
-    pub use crate::backend::perf::sys::{DATA_HEAD, DATA_TAIL, HEAP_DATA, RingMemory};
-}
+pub use backend::unsafe_parts;
 
 #[doc(hidden)]
 pub mod python_agent {

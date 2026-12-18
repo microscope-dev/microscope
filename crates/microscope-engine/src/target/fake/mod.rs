@@ -190,7 +190,7 @@ fn an_exec_stop_does_not_turn_an_outstanding_debugger_stop_into_a_signal() {
     );
     harness
         .controller
-        .process_wait(WaitEvent::Stopped(pid, Signal::SIGSTOP))
+        .process_wait(WaitEvent::Stopped(pid, Signal::LINUX_SIGSTOP))
         .expect("consume the outstanding SIGSTOP");
 
     assert_eq!(harness.stopped(), None, "the debugger's signal is internal");
@@ -203,7 +203,7 @@ fn user_breakpoint_supersedes_a_coincident_exception_barrier() {
         unreachable!("three threads");
     };
 
-    let exception = exception_info(Signal::SIGURG);
+    let exception = exception_info(Signal::LINUX_SIGURG);
     harness.thread(pid).reason = Some(StopReason::Exception(exception.clone()));
     harness.thread(breakpoint_thread).state = NativeThreadState::Running;
     let pending = harness.thread(pending_thread);
@@ -379,8 +379,8 @@ fn stop_classifier_preserves_signal_and_trap_provenance() {
         })
     ));
     assert!(matches!(
-        classify(Signal::SIGSTOP, Err(Errno::EINVAL), running, None),
-        ClassifiedStop::GroupStop(Signal::SIGSTOP)
+        classify(Signal::LINUX_SIGSTOP, Err(Errno::EINVAL), running, None),
+        ClassifiedStop::GroupStop(Signal::LINUX_SIGSTOP)
     ));
     assert!(matches!(
         classify(Signal::SIGTRAP, Err(Errno::EIO), running, None),
@@ -720,14 +720,22 @@ impl ControlOps for FakeTrace {
     }
 
     fn detach(&self, pid: Pid, signal: Option<Signal>) -> Result<bool> {
-        self.record(format!("detach {pid} {signal:?}"));
+        let sig = signal.map_or_else(
+            || "None".to_owned(),
+            |s| format!("Some({})", s.name_for(self.target().os)),
+        );
+        self.record(format!("detach {pid} {sig}"));
 
         Ok(self.reach(pid, "detach").is_ok())
     }
 
     fn kill(&self, pid: ProcessId, signal: Signal) -> Result<()> {
         self.fail_at("kill")?;
-        self.record(format!("kill {} {signal}", pid.get()));
+        self.record(format!(
+            "kill {} {}",
+            pid.get(),
+            signal.name_for(self.target().os)
+        ));
         Ok(())
     }
 
@@ -756,7 +764,11 @@ impl ControlOps for FakeTrace {
     }
 
     fn continue_execution(&self, pid: Pid, signal: Option<Signal>) -> Result<()> {
-        self.record(format!("continue {pid} {signal:?}"));
+        let sig = signal.map_or_else(
+            || "None".to_owned(),
+            |s| format!("Some({})", s.name_for(self.target().os)),
+        );
+        self.record(format!("continue {pid} {sig}"));
 
         if self.vanished.borrow().contains(&pid) {
             return Err(backend_error(LinuxError::System(Errno::ESRCH)));
@@ -770,7 +782,7 @@ impl ControlOps for FakeTrace {
             self.set_siginfo(pid, crate::target::events::SI_TKILL, None);
             self.unreaped
                 .borrow_mut()
-                .insert(pid, WaitEvent::Stopped(pid, Signal::SIGSTOP));
+                .insert(pid, WaitEvent::Stopped(pid, Signal::LINUX_SIGSTOP));
         }
 
         Ok(())
@@ -850,7 +862,7 @@ impl ControlOps for FakeTrace {
         }
         let queued = match signal {
             Signal::SIGTRAP => &self.queued_traps,
-            Signal::SIGSTOP => &self.queued_stops,
+            Signal::LINUX_SIGSTOP => &self.queued_stops,
             _ => return Ok(false),
         };
         Ok(queued.borrow().contains(&pid))
@@ -1270,7 +1282,7 @@ impl WatchHarness {
                 },
             );
             self.controller
-                .process_wait(WaitEvent::Stopped(pid, Signal::SIGSTOP))
+                .process_wait(WaitEvent::Stopped(pid, Signal::LINUX_SIGSTOP))
                 .expect("debugger stop");
         }
     }

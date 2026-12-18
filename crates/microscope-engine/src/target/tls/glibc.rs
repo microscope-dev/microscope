@@ -249,11 +249,13 @@ pub(super) fn target_thread_id(
     Ok(tid)
 }
 
+#[allow(dead_code)]
 const MAX_THREADS: usize = 1 << 20;
 
 /// Walks `glibc`'s `_dl_stack_user` (caller-supplied stacks) and `_dl_stack_used`
 /// (`glibc`-allocated stacks) circular lists to collect `(tid, tcb_address)` for live threads.
-pub(crate) fn thread_pointers(services: &dyn ProcessServices) -> Result<Vec<(u64, u64)>, TlsError> {
+#[allow(dead_code)]
+pub fn thread_pointers(services: &dyn ProcessServices) -> Result<Vec<(u64, u64)>, TlsError> {
     let glibc = Glibc { services };
     let rtld_global = glibc.rtld_global()?.ok_or_else(|| {
         failed("a statically linked glibc keeps its thread lists in variables microscope does not read")
@@ -293,7 +295,7 @@ pub(crate) fn thread_pointers(services: &dyn ProcessServices) -> Result<Vec<(u64
     Ok(threads)
 }
 
-pub(crate) fn tls_address(
+pub fn tls_address(
     services: &dyn ProcessServices,
     thread: ThreadId,
     link_map: u64,
@@ -319,7 +321,8 @@ pub(crate) fn tls_address(
         .ok_or_else(|| failed("the TLS address overflows"))
 }
 
-pub(crate) fn static_offset(
+#[allow(dead_code)]
+pub fn static_offset(
     services: &dyn ProcessServices,
     link_map: u64,
 ) -> Result<Option<u64>, TlsError> {

@@ -1,3 +1,4 @@
+#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
 #[test]
@@ -24,6 +25,7 @@ fn empty_discovery_preserves_specific_problems_and_counts_unlocated_tasks() {
     assert!(snapshot.notes[0].contains("no tasks were discovered"));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_live_task_snapshot_without_a_discoverable_runtime_says_so() {
     let program = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -69,6 +71,7 @@ fn a_live_task_snapshot_without_a_discoverable_runtime_says_so() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_stop_read_through_blocks_keeps_what_it_read() {
     use crate::runtime_model::{RuntimeStop, StopMemory};
@@ -106,6 +109,7 @@ fn a_stop_read_through_blocks_keeps_what_it_read() {
     );
 }
 
+#[cfg(target_os = "linux")]
 fn blocked() -> (std::thread::JoinHandle<()>, std::os::fd::OwnedFd, u32) {
     let (ready, started) = std::sync::mpsc::channel();
     let (reader, writer) = nix::unistd::pipe().unwrap();
@@ -160,6 +164,7 @@ fn a_thread_that_ran_between_the_checks_reads_is_seen_to_have_run() {
     assert_ne!(now, kept, "a thread that ran reuses its stale frames");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_files_of_a_thread_that_exited_are_dropped_and_opened_again() {
     let pid = std::process::id();
@@ -198,6 +203,7 @@ fn the_files_of_a_thread_that_exited_are_dropped_and_opened_again() {
     assert!(!files.contains_key(&tid), "kept the files of a thread gone");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn files_are_kept_for_so_many_threads_as_they_stay() {
     let pid = std::process::id();
@@ -215,6 +221,7 @@ fn files_are_kept_for_so_many_threads_as_they_stay() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn files_opened_for_one_read_are_of_the_thread_found() {
     let pid = std::process::id();
@@ -230,6 +237,7 @@ fn files_opened_for_one_read_are_of_the_thread_found() {
     thread.join().unwrap();
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_live_thread_with_a_non_utf8_comm_is_not_mistaken_for_an_exited_process() {
     let original = nix::sys::prctl::get_name().unwrap();
@@ -241,8 +249,10 @@ fn a_live_thread_with_a_non_utf8_comm_is_not_mistaken_for_an_exited_process() {
     assert!(!exited, "invalid UTF-8 in comm does not imply process exit");
 }
 
+#[cfg(target_os = "linux")]
 use super::{Live, Snapshotter};
 
+#[cfg(target_os = "linux")]
 fn zombie(pid: u32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat"))
         .ok()
@@ -250,6 +260,7 @@ fn zombie(pid: u32) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_live_snapshot_of_an_exited_process_says_it_exited() {
     let program = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

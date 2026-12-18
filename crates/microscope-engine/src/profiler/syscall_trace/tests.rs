@@ -2,12 +2,16 @@ use super::*;
 
 #[test]
 fn each_preset_records_its_level_and_ptrace_cannot_count() {
-    let levels: Vec<SyscallLevel> = [Preset::Production, Preset::Development, Preset::Maximum]
-        .into_iter()
-        .map(|preset| SyscallOptions::preset(preset).level)
-        .collect();
+    use crate::target::capability::PlatformCapabilities;
+
+    let linux = PlatformCapabilities::for_os(crate::TargetOs::Linux);
+    let linux_levels: Vec<SyscallLevel> =
+        [Preset::Production, Preset::Development, Preset::Maximum]
+            .into_iter()
+            .map(|preset| SyscallLevel::of_for(preset, &linux))
+            .collect();
     assert_eq!(
-        levels,
+        linux_levels,
         [
             SyscallLevel::Counts,
             SyscallLevel::Counts,
@@ -15,7 +19,19 @@ fn each_preset_records_its_level_and_ptrace_cannot_count() {
         ]
     );
 
+    let macos = PlatformCapabilities::for_os(crate::TargetOs::Macos);
+    let macos_levels: Vec<SyscallLevel> =
+        [Preset::Production, Preset::Development, Preset::Maximum]
+            .into_iter()
+            .map(|preset| SyscallLevel::of_for(preset, &macos))
+            .collect();
+    assert_eq!(
+        macos_levels,
+        [SyscallLevel::Off, SyscallLevel::Off, SyscallLevel::Off]
+    );
+
     let counting = SyscallOptions {
+        level: SyscallLevel::Counts,
         engine: SyscallEngine::Ptrace,
         ..SyscallOptions::preset(Preset::Production)
     };

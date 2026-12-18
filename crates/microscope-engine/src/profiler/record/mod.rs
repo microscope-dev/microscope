@@ -662,7 +662,9 @@ impl Processor {
             return;
         }
 
-        let Ok(bytes) = std::fs::read(format!("/proc/{}/cmdline", pid.get())) else {
+        let Ok(bytes) =
+            crate::backend::process_cmdline(crate::ProcessId::new(u64::from(pid.get())))
+        else {
             return;
         };
         let command = bytes

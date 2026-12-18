@@ -10,6 +10,7 @@ allowed=(
   crates/microscope-engine/src/backend/linux/sys.rs                # pre_exec, raw ptrace requests, tgkill
   crates/microscope-engine/src/backend/linux/perf/sys.rs           # perf_event_open, its ioctls and mapping
   crates/microscope-engine/src/backend/linux/syscalls/ptrace.rs    # the SIGURG handler
+  crates/microscope-engine/src/backend/macos/sys.rs                # sole macOS Mach/libSystem FFI module
   crates/microscope-infra/src/ring.rs                              # perf ring shared memory
   crates/microscope-infra/src/timings/alloc.rs                     # the counting allocator
   crates/microscope-infra/tests/miri.rs                            # the tests of the files above

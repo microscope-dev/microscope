@@ -1,17 +1,30 @@
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-compile_error!("microscope currently supports only Linux x86-64");
+#[cfg(not(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+)))]
+compile_error!("microscope currently supports Linux x86-64 and macOS arm64");
 
 #[cfg(target_os = "linux")]
 pub const HOST_OS: crate::TargetOs = crate::TargetOs::Linux;
 #[cfg(target_os = "macos")]
 pub const HOST_OS: crate::TargetOs = crate::TargetOs::Macos;
 
+#[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub mod linux;
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub mod macos;
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) mod reaped;
 
 use std::fs;
+use std::net::SocketAddr;
+use std::os::fd::{BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::sync::{broadcast, mpsc};
 
@@ -22,17 +35,21 @@ use crate::{Error, ProcessId, Result};
 pub use crate::core_file::{PostMortemSession, fuzz_core_dump, open_core};
 pub use crate::group::following::{Capacity, GroupNotice, Joined, Started, program_runtime};
 pub use crate::inspect::async_frames::resume_address;
-pub use linux::ControllerJoin;
-pub use linux::RunningTls;
-pub use linux::bpf;
-pub use linux::perf;
-pub(crate) use linux::reaped;
-pub use linux::syscalls as syscall_engines;
-pub use linux::trace_on_exec;
+
+#[cfg(target_os = "linux")]
 pub use linux::{
-    Asleep, GroupBackend, ThreadFiles, process_exited, process_start_time, processes_named,
-    running_thread_pointers, spawn_controller, spawn_group, target_thread_id, target_thread_ids,
-    thread_start_time,
+    Asleep, ControllerJoin, GroupBackend, RunningTls, ThreadFiles, bpf, perf, process_exited,
+    process_start_time, processes_named, running_thread_pointers, spawn_controller, spawn_group,
+    syscalls as syscall_engines, target_thread_id, target_thread_ids, thread_start_time,
+    trace_on_exec,
+};
+
+#[cfg(target_os = "macos")]
+pub use macos::{
+    Asleep, ControllerJoin, GroupBackend, RunningTls, ThreadFiles, WakeSignal, bpf, perf,
+    process_exited, process_start_time, processes_named, running_thread_pointers, spawn_controller,
+    spawn_group, syscalls as syscall_engines, target_thread_id, target_thread_ids,
+    thread_start_time, trace_on_exec,
 };
 
 #[must_use]
@@ -228,11 +245,22 @@ fn program_file(path: &Path) -> Result<std::borrow::Cow<'_, Path>> {
                 .map(|directory| directory.join(path))
                 .find(|candidate| {
                     fs::metadata(candidate).is_ok_and(|metadata| metadata.is_file())
-                        && nix::unistd::access(candidate, nix::unistd::AccessFlags::X_OK).is_ok()
+                        && access_executable(candidate)
                 })
         })
         .map(Into::into)
         .ok_or_else(|| Error::ProgramNotFound(path.to_owned()))
+}
+
+fn access_executable(path: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        nix::unistd::access(path, nix::unistd::AccessFlags::X_OK).is_ok()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::sys::access_executable(path)
+    }
 }
 
 pub fn process_executable_source(process: ProcessId) -> Result<ExecutableSource> {
@@ -248,23 +276,38 @@ pub fn process_executable_source(process: ProcessId) -> Result<ExecutableSource>
 }
 
 fn process_exe_link(process: i32) -> std::io::Result<(PathBuf, PathBuf)> {
-    let leader = PathBuf::from(format!("/proc/{process}/exe"));
-    let error = match fs::read_link(&leader) {
-        Ok(display) => return Ok((leader, display)),
-        Err(error) => error,
-    };
+    #[cfg(target_os = "linux")]
+    {
+        let leader = PathBuf::from(format!("/proc/{process}/exe"));
+        let error = match fs::read_link(&leader) {
+            Ok(display) => return Ok((leader, display)),
+            Err(error) => error,
+        };
 
-    let Ok(mut threads) = fs::read_dir(format!("/proc/{process}/task")) else {
-        return Err(error);
-    };
+        let Ok(mut threads) = fs::read_dir(format!("/proc/{process}/task")) else {
+            return Err(error);
+        };
 
-    threads
-        .find_map(|thread| {
-            let link = thread.ok()?.path().join("exe");
-            let display = fs::read_link(&link).ok()?;
-            Some((link, display))
-        })
-        .ok_or(error)
+        threads
+            .find_map(|thread| {
+                let link = thread.ok()?.path().join("exe");
+                let display = fs::read_link(&link).ok()?;
+                Some((link, display))
+            })
+            .ok_or(error)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let pid = u32::try_from(process)
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid pid"))?;
+        let path = macos::process_path(pid).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "could not resolve executable path for process",
+            )
+        })?;
+        Ok((path.clone(), path))
+    }
 }
 
 fn read_executable_source(
@@ -402,72 +445,93 @@ pub fn signal_codes() -> impl Iterator<Item = u64> {
 }
 
 pub fn read_process_memory(pid: u32, address: u64, buffer: &mut [u8]) -> std::io::Result<usize> {
-    linux::perf::read_memory(pid, address, buffer)
+    perf::read_memory(pid, address, buffer)
 }
 
 pub fn read_process_memory_each(
     pid: u32,
     reads: &mut [(crate::VirtualAddress, &mut [u8])],
 ) -> Vec<bool> {
-    linux::perf::read_memory_each(pid, reads)
+    perf::read_memory_each(pid, reads)
 }
 
 pub fn write_process_memory(pid: u32, address: u64, bytes: &[u8]) -> std::io::Result<()> {
-    linux::perf::write_memory(pid, address, bytes)
+    perf::write_memory(pid, address, bytes)
 }
 
 pub fn live_process_threads(pid: u32) -> Vec<crate::ThreadId> {
-    let mut threads: Vec<crate::ThreadId> = std::fs::read_dir(format!("/proc/{pid}/task"))
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
-        .map(crate::ThreadId::new)
-        .collect();
-    threads.sort_unstable();
-    threads
+    #[cfg(target_os = "linux")]
+    {
+        let mut threads: Vec<crate::ThreadId> = std::fs::read_dir(format!("/proc/{pid}/task"))
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+            .map(crate::ThreadId::new)
+            .collect();
+        threads.sort_unstable();
+        threads
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::live_process_threads(pid)
+    }
 }
 
 pub fn mapped_executable_paths(pid: u32) -> Vec<PathBuf> {
-    crate::process_atlas::maps::mapped_executable_paths(pid)
+    #[cfg(target_os = "linux")]
+    {
+        crate::process_atlas::maps::mapped_executable_paths(pid)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::process_path(pid).into_iter().collect()
+    }
 }
 
 pub fn process_mappings(pid: u32) -> std::io::Result<Vec<crate::target::perf_types::Mapped>> {
-    linux::perf::mappings(pid)
+    perf::mappings(pid)
 }
 
 pub fn process_mapping_at(
     pid: u32,
     address: u64,
 ) -> std::io::Result<Option<crate::target::perf_types::Mapped>> {
-    linux::perf::mapping_at(pid, address)
+    perf::mapping_at(pid, address)
 }
 
 pub fn process_mappings_at(
     pid: u32,
     addresses: &[u64],
 ) -> std::io::Result<Vec<crate::target::perf_types::Mapped>> {
-    linux::perf::mappings_at(pid, addresses)
+    perf::mappings_at(pid, addresses)
 }
 
 pub fn identify_mmap(
     mmap: &crate::target::perf_decode::Mmap<'_>,
 ) -> Option<(PathBuf, crate::LoadBias)> {
-    linux::perf::identify(mmap)
+    perf::identify(mmap)
 }
 
 pub fn own_vdso() -> Option<(Vec<u8>, u64)> {
-    let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
-    let range = crate::process_atlas::maps::vdso_mapping(&maps)?;
-    let memory = std::fs::File::open("/proc/self/mem").ok()?;
-    let image =
-        crate::core_file::vdso::read_memory_image(range.start, range.end, |address, buffer| {
-            std::os::unix::fs::FileExt::read_exact_at(&memory, buffer, address).is_ok()
-        })
-        .ok()?;
-    let link = image
-        .load_bias
-        .wrapping_unload(crate::VirtualAddress::new(range.start));
-    Some((image.data, link.get()))
+    #[cfg(target_os = "linux")]
+    {
+        let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
+        let range = crate::process_atlas::maps::vdso_mapping(&maps)?;
+        let memory = std::fs::File::open("/proc/self/mem").ok()?;
+        let image =
+            crate::core_file::vdso::read_memory_image(range.start, range.end, |address, buffer| {
+                std::os::unix::fs::FileExt::read_exact_at(&memory, buffer, address).is_ok()
+            })
+            .ok()?;
+        let link = image
+            .load_bias
+            .wrapping_unload(crate::VirtualAddress::new(range.start));
+        Some((image.data, link.get()))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        None
+    }
 }
 
 pub fn copy_of_process_memory<K: Copy>(
@@ -475,13 +539,29 @@ pub fn copy_of_process_memory<K: Copy>(
     range: &std::ops::Range<u64>,
     sources: &[crate::unwind::code_copies::Source<'_, K>],
 ) -> Option<crate::unwind::code_copies::Proven<K, ()>> {
-    linux::perf::copy_of(pid, range, sources)
+    #[cfg(target_os = "linux")]
+    {
+        linux::perf::copy_of(pid, range, sources)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (pid, range, sources);
+        None
+    }
 }
 
 pub fn code_keepers(
     info: &crate::debug_info::DebugInfo,
 ) -> Vec<Arc<dyn crate::runtime_model::RuntimeModel>> {
-    linux::perf::code_keepers(info)
+    #[cfg(target_os = "linux")]
+    {
+        linux::perf::code_keepers(info)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = info;
+        Vec::new()
+    }
 }
 
 pub fn stored_code_of(
@@ -490,7 +570,15 @@ pub fn stored_code_of(
     loaded: crate::LoadedModule,
     mapped: std::ops::Range<u64>,
 ) -> Vec<(crate::ImageAddress, crate::ImageAddress)> {
-    linux::perf::stored_code_of(keepers, pid, loaded, mapped)
+    #[cfg(target_os = "linux")]
+    {
+        linux::perf::stored_code_of(keepers, pid, loaded, mapped)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (keepers, pid, loaded, mapped);
+        Vec::new()
+    }
 }
 
 pub fn stored_code(
@@ -499,79 +587,168 @@ pub fn stored_code(
     loaded: crate::LoadedModule,
     range: std::ops::Range<u64>,
 ) -> Vec<(crate::ImageAddress, crate::ImageAddress)> {
-    linux::perf::stored_code(pid, info, loaded, range)
+    #[cfg(target_os = "linux")]
+    {
+        linux::perf::stored_code(pid, info, loaded, range)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (pid, info, loaded, range);
+        Vec::new()
+    }
 }
 
 pub fn monotonic_ns() -> u64 {
-    nix::time::clock_gettime(nix::time::ClockId::CLOCK_MONOTONIC).map_or(0, |time| {
-        u64::try_from(time.tv_sec()).unwrap_or(0) * 1_000_000_000
-            + u64::try_from(time.tv_nsec()).unwrap_or(0)
-    })
+    #[cfg(target_os = "linux")]
+    {
+        nix::time::clock_gettime(nix::time::ClockId::CLOCK_MONOTONIC).map_or(0, |time| {
+            u64::try_from(time.tv_sec()).unwrap_or(0) * 1_000_000_000
+                + u64::try_from(time.tv_nsec()).unwrap_or(0)
+        })
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::sys::monotonic_ns()
+    }
 }
 
 pub fn tsc_anchor() -> (u64, u64) {
-    linux::perf::tsc_anchor()
+    perf::tsc_anchor()
 }
 
 pub fn tsc_is_the_clock() -> bool {
-    linux::perf::tsc_is_the_clock()
+    perf::tsc_is_the_clock()
 }
 
 pub fn is_esrch(error: &std::io::Error) -> bool {
-    error.raw_os_error() == Some(nix::errno::Errno::ESRCH as i32)
+    #[cfg(target_os = "linux")]
+    {
+        error.raw_os_error() == Some(nix::errno::Errno::ESRCH as i32)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        error.raw_os_error() == Some(macos::sys::ESRCH)
+    }
+}
+
+#[must_use]
+pub fn esrch_error() -> std::io::Error {
+    #[cfg(target_os = "linux")]
+    {
+        std::io::Error::from_raw_os_error(nix::libc::ESRCH)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::io::Error::from_raw_os_error(macos::sys::ESRCH)
+    }
+}
+
+#[must_use]
+pub fn hardware_cycles_error_detail(error: &std::io::Error) -> String {
+    #[cfg(target_os = "linux")]
+    {
+        match error.raw_os_error() {
+            Some(nix::libc::EACCES | nix::libc::EPERM) => {
+                let paranoid = std::fs::read_to_string("/proc/sys/kernel/perf_event_paranoid")
+                    .map_or_else(|_| "unknown".to_owned(), |t| t.trim().to_owned());
+                format!("{error}; perf_event_paranoid is {paranoid}")
+            }
+            _ => error.to_string(),
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        error.to_string()
+    }
 }
 
 pub fn process_began_by(pid: u32, time: i64) -> bool {
-    use nix::time::{ClockId, clock_gettime};
+    #[cfg(target_os = "linux")]
+    {
+        use nix::time::{ClockId, clock_gettime};
 
-    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-        return false;
-    };
-    let ticks = stat
-        .rfind(')')
-        .and_then(|end| stat.get(end + 1..))
-        .and_then(|rest| rest.split_whitespace().nth(19))
-        .and_then(|ticks| ticks.parse::<i128>().ok());
-    let per_second = nix::unistd::sysconf(nix::unistd::SysconfVar::CLK_TCK)
-        .ok()
-        .flatten()
-        .map(i128::from)
-        .filter(|ticks| *ticks > 0);
-    let nanoseconds = |clock| {
-        clock_gettime(clock)
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return false;
+        };
+        let ticks = stat
+            .rfind(')')
+            .and_then(|end| stat.get(end + 1..))
+            .and_then(|rest| rest.split_whitespace().nth(19))
+            .and_then(|ticks| ticks.parse::<i128>().ok());
+        let per_second = nix::unistd::sysconf(nix::unistd::SysconfVar::CLK_TCK)
             .ok()
-            .map(|time| i128::from(time.tv_sec()) * 1_000_000_000 + i128::from(time.tv_nsec()))
-    };
-    let (Some(ticks), Some(per_second), Some(boot), Some(monotonic)) = (
-        ticks,
-        per_second,
-        nanoseconds(ClockId::CLOCK_BOOTTIME),
-        nanoseconds(ClockId::CLOCK_MONOTONIC),
-    ) else {
-        return false;
-    };
+            .flatten()
+            .map(i128::from)
+            .filter(|ticks| *ticks > 0);
+        let nanoseconds = |clock| {
+            clock_gettime(clock)
+                .ok()
+                .map(|time| i128::from(time.tv_sec()) * 1_000_000_000 + i128::from(time.tv_nsec()))
+        };
+        let (Some(ticks), Some(per_second), Some(boot), Some(monotonic)) = (
+            ticks,
+            per_second,
+            nanoseconds(ClockId::CLOCK_BOOTTIME),
+            nanoseconds(ClockId::CLOCK_MONOTONIC),
+        ) else {
+            return false;
+        };
 
-    let began = ticks * 1_000_000_000 / per_second - (boot - monotonic);
-    began <= i128::from(time)
+        let began = ticks * 1_000_000_000 / per_second - (boot - monotonic);
+        began <= i128::from(time)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (pid, time);
+        true
+    }
 }
 
-pub fn process_cpu() -> std::time::Duration {
-    linux::perf::sys::process_cpu()
+pub fn process_cpu() -> Duration {
+    #[cfg(target_os = "linux")]
+    {
+        linux::perf::sys::process_cpu()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::process_cpu()
+    }
 }
 
-pub fn thread_cpu() -> std::time::Duration {
-    linux::perf::sys::thread_cpu()
+pub fn thread_cpu() -> Duration {
+    #[cfg(target_os = "linux")]
+    {
+        linux::perf::sys::thread_cpu()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::thread_cpu()
+    }
 }
 
 pub fn jit_identify(pid: u32) -> Option<crate::target::perf_types::ProcessIdentity> {
-    linux::perf::jit::identify(pid)
+    #[cfg(target_os = "linux")]
+    {
+        linux::perf::jit::identify(pid)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::perf::jit::identify(pid)
+    }
 }
 
 pub fn jit_fallback_jitdump_paths(
     pid: u32,
     cached: Option<crate::target::perf_types::ProcessIdentity>,
 ) -> Vec<String> {
-    linux::perf::jit::fallback_jitdump_paths(pid, cached)
+    #[cfg(target_os = "linux")]
+    {
+        linux::perf::jit::fallback_jitdump_paths(pid, cached)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::perf::jit::fallback_jitdump_paths(pid, cached)
+    }
 }
 
 pub fn jit_read_jitdump(
@@ -582,7 +759,14 @@ pub fn jit_read_jitdump(
     from: u64,
     limit: u64,
 ) -> std::result::Result<Vec<u8>, crate::target::perf_types::MapError> {
-    linux::perf::jit::read_jitdump(pid, cached, recorded_since, path, from, limit)
+    #[cfg(target_os = "linux")]
+    {
+        linux::perf::jit::read_jitdump(pid, cached, recorded_since, path, from, limit)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::perf::jit::read_jitdump(pid, cached, recorded_since, path, from, limit)
+    }
 }
 
 pub fn jit_read_map_with_identity(
@@ -592,196 +776,500 @@ pub fn jit_read_map_with_identity(
     from: u64,
     limit: u64,
 ) -> std::result::Result<(String, Vec<u8>), crate::target::perf_types::MapError> {
-    linux::perf::jit::read_map_with_identity(pid, cached, recorded_since, from, limit)
+    #[cfg(target_os = "linux")]
+    {
+        linux::perf::jit::read_map_with_identity(pid, cached, recorded_since, from, limit)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::perf::jit::read_map_with_identity(pid, cached, recorded_since, from, limit)
+    }
+}
+
+#[doc(hidden)]
+pub mod unsafe_parts {
+    #[cfg(target_os = "linux")]
+    pub use super::linux::perf::sys::{DATA_HEAD, DATA_TAIL, HEAP_DATA, RingMemory};
 }
 
 /// Scans sparse file holes via `SEEK_HOLE`/`SEEK_DATA`.
 pub fn sparse_file_holes(file: &std::fs::File, len: u64) -> Vec<std::ops::Range<u64>> {
-    use std::os::fd::AsFd as _;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsFd as _;
 
-    use nix::unistd::{Whence, lseek};
+        use nix::unistd::{Whence, lseek};
 
-    let seek = |offset: u64, whence| {
-        let offset = i64::try_from(offset).ok()?;
-        lseek(file.as_fd(), offset, whence)
-            .ok()
-            .and_then(|found| u64::try_from(found).ok())
-    };
-    let mut holes = Vec::new();
-    let mut offset = 0;
-    while offset < len {
-        let Some(hole) = seek(offset, Whence::SeekHole).filter(|hole| *hole < len) else {
-            break;
+        let seek = |offset: u64, whence| {
+            let offset = i64::try_from(offset).ok()?;
+            lseek(file.as_fd(), offset, whence)
+                .ok()
+                .and_then(|found| u64::try_from(found).ok())
         };
-        let data = seek(hole, Whence::SeekData).unwrap_or(len).min(len);
-        if data <= hole {
-            break;
+        let mut holes = Vec::new();
+        let mut offset = 0;
+        while offset < len {
+            let Some(hole) = seek(offset, Whence::SeekHole).filter(|hole| *hole < len) else {
+                break;
+            };
+            let data = seek(hole, Whence::SeekData).unwrap_or(len).min(len);
+            if data <= hole {
+                break;
+            }
+            holes.push(hole..data);
+            offset = data;
         }
-        holes.push(hole..data);
-        offset = data;
+        holes
     }
-    holes
+    #[cfg(target_os = "macos")]
+    {
+        macos::sys::sparse_file_holes(file, len)
+    }
 }
 
 /// Opens a sysroot directory handle for safe confined lookups.
-pub fn open_sysroot(path: &Path) -> std::io::Result<std::os::fd::OwnedFd> {
-    use std::os::unix::fs::OpenOptionsExt as _;
+pub fn open_sysroot(path: &Path) -> std::io::Result<OwnedFd> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
 
-    std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(nix::libc::O_PATH | nix::libc::O_DIRECTORY)
-        .open(path)
-        .map(Into::into)
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::libc::O_PATH | nix::libc::O_DIRECTORY)
+            .open(path)
+            .map(Into::into)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::open_sysroot(path)
+    }
 }
 
 /// Safely opens `recorded` inside `sysroot_dir` without escaping the sysroot,
 /// returning `(opened_file, canonical_path, readable_path)`.
 pub fn open_in_sysroot(
-    sysroot_dir: &std::os::fd::OwnedFd,
-    _sysroot_path: &Path,
+    sysroot_dir: &OwnedFd,
+    sysroot_path: &Path,
     recorded: &Path,
 ) -> std::io::Result<(std::fs::File, PathBuf, PathBuf)> {
-    use std::os::fd::AsRawFd as _;
+    #[cfg(target_os = "linux")]
+    {
+        let _ = sysroot_path;
+        use std::os::fd::AsRawFd as _;
 
-    use nix::errno::Errno;
-    use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
+        use nix::errno::Errno;
+        use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
 
-    const RESOLVE_ATTEMPTS: usize = 16;
+        const RESOLVE_ATTEMPTS: usize = 16;
 
-    let how = OpenHow::new()
-        .flags(OFlag::O_PATH | OFlag::O_CLOEXEC)
-        .resolve(ResolveFlag::RESOLVE_IN_ROOT | ResolveFlag::RESOLVE_NO_MAGICLINKS);
-    let mut attempts = 0;
-    let file = loop {
-        attempts += 1;
-        match openat2(sysroot_dir, recorded, how) {
-            Err(Errno::EAGAIN) if attempts < RESOLVE_ATTEMPTS => {}
-            result => {
-                break result
-                    .map(std::fs::File::from)
-                    .map_err(std::io::Error::from)?;
+        let how = OpenHow::new()
+            .flags(OFlag::O_PATH | OFlag::O_CLOEXEC)
+            .resolve(ResolveFlag::RESOLVE_IN_ROOT | ResolveFlag::RESOLVE_NO_MAGICLINKS);
+        let mut attempts = 0;
+        let file = loop {
+            attempts += 1;
+            match openat2(sysroot_dir, recorded, how) {
+                Err(Errno::EAGAIN) if attempts < RESOLVE_ATTEMPTS => {}
+                result => {
+                    break result
+                        .map(std::fs::File::from)
+                        .map_err(std::io::Error::from)?;
+                }
             }
-        }
-    };
-    let read_path = PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
-    let canonical = fs::read_link(&read_path)?;
-    Ok((file, canonical, read_path))
+        };
+        let read_path = PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
+        let canonical = fs::read_link(&read_path)?;
+        Ok((file, canonical, read_path))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::open_in_sysroot(sysroot_dir, sysroot_path, recorded)
+    }
 }
 
 /// Opens a path without blocking on FIFOs, returning `(opened_file, canonical_path, readable_path)`.
 pub fn open_regular_path(path: &Path) -> std::io::Result<(std::fs::File, PathBuf, PathBuf)> {
-    use std::os::fd::AsRawFd as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
 
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(nix::libc::O_PATH)
-        .open(path)?;
-    let read_path = PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
-    let canonical = fs::read_link(&read_path)?;
-    Ok((file, canonical, read_path))
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::libc::O_PATH)
+            .open(path)?;
+        let read_path = PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
+        let canonical = fs::read_link(&read_path)?;
+        Ok((file, canonical, read_path))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::open_regular_path(path)
+    }
 }
 
 #[must_use]
 pub fn page_size() -> usize {
-    rustix::param::page_size()
+    #[cfg(target_os = "linux")]
+    {
+        rustix::param::page_size()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::sys::page_size()
+    }
 }
 
 #[must_use]
 pub fn current_thread_id() -> u32 {
-    rustix::thread::gettid()
-        .as_raw_nonzero()
-        .get()
-        .unsigned_abs()
+    #[cfg(target_os = "linux")]
+    {
+        rustix::thread::gettid()
+            .as_raw_nonzero()
+            .get()
+            .unsigned_abs()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::sys::current_thread_id()
+    }
 }
 
 pub fn open_nonblock_read(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt as _;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
 
-    std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(nix::libc::O_NONBLOCK)
-        .open(path)
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::libc::O_NONBLOCK)
+            .open(path)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::open_nonblock_read(path)
+    }
 }
 
 pub fn open_nonblock_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt as _;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
 
-    std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
-        .open(path)
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+            .open(path)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::open_nonblock_no_follow(path)
+    }
 }
 
 pub fn mkfifo_0600(path: &Path) -> std::io::Result<()> {
-    nix::unistd::mkfifo(
-        path,
-        nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
-    )
-    .map_err(std::io::Error::from)
+    #[cfg(target_os = "linux")]
+    {
+        nix::unistd::mkfifo(
+            path,
+            nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
+        )
+        .map_err(std::io::Error::from)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::sys::mkfifo_0600(path)
+    }
 }
 
-pub fn open_fifo_rdwr_nonblock_nofollow(path: &Path) -> std::io::Result<std::os::fd::OwnedFd> {
-    use nix::fcntl::{OFlag, open};
-    use nix::sys::stat::Mode;
+pub fn open_fifo_rdwr_nonblock_nofollow(path: &Path) -> std::io::Result<OwnedFd> {
+    #[cfg(target_os = "linux")]
+    {
+        use nix::fcntl::{OFlag, open};
+        use nix::sys::stat::Mode;
 
-    open(
-        path,
-        OFlag::O_RDWR | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW,
-        Mode::empty(),
-    )
-    .map_err(std::io::Error::from)
+        open(
+            path,
+            OFlag::O_RDWR | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW,
+            Mode::empty(),
+        )
+        .map_err(std::io::Error::from)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::open_fifo_rdwr_nonblock_nofollow(path)
+    }
 }
 
 pub fn validate_private_dir(path: &Path) -> std::io::Result<bool> {
-    use nix::fcntl::{OFlag, open};
-    use nix::sys::stat::{Mode, fstat};
+    #[cfg(target_os = "linux")]
+    {
+        use nix::fcntl::{OFlag, open};
+        use nix::sys::stat::{Mode, fstat};
 
-    let fd = open(
-        path,
-        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(std::io::Error::from)?;
-    let stat = fstat(&fd).map_err(std::io::Error::from)?;
-    Ok(stat.st_uid == rustix::process::geteuid().as_raw() && stat.st_mode & 0o777 == 0o700)
+        let fd = open(
+            path,
+            OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(std::io::Error::from)?;
+        let stat = fstat(&fd).map_err(std::io::Error::from)?;
+        Ok(stat.st_uid == rustix::process::geteuid().as_raw() && stat.st_mode & 0o777 == 0o700)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::validate_private_dir(path)
+    }
 }
 
 pub fn process_environ(pid: ProcessId) -> std::io::Result<Vec<u8>> {
-    std::fs::read(format!("/proc/{}/environ", pid.get()))
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read(format!("/proc/{}/environ", pid.get()))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::process_environ(pid)
+    }
 }
 
 pub fn process_cmdline(pid: ProcessId) -> std::io::Result<Vec<u8>> {
-    std::fs::read(format!("/proc/{}/cmdline", pid.get()))
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read(format!("/proc/{}/cmdline", pid.get()))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::process_cmdline(pid)
+    }
 }
 
-pub fn loopback_listeners(
-    pid: ProcessId,
-) -> std::result::Result<Vec<std::net::SocketAddr>, Arc<str>> {
-    use std::collections::BTreeSet;
+pub fn loopback_listeners(pid: ProcessId) -> std::result::Result<Vec<SocketAddr>, Arc<str>> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::collections::BTreeSet;
 
-    let problem = |error: std::io::Error| -> Arc<str> {
-        format!("cannot read the process's sockets: {error}").into()
-    };
-    let mut inodes = BTreeSet::new();
-    for entry in std::fs::read_dir(format!("/proc/{}/fd", pid.get())).map_err(problem)? {
-        let Ok(target) = std::fs::read_link(entry.map_err(problem)?.path()) else {
-            continue;
+        let problem = |error: std::io::Error| -> Arc<str> {
+            format!("cannot read the process's sockets: {error}").into()
         };
-        if let Some(inode) = target
-            .to_str()
-            .and_then(|target| target.strip_prefix("socket:["))
-            .and_then(|target| target.strip_suffix(']'))
-            .and_then(|inode| inode.parse::<u64>().ok())
-        {
-            inodes.insert(inode);
+        let mut inodes = BTreeSet::new();
+        for entry in std::fs::read_dir(format!("/proc/{}/fd", pid.get())).map_err(problem)? {
+            let Ok(target) = std::fs::read_link(entry.map_err(problem)?.path()) else {
+                continue;
+            };
+            if let Some(inode) = target
+                .to_str()
+                .and_then(|target| target.strip_prefix("socket:["))
+                .and_then(|target| target.strip_suffix(']'))
+                .and_then(|inode| inode.parse::<u64>().ok())
+            {
+                inodes.insert(inode);
+            }
         }
+
+        let table =
+            std::fs::read_to_string(format!("/proc/{}/net/tcp", pid.get())).map_err(problem)?;
+        Ok(crate::control::inspector::protocol::listeners(
+            &table, &inodes,
+        ))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = pid;
+        Err("socket enumeration on macOS is not yet enabled (lands in Phase 9)".into())
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub struct WakeSignal(OwnedFd);
+
+#[cfg(target_os = "linux")]
+impl WakeSignal {
+    pub fn new() -> std::io::Result<Self> {
+        use rustix::event::EventfdFlags;
+        Ok(Self(rustix::event::eventfd(
+            0,
+            EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK,
+        )?))
     }
 
-    let table = std::fs::read_to_string(format!("/proc/{}/net/tcp", pid.get())).map_err(problem)?;
-    Ok(crate::control::inspector::protocol::listeners(
-        &table, &inodes,
-    ))
+    pub fn signal(&self) {
+        let _ = rustix::io::write(&self.0, &1_u64.to_ne_bytes());
+    }
+
+    pub fn drain(&self) {
+        let mut count = [0; 8];
+        let _ = rustix::io::read(&self.0, &mut count);
+    }
+}
+
+pub fn set_tcp_quickack(stream: &std::net::TcpStream) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        rustix::net::sockopt::set_tcp_quickack(stream, true)?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = stream;
+        Ok(())
+    }
+}
+
+pub fn poll_socket(
+    fd: BorrowedFd<'_>,
+    readable: bool,
+    writable: bool,
+    timeout: Duration,
+) -> std::io::Result<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::event::{PollFd, PollFlags, Timespec};
+        use rustix::io::Errno;
+
+        let mut flags = PollFlags::empty();
+        if readable {
+            flags |= PollFlags::IN;
+        }
+        if writable {
+            flags |= PollFlags::OUT;
+        }
+        let Ok(ts) = Timespec::try_from(timeout) else {
+            return Ok(false);
+        };
+        let mut fds = [PollFd::from_borrowed_fd(fd, flags)];
+        match rustix::event::poll(&mut fds, Some(&ts)) {
+            Ok(_) | Err(Errno::INTR) => Ok(!fds[0].revents().is_empty()),
+            Err(error) => Err(error.into()),
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::sys::poll_single(fd, readable, writable, timeout)
+    }
+}
+
+pub fn poll_socket_and_wake(
+    socket: BorrowedFd<'_>,
+    readable: bool,
+    writable: bool,
+    wake: &WakeSignal,
+) -> std::io::Result<(bool, bool)> {
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::event::{PollFd, PollFlags};
+        use rustix::io::Errno;
+
+        let mut flags = PollFlags::empty();
+        if readable {
+            flags |= PollFlags::IN;
+        }
+        if writable {
+            flags |= PollFlags::OUT;
+        }
+        let mut fds = [
+            PollFd::from_borrowed_fd(socket, flags),
+            PollFd::new(&wake.0, PollFlags::IN),
+        ];
+        loop {
+            match rustix::event::poll(&mut fds, None) {
+                Ok(_) => return Ok((!fds[0].revents().is_empty(), !fds[1].revents().is_empty())),
+                Err(Errno::INTR) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::sys::poll_two(socket, readable, writable, wake.as_fd())
+    }
+}
+
+pub fn connect_nonblocking_socket(address: SocketAddr) -> std::io::Result<OwnedFd> {
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::io::Errno;
+        use rustix::net::{AddressFamily, SocketFlags, SocketType};
+
+        let family = if address.is_ipv4() {
+            AddressFamily::INET
+        } else {
+            AddressFamily::INET6
+        };
+        let socket = rustix::net::socket_with(
+            family,
+            SocketType::STREAM,
+            SocketFlags::NONBLOCK | SocketFlags::CLOEXEC,
+            None,
+        )?;
+        match rustix::net::connect(&socket, &address) {
+            Ok(()) | Err(Errno::INPROGRESS) => Ok(socket),
+            Err(error) => Err(error.into()),
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::sys::connect_nonblocking_socket(address)
+    }
+}
+
+pub fn socket_error(fd: BorrowedFd<'_>) -> std::io::Result<Option<std::io::Error>> {
+    #[cfg(target_os = "linux")]
+    {
+        match rustix::net::sockopt::socket_error(fd)? {
+            Ok(()) => Ok(None),
+            Err(err) => Ok(Some(err.into())),
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::sys::socket_error(fd)
+    }
+}
+
+#[cfg(test)]
+pub fn bind_unlistening_tcp_socket() -> std::io::Result<(OwnedFd, SocketAddr)> {
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::net::{AddressFamily, SocketType};
+
+        let socket = rustix::net::socket(AddressFamily::INET, SocketType::STREAM, None)?;
+        rustix::net::bind(&socket, &SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        let address = rustix::net::getsockname(&socket)?
+            .try_into()
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "non-IPv4"))?;
+        Ok((socket, address))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // On Darwin XNU, connecting to a bound-but-unlistening TCP socket drops
+        // SYN silently instead of sending RST. Accepting a local connection and
+        // closing the listener + peer leaves the accepted fd in `CLOSE_WAIT`,
+        // holding the port against re-binding (`EADDRINUSE`) while immediately
+        // refusing new connections (`ECONNREFUSED`).
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        let peer = std::net::TcpStream::connect(address)?;
+        let (accepted, _) = listener.accept()?;
+        drop(listener);
+        drop(peer);
+        Ok((OwnedFd::from(accepted), address))
+    }
+}
+
+#[cfg(test)]
+pub fn has_thread_named(name: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_dir("/proc/self/task")
+            .expect("tasks")
+            .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok())
+            .any(|comm| comm.trim() == name)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::sys::has_thread_named(std::process::id(), name)
+    }
 }
 
 #[cfg(test)]

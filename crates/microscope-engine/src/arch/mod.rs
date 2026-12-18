@@ -45,7 +45,7 @@ impl SavedTrap {
             return None;
         }
         let mut bytes = [0_u8; 4];
-        bytes[..slice.len()].copy_from_slice(slice);
+        bytes.get_mut(..slice.len())?.copy_from_slice(slice);
         #[expect(clippy::cast_possible_truncation, reason = "checked len <= 4")]
         Some(Self {
             bytes,
@@ -421,6 +421,10 @@ impl Registers {
     }
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "x86-64 XSave + AArch64 NEON stay stack-allocated without heap churn"
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FloatingRegisters {
     X86_64(x86_64::FloatingRegisters),

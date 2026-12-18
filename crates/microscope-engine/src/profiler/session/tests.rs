@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_program_ending_before_its_first_task_snapshot_explains_the_empty_result() {
     let program = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -28,11 +29,13 @@ fn a_program_ending_before_its_first_task_snapshot_explains_the_empty_result() {
     );
 }
 
+#[cfg(target_os = "linux")]
 struct Caller {
     asking: std::io::PipeWriter,
     answers: std::io::BufReader<std::io::PipeReader>,
 }
 
+#[cfg(target_os = "linux")]
 impl Caller {
     fn launch(ring_pages: usize) -> (super::perf::Launched, Self, super::perf::EventOptions) {
         use nix::sched::{CpuSet, sched_getaffinity, sched_setaffinity};
@@ -104,6 +107,7 @@ impl Caller {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn read_everything(events: &super::perf::Events) {
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     while !events.rings_read() {
@@ -117,6 +121,7 @@ fn read_everything(events: &super::perf::Events) {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn breakpoint_samples_are_read_while_processing_is_busy() {
     let (
@@ -159,6 +164,7 @@ fn breakpoint_samples_are_read_while_processing_is_busy() {
     assert_eq!(samples, 6, "every counted call has its sample");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn collection_at_a_low_rate_stops_at_once() {
     let program = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -204,6 +210,7 @@ fn collection_at_a_low_rate_stops_at_once() {
     assert!(stopped < Duration::from_millis(20), "took {stopped:?}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_full_breakpoint_queue_keeps_counting_calls() {
     let (
@@ -291,6 +298,7 @@ fn a_live_read_that_ends_after_the_next_was_due_says_so() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn opportunistic_cycles_falls_back_to_cpu_clock_on_permission_or_missing_pmu() {
     use super::super::{ProfileEvent, RecordNote, RecordOptions, SampleSource};

@@ -22,8 +22,9 @@ use tokio::sync::mpsc;
 
 use crate::arch::{FloatingRegisters, Registers};
 use crate::backend::{ControllerMessage, FileIdentity};
-use crate::control::{LinuxError, allocate_stop_id, backend_error};
+use crate::control::{LinuxError, backend_error};
 use crate::debug_info::DebugInfo;
+use crate::inspect::allocate_stop_id;
 use crate::inspect::memory::MemoryAccessError;
 use crate::protocol::{LaunchOptions, StopId};
 use crate::target::errno::TargetErrno;
@@ -627,7 +628,7 @@ impl RuntimeEnvOps for LinuxPtrace {
         &self,
         process: ProcessId,
     ) -> std::result::Result<Vec<std::net::SocketAddr>, Arc<str>> {
-        crate::control::inspector::loopback_listeners(process)
+        crate::backend::loopback_listeners(process)
     }
 
     fn open_inspector_signal(

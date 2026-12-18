@@ -1,5 +1,6 @@
 use super::*;
-use nix::libc;
+use crate::target::events::{SI_KERNEL, SI_SIGIO, SI_TIMER, SI_TKILL, SI_USER};
+use crate::target::signals::Signal;
 
 const CORE: &[u8] = b"CORE";
 const ELF_HEADER_SIZE: usize = 64;
@@ -147,13 +148,22 @@ fn siginfo_fields_follow_the_layout_their_code_selects() {
 
     let segv_maperr = 1;
 
-    assert_eq!(parse(libc::SIGSEGV, segv_maperr), (Some(0x1234), None));
-    assert_eq!(parse(libc::SIGSEGV, libc::SI_KERNEL), (None, None));
-    assert_eq!(parse(libc::SIGABRT, libc::SI_TKILL), (None, Some(0x1234)));
-    assert_eq!(parse(libc::SIGTERM, libc::SI_USER), (None, Some(0x1234)));
+    assert_eq!(
+        parse(Signal::SIGSEGV.number(), segv_maperr),
+        (Some(0x1234), None)
+    );
+    assert_eq!(parse(Signal::SIGSEGV.number(), SI_KERNEL), (None, None));
+    assert_eq!(
+        parse(Signal::SIGABRT.number(), SI_TKILL),
+        (None, Some(0x1234))
+    );
+    assert_eq!(
+        parse(Signal::SIGTERM.number(), SI_USER),
+        (None, Some(0x1234))
+    );
 
-    assert_eq!(parse(libc::SIGALRM, libc::SI_TIMER), (None, None));
-    assert_eq!(parse(libc::SIGIO, libc::SI_SIGIO), (None, None));
+    assert_eq!(parse(Signal::SIGALRM.number(), SI_TIMER), (None, None));
+    assert_eq!(parse(29, SI_SIGIO), (None, None));
 }
 
 fn fxsave(marker: u8) -> Vec<u8> {

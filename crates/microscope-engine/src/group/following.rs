@@ -18,6 +18,7 @@ use crate::{
     Result, StopId,
 };
 
+#[allow(dead_code)]
 pub(crate) struct Transfer {
     pub(crate) child: ProcessId,
     pub(crate) parent: ProcessId,
@@ -26,6 +27,7 @@ pub(crate) struct Transfer {
     pub(crate) launched: bool,
 }
 
+#[allow(dead_code)]
 pub(crate) enum Handover {
     Fork(Transfer),
     Exec {
@@ -144,6 +146,7 @@ impl Following {
             .collect()
     }
 
+    #[allow(dead_code)]
     pub(crate) fn take(&self) -> Option<Handover> {
         self.handovers
             .lock()
@@ -409,6 +412,7 @@ fn scan_elf_symtab_in_memory(
     None
 }
 
+#[must_use]
 pub fn program_runtime(program: &Path) -> Option<&'static str> {
     use object::{Object as _, ObjectSection as _, ObjectSymbol as _};
 

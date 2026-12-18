@@ -1,5 +1,5 @@
 use super::super::ControllerMessage;
-use super::classify::{is_stopping_signal, is_superseded};
+use super::classify::{is_stopping_signal_for, is_superseded};
 use super::session::{Session, Shutdown};
 use super::signals::Signal;
 use crate::ThreadId as Pid;
@@ -686,7 +686,7 @@ impl<P: LiveTraceOps> Controller<P> {
             ClassifiedStop::ThreadStart
         } else if thread.debugger_stop_pending {
             ClassifiedStop::DebuggerRequested
-        } else if is_stopping_signal(signal) {
+        } else if is_stopping_signal_for(self.ptrace.target().os, signal) {
             ClassifiedStop::GroupStop(signal)
         } else if signal == Signal::SIGTRAP {
             ClassifiedStop::DebuggerRequested
