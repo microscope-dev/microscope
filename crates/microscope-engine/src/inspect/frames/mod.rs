@@ -11,7 +11,8 @@ use crate::debug_info::VariableRuntimeError;
 use crate::protocol::{FramePresentation, PresentedFrame, StepKind, StopId, StopReason};
 use crate::runtime_model::Crossing;
 use crate::unwind::{
-    DEFAULT_MAX_FRAMES, FrameContext, PROGRAM_COUNTER, RegisterFile, STACK_POINTER, collect_frames,
+    DEFAULT_MAX_FRAMES, FrameContext, RegisterFile, collect_frames, frame_pointer, program_counter,
+    stack_pointer,
 };
 
 pub use crate::unwind::{UnwindModule, unwind_module_for};
@@ -306,8 +307,9 @@ pub fn walk_stack<'a, T, P: TargetRead>(
         RootOrigin::Interpreted { .. } => return Err(Error::FrameInterpreted),
     };
 
+    let arch = view.ptrace.target().architecture;
     let instruction = registers
-        .get(PROGRAM_COUNTER)
+        .get(program_counter(arch))
         .ok_or(Error::LocationUnavailable)?;
     let initial = FrameContext {
         instruction: VirtualAddress::new(instruction),
@@ -538,7 +540,9 @@ pub fn resolved_in<'a, P: TargetRead>(
     let scope = source_scope(
         &selected,
         source,
-        physical.registers.get(crate::unwind::FRAME_POINTER),
+        physical
+            .registers
+            .get(frame_pointer(view.ptrace.target().architecture)),
     );
 
     if jump.is_some() {
@@ -583,7 +587,9 @@ pub fn below_stack_pointer<'a, P: TargetRead>(
         return None;
     }
 
-    let stack_pointer = frame.registers.get(STACK_POINTER)?;
+    let sp = frame
+        .registers
+        .get(stack_pointer(view.ptrace.target().architecture))?;
     let low = match (root.thread(), root.context) {
         (Some(pid), _) => crate::inspect::runtimes::task_stack(view, process, pid)?.low,
         (None, ExecutionContext::Task(task)) => {
@@ -594,7 +600,7 @@ pub fn below_stack_pointer<'a, P: TargetRead>(
         (None, ExecutionContext::Thread(_)) => return None,
     };
 
-    Some(low..stack_pointer)
+    Some(low..sp)
 }
 
 pub fn frame_cfa<P: TargetRead>(

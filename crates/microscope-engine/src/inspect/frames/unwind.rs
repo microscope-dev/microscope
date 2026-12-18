@@ -9,8 +9,8 @@ use crate::model::FrameMetadata;
 use crate::protocol::{FramePresentation, PresentedFrame, StepKind};
 use crate::runtime_model::{Crossing, InterpretedFrame, InterpretedFrameRef, futures};
 use crate::unwind::{
-    CallerProvider, CallerResult, FrameContext, PROGRAM_COUNTER, RegisterFile, STACK_POINTER,
-    interrupted_registers,
+    CallerProvider, CallerResult, FrameContext, RegisterFile, interrupted_registers_for,
+    program_counter, stack_pointer,
 };
 
 pub use crate::unwind::{UnwindModule, unwind_module_for};
@@ -796,9 +796,10 @@ impl RoleCallerProvider<'_, '_> {
     }
 
     fn bounded_segment(&self) -> StackSegment {
+        let sp_reg = stack_pointer(self.dwarf.memory.ptrace.target().architecture);
         self.dwarf
             .registers
-            .get(STACK_POINTER)
+            .get(sp_reg)
             .and_then(|pointer| {
                 self.stacks
                     .iter()
@@ -813,20 +814,30 @@ impl RoleCallerProvider<'_, '_> {
     }
 
     fn interrupted(&mut self) -> CallerResult {
-        let Some(context) = self.dwarf.registers.get(STACK_POINTER) else {
+        let target = self.dwarf.memory.ptrace.target();
+        let sp_reg = stack_pointer(target.architecture);
+        let pc_reg = program_counter(target.architecture);
+        let Some(context) = self.dwarf.registers.get(sp_reg) else {
             return CallerResult::Finished(UnwindTermination::RegisterUnavailable {
-                register: "rsp".into(),
+                register: match target.architecture {
+                    crate::Architecture::X86_64 => "rsp".into(),
+                    crate::Architecture::Aarch64 => "sp".into(),
+                },
             });
         };
 
-        let registers = match interrupted_registers(context, &mut self.dwarf.memory) {
+        let registers = match interrupted_registers_for(
+            target,
+            &self.dwarf.registers,
+            &mut self.dwarf.memory,
+        ) {
             Ok(registers) => registers,
             Err(address) => {
                 return CallerResult::Finished(UnwindTermination::MemoryReadFailed { address });
             }
         };
 
-        let instruction = registers.get(PROGRAM_COUNTER).unwrap_or(0);
+        let instruction = registers.get(pc_reg).unwrap_or(0);
         self.dwarf.first = false;
         self.dwarf.registers = registers;
         self.carried = None;
@@ -900,7 +911,9 @@ impl RoleCallerProvider<'_, '_> {
                         self.dwarf.caller(current)
                     }
                     Some(Ok(Crossing::Continue(registers))) => {
-                        let Some(instruction) = registers.get(PROGRAM_COUNTER) else {
+                        let pc_reg =
+                            program_counter(self.dwarf.memory.ptrace.target().architecture);
+                        let Some(instruction) = registers.get(pc_reg) else {
                             return unresolved("the task saved no instruction".into());
                         };
 
@@ -1010,9 +1023,10 @@ impl DwarfCallerProvider<'_> {
     fn zero_return_address(&self, cfa: VirtualAddress) -> UnwindTermination {
         // A zero return address above the thread's stack start is a normal thread
         // bottom; inside the thread's own stack it signals broken unwind state.
+        let sp_reg = stack_pointer(self.memory.ptrace.target().architecture);
         let floor = self
             .registers
-            .get(crate::unwind::STACK_POINTER)
+            .get(sp_reg)
             .into_iter()
             .chain(self.stack_start)
             .max();
@@ -1058,8 +1072,9 @@ impl DwarfCallerProvider<'_> {
 
 impl CallerProvider for DwarfCallerProvider<'_> {
     fn caller(&mut self, current: &FrameContext) -> CallerResult {
+        let arch = self.memory.ptrace.target().architecture;
         if self.first
-            && let Some(stack) = self.registers.get(crate::unwind::STACK_POINTER)
+            && let Some(stack) = self.registers.get(stack_pointer(arch))
             && !self.memory.ptrace.memory_written(stack)
         {
             return CallerResult::Finished(UnwindTermination::StackNotSaved {
@@ -1102,7 +1117,7 @@ impl CallerProvider for DwarfCallerProvider<'_> {
             }
         };
 
-        let Some(instruction) = step.registers.get(PROGRAM_COUNTER) else {
+        let Some(instruction) = step.registers.get(program_counter(arch)) else {
             return CallerResult::Finished(UnwindTermination::Complete);
         };
 

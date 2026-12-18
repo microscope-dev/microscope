@@ -104,9 +104,9 @@ impl ProcessServices for CoreTarget {
 
 impl CoreTarget {
     fn thread(&self, pid: Pid) -> Result<&CoreThread> {
-        u32::try_from(pid.get())
-            .ok()
-            .and_then(|tid| self.memory.core().thread(tid))
+        self.memory
+            .core()
+            .thread(pid.get())
             .ok_or_else(|| backend_error(LinuxError::UnknownCoreThread(pid.get())))
     }
 }
@@ -154,7 +154,7 @@ pub(crate) fn read_word(
 
 impl TargetRead for CoreTarget {
     fn target(&self) -> crate::TargetDescription {
-        crate::TargetDescription::X86_64
+        self.memory.core().target()
     }
 
     fn target_thread_id(
@@ -162,7 +162,10 @@ impl TargetRead for CoreTarget {
         _process: ProcessId,
         thread: Pid,
     ) -> Option<crate::runtime_model::TargetThreadId> {
-        self.thread(thread).ok()?;
+        let found = self.thread(thread).ok()?;
+        if self.memory.core().is_macho() {
+            return crate::runtime_model::TargetThreadId::new(found.tid);
+        }
 
         let descriptor = self.thread_id_descriptor.get_or_init(|| {
             let mut descriptors = self
@@ -203,7 +206,7 @@ impl TargetRead for CoreTarget {
     }
 
     fn auxv(&self, _pid: Pid) -> Option<Vec<(u64, u64)>> {
-        Some(self.memory.core().auxv().to_vec())
+        (!self.memory.core().is_macho()).then(|| self.memory.core().auxv().to_vec())
     }
 
     fn read_block(&self, _pid: Pid, address: u64, size: usize) -> Option<Vec<u8>> {
@@ -260,29 +263,29 @@ impl From<CoreError> for Error {
     }
 }
 
-struct PlacedFile {
-    path: PathBuf,
-    data: Arc<[u8]>,
-    inode: u64,
+pub(super) struct PlacedFile {
+    pub(super) path: PathBuf,
+    pub(super) data: Arc<[u8]>,
+    pub(super) inode: u64,
 
-    image: ImageMappings,
-    load_bias: LoadBias,
+    pub(super) image: ImageMappings,
+    pub(super) load_bias: LoadBias,
 
-    read_only: Vec<Range<u64>>,
+    pub(super) read_only: Vec<Range<u64>>,
 }
 
-struct ImageFile {
-    path: PathBuf,
-    data: Arc<[u8]>,
-    inode: u64,
-    image: ImageMappings,
-    load_bias: LoadBias,
-    identity: ModuleIdentity,
-    read_only: Vec<Range<u64>>,
+pub(super) struct ImageFile {
+    pub(super) path: PathBuf,
+    pub(super) data: Arc<[u8]>,
+    pub(super) inode: u64,
+    pub(super) image: ImageMappings,
+    pub(super) load_bias: LoadBias,
+    pub(super) identity: ModuleIdentity,
+    pub(super) read_only: Vec<Range<u64>>,
 }
 
 impl PlacedFile {
-    fn with_identity(self, identity: ModuleIdentity) -> ImageFile {
+    pub(super) fn with_identity(self, identity: ModuleIdentity) -> ImageFile {
         ImageFile {
             path: self.path,
             data: self.data,
@@ -296,7 +299,7 @@ impl PlacedFile {
 }
 
 #[derive(Debug)]
-enum Rejection<T> {
+pub(super) enum Rejection<T> {
     Unplaced(String),
 
     Mismatch(T, String),
@@ -315,12 +318,12 @@ impl<T> Rejection<T> {
 }
 
 #[derive(Debug)]
-struct Rejected<T> {
-    path: PathBuf,
-    rejection: Rejection<T>,
+pub(super) struct Rejected<T> {
+    pub(super) path: PathBuf,
+    pub(super) rejection: Rejection<T>,
 }
 
-fn choose_unproven<T>(
+pub(super) fn choose_unproven<T>(
     rejected: Vec<Rejected<T>>,
     allow: bool,
 ) -> Result<Option<(T, ModuleIdentity)>> {
@@ -450,7 +453,7 @@ fn resolve_image(
     Ok(choose_unproven(rejected, allow)?.map(|(file, identity)| file.with_identity(identity)))
 }
 
-fn candidates<'a>(
+pub(super) fn candidates<'a>(
     locator: &'a ModuleLocator,
     recorded: &'a Path,
     build_id: Option<&'a [u8]>,
@@ -462,25 +465,26 @@ fn candidates<'a>(
     )
 }
 
-struct LibraryImage {
-    image: ImageMappings,
-    file: ImageFile,
-    loaded: LoadedModule,
-    debug: crate::debug_info::DebugInfo,
+pub(super) struct LibraryImage {
+    pub(super) image: ImageMappings,
+    pub(super) file: ImageFile,
+    pub(super) loaded: LoadedModule,
+    pub(super) debug: crate::debug_info::DebugInfo,
 }
 
-struct MemoryModule {
-    loaded: LoadedModule,
-    debug: crate::debug_info::DebugInfo,
+pub(super) struct MemoryModule {
+    pub(super) recorded_path: PathBuf,
+    pub(super) loaded: LoadedModule,
+    pub(super) debug: crate::debug_info::DebugInfo,
 }
 
-struct ResolvedModules {
-    main_image: ImageMappings,
-    main_file: ImageFile,
-    main_debug: crate::debug_info::DebugInfo,
-    libraries: Vec<LibraryImage>,
-    vdso: Option<MemoryModule>,
-    modules: Vec<CoreModule>,
+pub(super) struct ResolvedModules {
+    pub(super) main_image: ImageMappings,
+    pub(super) main_file: ImageFile,
+    pub(super) main_debug: crate::debug_info::DebugInfo,
+    pub(super) libraries: Vec<LibraryImage>,
+    pub(super) memory_modules: Vec<MemoryModule>,
+    pub(super) modules: Vec<CoreModule>,
 }
 
 impl ResolvedModules {
@@ -510,7 +514,7 @@ impl ResolvedModules {
     }
 }
 
-fn core_module(
+pub(super) fn core_module(
     image: &ImageMappings,
     build_id: Option<Vec<u8>>,
     state: CoreModuleState,
@@ -523,7 +527,7 @@ fn core_module(
     }
 }
 
-fn loaded_state(loaded: LoadedModule, file: &ImageFile) -> CoreModuleState {
+pub(super) fn loaded_state(loaded: LoadedModule, file: &ImageFile) -> CoreModuleState {
     CoreModuleState::Loaded {
         module: LoadedModuleRecord {
             module: loaded,
@@ -602,6 +606,10 @@ fn resolve_executable(
 }
 
 fn resolve_modules(core: &CoreDump, options: &CoreDumpOptions) -> Result<ResolvedModules> {
+    if core.is_macho() {
+        return super::macho::resolve_macho_modules(core, options);
+    }
+
     let locator = ModuleLocator::new(options.sysroot.as_deref(), &options.module_paths)?;
     let images = image_mappings(&core.files);
     let MainImage {
@@ -622,7 +630,7 @@ fn resolve_modules(core: &CoreDump, options: &CoreDumpOptions) -> Result<Resolve
         crate::debug_info::load_program_static(&main_file.path, &main_file.data, &search)?;
     crate::debug_info::check_architecture_for(
         main_debug.image.target(),
-        crate::Architecture::X86_64,
+        core.target().architecture,
     )?;
     let main_loaded = LoadedModule::main(main_debug.image.id(), main_file.load_bias);
 
@@ -691,17 +699,20 @@ fn resolve_modules(core: &CoreDump, options: &CoreDumpOptions) -> Result<Resolve
 
     let number = u32::try_from(libraries.len() + 1)
         .map_err(|_| backend_error(LinuxError::ModuleIdExhausted))?;
-    let vdso = resolve_vdso(core, number)?.and_then(|(module, vdso)| {
-        modules.push(module);
-        vdso
-    });
+    let memory_modules = resolve_vdso(core, number)?
+        .and_then(|(module, vdso)| {
+            modules.push(module);
+            vdso
+        })
+        .into_iter()
+        .collect();
 
     Ok(ResolvedModules {
         main_image,
         main_file,
         main_debug,
         libraries,
-        vdso,
+        memory_modules,
         modules,
     })
 }
@@ -775,7 +786,11 @@ fn resolve_vdso(
 
     Ok(Some((
         recorded(build_id, state),
-        Some(MemoryModule { loaded, debug }),
+        Some(MemoryModule {
+            recorded_path: PathBuf::from(VDSO_NAME),
+            loaded,
+            debug,
+        }),
     )))
 }
 
@@ -794,7 +809,7 @@ pub fn open_core(
         main_file,
         main_debug,
         libraries,
-        vdso,
+        memory_modules,
         modules,
         ..
     } = resolved;
@@ -804,7 +819,7 @@ pub fn open_core(
         .threads
         .first()
         .ok_or_else(|| Error::InvalidCoreDump("the core dump has no threads".to_owned()))?;
-    let exception = core_exception(first_thread);
+    let exception = core_exception(first_thread, core.target().os);
     let info = Arc::new(CoreDumpInfo {
         path: Arc::new(core_path),
         process_id: ProcessId::new(u64::from(process.pid)),
@@ -813,21 +828,21 @@ pub fn open_core(
         exception: exception.clone(),
         modules: modules.into(),
     });
-    let symbol_modules = std::iter::once(SymbolModule {
-        recorded_path: resolved_main_path,
-        load_bias: main_file.load_bias,
-        image: Arc::clone(&main_debug.image),
-    })
-    .chain(libraries.iter().map(|library| SymbolModule {
-        recorded_path: library.image.path.clone(),
-        load_bias: library.loaded.load_bias,
-        image: Arc::clone(&library.debug.image),
-    }))
-    .collect();
+    let symbol_modules = build_symbol_modules(
+        resolved_main_path,
+        main_file.load_bias,
+        &main_debug.image,
+        &libraries,
+        &memory_modules,
+    );
     let loaded = libraries
         .into_iter()
         .map(|library| (library.loaded, library.debug))
-        .chain(vdso.map(|vdso| (vdso.loaded, vdso.debug)))
+        .chain(
+            memory_modules
+                .into_iter()
+                .map(|module| (module.loaded, module.debug)),
+        )
         .collect::<Vec<_>>();
     let target = CoreTarget {
         memory: CoreMemory::new(Arc::new(core), backings),
@@ -881,6 +896,31 @@ pub fn open_core(
             Err(Error::BackendThreadPanicked)
         }
     }
+}
+
+fn build_symbol_modules(
+    resolved_main_path: PathBuf,
+    main_load_bias: LoadBias,
+    main_image: &Arc<ModuleImage>,
+    libraries: &[LibraryImage],
+    memory_modules: &[MemoryModule],
+) -> Vec<SymbolModule> {
+    std::iter::once(SymbolModule {
+        recorded_path: resolved_main_path,
+        load_bias: main_load_bias,
+        image: Arc::clone(main_image),
+    })
+    .chain(libraries.iter().map(|library| SymbolModule {
+        recorded_path: library.image.path.clone(),
+        load_bias: library.loaded.load_bias,
+        image: Arc::clone(&library.debug.image),
+    }))
+    .chain(memory_modules.iter().map(|module| SymbolModule {
+        recorded_path: module.recorded_path.clone(),
+        load_bias: module.loaded.load_bias,
+        image: Arc::clone(&module.debug.image),
+    }))
+    .collect()
 }
 
 fn build_main_program(
@@ -980,14 +1020,17 @@ impl PostMortemDriver {
             .core()
             .threads
             .iter()
-            .map(|thread| Ok(Pid::new(u64::from(thread.tid))))
+            .map(|thread| Ok(Pid::new(thread.tid)))
             .collect::<Result<Vec<_>>>()?;
         let selected = *thread_pids
             .first()
             .ok_or_else(|| Error::InvalidCoreDump("the core dump has no threads".to_owned()))?;
 
-        let link_maps =
-            loader_link_maps(&target, selected, &main.image, main_loaded).unwrap_or_default();
+        let link_maps = if target.memory.core().is_macho() {
+            Vec::new()
+        } else {
+            loader_link_maps(&target, selected, &main.image, main_loaded).unwrap_or_default()
+        };
 
         let mut modules = BTreeMap::from([(
             main_loaded.id,
@@ -1155,7 +1198,7 @@ impl PostMortemDriver {
             .iter()
             .map(|(&pid, thread)| ThreadSnapshot {
                 id: pid,
-                name: None,
+                name: self.target.thread(pid).ok().and_then(|t| t.name.clone()),
                 activity: crate::inspect::runtimes::thread_activity(&view, &process, pid),
                 labels: crate::inspect::runtimes::thread_labels(&view, &process, pid),
                 state: ObservableThreadState::Stopped {
@@ -1294,7 +1337,7 @@ impl PostMortemDriver {
     }
 }
 
-fn core_exception(thread: &CoreThread) -> Option<ExceptionInfo> {
+fn core_exception(thread: &CoreThread, os: crate::TargetOs) -> Option<ExceptionInfo> {
     let signal = thread.signal.unwrap_or_else(|| CoreSignal {
         number: i32::from(thread.current_signal),
         code: 0,
@@ -1304,9 +1347,9 @@ fn core_exception(thread: &CoreThread) -> Option<ExceptionInfo> {
     let number = u64::try_from(signal.number)
         .ok()
         .filter(|number| *number != 0)?;
-    let name = Signal::new_for(crate::TargetOs::Linux, signal.number).map_or_else(
+    let name = Signal::new_for(os, signal.number).map_or_else(
         || format!("signal {}", signal.number),
-        |signal| signal.name_for(crate::TargetOs::Linux),
+        |signal| signal.name_for(os),
     );
 
     if thread.signal.is_none() {

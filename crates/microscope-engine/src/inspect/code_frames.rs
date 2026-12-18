@@ -49,7 +49,9 @@ pub fn describe_code_frames<'a, P: TargetRead>(
         let entered = after_call
             || physical
                 .registers
-                .get(crate::unwind::FRAME_POINTER)
+                .get(crate::unwind::frame_pointer(
+                    view.ptrace.target().architecture,
+                ))
                 .and_then(|rbp| rbp.checked_add(16))
                 .zip(
                     crate::inspect::frames::caller_provider(

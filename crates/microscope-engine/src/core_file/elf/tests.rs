@@ -807,7 +807,9 @@ impl Model {
             segments,
             ..CoreDump::new(
                 CoreBytes::Memory(self.core.clone().into()),
-                Metadata {
+                ParsedCore {
+                    target: crate::TargetDescription::X86_64,
+                    address_bits: None,
                     process: CoreProcess {
                         pid: 1,
                         name: "".into(),
@@ -816,6 +818,7 @@ impl Model {
                     threads: Vec::new(),
                     auxv: Vec::new(),
                     files: Vec::new(),
+                    macho_images: Vec::new(),
                     segments: Vec::new(),
                 },
             )

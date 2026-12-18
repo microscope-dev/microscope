@@ -154,3 +154,10 @@ path = "fuzz_targets/dyld_cache.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "macho-core"
+path = "fuzz_targets/macho_core.rs"
+test = false
+doc = false
+bench = false

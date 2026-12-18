@@ -295,6 +295,11 @@ pub fn fuzz_core_dump(data: &[u8]) {
 }
 
 #[doc(hidden)]
+pub fn fuzz_macho_core(data: &[u8]) {
+    core_file::fuzz_macho_core(data);
+}
+
+#[doc(hidden)]
 pub fn fuzz_image(data: &[u8]) {
     image::fuzz::fuzz(data);
 }
