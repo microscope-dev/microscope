@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use object::ReadCache;
 
 use super::elf::elf_build_id;
+use super::macho::macho_uuid_from_reader;
 use crate::{Error, Result};
 
 pub(crate) struct ModuleFile {
@@ -163,7 +164,10 @@ fn file_build_id(path: &Path) -> Option<Vec<u8>> {
     }
 
     let cache = ReadCache::new(File::open(&read_path).ok()?);
-    elf_build_id(&cache).map(<[u8]>::to_vec)
+    if let Some(id) = elf_build_id(&cache) {
+        return Some(id.to_vec());
+    }
+    macho_uuid_from_reader(&cache, file.metadata().ok()?.len()).map(|uuid| uuid.to_vec())
 }
 
 pub(crate) fn open_explicit(path: &Path) -> Result<ModuleFile> {

@@ -52,7 +52,7 @@ pub(crate) enum CoreError {
     Invalid(String),
 }
 
-fn invalid(message: impl Into<String>) -> CoreError {
+pub(crate) fn invalid(message: impl Into<String>) -> CoreError {
     CoreError::Invalid(message.into())
 }
 
@@ -112,7 +112,8 @@ pub(crate) struct CoreSignal {
 
 #[derive(Clone)]
 pub(crate) struct CoreThread {
-    pub(crate) tid: u32,
+    pub(crate) tid: u64,
+    pub(crate) name: Option<Arc<str>>,
 
     pub(crate) current_signal: u16,
     pub(crate) registers: Registers,
@@ -130,42 +131,50 @@ pub(crate) struct CoreFileMapping {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct CoreSegment {
-    start: u64,
-    end: u64,
-    file_offset: u64,
-    recorded: u64,
-    saved: u64,
+pub(crate) struct CoreSegment {
+    pub(crate) start: u64,
+    pub(crate) end: u64,
+    pub(crate) file_offset: u64,
+    pub(crate) recorded: u64,
+    pub(crate) saved: u64,
 
-    flags: u32,
+    pub(crate) flags: u32,
 }
 
 pub(crate) struct CoreDump {
     source: CoreBytes,
+    target: crate::TargetDescription,
+    address_bits: Option<u32>,
     pub(crate) process: CoreProcess,
 
     pub(crate) threads: Vec<CoreThread>,
     pub(crate) auxv: Vec<(u64, u64)>,
     pub(crate) files: Vec<CoreFileMapping>,
+    macho_images: Vec<super::macho::MachoCoreImage>,
     segments: Vec<CoreSegment>,
 
     holes: Vec<Range<u64>>,
 }
 
-struct Metadata {
-    process: CoreProcess,
-    threads: Vec<CoreThread>,
-    auxv: Vec<(u64, u64)>,
-    files: Vec<CoreFileMapping>,
-    segments: Vec<CoreSegment>,
+pub(crate) struct ParsedCore {
+    pub(crate) target: crate::TargetDescription,
+    pub(crate) address_bits: Option<u32>,
+    pub(crate) process: CoreProcess,
+    pub(crate) threads: Vec<CoreThread>,
+    pub(crate) auxv: Vec<(u64, u64)>,
+    pub(crate) files: Vec<CoreFileMapping>,
+    pub(crate) macho_images: Vec<super::macho::MachoCoreImage>,
+    pub(crate) segments: Vec<CoreSegment>,
 }
+
+const MACHO_MAGIC_64_LE: [u8; 4] = [0xcf, 0xfa, 0xed, 0xfe];
 
 impl CoreDump {
     pub(crate) fn open(path: &Path) -> Result<Self, CoreError> {
         let file = File::open(path)?;
         let len = file.metadata()?.len();
         let cache = ReadCache::new(file);
-        let metadata = parse(&cache, len)?;
+        let metadata = parse_any(&cache, len)?;
         let file = cache.into_inner();
         let holes = holes(&file, len);
         Ok(Self {
@@ -175,20 +184,59 @@ impl CoreDump {
     }
 
     pub(crate) fn from_bytes(bytes: Arc<[u8]>) -> Result<Self, CoreError> {
-        let metadata = parse(bytes.as_ref(), bytes.len() as u64)?;
+        let metadata = parse_any(bytes.as_ref(), bytes.len() as u64)?;
         Ok(Self::new(CoreBytes::Memory(bytes), metadata))
     }
 
-    fn new(source: CoreBytes, metadata: Metadata) -> Self {
+    pub(crate) fn from_macho_bytes(bytes: Arc<[u8]>) -> Result<Self, CoreError> {
+        let metadata = super::macho::parse(bytes.as_ref(), bytes.len() as u64)?;
+        Ok(Self::new(CoreBytes::Memory(bytes), metadata))
+    }
+
+    fn new(source: CoreBytes, metadata: ParsedCore) -> Self {
         Self {
             source,
+            target: metadata.target,
+            address_bits: metadata.address_bits,
             process: metadata.process,
             threads: metadata.threads,
             auxv: metadata.auxv,
             files: metadata.files,
+            macho_images: metadata.macho_images,
             segments: metadata.segments,
             holes: Vec::new(),
         }
+    }
+
+    pub(crate) const fn target(&self) -> crate::TargetDescription {
+        self.target
+    }
+
+    pub(crate) const fn address_bits(&self) -> Option<u32> {
+        self.address_bits
+    }
+
+    pub(crate) const fn is_macho(&self) -> bool {
+        matches!(self.target.os, crate::TargetOs::Macos)
+    }
+
+    pub(crate) fn macho_images(&self) -> &[super::macho::MachoCoreImage] {
+        &self.macho_images
+    }
+
+    pub(crate) fn segments(&self) -> &[CoreSegment] {
+        &self.segments
+    }
+
+    pub(crate) const fn strip_address(&self, address: u64) -> u64 {
+        if let Some(bits) = self.address_bits
+            && bits > 0
+            && bits < 64
+            && ((address >> 55) & 1) == 0
+        {
+            return address & ((1_u64 << bits) - 1);
+        }
+        crate::unwind::strip_code_address(self.target, address)
     }
 
     pub(crate) fn written(&self, address: u64) -> bool {
@@ -222,7 +270,7 @@ impl CoreDump {
             .collect()
     }
 
-    pub(crate) fn thread(&self, tid: u32) -> Option<&CoreThread> {
+    pub(crate) fn thread(&self, tid: u64) -> Option<&CoreThread> {
         self.threads.iter().find(|thread| thread.tid == tid)
     }
 
@@ -289,7 +337,7 @@ impl CoreDump {
         Ok(())
     }
 
-    fn saved_ranges(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+    pub(crate) fn saved_ranges(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
         self.segments
             .iter()
             .filter(|segment| segment.saved != 0)
@@ -297,7 +345,18 @@ impl CoreDump {
     }
 }
 
-fn parse<'data, R: ReadRef<'data>>(data: R, len: u64) -> Result<Metadata, CoreError> {
+fn parse_any<'data, R: ReadRef<'data>>(data: R, len: u64) -> Result<ParsedCore, CoreError> {
+    if len >= 4
+        && let Ok(head) = data.read_bytes_at(0, 4)
+        && head == MACHO_MAGIC_64_LE
+    {
+        return super::macho::parse(data, len);
+    }
+
+    parse(data, len)
+}
+
+fn parse<'data, R: ReadRef<'data>>(data: R, len: u64) -> Result<ParsedCore, CoreError> {
     let header = elf::FileHeader64::<LittleEndian>::parse(data)
         .map_err(|error| invalid(format!("not a 64-bit ELF file: {error}")))?;
     let endian = header
@@ -388,11 +447,14 @@ fn parse<'data, R: ReadRef<'data>>(data: R, len: u64) -> Result<Metadata, CoreEr
         return Err(invalid("core has no NT_PRSTATUS thread notes"));
     }
 
-    Ok(Metadata {
+    Ok(ParsedCore {
+        target: crate::TargetDescription::X86_64,
+        address_bits: None,
         process,
         threads: notes.threads,
         auxv: notes.auxv.unwrap_or_default(),
         files: notes.files.unwrap_or_default(),
+        macho_images: Vec::new(),
         segments,
     })
 }
@@ -537,7 +599,8 @@ fn parse_prstatus(bytes: &[u8]) -> Result<CoreThread, CoreError> {
     }
 
     Ok(CoreThread {
-        tid,
+        tid: u64::from(tid),
+        name: None,
         current_signal: u16_at(bytes, PRSTATUS_SIGNAL_OFFSET)?,
         registers: Registers::from_general_registers(values),
         fxsave: None,

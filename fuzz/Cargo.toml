@@ -161,3 +161,10 @@ path = "fuzz_targets/mach_exception.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "macho-core"
+path = "fuzz_targets/macho_core.rs"
+test = false
+doc = false
+bench = false
