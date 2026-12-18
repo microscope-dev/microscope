@@ -78,14 +78,15 @@ struct SampledProcess {
     emitted_image_ranges: Vec<(u64, u64)>,
     emitted_anon_exec: BTreeSet<(u64, u64)>,
     threads: BTreeMap<u64, ThreadState>,
-    port_to_tid: BTreeMap<u32, u64>,
     comm_emitted: bool,
 }
 
 /// Reusable per-thread capture scratch inside the brief `task_suspend2` window.
 struct ScratchThread {
     port_idx: usize,
-    port_raw: u32,
+    darwin_tid: u64,
+    tsd_base: u64,
+    captured: bool,
     regs: [u64; AARCH64_DWARF_REGISTERS.len()],
     sp: u64,
     stack_len: usize,
@@ -402,7 +403,6 @@ fn run_sampler(
                 emitted_image_ranges: Vec::new(),
                 emitted_anon_exec: BTreeSet::new(),
                 threads: BTreeMap::new(),
-                port_to_tid: BTreeMap::new(),
                 comm_emitted: false,
             },
         );
@@ -450,7 +450,6 @@ fn run_sampler(
                         emitted_image_ranges: Vec::new(),
                         emitted_anon_exec: BTreeSet::new(),
                         threads: BTreeMap::new(),
-                        port_to_tid: BTreeMap::new(),
                         comm_emitted: false,
                     };
                     emit_comm_and_mmaps(&mut proc, &mut out, t, true);
@@ -580,7 +579,6 @@ fn drain_child_handoffs(
             emitted_image_ranges: Vec::new(),
             emitted_anon_exec: BTreeSet::new(),
             threads: BTreeMap::new(),
-            port_to_tid: BTreeMap::new(),
             comm_emitted: false,
         };
         emit_comm_and_mmaps(&mut proc, &mut out, t, true);
@@ -758,48 +756,61 @@ fn sample_process(
     }
     proc.dyld_ticks = proc.dyld_ticks.wrapping_add(1);
 
-    // Enumerate thread ports BEFORE `task_suspend2` so `task_threads` +
-    // `mach_vm_deallocate` happen while the target is still running at full speed.
+    // Enumerate thread ports and resolve their stable `(darwin_tid, tsd_base)`
+    // identities BEFORE `task_suspend2` so `task_threads`, `thread_identifier_info`,
+    // and scratch sizing happen while the target is still running at full speed.
     let Ok(Ok(ports)) = proc.task.with_port(sys::task_threads) else {
         return;
     };
 
     let mut live_count = 0_usize;
+    for (port_idx, port) in ports.iter().enumerate() {
+        let Ok((darwin_tid, thread_handle)) = sys::thread_identifier_info(port) else {
+            continue;
+        };
+        if live_count == scratch.len() {
+            scratch.push(ScratchThread {
+                port_idx: 0,
+                darwin_tid: 0,
+                tsd_base: 0,
+                captured: false,
+                regs: [0; AARCH64_DWARF_REGISTERS.len()],
+                sp: 0,
+                stack_len: 0,
+                stack: vec![0_u8; config.stack_bytes],
+                reused_stack: false,
+                discovered_stack_end: None,
+                interpreted_record: Vec::new(),
+                resolved_py_state: 0,
+            });
+        }
+        let Some(slot) = scratch.get_mut(live_count) else {
+            break;
+        };
+        slot.port_idx = port_idx;
+        slot.darwin_tid = darwin_tid;
+        slot.tsd_base = thread_handle & !7;
+        slot.captured = false;
+        slot.interpreted_record.clear();
+        slot.resolved_py_state = 0;
+        slot.discovered_stack_end = None;
+        live_count += 1;
+    }
+
     let suspend_start = Instant::now();
     let _ = proc.task.with_port(|task_port| {
         let Ok(_suspend) = sys::suspend_task(task_port) else {
             return;
         };
 
-        for (port_idx, port) in ports.iter().enumerate() {
+        for slot in scratch.iter_mut().take(live_count) {
+            let Some(port) = ports.get(slot.port_idx) else {
+                continue;
+            };
             let Ok(arm) = sys::thread_get_state64(port) else {
                 continue;
             };
-            let port_raw = port.as_raw();
-            let prev_tid = proc.port_to_tid.get(&port_raw).copied();
-            let prev = prev_tid.and_then(|tid| proc.threads.get(&tid));
-
-            if live_count == scratch.len() {
-                scratch.push(ScratchThread {
-                    port_idx: 0,
-                    port_raw: 0,
-                    regs: [0; AARCH64_DWARF_REGISTERS.len()],
-                    sp: 0,
-                    stack_len: 0,
-                    stack: vec![0_u8; config.stack_bytes],
-                    reused_stack: false,
-                    discovered_stack_end: None,
-                    interpreted_record: Vec::new(),
-                    resolved_py_state: 0,
-                });
-            }
-            let Some(slot) = scratch.get_mut(live_count) else {
-                break;
-            };
-            slot.port_idx = port_idx;
-            slot.port_raw = port_raw;
-            slot.interpreted_record.clear();
-            slot.resolved_py_state = 0;
+            let prev = proc.threads.get(&slot.darwin_tid);
             for i in 0..29 {
                 if let (Some(dst), Some(&src)) = (slot.regs.get_mut(i), arm.x.get(i)) {
                     *dst = src;
@@ -818,7 +829,7 @@ fn sample_process(
                 *dst = arm.pc;
             }
             slot.sp = arm.sp;
-            slot.discovered_stack_end = None;
+            slot.captured = true;
 
             // Reuse prior cached stack bytes for unchanged blocked threads.
             let can_reuse = prev.is_some_and(|p| {
@@ -832,8 +843,20 @@ fn sample_process(
                     slot.stack.resize(config.stack_bytes, 0);
                 }
                 let known_end = prev.map_or(0, |p| p.stack_end);
-                let max_len = if known_end > arm.sp && known_end - arm.sp <= 2 * 1024 * 1024 {
-                    let rem = usize::try_from(known_end - arm.sp).unwrap_or(config.stack_bytes);
+                // On Darwin arm64, `pthread_create` places `pthread_t` (`tsd_base`)
+                // immediately above the top of the thread's stack, so clamping stack
+                // reads at `tsd_base` avoids copying ~16 KiB past the stack top and
+                // prevents guard-page read fallbacks from tick 1.
+                let effective_end = if known_end > arm.sp && known_end - arm.sp <= 2 * 1024 * 1024 {
+                    known_end
+                } else if slot.tsd_base > arm.sp && slot.tsd_base - arm.sp <= 2 * 1024 * 1024 {
+                    slot.discovered_stack_end = Some(slot.tsd_base);
+                    slot.tsd_base
+                } else {
+                    0
+                };
+                let max_len = if effective_end > arm.sp {
+                    let rem = usize::try_from(effective_end - arm.sp).unwrap_or(config.stack_bytes);
                     config.stack_bytes.min(rem)
                 } else {
                     config.stack_bytes
@@ -851,27 +874,21 @@ fn sample_process(
                 }
             }
             if let Some(ref layout) = py_layout {
-                let native_tid =
-                    prev_tid.or_else(|| sys::thread_identifier_info(port).ok().map(|(id, _)| id));
-                if let Some(native_tid) = native_tid {
-                    let known_state = prev.map_or(0, |p| p.py_state);
-                    let capture_tid = prev.map_or(proc.pid, |p| p.capture_tid);
-                    let read_fn = |addr: u64, dst: &mut [u8]| {
-                        sys::mach_vm_read(task_port, addr, dst).is_ok_and(|n| n == dst.len())
-                    };
-                    slot.resolved_py_state = interpreted_walk::walk_python(
-                        layout,
-                        capture_tid,
-                        proc.pid,
-                        native_tid,
-                        known_state,
-                        &read_fn,
-                        &mut slot.interpreted_record,
-                    );
-                }
+                let known_state = prev.map_or(0, |p| p.py_state);
+                let capture_tid = prev.map_or(proc.pid, |p| p.capture_tid);
+                let read_fn = |addr: u64, dst: &mut [u8]| {
+                    sys::mach_vm_read(task_port, addr, dst).is_ok_and(|n| n == dst.len())
+                };
+                slot.resolved_py_state = interpreted_walk::walk_python(
+                    layout,
+                    capture_tid,
+                    proc.pid,
+                    slot.darwin_tid,
+                    known_state,
+                    &read_fn,
+                    &mut slot.interpreted_record,
+                );
             } else if let Some(ref layout) = v8_layout {
-                let tsd_base =
-                    sys::thread_identifier_info(port).map_or(0, |(_, handle)| handle & !7);
                 let capture_tid = prev.map_or(proc.pid, |p| p.capture_tid);
                 let read_fn = |addr: u64, dst: &mut [u8]| {
                     sys::mach_vm_read(task_port, addr, dst).is_ok_and(|n| n == dst.len())
@@ -883,13 +900,12 @@ fn sample_process(
                         pid: proc.pid,
                         fp: arm.fp,
                         pc: arm.pc,
-                        tsd_base,
+                        tsd_base: slot.tsd_base,
                     },
                     &read_fn,
                     &mut slot.interpreted_record,
                 );
             }
-            live_count += 1;
         }
         // `_suspend` drops right here -> `task_resume2` BEFORE port metadata & deallocation!
     });
@@ -900,21 +916,21 @@ fn sample_process(
         samples.push(suspend_ns);
     }
 
-    // Outside the suspend window: query thread metadata, emit Switch/Comm/Sample/Exit,
+    // Outside the suspend window: query thread CPU usage, emit Switch/Comm/Sample/Exit,
     // and drop `ports` (`mach_port_deallocate`) while the target is running.
     let mut seen_tids = BTreeSet::new();
     for (idx, item) in scratch.iter().take(live_count).enumerate() {
-        let Some(port) = ports.get(item.port_idx) else {
+        if !item.captured {
             continue;
-        };
-        let Ok((darwin_tid, _)) = sys::thread_identifier_info(port) else {
+        }
+        let Some(port) = ports.get(item.port_idx) else {
             continue;
         };
         let Ok(basic) = sys::thread_basic_info(port) else {
             continue;
         };
+        let darwin_tid = item.darwin_tid;
         let cpu_us = basic.user_time_us.saturating_add(basic.system_time_us);
-        proc.port_to_tid.insert(item.port_raw, darwin_tid);
         seen_tids.insert(darwin_tid);
         let is_leader = idx == 0 && proc.threads.is_empty();
         let capture_tid = shared.tid_map.map(proc.pid, darwin_tid, is_leader).get();
@@ -1044,7 +1060,6 @@ fn sample_process(
         .collect();
     for (darwin_tid, capture_tid) in gone {
         proc.threads.remove(&darwin_tid);
-        proc.port_to_tid.retain(|_, tid| *tid != darwin_tid);
         encode_exit(out, CLOCK_EVENT_ID, proc.pid, capture_tid, tick_ns);
     }
 }
