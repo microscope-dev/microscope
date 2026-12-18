@@ -153,6 +153,10 @@ pub(crate) fn read_word(
 }
 
 impl TargetRead for CoreTarget {
+    fn target(&self) -> crate::TargetDescription {
+        crate::TargetDescription::X86_64
+    }
+
     fn target_thread_id(
         &self,
         _process: ProcessId,
@@ -614,7 +618,12 @@ fn resolve_modules(core: &CoreDump, options: &CoreDumpOptions) -> Result<Resolve
     let search = crate::runtime_extensions::with_default_extensions(
         crate::debug_info::DebugFileSearch::new(&debug_files),
     );
-    let main_debug = crate::debug_info::load_program(&main_file.path, &main_file.data, &search)?;
+    let main_debug =
+        crate::debug_info::load_program_static(&main_file.path, &main_file.data, &search)?;
+    crate::debug_info::check_architecture_for(
+        main_debug.image.target(),
+        crate::Architecture::X86_64,
+    )?;
     let main_loaded = LoadedModule::main(main_debug.image.id(), main_file.load_bias);
 
     let mut modules = vec![core_module(
@@ -1394,5 +1403,23 @@ mod tests {
             receiver.try_recv(),
             Ok(Err(Error::PostMortemTarget))
         ));
+    }
+
+    #[test]
+    fn elf_core_architecture_check_is_independent_of_host_arch() {
+        assert!(
+            crate::debug_info::check_architecture_for(
+                crate::TargetDescription::X86_64,
+                crate::Architecture::X86_64,
+            )
+            .is_ok()
+        );
+        assert!(
+            crate::debug_info::check_architecture_for(
+                crate::TargetDescription::AARCH64,
+                crate::Architecture::X86_64,
+            )
+            .is_err()
+        );
     }
 }

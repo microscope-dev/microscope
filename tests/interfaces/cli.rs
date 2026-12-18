@@ -355,7 +355,7 @@ fn help_is_task_oriented_and_progressive() {
     assert_in_order(
         &root,
         &[
-            "Debug, profile, and query the telemetry of Linux x86-64 programs",
+            "Debug, profile, and query the telemetry of Linux and macOS programs",
             "Usage:",
             "Debug:",
             "Profile:",
