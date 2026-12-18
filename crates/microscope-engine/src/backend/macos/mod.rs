@@ -531,3 +531,30 @@ pub fn process_cpu() -> Duration {
 pub fn thread_cpu() -> Duration {
     sys::thread_cpu()
 }
+
+/// Checks whether the current `microscope` process holds the
+/// `com.apple.security.cs.debugger` entitlement via `csops(CS_OPS_ENTITLEMENTS_BLOB)`.
+///
+/// Returns `None` when the entitlement is present, or an actionable remediation
+/// message when missing.
+#[must_use]
+pub fn debugger_entitlement_remediation() -> Option<String> {
+    let entitled = sys::csops_entitlements(std::process::id()).is_some_and(|xml| {
+        types::plist_has_true_entitlement(&xml, "com.apple.security.cs.debugger")
+    });
+    if entitled {
+        return None;
+    }
+    let exe = std::env::current_exe().map_or_else(
+        |_| "microscope".to_owned(),
+        |path| path.display().to_string(),
+    );
+    Some(format!(
+        "this microscope binary is missing the `com.apple.security.cs.debugger` entitlement; \
+         PID attach (`task_for_pid`) and Mach debugging may be refused by macOS.\n\
+         re-sign it locally with:\n  \
+         ./scripts/sign.sh --debugger '{exe}'\n\
+         or with Apple's codesign:\n  \
+         /usr/bin/codesign --force --sign - --entitlements entitlements.plist '{exe}'"
+    ))
+}

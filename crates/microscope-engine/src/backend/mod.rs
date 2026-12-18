@@ -97,6 +97,21 @@ pub fn os_product_version() -> Option<String> {
     }
 }
 
+/// Returns an actionable remediation message if the current binary lacks OS
+/// debugging entitlements needed for live commands (macOS `cs.debugger`), or
+/// `None` when properly entitled or on platforms that do not require one.
+#[must_use]
+pub fn debugger_entitlement_remediation() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::debugger_entitlement_remediation()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
 #[must_use]
 pub fn load_system_cached_module(
     path: &Path,

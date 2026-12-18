@@ -1310,6 +1310,58 @@
       darwinGoStable = mkGoStable darwinPkgs;
       darwinZig = mkZig darwinSystem;
       darwinDuckdb = assert darwinPkgs.duckdb.version == duckdbVersion; darwinPkgs.duckdb;
+      darwinDuckdbStatic = darwinPkgs.runCommand "duckdb-static-darwin-${duckdbVersion}" {
+        nativeBuildInputs = [ darwinPkgs.llvmPackages.bintools-unwrapped ];
+      } ''
+        mkdir -p "$out/lib"
+        llvm-libtool-darwin -static -o "$out/lib/libduckdb_static.a" \
+          ${darwinDuckdb.lib}/lib/libduckdb_static.a \
+          ${darwinDuckdb.lib}/lib/libduckdb_generated_extension_loader.a \
+          ${darwinDuckdb.lib}/lib/lib*_extension.a
+      '';
+      darwinDebuggerEntitlements = darwinPkgs.writeText "microscope-debugger-entitlements.plist" ''
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+            <key>com.apple.security.cs.debugger</key>
+            <true/>
+        </dict>
+        </plist>
+      '';
+      darwinRustPlatform = darwinPkgs.makeRustPlatform {
+        cargo = darwinRust;
+        rustc = darwinRust;
+      };
+      darwinMicroscope = darwinRustPlatform.buildRustPackage {
+        pname = "microscope";
+        version = "0.1.0";
+        src = darwinPkgs.lib.cleanSource self;
+        cargoLock.lockFile = ./Cargo.lock;
+        cargoBuildFlags = [ "--bin" "microscope" ];
+        doCheck = false;
+        MACOSX_DEPLOYMENT_TARGET = "14.0";
+        NIX_HARDENING_ENABLE = "";
+        DUCKDB_STATIC = "1";
+        DUCKDB_LIB_DIR = "${darwinDuckdbStatic}/lib";
+        DUCKDB_INCLUDE_DIR = "${darwinDuckdb.dev}/include";
+        nativeBuildInputs = [
+          darwinPkgs.clang
+          darwinPkgs.llvmPackages.bintools-unwrapped
+          darwinPkgs.pkg-config
+          darwinPkgs.rcodesign
+        ];
+        postFixup = ''
+          while IFS= read -r nix_iconv; do
+            [ -n "$nix_iconv" ] && llvm-install-name-tool -change "$nix_iconv" /usr/lib/libiconv.2.dylib "$out/bin/microscope"
+          done < <(llvm-objdump --macho --dylibs-used "$out/bin/microscope" | awk '/\/nix\/store\/.*\/libiconv\.2\.dylib/ { print $1 }')
+          llvm-strip -x "$out/bin/microscope"
+          rcodesign sign \
+            --entitlements-xml-file "${darwinDebuggerEntitlements}" \
+            --code-signature-flags runtime \
+            "$out/bin/microscope"
+        '';
+      };
 
       darwinCoreEnv = {
         MACOSX_DEPLOYMENT_TARGET = "14.0";
@@ -1364,6 +1416,12 @@
         libduckdb-glibc = duckdbGlibc;
         libduckdb-static-musl = duckdbStaticMusl;
         musl-pic-libstdcxx = muslPicGccCc.lib;
+      };
+
+      packages.${darwinSystem} = {
+        default = darwinMicroscope;
+        microscope = darwinMicroscope;
+        libduckdb-static = darwinDuckdbStatic;
       };
 
       devShells.${system} = {

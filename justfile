@@ -340,6 +340,49 @@ build-static PROFILE="debug" *ARGS: web-build
     ! (readelf -lW "$binary" | grep -q INTERP || readelf -dW "$binary" | grep -q NEEDED) || { echo "error: $binary links dynamically" >&2; exit 1; }
     echo "$binary (static-PIE, musl $MICROSCOPE_MUSL_VERSION)"
 
+# Build a stripped, signed release binary on macOS arm64 and audit that only Apple system dylibs are linked.
+[group('core')]
+[script]
+build-release-macos *ARGS: web-build
+    if [[ "$(uname -s)" != Darwin ]]; then
+        echo "error: build-release-macos must run on macOS" >&2
+        exit 1
+    fi
+    static_dir="$PWD/target/duckdb-static"
+    static_lib="$static_dir/libduckdb_static.a"
+    if [[ ! -f "$static_lib" || "$DUCKDB_LIB_DIR/libduckdb_static.a" -nt "$static_lib" ]]; then
+        mkdir -p "$static_dir"
+        llvm-libtool-darwin -static -o "$static_lib" \
+            "$DUCKDB_LIB_DIR/libduckdb_static.a" \
+            "$DUCKDB_LIB_DIR/libduckdb_generated_extension_loader.a" \
+            "$DUCKDB_LIB_DIR"/lib*_extension.a
+    fi
+    export DUCKDB_STATIC=1
+    export DUCKDB_LIB_DIR="$static_dir"
+    cargo build --release --locked --bin microscope "$@"
+    binary="target/release/microscope"
+    while IFS= read -r nix_iconv; do
+        [[ -n "$nix_iconv" ]] && llvm-install-name-tool -change "$nix_iconv" /usr/lib/libiconv.2.dylib "$binary"
+    done < <(llvm-objdump --macho --dylibs-used "$binary" | awk '/\/nix\/store\/.*\/libiconv\.2\.dylib/ { print $1 }')
+    llvm-strip -x "$binary"
+    sign_args=(--debugger --hardened)
+    if [[ -n "${APPLE_DEVELOPER_ID_APP:-}" ]]; then
+        sign_args+=(--identity "$APPLE_DEVELOPER_ID_APP")
+    fi
+    ./scripts/sign.sh "${sign_args[@]}" "$binary"
+    bad_dylibs="$(
+        llvm-objdump --macho --dylibs-used "$binary" \
+            | tail -n +2 \
+            | awk '{ print $1 }' \
+            | grep -Ev '^(/usr/lib/|/System/Library/Frameworks/)' || true
+    )"
+    if [[ -n "$bad_dylibs" ]]; then
+        echo "error: $binary links non-system dylibs:" >&2
+        printf '%s\n' "$bad_dylibs" >&2
+        exit 1
+    fi
+    echo "$binary (aarch64-apple-darwin release, signed, Apple-system dylibs only)"
+
 [private]
 audit-bin PROFILE="release": (build-static PROFILE)
     cargo audit --db "$(./scripts/advisory-db.sh)" --no-fetch --deny warnings \

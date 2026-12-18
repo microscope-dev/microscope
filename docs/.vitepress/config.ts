@@ -2,7 +2,7 @@ import { defineConfig } from "vitepress";
 
 export default defineConfig({
   title: "microscope",
-  description: "Debug and profile native programs on Linux",
+  description: "Debug and profile native programs on Linux and macOS",
   cleanUrls: true,
   lastUpdated: true,
   ignoreDeadLinks: false,
@@ -25,6 +25,7 @@ export default defineConfig({
         text: "Start",
         items: [
           { text: "Getting started", link: "/getting-started" },
+          { text: "macOS", link: "/macos" },
           { text: "Debugging", link: "/debugging" },
           { text: "Editors", link: "/editors" },
           { text: "Profiling", link: "/profiling" },

@@ -124,3 +124,48 @@ int main(void) {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn plist_entitlement_parser_distinguishes_true_false_and_absent() {
+    use super::types::plist_has_true_entitlement;
+    let granted = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+    <key>com.apple.security.cs.debugger</key>
+    <true/>
+</dict></plist>"#;
+    let denied = r"<plist><dict><key>com.apple.security.cs.debugger</key><false/></dict></plist>";
+    let other = r"<plist><dict><key>com.apple.security.get-task-allow</key><true /></dict></plist>";
+
+    assert!(plist_has_true_entitlement(
+        granted,
+        "com.apple.security.cs.debugger"
+    ));
+    assert!(!plist_has_true_entitlement(
+        denied,
+        "com.apple.security.cs.debugger"
+    ));
+    assert!(!plist_has_true_entitlement(
+        other,
+        "com.apple.security.cs.debugger"
+    ));
+    assert!(plist_has_true_entitlement(
+        other,
+        "com.apple.security.get-task-allow"
+    ));
+}
+
+#[test]
+fn mach_vm_regions_enumerates_self_task_without_spinning() {
+    let regions = sys::mach_vm_regions(&sys::self_task_send_right()).expect("mach_vm_regions");
+    assert!(!regions.is_empty(), "expected non-empty self VM regions");
+    let fn_addr = (mach_vm_regions_enumerates_self_task_without_spinning as *const ()) as u64;
+    let has_self_exec = regions.iter().any(|r| {
+        (r.protection & super::types::VM_PROT_EXECUTE) != 0
+            && r.address <= fn_addr
+            && fn_addr < r.address.saturating_add(r.size)
+    });
+    assert!(
+        has_self_exec,
+        "expected executable VM region covering self test function {fn_addr:#x}"
+    );
+}

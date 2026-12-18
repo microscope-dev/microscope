@@ -223,6 +223,17 @@ async fn async_main() -> ExitCode {
         eprintln!("warning: {error}; loading debug information without it");
     }
 
+    let needs_live_entitlement = match &args.tool {
+        Tool::Debug(debug) => debug.core.is_none(),
+        Tool::Dap(_) | Tool::Web(_) | Tool::Record(_) | Tool::Run(_) => true,
+        _ => false,
+    };
+    if needs_live_entitlement
+        && let Some(remediation) = microscope_engine::backend::debugger_entitlement_remediation()
+    {
+        eprintln!("warning: {remediation}");
+    }
+
     let color = args.color;
     match &args.tool {
         Tool::Debug(debug) => run_debug(debug, color).await,

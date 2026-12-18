@@ -222,6 +222,21 @@ pub fn parse_listening_loopback_socket(sock_buf: &[u8; 792]) -> Option<std::net:
     None
 }
 
+/// Checks whether an embedded Mach-O XML entitlements plist grants boolean `true`
+/// for `key` (for example `com.apple.security.cs.debugger`).
+#[must_use]
+pub fn plist_has_true_entitlement(xml: &str, key: &str) -> bool {
+    let needle = format!("<key>{key}</key>");
+    let Some(pos) = xml.find(&needle) else {
+        return false;
+    };
+    let rest = xml
+        .get(pos.saturating_add(needle.len())..)
+        .unwrap_or_default()
+        .trim_start();
+    rest.starts_with("<true/>") || rest.starts_with("<true />")
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub(super) struct ProcBsdInfo {

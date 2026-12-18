@@ -9,6 +9,12 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "musl") {
         println!("cargo::rustc-link-lib=static=stdc++");
     }
+    println!("cargo::rerun-if-env-changed=DUCKDB_STATIC");
+    if std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "macos")
+        && std::env::var_os("DUCKDB_STATIC").is_some()
+    {
+        println!("cargo::rustc-link-lib=c++");
+    }
 }
 
 /// Builds without debug assertions embed `build/web`, the built web app; the

@@ -16,10 +16,17 @@ fn main() {
 fn macos_preload(manifest: &Path, out: &Path) {
     let source = manifest.join("src/backend/macos/preload.c");
     println!("cargo::rerun-if-changed={}", source.display());
+    println!("cargo::rerun-if-env-changed=APPLE_DEVELOPER_ID_APP");
     let contents = std::fs::read(&source).expect("read preload.c");
+    let dev_id = std::env::var("APPLE_DEVELOPER_ID_APP")
+        .ok()
+        .filter(|v| !v.is_empty());
 
     let mut digest = std::hash::DefaultHasher::new();
     digest.write(&contents);
+    if let Some(ref id) = dev_id {
+        digest.write(id.as_bytes());
+    }
     let inputs = format!("{:016x}", digest.finish());
 
     let dylib = out.join("libmicroscope_preload.dylib");
@@ -51,15 +58,34 @@ fn macos_preload(manifest: &Path, out: &Path) {
         .expect("invoke clang for libmicroscope_preload.dylib");
     assert!(status.success(), "compiling preload.c failed");
 
-    let signed = std::process::Command::new("rcodesign")
-        .arg("sign")
-        .arg(&dylib)
-        .status()
-        .expect("invoke rcodesign for libmicroscope_preload.dylib");
-    assert!(
-        signed.success(),
-        "ad-hoc signing libmicroscope_preload.dylib failed"
-    );
+    if let Some(identity) = dev_id {
+        let signed = std::process::Command::new("/usr/bin/codesign")
+            .args([
+                "--force",
+                "--options",
+                "runtime",
+                "--timestamp",
+                "--sign",
+                &identity,
+            ])
+            .arg(&dylib)
+            .status()
+            .expect("invoke /usr/bin/codesign for libmicroscope_preload.dylib");
+        assert!(
+            signed.success(),
+            "Developer ID signing libmicroscope_preload.dylib failed"
+        );
+    } else {
+        let signed = std::process::Command::new("rcodesign")
+            .arg("sign")
+            .arg(&dylib)
+            .status()
+            .expect("invoke rcodesign for libmicroscope_preload.dylib");
+        assert!(
+            signed.success(),
+            "ad-hoc signing libmicroscope_preload.dylib failed"
+        );
+    }
 
     std::fs::write(&stamp, inputs).expect("write preload stamp");
 }

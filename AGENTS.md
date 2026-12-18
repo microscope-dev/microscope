@@ -16,7 +16,7 @@ All `just` recipes run inside the pinned Nix dev shell via `scripts/hermetic.sh`
 | `just fmt` | Format all Rust (`workspace`, `fuzz/`, `sdk/rust-probes/`) and web TypeScript/JSON files. |
 | `just dev` | Enter the Nix shell (`MICROSCOPE_SHELL=core`, `web`, or `compiler-matrix` for specialized shells). |
 
-Focused recipes: `just test [FILTER]`, `just web [dev|lint|test|e2e|e2e-cloud|props|wasm]`, `just fuzz <TARGET|replay>`, `just tool <bench|bench-smoke|compiler-matrix|unwind-oracle|dump|...>`.
+Focused recipes: `just test [FILTER]`, `just build-release-macos`, `just web [dev|lint|test|e2e|e2e-cloud|props|wasm]`, `just fuzz <TARGET|replay>`, `just tool <bench|bench-smoke|compiler-matrix|unwind-oracle|dump|...>`. For macOS release packaging (`.tar.gz` + `.pkg` + optional notarization), run `./scripts/package-macos.sh`.
 
 After changing the dev shell (`flake.nix`, `flake.lock`, `bench/corpus/`, or tokio fixture lockfiles), run `just cache-push` with `CACHIX_AUTH_TOKEN` set so Amp orb setup stays green.
 
@@ -62,8 +62,8 @@ Workspace (`src/` thin facade + 22 `crates/microscope-*/` crates + `web/`):
   - `microscope-primitives`: zero-dependency wire/telemetry enums, catalogs, shared test strategies (`wasm32`-clean)
   - `microscope-infra`: `credentials`, `timings/`, `pool`, `ring` (+ Miri tests in `tests/`)
   - `microscope-core`: core newtypes (`model/`), debugger `protocol`, `type_identity`, `view` protocol types
-  - `microscope-symbols`: `#![forbid(unsafe_code)]` ELF/DWARF/gopclntab symbolization & `USCOPESY` container
-  - `microscope-syscalls`: Linux x86-64 syscall tables & decoders (`*.gen.rs` generated)
+  - `microscope-symbols`: `#![forbid(unsafe_code)]` ELF/Mach-O/DWARF/gopclntab symbolization (`parse_object`) & `USCOPESY` container
+  - `microscope-syscalls`: Linux x86-64 and Darwin arm64 (`@bsd`, `@mach`) syscall tables & decoders (`*.gen.rs` generated)
   - `microscope-capture`: columnar SoA `Capture`, `USCOPEOB` container, `CaptureRecorder`/`CaptureMerger`, `analysis/`, `view/`
   - `microscope-sanitize`: capture/text redaction & sanitizer policies
   - `microscope-sql`: SQL parser & capture query interpreter
@@ -78,11 +78,11 @@ Workspace (`src/` thin facade + 22 `crates/microscope-*/` crates + `web/`):
   - `microscope-runtimes`: capability-split `RuntimeModel` traits + Go, Rust, Tokio runtimes
   - `microscope-lang-python`: CPython layouts (`PYTHON01` extension) & Python runtime
   - `microscope-lang-node`: V8 layouts (`V8NODE01` extension), Torque conformance, Node.js/V8 runtime
-  - `microscope-engine`: Linux `ptrace`/eBPF/perf/CDP backend (`backend/linux/`), platform-neutral `inspect/` (`TargetView`), `post_mortem`, `process_atlas/`, staged `profiler/`, multi-process `group/`
+  - `microscope-engine`: Linux `ptrace`/eBPF/perf/CDP backend (`backend/linux/`) and macOS Mach/arm64 backend (`backend/macos/`, sole macOS `unsafe` file `sys.rs`), platform-neutral `inspect/` (`TargetView`), `post_mortem` (ELF + Mach-O `MH_CORE`), `process_atlas/`, staged `profiler/`, multi-process `group/`
 - **Layer 4 (Surfaces & Tooling):**
   - `microscope-telemetry`: OTLP/telemetry export & ingestion
   - `microscope-agent`: remote fleet agent, Kubernetes discovery (`k8s.rs`), spooling & upload
   - `microscope-cli`: CLI/REPL (`cli/` with `CommandSession` + `ReplUi`), DAP (`dap/`), leaf formatting (`present/`)
   - `microscope-tools`: internal developer tools, `unwind-oracle`, benchmarks
   - `src/`: root public facade (`lib.rs`) and `microscope` binary (`main.rs`)
-- **Non-Rust:** `web/` (SolidJS UI, Vitest `test/`, Playwright `e2e/`), `tests/` (grouped integration binaries + `fixtures/`), `fuzz/` (14 libFuzzer targets), `bench/`, `sdk/` (`rust-probes` + language SDKs), `editors/` (VS Code, Neovim), `docs/` (VitePress).
+- **Non-Rust:** `web/` (SolidJS UI, Vitest `test/`, Playwright `e2e/`), `tests/` (grouped integration binaries + `fixtures/`), `fuzz/` (22 libFuzzer targets), `bench/`, `sdk/` (`rust-probes` + language SDKs), `editors/` (VS Code, Neovim), `docs/` (VitePress).

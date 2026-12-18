@@ -7,7 +7,7 @@ fi
 
 usage() {
     cat >&2 <<'EOF'
-usage: scripts/sign.sh [--debugger|--get-task-allow|--plain|--entitlements <file>] [--hardened] <binary>
+usage: scripts/sign.sh [--debugger|--get-task-allow|--plain|--entitlements <file>] [--hardened] [--identity <Developer ID>] <binary>
 EOF
     exit 2
 }
@@ -15,6 +15,7 @@ EOF
 mode="debugger"
 entitlements_file=""
 hardened=0
+identity=""
 target=""
 
 while (( $# > 0 )); do
@@ -43,6 +44,11 @@ while (( $# > 0 )); do
         --hardened)
             hardened=1
             shift
+            ;;
+        --identity)
+            (( $# >= 2 )) || usage
+            identity="$2"
+            shift 2
             ;;
         -h|--help)
             usage
@@ -103,32 +109,63 @@ write_entitlement_plist() {
 EOF
 }
 
-sign_args=()
+effective_plist=""
 case "$mode" in
     debugger)
         write_entitlement_plist "com.apple.security.cs.debugger"
-        sign_args+=(--entitlements-xml-file "$tmp_plist")
+        effective_plist="$tmp_plist"
         ;;
     get-task-allow)
         write_entitlement_plist "com.apple.security.get-task-allow"
-        sign_args+=(--entitlements-xml-file "$tmp_plist")
+        effective_plist="$tmp_plist"
         ;;
     custom)
         if [[ ! -f "$entitlements_file" ]]; then
             echo "error: entitlements file not found: $entitlements_file" >&2
             exit 1
         fi
-        sign_args+=(--entitlements-xml-file "$entitlements_file")
+        effective_plist="$entitlements_file"
         ;;
     plain)
+        if [[ -x /usr/bin/codesign ]]; then
+            /usr/bin/codesign --remove-signature "$target" >/dev/null 2>&1 || true
+        else
+            tmp_plist="$(mktemp "${TMPDIR:-/tmp}/microscope-entitlements.XXXXXX.plist")"
+            cat > "$tmp_plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict/>
+</plist>
+EOF
+            effective_plist="$tmp_plist"
+        fi
         ;;
 esac
 
-if (( hardened == 1 )); then
-    sign_args+=(--code-signature-flags runtime)
+if [[ -n "$identity" ]]; then
+    if [[ ! -x /usr/bin/codesign ]]; then
+        echo "error: Developer ID signing requires /usr/bin/codesign" >&2
+        exit 1
+    fi
+    cs_args=(--force --timestamp --sign "$identity")
+    if (( hardened == 1 )); then
+        cs_args+=(--options runtime)
+    fi
+    if [[ -n "$effective_plist" ]]; then
+        cs_args+=(--entitlements "$effective_plist")
+    fi
+    /usr/bin/codesign "${cs_args[@]}" "$target"
+else
+    sign_args=()
+    if [[ -n "$effective_plist" ]]; then
+        sign_args+=(--entitlements-xml-file "$effective_plist")
+    fi
+    if (( hardened == 1 )); then
+        sign_args+=(--code-signature-flags runtime)
+    fi
+    rcodesign sign ${sign_args[@]+"${sign_args[@]}"} "$target"
 fi
-
-rcodesign sign ${sign_args[@]+"${sign_args[@]}"} "$target"
 
 if [[ -x /usr/bin/codesign ]]; then
     /usr/bin/codesign --verify --strict "$target"
