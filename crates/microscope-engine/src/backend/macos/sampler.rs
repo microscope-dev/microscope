@@ -412,7 +412,7 @@ fn run_sampler(
     let mut out = shared.take_empty_buf();
     let now_ns = sys::monotonic_ns();
     for proc in processes.values_mut() {
-        emit_comm_and_mmaps(proc, &mut out, now_ns);
+        emit_comm_and_mmaps(proc, &mut out, now_ns, true);
     }
     if !out.is_empty() {
         shared.push_block(out);
@@ -453,7 +453,7 @@ fn run_sampler(
                         port_to_tid: BTreeMap::new(),
                         comm_emitted: false,
                     };
-                    emit_comm_and_mmaps(&mut proc, &mut out, t);
+                    emit_comm_and_mmaps(&mut proc, &mut out, t, true);
                     shared.push_block(out);
                     proc
                 });
@@ -583,7 +583,7 @@ fn drain_child_handoffs(
             port_to_tid: BTreeMap::new(),
             comm_emitted: false,
         };
-        emit_comm_and_mmaps(&mut proc, &mut out, t);
+        emit_comm_and_mmaps(&mut proc, &mut out, t, true);
         shared.push_block(out);
         processes.insert(pid, proc);
         // Release the spawned child immediately so it runs at full native speed.
@@ -600,7 +600,12 @@ fn release_reply(reply_port: Option<SendOnceRight>) {
     }
 }
 
-fn emit_comm_and_mmaps(proc: &mut SampledProcess, out: &mut Vec<u8>, time_ns: u64) {
+fn emit_comm_and_mmaps(
+    proc: &mut SampledProcess,
+    out: &mut Vec<u8>,
+    time_ns: u64,
+    scan_anon: bool,
+) {
     if !proc.comm_emitted {
         let name = sys::proc_bsd_summary(proc.pid)
             .map(|s| s.name)
@@ -618,11 +623,13 @@ fn emit_comm_and_mmaps(proc: &mut SampledProcess, out: &mut Vec<u8>, time_ns: u6
         proc.comm_emitted = true;
     }
 
+    let mut dyld_changed = false;
     if let Ok(key) = read_dyld_header_key(&proc.task)
         && (key.is_none() || key != proc.dyld_key)
         && let Ok(snap) = read_dyld_snapshot(&proc.task, false)
     {
         proc.dyld_key = key;
+        dyld_changed = true;
         for img in snap.images {
             let path_bytes = img.path.as_os_str().as_bytes().to_vec();
             let map_key = (img.load_address, path_bytes.clone());
@@ -652,7 +659,12 @@ fn emit_comm_and_mmaps(proc: &mut SampledProcess, out: &mut Vec<u8>, time_ns: u6
     // Emit anonymous executable VM regions (e.g., V8 / JSC / WASM `MAP_JIT`
     // ranges) that do not overlap any loaded Mach-O image so `Processor::mmap`
     // classifies generated JIT code identically to Linux `perf` `//anon` maps.
-    if let Ok(regions) = proc.task.vm_regions() {
+    // Walking the full Mach VM map acquires the kernel VM lock and takes ~1 ms
+    // per call, so only scan on initial attach, when dyld images change, or at
+    // a low cadence for JIT discovery.
+    if (scan_anon || dyld_changed)
+        && let Ok(regions) = proc.task.vm_regions()
+    {
         for r in regions {
             if r.size == 0 || (r.protection & super::types::VM_PROT_EXECUTE) == 0 {
                 continue;
@@ -731,17 +743,23 @@ fn sample_process(
     scratch: &mut Vec<ScratchThread>,
     out: &mut Vec<u8>,
 ) {
+    let py_layout = shared.py_layout_for(proc.pid);
+    let v8_layout = shared.v8_layout_for(proc.pid);
+
     // Refresh dyld mappings on first tick and every 10th tick (~100 Hz) so the
     // hot path does not burn Mach traps re-checking `dyld_all_image_infos` at 1 kHz.
+    // Anonymous executable VM-region scans are much heavier (walking the whole
+    // Mach VM map), so only run them on tick 0, on dyld changes, or at a low
+    // cadence (10 Hz when V8 is active, 4 Hz otherwise).
     if proc.dyld_ticks.is_multiple_of(10) {
-        emit_comm_and_mmaps(proc, out, tick_ns);
+        let anon_cadence = if v8_layout.is_some() { 100 } else { 250 };
+        let scan_anon = proc.dyld_ticks.is_multiple_of(anon_cadence);
+        emit_comm_and_mmaps(proc, out, tick_ns, scan_anon);
     }
     proc.dyld_ticks = proc.dyld_ticks.wrapping_add(1);
 
     // Enumerate thread ports BEFORE `task_suspend2` so `task_threads` +
     // `mach_vm_deallocate` happen while the target is still running at full speed.
-    let py_layout = shared.py_layout_for(proc.pid);
-    let v8_layout = shared.v8_layout_for(proc.pid);
     let Ok(Ok(ports)) = proc.task.with_port(sys::task_threads) else {
         return;
     };
@@ -943,9 +961,11 @@ fn sample_process(
         }
         if !item.reused_stack {
             entry.last_sp = item.sp;
-            entry.cached_stack.clear();
-            if let Some(bytes) = item.stack.get(..item.stack_len) {
-                entry.cached_stack.extend_from_slice(bytes);
+            if !on_cpu {
+                entry.cached_stack.clear();
+                if let Some(bytes) = item.stack.get(..item.stack_len) {
+                    entry.cached_stack.extend_from_slice(bytes);
+                }
             }
         }
 

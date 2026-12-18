@@ -426,7 +426,9 @@ fn a_close_answered_before_a_late_frame_counts_as_answered() {
 
 #[test]
 fn a_full_queue_fails_without_blocking() {
-    let (address, server) = serve(|mut stream| {
+    let (accepted_tx, accepted_rx) = mpsc::channel();
+    let (address, server) = serve(move |mut stream| {
+        let _ = accepted_tx.send(());
         let mut buffer = [0; 4096];
         while stream.read(&mut buffer).is_ok_and(|read| read > 0) {}
     });
@@ -441,6 +443,15 @@ fn a_full_queue_fails_without_blocking() {
             .send(&Session::main(), "A.dropped", json!({})),
         Err(CdpError::QueueFull)
     );
+
+    // Wait until the server thread has accepted the TCP connection before
+    // closing, otherwise closing while non-blocking connect() is still in
+    // SYN_SENT aborts the handshake and leaves `listener.accept()` blocked.
+    // The server never replies to the WebSocket upgrade, so no queued request
+    // can drain before `close()`.
+    accepted_rx
+        .recv_timeout(DEADLINE)
+        .expect("server accepted connection");
 
     client.connection.close();
     for _ in 0..QUEUE_LENGTH {
