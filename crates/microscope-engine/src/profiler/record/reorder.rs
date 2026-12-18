@@ -5,8 +5,9 @@ use foldhash::HashMap;
 
 use super::super::interpreted::{self};
 use super::held::{Batches, RecordAt};
-use crate::backend::perf::{self, decode};
 use crate::capture::records::AccountKind;
+use crate::profiler::perf_decode as decode;
+use crate::profiler::perf_types as perf;
 
 use crate::model::{Pid, Tid};
 use crate::unwind::sample::FrameRules;

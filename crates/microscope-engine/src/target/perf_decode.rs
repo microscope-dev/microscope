@@ -1,6 +1,18 @@
-use super::sys::sample;
+use crate::Architecture;
 use crate::model::{Pid, Tid};
 use crate::unwind::DwarfRegister;
+
+pub mod sample {
+    pub const TID: u64 = 1 << 1;
+    pub const TIME: u64 = 1 << 2;
+    pub const CALLCHAIN: u64 = 1 << 5;
+    pub const CPU: u64 = 1 << 7;
+    pub const PERIOD: u64 = 1 << 8;
+    pub const RAW: u64 = 1 << 10;
+    pub const REGS_USER: u64 = 1 << 12;
+    pub const STACK_USER: u64 = 1 << 13;
+    pub const IDENTIFIER: u64 = 1 << 16;
+}
 
 pub const SAMPLE_TYPE: u64 = sample::IDENTIFIER
     | sample::TID
@@ -19,6 +31,19 @@ pub const REGISTERS: u64 = 0x3ff | (0xff << 16);
 
 pub const DWARF_REGISTERS: [DwarfRegister; 18] =
     DwarfRegister::each([0, 3, 2, 1, 4, 5, 6, 7, 16, 49, 8, 9, 10, 11, 12, 13, 14, 15]);
+
+pub const AARCH64_DWARF_REGISTERS: [DwarfRegister; 33] = DwarfRegister::each([
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+    26, 27, 28, 29, 30, 31, 32,
+]);
+
+#[must_use]
+pub const fn dwarf_registers(arch: Architecture) -> &'static [DwarfRegister] {
+    match arch {
+        Architecture::X86_64 => &DWARF_REGISTERS,
+        Architecture::Aarch64 => &AARCH64_DWARF_REGISTERS,
+    }
+}
 
 pub const DWARF_FLAGS: DwarfRegister = DwarfRegister::new(49);
 
@@ -49,6 +74,16 @@ impl<'a> Words<'a> {
     #[must_use]
     pub const fn new(bytes: &'a [u8]) -> Self {
         Self(bytes)
+    }
+
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.0.len() / 8
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     pub fn iter(self) -> impl Iterator<Item = u64> + 'a {

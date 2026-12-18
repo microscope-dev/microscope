@@ -1,6 +1,10 @@
 //! Runs BPF or `ptrace` syscall tracing alongside `perf` profiling, bridging
 //! live budget shedding, windowed retention, and final capture merging.
 
+pub mod capture;
+pub use crate::process_atlas::syscall_stacks as stacks;
+pub use crate::target::syscall_sink::Sink;
+
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -9,9 +13,7 @@ use std::time::Duration;
 use super::ladder::Rung;
 use super::{Cuts, Preset, RecordOptions, Stopping};
 use crate::backend::syscall_engines::bpf::{self, BpfOptions, Exceptions, Shed};
-use crate::backend::syscall_engines::capture::SyscallCapture;
-use crate::backend::syscall_engines::stacks::SharedStacks;
-use crate::backend::syscall_engines::{Sink, Target, TraceOptions, proc as proc_syscalls, ptrace};
+use crate::backend::syscall_engines::{Target, TraceOptions, proc as proc_syscalls, ptrace};
 use crate::capture::Capture;
 use crate::capture::builder::CaptureBuilder;
 use crate::syscalls::captures::Limits;
@@ -22,6 +24,9 @@ use crate::syscalls::stats::Folded;
 use crate::syscalls::{
     CallSet, Errno, InFlight, Loss, Outcome, SyscallEvent, SyscallId, TraceEvent,
 };
+use crate::target::capability::PlatformCapabilities;
+use capture::SyscallCapture;
+use stacks::SharedStacks;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SyscallLevel {
@@ -47,6 +52,14 @@ impl SyscallLevel {
 
     #[must_use]
     pub const fn of(preset: Preset) -> Self {
+        Self::of_for(preset, &PlatformCapabilities::host())
+    }
+
+    #[must_use]
+    pub const fn of_for(preset: Preset, caps: &PlatformCapabilities) -> Self {
+        if !caps.syscall_default_on_record {
+            return Self::Off;
+        }
         match preset {
             Preset::Production | Preset::Development => Self::Counts,
             Preset::Maximum => Self::Full,
@@ -92,6 +105,8 @@ pub enum SyscallEngine {
     Ptrace,
 
     Proc,
+
+    Breakpoints,
 }
 
 impl SyscallEngine {
@@ -101,6 +116,7 @@ impl SyscallEngine {
             Self::Bpf => "bpf",
             Self::Ptrace => "ptrace",
             Self::Proc => "proc",
+            Self::Breakpoints => "breakpoints",
         }
     }
 }
@@ -113,7 +129,10 @@ impl std::str::FromStr for SyscallEngine {
             "bpf" => Ok(Self::Bpf),
             "ptrace" => Ok(Self::Ptrace),
             "proc" => Ok(Self::Proc),
-            _ => Err(format!("no engine {name:?}: choose bpf, ptrace, or proc")),
+            "breakpoints" => Ok(Self::Breakpoints),
+            _ => Err(format!(
+                "no engine {name:?}: choose bpf, ptrace, proc, or breakpoints"
+            )),
         }
     }
 }
@@ -184,6 +203,41 @@ impl SyscallOptions {
     }
 
     pub fn resolve(&mut self, stopping: Stopping) -> Result<Option<super::RecordNote>, String> {
+        self.resolve_for(&PlatformCapabilities::host(), stopping)
+    }
+
+    pub fn resolve_for(
+        &mut self,
+        caps: &PlatformCapabilities,
+        stopping: Stopping,
+    ) -> Result<Option<super::RecordNote>, String> {
+        if caps.os == crate::TargetOs::Macos {
+            return match self.level {
+                SyscallLevel::Off => Ok(None),
+                SyscallLevel::Counts => {
+                    if self.asked {
+                        Err(caps
+                            .syscall_counts
+                            .unsupported_reason()
+                            .unwrap_or("--syscalls counts is not supported on macOS")
+                            .to_owned())
+                    } else {
+                        self.level = SyscallLevel::Off;
+                        Ok(None)
+                    }
+                }
+                SyscallLevel::Sampled => Err(
+                    "--syscalls sampled is not supported on macOS: requires Linux /proc; use --syscalls calls (or --syscall-filter) instead"
+                        .to_owned(),
+                ),
+                SyscallLevel::Calls | SyscallLevel::Full => {
+                    self.engine = SyscallEngine::Breakpoints;
+                    self.check()?;
+                    Ok(Some(super::RecordNote::SyscallsBreakpoints))
+                }
+            };
+        }
+
         if self.level == SyscallLevel::Sampled {
             self.engine = SyscallEngine::Proc;
             self.check()?;
@@ -775,6 +829,9 @@ impl SyscallTrace {
                     .snapshots
                     .unwrap_or(proc_syscalls::DEFAULT_INTERVAL),
             },
+            SyscallEngine::Breakpoints => {
+                return Err("breakpoint syscall tracing is only supported on macOS".to_owned());
+            }
         };
         let shared_bpf = options.shared_bpf.clone();
         let thread = std::thread::Builder::new()

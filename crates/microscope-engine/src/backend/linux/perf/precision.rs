@@ -7,87 +7,9 @@
 
 use nix::libc;
 
+pub use crate::target::perf_types::{PreciseLevel, SamplingPrecision};
+
 use super::sys;
-
-/// Hardware `perf_event_attr.precise_ip` level (`1..=3`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum PreciseLevel {
-    /// `precise_ip = 1`: constant skid.
-    One,
-    /// `precise_ip = 2`: requested zero skid.
-    Two,
-    /// `precise_ip = 3`: required zero skid (or zero-skid PEBS).
-    Three,
-}
-
-impl PreciseLevel {
-    #[must_use]
-    pub const fn raw(self) -> u64 {
-        match self {
-            Self::One => 1,
-            Self::Two => 2,
-            Self::Three => 3,
-        }
-    }
-}
-
-/// Achieved sampling precision for a perf event stream.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SamplingPrecision {
-    /// Hardware PMU or generic software sampling with `precise_ip = 0` (skid possible).
-    Imprecise,
-    /// Software timer interrupt (`cpu-clock` / `task-clock`), not hardware stall attribution.
-    SoftwareClock,
-    /// Hardware precise sampling via `perf_event_attr.precise_ip` (`1..=3`).
-    PreciseIp(PreciseLevel),
-    /// AMD Instruction-Based Sampling (`ibs_op`) for cycles.
-    AmdIbs,
-    /// Exact instrumentation (e.g. hardware breakpoints or off-CPU waits).
-    Exact,
-}
-
-impl SamplingPrecision {
-    #[must_use]
-    pub const fn as_setting(self) -> &'static str {
-        match self {
-            Self::Imprecise => "imprecise",
-            Self::SoftwareClock => "software-clock",
-            Self::PreciseIp(PreciseLevel::One) => "precise_ip=1",
-            Self::PreciseIp(PreciseLevel::Two) => "precise_ip=2",
-            Self::PreciseIp(PreciseLevel::Three) => "precise_ip=3",
-            Self::AmdIbs => "amd-ibs",
-            Self::Exact => "exact",
-        }
-    }
-
-    #[must_use]
-    pub fn parse_setting(value: &str) -> Option<Self> {
-        match value.trim() {
-            "imprecise" => Some(Self::Imprecise),
-            "software-clock" => Some(Self::SoftwareClock),
-            "precise_ip=1" => Some(Self::PreciseIp(PreciseLevel::One)),
-            "precise_ip=2" => Some(Self::PreciseIp(PreciseLevel::Two)),
-            "precise_ip=3" => Some(Self::PreciseIp(PreciseLevel::Three)),
-            "amd-ibs" => Some(Self::AmdIbs),
-            "exact" => Some(Self::Exact),
-            _ => None,
-        }
-    }
-}
-
-impl std::fmt::Display for SamplingPrecision {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(self.as_setting())
-    }
-}
-
-impl std::str::FromStr for SamplingPrecision {
-    type Err = ();
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::parse_setting(s).ok_or(())
-    }
-}
 
 /// Which `perf_event_attr` config word a sysfs `format/*` entry targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

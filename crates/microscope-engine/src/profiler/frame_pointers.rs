@@ -33,6 +33,9 @@ pub fn call_sites<'data, R: ReadRef<'data>>(
 ) -> CallSites {
     const SHF_EXECINSTR: u64 = 0x4;
     let mut sites = CallSites::default();
+    if file.architecture() != object::Architecture::X86_64 {
+        return sites;
+    }
     for section in file.sections() {
         let executable = matches!(
             section.flags(),
@@ -82,7 +85,7 @@ pub fn call_sites<'data, R: ReadRef<'data>>(
     sites
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod tests {
     use iced_x86::{Code, Decoder, DecoderOptions, Register};
 

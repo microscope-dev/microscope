@@ -71,13 +71,14 @@ fn interpreted_frames_go_before_their_activations_or_say_why_not() {
     assert_eq!(place(&stacks, other, &[], 9), (Vec::new(), None));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn stacks_unwound_through_modules_since_read_again_are_unwound_again() {
     let own = std::process::id();
     let process = Pid::new(own);
     let mut stacks = Stacks::default();
     let executable = std::fs::read_link("/proc/self/exe").expect("this process's file");
-    let mapped = perf::mappings(own)
+    let mapped = crate::backend::process_mappings(own)
         .expect("this process's mappings")
         .into_iter()
         .find(|mapped| {
@@ -127,6 +128,7 @@ fn stacks_unwound_through_modules_since_read_again_are_unwound_again() {
     assert_eq!(second, first);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_vdso_and_a_file_read_after_it_have_their_own_images() {
     let mut stacks = Stacks::default();
@@ -140,13 +142,14 @@ fn the_vdso_and_a_file_read_after_it_have_their_own_images() {
     assert_ne!(id(&vdso), id(&file));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn exited_and_execed_processes_symbolize_until_their_buffered_events_are_reaped() {
     let own = std::process::id();
     let process = Pid::new(own);
     let mut stacks = Stacks::default();
     let executable = std::fs::read_link("/proc/self/exe").expect("this process's file");
-    let mapped = perf::mappings(own)
+    let mapped = crate::backend::process_mappings(own)
         .expect("this process's mappings")
         .into_iter()
         .find(|mapped| {

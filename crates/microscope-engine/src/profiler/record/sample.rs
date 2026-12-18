@@ -3,9 +3,9 @@ use std::sync::Arc;
 use super::super::interpreted::{self, Sampled};
 use super::super::tasks::InterpretedWait;
 use super::modules::ModuleIndex;
-use crate::backend::perf::decode;
 use crate::capture::builder::LineInput;
 use crate::capture::records::{AccountKind, FrameKind, NONE, Truncation, role_number};
+use crate::profiler::perf_decode as decode;
 
 use crate::CodeRole;
 use crate::capture::CaptureBuilder;
@@ -233,11 +233,10 @@ impl Processor {
 
     pub(super) fn kernel_leaf(&mut self, sample: &decode::Sample<'_>) -> Option<u32> {
         (self.unwind.kernel_stacks && sample.kernel).then(|| {
-            let call = self
-                .probes
-                .paired
-                .as_ref()
-                .and_then(|(_, bytes)| crate::backend::bpf::sampler::kernel_syscall(bytes));
+            let call =
+                self.probes.paired.as_ref().and_then(|(_, bytes)| {
+                    crate::process_atlas::sampler_wire::kernel_syscall(bytes)
+                });
             let function = self.unwind.kernel_leaves.entry(call).or_insert_with(|| {
                 call.map_or_else(
                     || "[kernel: unknown]".to_owned(),
@@ -290,12 +289,15 @@ impl Processor {
             self.read_command(sample.pid, time);
         }
         self.unwind.registers.clear();
-        self.unwind.registers.extend(
-            decode::DWARF_REGISTERS
-                .iter()
-                .copied()
-                .zip(sample.registers.iter()),
-        );
+        let dwarf_regs: &[crate::unwind::DwarfRegister] =
+            if sample.registers.len() == decode::AARCH64_DWARF_REGISTERS.len() {
+                decode::AARCH64_DWARF_REGISTERS.as_slice()
+            } else {
+                decode::DWARF_REGISTERS.as_slice()
+            };
+        self.unwind
+            .registers
+            .extend(dwarf_regs.iter().copied().zip(sample.registers.iter()));
 
         if let Some((address, branch)) = self.sink.repeats {
             let register = |number| {
@@ -341,7 +343,7 @@ impl Processor {
             (end, leaf_unwind_address, modules) = self.unwind(sample, &mut scratch.frames);
         }
         if let Some((_, bytes)) = &self.probes.paired {
-            end = crate::backend::bpf::sampler::stitch_go_stack(
+            end = crate::process_atlas::sampler_wire::stitch_go_stack(
                 modules.as_ref(),
                 &mut scratch.frames,
                 end,
@@ -510,8 +512,8 @@ impl Processor {
 
         let stack = paired
             .as_ref()
-            .filter(|(_, bytes)| !crate::backend::bpf::sampler::is_v8(bytes))
-            .and_then(|(_, bytes)| crate::backend::bpf::sampler::decode(bytes).ok());
+            .filter(|(_, bytes)| !crate::process_atlas::sampler_wire::is_v8(bytes))
+            .and_then(|(_, bytes)| crate::process_atlas::sampler_wire::decode(bytes).ok());
         let time = sample.time.cast_signed();
         let label_period = self.probes.label_period_ns.unwrap_or(sample.period);
         if let Some(stack) = &stack {
@@ -524,8 +526,8 @@ impl Processor {
         }
         let javascript = paired
             .as_ref()
-            .filter(|(_, bytes)| crate::backend::bpf::sampler::is_v8(bytes))
-            .and_then(|(_, bytes)| crate::backend::bpf::sampler::decode_v8(bytes).ok());
+            .filter(|(_, bytes)| crate::process_atlas::sampler_wire::is_v8(bytes))
+            .and_then(|(_, bytes)| crate::process_atlas::sampler_wire::decode_v8(bytes).ok());
         if let Some(javascript) = javascript {
             interpreted.isolate(
                 &mut self.sink.builder,

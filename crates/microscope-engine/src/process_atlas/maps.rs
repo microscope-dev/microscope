@@ -126,22 +126,7 @@ pub fn vdso_mapping(maps: &str) -> Option<Range<u64>> {
 /// Reads the current process's `[vdso]` image and its ELF link base address.
 #[must_use]
 pub fn own_vdso() -> Option<(Vec<u8>, u64)> {
-    let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
-    let range = vdso_mapping(&maps)?;
-    let memory = std::fs::File::open("/proc/self/mem").ok()?;
-    let image = crate::backend::linux::vdso::read_memory_image(
-        range.start,
-        range.end,
-        |address, buffer| {
-            std::os::unix::fs::FileExt::read_exact_at(&memory, buffer, address).is_ok()
-        },
-    )
-    .ok()?;
-
-    let link = image
-        .load_bias
-        .wrapping_unload(crate::VirtualAddress::new(range.start));
-    Some((image.data, link.get()))
+    crate::backend::own_vdso()
 }
 
 /// Canonical paths of every non-deleted executable file mapped in `/proc/<pid>/maps`.

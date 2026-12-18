@@ -397,6 +397,199 @@ pub fn signal_codes() -> impl Iterator<Item = u64> {
     linux::Signal::all().map(linux::Signal::code)
 }
 
+pub fn read_process_memory(pid: u32, address: u64, buffer: &mut [u8]) -> std::io::Result<usize> {
+    linux::perf::read_memory(pid, address, buffer)
+}
+
+pub fn read_process_memory_each(
+    pid: u32,
+    reads: &mut [(crate::VirtualAddress, &mut [u8])],
+) -> Vec<bool> {
+    linux::perf::read_memory_each(pid, reads)
+}
+
+pub fn write_process_memory(pid: u32, address: u64, bytes: &[u8]) -> std::io::Result<()> {
+    linux::perf::write_memory(pid, address, bytes)
+}
+
+pub fn live_process_threads(pid: u32) -> Vec<crate::ThreadId> {
+    let mut threads: Vec<crate::ThreadId> = std::fs::read_dir(format!("/proc/{pid}/task"))
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+        .map(crate::ThreadId::new)
+        .collect();
+    threads.sort_unstable();
+    threads
+}
+
+pub fn mapped_executable_paths(pid: u32) -> Vec<PathBuf> {
+    crate::process_atlas::maps::mapped_executable_paths(pid)
+}
+
+pub fn process_mappings(pid: u32) -> std::io::Result<Vec<crate::target::perf_types::Mapped>> {
+    linux::perf::mappings(pid)
+}
+
+pub fn process_mapping_at(
+    pid: u32,
+    address: u64,
+) -> std::io::Result<Option<crate::target::perf_types::Mapped>> {
+    linux::perf::mapping_at(pid, address)
+}
+
+pub fn process_mappings_at(
+    pid: u32,
+    addresses: &[u64],
+) -> std::io::Result<Vec<crate::target::perf_types::Mapped>> {
+    linux::perf::mappings_at(pid, addresses)
+}
+
+pub fn identify_mmap(
+    mmap: &crate::target::perf_decode::Mmap<'_>,
+) -> Option<(PathBuf, crate::LoadBias)> {
+    linux::perf::identify(mmap)
+}
+
+pub fn own_vdso() -> Option<(Vec<u8>, u64)> {
+    let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
+    let range = crate::process_atlas::maps::vdso_mapping(&maps)?;
+    let memory = std::fs::File::open("/proc/self/mem").ok()?;
+    let image = linux::vdso::read_memory_image(range.start, range.end, |address, buffer| {
+        std::os::unix::fs::FileExt::read_exact_at(&memory, buffer, address).is_ok()
+    })
+    .ok()?;
+    let link = image
+        .load_bias
+        .wrapping_unload(crate::VirtualAddress::new(range.start));
+    Some((image.data, link.get()))
+}
+
+pub fn copy_of_process_memory<K: Copy>(
+    pid: u32,
+    range: &std::ops::Range<u64>,
+    sources: &[crate::unwind::code_copies::Source<'_, K>],
+) -> Option<crate::unwind::code_copies::Proven<K, ()>> {
+    linux::perf::copy_of(pid, range, sources)
+}
+
+pub fn code_keepers(
+    info: &crate::debug_info::DebugInfo,
+) -> Vec<Arc<dyn crate::runtime_model::RuntimeModel>> {
+    linux::perf::code_keepers(info)
+}
+
+pub fn stored_code_of(
+    keepers: &[Arc<dyn crate::runtime_model::RuntimeModel>],
+    pid: u32,
+    loaded: crate::LoadedModule,
+    mapped: std::ops::Range<u64>,
+) -> Vec<(crate::ImageAddress, crate::ImageAddress)> {
+    linux::perf::stored_code_of(keepers, pid, loaded, mapped)
+}
+
+pub fn stored_code(
+    pid: u32,
+    info: &crate::debug_info::DebugInfo,
+    loaded: crate::LoadedModule,
+    range: std::ops::Range<u64>,
+) -> Vec<(crate::ImageAddress, crate::ImageAddress)> {
+    linux::perf::stored_code(pid, info, loaded, range)
+}
+
+pub fn monotonic_ns() -> u64 {
+    nix::time::clock_gettime(nix::time::ClockId::CLOCK_MONOTONIC).map_or(0, |time| {
+        u64::try_from(time.tv_sec()).unwrap_or(0) * 1_000_000_000
+            + u64::try_from(time.tv_nsec()).unwrap_or(0)
+    })
+}
+
+pub fn tsc_anchor() -> (u64, u64) {
+    linux::perf::tsc_anchor()
+}
+
+pub fn tsc_is_the_clock() -> bool {
+    linux::perf::tsc_is_the_clock()
+}
+
+pub fn is_esrch(error: &std::io::Error) -> bool {
+    error.raw_os_error() == Some(nix::errno::Errno::ESRCH as i32)
+}
+
+pub fn process_began_by(pid: u32, time: i64) -> bool {
+    use nix::time::{ClockId, clock_gettime};
+
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    let ticks = stat
+        .rfind(')')
+        .and_then(|end| stat.get(end + 1..))
+        .and_then(|rest| rest.split_whitespace().nth(19))
+        .and_then(|ticks| ticks.parse::<i128>().ok());
+    let per_second = nix::unistd::sysconf(nix::unistd::SysconfVar::CLK_TCK)
+        .ok()
+        .flatten()
+        .map(i128::from)
+        .filter(|ticks| *ticks > 0);
+    let nanoseconds = |clock| {
+        clock_gettime(clock)
+            .ok()
+            .map(|time| i128::from(time.tv_sec()) * 1_000_000_000 + i128::from(time.tv_nsec()))
+    };
+    let (Some(ticks), Some(per_second), Some(boot), Some(monotonic)) = (
+        ticks,
+        per_second,
+        nanoseconds(ClockId::CLOCK_BOOTTIME),
+        nanoseconds(ClockId::CLOCK_MONOTONIC),
+    ) else {
+        return false;
+    };
+
+    let began = ticks * 1_000_000_000 / per_second - (boot - monotonic);
+    began <= i128::from(time)
+}
+
+pub fn process_cpu() -> std::time::Duration {
+    linux::perf::sys::process_cpu()
+}
+
+pub fn thread_cpu() -> std::time::Duration {
+    linux::perf::sys::thread_cpu()
+}
+
+pub fn jit_identify(pid: u32) -> Option<crate::target::perf_types::ProcessIdentity> {
+    linux::perf::jit::identify(pid)
+}
+
+pub fn jit_fallback_jitdump_paths(
+    pid: u32,
+    cached: Option<crate::target::perf_types::ProcessIdentity>,
+) -> Vec<String> {
+    linux::perf::jit::fallback_jitdump_paths(pid, cached)
+}
+
+pub fn jit_read_jitdump(
+    pid: u32,
+    cached: Option<crate::target::perf_types::ProcessIdentity>,
+    recorded_since: Option<std::time::SystemTime>,
+    path: &str,
+    from: u64,
+    limit: u64,
+) -> std::result::Result<Vec<u8>, crate::target::perf_types::MapError> {
+    linux::perf::jit::read_jitdump(pid, cached, recorded_since, path, from, limit)
+}
+
+pub fn jit_read_map_with_identity(
+    pid: u32,
+    cached: Option<crate::target::perf_types::ProcessIdentity>,
+    recorded_since: Option<std::time::SystemTime>,
+    from: u64,
+    limit: u64,
+) -> std::result::Result<(String, Vec<u8>), crate::target::perf_types::MapError> {
+    linux::perf::jit::read_map_with_identity(pid, cached, recorded_since, from, limit)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

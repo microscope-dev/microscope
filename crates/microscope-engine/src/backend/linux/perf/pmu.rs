@@ -2,6 +2,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::time::Duration;
 
 use super::{descendants, sys, threads};
+pub use crate::target::perf_types::{PmuCounts, TopDown};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
@@ -22,31 +23,6 @@ pub enum Source {
     },
 
     Mappings,
-}
-
-/// `TopDown` Level-1 (and optional Level-2) pipeline breakdown percentages.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TopDown {
-    pub retiring: f64,
-    pub bad_speculation: f64,
-    pub frontend_bound: f64,
-    pub backend_bound: f64,
-    pub smt_contention: Option<f64>,
-    pub backend_memory_bound: Option<f64>,
-    pub backend_cpu_bound: Option<f64>,
-}
-
-/// Snapshot of opportunistic hardware PMU counters collected alongside a recording.
-#[derive(Debug, Clone, Default)]
-pub struct PmuCounts {
-    pub cycles: Option<u64>,
-    pub instructions: Option<u64>,
-    pub branches: Option<u64>,
-    pub branch_misses: Option<u64>,
-    pub cache_references: Option<u64>,
-    pub cache_misses: Option<u64>,
-    pub topdown: Option<TopDown>,
-    pub topdown_note: Option<String>,
 }
 
 #[derive(Debug)]

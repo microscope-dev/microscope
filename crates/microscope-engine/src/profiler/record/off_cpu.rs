@@ -52,10 +52,10 @@ impl OffCpu {
 
 #[cfg(test)]
 mod tests {
-    use crate::backend::perf::decode::Record;
     use crate::capture::records::GapReason;
     use crate::model::{Pid, Tid};
     use crate::profiler::Profile;
+    use crate::profiler::perf_decode::Record;
     use crate::profiler::record::Processor;
 
     const PID: Pid = Pid::new(100);

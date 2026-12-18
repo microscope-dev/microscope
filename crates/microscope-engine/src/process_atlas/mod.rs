@@ -4,10 +4,15 @@
 //! and the syscall tracer (`backend/linux/syscalls/`), breaking the old
 //! `backend/linux -> profiler` reverse dependency.
 
+pub mod access;
 pub mod intervals;
 pub mod maps;
 pub mod memory;
+pub mod sampler_wire;
 pub mod symbols;
+pub mod syscall_stacks;
+
+pub use access::ProcessAccess;
 
 pub use intervals::{IntervalMapped, uncover};
 pub use maps::mapped_executable_paths;

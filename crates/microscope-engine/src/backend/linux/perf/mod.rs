@@ -1,10 +1,14 @@
-pub mod decode;
+pub use crate::target::perf_decode as decode;
 pub mod jit;
 mod lease;
 mod precision;
 pub mod sys;
 
-pub use precision::{PreciseLevel, SamplingPrecision, is_hardware_fallback_error};
+pub use crate::target::perf_types::{
+    Blocks, Counts, CpuList, Mapped, PmuCounts, PreciseLevel, SamplingPrecision, TopDown,
+    is_anonymous, is_vdso,
+};
+pub use precision::is_hardware_fallback_error;
 
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::Mutex;
@@ -15,17 +19,17 @@ use nix::libc;
 
 mod pmu;
 mod target;
-pub use pmu::{PmuCounters, PmuCounts, Source, TopDown};
+pub use pmu::{PmuCounters, Source};
 #[cfg(test)]
 use pmu::{compute_amd_backend_l2, compute_intel_backend_l2};
 #[cfg(test)]
 use target::read_maps_bytes_in;
 pub use target::{
-    Attached, AttachedMany, CpuList, Killer, LaunchError, LaunchGate, LaunchOptions, Launched,
-    Mapped, ProcessWatch, affinity_cpus, attach, attach_many, code_keepers, copy_of, descendants,
-    descendants_except, identify, is_anonymous, is_vdso, launch, mapping_at, mappings, mappings_at,
-    online_cpus, own_vdso, probe_hardware_cycles, program_bias, read_memory, read_memory_each,
-    stored_code, stored_code_of, tsc_anchor, tsc_is_the_clock, write_memory,
+    Attached, AttachedMany, Killer, LaunchError, LaunchGate, LaunchOptions, Launched, ProcessWatch,
+    affinity_cpus, attach, attach_many, code_keepers, copy_of, descendants, descendants_except,
+    identify, launch, mapping_at, mappings, mappings_at, online_cpus, own_vdso,
+    probe_hardware_cycles, program_bias, read_memory, read_memory_each, stored_code,
+    stored_code_of, tsc_anchor, tsc_is_the_clock, write_memory,
 };
 use target::{
     Leased, OpenedRings, READER_TICK, StopReader, affinity_cpus_many, attr, collection_buffer,
@@ -150,12 +154,6 @@ const SHORT_STACK_BYTES: usize = 512;
 const BLOCK_BYTES: usize = 4 * 1024 * 1024;
 
 const FREE_BLOCKS: usize = QUEUE_BYTES / BLOCK_BYTES;
-
-#[derive(Debug, Default)]
-pub struct Blocks {
-    pub filled: Vec<Vec<u8>>,
-    pub emptied: Vec<Vec<u8>>,
-}
 
 #[derive(Debug, Default)]
 struct Queue {
@@ -299,19 +297,6 @@ impl Pass {
             shorten: shortens && queued >= limit / 4 * 3,
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Counts {
-    pub counted: u64,
-
-    pub lost_samples: u64,
-
-    pub lost_records: u64,
-
-    pub untrusted: u64,
-
-    pub shortened: u64,
 }
 
 pub const OUTPUT_SAMPLE_TYPE: u64 = sys::sample::IDENTIFIER

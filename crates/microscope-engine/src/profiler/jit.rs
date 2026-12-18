@@ -6,13 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use crate::backend::perf::{
-    self,
-    jit::{MapError, ProcessIdentity},
-};
 use crate::debug_info::gdb_jit::{self, Registered};
 use crate::debug_info::jitdump::{self, DebugLine, Header, HeaderParse};
 use crate::debug_info::perf_map::{self, Jitted};
+use crate::process_atlas::ProcessAccess;
+use crate::profiler::perf_types::{MapError, ProcessIdentity};
 
 const CODE_READ: u64 = 64 * 1024;
 
@@ -188,8 +186,8 @@ impl Jit {
 
     pub fn identify_if_needed(&mut self, pid: u32) {
         if matches!(self.identity, IdentityState::Unchecked) && pid != u32::MAX {
-            self.identity =
-                perf::jit::identify(pid).map_or(IdentityState::Unavailable, IdentityState::Known);
+            self.identity = crate::backend::jit_identify(pid)
+                .map_or(IdentityState::Unavailable, IdentityState::Known);
         }
     }
 
@@ -447,7 +445,9 @@ impl Jit {
     fn read_objects(&mut self, pid: u32, descriptors: &[u64]) -> Vec<JitCode> {
         let read = |address: u64, size: usize| {
             let mut bytes = vec![0; size];
-            let read = perf::read_memory(pid, address, &mut bytes).ok()?;
+            let read = ProcessAccess::from_pid(pid)
+                .read_memory(address, &mut bytes)
+                .ok()?;
             (read == size).then_some(bytes)
         };
         let mut headers = Vec::new();
@@ -608,7 +608,7 @@ impl Jit {
     fn read_jitdumps(&mut self, pid: u32, time: u64) -> bool {
         if self.jitdumps.is_empty() && !self.checked_fallback_jitdump && pid != u32::MAX {
             self.checked_fallback_jitdump = true;
-            for fallback in perf::jit::fallback_jitdump_paths(pid, self.identity.get()) {
+            for fallback in crate::backend::jit_fallback_jitdump_paths(pid, self.identity.get()) {
                 self.jitdumps.entry(fallback).or_default();
             }
         }
@@ -629,7 +629,7 @@ impl Jit {
                 continue;
             }
 
-            let bytes = match perf::jit::read_jitdump(
+            let bytes = match crate::backend::jit_read_jitdump(
                 pid,
                 self.identity.get(),
                 self.recorded_since,
@@ -722,7 +722,7 @@ impl Jit {
         mut codes: u64,
         allow_post_exit: bool,
     ) -> bool {
-        let (path, bytes) = match perf::jit::read_map_with_identity(
+        let (path, bytes) = match crate::backend::jit_read_map_with_identity(
             pid,
             allow_post_exit.then(|| self.identity.get()).flatten(),
             allow_post_exit.then_some(self.recorded_since).flatten(),
@@ -758,7 +758,8 @@ impl Jit {
             } else if length <= codes {
                 codes -= length;
                 let mut code = vec![0; usize::try_from(length).unwrap_or(0)];
-                perf::read_memory(pid, entry.start, &mut code)
+                ProcessAccess::from_pid(pid)
+                    .read_memory(entry.start, &mut code)
                     .ok()
                     .and_then(|read| code.get(..read.min(code.len())).map(Arc::from))
             } else {

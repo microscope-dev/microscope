@@ -23,8 +23,9 @@ use super::calls::Branch;
 use super::collector::FoundProbes;
 use super::interpreted::{self, Interpreted, Walked};
 use super::probes::{Event, SiteRecord, Stacks};
-use crate::backend::perf::{self, decode};
 use crate::capture::records::{AccountKind, GapReason, MarkerKind, Truncation};
+use crate::profiler::perf_decode as decode;
+use crate::profiler::perf_types as perf;
 use cuts::{Cut, End};
 use held::Batches;
 
@@ -166,7 +167,8 @@ fn match_exited_v8_builtin_copy(
     // each isolate's page-aligned builtin remap against a copy range already
     // proven on this `Image` (or its static `Builtins_*` span).
     let mapping_gone = live_mapping.as_ref().map_or(true, Option::is_none)
-        || perf::mapping_at(pid.get(), code.start).map_or(true, |mapping| mapping.is_none());
+        || crate::backend::process_mapping_at(pid.get(), code.start)
+            .map_or(true, |mapping| mapping.is_none());
     if !mapping_gone {
         return None;
     }
@@ -433,7 +435,7 @@ impl Processor {
             }
         }
 
-        for mapped in perf::mappings(pid.get()).unwrap_or_default() {
+        for mapped in crate::backend::process_mappings(pid.get()).unwrap_or_default() {
             self.mmap(&decode::Mmap {
                 pid,
                 start: mapped.start,
@@ -1059,37 +1061,7 @@ impl Processor {
 }
 
 fn began_by(pid: u32, time: i64) -> bool {
-    use nix::time::{ClockId, clock_gettime};
-
-    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-        return false;
-    };
-    let ticks = stat
-        .rfind(')')
-        .and_then(|end| stat.get(end + 1..))
-        .and_then(|rest| rest.split_whitespace().nth(19))
-        .and_then(|ticks| ticks.parse::<i128>().ok());
-    let per_second = nix::unistd::sysconf(nix::unistd::SysconfVar::CLK_TCK)
-        .ok()
-        .flatten()
-        .map(i128::from)
-        .filter(|ticks| *ticks > 0);
-    let nanoseconds = |clock| {
-        clock_gettime(clock)
-            .ok()
-            .map(|time| i128::from(time.tv_sec()) * 1_000_000_000 + i128::from(time.tv_nsec()))
-    };
-    let (Some(ticks), Some(per_second), Some(boot), Some(monotonic)) = (
-        ticks,
-        per_second,
-        nanoseconds(ClockId::CLOCK_BOOTTIME),
-        nanoseconds(ClockId::CLOCK_MONOTONIC),
-    ) else {
-        return false;
-    };
-
-    let began = ticks * 1_000_000_000 / per_second - (boot - monotonic);
-    began <= i128::from(time)
+    crate::backend::process_began_by(pid, time)
 }
 
 #[cfg(test)]
@@ -1111,7 +1083,7 @@ pub fn truncation_counts(capture: &Capture) -> Vec<(Truncation, u64)> {
         .collect()
 }
 
-pub use crate::backend::perf::sys::{process_cpu, thread_cpu};
+pub use crate::backend::{process_cpu, thread_cpu};
 
 #[cfg(debug_assertions)]
 const HOLD_LOADS: &str = "MICROSCOPE_TEST_HOLD_LOADS";

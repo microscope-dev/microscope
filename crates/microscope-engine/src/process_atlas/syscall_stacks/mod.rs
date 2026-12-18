@@ -4,12 +4,11 @@ use std::sync::Arc;
 
 use foldhash::HashMap;
 
-use super::super::perf::{self, decode};
-use crate::backend::bpf::sampler::{self, RawPyLayout};
 use crate::capture::builder::{CaptureBuilder, InterpretedPlace, LineInput};
 use crate::capture::records::{FrameKind, NONE, Truncation};
 use crate::debug_info::{DebugFileSearch, DebugInfo};
 use crate::model::Pid;
+use crate::process_atlas::sampler_wire::{self as sampler, RawPyLayout};
 use crate::process_atlas::{
     InterpretedWait, LiveStop, Sampled, hex, line_input, locate, positions, read_record,
     symbolize_lines,
@@ -18,6 +17,8 @@ use crate::runtime_model::{
     self, InterpretedStacks, InterpretedThread, RuntimeImage, RuntimeModel,
 };
 use crate::syscalls::{CallStack, InterpretedCall};
+use crate::target::perf_decode as decode;
+use crate::target::perf_types;
 use crate::unwind::sample::{
     FrameRules, SampledFrame, SampledState, StackEnd, unwind_memory, unwind_sample,
 };
@@ -212,7 +213,7 @@ struct Live(u32);
 impl MemoryReader for Live {
     fn read_u64(&mut self, address: VirtualAddress) -> Option<u64> {
         let mut word = [0; 8];
-        (perf::read_memory(self.0, address.get(), &mut word).ok()? == 8)
+        (crate::backend::read_process_memory(self.0, address.get(), &mut word).ok()? == 8)
             .then(|| u64::from_le_bytes(word))
     }
 }
@@ -245,7 +246,7 @@ impl Stacks {
         self.exited.remove(&mmap.pid);
         self.uncovered.remove(&mmap.pid);
         self.process_interpreters.remove(&mmap.pid);
-        if perf::jit::is_anonymous_code(mmap) {
+        if perf_types::is_anonymous_code(mmap) {
             self.anonymous.insert(mmap.pid);
         }
         let process = Arc::make_mut(self.processes.entry(mmap.pid).or_default());
@@ -253,7 +254,7 @@ impl Stacks {
         if let Some(mapped) = self.module(mmap) {
             Arc::make_mut(self.processes.entry(mmap.pid).or_default()).push(mapped);
         }
-        if perf::jit::is_anonymous_code(mmap) && self.carries_v8(mmap.pid) {
+        if perf_types::is_anonymous_code(mmap) && self.carries_v8(mmap.pid) {
             let id = ModuleId::new(self.next_module);
             self.next_module += 1;
             if let Some(generated) = self.generated(id, mmap.start..end) {
@@ -278,12 +279,12 @@ impl Stacks {
     }
 
     fn module(&mut self, mmap: &decode::Mmap<'_>) -> Option<Mapped> {
-        let (image, bias) = if perf::is_vdso(mmap) {
+        let (image, bias) = if perf_types::is_vdso(mmap) {
             let (image, link) = self.vdso()?;
             let start = VirtualAddress::new(mmap.start);
             (image, LoadBias::between(ImageAddress::new(link), start))
         } else {
-            let (file, bias) = perf::identify(mmap)?;
+            let (file, bias) = crate::backend::identify_mmap(mmap)?;
             (self.image(&file, mmap.inode.unwrap_or(0)), bias)
         };
 
@@ -318,8 +319,8 @@ impl Stacks {
         }
 
         let id = self.next_image_id();
-        let vdso = perf::own_vdso().and_then(|(data, link)| {
-            let path = std::path::Path::new(super::super::vdso::VDSO_NAME);
+        let vdso = crate::backend::own_vdso().and_then(|(data, link)| {
+            let path = std::path::Path::new("[vdso]");
             let info = crate::debug_info::load_module_bytes(path, &data, id, &self.search).ok()?;
             let image = Image {
                 info: Some(Arc::new(info)),
@@ -1098,7 +1099,7 @@ impl Stacks {
             return;
         }
 
-        let Ok(mappings) = perf::mappings(process.get()) else {
+        let Ok(mappings) = crate::backend::process_mappings(process.get()) else {
             return;
         };
         self.anonymous.remove(&process);
@@ -1128,9 +1129,9 @@ impl Stacks {
             }
         }
 
-        let anonymous: Vec<&perf::Mapped> = mappings
+        let anonymous: Vec<&perf_types::Mapped> = mappings
             .iter()
-            .filter(|mapping| perf::is_anonymous(mapping))
+            .filter(|mapping| perf_types::is_anonymous(mapping))
             .collect();
         self.runtime_code(process, &mut modules, &anonymous, &unplaced);
         let previous = self.processes.remove(&process).unwrap_or_default();
@@ -1149,8 +1150,8 @@ impl Stacks {
         &mut self,
         process: Pid,
         modules: &mut Vec<Mapped>,
-        anonymous: &[&perf::Mapped],
-        unplaced: &[&perf::Mapped],
+        anonymous: &[&perf_types::Mapped],
+        unplaced: &[&perf_types::Mapped],
     ) {
         let v8 = modules.iter().any(|mapped| {
             mapped
@@ -1172,7 +1173,7 @@ impl Stacks {
                     key: index,
                     image: &info.image,
                     loaded: mapped.loaded,
-                    stored: perf::stored_code(
+                    stored: crate::backend::stored_code(
                         process.get(),
                         info,
                         mapped.loaded,
@@ -1188,7 +1189,9 @@ impl Stacks {
             .map(|(mapping, anonymous)| {
                 let range = mapping.start..mapping.end;
                 let copy = (!mapping.writable)
-                    .then(|| perf::copy_of(process.get(), &range, &sources))
+                    .then(|| {
+                        crate::backend::copy_of_process_memory(process.get(), &range, &sources)
+                    })
                     .flatten()
                     .map(|proven| (proven.source, proven.image_start, proven.length));
                 (range, copy, anonymous)

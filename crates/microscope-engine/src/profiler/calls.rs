@@ -202,6 +202,9 @@ pub fn plan(program: &Path, symbol: &str, bias: Option<LoadBias>) -> Result<Call
 }
 
 fn stack_check(file: &object::File<'_>, table: &GoTable, entry: u64) -> Option<Instruction> {
+    if file.architecture() != object::Architecture::X86_64 {
+        return None;
+    }
     let (start, data) = file.sections().find_map(|section| {
         let start = section.address();
         let offset = usize::try_from(entry.checked_sub(start)?).ok()?;

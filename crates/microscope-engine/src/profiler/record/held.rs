@@ -6,7 +6,7 @@
 
 use std::collections::VecDeque;
 
-use crate::backend::perf::Blocks;
+use crate::profiler::perf_types::Blocks;
 
 const MOST_KEPT: usize = 64;
 

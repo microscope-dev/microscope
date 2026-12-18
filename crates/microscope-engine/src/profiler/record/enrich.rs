@@ -5,11 +5,11 @@ use foldhash::HashMap;
 use super::super::frame_pointers::call_sites;
 use super::super::interpreted::{self};
 use super::super::tasks::{Snapshot, WaitFrame};
-use crate::backend::perf::{self};
 use crate::capture::builder::LineInput;
 use crate::capture::records::{
     AccountKind, FrameKind, GapReason, MarkerKind, NONE, Zone, role_number,
 };
+use crate::profiler::perf_types as perf;
 
 use crate::debug_info::DebugInfo;
 use crate::model::{Pid, Tid};
@@ -109,7 +109,7 @@ impl Processor {
     pub fn program_v8_layout(
         &mut self,
         path: &std::path::Path,
-    ) -> Option<crate::backend::bpf::sampler::RawV8Layout> {
+    ) -> Option<crate::process_atlas::sampler_wire::RawV8Layout> {
         use std::os::unix::fs::MetadataExt;
         let inode = std::fs::metadata(path).ok()?.ino();
         let image = self.image(path.to_owned(), path, Some(inode), false);
@@ -119,7 +119,7 @@ impl Processor {
     pub fn program_go_layout(
         &mut self,
         path: &std::path::Path,
-    ) -> Option<crate::backend::bpf::sampler::RawGoLayout> {
+    ) -> Option<crate::process_atlas::sampler_wire::RawGoLayout> {
         use std::os::unix::fs::MetadataExt;
         let inode = std::fs::metadata(path).ok()?.ino();
         let image = self.image(path.to_owned(), path, Some(inode), false);

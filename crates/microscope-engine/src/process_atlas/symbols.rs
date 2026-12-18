@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 pub use microscope_debuginfo::symbolize_line::{OwnedLine, symbolize_lines};
 
-use crate::backend::bpf::sampler::{self, NO_OFFSET, PyStack, StackEnd};
 use crate::capture::builder::{InterpretedPlace, LineInput};
 use crate::debug_info::{DebugFileSearch, DebugInfo};
+use crate::process_atlas::sampler_wire::{self as sampler, NO_OFFSET, PyStack, StackEnd};
 use crate::runtime_model::{self, InterpretedFrame, RuntimeModel, SampledCode, SampledFrame};
 use crate::{ModuleImageId, VirtualAddress};
 

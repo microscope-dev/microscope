@@ -496,100 +496,7 @@ pub(super) fn open_each(
         .collect()
 }
 
-/// A non-empty, sorted, deduplicated list of Linux CPU indices within `CpuSet` capacity.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CpuList(Vec<u32>);
-
-impl CpuList {
-    #[must_use]
-    pub fn as_slice(&self) -> &[u32] {
-        &self.0
-    }
-
-    pub fn parse(text: &str) -> Result<Self, String> {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return Err("CPU list must not be empty (expected e.g. 0, 2, or 0-3)".to_owned());
-        }
-
-        let max_cpu = u32::try_from(nix::sched::CpuSet::count()).unwrap_or(u32::MAX);
-        let mut cpus = std::collections::BTreeSet::new();
-        for part in trimmed.split(',') {
-            let part = part.trim();
-            if part.is_empty() {
-                return Err(format!("empty entry in CPU list '{text}'"));
-            }
-
-            if let Some((first, last)) = part.split_once('-') {
-                let start = first
-                    .trim()
-                    .parse::<u32>()
-                    .map_err(|_| format!("invalid CPU '{part}' in '{text}'"))?;
-                let end = last
-                    .trim()
-                    .parse::<u32>()
-                    .map_err(|_| format!("invalid CPU '{part}' in '{text}'"))?;
-                if start > end {
-                    return Err(format!("reversed CPU range '{part}' in '{text}'"));
-                }
-                if end >= max_cpu {
-                    return Err(format!(
-                        "CPU {end} in '{part}' exceeds CpuSet capacity ({max_cpu})"
-                    ));
-                }
-                for cpu in start..=end {
-                    cpus.insert(cpu);
-                }
-            } else {
-                let cpu = part
-                    .parse::<u32>()
-                    .map_err(|_| format!("invalid CPU '{part}' in '{text}'"))?;
-                if cpu >= max_cpu {
-                    return Err(format!("CPU {cpu} exceeds CpuSet capacity ({max_cpu})"));
-                }
-                cpus.insert(cpu);
-            }
-        }
-
-        Ok(Self(cpus.into_iter().collect()))
-    }
-}
-
-impl std::str::FromStr for CpuList {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::parse(s)
-    }
-}
-
-impl std::fmt::Display for CpuList {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&format_cpu_slice(&self.0))
-    }
-}
-
-pub(super) fn format_cpu_slice(cpus: &[u32]) -> String {
-    let mut parts = Vec::new();
-    let mut i = 0;
-    while let Some(&start) = cpus.get(i) {
-        let mut end = start;
-        while cpus
-            .get(i + 1)
-            .is_some_and(|&next| end.checked_add(1) == Some(next))
-        {
-            i += 1;
-            end += 1;
-        }
-        if start == end {
-            parts.push(start.to_string());
-        } else {
-            parts.push(format!("{start}-{end}"));
-        }
-        i += 1;
-    }
-    parts.join(",")
-}
+pub(super) use crate::target::perf_types::{CpuList, format_cpu_slice};
 
 pub(super) fn validate_cpus(requested: &CpuList) -> Result<(), OpenError> {
     let online = online_cpus().map_err(OpenError::Cpus)?;
@@ -1054,9 +961,7 @@ pub fn own_vdso() -> Option<(Vec<u8>, u64)> {
     crate::process_atlas::maps::own_vdso()
 }
 
-pub fn is_vdso(mmap: &decode::Mmap<'_>) -> bool {
-    mmap.executable && mmap.path == super::super::vdso::VDSO_NAME.as_bytes()
-}
+pub(super) use crate::target::perf_types::Mapped;
 
 pub fn identify(mmap: &decode::Mmap<'_>) -> Option<(PathBuf, crate::LoadBias)> {
     use std::os::unix::ffi::OsStrExt;
@@ -1092,18 +997,6 @@ pub fn identify(mmap: &decode::Mmap<'_>) -> Option<(PathBuf, crate::LoadBias)> {
             executable: true,
         })
     })
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Mapped {
-    pub start: u64,
-    pub end: u64,
-    pub file_offset: u64,
-    pub inode: u64,
-    pub executable: bool,
-
-    pub writable: bool,
-    pub path: Vec<u8>,
 }
 
 pub(super) fn read_maps_bytes_in(proc_pid: &std::path::Path) -> std::io::Result<Vec<u8>> {
@@ -1185,10 +1078,6 @@ pub fn mappings_at(pid: u32, addresses: &[u64]) -> std::io::Result<Vec<Mapped>> 
     }
 
     Ok(found)
-}
-
-pub fn is_anonymous(mapping: &Mapped) -> bool {
-    mapping.inode == 0 && (mapping.path == b"//anon" || mapping.path.starts_with(b"[anon:"))
 }
 
 pub fn copy_of<K: Copy>(

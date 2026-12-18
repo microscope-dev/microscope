@@ -3,8 +3,8 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use crate::backend::perf;
 use crate::profiler::Cuts;
+use crate::profiler::perf_types as perf;
 
 pub(super) struct Mark {
     pub(super) time: u64,
@@ -156,10 +156,10 @@ mod tests {
 
     use proptest::prelude::*;
 
-    use crate::backend::perf;
     use crate::capture::{AccountKind, Capture};
     use crate::debug_info::DebugFileSearch;
     use crate::profiler::Cuts;
+    use crate::profiler::perf_types as perf;
     use crate::profiler::record::Processor;
 
     #[derive(Clone, Copy, PartialEq, Debug)]

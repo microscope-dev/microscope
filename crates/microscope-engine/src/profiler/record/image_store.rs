@@ -7,8 +7,9 @@ use super::super::collector::Found;
 use super::super::jit::{JitCode, Stale};
 use super::super::probes::{self};
 use super::held::{Batches, RecordAt};
-use crate::backend::perf::{self, decode};
 use crate::capture::records::{Mapping, MarkerKind};
+use crate::profiler::perf_decode as decode;
+use crate::profiler::perf_types as perf;
 
 use crate::debug_info::{DebugInfo, gdb_jit};
 use crate::model::Pid;
@@ -46,7 +47,7 @@ impl Processor {
             && mmap.executable
             && !mmap.path.is_empty()
             && !perf::is_vdso(mmap)
-            && !perf::jit::is_anonymous_code(mmap)
+            && !perf::is_anonymous_code(mmap)
         {
             let path = String::from_utf8_lossy(mmap.path);
             if let Some(name) = std::path::Path::new(path.as_ref())
@@ -64,7 +65,7 @@ impl Processor {
                 (image, LoadBias::between(ImageAddress::new(link), start))
             })
         } else {
-            perf::identify(mmap).map(|(file, bias)| {
+            crate::backend::identify_mmap(mmap).map(|(file, bias)| {
                 let path = PathBuf::from(String::from_utf8_lossy(mmap.path).into_owned());
                 let defer = self.reorder.loads == Loads::AfterProbes;
                 (self.image(path, &file, mmap.inode, defer), bias)
@@ -113,12 +114,9 @@ impl Processor {
         }
         state.jit.set_recorded_since(self.modules.recorded_since);
         state.jit.identify_if_needed(mmap.pid.get());
-        state.jit.mapped(
-            mmap.start,
-            end,
-            perf::jit::is_anonymous_code(mmap),
-            mmap.time,
-        );
+        state
+            .jit
+            .mapped(mmap.start, end, perf::is_anonymous_code(mmap), mmap.time);
 
         let Some((image, bias)) = image else {
             let carries_v8 = state
@@ -126,7 +124,7 @@ impl Processor {
                 .iter()
                 .any(|mapped| image_of(&self.modules.images, mapped.image).v8);
             let carries_jsc = state.is_jsc;
-            if perf::jit::is_anonymous_code(mmap) {
+            if perf::is_anonymous_code(mmap) {
                 if carries_v8 {
                     self.v8_code(mmap.pid, mmap.time, mmap.start..end, true);
                 } else if carries_jsc {
@@ -211,7 +209,7 @@ impl Processor {
         }
 
         self.modules.vdso_read = true;
-        let vdso = perf::own_vdso().map(|(data, link)| {
+        let vdso = crate::backend::own_vdso().map(|(data, link)| {
             (
                 self.add_image(std::path::Path::new("[vdso]"), Some(data)),
                 link,
@@ -290,7 +288,7 @@ impl Processor {
                 Some(Ok((decode::Record::Mmap(mmap), _)))
                     if !executed.contains(&mmap.pid) && !perf::is_vdso(&mmap) =>
                 {
-                    if let Some((file, bias)) = perf::identify(&mmap) {
+                    if let Some((file, bias)) = crate::backend::identify_mmap(&mmap) {
                         let path = PathBuf::from(String::from_utf8_lossy(mmap.path).into_owned());
                         let image = self.image(path, &file, mmap.inode, true);
                         self.found_probes_in(&mmap, image, bias);
@@ -632,7 +630,7 @@ impl Processor {
             return;
         }
 
-        let live_mapping = perf::mapping_at(pid.get(), code.start);
+        let live_mapping = crate::backend::process_mapping_at(pid.get(), code.start);
         let read_only = live_mapping.as_ref().is_ok_and(|mapping| {
             mapping
                 .as_ref()
@@ -650,8 +648,10 @@ impl Processor {
                             stored: image
                                 .copied
                                 .into_iter()
-                                .chain(perf::stored_code_of(
-                                    image.code_keepers.get_or_init(|| perf::code_keepers(info)),
+                                .chain(crate::backend::stored_code_of(
+                                    image
+                                        .code_keepers
+                                        .get_or_init(|| crate::backend::code_keepers(info)),
                                     pid.get(),
                                     mapped.loaded,
                                     mapped.start..mapped.end,
@@ -660,7 +660,7 @@ impl Processor {
                         },
                     )
                     .collect();
-                perf::copy_of(pid.get(), &code, &sources)
+                crate::backend::copy_of_process_memory(pid.get(), &code, &sources)
             })
             .flatten()
             .and_then(|proven| {
@@ -902,7 +902,7 @@ impl Processor {
             .modules
             .processes
             .keys()
-            .filter_map(|&pid| Some((pid, perf::mappings(pid.get()).ok()?)))
+            .filter_map(|&pid| Some((pid, crate::backend::process_mappings(pid.get()).ok()?)))
             .collect();
         record!("record: a ring lost records at {time}, mappings read at {read}");
         self.modules.lost_mappings.push_back((read, mappings));
@@ -940,7 +940,7 @@ impl Processor {
                         time: read,
                     };
 
-                    if !self.holds(&mmap) && perf::identify(&mmap).is_some() {
+                    if !self.holds(&mmap) && crate::backend::identify_mmap(&mmap).is_some() {
                         record!(
                             "record: mapped {} at {:#x} after a loss",
                             String::from_utf8_lossy(mmap.path),
@@ -1004,7 +1004,7 @@ impl Processor {
             return false;
         }
 
-        let Ok(mut mappings) = perf::mappings_at(pid.get(), &unseen) else {
+        let Ok(mut mappings) = crate::backend::process_mappings_at(pid.get(), &unseen) else {
             return false;
         };
         mappings.sort_by_key(|mapping| mapping.start);
@@ -1021,7 +1021,7 @@ impl Processor {
                 path: &mapping.path,
                 time,
             };
-            if perf::jit::is_anonymous_code(&mmap) {
+            if perf::is_anonymous_code(&mmap) {
                 self.mmap(&mmap);
                 mapped = true;
             }

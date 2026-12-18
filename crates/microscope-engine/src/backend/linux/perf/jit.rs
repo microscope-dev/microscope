@@ -16,14 +16,7 @@ use super::decode;
 /// Tolerance for `/proc/<pid>/stat` `CLK_TCK` (10 ms) start-time rounding.
 const BEGAN_SLACK: Duration = Duration::from_millis(100);
 
-/// Cached namespace identity and start time of a profiled process, used to keep
-/// reading `/tmp/perf-<pid>.map` and `jit-*.dump` cleanly after the target exits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProcessIdentity {
-    pub own_pid: u32,
-    pub began: SystemTime,
-    pub same_mnt_ns: bool,
-}
+pub use crate::target::perf_types::{MapError, ProcessIdentity};
 
 fn same_mount_namespace(pid: u32) -> bool {
     let Ok(mine) = std::fs::read_link("/proc/self/ns/mnt") else {
@@ -92,13 +85,7 @@ pub fn is_anonymous_code(mmap: &decode::Mmap<'_>) -> bool {
             || mmap.path.starts_with(b"memfd:"))
 }
 
-#[derive(Debug)]
-pub enum MapError {
-    Absent,
-
-    Stale,
-    Unreadable(std::io::Error),
-}
+/// Parses a `/tmp/perf-<pid>.map` file if it is newer than `started`.
 
 impl std::fmt::Display for MapError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

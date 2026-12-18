@@ -14,8 +14,9 @@ use super::super::probes::{self, Stacks};
 use super::cuts::Cut;
 use super::held::{Batches, RecordAt};
 use super::modules::{Mappings, ModuleIndex};
-use crate::backend::perf::{self, decode};
 use crate::capture::records::Truncation;
+use crate::profiler::perf_decode as decode;
+use crate::profiler::perf_types as perf;
 
 use crate::capture::CaptureBuilder;
 use crate::debug_info::{DebugFileSearch, DebugInfo};

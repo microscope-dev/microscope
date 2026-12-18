@@ -3,6 +3,7 @@ use rayon::prelude::*;
 use super::super::jit::JitCode;
 use super::super::tasks::Snapshot;
 use super::*;
+use crate::backend::perf;
 use crate::capture::records::{FrameKind, NONE};
 use crate::process_atlas::{mapped_executable_paths, uncover};
 use crate::{CodeRole, LoadBias, ModuleId};

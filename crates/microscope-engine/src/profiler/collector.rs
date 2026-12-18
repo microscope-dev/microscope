@@ -1,5 +1,5 @@
 //! Drains in-process instrumentation probe rings from a target process via
-//! `perf::read_memory` and maintains the liveness heartbeat that keeps probes enabled.
+//! [`ProcessAccess`] and maintains the liveness heartbeat that keeps probes enabled.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -9,9 +9,9 @@ use microscope_probes::abi;
 
 use super::probes::{self, Anchors, Decoder, Event, RingHeader, Table};
 use super::record::Processor;
-use crate::backend::perf;
 use crate::capture::records::AccountKind;
 use crate::model::{Pid, Tid};
+use crate::process_atlas::ProcessAccess;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum ProbeSelection {
@@ -99,7 +99,7 @@ struct Instance {
 }
 
 pub struct Collector {
-    pid: u32,
+    access: ProcessAccess,
     selection: ProbeSelection,
     timeout: u32,
     instances: Vec<Instance>,
@@ -135,7 +135,7 @@ impl Heartbeat {
         }
     }
 
-    fn keep_alive(&mut self, pid: u32, control: u64) {
+    fn keep_alive(&mut self, access: ProcessAccess, control: u64) {
         let mut controls = self
             .controls
             .lock()
@@ -162,7 +162,7 @@ impl Heartbeat {
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .clone();
                     for control in controls {
-                        let _ = perf::write_memory(pid, control + 24, &now);
+                        let _ = access.write_memory(control + 24, &now);
                     }
                 }
             });
@@ -183,16 +183,24 @@ impl Drop for Heartbeat {
 
 impl Collector {
     pub fn new(pid: u32, selection: ProbeSelection, timeout: std::time::Duration) -> Self {
+        Self::with_access(ProcessAccess::from_pid(pid), selection, timeout)
+    }
+
+    pub fn with_access(
+        access: ProcessAccess,
+        selection: ProbeSelection,
+        timeout: std::time::Duration,
+    ) -> Self {
         Self {
-            pid,
+            access,
             selection,
             timeout: u32::try_from(timeout.as_millis())
                 .unwrap_or(u32::MAX)
                 .max(1),
             instances: Vec::new(),
             finishing: false,
-            anchors: Anchors::new(perf::tsc_anchor()),
-            clock: if perf::tsc_is_the_clock() {
+            anchors: Anchors::new(crate::backend::tsc_anchor()),
+            clock: if crate::backend::tsc_is_the_clock() {
                 abi::CLOCK_TSC
             } else {
                 abi::CLOCK_MONOTONIC
@@ -204,12 +212,16 @@ impl Collector {
         }
     }
 
+    const fn pid(&self) -> u32 {
+        self.access.pid()
+    }
+
     pub fn drain(&mut self, processor: &mut Processor) {
         let FoundProbes {
             executed,
             skipped,
             found,
-        } = processor.found_probes(Pid::new(self.pid));
+        } = processor.found_probes(Pid::new(self.pid()));
         for skipped in &skipped {
             self.unread(processor, &skipped.path, &skipped.table, EXECUTED);
         }
@@ -227,7 +239,7 @@ impl Collector {
             return;
         }
 
-        self.anchors.push(perf::tsc_anchor());
+        self.anchors.push(crate::backend::tsc_anchor());
         let now = monotonic();
         let heartbeat = now.to_le_bytes();
 
@@ -246,7 +258,10 @@ impl Collector {
                 continue;
             }
             let _span = crate::span!("probes drain");
-            if perf::write_memory(self.pid, instance.control + 24, &heartbeat).is_err()
+            if self
+                .access
+                .write_memory(instance.control + 24, &heartbeat)
+                .is_err()
                 || !self.read_instance(processor, index)
             {
                 self.gone = true;
@@ -271,11 +286,13 @@ impl Collector {
         self.finishing = true;
         for instance in &self.instances {
             if instance.on {
-                let _ = perf::write_memory(self.pid, instance.control + 12, &0_u32.to_le_bytes());
+                let _ = self
+                    .access
+                    .write_memory(instance.control + 12, &0_u32.to_le_bytes());
             }
 
             for &state in &instance.states {
-                let _ = perf::write_memory(self.pid, state, &[0]);
+                let _ = self.access.write_memory(state, &[0]);
             }
         }
 
@@ -292,16 +309,17 @@ impl Collector {
 
         for (instance, known) in self.instances.iter().zip(known) {
             for &state in instance.states.iter().skip(known) {
-                let _ = perf::write_memory(self.pid, state, &[0]);
+                let _ = self.access.write_memory(state, &[0]);
             }
         }
     }
 
     fn executed(&mut self, processor: &mut Processor) {
         record!("probes: the process executed a program");
+        let pid = self.pid();
         for instance in std::mem::take(&mut self.instances) {
             if instance.read_at.is_none() {
-                let text = format!("{}: pid {} {EXECUTED}", instance.path, self.pid);
+                let text = format!("{}: pid {pid} {EXECUTED}", instance.path);
                 processor.probes_unread(&text);
             }
             for ring in instance.rings.values() {
@@ -362,7 +380,8 @@ impl Collector {
     }
 
     fn ended_unread(&mut self, processor: &mut Processor) {
-        let FoundProbes { skipped, found, .. } = processor.found_probes(Pid::new(self.pid));
+        let pid = self.pid();
+        let FoundProbes { skipped, found, .. } = processor.found_probes(Pid::new(pid));
         for skipped in &skipped {
             self.unread(processor, &skipped.path, &skipped.table, EXECUTED);
         }
@@ -370,18 +389,17 @@ impl Collector {
             self.unread(processor, &found.path, &found.table, EXITED);
         }
 
-        let exited = processor.exited_at(Pid::new(self.pid));
+        let exited = processor.exited_at(Pid::new(pid));
         for instance in std::mem::take(&mut self.instances) {
             let text = match (instance.read_at, exited) {
-                (None, _) => format!("{}: pid {} {EXITED}", instance.path, self.pid),
+                (None, _) => format!("{}: pid {pid} {EXITED}", instance.path),
                 (Some(read), Some(exited))
                     if exited.saturating_sub(read) >= abi::FRESH_NANOSECONDS =>
                 {
                     format!(
-                        "{}: pid {} exited {} ms after microscope last read its \
+                        "{}: pid {pid} exited {} ms after microscope last read its \
                          instrumentation, so what it wrote after that is unread",
                         instance.path,
-                        self.pid,
                         (exited - read) / 1_000_000
                     )
                 }
@@ -398,7 +416,7 @@ impl Collector {
                 .iter()
                 .any(|site| self.selection.selects(&site.name));
         if records && self.selection != ProbeSelection::Off {
-            processor.probes_unread(&format!("{path}: pid {} {why}", self.pid));
+            processor.probes_unread(&format!("{path}: pid {} {why}", self.pid()));
         }
     }
 
@@ -412,7 +430,7 @@ impl Collector {
     fn define(&mut self, processor: &mut Processor, index: usize) {
         let control = self.at(index).control;
         let mut block = [0; abi::CONTROL_SIZE];
-        let table = match perf::read_memory(self.pid, control, &mut block) {
+        let table = match self.access.read_memory(control, &mut block) {
             Ok(read) => probes::control(filled(&block, read)).map_or(0, |block| block.sites),
             Err(error) => {
                 self.gone |= gone(&error);
@@ -424,7 +442,7 @@ impl Collector {
         }
 
         let mut header = [0; abi::SITES_HEADER];
-        let count = match perf::read_memory(self.pid, table, &mut header) {
+        let count = match self.access.read_memory(table, &mut header) {
             Ok(read) => probes::runtime_sites(filled(&header, read)),
             Err(error) => {
                 self.gone |= gone(&error);
@@ -455,11 +473,11 @@ impl Collector {
             processor.probe_problem(&text);
         }
 
-        let pid = self.pid;
+        let access = self.access.clone();
         let vanished = std::cell::Cell::new(false);
         let text = |address: u64, length: u32| {
             let mut bytes = vec![0; length as usize];
-            match perf::read_memory(pid, address, &mut bytes) {
+            match access.read_memory(address, &mut bytes) {
                 Ok(read) => (read == bytes.len()).then_some(bytes),
                 Err(error) => {
                     vanished.set(vanished.get() || gone(&error));
@@ -475,7 +493,7 @@ impl Collector {
             instance_mut(&mut self.instances, index).defined += 1;
             let mut record = [0; abi::RUNTIME_SITE_SIZE];
             let address = probes::runtime_site_address(table, site);
-            let read = match perf::read_memory(pid, address, &mut record) {
+            let read = match access.read_memory(address, &mut record) {
                 Ok(read) => probes::runtime_site(table, site, filled(&record, read), text),
                 Err(error) if gone(&error) => {
                     self.gone = true;
@@ -513,7 +531,7 @@ impl Collector {
             && !self.finishing
             && !switched
                 .iter()
-                .all(|&state| perf::write_memory(pid, state, &[1]).is_ok())
+                .all(|&state| access.write_memory(state, &[1]).is_ok())
         {
             self.gone = true;
         }
@@ -537,8 +555,9 @@ impl Collector {
         for address in registry.1 {
             if let Ok(Some(header)) = self.header(address) {
                 if header.state == abi::RING_RETIRED && !armed {
-                    let _ =
-                        perf::write_memory(self.pid, address + 12, &abi::RING_FREE.to_le_bytes());
+                    let _ = self
+                        .access
+                        .write_memory(address + 12, &abi::RING_FREE.to_le_bytes());
                 }
 
                 rings.insert(
@@ -572,12 +591,15 @@ impl Collector {
         instance.rings = rings;
         let on = writes
             .iter()
-            .all(|(address, bytes)| perf::write_memory(self.pid, *address, bytes).is_ok())
+            .all(|(address, bytes)| self.access.write_memory(*address, bytes).is_ok())
             && instance
                 .states
                 .iter()
-                .all(|&state| perf::write_memory(self.pid, state, &[1]).is_ok())
-            && perf::write_memory(self.pid, control + 12, &enable.to_le_bytes()).is_ok();
+                .all(|&state| self.access.write_memory(state, &[1]).is_ok())
+            && self
+                .access
+                .write_memory(control + 12, &enable.to_le_bytes())
+                .is_ok();
         record!(
             "probes: switched on {} sites of module {} at {control:#x}: {on}",
             instance.states.len(),
@@ -585,7 +607,7 @@ impl Collector {
         );
         instance.on = on;
         if on {
-            self.heartbeat.keep_alive(self.pid, control);
+            self.heartbeat.keep_alive(self.access.clone(), control);
         } else {
             self.gone = true;
         }
@@ -594,14 +616,19 @@ impl Collector {
     fn registry(&mut self, control: u64) -> Option<(probes::Control, Vec<u64>)> {
         self.buffer
             .resize(abi::CONTROL_SIZE + abi::MOST_RINGS * 8, 0);
-        let read =
-            perf::read_memory(self.pid, control, self.buffer.get_mut(..abi::CONTROL_SIZE)?).ok()?;
+        let read = self
+            .access
+            .read_memory(control, self.buffer.get_mut(..abi::CONTROL_SIZE)?)
+            .ok()?;
         let block = probes::control(self.buffer.get(..read)?).ok()?;
         let length = block.rings as usize * 8;
         let slots = self
             .buffer
             .get_mut(abi::CONTROL_SIZE..abi::CONTROL_SIZE + length)?;
-        let read = perf::read_memory(self.pid, control + abi::CONTROL_SIZE as u64, slots).ok()?;
+        let read = self
+            .access
+            .read_memory(control + abi::CONTROL_SIZE as u64, slots)
+            .ok()?;
         let rings = slots
             .get(..read)?
             .as_chunks::<8>()
@@ -615,7 +642,7 @@ impl Collector {
 
     fn header(&self, address: u64) -> Result<Option<RingHeader>, Gone> {
         let mut bytes = [0; abi::RING_HEADER];
-        match perf::read_memory(self.pid, address, &mut bytes) {
+        match self.access.read_memory(address, &mut bytes) {
             Ok(read) => Ok(probes::ring_header(filled(&bytes, read)).ok()),
             Err(error) if gone(&error) => Err(Gone),
             Err(_) => Ok(None),
@@ -662,14 +689,14 @@ impl Collector {
 
         if block.exiting {
             record!("probes: the program is exiting; every ring is read");
-            let _ = perf::write_memory(self.pid, control + 48, &1_u32.to_le_bytes());
+            let _ = self.access.write_memory(control + 48, &1_u32.to_le_bytes());
         }
 
         true
     }
 
     fn read_ring(&mut self, processor: &mut Processor, index: usize, address: u64) {
-        let pid = self.pid;
+        let access = self.access.clone();
         let Ok(header) = self.header(address) else {
             self.gone = true;
             return;
@@ -723,7 +750,7 @@ impl Collector {
             let Some(into) = records.get_mut(copied..copied + length) else {
                 continue;
             };
-            match perf::read_memory(pid, base + slots.start as u64, into) {
+            match access.read_memory(base + slots.start as u64, into) {
                 Ok(read) if read == length => copied += length,
                 Err(error) if gone(&error) => {
                     self.buffer = records;
@@ -737,7 +764,8 @@ impl Collector {
         // Re-read `head` after copying to detect wraparound overwrites that raced
         // with `read_memory`, discarding any leading slots the writer may have clobbered.
         let mut head = [0; 8];
-        let moved = perf::read_memory(pid, address + 64, &mut head)
+        let moved = access
+            .read_memory(address + 64, &mut head)
             .map_or(header.head, |_| u64::from_le_bytes(head));
         let first = probes::first_whole(moved, header.size).max(span.start);
         let skipped = first.min(span.end) - span.start;
@@ -765,7 +793,7 @@ impl Collector {
 
         self.buffer = records;
         if header.state == abi::RING_RETIRED {
-            let _ = perf::write_memory(pid, address + 12, &abi::RING_FREE.to_le_bytes());
+            let _ = access.write_memory(address + 12, &abi::RING_FREE.to_le_bytes());
             if let Some(ring) = instance_mut(&mut self.instances, index)
                 .rings
                 .get_mut(&address)
@@ -815,7 +843,7 @@ impl Collector {
             let (_, thread) = *ring.thread.get_or_insert_with(|| {
                 (
                     header.thread,
-                    processor.probe_thread(Pid::new(self.pid), header.thread, time),
+                    processor.probe_thread(Pid::new(self.access.pid()), header.thread, time),
                 )
             });
             if std::mem::take(&mut ring.before) {
@@ -880,14 +908,11 @@ const EXITED: &str = "exited before microscope read its instrumentation";
 const EXECUTED: &str = "executed another program before microscope read its instrumentation";
 
 fn gone(error: &std::io::Error) -> bool {
-    error.raw_os_error() == Some(nix::errno::Errno::ESRCH as i32)
+    crate::backend::is_esrch(error)
 }
 
 fn monotonic() -> u64 {
-    nix::time::clock_gettime(nix::time::ClockId::CLOCK_MONOTONIC).map_or(0, |time| {
-        u64::try_from(time.tv_sec()).unwrap_or(0) * 1_000_000_000
-            + u64::try_from(time.tv_nsec()).unwrap_or(0)
-    })
+    crate::backend::monotonic_ns()
 }
 
 #[cfg(test)]
@@ -1000,6 +1025,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn found(pid: u32, program: &std::path::Path, processor: &mut Processor) -> Found {
         use object::{Object as _, ObjectSegment as _};
 
@@ -1032,7 +1058,7 @@ mod tests {
                 );
                 let control = bias.wrapping_load(crate::ImageAddress::new(table.control));
                 let mut block = [0; abi::CONTROL_SIZE];
-                if perf::read_memory(pid, control.get(), &mut block)
+                if crate::backend::read_process_memory(pid, control.get(), &mut block)
                     .is_ok_and(|read| probes::control(&block[..read]).is_ok())
                 {
                     break bias;
@@ -1052,6 +1078,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_site_defined_as_a_recording_ends_is_off_once_it_has() {
         use std::io::{BufRead as _, Write as _};
@@ -1078,7 +1105,7 @@ mod tests {
         };
         let state = |address: u64| {
             let mut byte = [0];
-            perf::read_memory(pid, address, &mut byte).expect("its state");
+            crate::backend::read_process_memory(pid, address, &mut byte).expect("its state");
             byte[0]
         };
 
@@ -1107,6 +1134,7 @@ mod tests {
         assert_eq!(states, (0, 0), "a site is left on");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn sites_that_switched_themselves_off_are_switched_on_again() {
         use std::io::{BufRead as _, Write as _};
@@ -1131,7 +1159,7 @@ mod tests {
             .expect("an address");
         let state = || {
             let mut byte = [0];
-            perf::read_memory(pid, site, &mut byte).expect("its state");
+            crate::backend::read_process_memory(pid, site, &mut byte).expect("its state");
             byte[0]
         };
 
@@ -1148,8 +1176,9 @@ mod tests {
         collector.adopt(&mut processor, &found);
         assert_eq!(state(), 1);
 
-        perf::write_memory(pid, control.get() + 12, &0_u32.to_le_bytes()).expect("disable");
-        perf::write_memory(pid, site, &[0]).expect("switch the site off");
+        crate::backend::write_process_memory(pid, control.get() + 12, &0_u32.to_le_bytes())
+            .expect("disable");
+        crate::backend::write_process_memory(pid, site, &[0]).expect("switch the site off");
         collector.drain(&mut processor);
         collector.drain(&mut processor);
         let on = state();
@@ -1165,6 +1194,7 @@ mod tests {
         assert_eq!(problems.len(), 1, "{problems:?}");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_site_defined_as_the_program_exits_is_read_with_its_records() {
         use std::io::{BufRead as _, Write as _};
@@ -1205,7 +1235,8 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             let mut word = [0; 4];
-            perf::read_memory(pid, control + 44, &mut word).expect("its control block");
+            crate::backend::read_process_memory(pid, control + 44, &mut word)
+                .expect("its control block");
             if word != [0; 4] {
                 break;
             }
@@ -1223,6 +1254,7 @@ mod tests {
         assert_eq!(builder.account(AccountKind::ProbeEvents as u32), 2);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_site_defined_between_the_reads_of_definitions_and_rings_is_read_with_its_records() {
         use std::io::{BufRead as _, Write as _};

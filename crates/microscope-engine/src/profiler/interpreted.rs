@@ -7,15 +7,15 @@ use std::sync::Arc;
 
 use foldhash::HashMap;
 
-use crate::backend::bpf::sampler::{self, Gil, V8End, V8Isolate};
-use crate::backend::perf::decode;
 use crate::capture::CaptureBuilder;
 use crate::capture::records::{NONE, Zone};
 use crate::debug_info::DebugInfo;
 use crate::model::{Pid, Tid};
+use crate::process_atlas::sampler_wire::{self as sampler, Gil, V8End, V8Isolate};
 pub(super) use crate::process_atlas::{
     LiveStop, PlacedFrame, Sampled, positions, read_record, read_record_with,
 };
+use crate::profiler::perf_decode as decode;
 use crate::runtime_model::thread_ids::ThreadIds;
 use crate::runtime_model::{self, RuntimeImage, RuntimeModel, SampledCodeFrame};
 use crate::{LoadBias, LoadedModule, VirtualAddress};
@@ -256,7 +256,7 @@ impl Interpreted {
             return;
         }
 
-        let Some((file, bias)) = crate::backend::perf::identify(mmap) else {
+        let Some((file, bias)) = crate::backend::identify_mmap(mmap) else {
             return;
         };
         let walked = match self.early_runtime_for(file, mmap.inode.unwrap_or(0)) {

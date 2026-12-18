@@ -9,6 +9,7 @@ mod frame_pointers;
 mod interpreted;
 mod jit;
 pub mod ladder;
+pub use crate::target::{perf_decode, perf_types};
 mod probes;
 mod record;
 
@@ -25,8 +26,8 @@ mod tasks;
 mod zones;
 
 pub use crate::analysis::{Metric, MetricScale, symbol_norm};
-pub use crate::backend::perf::{CpuList, PreciseLevel, SamplingPrecision};
 pub use crate::capture::records::GapReason;
+pub use crate::target::perf_types::{CpuList, PreciseLevel, SamplingPrecision};
 
 /// Shared `Capture::settings` keys for opportunistic PMU and `TopDown` counters,
 /// used by both the recorder (`session.rs`) and report renderers (`text` & `json`).
@@ -67,6 +68,7 @@ pub use session::{
     record_attached_many, record_attached_many_exact, record_watched,
 };
 pub use symbols::ModuleSymbols;
+pub use syscall_trace::capture::SyscallCapture;
 pub use syscall_trace::{BLOCKED_AT, Printer, SharedBpfEngine, SyscallLevel, SyscallOptions};
 pub use tasks::THREAD;
 pub use zones::{
@@ -82,7 +84,6 @@ pub use crate::analysis::{
 
 use std::path::PathBuf;
 
-use crate::backend::perf;
 use crate::capture::records::NONE;
 
 /// Clock rates (49, 999, 9999 Hz) are intentionally off-multiple to avoid
@@ -100,10 +101,16 @@ pub enum Preset {
 impl Preset {
     #[must_use]
     pub const fn rate(self) -> u32 {
-        match self {
-            Self::Production => 49,
-            Self::Development => 999,
-            Self::Maximum => 9999,
+        self.rate_for(crate::backend::HOST_OS)
+    }
+
+    #[must_use]
+    pub const fn rate_for(self, os: crate::TargetOs) -> u32 {
+        match (os, self) {
+            (crate::TargetOs::Macos, Self::Production) => 99,
+            (crate::TargetOs::Linux, Self::Production) => 49,
+            (_, Self::Development) => 999,
+            (_, Self::Maximum) => 9999,
         }
     }
 
@@ -413,11 +420,16 @@ impl Default for RecordOptions {
 
 #[derive(Debug, thiserror::Error)]
 pub enum RecordError {
+    #[cfg(target_os = "linux")]
     #[error(transparent)]
-    Launch(#[from] perf::LaunchError),
+    Launch(#[from] crate::backend::perf::LaunchError),
 
+    #[cfg(target_os = "linux")]
     #[error(transparent)]
-    Attach(#[from] perf::OpenError),
+    Attach(#[from] crate::backend::perf::OpenError),
+
+    #[error("{0}")]
+    Unsupported(String),
 
     #[error("starting the program failed: {0}")]
     Start(std::io::Error),

@@ -11,17 +11,10 @@ use crate::runtime_model::{self, RuntimeStop};
 
 static NO_POINTERS: BTreeMap<u32, u64> = BTreeMap::new();
 
-/// Lists sorted thread IDs currently present in `/proc/<pid>/task`.
+/// Lists sorted thread IDs currently present in the target process.
 #[must_use]
 pub fn process_threads(pid: u32) -> Vec<crate::ThreadId> {
-    let mut threads: Vec<crate::ThreadId> = std::fs::read_dir(format!("/proc/{pid}/task"))
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
-        .map(crate::ThreadId::new)
-        .collect();
-    threads.sort_unstable();
-    threads
+    super::ProcessAccess::from_pid(pid).threads()
 }
 
 /// Live-process [`RuntimeStop`] backed by `process_vm_readv` and optional cached TLS/thread-pointer state.
@@ -193,12 +186,13 @@ impl RuntimeStop for LiveProcessMemory<'_> {
     }
 
     fn read(&self, address: crate::VirtualAddress, bytes: &mut [u8]) -> bool {
-        crate::backend::perf::read_memory(self.pid, address.get(), bytes)
+        super::ProcessAccess::from_pid(self.pid)
+            .read_memory(address.get(), bytes)
             .is_ok_and(|read| read == bytes.len())
     }
 
     fn read_each(&self, reads: &mut [(crate::VirtualAddress, &mut [u8])]) -> Vec<bool> {
-        crate::backend::perf::read_memory_each(self.pid, reads)
+        super::ProcessAccess::from_pid(self.pid).read_memory_each(reads)
     }
 
     fn thread_pointer(&self, thread: crate::ThreadId) -> Option<u64> {

@@ -11,7 +11,7 @@ fn a_program_ending_before_its_first_task_snapshot_explains_the_empty_result() {
         command,
         &super::RecordOptions {
             snapshots: Some(Duration::from_secs(60)),
-            stopping: super::Stopping::Allowed,
+            stopping: super::super::Stopping::Allowed,
             ..super::RecordOptions::default()
         },
     )
@@ -423,4 +423,80 @@ fn attached_perf_source_applies_live_program_bias_for_function_breakpoints() {
         source,
         super::perf::Source::Breakpoint { address, .. } if address == calls.loaded().get()
     ));
+}
+
+#[test]
+fn macos_record_options_resolution_matches_platform_contract() {
+    use super::super::{
+        Preset, ProfileEvent, RecordOptions, SampleSource, Stopping, SyscallLevel, Walk,
+    };
+    use crate::target::capability::PlatformCapabilities;
+
+    let macos = PlatformCapabilities::for_os(crate::TargetOs::Macos);
+
+    // 1. Default record on macOS: cycles falls back to clock, syscalls default off, walk unable.
+    let mut default_opts = RecordOptions {
+        source: SampleSource::Event {
+            event: ProfileEvent::Cycles,
+            period: None,
+            rate: 999,
+        },
+        fallback_to_clock: true,
+        ..RecordOptions::preset(Preset::Development)
+    };
+    default_opts.syscalls.level = SyscallLevel::of_for(Preset::Development, &macos);
+    let notes = default_opts
+        .resolve_for(&macos)
+        .expect("default macOS options resolve cleanly");
+    assert_eq!(default_opts.source, SampleSource::Clock { rate: 999 });
+    assert_eq!(default_opts.syscalls.level, SyscallLevel::Off);
+    assert!(matches!(default_opts.walk, Walk::Unable(_)));
+    assert!(
+        notes
+            .iter()
+            .any(|n| matches!(n, super::RecordNote::CyclesFallback { .. }))
+    );
+
+    // 2. Explicit --syscalls counts fails with exact Section 2 wording.
+    let mut counts_opts = RecordOptions::preset(Preset::Development);
+    counts_opts.syscalls.level = SyscallLevel::Counts;
+    counts_opts.syscalls.asked = true;
+    let err = counts_opts
+        .resolve_for(&macos)
+        .expect_err("explicit counts rejected on macOS")
+        .to_string();
+    assert!(
+        err.contains(
+            "--syscalls counts is not supported on macOS: low-overhead syscall counting requires Linux eBPF; use --syscalls calls (or --syscall-filter) instead"
+        ),
+        "unexpected error: {err}"
+    );
+
+    // 3. Explicit --syscalls calls + --snapshots works without --allow-stopping.
+    let mut calls_opts = RecordOptions::preset(Preset::Development);
+    calls_opts.syscalls.level = SyscallLevel::Calls;
+    calls_opts.syscalls.asked = true;
+    calls_opts.snapshots = Some(std::time::Duration::from_millis(50));
+    calls_opts.stopping = Stopping::Never;
+    let notes = calls_opts
+        .resolve_for(&macos)
+        .expect("calls + snapshots allowed on macOS without --allow-stopping");
+    assert_eq!(
+        calls_opts.syscalls.engine,
+        super::super::syscall_trace::SyscallEngine::Breakpoints
+    );
+    assert!(notes.contains(&super::RecordNote::SyscallsBreakpoints));
+
+    // 4. --preset prod allows 99 Hz sampling, rejects explicit --syscalls.
+    assert_eq!(Preset::Production.rate_for(crate::TargetOs::Macos), 99);
+    let mut prod_opts = RecordOptions::preset(Preset::Production);
+    prod_opts.syscalls.level = SyscallLevel::Off;
+    prod_opts
+        .resolve_for(&macos)
+        .expect("prod preset without syscalls succeeds on macOS");
+
+    let mut prod_syscalls = RecordOptions::preset(Preset::Production);
+    prod_syscalls.syscalls.level = SyscallLevel::Calls;
+    prod_syscalls.syscalls.asked = true;
+    assert!(prod_syscalls.resolve_for(&macos).is_err());
 }

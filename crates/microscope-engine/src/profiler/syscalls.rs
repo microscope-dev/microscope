@@ -67,9 +67,9 @@ impl Profile {
 
 #[cfg(test)]
 mod tests {
+    use super::super::syscall_trace::capture::SyscallCapture;
     use super::*;
     use crate::capture::records::NONE;
-    use crate::syscall_engines::capture::SyscallCapture;
     use crate::syscalls::stats::Folded;
     use crate::syscalls::{
         Abi, Capture, CaptureState, Device, Errno, EventFlags, Loss, Outcome, Pid, ProcessEnd,
