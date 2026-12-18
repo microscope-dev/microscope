@@ -524,7 +524,7 @@ fn run_attached(
         }
     };
     let events_cfg = build_event_options(source, &options, stack_bytes, &mut processor);
-    let held = options.kernel_stacks || options.walk.tried();
+    let held = should_hold_attached_events_for(crate::backend::HOST_OS, &options);
 
     let mut attached = match mode {
         AttachMode::Single => AttachedSource::Single(perf::attach(
@@ -1293,6 +1293,19 @@ pub(super) fn which(program: &Path) -> Option<PathBuf> {
             .map(|directory| directory.join(program))
             .find(|candidate| candidate.is_file())
     })
+}
+
+/// Whether attached sampling should start paused until `walker.refresh`
+/// finishes loading initial mappings and unwind tables.
+///
+/// Only Linux eBPF kernel-side unwinding / kernel stacks need perf held; on
+/// macOS the sampler starts immediately so short-lived processes buffer
+/// startup samples while debug info loads.
+pub(super) const fn should_hold_attached_events_for(
+    os: crate::TargetOs,
+    options: &RecordOptions,
+) -> bool {
+    matches!(os, crate::TargetOs::Linux) && (options.kernel_stacks || options.walk.tried())
 }
 
 #[cfg(test)]

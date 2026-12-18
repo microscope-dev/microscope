@@ -633,7 +633,7 @@ async fn source(
         );
     };
 
-    let path = PathBuf::from(format!("/{path}"));
+    let path = resolve_source_path(&path, &app.root);
     let real = tokio::fs::canonicalize(&path).await;
     // A viewer gets one answer for every path outside the root, so it cannot
     // probe which files exist there. A missing path is only checked by its
@@ -673,6 +673,21 @@ async fn source(
             &format!("cannot read {}: {error}", path.display()),
         ),
     }
+}
+
+/// Resolves a `/api/source/{*path}` request against the local filesystem.
+///
+/// Captures recorded on Linux may embed `/proc/self/cwd/...` paths; on OSes
+/// without `/proc/self/cwd`, resolve those relative to `root` (`microscope web`'s
+/// working directory) so cross-OS capture inspection works seamlessly.
+fn resolve_source_path(requested: &str, root: &Path) -> PathBuf {
+    let path = PathBuf::from(format!("/{requested}"));
+    if !cfg!(target_os = "linux")
+        && let Ok(rel) = path.strip_prefix("/proc/self/cwd")
+    {
+        return root.join(rel);
+    }
+    path
 }
 
 /// Reads a regular file, or `None` when it holds more than `MAX_SOURCE`
@@ -799,5 +814,20 @@ mod tests {
         );
         assert_eq!(take_token("frame=0"), (None, "frame=0".to_owned()));
         assert_eq!(take_token(""), (None, String::new()));
+    }
+
+    #[test]
+    fn proc_self_cwd_paths_resolve_relative_to_root_off_linux() {
+        let root = Path::new("/tmp/project");
+        let resolved = resolve_source_path("proc/self/cwd/src/shop.rs", root);
+        if cfg!(target_os = "linux") {
+            assert_eq!(resolved, Path::new("/proc/self/cwd/src/shop.rs"));
+        } else {
+            assert_eq!(resolved, Path::new("/tmp/project/src/shop.rs"));
+        }
+        assert_eq!(
+            resolve_source_path("etc/hosts", root),
+            Path::new("/etc/hosts")
+        );
     }
 }

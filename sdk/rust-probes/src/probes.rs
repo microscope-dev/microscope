@@ -593,18 +593,23 @@ struct Timespec {
     nanoseconds: i64,
 }
 
+#[cfg(target_os = "macos")]
+type ClockId = u32;
+#[cfg(not(target_os = "macos"))]
+type ClockId = i32;
+
 // SAFETY: each declaration matches its C function's. `clock_gettime`
 // writes only through its pointer, which a `&mut` makes valid, and the
 // handlers are functions, which live for the program.
 unsafe extern "C" {
-    safe fn clock_gettime(clock: i32, time: &mut Timespec) -> i32;
+    safe fn clock_gettime(clock: ClockId, time: &mut Timespec) -> i32;
     #[cfg(not(target_os = "macos"))]
     safe fn gettid() -> i32;
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", not(miri)))]
     safe fn getpid() -> i32;
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", not(miri)))]
     safe fn pthread_main_np() -> i32;
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", not(miri)))]
     fn pthread_threadid_np(thread: *mut core::ffi::c_void, thread_id: *mut u64) -> i32;
     #[cfg(not(miri))]
     safe fn getppid() -> i32;
@@ -623,7 +628,7 @@ fn current_tid() -> u32 {
     gettid().cast_unsigned()
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(miri)))]
 fn current_tid() -> u32 {
     if pthread_main_np() != 0 {
         return getpid().cast_unsigned();
@@ -640,6 +645,15 @@ fn current_tid() -> u32 {
     {
         (tid as u32) | 0x8000_0000
     }
+}
+
+#[cfg(all(target_os = "macos", miri))]
+fn current_tid() -> u32 {
+    static NEXT_TID: AtomicU32 = AtomicU32::new(1);
+    std::thread_local! {
+        static TID: u32 = NEXT_TID.fetch_add(1, Ordering::Relaxed);
+    }
+    TID.with(|tid| *tid)
 }
 
 #[cfg(miri)]
@@ -663,9 +677,9 @@ fn pthread_atfork(
 
 fn monotonic() -> u64 {
     #[cfg(target_os = "macos")]
-    const CLOCK_MONOTONIC: i32 = 6;
+    const CLOCK_MONOTONIC: ClockId = 6;
     #[cfg(not(target_os = "macos"))]
-    const CLOCK_MONOTONIC: i32 = 1;
+    const CLOCK_MONOTONIC: ClockId = 1;
     let mut time = Timespec {
         seconds: 0,
         nanoseconds: 0,

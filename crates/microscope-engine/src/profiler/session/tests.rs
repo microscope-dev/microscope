@@ -508,3 +508,30 @@ fn macos_record_options_resolution_matches_platform_contract() {
     prod_syscalls.syscalls.asked = true;
     assert!(prod_syscalls.resolve_for(&macos).is_err());
 }
+
+#[test]
+fn attached_events_are_only_held_on_linux() {
+    use super::super::{Preset, RecordOptions, Walk};
+
+    let prod = RecordOptions::preset(Preset::Production);
+    assert!(super::should_hold_attached_events_for(
+        crate::TargetOs::Linux,
+        &prod
+    ));
+    assert!(!super::should_hold_attached_events_for(
+        crate::TargetOs::Macos,
+        &prod
+    ));
+
+    let mut plain = RecordOptions::default();
+    plain.kernel_stacks = false;
+    plain.walk = Walk::Never;
+    assert!(!super::should_hold_attached_events_for(
+        crate::TargetOs::Linux,
+        &plain
+    ));
+    assert!(!super::should_hold_attached_events_for(
+        crate::TargetOs::Macos,
+        &plain
+    ));
+}
