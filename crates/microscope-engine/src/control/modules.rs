@@ -223,7 +223,9 @@ pub fn refresh_modules<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<Modu
     main.loaded = main_loaded;
     locate_tls_modules(ctrl, &link_maps);
     let file_code: Vec<Range<u64>> = mappings.file_code.values().flatten().cloned().collect();
-    super::code_copies::observe_code_copies(ctrl, tid, &anonymous_code, &file_code);
+    if super::code_copies::observe_code_copies(ctrl, tid, &anonymous_code, &file_code) {
+        changed = true;
+    }
     Ok(ModuleRefresh {
         changed,
         lost_locations,

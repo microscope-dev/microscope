@@ -55,9 +55,9 @@ pub(super) fn observe_code_copies<P: LiveTraceOps>(
     pid: Pid,
     anonymous: &[AnonymousCode],
     file_code: &[Range<u64>],
-) {
+) -> bool {
     let Some(inferior) = ctrl.session.inferior() else {
-        return;
+        return false;
     };
     let stored = stored_code_in(&ctrl.target_view(), &ctrl.process_view(inferior), pid);
     let breakpoints = inferior.traps.breakpoints.clone();
@@ -79,12 +79,14 @@ pub(super) fn observe_code_copies<P: LiveTraceOps>(
             |traps| restore_copied_traps_with(ptrace, pid, traps),
         )
     };
+    let changed = !added.is_empty() || !removed.is_empty();
     for module in removed {
         super::modules::unregister_module(ctrl, module);
     }
     for module in added {
         add_module(ctrl, module);
     }
+    changed
 }
 pub(super) fn rewind_copied_trap<P: LiveTraceOps>(ctrl: &Controller<P>, pid: Pid) -> bool {
     let rewind = || {
