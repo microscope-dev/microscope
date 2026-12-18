@@ -1099,14 +1099,13 @@ fn run(
             return proc_syscalls::sample_running(&pids, interval, trace, stop, sink);
         }
         (Traced::Held(pid), RunEngine::Breakpoints) => {
-            breakpoints::trace_held(pid, trace, stop, sink).map_err(|error| error.to_string())
+            breakpoints::trace_held(pid, trace, stop, sink).map_err(ToString::to_string)
         }
         (Traced::Running(pid), RunEngine::Breakpoints) => {
-            breakpoints::trace_running(pid, trace, stop, sink).map_err(|error| error.to_string())
+            breakpoints::trace_running(pid, trace, stop, sink).map_err(ToString::to_string)
         }
         (Traced::RunningMany { pids, .. }, RunEngine::Breakpoints) => {
-            breakpoints::trace_running_many(&pids, trace, stop, sink)
-                .map_err(|error| error.to_string())
+            breakpoints::trace_running_many(&pids, trace, stop, sink).map_err(ToString::to_string)
         }
     };
 

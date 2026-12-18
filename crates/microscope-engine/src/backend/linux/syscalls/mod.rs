@@ -22,8 +22,8 @@ pub mod breakpoints {
         _options: &TraceOptions,
         _stop: &AtomicBool,
         _sink: &mut impl Sink,
-    ) -> Result<Finished, String> {
-        Err("breakpoint syscall tracing is only supported on macOS".to_owned())
+    ) -> Result<Finished, &'static str> {
+        Err("breakpoint syscall tracing is only supported on macOS")
     }
 
     pub fn trace_running(
@@ -31,8 +31,8 @@ pub mod breakpoints {
         _options: &TraceOptions,
         _stop: &AtomicBool,
         _sink: &mut impl Sink,
-    ) -> Result<Finished, String> {
-        Err("breakpoint syscall tracing is only supported on macOS".to_owned())
+    ) -> Result<Finished, &'static str> {
+        Err("breakpoint syscall tracing is only supported on macOS")
     }
 
     pub fn trace_running_many(
@@ -40,7 +40,7 @@ pub mod breakpoints {
         _options: &TraceOptions,
         _stop: &AtomicBool,
         _sink: &mut impl Sink,
-    ) -> Result<Finished, String> {
-        Err("breakpoint syscall tracing is only supported on macOS".to_owned())
+    ) -> Result<Finished, &'static str> {
+        Err("breakpoint syscall tracing is only supported on macOS")
     }
 }

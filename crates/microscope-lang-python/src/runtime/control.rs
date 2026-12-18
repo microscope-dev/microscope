@@ -335,7 +335,10 @@ impl PythonRuntime {
 
 impl RuntimeAgent for PythonRuntime {
     fn library(&self) -> Vec<u8> {
-        hook::library_for(self.target)
+        match self.target.os {
+            microscope_core::TargetOs::Macos => super::hook_macho::library(),
+            microscope_core::TargetOs::Linux => hook::library(),
+        }
     }
 
     fn control_symbol(&self) -> &'static str {
