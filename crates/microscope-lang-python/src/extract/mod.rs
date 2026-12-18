@@ -872,7 +872,10 @@ mod tests {
     fn each_interpreter_in_the_matrix_agrees_with_its_headers() {
         let root = std::env::var_os("MICROSCOPE_CPYTHON")
             .expect("MICROSCOPE_CPYTHON names the interpreters; run tests in the dev shell");
-        for generated in layouts::GENERATED {
+        for generated in layouts::GENERATED
+            .iter()
+            .filter(|generated| matches_platform(generated.name, false))
+        {
             let module =
                 conformance::runtime_module(&std::path::Path::new(&root).join(generated.name));
             let bytes = std::fs::read(module).expect("read the module");

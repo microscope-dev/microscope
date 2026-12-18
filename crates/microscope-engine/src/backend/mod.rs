@@ -867,6 +867,22 @@ pub fn process_path(pid: u32) -> Option<PathBuf> {
     }
 }
 
+/// Returns an openable path to `pid`'s main executable image.
+///
+/// On Linux this stays `/proc/{pid}/exe` rather than resolving the symlink so
+/// deleted binaries and binaries in another mount namespace remain openable.
+#[must_use]
+pub fn process_executable_path(pid: u32) -> PathBuf {
+    #[cfg(target_os = "linux")]
+    {
+        PathBuf::from(format!("/proc/{pid}/exe"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::process_path(pid).unwrap_or_else(|| PathBuf::from(format!("pid-{pid}")))
+    }
+}
+
 pub fn process_cpu() -> Duration {
     #[cfg(target_os = "linux")]
     {

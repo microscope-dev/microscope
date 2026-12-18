@@ -1200,8 +1200,7 @@ fn attached_perf_source(
     pid: u32,
     options: &RecordOptions,
 ) -> Result<(PathBuf, perf::Source, Option<Calls>), RecordError> {
-    let program = crate::backend::process_path(pid)
-        .unwrap_or_else(|| PathBuf::from(format!("/proc/{pid}/exe")));
+    let program = crate::backend::process_executable_path(pid);
     let bias = perf::program_bias(pid);
     let (source, breakpoint) =
         perf_source(&program, &options.source, bias, options.function_period)?;

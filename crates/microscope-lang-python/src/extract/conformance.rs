@@ -528,7 +528,10 @@ fn each_asyncio_build_agrees_with_its_debug_section() {
         .expect("MICROSCOPE_CPYTHON names the interpreters; run tests in the dev shell");
     let mut checked = Vec::new();
 
-    for generated in layouts::GENERATED {
+    for generated in layouts::GENERATED
+        .iter()
+        .filter(|generated| super::matches_platform(generated.name, false))
+    {
         let layout = generated.layout();
         if layout.field(Field::TaskNode).is_none() {
             continue;
