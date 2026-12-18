@@ -1,4 +1,4 @@
-//! ABI-based return-value capture at function exit (`GoRegisters` and `SystemV` `x86_64`).
+//! ABI-based return-value capture at function exit (`GoRegisters`, `SystemV` `x86_64`, and `AAPCS64` `AArch64`).
 
 use std::sync::Arc;
 
@@ -6,8 +6,9 @@ use crate::debug_info::{Located, ReturnedValue, VariableRuntime};
 use crate::model::ValueStorage;
 use microscope_core::inspection::InspectionBudget;
 use microscope_core::{
-    BaseTypeEncoding, ImageAddress, RecordMemberLayout, Result, SourceLanguage, TypeId, TypeKind,
-    TypeNode, VariableKind, VariableMalformedKind, VariableValueSource, VirtualAddress,
+    Architecture, BaseTypeEncoding, ImageAddress, RecordMemberLayout, Result, SourceLanguage,
+    TypeId, TypeKind, TypeNode, VariableKind, VariableMalformedKind, VariableValueSource,
+    VirtualAddress,
 };
 
 use super::DwarfVariableInfo;
@@ -18,18 +19,29 @@ use super::types::TypeResolution;
 use crate::image::variables::Object;
 use crate::unwind::DwarfRegister;
 
-const INTEGER: [DwarfRegister; 9] = DwarfRegister::each([0, 3, 2, 5, 4, 8, 9, 10, 11]);
+const GO_X86_64_INTEGER: [DwarfRegister; 9] = DwarfRegister::each([0, 3, 2, 5, 4, 8, 9, 10, 11]);
 
-const FLOATING: [DwarfRegister; 15] =
+const GO_X86_64_FLOATING: [DwarfRegister; 15] =
     DwarfRegister::each([17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]);
 
-const STACK_POINTER: DwarfRegister = crate::unwind::STACK_POINTER;
+const GO_AARCH64_INTEGER: [DwarfRegister; 16] =
+    DwarfRegister::each([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+
+const GO_AARCH64_FLOATING: [DwarfRegister; 16] = DwarfRegister::each([
+    64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79,
+]);
 
 const WORD: u64 = 8;
 
 const SYSTEM_V_INTEGER: [DwarfRegister; 2] = DwarfRegister::each([0, 1]);
 
 const SYSTEM_V_FLOATING: [DwarfRegister; 2] = DwarfRegister::each([17, 18]);
+
+const AAPCS64_INTEGER: [DwarfRegister; 8] = DwarfRegister::each([0, 1, 2, 3, 4, 5, 6, 7]);
+
+const AAPCS64_INDIRECT: DwarfRegister = DwarfRegister::new(8);
+
+const AAPCS64_FLOATING: [DwarfRegister; 4] = DwarfRegister::each([64, 65, 66, 67]);
 
 const ST0: DwarfRegister = DwarfRegister::new(33);
 
@@ -63,11 +75,29 @@ enum Unassigned {
     Malformed(Arc<str>),
 }
 
-#[derive(Default)]
 struct Assignment {
+    integer_regs: &'static [DwarfRegister],
+    float_regs: &'static [DwarfRegister],
     integers: usize,
     floats: usize,
     stack: u64,
+}
+
+impl Assignment {
+    const fn for_architecture(arch: Architecture) -> Self {
+        let (integer_regs, float_regs): (&'static [DwarfRegister], &'static [DwarfRegister]) =
+            match arch {
+                Architecture::X86_64 => (&GO_X86_64_INTEGER, &GO_X86_64_FLOATING),
+                Architecture::Aarch64 => (&GO_AARCH64_INTEGER, &GO_AARCH64_FLOATING),
+            };
+        Self {
+            integer_regs,
+            float_regs,
+            integers: 0,
+            floats: 0,
+            stack: 0,
+        }
+    }
 }
 
 impl DwarfVariableInfo {
@@ -84,7 +114,10 @@ impl DwarfVariableInfo {
         match catalog.returns() {
             Some(ReturnConvention::GoRegisters) => {}
             Some(ReturnConvention::SystemV(returned)) => {
-                return self.system_v_returned(&returned, runtime, budget);
+                return self.native_abi_returned(&returned, false, runtime, budget);
+            }
+            Some(ReturnConvention::Aapcs64(returned)) => {
+                return self.native_abi_returned(&returned, true, runtime, budget);
             }
             None => return Ok(None),
         }
@@ -99,7 +132,7 @@ impl DwarfVariableInfo {
 
         // Go's register ABI places stack-spilled results immediately after
         // stack-spilled arguments, aligned to a word boundary.
-        let mut arguments = Assignment::default();
+        let mut arguments = Assignment::for_architecture(self.target.architecture);
 
         for parameter in own(VariableKind::Parameter) {
             let assigned = type_of(parameter)
@@ -112,7 +145,7 @@ impl DwarfVariableInfo {
 
         let mut assignment = Assignment {
             stack: arguments.stack.next_multiple_of(WORD),
-            ..Assignment::default()
+            ..Assignment::for_architecture(self.target.architecture)
         };
 
         let mut returned = Vec::with_capacity(results.len());
@@ -186,11 +219,11 @@ impl DwarfVariableInfo {
             let bytes = match part.source {
                 Source::Register(register) => runtime.register(register)?.bytes,
                 Source::Stack(offset) => {
-                    let base = match stack_pointer {
-                        Some(base) => base,
-                        None => {
-                            *stack_pointer.insert(word(&runtime.register(STACK_POINTER)?.bytes))
-                        }
+                    let base = if let Some(base) = stack_pointer {
+                        base
+                    } else {
+                        let sp = crate::unwind::stack_pointer(self.target.architecture);
+                        *stack_pointer.insert(word(&runtime.register(sp)?.bytes))
                     };
 
                     let address = VirtualAddress::new(base.wrapping_add(offset));
@@ -311,9 +344,10 @@ struct Leaf {
 }
 
 impl DwarfVariableInfo {
-    fn system_v_returned(
+    fn native_abi_returned(
         &self,
         returned: &SystemV,
+        aapcs64: bool,
         runtime: &mut dyn VariableRuntime,
         budget: &mut InspectionBudget,
     ) -> Result<Option<Vec<ReturnedValue>>> {
@@ -342,6 +376,8 @@ impl DwarfVariableInfo {
 
         let parts = if returned.rewritten {
             Err(Unassigned::Unspecified)
+        } else if aapcs64 {
+            self.aapcs64_parts(ty, returned.language)
         } else {
             self.system_v_parts(ty, returned.language)
         };
@@ -365,6 +401,232 @@ impl DwarfVariableInfo {
         }]))
     }
 
+    fn aapcs64_parts(
+        &self,
+        ty: TypeId,
+        language: SourceLanguage,
+    ) -> std::result::Result<Vec<Part>, Unassigned> {
+        let size = self.size(ty)?;
+        let (id, info) = self.underlying_type(ty)?;
+        let indirect = vec![Part {
+            offset: 0,
+            size,
+            source: Source::Indirect(AAPCS64_INDIRECT),
+        }];
+        let aggregate = match &info.kind {
+            TypeKind::Base(_)
+            | TypeKind::Enumeration { .. }
+            | TypeKind::Pointer { .. }
+            | TypeKind::Reference { .. }
+            | TypeKind::Function => false,
+            TypeKind::Record { .. } | TypeKind::Variant { .. }
+                if language == SourceLanguage::Rust =>
+            {
+                return self.rust_pair_parts(ty, &AAPCS64_INTEGER[..2], &AAPCS64_FLOATING[..2]);
+            }
+            TypeKind::Record { .. } | TypeKind::Union { .. } => match language {
+                SourceLanguage::C | SourceLanguage::Nim => true,
+                SourceLanguage::Cpp => match self.type_facts().passed_by_value(id) {
+                    Some(true) => true,
+                    Some(false) => return Ok(indirect),
+                    None if size > 2 * EIGHTBYTE => return Ok(indirect),
+                    None => return Err(Unassigned::Unspecified),
+                },
+                _ => return Err(Unassigned::Unspecified),
+            },
+            _ => return Err(Unassigned::Unsupported),
+        };
+
+        if !aggregate {
+            if let TypeKind::Base(base) = &info.kind {
+                match base.encoding {
+                    BaseTypeEncoding::Floating if size <= 2 * EIGHTBYTE => {
+                        return Ok(vec![Part {
+                            offset: 0,
+                            size,
+                            source: Source::Register(AAPCS64_FLOATING[0]),
+                        }]);
+                    }
+                    BaseTypeEncoding::ComplexFloating if size <= 4 * EIGHTBYTE => {
+                        let half = size / 2;
+                        return Ok(vec![
+                            Part {
+                                offset: 0,
+                                size: half,
+                                source: Source::Register(AAPCS64_FLOATING[0]),
+                            },
+                            Part {
+                                offset: half,
+                                size: half,
+                                source: Source::Register(AAPCS64_FLOATING[1]),
+                            },
+                        ]);
+                    }
+                    BaseTypeEncoding::Floating | BaseTypeEncoding::ComplexFloating => {
+                        return Err(Unassigned::Unsupported);
+                    }
+                    _ => {}
+                }
+            }
+            if size > 2 * EIGHTBYTE {
+                return Err(Unassigned::Unsupported);
+            }
+            return Self::integer_chunks(size, &AAPCS64_INTEGER);
+        }
+
+        // Check for Homogeneous Floating-Point Aggregate (HFA: 1..=4 identical
+        // floating-point members packed without gaps, returned in v0..=v3 even
+        // when total size is 24 or 32 bytes).
+        if let Some(hfa_parts) = self.aapcs64_hfa_parts(ty, size) {
+            return Ok(hfa_parts);
+        }
+
+        if size > 2 * EIGHTBYTE {
+            return Ok(indirect);
+        }
+
+        Self::integer_chunks(size, &AAPCS64_INTEGER)
+    }
+
+    fn integer_chunks(
+        size: u64,
+        regs: &[DwarfRegister],
+    ) -> std::result::Result<Vec<Part>, Unassigned> {
+        let mut parts = Vec::new();
+        let mut regs = regs.iter();
+        let mut start = 0;
+        while start < size {
+            let end = (start + EIGHTBYTE).min(size);
+            let register = *regs.next().ok_or(Unassigned::Unsupported)?;
+            parts.push(Part {
+                offset: start,
+                size: end - start,
+                source: Source::Register(register),
+            });
+            start = end;
+        }
+        Ok(parts)
+    }
+
+    fn aapcs64_hfa_parts(&self, ty: TypeId, size: u64) -> Option<Vec<Part>> {
+        let mut leaves = Vec::new();
+        self.aapcs64_leaves(ty, 0, &mut leaves).ok()?;
+        leaves.sort_by_key(|leaf| (leaf.offset, leaf.size));
+        leaves.dedup_by(|a, b| a.offset == b.offset && a.size == b.size && a.class == b.class);
+        let first = *leaves.first()?;
+        if first.class != Class::Floating
+            || !matches!(first.size, 2 | 4 | 8 | 16)
+            || leaves.len() > AAPCS64_FLOATING.len()
+            || (leaves.len() as u64).checked_mul(first.size) != Some(size)
+        {
+            return None;
+        }
+        let mut parts = Vec::with_capacity(leaves.len());
+        for (idx, (&leaf, &reg)) in leaves.iter().zip(AAPCS64_FLOATING.iter()).enumerate() {
+            if leaf.class != Class::Floating
+                || leaf.size != first.size
+                || leaf.offset != (idx as u64) * first.size
+            {
+                return None;
+            }
+            parts.push(Part {
+                offset: leaf.offset,
+                size: leaf.size,
+                source: Source::Register(reg),
+            });
+        }
+        Some(parts)
+    }
+
+    fn aapcs64_leaves(
+        &self,
+        ty: TypeId,
+        offset: u64,
+        leaves: &mut Vec<Leaf>,
+    ) -> std::result::Result<(), Unassigned> {
+        match &self.underlying(ty)?.kind {
+            TypeKind::Base(base) if base.encoding == BaseTypeEncoding::Floating => {
+                if matches!(base.byte_size, 2 | 4 | 8 | 16) {
+                    leaves.push(Leaf {
+                        offset,
+                        size: base.byte_size,
+                        class: Class::Floating,
+                    });
+                    Ok(())
+                } else {
+                    Err(Unassigned::Unsupported)
+                }
+            }
+            TypeKind::Base(base) if base.encoding == BaseTypeEncoding::ComplexFloating => {
+                let half = base.byte_size / 2;
+                if matches!(half, 2 | 4 | 8 | 16) {
+                    leaves.push(Leaf {
+                        offset,
+                        size: half,
+                        class: Class::Floating,
+                    });
+                    leaves.push(Leaf {
+                        offset: offset + half,
+                        size: half,
+                        class: Class::Floating,
+                    });
+                    Ok(())
+                } else {
+                    Err(Unassigned::Unsupported)
+                }
+            }
+            TypeKind::Array {
+                element,
+                dimensions,
+                ..
+            } => {
+                let count = dimensions
+                    .iter()
+                    .try_fold(1_u64, |c, d| c.checked_mul(d.count))
+                    .filter(|&c| c <= 4)
+                    .ok_or(Unassigned::Unsupported)?;
+                let stride = self.size(element.id)?;
+                for i in 0..count {
+                    self.aapcs64_leaves(element.id, offset + i * stride, leaves)?;
+                }
+                Ok(())
+            }
+            TypeKind::Record {
+                members,
+                bases,
+                incomplete: false,
+                ..
+            } => {
+                for base in bases.iter() {
+                    let RecordMemberLayout::ByteOffset(at) = base.layout else {
+                        return Err(Unassigned::Unsupported);
+                    };
+                    self.aapcs64_leaves(base.type_ref.id, offset + at, leaves)?;
+                }
+                for member in members.iter() {
+                    let RecordMemberLayout::ByteOffset(at) = member.layout else {
+                        return Err(Unassigned::Unsupported);
+                    };
+                    self.aapcs64_leaves(member.type_ref.id, offset + at, leaves)?;
+                }
+                Ok(())
+            }
+            TypeKind::Union {
+                members,
+                incomplete: false,
+            } => {
+                for member in members.iter() {
+                    let RecordMemberLayout::ByteOffset(at) = member.layout else {
+                        return Err(Unassigned::Unsupported);
+                    };
+                    self.aapcs64_leaves(member.type_ref.id, offset + at, leaves)?;
+                }
+                Ok(())
+            }
+            _ => Err(Unassigned::Unsupported),
+        }
+    }
+
     fn system_v_parts(
         &self,
         ty: TypeId,
@@ -386,7 +648,7 @@ impl DwarfVariableInfo {
             TypeKind::Record { .. } | TypeKind::Variant { .. }
                 if language == SourceLanguage::Rust =>
             {
-                return self.rust_pair_parts(ty);
+                return self.rust_pair_parts(ty, &SYSTEM_V_INTEGER, &SYSTEM_V_FLOATING);
             }
             TypeKind::Record { .. } | TypeKind::Union { .. } => match language {
                 SourceLanguage::C | SourceLanguage::Nim => true,
@@ -464,7 +726,12 @@ impl DwarfVariableInfo {
         Ok(parts)
     }
 
-    fn rust_pair_parts(&self, ty: TypeId) -> std::result::Result<Vec<Part>, Unassigned> {
+    fn rust_pair_parts(
+        &self,
+        ty: TypeId,
+        integer_regs: &[DwarfRegister],
+        float_regs: &[DwarfRegister],
+    ) -> std::result::Result<Vec<Part>, Unassigned> {
         let mut leaves = Vec::new();
         self.rust_leaves(ty, 0, &mut leaves)?;
         leaves.sort_by_key(|leaf| (leaf.offset, leaf.size));
@@ -480,7 +747,7 @@ impl DwarfVariableInfo {
             return Err(Unassigned::Unspecified);
         }
 
-        let (mut integers, mut floats) = (SYSTEM_V_INTEGER.iter(), SYSTEM_V_FLOATING.iter());
+        let (mut integers, mut floats) = (integer_regs.iter(), float_regs.iter());
         leaves
             .iter()
             .map(|leaf| {
@@ -773,7 +1040,10 @@ impl Assignment {
             return Err(Unassigned::Unsupported);
         }
 
-        let register = *INTEGER.get(self.integers).ok_or(Unassigned::Stack)?;
+        let register = *self
+            .integer_regs
+            .get(self.integers)
+            .ok_or(Unassigned::Stack)?;
         self.integers += 1;
         parts.push(Part {
             offset,
@@ -793,7 +1063,7 @@ impl Assignment {
             return Err(Unassigned::Unsupported);
         }
 
-        let register = *FLOATING.get(self.floats).ok_or(Unassigned::Stack)?;
+        let register = *self.float_regs.get(self.floats).ok_or(Unassigned::Stack)?;
         self.floats += 1;
         parts.push(Part {
             offset,
@@ -837,3 +1107,6 @@ fn word(bytes: &[u8]) -> u64 {
 fn to_usize(value: u64) -> usize {
     usize::try_from(value).unwrap_or(usize::MAX)
 }
+
+#[cfg(test)]
+mod tests;

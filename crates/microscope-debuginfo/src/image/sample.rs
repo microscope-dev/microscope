@@ -314,6 +314,7 @@ pub(super) fn sample_unwind() -> unwind::Unwind {
     unwind::Unwind {
         eh_frame: (0..64).collect::<Vec<u8>>().into(),
         debug_frame: (0..32).collect::<Vec<u8>>().into(),
+        compact_unwind: (0..16).collect::<Vec<u8>>().into(),
         eh_frame_index: index(
             &[
                 (0x1000, 0x1100, 8),

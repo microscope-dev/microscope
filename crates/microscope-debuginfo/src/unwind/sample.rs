@@ -8,10 +8,14 @@ use foldhash::HashMap;
 
 use super::{
     DwarfRegister, FRAME_POINTER, FramePointerRule, MemoryReader, Modules, PROGRAM_COUNTER,
-    RegisterFile, STACK_POINTER, UnwindModule, interrupted_registers,
+    RegisterFile, STACK_POINTER, UnwindModule, frame_pointer, interrupted_registers_for,
+    program_counter, stack_pointer, strip_code_address,
 };
 
-use microscope_core::{CodeRole, ImageAddress, ModuleImageId, UnwindTermination, VirtualAddress};
+use microscope_core::{
+    Architecture, CodeRole, ImageAddress, ModuleImageId, TargetDescription, UnwindTermination,
+    VirtualAddress,
+};
 use microscope_primitives::Truncation;
 
 #[derive(Debug, Clone, Copy)]
@@ -113,6 +117,40 @@ pub fn unwind_sample_into<M: Modules + ?Sized>(
     end
 }
 
+fn detect_target<M: Modules + ?Sized>(
+    modules: &M,
+    registers: &RegisterFile,
+    chain: &[u64],
+) -> TargetDescription {
+    if let Some(pc) = registers.get(super::aarch64::PC)
+        && let Some((index, _)) = modules.module_at(VirtualAddress::new(pc))
+    {
+        let target = modules.module(index).image.target();
+        if target.architecture == Architecture::Aarch64 {
+            return target;
+        }
+    }
+    if let Some(pc) = registers.get(super::x86_64::PROGRAM_COUNTER)
+        && let Some((index, _)) = modules.module_at(VirtualAddress::new(pc))
+    {
+        let target = modules.module(index).image.target();
+        if target.architecture == Architecture::X86_64 {
+            return target;
+        }
+    }
+    for &addr in chain {
+        if let Some((index, _)) = modules.module_at(VirtualAddress::new(addr)) {
+            return modules.module(index).image.target();
+        }
+    }
+    if registers.get(super::aarch64::PC).is_some()
+        && registers.get(super::x86_64::PROGRAM_COUNTER).is_none()
+    {
+        return TargetDescription::AARCH64_MACOS;
+    }
+    TargetDescription::X86_64
+}
+
 fn sampled_frames<M: Modules + ?Sized>(
     modules: &M,
     rules: &mut FrameRules,
@@ -121,21 +159,24 @@ fn sampled_frames<M: Modules + ?Sized>(
     frames: &mut Vec<SampledFrame>,
 ) -> StackEnd {
     let registers = RegisterFile::new(sample.registers.iter().copied());
+    let target = detect_target(modules, &registers, sample.chain);
+    let arch = target.architecture;
     let Some(instruction) = registers
-        .get(PROGRAM_COUNTER)
+        .get(program_counter(arch))
         .or_else(|| sample.chain.first().copied())
     else {
         return StackEnd::Truncated(Truncation::NoStack, None);
     };
 
     let mut memory = StackCopy {
-        start: registers.get(STACK_POINTER),
+        start: registers.get(stack_pointer(arch)),
         bytes: sample.stack,
     };
 
     let walked = walk_cfi(
         modules,
         rules,
+        target,
         instruction,
         registers,
         &mut memory,
@@ -146,7 +187,7 @@ fn sampled_frames<M: Modules + ?Sized>(
         return walked.end;
     }
 
-    let Some((kept, link)) = splice(modules, rules, frames, sample, &mut memory) else {
+    let Some((kept, link)) = splice(modules, rules, target, frames, sample, &mut memory) else {
         return walked.end;
     };
 
@@ -191,7 +232,8 @@ pub fn unwind_memory<M: Modules + ?Sized>(
     limit: usize,
 ) -> (Vec<SampledFrame>, StackEnd) {
     let registers = RegisterFile::new(registers.iter().copied());
-    let Some(instruction) = registers.get(PROGRAM_COUNTER) else {
+    let target = detect_target(modules, &registers, &[]);
+    let Some(instruction) = registers.get(program_counter(target.architecture)) else {
         return (Vec::new(), StackEnd::Truncated(Truncation::NoStack, None));
     };
 
@@ -200,6 +242,7 @@ pub fn unwind_memory<M: Modules + ?Sized>(
     let walked = walk_cfi(
         modules,
         &mut rules,
+        target,
         instruction,
         registers,
         memory,
@@ -232,9 +275,11 @@ impl Walked {
     }
 }
 
+#[expect(clippy::too_many_arguments)]
 fn walk_cfi<M: Modules + ?Sized>(
     modules: &M,
     rules: &mut FrameRules,
+    target: TargetDescription,
     instruction: u64,
     mut registers: RegisterFile,
     memory: &mut dyn MemoryReader,
@@ -242,7 +287,9 @@ fn walk_cfi<M: Modules + ?Sized>(
     frames: &mut Vec<SampledFrame>,
 ) -> Walked {
     debug_assert!(frames.is_empty(), "a walk begins with no frames");
-    let mut address = VirtualAddress::new(instruction);
+    let arch = target.architecture;
+    let (pc_reg, fp_reg) = (program_counter(arch), frame_pointer(arch));
+    let mut address = VirtualAddress::new(strip_code_address(target, instruction));
     let mut previous_cfa = None;
     let end = loop {
         let found = modules.module_at(address);
@@ -254,7 +301,7 @@ fn walk_cfi<M: Modules + ?Sized>(
             address,
             module: index,
             role,
-            frame_pointer: registers.get(FRAME_POINTER),
+            frame_pointer: registers.get(fp_reg),
             cfa: None,
         });
 
@@ -267,8 +314,9 @@ fn walk_cfi<M: Modules + ?Sized>(
         }
 
         if role == CodeRole::StackSwitch {
-            if let Some((cfa, next)) =
-                unwind_cgo_alignment_shim(modules, found, &mut registers, memory)
+            if arch == Architecture::X86_64
+                && let Some((cfa, next)) =
+                    unwind_cgo_alignment_shim(modules, found, &mut registers, memory)
             {
                 if let Some(last) = frames.last_mut() {
                     last.cfa = Some(cfa.get());
@@ -284,7 +332,10 @@ fn walk_cfi<M: Modules + ?Sized>(
         }
 
         if role == CodeRole::SignalTrampoline {
-            let Some((interrupted, instruction)) = unwind_signal_trampoline(&registers, memory)
+            let trampoline_target =
+                found.map_or(target, |(idx, _)| modules.module(idx).image.target());
+            let Some((interrupted, instruction)) =
+                unwind_signal_trampoline(trampoline_target, &registers, memory)
             else {
                 break StackEnd::Truncated(Truncation::StackCopyExhausted, None);
             };
@@ -308,10 +359,10 @@ fn walk_cfi<M: Modules + ?Sized>(
             last.cfa = Some(step.cfa.get());
         }
 
-        let caller = match step.registers.get(PROGRAM_COUNTER) {
+        let caller = match step.registers.get(pc_reg) {
             None => return Walked::certain(StackEnd::Complete),
-            Some(0) => return zero_return_address(&registers, step.cfa, index),
-            Some(caller) => caller,
+            Some(0) => return zero_return_address(arch, &registers, step.cfa, index),
+            Some(caller) => strip_code_address(target, caller),
         };
 
         if previous_cfa == Some(step.cfa) {
@@ -320,14 +371,16 @@ fn walk_cfi<M: Modules + ?Sized>(
 
         previous_cfa = Some(step.cfa);
 
-        if let Some(trampoline) = signal_trampoline(modules, rules, caller, &step.registers) {
+        if let Some((trampoline, trampoline_target)) =
+            signal_trampoline(modules, rules, fp_reg, caller, &step.registers)
+        {
             frames.push(trampoline);
             if frames.len() >= limit {
                 return Walked::certain(StackEnd::Truncated(Truncation::DepthLimit, None));
             }
 
             let Some((interrupted, instruction)) =
-                unwind_signal_trampoline(&step.registers, memory)
+                unwind_signal_trampoline(trampoline_target, &step.registers, memory)
             else {
                 break StackEnd::Truncated(Truncation::StackCopyExhausted, None);
             };
@@ -391,12 +444,13 @@ fn unwind_cgo_alignment_shim<M: Modules + ?Sized>(
 }
 
 fn unwind_signal_trampoline(
+    target: TargetDescription,
     registers: &RegisterFile,
     memory: &mut dyn MemoryReader,
 ) -> Option<(RegisterFile, VirtualAddress)> {
-    let context = registers.get(STACK_POINTER)?;
-    let interrupted = interrupted_registers(context, memory).ok()?;
-    let instruction = interrupted.get(PROGRAM_COUNTER)?;
+    let interrupted = interrupted_registers_for(target, registers, memory).ok()?;
+    let pc = interrupted.get(program_counter(target.architecture))?;
+    let instruction = strip_code_address(target, pc);
     Some((interrupted, VirtualAddress::new(instruction)))
 }
 
@@ -413,11 +467,15 @@ const fn termination_end(err: &UnwindTermination, index: Option<usize>) -> Stack
 }
 
 fn zero_return_address(
+    arch: Architecture,
     registers: &RegisterFile,
     cfa: VirtualAddress,
     index: Option<usize>,
 ) -> Walked {
-    if registers.get(STACK_POINTER).is_none_or(|sp| cfa.get() > sp) {
+    if registers
+        .get(stack_pointer(arch))
+        .is_none_or(|sp| cfa.get() > sp)
+    {
         return Walked::certain(StackEnd::Complete);
     }
 
@@ -430,40 +488,47 @@ fn zero_return_address(
 fn signal_trampoline<M: Modules + ?Sized>(
     modules: &M,
     rules: &mut FrameRules,
+    fp_reg: DwarfRegister,
     caller: u64,
     registers: &RegisterFile,
-) -> Option<SampledFrame> {
+) -> Option<(SampledFrame, TargetDescription)> {
     let (index, image_address) = modules.module_at(VirtualAddress::new(caller))?;
-    (rules.role(&modules.module(index), image_address) == CodeRole::SignalTrampoline).then(|| {
-        SampledFrame {
-            address: VirtualAddress::new(caller),
-            module: Some(index),
-            role: CodeRole::SignalTrampoline,
-            frame_pointer: registers.get(FRAME_POINTER),
-            cfa: None,
-        }
+    let module = modules.module(index);
+    (rules.role(&module, image_address) == CodeRole::SignalTrampoline).then(|| {
+        (
+            SampledFrame {
+                address: VirtualAddress::new(caller),
+                module: Some(index),
+                role: CodeRole::SignalTrampoline,
+                frame_pointer: registers.get(fp_reg),
+                cfa: None,
+            },
+            module.image.target(),
+        )
     })
 }
 
 /// Finds the deepest CFI-unwound frame that aligns with `sample.chain` so
 /// unwinding can continue via frame pointers.
 ///
-/// Reconstructs `RBP` link addresses from the stack copy and requires
+/// Reconstructs frame-pointer link addresses from the stack copy and requires
 /// [`FramePointerRule::Kept`], plus a matching caller return address when
 /// splicing at an interior CFI frame.
 fn splice<M: Modules + ?Sized>(
     modules: &M,
     rules: &mut FrameRules,
+    target: TargetDescription,
     unwound: &[SampledFrame],
     sample: SampledState<'_>,
     memory: &mut StackCopy<'_>,
 ) -> Option<(usize, usize)> {
+    let fp_reg = frame_pointer(target.architecture);
     let mut links = std::mem::take(&mut rules.links);
     links.clear();
     let mut link = sample
         .registers
         .iter()
-        .find_map(|(register, value)| (*register == FRAME_POINTER).then_some(*value));
+        .find_map(|(register, value)| (*register == fp_reg).then_some(*value));
 
     while let Some(current) = link {
         links.push(current);
@@ -472,7 +537,12 @@ fn splice<M: Modules + ?Sized>(
         }
 
         match memory.read_u64(VirtualAddress::new(current.wrapping_add(8))) {
-            Some(return_address) if sample.chain.get(links.len()) != Some(&return_address) => break,
+            Some(return_address)
+                if sample.chain.get(links.len())
+                    != Some(&strip_code_address(target, return_address)) =>
+            {
+                break;
+            }
             _ => {}
         }
 
@@ -854,5 +924,159 @@ mod tests {
             &[0, 0, 0, work.returns_to + 0x20],
         );
         assert_eq!(addresses, [rip, work.returns_to - 1]);
+    }
+
+    #[test]
+    fn darwin_arm64_sigtramp_recovers_interrupted_frame() {
+        use crate::unwind::{UnwindStep, aarch64};
+        use microscope_core::{
+            AddressRange, SymbolBinding, SymbolExtent, SymbolExtentProvenance, SymbolId,
+            SymbolInfo, SymbolKind,
+        };
+        use std::collections::BTreeMap;
+        use std::path::PathBuf;
+
+        struct MapMemory(BTreeMap<u64, u64>);
+        impl MemoryReader for MapMemory {
+            fn read_u64(&mut self, address: VirtualAddress) -> Option<u64> {
+                self.0.get(&address.get()).copied()
+            }
+        }
+
+        struct Arm64FrameUnwind {
+            handler_start: u64,
+            trampoline_pc: u64,
+            ucontext_addr: u64,
+            leaf_start: u64,
+            outermost_pc: u64,
+        }
+
+        impl crate::debug_info::UnwindInfo for Arm64FrameUnwind {
+            fn cfa(
+                &self,
+                _address: ImageAddress,
+                registers: &RegisterFile,
+                _memory: &mut dyn MemoryReader,
+            ) -> Result<VirtualAddress, UnwindTermination> {
+                Ok(VirtualAddress::new(
+                    registers.get(aarch64::SP).unwrap_or(0) + 16,
+                ))
+            }
+
+            fn unwind(
+                &self,
+                address: ImageAddress,
+                registers: &RegisterFile,
+                _memory: &mut dyn MemoryReader,
+            ) -> Result<UnwindStep, UnwindTermination> {
+                if address.get() == self.handler_start {
+                    let mut caller = registers.clone();
+                    caller.set(aarch64::PC, self.trampoline_pc);
+                    caller.set(aarch64::X20, self.ucontext_addr);
+                    let cfa = VirtualAddress::new(registers.get(aarch64::SP).unwrap() + 32);
+                    caller.set(aarch64::SP, cfa.get());
+                    return Ok(UnwindStep {
+                        registers: caller,
+                        cfa,
+                        signal_frame: false,
+                    });
+                }
+                if address.get() == self.leaf_start {
+                    let mut caller = registers.clone();
+                    caller.set(aarch64::PC, self.outermost_pc + 4);
+                    let cfa = VirtualAddress::new(registers.get(aarch64::SP).unwrap() + 16);
+                    caller.set(aarch64::SP, cfa.get());
+                    return Ok(UnwindStep {
+                        registers: caller,
+                        cfa,
+                        signal_frame: false,
+                    });
+                }
+                Err(UnwindTermination::NoUnwindInfo {
+                    address: VirtualAddress::new(address.get()),
+                })
+            }
+        }
+
+        let make_sym = |id: u32, name: &str, start: u64, role: CodeRole| SymbolInfo {
+            id: SymbolId::new(id),
+            name: name.into(),
+            kind: SymbolKind::Function,
+            binding: SymbolBinding::Global,
+            exported: true,
+            address: ImageAddress::new(start),
+            extent: Some(SymbolExtent {
+                range: AddressRange {
+                    start: ImageAddress::new(start),
+                    end: ImageAddress::new(start + 0x40),
+                },
+                provenance: SymbolExtentProvenance::Declared,
+            }),
+            storage: None,
+            role,
+        };
+        let image = crate::ModuleImage::new(
+            PathBuf::from("/usr/lib/system/libsystem_platform.dylib"),
+            TargetDescription::AARCH64_MACOS,
+            AddressRange {
+                start: ImageAddress::new(0x1_0000_0000),
+                end: ImageAddress::new(0x1_0000_4000),
+            },
+            crate::model::ModuleMetadata {
+                symbols: vec![
+                    make_sym(0, "sig_handler", 0x1_0000_1000, CodeRole::Ordinary),
+                    make_sym(1, "_sigtramp", 0x1_0000_2000, CodeRole::SignalTrampoline),
+                    make_sym(2, "interrupted_leaf", 0x1_0000_3000, CodeRole::Ordinary),
+                    make_sym(3, "start", 0x1_0000_3800, CodeRole::Outermost),
+                ],
+                ..crate::model::ModuleMetadata::default()
+            },
+        );
+
+        let uc_addr = 0x1_6fff_0000_u64;
+        let mc_addr = 0x1_6fff_0200_u64;
+        let state_base = mc_addr + aarch64::DARWIN_MCONTEXT_THREAD_STATE_OFFSET;
+        let mut mem_map = BTreeMap::new();
+        mem_map.insert(uc_addr + aarch64::DARWIN_UCONTEXT_MCONTEXT_OFFSET, mc_addr);
+        for slot in 0_u64..33 {
+            mem_map.insert(state_base + slot * 8, 0x100 + slot);
+        }
+        // Set interrupted PC (slot 32) with PAC upper bits to verify stripping too.
+        mem_map.insert(state_base + 32 * 8, 0xab12_0001_0000_3000);
+        mem_map.insert(state_base + 31 * 8, 0x1_6fff_8000);
+        mem_map.insert(state_base + 29 * 8, 0x1_6fff_8020);
+        let mut memory = MapMemory(mem_map);
+
+        let unwind = Arm64FrameUnwind {
+            handler_start: 0x1_0000_1000,
+            trampoline_pc: 0x1_0000_2010,
+            ucontext_addr: uc_addr,
+            leaf_start: 0x1_0000_3000,
+            outermost_pc: 0x1_0000_3800,
+        };
+        let modules = [UnwindModule {
+            loaded: LoadedModule {
+                id: ModuleId::new(1),
+                image: ModuleImageId::new(1),
+                load_bias: microscope_core::LoadBias::default(),
+                window: None,
+            },
+            image: &image,
+            unwind: &unwind,
+        }];
+        let regs = [
+            (aarch64::PC, 0x1_0000_1000),
+            (aarch64::SP, 0x1_6fff_4000),
+            (aarch64::FP, 0x1_6fff_4010),
+        ];
+        let (frames, end) = unwind_memory(&modules[..], &regs, &mut memory, 16);
+        assert_eq!(end, StackEnd::Complete);
+        let pcs: Vec<u64> = frames.iter().map(|f| f.address.get()).collect();
+        assert_eq!(
+            pcs,
+            vec![0x1_0000_1000, 0x1_0000_2010, 0x1_0000_3000, 0x1_0000_3803]
+        );
+        assert_eq!(frames[1].role, CodeRole::SignalTrampoline);
+        assert_eq!(frames[3].role, CodeRole::Outermost);
     }
 }

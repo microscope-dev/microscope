@@ -587,7 +587,7 @@ fn the_schema_is_the_records_layout() {
 
     assert_eq!(
         schema::layout_fingerprint(),
-        0x90a5_5087_c745_8c5a,
+        0x0763_661c_f6e7_6161,
         "the layout changed:\n{}",
         schema::schema_text()
     );

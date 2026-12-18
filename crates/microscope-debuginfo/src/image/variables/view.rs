@@ -380,15 +380,22 @@ impl<'a> VariableFunction<'a> {
 
         match record.returns {
             returns::GO_REGISTERS => Some(ReturnConvention::GoRegisters),
-            returns::SYSTEM_V => Some(ReturnConvention::SystemV(Box::new(SystemV {
-                name: self.view.text(record.returned_name),
-                ty: self.view.resolution(
-                    record.returned_type,
-                    record.flags & function_flags::RETURNED_MALFORMED != 0,
-                ),
-                language: language_of(record.language, record.other_language.get()),
-                rewritten: record.flags & function_flags::REWRITTEN != 0,
-            }))),
+            returns::SYSTEM_V | returns::AAPCS64 => {
+                let info = Box::new(SystemV {
+                    name: self.view.text(record.returned_name),
+                    ty: self.view.resolution(
+                        record.returned_type,
+                        record.flags & function_flags::RETURNED_MALFORMED != 0,
+                    ),
+                    language: language_of(record.language, record.other_language.get()),
+                    rewritten: record.flags & function_flags::REWRITTEN != 0,
+                });
+                if record.returns == returns::AAPCS64 {
+                    Some(ReturnConvention::Aapcs64(info))
+                } else {
+                    Some(ReturnConvention::SystemV(info))
+                }
+            }
             _ => None,
         }
     }
@@ -587,7 +594,7 @@ fn validate_functions(view: VariableView<'_>, bounds: &Bounds<'_>) -> Result<(),
                             & (function_flags::RETURNED_MALFORMED | function_flags::REWRITTEN)
                             == 0
                 }
-                returns::SYSTEM_V => {
+                returns::SYSTEM_V | returns::AAPCS64 => {
                     bounds.string(function.returned_name)
                         && bounds.resolution(
                             function.returned_type,

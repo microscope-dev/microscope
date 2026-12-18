@@ -116,6 +116,7 @@ pub struct Bases {
 pub struct Unwind {
     pub eh_frame: std::sync::Arc<[u8]>,
     pub debug_frame: std::sync::Arc<[u8]>,
+    pub compact_unwind: std::sync::Arc<[u8]>,
     pub eh_frame_index: FdeIndex,
     pub debug_frame_index: FdeIndex,
     pub bases: Bases,
@@ -180,9 +181,13 @@ pub fn add_to<'a>(
         })
     };
 
-    if [&unwind.eh_frame, &unwind.debug_frame]
-        .iter()
-        .any(|section| u32::try_from(section.len()).is_err())
+    if [
+        &unwind.eh_frame,
+        &unwind.debug_frame,
+        &unwind.compact_unwind,
+    ]
+    .iter()
+    .any(|section| u32::try_from(section.len()).is_err())
     {
         return Err(TooLarge);
     }
@@ -216,6 +221,7 @@ pub fn add_to<'a>(
         .owned_table(vec![record])
         .bytes(TableKind::EhFrame, unwind.eh_frame.to_vec())
         .bytes(TableKind::DebugFrame, unwind.debug_frame.to_vec())
+        .bytes(TableKind::CompactUnwind, unwind.compact_unwind.to_vec())
         .shared(TableKind::EhFrameIndex, &unwind.eh_frame_index.entries)
         .shared(
             TableKind::DebugFrameIndex,
@@ -384,6 +390,11 @@ impl<'a> UnwindView<'a> {
         self.image.bytes(TableKind::DebugFrame)
     }
 
+    #[must_use]
+    pub fn compact_unwind(self) -> &'a [u8] {
+        self.image.bytes(TableKind::CompactUnwind)
+    }
+
     fn error(self, offset: u64, text: u32) -> Option<(u64, &'a str)> {
         (text != NONE).then(|| (offset, self.strings.get(StrId(text))))
     }
@@ -486,6 +497,7 @@ pub(super) fn validate(image: &Image) -> Result<(), String> {
         return if [
             TableKind::EhFrame,
             TableKind::DebugFrame,
+            TableKind::CompactUnwind,
             TableKind::GoTable,
         ]
         .iter()

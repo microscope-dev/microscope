@@ -65,6 +65,11 @@ pub fn fuzz_dyld_cache(data: &[u8]) {
     dyld_cache::fuzz_dyld_cache(data);
 }
 
+#[doc(hidden)]
+pub fn fuzz_compact_unwind(data: &[u8]) {
+    crate::unwind::compact::fuzz_compact_unwind(data);
+}
+
 use std::path::Path;
 use std::sync::Arc;
 

@@ -968,14 +968,16 @@ struct FoundTable<'data> {
     section_end: Option<u64>,
 }
 
-/// Header-only check for whether an ELF object may contain a Go `.gopclntab`
-/// (either named directly or recoverable via `.go.buildinfo`).
+/// Header-only check for whether an ELF or Mach-O object may contain a Go
+/// `.gopclntab` / `__gopclntab` (either named directly or recoverable via buildinfo).
 pub fn may_have_table<'data, R: object::ReadRef<'data>>(object: &object::File<'data, R>) -> bool {
     use object::Object as _;
 
     object.section_by_name(".gopclntab").is_some()
+        || object.section_by_name("__gopclntab").is_some()
         || object.section_by_name(".data.rel.ro.gopclntab").is_some()
         || object.section_by_name(".go.buildinfo").is_some()
+        || object.section_by_name("__go_buildinfo").is_some()
 }
 
 pub fn load(object: &object::File<'_>) -> Result<Option<GoTable>> {
@@ -1020,7 +1022,7 @@ pub fn load(object: &object::File<'_>) -> Result<Option<GoTable>> {
 fn find_table<'data>(object: &object::File<'data>) -> Result<Option<FoundTable<'data>>> {
     use object::{Object, ObjectSection};
 
-    for name in [".gopclntab", ".data.rel.ro.gopclntab"] {
+    for name in [".gopclntab", "__gopclntab", ".data.rel.ro.gopclntab"] {
         if let Some(section) = object.section_by_name(name) {
             let data = section.data().map_err(|error| {
                 malformed(format!("the table's section is unreadable: {error}"))
@@ -1033,18 +1035,31 @@ fn find_table<'data>(object: &object::File<'data>) -> Result<Option<FoundTable<'
         }
     }
 
-    if object.section_by_name(".go.buildinfo").is_none() {
+    if object.section_by_name(".go.buildinfo").is_none()
+        && object.section_by_name("__go_buildinfo").is_none()
+    {
         return Ok(None);
     }
 
     for section in object.sections() {
-        let object::SectionFlags::Elf { sh_flags } = section.flags() else {
-            continue;
+        let non_exec_alloc = match section.flags() {
+            object::SectionFlags::Elf { sh_flags } => {
+                let allocated = u64::from(object::elf::SHF_ALLOC);
+                let executable = u64::from(object::elf::SHF_EXECINSTR);
+                sh_flags & (allocated | executable) == allocated
+            }
+            object::SectionFlags::MachO { flags } => {
+                !crate::debug_info::macho::is_code_section_flags(flags)
+                    && !matches!(
+                        section.kind(),
+                        object::SectionKind::Text
+                            | object::SectionKind::Debug
+                            | object::SectionKind::Metadata
+                    )
+            }
+            _ => false,
         };
-
-        let allocated = u64::from(object::elf::SHF_ALLOC);
-        let executable = u64::from(object::elf::SHF_EXECINSTR);
-        if sh_flags & (allocated | executable) != allocated {
+        if !non_exec_alloc {
             continue;
         }
 
@@ -1099,9 +1114,17 @@ fn plausible_header(data: &[u8]) -> bool {
 fn symbol_address(object: &object::File<'_>, name: &str) -> Option<u64> {
     use object::{Object, ObjectSymbol};
 
+    let is_macho = object.format() == object::BinaryFormat::MachO;
     object
         .symbols()
-        .find(|symbol| symbol.name_bytes().ok() == Some(name.as_bytes()))
+        .find(|symbol| {
+            symbol.name_bytes().is_ok_and(|raw| {
+                raw == name.as_bytes()
+                    || (is_macho
+                        && crate::debug_info::macho::strip_leading_underscore(raw)
+                            == name.as_bytes())
+            })
+        })
         .map(|symbol| symbol.address())
 }
 
@@ -1131,9 +1154,12 @@ impl<'data> ModuleWords<'data> {
         let writable = u64::from(object::elf::SHF_ALLOC | object::elf::SHF_WRITE);
         let sections = object
             .sections()
-            .filter(|section| {
-                matches!(section.flags(), object::SectionFlags::Elf { sh_flags }
-                    if sh_flags & writable == writable)
+            .filter(|section| match section.flags() {
+                object::SectionFlags::Elf { sh_flags } => sh_flags & writable == writable,
+                object::SectionFlags::MachO { .. } => {
+                    crate::debug_info::macho::is_section_writable(object, section)
+                }
+                _ => false,
             })
             .filter_map(|section| Some((section.address(), section.data().ok()?)))
             .collect();
@@ -1222,7 +1248,9 @@ impl<'data> ModuleWords<'data> {
 fn go_release(object: &object::File<'_>) -> Option<GoRelease> {
     use object::{Object, ObjectSection};
 
-    let section = object.section_by_name(".go.buildinfo")?;
+    let section = object
+        .section_by_name(".go.buildinfo")
+        .or_else(|| object.section_by_name("__go_buildinfo"))?;
     let data = section.data().ok()?;
 
     if data.get(..14)? != b"\xff Go buildinf:" || data.get(15)? & 2 == 0 {
