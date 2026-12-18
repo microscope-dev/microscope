@@ -1,0 +1,120 @@
+use super::*;
+
+fn interpreter_of(head: &[u8]) -> Option<PathBuf> {
+    let directory = std::env::temp_dir().join(format!(
+        "microscope-interpreter-{}-{}",
+        std::process::id(),
+        head.len()
+    ));
+    fs::create_dir_all(&directory).expect("make a directory");
+    let script = directory.join("script");
+    fs::write(&script, head).expect("write a script");
+    let interpreter = interpreter_line(&script).expect("read the script");
+    fs::remove_dir_all(&directory).expect("remove the directory");
+    interpreter
+}
+
+#[test]
+fn an_interpreter_is_the_first_word_after_the_marker() {
+    for (head, interpreter) in [
+        (
+            &b"#!/usr/bin/env node\nconsole.log(1)\n"[..],
+            Some("/usr/bin/env"),
+        ),
+        (
+            b"#! \t/usr/bin/env -S node --no-warnings\n",
+            Some("/usr/bin/env"),
+        ),
+        (b"#!/bin/sh", Some("/bin/sh")),
+        (b"#!\n", None),
+        (b"#!  \n/bin/sh\n", None),
+        (b"echo hi\n", None),
+        (b"\x7fELF\x02\x01\x01", None),
+        (b"", None),
+    ] {
+        assert_eq!(
+            interpreter_of(head).as_deref(),
+            interpreter.map(Path::new),
+            "{}",
+            String::from_utf8_lossy(head)
+        );
+    }
+}
+
+#[test]
+fn an_interpreter_line_ends_where_the_kernel_stops_reading() {
+    let mut head = b"#!/".to_vec();
+    head.extend(std::iter::repeat_n(b'a', 400));
+    let interpreter = interpreter_of(&head).expect("an interpreter");
+    assert_eq!(interpreter.as_os_str().len(), 254);
+}
+
+#[test]
+fn advance_jump_preempt_and_stop_reads_are_classified() {
+    let stop = crate::protocol::StopId::new(1);
+    let process_id = crate::ProcessId::new(1);
+    let context = crate::ExecutionContext::Thread(crate::ThreadId::new(1));
+    let frame = crate::StackFrameId::new(1);
+    let spec = crate::BreakpointSpec::Address(crate::VirtualAddress::new(0x1000));
+
+    let (reply, _) = tokio::sync::oneshot::channel();
+    assert!(
+        ControllerMessage::Request(Request::Control(ControlRequest::Advance {
+            process_id,
+            stop_id: stop,
+            context,
+            frame,
+            spec: spec.clone(),
+            scope: crate::protocol::ResumeScope::Process(process_id),
+            exception: crate::ExceptionDisposition::Pass,
+            reply,
+        }))
+        .preempts_inspection()
+    );
+
+    let (reply, _) = tokio::sync::oneshot::channel();
+    assert!(
+        ControllerMessage::Request(Request::Control(ControlRequest::Jump {
+            process_id,
+            stop_id: stop,
+            context,
+            spec,
+            reply,
+        }))
+        .preempts_inspection()
+    );
+
+    let (reply, _) = tokio::sync::oneshot::channel();
+    assert!(
+        ControllerMessage::Request(Request::Inspect(InspectRequest::Tasks {
+            stop_id: stop,
+            from: None,
+            limit: 16,
+            program_only: false,
+            reply,
+        }))
+        .reads_one_stop()
+    );
+
+    let (reply, _) = tokio::sync::oneshot::channel();
+    assert!(
+        ControllerMessage::Request(Request::Inspect(InspectRequest::StepTargets {
+            stop_id: stop,
+            context,
+            reply,
+        }))
+        .reads_one_stop()
+    );
+
+    let (reply, _) = tokio::sync::oneshot::channel();
+    assert!(
+        ControllerMessage::Request(Request::Control(ControlRequest::ResolveWatchTarget {
+            stop_id: stop,
+            context,
+            frame,
+            expression: crate::Expression::parse("x").expect("expr"),
+            reply,
+        }))
+        .reads_one_stop()
+    );
+}

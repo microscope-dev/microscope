@@ -32,6 +32,16 @@ pub const REGISTERS: u64 = 0x3ff | (0xff << 16);
 pub const DWARF_REGISTERS: [DwarfRegister; 18] =
     DwarfRegister::each([0, 3, 2, 1, 4, 5, 6, 7, 16, 49, 8, 9, 10, 11, 12, 13, 14, 15]);
 
+pub const ABI_AARCH64: u64 = 3;
+
+const fn register_word_count(abi: u64) -> u64 {
+    match abi {
+        0 => 0,
+        ABI_AARCH64 => AARCH64_DWARF_REGISTERS.len() as u64,
+        _ => REGISTERS.count_ones() as u64,
+    }
+}
+
 pub const AARCH64_DWARF_REGISTERS: [DwarfRegister; 33] = DwarfRegister::each([
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32,
@@ -464,10 +474,11 @@ fn decode_sample(
         None
     };
     let abi = fields.u64()?;
-    let registers = if abi == 0 {
+    let reg_words = register_word_count(abi);
+    let registers = if reg_words == 0 {
         Words(&[])
     } else {
-        fields.words(u64::from(REGISTERS.count_ones()))?
+        fields.words(reg_words)?
     };
 
     let size = fields.u64()?;
@@ -574,11 +585,7 @@ fn short_sample(
             .checked_add(usize::try_from(raw_size).ok()?)?;
     }
     let abi = next;
-    let registers = if word(abi)? == 0 {
-        0
-    } else {
-        8 * REGISTERS.count_ones() as usize
-    };
+    let registers = 8 * usize::try_from(register_word_count(word(abi)?)).ok()?;
     let stack = abi + 8 + registers;
     let size = usize::try_from(word(stack)?).ok()?;
     let end = stack.checked_add(8 + size + 8)?;

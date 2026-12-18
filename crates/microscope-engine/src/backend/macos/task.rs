@@ -15,7 +15,7 @@ use std::io;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::{Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 use crate::debug_info::macho::parse_code_signature;
@@ -212,6 +212,14 @@ pub struct MacosTask {
     preload_dylib_path: Option<PathBuf>,
 }
 
+impl std::fmt::Debug for MacosTask {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MacosTask")
+            .field("pid", &self.pid)
+            .finish_non_exhaustive()
+    }
+}
+
 impl MacosTask {
     /// Wraps a task port delivered by `libmicroscope_preload.dylib`.
     #[must_use]
@@ -249,10 +257,6 @@ impl MacosTask {
     /// [`Self::release_preload`] is called. Any extra handoff messages from
     /// spawned grandchildren that arrive during the wait are returned in the
     /// third tuple element (or released immediately if `release_others` is set).
-    #[expect(
-        clippy::too_many_lines,
-        reason = "spawns target under mach_ports_register and receives initial preload handoff"
-    )]
     pub fn spawn_with_preload(
         executable: &Path,
         options: &LaunchOptions,
@@ -273,36 +277,12 @@ impl MacosTask {
             return Err(Error::internal(refusal));
         }
 
-        let dylib = stage_preload_dylib()
-            .map_err(|e| Error::internal(format!("failed to stage macOS preload dylib: {e}")))?;
-
-        let send_right = handoff_port
-            .make_send_right()
-            .map_err(|e| Error::internal(format!("make_send_right failed: {e}")))?;
-
         let mut cmd = Command::new(&spawn_program);
         cmd.args(&spawn_args);
         if let Some(dir) = &options.working_directory {
             cmd.current_dir(dir);
         }
-        let mut dyld_insert = dylib.as_os_str().to_os_string();
-        if let Some(existing) = std::env::var_os("DYLD_INSERT_LIBRARIES")
-            && !existing.is_empty()
-        {
-            dyld_insert.push(":");
-            dyld_insert.push(existing);
-        }
         for (key, value) in &options.environment {
-            if key == "DYLD_INSERT_LIBRARIES" {
-                if let Some(val) = value
-                    && !val.is_empty()
-                {
-                    dyld_insert = dylib.as_os_str().to_os_string();
-                    dyld_insert.push(":");
-                    dyld_insert.push(val);
-                }
-                continue;
-            }
             match value {
                 Some(val) => {
                     cmd.env(key, val);
@@ -311,6 +291,63 @@ impl MacosTask {
                     cmd.env_remove(key);
                 }
             }
+        }
+        Self::spawn_prepared_command_with_preload(
+            cmd,
+            &spawn_program,
+            handoff_port,
+            extra_env,
+            release_others,
+        )
+    }
+
+    /// Spawns a caller-configured [`Command`] (preserving stdio redirections,
+    /// pipes, working directory, and environment) with `libmicroscope_preload.dylib`
+    /// injected and blocks until the target hands over its task port.
+    pub fn spawn_command_with_preload(
+        cmd: Command,
+        resolved_program: &Path,
+        handoff_port: &ReceiveRight,
+        extra_env: &[(&str, &str)],
+        release_others: bool,
+    ) -> Result<PreloadSpawn> {
+        if let Some(refusal) = classify_binary_refusal(resolved_program) {
+            return Err(Error::internal(refusal));
+        }
+        Self::spawn_prepared_command_with_preload(
+            cmd,
+            resolved_program,
+            handoff_port,
+            extra_env,
+            release_others,
+        )
+    }
+
+    fn spawn_prepared_command_with_preload(
+        mut cmd: Command,
+        spawn_program: &Path,
+        handoff_port: &ReceiveRight,
+        extra_env: &[(&str, &str)],
+        release_others: bool,
+    ) -> Result<PreloadSpawn> {
+        let dylib = stage_preload_dylib()
+            .map_err(|e| Error::internal(format!("failed to stage macOS preload dylib: {e}")))?;
+
+        let send_right = handoff_port
+            .make_send_right()
+            .map_err(|e| Error::internal(format!("make_send_right failed: {e}")))?;
+
+        let existing_insert = cmd
+            .get_envs()
+            .find_map(|(k, v)| (k == "DYLD_INSERT_LIBRARIES").then_some(v.map(ToOwned::to_owned)))
+            .flatten()
+            .or_else(|| std::env::var_os("DYLD_INSERT_LIBRARIES"));
+        let mut dyld_insert = dylib.as_os_str().to_os_string();
+        if let Some(existing) = existing_insert
+            && !existing.is_empty()
+        {
+            dyld_insert.push(":");
+            dyld_insert.push(existing);
         }
         for &(k, v) in extra_env {
             cmd.env(k, v);
@@ -633,4 +670,71 @@ impl MacosTask {
         self.with_port(sys::task_events_info)?
             .map_err(|e| Error::internal(format!("task_info(TASK_EVENTS_INFO) failed: {e}")))
     }
+
+    /// Reads up to `out.len()` active stack bytes starting at `sp` using an
+    /// already-borrowed task port, stopping cleanly at the first unmapped guard
+    /// page without failing the whole read.
+    pub fn read_stack_from_port(task_port: &SendRight, sp: u64, out: &mut [u8]) -> usize {
+        if sp == 0 || out.is_empty() {
+            return 0;
+        }
+        if let Ok(n) = sys::mach_vm_read(task_port, sp, out) {
+            return n;
+        }
+        // Fallback: read page-aligned chunks until hitting the stack guard page.
+        let mut copied = 0_usize;
+        while copied < out.len() {
+            let addr = sp.saturating_add(copied as u64);
+            let next_page = (addr & PAGE_MASK).saturating_add(PAGE_SIZE);
+            let page_rem = usize::try_from(next_page.saturating_sub(addr)).unwrap_or(0);
+            let step = page_rem.min(out.len() - copied);
+            if step == 0 {
+                break;
+            }
+            let Some(dst) = out.get_mut(copied..copied + step) else {
+                break;
+            };
+            match sys::mach_vm_read(task_port, addr, dst) {
+                Ok(n) if n > 0 => {
+                    copied += n;
+                    if n < step {
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+        copied
+    }
+
+    /// Reads up to `out.len()` active stack bytes starting at `sp`, stopping
+    /// cleanly at the first unmapped guard page without failing the whole read.
+    #[allow(dead_code)]
+    pub fn read_stack(&self, sp: u64, out: &mut [u8]) -> usize {
+        self.with_port(|port| Self::read_stack_from_port(port, sp, out))
+            .unwrap_or(0)
+    }
+}
+
+static LIVE_TASKS: OnceLock<Mutex<BTreeMap<u32, Weak<MacosTask>>>> = OnceLock::new();
+
+fn live_tasks() -> &'static Mutex<BTreeMap<u32, Weak<MacosTask>>> {
+    LIVE_TASKS.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+/// Registers an active [`MacosTask`] so [`crate::process_atlas::ProcessAccess`]
+/// (`Collector`, `Jit`, `LiveProcessMemory`, `Snapshotter`) can access live
+/// memory and mappings without calling `task_for_pid(2)` again.
+pub fn register_live_task(task: &Arc<MacosTask>) {
+    if let Ok(mut guard) = live_tasks().lock() {
+        guard.retain(|_, weak| weak.strong_count() > 0);
+        guard.insert(task.pid(), Arc::downgrade(task));
+    }
+}
+
+/// Looks up a previously registered live [`MacosTask`] by BSD PID.
+#[must_use]
+pub fn lookup_live_task(pid: u32) -> Option<Arc<MacosTask>> {
+    let guard = live_tasks().lock().ok()?;
+    guard.get(&pid).and_then(Weak::upgrade)
 }

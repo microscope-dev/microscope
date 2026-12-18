@@ -7,7 +7,7 @@
 pub mod bpf;
 mod debug;
 mod debug_handler;
-mod debug_modules;
+pub(crate) mod debug_modules;
 #[cfg(test)]
 mod debug_tests;
 pub(crate) mod dyld;
@@ -15,6 +15,9 @@ pub(crate) mod exceptions;
 mod group;
 pub mod perf;
 pub(crate) mod posix;
+pub(crate) mod sampler;
+#[cfg(test)]
+mod sampler_tests;
 pub(crate) mod sys;
 #[cfg(test)]
 mod sys_tests;
@@ -23,6 +26,7 @@ pub(crate) mod task;
 #[cfg(test)]
 mod task_tests;
 pub(crate) mod threads;
+pub(crate) mod tid_map;
 pub(crate) mod tls;
 pub mod types;
 pub mod wire;

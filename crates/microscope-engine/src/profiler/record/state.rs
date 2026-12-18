@@ -143,7 +143,10 @@ impl crate::process_atlas::IntervalMapped for Mapped {
 }
 
 pub(super) fn is_dynamic_linker(name: &str) -> bool {
-    name.starts_with("ld-linux") || name.starts_with("ld-musl") || name.starts_with("ld.so")
+    name.starts_with("ld-linux")
+        || name.starts_with("ld-musl")
+        || name.starts_with("ld.so")
+        || name == "dyld"
 }
 
 #[derive(Debug, Default)]

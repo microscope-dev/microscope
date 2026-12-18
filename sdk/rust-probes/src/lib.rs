@@ -288,7 +288,7 @@ macro_rules! trigger {
     };
 }
 
-#[cfg(feature = "enabled")]
+#[cfg(all(feature = "enabled", not(target_os = "macos")))]
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __site {
@@ -311,6 +311,43 @@ macro_rules! __site {
                 ".long {state} - .",
                 ".long 0",
                 ".popsection",
+                version = const $crate::abi::SITE_VERSION,
+                kind = const $kind,
+                line = const ::core::line!(),
+                name = sym NAME,
+                name_length = const $name.len(),
+                file = sym FILE,
+                file_length = const ::core::file!().len(),
+                state = sym STATE,
+            );
+        }
+        &site::STATE
+    }};
+}
+
+#[cfg(all(feature = "enabled", target_os = "macos"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __site {
+    ($kind:expr, $name:expr) => {{
+        mod site {
+            pub static STATE: ::core::sync::atomic::AtomicU8 =
+                ::core::sync::atomic::AtomicU8::new(0);
+            static NAME: [u8; $name.len()] = $crate::__bytes($name);
+            static FILE: [u8; ::core::file!().len()] = $crate::__bytes(::core::file!());
+            ::core::arch::global_asm!(
+                ".section __DATA,uscope_sites,regular,no_dead_strip",
+                ".balign 8",
+                ".byte {version}, {kind}",
+                ".short 0",
+                ".long {line}",
+                ".long {name} - .",
+                ".long {name_length}",
+                ".long {file} - .",
+                ".long {file_length}",
+                ".long {state} - .",
+                ".long 0",
+                ".text",
                 version = const $crate::abi::SITE_VERSION,
                 kind = const $kind,
                 line = const ::core::line!(),

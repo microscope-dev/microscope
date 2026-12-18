@@ -100,6 +100,10 @@ fn flushed() {
 
 fn control_word(offset: usize) -> &'static AtomicU32 {
     unsafe extern "C" {
+        #[cfg(target_os = "macos")]
+        #[link_name = "\x01section$start$__DATA$uscope_pctl"]
+        static __start_microscope_probe_control: AtomicU32;
+        #[cfg(not(target_os = "macos"))]
         static __start_microscope_probe_control: AtomicU32;
     }
 

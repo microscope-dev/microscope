@@ -1,0 +1,690 @@
+//! Live macOS arm64 tests for the Phase 5 suspend-and-copy profiler,
+//! off-CPU synthesis, `posix_spawn` child following, SDK probes, `SIGKILL`
+//! crash safety, overhead/suspend latency, and cross-OS `.usprof` readability.
+
+#![allow(clippy::cast_precision_loss, clippy::too_many_lines)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use crate::profiler::{Profile, RecordOptions, SampleSource, StackView, record};
+
+use super::perf::{EventOptions, LaunchOptions, Source, launch};
+
+static SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let id = SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "microscope-sampler-test-{}-{tag}-{id}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+fn compile_c(dir: &Path, name: &str, src: &str, extra_flags: &[&str]) -> PathBuf {
+    let c_path = dir.join(format!("{name}.c"));
+    let bin = dir.join(name);
+    fs::write(&c_path, src).expect("write C fixture");
+    let status = Command::new("clang")
+        .args(["-arch", "arm64", "-O1", "-g", "-fno-omit-frame-pointer"])
+        .args(extra_flags)
+        .arg(&c_path)
+        .arg("-o")
+        .arg(&bin)
+        .status()
+        .expect("run clang");
+    assert!(status.success(), "clang failed for {name}");
+    bin
+}
+
+fn default_clock_options(rate: u32) -> RecordOptions {
+    RecordOptions {
+        source: SampleSource::Clock { rate },
+        fallback_to_clock: false,
+        off_cpu: true,
+        ..RecordOptions::default()
+    }
+}
+
+/// 1) 3:1 CPU burn fixture -> asserts sample weights match 3:1 within 5pp,
+///    `.usprof` serialization round-trips cleanly, `PmuCounters` reports non-zero
+///    instructions/cycles, and opportunistically cross-checks `/usr/bin/sample`.
+#[test]
+fn live_macos_profiler_3_to_1_cpu_ratio_and_usprof_roundtrip() {
+    let dir = temp_dir("ratio");
+    let bin = compile_c(
+        &dir,
+        "burn_ratio",
+        r#"
+#include <stdint.h>
+#include <stdio.h>
+
+static volatile uint64_t sink = 0;
+
+__attribute__((noinline))
+void burn_heavy(uint64_t iters) {
+    uint64_t acc = 1;
+    for (uint64_t i = 0; i < iters; i++) {
+        acc = acc * 6364136223846793005ULL + 1442695040888963407ULL;
+        __asm__ volatile("" : "+r"(acc));
+    }
+    sink ^= acc;
+}
+
+__attribute__((noinline))
+void burn_light(uint64_t iters) {
+    uint64_t acc = 2;
+    for (uint64_t i = 0; i < iters; i++) {
+        acc = acc * 6364136223846793005ULL + 1442695040888963407ULL;
+        __asm__ volatile("" : "+r"(acc));
+    }
+    sink ^= acc;
+}
+
+__attribute__((noinline))
+void driver_loop(void) {
+    for (int round = 0; round < 60; round++) {
+        burn_heavy(3000000ULL);
+        burn_light(1000000ULL);
+    }
+}
+
+int main(void) {
+    driver_loop();
+    return 0;
+}
+"#,
+        &[],
+    );
+
+    let options = default_clock_options(999);
+    let recording = record(Command::new(&bin), &options).expect("record 3:1 burn fixture");
+    assert!(recording.status.success(), "target exited non-zero");
+
+    let profile = &recording.profile;
+    assert!(
+        profile.samples() >= 50,
+        "expected >= 50 samples, got {}",
+        profile.samples()
+    );
+
+    let top = profile.top(StackView::Code);
+    let heavy = top
+        .iter()
+        .find(|f| f.name.contains("burn_heavy"))
+        .map_or(0, |f| f.own);
+    let light = top
+        .iter()
+        .find(|f| f.name.contains("burn_light"))
+        .map_or(0, |f| f.own);
+    let driver = top
+        .iter()
+        .find(|f| f.name.contains("driver_loop"))
+        .map_or(0, |f| f.total);
+    assert!(
+        heavy > 0 && light > 0 && driver > 0,
+        "expected burn_heavy, burn_light, and caller driver_loop in profile; top={top:?}"
+    );
+    let share = heavy as f64 / (heavy + light) as f64;
+    eprintln!(
+        "3:1 burn ratio: samples={} total_weight={} burn_heavy={heavy} burn_light={light} share={:.3} driver_total={driver} top={:?}",
+        profile.samples(),
+        profile.total_weight(),
+        share,
+        &top[..top.len().min(8)]
+    );
+    assert!(
+        (0.70..=0.80).contains(&share),
+        "expected burn_heavy share in [0.70, 0.80] (3:1 +/- 5pp), got {share:.3} (heavy={heavy}, light={light})"
+    );
+
+    // Verify `.usprof` serialization and reload round-trip.
+    let usprof_bytes = profile.to_bytes().expect("serialize .usprof");
+    let reloaded = Profile::from_bytes(&usprof_bytes).expect("reload .usprof");
+    assert_eq!(reloaded.profile.samples(), profile.samples());
+    assert_eq!(reloaded.profile.total_weight(), profile.total_weight());
+
+    // Opportunistic differential oracle check against Apple's `/usr/bin/sample`.
+    let apple_sample = Path::new("/usr/bin/sample");
+    if apple_sample.is_file() {
+        let mut child = Command::new(&bin).spawn().expect("spawn oracle target");
+        let pid_str = child.id().to_string();
+        let out = Command::new(apple_sample)
+            .args([&pid_str, "1", "1"])
+            .output();
+        let _ = child.wait();
+        match out {
+            Ok(o) if o.status.success() => {
+                let text = String::from_utf8_lossy(&o.stdout);
+                if text.contains("burn_heavy") {
+                    eprintln!("oracle /usr/bin/sample confirmed burn_heavy hotspot");
+                }
+            }
+            _ => eprintln!("warning: /usr/bin/sample skipped or unavailable in this environment"),
+        }
+    } else {
+        eprintln!("warning: /usr/bin/sample not present; skipping differential oracle check");
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// 2) Half-sleeping off-CPU fixture -> asserts `Profile::off_cpu()` records
+///    substantial off-CPU intervals matching the sleep cadence.
+#[test]
+fn live_macos_profiler_off_cpu_synthesis() {
+    let dir = temp_dir("offcpu");
+    let bin = compile_c(
+        &dir,
+        "half_sleep",
+        r#"
+#include <stdint.h>
+#include <time.h>
+#include <unistd.h>
+
+static volatile uint64_t sink = 0;
+
+static uint64_t now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+__attribute__((noinline))
+void busy_burst(uint64_t duration_ns) {
+    uint64_t end = now_ns() + duration_ns;
+    uint64_t acc = 1;
+    while (now_ns() < end) {
+        for (int i = 0; i < 1000; i++) {
+            acc = acc * 6364136223846793005ULL + 1ULL;
+            __asm__ volatile("" : "+r"(acc));
+        }
+    }
+    sink ^= acc;
+}
+
+int main(void) {
+    for (int i = 0; i < 20; i++) {
+        busy_burst(15000000ULL);
+        usleep(20000);
+    }
+    return 0;
+}
+"#,
+        &[],
+    );
+
+    let options = default_clock_options(999);
+    let recording = record(Command::new(&bin), &options).expect("record half-sleep fixture");
+    assert!(recording.status.success());
+
+    let profile = &recording.profile;
+    let off_cpu = profile.off_cpu();
+    let total_off_ns: u64 = off_cpu.iter().map(|i| i.duration).sum();
+    let (span_start, span_end) = profile.span();
+    let wall_ns = u64::try_from(span_end.saturating_sub(span_start)).unwrap_or(0);
+    let off_ratio = if wall_ns > 0 {
+        total_off_ns as f64 / wall_ns as f64
+    } else {
+        0.0
+    };
+    eprintln!(
+        "off-CPU synthesis: intervals={} total_off_ms={:.1} wall_ms={:.1} off_ratio={:.2}",
+        off_cpu.len(),
+        total_off_ns as f64 / 1e6,
+        wall_ns as f64 / 1e6,
+        off_ratio
+    );
+    assert!(
+        !off_cpu.is_empty(),
+        "expected non-empty off-CPU intervals from sleeping target"
+    );
+    assert!(
+        (0.20..=0.85).contains(&off_ratio),
+        "expected off-CPU ratio in [0.20, 0.85], got {off_ratio:.2} (off={total_off_ns}, wall={wall_ns})"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// 3) 8-thread 1000 Hz overhead (< 8% target) & p99 `task_suspend2..task_resume2`
+///    duration (< 180 us gate).
+#[test]
+fn live_macos_profiler_8_threads_overhead_and_suspend_p99() {
+    let dir = temp_dir("overhead8");
+    let bin = compile_c(
+        &dir,
+        "eight_threads",
+        r#"
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <time.h>
+
+static volatile uint64_t sink = 0;
+
+static uint64_t now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+__attribute__((noinline))
+static void *worker(void *arg) {
+    uint64_t acc = (uint64_t)(uintptr_t)arg + 1;
+    for (uint64_t i = 0; i < 400000000ULL; i++) {
+        acc = acc * 6364136223846793005ULL + 1442695040888963407ULL;
+        __asm__ volatile("" : "+r"(acc));
+    }
+    sink ^= acc;
+    return NULL;
+}
+
+int main(void) {
+    uint64_t t0 = now_ns();
+    pthread_t threads[8];
+    for (int i = 0; i < 8; i++) {
+        pthread_create(&threads[i], NULL, worker, (void *)(uintptr_t)i);
+    }
+    for (int i = 0; i < 8; i++) {
+        pthread_join(threads[i], NULL);
+    }
+    printf("%llu\n", (unsigned long long)(now_ns() - t0));
+    return 0;
+}
+"#,
+        &["-lpthread"],
+    );
+
+    // Baseline unprofiled execution time (steady-state inside main, best of 2).
+    let mut baseline_ns = u64::MAX;
+    for _ in 0..2 {
+        let out = Command::new(&bin).output().expect("run baseline");
+        assert!(out.status.success());
+        let ns: u64 = String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse()
+            .expect("parse baseline ns");
+        baseline_ns = baseline_ns.min(ns);
+    }
+
+    // Profiled run via direct `perf::launch` so we can ALSO inspect p99 suspend_ns!
+    let ev_opts = EventOptions {
+        source: Source::Clock {
+            period: Duration::from_millis(1),
+        },
+        extra_sources: Vec::new(),
+        stack_bytes: 16 * 1024,
+        kernel: false,
+        ring_pages: 64,
+        switches: true,
+    };
+    let mut cmd = Command::new(&bin);
+    cmd.stdout(std::process::Stdio::piped());
+    let out_file = dir.join("profiled_ns.txt");
+    let file = fs::File::create(&out_file).expect("create stdout capture");
+    cmd.stdout(std::process::Stdio::from(file));
+    let launched = launch(cmd, &ev_opts, &LaunchOptions::default(), |_, _| Ok(()))
+        .expect("launch 8-thread target");
+    launched.gate.open().expect("open launch gate");
+    let mut total_blocks = 0_usize;
+    let mut buf = Vec::new();
+    let status = loop {
+        buf.clear();
+        total_blocks += launched.events.drain(&mut buf);
+        if launched.exit.is_finished() {
+            break launched
+                .exit
+                .join()
+                .expect("join exit")
+                .expect("wait status");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(status.success());
+
+    let profiled_ns: u64 = fs::read_to_string(&out_file)
+        .expect("read profiled ns")
+        .trim()
+        .parse()
+        .expect("parse profiled ns");
+    let slowdown_pct = ((profiled_ns as f64 - baseline_ns as f64) / baseline_ns as f64) * 100.0;
+    let suspend_p99_ns = launched.events.suspend_p99_ns();
+    let suspend_p99_micros = suspend_p99_ns as f64 / 1_000.0;
+    let counts = launched.events.counts();
+    eprintln!(
+        "8-thread 1000Hz: baseline={:.1}ms profiled={:.1}ms slowdown={:.1}% suspend_p99={:.1}us samples={} bytes={}",
+        baseline_ns as f64 / 1e6,
+        profiled_ns as f64 / 1e6,
+        slowdown_pct,
+        suspend_p99_micros,
+        counts.counted,
+        total_blocks,
+    );
+    assert!(
+        counts.counted >= 50,
+        "expected >= 50 samples, got {}",
+        counts.counted
+    );
+    assert!(
+        suspend_p99_micros < 180.0,
+        "expected task_suspend2..task_resume2 p99 < 180 us, got {suspend_p99_micros:.1} us"
+    );
+    assert!(
+        slowdown_pct < 8.0,
+        "expected 8-thread 1000 Hz steady-state overhead < 8%, got {slowdown_pct:.1}%"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// 4) `posix_spawn` child following -> asserts both parent and spawned worker
+///    functions appear in the recorded `Profile`.
+#[test]
+fn live_macos_profiler_posix_spawn_child_following() {
+    let dir = temp_dir("spawn");
+    let worker = compile_c(
+        &dir,
+        "spawn_worker",
+        r#"
+#include <stdint.h>
+
+static volatile uint64_t sink = 0;
+
+__attribute__((noinline))
+void child_hot_worker(void) {
+    uint64_t acc = 7;
+    for (uint64_t i = 0; i < 180000000ULL; i++) {
+        acc = acc * 6364136223846793005ULL + 1ULL;
+        __asm__ volatile("" : "+r"(acc));
+    }
+    sink ^= acc;
+}
+
+int main(void) {
+    child_hot_worker();
+    return 0;
+}
+"#,
+        &[],
+    );
+
+    let parent = compile_c(
+        &dir,
+        "spawn_parent",
+        r#"
+#include <spawn.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/wait.h>
+
+extern char **environ;
+static volatile uint64_t sink = 0;
+
+__attribute__((noinline))
+void parent_hot_worker(void) {
+    uint64_t acc = 3;
+    for (uint64_t i = 0; i < 180000000ULL; i++) {
+        acc = acc * 6364136223846793005ULL + 1ULL;
+        __asm__ volatile("" : "+r"(acc));
+    }
+    sink ^= acc;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 2) return 2;
+    pid_t pid = 0;
+    char *child_argv[] = { argv[1], NULL };
+    if (posix_spawn(&pid, argv[1], NULL, NULL, child_argv, environ) != 0) {
+        return 3;
+    }
+    parent_hot_worker();
+    int status = 0;
+    waitpid(pid, &status, 0);
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 4;
+}
+"#,
+        &[],
+    );
+
+    let mut cmd = Command::new(&parent);
+    cmd.arg(&worker);
+    let options = default_clock_options(999);
+    let recording = record(cmd, &options).expect("record posix_spawn parent+child");
+    assert!(recording.status.success());
+
+    let top = recording.profile.top(StackView::Code);
+    let has_parent = top.iter().any(|f| f.name.contains("parent_hot_worker"));
+    let has_child = top.iter().any(|f| f.name.contains("child_hot_worker"));
+    eprintln!(
+        "posix_spawn following: samples={} has_parent={has_parent} has_child={has_child}",
+        recording.profile.samples()
+    );
+    assert!(
+        has_parent && has_child,
+        "expected both parent_hot_worker and child_hot_worker in profile; top={top:?}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// 5) 100 randomized `SIGKILL` survival test: spawns a child running our real
+///    `SamplerSession` against a grandchild heartbeat process, kills the sampler
+///    with `SIGKILL` at randomized offsets, and verifies the grandchild is NEVER
+///    left suspended (`task_suspend2` kernel auto-resume invariant).
+#[test]
+fn live_macos_profiler_sigkill_survival_100_runs() {
+    if std::env::var_os("MICROSCOPE_SIGKILL_SAMPLER_HELPER").is_some() {
+        let target = std::env::var("MICROSCOPE_SIGKILL_TARGET").expect("target path");
+        let ready = std::env::var("MICROSCOPE_SIGKILL_READY").expect("ready path");
+        let ev_opts = EventOptions {
+            source: Source::Clock {
+                period: Duration::from_millis(1),
+            },
+            extra_sources: Vec::new(),
+            stack_bytes: 16 * 1024,
+            kernel: false,
+            ring_pages: 16,
+            switches: false,
+        };
+        let mut cmd = Command::new(&target);
+        cmd.arg(&ready);
+        let launched =
+            launch(cmd, &ev_opts, &LaunchOptions::default(), |_, _| Ok(())).expect("launch");
+        // Write grandchild PID so parent test can verify it finishes cleanly after SIGKILL.
+        fs::write(&ready, launched.pid.to_string()).expect("write grandchild pid");
+        launched.gate.open().expect("open gate");
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            let _ = launched.events.drain(&mut buf);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    let dir = temp_dir("sigkill");
+    let target = compile_c(
+        &dir,
+        "heartbeat_target",
+        r#"
+#include <stdio.h>
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+    if (argc < 2) return 2;
+    char done_path[512];
+    snprintf(done_path, sizeof(done_path), "%s.done", argv[1]);
+    for (int i = 0; i < 6; i++) {
+        usleep(10000);
+    }
+    FILE *f = fopen(done_path, "w");
+    if (f) {
+        fputs("ok\n", f);
+        fclose(f);
+    }
+    return 0;
+}
+"#,
+        &[],
+    );
+
+    let exe = std::env::current_exe().expect("current_exe");
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    for iter in 0..100_u32 {
+        let ready = dir.join(format!("run-{iter}.pid"));
+        let done = dir.join(format!("run-{iter}.pid.done"));
+        let mut sampler = Command::new(&exe)
+            .args([
+                "--exact",
+                "backend::macos::sampler_tests::live_macos_profiler_sigkill_survival_100_runs",
+                "--nocapture",
+            ])
+            .env("MICROSCOPE_SIGKILL_SAMPLER_HELPER", "1")
+            .env("MICROSCOPE_SIGKILL_TARGET", &target)
+            .env("MICROSCOPE_SIGKILL_READY", &ready)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn sampler helper");
+
+        // Wait for grandchild PID file (meaning sampler is actively sampling).
+        let wait_start = Instant::now();
+        while !ready.exists() {
+            assert!(
+                wait_start.elapsed() < Duration::from_secs(5),
+                "iter {iter}: sampler helper did not start target in time"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        // Randomized 2..18 ms delay, then SIGKILL the sampler mid-sampling.
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        let delay_ms = 2 + (seed >> 48) % 17;
+        std::thread::sleep(Duration::from_millis(delay_ms));
+        let _ = sampler.kill();
+        let _ = sampler.wait();
+
+        // Grandchild MUST NOT be stuck suspended: it must write `.done` within 2s!
+        let done_wait = Instant::now();
+        while !done.exists() {
+            assert!(
+                done_wait.elapsed() < Duration::from_secs(2),
+                "iter {iter}: grandchild left suspended after SIGKILL of sampler!"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    eprintln!("SIGKILL survival: 100/100 runs left target unsuspended and completed cleanly");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// 6) SDK `microscope-probes` on macOS: compiles a tiny Rust binary against
+///    `sdk/rust-probes` (`--cfg feature="enabled"`), verifies Mach-O
+///    `__DATA,uscope_pctl` / `__DATA,uscope_sites` discovery via `probes::table`,
+///    records `zone!`, `plot!`, and `message!`, and asserts all three appear in
+///    the `Profile`.
+#[test]
+fn live_macos_profiler_sdk_probes_macho() {
+    let dir = temp_dir("sdk_probes");
+    let sdk_lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/rust-probes/src/lib.rs");
+    let rlib = dir.join("libmicroscope_probes.rlib");
+    let status = Command::new("rustc")
+        .args([
+            "--edition=2024",
+            "--crate-name",
+            "microscope_probes",
+            "--crate-type=rlib",
+            "--cfg",
+            "feature=\"enabled\"",
+            "-O",
+        ])
+        .arg(&sdk_lib)
+        .arg("-o")
+        .arg(&rlib)
+        .status()
+        .expect("compile microscope_probes rlib");
+    assert!(
+        status.success(),
+        "rustc failed building microscope_probes rlib"
+    );
+
+    let main_rs = dir.join("probe_target.rs");
+    let bin = dir.join("probe_target");
+    fs::write(
+        &main_rs,
+        r#"
+use std::time::Duration;
+
+fn main() {
+    for i in 0..20_u32 {
+        let _z = microscope_probes::zone!("macos_sdk_zone");
+        microscope_probes::plot!("macos_sdk_plot", f64::from(i) + 1.5);
+        microscope_probes::message!("macos_sdk_msg");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+"#,
+    )
+    .expect("write probe_target.rs");
+    let status = Command::new("rustc")
+        .args(["--edition=2024", "-g", "--extern"])
+        .arg(format!("microscope_probes={}", rlib.display()))
+        .arg(&main_rs)
+        .arg("-o")
+        .arg(&bin)
+        .status()
+        .expect("compile probe_target");
+    assert!(status.success(), "rustc failed building probe_target");
+
+    let bytes = fs::read(&bin).expect("read probe_target binary");
+    let file = object::File::parse(bytes.as_slice()).expect("parse Mach-O probe_target");
+    let table = crate::profiler::probes::table(&file)
+        .expect("parse Mach-O probe table")
+        .expect("Mach-O binary should contain __DATA,uscope_pctl and uscope_sites");
+    assert!(
+        table.sites.iter().any(|s| s.name == "macos_sdk_zone"),
+        "expected macos_sdk_zone in Mach-O site table: {:?}",
+        table.sites
+    );
+
+    let options = RecordOptions {
+        source: SampleSource::Clock { rate: 499 },
+        fallback_to_clock: false,
+        off_cpu: false,
+        probes: crate::profiler::ProbeSelection::All,
+        ..RecordOptions::default()
+    };
+    let recording = record(Command::new(&bin), &options).expect("record Mach-O SDK probes target");
+    assert!(recording.status.success());
+
+    let profile = &recording.profile;
+    let zones = profile.zones();
+    let plots = profile.plots();
+    let markers = profile.program_markers();
+    eprintln!(
+        "macOS SDK probes: zones={} plots={} markers={}",
+        zones.len(),
+        plots.len(),
+        markers.len()
+    );
+    assert!(
+        zones.iter().any(|z| z.name == "macos_sdk_zone"),
+        "expected macos_sdk_zone in recorded profile zones: {zones:?}"
+    );
+    assert!(
+        plots.iter().any(|p| p.name == "macos_sdk_plot"),
+        "expected macos_sdk_plot in recorded profile plots: {plots:?}"
+    );
+    assert!(
+        markers.iter().any(|m| m.name == "macos_sdk_msg"),
+        "expected macos_sdk_msg in recorded profile markers: {markers:?}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

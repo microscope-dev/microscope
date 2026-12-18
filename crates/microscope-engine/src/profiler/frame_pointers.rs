@@ -3,6 +3,7 @@
 //! use `SMALL_STACK_COPY`.
 
 use iced_x86::{Decoder, DecoderOptions, FlowControl, Mnemonic};
+use microscope_debuginfo::aarch64::Insn;
 use object::{Object, ObjectSection, ReadRef, SectionFlags};
 
 use crate::debug_info::UnwindInfo;
@@ -32,20 +33,62 @@ pub fn call_sites<'data, R: ReadRef<'data>>(
     unwind: &dyn UnwindInfo,
 ) -> CallSites {
     const SHF_EXECINSTR: u64 = 0x4;
+    const S_ATTR_PURE_INSTRUCTIONS: u32 = 0x8000_0000;
+    const S_ATTR_SOME_INSTRUCTIONS: u32 = 0x0000_0400;
     let mut sites = CallSites::default();
-    if file.architecture() != object::Architecture::X86_64 {
+    let arch = file.architecture();
+    if !matches!(
+        arch,
+        object::Architecture::X86_64 | object::Architecture::Aarch64
+    ) {
         return sites;
     }
     for section in file.sections() {
-        let executable = matches!(
-            section.flags(),
-            SectionFlags::Elf { sh_flags } if sh_flags & SHF_EXECINSTR != 0
-        );
+        let executable = match section.flags() {
+            SectionFlags::Elf { sh_flags } => sh_flags & SHF_EXECINSTR != 0,
+            SectionFlags::MachO { flags } => {
+                flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS) != 0
+            }
+            _ => false,
+        };
         if !executable {
             continue;
         }
         let Ok(code) = section.data() else { continue };
         if code.is_empty() {
+            continue;
+        }
+
+        if arch == object::Architecture::Aarch64 {
+            for (index, chunk) in code.as_chunks::<4>().0.iter().enumerate() {
+                let pc = section.address().wrapping_add((index * 4) as u64);
+                let insn = Insn::decode(u32::from_le_bytes(*chunk));
+                let target = match insn {
+                    Insn::Bl { offset } => Some(pc.wrapping_add_signed(offset)),
+                    Insn::Blr { .. } => None,
+                    _ => continue,
+                };
+                let address = ImageAddress::new(pc);
+                if matches!(
+                    image.code_role(address),
+                    CodeRole::Outermost | CodeRole::StackSwitch
+                ) {
+                    continue;
+                }
+                if let Some(target_pc) = target
+                    && image.code_role(ImageAddress::new(target_pc)) != CodeRole::Ordinary
+                {
+                    continue;
+                }
+                match unwind.frame_pointer_rule(address) {
+                    FramePointerRule::Kept | FramePointerRule::Outermost => sites.kept += 1,
+                    FramePointerRule::NotKept => {
+                        sites.not_kept += 1;
+                        sites.first_not_kept.get_or_insert(pc);
+                    }
+                    FramePointerRule::NoUnwindInfo => {}
+                }
+            }
             continue;
         }
 

@@ -105,6 +105,38 @@ impl SharedCache {
             .collect())
     }
 
+    /// Returns the unslid `__TEXT` address of `image_path` in the shared cache,
+    /// if present.
+    #[must_use]
+    pub fn image_text_address(&self, image_path: &str) -> Option<u64> {
+        let cache = self.parse().ok()?;
+        let image = cache
+            .images()
+            .find(|img| img.path().ok() == Some(image_path))?;
+        Some(image.info().address.get(cache.endianness()))
+    }
+
+    /// Returns the unslid `__TEXT` `(vmaddr, vmsize)` of `image_path` in the
+    /// shared cache, if present.
+    #[must_use]
+    pub fn image_text_range(&self, image_path: &str) -> Option<(u64, u64)> {
+        use object::ObjectSegment as _;
+        let cache = self.parse().ok()?;
+        let image = cache
+            .images()
+            .find(|img| img.path().ok() == Some(image_path))?;
+        let base = image.info().address.get(cache.endianness());
+        let Ok(obj) = image.parse_object() else {
+            return Some((base, 0x1000));
+        };
+        for seg in obj.segments() {
+            if seg.name().ok().flatten() == Some("__TEXT") && seg.size() > 0 {
+                return Some((seg.address(), seg.size()));
+            }
+        }
+        Some((base, 0x1000))
+    }
+
     /// Loads one dylib image from the shared cache and seals it into `USCOPEIM`.
     pub fn load_image(&self, image_path: &str, id: ModuleImageId) -> Result<DebugInfo> {
         let cache = self.parse()?;

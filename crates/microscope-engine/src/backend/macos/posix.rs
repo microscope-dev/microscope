@@ -236,3 +236,48 @@ pub fn kqueue_poll_exit(kq: &Kqueue, timeout: Duration) -> io::Result<Option<u32
         Err(err) => Err(io::Error::from(err)),
     }
 }
+
+pub fn create_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
+    let (read_fd, write_fd) = nix::unistd::pipe().map_err(io::Error::from)?;
+    set_nonblocking(std::os::fd::AsFd::as_fd(&read_fd))?;
+    set_nonblocking(std::os::fd::AsFd::as_fd(&write_fd))?;
+    Ok((read_fd, write_fd))
+}
+
+pub fn poll_two_readable(
+    a: BorrowedFd<'_>,
+    b: BorrowedFd<'_>,
+    timeout: Duration,
+) -> io::Result<(bool, bool)> {
+    let ms = PollTimeout::try_from(timeout).unwrap_or(PollTimeout::MAX);
+    let mut pfds = [
+        PollFd::new(a, PollFlags::POLLIN),
+        PollFd::new(b, PollFlags::POLLIN),
+    ];
+    loop {
+        match poll(&mut pfds, ms) {
+            Ok(_) => {
+                return Ok((
+                    pfds[0].revents().is_some_and(|r| !r.is_empty()),
+                    pfds[1].revents().is_some_and(|r| !r.is_empty()),
+                ));
+            }
+            Err(Errno::EINTR) => {}
+            Err(err) => return Err(io::Error::from(err)),
+        }
+    }
+}
+
+pub fn drain_pipe(fd: BorrowedFd<'_>) {
+    let mut buf = [0_u8; 64];
+    loop {
+        match nix::unistd::read(fd, &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
+}
+
+pub fn signal_pipe(fd: BorrowedFd<'_>) {
+    let _ = nix::unistd::write(fd, &[1_u8]);
+}

@@ -195,3 +195,57 @@ pub fn parse_listening_tcp_port(sock_buf: &[u8; 792]) -> Option<u16> {
     let port = u16::from_be(u16::try_from(raw_port & 0xffff).unwrap_or(0));
     (port > 0).then_some(port)
 }
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(super) struct ProcBsdInfo {
+    pub(super) pbi_flags: u32,
+    pub(super) pbi_status: u32,
+    pub(super) pbi_xstatus: u32,
+    pub(super) pbi_pid: u32,
+    pub(super) pbi_ppid: u32,
+    pub(super) pbi_uid: u32,
+    pub(super) pbi_gid: u32,
+    pub(super) pbi_ruid: u32,
+    pub(super) pbi_rgid: u32,
+    pub(super) pbi_svuid: u32,
+    pub(super) pbi_svgid: u32,
+    pub(super) _rfu_1: u32,
+    pub(super) pbi_comm: [u8; 16],
+    pub(super) pbi_name: [u8; 32],
+    pub(super) pbi_nfiles: u32,
+    pub(super) pbi_pgid: u32,
+    pub(super) pbi_pjobc: u32,
+    pub(super) e_tdev: u32,
+    pub(super) e_tpgid: u32,
+    pub(super) pbi_nice: i32,
+    pub(super) pbi_start_tvsec: u64,
+    pub(super) pbi_start_tvusec: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(super) struct ProcFdInfo {
+    pub(super) proc_fd: i32,
+    pub(super) proc_fdtype: u32,
+}
+
+#[repr(C, align(8))]
+pub(super) struct AlignedBytes<const N: usize>(pub(super) [u8; N]);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SigAction {
+    pub(super) handler: usize,
+    pub(super) mask: u32,
+    pub(super) flags: std::ffi::c_int,
+}
+
+/// Snapshot of Darwin `proc_pid_rusage(RUSAGE_INFO_V4)` counters.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RusageCounters {
+    pub instructions: u64,
+    pub cycles: u64,
+    pub user_time_ns: u64,
+    pub system_time_ns: u64,
+}

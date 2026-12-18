@@ -131,7 +131,7 @@ fn a_threads_events_are_whole_records_in_its_own_ring() {
         drop(Zone::begin(&STATE));
         __message(&STATE, format_args!("a message of 38 bytes, in 3 records"));
         __plot(&STATE, 1.5);
-        (mine(), gettid().cast_unsigned())
+        (mine(), current_tid())
     })
     .join()
     .unwrap();
@@ -162,7 +162,7 @@ fn a_ring_microscope_freed_is_taken_again_but_not_after_a_fork() {
     let emit = || {
         std::thread::spawn(|| {
             __event(&STATE, abi::TRIGGER);
-            (mine(), gettid().cast_unsigned())
+            (mine(), current_tid())
         })
         .join()
         .unwrap()

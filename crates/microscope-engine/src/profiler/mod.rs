@@ -10,7 +10,7 @@ mod interpreted;
 mod jit;
 pub mod ladder;
 pub use crate::target::{perf_decode, perf_types};
-mod probes;
+pub(crate) mod probes;
 mod record;
 
 mod segments;
@@ -129,10 +129,17 @@ impl Preset {
 
     #[must_use]
     pub const fn stack_copy(self) -> StackCopy {
-        match self {
-            Self::Production => StackCopy::Auto,
-            Self::Development => StackCopy::Bytes(DEEP_STACK_COPY),
-            Self::Maximum => StackCopy::Bytes(MAX_RATE_STACK_COPY),
+        self.stack_copy_for(crate::backend::HOST_OS)
+    }
+
+    #[must_use]
+    pub const fn stack_copy_for(self, os: crate::TargetOs) -> StackCopy {
+        match (os, self) {
+            (_, Self::Production) => StackCopy::Auto,
+            (crate::TargetOs::Macos, Self::Development) | (_, Self::Maximum) => {
+                StackCopy::Bytes(MAX_RATE_STACK_COPY)
+            }
+            (_, Self::Development) => StackCopy::Bytes(DEEP_STACK_COPY),
         }
     }
 

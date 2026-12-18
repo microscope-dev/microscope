@@ -45,7 +45,10 @@ pub const MOST_EVENT_RECORDS: u64 = 1 + abi::MOST_TEXT.div_ceil(15) as u64;
 pub fn table<'data, R: object::ReadRef<'data>>(
     file: &object::File<'data, R>,
 ) -> Result<Option<Table>, String> {
-    let Some(control) = file.section_by_name("microscope_probe_control") else {
+    let Some(control) = file
+        .section_by_name("microscope_probe_control")
+        .or_else(|| file.section_by_name("uscope_pctl"))
+    else {
         return Ok(None);
     };
 
@@ -58,6 +61,7 @@ pub fn table<'data, R: object::ReadRef<'data>>(
 
     let sites = file
         .section_by_name(abi::SITE_SECTION)
+        .or_else(|| file.section_by_name("uscope_sites"))
         .ok_or("it has a control block but no sites")?;
     let data = sites
         .data()

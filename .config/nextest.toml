@@ -63,6 +63,16 @@ filter = 'binary(profiler) & test(=syscalls::bpf::a_burst_of_copied_stacks_loses
 threads-required = 'num-test-threads'
 priority = 100
 
+[[profile.default.overrides]]
+filter = 'package(microscope-engine) & test(=backend::macos::sampler_tests::live_macos_profiler_8_threads_overhead_and_suspend_p99)'
+threads-required = 'num-test-threads'
+priority = 100
+
+[[profile.check.overrides]]
+filter = 'package(microscope-engine) & test(=backend::macos::sampler_tests::live_macos_profiler_8_threads_overhead_and_suspend_p99)'
+threads-required = 'num-test-threads'
+priority = 100
+
 
 [test-groups.node-recordings]
 max-threads = 2

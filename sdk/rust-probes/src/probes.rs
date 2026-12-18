@@ -28,7 +28,11 @@ pub struct Control {
     registry: [AtomicPtr<Header>; abi::MOST_RINGS],
 }
 
-#[unsafe(link_section = "microscope_probe_control")]
+#[cfg_attr(
+    not(target_os = "macos"),
+    unsafe(link_section = "microscope_probe_control")
+)]
+#[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,uscope_pctl"))]
 #[used]
 static CONTROL: Control = Control {
     magic: abi::MAGIC,
@@ -594,7 +598,14 @@ struct Timespec {
 // handlers are functions, which live for the program.
 unsafe extern "C" {
     safe fn clock_gettime(clock: i32, time: &mut Timespec) -> i32;
+    #[cfg(not(target_os = "macos"))]
     safe fn gettid() -> i32;
+    #[cfg(target_os = "macos")]
+    safe fn getpid() -> i32;
+    #[cfg(target_os = "macos")]
+    safe fn pthread_main_np() -> i32;
+    #[cfg(target_os = "macos")]
+    fn pthread_threadid_np(thread: *mut core::ffi::c_void, thread_id: *mut u64) -> i32;
     #[cfg(not(miri))]
     safe fn getppid() -> i32;
     #[cfg(not(miri))]
@@ -605,6 +616,30 @@ unsafe extern "C" {
         parent: Option<extern "C" fn()>,
         child: Option<extern "C" fn()>,
     ) -> i32;
+}
+
+#[cfg(not(target_os = "macos"))]
+fn current_tid() -> u32 {
+    gettid().cast_unsigned()
+}
+
+#[cfg(target_os = "macos")]
+fn current_tid() -> u32 {
+    if pthread_main_np() != 0 {
+        return getpid().cast_unsigned();
+    }
+    let mut tid = 0_u64;
+    // SAFETY: passing NULL queries the current thread's unique 64-bit Darwin thread ID.
+    unsafe {
+        let _ = pthread_threadid_np(ptr::null_mut(), &mut tid);
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "32-bit probe ring thread identifier"
+    )]
+    {
+        (tid as u32) | 0x8000_0000
+    }
 }
 
 #[cfg(miri)]
@@ -627,6 +662,9 @@ fn pthread_atfork(
 }
 
 fn monotonic() -> u64 {
+    #[cfg(target_os = "macos")]
+    const CLOCK_MONOTONIC: i32 = 6;
+    #[cfg(not(target_os = "macos"))]
     const CLOCK_MONOTONIC: i32 = 1;
     let mut time = Timespec {
         seconds: 0,
@@ -654,9 +692,17 @@ fn check_heartbeat() {
     }
 }
 
-#[cfg(not(miri))]
+#[cfg(all(not(miri), not(target_os = "macos")))]
 unsafe extern "C" {
     static __start_microscope_sites: [u8; 0];
+    static __stop_microscope_sites: [u8; 0];
+}
+
+#[cfg(all(not(miri), target_os = "macos"))]
+unsafe extern "C" {
+    #[link_name = "\x01section$start$__DATA$uscope_sites"]
+    static __start_microscope_sites: [u8; 0];
+    #[link_name = "\x01section$end$__DATA$uscope_sites"]
     static __stop_microscope_sites: [u8; 0];
 }
 
@@ -778,9 +824,7 @@ fn acquire() -> Slot {
     let slot = match reuse().or_else(allocate) {
         Some(ring) => {
             let header = &ring.header;
-            header
-                .thread
-                .store(gettid().cast_unsigned(), Ordering::Relaxed);
+            header.thread.store(current_tid(), Ordering::Relaxed);
             #[expect(clippy::cast_possible_truncation, reason = "a clock is a small number")]
             header.clock.store(
                 CONTROL.clock.load(Ordering::Relaxed) as u8,

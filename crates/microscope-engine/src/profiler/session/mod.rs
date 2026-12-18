@@ -510,7 +510,8 @@ fn run_attached(
             let mut stack_bytes = SMALL_STACK_COPY;
             let mut desc = String::new();
             for &pid in pids {
-                let exe = PathBuf::from(format!("/proc/{pid}/exe"));
+                let exe = crate::backend::process_path(pid)
+                    .unwrap_or_else(|| PathBuf::from(format!("/proc/{pid}/exe")));
                 let (bytes, this_desc) = stack_copy(&mut processor, &exe, Some(pid), options.stack);
                 if bytes >= stack_bytes {
                     stack_bytes = bytes;
@@ -1186,7 +1187,7 @@ fn perf_event_source(
     }
 }
 
-const fn apply_queue_limit(events: &mut perf::Events, options: &RecordOptions) {
+fn apply_queue_limit(events: &mut perf::Events, options: &RecordOptions) {
     if let Some(limit) = options.max_queue_bytes {
         events.set_queue_bytes(limit);
     }
@@ -1196,7 +1197,8 @@ fn attached_perf_source(
     pid: u32,
     options: &RecordOptions,
 ) -> Result<(PathBuf, perf::Source, Option<Calls>), RecordError> {
-    let program = PathBuf::from(format!("/proc/{pid}/exe"));
+    let program = crate::backend::process_path(pid)
+        .unwrap_or_else(|| PathBuf::from(format!("/proc/{pid}/exe")));
     let bias = perf::program_bias(pid);
     let (source, breakpoint) =
         perf_source(&program, &options.source, bias, options.function_period)?;

@@ -125,34 +125,38 @@ fn load_pending_source(
 ) -> LoadedImageSource {
     let cpu_began = thread_cpu();
     let mut pinned_file: Option<(std::fs::File, u64)> = None;
-    let loaded = source.and_then(|source| match source {
-        PendingSource::Bytes(data) => {
-            if after_collection && load_path.is_absolute() {
-                crate::debug_info::load_profile_module_bytes(load_path, &data, id, search).ok()
-            } else {
-                crate::debug_info::load_module_bytes(load_path, &data, id, search)
-                    .ok()
-                    .map(|info| (info, false))
-            }
-        }
-        PendingSource::File(opened, len) => {
-            if after_collection && load_path.is_absolute() {
-                let res = crate::debug_info::load_profile_module_file(
-                    load_path, &opened, len, digest, id, search,
-                )
-                .ok();
-                if res.as_ref().is_some_and(|(_, deferred)| *deferred) {
-                    pinned_file = Some((opened, len));
+    let loaded = source
+        .and_then(|source| match source {
+            PendingSource::Bytes(data) => {
+                if after_collection && load_path.is_absolute() {
+                    crate::debug_info::load_profile_module_bytes(load_path, &data, id, search).ok()
+                } else {
+                    crate::debug_info::load_module_bytes(load_path, &data, id, search)
+                        .ok()
+                        .map(|info| (info, false))
                 }
-                res
-            } else {
-                let data = crate::debug_info::elf_file::read_all(&opened, len).ok()?;
-                crate::debug_info::load_module_bytes(load_path, &data, id, search)
-                    .ok()
-                    .map(|info| (info, false))
             }
-        }
-    });
+            PendingSource::File(opened, len) => {
+                if after_collection && load_path.is_absolute() {
+                    let res = crate::debug_info::load_profile_module_file(
+                        load_path, &opened, len, digest, id, search,
+                    )
+                    .ok();
+                    if res.as_ref().is_some_and(|(_, deferred)| *deferred) {
+                        pinned_file = Some((opened, len));
+                    }
+                    res
+                } else {
+                    let data = crate::debug_info::elf_file::read_all(&opened, len).ok()?;
+                    crate::debug_info::load_module_bytes(load_path, &data, id, search)
+                        .ok()
+                        .map(|info| (info, false))
+                }
+            }
+        })
+        .or_else(|| {
+            crate::backend::load_system_cached_module(load_path, id).map(|info| (info, false))
+        });
     (loaded, pinned_file, thread_cpu().saturating_sub(cpu_began))
 }
 

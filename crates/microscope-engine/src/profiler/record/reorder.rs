@@ -514,12 +514,13 @@ impl Processor {
             let modules = Arc::clone(&pid_modules.iter().find(|(pid, _)| *pid == sample.pid)?.1);
             let (registers, chain, rules) = scratch;
             registers.clear();
-            registers.extend(
-                decode::DWARF_REGISTERS
-                    .iter()
-                    .copied()
-                    .zip(sample.registers.iter()),
-            );
+            let dwarf_regs: &[crate::unwind::DwarfRegister] =
+                if sample.registers.len() == decode::AARCH64_DWARF_REGISTERS.len() {
+                    decode::AARCH64_DWARF_REGISTERS.as_slice()
+                } else {
+                    decode::DWARF_REGISTERS.as_slice()
+                };
+            registers.extend(dwarf_regs.iter().copied().zip(sample.registers.iter()));
             chain.clear();
             chain.extend(sample.user_chain());
             let mut frames = Vec::new();

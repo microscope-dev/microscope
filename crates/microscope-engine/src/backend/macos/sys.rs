@@ -26,11 +26,12 @@ pub use super::types::{
     ARM_NEON_STATE64_COUNT, ARM_NEON_STATE64_FLAVOR, ArmDebugState64, EXC_MASK_ARITHMETIC,
     EXC_MASK_BAD_ACCESS, EXC_MASK_BAD_INSTRUCTION, EXC_MASK_BREAKPOINT, EXC_MASK_CRASH,
     EXC_MASK_SOFTWARE, KERN_INVALID_TASK, KERN_SUCCESS, KernError, MACH_RCV_TIMED_OUT,
-    ProcessSummary, ProcessTaskStats, TaskEventsInfo, ThreadBasicInfo, VM_PROT_COPY,
-    VM_PROT_EXECUTE, VM_PROT_READ, VM_PROT_WRITE, VmRegionInfo,
+    ProcessSummary, ProcessTaskStats, RusageCounters, TaskEventsInfo, ThreadBasicInfo,
+    VM_PROT_COPY, VM_PROT_EXECUTE, VM_PROT_READ, VM_PROT_WRITE, VmRegionInfo,
 };
 use super::types::{
-    c_bytes_to_string, parse_listening_tcp_port, parse_proc_taskinfo, parse_procargs2,
+    AlignedBytes, ProcBsdInfo, ProcFdInfo, SigAction, c_bytes_to_string, parse_listening_tcp_port,
+    parse_proc_taskinfo, parse_procargs2,
 };
 use super::wire::{
     ARM_THREAD_STATE64_BYTES, ARM_THREAD_STATE64_COUNT, ARM_THREAD_STATE64_FLAVOR, ArmThreadState64,
@@ -80,53 +81,10 @@ const MACH_RCV_MSG: u32 = 0x0000_0002;
 const MACH_RCV_TIMEOUT: u32 = 0x0000_0100;
 const SIGSEGV: c_int = 11;
 const SA_SIGINFO: c_int = 0x0040;
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct ProcBsdInfo {
-    pbi_flags: u32,
-    pbi_status: u32,
-    pbi_xstatus: u32,
-    pbi_pid: u32,
-    pbi_ppid: u32,
-    pbi_uid: u32,
-    pbi_gid: u32,
-    pbi_ruid: u32,
-    pbi_rgid: u32,
-    pbi_svuid: u32,
-    pbi_svgid: u32,
-    _rfu_1: u32,
-    pbi_comm: [u8; 16],
-    pbi_name: [u8; 32],
-    pbi_nfiles: u32,
-    pbi_pgid: u32,
-    pbi_pjobc: u32,
-    e_tdev: u32,
-    e_tpgid: u32,
-    pbi_nice: i32,
-    pbi_start_tvsec: u64,
-    pbi_start_tvusec: u64,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct ProcFdInfo {
-    proc_fd: i32,
-    proc_fdtype: u32,
-}
-
-#[repr(C, align(8))]
-struct AlignedBytes<const N: usize>([u8; N]);
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct SigAction {
-    handler: usize,
-    mask: u32,
-    flags: c_int,
-}
+const RUSAGE_INFO_V4: c_int = 4;
 
 unsafe extern "C" {
+    fn proc_pid_rusage(pid: c_int, flavor: c_int, buffer: *mut c_void) -> c_int;
     fn clock_gettime_nsec_np(clock_id: c_int) -> u64;
     fn pthread_self() -> usize;
     fn pthread_threadid_np(thread: *mut c_void, thread_id: *mut u64) -> c_int;
@@ -1494,4 +1452,20 @@ pub fn ptrace_thupdate(pid: i32, thread_port: u32, sig: i32) -> io::Result<()> {
     } else {
         Err(io::Error::last_os_error())
     }
+}
+
+/// Queries Darwin `proc_pid_rusage(RUSAGE_INFO_V4)` (296 bytes: `ri_instructions`
+/// at offset 248, `ri_cycles` at offset 256, `ri_user_time` at 16, `ri_system_time` at 24).
+#[must_use]
+pub fn proc_rusage(pid: u32) -> Option<RusageCounters> {
+    let raw_pid = c_int::try_from(pid).ok()?;
+    let mut buf = [0_u64; 37];
+    // SAFETY: `buf` is 8-byte aligned and 296 bytes, matching `struct rusage_info_v4`.
+    let rc = unsafe { proc_pid_rusage(raw_pid, RUSAGE_INFO_V4, buf.as_mut_ptr().cast::<c_void>()) };
+    (rc == 0).then_some(RusageCounters {
+        instructions: buf[31],
+        cycles: buf[32],
+        user_time_ns: buf[2],
+        system_time_ns: buf[3],
+    })
 }

@@ -1,0 +1,856 @@
+//! Native macOS Mach `task_suspend2` / `task_resume2` suspend-and-copy
+//! profiler (`SamplerSession`), emitting standard `perf_decode` binary
+//! records into [`Blocks`] so 100% of `profiler/record::Processor` is reused.
+
+#![allow(dead_code)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::MetadataExt as _;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use crate::target::perf_decode::AARCH64_DWARF_REGISTERS;
+use crate::target::perf_encode::{
+    encode_comm, encode_exit, encode_fork, encode_lost_samples, encode_mmap2,
+    encode_sample_aarch64, encode_switch,
+};
+use crate::target::perf_types::{Blocks, Counts};
+
+use super::dyld::{DyldHeaderKey, read_dyld_header_key, read_dyld_snapshot};
+use super::posix;
+use super::sys::{self, ReceiveRight, SendOnceRight, SendRight};
+use super::task::{MacosTask, register_live_task};
+use super::tid_map::DarwinTidMap;
+use super::wire::{DecodedMessage, PreloadHandoff, decode_message, encode_preload_go_ahead};
+
+/// Darwin `TH_STATE_RUNNING` from `<mach/thread_info.h>`.
+const TH_STATE_RUNNING: i32 = 1;
+
+/// Synthetic event identifier stamped into emitted `perf` records.
+pub const CLOCK_EVENT_ID: u64 = 1;
+
+/// Configuration for a macOS [`SamplerSession`].
+#[derive(Debug, Clone, Copy)]
+pub struct SamplerConfig {
+    pub period: Duration,
+    pub stack_bytes: usize,
+    pub switches: bool,
+    pub follow_children: bool,
+}
+
+#[derive(Debug, Default)]
+struct ThreadState {
+    capture_tid: u32,
+    prev_cpu_us: u64,
+    was_running: bool,
+    last_sp: u64,
+    stack_end: u64,
+    cached_stack: Vec<u8>,
+    name_emitted: bool,
+}
+
+struct SampledProcess {
+    pid: u32,
+    task: Arc<MacosTask>,
+    dyld_key: Option<DyldHeaderKey>,
+    dyld_ticks: u32,
+    emitted_images: BTreeSet<(u64, Vec<u8>)>,
+    threads: BTreeMap<u64, ThreadState>,
+    port_to_tid: BTreeMap<u32, u64>,
+    comm_emitted: bool,
+}
+
+/// Reusable per-thread capture scratch inside the brief `task_suspend2` window.
+struct ScratchThread {
+    port_idx: usize,
+    port_raw: u32,
+    regs: [u64; AARCH64_DWARF_REGISTERS.len()],
+    sp: u64,
+    stack_len: usize,
+    stack: Vec<u8>,
+    reused_stack: bool,
+    discovered_stack_end: Option<u64>,
+}
+
+/// Shared state between `perf::Events` (consumer) and the sampler thread (producer).
+pub struct SamplerShared {
+    queue: Mutex<Blocks>,
+    wake_read: OwnedFd,
+    wake_write: OwnedFd,
+    hold_mask: AtomicU32,
+    running: AtomicBool,
+    stop: AtomicBool,
+    counted: AtomicU64,
+    lost_samples: AtomicU64,
+    reader_cpu_ns: AtomicU64,
+    max_queue_bytes: AtomicU64,
+    suspend_ns_samples: Mutex<Vec<u64>>,
+    tid_map: Arc<DarwinTidMap>,
+    pending_tasks: Mutex<Vec<(u32, u32, Arc<MacosTask>)>>,
+}
+
+impl std::fmt::Debug for SamplerShared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SamplerShared")
+            .field("running", &self.running.load(Ordering::Relaxed))
+            .field("counted", &self.counted.load(Ordering::Relaxed))
+            .field("lost_samples", &self.lost_samples.load(Ordering::Relaxed))
+            .finish_non_exhaustive()
+    }
+}
+
+impl SamplerShared {
+    pub fn new(tid_map: Arc<DarwinTidMap>) -> std::io::Result<Arc<Self>> {
+        let (wake_read, wake_write) = posix::create_pipe()?;
+        Ok(Arc::new(Self {
+            queue: Mutex::new(Blocks::default()),
+            wake_read,
+            wake_write,
+            hold_mask: AtomicU32::new(0),
+            running: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+            counted: AtomicU64::new(0),
+            lost_samples: AtomicU64::new(0),
+            reader_cpu_ns: AtomicU64::new(0),
+            max_queue_bytes: AtomicU64::new(64 * 1024 * 1024),
+            suspend_ns_samples: Mutex::new(Vec::new()),
+            tid_map,
+            pending_tasks: Mutex::new(Vec::new()),
+        }))
+    }
+
+    pub fn set_running(&self, on: bool) {
+        self.running.store(on, Ordering::Release);
+    }
+
+    pub fn set_hold_bit(&self, bit: u32, held: bool) {
+        if held {
+            self.hold_mask.fetch_or(bit, Ordering::AcqRel);
+        } else {
+            self.hold_mask.fetch_and(!bit, Ordering::AcqRel);
+        }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        !self.running.load(Ordering::Acquire) || self.hold_mask.load(Ordering::Acquire) != 0
+    }
+
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Release);
+        posix::signal_pipe(self.wake_write.as_fd());
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn suspend_p99_ns(&self) -> u64 {
+        let Ok(mut samples) = self.suspend_ns_samples.lock() else {
+            return 0;
+        };
+        if samples.is_empty() {
+            return 0;
+        }
+        samples.sort_unstable();
+        let idx = ((samples.len() - 1) * 99) / 100;
+        samples[idx]
+    }
+
+    pub fn set_max_queue_bytes(&self, limit: usize) {
+        self.max_queue_bytes
+            .store(limit.max(64 * 1024) as u64, Ordering::Release);
+    }
+
+    pub fn push_block(&self, block: Vec<u8>) {
+        if block.is_empty() {
+            return;
+        }
+        let max_bytes = usize::try_from(self.max_queue_bytes.load(Ordering::Acquire))
+            .unwrap_or(64 * 1024 * 1024);
+        if let Ok(mut q) = self.queue.lock() {
+            let queued: usize = q.filled.iter().map(Vec::len).sum();
+            if queued.saturating_add(block.len()) <= max_bytes {
+                q.filled.push(block);
+                posix::signal_pipe(self.wake_write.as_fd());
+            } else {
+                self.lost_samples.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub fn take_empty_buf(&self) -> Vec<u8> {
+        self.queue
+            .lock()
+            .ok()
+            .and_then(|mut q| q.emptied.pop())
+            .map_or_else(
+                || Vec::with_capacity(64 * 1024),
+                |mut b| {
+                    b.clear();
+                    b
+                },
+            )
+    }
+
+    pub fn drain_blocks(&self, out: &mut Blocks) -> usize {
+        posix::drain_pipe(self.wake_read.as_fd());
+        let Ok(mut q) = self.queue.lock() else {
+            return 0;
+        };
+        let mut bytes = 0_usize;
+        for block in q.filled.drain(..) {
+            bytes = bytes.saturating_add(block.len());
+            out.filled.push(block);
+        }
+        q.emptied.append(&mut out.emptied);
+        bytes
+    }
+
+    pub fn wait(&self, timeout: Duration, exit: BorrowedFd<'_>) {
+        let _ = posix::poll_two_readable(self.wake_read.as_fd(), exit, timeout);
+    }
+
+    #[must_use]
+    pub fn counts(&self) -> Counts {
+        Counts {
+            counted: self.counted.load(Ordering::Relaxed),
+            lost_samples: self.lost_samples.load(Ordering::Relaxed),
+            lost_records: 0,
+            untrusted: 0,
+            shortened: 0,
+        }
+    }
+
+    #[must_use]
+    pub fn reader_cpu(&self) -> Duration {
+        Duration::from_nanos(self.reader_cpu_ns.load(Ordering::Relaxed))
+    }
+
+    /// Returns recorded `task_suspend2`..`task_resume2` durations (nanoseconds)
+    /// for p99 overhead verification.
+    #[must_use]
+    pub fn suspend_durations_ns(&self) -> Vec<u64> {
+        self.suspend_ns_samples
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn add_task(&self, ppid: u32, task: Arc<MacosTask>) {
+        register_live_task(&task);
+        if let Ok(mut guard) = self.pending_tasks.lock() {
+            guard.push((task.pid(), ppid, task));
+        }
+    }
+}
+
+/// Active macOS sampling thread handle.
+pub struct SamplerSession {
+    shared: Arc<SamplerShared>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl std::fmt::Debug for SamplerSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SamplerSession")
+            .field("active", &self.thread.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl SamplerSession {
+    pub fn spawn(
+        shared: Arc<SamplerShared>,
+        initial_tasks: Vec<Arc<MacosTask>>,
+        handoff_port: Option<Arc<ReceiveRight>>,
+        config: SamplerConfig,
+    ) -> std::io::Result<Self> {
+        for task in &initial_tasks {
+            register_live_task(task);
+        }
+        let shared_bg = Arc::clone(&shared);
+        let thread = thread::Builder::new()
+            .name("microscope-macos-sampler".into())
+            .spawn(move || {
+                run_sampler(&shared_bg, initial_tasks, handoff_port.as_ref(), config);
+            })?;
+        Ok(Self {
+            shared,
+            thread: Some(thread),
+        })
+    }
+
+    #[must_use]
+    pub const fn shared(&self) -> &Arc<SamplerShared> {
+        &self.shared
+    }
+
+    pub fn stop_and_join(&mut self) {
+        self.shared.stop();
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for SamplerSession {
+    fn drop(&mut self) {
+        self.stop_and_join();
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "single-thread sampling loop coordinating preallocated buffers, dyld sync, and suspend-and-copy"
+)]
+fn run_sampler(
+    shared: &Arc<SamplerShared>,
+    initial_tasks: Vec<Arc<MacosTask>>,
+    handoff_port: Option<&Arc<ReceiveRight>>,
+    config: SamplerConfig,
+) {
+    let cpu_start = sys::thread_cpu();
+    let mut processes: BTreeMap<u32, SampledProcess> = BTreeMap::new();
+    let mut scratch: Vec<ScratchThread> = Vec::with_capacity(64);
+    let mut handoff_buf = [0_u8; 256];
+
+    for task in initial_tasks {
+        let pid = task.pid();
+        processes.insert(
+            pid,
+            SampledProcess {
+                pid,
+                task,
+                dyld_key: None,
+                dyld_ticks: 0,
+                emitted_images: BTreeSet::new(),
+                threads: BTreeMap::new(),
+                port_to_tid: BTreeMap::new(),
+                comm_emitted: false,
+            },
+        );
+    }
+
+    // Emit initial COMM + MMAP2 records before sampling ticks begin.
+    let mut out = shared.take_empty_buf();
+    let now_ns = sys::monotonic_ns();
+    for proc in processes.values_mut() {
+        emit_comm_and_mmaps(proc, &mut out, now_ns);
+    }
+    if !out.is_empty() {
+        shared.push_block(out);
+    }
+
+    let period = config.period.max(Duration::from_micros(100));
+    let mut next_tick = Instant::now();
+    let mut last_tick_ns = sys::monotonic_ns();
+    let mut ticks_since_cpu_update = 0_u32;
+
+    while !shared.stop.load(Ordering::Acquire) {
+        // 1. Drain any newly spawned children from preload handoff_port.
+        if let Some(hport) = handoff_port {
+            drain_child_handoffs(
+                hport,
+                &mut handoff_buf,
+                config.follow_children,
+                shared,
+                &mut processes,
+            );
+        }
+        // Drain dynamically registered tasks.
+        if let Ok(mut pending) = shared.pending_tasks.lock() {
+            for (pid, ppid, task) in pending.drain(..) {
+                processes.entry(pid).or_insert_with(|| {
+                    let mut out = shared.take_empty_buf();
+                    let t = sys::monotonic_ns();
+                    encode_fork(&mut out, CLOCK_EVENT_ID, pid, ppid, pid, ppid, t);
+                    let mut proc = SampledProcess {
+                        pid,
+                        task,
+                        dyld_key: None,
+                        dyld_ticks: 0,
+                        emitted_images: BTreeSet::new(),
+                        threads: BTreeMap::new(),
+                        port_to_tid: BTreeMap::new(),
+                        comm_emitted: false,
+                    };
+                    emit_comm_and_mmaps(&mut proc, &mut out, t);
+                    shared.push_block(out);
+                    proc
+                });
+            }
+        }
+
+        let now_inst = Instant::now();
+        if now_inst < next_tick {
+            let sleep_dur = (next_tick - now_inst).min(Duration::from_millis(5));
+            thread::sleep(sleep_dur);
+            continue;
+        }
+        next_tick += period;
+        let now_after = Instant::now();
+        if next_tick < now_after {
+            let missed =
+                u64::try_from((now_after - next_tick).as_nanos() / period.as_nanos().max(1))
+                    .unwrap_or(0);
+            if missed > 0 && !shared.is_paused() {
+                shared.lost_samples.fetch_add(missed, Ordering::Relaxed);
+                let mut lost_out = shared.take_empty_buf();
+                encode_lost_samples(&mut lost_out, CLOCK_EVENT_ID, missed, sys::monotonic_ns());
+                shared.push_block(lost_out);
+            }
+            next_tick = now_after + period;
+        }
+
+        if shared.is_paused() {
+            last_tick_ns = sys::monotonic_ns();
+            continue;
+        }
+
+        let tick_ns = sys::monotonic_ns();
+        let wall_dt_ns = tick_ns.saturating_sub(last_tick_ns).max(1);
+        last_tick_ns = tick_ns;
+
+        let mut out = shared.take_empty_buf();
+        let mut dead_pids = Vec::new();
+        for (&pid, proc) in &mut processes {
+            if sys::process_exited(pid) {
+                dead_pids.push(pid);
+                continue;
+            }
+            sample_process(
+                proc,
+                shared,
+                &config,
+                tick_ns,
+                wall_dt_ns,
+                &mut scratch,
+                &mut out,
+            );
+        }
+        for pid in dead_pids {
+            if let Some(proc) = processes.remove(&pid) {
+                for ts in proc.threads.values() {
+                    encode_exit(&mut out, CLOCK_EVENT_ID, pid, ts.capture_tid, tick_ns);
+                }
+                encode_exit(&mut out, CLOCK_EVENT_ID, pid, pid, tick_ns);
+            }
+        }
+        if !out.is_empty() {
+            shared.push_block(out);
+        }
+
+        ticks_since_cpu_update = ticks_since_cpu_update.wrapping_add(1);
+        if ticks_since_cpu_update.is_multiple_of(32) {
+            let cpu = sys::thread_cpu().saturating_sub(cpu_start);
+            shared.reader_cpu_ns.store(
+                u64::try_from(cpu.as_nanos()).unwrap_or(u64::MAX),
+                Ordering::Relaxed,
+            );
+        }
+    }
+
+    let cpu = sys::thread_cpu().saturating_sub(cpu_start);
+    shared.reader_cpu_ns.store(
+        u64::try_from(cpu.as_nanos()).unwrap_or(u64::MAX),
+        Ordering::Relaxed,
+    );
+}
+
+fn drain_child_handoffs(
+    hport: &ReceiveRight,
+    buf: &mut [u8],
+    follow_children: bool,
+    shared: &Arc<SamplerShared>,
+    processes: &mut BTreeMap<u32, SampledProcess>,
+) {
+    for _ in 0..16 {
+        let Ok(n) = sys::mach_msg_recv(hport, buf, Some(0)) else {
+            break;
+        };
+        let slice = buf.get(..n).unwrap_or_default();
+        let Ok(DecodedMessage::PreloadHandoff(PreloadHandoff {
+            reply_port,
+            task_port,
+            pid,
+            ppid,
+        })) = decode_message(slice)
+        else {
+            continue;
+        };
+        let reply = SendOnceRight::from_raw(reply_port);
+        let Some(tp) = SendRight::from_raw(task_port) else {
+            release_reply(reply);
+            continue;
+        };
+        if !follow_children {
+            release_reply(reply);
+            continue;
+        }
+        let task = Arc::new(MacosTask::from_handoff(pid, tp, reply, None));
+        register_live_task(&task);
+        let mut out = shared.take_empty_buf();
+        let t = sys::monotonic_ns();
+        encode_fork(&mut out, CLOCK_EVENT_ID, pid, ppid, pid, ppid, t);
+        let mut proc = SampledProcess {
+            pid,
+            task: Arc::clone(&task),
+            dyld_key: None,
+            dyld_ticks: 0,
+            emitted_images: BTreeSet::new(),
+            threads: BTreeMap::new(),
+            port_to_tid: BTreeMap::new(),
+            comm_emitted: false,
+        };
+        emit_comm_and_mmaps(&mut proc, &mut out, t);
+        shared.push_block(out);
+        processes.insert(pid, proc);
+        // Release the spawned child immediately so it runs at full native speed.
+        let _ = task.release_preload();
+    }
+}
+
+fn release_reply(reply_port: Option<SendOnceRight>) {
+    if let Some(reply) = reply_port {
+        let msg = encode_preload_go_ahead(reply.as_raw());
+        if sys::mach_msg_send(&msg).is_ok() {
+            let _ = reply.into_raw();
+        }
+    }
+}
+
+fn emit_comm_and_mmaps(proc: &mut SampledProcess, out: &mut Vec<u8>, time_ns: u64) {
+    if !proc.comm_emitted {
+        let name = sys::proc_bsd_summary(proc.pid)
+            .map(|s| s.name)
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| format!("pid-{}", proc.pid));
+        encode_comm(
+            out,
+            CLOCK_EVENT_ID,
+            proc.pid,
+            proc.pid,
+            name.as_bytes(),
+            true,
+            time_ns,
+        );
+        proc.comm_emitted = true;
+    }
+
+    let Ok(key) = read_dyld_header_key(&proc.task) else {
+        return;
+    };
+    if key.is_some() && key == proc.dyld_key {
+        return;
+    }
+    let Ok(snap) = read_dyld_snapshot(&proc.task, false) else {
+        return;
+    };
+    proc.dyld_key = key;
+    for img in snap.images {
+        let path_bytes = img.path.as_os_str().as_bytes().to_vec();
+        let map_key = (img.load_address, path_bytes.clone());
+        if !proc.emitted_images.insert(map_key) {
+            continue;
+        }
+        let inode = fs::metadata(&img.path).map_or(0, |m| m.ino());
+        let len = macho_image_span(&img.path).unwrap_or(0x10_0000);
+        encode_mmap2(
+            out,
+            CLOCK_EVENT_ID,
+            proc.pid,
+            proc.pid,
+            img.load_address,
+            len,
+            0,
+            inode,
+            true,
+            &path_bytes,
+            time_ns,
+        );
+    }
+}
+
+pub(super) fn macho_image_span(path: &std::path::Path) -> Option<u64> {
+    use object::{Object as _, ObjectSegment as _};
+    if let Ok(bytes) = fs::read(path)
+        && let Ok(slice) = crate::debug_info::macho::extract_macho_slice(&bytes)
+        && let Ok(obj) = object::File::parse(slice)
+    {
+        for seg in obj.segments() {
+            if seg.name().ok().flatten() == Some("__TEXT") && seg.size() > 0 {
+                return Some(seg.size());
+            }
+        }
+        let mut min_addr = u64::MAX;
+        let mut max_end = 0_u64;
+        for seg in obj.segments() {
+            if seg.name().ok().flatten() == Some("__PAGEZERO") {
+                continue;
+            }
+            let s = seg.address();
+            let e = s.saturating_add(seg.size());
+            if e > s {
+                min_addr = min_addr.min(s);
+                max_end = max_end.max(e);
+            }
+        }
+        if max_end > min_addr {
+            return Some(max_end.saturating_sub(min_addr));
+        }
+    }
+    let cache = super::debug_modules::system_shared_cache()?;
+    let path_str = path.to_str()?;
+    cache.image_text_range(path_str).map(|(_, size)| size)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "suspend-and-copy hot path with strict minimal work inside task_suspend2..task_resume2"
+)]
+fn sample_process(
+    proc: &mut SampledProcess,
+    shared: &Arc<SamplerShared>,
+    config: &SamplerConfig,
+    tick_ns: u64,
+    wall_dt_ns: u64,
+    scratch: &mut Vec<ScratchThread>,
+    out: &mut Vec<u8>,
+) {
+    // Refresh dyld mappings on first tick and every 10th tick (~100 Hz) so the
+    // hot path does not burn Mach traps re-checking `dyld_all_image_infos` at 1 kHz.
+    if proc.dyld_ticks.is_multiple_of(10) {
+        emit_comm_and_mmaps(proc, out, tick_ns);
+    }
+    proc.dyld_ticks = proc.dyld_ticks.wrapping_add(1);
+
+    // Enumerate thread ports BEFORE `task_suspend2` so `task_threads` +
+    // `mach_vm_deallocate` happen while the target is still running at full speed.
+    let Ok(Ok(ports)) = proc.task.with_port(sys::task_threads) else {
+        return;
+    };
+
+    let mut live_count = 0_usize;
+    let suspend_start = Instant::now();
+    let _ = proc.task.with_port(|task_port| {
+        let Ok(_suspend) = sys::suspend_task(task_port) else {
+            return;
+        };
+
+        for (port_idx, port) in ports.iter().enumerate() {
+            let Ok(arm) = sys::thread_get_state64(port) else {
+                continue;
+            };
+            let port_raw = port.as_raw();
+            let prev = proc
+                .port_to_tid
+                .get(&port_raw)
+                .and_then(|tid| proc.threads.get(tid));
+
+            if live_count == scratch.len() {
+                scratch.push(ScratchThread {
+                    port_idx: 0,
+                    port_raw: 0,
+                    regs: [0; AARCH64_DWARF_REGISTERS.len()],
+                    sp: 0,
+                    stack_len: 0,
+                    stack: vec![0_u8; config.stack_bytes],
+                    reused_stack: false,
+                    discovered_stack_end: None,
+                });
+            }
+            let Some(slot) = scratch.get_mut(live_count) else {
+                break;
+            };
+            slot.port_idx = port_idx;
+            slot.port_raw = port_raw;
+            for i in 0..29 {
+                if let (Some(dst), Some(&src)) = (slot.regs.get_mut(i), arm.x.get(i)) {
+                    *dst = src;
+                }
+            }
+            if let Some(dst) = slot.regs.get_mut(29) {
+                *dst = arm.fp;
+            }
+            if let Some(dst) = slot.regs.get_mut(30) {
+                *dst = arm.lr;
+            }
+            if let Some(dst) = slot.regs.get_mut(31) {
+                *dst = arm.sp;
+            }
+            if let Some(dst) = slot.regs.get_mut(32) {
+                *dst = arm.pc;
+            }
+            slot.sp = arm.sp;
+            slot.discovered_stack_end = None;
+
+            // Reuse prior cached stack bytes for unchanged blocked threads.
+            let can_reuse = prev.is_some_and(|p| {
+                !p.was_running && p.last_sp == arm.sp && !p.cached_stack.is_empty()
+            });
+            if can_reuse {
+                slot.stack_len = 0;
+                slot.reused_stack = true;
+            } else {
+                if slot.stack.len() != config.stack_bytes {
+                    slot.stack.resize(config.stack_bytes, 0);
+                }
+                let known_end = prev.map_or(0, |p| p.stack_end);
+                let max_len = if known_end > arm.sp && known_end - arm.sp <= 2 * 1024 * 1024 {
+                    let rem = usize::try_from(known_end - arm.sp).unwrap_or(config.stack_bytes);
+                    config.stack_bytes.min(rem)
+                } else {
+                    config.stack_bytes
+                };
+                let limit = max_len.min(slot.stack.len());
+                let copied = slot.stack.get_mut(..limit).map_or(0, |dst| {
+                    MacosTask::read_stack_from_port(task_port, arm.sp, dst)
+                });
+                slot.stack_len = copied;
+                slot.reused_stack = false;
+                if copied > 0 && copied < max_len {
+                    slot.discovered_stack_end = Some(arm.sp.saturating_add(copied as u64));
+                } else if copied == 0 && known_end != 0 {
+                    slot.discovered_stack_end = Some(0);
+                }
+            }
+            live_count += 1;
+        }
+        // `_suspend` drops right here -> `task_resume2` BEFORE port metadata & deallocation!
+    });
+    let suspend_ns = u64::try_from(suspend_start.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    if let Ok(mut samples) = shared.suspend_ns_samples.lock()
+        && samples.len() < 4096
+    {
+        samples.push(suspend_ns);
+    }
+
+    // Outside the suspend window: query thread metadata, emit Switch/Comm/Sample/Exit,
+    // and drop `ports` (`mach_port_deallocate`) while the target is running.
+    let mut seen_tids = BTreeSet::new();
+    for (idx, item) in scratch.iter().take(live_count).enumerate() {
+        let Some(port) = ports.get(item.port_idx) else {
+            continue;
+        };
+        let Ok((darwin_tid, _)) = sys::thread_identifier_info(port) else {
+            continue;
+        };
+        let Ok(basic) = sys::thread_basic_info(port) else {
+            continue;
+        };
+        let cpu_us = basic.user_time_us.saturating_add(basic.system_time_us);
+        proc.port_to_tid.insert(item.port_raw, darwin_tid);
+        seen_tids.insert(darwin_tid);
+        let is_leader = idx == 0 && proc.threads.is_empty();
+        let capture_tid = shared.tid_map.map(proc.pid, darwin_tid, is_leader).get();
+        let entry = proc
+            .threads
+            .entry(darwin_tid)
+            .or_insert_with(|| ThreadState {
+                capture_tid,
+                prev_cpu_us: cpu_us,
+                was_running: basic.run_state == TH_STATE_RUNNING,
+                last_sp: 0,
+                stack_end: 0,
+                cached_stack: Vec::new(),
+                name_emitted: false,
+            });
+        let first_sample = entry.last_sp == 0;
+        if !entry.name_emitted {
+            if let Some(name) = sys::thread_extended_name(port)
+                && !name.is_empty()
+            {
+                encode_comm(
+                    out,
+                    CLOCK_EVENT_ID,
+                    proc.pid,
+                    entry.capture_tid,
+                    name.as_bytes(),
+                    false,
+                    tick_ns,
+                );
+            }
+            entry.name_emitted = true;
+        }
+
+        let cpu_delta_us = cpu_us.saturating_sub(entry.prev_cpu_us);
+        entry.prev_cpu_us = cpu_us;
+        let on_cpu = cpu_delta_us > 0 || (first_sample && basic.run_state == TH_STATE_RUNNING);
+
+        if let Some(new_end) = item.discovered_stack_end {
+            entry.stack_end = new_end;
+        }
+        if !item.reused_stack {
+            entry.last_sp = item.sp;
+            entry.cached_stack.clear();
+            if let Some(bytes) = item.stack.get(..item.stack_len) {
+                entry.cached_stack.extend_from_slice(bytes);
+            }
+        }
+
+        if config.switches {
+            if !on_cpu && (first_sample || entry.was_running) {
+                encode_switch(
+                    out,
+                    CLOCK_EVENT_ID,
+                    proc.pid,
+                    entry.capture_tid,
+                    true,
+                    false,
+                    tick_ns,
+                );
+            } else if on_cpu && !entry.was_running {
+                encode_switch(
+                    out,
+                    CLOCK_EVENT_ID,
+                    proc.pid,
+                    entry.capture_tid,
+                    false,
+                    false,
+                    tick_ns,
+                );
+            }
+        }
+        entry.was_running = on_cpu;
+
+        if on_cpu {
+            let period_ns = if cpu_delta_us > 0 {
+                cpu_delta_us.saturating_mul(1_000)
+            } else {
+                wall_dt_ns
+            };
+            let stack_slice = if item.reused_stack {
+                entry.cached_stack.as_slice()
+            } else {
+                item.stack.get(..item.stack_len).unwrap_or_default()
+            };
+            encode_sample_aarch64(
+                out,
+                CLOCK_EVENT_ID,
+                proc.pid,
+                entry.capture_tid,
+                tick_ns,
+                0,
+                period_ns,
+                &item.regs,
+                stack_slice,
+            );
+            shared.counted.fetch_add(period_ns, Ordering::Relaxed);
+        }
+    }
+
+    let gone: Vec<(u64, u32)> = proc
+        .threads
+        .iter()
+        .filter(|(tid, _)| !seen_tids.contains(tid))
+        .map(|(&tid, st)| (tid, st.capture_tid))
+        .collect();
+    for (darwin_tid, capture_tid) in gone {
+        proc.threads.remove(&darwin_tid);
+        proc.port_to_tid.retain(|_, tid| *tid != darwin_tid);
+        encode_exit(out, CLOCK_EVENT_ID, proc.pid, capture_tid, tick_ns);
+    }
+}

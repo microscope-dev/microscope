@@ -389,7 +389,8 @@ impl Snapshots {
             ..crate::DebugFileOptions::default()
         };
 
-        let program = PathBuf::from(format!("/proc/{pid}/exe"));
+        let program = crate::backend::process_path(pid)
+            .unwrap_or_else(|| PathBuf::from(format!("/proc/{pid}/exe")));
         let loading = std::thread::Builder::new()
             .name("microscope-snapshot-load".into())
             .spawn(move || Snapshotter::new(pid, &program, &debug_files));
