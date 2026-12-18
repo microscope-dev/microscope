@@ -1,0 +1,317 @@
+//! Safe Mach-O thin/fat slice extraction, streaming `LC_UUID` reading, and
+//! Mach-O section/symbol helpers under `ParseBudget`.
+
+use std::io::{self, SeekFrom};
+
+use object::macho;
+use object::read::macho::{FatArch as _, MachOFatFile32, MachOFatFile64};
+use object::{Endian as _, Endianness, Object as _, ObjectSection as _, SectionFlags};
+
+use super::{BuildId, SymbolError};
+
+const MAX_FAT_ARCHES: usize = 32;
+const MAX_LOAD_COMMANDS: usize = 4096;
+const MAX_LOAD_COMMANDS_BYTES: usize = 256 * 1024;
+
+/// Extracts a single thin object slice from `bytes`.
+///
+/// For fat/universal Mach-O archives (`FAT_MAGIC` / `FAT_MAGIC_64`), prefers
+/// the `arm64` slice, falling back to `x86_64`, then the first slice. For
+/// non-fat inputs (thin Mach-O or ELF), returns `bytes` unchanged.
+pub fn extract_object_slice(bytes: &[u8]) -> Result<&[u8], SymbolError> {
+    let Some(magic_bytes) = bytes.get(..4).and_then(|s| <[u8; 4]>::try_from(s).ok()) else {
+        return Ok(bytes);
+    };
+    let magic_be = u32::from_be_bytes(magic_bytes);
+    match magic_be {
+        macho::FAT_MAGIC => {
+            let fat = MachOFatFile32::parse(bytes)
+                .map_err(|e| SymbolError::NotElf(format!("invalid fat32 Mach-O: {e}")))?;
+            let arches = fat.arches();
+            if arches.is_empty() || arches.len() > MAX_FAT_ARCHES {
+                return Err(SymbolError::NotElf("invalid fat32 arch count".to_owned()));
+            }
+            let chosen = pick_fat_arch(arches)?;
+            chosen
+                .data(bytes)
+                .map_err(|e| SymbolError::NotElf(format!("invalid fat32 slice: {e}")))
+        }
+        macho::FAT_MAGIC_64 => {
+            let fat = MachOFatFile64::parse(bytes)
+                .map_err(|e| SymbolError::NotElf(format!("invalid fat64 Mach-O: {e}")))?;
+            let arches = fat.arches();
+            if arches.is_empty() || arches.len() > MAX_FAT_ARCHES {
+                return Err(SymbolError::NotElf("invalid fat64 arch count".to_owned()));
+            }
+            let chosen = pick_fat_arch(arches)?;
+            chosen
+                .data(bytes)
+                .map_err(|e| SymbolError::NotElf(format!("invalid fat64 slice: {e}")))
+        }
+        _ => Ok(bytes),
+    }
+}
+
+fn pick_fat_arch<A: object::read::macho::FatArch>(arches: &[A]) -> Result<&A, SymbolError> {
+    arches
+        .iter()
+        .find(|a| a.cputype() == macho::CPU_TYPE_ARM64)
+        .or_else(|| {
+            arches
+                .iter()
+                .find(|a| a.cputype() == macho::CPU_TYPE_X86_64)
+        })
+        .or_else(|| arches.first())
+        .ok_or_else(|| SymbolError::NotElf("empty fat Mach-O archive".to_owned()))
+}
+
+pub const fn is_supported_object(file: &object::File<'_>) -> bool {
+    matches!(
+        file,
+        object::File::Elf32(_)
+            | object::File::Elf64(_)
+            | object::File::MachO32(_)
+            | object::File::MachO64(_)
+    )
+}
+
+pub const fn is_macho(file: &object::File<'_>) -> bool {
+    matches!(file, object::File::MachO32(_) | object::File::MachO64(_))
+}
+
+pub fn extract_build_id_from_file(file: &object::File<'_>) -> Result<BuildId, SymbolError> {
+    if let Some(raw) = file
+        .build_id()
+        .map_err(|e| SymbolError::NotElf(e.to_string()))?
+    {
+        return BuildId::from_bytes(raw);
+    }
+    if let Some(uuid) = file
+        .mach_uuid()
+        .map_err(|e| SymbolError::NotElf(e.to_string()))?
+    {
+        return BuildId::from_bytes(&uuid);
+    }
+    Err(SymbolError::MissingBuildId)
+}
+
+pub fn has_dwarf_in_file(file: &object::File<'_>) -> bool {
+    file.section_by_name(".debug_info")
+        .or_else(|| file.section_by_name(".zdebug_info"))
+        .or_else(|| file.section_by_name("__debug_info"))
+        .or_else(|| file.section_by_name("__zdebug_info"))
+        .is_some_and(|s| s.size() > 0)
+}
+
+pub const fn is_macho_executable_section(flags: SectionFlags) -> bool {
+    matches!(
+        flags,
+        SectionFlags::MachO { flags }
+            if flags & (macho::S_ATTR_PURE_INSTRUCTIONS | macho::S_ATTR_SOME_INSTRUCTIONS) != 0
+    )
+}
+
+pub fn is_macho_writable_section(section: &object::Section<'_, '_>) -> bool {
+    section
+        .segment_name()
+        .ok()
+        .flatten()
+        .is_some_and(|seg| matches!(seg, "__DATA" | "__DATA_CONST" | "__DATA_DIRTY"))
+}
+
+pub fn strip_macho_leading_underscore(name: &str) -> &str {
+    name.strip_prefix('_').unwrap_or(name)
+}
+
+/// Looks up a DWARF section by its canonical `.debug_*` name across both ELF
+/// (`.debug_*`, `.zdebug_*`) and Mach-O (`__debug_*`, `__zdebug_*`, including
+/// 16-byte truncated Mach-O section names such as `__debug_str_offs`).
+pub fn find_section<'data, 'file>(
+    file: &'file object::File<'data>,
+    name: &str,
+) -> Option<object::Section<'data, 'file>> {
+    if let Some(sec) = file.section_by_name(name) {
+        return Some(sec);
+    }
+    let rest = name.strip_prefix(".debug_")?;
+    if let Some(sec) = file.section_by_name(&format!(".zdebug_{rest}")) {
+        return Some(sec);
+    }
+    let macho_full = format!("__debug_{rest}");
+    if let Some(sec) = file.section_by_name(&macho_full) {
+        return Some(sec);
+    }
+    if macho_full.len() > 16
+        && let Some(short) = macho_full.get(..16)
+        && let Some(sec) = file.section_by_name(short)
+    {
+        return Some(sec);
+    }
+    let macho_z = format!("__zdebug_{rest}");
+    if let Some(sec) = file.section_by_name(&macho_z) {
+        return Some(sec);
+    }
+    if macho_z.len() > 16
+        && let Some(short) = macho_z.get(..16)
+    {
+        return file.section_by_name(short);
+    }
+    None
+}
+
+/// Streams only Mach-O headers and load commands from `reader` to extract
+/// `LC_UUID` without reading the full file. Supports thin 32/64-bit Mach-O
+/// (little/big endian) and fat32/fat64 universal Mach-O (preferring `arm64`).
+pub fn read_macho_uuid_from_reader<R: io::Read + io::Seek>(
+    reader: &mut R,
+) -> io::Result<Option<BuildId>> {
+    reader.seek(SeekFrom::Start(0))?;
+    let mut head = [0_u8; 8];
+    let n = super::read_prefix(reader, &mut head)?;
+    if n < 8 {
+        return Ok(None);
+    }
+    let magic_be = u32::from_be_bytes([head[0], head[1], head[2], head[3]]);
+    match magic_be {
+        macho::FAT_MAGIC => {
+            let count = u32::from_be_bytes([head[4], head[5], head[6], head[7]]) as usize;
+            if count == 0 || count > MAX_FAT_ARCHES {
+                return Ok(None);
+            }
+            let mut entries = vec![0_u8; count * 20];
+            if reader.read_exact(&mut entries).is_err() {
+                return Ok(None);
+            }
+            let Some(offset) = pick_fat32_offset(&entries) else {
+                return Ok(None);
+            };
+            read_thin_macho_uuid(reader, offset)
+        }
+        macho::FAT_MAGIC_64 => {
+            let count = u32::from_be_bytes([head[4], head[5], head[6], head[7]]) as usize;
+            if count == 0 || count > MAX_FAT_ARCHES {
+                return Ok(None);
+            }
+            let mut entries = vec![0_u8; count * 32];
+            if reader.read_exact(&mut entries).is_err() {
+                return Ok(None);
+            }
+            let Some(offset) = pick_fat64_offset(&entries) else {
+                return Ok(None);
+            };
+            read_thin_macho_uuid(reader, offset)
+        }
+        macho::MH_MAGIC | macho::MH_CIGAM | macho::MH_MAGIC_64 | macho::MH_CIGAM_64 => {
+            read_thin_macho_uuid(reader, 0)
+        }
+        _ => Ok(None),
+    }
+}
+
+fn pick_fat32_offset(entries: &[u8]) -> Option<u64> {
+    let mut arm64 = None;
+    let mut x86_64 = None;
+    let mut first = None;
+    for chunk in entries.as_chunks::<20>().0 {
+        let cputype = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        let offset = u64::from(u32::from_be_bytes([
+            chunk[8], chunk[9], chunk[10], chunk[11],
+        ]));
+        if first.is_none() {
+            first = Some(offset);
+        }
+        if cputype == macho::CPU_TYPE_ARM64 && arm64.is_none() {
+            arm64 = Some(offset);
+        } else if cputype == macho::CPU_TYPE_X86_64 && x86_64.is_none() {
+            x86_64 = Some(offset);
+        }
+    }
+    arm64.or(x86_64).or(first)
+}
+
+fn pick_fat64_offset(entries: &[u8]) -> Option<u64> {
+    let mut arm64 = None;
+    let mut x86_64 = None;
+    let mut first = None;
+    for chunk in entries.as_chunks::<32>().0 {
+        let cputype = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        let offset = u64::from_be_bytes([
+            chunk[8], chunk[9], chunk[10], chunk[11], chunk[12], chunk[13], chunk[14], chunk[15],
+        ]);
+        if first.is_none() {
+            first = Some(offset);
+        }
+        if cputype == macho::CPU_TYPE_ARM64 && arm64.is_none() {
+            arm64 = Some(offset);
+        } else if cputype == macho::CPU_TYPE_X86_64 && x86_64.is_none() {
+            x86_64 = Some(offset);
+        }
+    }
+    arm64.or(x86_64).or(first)
+}
+
+fn read_thin_macho_uuid<R: io::Read + io::Seek>(
+    reader: &mut R,
+    base_offset: u64,
+) -> io::Result<Option<BuildId>> {
+    let mut hdr = [0_u8; 32];
+    reader.seek(SeekFrom::Start(base_offset))?;
+    let n = super::read_prefix(reader, &mut hdr)?;
+    if n < 28 {
+        return Ok(None);
+    }
+    let magic_be = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
+    let (endian, header_size) = match magic_be {
+        macho::MH_MAGIC => (Endianness::Big, 28_u64),
+        macho::MH_CIGAM => (Endianness::Little, 28_u64),
+        macho::MH_MAGIC_64 => {
+            if n < 32 {
+                return Ok(None);
+            }
+            (Endianness::Big, 32_u64)
+        }
+        macho::MH_CIGAM_64 => {
+            if n < 32 {
+                return Ok(None);
+            }
+            (Endianness::Little, 32_u64)
+        }
+        _ => return Ok(None),
+    };
+
+    let ncmds = endian.read_u32([hdr[16], hdr[17], hdr[18], hdr[19]]) as usize;
+    let sizeofcmds = endian.read_u32([hdr[20], hdr[21], hdr[22], hdr[23]]) as usize;
+    if ncmds == 0 || ncmds > MAX_LOAD_COMMANDS || sizeofcmds == 0 {
+        return Ok(None);
+    }
+    let read_len = sizeofcmds.min(MAX_LOAD_COMMANDS_BYTES);
+    let mut cmds = vec![0_u8; read_len];
+    let Some(cmd_start) = base_offset.checked_add(header_size) else {
+        return Ok(None);
+    };
+    reader.seek(SeekFrom::Start(cmd_start))?;
+    let got = super::read_prefix(reader, &mut cmds)?;
+    let buf = cmds.get(..got).unwrap_or_default();
+
+    let mut pos = 0_usize;
+    for _ in 0..ncmds {
+        let Some(cmd_hdr) = buf.get(pos..pos.saturating_add(8)) else {
+            break;
+        };
+        let cmd = endian.read_u32([cmd_hdr[0], cmd_hdr[1], cmd_hdr[2], cmd_hdr[3]]);
+        let cmdsize = endian.read_u32([cmd_hdr[4], cmd_hdr[5], cmd_hdr[6], cmd_hdr[7]]) as usize;
+        if cmdsize < 8 || pos.checked_add(cmdsize).is_none_or(|end| end > buf.len()) {
+            break;
+        }
+        if cmd == macho::LC_UUID && cmdsize >= 24 {
+            if let Some(uuid) = buf.get(pos + 8..pos + 24)
+                && let Ok(bid) = BuildId::from_bytes(uuid)
+            {
+                return Ok(Some(bid));
+            }
+            return Ok(None);
+        }
+        pos += cmdsize;
+    }
+    Ok(None)
+}
