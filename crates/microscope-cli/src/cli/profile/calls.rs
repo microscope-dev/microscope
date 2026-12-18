@@ -4,7 +4,7 @@ use std::io::Write;
 use anyhow::Result;
 use microscope_engine::profiler::Profile;
 use microscope_engine::syscalls::fds::FdTable;
-use microscope_engine::syscalls::{Errno, Filter, Losses, SyscallStats, TraceEvent};
+use microscope_engine::syscalls::{Abi, Errno, Filter, Losses, SyscallStats, TraceEvent};
 
 use crate::cli::terminal::{Renderer, Role};
 use crate::present::syscalls::summary::{self, Column};
@@ -198,8 +198,8 @@ fn trace_notes(profile: &Profile, lost: Losses, out: &mut impl Write) -> Result<
     Ok(())
 }
 
-fn errno_name(number: u16) -> String {
-    present::errno(Errno(number)).0
+fn errno_name(abi: Abi, number: u16) -> String {
+    present::errno_for(abi, Errno(number)).0
 }
 
 #[expect(
@@ -300,7 +300,10 @@ pub fn brief(profile: &Profile, out: &mut impl Write) -> Result<()> {
         .iter()
         .flat_map(|(call, stats)| {
             stats.errors_by_errno.iter().map(move |(&errno, &count)| {
-                (format!("{} {}", named(call), errno_name(errno)), count)
+                (
+                    format!("{} {}", named(call), errno_name(call.abi, errno)),
+                    count,
+                )
             })
         })
         .collect();
@@ -334,4 +337,15 @@ pub fn brief(profile: &Profile, out: &mut impl Write) -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errno_name_dispatches_by_syscall_abi() {
+        assert_eq!(errno_name(Abi::X86_64, 60), "ENOSTR");
+        assert_eq!(errno_name(Abi::DarwinBsd, 60), "ETIMEDOUT");
+    }
 }
