@@ -10,9 +10,29 @@
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::model::Tid;
+
+static LIVE_TID_MAPS: OnceLock<Mutex<BTreeMap<u32, Weak<DarwinTidMap>>>> = OnceLock::new();
+
+/// Registers the shared [`DarwinTidMap`] for `pid` so concurrent Phase 5
+/// sampling (`SamplerSession`) and Phase 8 syscall tracing
+/// (`SyscallBreakerHandler`) emit identical leader-aligned 32-bit [`Tid`]s.
+pub fn register_tid_map(pid: u32, map: &Arc<DarwinTidMap>) {
+    let table = LIVE_TID_MAPS.get_or_init(|| Mutex::new(BTreeMap::new()));
+    if let Ok(mut guard) = table.lock() {
+        guard.retain(|_, weak| weak.strong_count() > 0);
+        guard.insert(pid, Arc::downgrade(map));
+    }
+}
+
+/// Looks up a live [`DarwinTidMap`] previously registered for `pid`.
+#[must_use]
+pub fn lookup_tid_map(pid: u32) -> Option<Arc<DarwinTidMap>> {
+    let table = LIVE_TID_MAPS.get_or_init(|| Mutex::new(BTreeMap::new()));
+    table.lock().ok()?.get(&pid).and_then(Weak::upgrade)
+}
 
 const SECONDARY_BIT: u32 = 0x8000_0000;
 

@@ -335,6 +335,7 @@ mod tests {
                     Abi::X86_64 => (AUDIT_ARCH_X86_64, id.number),
                     Abi::X32 => (AUDIT_ARCH_X86_64, id.number | X32_SYSCALL_BIT),
                     Abi::X86_32 => (AUDIT_ARCH_I386, id.number),
+                    Abi::DarwinBsd | Abi::DarwinMach => (other_arch, id.number),
                 }
             });
             let others = numbers.iter().flat_map(|&number| {

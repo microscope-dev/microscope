@@ -1,5 +1,6 @@
 //! Tokenized `strace`-style formatting for syscall entries, returns, and trace events.
 
+pub mod darwin;
 pub mod dumps;
 mod linux;
 mod names;
@@ -129,6 +130,21 @@ impl Tokens {
     #[must_use]
     pub fn text_len(&self) -> usize {
         self.0.iter().map(|token| token.text.len()).sum()
+    }
+}
+
+#[must_use]
+pub fn errno_for(abi: Abi, error @ Errno(number): Errno) -> (String, &'static str) {
+    match abi {
+        Abi::DarwinBsd => darwin::bsd_errno(number).map_or_else(
+            || (format!("errno {number}"), "Unknown error"),
+            |(name, msg)| (name.to_owned(), msg),
+        ),
+        Abi::DarwinMach => darwin::mach_error(number).map_or_else(
+            || (format!("kern_return {number}"), "Unknown Mach error"),
+            |(name, msg)| (name.to_owned(), msg),
+        ),
+        Abi::X86_64 | Abi::X86_32 | Abi::X32 => errno(error),
     }
 }
 
@@ -389,6 +405,7 @@ fn octal(out: &mut Tokens, value: u64) {
 const fn at_fdcwd(abi: Abi) -> i32 {
     match abi {
         Abi::X86_64 | Abi::X86_32 | Abi::X32 => linux::AT_FDCWD,
+        Abi::DarwinBsd | Abi::DarwinMach => darwin::AT_FDCWD,
     }
 }
 
@@ -861,8 +878,8 @@ fn result(out: &mut Tokens, event: &SyscallEvent, spec: Option<&Spec>, context: 
             }
         }
         Outcome::Failed(error) => {
-            let (name, message) = errno(error);
-            if restarts(error) {
+            let (name, message) = errno_for(event.call.abi, error);
+            if !event.call.abi.is_darwin() && restarts(error) {
                 out.push(Kind::Missing, "?");
             } else {
                 out.number("-1");

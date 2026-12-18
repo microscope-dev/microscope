@@ -19,12 +19,14 @@ use crate::syscalls::{
     SyscallId, Tid, TraceEvent,
 };
 
-const C_LIBRARY: [&str; 5] = [
+const C_LIBRARY: [&str; 7] = [
     "libc.so",
     "libpthread.so",
     "ld-linux",
     "ld-musl",
     "libc.musl",
+    "libsystem_",
+    "dyld",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

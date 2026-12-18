@@ -13,10 +13,20 @@ pub enum Abi {
     X86_32,
 
     X32,
+
+    DarwinBsd,
+
+    DarwinMach,
 }
 
 impl Abi {
-    pub const ALL: [Self; 3] = [Self::X86_64, Self::X86_32, Self::X32];
+    pub const ALL: [Self; 5] = [
+        Self::X86_64,
+        Self::X86_32,
+        Self::X32,
+        Self::DarwinBsd,
+        Self::DarwinMach,
+    ];
 
     pub const COUNT: usize = Self::ALL.len();
 
@@ -26,6 +36,8 @@ impl Abi {
             Self::X86_64 => 0,
             Self::X86_32 => 1,
             Self::X32 => 2,
+            Self::DarwinBsd => 3,
+            Self::DarwinMach => 4,
         }
     }
 
@@ -35,6 +47,8 @@ impl Abi {
             0 => Some(Self::X86_64),
             1 => Some(Self::X86_32),
             2 => Some(Self::X32),
+            3 => Some(Self::DarwinBsd),
+            4 => Some(Self::DarwinMach),
             _ => None,
         }
     }
@@ -53,6 +67,8 @@ impl Abi {
             Self::X86_64 => "64",
             Self::X86_32 => "32",
             Self::X32 => "x32",
+            Self::DarwinBsd => "bsd",
+            Self::DarwinMach => "mach",
         }
     }
 
@@ -61,11 +77,18 @@ impl Abi {
         Self::ALL.into_iter().find(|abi| abi.suffix() == suffix)
     }
 
+    #[must_use]
+    pub const fn is_darwin(self) -> bool {
+        matches!(self, Self::DarwinBsd | Self::DarwinMach)
+    }
+
     pub(super) const fn of<T>(self, table: &[T; Self::COUNT]) -> &T {
         match self {
             Self::X86_64 => &table[0],
             Self::X86_32 => &table[1],
             Self::X32 => &table[2],
+            Self::DarwinBsd => &table[3],
+            Self::DarwinMach => &table[4],
         }
     }
 
@@ -74,13 +97,15 @@ impl Abi {
             Self::X86_64 => &mut table[0],
             Self::X86_32 => &mut table[1],
             Self::X32 => &mut table[2],
+            Self::DarwinBsd => &mut table[3],
+            Self::DarwinMach => &mut table[4],
         }
     }
 
     #[must_use]
     pub const fn word_bytes(self) -> u8 {
         match self {
-            Self::X86_64 => 8,
+            Self::X86_64 | Self::DarwinBsd | Self::DarwinMach => 8,
             Self::X86_32 | Self::X32 => 4,
         }
     }
@@ -154,6 +179,35 @@ impl Outcome {
         } else {
             Self::Returned(value)
         }
+    }
+
+    /// Decodes a Darwin arm64 BSD syscall return (`x0` + CPSR carry bit `C`).
+    ///
+    /// On Darwin arm64, `C == 1` indicates failure with positive Darwin errno
+    /// in `x0`; `C == 0` indicates success with return value `x0`.
+    #[must_use]
+    pub fn of_darwin_bsd(x0: u64, carry: bool) -> Self {
+        if carry {
+            let code = u16::try_from(x0).unwrap_or(u16::MAX);
+            Self::Failed(Errno(code))
+        } else {
+            Self::Returned(x0.cast_signed())
+        }
+    }
+
+    /// Decodes a Darwin arm64 Mach trap return (`kern_return_t` in `x0`).
+    ///
+    /// `0` (`KERN_SUCCESS`) is success; small positive kernel error codes
+    /// (`1..=4095`) or negative Mach IPC errors map to `Failed`, while traps
+    /// returning ports or handles (e.g. `task_self_trap`) use `Returned`.
+    #[must_use]
+    pub fn of_darwin_mach(x0: i64, returns_kern_return: bool) -> Self {
+        if !returns_kern_return || x0 == 0 {
+            return Self::Returned(x0);
+        }
+        u16::try_from(x0)
+            .or_else(|_| u16::try_from(x0.wrapping_neg()))
+            .map_or(Self::Returned(x0), |code| Self::Failed(Errno(code)))
     }
 
     #[must_use]

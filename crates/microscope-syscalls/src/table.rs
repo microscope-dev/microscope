@@ -13,6 +13,10 @@ mod entries {
     include!("entries.gen.rs");
 }
 
+mod darwin {
+    include!("darwin.gen.rs");
+}
+
 const _: () = {
     assert!(
         ascending(generated::X86_64),
@@ -25,6 +29,14 @@ const _: () = {
     assert!(
         ascending(generated::X32),
         "the x32 call table is out of order"
+    );
+    assert!(
+        ascending(darwin::DARWIN_BSD),
+        "the Darwin BSD call table is out of order"
+    );
+    assert!(
+        ascending(darwin::DARWIN_MACH),
+        "the Darwin Mach trap table is out of order"
     );
     assert!(
         ascending(entries::X86_64),
@@ -77,6 +89,7 @@ pub(super) fn kernel_function(id: SyscallId) -> Option<String> {
             .map(|&(_, entry, compat)| {
                 format!("__ia32_{}", if compat.is_empty() { entry } else { compat })
             }),
+        Abi::DarwinBsd | Abi::DarwinMach => None,
     }
 }
 
@@ -86,6 +99,8 @@ pub const fn calls(abi: Abi) -> &'static [(u32, &'static str)] {
         Abi::X86_64 => generated::X86_64,
         Abi::X86_32 => generated::X86_32,
         Abi::X32 => generated::X32,
+        Abi::DarwinBsd => darwin::DARWIN_BSD,
+        Abi::DarwinMach => darwin::DARWIN_MACH,
     }
 }
 

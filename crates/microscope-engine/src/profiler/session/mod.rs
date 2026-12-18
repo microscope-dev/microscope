@@ -384,8 +384,10 @@ fn finalize_capture(
 }
 
 fn launch_options(options: &RecordOptions, fixed: bool) -> perf::LaunchOptions {
-    let ptraced = options.syscalls.engine == SyscallEngine::Ptrace
-        && options.syscalls.level != SyscallLevel::Off;
+    let ptraced = matches!(
+        options.syscalls.engine,
+        SyscallEngine::Ptrace | SyscallEngine::Breakpoints
+    ) && options.syscalls.level != SyscallLevel::Off;
     perf::LaunchOptions {
         no_address_randomization: fixed,
         filter: ptraced.then(|| {

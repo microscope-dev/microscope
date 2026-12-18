@@ -51,6 +51,10 @@ impl std::fmt::Debug for SharedCache {
     }
 }
 
+/// Unslid `__TEXT` base address plus `(section_vmaddr, section_bytes)` pairs for
+/// all `__text` sections of a dylib inside a `dyld_shared_cache`.
+pub type SharedCacheText = (u64, Vec<(u64, Vec<u8>)>);
+
 impl SharedCache {
     /// Opens and mmaps `path` and every split subcache named in its header.
     pub fn open(path: &Path) -> Result<Self> {
@@ -135,6 +139,34 @@ impl SharedCache {
             }
         }
         Some((base, 0x1000))
+    }
+
+    /// Returns `(text_segment_vmaddr, Vec<(section_vmaddr, section_bytes)>)` for
+    /// all `__text` sections of `image_path` inside the shared cache.
+    #[must_use]
+    pub fn image_text_sections(&self, image_path: &str) -> Option<SharedCacheText> {
+        use object::{Object as _, ObjectSection as _, ObjectSegment as _};
+        let cache = self.parse().ok()?;
+        let image = cache
+            .images()
+            .find(|img| img.path().ok() == Some(image_path))?;
+        let obj = image.parse_object().ok()?;
+        let text_vmaddr = obj
+            .segments()
+            .find(|s| s.name().ok().flatten() == Some("__TEXT"))
+            .map_or_else(
+                || image.info().address.get(cache.endianness()),
+                |s| s.address(),
+            );
+        let mut sections = Vec::new();
+        for section in obj.sections() {
+            if section.name().ok() == Some("__text")
+                && let Ok(data) = section.data()
+            {
+                sections.push((section.address(), data.to_vec()));
+            }
+        }
+        Some((text_vmaddr, sections))
     }
 
     /// Loads one dylib image from the shared cache and seals it into `USCOPEIM`.

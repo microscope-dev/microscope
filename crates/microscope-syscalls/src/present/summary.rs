@@ -57,7 +57,7 @@ fn seconds(nanoseconds: u64) -> String {
 fn name(id: SyscallId) -> String {
     let name = id.display_name();
     match id.abi {
-        Abi::X86_64 => name.into_owned(),
+        Abi::X86_64 | Abi::DarwinBsd => name.into_owned(),
         abi => format!("{name}@{}", abi.suffix()),
     }
 }

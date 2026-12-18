@@ -968,15 +968,40 @@ static SPECS: LazyLock<BTreeMap<&'static str, Spec>> = LazyLock::new(|| {
         .collect()
 });
 
+fn darwin_spec_alias(name: &str) -> Option<&str> {
+    if let Some(base) = name.strip_suffix("_nocancel") {
+        return Some(base);
+    }
+    match name {
+        "stat64" => Some("stat"),
+        "lstat64" => Some("lstat"),
+        "fstat64" => Some("fstat"),
+        "fstatat64" => Some("newfstatat"),
+        "open_dprotected_np" => Some("open"),
+        _ => None,
+    }
+}
+
 static BY_CALL: LazyLock<[Vec<Known>; Abi::COUNT]> = LazyLock::new(|| {
     Abi::ALL.map(|abi| {
         super::table::calls(abi)
             .iter()
-            .map(|&(_, name)| Known {
-                spec: (abi != Abi::X86_32 || !I386_DIFFERS.contains(&name))
-                    .then(|| SPECS.get(name))
-                    .flatten(),
-                arg_names: arg_names_named(name),
+            .map(|&(_, name)| {
+                let lookup_name = if abi == Abi::DarwinBsd && !SPECS.contains_key(name) {
+                    darwin_spec_alias(name).unwrap_or(name)
+                } else {
+                    name
+                };
+                Known {
+                    spec: (abi != Abi::X86_32 || !I386_DIFFERS.contains(&name))
+                        .then(|| SPECS.get(lookup_name))
+                        .flatten(),
+                    arg_names: arg_names_named(name).or_else(|| {
+                        (lookup_name != name)
+                            .then(|| arg_names_named(lookup_name))
+                            .flatten()
+                    }),
+                }
             })
             .collect()
     })
@@ -1000,7 +1025,9 @@ pub fn spec(id: SyscallId) -> Option<&'static Spec> {
 
 #[must_use]
 pub fn spec_named(name: &str) -> Option<&'static Spec> {
-    SPECS.get(name)
+    SPECS
+        .get(name)
+        .or_else(|| darwin_spec_alias(name).and_then(|alias| SPECS.get(alias)))
 }
 
 #[must_use]

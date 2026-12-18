@@ -62,7 +62,7 @@ pub struct PendingException {
 }
 
 impl PendingException {
-    fn from_decoded(decoded: &DecodedException) -> Option<Self> {
+    pub(super) fn from_decoded(decoded: &DecodedException) -> Option<Self> {
         let thread_port = SendRight::from_raw(decoded.thread_port)?;
         let task_port = SendRight::from_raw(decoded.task_port)?;
         let reply_port = SendOnceRight::from_raw(decoded.reply_port);
@@ -163,6 +163,80 @@ pub trait ExceptionHandler: Send + 'static {
     }
 
     fn on_process_exit(&mut self, pid: u32, exit: ProcessExit);
+
+    /// Invoked on the exception thread when `stop` is requested while `exc_port`
+    /// is still alive, allowing clean detach (restore bytes/ports + drain queued
+    /// exceptions before closing `exc_port`).
+    fn on_stop(&mut self, _exc_port: &ReceiveRight) {}
+}
+
+/// Mask used by Phase 8 syscall tracing (`EXC_MASK_BREAKPOINT` + `EXC_MASK_SOFTWARE`).
+pub const SYSCALL_EXCEPTION_MASKS: u32 = EXC_MASK_BREAKPOINT | EXC_MASK_SOFTWARE;
+
+/// Installs minimal syscall-tracing exception ports on `task`:
+/// - `EXC_MASK_BREAKPOINT` -> 2407/2507 (`ARM_THREAD_STATE64` inline)
+/// - `EXC_MASK_SOFTWARE` -> 2405/2505 (for BSD `EXC_SOFT_SIGNAL` forwarding)
+pub fn install_syscall_ports(
+    task: &MacosTask,
+    exc_port: &ReceiveRight,
+) -> Result<SavedExceptionPorts> {
+    let send = exc_port
+        .make_send_right()
+        .map_err(|e| Error::internal(format!("make_send_right(exc_port) failed: {e}")))?;
+    install_syscall_ports_send_right(task, &send)
+}
+
+/// Installs minimal syscall-tracing exception ports using an existing send right.
+pub fn install_syscall_ports_send_right(
+    task: &MacosTask,
+    send: &SendRight,
+) -> Result<SavedExceptionPorts> {
+    let saved = task
+        .with_port(|t| sys::get_exception_ports(t, SYSCALL_EXCEPTION_MASKS))?
+        .map_err(|e| Error::internal(format!("task_get_exception_ports failed: {e}")))?;
+
+    task.with_port(|t| -> Result<()> {
+        sys::set_exception_ports(
+            t,
+            EXC_MASK_BREAKPOINT,
+            Some(send),
+            EXC_STATE_IDENTITY_BEHAVIOR,
+            ARM_THREAD_STATE64_FLAVOR,
+        )
+        .map_err(|e| {
+            Error::internal(format!("task_set_exception_ports(BREAKPOINT) failed: {e}"))
+        })?;
+        sys::set_exception_ports(
+            t,
+            EXC_MASK_SOFTWARE,
+            Some(send),
+            EXC_DEFAULT_BEHAVIOR,
+            THREAD_STATE_NONE,
+        )
+        .map_err(|e| Error::internal(format!("task_set_exception_ports(SOFTWARE) failed: {e}")))?;
+        Ok(())
+    })??;
+    Ok(saved)
+}
+
+/// Drains and handles any already-queued exception messages on `exc_port`
+/// non-blockingly using `callback` (used during clean detach after restoring
+/// code bytes and exception ports).
+pub fn drain_pending_exceptions(exc_port: &ReceiveRight, mut on_exc: impl FnMut(PendingException)) {
+    let mut buf = [0_u8; 1024];
+    for _ in 0..256 {
+        match sys::mach_msg_recv(exc_port, &mut buf, Some(0)) {
+            Ok(n) => {
+                let slice = buf.get(..n).unwrap_or_default();
+                if let Ok(DecodedMessage::Exception(decoded)) = decode_message(slice)
+                    && let Some(exc) = PendingException::from_decoded(&decoded)
+                {
+                    on_exc(exc);
+                }
+            }
+            Err(_) => break,
+        }
+    }
 }
 
 /// Installs dual-mask exception ports on `task`:
@@ -254,7 +328,29 @@ impl MachExceptionSession {
         task: Arc<MacosTask>,
         exc_port: ReceiveRight,
         handoff_port: Option<Arc<ReceiveRight>>,
+        handler: H,
+    ) -> Result<Self> {
+        Self::spawn_with_reap(task, exc_port, handoff_port, handler, true)
+    }
+
+    /// Spawns an exception receiver loop that monitors process exit via `kqueue`
+    /// `NOTE_EXIT` and `process_exited` WITHOUT calling `waitpid(WNOHANG)` (so a
+    /// sibling `Child::wait()` reaper keeps ownership of the exit status).
+    pub fn spawn_non_reaping<H: ExceptionHandler>(
+        task: Arc<MacosTask>,
+        exc_port: ReceiveRight,
+        handoff_port: Option<Arc<ReceiveRight>>,
+        handler: H,
+    ) -> Result<Self> {
+        Self::spawn_with_reap(task, exc_port, handoff_port, handler, false)
+    }
+
+    fn spawn_with_reap<H: ExceptionHandler>(
+        task: Arc<MacosTask>,
+        exc_port: ReceiveRight,
+        handoff_port: Option<Arc<ReceiveRight>>,
         mut handler: H,
+        reap_waitpid: bool,
     ) -> Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let failed = Arc::new(AtomicBool::new(false));
@@ -271,6 +367,7 @@ impl MachExceptionSession {
                         handoff_port.as_deref(),
                         &stop_flag,
                         &mut handler,
+                        reap_waitpid,
                     );
                 }));
                 if run.is_err() {
@@ -318,6 +415,7 @@ fn run_exception_loop<H: ExceptionHandler>(
     handoff_port: Option<&ReceiveRight>,
     stop: &AtomicBool,
     handler: &mut H,
+    reap_waitpid: bool,
 ) {
     let pid = task.pid();
     let kq = sys::kqueue_create().ok();
@@ -375,11 +473,13 @@ fn run_exception_loop<H: ExceptionHandler>(
         }
 
         // 3. Check for target process exit via waitpid(WNOHANG) or kqueue NOTE_EXIT.
-        if let Some(exit) = poll_process_exit(pid, kq.as_ref()) {
+        if let Some(exit) = poll_process_exit(pid, kq.as_ref(), reap_waitpid) {
             handler.on_process_exit(pid, exit);
             break;
         }
     }
+
+    handler.on_stop(exc_port);
 }
 
 fn drain_concurrent_exceptions(
@@ -425,8 +525,13 @@ fn drain_handoff_port<H: ExceptionHandler>(hport: &ReceiveRight, handler: &mut H
     }
 }
 
-fn poll_process_exit(pid: u32, kq: Option<&nix::sys::event::Kqueue>) -> Option<ProcessExit> {
-    if let Ok(raw_pid) = i32::try_from(pid)
+fn poll_process_exit(
+    pid: u32,
+    kq: Option<&nix::sys::event::Kqueue>,
+    reap_waitpid: bool,
+) -> Option<ProcessExit> {
+    if reap_waitpid
+        && let Ok(raw_pid) = i32::try_from(pid)
         && let Ok(Some(status)) = sys::waitpid_status(raw_pid, true)
     {
         match status {
@@ -441,7 +546,8 @@ fn poll_process_exit(pid: u32, kq: Option<&nix::sys::event::Kqueue>) -> Option<P
         && let Ok(Some(exited_pid)) = sys::kqueue_poll_exit(kq, Duration::ZERO)
         && exited_pid == pid
     {
-        if let Ok(raw_pid) = i32::try_from(pid)
+        if reap_waitpid
+            && let Ok(raw_pid) = i32::try_from(pid)
             && let Ok(Some(status)) = sys::waitpid_status(raw_pid, true)
         {
             return match status {

@@ -188,8 +188,8 @@ fn element(text: &str) -> Result<BTreeSet<SyscallId>, FilterError> {
         .strip_prefix('?')
         .map_or((false, text), |rest| (true, rest));
     let (body, abis): (&str, Vec<Abi>) = match text.rsplit_once('@') {
-        Some((body, suffix)) if !body.is_empty() => match Abi::from_suffix(suffix) {
-            Some(abi) => (body, vec![abi]),
+        Some((body, suffix)) => match Abi::from_suffix(suffix) {
+            Some(abi) => (if body.is_empty() { "all" } else { body }, vec![abi]),
             None => return error(format!("unknown personality @{suffix} in {text:?}")),
         },
         _ => (text, Abi::ALL.to_vec()),

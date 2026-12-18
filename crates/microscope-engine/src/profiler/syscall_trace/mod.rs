@@ -13,7 +13,9 @@ use std::time::Duration;
 use super::ladder::Rung;
 use super::{Cuts, Preset, RecordOptions, Stopping};
 use crate::backend::syscall_engines::bpf::{self, BpfOptions, Exceptions, Shed};
-use crate::backend::syscall_engines::{Target, TraceOptions, proc as proc_syscalls, ptrace};
+use crate::backend::syscall_engines::{
+    Target, TraceOptions, breakpoints, proc as proc_syscalls, ptrace,
+};
 use crate::capture::Capture;
 use crate::capture::builder::CaptureBuilder;
 use crate::syscalls::captures::Limits;
@@ -829,9 +831,7 @@ impl SyscallTrace {
                     .snapshots
                     .unwrap_or(proc_syscalls::DEFAULT_INTERVAL),
             },
-            SyscallEngine::Breakpoints => {
-                return Err("breakpoint syscall tracing is only supported on macOS".to_owned());
-            }
+            SyscallEngine::Breakpoints => RunEngine::Breakpoints,
         };
         let shared_bpf = options.shared_bpf.clone();
         let thread = std::thread::Builder::new()
@@ -969,6 +969,7 @@ enum RunEngine {
     Bpf(BpfOptions),
     Ptrace,
     Proc { interval: Duration },
+    Breakpoints,
 }
 
 #[expect(
@@ -1096,6 +1097,16 @@ fn run(
         }
         (Traced::RunningMany { pids, .. }, RunEngine::Proc { interval }) => {
             return proc_syscalls::sample_running(&pids, interval, trace, stop, sink);
+        }
+        (Traced::Held(pid), RunEngine::Breakpoints) => {
+            breakpoints::trace_held(pid, trace, stop, sink).map_err(|error| error.to_string())
+        }
+        (Traced::Running(pid), RunEngine::Breakpoints) => {
+            breakpoints::trace_running(pid, trace, stop, sink).map_err(|error| error.to_string())
+        }
+        (Traced::RunningMany { pids, .. }, RunEngine::Breakpoints) => {
+            breakpoints::trace_running_many(&pids, trace, stop, sink)
+                .map_err(|error| error.to_string())
         }
     };
 

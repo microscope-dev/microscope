@@ -27,7 +27,7 @@ use super::posix;
 use super::sampler::{CLOCK_EVENT_ID, SamplerConfig, SamplerSession, SamplerShared};
 use super::sys::{self as mac_sys, ReceiveRight, RusageCounters};
 use super::task::{MacosTask, PreloadSpawn, lookup_live_task, register_live_task};
-use super::tid_map::DarwinTidMap;
+use super::tid_map::{DarwinTidMap, register_tid_map};
 
 pub mod sys {
     use std::os::fd::BorrowedFd;
@@ -383,6 +383,9 @@ impl Events {
         start_immediately: bool,
     ) -> Result<Self, OpenError> {
         let tid_map = Arc::new(DarwinTidMap::new());
+        for task in &tasks {
+            register_tid_map(task.pid(), &tid_map);
+        }
         let shared = SamplerShared::new(tid_map).map_err(OpenError::NoProcess)?;
         shared.set_running(start_immediately);
         let config = sampler_config(options, follow_children);
@@ -672,7 +675,7 @@ pub struct AttachedMany {
 pub fn launch(
     command: Command,
     options: &EventOptions,
-    _launch: &LaunchOptions,
+    launch: &LaunchOptions,
     held: impl FnOnce(u32, &Events) -> Result<(), String>,
 ) -> Result<Launched, LaunchError> {
     let program = PathBuf::from(command.get_program());
@@ -682,12 +685,24 @@ pub fn launch(
         ReceiveRight::allocate()
             .map_err(|e| LaunchError::Spawn(io::Error::other(format!("handoff port: {e}"))))?,
     );
+    let tracer_ppid = std::process::id().to_string();
+    let trace_env: &[(&str, &str)] = if launch.filter.is_some() {
+        &[("MICROSCOPE_PRELOAD_TRACE_PPID", &tracer_ppid)]
+    } else {
+        &[]
+    };
     let PreloadSpawn {
         mut child,
         task,
         other_handoffs,
-    } = MacosTask::spawn_command_with_preload(command, &resolved_prog, &handoff_port, &[], false)
-        .map_err(|e| LaunchError::Events(OpenError::Denied(e.to_string())))?;
+    } = MacosTask::spawn_command_with_preload(
+        command,
+        &resolved_prog,
+        &handoff_port,
+        trace_env,
+        false,
+    )
+    .map_err(|e| LaunchError::Events(OpenError::Denied(e.to_string())))?;
 
     let pid = task.pid();
     let task = Arc::new(task);

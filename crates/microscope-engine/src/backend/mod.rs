@@ -21,6 +21,11 @@ pub mod macos;
 #[path = "macos/wire.rs"]
 pub mod macos_wire;
 
+#[cfg(not(target_os = "macos"))]
+#[doc(hidden)]
+#[path = "macos/syscalls/stubs.rs"]
+pub mod macos_syscall_stubs;
+
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) mod reaped;
 
@@ -38,7 +43,11 @@ use crate::protocol::{ControlRequest, DebuggerEvent, InspectRequest, Request};
 use crate::{Error, ProcessId, Result};
 
 #[cfg(target_os = "macos")]
+pub use macos::syscalls::stubs::fuzz_darwin_syscall_stubs;
+#[cfg(target_os = "macos")]
 pub use macos::wire::fuzz_mach_exception;
+#[cfg(not(target_os = "macos"))]
+pub use macos_syscall_stubs::fuzz_darwin_syscall_stubs;
 #[cfg(not(target_os = "macos"))]
 pub use macos_wire::fuzz_mach_exception;
 

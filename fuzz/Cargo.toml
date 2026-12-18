@@ -51,6 +51,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "darwin-syscall-stubs"
+path = "fuzz_targets/darwin_syscall_stubs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "dwarf-load"
 path = "fuzz_targets/dwarf_load.rs"
 test = false

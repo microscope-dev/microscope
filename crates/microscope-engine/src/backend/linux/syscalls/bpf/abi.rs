@@ -461,6 +461,7 @@ pub const fn errno_slot(call: SyscallId) -> u32 {
         Abi::X86_64 => 0,
         Abi::X86_32 => 1,
         Abi::X32 => 2,
+        Abi::DarwinBsd | Abi::DarwinMach => 3,
     };
 
     abi << 10 | (call.number & 1023)

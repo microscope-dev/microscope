@@ -84,8 +84,10 @@ pub struct FdTable {
 
 pub const FOLLOWED: &[&str] = &[
     "open",
+    "open_nocancel",
     "creat",
     "openat",
+    "openat_nocancel",
     "openat2",
     "open_by_handle_at",
     "open_tree",
@@ -93,15 +95,19 @@ pub const FOLLOWED: &[&str] = &[
     "fsopen",
     "fsmount",
     "close",
+    "close_nocancel",
     "close_range",
     "dup",
     "dup2",
     "dup3",
     "fcntl",
+    "fcntl_nocancel",
     "socket",
     "connect",
+    "connect_nocancel",
     "bind",
     "accept",
+    "accept_nocancel",
     "accept4",
     "pipe",
     "pipe2",
@@ -386,13 +392,21 @@ impl FdTable {
         reason = "one arm per call that changes descriptors"
     )]
     fn call(&mut self, event: &SyscallEvent) {
-        let Some(name) = event.call.name() else {
+        let Some(raw_name) = event.call.name() else {
             return;
         };
+        let is_darwin = event.call.abi.is_darwin();
+        let name = if is_darwin {
+            raw_name.strip_suffix("_nocancel").unwrap_or(raw_name)
+        } else {
+            raw_name
+        };
+        let o_cloexec = if is_darwin { 0x0100_0000 } else { O_CLOEXEC };
+        let einprogress = if is_darwin { 36 } else { EINPROGRESS };
 
         // Non-blocking `connect` returns `EINPROGRESS` while still binding the socket's remote endpoint.
         let in_progress =
-            name == "connect" && event.outcome == Outcome::Failed(super::model::Errno(EINPROGRESS));
+            name == "connect" && event.outcome == Outcome::Failed(super::model::Errno(einprogress));
         let result = match event.outcome {
             Outcome::Returned(result) => result,
             _ if in_progress => 0,
@@ -401,7 +415,10 @@ impl FdTable {
 
         let process = self.processes.entry(event.process).or_default();
         let a = event.args;
-        let fd = |word: u64| super::filter::fd_value(word);
+        let fd = |word: u64| {
+            let v = super::filter::fd_value(word);
+            if is_darwin && v == -2 { AT_FDCWD } else { v }
+        };
         let string = |arg: u8| {
             event.capture(arg).map(|capture| {
                 String::from_utf8_lossy(capture.bytes.split(|&b| b == 0).next().unwrap_or_default())
@@ -425,12 +442,12 @@ impl FdTable {
 
         match name {
             "open" | "creat" => {
-                let cloexec = name == "open" && a[1] & O_CLOEXEC != 0;
+                let cloexec = name == "open" && a[1] & o_cloexec != 0;
                 let made = file(process, AT_FDCWD, string(0), cloexec);
                 process.fds.insert(result, made);
             }
             "openat" => {
-                let made = file(process, fd(a[0]), string(1), a[2] & O_CLOEXEC != 0);
+                let made = file(process, fd(a[0]), string(1), a[2] & o_cloexec != 0);
                 process.fds.insert(result, made);
             }
             "openat2" | "open_by_handle_at" | "open_tree" | "fspick" | "fsopen" | "fsmount" => {

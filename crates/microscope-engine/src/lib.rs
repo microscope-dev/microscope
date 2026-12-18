@@ -359,6 +359,11 @@ pub fn fuzz_mach_exception(data: &[u8]) {
     backend::fuzz_mach_exception(data);
 }
 
+#[doc(hidden)]
+pub fn fuzz_darwin_syscall_stubs(data: &[u8]) {
+    backend::fuzz_darwin_syscall_stubs(data);
+}
+
 fn execution_end(event: DebuggerEvent, execution: ExecutionId) -> Option<Result<StopReason>> {
     match event {
         DebuggerEvent::InferiorStopped {
