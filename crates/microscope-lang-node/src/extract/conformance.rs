@@ -1315,7 +1315,7 @@ fn check_tasks(
     let measured = match entry {
         "22" => Some((0xb80, 0x288)),
         "24" | "debian-24" => Some((0xbc8, 0x280)),
-        "26" => Some((0xc80, 0x288)),
+        "26" => Some((0xc88, 0x288)),
         "nixpkgs-24" => Some((0xbd0, 0x280)),
         _ => None,
     };

@@ -867,7 +867,7 @@
           ];
         }
       ];
-      node26 = nodeOfficial { version = "26.12.1"; hash = "sha256-YXCy1HThxib0PP863BGN+f47VzJYpPw9hQyNvGsHm70="; };
+      node26 = nodeOfficial { version = "26.15.1"; hash = "sha256-OC5/iklsJC/PogY9I9eQTLWwYppssFniZUjwR1EeQa4="; };
       nodes = pkgs.linkFarm "node" [
         { name = "26"; path = node26; }
         { name = "24"; path = nodeOfficial { version = "24.22.1"; hash = "sha256-bBcqmrZxj3uAH7WnvUhq8u5eMnWAhqBLhPzOKqdwleY="; }; }
@@ -934,7 +934,7 @@
         '';
       };
       v8Torques = pkgs.linkFarm "v8-torque" [
-        { name = "14.6"; path = v8Torque { version = "26.12.1"; hash = "sha256-BT47KWhZttjZP5nvl/qc7BxO4XHHKWgQDGSZeMHb04w="; }; }
+        { name = "14.6"; path = v8Torque { version = "26.15.1"; hash = "sha256-2MVkA//vtlQDNVQesDJho7sQetpvT1eYs5iQ81VW4fc="; }; }
         { name = "13.6"; path = v8Torque { version = "24.22.1"; hash = "sha256-T1N5eWKAza6wwvNY/QS2oWzE+336g7WoyRqdljtDUjE="; }; }
         { name = "12.4"; path = v8Torque { version = "22.23.4"; hash = "sha256-e5rcgtYS0KKoY9lsRt4iklUuJQzuUZVuu+AUbEKqyuk="; }; }
       ];
