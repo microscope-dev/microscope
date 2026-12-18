@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use nix::unistd::Pid;
+use crate::ThreadId;
 
 use super::{DESCRIPTOR_SIZE, ProcessServices, TlsError, dtv, failed, read_word, thread_pointer};
 
@@ -233,7 +233,7 @@ impl Glibc<'_> {
 
 pub(super) fn target_thread_id(
     services: &dyn ProcessServices,
-    thread: Pid,
+    thread: ThreadId,
     descriptor: u64,
 ) -> Result<u64, TlsError> {
     let glibc = Glibc { services };
@@ -253,7 +253,7 @@ const MAX_THREADS: usize = 1 << 20;
 
 /// Walks `glibc`'s `_dl_stack_user` (caller-supplied stacks) and `_dl_stack_used`
 /// (`glibc`-allocated stacks) circular lists to collect `(tid, tcb_address)` for live threads.
-pub(super) fn thread_pointers(services: &dyn ProcessServices) -> Result<Vec<(u64, u64)>, TlsError> {
+pub(crate) fn thread_pointers(services: &dyn ProcessServices) -> Result<Vec<(u64, u64)>, TlsError> {
     let glibc = Glibc { services };
     let rtld_global = glibc.rtld_global()?.ok_or_else(|| {
         failed("a statically linked glibc keeps its thread lists in variables microscope does not read")
@@ -293,9 +293,9 @@ pub(super) fn thread_pointers(services: &dyn ProcessServices) -> Result<Vec<(u64
     Ok(threads)
 }
 
-pub(super) fn tls_address(
+pub(crate) fn tls_address(
     services: &dyn ProcessServices,
-    thread: Pid,
+    thread: ThreadId,
     link_map: u64,
     offset: u64,
 ) -> Result<u64, TlsError> {
@@ -319,7 +319,7 @@ pub(super) fn tls_address(
         .ok_or_else(|| failed("the TLS address overflows"))
 }
 
-pub(super) fn static_offset(
+pub(crate) fn static_offset(
     services: &dyn ProcessServices,
     link_map: u64,
 ) -> Result<Option<u64>, TlsError> {
@@ -330,7 +330,7 @@ pub(super) fn static_offset(
 
 pub(super) fn static_executable_tls_address(
     services: &dyn ProcessServices,
-    thread: Pid,
+    thread: ThreadId,
     offset: u64,
 ) -> Result<u64, TlsError> {
     let thread_pointer = thread_pointer(services, thread)?;
@@ -360,8 +360,8 @@ mod tests {
     use proptest::sample::{Index, subsequence};
 
     use super::*;
-    use crate::backend::linux::Registers;
-    use crate::backend::linux::arch::GENERAL_REGISTER_COUNT;
+    use crate::arch::Registers;
+    use crate::arch::x86_64::GENERAL_REGISTER_COUNT;
 
     const THREAD_POINTER: u64 = 0x7000_0000;
     const DTV: u64 = 0x6000_0000;
@@ -389,7 +389,7 @@ mod tests {
             })
         }
 
-        fn registers(&self, _: Pid) -> Option<Registers> {
+        fn registers(&self, _: ThreadId) -> Option<Registers> {
             let mut registers = Registers::from_general_registers([0; GENERAL_REGISTER_COUNT]);
             registers.set_thread_pointer(self.thread_pointer);
             Some(registers)
@@ -479,7 +479,7 @@ mod tests {
         }
 
         fn address(&self) -> Result<u64, TlsError> {
-            tls_address(self, Pid::from_raw(1), LINK_MAP, 0x24)
+            tls_address(self, ThreadId::new(1), LINK_MAP, 0x24)
         }
     }
 
@@ -522,27 +522,27 @@ mod tests {
         process.write(THREAD_POINTER + 0x2d0, &7u32.to_le_bytes());
         let descriptor = process.symbols["_thread_db_pthread_tid"];
         assert_eq!(
-            target_thread_id(&process, Pid::from_raw(5000), descriptor),
+            target_thread_id(&process, ThreadId::new(5000), descriptor),
             Ok(7)
         );
 
         for id in [0, u32::MAX, 1 << 31] {
             process.write(THREAD_POINTER + 0x2d0, &id.to_le_bytes());
-            assert!(target_thread_id(&process, Pid::from_raw(5000), descriptor).is_err());
+            assert!(target_thread_id(&process, ThreadId::new(5000), descriptor).is_err());
         }
         process.write(THREAD_POINTER + 0x2d0, &7u32.to_le_bytes());
 
         for (bits, count) in [(64u32, 1u32), (32, 0), (32, 2), (0, 1)] {
             process.write(descriptor, &bits.to_le_bytes());
             process.write(descriptor + 4, &count.to_le_bytes());
-            assert!(target_thread_id(&process, Pid::from_raw(5000), descriptor).is_err());
+            assert!(target_thread_id(&process, ThreadId::new(5000), descriptor).is_err());
         }
         process.write(descriptor, &32u32.to_le_bytes());
         process.write(descriptor + 4, &1u32.to_le_bytes());
         process.memory.remove(&(THREAD_POINTER + 0x2d0));
-        assert!(target_thread_id(&process, Pid::from_raw(5000), descriptor).is_err());
+        assert!(target_thread_id(&process, ThreadId::new(5000), descriptor).is_err());
         process.thread_pointer = 0;
-        assert!(target_thread_id(&process, Pid::from_raw(5000), descriptor).is_err());
+        assert!(target_thread_id(&process, ThreadId::new(5000), descriptor).is_err());
     }
 
     #[test]
@@ -606,7 +606,7 @@ mod tests {
             process.word(THREAD_POINTER, THREAD_POINTER);
             process.word(THREAD_POINTER + 8, DTV);
             process.word(DTV + 16, block);
-            static_executable_tls_address(&process, Pid::from_raw(1), 0x24)
+            static_executable_tls_address(&process, ThreadId::new(1), 0x24)
         };
 
         let block = THREAD_POINTER - 0x80;

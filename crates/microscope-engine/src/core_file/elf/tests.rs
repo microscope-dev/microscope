@@ -707,7 +707,7 @@ fn mappings_must_follow_the_segments_or_the_loaders_gaps_between_them() {
 
 use proptest::prelude::*;
 
-use super::super::memory::MemoryAccessError;
+use crate::inspect::memory::MemoryAccessError;
 
 const SPAN: u64 = 48;
 
@@ -928,7 +928,7 @@ proptest::proptest! {
             let mut word = model.bytes(address, readable).unwrap();
             word.resize(8, 0);
             let word = u64::from_le_bytes(word.try_into().unwrap());
-            match (readable, super::super::post_mortem::read_word(&memory, address)) {
+            match (readable, crate::backend::linux::post_mortem::read_word(&memory, address)) {
                 (8, Ok(read)) => prop_assert_eq!(read, word),
                 (0, Err(MemoryAccessError::Inaccessible)) => {}
                 (readable, Err(MemoryAccessError::Partial { word: read, readable: count })) => {

@@ -91,6 +91,16 @@ pub mod arch;
     clippy::too_long_first_doc_paragraph
 )]
 pub mod backend;
+#[allow(
+    clippy::len_without_is_empty,
+    clippy::must_use_candidate,
+    clippy::new_without_default,
+    clippy::result_unit_err,
+    clippy::return_self_not_must_use,
+    clippy::should_implement_trait,
+    clippy::too_long_first_doc_paragraph
+)]
+pub(crate) mod core_file;
 mod handle;
 mod stop_view;
 pub mod target;

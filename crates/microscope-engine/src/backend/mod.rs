@@ -56,7 +56,7 @@ pub struct ExecutableSource {
 impl ExecutableSource {
     pub fn described(self) -> Executable {
         Executable {
-            c_library: linux::CLibrary::of_executable(&self.data),
+            c_library: crate::target::tls::CLibrary::of_executable(&self.data),
             display_path: self.display_path,
             launch_path: self.launch_path,
             identity: self.identity,
@@ -77,7 +77,7 @@ pub struct Executable {
 
     pub kept: Option<KeptModules>,
 
-    c_library: linux::CLibrary,
+    c_library: crate::target::tls::CLibrary,
 }
 
 /// Cross-run cache of parsed `DebugInfo` keyed by path and `FileStamp` so restarts and
@@ -455,10 +455,11 @@ pub fn own_vdso() -> Option<(Vec<u8>, u64)> {
     let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
     let range = crate::process_atlas::maps::vdso_mapping(&maps)?;
     let memory = std::fs::File::open("/proc/self/mem").ok()?;
-    let image = linux::vdso::read_memory_image(range.start, range.end, |address, buffer| {
-        std::os::unix::fs::FileExt::read_exact_at(&memory, buffer, address).is_ok()
-    })
-    .ok()?;
+    let image =
+        crate::core_file::vdso::read_memory_image(range.start, range.end, |address, buffer| {
+            std::os::unix::fs::FileExt::read_exact_at(&memory, buffer, address).is_ok()
+        })
+        .ok()?;
     let link = image
         .load_bias
         .wrapping_unload(crate::VirtualAddress::new(range.start));
@@ -588,6 +589,93 @@ pub fn jit_read_map_with_identity(
     limit: u64,
 ) -> std::result::Result<(String, Vec<u8>), crate::target::perf_types::MapError> {
     linux::perf::jit::read_map_with_identity(pid, cached, recorded_since, from, limit)
+}
+
+/// Scans sparse file holes via `SEEK_HOLE`/`SEEK_DATA`.
+pub fn sparse_file_holes(file: &std::fs::File, len: u64) -> Vec<std::ops::Range<u64>> {
+    use std::os::fd::AsFd as _;
+
+    use nix::unistd::{Whence, lseek};
+
+    let seek = |offset: u64, whence| {
+        let offset = i64::try_from(offset).ok()?;
+        lseek(file.as_fd(), offset, whence)
+            .ok()
+            .and_then(|found| u64::try_from(found).ok())
+    };
+    let mut holes = Vec::new();
+    let mut offset = 0;
+    while offset < len {
+        let Some(hole) = seek(offset, Whence::SeekHole).filter(|hole| *hole < len) else {
+            break;
+        };
+        let data = seek(hole, Whence::SeekData).unwrap_or(len).min(len);
+        if data <= hole {
+            break;
+        }
+        holes.push(hole..data);
+        offset = data;
+    }
+    holes
+}
+
+/// Opens a sysroot directory handle for safe confined lookups.
+pub fn open_sysroot(path: &Path) -> std::io::Result<std::os::fd::OwnedFd> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_PATH | nix::libc::O_DIRECTORY)
+        .open(path)
+        .map(Into::into)
+}
+
+/// Safely opens `recorded` inside `sysroot_dir` without escaping the sysroot,
+/// returning `(opened_file, canonical_path, readable_path)`.
+pub fn open_in_sysroot(
+    sysroot_dir: &std::os::fd::OwnedFd,
+    _sysroot_path: &Path,
+    recorded: &Path,
+) -> std::io::Result<(std::fs::File, PathBuf, PathBuf)> {
+    use std::os::fd::AsRawFd as _;
+
+    use nix::errno::Errno;
+    use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
+
+    const RESOLVE_ATTEMPTS: usize = 16;
+
+    let how = OpenHow::new()
+        .flags(OFlag::O_PATH | OFlag::O_CLOEXEC)
+        .resolve(ResolveFlag::RESOLVE_IN_ROOT | ResolveFlag::RESOLVE_NO_MAGICLINKS);
+    let mut attempts = 0;
+    let file = loop {
+        attempts += 1;
+        match openat2(sysroot_dir, recorded, how) {
+            Err(Errno::EAGAIN) if attempts < RESOLVE_ATTEMPTS => {}
+            result => {
+                break result
+                    .map(std::fs::File::from)
+                    .map_err(std::io::Error::from)?;
+            }
+        }
+    };
+    let read_path = PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
+    let canonical = fs::read_link(&read_path)?;
+    Ok((file, canonical, read_path))
+}
+
+/// Opens a path without blocking on FIFOs, returning `(opened_file, canonical_path, readable_path)`.
+pub fn open_regular_path(path: &Path) -> std::io::Result<(std::fs::File, PathBuf, PathBuf)> {
+    use std::os::fd::AsRawFd as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_PATH)
+        .open(path)?;
+    let read_path = PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
+    let canonical = fs::read_link(&read_path)?;
+    Ok((file, canonical, read_path))
 }
 
 #[cfg(test)]

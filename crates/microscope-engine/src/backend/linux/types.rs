@@ -190,28 +190,12 @@ pub(super) struct PendingSignal {
     pub(super) fault_address: Option<u64>,
 }
 
-#[derive(Clone, Copy)]
-pub struct SignalMetadata {
-    pub code: i32,
-    pub sender: Option<i32>,
-
-    pub fault_address: Option<u64>,
-}
+pub use crate::target::events::SignalMetadata;
 
 impl fmt::Debug for PendingSignal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PendingSignal")
             .field("signal", &self.signal)
-            .field("code", &self.code)
-            .field("sender", &self.sender)
-            .field("fault_address", &HexAddress(self.fault_address))
-            .finish()
-    }
-}
-
-impl fmt::Debug for SignalMetadata {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SignalMetadata")
             .field("code", &self.code)
             .field("sender", &self.sender)
             .field("fault_address", &HexAddress(self.fault_address))

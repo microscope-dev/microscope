@@ -1043,57 +1043,7 @@ pub const fn errno(error: rustix::io::Errno) -> Errno {
     Errno::from_raw(error.raw_os_error())
 }
 
-pub fn decode_siginfo(bytes: &[u8; 128]) -> (i32, SignalMetadata) {
-    let [
-        n0,
-        n1,
-        n2,
-        n3,
-        _,
-        _,
-        _,
-        _,
-        c0,
-        c1,
-        c2,
-        c3,
-        _,
-        _,
-        _,
-        _,
-        u0,
-        u1,
-        u2,
-        u3,
-        u4,
-        u5,
-        u6,
-        u7,
-        ..,
-    ] = *bytes;
-    let number = i32::from_ne_bytes([n0, n1, n2, n3]);
-    let code = i32::from_ne_bytes([c0, c1, c2, c3]);
-    let metadata = SignalMetadata {
-        code,
-        sender: siginfo_names_sender(code).then(|| i32::from_ne_bytes([u0, u1, u2, u3])),
-        fault_address: siginfo_has_fault_address(number, code)
-            .then(|| u64::from_ne_bytes([u0, u1, u2, u3, u4, u5, u6, u7])),
-    };
-
-    (number, metadata)
-}
-
-pub const fn siginfo_names_sender(code: i32) -> bool {
-    code == libc::SI_USER || (code < 0 && code != libc::SI_TIMER && code != libc::SI_SIGIO)
-}
-
-pub const fn siginfo_has_fault_address(number: i32, code: i32) -> bool {
-    matches!(
-        number,
-        libc::SIGSEGV | libc::SIGBUS | libc::SIGILL | libc::SIGFPE | libc::SIGTRAP
-    ) && code > 0
-        && code != libc::SI_KERNEL
-}
+pub use crate::target::events::decode_siginfo;
 
 pub fn wait_for(pid: Pid, options: libc::c_int) -> std::result::Result<Option<WaitEvent>, Errno> {
     let options = rustix::process::WaitOptions::from_bits_retain(options.cast_unsigned());

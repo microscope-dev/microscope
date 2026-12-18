@@ -5,7 +5,7 @@
 
 use std::num::NonZeroU64;
 
-use nix::unistd::Pid;
+use crate::ThreadId;
 
 use super::{ProcessServices, TlsError, dtv, failed, read_word, thread_pointer};
 
@@ -13,7 +13,7 @@ const WORD_SIZE: u64 = 8;
 
 pub(super) fn tls_address(
     services: &dyn ProcessServices,
-    thread: Pid,
+    thread: ThreadId,
     module: NonZeroU64,
     offset: u64,
 ) -> Result<u64, TlsError> {
@@ -43,8 +43,8 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
-    use crate::backend::linux::Registers;
-    use crate::backend::linux::arch::GENERAL_REGISTER_COUNT;
+    use crate::arch::Registers;
+    use crate::arch::x86_64::GENERAL_REGISTER_COUNT;
 
     const THREAD_POINTER: u64 = 0x7000_0000;
     const DTV: u64 = 0x6000_0000;
@@ -64,7 +64,7 @@ mod tests {
             true
         }
 
-        fn registers(&self, _: Pid) -> Option<Registers> {
+        fn registers(&self, _: ThreadId) -> Option<Registers> {
             let mut registers = Registers::from_general_registers([0; GENERAL_REGISTER_COUNT]);
             registers.set_thread_pointer(self.thread_pointer);
             Some(registers)
@@ -95,7 +95,7 @@ mod tests {
 
         fn address(&self, module: u64) -> Result<u64, TlsError> {
             let module = NonZeroU64::new(module).expect("module numbers start at one");
-            tls_address(self, Pid::from_raw(1), module, 0x24)
+            tls_address(self, ThreadId::new(1), module, 0x24)
         }
     }
 

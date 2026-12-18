@@ -1,7 +1,7 @@
-use crate::backend::linux::Registers;
-use crate::backend::linux::arch::{
-    ELF_MACHINE, FLOATING_REGISTERS_SIZE, FloatingRegisters, GENERAL_REGISTER_COUNT, PRSTATUS_SIZE,
+use crate::arch::x86_64::{
+    ELF_MACHINE, FLOATING_REGISTERS_SIZE, GENERAL_REGISTER_COUNT, PRSTATUS_SIZE,
 };
+use crate::arch::{FloatingRegisters, Registers};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::File;
@@ -39,12 +39,12 @@ const MAX_BUILD_ID_NOTES: u64 = 64 * 1024;
 
 const MAX_RECORDED_HEADER: u64 = 64 * 1024;
 
-pub(super) const AT_PHDR: u64 = 3;
+pub(crate) const AT_PHDR: u64 = 3;
 
-pub(super) const AT_ENTRY: u64 = 9;
+pub(crate) const AT_ENTRY: u64 = 9;
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum CoreError {
+pub(crate) enum CoreError {
     #[error(transparent)]
     Io(#[from] io::Error),
 
@@ -57,7 +57,7 @@ fn invalid(message: impl Into<String>) -> CoreError {
 }
 
 #[derive(Debug)]
-pub(super) enum CoreMemoryError {
+pub(crate) enum CoreMemoryError {
     Unavailable,
     Io(io::Error),
 }
@@ -90,66 +90,43 @@ impl CoreBytes {
 /// Scans sparse file holes via `SEEK_HOLE`/`SEEK_DATA` so `CoreDump::written`
 /// can tell unwritten stack pages apart from zeroed pages that were actually touched.
 fn holes(file: &File, len: u64) -> Vec<Range<u64>> {
-    use std::os::fd::AsFd as _;
-
-    use nix::unistd::{Whence, lseek};
-
-    let seek = |offset: u64, whence| {
-        let offset = i64::try_from(offset).ok()?;
-        lseek(file.as_fd(), offset, whence)
-            .ok()
-            .and_then(|found| u64::try_from(found).ok())
-    };
-    let mut holes = Vec::new();
-    let mut offset = 0;
-    while offset < len {
-        let Some(hole) = seek(offset, Whence::SeekHole).filter(|hole| *hole < len) else {
-            break;
-        };
-        let data = seek(hole, Whence::SeekData).unwrap_or(len).min(len);
-        if data <= hole {
-            break;
-        }
-        holes.push(hole..data);
-        offset = data;
-    }
-    holes
+    crate::backend::sparse_file_holes(file, len)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct CoreProcess {
-    pub(super) pid: u32,
-    pub(super) name: Arc<str>,
-    pub(super) arguments: Arc<str>,
+pub(crate) struct CoreProcess {
+    pub(crate) pid: u32,
+    pub(crate) name: Arc<str>,
+    pub(crate) arguments: Arc<str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct CoreSignal {
-    pub(super) number: i32,
-    pub(super) code: i32,
+pub(crate) struct CoreSignal {
+    pub(crate) number: i32,
+    pub(crate) code: i32,
 
-    pub(super) fault_address: Option<u64>,
+    pub(crate) fault_address: Option<u64>,
 
-    pub(super) sender: Option<i32>,
+    pub(crate) sender: Option<i32>,
 }
 
 #[derive(Clone)]
-pub(super) struct CoreThread {
-    pub(super) tid: u32,
+pub(crate) struct CoreThread {
+    pub(crate) tid: u32,
 
-    pub(super) current_signal: u16,
-    pub(super) registers: Registers,
-    pub(super) fxsave: Option<Arc<[u8; FLOATING_REGISTERS_SIZE]>>,
-    pub(super) xstate: Option<FloatingRegisters>,
-    pub(super) signal: Option<CoreSignal>,
+    pub(crate) current_signal: u16,
+    pub(crate) registers: Registers,
+    pub(crate) fxsave: Option<Arc<[u8; FLOATING_REGISTERS_SIZE]>>,
+    pub(crate) xstate: Option<FloatingRegisters>,
+    pub(crate) signal: Option<CoreSignal>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct CoreFileMapping {
-    pub(super) start: u64,
-    pub(super) end: u64,
-    pub(super) file_offset: u64,
-    pub(super) path: PathBuf,
+pub(crate) struct CoreFileMapping {
+    pub(crate) start: u64,
+    pub(crate) end: u64,
+    pub(crate) file_offset: u64,
+    pub(crate) path: PathBuf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,13 +140,13 @@ struct CoreSegment {
     flags: u32,
 }
 
-pub(super) struct CoreDump {
+pub(crate) struct CoreDump {
     source: CoreBytes,
-    pub(super) process: CoreProcess,
+    pub(crate) process: CoreProcess,
 
-    pub(super) threads: Vec<CoreThread>,
-    pub(super) auxv: Vec<(u64, u64)>,
-    pub(super) files: Vec<CoreFileMapping>,
+    pub(crate) threads: Vec<CoreThread>,
+    pub(crate) auxv: Vec<(u64, u64)>,
+    pub(crate) files: Vec<CoreFileMapping>,
     segments: Vec<CoreSegment>,
 
     holes: Vec<Range<u64>>,
@@ -184,7 +161,7 @@ struct Metadata {
 }
 
 impl CoreDump {
-    pub(super) fn open(path: &Path) -> Result<Self, CoreError> {
+    pub(crate) fn open(path: &Path) -> Result<Self, CoreError> {
         let file = File::open(path)?;
         let len = file.metadata()?.len();
         let cache = ReadCache::new(file);
@@ -197,7 +174,7 @@ impl CoreDump {
         })
     }
 
-    pub(super) fn from_bytes(bytes: Arc<[u8]>) -> Result<Self, CoreError> {
+    pub(crate) fn from_bytes(bytes: Arc<[u8]>) -> Result<Self, CoreError> {
         let metadata = parse(bytes.as_ref(), bytes.len() as u64)?;
         Ok(Self::new(CoreBytes::Memory(bytes), metadata))
     }
@@ -214,24 +191,24 @@ impl CoreDump {
         }
     }
 
-    pub(super) fn written(&self, address: u64) -> bool {
+    pub(crate) fn written(&self, address: u64) -> bool {
         self.saved_run(address).is_none_or(|(offset, _)| {
             let hole = self.holes.partition_point(|hole| hole.end <= offset);
             self.holes.get(hole).is_none_or(|hole| offset < hole.start)
         })
     }
 
-    pub(super) fn auxv(&self) -> &[(u64, u64)] {
+    pub(crate) fn auxv(&self) -> &[(u64, u64)] {
         &self.auxv
     }
 
-    pub(super) fn auxv_value(&self, key: u64) -> Option<u64> {
+    pub(crate) fn auxv_value(&self, key: u64) -> Option<u64> {
         self.auxv
             .iter()
             .find_map(|&(entry, value)| (entry == key).then_some(value))
     }
 
-    pub(super) fn anonymous_code(&self) -> Vec<(std::ops::Range<u64>, bool)> {
+    pub(crate) fn anonymous_code(&self) -> Vec<(std::ops::Range<u64>, bool)> {
         self.segments
             .iter()
             .filter(|segment| {
@@ -245,7 +222,7 @@ impl CoreDump {
             .collect()
     }
 
-    pub(super) fn thread(&self, tid: u32) -> Option<&CoreThread> {
+    pub(crate) fn thread(&self, tid: u32) -> Option<&CoreThread> {
         self.threads.iter().find(|thread| thread.tid == tid)
     }
 
@@ -281,7 +258,7 @@ impl CoreDump {
         })
     }
 
-    pub(super) fn read_saved(
+    pub(crate) fn read_saved(
         &self,
         address: u64,
         buffer: &mut [u8],
@@ -576,7 +553,7 @@ fn parse_siginfo(bytes: &[u8]) -> Result<CoreSignal, CoreError> {
             bytes.len()
         ))
     })?;
-    let (number, metadata) = super::native::decode_siginfo(bytes);
+    let (number, metadata) = crate::target::events::decode_siginfo(bytes);
     Ok(CoreSignal {
         number,
         code: metadata.code,
@@ -684,9 +661,9 @@ fn parse_files(bytes: &[u8]) -> Result<Vec<CoreFileMapping>, CoreError> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ImageMappings {
-    pub(super) path: PathBuf,
-    pub(super) mappings: Vec<CoreFileMapping>,
+pub(crate) struct ImageMappings {
+    pub(crate) path: PathBuf,
+    pub(crate) mappings: Vec<CoreFileMapping>,
 }
 
 impl ImageMappings {
@@ -702,18 +679,18 @@ impl ImageMappings {
         &self.mappings[0]
     }
 
-    pub(super) fn start(&self) -> u64 {
+    pub(crate) fn start(&self) -> u64 {
         self.first().start
     }
 
-    pub(super) fn contains(&self, address: u64) -> bool {
+    pub(crate) fn contains(&self, address: u64) -> bool {
         self.mappings
             .iter()
             .any(|mapping| (mapping.start..mapping.end).contains(&address))
     }
 }
 
-pub(super) fn image_mappings(files: &[CoreFileMapping]) -> Vec<ImageMappings> {
+pub(crate) fn image_mappings(files: &[CoreFileMapping]) -> Vec<ImageMappings> {
     let mut sorted = files.to_vec();
     sorted.sort_by_key(|mapping| mapping.start);
     let mut images: Vec<ImageMappings> = Vec::new();
@@ -742,7 +719,7 @@ fn strip_deleted(path: &Path) -> PathBuf {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum SavedHeader {
+pub(crate) enum SavedHeader {
     Elf,
 
     Data,
@@ -750,7 +727,7 @@ pub(super) enum SavedHeader {
     Unsaved,
 }
 
-pub(super) fn saved_header(
+pub(crate) fn saved_header(
     core: &CoreDump,
     image: &ImageMappings,
 ) -> Result<SavedHeader, CoreError> {
@@ -763,11 +740,11 @@ pub(super) fn saved_header(
     }
 }
 
-pub(super) fn is_elf(data: &[u8]) -> bool {
+pub(crate) fn is_elf(data: &[u8]) -> bool {
     data.starts_with(&ELF_MAGIC)
 }
 
-pub(super) fn elf_build_id<'data, R: ReadRef<'data>>(data: R) -> Option<&'data [u8]> {
+pub(crate) fn elf_build_id<'data, R: ReadRef<'data>>(data: R) -> Option<&'data [u8]> {
     let header = elf::FileHeader64::<LittleEndian>::parse(data).ok()?;
     let endian = header.endian().ok()?;
     for segment in header.program_headers(endian, data).ok()? {
@@ -812,7 +789,7 @@ fn whole_notes(
     Some(whole)
 }
 
-pub(super) fn recorded_build_id(
+pub(crate) fn recorded_build_id(
     core: &CoreDump,
     image: &ImageMappings,
 ) -> Result<Option<Vec<u8>>, CoreError> {
@@ -830,7 +807,7 @@ pub(super) fn recorded_build_id(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ImageEvidence {
+pub(crate) enum ImageEvidence {
     BuildId,
 
     SavedContent { compared: u64 },
@@ -841,7 +818,7 @@ pub(super) enum ImageEvidence {
 }
 
 #[derive(Debug)]
-pub(super) enum ImageVerification {
+pub(crate) enum ImageVerification {
     Placed {
         image: ImageMappings,
         load_bias: LoadBias,
@@ -862,7 +839,7 @@ struct FileSegment {
     executable: bool,
 }
 
-pub(super) fn verify_image(
+pub(crate) fn verify_image(
     core: &CoreDump,
     image: &ImageMappings,
     file: &[u8],
@@ -1228,7 +1205,7 @@ fn compare_read_only_content(
 }
 
 #[derive(Clone)]
-pub(super) struct FileBacking {
+pub(crate) struct FileBacking {
     start: u64,
     end: u64,
     file_offset: u64,
@@ -1236,7 +1213,7 @@ pub(super) struct FileBacking {
 }
 
 impl FileBacking {
-    pub(super) fn for_image(
+    pub(crate) fn for_image(
         image: &ImageMappings,
         data: &Arc<[u8]>,
         read_only: &[Range<u64>],
@@ -1262,31 +1239,31 @@ impl FileBacking {
 
 /// Virtual address space of a core dump, reading saved core segments first and
 /// falling back to verified read-only `FileBacking` ranges for omitted pages.
-pub(super) struct CoreMemory {
+pub(crate) struct CoreMemory {
     core: Arc<CoreDump>,
     backings: Vec<FileBacking>,
 }
 
 impl CoreMemory {
-    pub(super) fn new(core: Arc<CoreDump>, mut backings: Vec<FileBacking>) -> Self {
+    pub(crate) fn new(core: Arc<CoreDump>, mut backings: Vec<FileBacking>) -> Self {
         backings.sort_by_key(|backing| backing.start);
         Self { core, backings }
     }
 
-    pub(super) const fn core(&self) -> &Arc<CoreDump> {
+    pub(crate) const fn core(&self) -> &Arc<CoreDump> {
         &self.core
     }
 
     /// The file mappings that verified files back, including copies of their
     /// code outside their images.
-    pub(super) fn backed_files(&self) -> Vec<Range<u64>> {
+    pub(crate) fn backed_files(&self) -> Vec<Range<u64>> {
         self.backings
             .iter()
             .map(|backing| backing.start..backing.end)
             .collect()
     }
 
-    pub(super) fn read(&self, address: u64, buffer: &mut [u8]) -> Result<(), CoreMemoryError> {
+    pub(crate) fn read(&self, address: u64, buffer: &mut [u8]) -> Result<(), CoreMemoryError> {
         let mut done = 0;
 
         while done < buffer.len() {
@@ -1358,7 +1335,7 @@ impl CoreMemory {
     }
 }
 
-pub(super) fn fuzz(data: &[u8]) {
+pub(crate) fn fuzz(data: &[u8]) {
     let Ok(core) = CoreDump::from_bytes(data.into()) else {
         return;
     };

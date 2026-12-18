@@ -1,28 +1,10 @@
 use nix::errno::Errno;
 use nix::unistd::Pid;
 
-use crate::backend::linux::Registers;
-use crate::syscalls::table::X32_SYSCALL_BIT;
-use crate::syscalls::{Abi, SyscallId};
-
-pub const OP_ENTRY: u8 = 1;
-
-pub const OP_EXIT: u8 = 2;
-
-pub const OP_SECCOMP: u8 = 3;
-
-pub use crate::backend::linux::arch::AUDIT_ARCH_X86_64;
-
-#[derive(Debug, Clone, Copy)]
-pub struct SyscallInfo {
-    pub op: u8,
-    pub arch: u32,
-
-    pub number: u64,
-    pub args: [u64; 6],
-
-    pub value: i64,
-}
+pub use crate::target::events::{
+    AUDIT_ARCH_X86_64, OP_ENTRY, OP_EXIT, OP_SECCOMP, SyscallInfo, call_id,
+    syscall_from_registers as from_registers,
+};
 
 pub fn syscall_info(pid: Pid) -> Result<SyscallInfo, Errno> {
     let buffer = super::super::sys::syscall_info(pid)?;
@@ -44,35 +26,4 @@ pub fn syscall_info(pid: Pid) -> Result<SyscallInfo, Errno> {
         args,
         value: word(24).cast_signed(),
     })
-}
-
-#[must_use]
-pub(in crate::backend::linux) const fn from_registers(
-    arch: u32,
-    registers: &Registers,
-) -> (SyscallId, [u64; 6]) {
-    let info = SyscallInfo {
-        op: OP_EXIT,
-        arch,
-        number: registers.syscall_number(),
-        args: registers.syscall_arguments(arch),
-        value: 0,
-    };
-
-    (call_id(&info), info.args)
-}
-
-#[must_use]
-pub const fn call_id(info: &SyscallInfo) -> SyscallId {
-    #[expect(clippy::cast_possible_truncation, reason = "call numbers are small")]
-    let number = info.number as u32;
-    if info.arch == AUDIT_ARCH_X86_64 {
-        if number & X32_SYSCALL_BIT != 0 {
-            SyscallId::new(Abi::X32, number & !X32_SYSCALL_BIT)
-        } else {
-            SyscallId::new(Abi::X86_64, number)
-        }
-    } else {
-        SyscallId::new(Abi::X86_32, number)
-    }
 }

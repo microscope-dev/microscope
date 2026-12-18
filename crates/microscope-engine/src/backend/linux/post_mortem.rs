@@ -65,7 +65,8 @@ impl ProcessServices for CoreTarget {
         self.memory.read(address, output).is_ok()
     }
 
-    fn registers(&self, lwp: Pid) -> Option<Registers> {
+    fn registers(&self, thread: crate::ThreadId) -> Option<Registers> {
+        let lwp = i32::try_from(thread.get()).ok().map(Pid::from_raw)?;
         self.thread(lwp).ok().map(|thread| thread.registers)
     }
 
@@ -115,7 +116,7 @@ impl CoreTarget {
     }
 }
 
-pub(super) fn read_word(
+pub(crate) fn read_word(
     memory: &CoreMemory,
     address: u64,
 ) -> std::result::Result<u64, MemoryAccessError> {

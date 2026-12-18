@@ -1,135 +1,30 @@
-use crate::backend::linux::Registers;
+//! Live Linux `process_vm_readv` and `ptrace` adapters for [`crate::target::tls`].
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::IoSliceMut;
-use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use nix::sys::ptrace;
 use nix::sys::uio::{RemoteIoVec, process_vm_readv};
 use nix::unistd::Pid;
-use object::read::elf::ProgramHeader as _;
 use object::{Object, ObjectSymbol, SymbolKind};
 
 use super::{mapped_module_load_bias, module_mappings};
-use crate::{ImageAddress, LoadBias, VirtualAddress};
-
-mod glibc;
-mod musl;
+use crate::arch::Registers;
+pub use crate::target::tls::{CLibrary, DESCRIPTOR_SIZE, ProcessServices, TlsModule};
+use crate::target::tls::{glibc, read_word};
+use crate::{ImageAddress, LoadBias, ThreadId, VirtualAddress};
 
 pub fn target_thread_id(
     services: &dyn ProcessServices,
     thread: Pid,
     descriptor: u64,
 ) -> Option<crate::runtime_model::TargetThreadId> {
-    crate::runtime_model::TargetThreadId::new(
-        glibc::target_thread_id(services, thread, descriptor).ok()?,
+    crate::target::tls::target_thread_id(
+        services,
+        ThreadId::new(u64::from(thread.as_raw().unsigned_abs())),
+        descriptor,
     )
-}
-
-const MUSL_LOADER_PREFIX: &[u8] = b"ld-musl-";
-
-const MUSL_COPY_TLS: &str = "__copy_tls";
-
-const GLIBC_SETUP_TLS: &str = "__libc_setup_tls";
-
-const DTV_POINTER_OFFSET: u64 = 8;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CLibrary {
-    Glibc,
-
-    StaticGlibc,
-    Musl,
-}
-
-impl CLibrary {
-    pub(in crate::backend) fn of_executable(data: &[u8]) -> Self {
-        let Ok(object) = object::File::parse(data) else {
-            return Self::Glibc;
-        };
-
-        let interpreter = match &object {
-            object::File::Elf64(file) => {
-                let endian = file.endian();
-                file.elf_program_headers()
-                    .iter()
-                    .find_map(|segment| segment.interpreter(endian, data).ok().flatten())
-            }
-            _ => return Self::Glibc,
-        };
-
-        let musl_loader = |path: &[u8]| {
-            path.rsplit(|&byte| byte == b'/')
-                .next()
-                .is_some_and(|name| name.starts_with(MUSL_LOADER_PREFIX))
-        };
-
-        match interpreter {
-            Some(path) if musl_loader(path) => Self::Musl,
-            None if object.symbol_by_name(MUSL_COPY_TLS).is_some() => Self::Musl,
-            None if object.symbol_by_name(GLIBC_SETUP_TLS).is_some() => Self::StaticGlibc,
-            _ => Self::Glibc,
-        }
-    }
-
-    pub fn tls_modules(
-        self,
-        link_maps: &[(LoadBias, VirtualAddress)],
-        main_load_bias: LoadBias,
-        has_tls: &BTreeMap<LoadBias, bool>,
-    ) -> BTreeMap<LoadBias, TlsModule> {
-        match self {
-            Self::Glibc => link_maps
-                .iter()
-                .map(|&(load_bias, link_map)| (load_bias, TlsModule::Glibc { link_map }))
-                .collect(),
-            Self::StaticGlibc => has_tls
-                .get(&main_load_bias)
-                .copied()
-                .unwrap_or(false)
-                .then_some((main_load_bias, TlsModule::StaticGlibc))
-                .into_iter()
-                .collect(),
-            Self::Musl => {
-                let order = if link_maps.is_empty() {
-                    vec![main_load_bias]
-                } else {
-                    link_maps.iter().map(|&(load_bias, _)| load_bias).collect()
-                };
-
-                let mut modules = BTreeMap::new();
-                let mut id = NonZeroU64::MIN;
-
-                // `musl` assigns 1-based DTV module IDs sequentially only to loaded modules that
-                // have a `PT_TLS` segment, so stop as soon as a module's TLS status is unknown.
-                for load_bias in order {
-                    match has_tls.get(&load_bias) {
-                        None => break,
-                        Some(false) => {}
-                        Some(true) => {
-                            modules.insert(load_bias, TlsModule::Musl { id });
-                            let Some(next) = id.checked_add(1) else {
-                                break;
-                            };
-
-                            id = next;
-                        }
-                    }
-                }
-
-                modules
-            }
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TlsModule {
-    Glibc { link_map: VirtualAddress },
-
-    StaticGlibc,
-
-    Musl { id: NonZeroU64 },
 }
 
 pub fn tls_address(
@@ -138,17 +33,12 @@ pub fn tls_address(
     module: TlsModule,
     offset: u64,
 ) -> Result<VirtualAddress, Arc<str>> {
-    let address = match module {
-        TlsModule::Glibc { link_map } => {
-            glibc::tls_address(services, thread, link_map.get(), offset)
-        }
-        TlsModule::StaticGlibc => glibc::static_executable_tls_address(services, thread, offset),
-        TlsModule::Musl { id } => musl::tls_address(services, thread, id, offset),
-    };
-
-    address
-        .map(VirtualAddress::new)
-        .map_err(|error| error.to_string().into())
+    crate::target::tls::tls_address(
+        services,
+        ThreadId::new(u64::from(thread.as_raw().unsigned_abs())),
+        module,
+        offset,
+    )
 }
 
 pub(in crate::backend) fn running_thread_pointers(pid: Pid) -> Result<Vec<(u64, u64)>, String> {
@@ -223,7 +113,8 @@ impl RunningTls {
             return at(below).ok_or_else(|| format!("static TLS offset {below:#x} overflows"));
         }
 
-        let address = glibc::tls_address(&services, self.pid, link_map, offset)
+        let thread = ThreadId::new(u64::from(self.pid.as_raw().unsigned_abs()));
+        let address = glibc::tls_address(&services, thread, link_map, offset)
             .map_err(|error| error.to_string())?;
         if let Some(below) = below
             && at(below) == Some(address)
@@ -274,9 +165,9 @@ impl ProcessServices for RunningThread<'_> {
         usize::try_from(address).is_ok_and(|address| read_process(self.tls.pid, address, output))
     }
 
-    fn registers(&self, _lwp: Pid) -> Option<Registers> {
+    fn registers(&self, _thread: ThreadId) -> Option<Registers> {
         let mut registers =
-            Registers::from_general_registers([0; super::arch::GENERAL_REGISTER_COUNT]);
+            Registers::from_general_registers([0; crate::arch::x86_64::GENERAL_REGISTER_COUNT]);
         registers.set_thread_pointer(self.thread_pointer);
         Some(registers)
     }
@@ -304,55 +195,6 @@ impl ProcessServices for RunningThread<'_> {
     }
 }
 
-pub const DESCRIPTOR_SIZE: usize = 12;
-
-fn thread_pointer(services: &dyn ProcessServices, thread: Pid) -> Result<u64, TlsError> {
-    let thread_pointer = services
-        .registers(thread)
-        .ok_or_else(|| failed(format!("the registers of thread {thread} are unavailable")))?
-        .thread_pointer();
-    if thread_pointer == 0 {
-        return Err(TlsError::Deferred);
-    }
-
-    // On `x86_64` (variant II TLS), `%fs:0` holds a self-pointer to the TCB; reject anything else.
-    if read_word(services, Some(thread_pointer))? != thread_pointer {
-        return Err(failed(format!(
-            "the thread pointer {thread_pointer:#x} does not address a thread control block"
-        )));
-    }
-
-    Ok(thread_pointer)
-}
-
-fn dtv(services: &dyn ProcessServices, thread_pointer: u64) -> Result<u64, TlsError> {
-    read_word(services, thread_pointer.checked_add(DTV_POINTER_OFFSET))
-}
-
-fn read_word(services: &dyn ProcessServices, address: Option<u64>) -> Result<u64, TlsError> {
-    let address = address.ok_or_else(|| failed("the C library's thread state overflows"))?;
-    let mut bytes = [0; 8];
-    if services.read(address, &mut bytes) {
-        Ok(u64::from_le_bytes(bytes))
-    } else {
-        Err(failed(format!(
-            "the C library's thread state at {address:#x} is unreadable"
-        )))
-    }
-}
-
-pub trait ProcessServices {
-    fn read(&self, address: u64, output: &mut [u8]) -> bool;
-
-    fn read_descriptor(&self, address: u64, output: &mut [u8; DESCRIPTOR_SIZE]) -> bool {
-        self.read(address, output)
-    }
-
-    fn registers(&self, lwp: Pid) -> Option<Registers>;
-
-    fn lookup_symbol(&self, object: Option<&str>, symbol: &str) -> Option<u64>;
-}
-
 pub struct LiveProcess {
     pub pid: Pid,
 }
@@ -362,7 +204,8 @@ impl ProcessServices for LiveProcess {
         usize::try_from(address).is_ok_and(|address| read_process(self.pid, address, output))
     }
 
-    fn registers(&self, lwp: Pid) -> Option<Registers> {
+    fn registers(&self, thread: ThreadId) -> Option<Registers> {
+        let lwp = i32::try_from(thread.get()).ok().map(Pid::from_raw)?;
         ptrace::getregs(lwp)
             .ok()
             .map(super::arch::registers_from_native)
@@ -432,30 +275,6 @@ fn lookup_symbol(pid: Pid, requested_object: Option<&str>, requested_symbol: &st
     }
 
     fallback
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TlsError {
-    Deferred,
-
-    NoTls,
-    Failed(String),
-}
-
-impl std::fmt::Display for TlsError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Deferred => {
-                formatter.write_str("the thread has not allocated the module's TLS block")
-            }
-            Self::NoTls => formatter.write_str("the module has no TLS block"),
-            Self::Failed(message) => formatter.write_str(message),
-        }
-    }
-}
-
-fn failed(message: impl Into<String>) -> TlsError {
-    TlsError::Failed(message.into())
 }
 
 #[cfg(test)]
@@ -531,73 +350,5 @@ mod tests {
 
         release.send(()).unwrap();
         other.join().unwrap();
-    }
-
-    fn musl(id: u64) -> TlsModule {
-        TlsModule::Musl {
-            id: NonZeroU64::new(id).expect("module numbers start at one"),
-        }
-    }
-
-    #[test]
-    fn each_c_library_identifies_its_modules_tls() {
-        let link_maps = [
-            LoadBias::new(0x1000),
-            LoadBias::new(0x2000),
-            LoadBias::new(0x3000),
-            LoadBias::new(0x4000),
-            LoadBias::new(0x5000),
-        ]
-        .map(|load_bias| (load_bias, VirtualAddress::new(load_bias.get() + 1)));
-
-        let has_tls = BTreeMap::from([
-            (LoadBias::new(0x1000), true),
-            (LoadBias::new(0x2000), false),
-            (LoadBias::new(0x3000), true),
-            (LoadBias::new(0x5000), true),
-        ]);
-        assert_eq!(
-            CLibrary::Musl.tls_modules(&link_maps, LoadBias::new(0x1000), &has_tls),
-            BTreeMap::from([
-                (LoadBias::new(0x1000), musl(1)),
-                (LoadBias::new(0x3000), musl(2))
-            ])
-        );
-
-        assert_eq!(
-            CLibrary::Musl.tls_modules(&[], LoadBias::new(0x1000), &has_tls),
-            BTreeMap::from([(LoadBias::new(0x1000), musl(1))])
-        );
-        assert_eq!(
-            CLibrary::Musl.tls_modules(&link_maps[1..3], LoadBias::new(0x2000), &has_tls),
-            BTreeMap::from([(LoadBias::new(0x3000), musl(1))])
-        );
-
-        assert_eq!(
-            CLibrary::Glibc.tls_modules(&link_maps[..2], LoadBias::new(0x1000), &has_tls),
-            BTreeMap::from([
-                (
-                    LoadBias::new(0x1000),
-                    TlsModule::Glibc {
-                        link_map: VirtualAddress::new(0x1001)
-                    }
-                ),
-                (
-                    LoadBias::new(0x2000),
-                    TlsModule::Glibc {
-                        link_map: VirtualAddress::new(0x2001)
-                    }
-                ),
-            ])
-        );
-
-        assert_eq!(
-            CLibrary::StaticGlibc.tls_modules(&link_maps[..3], LoadBias::new(0x1000), &has_tls),
-            BTreeMap::from([(LoadBias::new(0x1000), TlsModule::StaticGlibc)])
-        );
-        assert_eq!(
-            CLibrary::StaticGlibc.tls_modules(&[], LoadBias::new(0x2000), &has_tls),
-            BTreeMap::new()
-        );
     }
 }
