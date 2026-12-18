@@ -23,7 +23,7 @@ pub(super) fn hit_harness(thread_count: i32, hit_condition: &str) -> WatchHarnes
     harness.inferior().traps.breakpoints.insert(
         VirtualAddress::new(HIT_SITE),
         BreakpointSite {
-            original_byte: 0x90,
+            saved: crate::arch::SavedTrap::from_byte(0x90),
             trap: Trap::Installed,
             owners: BTreeSet::from([BreakpointOwner::User(BreakpointId::new(1))]),
         },
@@ -285,7 +285,7 @@ fn another_thread_at_a_stepping_plans_site_is_stepped_over_while_the_others_are_
         inferior.traps.breakpoints.insert(
             VirtualAddress::new(0x40),
             BreakpointSite {
-                original_byte: 0x90,
+                saved: crate::arch::SavedTrap::from_byte(0x90),
                 trap: Trap::Installed,
                 owners: BTreeSet::from([owner]),
             },
@@ -895,14 +895,18 @@ fn a_runtimes_writes_are_made_only_to_the_memory_it_read() {
         assert!(actions.contains(&expected), "{expected} in {actions:?}");
     }
 
-    let original = harness.inferior().traps.breakpoints[&VirtualAddress::new(0x40)].original_byte;
+    let original = harness.inferior().traps.breakpoints[&VirtualAddress::new(0x40)]
+        .saved
+        .first_byte();
     super::super::writes::write_for_runtime(
         &mut harness.controller,
         &[write(0x40, &[original], &[0x55])],
     )
     .expect("the hidden byte is written");
     assert_eq!(
-        harness.inferior().traps.breakpoints[&VirtualAddress::new(0x40)].original_byte,
+        harness.inferior().traps.breakpoints[&VirtualAddress::new(0x40)]
+            .saved
+            .first_byte(),
         0x55
     );
 
@@ -1420,11 +1424,10 @@ fn a_trap_reported_after_its_site_was_removed_runs_on() {
     };
 
     harness.start_continue();
-    harness
-        .inferior()
-        .traps
-        .former_sites
-        .insert(VirtualAddress::new(HIT_SITE), 0x90);
+    harness.inferior().traps.former_sites.insert(
+        VirtualAddress::new(HIT_SITE),
+        crate::arch::SavedTrap::from_byte(0x90),
+    );
     harness.trace().take_actions();
 
     harness.hit(first).expect("late trap");

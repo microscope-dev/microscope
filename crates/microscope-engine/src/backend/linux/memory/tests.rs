@@ -215,7 +215,7 @@ proptest! {
             .into_iter()
             .map(|(offset, original_byte, installed)| {
                 let site = BreakpointSite {
-                    original_byte,
+                    saved: crate::arch::SavedTrap::from_byte(original_byte),
                     trap: if installed {
                         Trap::Installed
                     } else {
@@ -233,7 +233,7 @@ proptest! {
         }
 
         let user = |address, byte| match sites.get(&VirtualAddress::new(address)) {
-            Some(site) if site.trap == Trap::Installed => site.original_byte,
+            Some(site) if site.trap == Trap::Installed => site.saved.first_byte(),
             _ => byte,
         };
         let expected = expected_read(&memory, user, address, size);
@@ -448,7 +448,7 @@ fn a_trap_goes_in_the_last_bytes_before_unmapped_memory() {
         trapped.iter().filter(|byte| **byte == Some(0x90)).count(),
         7
     );
-    assert_eq!(sites[&address].original_byte, 0x90);
+    assert_eq!(sites[&address].saved.first_byte(), 0x90);
 
     lift_site(
         &mut sites,
@@ -610,7 +610,7 @@ impl StateMachineTest for Process {
                     "the site at {address} is installed or lifted as it was left"
                 );
                 assert_eq!(
-                    Some(site.original_byte),
+                    Some(site.saved.first_byte()),
                     world.user.get(address.get()),
                     "the site at {address} saves the user's byte"
                 );

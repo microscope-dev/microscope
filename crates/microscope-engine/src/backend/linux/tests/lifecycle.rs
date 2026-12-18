@@ -176,7 +176,7 @@ fn hits_are_attributed_from_dr6_without_rewinding_the_pc() {
     harness.inferior().traps.breakpoints.insert(
         VirtualAddress::new(0x40),
         BreakpointSite {
-            original_byte: 0x90,
+            saved: crate::arch::SavedTrap::from_byte(0x90),
             trap: Trap::Installed,
             owners: BTreeSet::from([BreakpointOwner::User(BreakpointId::new(1))]),
         },
@@ -219,7 +219,7 @@ fn stale_status_is_never_consulted_outside_debug_exceptions() {
     harness.inferior().traps.breakpoints.insert(
         VirtualAddress::new(0x40),
         BreakpointSite {
-            original_byte: 0x90,
+            saved: crate::arch::SavedTrap::from_byte(0x90),
             trap: Trap::Installed,
             owners: BTreeSet::from([BreakpointOwner::User(BreakpointId::new(1))]),
         },
@@ -274,7 +274,7 @@ fn a_hit_while_stepping_over_a_breakpoint_completes_the_repair_and_stops() {
         inferior.traps.breakpoints.insert(
             site,
             BreakpointSite {
-                original_byte: 0x90,
+                saved: crate::arch::SavedTrap::from_byte(0x90),
                 trap: Trap::Lifted(Lift::Repair),
                 owners: BTreeSet::from([BreakpointOwner::User(BreakpointId::new(1))]),
             },
@@ -805,7 +805,7 @@ fn a_fork_child_loses_a_trap_whose_word_reaches_an_unmapped_page() {
     harness.inferior().traps.breakpoints.insert(
         site,
         BreakpointSite {
-            original_byte: 0x55,
+            saved: crate::arch::SavedTrap::from_byte(0x55),
             trap: Trap::Installed,
             owners: BTreeSet::from([BreakpointOwner::Runtime]),
         },
@@ -886,7 +886,7 @@ fn a_panic_releases_an_attached_process_as_a_detach_would() {
     harness.inferior().traps.breakpoints.insert(
         site,
         BreakpointSite {
-            original_byte: 0x55,
+            saved: crate::arch::SavedTrap::from_byte(0x55),
             trap: Trap::Installed,
             owners: BTreeSet::from([BreakpointOwner::Runtime]),
         },

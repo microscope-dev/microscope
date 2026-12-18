@@ -490,7 +490,7 @@ impl InspectionOps for LinuxPtrace {
     fn registers(&self, pid: Pid) -> Result<Registers> {
         self.assert_owner_thread();
         ptrace::getregs(pid)
-            .map(Registers::from_native)
+            .map(super::arch::registers_from_native)
             .map_err(|error| backend_error(LinuxError::System(error)))
     }
 
@@ -644,8 +644,9 @@ impl PtraceOps for LinuxPtrace {
 
     fn set_registers(&self, pid: Pid, registers: Registers) -> Result<()> {
         self.assert_owner_thread();
-        ptrace::setregs(pid, *registers.native())
-            .map_err(|error| backend_error(LinuxError::System(error)))
+        let native = super::arch::registers_to_native(&registers)
+            .ok_or_else(|| backend_error(LinuxError::UnsupportedRegisterWrite))?;
+        ptrace::setregs(pid, native).map_err(|error| backend_error(LinuxError::System(error)))
     }
 
     fn set_options(&self, pid: Pid, exit_kill: bool) -> Result<()> {

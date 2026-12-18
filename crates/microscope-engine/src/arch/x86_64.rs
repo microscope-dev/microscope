@@ -1,7 +1,5 @@
 use std::sync::Arc;
 
-use nix::libc;
-
 use crate::debug_info::{VariableRegister, VariableRuntimeError};
 use crate::unwind::x86_64::{FS_BASE, GS_BASE, RAX};
 use crate::unwind::{DwarfRegister, RegisterFile};
@@ -9,6 +7,8 @@ use crate::{
     ExecutionContext, RegisterDescriptor, RegisterId, RegisterRole, RegisterSnapshot,
     RegisterValue, UnsupportedVariableFeature, VariableUnavailableReason, VirtualAddress,
 };
+
+use super::PendingReturn;
 
 pub const AUDIT_ARCH_X86_64: u32 = 0xc000_003e;
 
@@ -30,18 +30,48 @@ pub const SYSCALL_INSTRUCTION: [u8; 2] = [0x0f, 0x05];
 
 const RETURN_ADDRESS_BYTES: u64 = 8;
 
+const SYS_EXIT: i64 = 60;
+const SYS_EXIT_GROUP: i64 = 231;
+
 pub const fn stack_after_return(entry_stack: u64) -> u64 {
     entry_stack.wrapping_add(RETURN_ADDRESS_BYTES)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PendingReturn {
-    pub returns_to: VirtualAddress,
-    pub stack: u64,
+/// Pure-Rust layout matching Linux `x86_64` `struct user_regs_struct` (27 `u64` fields).
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct UserRegs {
+    pub r15: u64,
+    pub r14: u64,
+    pub r13: u64,
+    pub r12: u64,
+    pub rbp: u64,
+    pub rbx: u64,
+    pub r11: u64,
+    pub r10: u64,
+    pub r9: u64,
+    pub r8: u64,
+    pub rax: u64,
+    pub rcx: u64,
+    pub rdx: u64,
+    pub rsi: u64,
+    pub rdi: u64,
+    pub orig_rax: u64,
+    pub rip: u64,
+    pub cs: u64,
+    pub eflags: u64,
+    pub rsp: u64,
+    pub ss: u64,
+    pub fs_base: u64,
+    pub gs_base: u64,
+    pub ds: u64,
+    pub es: u64,
+    pub fs: u64,
+    pub gs: u64,
 }
 
-#[derive(Clone, Copy)]
-pub struct Registers(libc::user_regs_struct);
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct Registers(UserRegs);
 
 impl std::fmt::Debug for Registers {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -54,8 +84,12 @@ impl std::fmt::Debug for Registers {
 }
 
 impl Registers {
-    pub const fn from_native(native: libc::user_regs_struct) -> Self {
-        Self(native)
+    pub const fn from_raw(raw: UserRegs) -> Self {
+        Self(raw)
+    }
+
+    pub const fn raw(&self) -> &UserRegs {
+        &self.0
     }
 
     pub const fn from_general_registers(values: [u64; GENERAL_REGISTER_COUNT]) -> Self {
@@ -88,7 +122,7 @@ impl Registers {
             fs,
             gs,
         ] = values;
-        Self(libc::user_regs_struct {
+        Self(UserRegs {
             r15,
             r14,
             r13,
@@ -127,10 +161,6 @@ impl Registers {
             r.rdx, r.rsi, r.rdi, r.orig_rax, r.rip, r.cs, r.eflags, r.rsp, r.ss, r.fs_base,
             r.gs_base, r.ds, r.es, r.fs, r.gs,
         ]
-    }
-
-    pub const fn native(&self) -> &libc::user_regs_struct {
-        &self.0
     }
 
     pub const fn program_counter(&self) -> VirtualAddress {
@@ -179,7 +209,7 @@ impl Registers {
     /// differs from the 8-bit `wait4` status (`raw & 0xff`).
     pub const fn exit_syscall_code(&self) -> Option<i32> {
         let nr = self.0.orig_rax.cast_signed();
-        if nr == libc::SYS_exit_group || nr == libc::SYS_exit {
+        if nr == SYS_EXIT_GROUP || nr == SYS_EXIT {
             let bytes = self.0.rdi.to_le_bytes();
             let raw = i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
             if (raw & 0xff) != raw {
@@ -253,7 +283,7 @@ impl Registers {
     }
 
     /// `orig_rax` is set to `-1` so a signal arriving before entry cannot trigger syscall restart.
-    pub const fn prepare_syscall(&mut self, number: libc::c_long, arguments: [u64; 6]) {
+    pub const fn prepare_syscall(&mut self, number: i64, arguments: [u64; 6]) {
         self.0.rax = number.cast_unsigned();
         self.0.orig_rax = u64::MAX;
         [
@@ -436,7 +466,7 @@ const SPECIAL_REGISTERS: [(&str, u16, bool); 9] = [
     ("orig_rax", 64, false),
 ];
 
-const fn special_values(native: &libc::user_regs_struct) -> [u64; 9] {
+const fn special_values(native: &UserRegs) -> [u64; 9] {
     [
         native.cs,
         native.ss,
@@ -450,7 +480,7 @@ const fn special_values(native: &libc::user_regs_struct) -> [u64; 9] {
     ]
 }
 
-const fn general_values(registers: &libc::user_regs_struct) -> [u64; 18] {
+const fn general_values(registers: &UserRegs) -> [u64; 18] {
     [
         registers.rax,
         registers.rbx,
@@ -656,7 +686,7 @@ fn register_snapshot(
     revision: u64,
     context: ExecutionContext,
     target: crate::TargetDescription,
-    native: Option<&libc::user_regs_struct>,
+    native: Option<&UserRegs>,
     floating: Option<&FloatingRegisters>,
     caller: Option<&RegisterFile>,
 ) -> RegisterSnapshot {

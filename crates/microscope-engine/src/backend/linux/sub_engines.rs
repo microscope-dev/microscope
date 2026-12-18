@@ -136,7 +136,7 @@ impl TrapManager {
 pub(super) struct ProcessTraps {
     pub(super) breakpoints: BTreeMap<VirtualAddress, BreakpointSite>,
     pub(super) plan_sites: BTreeMap<ExecutionId, BTreeSet<VirtualAddress>>,
-    pub(super) former_sites: BTreeMap<VirtualAddress, u8>,
+    pub(super) former_sites: BTreeMap<VirtualAddress, crate::arch::SavedTrap>,
     pub(super) loader_site: Option<VirtualAddress>,
     pub(super) watch: WatchState,
     pub(super) stack_moves: stack_watches::StackMoves,

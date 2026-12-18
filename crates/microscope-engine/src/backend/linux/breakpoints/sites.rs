@@ -150,12 +150,12 @@ fn scrub_moved_sites<P: LinuxTraceOps>(
         };
 
         let destination = destination.get();
-        if site.original_byte != BREAKPOINT_OPCODE
+        if site.saved.first_byte() != BREAKPOINT_OPCODE
             && memory_byte(ptrace, pid, destination)? == Some(BREAKPOINT_OPCODE)
         {
             patch_byte(
                 VirtualAddress::new(destination),
-                site.original_byte,
+                site.saved.first_byte(),
                 |word| ptrace.read_word(pid, word),
                 |word, value| ptrace.write_word(pid, word, value),
             )?;
@@ -182,7 +182,7 @@ pub fn reconcile_sites<P: LinuxTraceOps>(
         .breakpoints
         .iter()
         .filter(|&(address, site)| site.trap == Trap::Installed && !lost.contains(address))
-        .map(|(&address, site)| (address, site.original_byte))
+        .map(|(&address, site)| (address, site.saved))
         .collect::<Vec<_>>();
 
     let page = |address: VirtualAddress| address.get() / PAGE_BYTES;
@@ -192,7 +192,7 @@ pub fn reconcile_sites<P: LinuxTraceOps>(
         let block = usize::try_from(end - first)
             .ok()
             .and_then(|size| ctrl.ptrace.read_block(pid, first, size));
-        for &(address, original_byte) in sites {
+        for &(address, saved) in sites {
             let byte = match &block {
                 Some(bytes) => Some(
                     usize::try_from(address.get() - first)
@@ -206,7 +206,7 @@ pub fn reconcile_sites<P: LinuxTraceOps>(
             };
 
             if byte != Some(BREAKPOINT_OPCODE)
-                && (byte.is_none() || original_byte != BREAKPOINT_OPCODE)
+                && (byte.is_none() || saved.first_byte() != BREAKPOINT_OPCODE)
             {
                 lost.push(address);
             }
@@ -220,7 +220,7 @@ pub fn reconcile_sites<P: LinuxTraceOps>(
             continue;
         };
 
-        forget_removed_site(inferior, address, site.original_byte)?;
+        forget_removed_site(inferior, address, site.saved)?;
 
         for owner in site.owners {
             match owner {
@@ -292,12 +292,12 @@ impl MovedCode {
 
 const PAGE_BYTES: u64 = 4096;
 
-type InstalledSite = (VirtualAddress, u8);
+type InstalledSite = (VirtualAddress, crate::arch::SavedTrap);
 
 fn site_span(sites: &[InstalledSite]) -> Option<(&[InstalledSite], u64, u64)> {
     let (first, _) = sites.first()?;
-    let (last, _) = sites.last()?;
-    Some((sites, first.get(), last.get() + 1))
+    let (last, last_saved) = sites.last()?;
+    Some((sites, first.get(), last.get() + last_saved.len_u64()))
 }
 
 pub fn memory_byte(ptrace: &impl InspectionOps, pid: Pid, address: u64) -> Result<Option<u8>> {
@@ -769,13 +769,9 @@ pub fn reinstall_all_traps(ptrace: &dyn PtraceOps, inferior: &mut Inferior) -> R
 pub fn forget_removed_site(
     inferior: &mut Inferior,
     address: VirtualAddress,
-    original_byte: u8,
+    saved: crate::arch::SavedTrap,
 ) -> Result<()> {
-    inferior
-        .traps
-        .former_sites
-        .entry(address)
-        .or_insert(original_byte);
+    inferior.traps.former_sites.entry(address).or_insert(saved);
     let pids = inferior.threads.keys().copied().collect::<Vec<_>>();
     for pid in pids {
         inferior.trap_event(pid, TrapEvent::SiteRemoved(address))?;
@@ -795,7 +791,7 @@ pub fn remove_breakpoint_owner_from(
         ptrace.remove_breakpoint(pid, sites, address)
     })?;
     if let Some(removed) = removed {
-        forget_removed_site(inferior, address, removed.original_byte)?;
+        forget_removed_site(inferior, address, removed.saved)?;
     }
 
     Ok(())

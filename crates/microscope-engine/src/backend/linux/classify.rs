@@ -142,7 +142,9 @@ fn rewind_removed_trap<P: LinuxTraceOps>(ctrl: &Controller<P>, pid: Pid) -> bool
         let mut registers = ctrl.ptrace.registers(pid).ok()?;
         let address = registers.breakpoint_address()?;
         let original = *inferior.traps.former_sites.get(&address)?;
-        if original == BREAKPOINT_OPCODE || inferior.traps.breakpoints.contains_key(&address) {
+        if original.first_byte() == BREAKPOINT_OPCODE
+            || inferior.traps.breakpoints.contains_key(&address)
+        {
             return None;
         }
 
@@ -159,7 +161,7 @@ fn program_trap<P: LinuxTraceOps>(ctrl: &Controller<P>, pid: Pid) -> Option<Virt
         .inferior()
         .and_then(|inferior| inferior.traps.breakpoints.get(&address))
         .is_some_and(|site| {
-            site.trap == Trap::Installed && site.original_byte != BREAKPOINT_OPCODE
+            site.trap == Trap::Installed && site.saved.first_byte() != BREAKPOINT_OPCODE
         });
     if ours {
         return None;
@@ -180,7 +182,7 @@ fn rewind_carried_trap<P: LinuxTraceOps>(ctrl: &Controller<P>, pid: Pid) -> bool
             };
 
             inferior.traps.breakpoints.get(&source).is_some_and(|site| {
-                site.trap == Trap::Installed && site.original_byte != BREAKPOINT_OPCODE
+                site.trap == Trap::Installed && site.saved.first_byte() != BREAKPOINT_OPCODE
             })
         });
         if !carried {

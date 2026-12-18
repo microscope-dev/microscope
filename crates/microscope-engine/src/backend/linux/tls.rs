@@ -363,7 +363,9 @@ impl ProcessServices for LiveProcess {
     }
 
     fn registers(&self, lwp: Pid) -> Option<Registers> {
-        ptrace::getregs(lwp).ok().map(Registers::from_native)
+        ptrace::getregs(lwp)
+            .ok()
+            .map(super::arch::registers_from_native)
     }
 
     fn lookup_symbol(&self, object: Option<&str>, symbol: &str) -> Option<u64> {

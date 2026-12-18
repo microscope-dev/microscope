@@ -68,7 +68,7 @@ impl Drop for SessionLease {
 
 #[derive(Clone)]
 pub struct BreakpointSite {
-    pub original_byte: u8,
+    pub saved: crate::arch::SavedTrap,
     pub trap: Trap,
     pub owners: BTreeSet<BreakpointOwner>,
 }
@@ -517,7 +517,7 @@ pub(super) enum Tracked {
     EarlyStop(WaitEvent),
 
     ForkChild {
-        sites: Vec<(VirtualAddress, u8)>,
+        sites: Vec<(VirtualAddress, crate::arch::SavedTrap)>,
         vfork: bool,
     },
 
@@ -710,13 +710,13 @@ impl Inferior {
             .unwrap_or_default()
     }
 
-    pub(super) fn inherited_sites(&self) -> Vec<(VirtualAddress, u8)> {
+    pub(super) fn inherited_sites(&self) -> Vec<(VirtualAddress, crate::arch::SavedTrap)> {
         let mut sites = self.traps.former_sites.clone();
         sites.extend(
             self.traps
                 .breakpoints
                 .iter()
-                .map(|(&address, site)| (address, site.original_byte)),
+                .map(|(&address, site)| (address, site.saved)),
         );
         sites.into_iter().collect()
     }

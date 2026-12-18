@@ -960,7 +960,7 @@ impl PtraceOps for FakeTrace {
         sites.insert(
             address,
             BreakpointSite {
-                original_byte: 0x90,
+                saved: crate::arch::SavedTrap::from_byte(0x90),
                 trap: Trap::Installed,
                 owners: BTreeSet::from([owner]),
             },

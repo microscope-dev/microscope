@@ -1105,7 +1105,7 @@ fn handle_fork_event<P: LinuxTraceOps>(ctrl: &mut Controller<P>, parent: Pid) ->
 fn track_fork_child<P: LinuxTraceOps>(
     ctrl: &mut Controller<P>,
     child: Pid,
-    sites: Vec<(VirtualAddress, u8)>,
+    sites: Vec<(VirtualAddress, crate::arch::SavedTrap)>,
     vfork: bool,
 ) {
     let Some(inferior) = ctrl.session.inferior_mut() else {
@@ -1124,7 +1124,7 @@ fn track_fork_child<P: LinuxTraceOps>(
 fn settle_fork_child<P: LinuxTraceOps>(
     ctrl: &mut Controller<P>,
     child: Pid,
-    sites: &[(VirtualAddress, u8)],
+    sites: &[(VirtualAddress, crate::arch::SavedTrap)],
     vfork: bool,
 ) {
     let Some(parent) = ctrl.session.inferior().map(|inferior| inferior.tgid) else {
@@ -1141,7 +1141,7 @@ pub(super) fn scrub_and_settle<P: LinuxTraceOps>(
     ctrl: &mut Controller<P>,
     parent: Pid,
     child: Pid,
-    sites: &[(VirtualAddress, u8)],
+    sites: &[(VirtualAddress, crate::arch::SavedTrap)],
     vfork: bool,
 ) -> bool {
     if ctrl.shutdown.is_none()
@@ -1188,11 +1188,11 @@ pub(super) fn scrub_and_settle<P: LinuxTraceOps>(
 fn scrub<P: LinuxTraceOps>(
     ctrl: &Controller<P>,
     child: Pid,
-    sites: &[(VirtualAddress, u8)],
+    sites: &[(VirtualAddress, crate::arch::SavedTrap)],
 ) -> Result<()> {
     let mut cleaned = Ok(());
 
-    for &(address, original_byte) in sites {
+    for &(address, saved) in sites {
         let (word_address, offset) = holding_word(address.get());
         let word = match ctrl.ptrace.read_memory_word(child, word_address) {
             Ok(word) => word,
@@ -1215,7 +1215,7 @@ fn scrub<P: LinuxTraceOps>(
             continue;
         }
 
-        *byte = original_byte;
+        *byte = saved.first_byte();
         cleaned = ctrl
             .ptrace
             .write_word(child, word_address, u64::from_ne_bytes(bytes));

@@ -192,9 +192,9 @@ fn forget_owner(
 
     site.owners.remove(&owner);
     if site.owners.is_empty() {
-        let original_byte = site.original_byte;
+        let saved = site.saved;
         inferior.traps.breakpoints.remove(&address);
-        super::breakpoints::forget_removed_site(inferior, address, original_byte)?;
+        super::breakpoints::forget_removed_site(inferior, address, saved)?;
     }
 
     Ok(())

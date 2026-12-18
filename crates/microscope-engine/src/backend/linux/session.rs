@@ -79,7 +79,7 @@ pub struct Shutdown {
 pub struct Orphans {
     pub parent: Pid,
 
-    pub children: BTreeMap<Pid, Vec<(VirtualAddress, u8)>>,
+    pub children: BTreeMap<Pid, Vec<(VirtualAddress, crate::arch::SavedTrap)>>,
 
     pub killed: BTreeSet<Pid>,
     pub waiter: Option<Waiter>,

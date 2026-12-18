@@ -18,7 +18,6 @@ use super::super::sys::tgkill;
 use super::info::{self, OP_ENTRY, OP_EXIT, OP_SECCOMP, SyscallInfo, call_id, syscall_info};
 use super::launch::{self, Gate, GateOptions};
 use super::{Sink, seccomp};
-use crate::backend::linux::Registers;
 use crate::syscalls::captures::{self, Limits, Memory};
 use crate::syscalls::specs::{self, Ret};
 use crate::syscalls::{
@@ -480,7 +479,7 @@ impl Tracer<'_> {
             let Ok(registers) = ptrace::getregs(Pid::from_raw(tid.cast_signed())) else {
                 return self.resume(tid, None);
             };
-            let registers = Registers::from_native(registers);
+            let registers = crate::backend::linux::arch::registers_from_native(registers);
             let (call, args) = info::from_registers(registers.syscall_audit_arch(), &registers);
 
             let chosen = self.options.calls.contains(call);
@@ -528,8 +527,9 @@ impl Tracer<'_> {
 
     fn stack(&self, process: u32, tid: u32) -> Option<crate::syscalls::CallStack> {
         let stacks = self.options.stacks.as_ref()?;
-        let registers =
-            Registers::from_native(ptrace::getregs(Pid::from_raw(tid.cast_signed())).ok()?);
+        let registers = crate::backend::linux::arch::registers_from_native(
+            ptrace::getregs(Pid::from_raw(tid.cast_signed())).ok()?,
+        );
         let thread_pointer = registers.thread_pointer();
         let registers: Vec<_> = registers.register_file().iter().collect();
         let mut stacks = stacks

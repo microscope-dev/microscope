@@ -1,6 +1,11 @@
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 compile_error!("microscope currently supports only Linux x86-64");
 
+#[cfg(target_os = "linux")]
+pub const HOST_OS: crate::TargetOs = crate::TargetOs::Linux;
+#[cfg(target_os = "macos")]
+pub const HOST_OS: crate::TargetOs = crate::TargetOs::Macos;
+
 #[doc(hidden)]
 pub mod linux;
 

@@ -1,6 +1,6 @@
 //! Logical memory writes over `ptrace` that keep software breakpoints transparent.
 //!
-//! Writes update `BreakpointSite::original_byte` without clobbering active traps in target memory.
+//! Writes update `BreakpointSite::saved` without clobbering active traps in target memory.
 //! Logical memory reads live in [`crate::inspect::memory`].
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,9 +55,15 @@ pub fn write_logical_memory_with(
                 .ok_or_else(|| Error::internal("a write covers the bytes it stores"))?;
             count += 1;
 
-            match sites.get(&VirtualAddress::new(target)) {
-                Some(site) => {
-                    saved.push((target, user));
+            let covering = sites
+                .range(VirtualAddress::new(target.saturating_sub(3))..=VirtualAddress::new(target))
+                .find(|&(&site_addr, site)| {
+                    target < site_addr.get().saturating_add(site.saved.len_u64())
+                });
+            match covering {
+                Some((&site_addr, site)) => {
+                    let byte_idx = usize::try_from(target - site_addr.get()).unwrap_or(0);
+                    saved.push((site_addr, byte_idx, user));
                     if site.trap != Trap::Installed {
                         *byte = user;
                     }
@@ -70,9 +76,9 @@ pub fn write_logical_memory_with(
             break;
         }
 
-        for (target, byte) in saved {
-            if let Some(site) = sites.get_mut(&VirtualAddress::new(target)) {
-                site.original_byte = byte;
+        for (site_addr, byte_idx, byte) in saved {
+            if let Some(site) = sites.get_mut(&site_addr) {
+                site.saved.set_byte(byte_idx, byte);
             }
         }
 
@@ -106,7 +112,7 @@ pub fn install_site(
     sites.insert(
         address,
         BreakpointSite {
-            original_byte,
+            saved: crate::arch::SavedTrap::from_byte(original_byte),
             trap: Trap::Installed,
             owners: BTreeSet::from([owner]),
         },
@@ -129,7 +135,7 @@ pub fn lift_site(
         return Ok(());
     }
 
-    patch_byte(address, site.original_byte, read_word, write_word)?;
+    patch_byte(address, site.saved.first_byte(), read_word, write_word)?;
     site.trap = Trap::Lifted(lift);
     Ok(())
 }
@@ -162,7 +168,7 @@ pub fn remove_site(
         .get(&address)
         .ok_or_else(|| Error::internal("a breakpoint site is known"))?;
     if site.trap == Trap::Installed {
-        patch_byte(address, site.original_byte, read_word, write_word)?;
+        patch_byte(address, site.saved.first_byte(), read_word, write_word)?;
     }
 
     sites

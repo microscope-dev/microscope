@@ -97,7 +97,7 @@ pub fn read_logical_block(
     address: VirtualAddress,
     size: usize,
 ) -> Result<LogicalMemoryRead> {
-    let end = address
+    let _end = address
         .get()
         .checked_add(u64::try_from(size).map_err(|_| Error::AddressOverflow)?)
         .ok_or(Error::AddressOverflow)?;
@@ -108,15 +108,7 @@ pub fn read_logical_block(
             "a block read at {address} gave {} of {size} bytes",
             bytes.len()
         );
-        for (site_address, site) in breakpoints.range(address..VirtualAddress::new(end)) {
-            if site.trap == Trap::Installed {
-                let offset = offset_within(site_address.get() - address.get())?;
-                *bytes
-                    .get_mut(offset)
-                    .ok_or_else(|| Error::internal("a block read is shorter than requested"))? =
-                    site.original_byte;
-            }
-        }
+        unmask_traps(address, &mut bytes, breakpoints)?;
 
         check_traps_hidden(address, &bytes, breakpoints);
         return Ok(LogicalMemoryRead {
@@ -188,19 +180,7 @@ pub fn read_logical_memory_with(
             Err(MemoryAccessError::Fatal(error)) => return Err(error),
         };
 
-        let last_word_address = current.saturating_add(word_size - 1);
-
-        for (&site_address, site) in
-            breakpoints.range(VirtualAddress::new(current)..=VirtualAddress::new(last_word_address))
-        {
-            let offset = site_address.get() - current;
-            if site.trap == Trap::Installed {
-                let byte = word
-                    .get_mut(offset_within(offset)?)
-                    .ok_or_else(|| Error::internal("a site in a word's range is in the word"))?;
-                *byte = site.original_byte;
-            }
-        }
+        unmask_traps(VirtualAddress::new(current), &mut word, breakpoints)?;
 
         let readable_end = current.saturating_add(readable);
         let selected_start = address.get().max(current);
@@ -241,6 +221,37 @@ pub fn read_logical_memory_with(
     })
 }
 
+fn unmask_traps(
+    address: VirtualAddress,
+    bytes: &mut [u8],
+    breakpoints: &BTreeMap<VirtualAddress, BreakpointSite>,
+) -> Result<()> {
+    if bytes.is_empty() {
+        return Ok(());
+    }
+
+    let start = address.get();
+    let end = start.saturating_add(bytes.len() as u64);
+    let search_start = VirtualAddress::new(start.saturating_sub(3));
+    for (&site_address, site) in breakpoints.range(search_start..VirtualAddress::new(end)) {
+        if site.trap != Trap::Installed {
+            continue;
+        }
+        for (idx, &original) in site.saved.as_slice().iter().enumerate() {
+            let byte_address = site_address.get().saturating_add(idx as u64);
+            if (start..end).contains(&byte_address) {
+                let offset = offset_within(byte_address - start)?;
+                *bytes
+                    .get_mut(offset)
+                    .ok_or_else(|| Error::internal("a site in a read's range fits the buffer"))? =
+                    original;
+            }
+        }
+    }
+
+    Ok(())
+}
+
 fn check_traps_hidden(
     address: VirtualAddress,
     bytes: &[u8],
@@ -250,16 +261,24 @@ fn check_traps_hidden(
         return;
     }
 
-    let end = VirtualAddress::new(address.get().saturating_add(bytes.len() as u64));
-    for (&site_address, site) in breakpoints.range(address..end) {
-        let offset = usize::try_from(site_address.get() - address.get()).unwrap_or(usize::MAX);
-        if site.trap == Trap::Installed
-            && let Some(&byte) = bytes.get(offset)
-        {
-            debug_assert_eq!(
-                byte, site.original_byte,
-                "a read at {address} shows the trap installed at {site_address}"
-            );
+    let start = address.get();
+    let end = start.saturating_add(bytes.len() as u64);
+    let search_start = VirtualAddress::new(start.saturating_sub(3));
+    for (&site_address, site) in breakpoints.range(search_start..VirtualAddress::new(end)) {
+        if site.trap != Trap::Installed {
+            continue;
+        }
+        for (idx, &original) in site.saved.as_slice().iter().enumerate() {
+            let byte_address = site_address.get().saturating_add(idx as u64);
+            if (start..end).contains(&byte_address) {
+                let offset = usize::try_from(byte_address - start).unwrap_or(usize::MAX);
+                if let Some(&byte) = bytes.get(offset) {
+                    debug_assert_eq!(
+                        byte, original,
+                        "a read at {address} shows the trap installed at {site_address}"
+                    );
+                }
+            }
         }
     }
 }
@@ -267,5 +286,50 @@ fn check_traps_hidden(
 impl MemoryReader for PtraceMemory<'_> {
     fn read_u64(&mut self, address: VirtualAddress) -> Option<u64> {
         self.ptrace.read_word(self.pid, address.get()).ok()
+    }
+}
+
+#[cfg(test)]
+mod saved_trap_tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+    use crate::arch::SavedTrap;
+
+    #[test]
+    fn unmasks_four_byte_arm64_trap_across_partial_reads() {
+        let mut word_bytes = [0x10_u8, 0x11, 0x12, 0x13, 0x00, 0x00, 0x20, 0xd4];
+        let mut breakpoints = BTreeMap::new();
+        breakpoints.insert(
+            VirtualAddress::new(0x1004),
+            BreakpointSite {
+                saved: SavedTrap::from_bytes_4([0xaa, 0xbb, 0xcc, 0xdd]),
+                trap: Trap::Installed,
+                owners: BTreeSet::new(),
+            },
+        );
+
+        let full = read_logical_memory_with(VirtualAddress::new(0x1000), 8, &breakpoints, |addr| {
+            assert_eq!(addr, 0x1000);
+            Ok(u64::from_le_bytes(word_bytes))
+        })
+        .expect("full read");
+        assert_eq!(
+            full.bytes,
+            vec![0x10, 0x11, 0x12, 0x13, 0xaa, 0xbb, 0xcc, 0xdd]
+        );
+
+        // Partial read starting in the middle of the 4-byte trap (0x1006..0x1008).
+        let mid = read_logical_memory_with(VirtualAddress::new(0x1006), 2, &breakpoints, |_| {
+            Ok(u64::from_le_bytes(word_bytes))
+        })
+        .expect("mid read");
+        assert_eq!(mid.bytes, vec![0xcc, 0xdd]);
+
+        // Unmasking directly on a misaligned buffer slice ending inside the trap.
+        word_bytes[4..8].copy_from_slice(&SavedTrap::AARCH64_TRAP.bytes);
+        let mut slice = word_bytes[2..6].to_vec();
+        unmask_traps(VirtualAddress::new(0x1002), &mut slice, &breakpoints).expect("unmask");
+        assert_eq!(slice, vec![0x12, 0x13, 0xaa, 0xbb]);
     }
 }

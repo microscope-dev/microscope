@@ -78,6 +78,8 @@ pub mod agent_hooks {
 }
 use microscope_data::analysis;
 #[doc(hidden)]
+pub mod arch;
+#[doc(hidden)]
 #[allow(
     private_interfaces,
     clippy::len_without_is_empty,
@@ -91,6 +93,7 @@ use microscope_data::analysis;
 pub mod backend;
 mod handle;
 mod stop_view;
+pub mod target;
 
 pub use handle::DebuggerHandle;
 pub use stop_view::{StopContext, StopView, StoppedSelection};

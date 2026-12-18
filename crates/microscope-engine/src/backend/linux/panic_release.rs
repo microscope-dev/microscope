@@ -120,7 +120,7 @@ fn release_threads_after_panic<P: LinuxTraceOps>(
     inferior: &mut Inferior,
     threads: &[Pid],
     children: &[Pid],
-    sites: &[(VirtualAddress, u8)],
+    sites: &[(VirtualAddress, crate::arch::SavedTrap)],
 ) -> Seen {
     let tgid = inferior.tgid;
 
@@ -173,7 +173,7 @@ fn release_threads_after_panic<P: LinuxTraceOps>(
 
     let traps: BTreeSet<VirtualAddress> = sites
         .iter()
-        .filter(|&&(_, original)| original != BREAKPOINT_OPCODE)
+        .filter(|&&(_, original)| original.first_byte() != BREAKPOINT_OPCODE)
         .map(|&(address, _)| address)
         .collect();
     for &pid in &stopped {
@@ -204,7 +204,7 @@ fn settle_children_after_panic<P: LinuxTraceOps>(
     inferior: &Inferior,
     children: Vec<Pid>,
     seen: &Seen,
-    sites: &[(VirtualAddress, u8)],
+    sites: &[(VirtualAddress, crate::arch::SavedTrap)],
 ) {
     let live = |pid: &Pid| seen.stopped.contains(pid) && !seen.gone.contains(pid);
     for child in children.into_iter().filter(live) {
@@ -420,7 +420,7 @@ fn await_stops<P: LinuxTraceOps>(ctrl: &Controller<P>, resumed: &[Pid], seen: &m
 fn restore_every_trap<P: LinuxTraceOps>(
     ctrl: &Controller<P>,
     pid: Pid,
-    sites: &[(VirtualAddress, u8)],
+    sites: &[(VirtualAddress, crate::arch::SavedTrap)],
 ) {
     for &(address, original) in sites {
         let (word_address, offset) = holding_word(address.get());
@@ -431,7 +431,7 @@ fn restore_every_trap<P: LinuxTraceOps>(
         let mut bytes = word.to_ne_bytes();
         let byte = offset.of(&mut bytes);
         if *byte == BREAKPOINT_OPCODE {
-            *byte = original;
+            *byte = original.first_byte();
             let _ = ctrl
                 .ptrace
                 .write_word(pid, word_address, u64::from_ne_bytes(bytes));

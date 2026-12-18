@@ -55,7 +55,7 @@ mod classify;
 pub(crate) mod code_copies;
 mod core_dump;
 mod core_files;
-mod debug_registers;
+pub(crate) use crate::arch::debug_registers;
 mod evaluation;
 mod exceptions;
 mod follow;
