@@ -77,8 +77,14 @@ pub const TASK_NOUN: (&str, &str) = ("handle", "handles");
 
 pub const SCRIPT_EXTENSIONS: &[&str] = &["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx"];
 
-const GET_TARGET_IDS: &str = "_ZN4node9inspector19InspectorIoDelegate12GetTargetIdsB5cxx11Ev";
-const MESSAGE_RECEIVED: &str = "_ZN4node9inspector19InspectorIoDelegate15MessageReceivedEiRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE";
+const GET_TARGET_IDS: [&str; 2] = [
+    "_ZN4node9inspector19InspectorIoDelegate12GetTargetIdsB5cxx11Ev",
+    "_ZN4node9inspector19InspectorIoDelegate12GetTargetIdsEv",
+];
+const MESSAGE_RECEIVED: [&str; 2] = [
+    "_ZN4node9inspector19InspectorIoDelegate15MessageReceivedEiRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+    "_ZN4node9inspector19InspectorIoDelegate15MessageReceivedEiRKNSt3__112basic_stringIcNS2_11char_traitsIcEENS2_9allocatorIcEEEE",
+];
 
 const BUILTIN_PREFIX: &str = "Builtins_";
 
@@ -184,7 +190,11 @@ pub fn detect(
             .as_ref()
             .ok()
             .map(|layout| layout.targets.entry)
-            .or_else(|| image.symbol(GET_TARGET_IDS).map(|symbol| symbol.address)),
+            .or_else(|| {
+                GET_TARGET_IDS
+                    .iter()
+                    .find_map(|name| image.symbol(name).map(|symbol| symbol.address))
+            }),
         native_entry: image.symbol(napi::INVOKE).map(|symbol| symbol.address),
         collector: image
             .symbol(PERFORM_GARBAGE_COLLECTION)
@@ -218,10 +228,14 @@ pub fn detect(
             .as_ref()
             .ok()
             .and_then(|layout| layout.close),
-        inspector_received: image.symbol(MESSAGE_RECEIVED).map(|symbol| symbol.address),
+        inspector_received: MESSAGE_RECEIVED
+            .iter()
+            .find_map(|name| image.symbol(name).map(|symbol| symbol.address)),
         native_inspector: runtime.inspector,
         tasks: runtime.tasks,
         entry_stack: runtime.entry_stack,
+        architecture: image.target().architecture,
+        is_libcxx: image.target().os == microscope_core::TargetOs::Macos,
         image: Arc::clone(image),
     })))
 }
@@ -407,6 +421,9 @@ struct NodeRuntime {
     tasks: Result<NodeTasks, Arc<str>>,
 
     entry_stack: Result<u64, Arc<str>>,
+
+    architecture: microscope_core::Architecture,
+    is_libcxx: bool,
 
     image: Arc<dyn RuntimeImage + Send + Sync>,
 }
@@ -676,6 +693,7 @@ impl JitCodeRuntime for NodeRuntime {
             &mut table,
             positions::Encoding::of(self.version),
             &self.statics,
+            self.architecture,
             frame,
         )
     }
@@ -731,6 +749,7 @@ impl JitCodeRuntime for NodeRuntime {
             table: &mut table,
             encoding: positions::Encoding::of(self.version),
             statics: &self.statics,
+            architecture: self.architecture,
             isolate,
             entry_stack,
             builtins: self.builtins,
@@ -863,8 +882,11 @@ impl NativeInspectorRuntime for NodeRuntime {
         stop: &dyn RuntimeStop,
         registers: &RegisterFile,
     ) -> Result<microscope_core::VirtualAddress, Arc<str>> {
+        let first_arg = *microscope_debuginfo::unwind::arguments(self.architecture)
+            .first()
+            .ok_or("the architecture has no first argument register")?;
         let info = registers
-            .get(microscope_debuginfo::unwind::ARGUMENTS[0])
+            .get(first_arg)
             .ok_or("the call's info is not in its first argument register")?;
         let mut budget = InspectionBudget::new(microscope_core::InspectionLimits::default());
         self.reading(stop, &mut budget, |reader| {
@@ -884,6 +906,7 @@ impl NativeInspectorRuntime for NodeRuntime {
             stop,
             caller,
             delegate,
+            self.is_libcxx,
         )
     }
 
@@ -916,8 +939,12 @@ impl NativeInspectorRuntime for NodeRuntime {
         &self,
         stop: &dyn RuntimeStop,
     ) -> Result<Option<(VirtualAddress, Arc<str>)>, Arc<str>> {
-        native_inspector::server(self.native_inspector.as_ref().map_err(Clone::clone)?, stop)
-            .map(|server| server.map(|server| (server.agent, server.target)))
+        native_inspector::server(
+            self.native_inspector.as_ref().map_err(Clone::clone)?,
+            stop,
+            self.is_libcxx,
+        )
+        .map(|server| server.map(|server| (server.agent, server.target)))
     }
 
     fn inspector_message_matches(
@@ -939,14 +966,18 @@ impl NativeInspectorRuntime for NodeRuntime {
         message: VirtualAddress,
         expected: &[u8],
     ) -> Result<bool, Arc<str>> {
-        native_inspector::received_matches(stop, message, expected)
+        native_inspector::received_matches(stop, message, expected, self.is_libcxx)
     }
 
     fn inspector_endpoint(
         &self,
         stop: &dyn RuntimeStop,
     ) -> Result<Option<(std::net::SocketAddr, Arc<str>)>, Arc<str>> {
-        native_inspector::endpoint(self.native_inspector.as_ref().map_err(Clone::clone)?, stop)
+        native_inspector::endpoint(
+            self.native_inspector.as_ref().map_err(Clone::clone)?,
+            stop,
+            self.is_libcxx,
+        )
     }
 }
 

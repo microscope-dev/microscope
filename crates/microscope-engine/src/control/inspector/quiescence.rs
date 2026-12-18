@@ -3,7 +3,6 @@
 //! outer `check` return) so teardown cannot race startup postings.
 
 use crate::ThreadId as Pid;
-use crate::arch::x86_64::stack_after_return;
 
 use crate::control::{BreakpointOwner, Controller, Edit};
 use crate::target::traits::LiveTraceOps;
@@ -27,13 +26,13 @@ struct Drain {
 #[derive(Debug, Clone, Copy)]
 struct Call {
     pid: Pid,
-    stack: u64,
+    return_stack: u64,
     returns_to: VirtualAddress,
 }
 
 impl Call {
-    fn returned(self, pid: Pid, address: VirtualAddress, stack: u64) -> bool {
-        pid == self.pid && address == self.returns_to && stack == stack_after_return(self.stack)
+    fn returned(self, pid: Pid, address: VirtualAddress, current_stack: u64) -> bool {
+        pid == self.pid && address == self.returns_to && current_stack == self.return_stack
     }
 }
 
@@ -55,7 +54,7 @@ impl Startup {
         self.posted && self.drain.as_ref().is_some_and(|drain| drain.verified)
     }
 
-    fn observe(&mut self, address: VirtualAddress, call: Call) -> bool {
+    fn observe(&mut self, address: VirtualAddress, current_stack: u64, call: Call) -> bool {
         let [before, after, check] = self.sites;
         let pid = call.pid;
         if address == after {
@@ -79,7 +78,7 @@ impl Startup {
         };
         if drain
             .check
-            .is_some_and(|frame| frame.returned(pid, address, call.stack))
+            .is_some_and(|frame| frame.returned(pid, address, current_stack))
         {
             drain.check = None;
             drain.returned = true;
@@ -182,12 +181,12 @@ pub(super) fn note_inspector_startup_hook<P: LiveTraceOps>(
         return Ok(true);
     }
     let registers = ctrl.ptrace.registers(pid)?;
+    let current_stack = registers.stack_pointer();
+    let pending = registers.pending_return(|address| ctrl.ptrace.read_word(pid, address))?;
     let call = Call {
         pid,
-        stack: registers.stack_pointer(),
-        returns_to: registers
-            .pending_return(|address| ctrl.ptrace.read_word(pid, address))?
-            .returns_to,
+        return_stack: pending.stack,
+        returns_to: pending.returns_to,
     };
     let startup = ctrl
         .session
@@ -198,7 +197,7 @@ pub(super) fn note_inspector_startup_hook<P: LiveTraceOps>(
         .startup
         .get_mut(&runtime)
         .ok_or(Error::NotRunning)?;
-    if startup.observe(address, call) {
+    if startup.observe(address, current_stack, call) {
         super::super::internal_stops::queue_internal_edit(ctrl, Edit::InspectorCleanup)?;
     }
     Ok(true)
@@ -285,7 +284,7 @@ mod tests {
     fn call(pid: i32, stack: u64) -> Call {
         Call {
             pid: Pid::new(u64::from(pid.unsigned_abs())),
-            stack,
+            return_stack: stack + 8,
             returns_to: VirtualAddress::new(4),
         }
     }
@@ -293,26 +292,26 @@ mod tests {
     #[test]
     fn startup_needs_a_completed_posting_cycle_before_a_whole_outer_check() {
         let mut startup = startup();
-        assert!(!startup.observe(VirtualAddress::new(1), call(10, 200)));
+        assert!(!startup.observe(VirtualAddress::new(1), 200, call(10, 200)));
         assert!(
             !startup.posted,
             "the watchdog's initial wait is not completion"
         );
-        assert!(!startup.observe(VirtualAddress::new(3), call(11, 100)));
-        startup.observe(VirtualAddress::new(2), call(10, 200));
-        startup.observe(VirtualAddress::new(1), call(12, 200));
+        assert!(!startup.observe(VirtualAddress::new(3), 100, call(11, 100)));
+        startup.observe(VirtualAddress::new(2), 200, call(10, 200));
+        startup.observe(VirtualAddress::new(1), 200, call(12, 200));
         assert!(
             !startup.posted,
             "a different thread cannot complete the posting"
         );
-        startup.observe(VirtualAddress::new(1), call(10, 200));
+        startup.observe(VirtualAddress::new(1), 200, call(10, 200));
         assert!(startup.posted);
-        assert!(startup.observe(VirtualAddress::new(3), call(11, 100)));
-        assert!(!startup.observe(VirtualAddress::new(3), call(11, 80)));
-        assert!(!startup.observe(VirtualAddress::new(4), call(11, 88)));
-        assert!(!startup.observe(VirtualAddress::new(4), call(12, 108)));
+        assert!(startup.observe(VirtualAddress::new(3), 100, call(11, 100)));
+        assert!(!startup.observe(VirtualAddress::new(3), 80, call(11, 80)));
+        assert!(!startup.observe(VirtualAddress::new(4), 88, call(11, 88)));
+        assert!(!startup.observe(VirtualAddress::new(4), 108, call(12, 108)));
         assert!(!startup.drain.as_ref().unwrap().returned);
-        assert!(startup.observe(VirtualAddress::new(4), call(11, 108)));
+        assert!(startup.observe(VirtualAddress::new(4), 108, call(11, 108)));
         assert!(startup.drain.as_ref().unwrap().returned);
         assert!(
             !startup.verified(),
@@ -320,12 +319,12 @@ mod tests {
         );
         startup.drain.as_mut().unwrap().verified = true;
         assert!(startup.verified());
-        startup.observe(VirtualAddress::new(2), call(10, 200));
+        startup.observe(VirtualAddress::new(2), 200, call(10, 200));
         assert!(
             !startup.verified(),
             "a new posting invalidates the drain proof"
         );
-        startup.observe(VirtualAddress::new(1), call(10, 200));
+        startup.observe(VirtualAddress::new(1), 200, call(10, 200));
         assert!(startup.posted);
         assert!(!startup.verified());
     }

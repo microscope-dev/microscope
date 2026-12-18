@@ -552,13 +552,15 @@ impl Processor {
             .processes
             .get(&pid)
             .is_some_and(|process| process.is_jsc);
-        let info = crate::debug_info::perf_map::load_with_options(
+        let target = self.process_target(pid);
+        let info = crate::debug_info::perf_map::load_with_options_for(
             std::path::Path::new(&stale.path),
             id,
             range,
             &stale.functions,
             &stale.lines,
             is_jsc || stale.from_jitdump,
+            target,
         )
         .ok();
         let code = stale.start..stale.end;
@@ -595,8 +597,14 @@ impl Processor {
             start: ImageAddress::new(code.start),
             end: ImageAddress::new(code.end),
         };
-        let info =
-            crate::debug_info::runtime_code::load(std::path::Path::new(&path), id, bounds).ok();
+        let target = self.process_target(pid);
+        let info = crate::debug_info::runtime_code::load_for(
+            std::path::Path::new(&path),
+            id,
+            bounds,
+            target,
+        )
+        .ok();
         let digest = twox_hash::XxHash3_128::oneshot(path.as_bytes());
         self.anonymous_module(pid, time, (id, &path, digest), code, info);
         if let Some(image) = self.modules.images.last_mut() {
@@ -734,11 +742,13 @@ impl Processor {
             start: ImageAddress::new(code.start),
             end: ImageAddress::new(code.end),
         };
-        let info = crate::debug_info::perf_map::load_runtime_code(
+        let target = self.process_target(pid);
+        let info = crate::debug_info::perf_map::load_runtime_code_for(
             std::path::Path::new(&path),
             id,
             bounds,
             jitted,
+            target,
         )
         .ok();
         let mut digest = twox_hash::XxHash3_128::new();
@@ -755,6 +765,23 @@ impl Processor {
             image.generated = true;
         }
         self.stats.loading += self.own_cpu().saturating_sub(began);
+    }
+
+    fn process_target(&self, pid: Pid) -> crate::TargetDescription {
+        self.modules
+            .processes
+            .get(&pid)
+            .and_then(|process| {
+                process.mapped.iter().find_map(|mapped| {
+                    self.modules
+                        .images
+                        .get(mapped.image)?
+                        .info
+                        .as_ref()
+                        .map(|info| info.image.target())
+                })
+            })
+            .unwrap_or(crate::TargetDescription::X86_64)
     }
 
     pub(super) fn anonymous_module(

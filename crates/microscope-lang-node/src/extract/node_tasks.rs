@@ -35,6 +35,9 @@ pub(super) fn layout(
     let layout = layout.map_err(|reason| -> Arc<str> {
         format!("Node's tasks need V8's layout, which is refused: {reason}").into()
     })?;
+    if object.architecture() == object::Architecture::Aarch64 {
+        return super::arm64::node_tasks(object, layout);
+    }
     let symbol = |name: &str| named(object, name).map(|(address, _)| address);
     let needed = |name: &str| -> Result<u64, Arc<str>> {
         symbol(name).ok_or_else(|| format!("the module names no {name}").into())

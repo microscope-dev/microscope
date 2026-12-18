@@ -911,18 +911,41 @@ pub fn mappings(pid: u32) -> io::Result<Vec<Mapped>> {
     };
     let snap = read_dyld_snapshot(&task, false).map_err(|e| io::Error::other(e.to_string()))?;
     let mut out = Vec::with_capacity(snap.images.len());
+    let mut dyld_ranges = Vec::with_capacity(snap.images.len());
     for img in snap.images {
         let inode = std::fs::metadata(&img.path).map_or(0, |m| m.ino());
         let len = super::sampler::macho_image_span(&img.path).unwrap_or(0x1000);
+        let end = img.load_address.saturating_add(len);
+        dyld_ranges.push((img.load_address, end));
         out.push(Mapped {
             start: img.load_address,
-            end: img.load_address.saturating_add(len),
+            end,
             file_offset: 0,
             inode,
             executable: true,
             writable: false,
             path: img.path.as_os_str().as_bytes().to_vec(),
         });
+    }
+    if let Ok(regions) = task.vm_regions() {
+        for r in regions {
+            if r.size == 0 || (r.protection & super::types::VM_PROT_EXECUTE) == 0 {
+                continue;
+            }
+            let r_end = r.address.saturating_add(r.size);
+            if dyld_ranges.iter().any(|&(s, e)| r.address < e && s < r_end) {
+                continue;
+            }
+            out.push(Mapped {
+                start: r.address,
+                end: r_end,
+                file_offset: 0,
+                inode: 0,
+                executable: true,
+                writable: (r.protection & super::types::VM_PROT_WRITE) != 0,
+                path: b"//anon".to_vec(),
+            });
+        }
     }
     Ok(out)
 }
@@ -944,7 +967,7 @@ pub fn mappings_at(pid: u32, addresses: &[u64]) -> io::Result<Vec<Mapped>> {
 
 #[must_use]
 pub fn identify(mmap: &decode::Mmap<'_>) -> Option<(PathBuf, crate::LoadBias)> {
-    if mmap.path.is_empty() {
+    if mmap.path.is_empty() || crate::target::perf_types::is_anonymous_code(mmap) {
         return None;
     }
     let path = PathBuf::from(std::ffi::OsStr::from_bytes(mmap.path));

@@ -474,6 +474,9 @@ fn close_functions(
 }
 
 pub(super) fn layout(object: &object::File<'_>) -> Result<NodeInspector, Arc<str>> {
+    if object.architecture() == object::Architecture::Aarch64 {
+        return super::arm64::node_inspector(object);
+    }
     let symbol = |name| {
         object
             .symbols()

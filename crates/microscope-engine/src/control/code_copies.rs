@@ -284,7 +284,7 @@ pub(crate) fn observe_code_copies_in<P: TargetRead>(
             // mapping that is no copy is some other file's code.
             .or_else(|| {
                 (runtime && anonymous)
-                    .then(|| build_runtime_code_module(tables, mapping))
+                    .then(|| build_runtime_code_module(tables, mapping, ptrace.target()))
                     .flatten()
                     .map(|module| {
                         let id = module.loaded.id;
@@ -313,6 +313,7 @@ fn placed_in_module(modules: &BTreeMap<ModuleId, RuntimeModule>, address: u64) -
 fn build_runtime_code_module(
     tables: &mut CopyTables<'_>,
     mapping: &Range<u64>,
+    target: crate::TargetDescription,
 ) -> Option<RuntimeModule> {
     let id = ModuleId::new(*tables.next_module_id);
     let image_id = crate::ModuleImageId::new(*tables.next_image_id);
@@ -321,7 +322,7 @@ fn build_runtime_code_module(
         start: ImageAddress::new(mapping.start),
         end: ImageAddress::new(mapping.end),
     };
-    let debug = crate::debug_info::runtime_code::load(&path, image_id, range).ok()?;
+    let debug = crate::debug_info::runtime_code::load_for(&path, image_id, range, target).ok()?;
     *tables.next_module_id = tables.next_module_id.checked_add(1)?;
     *tables.next_image_id = tables.next_image_id.checked_add(1)?;
     let loaded = LoadedModule {

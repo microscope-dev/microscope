@@ -10,9 +10,11 @@
 mod layouts;
 
 mod accessors;
+mod arm64;
 mod inspector;
 mod inspector_activation;
 mod node_tasks;
+mod symbols;
 
 #[cfg(test)]
 mod conformance;
@@ -60,7 +62,11 @@ pub(crate) fn carries_runtime<'data, R: object::ReadRef<'data>>(
     object
         .symbols()
         .chain(object.dynamic_symbols())
-        .any(|symbol| symbol.name() == Ok(FRAME_FUNCTION_OFFSET))
+        .any(|symbol| {
+            symbol
+                .name()
+                .is_ok_and(|raw| symbols::sym_name(object, raw) == FRAME_FUNCTION_OFFSET)
+        })
 }
 
 const EMBEDDED_BLOB: &str = "v8_Default_embedded_blob_code_";
@@ -86,7 +92,12 @@ pub(crate) fn add_thread_locals<'data, R: object::ReadRef<'data>>(
     let Some(accessor) = object
         .symbols()
         .chain(object.dynamic_symbols())
-        .find(|symbol| symbol.name() == Ok(GET_CURRENT) && symbol.kind() == SymbolKind::Text)
+        .find(|symbol| {
+            symbol.kind() == SymbolKind::Text
+                && symbol
+                    .name()
+                    .is_ok_and(|raw| symbols::sym_name(object, raw) == GET_CURRENT)
+        })
     else {
         return;
     };
@@ -101,28 +112,67 @@ pub(crate) fn builtin_ranges(
 ) -> Vec<microscope_core::AddressRange<microscope_core::ImageAddress>> {
     let Some(blob) = object
         .symbols()
-        .find(|symbol| symbol.name() == Ok(EMBEDDED_BLOB))
+        .find(|symbol| {
+            symbol
+                .name()
+                .is_ok_and(|raw| symbols::sym_name(object, raw) == EMBEDDED_BLOB)
+        })
         .map(|symbol| symbol.address())
     else {
         return Vec::new();
+    };
+
+    // On Mach-O (`nlist_64`), symbol sizes are 0; pre-collect sorted text symbol
+    // addresses once so every builtin's upper bound resolves in O(log N).
+    let needs_inferred_sizes = object.format() == object::BinaryFormat::MachO;
+    let sorted_text_addrs: Vec<u64> = if needs_inferred_sizes {
+        let mut addrs: Vec<u64> = object
+            .symbols()
+            .filter(|s| s.kind() == SymbolKind::Text && s.is_definition() && s.address() >= blob)
+            .map(|s| s.address())
+            .collect();
+        addrs.sort_unstable();
+        addrs.dedup();
+        addrs
+    } else {
+        Vec::new()
     };
 
     let mut builtins: Vec<_> = object
         .symbols()
         .filter(|symbol| {
             symbol.kind() == SymbolKind::Text
-                && symbol.size() > 0
                 && symbol.address() >= blob
-                && symbol.name().is_ok_and(|name| name.starts_with(BUILTIN))
+                && symbol
+                    .name()
+                    .is_ok_and(|raw| symbols::sym_name(object, raw).starts_with(BUILTIN))
         })
         .filter_map(|symbol| {
             let section = object.section_by_index(symbol.section_index()?).ok()?;
             if section.kind() != SectionKind::Text {
                 return None;
             }
-            let end = symbol.address().checked_add(symbol.size())?;
+            let addr = symbol.address();
+            let size = if symbol.size() > 0 {
+                symbol.size()
+            } else if needs_inferred_sizes {
+                let sec_end = section.address().checked_add(section.size())?;
+                let next_idx = sorted_text_addrs.partition_point(|&a| a <= addr);
+                let next_addr = sorted_text_addrs
+                    .get(next_idx)
+                    .copied()
+                    .unwrap_or(sec_end)
+                    .min(sec_end);
+                next_addr.saturating_sub(addr)
+            } else {
+                0
+            };
+            if size == 0 {
+                return None;
+            }
+            let end = addr.checked_add(size)?;
             Some(microscope_core::AddressRange {
-                start: microscope_core::ImageAddress::new(symbol.address()),
+                start: microscope_core::ImageAddress::new(addr),
                 end: microscope_core::ImageAddress::new(end),
             })
         })
@@ -421,14 +471,16 @@ fn builtin_bounds<'data, R: object::ReadRef<'data>>(
     let mut end: Option<u64> = None;
     for symbol in object.symbols().chain(object.dynamic_symbols()) {
         if symbol.kind() != SymbolKind::Text
-            || symbol.size() == 0
-            || !symbol.name().is_ok_and(|name| name.starts_with(BUILTIN))
+            || !symbol
+                .name()
+                .is_ok_and(|raw| symbols::sym_name(object, raw).starts_with(BUILTIN))
         {
             continue;
         }
         let addr = symbol.address();
         start = Some(start.map_or(addr, |cur| cur.min(addr)));
-        if let Some(symbol_end) = addr.checked_add(symbol.size()) {
+        let size = symbol.size().max(4);
+        if let Some(symbol_end) = addr.checked_add(size) {
             end = Some(end.map_or(symbol_end, |cur| cur.max(symbol_end)));
         }
     }
@@ -523,9 +575,10 @@ fn exports<'data, R: object::ReadRef<'data>>(object: &object::File<'data, R>) ->
         .map(|symbol| (symbol, true))
         .chain(object.dynamic_symbols().map(|symbol| (symbol, false)));
     for (symbol, in_symbol_table) in tables {
-        let Ok(name) = symbol.name() else {
+        let Ok(raw_name) = symbol.name() else {
             continue;
         };
+        let name = symbols::sym_name(object, raw_name);
 
         exports.sandbox |= is_sandbox_api(name);
         if !symbol.is_definition() {

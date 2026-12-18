@@ -1056,7 +1056,12 @@ impl DwarfCallerProvider<'_> {
             Err(UnwindTermination::NoUnwindInfo { .. })
                 if self.in_runtime_code(lookup, &module, image_address) =>
             {
-                crate::debug_info::runtime_code::cfa_at(lookup, &self.registers, &mut self.memory)
+                crate::debug_info::runtime_code::cfa_at_for(
+                    self.memory.ptrace.target(),
+                    lookup,
+                    &self.registers,
+                    &mut self.memory,
+                )
             }
             cfa => cfa,
         }
@@ -1098,7 +1103,8 @@ impl CallerProvider for DwarfCallerProvider<'_> {
             Err(UnwindTermination::NoUnwindInfo { .. })
                 if self.in_runtime_code(lookup, &module, image_address) =>
             {
-                crate::debug_info::runtime_code::caller_at(
+                crate::debug_info::runtime_code::caller_at_for(
+                    self.memory.ptrace.target(),
                     lookup,
                     &self.registers,
                     &mut self.memory,

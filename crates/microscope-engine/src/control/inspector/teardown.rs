@@ -1,7 +1,6 @@
 //! Borrowed inspectors simply disconnect over CDP; debugger-created inspectors wait for
 //! startup quiescence and invoke Node's native stop hook so the port is released cleanly.
 
-use crate::arch::x86_64::stack_after_return;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -41,11 +40,12 @@ enum Phase {
     Captured {
         pid: Pid,
         stack: u64,
+        return_stack: u64,
         returns_to: VirtualAddress,
     },
     Returning {
         pid: Pid,
-        stack: u64,
+        return_stack: u64,
         returns_to: VirtualAddress,
     },
     Done,
@@ -397,21 +397,22 @@ pub(super) fn note_inspector_cleanup_hook<P: LiveTraceOps>(
             if !matches {
                 return Ok(false);
             }
+            let pending =
+                registers.pending_return(|address| ctrl.ptrace.read_word(pid, address))?;
             Phase::Captured {
                 pid,
                 stack: registers.stack_pointer(),
-                returns_to: registers
-                    .pending_return(|address| ctrl.ptrace.read_word(pid, address))?
-                    .returns_to,
+                return_stack: pending.stack,
+                returns_to: pending.returns_to,
             }
         }
         Phase::Returning {
             pid: owner,
-            stack,
+            return_stack,
             returns_to,
         } if pid == *owner
             && address == *returns_to
-            && registers.stack_pointer() == stack_after_return(*stack) =>
+            && registers.stack_pointer() == *return_stack =>
         {
             Phase::Done
         }
@@ -490,6 +491,7 @@ fn redirect_inspector_cleanup<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Resu
     let Phase::Captured {
         pid,
         stack,
+        return_stack,
         returns_to,
     } = cleanup.phase
     else {
@@ -557,7 +559,7 @@ fn redirect_inspector_cleanup<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Resu
     if let Some(cleanup) = inferior.runtimes.inspectors.cleanup.as_mut() {
         cleanup.phase = Phase::Returning {
             pid,
-            stack,
+            return_stack,
             returns_to,
         };
     }

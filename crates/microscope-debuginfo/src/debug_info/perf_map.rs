@@ -91,10 +91,30 @@ pub fn load_with_options(
     debug_lines: &[super::jitdump::DebugLine],
     frame_pointer_fallback: bool,
 ) -> Result<DebugInfo, crate::model::SealError> {
+    load_with_options_for(
+        path,
+        id,
+        range,
+        jitted,
+        debug_lines,
+        frame_pointer_fallback,
+        microscope_core::TargetDescription::X86_64,
+    )
+}
+
+pub fn load_with_options_for(
+    path: &Path,
+    id: ModuleImageId,
+    range: AddressRange<ImageAddress>,
+    jitted: &[Jitted],
+    debug_lines: &[super::jitdump::DebugLine],
+    frame_pointer_fallback: bool,
+    target: microscope_core::TargetDescription,
+) -> Result<DebugInfo, crate::model::SealError> {
     let functions = within(range, jitted);
     let (files, lines) = build_lines(&functions, debug_lines);
     let tables = crate::model::seal(
-        microscope_core::TargetDescription::X86_64,
+        target,
         range,
         crate::model::ModuleMetadata {
             symbols: symbols(&functions),
@@ -112,6 +132,7 @@ pub fn load_with_options(
     let image = Arc::new(crate::ModuleImage::bind(&binding, Arc::new(tables))?);
 
     let unwind = PerfMapUnwind {
+        target,
         functions: functions
             .values()
             .map(|function| {
@@ -204,6 +225,22 @@ pub fn load_runtime_code(
     range: AddressRange<ImageAddress>,
     jitted: &[Jitted],
 ) -> Result<DebugInfo, crate::model::SealError> {
+    load_runtime_code_for(
+        path,
+        id,
+        range,
+        jitted,
+        microscope_core::TargetDescription::X86_64,
+    )
+}
+
+pub fn load_runtime_code_for(
+    path: &Path,
+    id: ModuleImageId,
+    range: AddressRange<ImageAddress>,
+    jitted: &[Jitted],
+    target: microscope_core::TargetDescription,
+) -> Result<DebugInfo, crate::model::SealError> {
     let symbols = symbols(&within(range, jitted))
         .into_iter()
         .map(|symbol| SymbolInfo {
@@ -211,7 +248,7 @@ pub fn load_runtime_code(
             ..symbol
         })
         .collect();
-    super::runtime_code::load_named(path, id, range, symbols)
+    super::runtime_code::load_named_for(path, id, range, symbols, target)
 }
 
 fn within(range: AddressRange<ImageAddress>, jitted: &[Jitted]) -> BTreeMap<u64, &Jitted> {
@@ -278,6 +315,7 @@ fn symbols(functions: &BTreeMap<u64, &Jitted>) -> Vec<SymbolInfo> {
 }
 
 struct PerfMapUnwind {
+    target: microscope_core::TargetDescription,
     functions: BTreeMap<u64, Function>,
     frame_pointer_fallback: bool,
 }
@@ -325,9 +363,12 @@ impl UnwindInfo for PerfMapUnwind {
     ) -> Result<VirtualAddress, UnwindTermination> {
         match self.frame(address) {
             Ok(frame) => frame_cfa(frame, registers),
-            Err(_) if self.frame_pointer_fallback => {
-                super::runtime_code::cfa_at(VirtualAddress::new(address.get()), registers, memory)
-            }
+            Err(_) if self.frame_pointer_fallback => super::runtime_code::cfa_at_for(
+                self.target,
+                VirtualAddress::new(address.get()),
+                registers,
+                memory,
+            ),
             Err(err) => Err(err),
         }
     }
@@ -340,7 +381,8 @@ impl UnwindInfo for PerfMapUnwind {
     ) -> Result<UnwindStep, UnwindTermination> {
         match self.frame(address) {
             Ok(frame) => frame_caller(frame, registers, memory),
-            Err(_) if self.frame_pointer_fallback => super::runtime_code::caller_at(
+            Err(_) if self.frame_pointer_fallback => super::runtime_code::caller_at_for(
+                self.target,
                 VirtualAddress::new(address.get()),
                 registers,
                 memory,

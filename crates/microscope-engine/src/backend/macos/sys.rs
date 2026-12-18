@@ -30,8 +30,9 @@ pub use super::types::{
     VM_PROT_COPY, VM_PROT_EXECUTE, VM_PROT_READ, VM_PROT_WRITE, VmRegionInfo,
 };
 use super::types::{
-    AlignedBytes, ProcBsdInfo, ProcFdInfo, SigAction, c_bytes_to_string, parse_listening_tcp_port,
-    parse_proc_taskinfo, parse_procargs2,
+    AlignedBytes, ProcBsdInfo, ProcFdInfo, SigAction, c_bytes_to_string,
+    parse_listening_loopback_socket, parse_listening_tcp_port, parse_proc_taskinfo,
+    parse_procargs2,
 };
 use super::wire::{
     ARM_THREAD_STATE64_BYTES, ARM_THREAD_STATE64_COUNT, ARM_THREAD_STATE64_FLAVOR, ArmThreadState64,
@@ -381,15 +382,14 @@ pub fn process_task_stats(pid: u32) -> Option<ProcessTaskStats> {
         .flatten()
 }
 
-#[must_use]
-pub fn list_listening_tcp_ports(pid: u32) -> Vec<u16> {
+fn for_each_socket_fd(pid: u32, mut visit: impl FnMut(&[u8; 792])) {
     let Ok(raw) = c_int::try_from(pid) else {
-        return Vec::new();
+        return;
     };
     // SAFETY: Size query for `PROC_PIDLISTFDS`.
     let needed = unsafe { proc_pidinfo(raw, PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
     if needed <= 0 {
-        return Vec::new();
+        return;
     }
     let count = (usize::try_from(needed).unwrap_or(0) / size_of::<ProcFdInfo>()).saturating_add(16);
     let mut fds = vec![ProcFdInfo::default(); count];
@@ -405,10 +405,9 @@ pub fn list_listening_tcp_ports(pid: u32) -> Vec<u16> {
         )
     };
     if actual <= 0 {
-        return Vec::new();
+        return;
     }
     fds.truncate(usize::try_from(actual).unwrap_or(0) / size_of::<ProcFdInfo>());
-    let mut ports = Vec::new();
     let mut sock_buf = [0_u8; 792];
     let sock_size = c_int::try_from(sock_buf.len()).unwrap_or(0);
     for entry in &fds {
@@ -425,15 +424,36 @@ pub fn list_listening_tcp_ports(pid: u32) -> Vec<u16> {
                 sock_size,
             )
         };
-        if usize::try_from(n).unwrap_or(0) >= sock_buf.len()
-            && let Some(port) = parse_listening_tcp_port(&sock_buf)
-        {
-            ports.push(port);
+        if usize::try_from(n).unwrap_or(0) >= sock_buf.len() {
+            visit(&sock_buf);
         }
     }
+}
+
+#[must_use]
+pub fn list_listening_tcp_ports(pid: u32) -> Vec<u16> {
+    let mut ports = Vec::new();
+    for_each_socket_fd(pid, |buf| {
+        if let Some(port) = parse_listening_tcp_port(buf) {
+            ports.push(port);
+        }
+    });
     ports.sort_unstable();
     ports.dedup();
     ports
+}
+
+#[must_use]
+pub fn list_listening_loopback_sockets(pid: u32) -> Vec<std::net::SocketAddr> {
+    let mut addrs = Vec::new();
+    for_each_socket_fd(pid, |buf| {
+        if let Some(addr) = parse_listening_loopback_socket(buf) {
+            addrs.push(addr);
+        }
+    });
+    addrs.sort_unstable();
+    addrs.dedup();
+    addrs
 }
 
 pub fn process_args_and_env(pid: u32) -> io::Result<(Vec<u8>, Vec<u8>)> {

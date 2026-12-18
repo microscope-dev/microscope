@@ -803,12 +803,15 @@ pub fn load_thread_locals<'data, R: object::ReadRef<'data>>(
         .collect()
 }
 
-/// Decodes a compiler-emitted x86-64 TLS accessor function (GD, LD, IE, LE,
-/// or a TLS descriptor call) into the `ThreadLocal` descriptor it reads.
+/// Decodes a compiler-emitted TLS accessor function into the [`ThreadLocal`]
+/// descriptor it reads (ELF x86-64 GD/LD/IE/LE/TLSDESC or Mach-O `AArch64` TLV).
 pub fn accessor_thread_local<'data, R: object::ReadRef<'data>>(
     object: &object::File<'data, R>,
     address: u64,
 ) -> Result<ThreadLocal, Arc<str>> {
+    if object.architecture() == object::Architecture::Aarch64 {
+        return aarch64_accessor_thread_local(object, address);
+    }
     let relocations: BTreeMap<u64, object::Relocation> =
         object.dynamic_relocations().into_iter().flatten().collect();
     match tls_access(object, &relocations, address)? {
@@ -818,6 +821,105 @@ pub fn accessor_thread_local<'data, R: object::ReadRef<'data>>(
             TlsAccess::Jump(_) => Err("the accessor jumps more than once".into()),
         },
     }
+}
+
+/// Decodes an `AArch64` Mach-O TLV accessor (`v8::Isolate::GetCurrent()`):
+/// ```text
+/// adrp x0, page
+/// add  x0, x0, #lo12     ; Mach-O TLV descriptor address
+/// ldr  x8, [x0]          ; load tlv_get_addr thunk
+/// blr  x8                ; call thunk -> x0 = &thread_local_var
+/// ldr  x0, [x0]          ; load value
+/// ```
+fn aarch64_accessor_thread_local<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
+    address: u64,
+) -> Result<ThreadLocal, Arc<str>> {
+    use crate::aarch64::Insn;
+
+    let bytes = object
+        .sections()
+        .find_map(|section| {
+            let start = section.address();
+            let end = start.checked_add(section.size())?;
+            if section.kind() != SectionKind::Text || !(start..end).contains(&address) {
+                return None;
+            }
+            let len = (end - address).min(64);
+            section.data_range(address, len).ok()?
+        })
+        .ok_or("the accessor's code is not in the image")?;
+
+    let (words, _) = bytes.as_chunks::<4>();
+    let mut adrp_pages = [None::<u64>; 32];
+    let mut x0_desc: Option<u64> = None;
+    let mut loaded_thunk_reg: Option<u8> = None;
+    let mut saw_blr = false;
+
+    for (idx, &raw) in words.iter().enumerate() {
+        let pc = address.wrapping_add((idx as u64).wrapping_mul(4));
+        let word = u32::from_le_bytes(raw);
+
+        // ADRP xd, page: 1_immlo(2)_10000_immhi(19)_rd(5)
+        if (word & 0x9f00_0000) == 0x9000_0000 {
+            let rd = usize::try_from(word & 0x1f).unwrap_or(31);
+            let immlo = u64::from((word >> 29) & 0x3);
+            let immhi = u64::from((word >> 5) & 0x7_ffff);
+            let imm21 = (immhi << 2) | immlo;
+            let signed = ((imm21 << 43).cast_signed()) >> 43;
+            let page = (pc & !0xfff).wrapping_add_signed(signed << 12);
+            if let Some(slot) = adrp_pages.get_mut(rd) {
+                *slot = Some(page);
+            }
+            continue;
+        }
+
+        // ADD xd, xn, #imm12 (no shift): 1_00_100010_0_imm12_rn_rd
+        if (word & 0xffc0_0000) == 0x9100_0000 {
+            let rd = (word & 0x1f) as u8;
+            let rn = usize::try_from((word >> 5) & 0x1f).unwrap_or(31);
+            let imm12 = u64::from((word >> 10) & 0xfff);
+            if rd == 0
+                && let Some(Some(page)) = adrp_pages.get(rn)
+            {
+                x0_desc = Some(page.wrapping_add(imm12));
+            }
+            continue;
+        }
+
+        // LDR xt, [xn, #uimm] (64-bit unsigned offset): 1111_1001_01_imm12_rn_rt
+        if (word & 0xffc0_0000) == 0xf940_0000 {
+            let rt = (word & 0x1f) as u8;
+            let rn = (word >> 5) & 0x1f;
+            let imm = u64::from((word >> 10) & 0xfff) * 8;
+            if !saw_blr && x0_desc.is_some() && rn == 0 && imm == 0 {
+                loaded_thunk_reg = Some(rt);
+            } else if saw_blr
+                && rt == 0
+                && rn == 0
+                && imm == 0
+                && let Some(desc) = x0_desc
+            {
+                return Ok(ThreadLocal::MachOTlv(ImageAddress::new(desc)));
+            }
+            continue;
+        }
+
+        // BLR xn: 1101_0110_0011_1111_0000_00_rn_00000
+        if (word & 0xffff_fc1f) == 0xd63f_0000 {
+            let rn = ((word >> 5) & 0x1f) as u8;
+            if loaded_thunk_reg == Some(rn) {
+                saw_blr = true;
+            }
+            continue;
+        }
+
+        if matches!(Insn::decode(word), Insn::Ret { .. }) {
+            break;
+        }
+    }
+
+    Err("the AArch64 TLS accessor's instructions are not a recognized Mach-O TLV call".into())
 }
 
 enum TlsAccess {

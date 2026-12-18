@@ -6,8 +6,8 @@ use super::objects::{Object, Problem, Reader};
 use super::positions::{self, Encoding};
 use super::scripts::Table;
 use crate::layout::{Constant, Field};
-use microscope_core::{CodeRole, RecordedFrame, RecordedPlace, SourceLanguage};
-use microscope_debuginfo::unwind::FRAME_POINTER;
+use microscope_core::{Architecture, CodeRole, RecordedFrame, RecordedPlace, SourceLanguage};
+use microscope_debuginfo::unwind::frame_pointer;
 use microscope_runtimes::runtime_model::{CodeFrame, DescribedFrame};
 
 pub(super) fn describe(
@@ -15,6 +15,7 @@ pub(super) fn describe(
     table: &mut Table,
     encoding: Encoding,
     statics: &Statics,
+    architecture: Architecture,
     frame: &CodeFrame<'_>,
 ) -> Option<DescribedFrame> {
     let running = if frame.after_call {
@@ -31,7 +32,7 @@ pub(super) fn describe(
     } else {
         return None;
     };
-    let fp = frame.registers.get(FRAME_POINTER)?;
+    let fp = frame.registers.get(frame_pointer(architecture))?;
     let marker = reader
         .word(fp.wrapping_add_signed(reader.constant(Constant::OffFpContextOrFrameType).ok()?))
         .ok()?;

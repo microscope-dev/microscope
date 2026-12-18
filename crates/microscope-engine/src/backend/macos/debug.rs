@@ -1089,17 +1089,22 @@ impl ProcessDiscovery for MacosDebugBackend {
     fn module_mappings(&self, _thread: ThreadId) -> Result<ProcessMappings> {
         self.with_state_mut(|st| {
             let key = read_dyld_header_key(&st.task)?;
-            if let (Some(k), Some((cached_k, cached_maps))) = (key, &st.dyld_mappings_cache)
+            let mut mappings = if let (Some(k), Some((cached_k, cached_maps))) =
+                (key, &st.dyld_mappings_cache)
                 && *cached_k == k
             {
-                return Ok(cached_maps.clone());
-            }
-            let snap = read_dyld_snapshot(&st.task, false)?;
-            st.shared_cache_slide = snap.shared_cache_slide;
-            let mappings = debug_modules::dyld_to_process_mappings(&snap);
-            if let Some(k) = key {
-                st.dyld_mappings_cache = Some((k, mappings.clone()));
-            }
+                cached_maps.clone()
+            } else {
+                let snap = read_dyld_snapshot(&st.task, false)?;
+                st.shared_cache_slide = snap.shared_cache_slide;
+                let m = debug_modules::dyld_to_process_mappings(&snap);
+                if let Some(k) = key {
+                    st.dyld_mappings_cache = Some((k, m.clone()));
+                }
+                m
+            };
+            mappings.anonymous_code =
+                debug_modules::anonymous_code_mappings(&st.task, &mappings.files);
             Ok(mappings)
         })
     }
@@ -1142,9 +1147,14 @@ impl RuntimeEnvOps for MacosDebugBackend {
         executable: &Path,
         environment: &mut Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>,
         follows: bool,
-        tracer: u32,
+        _tracer: u32,
     ) -> std::result::Result<Option<crate::control::node_launch::NodeLaunch>, Arc<str>> {
-        crate::control::node_launch::NodeLaunch::prepare(executable, environment, follows, tracer)
+        crate::control::node_launch::NodeLaunch::prepare(
+            executable,
+            environment,
+            follows,
+            std::process::id(),
+        )
     }
 
     fn loopback_listeners(

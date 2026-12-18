@@ -11,9 +11,10 @@ use iced_x86::{Decoder, DecoderOptions, FlowControl, Mnemonic};
 
 use super::x86_64::frames::{Below, CallerFramePointer, CodeFrame, frame_caller, frame_cfa};
 use super::{DebugInfo, UnwindInfo};
-use crate::unwind::{MemoryReader, RegisterFile, UnwindStep};
+use crate::unwind::{MemoryReader, RegisterFile, UnwindStep, aarch64, strip_code_address};
 use microscope_core::{
-    AddressRange, ImageAddress, ModuleImageId, UnwindTermination, VirtualAddress,
+    AddressRange, Architecture, ImageAddress, ModuleImageId, TargetDescription, UnwindTermination,
+    VirtualAddress,
 };
 
 const BEFORE: u64 = 8;
@@ -25,17 +26,27 @@ pub fn load(
     id: ModuleImageId,
     range: AddressRange<ImageAddress>,
 ) -> Result<DebugInfo, crate::model::SealError> {
-    load_named(path, id, range, Vec::new())
+    load_for(path, id, range, TargetDescription::X86_64)
 }
 
-pub(super) fn load_named(
+pub fn load_for(
+    path: &Path,
+    id: ModuleImageId,
+    range: AddressRange<ImageAddress>,
+    target: TargetDescription,
+) -> Result<DebugInfo, crate::model::SealError> {
+    load_named_for(path, id, range, Vec::new(), target)
+}
+
+pub(super) fn load_named_for(
     path: &Path,
     id: ModuleImageId,
     range: AddressRange<ImageAddress>,
     symbols: Vec<microscope_core::SymbolInfo>,
+    target: TargetDescription,
 ) -> Result<DebugInfo, crate::model::SealError> {
     let tables = crate::model::seal(
-        microscope_core::TargetDescription::X86_64,
+        target,
         range,
         crate::model::ModuleMetadata {
             symbols,
@@ -49,20 +60,34 @@ pub(super) fn load_named(
     };
     let image = Arc::new(crate::ModuleImage::bind(&binding, Arc::new(tables))?);
     Ok(DebugInfo {
-        unwind: Arc::new(RuntimeCodeUnwind),
+        unwind: Arc::new(RuntimeCodeUnwind { target }),
         variables: super::dwarf::no_variables(&image),
         image,
     })
 }
 
-struct RuntimeCodeUnwind;
+struct RuntimeCodeUnwind {
+    target: TargetDescription,
+}
 
 pub fn cfa_at(
     address: VirtualAddress,
     registers: &RegisterFile,
     memory: &mut dyn MemoryReader,
 ) -> Result<VirtualAddress, UnwindTermination> {
-    frame_cfa(frame(address, memory), registers)
+    cfa_at_for(TargetDescription::X86_64, address, registers, memory)
+}
+
+pub fn cfa_at_for(
+    target: TargetDescription,
+    address: VirtualAddress,
+    registers: &RegisterFile,
+    memory: &mut dyn MemoryReader,
+) -> Result<VirtualAddress, UnwindTermination> {
+    match target.architecture {
+        Architecture::X86_64 => frame_cfa(frame(address, memory), registers),
+        Architecture::Aarch64 => aarch64_cfa(registers),
+    }
 }
 
 pub fn caller_at(
@@ -70,7 +95,138 @@ pub fn caller_at(
     registers: &RegisterFile,
     memory: &mut dyn MemoryReader,
 ) -> Result<UnwindStep, UnwindTermination> {
-    frame_caller(frame(address, memory), registers, memory)
+    caller_at_for(TargetDescription::X86_64, address, registers, memory)
+}
+
+pub fn caller_at_for(
+    target: TargetDescription,
+    address: VirtualAddress,
+    registers: &RegisterFile,
+    memory: &mut dyn MemoryReader,
+) -> Result<UnwindStep, UnwindTermination> {
+    match target.architecture {
+        Architecture::X86_64 => frame_caller(frame(address, memory), registers, memory),
+        Architecture::Aarch64 => aarch64_caller(target, registers, memory),
+    }
+}
+
+fn aarch64_cfa(registers: &RegisterFile) -> Result<VirtualAddress, UnwindTermination> {
+    let fp = registers
+        .get(aarch64::FP)
+        .ok_or_else(|| UnwindTermination::RegisterUnavailable {
+            register: "fp".into(),
+        })?;
+    fp.checked_add(16)
+        .map(VirtualAddress::new)
+        .ok_or_else(|| UnwindTermination::InvalidCaller {
+            description: "aarch64 runtime code CFA overflow".into(),
+        })
+}
+
+fn aarch64_caller(
+    target: TargetDescription,
+    registers: &RegisterFile,
+    memory: &mut dyn MemoryReader,
+) -> Result<UnwindStep, UnwindTermination> {
+    let fp = registers
+        .get(aarch64::FP)
+        .ok_or_else(|| UnwindTermination::RegisterUnavailable {
+            register: "fp".into(),
+        })?;
+    if fp == 0 {
+        return Err(UnwindTermination::Complete);
+    }
+    let cfa = fp
+        .checked_add(16)
+        .ok_or_else(|| UnwindTermination::InvalidCaller {
+            description: "aarch64 runtime code CFA overflow".into(),
+        })?;
+    let fp_addr = VirtualAddress::new(fp);
+    let caller_fp = memory
+        .read_u64(fp_addr)
+        .ok_or(UnwindTermination::MemoryReadFailed { address: fp_addr })?;
+    let lr_addr = VirtualAddress::new(fp.wrapping_add(8));
+    let raw_lr = memory
+        .read_u64(lr_addr)
+        .ok_or(UnwindTermination::MemoryReadFailed { address: lr_addr })?;
+    let caller_pc = strip_code_address(target, raw_lr);
+    if caller_pc == 0 {
+        return Err(UnwindTermination::Complete);
+    }
+    if caller_fp != 0 && caller_fp <= fp {
+        return Err(UnwindTermination::InvalidCaller {
+            description: "aarch64 runtime code frame pointer did not advance".into(),
+        });
+    }
+    let mut caller = registers.clone();
+    for &reg in &aarch64::CALL_CLOBBERED_REGISTERS {
+        caller.remove(reg);
+    }
+    caller.remove(aarch64::LR);
+    caller.set(aarch64::FP, caller_fp);
+    caller.set(aarch64::SP, cfa);
+    caller.set(aarch64::PC, caller_pc);
+    Ok(UnwindStep {
+        registers: caller,
+        cfa: VirtualAddress::new(cfa),
+        signal_frame: false,
+    })
+}
+
+fn is_darwin_leaf_frame(
+    target: TargetDescription,
+    registers: &RegisterFile,
+    memory: &mut dyn MemoryReader,
+) -> Option<(u64, u64)> {
+    let raw_lr = registers.get(aarch64::LR)?;
+    let caller_pc = strip_code_address(target, raw_lr);
+    if caller_pc == 0 {
+        return None;
+    }
+    let sp = registers.get(aarch64::SP)?;
+    // If `[fp + 8]` holds the same return address as `lr`, this function already
+    // pushed its own `(x29, x30)` frame record and should unwind via `fp`.
+    if let Some(fp) = registers.get(aarch64::FP)
+        && fp != 0
+        && memory.read_u64(VirtualAddress::new(fp.wrapping_add(8))) == Some(raw_lr)
+    {
+        return None;
+    }
+    Some((sp, caller_pc))
+}
+
+pub(in crate::debug_info) fn aarch64_darwin_leaf_or_frame_cfa(
+    target: TargetDescription,
+    registers: &RegisterFile,
+    memory: &mut dyn MemoryReader,
+) -> Result<VirtualAddress, UnwindTermination> {
+    if let Some((sp, _)) = is_darwin_leaf_frame(target, registers, memory) {
+        return Ok(VirtualAddress::new(sp));
+    }
+    aarch64_cfa(registers)
+}
+
+pub(in crate::debug_info) fn aarch64_darwin_leaf_or_frame_caller(
+    target: TargetDescription,
+    registers: &RegisterFile,
+    clobbered: &[crate::unwind::DwarfRegister],
+    memory: &mut dyn MemoryReader,
+) -> Result<UnwindStep, UnwindTermination> {
+    if let Some((sp, caller_pc)) = is_darwin_leaf_frame(target, registers, memory) {
+        let mut caller = registers.clone();
+        for &reg in clobbered {
+            caller.remove(reg);
+        }
+        caller.remove(aarch64::LR);
+        caller.set(aarch64::SP, sp);
+        caller.set(aarch64::PC, caller_pc);
+        return Ok(UnwindStep {
+            registers: caller,
+            cfa: VirtualAddress::new(sp),
+            signal_frame: false,
+        });
+    }
+    aarch64_caller(target, registers, memory)
 }
 
 fn frame(address: VirtualAddress, memory: &mut dyn MemoryReader) -> CodeFrame {
@@ -166,7 +322,12 @@ impl UnwindInfo for RuntimeCodeUnwind {
         registers: &RegisterFile,
         memory: &mut dyn MemoryReader,
     ) -> Result<VirtualAddress, UnwindTermination> {
-        cfa_at(VirtualAddress::new(address.get()), registers, memory)
+        cfa_at_for(
+            self.target,
+            VirtualAddress::new(address.get()),
+            registers,
+            memory,
+        )
     }
 
     fn unwind(
@@ -175,7 +336,12 @@ impl UnwindInfo for RuntimeCodeUnwind {
         registers: &RegisterFile,
         memory: &mut dyn MemoryReader,
     ) -> Result<UnwindStep, UnwindTermination> {
-        caller_at(VirtualAddress::new(address.get()), registers, memory)
+        caller_at_for(
+            self.target,
+            VirtualAddress::new(address.get()),
+            registers,
+            memory,
+        )
     }
 }
 
@@ -218,5 +384,58 @@ mod tests {
         assert_eq!(frame(&code, 4), None);
         let code = [0xe8, 0x00, 0x00, 0x00, 0x55, 0x48, 0x89, 0xe5];
         assert_eq!(frame(&code, 4), None);
+    }
+
+    #[test]
+    fn aarch64_runtime_code_and_darwin_leaf_fallback_unwind_cleanly() {
+        struct MapMem(std::collections::BTreeMap<u64, u64>);
+        impl MemoryReader for MapMem {
+            fn read_u64(&mut self, address: VirtualAddress) -> Option<u64> {
+                self.0.get(&address.get()).copied()
+            }
+        }
+
+        let target = TargetDescription::AARCH64_MACOS;
+        let mut mem = MapMem(std::collections::BTreeMap::from([
+            (0x2000, 0x2040),
+            (0x2008, 0x8000_0001_0000_5554), // PAC-signed return address
+        ]));
+
+        // Frame-pointer chain (e.g. V8 JIT frame on arm64)
+        let regs = RegisterFile::new([(aarch64::FP, 0x2000), (aarch64::SP, 0x1ff0)]);
+        assert_eq!(
+            cfa_at_for(target, VirtualAddress::new(0x3000), &regs, &mut mem),
+            Ok(VirtualAddress::new(0x2010))
+        );
+        let step = caller_at_for(target, VirtualAddress::new(0x3000), &regs, &mut mem)
+            .expect("aarch64 FP unwind");
+        assert_eq!(step.cfa, VirtualAddress::new(0x2010));
+        assert_eq!(step.registers.get(aarch64::FP), Some(0x2040));
+        assert_eq!(step.registers.get(aarch64::SP), Some(0x2010));
+        assert_eq!(step.registers.get(aarch64::PC), Some(0x1_0000_5554));
+        assert_eq!(step.registers.get(aarch64::LR), None);
+
+        // Leaf syscall stub (LR != [fp + 8]) unwinds via LR with SP as CFA.
+        let leaf_regs = RegisterFile::new([
+            (aarch64::FP, 0x2000),
+            (aarch64::SP, 0x1fe0),
+            (aarch64::LR, 0x1_0000_9998),
+        ]);
+        assert_eq!(
+            aarch64_darwin_leaf_or_frame_cfa(target, &leaf_regs, &mut mem),
+            Ok(VirtualAddress::new(0x1fe0))
+        );
+        let leaf = aarch64_darwin_leaf_or_frame_caller(
+            target,
+            &leaf_regs,
+            &aarch64::CALL_CLOBBERED_REGISTERS,
+            &mut mem,
+        )
+        .expect("darwin leaf unwind");
+        assert_eq!(leaf.cfa, VirtualAddress::new(0x1fe0));
+        assert_eq!(leaf.registers.get(aarch64::FP), Some(0x2000));
+        assert_eq!(leaf.registers.get(aarch64::SP), Some(0x1fe0));
+        assert_eq!(leaf.registers.get(aarch64::PC), Some(0x1_0000_9998));
+        assert_eq!(leaf.registers.get(aarch64::LR), None);
     }
 }

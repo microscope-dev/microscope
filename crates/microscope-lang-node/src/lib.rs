@@ -138,7 +138,12 @@ pub fn v8_early_runtime(path: &Path) -> Option<V8EarlyRuntime> {
     let file = microscope_debuginfo::debug_info::elf_file::SymbolReader::new(
         std::fs::File::open(path).ok()?,
     );
-    extract::early_runtime(&object::File::parse(&file).ok()?)
+    if let Ok(object) = object::File::parse(&file) {
+        return extract::early_runtime(&object);
+    }
+    let raw = std::fs::read(path).ok()?;
+    let slice = microscope_debuginfo::debug_info::macho::extract_macho_slice(&raw).ok()?;
+    extract::early_runtime(&object::File::parse(slice).ok()?)
 }
 
 /// Detects a V8/Node.js runtime model on `image`, if present.

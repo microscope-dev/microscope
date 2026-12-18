@@ -10,9 +10,11 @@ use super::objects::{Problem, Reader};
 use super::positions::Encoding;
 use super::scripts::Table;
 use crate::layout::Constant;
-use microscope_core::{AddressRange, CodeRole, ImageAddress, SourceLanguage, VirtualAddress};
+use microscope_core::{
+    AddressRange, Architecture, CodeRole, ImageAddress, SourceLanguage, VirtualAddress,
+};
 use microscope_debuginfo::ThreadLocal;
-use microscope_debuginfo::unwind::{FRAME_POINTER, RegisterFile};
+use microscope_debuginfo::unwind::{RegisterFile, frame_pointer};
 use microscope_runtimes::runtime_model::{
     CodeAt, CodeFrame, InterpretedFrame, LiveFrames, LiveThread, RuntimeStop,
 };
@@ -45,6 +47,7 @@ pub(super) struct Context<'a> {
     pub table: &'a mut Table,
     pub encoding: Encoding,
     pub statics: &'a Statics,
+    pub architecture: Architecture,
 
     pub isolate: ThreadLocal,
 
@@ -463,7 +466,7 @@ impl Walk<'_, '_> {
             self.sp,
             self.js_entry_sp
         );
-        let registers = RegisterFile::new([(FRAME_POINTER, fp)]);
+        let registers = RegisterFile::new([(frame_pointer(context.architecture), fp)]);
         let frame = CodeFrame {
             thread: thread.thread,
             instruction: VirtualAddress::new(pc),
@@ -478,6 +481,7 @@ impl Walk<'_, '_> {
             context.table,
             context.encoding,
             context.statics,
+            context.architecture,
             &frame,
         )
         .ok_or_else(|| Problem::from("a frame its isolate names runs nothing V8 describes"))?;
@@ -683,6 +687,7 @@ mod tests {
         let mut context = Context {
             table: &mut table,
             encoding: Encoding::of(VERSION),
+            architecture: microscope_core::Architecture::X86_64,
             statics: &statics,
             isolate: ThreadLocal::Offset(SLOT),
             entry_stack: ENTRY_STACK,

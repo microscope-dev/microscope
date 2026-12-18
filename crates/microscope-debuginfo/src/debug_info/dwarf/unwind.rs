@@ -818,14 +818,25 @@ impl UnwindInfo for DwarfUnwindInfo {
             }
         }
 
-        self.go()
-            .and_then(|go| go.cfa(address, registers))
-            .unwrap_or(result)
+        if let Some(go_cfa) = self.go().and_then(|go| go.cfa(address, registers)) {
+            return go_cfa;
+        }
+        if target.architecture == Architecture::Aarch64 && target.os == TargetOs::Macos {
+            return crate::debug_info::runtime_code::aarch64_darwin_leaf_or_frame_cfa(
+                target, registers, memory,
+            );
+        }
+
+        result
     }
 
     /// Unwinds one frame using Mach-O `__unwind_info` (on `AArch64` macOS),
     /// `.eh_frame`, `.debug_frame`, stub push rules, statically proved `x86_64`
-    /// frames, and Go `.gopclntab`.
+    /// frames, Go `.gopclntab`, and Darwin leaf/FP fallback.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "ordered fallback chain across compact-unwind, DWARF, x86 stubs, Go, and Darwin leaf/FP"
+    )]
     fn unwind(
         &self,
         address: ImageAddress,
@@ -920,21 +931,31 @@ impl UnwindInfo for DwarfUnwindInfo {
             result => result,
         };
 
-        let Some(go) = self.go() else {
-            return result;
+        let result = if let Some(go) = self.go() {
+            let result = match result {
+                Err(UnwindTermination::NoUnwindInfo { .. }) => go
+                    .unwind(address, registers, clobbered, memory)
+                    .unwrap_or(result),
+                result => result,
+            };
+            result.map(|mut step| {
+                go.recover_frame_pointer(address, registers, &mut step, memory);
+                step
+            })
+        } else {
+            result
         };
 
-        let result = match result {
-            Err(UnwindTermination::NoUnwindInfo { .. }) => go
-                .unwind(address, registers, clobbered, memory)
-                .unwrap_or(result),
-            result => result,
-        };
-
-        result.map(|mut step| {
-            go.recover_frame_pointer(address, registers, &mut step, memory);
-            step
-        })
+        match result {
+            Err(UnwindTermination::NoUnwindInfo { .. })
+                if target.architecture == Architecture::Aarch64 && target.os == TargetOs::Macos =>
+            {
+                crate::debug_info::runtime_code::aarch64_darwin_leaf_or_frame_caller(
+                    target, registers, clobbered, memory,
+                )
+            }
+            other => other,
+        }
     }
 
     fn frame_pointer_rule(&self, address: ImageAddress) -> FramePointerRule {

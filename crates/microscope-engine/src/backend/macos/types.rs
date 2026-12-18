@@ -196,6 +196,32 @@ pub fn parse_listening_tcp_port(sock_buf: &[u8; 792]) -> Option<u16> {
     (port > 0).then_some(port)
 }
 
+pub fn parse_listening_loopback_socket(sock_buf: &[u8; 792]) -> Option<std::net::SocketAddr> {
+    const INI_IPV4: u8 = 1;
+    const INI_IPV6: u8 = 2;
+    let port = parse_listening_tcp_port(sock_buf)?;
+    let vflag = *sock_buf.get(288)?;
+    if (vflag & INI_IPV4) != 0 {
+        let octets: [u8; 4] = sock_buf.get(324..328)?.try_into().ok()?;
+        let addr = std::net::Ipv4Addr::from(octets);
+        if addr.is_loopback() {
+            return Some(std::net::SocketAddr::V4(std::net::SocketAddrV4::new(
+                addr, port,
+            )));
+        }
+    }
+    if (vflag & INI_IPV6) != 0 {
+        let octets: [u8; 16] = sock_buf.get(312..328)?.try_into().ok()?;
+        let addr = std::net::Ipv6Addr::from(octets);
+        if addr.is_loopback() {
+            return Some(std::net::SocketAddr::V6(std::net::SocketAddrV6::new(
+                addr, port, 0, 0,
+            )));
+        }
+    }
+    None
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub(super) struct ProcBsdInfo {

@@ -303,6 +303,7 @@ fn quoted(path: &Path) -> OsString {
 
 fn launches_node(executable: &Path) -> bool {
     use object::read::elf::{Dyn as _, SectionHeader as _};
+    use object::{Object as _, ObjectSymbol as _};
 
     let Ok(file) = crate::backend::open_nonblock_read(executable) else {
         return false;
@@ -311,27 +312,57 @@ fn launches_node(executable: &Path) -> bool {
         return false;
     }
     let data = object::ReadCache::new(file);
-    let Ok(elf) = object::read::elf::ElfFile64::<object::Endianness, _>::parse(&data) else {
+    if let Ok(elf) = object::read::elf::ElfFile64::<object::Endianness, _>::parse(&data) {
+        let endian = elf.endian();
+        let sections = elf.elf_section_table();
+        let library = sections.iter().any(|section| {
+            let Ok(Some((entries, link))) = section.dynamic(endian, &data) else {
+                return false;
+            };
+            let Ok(strings) = sections.strings(endian, &data, link) else {
+                return false;
+            };
+            entries.iter().any(|entry| {
+                entry.d_tag(endian) == object::elf::DT_NEEDED
+                    && entry
+                        .string(endian, strings)
+                        .is_ok_and(|name| name.starts_with(b"libnode.so"))
+            })
+        });
+
+        return library || dynamic_symbol(&elf, &data, b"napi_module_register").is_some();
+    }
+
+    // Mach-O (thin or universal fat): check linked `libnode*.dylib` or
+    // exported/defined `napi_module_register` (`_napi_module_register`).
+    let Ok(bytes) = std::fs::read(executable) else {
         return false;
     };
-    let endian = elf.endian();
-    let sections = elf.elf_section_table();
-    let library = sections.iter().any(|section| {
-        let Ok(Some((entries, link))) = section.dynamic(endian, &data) else {
-            return false;
-        };
-        let Ok(strings) = sections.strings(endian, &data, link) else {
-            return false;
-        };
-        entries.iter().any(|entry| {
-            entry.d_tag(endian) == object::elf::DT_NEEDED
-                && entry
-                    .string(endian, strings)
-                    .is_ok_and(|name| name.starts_with(b"libnode.so"))
+    let Ok(slice) = crate::debug_info::macho::extract_macho_slice(&bytes) else {
+        return false;
+    };
+    let Ok(obj) = object::File::parse(slice) else {
+        return false;
+    };
+    if let Ok(imports) = obj.imports()
+        && imports
+            .iter()
+            .any(|imp| std::str::from_utf8(imp.library()).is_ok_and(|lib| lib.contains("libnode.")))
+    {
+        return true;
+    }
+    if obj.exports().is_ok_and(|exports| {
+        exports.iter().any(|exp| {
+            let name = exp.name();
+            name == b"napi_module_register" || name == b"_napi_module_register"
         })
-    });
-
-    library || dynamic_symbol(&elf, &data, b"napi_module_register").is_some()
+    }) {
+        return true;
+    }
+    obj.symbols().any(|sym| {
+        sym.name()
+            .is_ok_and(|n| n == "napi_module_register" || n == "_napi_module_register")
+    })
 }
 
 pub(super) fn dynamic_symbol<'data, R: object::ReadRef<'data>>(

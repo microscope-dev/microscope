@@ -634,6 +634,7 @@ pub(super) fn note_inspector_hook<P: LiveTraceOps>(
     let mut registers = ctrl.ptrace.registers(pid)?;
     let pending = registers.pending_return(|address| ctrl.ptrace.read_word(pid, address))?;
     let caller = pending.returns_to;
+    let delegate = VirtualAddress::new(registers.indirect_result_first_arg());
     let target = crate::inspect::runtimes::with_runtime_stop(
         &ctrl.target_view(),
         &ctrl.process_view(inferior),
@@ -646,20 +647,21 @@ pub(super) fn note_inspector_hook<P: LiveTraceOps>(
                 .ok_or_else(|| {
                     Arc::<str>::from("the runtime cannot prove its inspector target caller")
                 })?
-                .inspector_target(stop, caller, VirtualAddress::new(registers.arguments()[1]))
+                .inspector_target(stop, caller, delegate)
         },
     )
     .map_err(Error::RuntimeAgent)?;
     let Some(target) = target else {
         return Ok(());
     };
+    let result_ptr = registers.indirect_result_pointer();
     for offset in [0, 8, 16] {
-        let address = registers.arguments()[0]
+        let address = result_ptr
             .checked_add(offset)
             .ok_or_else(|| Error::RuntimeAgent("the inspector result address overflows".into()))?;
         ctrl.ptrace.write_word(pid, address, 0)?;
     }
-    registers.return_now(pending, registers.arguments()[0]);
+    registers.return_now(pending, result_ptr);
     ctrl.ptrace.set_registers(pid, registers)?;
     let inferior = ctrl.session.inferior_mut().ok_or(Error::NotRunning)?;
     inferior.trap_event(pid, TrapEvent::Moved(caller))?;

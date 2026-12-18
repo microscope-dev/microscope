@@ -168,6 +168,7 @@ pub struct RawV8Layout {
 const V8_ISOLATE_UNPLACED: u32 = 0;
 pub(crate) const V8_ISOLATE_OFFSET: u32 = 1;
 pub(crate) const V8_ISOLATE_SLOT: u32 = 2;
+pub(crate) const V8_ISOLATE_MACHO_TLV: u32 = 3;
 
 impl RawV8Layout {
     pub const fn place_isolate(
@@ -184,9 +185,13 @@ impl RawV8Layout {
                 self.isolate_place = V8_ISOLATE_SLOT;
                 self.isolate_slot = bias.wrapping_load(slot).get();
             }
-            crate::ThreadLocal::Dynamic(_) | crate::ThreadLocal::MachOTlv(_) => {
+            crate::ThreadLocal::MachOTlv(descriptor) => {
+                self.isolate_place = V8_ISOLATE_MACHO_TLV;
+                self.isolate_slot = bias.wrapping_load(descriptor).get();
+            }
+            crate::ThreadLocal::Dynamic(_) => {
                 return Err(
-                    "the module keeps the current isolate in a dynamic/Mach-O TLS block, \
+                    "the module keeps the current isolate in a dynamic TLS block, \
                             which the BPF walker does not read",
                 );
             }

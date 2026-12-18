@@ -51,8 +51,8 @@ use crate::group::following as group_following;
 use crate::{Error, ModuleImage, NameMatch, NamedProcess, ProcessId, Result};
 
 pub use sys::{
-    ProcessSummary, ProcessTaskStats, hostname, list_listening_tcp_ports, os_product_version,
-    process_task_stats,
+    ProcessSummary, ProcessTaskStats, hostname, list_listening_loopback_sockets,
+    list_listening_tcp_ports, os_product_version, process_task_stats,
 };
 
 #[must_use]

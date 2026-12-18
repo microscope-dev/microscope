@@ -759,7 +759,9 @@ fn bind_v8_layout(
         Err(why) => Err(why.to_string()),
     };
     let placed: Result<(), Arc<str>> = match isolate {
-        Some(Ok(crate::ThreadLocal::Slot(_))) if bias.is_none() => {
+        Some(Ok(crate::ThreadLocal::Slot(_) | crate::ThreadLocal::MachOTlv(_)))
+            if bias.is_none() =>
+        {
             Err("its slot of the current isolate is not yet mapped".into())
         }
         Some(Ok(place)) => layout.as_mut().map_or(Ok(()), |layout| {

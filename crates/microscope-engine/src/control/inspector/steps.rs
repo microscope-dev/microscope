@@ -1,4 +1,3 @@
-use crate::arch::x86_64::stack_after_return;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -359,22 +358,19 @@ pub(super) fn note_step_gate<P: LiveTraceOps>(
             if !matches {
                 return Ok(true);
             }
+            let pending =
+                registers.pending_return(|address| ctrl.ptrace.read_word(pid, address))?;
             GatePhase::Receiving {
                 pid,
-                stack: registers.stack_pointer(),
-                returns_to: registers
-                    .pending_return(|address| ctrl.ptrace.read_word(pid, address))?
-                    .returns_to,
+                stack: pending.stack,
+                returns_to: pending.returns_to,
             }
         }
         GatePhase::Receiving {
             pid: owner,
             stack,
             returns_to,
-        } if pid == *owner
-            && address == *returns_to
-            && registers.stack_pointer() == stack_after_return(*stack) =>
-        {
+        } if pid == *owner && address == *returns_to && registers.stack_pointer() == *stack => {
             record!("the inspector's I/O thread handed the step's pause on");
             GatePhase::Passed
         }

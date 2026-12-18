@@ -52,9 +52,13 @@ impl<'data, R: object::ReadRef<'data>> RuntimeProbe for object::File<'data, R> {
     }
 
     fn has_symbol(&self, name: &str, definition_only: bool) -> bool {
-        self.symbols()
-            .chain(self.dynamic_symbols())
-            .any(|symbol| symbol.name() == Ok(name) && (!definition_only || symbol.is_definition()))
+        let is_macho = self.format() == object::BinaryFormat::MachO;
+        self.symbols().chain(self.dynamic_symbols()).any(|symbol| {
+            symbol
+                .name()
+                .is_ok_and(|raw| raw == name || (is_macho && raw.strip_prefix('_') == Some(name)))
+                && (!definition_only || symbol.is_definition())
+        })
     }
 }
 

@@ -1224,8 +1224,9 @@ pub fn loopback_listeners(pid: ProcessId) -> std::result::Result<Vec<SocketAddr>
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = pid;
-        Err("socket enumeration on macOS is not yet enabled (lands in Phase 9)".into())
+        let raw = u32::try_from(pid.get())
+            .map_err(|_| Arc::<str>::from("cannot read the process's sockets: invalid pid"))?;
+        Ok(macos::list_listening_loopback_sockets(raw))
     }
 }
 

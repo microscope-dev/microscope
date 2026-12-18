@@ -147,6 +147,9 @@ pub(super) fn dispatch_table(
     object: &object::File<'_>,
     version: V8Version,
 ) -> Result<Option<DispatchTable>, Arc<str>> {
+    if object.architecture() == object::Architecture::Aarch64 {
+        return super::arm64::dispatch_table(object, version);
+    }
     if (version.major, version.minor) < super::LEAPTIERING {
         return Ok(None);
     }
@@ -734,6 +737,9 @@ fn blob_accessor(object: &object::File<'_>, address: u64) -> Result<(u64, bool),
 /// `code` and `code_size`, and the remaining 64-bit/32-bit pair gives `data`
 /// and `data_size`.
 pub(super) fn embedded_blob(object: &object::File<'_>) -> Result<EmbeddedBlob, Arc<str>> {
+    if object.architecture() == object::Architecture::Aarch64 {
+        return super::arm64::embedded_blob(object);
+    }
     let what = "v8::Isolate::GetEmbeddedCodeRange";
     let address = function(object, GET_EMBEDDED_CODE_RANGE, false)
         .ok_or_else(|| -> Arc<str> { format!("the module names no {what}").into() })?;
@@ -806,10 +812,17 @@ const NODE_VERSION: &str = "_ZZ21napi_get_node_versionE7version";
 pub(super) fn node_release(object: &object::File<'_>) -> Result<NodeRelease, Arc<str>> {
     let named = object
         .symbols()
-        .find(|symbol| symbol.is_definition() && symbol.name() == Ok(NODE_VERSION))
+        .find(|symbol| {
+            symbol.is_definition()
+                && symbol
+                    .name()
+                    .is_ok_and(|raw| super::symbols::sym_name(object, raw) == NODE_VERSION)
+        })
         .map(|symbol| symbol.address());
     let address = if let Some(address) = named {
         address
+    } else if object.architecture() == object::Architecture::Aarch64 {
+        super::arm64::node_version_address(object)?
     } else {
         let function = function(object, GET_NODE_VERSION, false).ok_or_else(|| -> Arc<str> {
             format!("the module names no {GET_NODE_VERSION}").into()
@@ -903,6 +916,9 @@ fn decode_node_version(instructions: &[Instruction], what: &str) -> Result<u64, 
 /// Recovers the `entry_stack` offset in `v8::Isolate` from `v8::Isolate::IsInUse`,
 /// which tests that field for non-null directly off `RDI`.
 pub(super) fn entry_stack(object: &object::File<'_>) -> Result<u64, Arc<str>> {
+    if object.architecture() == object::Architecture::Aarch64 {
+        return super::arm64::entry_stack(object);
+    }
     let function = function(object, IS_IN_USE, false)
         .ok_or_else(|| -> Arc<str> { format!("the module names no {IS_IN_USE}").into() })?;
     decode_entry_stack(&instructions(object, function)?, IS_IN_USE)

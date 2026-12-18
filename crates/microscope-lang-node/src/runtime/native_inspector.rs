@@ -20,6 +20,7 @@ pub(super) fn target(
     stop: &dyn RuntimeStop,
     caller: microscope_core::VirtualAddress,
     delegate: microscope_core::VirtualAddress,
+    is_libcxx: bool,
 ) -> Result<Option<Arc<str>>, Arc<str>> {
     let caller = stop.load_bias().wrapping_unload(caller);
     if caller == layout.targets.upgrade {
@@ -28,7 +29,12 @@ pub(super) fn target(
     if !layout.targets.hidden.contains(&caller) {
         return Err("Node's inspector target caller is not a proven listing or upgrade".into());
     }
-    let id = string(stop, checked(delegate.get(), layout.targets.source)?, 36)?;
+    let id = string(
+        stop,
+        checked(delegate.get(), layout.targets.source)?,
+        36,
+        is_libcxx,
+    )?;
     if id.len() != 36
         || !id.bytes().enumerate().all(|(at, byte)| {
             if matches!(at, 8 | 13 | 18 | 23) {
@@ -68,7 +74,8 @@ pub(super) fn startup_pending(
     }
     match u32::from_le_bytes(bytes) {
         0 => Ok(false),
-        1 => Ok(true),
+        // libuv <= 1.50 uses 1; libuv >= 1.51 atomic bitfield uses bit 0 (pending) | bit 1 (busy) = 1 or 3.
+        1 | 3 => Ok(true),
         _ => Err("Node's startup async pending flag is invalid".into()),
     }
 }
@@ -76,13 +83,16 @@ pub(super) fn startup_pending(
 pub(super) fn endpoint(
     layout: &NodeInspector,
     stop: &dyn RuntimeStop,
+    is_libcxx: bool,
 ) -> Result<Option<(SocketAddr, Arc<str>)>, Arc<str>> {
-    server(layout, stop).map(|server| server.map(|server| (server.address, server.target)))
+    server(layout, stop, is_libcxx)
+        .map(|server| server.map(|server| (server.address, server.target)))
 }
 
 pub(super) fn server(
     layout: &NodeInspector,
     stop: &dyn RuntimeStop,
+    is_libcxx: bool,
 ) -> Result<Option<Server>, Arc<str>> {
     let registry = stop.load_bias().wrapping_load(layout.registry).get();
     let agents = if layout.vector {
@@ -107,7 +117,7 @@ pub(super) fn server(
             continue;
         }
         let host_port = word(stop, checked(io, layout.host_port)?)?;
-        let host = string(stop, checked(host_port, layout.host)?, 64)?;
+        let host = string(stop, checked(host_port, layout.host)?, 64, is_libcxx)?;
         let ip: IpAddr = host
             .parse()
             .map_err(|_| "Node's inspector host is not a numeric IP address")?;
@@ -125,7 +135,7 @@ pub(super) fn server(
         if port == 0 {
             return Err("Node's inspector has not published its listening port".into());
         }
-        let id = string(stop, checked(io, layout.id)?, 36)?;
+        let id = string(stop, checked(io, layout.id)?, 36, is_libcxx)?;
         if id.len() != 36
             || !id.bytes().enumerate().all(|(at, byte)| {
                 if matches!(at, 8 | 13 | 18 | 23) {
@@ -190,7 +200,30 @@ pub(super) fn received_matches(
     stop: &dyn RuntimeStop,
     message: microscope_core::VirtualAddress,
     expected: &[u8],
+    is_libcxx: bool,
 ) -> Result<bool, Arc<str>> {
+    if is_libcxx {
+        let mut raw = [0_u8; 24];
+        if !stop.read(message, &mut raw) {
+            return Err("the message Node's inspector received is unreadable".into());
+        }
+        let is_long = (raw[23] & 0x80) != 0;
+        if !is_long {
+            let len = usize::from(raw[23] & 0x7f);
+            return Ok(len == expected.len() && raw.get(..len) == Some(expected));
+        }
+        let length = u64::from_le_bytes(raw[8..16].try_into().unwrap_or([0; 8]));
+        if length != u64::try_from(expected.len()).map_err(|_| "the message is too large")? {
+            return Ok(false);
+        }
+        let data = u64::from_le_bytes(raw[0..8].try_into().unwrap_or([0; 8]));
+        let mut bytes = vec![0; expected.len()];
+        if !stop.read(microscope_core::VirtualAddress::new(data), &mut bytes) {
+            return Err("the message Node's inspector received is unreadable".into());
+        }
+        return Ok(bytes == expected);
+    }
+
     let length = word(stop, checked(message.get(), 8)?)?;
     if length != u64::try_from(expected.len()).map_err(|_| "the message is too large")? {
         return Ok(false);
@@ -216,7 +249,45 @@ fn word(stop: &dyn RuntimeStop, address: u64) -> Result<u64, Arc<str>> {
     Ok(u64::from_le_bytes(bytes))
 }
 
-fn string(stop: &dyn RuntimeStop, address: u64, maximum: usize) -> Result<String, Arc<str>> {
+/// Reads either a GCC `libstdc++` 32-byte `std::string` (`ptr@0, len@8`) or a
+/// Darwin Clang `libc++` 24-byte SSO-tagged `std::string` (`byte[23] & 0x80` ->
+/// long `ptr@0, len@8`; short inline `raw[0..byte[23]]`).
+fn string(
+    stop: &dyn RuntimeStop,
+    address: u64,
+    maximum: usize,
+    is_libcxx: bool,
+) -> Result<String, Arc<str>> {
+    if is_libcxx {
+        let mut raw = [0_u8; 24];
+        if !stop.read(microscope_core::VirtualAddress::new(address), &mut raw) {
+            return Err("Node's inspector string is unreadable".into());
+        }
+        let is_long = (raw[23] & 0x80) != 0;
+        if !is_long {
+            let length = usize::from(raw[23] & 0x7f);
+            if length == 0 || length > 22 || length > maximum {
+                return Err("Node's inspector string has an unsupported length".into());
+            }
+            let slice = raw
+                .get(..length)
+                .ok_or("Node's inspector string has an unsupported length")?;
+            return String::from_utf8(slice.to_vec())
+                .map_err(|_| "Node's inspector string is not UTF-8".into());
+        }
+        let data = u64::from_le_bytes(raw[0..8].try_into().unwrap_or([0; 8]));
+        let length = usize::try_from(u64::from_le_bytes(raw[8..16].try_into().unwrap_or([0; 8])))
+            .map_err(|_| "Node's inspector string length overflows")?;
+        if length == 0 || length > maximum {
+            return Err("Node's inspector string has an unsupported length".into());
+        }
+        let mut bytes = vec![0; length];
+        if !stop.read(microscope_core::VirtualAddress::new(data), &mut bytes) {
+            return Err("Node's inspector string is unreadable".into());
+        }
+        return String::from_utf8(bytes).map_err(|_| "Node's inspector string is not UTF-8".into());
+    }
+
     let data = word(stop, address)?;
     let length = usize::try_from(word(stop, checked(address, 8)?)?)
         .map_err(|_| "Node's inspector string length overflows")?;
@@ -298,21 +369,56 @@ mod tests {
         heap.0[32..40].copy_from_slice(&36u64.to_le_bytes());
         heap.0[64..100].copy_from_slice(id);
         for caller in layout.targets.hidden {
-            let target =
-                target(&layout, &heap, VirtualAddress::new(caller.get()), delegate).unwrap();
+            let target = target(
+                &layout,
+                &heap,
+                VirtualAddress::new(caller.get()),
+                delegate,
+                false,
+            )
+            .unwrap();
             assert_eq!(target.unwrap().as_bytes(), id);
         }
         assert!(
-            target(&layout, &Heap(Vec::new()), VirtualAddress::new(8), delegate)
-                .unwrap()
-                .is_none()
+            target(
+                &layout,
+                &Heap(Vec::new()),
+                VirtualAddress::new(8),
+                delegate,
+                false
+            )
+            .unwrap()
+            .is_none()
         );
-        assert!(target(&layout, &heap, VirtualAddress::new(9), delegate).is_err());
+        assert!(target(&layout, &heap, VirtualAddress::new(9), delegate, false).is_err());
         layout.targets.source = 16;
-        assert!(target(&layout, &heap, VirtualAddress::new(5), delegate).is_err());
+        assert!(target(&layout, &heap, VirtualAddress::new(5), delegate, false).is_err());
         layout.targets.source = 8;
         heap.0[64] = b'!';
-        assert!(target(&layout, &heap, VirtualAddress::new(5), delegate).is_err());
+        assert!(target(&layout, &heap, VirtualAddress::new(5), delegate, false).is_err());
+    }
+
+    #[test]
+    fn reads_darwin_libcxx_sso_short_and_long_strings() {
+        let mut heap = Heap(vec![0; 256]);
+        // Short SSO string "127.0.0.1" (9 bytes, byte[23] = 9, bit 7 = 0) at offset 16.
+        let short = b"127.0.0.1";
+        heap.0[16..16 + short.len()].copy_from_slice(short);
+        heap.0[16 + 23] = u8::try_from(short.len()).unwrap();
+        assert_eq!(string(&heap, 16, 64, true).unwrap(), "127.0.0.1");
+
+        // Long heap string UUID (36 bytes, ptr@0 = 128, len@8 = 36, byte[23] = 0x80) at offset 64.
+        let uuid = b"01234567-89ab-4def-8123-0123456789ab";
+        heap.0[64..72].copy_from_slice(&128u64.to_le_bytes());
+        heap.0[72..80].copy_from_slice(&36u64.to_le_bytes());
+        heap.0[64 + 23] = 0x80;
+        heap.0[128..164].copy_from_slice(uuid);
+        assert_eq!(
+            string(&heap, 64, 36, true).unwrap().as_bytes(),
+            uuid.as_slice()
+        );
+        assert!(received_matches(&heap, VirtualAddress::new(16), short, true).unwrap());
+        assert!(received_matches(&heap, VirtualAddress::new(64), uuid, true).unwrap());
     }
 
     #[test]

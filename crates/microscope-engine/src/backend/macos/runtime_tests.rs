@@ -463,3 +463,198 @@ else:
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// 4) Live Node.js 24 on macOS arm64: verifies Mach-O V8/Node extraction,
+///    userspace V8 profiler stack walking, live JS source breakpoints via
+///    the inspector protocol, JS frame/locals inspection, and async timer tasks.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end Node.js 24 profiler, live JS debugger breakpoint, locals, and async tasks gate"
+)]
+async fn live_macos_node_24_profiler_and_debugger() {
+    let dir = temp_dir("node");
+    let script = dir.join("workload.js");
+    fs::write(
+        &script,
+        r#"function jsHotLeaf(n) {
+  let acc = 0;
+  for (let i = 0; i < n; i++) {
+    acc = (acc + (i * 3)) | 0;
+  }
+  return acc;
+}
+
+function jsOuterDriver() {
+  let total = 0;
+  for (let i = 0; i < 400; i++) {
+    total = (total + jsHotLeaf(1000000)) | 0;
+  }
+  return total;
+}
+
+function jsBpTarget(val) {
+  const doubled = val * 2;
+  return doubled + 1;
+}
+
+function jsCaller() {
+  const timer = setTimeout(() => {}, 60000);
+  const ans = jsBpTarget(21);
+  clearTimeout(timer);
+  return ans;
+}
+
+if (process.argv[2] === "debug") {
+  console.log(jsCaller());
+} else {
+  console.log(jsOuterDriver());
+}
+"#,
+    )
+    .expect("write workload.js");
+
+    let node_exe = PathBuf::from(
+        String::from_utf8(
+            Command::new("node")
+                .args(["-p", "process.execPath"])
+                .output()
+                .expect("locate node")
+                .stdout,
+        )
+        .expect("utf8 path")
+        .trim(),
+    );
+
+    // 4a) V8 profiler userspace stack walking on macOS arm64.
+    {
+        let mut cmd = Command::new(&node_exe);
+        cmd.arg(&script);
+        let options = RecordOptions {
+            source: SampleSource::Clock { rate: 499 },
+            fallback_to_clock: false,
+            off_cpu: false,
+            ..RecordOptions::default()
+        };
+        let recording = record(cmd, &options).expect("record Node.js 24 script");
+        assert!(recording.status.success());
+        let top = recording.profile.top(StackView::Code);
+        eprintln!(
+            "macOS Node.js 24 profile: samples={} top={:?}",
+            recording.profile.samples(),
+            &top[..top.len().min(10)]
+        );
+        assert!(
+            top.iter().any(|f| f.name.contains("jsHotLeaf")),
+            "expected jsHotLeaf in Node.js profile; top={top:?}"
+        );
+        assert!(
+            top.iter().any(|f| f.name.contains("jsOuterDriver")),
+            "expected jsOuterDriver in Node.js profile; top={top:?}"
+        );
+    }
+
+    // 4b) Live Node.js debugger breakpoint + JS backtrace + async timer tasks.
+    {
+        let debugger = Debugger::new(&node_exe).expect("create Node.js debugger");
+        let handle = debugger.handle();
+
+        let bp = handle
+            .add_breakpoint_with(
+                BreakpointSpec::Source {
+                    path: script.clone(),
+                    line: LineNumber::new(19).expect("line 19"), // `return doubled + 1;`
+                },
+                crate::BreakpointOptions {
+                    pending: true,
+                    ..crate::BreakpointOptions::default()
+                },
+            )
+            .await
+            .expect("set Node.js source breakpoint");
+        eprintln!("macOS Node.js breakpoint added: {bp:?}");
+
+        let hit = if let Ok(res) = tokio::time::timeout(
+            std::time::Duration::from_secs(12),
+            handle.run_with(LaunchOptions {
+                arguments: vec![script.as_os_str().to_os_string(), "debug".into()],
+                ..LaunchOptions::default()
+            }),
+        )
+        .await
+        {
+            res.expect("run node")
+        } else {
+            let dump = dir.join("flight.log");
+            #[cfg(debug_assertions)]
+            {
+                let _ = crate::flight_recorder::dump(&dump);
+                if let Ok(text) = fs::read_to_string(&dump) {
+                    let lines: Vec<&str> = text.lines().collect();
+                    let start = lines.len().saturating_sub(80);
+                    eprintln!(
+                        "=== flight recorder tail ===\n{}",
+                        lines[start..].join("\n")
+                    );
+                }
+            }
+            let _ = handle.kill().await;
+            panic!("timed out waiting for Node.js breakpoint stop");
+        };
+        eprintln!("macOS Node.js breakpoint stop: {hit:?}");
+        assert!(
+            matches!(hit, StopReason::Breakpoint { .. }),
+            "expected Node.js breakpoint stop, got {hit:?}"
+        );
+
+        let bt = handle.backtrace().await.expect("unwind Node.js frames");
+        let js_frame = bt
+            .frames
+            .iter()
+            .find(|f| {
+                f.recorded
+                    .as_ref()
+                    .is_some_and(|r| r.function.as_ref() == "jsBpTarget")
+            })
+            .unwrap_or_else(|| panic!("expected jsBpTarget in live Node.js frames: {bt:?}"));
+        assert!(
+            bt.frames.iter().any(|f| {
+                f.recorded
+                    .as_ref()
+                    .is_some_and(|r| r.function.as_ref() == "jsCaller")
+            }),
+            "expected jsCaller in live Node.js frames: {bt:?}"
+        );
+
+        handle
+            .select_frame(js_frame.id)
+            .await
+            .expect("select jsBpTarget frame");
+        let vars = handle.variables().await.expect("inspect JS locals");
+        eprintln!("macOS Node.js locals: {vars:?}");
+        assert!(
+            vars.variables
+                .iter()
+                .any(|v| v.name.as_ref() == "doubled" && format!("{v:?}").contains("42")),
+            "expected doubled=42 in JS locals: {vars:?}"
+        );
+
+        let tasks = handle
+            .tasks(None, 32)
+            .await
+            .expect("inspect Node.js async tasks");
+        eprintln!("macOS Node.js tasks: {tasks:?}");
+        assert!(
+            tasks.tasks.iter().any(|t| {
+                t.labels
+                    .iter()
+                    .any(|(k, v)| k.as_ref() == "type" && v.as_ref() == "Timeout")
+            }),
+            "expected pending Timeout handle in Node.js tasks: {tasks:?}"
+        );
+
+        let _ = handle.kill().await;
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

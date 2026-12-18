@@ -12,7 +12,7 @@ use object::{Object as _, ObjectSegment as _};
 use crate::debug_info::dyld_cache::SharedCache;
 use crate::debug_info::{DebugFileSearch, DebugInfo};
 use crate::target::tls::CLibrary;
-use crate::target::traits::{ModuleMapping, ProcessMappings, ProcessProgram};
+use crate::target::traits::{AnonymousCode, ModuleMapping, ProcessMappings, ProcessProgram};
 use crate::{Error, LoadBias, ModuleImageId, Result, VirtualAddress};
 
 use super::dyld::{DyldSnapshot, read_dyld_snapshot};
@@ -63,6 +63,39 @@ pub fn dyld_to_process_mappings(snap: &DyldSnapshot) -> ProcessMappings {
         anonymous_code: Vec::new(),
         file_code: BTreeMap::new(),
     }
+}
+
+/// Returns anonymous executable VM regions (e.g. V8 / JSC `MAP_JIT` ranges)
+/// that do not overlap any loaded Mach-O image in `dyld_files`.
+pub fn anonymous_code_mappings(
+    task: &MacosTask,
+    dyld_files: &[ModuleMapping],
+) -> Vec<AnonymousCode> {
+    let Ok(regions) = task.vm_regions() else {
+        return Vec::new();
+    };
+    let dyld_ranges: Vec<(u64, u64)> = dyld_files
+        .iter()
+        .map(|m| {
+            let len = super::sampler::macho_image_span(&m.path).unwrap_or(0x10_0000);
+            (m.start, m.start.saturating_add(len))
+        })
+        .collect();
+    let mut out = Vec::new();
+    for r in regions {
+        if r.size == 0 || (r.protection & super::types::VM_PROT_EXECUTE) == 0 {
+            continue;
+        }
+        let r_end = r.address.saturating_add(r.size);
+        if dyld_ranges.iter().any(|&(s, e)| r.address < e && s < r_end) {
+            continue;
+        }
+        out.push(AnonymousCode {
+            range: r.address..r_end,
+            writable: (r.protection & super::types::VM_PROT_WRITE) != 0,
+        });
+    }
+    out
 }
 
 /// Identifies a Mach-O mapping from `dyld_all_image_infos` and computes its

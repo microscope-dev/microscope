@@ -75,6 +75,8 @@ struct SampledProcess {
     dyld_key: Option<DyldHeaderKey>,
     dyld_ticks: u32,
     emitted_images: BTreeSet<(u64, Vec<u8>)>,
+    emitted_image_ranges: Vec<(u64, u64)>,
+    emitted_anon_exec: BTreeSet<(u64, u64)>,
     threads: BTreeMap<u64, ThreadState>,
     port_to_tid: BTreeMap<u32, u64>,
     comm_emitted: bool,
@@ -182,6 +184,16 @@ impl SamplerShared {
             .lock()
             .ok()
             .and_then(|map| map.get(&pid).and_then(|s| s.python))
+    }
+
+    fn v8_layout_for(&self, pid: u32) -> Option<RawV8Layout> {
+        if !self.has_interpreted.load(Ordering::Acquire) {
+            return None;
+        }
+        self.interpreted
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&pid).and_then(|s| s.v8))
     }
 
     pub fn set_running(&self, on: bool) {
@@ -387,6 +399,8 @@ fn run_sampler(
                 dyld_key: None,
                 dyld_ticks: 0,
                 emitted_images: BTreeSet::new(),
+                emitted_image_ranges: Vec::new(),
+                emitted_anon_exec: BTreeSet::new(),
                 threads: BTreeMap::new(),
                 port_to_tid: BTreeMap::new(),
                 comm_emitted: false,
@@ -433,6 +447,8 @@ fn run_sampler(
                         dyld_key: None,
                         dyld_ticks: 0,
                         emitted_images: BTreeSet::new(),
+                        emitted_image_ranges: Vec::new(),
+                        emitted_anon_exec: BTreeSet::new(),
                         threads: BTreeMap::new(),
                         port_to_tid: BTreeMap::new(),
                         comm_emitted: false,
@@ -561,6 +577,8 @@ fn drain_child_handoffs(
             dyld_key: None,
             dyld_ticks: 0,
             emitted_images: BTreeSet::new(),
+            emitted_image_ranges: Vec::new(),
+            emitted_anon_exec: BTreeSet::new(),
             threads: BTreeMap::new(),
             port_to_tid: BTreeMap::new(),
             comm_emitted: false,
@@ -600,37 +618,70 @@ fn emit_comm_and_mmaps(proc: &mut SampledProcess, out: &mut Vec<u8>, time_ns: u6
         proc.comm_emitted = true;
     }
 
-    let Ok(key) = read_dyld_header_key(&proc.task) else {
-        return;
-    };
-    if key.is_some() && key == proc.dyld_key {
-        return;
-    }
-    let Ok(snap) = read_dyld_snapshot(&proc.task, false) else {
-        return;
-    };
-    proc.dyld_key = key;
-    for img in snap.images {
-        let path_bytes = img.path.as_os_str().as_bytes().to_vec();
-        let map_key = (img.load_address, path_bytes.clone());
-        if !proc.emitted_images.insert(map_key) {
-            continue;
+    if let Ok(key) = read_dyld_header_key(&proc.task)
+        && (key.is_none() || key != proc.dyld_key)
+        && let Ok(snap) = read_dyld_snapshot(&proc.task, false)
+    {
+        proc.dyld_key = key;
+        for img in snap.images {
+            let path_bytes = img.path.as_os_str().as_bytes().to_vec();
+            let map_key = (img.load_address, path_bytes.clone());
+            if !proc.emitted_images.insert(map_key) {
+                continue;
+            }
+            let inode = fs::metadata(&img.path).map_or(0, |m| m.ino());
+            let len = macho_image_span(&img.path).unwrap_or(0x10_0000);
+            proc.emitted_image_ranges
+                .push((img.load_address, img.load_address.saturating_add(len)));
+            encode_mmap2(
+                out,
+                CLOCK_EVENT_ID,
+                proc.pid,
+                proc.pid,
+                img.load_address,
+                len,
+                0,
+                inode,
+                true,
+                &path_bytes,
+                time_ns,
+            );
         }
-        let inode = fs::metadata(&img.path).map_or(0, |m| m.ino());
-        let len = macho_image_span(&img.path).unwrap_or(0x10_0000);
-        encode_mmap2(
-            out,
-            CLOCK_EVENT_ID,
-            proc.pid,
-            proc.pid,
-            img.load_address,
-            len,
-            0,
-            inode,
-            true,
-            &path_bytes,
-            time_ns,
-        );
+    }
+
+    // Emit anonymous executable VM regions (e.g., V8 / JSC / WASM `MAP_JIT`
+    // ranges) that do not overlap any loaded Mach-O image so `Processor::mmap`
+    // classifies generated JIT code identically to Linux `perf` `//anon` maps.
+    if let Ok(regions) = proc.task.vm_regions() {
+        for r in regions {
+            if r.size == 0 || (r.protection & super::types::VM_PROT_EXECUTE) == 0 {
+                continue;
+            }
+            let r_end = r.address.saturating_add(r.size);
+            if proc
+                .emitted_image_ranges
+                .iter()
+                .any(|&(s, e)| r.address < e && s < r_end)
+            {
+                continue;
+            }
+            if !proc.emitted_anon_exec.insert((r.address, r.size)) {
+                continue;
+            }
+            encode_mmap2(
+                out,
+                CLOCK_EVENT_ID,
+                proc.pid,
+                proc.pid,
+                r.address,
+                r.size,
+                0,
+                0,
+                true,
+                b"//anon",
+                time_ns,
+            );
+        }
     }
 }
 
@@ -690,6 +741,7 @@ fn sample_process(
     // Enumerate thread ports BEFORE `task_suspend2` so `task_threads` +
     // `mach_vm_deallocate` happen while the target is still running at full speed.
     let py_layout = shared.py_layout_for(proc.pid);
+    let v8_layout = shared.v8_layout_for(proc.pid);
     let Ok(Ok(ports)) = proc.task.with_port(sys::task_threads) else {
         return;
     };
@@ -799,6 +851,25 @@ fn sample_process(
                         &mut slot.interpreted_record,
                     );
                 }
+            } else if let Some(ref layout) = v8_layout {
+                let tsd_base =
+                    sys::thread_identifier_info(port).map_or(0, |(_, handle)| handle & !7);
+                let capture_tid = prev.map_or(proc.pid, |p| p.capture_tid);
+                let read_fn = |addr: u64, dst: &mut [u8]| {
+                    sys::mach_vm_read(task_port, addr, dst).is_ok_and(|n| n == dst.len())
+                };
+                interpreted_walk::walk_v8(
+                    layout,
+                    interpreted_walk::V8WalkThread {
+                        capture_tid,
+                        pid: proc.pid,
+                        fp: arm.fp,
+                        pc: arm.pc,
+                        tsd_base,
+                    },
+                    &read_fn,
+                    &mut slot.interpreted_record,
+                );
             }
             live_count += 1;
         }

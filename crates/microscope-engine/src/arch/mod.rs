@@ -257,6 +257,29 @@ impl Registers {
         }
     }
 
+    /// Address of the caller-allocated indirect-result (`sret`) buffer for a
+    /// C++ function returning a non-trivial struct by value.
+    ///
+    /// On System V `x86_64`, `sret` is passed in `rdi` (shifting `this` to `rsi`).
+    /// On AAPCS64 (`aarch64`), `sret` is passed in `x8` (`this` stays in `x0`).
+    #[must_use]
+    pub const fn indirect_result_pointer(&self) -> u64 {
+        match self {
+            Self::X86_64(r) => r.arguments()[0],
+            Self::Aarch64(r) => r.x[8],
+        }
+    }
+
+    /// First explicit parameter (`this` for a C++ member function) of a function
+    /// returning a non-trivial struct via indirect result (`sret`).
+    #[must_use]
+    pub const fn indirect_result_first_arg(&self) -> u64 {
+        match self {
+            Self::X86_64(r) => r.arguments()[1],
+            Self::Aarch64(r) => r.arguments()[0],
+        }
+    }
+
     pub const fn set_first_argument(&mut self, value: u64) {
         match self {
             Self::X86_64(r) => r.set_first_argument(value),

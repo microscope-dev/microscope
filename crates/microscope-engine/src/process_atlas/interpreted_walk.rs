@@ -11,7 +11,9 @@
 use zerocopy::IntoBytes as _;
 
 use super::sampler_wire::{
-    ABSENT, NO_OFFSET, RECORD_PY_STACK, RawPyFrame, RawPyLayout, RawPyStackRecord, RawRecord,
+    ABSENT, NO_OFFSET, RECORD_PY_STACK, RECORD_V8_STACK, RawPyFrame, RawPyLayout, RawPyStackRecord,
+    RawRecord, RawV8Frame, RawV8Layout, RawV8StackRecord, V8_ISOLATE_MACHO_TLV, V8_ISOLATE_OFFSET,
+    V8_ISOLATE_SLOT,
 };
 
 const PY_FRAMES: usize = 128;
@@ -409,4 +411,249 @@ pub fn walk_python(
     out.extend_from_slice(header.as_bytes());
     out.extend_from_slice(frames.as_bytes());
     state
+}
+
+const V8_FRAMES: usize = 64;
+const V8_STEPS: usize = 256;
+
+const V8_END_COMPLETE: u8 = 0;
+const V8_END_BOUNDED: u8 = 1;
+const V8_END_UNREADABLE: u8 = 2;
+
+const V8_ISOLATE_NOT_READ: u8 = 0;
+const V8_ISOLATE_READ: u8 = 1;
+const V8_ISOLATE_UNREADABLE: u8 = 2;
+
+fn read_u16(read: &dyn Fn(u64, &mut [u8]) -> bool, addr: u64) -> Option<u16> {
+    let mut buf = [0_u8; 2];
+    read(addr, &mut buf).then(|| u16::from_le_bytes(buf))
+}
+
+fn read_u32(read: &dyn Fn(u64, &mut [u8]) -> bool, addr: u64) -> Option<u32> {
+    let mut buf = [0_u8; 4];
+    read(addr, &mut buf).then(|| u32::from_le_bytes(buf))
+}
+
+const fn v8_is_heap_object(layout: &RawV8Layout, word: u64) -> bool {
+    (word & layout.heap_object_tag_mask as u64) == layout.heap_object_tag as u64
+        && word > layout.heap_object_tag as u64
+}
+
+fn v8_instance_type(
+    layout: &RawV8Layout,
+    word: u64,
+    read: &dyn Fn(u64, &mut [u8]) -> bool,
+) -> Option<u32> {
+    let tag = u64::from(layout.heap_object_tag);
+    let base = word.wrapping_sub(tag);
+    let map = read_u64(read, base.wrapping_add(u64::from(layout.object_map)))?;
+    if !v8_is_heap_object(layout, map) {
+        return None;
+    }
+    let ty = read_u16(
+        read,
+        map.wrapping_sub(tag)
+            .wrapping_add(u64::from(layout.map_instance_type)),
+    )?;
+    Some(u32::from(ty))
+}
+
+fn v8_resolve_isolate(
+    layout: &RawV8Layout,
+    tsd_base: u64,
+    read: &dyn Fn(u64, &mut [u8]) -> bool,
+) -> (u8, u64) {
+    match layout.isolate_place {
+        V8_ISOLATE_OFFSET | V8_ISOLATE_SLOT => {
+            if tsd_base == 0 {
+                return (V8_ISOLATE_UNREADABLE, 0);
+            }
+            let offset = if layout.isolate_place == V8_ISOLATE_SLOT {
+                let Some(raw) = read_u64(read, layout.isolate_slot) else {
+                    return (V8_ISOLATE_UNREADABLE, 0);
+                };
+                raw.cast_signed()
+            } else {
+                layout.isolate_offset
+            };
+            read_u64(read, tsd_base.wrapping_add_signed(offset))
+                .map_or((V8_ISOLATE_UNREADABLE, 0), |iso| (V8_ISOLATE_READ, iso))
+        }
+        V8_ISOLATE_MACHO_TLV => {
+            if tsd_base == 0 || layout.isolate_slot == 0 {
+                return (V8_ISOLATE_UNREADABLE, 0);
+            }
+            let mut desc = [0_u8; 24];
+            if !read(layout.isolate_slot, &mut desc) {
+                return (V8_ISOLATE_UNREADABLE, 0);
+            }
+            let raw_thunk = u64::from_le_bytes(desc[0..8].try_into().unwrap_or([0; 8]));
+            let thunk = raw_thunk & 0x0000_7fff_ffff_ffff;
+            let compact_32 = thunk != 0
+                && read_u32(read, thunk).is_some_and(|insn| (insn & 0xffff_ffe0) == 0xb940_0800);
+            let (key, offset) = if compact_32 {
+                (
+                    u64::from(u32::from_le_bytes(desc[8..12].try_into().unwrap_or([0; 4]))),
+                    u64::from(u32::from_le_bytes(
+                        desc[12..16].try_into().unwrap_or([0; 4]),
+                    )),
+                )
+            } else {
+                (
+                    u64::from_le_bytes(desc[8..16].try_into().unwrap_or([0; 8])),
+                    u64::from_le_bytes(desc[16..24].try_into().unwrap_or([0; 8])),
+                )
+            };
+            let Some(slot_addr) = key.checked_mul(8).and_then(|o| tsd_base.checked_add(o)) else {
+                return (V8_ISOLATE_UNREADABLE, 0);
+            };
+            let Some(block_base) = read_u64(read, slot_addr).filter(|&b| b != 0) else {
+                return (V8_ISOLATE_UNREADABLE, 0);
+            };
+            let Some(var_addr) = block_base.checked_add(offset) else {
+                return (V8_ISOLATE_UNREADABLE, 0);
+            };
+            read_u64(read, var_addr)
+                .map_or((V8_ISOLATE_UNREADABLE, 0), |iso| (V8_ISOLATE_READ, iso))
+        }
+        _ => (V8_ISOLATE_NOT_READ, 0),
+    }
+}
+
+/// Per-thread register and identity inputs for [`walk_v8`].
+#[derive(Debug, Clone, Copy)]
+pub struct V8WalkThread {
+    pub capture_tid: u32,
+    pub pid: u32,
+    pub fp: u64,
+    pub pc: u64,
+    pub tsd_base: u64,
+}
+
+/// Walks the V8 frame-pointer chain for one thread and appends an encoded
+/// `RawV8StackRecord` + `[RawV8Frame]` payload into `out`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "single pass mirroring BPF v8_walk frame validation and pointer chasing"
+)]
+pub fn walk_v8(
+    layout: &RawV8Layout,
+    thread: V8WalkThread,
+    read: &dyn Fn(u64, &mut [u8]) -> bool,
+    out: &mut Vec<u8>,
+) {
+    out.clear();
+    let (mut fp, mut pc) = (thread.fp, thread.pc);
+    let (isolate_read, isolate) = v8_resolve_isolate(layout, thread.tsd_base, read);
+    let mut header = RawV8StackRecord {
+        header: RawRecord {
+            kind: RECORD_V8_STACK,
+            size: 0,
+            tid: thread.capture_tid,
+            tgid: thread.pid,
+        },
+        frames: 0,
+        end: V8_END_BOUNDED,
+        isolate_read,
+        pad: [0; 2],
+        isolate,
+    };
+
+    let tag = u64::from(layout.heap_object_tag);
+    let mut frames = Vec::with_capacity(16);
+
+    for step in 0..V8_STEPS {
+        if fp == 0 {
+            header.end = V8_END_COMPLETE;
+            break;
+        }
+        if frames.len() >= V8_FRAMES {
+            break;
+        }
+
+        if let Some(marker) = read_u64(read, fp.wrapping_add_signed(i64::from(layout.fp_marker)))
+            && v8_is_heap_object(layout, marker)
+            && let Some(function) =
+                read_u64(read, fp.wrapping_add_signed(i64::from(layout.fp_function)))
+            && v8_is_heap_object(layout, function)
+            && let Some(ftype) = v8_instance_type(layout, function, read)
+            && (layout.first_function_type..=layout.last_function_type).contains(&ftype)
+            && let Some(shared) = read_u64(
+                read,
+                function
+                    .wrapping_sub(tag)
+                    .wrapping_add(u64::from(layout.function_shared)),
+            )
+            && v8_is_heap_object(layout, shared)
+            && v8_instance_type(layout, shared, read) == Some(layout.shared_type)
+        {
+            let shared_base = shared.wrapping_sub(tag);
+            let literal_id = read_i32(
+                read,
+                shared_base.wrapping_add(u64::from(layout.shared_literal_id)),
+            )
+            .unwrap_or(-1);
+            let (script, script_id) = read_u64(
+                read,
+                shared_base.wrapping_add(u64::from(layout.shared_script)),
+            )
+            .filter(|&s| {
+                v8_is_heap_object(layout, s)
+                    && v8_instance_type(layout, s, read) == Some(layout.script_type)
+            })
+            .map_or((0, 0), |s| {
+                let sid = read_u64(
+                    read,
+                    s.wrapping_sub(tag)
+                        .wrapping_add(u64::from(layout.script_id)),
+                )
+                .unwrap_or(0);
+                (s, sid)
+            });
+            let bytecode = read_u64(
+                read,
+                fp.wrapping_add_signed(i64::from(layout.fp_bytecode_array)),
+            )
+            .unwrap_or(0);
+            let bytecode_offset = read_u64(
+                read,
+                fp.wrapping_add_signed(i64::from(layout.fp_bytecode_offset)),
+            )
+            .unwrap_or(0);
+
+            frames.push(RawV8Frame {
+                fp,
+                pc,
+                function,
+                shared,
+                script,
+                script_id,
+                bytecode,
+                bytecode_offset,
+                literal_id,
+                at_instruction: u32::from(step == 0),
+            });
+        }
+
+        let (Some(caller_fp), Some(caller_pc)) =
+            (read_u64(read, fp), read_u64(read, fp.wrapping_add(8)))
+        else {
+            header.end = V8_END_UNREADABLE;
+            break;
+        };
+        if caller_fp != 0 && caller_fp <= fp {
+            header.end = V8_END_UNREADABLE;
+            break;
+        }
+        fp = caller_fp;
+        pc = caller_pc;
+    }
+
+    header.frames = u32::try_from(frames.len()).unwrap_or(0);
+    let total_size = size_of::<RawV8StackRecord>() + frames.len() * size_of::<RawV8Frame>();
+    header.header.size = u32::try_from(total_size).unwrap_or(0);
+
+    out.reserve(total_size);
+    out.extend_from_slice(header.as_bytes());
+    out.extend_from_slice(frames.as_bytes());
 }
