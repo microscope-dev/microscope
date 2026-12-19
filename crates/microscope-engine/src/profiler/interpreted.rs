@@ -902,8 +902,13 @@ fn drain_v8(
         } else {
             sampled.pc
         };
-        let Some(owner) = owner(address) else {
-            continue;
+        let (owner, record_address) = match owner(address) {
+            Some(known) => (known, address),
+            // A `-fomit-frame-pointer` native C callee invoked directly from compiled V8
+            // leaves `%rbp` pointing at its V8 caller's `JavaScriptFrame` while `pc` is in
+            // the native addon; anchor it by `fp` (`address = 0`) onto that caller frame.
+            None if !after_call => (Owner::Generated, 0),
+            None => continue,
         };
         let frame = |generated, after_call| SampledCodeFrame {
             frame_pointer: sampled.fp,
@@ -945,7 +950,7 @@ fn drain_v8(
         };
         frames.push(DrainedFrame {
             frame_pointer: sampled.fp,
-            address: VirtualAddress::new(address),
+            address: VirtualAddress::new(record_address),
             after_call,
             owner,
             compiled,

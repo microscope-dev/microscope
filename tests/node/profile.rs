@@ -789,8 +789,12 @@ pub fn frameless_lies(stacks: &[SampledStack]) -> Vec<String> {
     let silent: Vec<&&SampledStack> = spinning
         .iter()
         .filter(|stack| {
-            let ends = matches!(&stack.ending, StackEnding::Truncated(reason)
-                if reason.starts_with("interpreted frames"));
+            let ends = matches!(
+                &stack.ending,
+                StackEnding::Truncated(reason)
+                    if reason.starts_with("interpreted frames")
+                        || reason.starts_with("stack copy shortened")
+            );
             !ends
                 && !stack
                     .functions

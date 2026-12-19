@@ -152,6 +152,40 @@ fn a_frame_in_code_its_drain_has_not_mapped_is_kept_once_its_mapping_is() {
 }
 
 #[test]
+fn a_frameless_native_leaf_borrowing_a_v8_frame_pointer_places_its_caller() {
+    let at = VirtualAddress::new;
+    let frames = [walked(0x9000, 0xa0, true), walked(0x2001, 0xb0, false)];
+    let stack = sampler::V8Stack {
+        end: V8End::Complete,
+        isolate: V8Isolate::NotRead,
+        frames: &frames,
+    };
+    let owner_fn = |address| match address {
+        0x2000 => Some(Owner::Builtins),
+        // `0x9000` is a mapped `-fomit-frame-pointer` native C addon (`None`).
+        _ => None,
+    };
+    let settled = drain_v8(&stack, &owner_fn, &mut |frame| Some(named(frame)))
+        .expect("a layout")
+        .settle(&owner_fn);
+    assert_eq!(names(&settled), ["0xa0 compiled", "0xb0 called"]);
+    let Sampled::Placed { frames: placed, .. } = settled else {
+        panic!("expected Placed");
+    };
+    let walked_pos: Vec<_> = placed
+        .iter()
+        .map(|f| (f.frame_pointer, f.address))
+        .collect();
+    let natives = [
+        (at(0x9000), None),
+        (at(0x8800), None),
+        (at(0x7f00_1608), Some(0x9000 << 4)),
+        (at(0x2000), Some(0x2001 << 4)),
+    ];
+    assert_eq!(positions(&natives, &walked_pos), [2, 3]);
+}
+
+#[test]
 fn missing_javascript_frames_cut_a_stack_that_runs_v8() {
     use crate::capture::records::Truncation;
     let placed = |ended, unreadable| Sampled::Placed {
