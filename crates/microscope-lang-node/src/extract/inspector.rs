@@ -8,8 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
-use object::{Object, ObjectSection, ObjectSymbol, SectionKind};
+use object::{Object, ObjectSection};
 
+use super::symbols::{ExtractorSymbols, image_bytes};
 use crate::image::v8::NodeInspector;
 
 #[path = "inspector_targets.rs"]
@@ -42,35 +43,6 @@ const SESSION_EMPTY: &[u8] = &[
     0x85, 0x58, 0xff, 0xff, 0xff, 0x48, 0x89, 0x18, 0x4c, 0x8b, 0x65, 0xe0, 0xe9, 0xc9, 0xfe, 0xff,
     0xff,
 ];
-
-fn image_bytes<'a>(
-    object: &'a object::File<'_>,
-    address: u64,
-    length: usize,
-    text: bool,
-) -> Option<&'a [u8]> {
-    object.sections().find_map(|section| {
-        let object::SectionFlags::Elf { sh_flags } = section.flags() else {
-            return None;
-        };
-        let required = u64::from(object::elf::SHF_ALLOC)
-            | if text {
-                u64::from(object::elf::SHF_EXECINSTR)
-            } else {
-                0
-            };
-        if sh_flags & required != required
-            || text && sh_flags & u64::from(object::elf::SHF_WRITE) != 0
-        {
-            return None;
-        }
-        let offset = usize::try_from(address.checked_sub(section.address())?).ok()?;
-        section
-            .data()
-            .ok()?
-            .get(offset..offset.checked_add(length)?)
-    })
-}
 
 fn instructions(bytes: &[u8], address: u64) -> Option<Vec<Instruction>> {
     let mut decoder = Decoder::with_ip(64, bytes, address, DecoderOptions::NONE);
@@ -136,21 +108,9 @@ fn relative_pointer(object: &object::File<'_>, address: u64) -> Option<u64> {
     found
 }
 
+#[cfg(test)]
 pub(super) fn named_function(object: &object::File<'_>, name: &str) -> Option<(u64, u64)> {
-    let mut found = None;
-    for symbol in object.symbols().chain(object.dynamic_symbols()) {
-        if !symbol.is_definition() || symbol.name().ok() != Some(name) {
-            continue;
-        }
-        let value = (symbol.address(), symbol.size());
-        if symbol.kind() != object::SymbolKind::Text
-            || found.is_some_and(|previous| previous != value)
-        {
-            return None;
-        }
-        found = Some(value);
-    }
-    found
+    super::symbols::find_named_function(object, name)
 }
 
 /// Recovers `SameThreadInspectorSession::Dispatch` on stripped Node 24 builds
@@ -163,18 +123,19 @@ pub(super) fn named_function(object: &object::File<'_>, name: &str) -> Option<(u
     clippy::too_many_lines,
     reason = "the constructor branches and vtable form one proof"
 )]
-fn dispatch_from_connect(object: &object::File<'_>) -> Option<microscope_core::ImageAddress> {
+fn dispatch_from_connect(syms: &ExtractorSymbols<'_, '_>) -> Option<microscope_core::ImageAddress> {
+    let object = syms.object();
     if object.architecture() != object::Architecture::X86_64
         || !object.is_little_endian()
-        || super::accessors::node_release(object).ok()?.major != 24
+        || super::accessors::node_release(syms).ok()?.major != 24
     {
         return None;
     }
-    let (start, size) = named_function(object, CONNECT)?;
+    let (start, size) = syms.find_named_function(CONNECT)?;
     let size = usize::try_from(size)
         .ok()
         .filter(|size| (1..=16384).contains(size))?;
-    let bytes = image_bytes(object, start, size, true)?;
+    let bytes = syms.text_bytes(start, size)?;
     let end = start.checked_add(u64::try_from(size).ok()?)?;
     let body = instructions(bytes, start)?;
     let by_ip: BTreeMap<_, _> = body
@@ -304,7 +265,7 @@ fn dispatch_from_connect(object: &object::File<'_>) -> Option<microscope_core::I
             "the session constructor at image address {at:#x} does not end in a return"
         );
         if session.last()?.next_ip() > end
-            || !plt_symbol(object, allocation.near_branch_target(), "_Znwm")
+            || !plt_symbol(syms, allocation.near_branch_target(), "_Znwm")
         {
             return None;
         }
@@ -325,7 +286,7 @@ fn dispatch_from_connect(object: &object::File<'_>) -> Option<microscope_core::I
             || empty.last()?.next_ip() > end
             || empty_load.ip_rel_memory_address() != vtable
             || empty.last()?.near_branch_target() != at.checked_add(0x8e)?
-            || !cold_trap(object, cold_branch.near_branch_target())
+            || !cold_trap(syms, cold_branch.near_branch_target())
         {
             return None;
         }
@@ -439,11 +400,11 @@ fn dispatch_from_connect(object: &object::File<'_>) -> Option<microscope_core::I
             "the deleting destructor at image address {deleting:#x} does not end in a jump"
         );
         if destructor_call.near_branch_target() != destructor
-            || !plt_symbol(object, delete.last()?.near_branch_target(), "_ZdlPvm")
+            || !plt_symbol(syms, delete.last()?.near_branch_target(), "_ZdlPvm")
         {
             return None;
         }
-        if image_bytes(object, dispatch, 19, true)?
+        if syms.text_bytes(dispatch, 19)?
             != [
                 0x55, 0x48, 0x89, 0xe5, 0x48, 0x81, 0xec, 0, 1, 0, 0, 0x48, 0x89, 0x5d, 0xe8, 0x48,
                 0x8b, 0x5f, 0x18,
@@ -462,47 +423,46 @@ fn dispatch_from_connect(object: &object::File<'_>) -> Option<microscope_core::I
 }
 
 fn close_functions(
-    object: &object::File<'_>,
+    syms: &ExtractorSymbols<'_, '_>,
 ) -> Option<(microscope_core::ImageAddress, microscope_core::ImageAddress)> {
-    let dispatch = named_function(object, DISPATCH)
+    let dispatch = syms
+        .find_named_function(DISPATCH)
         .map(|(address, _)| microscope_core::ImageAddress::new(address))
-        .or_else(|| dispatch_from_connect(object))?;
-    let (stop, _) = named_function(object, STOP)?;
-    image_bytes(object, dispatch.get(), 1, true)?;
-    image_bytes(object, stop, 1, true)?;
+        .or_else(|| dispatch_from_connect(syms))?;
+    let (stop, _) = syms.find_named_function(STOP)?;
+    syms.text_bytes(dispatch.get(), 1)?;
+    syms.text_bytes(stop, 1)?;
     Some((dispatch, microscope_core::ImageAddress::new(stop)))
 }
 
-pub(super) fn layout(object: &object::File<'_>) -> Result<NodeInspector, Arc<str>> {
-    if object.architecture() == object::Architecture::Aarch64 {
-        return super::arm64::node_inspector(object);
+pub(super) fn layout(syms: &ExtractorSymbols<'_, '_>) -> Result<NodeInspector, Arc<str>> {
+    if syms.object().architecture() == object::Architecture::Aarch64 {
+        return super::arm64::node_inspector(syms);
     }
-    let symbol = |name| {
-        object
-            .symbols()
-            .chain(object.dynamic_symbols())
-            .find(|symbol| symbol.is_definition() && symbol.name().ok() == Some(name))
-            .map(|symbol| symbol.address())
-    };
-    let (registry, vector, signal_handler) = super::inspector_activation::activation(object)?;
-    let agent_url = symbol(AGENT_URL).ok_or("Node's agent URL accessor is unavailable")?;
-    let io_url = symbol(IO_URL).ok_or("Node's inspector URL accessor is unavailable")?;
-    let format = symbol(FORMAT).ok_or("Node's inspector URL formatter is unavailable")?;
-    let terminal =
-        |target| plt_symbol(object, target, "__stack_chk_fail") || cold_trap(object, target);
+    let (registry, vector, signal_handler) = super::inspector_activation::activation(syms)?;
+    let (agent_url, agent_url_sz) = syms
+        .find_named(AGENT_URL)
+        .ok_or("Node's agent URL accessor is unavailable")?;
+    let (io_url, io_url_sz) = syms
+        .find_named(IO_URL)
+        .ok_or("Node's inspector URL accessor is unavailable")?;
+    let (format, _) = syms
+        .find_named(FORMAT)
+        .ok_or("Node's inspector URL formatter is unavailable")?;
+    let terminal = |target| plt_symbol(syms, target, "__stack_chk_fail") || cold_trap(syms, target);
     let agent_args = arguments(
-        &code(object, agent_url)?,
+        code(syms, agent_url, agent_url_sz)?,
         agent_url,
-        &|at| at == io_url || plt_symbol(object, at, IO_URL),
+        &|at| at == io_url || plt_symbol(syms, at, IO_URL),
         &terminal,
     )?;
     let Expr::Pointer(io, 0) = agent_args[0] else {
         return Err("Node's agent URL accessor has an unsupported layout".into());
     };
     let args = arguments(
-        &code(object, io_url)?,
+        code(syms, io_url, io_url_sz)?,
         io_url,
-        &|at| at == format || plt_symbol(object, at, FORMAT),
+        &|at| at == format || plt_symbol(syms, at, FORMAT),
         &terminal,
     )?;
     let [
@@ -525,40 +485,37 @@ pub(super) fn layout(object: &object::File<'_>) -> Result<NodeInspector, Arc<str
         host,
         port,
         id,
-        close: close_functions(object),
-        startup: startup(object, vector).ok(),
-        targets: targets::layout(object)?,
+        close: close_functions(syms),
+        startup: startup(syms, vector).ok(),
+        targets: targets::layout(syms)?,
     })
 }
 
 fn startup(
-    object: &object::File<'_>,
+    syms: &ExtractorSymbols<'_, '_>,
     vector: bool,
 ) -> Result<crate::image::v8::InspectorStartup, Arc<str>> {
-    let (address, bytes) = super::inspector_activation::watchdog(object)?;
+    let (address, bytes) = super::inspector_activation::watchdog(syms)?;
     let body = instructions(&bytes, address).ok_or("Node's watchdog instructions are invalid")?;
     let waits = body
         .iter()
         .filter(|instruction| {
             instruction.flow_control() == FlowControl::Call
-                && plt_symbol(object, instruction.near_branch_target(), "uv_sem_wait")
+                && plt_symbol(syms, instruction.near_branch_target(), "uv_sem_wait")
         })
         .collect::<Vec<_>>();
     let [wait] = waits.as_slice() else {
         return Err("Node's watchdog has no unique semaphore-wait checkpoint".into());
     };
-    let named = |name| {
-        named_function(object, name).map(|(address, _)| microscope_core::ImageAddress::new(address))
-    };
     let async_offset = if vector {
-        let request = named("_ZN4node9inspector5Agent20RequestIoThreadStartEv")
-            .ok_or("Node's startup posting function is unavailable")?
-            .get();
+        let (request, request_sz) = syms
+            .find_named_function("_ZN4node9inspector5Agent20RequestIoThreadStartEv")
+            .ok_or("Node's startup posting function is unavailable")?;
         let args = flow_arguments(
-            &code(object, request)?,
+            code(syms, request, request_sz)?,
             request,
-            &|at| plt_symbol(object, at, "uv_async_send"),
-            &|at| plt_symbol(object, at, "__stack_chk_fail") || cold_trap(object, at),
+            &|at| plt_symbol(syms, at, "uv_async_send"),
+            &|at| plt_symbol(syms, at, "__stack_chk_fail") || cold_trap(syms, at),
             [Register::RDI; 4],
             true,
         )?;
@@ -572,55 +529,33 @@ fn startup(
     Ok(crate::image::v8::InspectorStartup {
         before_wait: microscope_core::ImageAddress::new(wait.ip()),
         after_wait: microscope_core::ImageAddress::new(wait.next_ip()),
-        check: named("_ZN4node11Environment14CheckImmediateEP10uv_check_s")
+        check: syms
+            .find_named_function("_ZN4node11Environment14CheckImmediateEP10uv_check_s")
+            .map(|(address, _)| microscope_core::ImageAddress::new(address))
             .ok_or("Node's check-phase callback is unavailable")?,
         async_offset,
     })
 }
 
-fn code(object: &object::File<'_>, address: u64) -> Result<Vec<u8>, Arc<str>> {
-    let size = object
-        .symbols()
-        .chain(object.dynamic_symbols())
-        .find(|symbol| symbol.is_definition() && symbol.address() == address && symbol.size() != 0)
-        .and_then(|symbol| usize::try_from(symbol.size()).ok())
-        .filter(|size| *size <= 512)
+fn code<'data>(
+    syms: &ExtractorSymbols<'_, 'data>,
+    address: u64,
+    raw_size: u64,
+) -> Result<&'data [u8], Arc<str>> {
+    let size = usize::try_from(raw_size)
+        .ok()
+        .filter(|&size| (1..=512).contains(&size))
         .ok_or("Node's inspector accessor has no bounded function symbol")?;
-    object
-        .sections()
-        .find_map(|section| {
-            if section.kind() != SectionKind::Text {
-                return None;
-            }
-            let offset = address.checked_sub(section.address())?;
-            let at = usize::try_from(offset).ok()?;
-            let bytes = section.data().ok()?;
-            Some(bytes.get(at..at.checked_add(size)?)?.to_vec())
-        })
+    syms.text_bytes(address, size)
         .ok_or_else(|| "Node's inspector accessor has no immutable image code".into())
 }
 
-fn plt_symbol(object: &object::File<'_>, address: u64, name: &str) -> bool {
-    super::inspector_activation::resolves(object, address, name)
+fn plt_symbol(syms: &ExtractorSymbols<'_, '_>, address: u64, name: &str) -> bool {
+    super::inspector_activation::resolves(syms, address, name)
 }
 
-fn cold_trap(object: &object::File<'_>, address: u64) -> bool {
-    object.sections().any(|section| {
-        if section.kind() != SectionKind::Text {
-            return false;
-        }
-        let Some(at) = address
-            .checked_sub(section.address())
-            .and_then(|at| usize::try_from(at).ok())
-        else {
-            return false;
-        };
-        section
-            .data()
-            .ok()
-            .and_then(|bytes| bytes.get(at..at.saturating_add(2)))
-            == Some(&[0x0f, 0x0b])
-    })
+fn cold_trap(syms: &ExtractorSymbols<'_, '_>, address: u64) -> bool {
+    syms.text_bytes(address, 2) == Some(&[0x0f, 0x0b])
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -846,7 +781,8 @@ mod tests {
         )
         .unwrap();
         let object = object::File::parse(bytes.as_slice()).unwrap();
-        assert!(dispatch_from_connect(&object).is_some());
+        let syms = ExtractorSymbols::new(&object);
+        assert!(dispatch_from_connect(&syms).is_some());
         assert!(image_bytes(&object, u64::MAX, 8, true).is_none());
         let offset = |address: u64| {
             object
@@ -896,8 +832,9 @@ mod tests {
             assert_ne!(original, byte);
             bytes[offset] = byte;
             let object = object::File::parse(bytes.as_slice()).unwrap();
+            let syms = ExtractorSymbols::new(&object);
             assert!(
-                dispatch_from_connect(&object).is_none(),
+                dispatch_from_connect(&syms).is_none(),
                 "accepted mutation at file {offset:x}"
             );
             bytes[offset] = original;
@@ -961,8 +898,9 @@ mod tests {
             let mut bytes =
                 std::fs::read(std::path::Path::new(&root).join(entry).join("node")).unwrap();
             let object = object::File::parse(bytes.as_slice()).unwrap();
-            let layout = layout(&object).unwrap();
-            let startup = startup(&object, layout.vector).unwrap();
+            let syms = ExtractorSymbols::new(&object);
+            let layout = layout(&syms).unwrap();
+            let startup = startup(&syms, layout.vector).unwrap();
             let offset = |address: u64| {
                 object
                     .sections()
@@ -975,10 +913,11 @@ mod tests {
             };
             let mut mutations = vec![offset(startup.before_wait.get()) + 1];
             if layout.vector {
-                let (request, _) =
-                    named_function(&object, "_ZN4node9inspector5Agent20RequestIoThreadStartEv")
-                        .unwrap();
-                let body = instructions(&code(&object, request).unwrap(), request).unwrap();
+                let (request, request_sz) = syms
+                    .find_named_function("_ZN4node9inspector5Agent20RequestIoThreadStartEv")
+                    .unwrap();
+                let body =
+                    instructions(code(&syms, request, request_sz).unwrap(), request).unwrap();
                 let loads = body
                     .iter()
                     .filter(|instruction| {
@@ -996,8 +935,9 @@ mod tests {
             for offset in mutations {
                 bytes[offset] ^= 8;
                 let changed = object::File::parse(bytes.as_slice()).unwrap();
+                let changed_syms = ExtractorSymbols::new(&changed);
                 assert!(
-                    super::startup(&changed, layout.vector).is_err(),
+                    super::startup(&changed_syms, layout.vector).is_err(),
                     "{entry} accepted mutation at {offset:x}"
                 );
                 bytes[offset] ^= 8;

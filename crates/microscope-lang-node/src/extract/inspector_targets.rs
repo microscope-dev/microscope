@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use iced_x86::{FlowControl, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register};
 
+use super::super::symbols::ExtractorSymbols;
 use crate::image::v8::InspectorTargets;
 use microscope_core::ImageAddress;
 
@@ -17,18 +18,18 @@ const END: &str = "_ZN4node9inspector21InspectorSocketServer17SessionTerminatedE
 const LIST: &str = "_ZN4node9inspector21InspectorSocketServer16SendListResponseEPNS0_15InspectorSocketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPNS0_13SocketSessionE";
 const EXISTS: &str = "_ZN4node9inspector21InspectorSocketServer12TargetExistsERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE";
 
-fn body(object: &object::File<'_>, name: &str) -> Option<Vec<iced_x86::Instruction>> {
-    let (address, size) = super::named_function(object, name)?;
+fn body(syms: &ExtractorSymbols<'_, '_>, name: &str) -> Option<Vec<iced_x86::Instruction>> {
+    let (address, size) = syms.find_named_function(name)?;
     let size = usize::try_from(size)
         .ok()
         .filter(|size| (1..=65536).contains(size))?;
-    super::instructions(super::image_bytes(object, address, size, true)?, address)
+    super::instructions(syms.text_bytes(address, size)?, address)
 }
 
 /// Finds the unique `call qword ptr [reg + 0x20]` (`GetTargetIds` is at vtable
 /// slot 4, byte offset 32) in `name` and returns its return address (`next_ip`).
-fn caller(object: &object::File<'_>, name: &str) -> Option<ImageAddress> {
-    let body = body(object, name)?;
+fn caller(syms: &ExtractorSymbols<'_, '_>, name: &str) -> Option<ImageAddress> {
+    let body = body(syms, name)?;
     let mut calls = body.iter().filter(|instruction| {
         instruction.code() == iced_x86::Code::Call_rm64
             && instruction.op0_kind() == OpKind::Memory
@@ -74,8 +75,8 @@ fn prologue(instruction: &iced_x86::Instruction) -> bool {
     }
 }
 
-fn source(object: &object::File<'_>) -> Option<(ImageAddress, u64)> {
-    let body = body(object, GET)?;
+fn source(syms: &ExtractorSymbols<'_, '_>) -> Option<(ImageAddress, u64)> {
+    let body = body(syms, GET)?;
     let mut loads = Vec::new();
     let mut factory = InstructionInfoFactory::new();
     for instruction in &body {
@@ -127,18 +128,16 @@ fn source(object: &object::File<'_>) -> Option<(ImageAddress, u64)> {
     None
 }
 
-pub(super) fn layout(object: &object::File<'_>) -> Result<InspectorTargets, Arc<str>> {
-    let (entry, source) =
-        source(object).ok_or("Node's immutable target source cannot be proven")?;
+pub(super) fn layout(syms: &ExtractorSymbols<'_, '_>) -> Result<InspectorTargets, Arc<str>> {
+    let (entry, source) = source(syms).ok_or("Node's immutable target source cannot be proven")?;
     let hidden = [START, END, LIST]
-        .map(|name| caller(object, name).ok_or("Node's target listing caller cannot be proven"));
+        .map(|name| caller(syms, name).ok_or("Node's target listing caller cannot be proven"));
     let [start, end, list] = hidden;
     Ok(InspectorTargets {
         entry,
         source,
         hidden: [start?, end?, list?],
-        upgrade: caller(object, EXISTS)
-            .ok_or("Node's target validation caller cannot be proven")?,
+        upgrade: caller(syms, EXISTS).ok_or("Node's target validation caller cannot be proven")?,
     })
 }
 
@@ -160,7 +159,8 @@ mod tests {
             });
             let mut bytes = std::fs::read(path).unwrap();
             let object = object::File::parse(bytes.as_slice()).unwrap();
-            let layout = layout(&object).unwrap_or_else(|why| panic!("{entry}: {why}"));
+            let syms = ExtractorSymbols::new(&object);
+            let layout = layout(&syms).unwrap_or_else(|why| panic!("{entry}: {why}"));
             let file_offset = |address: u64| {
                 object
                     .sections()
@@ -174,7 +174,7 @@ mod tests {
                     })
                     .unwrap()
             };
-            let source = body(&object, GET)
+            let source = body(&syms, GET)
                 .unwrap()
                 .into_iter()
                 .find(|instruction| instruction.memory_base() == Register::RSI)
@@ -201,7 +201,8 @@ mod tests {
                     _ => original ^ 4,
                 };
                 let object = object::File::parse(bytes.as_slice()).unwrap();
-                assert!(super::layout(&object).is_err(), "{entry}: mutation {index}");
+                let syms = ExtractorSymbols::new(&object);
+                assert!(super::layout(&syms).is_err(), "{entry}: mutation {index}");
                 bytes[offset] = original;
             }
         }

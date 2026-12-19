@@ -600,7 +600,9 @@ mod tests {
     fn each_build_enters_isolates_where_it_reads_their_entries() {
         for (entry, path, _) in super::super::conformance::matrix() {
             let build = Build::read(&path);
-            let offset = super::super::accessors::entry_stack(&build.object())
+            let obj = build.object();
+            let syms = super::super::symbols::ExtractorSymbols::new(&obj);
+            let offset = super::super::accessors::entry_stack(&syms)
                 .unwrap_or_else(|problem| panic!("{entry}: {problem}"))
                 .cast_signed();
             let stores =

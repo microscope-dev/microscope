@@ -11,6 +11,8 @@ mod layouts;
 
 mod accessors;
 mod arm64;
+#[cfg(test)]
+mod arm64_tests;
 mod inspector;
 mod inspector_activation;
 mod node_tasks;
@@ -510,14 +512,15 @@ pub(crate) fn early_runtime<'data, R: object::ReadRef<'data>>(
 pub(crate) fn runtime(object: &object::File<'_>) -> Option<V8Runtime> {
     let exports = exports(object);
     let mut runtime = describe(&exports)?;
+    let syms = symbols::ExtractorSymbols::new(object);
     if exports.version.iter().all(Option::is_some) {
-        runtime.dispatch_table = accessors::dispatch_table(object, runtime.version);
-        runtime.embedded_blob = accessors::embedded_blob(object);
+        runtime.dispatch_table = accessors::dispatch_table(&syms, runtime.version);
+        runtime.embedded_blob = accessors::embedded_blob(&syms);
     }
-    runtime.node = accessors::node_release(object);
-    runtime.inspector = inspector::layout(object);
-    runtime.tasks = node_tasks::layout(object, runtime.layout.as_ref());
-    runtime.entry_stack = accessors::entry_stack(object);
+    runtime.node = accessors::node_release(&syms);
+    runtime.inspector = inspector::layout(&syms);
+    runtime.tasks = node_tasks::layout(&syms, runtime.layout.as_ref());
+    runtime.entry_stack = accessors::entry_stack(&syms);
     Some(runtime)
 }
 

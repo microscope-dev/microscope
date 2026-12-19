@@ -8,31 +8,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
-use object::{Object, ObjectSection, ObjectSymbol, ObjectSymbolTable, SectionFlags, SymbolKind};
+use object::{Object, ObjectSection, ObjectSymbol, ObjectSymbolTable, SectionFlags};
 
+use super::symbols::{ExtractorSymbols, REGISTRIES};
 use microscope_core::ImageAddress;
 
 const START: &str = "_ZN4node9inspector5Agent5StartERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS_12DebugOptionsESt10shared_ptrINS_15ExclusiveAccessINS_8HostPortENS_9MutexBaseINS_16LibuvMutexTraitsEEEEEEb";
 const REGISTER: &str = "_ZN4node21RegisterSignalHandlerEiPFviP9siginfo_tPvEb";
 const REQUEST: &str = "_ZN4node9inspector5Agent20RequestIoThreadStartEv";
-const REGISTRIES: [(&str, bool); 4] = [
-    (
-        "_ZN4node9inspector12_GLOBAL__N_1L22start_io_thread_agentsE",
-        true,
-    ),
-    (
-        "_ZN4node9inspector12_GLOBAL__N_122start_io_thread_agentsE",
-        true,
-    ),
-    (
-        "_ZN4node9inspector12_GLOBAL__N_1L21start_io_thread_asyncE",
-        false,
-    ),
-    (
-        "_ZN4node9inspector12_GLOBAL__N_121start_io_thread_asyncE",
-        false,
-    ),
-];
 const HANDLERS: [&str; 2] = [
     "_ZN4node9inspector12_GLOBAL__N_1L19StartIoThreadWakeupEiP9siginfo_tPv",
     "_ZN4node9inspector12_GLOBAL__N_119StartIoThreadWakeupEiP9siginfo_tPv",
@@ -58,37 +41,29 @@ const APPEND: &[u8] = &[
 ];
 
 pub(super) fn activation(
-    object: &object::File<'_>,
+    syms: &ExtractorSymbols<'_, '_>,
 ) -> Result<(ImageAddress, bool, ImageAddress), Arc<str>> {
+    let object = syms.object();
     if object.architecture() != object::Architecture::X86_64 || !object.is_little_endian() {
         return Err(UNSUPPORTED.into());
     }
-    if let Some(result) = named(object)? {
+    if let Some(result) = named(syms)? {
         return Ok(result);
     }
-    fallback(object)
+    fallback(syms)
 }
 
-fn symbol(object: &object::File<'_>, name: &str) -> Result<Option<(u64, u64)>, Arc<str>> {
-    let mut found = None;
-    for symbol in object.symbols().chain(object.dynamic_symbols()) {
-        if symbol.is_definition() && symbol.name().ok() == Some(name) {
-            let value = (symbol.address(), symbol.size());
-            if found.is_some_and(|previous| previous != value) {
-                return Err("Node's inspector activation symbols disagree".into());
-            }
-            found = Some(value);
-        }
-    }
-    Ok(found)
+fn symbol(syms: &ExtractorSymbols<'_, '_>, name: &str) -> Result<Option<(u64, u64)>, Arc<str>> {
+    syms.find_unique_named(name)
+        .map_err(|()| "Node's inspector activation symbols disagree".into())
 }
 
 fn named(
-    object: &object::File<'_>,
+    syms: &ExtractorSymbols<'_, '_>,
 ) -> Result<Option<(ImageAddress, bool, ImageAddress)>, Arc<str>> {
     let mut registry = None;
     for (name, vector) in REGISTRIES {
-        if let Some((address, _)) = symbol(object, name)? {
+        if let Some((address, _)) = symbol(syms, name)? {
             let candidate = (address, vector);
             if registry.is_some_and(|previous| previous != candidate) {
                 return Err("Node's inspector registry symbols disagree".into());
@@ -98,7 +73,7 @@ fn named(
     }
     let mut handler = None;
     for name in HANDLERS {
-        if let Some((address, _)) = symbol(object, name)? {
+        if let Some((address, _)) = symbol(syms, name)? {
             if handler.is_some_and(|previous| previous != address) {
                 return Err("Node's inspector signal handler symbols disagree".into());
             }
@@ -108,8 +83,8 @@ fn named(
     let (Some((registry, vector)), Some(handler)) = (registry, handler) else {
         return Ok(None);
     };
-    writable(object, registry, if vector { 24 } else { 8 })?;
-    text(object, handler, 1)?;
+    writable(syms.object(), registry, if vector { 24 } else { 8 })?;
+    text(syms, handler, 1)?;
     Ok(Some((
         ImageAddress::new(registry),
         vector,
@@ -122,32 +97,16 @@ fn flags<'a>(section: &impl ObjectSection<'a>, required: u64, forbidden: u64) ->
         if sh_flags & required == required && sh_flags & forbidden == 0)
 }
 
-fn text<'a>(
-    object: &'a object::File<'_>,
+fn text<'data>(
+    syms: &ExtractorSymbols<'_, 'data>,
     address: u64,
     length: usize,
-) -> Result<&'a [u8], Arc<str>> {
+) -> Result<&'data [u8], Arc<str>> {
     let length64 = u64::try_from(length).map_err(|_| Arc::<str>::from(UNSUPPORTED))?;
     address.checked_add(length64).ok_or(UNSUPPORTED)?;
-    object
-        .sections()
-        .find_map(|section| {
-            if !flags(
-                &section,
-                u64::from(object::elf::SHF_ALLOC | object::elf::SHF_EXECINSTR),
-                u64::from(object::elf::SHF_WRITE),
-            ) {
-                return None;
-            }
-            let offset = usize::try_from(address.checked_sub(section.address())?).ok()?;
-            section
-                .data()
-                .ok()?
-                .get(offset..offset.checked_add(length)?)
-        })
-        .ok_or_else(|| {
-            "Node's inspector activation code is outside immutable executable sections".into()
-        })
+    syms.text_bytes(address, length).ok_or_else(|| {
+        "Node's inspector activation code is outside immutable executable sections".into()
+    })
 }
 
 fn writable(object: &object::File<'_>, address: u64, length: u64) -> Result<(), Arc<str>> {
@@ -186,27 +145,18 @@ fn decode(bytes: &[u8], address: u64) -> Result<Vec<Instruction>, Arc<str>> {
     Ok(instructions)
 }
 
-fn calls(object: &object::File<'_>, instruction: &Instruction, name: &str) -> bool {
+fn calls(syms: &ExtractorSymbols<'_, '_>, instruction: &Instruction, name: &str) -> bool {
     if instruction.op0_kind() != OpKind::NearBranch64 {
         return false;
     }
-    resolves(object, instruction.near_branch_target(), name)
+    resolves(syms, instruction.near_branch_target(), name)
 }
 
-pub(super) fn resolves(object: &object::File<'_>, address: u64, name: &str) -> bool {
-    if object
-        .symbols()
-        .chain(object.dynamic_symbols())
-        .any(|symbol| {
-            symbol.is_definition()
-                && symbol.kind() == SymbolKind::Text
-                && symbol.address() == address
-                && symbol.name().ok() == Some(name)
-        })
-    {
+pub(super) fn resolves(syms: &ExtractorSymbols<'_, '_>, address: u64, name: &str) -> bool {
+    if syms.has_text_symbol_at(name, address) {
         return true;
     }
-    let Ok(bytes) = text(object, address, 16) else {
+    let Ok(bytes) = text(syms, address, 16) else {
         return false;
     };
     let mut decoder = Decoder::with_ip(64, bytes, address, DecoderOptions::NONE);
@@ -222,6 +172,7 @@ pub(super) fn resolves(object: &object::File<'_>, address: u64, name: &str) -> b
     {
         return false;
     }
+    let object = syms.object();
     let slot = jump.ip_rel_memory_address();
     if writable(object, slot, 8).is_err() {
         return false;
@@ -403,7 +354,7 @@ fn shape(
 }
 
 fn prove_writer(
-    object: &object::File<'_>,
+    syms: &ExtractorSymbols<'_, '_>,
     instructions: &[Instruction],
     registry: u64,
 ) -> Result<(), Arc<str>> {
@@ -417,7 +368,7 @@ fn prove_writer(
         if last.next_ip().checked_sub(address) != u64::try_from(APPEND.len()).ok() {
             continue;
         }
-        let Ok(candidate) = text(object, address, APPEND.len()) else {
+        let Ok(candidate) = text(syms, address, APPEND.len()) else {
             continue;
         };
         let Ok(append) = shape(candidate, address, APPEND, false) else {
@@ -453,17 +404,20 @@ fn prove_writer(
     clippy::too_many_lines,
     reason = "the registration, handler, and watchdog form one proof"
 )]
-fn fallback(object: &object::File<'_>) -> Result<(ImageAddress, bool, ImageAddress), Arc<str>> {
+fn fallback(
+    syms: &ExtractorSymbols<'_, '_>,
+) -> Result<(ImageAddress, bool, ImageAddress), Arc<str>> {
+    let object = syms.object();
     if object.architecture() != object::Architecture::X86_64 || !object.is_little_endian() {
         return Err(UNSUPPORTED.into());
     }
     let (start, size) =
-        symbol(object, START)?.ok_or("Node's inspector activation entry is unavailable")?;
+        symbol(syms, START)?.ok_or("Node's inspector activation entry is unavailable")?;
     let size = usize::try_from(size)
         .ok()
         .filter(|size| (1..=16384).contains(size))
         .ok_or(UNSUPPORTED)?;
-    let instructions = decode(text(object, start, size)?, start)?;
+    let instructions = decode(text(syms, start, size)?, start)?;
     let reached = reachable(&instructions);
     let mut handler = None;
     let mut watchdog = None;
@@ -471,7 +425,7 @@ fn fallback(object: &object::File<'_>) -> Result<(ImageAddress, bool, ImageAddre
         if instruction.flow_control() != FlowControl::Call || !reached.contains(&instruction.ip()) {
             continue;
         }
-        if calls(object, instruction, REGISTER) {
+        if calls(syms, instruction, REGISTER) {
             if handler.is_some()
                 || argument(&instructions, index, Register::RDI)? != 10
                 || argument(&instructions, index, Register::RDX)? != 0
@@ -480,7 +434,7 @@ fn fallback(object: &object::File<'_>) -> Result<(ImageAddress, bool, ImageAddre
             }
             handler = Some(argument(&instructions, index, Register::RSI)?);
         }
-        if calls(object, instruction, "pthread_create") {
+        if calls(syms, instruction, "pthread_create") {
             if watchdog.is_some() || argument(&instructions, index, Register::RCX)? != 0 {
                 return Err(UNSUPPORTED.into());
             }
@@ -489,12 +443,7 @@ fn fallback(object: &object::File<'_>) -> Result<(ImageAddress, bool, ImageAddre
     }
     let handler = handler.ok_or("Node's inspector signal registration is unsupported")?;
     let watchdog = watchdog.ok_or("Node's inspector watchdog registration is unsupported")?;
-    let wake = shape(
-        text(object, handler, HANDLER.len())?,
-        handler,
-        HANDLER,
-        true,
-    )?;
+    let wake = shape(text(syms, handler, HANDLER.len())?, handler, HANDLER, true)?;
     let [load, post, ..] = wake.as_slice() else {
         return Err(UNSUPPORTED.into());
     };
@@ -507,13 +456,13 @@ fn fallback(object: &object::File<'_>) -> Result<(ImageAddress, bool, ImageAddre
         OpKind::NearBranch64,
         "the signal handler at image address {handler:#x} does not end in a near jump"
     );
-    if !calls(object, post, "uv_sem_post") {
+    if !calls(syms, post, "uv_sem_post") {
         return Err(UNSUPPORTED.into());
     }
     let semaphore = load.ip_rel_memory_address();
     writable(object, semaphore, 8)?;
     let body = shape(
-        text(object, watchdog, WATCHDOG.len())?,
+        text(syms, watchdog, WATCHDOG.len())?,
         watchdog,
         WATCHDOG,
         false,
@@ -538,7 +487,7 @@ fn fallback(object: &object::File<'_>) -> Result<(ImageAddress, bool, ImageAddre
     }
     writable(object, *registry, 24)?;
     writable(object, *mutex, 8)?;
-    prove_writer(object, &instructions, *registry)?;
+    prove_writer(syms, &instructions, *registry)?;
     let expected_calls = [
         "uv_thread_setname",
         "uv_sem_wait",
@@ -560,7 +509,7 @@ fn fallback(object: &object::File<'_>) -> Result<(ImageAddress, bool, ImageAddre
         || !actual_calls
             .iter()
             .zip(expected_calls)
-            .all(|(instruction, name)| calls(object, instruction, name))
+            .all(|(instruction, name)| calls(syms, instruction, name))
     {
         return Err(UNSUPPORTED.into());
     }
@@ -571,27 +520,27 @@ fn fallback(object: &object::File<'_>) -> Result<(ImageAddress, bool, ImageAddre
     ))
 }
 
-pub(super) fn watchdog(object: &object::File<'_>) -> Result<(u64, Vec<u8>), Arc<str>> {
+pub(super) fn watchdog(syms: &ExtractorSymbols<'_, '_>) -> Result<(u64, Vec<u8>), Arc<str>> {
     for name in [
         "_ZN4node9inspector12_GLOBAL__N_117StartIoThreadMainEPv",
         "_ZN4node9inspector12_GLOBAL__N_1L17StartIoThreadMainEPv",
     ] {
-        if let Some((address, size)) = symbol(object, name)? {
+        if let Some((address, size)) = symbol(syms, name)? {
             let size = usize::try_from(size)
                 .ok()
                 .filter(|size| (1..=512).contains(size))
                 .ok_or(UNSUPPORTED)?;
-            return Ok((address, text(object, address, size)?.to_vec()));
+            return Ok((address, text(syms, address, size)?.to_vec()));
         }
     }
-    fallback(object)?;
-    let (start, size) = symbol(object, START)?.ok_or(UNSUPPORTED)?;
+    fallback(syms)?;
+    let (start, size) = symbol(syms, START)?.ok_or(UNSUPPORTED)?;
     let size = usize::try_from(size).map_err(|_| Arc::<str>::from(UNSUPPORTED))?;
-    let body = decode(text(object, start, size)?, start)?;
+    let body = decode(text(syms, start, size)?, start)?;
     let reached = reachable(&body);
     let mut found = None;
     for (index, instruction) in body.iter().enumerate() {
-        if reached.contains(&instruction.ip()) && calls(object, instruction, "pthread_create") {
+        if reached.contains(&instruction.ip()) && calls(syms, instruction, "pthread_create") {
             if found.is_some() {
                 return Err(UNSUPPORTED.into());
             }
@@ -599,7 +548,7 @@ pub(super) fn watchdog(object: &object::File<'_>) -> Result<(u64, Vec<u8>), Arc<
         }
     }
     let address = found.ok_or(UNSUPPORTED)?;
-    Ok((address, text(object, address, WATCHDOG.len())?.to_vec()))
+    Ok((address, text(syms, address, WATCHDOG.len())?.to_vec()))
 }
 
 #[cfg(test)]
@@ -643,14 +592,15 @@ mod tests {
     fn activation_ranges_and_plt_relocation_identity_are_checked() {
         let mut bytes = debian();
         let object = object::File::parse(bytes.as_slice()).unwrap();
-        assert!(text(&object, u64::MAX, 16).is_err());
-        assert!(text(&object, 0x0464_f830, 16).is_err());
+        let syms = ExtractorSymbols::new(&object);
+        assert!(text(&syms, u64::MAX, 16).is_err());
+        assert!(text(&syms, 0x0464_f830, 16).is_err());
         assert!(writable(&object, 0x0085_5b40, 8).is_err());
         assert!(writable(&object, 0x0464_f831, 24).is_err());
         assert!(writable(&object, u64::MAX - 7, 24).is_err());
         let call = decode(&[0xe8, 0x9d, 0x1b, 0xb2, 0xff], 0x0085_b96e).unwrap()[0];
-        assert!(calls(&object, &call, REGISTER));
-        assert!(!calls(&object, &call, "pthread_create"));
+        assert!(calls(&syms, &call, REGISTER));
+        assert!(!calls(&syms, &call, "pthread_create"));
         let section = object.section_by_name(".rela.plt").unwrap();
         let index = section
             .data()
@@ -667,23 +617,22 @@ mod tests {
         let original = bytes[at];
         bytes[at] = u8::try_from(object::elf::R_X86_64_64).unwrap();
         let object = object::File::parse(bytes.as_slice()).unwrap();
-        assert!(!calls(&object, &call, REGISTER));
-        assert!(fallback(&object).is_err());
+        let syms = ExtractorSymbols::new(&object);
+        assert!(!calls(&syms, &call, REGISTER));
+        assert!(fallback(&syms).is_err());
         bytes[at] = original;
         assert_ne!(index, 0);
         bytes[first..first + 8].copy_from_slice(&0x0460_cf58_u64.to_le_bytes());
         let object = object::File::parse(bytes.as_slice()).unwrap();
-        assert!(
-            !calls(&object, &call, REGISTER),
-            "ambiguous GOT relocations"
-        );
+        let syms = ExtractorSymbols::new(&object);
+        assert!(!calls(&syms, &call, REGISTER), "ambiguous GOT relocations");
     }
 
     #[test]
     fn mutated_debian_activation_is_refused() {
         let mut bytes = debian();
         let object = object::File::parse(bytes.as_slice()).unwrap();
-        fallback(&object).unwrap();
+        fallback(&ExtractorSymbols::new(&object)).unwrap();
         let mutations: [(u64, u8); 17] = [
             (0x0085_b960, 0x90),
             (0x0085_b96a, 0x0b),
@@ -726,7 +675,7 @@ mod tests {
             bytes[offset] = byte;
             let object = object::File::parse(bytes.as_slice()).unwrap();
             assert!(
-                fallback(&object).is_err(),
+                fallback(&ExtractorSymbols::new(&object)).is_err(),
                 "accepted mutation at {address:x}"
             );
             bytes[offset] = original;

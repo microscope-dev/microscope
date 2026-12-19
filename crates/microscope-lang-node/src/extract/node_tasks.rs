@@ -9,8 +9,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
-use object::{Object, ObjectSection, ObjectSymbol, SectionKind, SymbolKind};
+use object::{Object, ObjectSymbol, SymbolKind};
 
+use super::symbols::ExtractorSymbols;
 use crate::image::v8::{Constant, Field, NODEDBG, NodeTasks, UvPool, V8Layout};
 use microscope_core::ImageAddress;
 
@@ -29,22 +30,22 @@ const MOST_BYTES: u64 = 1024;
 const POOL: [&str; 5] = ["threads", "nthreads", "idle_threads", "cond", "mutex"];
 
 pub(super) fn layout(
-    object: &object::File<'_>,
+    syms: &ExtractorSymbols<'_, '_>,
     layout: Result<&V8Layout, &Arc<str>>,
 ) -> Result<NodeTasks, Arc<str>> {
     let layout = layout.map_err(|reason| -> Arc<str> {
         format!("Node's tasks need V8's layout, which is refused: {reason}").into()
     })?;
-    if object.architecture() == object::Architecture::Aarch64 {
-        return super::arm64::node_tasks(object, layout);
+    if syms.object().architecture() == object::Architecture::Aarch64 {
+        return super::arm64::node_tasks(syms, layout);
     }
-    let symbol = |name: &str| named(object, name).map(|(address, _)| address);
     let needed = |name: &str| -> Result<u64, Arc<str>> {
-        symbol(name).ok_or_else(|| format!("the module names no {name}").into())
+        syms.find_named(name)
+            .map(|(address, _)| address)
+            .ok_or_else(|| format!("the module names no {name}").into())
     };
 
-    let current_context =
-        current_context(&code(object, GET_CURRENT_CONTEXT)?, GET_CURRENT_CONTEXT)?;
+    let current_context = current_context(&code(syms, GET_CURRENT_CONTEXT)?, GET_CURRENT_CONTEXT)?;
 
     let tag = layout
         .constant(Constant::HeapObjectTag)
@@ -58,12 +59,12 @@ pub(super) fn layout(
         .ok_or("the layout has no embedder data slot")?
         .cast_unsigned();
     let embedder_data = (elements + 8 * index).wrapping_sub(tag);
-    let setup = setup_timers(&code(object, SETUP_TIMERS)?, embedder_data, SETUP_TIMERS)?;
+    let setup = setup_timers(&code(syms, SETUP_TIMERS)?, embedder_data, SETUP_TIMERS)?;
 
-    let timers_callback = realm_slot(&code(object, SET_TIMERS_CALLBACK)?, SET_TIMERS_CALLBACK)?;
+    let timers_callback = realm_slot(&code(syms, SET_TIMERS_CALLBACK)?, SET_TIMERS_CALLBACK)?;
     let (provider_type, provider_names) =
-        provider(&code(object, MEMORY_INFO_NAME)?, MEMORY_INFO_NAME)?;
-    let (wrapper, async_id) = async_id(&code(object, GET_ASYNC_ID)?, GET_ASYNC_ID)?;
+        provider(&code(syms, MEMORY_INFO_NAME)?, MEMORY_INFO_NAME)?;
+    let (wrapper, async_id) = async_id(&code(syms, GET_ASYNC_ID)?, GET_ASYNC_ID)?;
 
     let mut nodedbg = [ImageAddress::new(0); NODEDBG.len()];
     for (slot, name) in nodedbg.iter_mut().zip(NODEDBG) {
@@ -82,43 +83,17 @@ pub(super) fn layout(
         async_id,
         object_wrapper: wrapper.wrapping_add(tag),
         nodedbg,
-        pool: pool(object),
+        pool: pool(syms.object()),
     })
 }
 
-fn named(object: &object::File<'_>, name: &str) -> Option<(u64, u64)> {
-    object
-        .symbols()
-        .chain(object.dynamic_symbols())
-        .find(|symbol| symbol.is_definition() && symbol.name() == Ok(name))
-        .map(|symbol| (symbol.address(), symbol.size()))
-}
-
-fn code(object: &object::File<'_>, name: &str) -> Result<Vec<Instruction>, Arc<str>> {
-    let (address, size) = object
-        .symbols()
-        .chain(object.dynamic_symbols())
-        .find(|symbol| {
-            symbol.kind() == SymbolKind::Text && symbol.is_definition() && symbol.name() == Ok(name)
-        })
-        .map(|symbol| (symbol.address(), symbol.size()))
+fn code(syms: &ExtractorSymbols<'_, '_>, name: &str) -> Result<Vec<Instruction>, Arc<str>> {
+    let (address, size) = syms
+        .find_named_function(name)
         .ok_or_else(|| -> Arc<str> { format!("the module names no {name}").into() })?;
-    let size = if size == 0 {
-        MOST_BYTES
-    } else {
-        size.min(MOST_BYTES)
-    };
-    let bytes = object
-        .sections()
-        .find_map(|section| {
-            if section.kind() != SectionKind::Text {
-                return None;
-            }
-            let at = usize::try_from(address.checked_sub(section.address())?).ok()?;
-            let data = section.data().ok()?;
-            let end = at.checked_add(usize::try_from(size).ok()?)?.min(data.len());
-            data.get(at..end)
-        })
+    let cap = usize::try_from(MOST_BYTES).unwrap_or(1024);
+    let bytes = syms
+        .function_bytes(address, size, cap)
         .ok_or_else(|| -> Arc<str> { format!("{name} has no code in the module").into() })?;
     let mut decoder = Decoder::with_ip(64, bytes, address, DecoderOptions::NONE);
     let mut found = Vec::new();
@@ -438,7 +413,7 @@ fn async_id(code: &[Instruction], what: &str) -> Result<(u64, u64), Arc<str>> {
 ///
 /// Scoping to the `threadpool.c` symbol group avoids colliding with identically
 /// named statics (`threads`, `mutex`, `cond`) in other translation units.
-fn pool(object: &object::File<'_>) -> Option<UvPool> {
+pub(super) fn pool(object: &object::File<'_>) -> Option<UvPool> {
     let mut file = None;
     let mut found: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
     for symbol in object.symbols() {

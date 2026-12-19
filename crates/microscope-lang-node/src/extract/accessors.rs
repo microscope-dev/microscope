@@ -7,8 +7,9 @@
 use std::sync::Arc;
 
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
-use object::{Object, ObjectSection, ObjectSymbol, SectionKind, SymbolKind};
+use object::{Object, ObjectSection, SectionKind};
 
+use super::symbols::ExtractorSymbols;
 use crate::image::v8::{DispatchTable, EmbeddedBlob, NodeRelease, V8Version};
 use microscope_core::ImageAddress;
 
@@ -39,22 +40,12 @@ const _: () = assert!(
     "the segment size must fit the 32-bit immediate the teardown moves"
 );
 
-fn function(object: &object::File<'_>, name: &str, prefix: bool) -> Option<u64> {
-    object
-        .symbols()
-        .chain(object.dynamic_symbols())
-        .find(|symbol| {
-            symbol.kind() == SymbolKind::Text
-                && symbol.is_definition()
-                && symbol.name().is_ok_and(|own| {
-                    if prefix {
-                        own.starts_with(name)
-                    } else {
-                        own == name
-                    }
-                })
-        })
-        .map(|symbol| symbol.address())
+fn function(syms: &ExtractorSymbols<'_, '_>, name: &str, prefix: bool) -> Option<u64> {
+    if prefix {
+        syms.find_function_prefix(name).map(|(addr, _)| addr)
+    } else {
+        syms.find_named_function(name).map(|(addr, _)| addr)
+    }
 }
 
 pub(super) fn instructions(
@@ -144,17 +135,18 @@ fn load(instruction: &Instruction, to: Register, base: Register) -> Option<u64> 
 /// tracing `v8::IsolateGroup::GetDefault` and `~IsolateGroup` to recover the
 /// group global and the table's `base_` offset.
 pub(super) fn dispatch_table(
-    object: &object::File<'_>,
+    syms: &ExtractorSymbols<'_, '_>,
     version: V8Version,
 ) -> Result<Option<DispatchTable>, Arc<str>> {
+    let object = syms.object();
     if object.architecture() == object::Architecture::Aarch64 {
-        return super::arm64::dispatch_table(object, version);
+        return super::arm64::dispatch_table(syms, version);
     }
     if (version.major, version.minor) < super::LEAPTIERING {
         return Ok(None);
     }
 
-    let Some(address) = function(object, DISPATCH_TABLE_ADDRESS, true) else {
+    let Some(address) = function(syms, DISPATCH_TABLE_ADDRESS, true) else {
         let unnamed = format!(
             "V8 {version} names no ExternalReference::js_dispatch_table_address, whose code \
              says where its JS dispatch table is"
@@ -162,7 +154,7 @@ pub(super) fn dispatch_table(
         if (version.major, version.minor) != super::LEAPTIERING {
             return Err(unnamed.into());
         }
-        return exported_dispatch_table(object)
+        return exported_dispatch_table_with(syms)
             .map(Some)
             .map_err(|problem| format!("{unnamed}, and {problem}").into());
     };
@@ -170,10 +162,18 @@ pub(super) fn dispatch_table(
     decode_dispatch_table(&instructions(object, address)?, &what).map(Some)
 }
 
+#[cfg(test)]
 pub(super) fn exported_dispatch_table(
     object: &object::File<'_>,
 ) -> Result<DispatchTable, Arc<str>> {
-    let get_default = function(object, GET_DEFAULT_GROUP, false)
+    exported_dispatch_table_with(&ExtractorSymbols::new(object))
+}
+
+fn exported_dispatch_table_with(
+    syms: &ExtractorSymbols<'_, '_>,
+) -> Result<DispatchTable, Arc<str>> {
+    let object = syms.object();
+    let get_default = function(syms, GET_DEFAULT_GROUP, false)
         .ok_or_else(|| -> Arc<str> { "the module names no v8::IsolateGroup::GetDefault".into() })?;
     let group = decode_group_variable(
         &instructions(object, get_default)?,
@@ -182,7 +182,7 @@ pub(super) fn exported_dispatch_table(
 
     let handle = GROUP_HANDLE_DESTRUCTORS
         .iter()
-        .find_map(|name| function(object, name, false))
+        .find_map(|name| function(syms, name, false))
         .ok_or_else(|| -> Arc<str> {
             "the module names no v8::IsolateGroup::~IsolateGroup".into()
         })?;
@@ -736,12 +736,13 @@ fn blob_accessor(object: &object::File<'_>, address: u64) -> Result<(u64, bool),
 /// RIP-relative global accessors it calls; the two stored results identify
 /// `code` and `code_size`, and the remaining 64-bit/32-bit pair gives `data`
 /// and `data_size`.
-pub(super) fn embedded_blob(object: &object::File<'_>) -> Result<EmbeddedBlob, Arc<str>> {
+pub(super) fn embedded_blob(syms: &ExtractorSymbols<'_, '_>) -> Result<EmbeddedBlob, Arc<str>> {
+    let object = syms.object();
     if object.architecture() == object::Architecture::Aarch64 {
-        return super::arm64::embedded_blob(object);
+        return super::arm64::embedded_blob(syms);
     }
     let what = "v8::Isolate::GetEmbeddedCodeRange";
-    let address = function(object, GET_EMBEDDED_CODE_RANGE, false)
+    let address = function(syms, GET_EMBEDDED_CODE_RANGE, false)
         .ok_or_else(|| -> Arc<str> { format!("the module names no {what}").into() })?;
     let flow = follow(&instructions(object, address)?, what)?;
     let accessors = flow
@@ -809,22 +810,15 @@ const GET_NODE_VERSION: &str = "napi_get_node_version";
 
 const NODE_VERSION: &str = "_ZZ21napi_get_node_versionE7version";
 
-pub(super) fn node_release(object: &object::File<'_>) -> Result<NodeRelease, Arc<str>> {
-    let named = object
-        .symbols()
-        .find(|symbol| {
-            symbol.is_definition()
-                && symbol
-                    .name()
-                    .is_ok_and(|raw| super::symbols::sym_name(object, raw) == NODE_VERSION)
-        })
-        .map(|symbol| symbol.address());
+pub(super) fn node_release(syms: &ExtractorSymbols<'_, '_>) -> Result<NodeRelease, Arc<str>> {
+    let object = syms.object();
+    let named = syms.find_named(NODE_VERSION).map(|(addr, _)| addr);
     let address = if let Some(address) = named {
         address
     } else if object.architecture() == object::Architecture::Aarch64 {
-        super::arm64::node_version_address(object)?
+        super::arm64::node_version_address(syms)?
     } else {
-        let function = function(object, GET_NODE_VERSION, false).ok_or_else(|| -> Arc<str> {
+        let function = function(syms, GET_NODE_VERSION, false).ok_or_else(|| -> Arc<str> {
             format!("the module names no {GET_NODE_VERSION}").into()
         })?;
         decode_node_version(&instructions(object, function)?, GET_NODE_VERSION)?
@@ -915,11 +909,12 @@ fn decode_node_version(instructions: &[Instruction], what: &str) -> Result<u64, 
 
 /// Recovers the `entry_stack` offset in `v8::Isolate` from `v8::Isolate::IsInUse`,
 /// which tests that field for non-null directly off `RDI`.
-pub(super) fn entry_stack(object: &object::File<'_>) -> Result<u64, Arc<str>> {
+pub(super) fn entry_stack(syms: &ExtractorSymbols<'_, '_>) -> Result<u64, Arc<str>> {
+    let object = syms.object();
     if object.architecture() == object::Architecture::Aarch64 {
-        return super::arm64::entry_stack(object);
+        return super::arm64::entry_stack(syms);
     }
-    let function = function(object, IS_IN_USE, false)
+    let function = function(syms, IS_IN_USE, false)
         .ok_or_else(|| -> Arc<str> { format!("the module names no {IS_IN_USE}").into() })?;
     decode_entry_stack(&instructions(object, function)?, IS_IN_USE)
 }
