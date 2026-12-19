@@ -21,7 +21,20 @@ fn darwin_host_queries_work() {
     assert!(sys::process_path(me).is_some());
     assert!(sys::process_start_time(i32::try_from(me).unwrap()).is_some());
     assert!(!sys::process_exited(me));
-    assert!(!sys::process_threads(me).is_empty());
+    let tids = sys::process_threads(me);
+    assert!(!tids.is_empty());
+    let mach_tids: Vec<u64> = sys::task_threads(&sys::self_task_send_right())
+        .expect("self task_threads")
+        .iter()
+        .filter_map(|port| sys::thread_identifier_info(port).ok().map(|(tid, _)| tid))
+        .collect();
+    assert!(!mach_tids.is_empty());
+    for mtid in mach_tids {
+        assert!(
+            tids.contains(&mtid),
+            "PROC_PIDLISTTHREADIDS {tids:?} must contain Mach thread_id {mtid}"
+        );
+    }
     assert!(super::list_user_processes().iter().any(|p| p.pid == me));
     assert!(sys::csops_status(me).is_some());
 }

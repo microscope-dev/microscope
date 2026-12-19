@@ -230,7 +230,7 @@ impl TargetRead for LinuxPtrace {
 }
 
 impl ControlOps for LinuxPtrace {
-    fn seize(&self, thread: ThreadId, exit_kill: bool) -> Result<bool> {
+    fn seize(&self, _process: ProcessId, thread: ThreadId, exit_kill: bool) -> Result<bool> {
         self.assert_owner_thread();
         let pid = linux_tid(thread)?;
         match ptrace::seize(pid, trace_options(exit_kill)) {

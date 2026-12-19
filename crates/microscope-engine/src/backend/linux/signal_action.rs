@@ -313,9 +313,10 @@ mod tests {
             .unwrap();
         assert_eq!(ready, "READY\n");
         let pid = Pid::from_raw(i32::try_from(child.0.id()).unwrap());
+        let proc = crate::backend::linux::process_id(pid);
         let tid = crate::backend::linux::thread_id(pid);
         let edge = LinuxPtrace::new();
-        assert!(edge.seize(tid, false).unwrap());
+        assert!(edge.seize(proc, tid, false).unwrap());
         edge.interrupt(tid).unwrap();
         assert!(matches!(
             edge.wait_status(tid).unwrap(),
@@ -394,9 +395,10 @@ mod tests {
             .unwrap();
         assert_eq!(ready, "READY\n");
         let pid = Pid::from_raw(i32::try_from(child.0.id()).unwrap());
+        let proc = crate::backend::linux::process_id(pid);
         let tid = crate::backend::linux::thread_id(pid);
         let edge = LinuxPtrace::new();
-        assert!(edge.seize(tid, false).unwrap());
+        assert!(edge.seize(proc, tid, false).unwrap());
         edge.interrupt(tid).unwrap();
         assert!(matches!(
             edge.wait_status(tid).unwrap(),
@@ -450,7 +452,7 @@ mod tests {
             let tid = crate::backend::linux::thread_id(pid);
             let proc = crate::backend::linux::process_id(pid);
             let edge = LinuxPtrace::new();
-            assert!(edge.seize(tid, false).unwrap());
+            assert!(edge.seize(proc, tid, false).unwrap());
             edge.interrupt(tid).unwrap();
             assert!(matches!(
                 edge.wait_status(tid).unwrap(),

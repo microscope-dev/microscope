@@ -142,7 +142,9 @@ pub fn load_macho_modules(
 }
 
 /// Computes the main executable's ASLR slide (`load_address - image_base`) from
-/// `dyld_all_image_infos`.
+/// `dyld_all_image_infos`, falling back to scanning executable VM regions for
+/// the sole `MH_EXECUTE` Mach-O header when attaching during early `_dyld_start`
+/// before `dyld` has populated `infoArray`.
 pub fn main_executable_load_bias(
     task: &MacosTask,
     executable: &Path,
@@ -150,28 +152,55 @@ pub fn main_executable_load_bias(
 ) -> Result<LoadBias> {
     let snap = read_dyld_snapshot(task, false)?;
     let canon_exec = fs::canonicalize(executable).ok();
-    let found = snap.images.iter().find(|img| {
+    if let Some(main_img) = snap.images.iter().find(|img| {
         img.path == executable
             || canon_exec
                 .as_ref()
                 .is_some_and(|c| fs::canonicalize(&img.path).ok().as_ref() == Some(c))
-    });
-    let Some(main_img) = found else {
-        return Err(Error::internal(format!(
-            "executable {} not present in dyld_all_image_infos",
-            executable.display()
-        )));
-    };
-    Ok(LoadBias::new(
-        main_img.load_address.wrapping_sub(image_base),
-    ))
+    }) {
+        return Ok(LoadBias::new(
+            main_img.load_address.wrapping_sub(image_base),
+        ));
+    }
+
+    if let Some(load_addr) = find_mh_execute_in_vm(task) {
+        return Ok(LoadBias::new(load_addr.wrapping_sub(image_base)));
+    }
+
+    Err(Error::internal(format!(
+        "executable {} not present in dyld_all_image_infos",
+        executable.display()
+    )))
+}
+
+fn find_mh_execute_in_vm(task: &MacosTask) -> Option<u64> {
+    const MH_MAGIC_64: u32 = 0xfeed_facf;
+    const MH_EXECUTE: u32 = 2;
+
+    let regions = task.vm_regions().ok()?;
+    let mut hdr = [0_u8; 16];
+    for r in regions {
+        if r.size < 16 || (r.protection & super::types::VM_PROT_EXECUTE) == 0 {
+            continue;
+        }
+        if task.read_memory_exact(r.address, &mut hdr).is_ok() {
+            let magic = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
+            let filetype = u32::from_le_bytes([hdr[12], hdr[13], hdr[14], hdr[15]]);
+            if magic == MH_MAGIC_64 && filetype == MH_EXECUTE {
+                return Some(r.address);
+            }
+        }
+    }
+    None
 }
 
 /// Returns `dyld_image_notifier` address for installing the `dlopen`/`dlclose`
-/// breakpoint hook.
+/// breakpoint hook once `dyld` has relocated `notification` into mapped executable code.
 pub fn dyld_notifier_address(task: &MacosTask) -> Option<VirtualAddress> {
     let snap = read_dyld_snapshot(task, false).ok()?;
-    snap.notifier_address.map(VirtualAddress::new)
+    snap.notifier_address
+        .filter(|&addr| task.is_executable(addr).unwrap_or(false))
+        .map(VirtualAddress::new)
 }
 
 /// Reads the new executable identity after `execve(2)` replaces the image.

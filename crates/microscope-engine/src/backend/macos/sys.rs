@@ -52,7 +52,7 @@ const PROC_ALL_PIDS: c_uint = 1;
 const PROC_PIDLISTFDS: c_int = 1;
 const PROC_PIDTBSDINFO: c_int = 3;
 const PROC_PIDTASKINFO: c_int = 4;
-const PROC_PIDLISTTHREADS: c_int = 6;
+const PROC_PIDLISTTHREADIDS: c_int = 28;
 const PROC_PIDFDSOCKETINFO: c_int = 3;
 const PROX_FDTYPE_SOCKET: u32 = 2;
 const PROC_PIDPATHINFO_MAXSIZE: usize = 4096;
@@ -350,7 +350,7 @@ pub fn process_threads(pid: u32) -> Vec<u64> {
         let n = unsafe {
             proc_pidinfo(
                 raw,
-                PROC_PIDLISTTHREADS,
+                PROC_PIDLISTTHREADIDS,
                 0,
                 tids.as_mut_ptr().cast::<c_void>(),
                 bytes,

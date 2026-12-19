@@ -707,7 +707,7 @@ impl TargetRead for FakeTrace {
 }
 
 impl ControlOps for FakeTrace {
-    fn seize(&self, pid: Pid, _exit_kill: bool) -> Result<bool> {
+    fn seize(&self, _process: ProcessId, pid: Pid, _exit_kill: bool) -> Result<bool> {
         self.record(format!("seize {pid}"));
         Ok(!self.unseizable.borrow().contains(&pid))
     }

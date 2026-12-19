@@ -193,7 +193,7 @@ pub trait TargetRead {
 
 /// Low-level target control, register/memory writes, debug registers, and software breakpoints.
 pub trait ControlOps: TargetRead {
-    fn seize(&self, thread: ThreadId, exit_kill: bool) -> Result<bool>;
+    fn seize(&self, process: ProcessId, thread: ThreadId, exit_kill: bool) -> Result<bool>;
 
     fn interrupt(&self, thread: ThreadId) -> Result<bool>;
 

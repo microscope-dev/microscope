@@ -62,6 +62,30 @@ fn compile_dylib(dir: &Path, name: &str, src: &str) -> PathBuf {
     dylib
 }
 
+fn sign_get_task_allow(bin: &Path) {
+    let plist_path = bin.with_extension("entitlements.plist");
+    fs::write(
+        &plist_path,
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.get-task-allow</key>
+    <true/>
+</dict>
+</plist>
+"#,
+    )
+    .expect("write entitlements plist");
+    let status = Command::new("rcodesign")
+        .args(["sign", "--entitlements-xml-file"])
+        .arg(&plist_path)
+        .arg(bin)
+        .status()
+        .expect("invoke rcodesign");
+    assert!(status.success(), "rcodesign get-task-allow failed");
+}
+
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
@@ -771,16 +795,24 @@ int main(void) {
     assert_eq!(exit_reason, StopReason::Exited(ExitStatus::Code(0)));
     debugger.shutdown().await.expect("shutdown");
 
-    // 4. Also exercise zero-sleep `detach` from a live attached target (`!at_bsd_stop` / `shutdown`).
+    // 4. Also exercise PID attach (passing BSD `ProcessId` rather than 64-bit Darwin
+    // `thread_id` into `task_for_pid`) and zero-sleep `detach` on `shutdown`.
     let sleeper_bin = compile_c(
         &dir,
         "detach_sleeper",
         "#include <unistd.h>\nint main(void) { usleep(5000000); return 0; }\n",
         &[],
     );
+    sign_get_task_allow(&sleeper_bin);
     let mut sleeper = Command::new(&sleeper_bin).spawn().expect("spawn sleeper");
     let pid = crate::ProcessId::new(u64::from(sleeper.id()));
     let attached = Debugger::attach(pid).await.expect("attach to sleeper");
+    let snap = attached
+        .handle()
+        .snapshot()
+        .await
+        .expect("attached snapshot");
+    assert!(!snap.threads.is_empty());
     attached
         .shutdown()
         .await

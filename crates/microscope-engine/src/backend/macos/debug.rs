@@ -44,6 +44,7 @@ use super::threads;
 #[derive(Clone, Default)]
 pub struct MacosDebugBackend {
     state: Arc<Mutex<Option<ProcessState>>>,
+    last_main_thread: Arc<Mutex<Option<(ProcessId, ThreadId)>>>,
     group_hub: Option<Arc<MacosGroupHub>>,
 }
 
@@ -57,6 +58,7 @@ impl MacosDebugBackend {
     pub fn open_with_group(group_hub: Option<Arc<MacosGroupHub>>) -> Self {
         Self {
             state: Arc::new(Mutex::new(None)),
+            last_main_thread: Arc::new(Mutex::new(None)),
             group_hub,
         }
     }
@@ -139,6 +141,10 @@ impl MacosDebugBackend {
         Ok((
             Self {
                 state: Arc::new(Mutex::new(Some(state))),
+                last_main_thread: Arc::new(Mutex::new(Some((
+                    ProcessId::new(u64::from(pid)),
+                    main_tid,
+                )))),
                 group_hub,
             },
             main_tid,
@@ -202,8 +208,8 @@ impl MacosDebugBackend {
             task,
             child: None,
             launched: false,
-            initial_stop_seen: false,
-            swallow_attach_sigstop: false,
+            initial_stop_seen: true,
+            swallow_attach_sigstop: true,
             main_tid,
             saved_exc_ports: Some(saved_exc_ports),
             exc_port: Some(exc_port),
@@ -399,22 +405,14 @@ impl TargetRead for MacosDebugBackend {
 }
 
 impl ControlOps for MacosDebugBackend {
-    fn seize(&self, thread: ThreadId, _exit_kill: bool) -> Result<bool> {
-        let pid = u32::try_from(thread.get())
+    fn seize(&self, process: ProcessId, _thread: ThreadId, _exit_kill: bool) -> Result<bool> {
+        let pid =
+            u32::try_from(process.get()).map_err(|_| Error::InvalidProcessId(process.get()))?;
+        if self
+            .state
+            .lock()
             .ok()
-            .filter(|&p| p > 0)
-            .or_else(|| {
-                self.state
-                    .lock()
-                    .ok()
-                    .and_then(|g| g.as_ref().map(|s| s.pid))
-            });
-        if let Some(pid) = pid
-            && self
-                .state
-                .lock()
-                .ok()
-                .is_none_or(|g| g.as_ref().is_none_or(|s| s.pid != pid))
+            .is_none_or(|g| g.as_ref().is_none_or(|s| s.pid != pid))
         {
             self.ensure_attached_state(pid)?;
         }
@@ -1021,18 +1019,20 @@ impl ProcessDiscovery for MacosDebugBackend {
     fn process_threads(&self, process: ProcessId) -> Result<Vec<ThreadId>> {
         let pid =
             u32::try_from(process.get()).map_err(|_| Error::InvalidProcessId(process.get()))?;
-        if let Ok(mut guard) = self.state.lock()
-            && let Some(st) = guard.as_mut()
-            && st.pid == pid
-        {
-            let _ = st.refresh_threads_locked();
-            return Ok(st.threads.keys().copied().collect());
-        }
-        let tids = sys::process_threads(pid);
-        if tids.is_empty() {
+        if sys::process_exited(pid) {
             return Err(Error::NotRunning);
         }
-        Ok(tids.into_iter().map(ThreadId::new).collect())
+        self.ensure_attached_state(pid)?;
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| Error::internal("macOS backend state lock poisoned"))?;
+        let st = guard.as_mut().ok_or(Error::NotRunning)?;
+        let _ = st.refresh_threads_locked();
+        if st.threads.is_empty() {
+            return Err(Error::NotRunning);
+        }
+        Ok(st.threads.keys().copied().collect())
     }
 
     fn main_thread(&self, process: ProcessId) -> ThreadId {
@@ -1045,7 +1045,11 @@ impl ProcessDiscovery for MacosDebugBackend {
         if let Ok(pid) = u32::try_from(process.get())
             && let Some(&first) = sys::process_threads(pid).first()
         {
-            return ThreadId::new(first);
+            let tid = ThreadId::new(first);
+            if let Ok(mut last) = self.last_main_thread.lock() {
+                *last = Some((process, tid));
+            }
+            return tid;
         }
         ThreadId::new(process.get())
     }
@@ -1071,6 +1075,12 @@ impl ProcessDiscovery for MacosDebugBackend {
             && (st.threads.contains_key(&thread) || u64::from(st.pid) == thread.get())
         {
             return Ok(ProcessId::new(u64::from(st.pid)));
+        }
+        if let Ok(guard) = self.last_main_thread.lock()
+            && let Some((proc, main)) = *guard
+            && main == thread
+        {
+            return Ok(proc);
         }
         Ok(ProcessId::new(thread.get()))
     }

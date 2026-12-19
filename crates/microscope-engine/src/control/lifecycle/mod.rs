@@ -271,7 +271,7 @@ fn seize_exec_target<P: LiveTraceOps>(
         return Err(Error::InvalidProcessId(requested.get()));
     }
 
-    if !ctrl.ptrace.seize(main, true)? {
+    if !ctrl.ptrace.seize(requested, main, true)? {
         return Err(Error::NotRunning);
     }
 
@@ -460,7 +460,7 @@ fn seize_listed_threads<P: LiveTraceOps>(
                 }
 
                 tried = true;
-                if ctrl.ptrace.seize(tid, false)? {
+                if ctrl.ptrace.seize(tgid, tid, false)? {
                     seized.insert(tid);
                 } else {
                     unseized.insert(tid);
@@ -799,8 +799,9 @@ pub(super) fn seize_untraced_threads<P: LiveTraceOps>(ctrl: &mut Controller<P>) 
 
         let mut waiting = false;
 
+        let tgid = inferior.tgid;
         for tid in untraced {
-            if !ctrl.ptrace.seize(tid, false)? {
+            if !ctrl.ptrace.seize(tgid, tid, false)? {
                 inferior.tracked.insert(tid, Tracked::Unseized);
                 continue;
             }
