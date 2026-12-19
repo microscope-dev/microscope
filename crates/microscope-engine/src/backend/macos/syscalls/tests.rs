@@ -557,6 +557,14 @@ int main(void) {
         "expected >= 2000 traced getppid calls, got {}",
         getppid_calls.len()
     );
+    let syscalls = rec.profile.syscalls();
+    assert!(
+        syscalls.events.iter().any(|ev| {
+            ev.stack
+                .is_some_and(|row| !rec.profile.syscall_frames(row).is_empty())
+        }),
+        "expected traced macOS syscalls to capture and symbolize non-empty call stacks"
+    );
     let mut durations: Vec<u64> = getppid_calls.iter().filter_map(|c| c.duration()).collect();
     durations.sort_unstable();
     let median_ns = durations[durations.len() / 2];

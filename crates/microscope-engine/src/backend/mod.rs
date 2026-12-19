@@ -57,19 +57,21 @@ pub use crate::inspect::async_frames::resume_address;
 
 #[cfg(target_os = "linux")]
 pub use linux::{
-    Asleep, ControllerJoin, GroupBackend, RunningTls, ThreadFiles, bpf, perf, process_exited,
-    process_start_time, processes_named, running_thread_pointers, spawn_controller, spawn_group,
+    Asleep, ControllerJoin, GroupBackend, RunningTls, ThreadFiles, bpf, capture_thread_id,
+    live_memory_pid, mapped_kernel_thread_id, perf, process_exited, process_start_time,
+    processes_named, running_thread_pointers, spawn_controller, spawn_group,
     syscalls as syscall_engines, target_thread_id, target_thread_ids, thread_start_time,
-    trace_on_exec,
+    trace_on_exec, with_system_cached_object,
 };
 
 #[cfg(target_os = "macos")]
 pub use macos::{
     Asleep, ControllerJoin, GroupBackend, ProcessSummary, ProcessTaskStats, RunningTls,
-    ThreadFiles, WakeSignal, bpf, list_listening_tcp_ports, list_user_processes, perf,
-    process_exited, process_start_time, process_task_stats, processes_named,
-    running_thread_pointers, spawn_controller, spawn_group, syscalls as syscall_engines,
-    target_thread_id, target_thread_ids, thread_start_time, trace_on_exec,
+    ThreadFiles, WakeSignal, bpf, capture_thread_id, list_listening_tcp_ports, list_user_processes,
+    live_memory_pid, mapped_kernel_thread_id, perf, process_exited, process_start_time,
+    process_task_stats, processes_named, running_thread_pointers, spawn_controller, spawn_group,
+    syscalls as syscall_engines, target_thread_id, target_thread_ids, thread_start_time,
+    trace_on_exec, with_system_cached_object,
 };
 
 pub fn hostname() -> Option<String> {
@@ -617,11 +619,28 @@ pub fn live_process_threads(pid: u32) -> Vec<crate::ThreadId> {
 pub fn mapped_executable_paths(pid: u32) -> Vec<PathBuf> {
     #[cfg(target_os = "linux")]
     {
-        crate::process_atlas::maps::mapped_executable_paths(pid)
+        linux::mapped_executable_paths(pid)
     }
     #[cfg(target_os = "macos")]
     {
-        macos::process_path(pid).into_iter().collect()
+        let mut seen = std::collections::BTreeSet::new();
+        if let Some(main) = macos::process_path(pid).and_then(|p| std::fs::canonicalize(p).ok()) {
+            seen.insert(main);
+        }
+        let task = macos::task::lookup_live_task(pid)
+            .or_else(|| macos::task::MacosTask::attach_pid(pid).ok().map(Arc::new));
+        if let Some(task) = task
+            && let Ok(snap) = macos::dyld::read_dyld_snapshot(&task, false)
+        {
+            for img in snap.images {
+                if img.path.is_file()
+                    && let Ok(canon) = std::fs::canonicalize(&img.path)
+                {
+                    seen.insert(canon);
+                }
+            }
+        }
+        seen.into_iter().collect()
     }
 }
 
@@ -851,8 +870,22 @@ pub fn process_began_by(pid: u32, time: i64) -> bool {
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = (pid, time);
-        true
+        let Ok(raw_pid) = i32::try_from(pid) else {
+            return false;
+        };
+        let Some(start_epoch_us) = macos::process_start_time(raw_pid) else {
+            return false;
+        };
+        let Ok(now_epoch) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        else {
+            return false;
+        };
+        let now_epoch_ns = i128::try_from(now_epoch.as_nanos()).unwrap_or(i128::MAX);
+        let start_epoch_ns = i128::from(start_epoch_us).saturating_mul(1_000);
+        let age_ns = now_epoch_ns.saturating_sub(start_epoch_ns);
+        let now_mono_ns = i128::from(macos::sys::monotonic_ns());
+        let began_mono_ns = now_mono_ns.saturating_sub(age_ns);
+        began_mono_ns <= i128::from(time)
     }
 }
 

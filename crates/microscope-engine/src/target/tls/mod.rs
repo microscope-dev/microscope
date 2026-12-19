@@ -43,7 +43,7 @@ pub enum CLibrary {
 impl CLibrary {
     #[must_use]
     pub fn of_executable(data: &[u8]) -> Self {
-        let Ok(object) = object::File::parse(data) else {
+        let Ok(object) = crate::debug_info::macho::parse_native_object(data) else {
             return Self::Glibc;
         };
 

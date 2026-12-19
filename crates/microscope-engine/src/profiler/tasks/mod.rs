@@ -101,29 +101,30 @@ pub struct Snapshotter {
     pid: u32,
     program: Program,
 
-    thread_pointers: BTreeMap<(u32, u64), u64>,
+    thread_pointers: BTreeMap<(u64, u64), u64>,
 
     runtimes: BTreeMap<crate::ModuleImageId, Vec<Detected>>,
 
     tls: crate::backend::RunningTls,
 
-    kept: RefCell<BTreeMap<(crate::ModuleImageId, u32, u64), Kept>>,
+    kept: RefCell<BTreeMap<(crate::ModuleImageId, u64, u64), Kept>>,
 
     files: ThreadsFiles,
 }
 
-type ThreadsFiles = BTreeMap<u32, crate::backend::ThreadFiles>;
+type ThreadsFiles = BTreeMap<u64, crate::backend::ThreadFiles>;
 
 const MOST_KEPT_THREADS: usize = 256;
 
 const EXITED: &str = "it exited";
 
-fn keep_files(files: &mut ThreadsFiles, pid: u32, threads: &[u32], most: usize) {
+fn keep_files(files: &mut ThreadsFiles, pid: u32, threads: &[u64], most: usize) {
     let kept = threads.get(..most).unwrap_or(threads);
     files.retain(|tid, files| kept.binary_search(tid).is_ok() && files.live());
     for &tid in kept {
         if !files.contains_key(&tid)
-            && let Ok(opened) = crate::backend::ThreadFiles::open(pid, tid)
+            && let Ok(tid32) = u32::try_from(tid)
+            && let Ok(opened) = crate::backend::ThreadFiles::open(pid, tid32)
         {
             files.insert(tid, opened);
         }
@@ -132,10 +133,11 @@ fn keep_files(files: &mut ThreadsFiles, pid: u32, threads: &[u32], most: usize) 
 
 fn open_unkept(
     pid: u32,
-    tid: u32,
+    tid: u64,
     start: Option<u64>,
 ) -> Result<crate::backend::ThreadFiles, Arc<str>> {
-    let opened = crate::backend::ThreadFiles::open(pid, tid)
+    let tid32 = u32::try_from(tid).map_err(|_| Arc::<str>::from("thread has no 32-bit OS id"))?;
+    let opened = crate::backend::ThreadFiles::open(pid, tid32)
         .map_err(|error| Arc::from(error.to_string()))?;
     if start != Some(opened.start()) {
         return Err(EXITED.into());
@@ -276,8 +278,17 @@ impl Snapshotter {
     }
 }
 
-fn thread_start(pid: u32, tid: u32) -> Option<u64> {
-    crate::backend::thread_start_time(crate::model::Pid::new(pid), crate::model::Tid::new(tid))
+fn thread_start(pid: u32, tid: u64) -> Option<u64> {
+    if let Ok(tid32) = u32::try_from(tid) {
+        crate::backend::thread_start_time(
+            crate::model::Pid::new(pid),
+            crate::model::Tid::new(tid32),
+        )
+    } else {
+        i32::try_from(pid)
+            .ok()
+            .and_then(crate::backend::process_start_time)
+    }
 }
 
 async fn read(
@@ -711,11 +722,8 @@ impl Snapshotter {
         }
     }
 
-    fn thread_starts(&mut self, threads: &[crate::ThreadId]) -> BTreeMap<u32, u64> {
-        let tids: Vec<u32> = threads
-            .iter()
-            .filter_map(|thread| u32::try_from(thread.get()).ok())
-            .collect();
+    fn thread_starts(&mut self, threads: &[crate::ThreadId]) -> BTreeMap<u64, u64> {
+        let tids: Vec<u64> = threads.iter().map(|thread| thread.get()).collect();
         keep_files(&mut self.files, self.pid, &tids, MOST_KEPT_THREADS);
         tids.iter()
             .filter_map(|&tid| {
@@ -728,7 +736,7 @@ impl Snapshotter {
             .collect()
     }
 
-    fn learn_thread_pointers(&mut self, started: &BTreeMap<u32, u64>) -> Result<(), String> {
+    fn learn_thread_pointers(&mut self, started: &BTreeMap<u64, u64>) -> Result<(), String> {
         if started
             .iter()
             .all(|(&tid, &start)| self.thread_pointers.contains_key(&(tid, start)))
@@ -760,12 +768,14 @@ fn label(model: &dyn runtime_model::RuntimeModel, stop: &LiveStop<'_>, snapshot:
     snapshot
         .problems
         .extend(labels.gaps.iter().map(ToString::to_string));
-    snapshot.thread_labels.extend(
-        labels
-            .value
-            .into_iter()
-            .filter_map(|labels| Some((u32::try_from(labels.thread.get()).ok()?, labels.labels))),
-    );
+    snapshot
+        .thread_labels
+        .extend(labels.value.into_iter().filter_map(|labels| {
+            Some((
+                crate::backend::capture_thread_id(stop.pid, labels.thread)?,
+                labels.labels,
+            ))
+        }));
 }
 
 pub fn exited(pid: u32) -> bool {
@@ -831,8 +841,8 @@ struct LiveRuntime<'a> {
     code: &'a [MappedCode],
     model: &'a dyn runtime_model::RuntimeModel,
 
-    starts: &'a BTreeMap<u32, u64>,
-    kept: &'a RefCell<BTreeMap<(crate::ModuleImageId, u32, u64), Kept>>,
+    starts: &'a BTreeMap<u64, u64>,
+    kept: &'a RefCell<BTreeMap<(crate::ModuleImageId, u64, u64), Kept>>,
 
     files: &'a ThreadsFiles,
 }
@@ -960,9 +970,7 @@ impl LiveRuntime<'_> {
                 continue;
             }
             let number = thread.get();
-            let read = u32::try_from(number)
-                .map_err(|_| Arc::<str>::from("it has no Linux id"))
-                .and_then(|tid| self.published_thread(tid, &code));
+            let read = self.published_thread(number, &code);
             match read {
                 Ok(Some(frames)) if frames.is_empty() => {}
                 Ok(Some(frames)) => snapshot.waiting.push(Waiting {
@@ -1006,7 +1014,7 @@ impl LiveRuntime<'_> {
     /// context-switch counts so torn reads are discarded.
     fn published_thread(
         &self,
-        tid: u32,
+        tid: u64,
         code: &dyn Fn(crate::VirtualAddress) -> runtime_model::CodeAt,
     ) -> Result<Option<Vec<runtime_model::InterpretedFrame>>, Arc<str>> {
         let stop = self.stop;
@@ -1034,7 +1042,7 @@ impl LiveRuntime<'_> {
             return Ok(Some(frames));
         }
         let thread = runtime_model::LiveThread {
-            thread: crate::ThreadId::new(u64::from(tid)),
+            thread: crate::ThreadId::new(tid),
             stack_pointer: asleep.stack_pointer,
             stack,
             code,

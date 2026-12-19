@@ -1,9 +1,8 @@
 //! Unified `/proc/<pid>/maps` reader and parser (with zombie-leader `/task/*/maps` fallback)
 //! and `own_vdso` loader shared across the debugger, profiler, and syscall tracer.
 
-use std::collections::BTreeSet;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Parsed entry from one line of `/proc/<pid>/maps`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,13 +15,6 @@ pub struct MapEntry<'a> {
     pub file_offset: u64,
     pub inode: u64,
     pub path: &'a [u8],
-}
-
-impl<'a> MapEntry<'a> {
-    #[must_use]
-    pub fn path_str(&self) -> Option<&'a str> {
-        std::str::from_utf8(self.path).ok()
-    }
 }
 
 /// Parses one line of `/proc/<pid>/maps` (raw bytes, without trailing `\n`).
@@ -130,28 +122,4 @@ pub fn vdso_mapping(maps: &str) -> Option<Range<u64>> {
 #[must_use]
 pub fn own_vdso() -> Option<(Vec<u8>, u64)> {
     crate::backend::own_vdso()
-}
-
-/// Canonical paths of every non-deleted executable file mapped in `/proc/<pid>/maps`.
-#[must_use]
-pub fn mapped_executable_paths(pid: u32) -> Vec<PathBuf> {
-    let Ok(bytes) = read_proc_maps_bytes(pid) else {
-        return Vec::new();
-    };
-    let mut seen = BTreeSet::new();
-    for entry in parse_maps_lines(&bytes).filter_map(Result::ok) {
-        if !entry.executable {
-            continue;
-        }
-        let Some(path) = entry.path_str() else {
-            continue;
-        };
-        if path.starts_with('/')
-            && !path.ends_with(" (deleted)")
-            && let Ok(canonical) = std::fs::canonicalize(path)
-        {
-            seen.insert(canonical);
-        }
-    }
-    seen.into_iter().collect()
 }

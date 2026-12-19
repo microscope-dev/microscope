@@ -276,8 +276,17 @@ fn file_name(path: &str) -> String {
     )
 }
 
-pub fn running_thread_pointers(_pid: u32) -> std::result::Result<Vec<(u32, u64)>, String> {
-    Err(LIVE_PROFILE_UNAVAILABLE.to_owned())
+pub fn running_thread_pointers(pid: u32) -> std::result::Result<Vec<(u64, u64)>, String> {
+    let task = if let Some(live) = task::lookup_live_task(pid) {
+        live
+    } else {
+        Arc::new(task::MacosTask::attach_pid(pid).map_err(|_| task::classify_pid_refusal(pid))?)
+    };
+    let listed = threads::list_threads(&task).map_err(|e| e.to_string())?;
+    Ok(listed
+        .into_iter()
+        .map(|t| (t.thread_id, t.tsd_base))
+        .collect())
 }
 
 #[must_use]
@@ -294,9 +303,39 @@ pub fn target_thread_ids(
 #[must_use]
 pub fn target_thread_id(
     _process: u32,
-    thread: u32,
+    thread: u64,
 ) -> Option<crate::runtime_model::TargetThreadId> {
-    crate::runtime_model::TargetThreadId::new(u64::from(thread))
+    crate::runtime_model::TargetThreadId::new(thread)
+}
+
+#[must_use]
+pub fn capture_thread_id(process: u32, thread: crate::ThreadId) -> Option<u32> {
+    if let Some(map) = tid_map::lookup_tid_map(process)
+        && let Some(tid) = map.get(thread.get())
+    {
+        return Some(tid.get());
+    }
+    u32::try_from(thread.get()).ok()
+}
+
+pub fn mapped_kernel_thread_id(host: crate::ThreadId) -> std::result::Result<u32, String> {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "matches Darwin secondary capture TID derivation"
+    )]
+    Ok(capture_thread_id(0, host).unwrap_or((host.get() as u32) | 0x8000_0000))
+}
+
+#[must_use]
+pub const fn live_memory_pid(process: u32, _thread: u64) -> u32 {
+    process
+}
+
+pub fn with_system_cached_object<T>(
+    path: &str,
+    f: impl FnOnce(&object::File<'_>) -> T,
+) -> Option<T> {
+    debug_modules::system_shared_cache()?.with_image_object(path, f)
 }
 
 #[must_use]
@@ -518,7 +557,10 @@ impl RunningTls {
         _bias: crate::LoadBias,
         _offset: u64,
     ) -> std::result::Result<u64, String> {
-        Err(LIVE_PROFILE_UNAVAILABLE.to_owned())
+        Err(
+            "ELF DTV dynamic TLS offsets do not exist on Mach-O targets (Mach-O uses ThreadLocal::MachOTlv)"
+                .to_owned(),
+        )
     }
 }
 

@@ -418,7 +418,7 @@ pub fn program_runtime(program: &Path) -> Option<&'static str> {
 
     let file = std::fs::File::open(program).ok()?;
     let cache = object::read::ReadCache::new(file);
-    let object = object::File::parse(&cache).ok()?;
+    let object = crate::debug_info::macho::parse_native_read_ref(&cache).ok()?;
 
     if object.section_by_name(".go.buildinfo").is_some()
         || object.section_by_name("__go_buildinfo").is_some()

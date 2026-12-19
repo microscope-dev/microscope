@@ -318,7 +318,7 @@ impl Processor {
         let id = ModuleImageId::new(u32::try_from(self.modules.images.len()).unwrap_or(u32::MAX));
         let (build_id, probes, digest, size, failed) = match &source {
             Some(PendingSource::Bytes(data)) => {
-                let parsed = object::File::parse(data.as_slice()).ok();
+                let parsed = crate::debug_info::macho::parse_native_object(data.as_slice()).ok();
                 let build_id = parsed
                     .as_ref()
                     .and_then(|file| object::Object::build_id(file).ok().flatten().map(hex));
@@ -331,7 +331,7 @@ impl Processor {
                     (None, None, [0; 16], 0, true),
                     |digest| {
                         let cache = crate::debug_info::elf_file::read_cache(opened, *len);
-                        let parsed = object::File::parse(&cache).ok();
+                        let parsed = crate::debug_info::macho::parse_native_read_ref(&cache).ok();
                         let build_id = parsed.as_ref().and_then(|file| {
                             object::Object::build_id(file).ok().flatten().map(hex)
                         });

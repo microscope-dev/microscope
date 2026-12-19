@@ -17,7 +17,11 @@ use crate::{ImageAddress, LoadedModule};
 
 use super::state::{DeferredImage, LOCATED_KEPT, Located, Mapped, Sites};
 use super::{Processor, READ_DRAINS, READ_SLACK, image_of, line_input, modules_in, symbolize};
-use crate::process_atlas::mapped_executable_paths;
+
+fn is_dynamically_linked<'data, R: object::ReadRef<'data>>(file: &object::File<'data, R>) -> bool {
+    object::Object::section_by_name(file, ".interp").is_some()
+        || object::Object::imports(file).is_ok_and(|imports| !imports.is_empty())
+}
 
 impl Processor {
     pub fn call_sites_for_process(
@@ -28,8 +32,8 @@ impl Processor {
         let _span = crate::span!("record call sites");
         if pid.is_none() {
             let data = object::ReadCache::new(std::fs::File::open(path).ok()?);
-            let file = object::File::parse(&data).ok()?;
-            if object::Object::section_by_name(&file, ".interp").is_some() {
+            let file = crate::debug_info::macho::parse_native_read_ref(&data).ok()?;
+            if is_dynamically_linked(&file) {
                 return Some(Sites::Dynamic);
             }
         }
@@ -45,7 +49,7 @@ impl Processor {
         let pid = pid?;
 
         let canonical_main = std::fs::canonicalize(path).ok();
-        let libs = mapped_executable_paths(pid);
+        let libs = crate::backend::mapped_executable_paths(pid);
         if libs.is_empty() {
             return Some(Sites::Dynamic);
         }
@@ -77,8 +81,8 @@ impl Processor {
     )> {
         use std::os::unix::fs::MetadataExt;
         let data = object::ReadCache::new(std::fs::File::open(path).ok()?);
-        let file = object::File::parse(&data).ok()?;
-        let dynamic = object::Object::section_by_name(&file, ".interp").is_some();
+        let file = crate::debug_info::macho::parse_native_read_ref(&data).ok()?;
+        let dynamic = is_dynamically_linked(&file);
 
         let inode = std::fs::metadata(path).ok()?.ino();
         let image = self.image(path.to_owned(), path, Some(inode), false);

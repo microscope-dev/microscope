@@ -153,7 +153,25 @@ pub fn symbolize_located(
             .map_err(|error| error.to_string());
         }
         Ok(_) => "its file has changed since it was recorded".to_owned(),
-        Err(_) => "its file is gone".to_owned(),
+        Err(_) => {
+            if digest == [0; 16]
+                && let Some(info) =
+                    crate::backend::load_system_cached_module(&path, crate::ModuleImageId::new(0))
+            {
+                let mut lines = std::collections::BTreeMap::new();
+                for &addr in addresses {
+                    lines.insert(addr, super::record::symbolize(&info.image, addr));
+                }
+                return Ok((
+                    path,
+                    SymbolizedModule {
+                        lines,
+                        incomplete: None,
+                    },
+                ));
+            }
+            "its file is gone".to_owned()
+        }
     };
 
     let Some(build_id) = build_id.and_then(unhex) else {

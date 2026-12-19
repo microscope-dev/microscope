@@ -538,7 +538,7 @@ impl Tracer<'_> {
 
         Some(stacks.unwind_live(
             syscalls::Pid::new(process),
-            tid,
+            u64::from(tid),
             &registers,
             Some(thread_pointer),
         ))

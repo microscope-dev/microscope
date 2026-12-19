@@ -88,7 +88,7 @@ struct Identity {
 
 impl Identity {
     fn of(data: &[u8]) -> Self {
-        let build_id = object::File::parse(data)
+        let build_id = crate::debug_info::macho::parse_native_object(data)
             .ok()
             .and_then(|file| object::Object::build_id(&file).ok().flatten().map(hex));
         Self {
@@ -396,25 +396,26 @@ impl Stacks {
     pub fn unwind_live(
         &mut self,
         process: Pid,
-        thread: u32,
+        thread: u64,
         registers: &[(crate::unwind::DwarfRegister, u64)],
         thread_pointer: Option<u64>,
     ) -> CallStack {
         let instruction = registers.iter().find_map(|&(register, value)| {
             (register == crate::unwind::PROGRAM_COUNTER).then_some(value)
         });
+        let read_pid = crate::backend::live_memory_pid(process.get(), thread);
         self.cover(process, instruction);
         let (mut frames, mut end) = unwind_memory(
             self.modules(process).as_slice(),
             registers,
-            &mut Live(thread),
+            &mut Live(read_pid),
             MOST_FRAMES,
         );
         if self.uncover(process, &frames, end, &[]) {
             (frames, end) = unwind_memory(
                 self.modules(process).as_slice(),
                 registers,
-                &mut Live(thread),
+                &mut Live(read_pid),
                 MOST_FRAMES,
             );
         }
@@ -425,7 +426,7 @@ impl Stacks {
                 .jit_code()
                 .is_some_and(crate::runtime_model::JitCodeRuntime::owns_generated_code)
         {
-            let pointers: BTreeMap<u32, u64> = thread_pointer
+            let pointers: BTreeMap<u64, u64> = thread_pointer
                 .map(|pointer| (thread, pointer))
                 .into_iter()
                 .collect();
@@ -448,7 +449,7 @@ impl Stacks {
             })
         {
             let activations = activations(model.as_ref(), &modules, &frames);
-            let thread = crate::ThreadId::new(u64::from(thread));
+            let thread = crate::ThreadId::new(thread);
             let (interpreted, truncation) =
                 place(&read.value, thread, &activations, stack.addresses.len());
             stack.interpreted = interpreted.into();
@@ -509,7 +510,7 @@ impl Stacks {
         model: &dyn RuntimeModel,
         runtime: &LoadedModule,
         stop: &LiveStop<'_>,
-        thread: u32,
+        thread: u64,
         frames: &[SampledFrame],
     ) -> Vec<InterpretedCall> {
         let stored = model
@@ -544,7 +545,7 @@ impl Stacks {
                     .map(|mapped| mapped.loaded.load_bias.wrapping_unload(instruction))
             };
             let code = runtime_model::CodeFrame {
-                thread: crate::ThreadId::new(u64::from(thread)),
+                thread: crate::ThreadId::new(thread),
                 instruction,
                 after_call,
                 generated,
@@ -1302,6 +1303,14 @@ impl Stacks {
                     info: loaded.map(|(info, _)| Arc::new(info)),
                     identity: Some(Arc::new(Identity::of(&data))),
                 }
+            })
+            .or_else(|| {
+                let info = crate::backend::load_system_cached_module(file, id)?;
+                Some(Image {
+                    info: Some(Arc::new(info)),
+                    identity: None,
+                    deferred: None,
+                })
             })
             .unwrap_or_default();
         self.images.insert(key, image.clone());

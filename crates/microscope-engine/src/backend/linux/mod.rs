@@ -88,12 +88,9 @@ pub fn trace_on_exec(command: &mut std::process::Command) {
     );
 }
 
-pub fn running_thread_pointers(pid: u32) -> std::result::Result<Vec<(u32, u64)>, String> {
+pub fn running_thread_pointers(pid: u32) -> std::result::Result<Vec<(u64, u64)>, String> {
     let pid = i32::try_from(pid).map_err(|_| format!("process {pid} has no Linux id"))?;
-    Ok(tls::running_thread_pointers(Pid::from_raw(pid))?
-        .into_iter()
-        .filter_map(|(tid, pointer)| Some((u32::try_from(tid).ok()?, pointer)))
-        .collect())
+    tls::running_thread_pointers(Pid::from_raw(pid))
 }
 
 pub fn thread_start_time(process: crate::model::Pid, thread: crate::model::Tid) -> Option<u64> {
@@ -122,8 +119,56 @@ pub fn target_thread_ids(
         .collect()
 }
 
-pub fn target_thread_id(process: u32, thread: u32) -> Option<crate::runtime_model::TargetThreadId> {
-    proc_status::target_thread_id(process, thread)
+pub fn target_thread_id(process: u32, thread: u64) -> Option<crate::runtime_model::TargetThreadId> {
+    proc_status::target_thread_id(process, u32::try_from(thread).ok()?)
+}
+
+pub fn capture_thread_id(_process: u32, thread: crate::ThreadId) -> Option<u32> {
+    u32::try_from(thread.get()).ok()
+}
+
+pub fn mapped_kernel_thread_id(host: crate::ThreadId) -> std::result::Result<u32, String> {
+    i32::try_from(host.get())
+        .ok()
+        .filter(|id| *id > 0)
+        .map(i32::cast_unsigned)
+        .ok_or_else(|| format!("debugger thread {host} is outside Linux's TID range"))
+}
+
+pub fn live_memory_pid(process: u32, thread: u64) -> u32 {
+    u32::try_from(thread).unwrap_or(process)
+}
+
+#[must_use]
+pub fn mapped_executable_paths(pid: u32) -> Vec<std::path::PathBuf> {
+    let Ok(bytes) = crate::process_atlas::maps::read_proc_maps_bytes(pid) else {
+        return Vec::new();
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    for entry in
+        crate::process_atlas::maps::parse_maps_lines(&bytes).filter_map(std::result::Result::ok)
+    {
+        if !entry.executable {
+            continue;
+        }
+        let Ok(path) = std::str::from_utf8(entry.path) else {
+            continue;
+        };
+        if path.starts_with('/')
+            && !path.ends_with(" (deleted)")
+            && let Ok(canonical) = std::fs::canonicalize(path)
+        {
+            seen.insert(canonical);
+        }
+    }
+    seen.into_iter().collect()
+}
+
+pub fn with_system_cached_object<T>(
+    _path: &str,
+    _f: impl FnOnce(&object::File<'_>) -> T,
+) -> Option<T> {
+    None
 }
 
 pub fn spawn_controller(

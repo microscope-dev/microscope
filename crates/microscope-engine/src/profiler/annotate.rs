@@ -283,30 +283,43 @@ impl Profile {
             format!("{name}'s samples name module {module}, which the profile lacks")
         })?;
         let path = capture.string(record.path).to_owned();
-        if record.digest == [0; 16] {
-            return Err(format!(
-                "the recording could not read {path}, so its code is unknown"
-            ));
-        }
+        let (mut code, unlined) = if record.digest == [0; 16] {
+            if let Some(decoded) = crate::backend::with_system_cached_object(&path, |file| {
+                decode(file, path.clone(), addresses.clone(), syntax)
+            }) {
+                (
+                    decoded?,
+                    Some(format!(
+                        "{path} is in the system shared library cache without DWARF line info"
+                    )),
+                )
+            } else {
+                return Err(format!(
+                    "the recording could not read {path}, so its code is unknown"
+                ));
+            }
+        } else {
+            let (opened, len) = crate::debug_info::elf_file::open_checked(Path::new(&path))
+                .map_err(|error| format!("{path} cannot be read: {error}"))?;
+            let digest = crate::debug_info::elf_file::streaming_digest(&opened, len)
+                .map_err(|error| format!("{path} cannot be read: {error}"))?;
+            if digest != record.digest {
+                return Err(format!("{path} has changed since it was recorded"));
+            }
 
-        let (opened, len) = crate::debug_info::elf_file::open_checked(Path::new(&path))
-            .map_err(|error| format!("{path} cannot be read: {error}"))?;
-        let digest = crate::debug_info::elf_file::streaming_digest(&opened, len)
-            .map_err(|error| format!("{path} cannot be read: {error}"))?;
-        if digest != record.digest {
-            return Err(format!("{path} has changed since it was recorded"));
-        }
-
-        let mut code = {
-            let cache = crate::debug_info::elf_file::read_cache(&opened, len);
-            let file = object::File::parse(&cache)
-                .map_err(|error| format!("{path} cannot be parsed: {error}"))?;
-            decode(&file, &opened, path.clone(), addresses, syntax)?
+            let mut decoded = {
+                let cache = crate::debug_info::elf_file::read_cache(&opened, len);
+                let file = crate::debug_info::macho::parse_native_read_ref(&cache)
+                    .map_err(|error| format!("{path} cannot be parsed: {error}"))?;
+                decode(&file, path.clone(), addresses, syntax)?
+            };
+            let unlined = place_lines_file(&path, &opened, len, digest, &mut decoded).err();
+            (decoded, unlined)
         };
         code.weight = costs.weight;
         code.inlined_into = inlined_into;
         code.stall_weighted = stall_weighted;
-        code.unlined = place_lines_file(&path, &opened, len, digest, &mut code).err();
+        code.unlined = unlined;
         if code.inlined_into.is_some() {
             let target_names: std::collections::BTreeSet<&str> = resolved_functions
                 .iter()
@@ -423,27 +436,72 @@ fn apply_stall_weights(
     true
 }
 
+struct TextSymbolSpan<'a> {
+    start: u64,
+    size: u64,
+    section_index: object::SectionIndex,
+    name: &'a str,
+}
+
+fn collect_text_symbol_spans<'data, R: object::ReadRef<'data>>(
+    file: &object::File<'data, R>,
+) -> Vec<TextSymbolSpan<'data>> {
+    let is_macho = file.format() == object::BinaryFormat::MachO;
+    let mut raw: Vec<(object::SectionIndex, u64, u64, &'data str)> = file
+        .symbols()
+        .chain(file.dynamic_symbols())
+        .filter(|sym| sym.is_definition() && sym.kind() == SymbolKind::Text)
+        .filter_map(|sym| {
+            let sec_idx = sym.section_index()?;
+            let mut name = sym.name().ok().filter(|n| !n.is_empty())?;
+            if is_macho {
+                name = name.strip_prefix('_').unwrap_or(name);
+            }
+            Some((sec_idx, sym.address(), sym.size(), name))
+        })
+        .collect();
+    raw.sort_by_key(|&(sec_idx, addr, size, _)| (sec_idx.0, addr, std::cmp::Reverse(size)));
+
+    let mut out = Vec::with_capacity(raw.len());
+    for (idx, &(sec_idx, start, explicit_size, name)) in raw.iter().enumerate() {
+        let size = if explicit_size > 0 {
+            explicit_size
+        } else {
+            let Ok(sec) = file.section_by_index(sec_idx) else {
+                continue;
+            };
+            let sec_end = sec.address().saturating_add(sec.size());
+            let next_addr = raw[idx + 1..]
+                .iter()
+                .take_while(|&&(s, _, _, _)| s == sec_idx)
+                .map(|&(_, a, _, _)| a)
+                .find(|&a| a > start)
+                .unwrap_or(sec_end)
+                .min(sec_end);
+            next_addr.saturating_sub(start)
+        };
+        if size > 0 {
+            out.push(TextSymbolSpan {
+                start,
+                size,
+                section_index: sec_idx,
+                name,
+            });
+        }
+    }
+    out
+}
+
 fn read_symbol_code<'data, R: object::ReadRef<'data>>(
     file: &object::File<'data, R>,
-    raw_file: &std::fs::File,
-    symbol: &object::Symbol<'data, '_, R>,
-    start: u64,
+    span: &TextSymbolSpan<'_>,
 ) -> Option<Vec<u8>> {
-    use std::os::unix::fs::FileExt as _;
-
-    let section = file.section_by_index(symbol.section_index()?).ok()?;
-    let (file_offset, file_size) = section.file_range()?;
-    let rel = start.checked_sub(section.address())?;
-    let size = symbol.size();
-    if rel.checked_add(size)? > file_size {
-        return None;
-    }
-    let len = usize::try_from(size).ok()?;
-    let mut buf = vec![0u8; len];
-    raw_file
-        .read_exact_at(&mut buf, file_offset.checked_add(rel)?)
-        .ok()?;
-    Some(buf)
+    let section = file.section_by_index(span.section_index).ok()?;
+    section
+        .data_range(span.start, span.size)
+        .ok()
+        .flatten()
+        .map(<[u8]>::to_vec)
 }
 
 fn target_for_object<'data, R: object::ReadRef<'data>>(
@@ -477,41 +535,36 @@ fn target_for_object<'data, R: object::ReadRef<'data>>(
 )]
 fn decode<'data, R: object::ReadRef<'data>>(
     file: &object::File<'data, R>,
-    raw_file: &std::fs::File,
     module: String,
     mut addresses: BTreeMap<u64, (u64, u64)>,
     syntax: AssemblySyntax,
 ) -> Result<Disassembly, String> {
-    // Only collect symbols overlapping `addresses` rather than sorting the full `.symtab`.
-    let mut matched_symbols: Vec<object::Symbol<'data, '_, R>> = file
-        .symbols()
-        .chain(file.dynamic_symbols())
-        .filter(|symbol| {
-            symbol.kind() == SymbolKind::Text
-                && symbol.size() > 0
-                && symbol
-                    .address()
-                    .checked_add(symbol.size())
-                    .is_some_and(|end| addresses.range(symbol.address()..end).next().is_some())
+    let all_spans = collect_text_symbol_spans(file);
+    let mut matched_symbols: Vec<&TextSymbolSpan<'data>> = all_spans
+        .iter()
+        .filter(|span| {
+            span.start
+                .checked_add(span.size)
+                .is_some_and(|end| addresses.range(span.start..end).next().is_some())
         })
         .collect();
-    matched_symbols.sort_by_key(|symbol| (symbol.address(), std::cmp::Reverse(symbol.size())));
-    matched_symbols.dedup_by_key(|symbol| symbol.address());
+    matched_symbols.sort_by_key(|span| (span.start, std::cmp::Reverse(span.size)));
+    matched_symbols.dedup_by_key(|span| span.start);
 
     let mut decoder =
         decoder_for(target_for_object(file), syntax).map_err(|error| error.to_string())?;
     let mut blocks = Vec::new();
     let mut pending_targets: Vec<(usize, usize, u64)> = Vec::new();
 
-    for symbol in &matched_symbols {
-        let (start, end) = (symbol.address(), symbol.address() + symbol.size());
+    for span in &matched_symbols {
+        let (start, end) = (span.start, span.start + span.size);
         if addresses.range(start..end).next().is_none() {
             continue;
         }
 
-        let code = read_symbol_code(file, raw_file, symbol, start)
-            .ok_or_else(|| format!("{module} has no code for {}", symbol.name().unwrap_or("?")))?;
-        let name = symbol.name().unwrap_or("?");
+        let code = read_symbol_code(file, span)
+            .ok_or_else(|| format!("{module} has no code for {}", span.name))?;
+        let name = span.name;
         let block_idx = blocks.len();
         let mut block = CodeBlock {
             symbol: crate::demangle::qualified_name(name).unwrap_or_else(|| name.to_owned()),
@@ -580,12 +633,9 @@ fn decode<'data, R: object::ReadRef<'data>>(
         target_addrs.dedup();
         // Best covering symbol per target address: highest start, largest size.
         let mut best: Vec<Option<(u64, u64, String)>> = vec![None; target_addrs.len()];
-        for symbol in file.symbols().chain(file.dynamic_symbols()) {
-            if symbol.kind() != SymbolKind::Text || symbol.size() == 0 {
-                continue;
-            }
-            let start = symbol.address();
-            let Some(end) = start.checked_add(symbol.size()) else {
+        for span in &all_spans {
+            let start = span.start;
+            let Some(end) = start.checked_add(span.size) else {
                 continue;
             };
             let lo = target_addrs.partition_point(|&addr| addr < start);
@@ -593,18 +643,15 @@ fn decode<'data, R: object::ReadRef<'data>>(
             if lo >= hi {
                 continue;
             }
-            let Ok(raw_name) = symbol.name() else {
-                continue;
-            };
             for slot in best.get_mut(lo..hi).into_iter().flatten() {
                 let replace = match slot {
                     None => true,
                     Some((prev_start, prev_size, _)) => {
-                        start > *prev_start || (start == *prev_start && symbol.size() > *prev_size)
+                        start > *prev_start || (start == *prev_start && span.size > *prev_size)
                     }
                 };
                 if replace {
-                    *slot = Some((start, symbol.size(), raw_name.to_owned()));
+                    *slot = Some((start, span.size, span.name.to_owned()));
                 }
             }
         }
@@ -964,12 +1011,11 @@ mod tests {
         let (opened, len) =
             crate::debug_info::elf_file::open_checked(Path::new(path)).expect("open fixture");
         let cache = crate::debug_info::elf_file::read_cache(&opened, len);
-        let file = object::File::parse(&cache).expect("parse fixture");
+        let file = crate::debug_info::macho::parse_native_read_ref(&cache).expect("parse fixture");
 
-        let mut text_syms: Vec<(u64, String)> = file
-            .symbols()
-            .filter(|s| s.kind() == SymbolKind::Text && s.size() > 0)
-            .filter_map(|s| Some((s.address(), s.name().ok()?.to_owned())))
+        let mut text_syms: Vec<(u64, String)> = collect_text_symbol_spans(&file)
+            .into_iter()
+            .map(|span| (span.start, span.name.to_owned()))
             .collect();
         text_syms.sort_by_key(|(addr, _)| *addr);
         text_syms.dedup_by_key(|(addr, _)| *addr);
@@ -985,14 +1031,8 @@ mod tests {
             (*mid_addr, (50, 100)),
             (*high_addr, (200, 500)),
         ]);
-        let decoded = decode(
-            &file,
-            &opened,
-            path.to_owned(),
-            addresses,
-            AssemblySyntax::Intel,
-        )
-        .expect("decode blocks");
+        let decoded = decode(&file, path.to_owned(), addresses, AssemblySyntax::default())
+            .expect("decode blocks");
 
         let ordered_names: Vec<&str> = decoded.blocks.iter().map(|b| b.symbol.as_str()).collect();
         let norm =

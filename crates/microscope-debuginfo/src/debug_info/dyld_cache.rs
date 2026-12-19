@@ -169,6 +169,20 @@ impl SharedCache {
         Some((text_vmaddr, sections))
     }
 
+    /// Invokes `f` with the parsed [`object::File`] of `image_path` inside the shared cache.
+    pub fn with_image_object<T>(
+        &self,
+        image_path: &str,
+        f: impl FnOnce(&object::File<'_>) -> T,
+    ) -> Option<T> {
+        let cache = self.parse().ok()?;
+        let image = cache
+            .images()
+            .find(|img| img.path().ok() == Some(image_path))?;
+        let obj = image.parse_object().ok()?;
+        Some(f(&obj))
+    }
+
     /// Loads one dylib image from the shared cache and seals it into `USCOPEIM`.
     pub fn load_image(&self, image_path: &str, id: ModuleImageId) -> Result<DebugInfo> {
         let cache = self.parse()?;

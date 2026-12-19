@@ -106,7 +106,9 @@ pub fn plan(program: &Path, symbol: &str, bias: Option<LoadBias>) -> Result<Call
     let program =
         super::session::which(program).ok_or_else(|| RecordError::Program("not found".into()))?;
     let data = std::fs::read(&program).map_err(|error| unreadable(&error))?;
-    let file = object::File::parse(data.as_slice()).map_err(|error| unreadable(&error))?;
+    let file =
+        crate::debug_info::macho::parse_native_object(&data).map_err(|error| unreadable(&error))?;
+    let is_macho = file.format() == object::BinaryFormat::MachO;
     let bias = bias.unwrap_or_else(|| {
         LoadBias::new(match file.kind() {
             object::ObjectKind::Dynamic => {
@@ -128,8 +130,14 @@ pub fn plan(program: &Path, symbol: &str, bias: Option<LoadBias>) -> Result<Call
         .symbols()
         .filter(|candidate| {
             candidate.kind() == object::SymbolKind::Text
-                && candidate.name().is_ok_and(|name| {
+                && candidate.name().is_ok_and(|raw_name| {
+                    let name = if is_macho {
+                        raw_name.strip_prefix('_').unwrap_or(raw_name)
+                    } else {
+                        raw_name
+                    };
                     name == symbol
+                        || raw_name == symbol
                         || (name.contains(last)
                             && crate::demangle::qualified_name(name)
                                 .is_some_and(|name| name == symbol))

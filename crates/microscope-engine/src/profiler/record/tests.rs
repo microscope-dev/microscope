@@ -3,10 +3,10 @@ use rayon::prelude::*;
 use super::super::jit::JitCode;
 use super::super::tasks::Snapshot;
 use super::*;
+#[cfg(target_os = "linux")]
+use crate::backend::mapped_executable_paths;
 use crate::backend::perf;
 use crate::capture::records::{FrameKind, NONE};
-#[cfg(target_os = "linux")]
-use crate::process_atlas::mapped_executable_paths;
 use crate::process_atlas::uncover;
 use crate::{CodeRole, LoadBias, ModuleId};
 

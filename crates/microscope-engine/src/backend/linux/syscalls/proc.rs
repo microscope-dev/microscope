@@ -170,7 +170,7 @@ fn unwind_asleep(
         (PROGRAM_COUNTER, asleep.instruction),
         (STACK_POINTER, asleep.stack_pointer),
     ];
-    Some(guard.unwind_live(process, tid, &registers, None))
+    Some(guard.unwind_live(process, u64::from(tid), &registers, None))
 }
 
 fn discover_children(tracked: &mut BTreeMap<u32, TrackedProcess>) {

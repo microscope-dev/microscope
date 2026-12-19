@@ -24,8 +24,8 @@ use super::super::exceptions::{
     restore_exception_ports,
 };
 use super::super::sys::{self, ReceiveRight, SavedExceptionPorts, SendRight, SuspendToken};
-use super::super::task::MacosTask;
-use super::super::tid_map::{DarwinTidMap, lookup_tid_map};
+use super::super::task::{MacosTask, lookup_live_task, register_live_task};
+use super::super::tid_map::{DarwinTidMap, lookup_tid_map, register_tid_map};
 use super::super::wire::{ArmThreadState64, EXC_BREAKPOINT, EXC_SOFTWARE};
 use super::stubs::{EntryInsn, ExitInsn, StubKind, SyscallStub, cpsr_carry, scan_process_stubs};
 
@@ -179,6 +179,7 @@ pub(super) struct BreakerConfig {
     pub limits: Limits,
     pub verbose: bool,
     pub follow: bool,
+    pub stacks: Option<super::stacks::SharedStacks>,
     pub kept_per_second: Option<u32>,
 }
 
@@ -261,6 +262,81 @@ impl SyscallBreakerHandler {
             || Tid::new(pid),
             |proc| proc.tid_map.map(pid, darwin_tid, false),
         )
+    }
+
+    fn unwind_syscall_stack(
+        &self,
+        pid: u32,
+        task_port: &SendRight,
+        state: &ArmThreadState64,
+    ) -> Option<crate::syscalls::CallStack> {
+        let stacks = self.config.stacks.as_ref()?;
+        let regs_obj = crate::arch::Registers::Aarch64(state.to_registers(0));
+        let registers: Vec<_> = regs_obj.register_file().iter().collect();
+        let mut stack_buf = [0_u8; 4096];
+        let copied = MacosTask::read_stack_from_port(task_port, state.sp, &mut stack_buf);
+        let sample = crate::unwind::sample::SampledState {
+            registers: &registers,
+            stack: stack_buf.get(..copied).unwrap_or_default(),
+            chain: &[],
+        };
+        let mut guard = stacks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Some(guard.unwind_sampled(Pid::new(pid), sample, None))
+    }
+
+    fn try_follow_spawned_child(&mut self, child_pid: u32, now: u64) {
+        if !self.config.follow || self.processes.contains_key(&child_pid) {
+            return;
+        }
+        let Some(child_task) = lookup_live_task(child_pid)
+            .or_else(|| MacosTask::attach_pid(child_pid).ok().map(Arc::new))
+        else {
+            return;
+        };
+        register_live_task(&child_task);
+        let Ok(raw_tp) = child_task.with_port(SendRight::as_raw) else {
+            return;
+        };
+        let Ok(saved_ports) = install_syscall_ports_send_right(&child_task, &self.exc_send) else {
+            return;
+        };
+        let suspend = child_task.suspend().ok();
+        let Ok((sites, originals, unmatched)) =
+            scan_and_patch_stubs(&child_task, &self.config.calls)
+        else {
+            drop(suspend);
+            restore_exception_ports(&child_task, &saved_ports);
+            return;
+        };
+        let tid_map = lookup_tid_map(child_pid).unwrap_or_else(|| {
+            let map = Arc::new(DarwinTidMap::new());
+            register_tid_map(child_pid, &map);
+            map
+        });
+        let child_proc = TracedProcess {
+            task: Arc::clone(&child_task),
+            saved_ports: Some(saved_ports),
+            sites,
+            patched_originals: originals,
+            tid_map,
+            expect_attach_sigstop: false,
+            ptraced: false,
+            pending_exec_path: None,
+            last_task_port_raw: raw_tp,
+            exited: false,
+        };
+        child_proc.seed_leader_thread();
+        drop(suspend);
+        if unmatched > 0 {
+            self.emit(TraceEvent::Lost {
+                time: now,
+                count: unmatched,
+                why: Loss::Unseen,
+            });
+        }
+        self.processes.insert(child_pid, child_proc);
     }
 
     fn emit(&self, event: TraceEvent) {
@@ -594,9 +670,12 @@ impl SyscallBreakerHandler {
                                 thread: false,
                                 time: now,
                             });
+                            self.try_follow_spawned_child(child_u32, now);
                         }
                     }
                 }
+
+                let stack = self.unwind_syscall_stack(pid, &exc.task_port, state);
 
                 self.emit_call(SyscallEvent {
                     thread,
@@ -607,7 +686,7 @@ impl SyscallBreakerHandler {
                     outcome,
                     entered: Some(frame.entered_ns),
                     exited: Some(now),
-                    stack: None,
+                    stack,
                     flags: EventFlags::default(),
                 });
 

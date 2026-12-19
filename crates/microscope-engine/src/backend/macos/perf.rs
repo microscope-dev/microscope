@@ -986,26 +986,51 @@ pub fn identify(mmap: &decode::Mmap<'_>) -> Option<(PathBuf, crate::LoadBias)> {
 }
 
 pub fn copy_of<K: Copy>(
-    _pid: u32,
-    _range: &std::ops::Range<u64>,
-    _sources: &[crate::unwind::code_copies::Source<'_, K>],
+    pid: u32,
+    range: &std::ops::Range<u64>,
+    sources: &[crate::unwind::code_copies::Source<'_, K>],
 ) -> Option<crate::unwind::code_copies::Proven<K, ()>> {
-    None
+    use crate::unwind::code_copies::{PROBE, compare_bytes, prove};
+    const CHUNK: usize = 64 * 1024;
+
+    let access = crate::process_atlas::ProcessAccess::from_pid(pid);
+    let mut read = |address, len| {
+        let mut bytes = vec![0; len];
+        let n = access.read_memory(address, &mut bytes).ok()?;
+        bytes.truncate(n);
+        Some(bytes)
+    };
+    let mut probe = |address| {
+        let mut bytes = [0; PROBE];
+        (access.read_memory(address, &mut bytes).ok()? == PROBE).then_some(bytes)
+    };
+    let mut compare =
+        |source, copy, limit| (compare_bytes(&mut read, source, copy, limit, CHUNK), ());
+    prove(range, sources, &mut probe, &mut compare)
 }
 
 pub fn code_keepers(
-    _info: &crate::debug_info::DebugInfo,
+    info: &crate::debug_info::DebugInfo,
 ) -> Vec<Arc<dyn crate::runtime_model::RuntimeModel>> {
-    Vec::new()
+    use crate::runtime_model::RuntimeImage;
+
+    let image: Arc<dyn RuntimeImage + Send + Sync> = Arc::clone(&info.image) as _;
+    if microscope_lang_node::runtime_from_runtime_image(image.as_ref()).is_none() {
+        return Vec::new();
+    }
+    crate::runtime_extensions::detect_runtimes(&image)
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 pub fn stored_code(
-    _pid: u32,
-    _info: &crate::debug_info::DebugInfo,
-    _loaded: crate::LoadedModule,
-    _mapped: std::ops::Range<u64>,
+    pid: u32,
+    info: &crate::debug_info::DebugInfo,
+    loaded: crate::LoadedModule,
+    mapped: std::ops::Range<u64>,
 ) -> Vec<(crate::ImageAddress, crate::ImageAddress)> {
-    Vec::new()
+    stored_code_of(&code_keepers(info), pid, loaded, mapped)
 }
 
 pub fn stored_code_of(

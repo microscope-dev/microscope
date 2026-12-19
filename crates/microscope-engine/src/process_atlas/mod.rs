@@ -16,7 +16,6 @@ pub mod syscall_stacks;
 pub use access::ProcessAccess;
 
 pub use intervals::{IntervalMapped, uncover};
-pub use maps::mapped_executable_paths;
 pub use memory::{LiveProcessMemory, LiveStop, process_threads};
 #[cfg(test)]
 pub use symbols::OwnedLine;

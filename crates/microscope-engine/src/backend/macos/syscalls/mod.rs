@@ -25,8 +25,10 @@ pub mod breakpoints {
         MachExceptionSession, install_syscall_ports, restore_exception_ports,
     };
     use super::super::sys::{self, ReceiveRight};
-    use super::super::task::{MacosTask, classify_pid_refusal, lookup_live_task};
-    use super::super::tid_map::{DarwinTidMap, lookup_tid_map};
+    use super::super::task::{
+        MacosTask, classify_pid_refusal, lookup_live_task, register_live_task,
+    };
+    use super::super::tid_map::{DarwinTidMap, lookup_tid_map, register_tid_map};
     use super::handler::{
         BreakerConfig, SyscallBreakerHandler, TracedProcess, scan_and_patch_stubs,
     };
@@ -54,10 +56,12 @@ pub mod breakpoints {
         let task = if let Some(live) = lookup_live_task(pid) {
             live
         } else {
-            Arc::new(
+            let attached = Arc::new(
                 MacosTask::attach_pid(pid)
                     .map_err(|_| BreakpointError::Attach(classify_pid_refusal(pid)))?,
-            )
+            );
+            register_live_task(&attached);
+            attached
         };
 
         let exc_port = ReceiveRight::allocate()
@@ -113,7 +117,11 @@ pub mod breakpoints {
         let raw_tp = task
             .with_port(super::super::sys::SendRight::as_raw)
             .map_err(|e| BreakpointError::Setup(e.to_string()))?;
-        let tid_map = lookup_tid_map(pid).unwrap_or_else(|| Arc::new(DarwinTidMap::new()));
+        let tid_map = lookup_tid_map(pid).unwrap_or_else(|| {
+            let map = Arc::new(DarwinTidMap::new());
+            register_tid_map(pid, &map);
+            map
+        });
         let traced = TracedProcess {
             task: Arc::clone(&task),
             saved_ports: Some(saved_ports),
@@ -135,6 +143,7 @@ pub mod breakpoints {
             limits: options.limits,
             verbose: options.verbose,
             follow: options.follow,
+            stacks: options.stacks.clone(),
             kept_per_second: options.kept_per_second,
         };
         let handler = SyscallBreakerHandler::new(pid, exc_send, traced, config, events);

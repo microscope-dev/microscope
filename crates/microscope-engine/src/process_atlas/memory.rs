@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::runtime_model::{self, RuntimeStop};
 
-static NO_POINTERS: BTreeMap<u32, u64> = BTreeMap::new();
+static NO_POINTERS: BTreeMap<u64, u64> = BTreeMap::new();
 
 /// Lists sorted thread IDs currently present in the target process.
 #[must_use]
@@ -17,14 +17,14 @@ pub fn process_threads(pid: u32) -> Vec<crate::ThreadId> {
     super::ProcessAccess::from_pid(pid).threads()
 }
 
-/// Live-process [`RuntimeStop`] backed by `process_vm_readv` and optional cached TLS/thread-pointer state.
+/// Live-process [`RuntimeStop`] backed by `process_vm_readv` / `mach_vm_read` and optional cached TLS/thread-pointer state.
 pub struct LiveProcessMemory<'a> {
     pub(crate) pid: u32,
     pub(crate) bias: crate::LoadBias,
     pub(crate) threads: Vec<crate::ThreadId>,
-    pub(crate) pointers: &'a BTreeMap<u32, u64>,
+    pub(crate) pointers: &'a BTreeMap<u64, u64>,
     pub(crate) tls: Option<&'a crate::backend::RunningTls>,
-    pub(crate) unlearned: RefCell<BTreeSet<u32>>,
+    pub(crate) unlearned: RefCell<BTreeSet<u64>>,
     pub(crate) blocks: Option<&'a crate::runtime_model::StopMemory>,
 }
 
@@ -41,9 +41,9 @@ impl LiveProcessMemory<'static> {
     }
 
     #[must_use]
-    pub fn for_thread(pid: u32, tid: u32, bias: crate::LoadBias) -> Self {
+    pub fn for_thread(pid: u32, tid: u64, bias: crate::LoadBias) -> Self {
         Self {
-            threads: vec![crate::ThreadId::new(u64::from(tid))],
+            threads: vec![crate::ThreadId::new(tid)],
             ..Self::memory(pid, bias)
         }
     }
@@ -78,14 +78,14 @@ impl<'a> LiveProcessMemory<'a> {
     #[must_use]
     pub fn for_stopped_thread(
         pid: u32,
-        tid: u32,
-        pointers: &'a BTreeMap<u32, u64>,
+        tid: u64,
+        pointers: &'a BTreeMap<u64, u64>,
         bias: crate::LoadBias,
     ) -> Self {
         Self {
             pid,
             bias,
-            threads: vec![crate::ThreadId::new(u64::from(tid))],
+            threads: vec![crate::ThreadId::new(tid)],
             pointers,
             tls: None,
             unlearned: RefCell::new(BTreeSet::new()),
@@ -98,7 +98,7 @@ impl<'a> LiveProcessMemory<'a> {
         pid: u32,
         bias: crate::LoadBias,
         threads: Vec<crate::ThreadId>,
-        pointers: &'a BTreeMap<u32, u64>,
+        pointers: &'a BTreeMap<u64, u64>,
         tls: Option<&'a crate::backend::RunningTls>,
     ) -> Self {
         Self {
@@ -112,13 +112,11 @@ impl<'a> LiveProcessMemory<'a> {
         }
     }
 
-    pub fn stack(&self, tid: u32) -> Result<std::ops::Range<u64>, Arc<str>> {
+    pub fn stack(&self, tid: u64) -> Result<std::ops::Range<u64>, Arc<str>> {
         let mut pointers = Vec::with_capacity(self.threads.len());
         let mut unknown = Vec::new();
         for thread in &self.threads {
-            let Ok(other) = u32::try_from(thread.get()) else {
-                continue;
-            };
+            let other = thread.get();
             match self.pointers.get(&other) {
                 Some(&pointer) => pointers.push((other, pointer)),
                 None => unknown.push(other.to_string()),
@@ -132,7 +130,7 @@ impl<'a> LiveProcessMemory<'a> {
             .into());
         }
         let others = pointers.iter().filter(|(other, _)| *other != tid);
-        if tid == self.pid {
+        if tid == u64::from(self.pid) {
             let highest = others.map(|&(_, pointer)| pointer).max().unwrap_or(0);
             return Ok(highest.saturating_add(1)..u64::MAX);
         }
@@ -149,7 +147,7 @@ impl<'a> LiveProcessMemory<'a> {
         Ok(below.saturating_add(1)..own)
     }
 
-    pub fn take_unlearned(&self) -> BTreeSet<u32> {
+    pub fn take_unlearned(&self) -> BTreeSet<u64> {
         self.unlearned.take()
     }
 }
@@ -163,7 +161,7 @@ impl RuntimeStop for LiveProcessMemory<'_> {
         if self.threads.binary_search(&thread).is_err() {
             return None;
         }
-        crate::backend::target_thread_id(self.pid, u32::try_from(thread.get()).ok()?)
+        crate::backend::target_thread_id(self.pid, thread.get())
     }
 
     fn target_thread_ids(
@@ -193,7 +191,7 @@ impl RuntimeStop for LiveProcessMemory<'_> {
     }
 
     fn thread_pointer(&self, thread: crate::ThreadId) -> Option<u64> {
-        let tid = u32::try_from(thread.get()).ok()?;
+        let tid = thread.get();
         let pointer = self.pointers.get(&tid).copied();
         if pointer.is_none() {
             self.unlearned.borrow_mut().insert(tid);

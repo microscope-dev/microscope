@@ -45,7 +45,6 @@ pub const INTERPRETED_EVENT_ID: u64 = 2;
 pub struct ProcessWalkerState {
     pub python: Option<RawPyLayout>,
     pub v8: Option<RawV8Layout>,
-    pub go: Option<RawGoLayout>,
 }
 
 /// Configuration for a macOS [`SamplerSession`].
@@ -62,6 +61,9 @@ struct ThreadState {
     capture_tid: u32,
     prev_cpu_us: u64,
     was_running: bool,
+    last_pc: u64,
+    last_lr: u64,
+    last_fp: u64,
     last_sp: u64,
     stack_end: u64,
     cached_stack: Vec<u8>,
@@ -162,12 +164,7 @@ impl SamplerShared {
         }
     }
 
-    pub fn set_go_layout(&self, pid: u32, layout: RawGoLayout) {
-        if let Ok(mut map) = self.interpreted.lock() {
-            map.entry(pid).or_default().go = Some(layout);
-            self.has_interpreted.store(true, Ordering::Release);
-        }
-    }
+    pub fn set_go_layout(&self, _pid: u32, _layout: RawGoLayout) {}
 
     pub fn forget_walker(&self, pid: u32) {
         if let Ok(mut map) = self.interpreted.lock() {
@@ -561,6 +558,23 @@ fn drain_child_handoffs(
             release_reply(reply);
             continue;
         };
+        // Same-PID handoff: target called `execve(2)` and XNU replaced its Mach task!
+        // Swap the task port in place and emit updated comm + dyld mmaps without `RECORD_FORK`.
+        if let Some(existing) = processes.get_mut(&pid) {
+            let _ = existing.task.swap_exec_handoff(tp, reply);
+            existing.dyld_key = None;
+            existing.dyld_ticks = 0;
+            existing.emitted_images.clear();
+            existing.emitted_image_ranges.clear();
+            existing.emitted_anon_exec.clear();
+            existing.comm_emitted = false;
+            let mut out = shared.take_empty_buf();
+            let t = sys::monotonic_ns();
+            emit_comm_and_mmaps(existing, &mut out, t, true);
+            shared.push_block(out);
+            let _ = existing.task.release_preload();
+            continue;
+        }
         if !follow_children {
             release_reply(reply);
             continue;
@@ -697,30 +711,30 @@ fn emit_comm_and_mmaps(
 
 pub(super) fn macho_image_span(path: &std::path::Path) -> Option<u64> {
     use object::{Object as _, ObjectSegment as _};
-    if let Ok(bytes) = fs::read(path)
-        && let Ok(slice) = crate::debug_info::macho::extract_macho_slice(&bytes)
-        && let Ok(obj) = object::File::parse(slice)
-    {
-        for seg in obj.segments() {
-            if seg.name().ok().flatten() == Some("__TEXT") && seg.size() > 0 {
-                return Some(seg.size());
+    if let Ok(file) = fs::File::open(path) {
+        let cache = object::ReadCache::new(file);
+        if let Ok(obj) = crate::debug_info::macho::parse_native_read_ref(&cache) {
+            for seg in obj.segments() {
+                if seg.name().ok().flatten() == Some("__TEXT") && seg.size() > 0 {
+                    return Some(seg.size());
+                }
             }
-        }
-        let mut min_addr = u64::MAX;
-        let mut max_end = 0_u64;
-        for seg in obj.segments() {
-            if seg.name().ok().flatten() == Some("__PAGEZERO") {
-                continue;
+            let mut min_addr = u64::MAX;
+            let mut max_end = 0_u64;
+            for seg in obj.segments() {
+                if seg.name().ok().flatten() == Some("__PAGEZERO") {
+                    continue;
+                }
+                let s = seg.address();
+                let e = s.saturating_add(seg.size());
+                if e > s {
+                    min_addr = min_addr.min(s);
+                    max_end = max_end.max(e);
+                }
             }
-            let s = seg.address();
-            let e = s.saturating_add(seg.size());
-            if e > s {
-                min_addr = min_addr.min(s);
-                max_end = max_end.max(e);
+            if max_end > min_addr {
+                return Some(max_end.saturating_sub(min_addr));
             }
-        }
-        if max_end > min_addr {
-            return Some(max_end.saturating_sub(min_addr));
         }
     }
     let cache = super::debug_modules::system_shared_cache()?;
@@ -831,9 +845,15 @@ fn sample_process(
             slot.sp = arm.sp;
             slot.captured = true;
 
-            // Reuse prior cached stack bytes for unchanged blocked threads.
+            // Reuse prior cached stack bytes only for unchanged blocked threads
+            // whose `(pc, lr, fp, sp)` registers have not moved.
             let can_reuse = prev.is_some_and(|p| {
-                !p.was_running && p.last_sp == arm.sp && !p.cached_stack.is_empty()
+                !p.was_running
+                    && p.last_pc == arm.pc
+                    && p.last_lr == arm.lr
+                    && p.last_fp == arm.fp
+                    && p.last_sp == arm.sp
+                    && !p.cached_stack.is_empty()
             });
             if can_reuse {
                 slot.stack_len = 0;
@@ -941,11 +961,7 @@ fn sample_process(
                 capture_tid,
                 prev_cpu_us: cpu_us,
                 was_running: basic.run_state == TH_STATE_RUNNING,
-                last_sp: 0,
-                stack_end: 0,
-                cached_stack: Vec::new(),
-                py_state: 0,
-                name_emitted: false,
+                ..ThreadState::default()
             });
         let first_sample = entry.last_sp == 0;
         if !entry.name_emitted {
@@ -976,6 +992,9 @@ fn sample_process(
             entry.stack_end = new_end;
         }
         if !item.reused_stack {
+            entry.last_pc = item.regs.get(32).copied().unwrap_or(0);
+            entry.last_lr = item.regs.get(30).copied().unwrap_or(0);
+            entry.last_fp = item.regs.get(29).copied().unwrap_or(0);
             entry.last_sp = item.sp;
             if !on_cpu {
                 entry.cached_stack.clear();

@@ -690,3 +690,90 @@ fn main() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn live_macos_running_thread_pointers_and_process_began_by_work_on_child() {
+    let dir = temp_dir("thread_ptrs");
+    let bin = compile_c(
+        &dir,
+        "thread_ptrs_target",
+        r"
+#include <pthread.h>
+#include <unistd.h>
+
+static void *worker(void *arg) {
+    (void)arg;
+    usleep(5000000);
+    return NULL;
+}
+
+int main(void) {
+    pthread_t th;
+    pthread_create(&th, NULL, worker, NULL);
+    usleep(5000000);
+    pthread_join(th, NULL);
+    return 0;
+}
+",
+        &["-lpthread"],
+    );
+    let plist_path = bin.with_extension("entitlements.plist");
+    fs::write(
+        &plist_path,
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+         <plist version=\"1.0\"><dict><key>com.apple.security.get-task-allow</key><true/></dict></plist>\n",
+    )
+    .expect("write entitlements plist");
+    assert!(
+        Command::new("rcodesign")
+            .args(["sign", "--entitlements-xml-file"])
+            .arg(&plist_path)
+            .arg(&bin)
+            .status()
+            .expect("rcodesign")
+            .success(),
+        "rcodesign get-task-allow failed"
+    );
+    let before_spawn_ns = i64::try_from(super::sys::monotonic_ns()).unwrap_or(0) - 5_000_000_000;
+    let mut child = Command::new(&bin).spawn().expect("spawn child");
+    let pid = child.id();
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut pointers = Vec::new();
+    while Instant::now() < deadline {
+        if let Ok(ptrs) = crate::backend::running_thread_pointers(pid)
+            && ptrs.len() >= 2
+        {
+            pointers = ptrs;
+            break;
+        }
+        std::thread::yield_now();
+    }
+    assert!(
+        pointers.len() >= 2,
+        "expected >= 2 running thread pointers on macOS child, got {pointers:?}"
+    );
+    assert!(
+        pointers.iter().all(|&(_, tsd)| tsd != 0 && (tsd & 7) == 0),
+        "expected aligned non-zero Darwin TSD pointers, got {pointers:?}"
+    );
+
+    let now_ns = i64::try_from(super::sys::monotonic_ns()).unwrap_or(i64::MAX);
+    assert!(
+        crate::backend::process_began_by(pid, now_ns + 1_000_000_000),
+        "process_began_by must be true for current timestamp"
+    );
+    assert!(
+        !crate::backend::process_began_by(pid, before_spawn_ns),
+        "process_began_by must be false for timestamp 5s before spawn"
+    );
+    assert!(
+        !crate::backend::mapped_executable_paths(pid).is_empty(),
+        "mapped_executable_paths must include loaded Mach-O images"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_dir_all(&dir);
+}

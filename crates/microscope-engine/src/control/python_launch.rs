@@ -243,8 +243,10 @@ fn launches_bootstrapped_python(executable: &Path) -> bool {
         return false;
     }
     let data = object::ReadCache::new(file);
-    if let Ok(macho) = object::read::macho::MachOFile64::<object::Endianness, _>::parse(&data) {
-        if let Ok(imports) = macho.imports()
+    if let Ok(parsed) = crate::debug_info::macho::parse_native_read_ref(&data)
+        && matches!(parsed, object::File::MachO64(_) | object::File::MachO32(_))
+    {
+        if let Ok(imports) = parsed.imports()
             && imports.iter().any(|import| {
                 let lib = import.library();
                 [
@@ -259,7 +261,23 @@ fn launches_bootstrapped_python(executable: &Path) -> bool {
         {
             return true;
         }
-        return false;
+        return parsed
+            .symbol_by_name("_Py_Version")
+            .or_else(|| parsed.symbol_by_name("Py_Version"))
+            .and_then(|sym| {
+                use object::ObjectSymbol as _;
+                let section = sym
+                    .section()
+                    .index()
+                    .and_then(|idx| parsed.section_by_index(idx).ok())?;
+                let within = usize::try_from(sym.address().checked_sub(section.address())?).ok()?;
+                let bytes = section.data().ok()?.get(within..within + 4)?;
+                Some(u32::from_le_bytes(bytes.try_into().ok()?))
+            })
+            .is_some_and(|version| {
+                let version = microscope_lang_python::PyVersion(version);
+                version.major() == 3 && (12..=13).contains(&version.minor())
+            });
     }
     let Ok(elf) = object::read::elf::ElfFile64::<object::Endianness, _>::parse(&data) else {
         return false;

@@ -30,9 +30,9 @@ pub fn system_shared_cache() -> Option<&'static Arc<SharedCache>> {
 /// Computes the file's static `__TEXT` segment `vmaddr` (typically `0x1_0000_0000`
 /// for arm64 executables, `0` for dylibs).
 pub fn static_text_vmaddr(path: &Path) -> Option<u64> {
-    let bytes = fs::read(path).ok()?;
-    let slice = crate::debug_info::macho::extract_macho_slice(&bytes).ok()?;
-    let obj = object::File::parse(slice).ok()?;
+    let file = fs::File::open(path).ok()?;
+    let cache = object::ReadCache::new(file);
+    let obj = crate::debug_info::macho::parse_native_read_ref(&cache).ok()?;
     for seg in obj.segments() {
         if seg.name().ok().flatten() == Some("__TEXT") {
             return Some(seg.address());

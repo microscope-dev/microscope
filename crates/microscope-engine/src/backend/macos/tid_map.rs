@@ -9,7 +9,7 @@
 
 #![allow(dead_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::model::Tid;
@@ -39,6 +39,7 @@ const SECONDARY_BIT: u32 = 0x8000_0000;
 #[derive(Debug, Default)]
 struct Inner {
     by_darwin_tid: BTreeMap<u64, Tid>,
+    used_tids: BTreeSet<Tid>,
     leaders: BTreeMap<u32, u64>,
     next_seq: u32,
 }
@@ -57,9 +58,11 @@ impl DarwinTidMap {
 
     /// Maps `(pid, darwin_tid)` to a stable 32-bit capture `Tid`.
     ///
-    /// The first thread registered for `pid` (or one explicitly marked
-    /// `is_leader = true` before any other thread claims `pid`) receives
-    /// `Tid::new(pid)`. All subsequent threads receive `Tid::new(0x8000_0000 | seq)`.
+    /// Only a thread explicitly marked `is_leader = true` (when `pid` has no
+    /// leader yet) receives `Tid::new(pid)`. Secondary threads derive
+    /// `Tid::new((darwin_tid as u32) | 0x8000_0000)` to match
+    /// `sdk/rust-probes`'s `current_tid()`, falling back to a collision-free
+    /// `0x8000_0000 | seq` slot only if the low-31-bit hash is already taken.
     #[must_use]
     pub fn map(&self, pid: u32, darwin_tid: u64, is_leader: bool) -> Tid {
         let mut guard = self
@@ -69,16 +72,34 @@ impl DarwinTidMap {
         if let Some(&tid) = guard.by_darwin_tid.get(&darwin_tid) {
             return tid;
         }
-        let assigned = if !guard.leaders.contains_key(&pid) && (is_leader || darwin_tid != 0) {
+        let assigned = if is_leader
+            && !guard.leaders.contains_key(&pid)
+            && !guard.used_tids.contains(&Tid::new(pid))
+        {
             guard.leaders.insert(pid, darwin_tid);
             Tid::new(pid)
         } else {
-            guard.next_seq = guard.next_seq.wrapping_add(1) & !SECONDARY_BIT;
-            if guard.next_seq == 0 {
-                guard.next_seq = 1;
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "matches sdk/rust-probes Darwin secondary thread ID derivation"
+            )]
+            let preferred = Tid::new((darwin_tid as u32) | SECONDARY_BIT);
+            if preferred.get() != SECONDARY_BIT && !guard.used_tids.contains(&preferred) {
+                preferred
+            } else {
+                loop {
+                    guard.next_seq = guard.next_seq.wrapping_add(1) & !SECONDARY_BIT;
+                    if guard.next_seq == 0 {
+                        guard.next_seq = 1;
+                    }
+                    let fallback = Tid::new(SECONDARY_BIT | guard.next_seq);
+                    if !guard.used_tids.contains(&fallback) {
+                        break fallback;
+                    }
+                }
             }
-            Tid::new(SECONDARY_BIT | guard.next_seq)
         };
+        guard.used_tids.insert(assigned);
         guard.by_darwin_tid.insert(darwin_tid, assigned);
         assigned
     }
@@ -109,6 +130,22 @@ mod tests {
         assert_ne!(t2, t3);
         assert!(t2.get() & SECONDARY_BIT != 0);
         assert!(t3.get() & SECONDARY_BIT != 0);
+        assert_eq!(t2, Tid::new(0x8010_0002));
+        assert_eq!(t3, Tid::new(0x8010_0003));
         assert_eq!(map.get(0x10_0002), Some(t2));
+    }
+
+    #[test]
+    fn secondary_arriving_before_leader_does_not_steal_pid_and_collisions_fall_back() {
+        let map = DarwinTidMap::new();
+        // Secondary thread arrives first (`is_leader = false`): must NOT steal `Tid::new(pid)`.
+        let early_worker = map.map(5555, 0x0020_0009, false);
+        assert_eq!(early_worker, Tid::new(0x8020_0009));
+        // Real leader arrives second (`is_leader = true`): gets `Tid::new(5555)`.
+        assert_eq!(map.map(5555, 0x0020_0001, true), Tid::new(5555));
+        // Two 64-bit Darwin TIDs sharing the same low 31 bits do not collide.
+        let colliding = map.map(5555, (1_u64 << 33) | 0x0020_0009, false);
+        assert_ne!(colliding, early_worker);
+        assert!(colliding.get() & SECONDARY_BIT != 0);
     }
 }

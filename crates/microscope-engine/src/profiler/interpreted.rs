@@ -1068,11 +1068,13 @@ fn mapped_threads(
                 continue;
             }
         };
-        let Some(kernel_id) = i32::try_from(host.get()).ok().filter(|host| *host > 0) else {
-            gaps.push(|| format!("debugger thread {host} is outside Linux's TID range").into());
-            continue;
+        let host = match crate::backend::mapped_kernel_thread_id(host) {
+            Ok(host) => host,
+            Err(why) => {
+                gaps.push(|| why.into());
+                continue;
+            }
         };
-        let host = kernel_id.cast_unsigned();
         match mapped.entry(host) {
             std::collections::btree_map::Entry::Vacant(slot) => {
                 slot.insert(Some((thread.state.get(), thread.native)));
