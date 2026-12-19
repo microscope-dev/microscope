@@ -428,3 +428,59 @@ impl From<broadcast::Sender<DebuggerEvent>> for EventSender {
         Self { sender, tap: None }
     }
 }
+
+/// Cross-platform summary of a user-owned live process eligible for interactive
+/// debugger/profiler attachment (`microscope web` process picker).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AttachableProcess {
+    pub pid: u32,
+    pub name: String,
+    pub command: String,
+    pub threads: u32,
+    pub rss_bytes: u64,
+    /// Share of one CPU used since the process started, in percent (rounded to 0.1%).
+    pub cpu_percent: f64,
+}
+
+/// Joins NUL-delimited `argv` bytes into a human-readable command line.
+#[must_use]
+pub fn command_line_from_nul_bytes(bytes: &[u8]) -> String {
+    bytes
+        .split(|byte| *byte == 0)
+        .filter(|part| !part.is_empty())
+        .map(String::from_utf8_lossy)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Parses Linux `/proc/<pid>/net/tcp{,6}` lines for `state == 0A` (`TCP_LISTEN`)
+/// matching `inodes`. Pure parser kept in OS-neutral code so unit tests run on every OS.
+pub fn parse_proc_net_tcp_listen(
+    content: &str,
+    inodes: &std::collections::BTreeSet<u64>,
+    out_ports: &mut std::collections::BTreeSet<u16>,
+) {
+    for line in content.lines().skip(1) {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let (Some(local_addr), Some(state), Some(ino_str)) =
+            (fields.get(1), fields.get(3), fields.get(9))
+        else {
+            continue;
+        };
+        if !state.eq_ignore_ascii_case("0A") {
+            continue;
+        }
+        let Ok(ino) = ino_str.parse::<u64>() else {
+            continue;
+        };
+        if !inodes.contains(&ino) {
+            continue;
+        }
+        if let Some((_, hex_port)) = local_addr.rsplit_once(':')
+            && let Ok(port) = u16::from_str_radix(hex_port, 16)
+            && port > 0
+        {
+            out_ports.insert(port);
+        }
+    }
+}

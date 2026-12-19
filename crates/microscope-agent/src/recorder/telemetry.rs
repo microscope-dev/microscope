@@ -59,6 +59,85 @@ impl PidIdentityResolver for Tracked {
 
 struct SpoolSink(Arc<(Mutex<SharedState>, Condvar)>);
 
+struct EngineLifecycleBpf(microscope_engine::agent_hooks::LifecycleBpf);
+
+impl crate::telemetry::host_metrics::LifecycleSource for EngineLifecycleBpf {
+    fn drain(&mut self) -> Vec<crate::telemetry::host_metrics::LifecycleEvent> {
+        use crate::telemetry::host_metrics::{LifecycleEvent, LifecycleKind};
+        use microscope_engine::agent_hooks::LifecycleKind as RawKind;
+
+        self.0
+            .drain()
+            .into_iter()
+            .map(|ev| LifecycleEvent {
+                ts_ns: ev.ts_ns,
+                kind: match ev.kind {
+                    RawKind::Exec => LifecycleKind::Exec,
+                    RawKind::Exit => LifecycleKind::Exit,
+                    RawKind::OomKill => LifecycleKind::OomKill,
+                },
+                pid: ev.pid,
+                tgid: ev.tgid,
+                ppid: ev.ppid,
+                exit_code: ev.exit_code,
+                comm: ev.comm,
+                filename: ev.filename,
+            })
+            .collect()
+    }
+}
+
+pub fn lifecycle_starter() -> crate::telemetry::host_metrics::LifecycleStarter {
+    Box::new(|| {
+        let bpf = microscope_engine::agent_hooks::LifecycleBpf::start()?;
+        Ok(Box::new(EngineLifecycleBpf(bpf)))
+    })
+}
+
+#[cfg(test)]
+mod lifecycle_bpf_tests {
+    use super::*;
+    use crate::telemetry::{
+        host_metrics::{LifecycleSource as _, lifecycle_event_to_telemetry},
+        normalizer::TelemetryEvent,
+    };
+    use microscope_data::sanitize::{Builtin, HashKey, Sanitizer};
+
+    #[test]
+    #[ignore = "needs CAP_BPF and CAP_PERFMON via the microscope-bpf launcher"]
+    fn live_lifecycle_records_child_exec_and_exit_status() {
+        let mut bpf = EngineLifecycleBpf(
+            microscope_engine::agent_hooks::LifecycleBpf::start().expect("start LifecycleBpf"),
+        );
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "exit 37"])
+            .spawn()
+            .expect("spawn sh");
+        assert_eq!(child.wait().expect("wait sh").code(), Some(37));
+        let san = Sanitizer::new(&Builtin::DEFAULT, Vec::new(), HashKey::new(b"test"));
+        let logs: Vec<_> = bpf
+            .drain()
+            .into_iter()
+            .filter(|ev| ev.pid == child.id())
+            .map(|ev| {
+                let TelemetryEvent::Log(log) = lifecycle_event_to_telemetry(&ev, None, None, &san)
+                else {
+                    unreachable!()
+                };
+                log
+            })
+            .collect();
+        assert_eq!(logs.len(), 2);
+        assert_eq!(logs[0].event, "process_exec");
+        assert_eq!(
+            logs[0].attrs["process.ppid"],
+            std::process::id().to_string()
+        );
+        assert_eq!(logs[1].event, "process_exit");
+        assert_eq!(logs[1].attrs["process.exit_code"], "37");
+    }
+}
+
 impl TelemetrySink for SpoolSink {
     fn emit(&mut self, mut batch: NormalizedBatch) -> anyhow::Result<()> {
         let (lock, wake) = &*self.0;
@@ -186,12 +265,13 @@ pub(super) fn start(
         prior,
         Box::new(SpoolSink(shared)),
     )?;
-    runtime.start_sources(
+    runtime.start_sources_with_lifecycle(
         &cfg,
         &config.state_dir,
         node,
         record.default_project.clone(),
         cluster,
+        cfg.host_metrics.lifecycle_bpf.then(lifecycle_starter),
     );
     if cfg.k8s.enabled {
         crate::telemetry::k8s::start(

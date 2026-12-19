@@ -183,9 +183,34 @@ pub fn prune_stale_cache_entries(cache_dir: &Path, cutoff: SystemTime) -> std::i
     Ok(pruned)
 }
 
+fn is_warmable_object_header(header: &[u8; 18]) -> bool {
+    // ELF executable (`ET_EXEC = 2`) or shared object / PIE (`ET_DYN = 3`).
+    if header.starts_with(b"\x7fELF") && matches!(header[16..18], [2 | 3, 0]) {
+        return true;
+    }
+    // 64-bit little-endian Mach-O (`MH_MAGIC_64 = 0xfeed_facf`):
+    // `MH_EXECUTE = 2`, `MH_DYLIB = 6`, `MH_BUNDLE = 8`.
+    if header[0..4] == [0xcf, 0xfa, 0xed, 0xfe] {
+        let filetype = u32::from_le_bytes([header[12], header[13], header[14], header[15]]);
+        return matches!(filetype, 2 | 6 | 8);
+    }
+    // Universal2 Fat Mach-O (`FAT_MAGIC = 0xcafe_babe`, `FAT_MAGIC_64 = 0xcafe_babf`),
+    // guarding against Java `.class` files (`0xcafe_babe` with `nfat_arch >= 32`).
+    if matches!(header[0..4], [0xca, 0xfe, 0xba, 0xbe | 0xbf]) {
+        let nfat = u32::from_be_bytes([header[4], header[5], header[6], header[7]]);
+        return (1..=16).contains(&nfat);
+    }
+    false
+}
+
 fn collect_modules(path: &Path, modules: &mut Vec<PathBuf>) -> std::io::Result<()> {
     let metadata = std::fs::symlink_metadata(path)?;
     if metadata.is_dir() {
+        // Companion `.dSYM` bundles are discovered automatically beside their
+        // Mach-O binary; do not walk into `.dSYM` directories as standalone targets.
+        if path.extension().is_some_and(|ext| ext == "dSYM") {
+            return Ok(());
+        }
         for entry in std::fs::read_dir(path)? {
             collect_modules(&entry?.path(), modules)?;
         }
@@ -200,9 +225,41 @@ fn collect_modules(path: &Path, modules: &mut Vec<PathBuf>) -> std::io::Result<(
     let mut header = [0_u8; 18];
     let read = std::io::Read::read_exact(&mut std::fs::File::open(path)?, &mut header);
 
-    if read.is_ok() && header.starts_with(b"\x7fELF") && matches!(header[16..18], [2 | 3, 0]) {
+    if read.is_ok() && is_warmable_object_header(&header) {
         modules.push(path.to_owned());
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warmable_header_recognizes_elf_and_macho_executables_and_skips_java_and_dsym() {
+        let mut elf_exec = [0_u8; 18];
+        elf_exec[0..4].copy_from_slice(b"\x7fELF");
+        elf_exec[16] = 2;
+        assert!(is_warmable_object_header(&elf_exec));
+
+        let mut macho_exec = [0_u8; 18];
+        macho_exec[0..4].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]);
+        macho_exec[12] = 2; // MH_EXECUTE
+        assert!(is_warmable_object_header(&macho_exec));
+
+        macho_exec[12] = 6; // MH_DYLIB
+        assert!(is_warmable_object_header(&macho_exec));
+
+        macho_exec[12] = 10; // MH_DSYM
+        assert!(!is_warmable_object_header(&macho_exec));
+
+        let mut fat_macho = [0_u8; 18];
+        fat_macho[0..8].copy_from_slice(&[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 2]);
+        assert!(is_warmable_object_header(&fat_macho));
+
+        let mut java_class = [0_u8; 18];
+        java_class[0..8].copy_from_slice(&[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 65]);
+        assert!(!is_warmable_object_header(&java_class));
+    }
 }

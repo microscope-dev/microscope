@@ -69,24 +69,27 @@ pub use macos_wire::fuzz_mach_exception;
 
 pub(crate) use executable::resolve_shebang_env_command;
 pub use executable::{
-    ControllerChannels, ControllerMessage, EventSender, Executable, ExecutableSource, FileIdentity,
-    KeptModules, executable_source, process_executable_source, signal_codes, signal_name,
-    signal_named, watchpoint_capabilities,
+    AttachableProcess, ControllerChannels, ControllerMessage, EventSender, Executable,
+    ExecutableSource, FileIdentity, KeptModules, command_line_from_nul_bytes, executable_source,
+    parse_proc_net_tcp_listen, process_executable_source, signal_codes, signal_name, signal_named,
+    watchpoint_capabilities,
 };
 
 #[cfg(unix)]
 pub use unix::{
-    access_executable, connect_nonblocking_socket, esrch_error, hostname, is_esrch, mkfifo_0600,
-    open_fifo_rdwr_nonblock_nofollow, open_nonblock_no_follow, open_nonblock_read, page_size,
-    poll_socket, socket_error, sparse_file_holes, validate_private_dir,
+    access_executable, connect_nonblocking_socket, esrch_error, host_kernel_release, hostname,
+    is_esrch, mkfifo_0600, open_fifo_rdwr_nonblock_nofollow, open_nonblock_no_follow,
+    open_nonblock_read, page_size, poll_socket, socket_error, sparse_file_holes,
+    validate_private_dir,
 };
 
 pub(crate) use os::process_exe_link;
 pub use os::{
     Asleep, ControllerJoin, GroupBackend, ProcessAccessTable, ProcessHandle, RunningTls,
     ThreadFiles, WakeSignal, attached_process_threads, bpf, capture_thread_id, current_thread_id,
-    debugger_entitlement_remediation, hardware_cycles_error_detail, jit_fallback_jitdump_paths,
-    jit_identify, jit_read_jitdump, jit_read_map_with_identity, live_memory_pid,
+    debugger_entitlement_remediation, descendant_pids, hardware_cycles_error_detail,
+    host_cpu_model, jit_fallback_jitdump_paths, jit_identify, jit_read_jitdump,
+    jit_read_map_with_identity, list_attachable_processes, listening_tcp_ports, live_memory_pid,
     live_process_threads, load_system_cached_module, loopback_listeners, mapped_executable_paths,
     mapped_kernel_thread_id, monotonic_ns, open_in_sysroot, open_regular_path, open_sysroot,
     os_product_version, own_vdso, perf, pid_namespace_id, poll_socket_and_wake, process_began_by,
@@ -97,12 +100,6 @@ pub use os::{
 };
 #[cfg(test)]
 pub use os::{bind_unlistening_tcp_socket, has_thread_named};
-
-#[cfg(target_os = "macos")]
-pub use macos::{
-    ProcessSummary, ProcessTaskStats, list_listening_tcp_ports, list_user_processes,
-    process_task_stats,
-};
 
 #[doc(hidden)]
 pub mod unsafe_parts {

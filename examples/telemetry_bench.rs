@@ -9,7 +9,8 @@
 
 use std::{collections::BTreeMap, fmt::Write as _, hint::black_box, sync::Arc, time::Instant};
 
-use microscope_agent::telemetry::{
+use microscope_cli::local_store::LocalStore;
+use microscope_cli::microscope_telemetry::{
     normalizer::{
         MetricKindTag, Normalizer, NormalizerConfig, RawLog, RawMetric, RawSenderContext, RawSpan,
         TelemetryEvent, TelemetryStats,
@@ -18,7 +19,6 @@ use microscope_agent::telemetry::{
     prometheus::parse_prometheus_text,
     statsd::StatsdAggregator,
 };
-use microscope_cli::local_store::LocalStore;
 use microscope_data::sanitize::{Builtin, HashKey, Sanitizer};
 use microscope_sql::{PlanOptions, TimeWindow, check, parse, plan};
 

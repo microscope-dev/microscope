@@ -50,8 +50,9 @@ use crate::{Error, ModuleImage, NameMatch, NamedProcess, ProcessId, Result};
 
 pub(crate) use host::process_exe_link;
 pub use host::{
-    ProcessAccessTable, ProcessHandle, current_thread_id, hardware_cycles_error_detail,
-    jit_fallback_jitdump_paths, jit_identify, jit_read_jitdump, jit_read_map_with_identity,
+    ProcessAccessTable, ProcessHandle, current_thread_id, descendant_pids,
+    hardware_cycles_error_detail, host_cpu_model, jit_fallback_jitdump_paths, jit_identify,
+    jit_read_jitdump, jit_read_map_with_identity, list_attachable_processes, listening_tcp_ports,
     load_system_cached_module, loopback_listeners, mapped_executable_paths, monotonic_ns,
     open_in_sysroot, open_regular_path, open_sysroot, own_vdso, pid_namespace_id,
     poll_socket_and_wake, process_began_by, process_cmdline, process_environ,

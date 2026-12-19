@@ -287,7 +287,7 @@ fn build_telemetry_config(
         .collect();
 
     if machine_wide {
-        let is_linux = cfg!(target_os = "linux");
+        let is_linux = microscope_telemetry::sys::SUPPORTS_LINUX_KERNEL_TELEMETRY;
         cfg.host_metrics.enabled = is_linux && collect.metrics;
         cfg.host_metrics.interval_secs = 5;
         cfg.host_metrics.lifecycle_bpf = false;
@@ -668,131 +668,16 @@ async fn wait_termination_signal() {
 /// Collects `root_pid` and all recursive descendant PIDs.
 #[must_use]
 pub fn collect_descendant_pids(root_pid: u32) -> Vec<u32> {
-    #[cfg(target_os = "linux")]
-    {
-        let mut visited = BTreeSet::new();
-        let mut stack = vec![root_pid];
-        while let Some(pid) = stack.pop() {
-            if !visited.insert(pid) {
-                continue;
-            }
-            let task_dir = format!("/proc/{pid}/task");
-            let Ok(entries) = std::fs::read_dir(task_dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let children_path = entry.path().join("children");
-                if let Ok(text) = std::fs::read_to_string(children_path) {
-                    for tok in text.split_whitespace() {
-                        if let Ok(child) = tok.parse::<u32>() {
-                            stack.push(child);
-                        }
-                    }
-                }
-            }
-        }
-        visited.into_iter().collect()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let mut by_parent: std::collections::BTreeMap<u32, Vec<u32>> =
-            std::collections::BTreeMap::new();
-        for proc in microscope_engine::backend::list_user_processes() {
-            by_parent.entry(proc.ppid).or_default().push(proc.pid);
-        }
-        let mut visited = BTreeSet::new();
-        let mut stack = vec![root_pid];
-        while let Some(pid) = stack.pop() {
-            if !visited.insert(pid) {
-                continue;
-            }
-            if let Some(children) = by_parent.get(&pid) {
-                stack.extend(children.iter().copied());
-            }
-        }
-        visited.into_iter().collect()
-    }
+    microscope_engine::backend::descendant_pids(root_pid)
 }
 
 /// Returns all local TCP listening ports owned by `pids`.
 #[must_use]
 pub fn find_listening_tcp_ports(pids: &[u32]) -> BTreeSet<u16> {
-    #[cfg(target_os = "linux")]
-    {
-        let mut socket_inodes = BTreeSet::new();
-        for &pid in pids {
-            let fd_dir = format!("/proc/{pid}/fd");
-            let Ok(entries) = std::fs::read_dir(fd_dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let Ok(target) = std::fs::read_link(entry.path()) else {
-                    continue;
-                };
-                let s = target.to_string_lossy();
-                if let Some(rest) = s.strip_prefix("socket:[")
-                    && let Some(ino_str) = rest.strip_suffix(']')
-                    && let Ok(ino) = ino_str.parse::<u64>()
-                {
-                    socket_inodes.insert(ino);
-                }
-            }
-        }
-        if socket_inodes.is_empty() {
-            return BTreeSet::new();
-        }
-
-        let mut ports = BTreeSet::new();
-        if let Some(&first_pid) = pids.first() {
-            for table in ["tcp", "tcp6"] {
-                let path = format!("/proc/{first_pid}/net/{table}");
-                if let Ok(text) = std::fs::read_to_string(path) {
-                    parse_proc_net_tcp_listen(&text, &socket_inodes, &mut ports);
-                }
-            }
-        }
-        ports
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let mut ports = BTreeSet::new();
-        for &pid in pids {
-            ports.extend(microscope_engine::backend::list_listening_tcp_ports(pid));
-        }
-        ports
-    }
+    microscope_engine::backend::listening_tcp_ports(pids)
 }
 
-/// Parses `/proc/<pid>/net/tcp{,6}` lines for `state == 0A` (`TCP_LISTEN`) matching `inodes`.
-pub fn parse_proc_net_tcp_listen(
-    content: &str,
-    inodes: &BTreeSet<u64>,
-    out_ports: &mut BTreeSet<u16>,
-) {
-    for line in content.lines().skip(1) {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        let (Some(local_addr), Some(state), Some(ino_str)) =
-            (fields.get(1), fields.get(3), fields.get(9))
-        else {
-            continue;
-        };
-        if !state.eq_ignore_ascii_case("0A") {
-            continue;
-        }
-        let Ok(ino) = ino_str.parse::<u64>() else {
-            continue;
-        };
-        if !inodes.contains(&ino) {
-            continue;
-        }
-        if let Some((_, hex_port)) = local_addr.rsplit_once(':')
-            && let Ok(port) = u16::from_str_radix(hex_port, 16)
-            && port > 0
-        {
-            out_ports.insert(port);
-        }
-    }
-}
+pub use microscope_engine::backend::parse_proc_net_tcp_listen;
 
 fn probe_prometheus_metrics(port: u16) -> bool {
     let agent = ureq::Agent::config_builder()
@@ -881,8 +766,9 @@ mod tests {
             output: false,
         };
         let cfg = build_telemetry_config(&args, collect, Path::new("/tmp/uscope-test"), true);
-        assert_eq!(cfg.journald.enabled, cfg!(target_os = "linux"));
-        assert_eq!(cfg.kmsg.enabled, cfg!(target_os = "linux"));
-        assert_eq!(cfg.host_metrics.enabled, cfg!(target_os = "linux"));
+        let expected = microscope_telemetry::sys::SUPPORTS_LINUX_KERNEL_TELEMETRY;
+        assert_eq!(cfg.journald.enabled, expected);
+        assert_eq!(cfg.kmsg.enabled, expected);
+        assert_eq!(cfg.host_metrics.enabled, expected);
     }
 }

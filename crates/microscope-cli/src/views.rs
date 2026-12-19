@@ -3,19 +3,11 @@
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read as _};
-#[cfg(target_os = "linux")]
-use std::os::fd::AsRawFd as _;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use anyhow::{Context as _, Result, bail};
 use microscope_engine::{view, view_files};
-#[cfg(target_os = "linux")]
-use nix::fcntl::{AT_FDCWD, OFlag, OpenHow, ResolveFlag, openat2};
-#[cfg(not(target_os = "linux"))]
-use nix::fcntl::{OFlag, openat};
-#[cfg(not(target_os = "linux"))]
-use nix::sys::stat::Mode;
 use serde_json::{Value, json};
 
 const MAX_ENTRIES: usize = 1024;
@@ -42,35 +34,7 @@ impl ViewsDir {
     }
 
     fn scan(&self) -> io::Result<(File, Fingerprint)> {
-        #[cfg(target_os = "linux")]
-        let (directory, entries) = {
-            let directory = File::from(openat2(
-                AT_FDCWD,
-                &self.0,
-                OpenHow::new()
-                    .flags(OFlag::O_DIRECTORY | OFlag::O_CLOEXEC)
-                    .resolve(ResolveFlag::RESOLVE_NO_SYMLINKS),
-            )?);
-            let entries = std::fs::read_dir(format!("/proc/self/fd/{}", directory.as_raw_fd()))?;
-            (directory, entries)
-        };
-        #[cfg(not(target_os = "linux"))]
-        let (directory, entries) = {
-            let meta = std::fs::symlink_metadata(&self.0)?;
-            if meta.file_type().is_symlink() || !meta.is_dir() {
-                return Err(io::Error::other(
-                    "views directory is a symlink or not a directory",
-                ));
-            }
-            let fd = nix::fcntl::open(
-                &self.0,
-                OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
-                Mode::empty(),
-            )?;
-            let directory = File::from(fd);
-            let entries = std::fs::read_dir(&self.0)?;
-            (directory, entries)
-        };
+        let (directory, entries) = crate::sys::open_nofollow_dir(&self.0)?;
         let mut found = entries
             .take(MAX_ENTRIES)
             .filter_map(Result::ok)
@@ -216,40 +180,8 @@ fn read(directory: &File, name: &Path, limit: usize, remaining: &mut usize) -> i
         ));
     }
     // Pin the inode before opening it for I/O: a FIFO or device must never be read.
-    #[cfg(target_os = "linux")]
-    let file = {
-        let fd = File::from(openat2(
-            directory,
-            name,
-            OpenHow::new()
-                .flags(OFlag::O_PATH | OFlag::O_CLOEXEC)
-                .resolve(ResolveFlag::RESOLVE_NO_SYMLINKS | ResolveFlag::RESOLVE_BENEATH),
-        )?);
-        let metadata = fd.metadata()?;
-        if !metadata.is_file() || metadata.len() > limit.min(*remaining) as u64 {
-            return Err(io::Error::other(
-                "not a regular file or exceeds view size limit",
-            ));
-        }
-        File::open(format!("/proc/self/fd/{}", fd.as_raw_fd()))?
-    };
-    #[cfg(not(target_os = "linux"))]
-    let file = {
-        let fd = openat(
-            directory,
-            name,
-            OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC,
-            Mode::empty(),
-        )?;
-        let file = File::from(fd);
-        let metadata = file.metadata()?;
-        if !metadata.is_file() || metadata.len() > limit.min(*remaining) as u64 {
-            return Err(io::Error::other(
-                "not a regular file or exceeds view size limit",
-            ));
-        }
-        file
-    };
+    let file =
+        crate::sys::open_regular_file_beneath(directory, name, limit.min(*remaining) as u64)?;
     let mut bytes = Vec::new();
     file.take(limit.min(*remaining) as u64 + 1)
         .read_to_end(&mut bytes)?;

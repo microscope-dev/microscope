@@ -16,7 +16,10 @@ mod cli;
 #[doc(hidden)]
 pub mod dap;
 pub mod local_store;
+#[doc(hidden)]
+pub use microscope_telemetry;
 mod present;
+pub(crate) mod sys;
 mod target;
 pub mod telemetry_cli;
 mod termination;
@@ -75,22 +78,15 @@ pub(crate) fn validate_macos_version(version: &str) -> MacosVersionSupport {
     ))
 }
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(clippy::missing_const_for_fn, clippy::unnecessary_wraps)
-)]
 fn check_host_os_version() -> std::result::Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(version) = microscope_engine::backend::os_product_version() {
-            match validate_macos_version(&version) {
-                MacosVersionSupport::Supported => {}
-                MacosVersionSupport::Warn(message) => {
-                    eprintln!("warning: {message}");
-                }
-                MacosVersionSupport::Unsupported(message) => {
-                    return Err(message);
-                }
+    if let Some(version) = microscope_engine::backend::os_product_version() {
+        match validate_macos_version(&version) {
+            MacosVersionSupport::Supported => {}
+            MacosVersionSupport::Warn(message) => {
+                eprintln!("warning: {message}");
+            }
+            MacosVersionSupport::Unsupported(message) => {
+                return Err(message);
             }
         }
     }

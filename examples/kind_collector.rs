@@ -1,5 +1,7 @@
 //! In-cluster collector for scripts/kind.sh. Use the real agent sources with the CLI's local store.
 
+#![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
+
 use std::{
     collections::BTreeSet,
     fs,
@@ -8,11 +10,17 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(target_os = "linux")]
 use microscope_agent::telemetry::{
-    TelemetryConfig, TelemetryRuntime,
+    TelemetryConfig, TelemetryRuntime, lifecycle_starter,
     normalizer::{NormalizedBatch, NormalizerConfig, TelemetrySink},
 };
 use microscope_cli::local_store::LocalStore;
+#[cfg(not(target_os = "linux"))]
+use microscope_cli::microscope_telemetry::{
+    TelemetryConfig, TelemetryRuntime,
+    normalizer::{NormalizedBatch, NormalizerConfig, TelemetrySink},
+};
 use microscope_data::sanitize::{Builtin, HashKey, Sanitizer};
 
 struct Sink {
@@ -58,6 +66,10 @@ impl TelemetrySink for Sink {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+fn main() {}
+
+#[cfg(target_os = "linux")]
 fn main() -> anyhow::Result<()> {
     let node = std::env::var("KIND_TEST_NODE")?;
     let dir = Path::new("/out");
@@ -85,7 +97,14 @@ fn main() -> anyhow::Result<()> {
                 observed: tx.clone(),
             }),
         )?;
-        runtime.start_sources(&cfg, dir, &node, None, cluster);
+        runtime.start_sources_with_lifecycle(
+            &cfg,
+            dir,
+            &node,
+            None,
+            cluster,
+            cfg.host_metrics.lifecycle_bpf.then(lifecycle_starter),
+        );
         if cfg.k8s.enabled {
             microscope_agent::telemetry::k8s::start(&runtime, &node, dir, cluster, None);
         }

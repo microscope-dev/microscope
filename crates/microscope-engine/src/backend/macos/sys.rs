@@ -186,11 +186,9 @@ pub fn current_thread_id() -> u32 {
     }
 }
 
-#[must_use]
-pub fn os_product_version() -> Option<String> {
-    let name = c"kern.osproductversion";
+fn sysctl_string(name: &std::ffi::CStr) -> Option<String> {
     let mut len: usize = 0;
-    // SAFETY: Queries size of `kern.osproductversion`.
+    // SAFETY: Queries byte length of `name`.
     if unsafe {
         sysctlbyname(
             name.as_ptr(),
@@ -220,6 +218,16 @@ pub fn os_product_version() -> Option<String> {
     }
     let text = c_bytes_to_string(&buf);
     (!text.is_empty()).then_some(text)
+}
+
+#[must_use]
+pub fn os_product_version() -> Option<String> {
+    sysctl_string(c"kern.osproductversion")
+}
+
+#[must_use]
+pub fn cpu_brand_string() -> Option<String> {
+    sysctl_string(c"machdep.cpu.brand_string")
 }
 
 #[must_use]

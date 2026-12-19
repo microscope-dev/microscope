@@ -545,6 +545,121 @@ pub fn poll_socket_and_wake(
     super::super::unix::poll_two(socket, readable, writable, wake.as_fd())
 }
 
+#[must_use]
+pub fn host_cpu_model() -> String {
+    sys::cpu_brand_string().unwrap_or_default()
+}
+
+/// Lists this user's attachable processes other than `microscope` itself, busiest first.
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::unnecessary_wraps,
+    reason = "matches symmetric backend::list_attachable_processes signature"
+)]
+pub fn list_attachable_processes() -> io::Result<Vec<crate::backend::AttachableProcess>> {
+    let microscope_pid = std::process::id();
+    let now_us = u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_micros()),
+    )
+    .unwrap_or(0);
+    let mut found = Vec::new();
+    for proc in super::list_user_processes() {
+        if proc.pid == microscope_pid {
+            continue;
+        }
+        let raw_cmdline = process_cmdline(ProcessId::new(u64::from(proc.pid)));
+        let argv0_name = raw_cmdline.as_deref().ok().and_then(|bytes| {
+            let first = bytes.split(|&b| b == 0).next()?;
+            let text = std::str::from_utf8(first).ok()?;
+            Path::new(text)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|n| !n.is_empty())
+                .map(str::to_owned)
+        });
+        let command = raw_cmdline
+            .as_deref()
+            .ok()
+            .map(crate::backend::executable::command_line_from_nul_bytes)
+            .unwrap_or_default();
+        let command = if command.is_empty() {
+            proc.path
+                .as_ref()
+                .map_or_else(|| proc.name.clone(), |p| p.display().to_string())
+        } else {
+            command
+        };
+        if command.is_empty() {
+            continue;
+        }
+        let stats = sys::process_task_stats(proc.pid);
+        let threads = stats.map_or_else(
+            || {
+                u32::try_from(super::live_process_threads(proc.pid).len())
+                    .unwrap_or(1)
+                    .max(1)
+            },
+            |s| s.threads,
+        );
+        let rss_bytes = stats.map_or(0, |s| s.rss_bytes);
+        let alive_ns = now_us
+            .saturating_sub(proc.start_time_us)
+            .saturating_mul(1_000);
+        let cpu_percent = match stats {
+            Some(s) if alive_ns > 0 => {
+                (s.total_cpu_ns as f64 / alive_ns as f64 * 100.0 * 10.0).round() / 10.0
+            }
+            _ => 0.0,
+        };
+        found.push(crate::backend::AttachableProcess {
+            pid: proc.pid,
+            name: argv0_name.unwrap_or(proc.name),
+            command,
+            threads,
+            rss_bytes,
+            cpu_percent,
+        });
+    }
+    found.sort_by(|a, b| {
+        b.cpu_percent
+            .total_cmp(&a.cpu_percent)
+            .then(a.pid.cmp(&b.pid))
+    });
+    Ok(found)
+}
+
+/// Returns `root_pid` and all currently alive descendant PIDs in sorted order.
+#[must_use]
+pub fn descendant_pids(root_pid: u32) -> Vec<u32> {
+    let mut by_parent: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for proc in super::list_user_processes() {
+        by_parent.entry(proc.ppid).or_default().push(proc.pid);
+    }
+    let mut visited = BTreeSet::new();
+    let mut stack = vec![root_pid];
+    while let Some(pid) = stack.pop() {
+        if !visited.insert(pid) {
+            continue;
+        }
+        if let Some(children) = by_parent.get(&pid) {
+            stack.extend(children.iter().copied());
+        }
+    }
+    visited.into_iter().collect()
+}
+
+/// Returns all local TCP listening ports owned by `pids`.
+#[must_use]
+pub fn listening_tcp_ports(pids: &[u32]) -> BTreeSet<u16> {
+    let mut ports = BTreeSet::new();
+    for &pid in pids {
+        ports.extend(sys::list_listening_tcp_ports(pid));
+    }
+    ports
+}
+
 #[cfg(test)]
 pub fn bind_unlistening_tcp_socket() -> io::Result<(OwnedFd, SocketAddr)> {
     // On Darwin XNU, connecting to a bound-but-unlistening TCP socket drops

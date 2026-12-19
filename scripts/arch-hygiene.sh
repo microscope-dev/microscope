@@ -197,6 +197,7 @@ FORBIDDEN_EDGES: dict[str, tuple[str, ...]] = {
     ),
     "microscope-expr": ("wasmi", "microscope-view-dsl"),
     "microscope-wasm": ("microscope-sql",),
+    "microscope-telemetry": ("microscope-engine",),
     "microscope-cli": ("microscope-agent", "kube", "k8s-openapi"),
 }
 
@@ -314,19 +315,9 @@ CFG_TARGET_ALLOWLIST = {
     "crates/microscope-engine/build.rs",
     "crates/microscope-lang-python/build.rs",
     "crates/microscope-lang-node/build.rs",
-    # Telemetry host OS adapters
-    "crates/microscope-telemetry/src/statsd.rs",
-    "crates/microscope-telemetry/src/host_metrics.rs",
-    "crates/microscope-telemetry/src/lib.rs",
-    # CLI host OS adapters
-    "crates/microscope-cli/src/views.rs",
-    "crates/microscope-cli/src/lib.rs",
-    "crates/microscope-cli/src/dap/launcher.rs",
-    "crates/microscope-cli/src/telemetry_cli/mod.rs",
-    "crates/microscope-cli/src/telemetry_cli/run_local.rs",
-    "crates/microscope-cli/src/web/mod.rs",
-    "crates/microscope-cli/src/web/processes.rs",
-    "crates/microscope-cli/src/cli/auth.rs",
+    # Layer 4 host OS adapter seams
+    "crates/microscope-telemetry/src/sys.rs",
+    "crates/microscope-cli/src/sys.rs",
     # Developer tools & root binary entrypoints
     "crates/microscope-tools/src/tools/mod.rs",
     "src/lib.rs",

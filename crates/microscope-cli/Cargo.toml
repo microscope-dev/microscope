@@ -24,7 +24,6 @@ microscope-sql = { path = "../microscope-sql" }
 microscope-telemetry = { path = "../microscope-telemetry" }
 nix = { version = "0.31", features = ["feature", "fs", "net", "poll", "process", "resource", "signal", "term", "time"] }
 regex = "1.13"
-aws-lc-rs = "1.19"
 rustix = { version = "1.1", features = ["event", "net", "param", "process", "thread"] }
 rustyline = "18.0"
 serde = { version = "1.0", features = ["derive", "rc"] }

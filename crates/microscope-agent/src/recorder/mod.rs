@@ -3,7 +3,7 @@
 
 mod cut;
 mod policy;
-mod telemetry;
+pub(crate) mod telemetry;
 
 #[cfg(test)]
 mod tests;

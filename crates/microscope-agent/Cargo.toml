@@ -9,30 +9,21 @@ publish = false
 
 [dependencies]
 anyhow = "1.0"
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
+aws-lc-rs = "1.19"
 base64 = "0.22"
-clap = { version = "4.6", features = ["derive", "wrap_help"] }
-flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 getrandom = "0.3"
 k8s-openapi = { version = "0.29", default-features = false, features = ["latest"] }
 kube = { version = "5.3", default-features = false, features = ["client", "config", "runtime", "rustls-tls", "aws-lc-rs"] }
-lz4_flex = { version = "0.12", default-features = false }
 microscope-cloud-wire = { path = "../microscope-cloud-wire" }
 microscope-data = { path = "../microscope-data" }
 microscope-engine = { path = "../microscope-engine" }
 microscope-telemetry = { path = "../microscope-telemetry" }
 nix = { version = "0.31", features = ["feature", "fs", "net", "personality", "poll", "ptrace", "process", "resource", "sched", "signal", "socket", "term", "time", "uio"] }
-notify = { version = "8.2", default-features = false }
 object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
-opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic", "logs", "metrics", "trace"] }
-prost = "0.14"
-regex = "1.13"
-aws-lc-rs = "1.19"
 rustix = { version = "1.1", features = ["event", "net", "param", "process", "thread"] }
 rustls = { version = "0.23.48", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std"] }
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
-snap = "1.1"
 thiserror = "2.0"
 tokio = { version = "1.52", features = ["fs", "io-std", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 toml = "1.1"
@@ -41,6 +32,8 @@ ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 zstd = "0.14"
 
 [dev-dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
+opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic", "logs", "metrics", "trace"] }
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
 
 [lints]

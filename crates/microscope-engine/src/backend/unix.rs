@@ -28,6 +28,14 @@ pub fn hostname() -> Option<String> {
 }
 
 #[must_use]
+pub fn host_kernel_release() -> String {
+    nix::sys::utsname::uname()
+        .ok()
+        .map(|u| u.release().to_string_lossy().trim().to_owned())
+        .unwrap_or_default()
+}
+
+#[must_use]
 pub fn page_size() -> usize {
     rustix::param::page_size()
 }

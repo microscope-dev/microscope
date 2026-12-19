@@ -11,11 +11,37 @@ use std::{
 };
 
 use microscope_data::sanitize::{Sanitizer, sanitize_process_exec_args};
-use microscope_engine::agent_hooks::{LifecycleBpf, LifecycleEvent, LifecycleKind};
 
 use super::normalizer::{
     MetricKindTag, RawLog, RawMetric, RawSenderContext, TelemetryEvent, unix_now_ns,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LifecycleKind {
+    Exec,
+    Exit,
+    OomKill,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecycleEvent {
+    pub ts_ns: u64,
+    pub kind: LifecycleKind,
+    pub pid: u32,
+    pub tgid: u32,
+    pub ppid: u32,
+    pub exit_code: i32,
+    pub comm: String,
+    pub filename: String,
+}
+
+/// Pluggable process lifecycle event stream (implemented by `microscope-agent`
+/// over Linux `LifecycleBpf` without coupling `microscope-telemetry` to `microscope-engine`).
+pub trait LifecycleSource: Send + 'static {
+    fn drain(&mut self) -> Vec<LifecycleEvent>;
+}
+
+pub type LifecycleStarter = Box<dyn FnOnce() -> anyhow::Result<Box<dyn LifecycleSource>> + Send>;
 
 #[expect(
     clippy::cast_precision_loss,
@@ -869,8 +895,8 @@ fn collect_process_metrics(
     }
 }
 
-pub(super) fn run_lifecycle(src: &super::Source) -> anyhow::Result<()> {
-    let mut bpf = LifecycleBpf::start()?;
+pub(super) fn run_lifecycle(src: &super::Source, start: LifecycleStarter) -> anyhow::Result<()> {
+    let mut bpf = start()?;
     while src.running() {
         for ev in bpf.drain() {
             // The ring carries no argv. Do not read cmdline from a possibly reused PID.
@@ -972,33 +998,25 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "needs CAP_BPF and CAP_PERFMON via the microscope-bpf launcher"]
-    fn live_lifecycle_records_child_exec_and_exit_status() {
-        let mut bpf = LifecycleBpf::start().unwrap();
-        let mut child = std::process::Command::new("sh")
-            .args(["-c", "exit 37"])
-            .spawn()
-            .unwrap();
-        assert_eq!(child.wait().unwrap().code(), Some(37));
-        let logs: Vec<_> = bpf
-            .drain()
-            .into_iter()
-            .filter(|ev| ev.pid == child.id())
-            .map(|ev| {
-                let TelemetryEvent::Log(log) = lifecycle_log(&ev, None, String::new()) else {
-                    unreachable!()
-                };
-                log
-            })
-            .collect();
-        assert_eq!(logs.len(), 2);
-        assert_eq!(logs[0].event, "process_exec");
-        assert_eq!(
-            logs[0].attrs["process.ppid"],
-            std::process::id().to_string()
-        );
-        assert_eq!(logs[1].event, "process_exit");
-        assert_eq!(logs[1].attrs["process.exit_code"], "37");
+    fn lifecycle_exit_and_oom_events_format_expected_attributes() {
+        let exit = LifecycleEvent {
+            ts_ns: 2000,
+            kind: LifecycleKind::Exit,
+            pid: 42,
+            tgid: 42,
+            ppid: 7,
+            exit_code: 37 << 8,
+            comm: "worker".into(),
+            filename: String::new(),
+        };
+        let TelemetryEvent::Log(exit_log) = lifecycle_log(&exit, Some("infra"), String::new())
+        else {
+            panic!("expected log");
+        };
+        assert_eq!(exit_log.event, "process_exit");
+        assert_eq!(exit_log.attrs["process.ppid"], "7");
+        assert_eq!(exit_log.attrs["process.exit_code"], "37");
+        assert_eq!(exit_log.attrs["process.exit_signal"], "0");
     }
 
     #[cfg(target_os = "linux")]

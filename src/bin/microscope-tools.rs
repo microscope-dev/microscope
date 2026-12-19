@@ -1116,24 +1116,12 @@ fn provenance() -> Provenance {
             .unwrap_or_default()
     };
 
-    let cpu = std::fs::read_to_string("/proc/cpuinfo")
-        .ok()
-        .and_then(|info| {
-            info.lines()
-                .find_map(|line| line.strip_prefix("model name"))
-                .map(|line| line.trim_start_matches([' ', '\t', ':']).to_owned())
-        })
-        .unwrap_or_default();
-
     Provenance {
         commit: git(&["rev-parse", "HEAD"]),
         dirty: !git(&["status", "--porcelain", "--untracked-files=no"]).is_empty(),
-        cpu,
+        cpu: microscope::backend::host_cpu_model(),
         cpus: std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
-        kernel: std::fs::read_to_string("/proc/sys/kernel/osrelease")
-            .unwrap_or_default()
-            .trim()
-            .to_owned(),
+        kernel: microscope::backend::host_kernel_release(),
         flake_lock: file_digest(&root.join("flake.lock")),
         cargo_lock: file_digest(&root.join("Cargo.lock")),
         debug_assertions: cfg!(debug_assertions),

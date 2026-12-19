@@ -315,18 +315,7 @@ fn load_request(target: &Target) -> Result<Option<(&'static str, Value)>> {
 }
 
 fn open(link: &str) {
-    let browser_cmd = if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    let opened = std::process::Command::new(browser_cmd)
-        .arg(link)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    if let Err(error) = opened {
+    if let Err(error) = crate::sys::open_url_in_browser(link) {
         eprintln!("warning: cannot open a browser ({error}); open the link above yourself");
     }
 }
@@ -682,7 +671,7 @@ async fn source(
 /// working directory) so cross-OS capture inspection works seamlessly.
 fn resolve_source_path(requested: &str, root: &Path) -> PathBuf {
     let path = PathBuf::from(format!("/{requested}"));
-    if !cfg!(target_os = "linux")
+    if !crate::sys::HAS_PROC_SELF_CWD
         && let Ok(rel) = path.strip_prefix("/proc/self/cwd")
     {
         return root.join(rel);

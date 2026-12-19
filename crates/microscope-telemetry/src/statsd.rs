@@ -10,18 +10,7 @@ use std::{
     sync::{Arc, RwLock},
     time::Duration,
 };
-#[cfg(target_os = "linux")]
-use std::{io::IoSliceMut, os::fd::AsRawFd as _};
 
-use nix::sys::socket::{setsockopt, sockopt::RcvBuf};
-#[cfg(target_os = "linux")]
-use nix::{
-    cmsg_space,
-    sys::socket::{
-        ControlMessageOwned, MsgFlags, SockaddrStorage, UnixCredentials, recvmsg,
-        sockopt::{PassCred, RxqOvfl},
-    },
-};
 use tokio::{
     net::UdpSocket,
     sync::{mpsc, watch},
@@ -30,6 +19,7 @@ use tokio::{
 use super::normalizer::{
     MetricKindTag, RawHistogram, RawMetric, RawSenderContext, TelemetryEvent, TelemetryStats,
 };
+pub use super::sys::recv_uds_with_cred;
 
 /// Default explicit histogram bounds (ms for timers, generic powers for histograms/distributions).
 pub const DEFAULT_STATSD_BOUNDS: &[f64] = &[
@@ -717,17 +707,7 @@ pub async fn run_udp_listener(
     mut stop: watch::Receiver<bool>,
 ) -> anyhow::Result<(SocketAddr, tokio::task::JoinHandle<()>)> {
     let socket = UdpSocket::bind(bind_addr).await?;
-    // Linux doubles SO_RCVBUF. At 960 bytes per datagram, 6 MiB covers 131 ms at 50k/s.
-    // macOS caps SO_RCVBUF below 3 MiB by default (kern.ipc.maxsockbuf), so treat as best-effort.
-    #[cfg(target_os = "linux")]
-    {
-        setsockopt(&socket, RcvBuf, &(3 * 1024 * 1024))?;
-        setsockopt(&socket, RxqOvfl, &1)?;
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = setsockopt(&socket, RcvBuf, &(3 * 1024 * 1024));
-    }
+    super::sys::configure_statsd_udp_socket(&socket)?;
     let local_addr = socket.local_addr()?;
     let task = tokio::spawn(async move {
         let mut dropped = 0_u32;
@@ -743,7 +723,7 @@ pub async fn run_udp_listener(
                         break;
                     }
                 }
-                res = socket.async_io(tokio::io::Interest::READABLE, || recv_udp(&socket, &mut buf)) => {
+                res = socket.async_io(tokio::io::Interest::READABLE, || super::sys::recv_udp(&socket, &mut buf)) => {
                     let Ok((len, peer, overflow)) = res else {
                         stats.record_drop("statsd", "receive_error", 1);
                         continue;
@@ -765,74 +745,6 @@ pub async fn run_udp_listener(
     Ok((local_addr, task))
 }
 
-#[cfg(target_os = "linux")]
-fn recv_udp(socket: &UdpSocket, buf: &mut [u8]) -> std::io::Result<(usize, IpAddr, Option<u32>)> {
-    let mut iov = [IoSliceMut::new(buf)];
-    let mut control = cmsg_space!(u32);
-    let msg = recvmsg::<SockaddrStorage>(
-        socket.as_raw_fd(),
-        &mut iov,
-        Some(&mut control),
-        MsgFlags::empty(),
-    )?;
-    let peer = msg
-        .address
-        .and_then(|addr| {
-            addr.as_sockaddr_in()
-                .map(|a| IpAddr::V4(a.ip()))
-                .or_else(|| addr.as_sockaddr_in6().map(|a| IpAddr::V6(a.ip())))
-        })
-        .ok_or_else(|| std::io::Error::other("missing UDP peer"))?;
-    let overflow = msg.cmsgs()?.find_map(|msg| match msg {
-        ControlMessageOwned::RxqOvfl(n) => Some(n),
-        _ => None,
-    });
-    Ok((msg.bytes, peer, overflow))
-}
-
-#[cfg(not(target_os = "linux"))]
-fn recv_udp(socket: &UdpSocket, buf: &mut [u8]) -> std::io::Result<(usize, IpAddr, Option<u32>)> {
-    let (len, peer) = socket.try_recv_from(buf)?;
-    Ok((len, peer.ip(), None))
-}
-
-/// Reads a single datagram + kernel-verified `SCM_CREDENTIALS` PID (on Linux)
-/// from a non-blocking Unix datagram socket.
-#[cfg(target_os = "linux")]
-pub fn recv_uds_with_cred(
-    sock: &StdUnixDatagram,
-    buf: &mut [u8],
-) -> std::io::Result<(usize, Option<u32>)> {
-    let mut iov = [IoSliceMut::new(buf)];
-    let mut cmsg_buf = cmsg_space!(UnixCredentials);
-    let msg = recvmsg::<SockaddrStorage>(
-        sock.as_raw_fd(),
-        &mut iov,
-        Some(&mut cmsg_buf),
-        MsgFlags::empty(),
-    )
-    .map_err(std::io::Error::from)?;
-    let mut pid = None;
-    if let Ok(cmsgs) = msg.cmsgs() {
-        for cmsg in cmsgs {
-            if let ControlMessageOwned::ScmCredentials(cred) = cmsg {
-                pid = u32::try_from(cred.pid()).ok();
-            }
-        }
-    }
-    Ok((msg.bytes, pid))
-}
-
-/// Reads a single datagram from a Unix datagram socket (no `SCM_CREDENTIALS` on non-Linux).
-#[cfg(not(target_os = "linux"))]
-pub fn recv_uds_with_cred(
-    sock: &StdUnixDatagram,
-    buf: &mut [u8],
-) -> std::io::Result<(usize, Option<u32>)> {
-    let bytes = sock.recv(buf)?;
-    Ok((bytes, None))
-}
-
 /// Binds a Unix datagram socket (with `SO_PASSCRED` enabled on Linux) and
 /// spawns a reader thread feeding the 10s `StatsD` aggregator.
 pub fn spawn_uds_listener(
@@ -847,8 +759,7 @@ pub fn spawn_uds_listener(
     }
     let _ = std::fs::remove_file(path);
     let sock = StdUnixDatagram::bind(path)?;
-    #[cfg(target_os = "linux")]
-    setsockopt(&sock, PassCred, &true)?;
+    super::sys::enable_uds_credentials(&sock)?;
     sock.set_read_timeout(Some(Duration::from_millis(200)))?;
 
     let handle = std::thread::Builder::new()
@@ -972,8 +883,7 @@ mod tests {
         let dir = crate::scratch::Scratch::new();
         let sock_path = dir.path().join("dogstatsd.sock");
         let srv = StdUnixDatagram::bind(&sock_path).unwrap();
-        #[cfg(target_os = "linux")]
-        setsockopt(&srv, PassCred, &true).unwrap();
+        super::super::sys::enable_uds_credentials(&srv).unwrap();
 
         let cli = StdUnixDatagram::unbound().unwrap();
         cli.send_to(b"jobs.done:1|c|#service:worker", &sock_path)
@@ -981,10 +891,11 @@ mod tests {
 
         let mut buf = [0_u8; 1024];
         let (n, pid) = recv_uds_with_cred(&srv, &mut buf).unwrap();
-        #[cfg(target_os = "linux")]
-        assert_eq!(pid, Some(std::process::id()));
-        #[cfg(not(target_os = "linux"))]
-        assert_eq!(pid, None);
+        if super::super::sys::SUPPORTS_LINUX_KERNEL_TELEMETRY {
+            assert_eq!(pid, Some(std::process::id()));
+        } else {
+            assert_eq!(pid, None);
+        }
         let parsed = parse_statsd_packet(&buf[..n]);
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].name, "jobs.done");

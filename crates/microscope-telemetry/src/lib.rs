@@ -25,6 +25,7 @@ pub mod prometheus;
 #[cfg(test)]
 mod scratch;
 pub mod statsd;
+pub mod sys;
 
 use std::{
     net::SocketAddr,
@@ -168,7 +169,7 @@ impl Default for TelemetryConfig {
                 budget_mib: DEFAULT_LOGS_BUDGET_MIB,
             },
             journald: JournaldConfig {
-                enabled: cfg!(target_os = "linux"),
+                enabled: sys::SUPPORTS_LINUX_KERNEL_TELEMETRY,
                 paths: vec![
                     PathBuf::from("/var/log/journal"),
                     PathBuf::from("/run/log/journal"),
@@ -176,12 +177,12 @@ impl Default for TelemetryConfig {
                 budget_mib: DEFAULT_JOURNALD_BUDGET_MIB,
             },
             kmsg: KmsgConfig {
-                enabled: cfg!(target_os = "linux"),
+                enabled: sys::SUPPORTS_LINUX_KERNEL_TELEMETRY,
             },
             host_metrics: HostMetricsConfig {
                 enabled: true,
                 interval_secs: 15,
-                lifecycle_bpf: cfg!(target_os = "linux"),
+                lifecycle_bpf: sys::SUPPORTS_LINUX_KERNEL_TELEMETRY,
             },
             k8s: K8sConfig { enabled: true },
             normalizer_budget_mib: DEFAULT_NORMALIZER_BUDGET_MIB,
@@ -766,9 +767,22 @@ impl TelemetryRuntime {
         &self,
         cfg: &TelemetryConfig,
         state_dir: &Path,
+        node: &str,
+        default_project: Option<String>,
+        cluster: bool,
+    ) {
+        self.start_sources_with_lifecycle(cfg, state_dir, node, default_project, cluster, None);
+    }
+
+    /// Starts the configured local collectors with an optional process-lifecycle source.
+    pub fn start_sources_with_lifecycle(
+        &self,
+        cfg: &TelemetryConfig,
+        state_dir: &Path,
         _node: &str,
         default_project: Option<String>,
         cluster: bool,
+        lifecycle: Option<host_metrics::LifecycleStarter>,
     ) {
         self.sources.get_or_init(|| {
             let default_project = self.effective_project(default_project);
@@ -814,8 +828,12 @@ impl TelemetryRuntime {
                         }
                         Ok(())
                     });
-                    if cfg.host_metrics.lifecycle_bpf {
-                        source.spawn(&mut handles, "lifecycle_bpf", host_metrics::run_lifecycle);
+                    if cfg.host_metrics.lifecycle_bpf
+                        && let Some(starter) = lifecycle
+                    {
+                        source.spawn(&mut handles, "lifecycle_bpf", move |src| {
+                            host_metrics::run_lifecycle(src, starter)
+                        });
                     }
                 }
             }

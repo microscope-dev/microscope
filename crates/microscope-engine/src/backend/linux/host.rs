@@ -413,6 +413,214 @@ pub fn poll_socket_and_wake(
     super::super::unix::poll_two(socket, readable, writable, wake.0.as_fd())
 }
 
+#[must_use]
+pub fn host_cpu_model() -> String {
+    fs::read_to_string("/proc/cpuinfo")
+        .ok()
+        .and_then(|info| {
+            info.lines()
+                .find_map(|line| line.strip_prefix("model name"))
+                .map(|line| line.trim_start_matches([' ', '\t', ':']).to_owned())
+        })
+        .unwrap_or_default()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ProcStat {
+    cpu_ticks: u64,
+    threads: u32,
+    start_ticks: u64,
+    rss_pages: u64,
+}
+
+fn parse_proc_stat(text: &str) -> Option<ProcStat> {
+    let rest = text.get(text.rfind(')')? + 1..)?;
+    let fields: Vec<&str> = rest.split_whitespace().collect();
+    let field = |number: usize| fields.get(number.checked_sub(3)?)?.parse::<u64>().ok();
+    Some(ProcStat {
+        cpu_ticks: field(14)?.checked_add(field(15)?)?,
+        threads: u32::try_from(field(20)?).ok()?,
+        start_ticks: field(22)?,
+        rss_pages: field(24)?,
+    })
+}
+
+fn status_real_uid(status: &str) -> Option<u32> {
+    let line = status.lines().find(|line| line.starts_with("Uid:"))?;
+    line.split_whitespace().nth(1)?.parse().ok()
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "tick counts fit an f64 well enough for a percentage"
+)]
+fn read_attachable_proc(
+    dir: &Path,
+    pid: u32,
+    user: u32,
+    ticks: u64,
+    page: u64,
+    uptime: f64,
+) -> Option<crate::backend::AttachableProcess> {
+    if status_real_uid(&fs::read_to_string(dir.join("status")).ok()?)? != user {
+        return None;
+    }
+    let stat = parse_proc_stat(&fs::read_to_string(dir.join("stat")).ok()?)?;
+    let name = fs::read_to_string(dir.join("comm")).ok()?;
+    let command = crate::backend::executable::command_line_from_nul_bytes(
+        &fs::read(dir.join("cmdline")).ok()?,
+    );
+    if command.is_empty() {
+        return None;
+    }
+    let alive = uptime - stat.start_ticks as f64 / ticks as f64;
+    let cpu_percent = if alive > 0.0 {
+        (stat.cpu_ticks as f64 / ticks as f64 / alive * 100.0 * 10.0).round() / 10.0
+    } else {
+        0.0
+    };
+    Some(crate::backend::AttachableProcess {
+        pid,
+        name: name.trim_end().to_owned(),
+        command,
+        threads: stat.threads,
+        rss_bytes: stat.rss_pages.saturating_mul(page),
+        cpu_percent,
+    })
+}
+
+/// Lists this user's attachable processes other than `microscope` itself, busiest first.
+pub fn list_attachable_processes() -> io::Result<Vec<crate::backend::AttachableProcess>> {
+    let microscope_pid = std::process::id();
+    let user = rustix::process::getuid().as_raw();
+    let ticks = nix::unistd::sysconf(nix::unistd::SysconfVar::CLK_TCK)
+        .ok()
+        .flatten()
+        .and_then(|ticks| u64::try_from(ticks).ok())
+        .filter(|ticks| *ticks > 0)
+        .unwrap_or(100);
+    let page = nix::unistd::sysconf(nix::unistd::SysconfVar::PAGE_SIZE)
+        .ok()
+        .flatten()
+        .and_then(|bytes| u64::try_from(bytes).ok())
+        .unwrap_or(4096);
+    let uptime = fs::read_to_string("/proc/uptime")?
+        .split_whitespace()
+        .next()
+        .and_then(|seconds| seconds.parse::<f64>().ok())
+        .unwrap_or(0.0);
+
+    let mut found = Vec::new();
+    for entry in fs::read_dir("/proc")?.filter_map(Result::ok) {
+        let Some(pid) = entry.file_name().to_str().and_then(|pid| pid.parse().ok()) else {
+            continue;
+        };
+        if pid == microscope_pid {
+            continue;
+        }
+        if let Some(process) = read_attachable_proc(&entry.path(), pid, user, ticks, page, uptime) {
+            found.push(process);
+        }
+    }
+    found.sort_by(|a, b| {
+        b.cpu_percent
+            .total_cmp(&a.cpu_percent)
+            .then(a.pid.cmp(&b.pid))
+    });
+    Ok(found)
+}
+
+/// Returns `root_pid` and all currently alive descendant PIDs in topological/sorted order.
+#[must_use]
+pub fn descendant_pids(root_pid: u32) -> Vec<u32> {
+    let mut visited = BTreeSet::new();
+    let mut stack = vec![root_pid];
+    while let Some(pid) = stack.pop() {
+        if !visited.insert(pid) {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(format!("/proc/{pid}/task")) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if let Ok(text) = fs::read_to_string(entry.path().join("children")) {
+                for tok in text.split_whitespace() {
+                    if let Ok(child) = tok.parse::<u32>() {
+                        stack.push(child);
+                    }
+                }
+            }
+        }
+    }
+    visited.into_iter().collect()
+}
+
+/// Returns all local TCP listening ports owned by `pids`.
+#[must_use]
+pub fn listening_tcp_ports(pids: &[u32]) -> BTreeSet<u16> {
+    let mut socket_inodes = BTreeSet::new();
+    for &pid in pids {
+        let Ok(entries) = fs::read_dir(format!("/proc/{pid}/fd")) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(target) = fs::read_link(entry.path()) else {
+                continue;
+            };
+            let s = target.to_string_lossy();
+            if let Some(rest) = s.strip_prefix("socket:[")
+                && let Some(ino_str) = rest.strip_suffix(']')
+                && let Ok(ino) = ino_str.parse::<u64>()
+            {
+                socket_inodes.insert(ino);
+            }
+        }
+    }
+    if socket_inodes.is_empty() {
+        return BTreeSet::new();
+    }
+    let mut ports = BTreeSet::new();
+    if let Some(&first_pid) = pids.first() {
+        for table in ["tcp", "tcp6"] {
+            if let Ok(text) = fs::read_to_string(format!("/proc/{first_pid}/net/{table}")) {
+                crate::backend::executable::parse_proc_net_tcp_listen(
+                    &text,
+                    &socket_inodes,
+                    &mut ports,
+                );
+            }
+        }
+    }
+    ports
+}
+
+#[cfg(test)]
+mod proc_stat_tests {
+    use super::*;
+
+    #[test]
+    fn stat_fields_are_read_after_a_name_with_spaces_and_parentheses() {
+        let text = "4182 (a) (b c)) S 1 4182 4182 0 -1 4194560 300 0 0 0 \
+                    150 25 0 0 20 0 7 0 98765 123456789 2048 18446744073709551615";
+        assert_eq!(
+            parse_proc_stat(text),
+            Some(ProcStat {
+                cpu_ticks: 175,
+                threads: 7,
+                start_ticks: 98765,
+                rss_pages: 2048,
+            })
+        );
+        assert_eq!(parse_proc_stat("4182 (no close paren S 1"), None);
+        assert_eq!(parse_proc_stat("4182 (short) S 1 2"), None);
+        assert_eq!(
+            status_real_uid("Name:\tx\nUid:\t1000\t0\t0\t0\n"),
+            Some(1000)
+        );
+        assert_eq!(status_real_uid("Name:\tx\n"), None);
+    }
+}
+
 #[cfg(test)]
 pub fn bind_unlistening_tcp_socket() -> io::Result<(OwnedFd, SocketAddr)> {
     use rustix::net::{AddressFamily, SocketType};
