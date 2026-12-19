@@ -307,11 +307,11 @@ impl GoRuntime {
             .collect())
     }
 
-    fn goroutine(
-        &self,
-        stop: &dyn RuntimeStop,
+    fn goroutine<'a>(
+        &'a self,
+        stop: &'a dyn RuntimeStop,
         names: &Names,
-        m_threads: &OnceCell<MThreads>,
+        m_threads: &OnceCell<MThreads<'a>>,
         g: u64,
     ) -> Result<Option<RuntimeTask>, Arc<str>> {
         let layout = self.goroutines()?;
@@ -994,53 +994,62 @@ struct ThreadGs {
 /// TID on Linux). Matching `g.m` against each stopped host thread's TLS `g.m`
 /// resolves the exact host thread across every OS, falling back to
 /// [`super::thread_ids::ThreadIds`] when TLS is unavailable.
-struct MThreads {
+struct MThreads<'a> {
+    runtime: &'a GoRuntime,
+    stop: &'a dyn RuntimeStop,
     threads: Vec<ThreadId>,
-    by_m: BTreeMap<u64, Option<ThreadId>>,
     by_target_tid: Option<super::thread_ids::ThreadIds>,
+    by_m: OnceCell<BTreeMap<u64, Option<ThreadId>>>,
 }
 
-impl MThreads {
-    fn new(runtime: &GoRuntime, stop: &dyn RuntimeStop) -> Self {
+impl<'a> MThreads<'a> {
+    fn new(runtime: &'a GoRuntime, stop: &'a dyn RuntimeStop) -> Self {
         let threads = stop.threads();
-        let mut by_m = BTreeMap::new();
-        for &host_tid in &threads {
-            if let Ok(Some(gs)) = runtime.thread_gs(stop, host_tid) {
-                by_m.entry(gs.m)
-                    .and_modify(|known| {
-                        if *known != Some(host_tid) {
-                            *known = None;
-                        }
-                    })
-                    .or_insert(Some(host_tid));
-            }
-        }
         let by_target_tid = (!threads.is_empty())
             .then(|| super::thread_ids::ThreadIds::new(stop).ok())
             .flatten();
         Self {
+            runtime,
+            stop,
             threads,
-            by_m,
             by_target_tid,
+            by_m: OnceCell::new(),
         }
     }
 
+    fn by_m(&self) -> &BTreeMap<u64, Option<ThreadId>> {
+        self.by_m.get_or_init(|| {
+            let mut map = BTreeMap::new();
+            for &host_tid in &self.threads {
+                if let Ok(Some(gs)) = self.runtime.thread_gs(self.stop, host_tid) {
+                    map.entry(gs.m)
+                        .and_modify(|known| {
+                            if *known != Some(host_tid) {
+                                *known = None;
+                            }
+                        })
+                        .or_insert(Some(host_tid));
+                }
+            }
+            map
+        })
+    }
+
     fn resolve(&self, m: u64, procid: u64) -> Option<ThreadId> {
-        match self.by_m.get(&m) {
-            Some(&Some(host_tid)) => Some(host_tid),
-            Some(&None) => None,
-            None => self.by_target_tid.as_ref().map_or_else(
-                || {
-                    if self.threads.is_empty() {
-                        Some(ThreadId::new(procid))
-                    } else {
-                        let candidate = ThreadId::new(procid);
-                        self.threads.contains(&candidate).then_some(candidate)
-                    }
-                },
-                |ids| ids.lookup(procid).ok(),
-            ),
+        if self.threads.is_empty() {
+            return Some(ThreadId::new(procid));
         }
+        if let Some(ref ids) = self.by_target_tid {
+            if let Ok(host_tid) = ids.lookup(procid) {
+                return Some(host_tid);
+            }
+        } else {
+            let candidate = ThreadId::new(procid);
+            if self.threads.contains(&candidate) {
+                return Some(candidate);
+            }
+        }
+        self.by_m().get(&m).copied().flatten()
     }
 }
 

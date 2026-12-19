@@ -825,12 +825,14 @@ fn running_goroutine_resolves_host_thread_when_procid_is_darwin_pthread_or_names
         inner: &'a Memory,
         host: ThreadId,
         ns_tid: u64,
+        tls_queried: std::cell::Cell<bool>,
     }
     impl RuntimeStop for NamespacedStop<'_> {
         fn read(&self, address: VirtualAddress, bytes: &mut [u8]) -> bool {
             self.inner.read(address, bytes)
         }
         fn thread_pointer(&self, _: ThreadId) -> Option<u64> {
+            self.tls_queried.set(true);
             None
         }
         fn instruction(&self, _: ThreadId) -> Option<VirtualAddress> {
@@ -918,24 +920,32 @@ fn running_goroutine_resolves_host_thread_when_procid_is_darwin_pthread_or_names
         "expected OnThread({host_thread:?}), got {ctx:?}"
     );
 
-    // Also verify PID-namespace fallback via `TargetThreadId` when TLS `g` is unavailable.
+    // Also verify PID-namespace / Linux TID resolution via `TargetThreadId` resolves
+    // WITHOUT querying `thread_pointer` (preserving static-Go `LiveStop` unlearned state).
     mem.word(m + 32, 7);
     let ns_stop = NamespacedStop {
         inner: &mem,
         host: ThreadId::new(90_007),
         ns_tid: 7,
+        tls_queried: std::cell::Cell::new(false),
     };
     let ns_page = tasks_rt.tasks(&ns_stop, 0, 16, false);
     assert_eq!(ns_page.value.tasks[0].thread, Some(ThreadId::new(90_007)));
+    assert!(
+        !ns_stop.tls_queried.get(),
+        "resolving Linux/namespaced procid must not query thread_pointer"
+    );
 
     // And when `procid` is a Darwin `pthread_t` not matching any `TargetThreadId` AND TLS is absent,
-    // `thread` resolves to `None` instead of fabricating `ThreadId(0x1_6f24_e000)`.
+    // `MThreads` falls back to TLS once and resolves `None` instead of fabricating `ThreadId(0x1_6f24_e000)`.
     mem.word(m + 32, darwin_pthread_self);
     let unmapped_stop = NamespacedStop {
         inner: &mem,
         host: host_thread,
         ns_tid: host_thread.get(),
+        tls_queried: std::cell::Cell::new(false),
     };
     let unmapped_page = tasks_rt.tasks(&unmapped_stop, 0, 16, false);
     assert_eq!(unmapped_page.value.tasks[0].thread, None);
+    assert!(unmapped_stop.tls_queried.get());
 }
