@@ -9,6 +9,22 @@ use std::sync::Arc;
 use super::RuntimeStop;
 use crate::layout::NodeInspector;
 
+/// C++ `std::string` memory layout ABI used by the target Node.js binary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CppStringAbi {
+    /// GCC `libstdc++` (`std::__cxx11::basic_string<char>`, 32 bytes):
+    /// `data` pointer at `+0`, `size` (`u64`) at `+8`, inline buffer / cap at `+16`.
+    Libstdcxx,
+    /// Standard LLVM `libc++` ABI v1 on little-endian (`std::__1::basic_string<char>`,
+    /// 24 bytes, LSB-tagged): `raw[0] & 1 == 0` -> short inline `raw[1..1 + (raw[0] >> 1)]`;
+    /// `raw[0] & 1 != 0` -> long `cap_marked@0, size@8, data@16`.
+    LibcxxLsb,
+    /// Apple `arm64` LLVM `libc++` (`_LIBCPP_ABI_ALTERNATE_STRING_LAYOUT`,
+    /// 24 bytes, MSB-tagged): `raw[23] & 0x80 == 0` -> short inline `raw[0..raw[23]]`;
+    /// `raw[23] & 0x80 != 0` -> long `data@0, size@8, cap_marked@16`.
+    LibcxxAltMsb,
+}
+
 pub(super) struct Server {
     pub agent: microscope_core::VirtualAddress,
     pub address: SocketAddr,
@@ -20,7 +36,7 @@ pub(super) fn target(
     stop: &dyn RuntimeStop,
     caller: microscope_core::VirtualAddress,
     delegate: microscope_core::VirtualAddress,
-    is_libcxx: bool,
+    string_abi: CppStringAbi,
 ) -> Result<Option<Arc<str>>, Arc<str>> {
     let caller = stop.load_bias().wrapping_unload(caller);
     if caller == layout.targets.upgrade {
@@ -33,7 +49,7 @@ pub(super) fn target(
         stop,
         checked(delegate.get(), layout.targets.source)?,
         36,
-        is_libcxx,
+        string_abi,
     )?;
     if id.len() != 36
         || !id.bytes().enumerate().all(|(at, byte)| {
@@ -83,16 +99,16 @@ pub(super) fn startup_pending(
 pub(super) fn endpoint(
     layout: &NodeInspector,
     stop: &dyn RuntimeStop,
-    is_libcxx: bool,
+    string_abi: CppStringAbi,
 ) -> Result<Option<(SocketAddr, Arc<str>)>, Arc<str>> {
-    server(layout, stop, is_libcxx)
+    server(layout, stop, string_abi)
         .map(|server| server.map(|server| (server.address, server.target)))
 }
 
 pub(super) fn server(
     layout: &NodeInspector,
     stop: &dyn RuntimeStop,
-    is_libcxx: bool,
+    string_abi: CppStringAbi,
 ) -> Result<Option<Server>, Arc<str>> {
     let registry = stop.load_bias().wrapping_load(layout.registry).get();
     let agents = if layout.vector {
@@ -117,7 +133,7 @@ pub(super) fn server(
             continue;
         }
         let host_port = word(stop, checked(io, layout.host_port)?)?;
-        let host = string(stop, checked(host_port, layout.host)?, 64, is_libcxx)?;
+        let host = string(stop, checked(host_port, layout.host)?, 64, string_abi)?;
         let ip: IpAddr = host
             .parse()
             .map_err(|_| "Node's inspector host is not a numeric IP address")?;
@@ -135,7 +151,7 @@ pub(super) fn server(
         if port == 0 {
             return Err("Node's inspector has not published its listening port".into());
         }
-        let id = string(stop, checked(io, layout.id)?, 36, is_libcxx)?;
+        let id = string(stop, checked(io, layout.id)?, 36, string_abi)?;
         if id.len() != 36
             || !id.bytes().enumerate().all(|(at, byte)| {
                 if matches!(at, 8 | 13 | 18 | 23) {
@@ -200,40 +216,66 @@ pub(super) fn received_matches(
     stop: &dyn RuntimeStop,
     message: microscope_core::VirtualAddress,
     expected: &[u8],
-    is_libcxx: bool,
+    string_abi: CppStringAbi,
 ) -> Result<bool, Arc<str>> {
-    if is_libcxx {
-        let mut raw = [0_u8; 24];
-        if !stop.read(message, &mut raw) {
-            return Err("the message Node's inspector received is unreadable".into());
+    match string_abi {
+        CppStringAbi::LibcxxAltMsb => {
+            let mut raw = [0_u8; 24];
+            if !stop.read(message, &mut raw) {
+                return Err("the message Node's inspector received is unreadable".into());
+            }
+            let is_long = (raw[23] & 0x80) != 0;
+            if !is_long {
+                let len = usize::from(raw[23] & 0x7f);
+                return Ok(len == expected.len() && raw.get(..len) == Some(expected));
+            }
+            let length = u64::from_le_bytes(raw[8..16].try_into().unwrap_or([0; 8]));
+            if length != u64::try_from(expected.len()).map_err(|_| "the message is too large")? {
+                return Ok(false);
+            }
+            let data = u64::from_le_bytes(raw[0..8].try_into().unwrap_or([0; 8]));
+            let mut bytes = vec![0; expected.len()];
+            if !stop.read(microscope_core::VirtualAddress::new(data), &mut bytes) {
+                return Err("the message Node's inspector received is unreadable".into());
+            }
+            Ok(bytes == expected)
         }
-        let is_long = (raw[23] & 0x80) != 0;
-        if !is_long {
-            let len = usize::from(raw[23] & 0x7f);
-            return Ok(len == expected.len() && raw.get(..len) == Some(expected));
+        CppStringAbi::LibcxxLsb => {
+            let mut raw = [0_u8; 24];
+            if !stop.read(message, &mut raw) {
+                return Err("the message Node's inspector received is unreadable".into());
+            }
+            let is_long = (raw[0] & 1) != 0;
+            if !is_long {
+                let len = usize::from(raw[0] >> 1);
+                return Ok(len <= 22
+                    && len == expected.len()
+                    && raw.get(1..1 + len) == Some(expected));
+            }
+            let length = u64::from_le_bytes(raw[8..16].try_into().unwrap_or([0; 8]));
+            if length != u64::try_from(expected.len()).map_err(|_| "the message is too large")? {
+                return Ok(false);
+            }
+            let data = u64::from_le_bytes(raw[16..24].try_into().unwrap_or([0; 8]));
+            let mut bytes = vec![0; expected.len()];
+            if !stop.read(microscope_core::VirtualAddress::new(data), &mut bytes) {
+                return Err("the message Node's inspector received is unreadable".into());
+            }
+            Ok(bytes == expected)
         }
-        let length = u64::from_le_bytes(raw[8..16].try_into().unwrap_or([0; 8]));
-        if length != u64::try_from(expected.len()).map_err(|_| "the message is too large")? {
-            return Ok(false);
+        CppStringAbi::Libstdcxx => {
+            let length = word(stop, checked(message.get(), 8)?)?;
+            if length != u64::try_from(expected.len()).map_err(|_| "the message is too large")? {
+                return Ok(false);
+            }
+            let data = word(stop, message.get())?;
+            let mut bytes = vec![0; expected.len()];
+            if !stop.read(microscope_core::VirtualAddress::new(data), &mut bytes) {
+                return Err("the message Node's inspector received is unreadable".into());
+            }
+            Ok(bytes == expected)
         }
-        let data = u64::from_le_bytes(raw[0..8].try_into().unwrap_or([0; 8]));
-        let mut bytes = vec![0; expected.len()];
-        if !stop.read(microscope_core::VirtualAddress::new(data), &mut bytes) {
-            return Err("the message Node's inspector received is unreadable".into());
-        }
-        return Ok(bytes == expected);
     }
-
-    let length = word(stop, checked(message.get(), 8)?)?;
-    if length != u64::try_from(expected.len()).map_err(|_| "the message is too large")? {
-        return Ok(false);
-    }
-    let data = word(stop, message.get())?;
-    let mut bytes = vec![0; expected.len()];
-    if !stop.read(microscope_core::VirtualAddress::new(data), &mut bytes) {
-        return Err("the message Node's inspector received is unreadable".into());
-    }
-    Ok(bytes == expected)
 }
 
 fn checked(base: u64, offset: u64) -> Result<u64, Arc<str>> {
@@ -249,48 +291,68 @@ fn word(stop: &dyn RuntimeStop, address: u64) -> Result<u64, Arc<str>> {
     Ok(u64::from_le_bytes(bytes))
 }
 
-/// Reads either a GCC `libstdc++` 32-byte `std::string` (`ptr@0, len@8`) or a
-/// Darwin Clang `libc++` 24-byte SSO-tagged `std::string` (`byte[23] & 0x80` ->
-/// long `ptr@0, len@8`; short inline `raw[0..byte[23]]`).
+/// Reads a `std::string` from target memory using the binary's [`CppStringAbi`].
 fn string(
     stop: &dyn RuntimeStop,
     address: u64,
     maximum: usize,
-    is_libcxx: bool,
+    string_abi: CppStringAbi,
 ) -> Result<String, Arc<str>> {
-    if is_libcxx {
-        let mut raw = [0_u8; 24];
-        if !stop.read(microscope_core::VirtualAddress::new(address), &mut raw) {
-            return Err("Node's inspector string is unreadable".into());
-        }
-        let is_long = (raw[23] & 0x80) != 0;
-        if !is_long {
-            let length = usize::from(raw[23] & 0x7f);
-            if length == 0 || length > 22 || length > maximum {
-                return Err("Node's inspector string has an unsupported length".into());
+    let (data, length) = match string_abi {
+        CppStringAbi::LibcxxAltMsb => {
+            let mut raw = [0_u8; 24];
+            if !stop.read(microscope_core::VirtualAddress::new(address), &mut raw) {
+                return Err("Node's inspector string is unreadable".into());
             }
-            let slice = raw
-                .get(..length)
-                .ok_or("Node's inspector string has an unsupported length")?;
-            return String::from_utf8(slice.to_vec())
-                .map_err(|_| "Node's inspector string is not UTF-8".into());
+            let is_long = (raw[23] & 0x80) != 0;
+            if !is_long {
+                let length = usize::from(raw[23] & 0x7f);
+                if length == 0 || length > 22 || length > maximum {
+                    return Err("Node's inspector string has an unsupported length".into());
+                }
+                let slice = raw
+                    .get(..length)
+                    .ok_or("Node's inspector string has an unsupported length")?;
+                return String::from_utf8(slice.to_vec())
+                    .map_err(|_| "Node's inspector string is not UTF-8".into());
+            }
+            let data = u64::from_le_bytes(raw[0..8].try_into().unwrap_or([0; 8]));
+            let length =
+                usize::try_from(u64::from_le_bytes(raw[8..16].try_into().unwrap_or([0; 8])))
+                    .map_err(|_| "Node's inspector string length overflows")?;
+            (data, length)
         }
-        let data = u64::from_le_bytes(raw[0..8].try_into().unwrap_or([0; 8]));
-        let length = usize::try_from(u64::from_le_bytes(raw[8..16].try_into().unwrap_or([0; 8])))
-            .map_err(|_| "Node's inspector string length overflows")?;
-        if length == 0 || length > maximum {
-            return Err("Node's inspector string has an unsupported length".into());
+        CppStringAbi::LibcxxLsb => {
+            let mut raw = [0_u8; 24];
+            if !stop.read(microscope_core::VirtualAddress::new(address), &mut raw) {
+                return Err("Node's inspector string is unreadable".into());
+            }
+            let is_long = (raw[0] & 1) != 0;
+            if !is_long {
+                let length = usize::from(raw[0] >> 1);
+                if length == 0 || length > 22 || length > maximum {
+                    return Err("Node's inspector string has an unsupported length".into());
+                }
+                let slice = raw
+                    .get(1..1 + length)
+                    .ok_or("Node's inspector string has an unsupported length")?;
+                return String::from_utf8(slice.to_vec())
+                    .map_err(|_| "Node's inspector string is not UTF-8".into());
+            }
+            let length =
+                usize::try_from(u64::from_le_bytes(raw[8..16].try_into().unwrap_or([0; 8])))
+                    .map_err(|_| "Node's inspector string length overflows")?;
+            let data = u64::from_le_bytes(raw[16..24].try_into().unwrap_or([0; 8]));
+            (data, length)
         }
-        let mut bytes = vec![0; length];
-        if !stop.read(microscope_core::VirtualAddress::new(data), &mut bytes) {
-            return Err("Node's inspector string is unreadable".into());
+        CppStringAbi::Libstdcxx => {
+            let data = word(stop, address)?;
+            let length = usize::try_from(word(stop, checked(address, 8)?)?)
+                .map_err(|_| "Node's inspector string length overflows")?;
+            (data, length)
         }
-        return String::from_utf8(bytes).map_err(|_| "Node's inspector string is not UTF-8".into());
-    }
+    };
 
-    let data = word(stop, address)?;
-    let length = usize::try_from(word(stop, checked(address, 8)?)?)
-        .map_err(|_| "Node's inspector string length overflows")?;
     if length == 0 || length > maximum {
         return Err("Node's inspector string has an unsupported length".into());
     }
@@ -374,7 +436,7 @@ mod tests {
                 &heap,
                 VirtualAddress::new(caller.get()),
                 delegate,
-                false,
+                CppStringAbi::Libstdcxx,
             )
             .unwrap();
             assert_eq!(target.unwrap().as_bytes(), id);
@@ -385,27 +447,58 @@ mod tests {
                 &Heap(Vec::new()),
                 VirtualAddress::new(8),
                 delegate,
-                false
+                CppStringAbi::Libstdcxx,
             )
             .unwrap()
             .is_none()
         );
-        assert!(target(&layout, &heap, VirtualAddress::new(9), delegate, false).is_err());
+        assert!(
+            target(
+                &layout,
+                &heap,
+                VirtualAddress::new(9),
+                delegate,
+                CppStringAbi::Libstdcxx,
+            )
+            .is_err()
+        );
         layout.targets.source = 16;
-        assert!(target(&layout, &heap, VirtualAddress::new(5), delegate, false).is_err());
+        assert!(
+            target(
+                &layout,
+                &heap,
+                VirtualAddress::new(5),
+                delegate,
+                CppStringAbi::Libstdcxx,
+            )
+            .is_err()
+        );
         layout.targets.source = 8;
         heap.0[64] = b'!';
-        assert!(target(&layout, &heap, VirtualAddress::new(5), delegate, false).is_err());
+        assert!(
+            target(
+                &layout,
+                &heap,
+                VirtualAddress::new(5),
+                delegate,
+                CppStringAbi::Libstdcxx,
+            )
+            .is_err()
+        );
     }
 
     #[test]
-    fn reads_darwin_libcxx_sso_short_and_long_strings() {
-        let mut heap = Heap(vec![0; 256]);
+    fn reads_darwin_alt_msb_and_standard_lsb_libcxx_sso_strings() {
+        let mut heap = Heap(vec![0; 320]);
+        // 1. Apple arm64 MSB-tagged `libc++` (`LibcxxAltMsb`):
         // Short SSO string "127.0.0.1" (9 bytes, byte[23] = 9, bit 7 = 0) at offset 16.
         let short = b"127.0.0.1";
         heap.0[16..16 + short.len()].copy_from_slice(short);
         heap.0[16 + 23] = u8::try_from(short.len()).unwrap();
-        assert_eq!(string(&heap, 16, 64, true).unwrap(), "127.0.0.1");
+        assert_eq!(
+            string(&heap, 16, 64, CppStringAbi::LibcxxAltMsb).unwrap(),
+            "127.0.0.1"
+        );
 
         // Long heap string UUID (36 bytes, ptr@0 = 128, len@8 = 36, byte[23] = 0x80) at offset 64.
         let uuid = b"01234567-89ab-4def-8123-0123456789ab";
@@ -414,11 +507,67 @@ mod tests {
         heap.0[64 + 23] = 0x80;
         heap.0[128..164].copy_from_slice(uuid);
         assert_eq!(
-            string(&heap, 64, 36, true).unwrap().as_bytes(),
+            string(&heap, 64, 36, CppStringAbi::LibcxxAltMsb)
+                .unwrap()
+                .as_bytes(),
             uuid.as_slice()
         );
-        assert!(received_matches(&heap, VirtualAddress::new(16), short, true).unwrap());
-        assert!(received_matches(&heap, VirtualAddress::new(64), uuid, true).unwrap());
+        assert!(
+            received_matches(
+                &heap,
+                VirtualAddress::new(16),
+                short,
+                CppStringAbi::LibcxxAltMsb
+            )
+            .unwrap()
+        );
+        assert!(
+            received_matches(
+                &heap,
+                VirtualAddress::new(64),
+                uuid,
+                CppStringAbi::LibcxxAltMsb
+            )
+            .unwrap()
+        );
+
+        // 2. Standard LLVM `libc++` LSB-tagged (`LibcxxLsb`, e.g. Linux `libc++` or macOS x86_64):
+        // Short SSO string "127.0.0.1" (byte[0] = len << 1, bytes at 1..1+len) at offset 192.
+        heap.0[192] = u8::try_from(short.len() << 1).unwrap();
+        heap.0[193..193 + short.len()].copy_from_slice(short);
+        assert_eq!(
+            string(&heap, 192, 64, CppStringAbi::LibcxxLsb).unwrap(),
+            "127.0.0.1"
+        );
+        assert!(
+            received_matches(
+                &heap,
+                VirtualAddress::new(192),
+                short,
+                CppStringAbi::LibcxxLsb
+            )
+            .unwrap()
+        );
+
+        // Long heap string UUID (`cap_marked` LSB=1 at +0, `size` at +8, `data` at +16) at offset 240.
+        heap.0[240..248].copy_from_slice(&(64u64 | 1).to_le_bytes());
+        heap.0[248..256].copy_from_slice(&36u64.to_le_bytes());
+        heap.0[256..264].copy_from_slice(&128u64.to_le_bytes());
+        assert_eq!(
+            string(&heap, 240, 36, CppStringAbi::LibcxxLsb)
+                .unwrap()
+                .as_bytes(),
+            uuid.as_slice()
+        );
+        assert!(
+            received_matches(
+                &heap,
+                VirtualAddress::new(240),
+                uuid,
+                CppStringAbi::LibcxxLsb
+            )
+            .unwrap()
+        );
     }
 
     #[test]

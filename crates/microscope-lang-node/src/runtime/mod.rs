@@ -81,10 +81,25 @@ const GET_TARGET_IDS: [&str; 2] = [
     "_ZN4node9inspector19InspectorIoDelegate12GetTargetIdsB5cxx11Ev",
     "_ZN4node9inspector19InspectorIoDelegate12GetTargetIdsEv",
 ];
-const MESSAGE_RECEIVED: [&str; 2] = [
-    "_ZN4node9inspector19InspectorIoDelegate15MessageReceivedEiRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-    "_ZN4node9inspector19InspectorIoDelegate15MessageReceivedEiRKNSt3__112basic_stringIcNS2_11char_traitsIcEENS2_9allocatorIcEEEE",
-];
+const LIBSTDCPP_MESSAGE_RECEIVED: &str = "_ZN4node9inspector19InspectorIoDelegate15MessageReceivedEiRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE";
+const LIBCXX_MESSAGE_RECEIVED: &str = "_ZN4node9inspector19InspectorIoDelegate15MessageReceivedEiRKNSt3__112basic_stringIcNS2_11char_traitsIcEENS2_9allocatorIcEEEE";
+const MESSAGE_RECEIVED: [&str; 2] = [LIBSTDCPP_MESSAGE_RECEIVED, LIBCXX_MESSAGE_RECEIVED];
+
+fn detect_string_abi(image: &dyn RuntimeImage) -> native_inspector::CppStringAbi {
+    use microscope_core::{Architecture, TargetOs};
+    use native_inspector::CppStringAbi;
+
+    let target = image.target();
+    let uses_libcxx = image.symbol(LIBCXX_MESSAGE_RECEIVED).is_some()
+        || (image.symbol(LIBSTDCPP_MESSAGE_RECEIVED).is_none() && target.os == TargetOs::Macos);
+    if !uses_libcxx {
+        CppStringAbi::Libstdcxx
+    } else if (target.os, target.architecture) == (TargetOs::Macos, Architecture::Aarch64) {
+        CppStringAbi::LibcxxAltMsb
+    } else {
+        CppStringAbi::LibcxxLsb
+    }
+}
 
 const BUILTIN_PREFIX: &str = "Builtins_";
 
@@ -235,7 +250,7 @@ pub fn detect(
         tasks: runtime.tasks,
         entry_stack: runtime.entry_stack,
         architecture: image.target().architecture,
-        is_libcxx: image.target().os == microscope_core::TargetOs::Macos,
+        string_abi: detect_string_abi(image.as_ref()),
         image: Arc::clone(image),
     })))
 }
@@ -423,7 +438,7 @@ struct NodeRuntime {
     entry_stack: Result<u64, Arc<str>>,
 
     architecture: microscope_core::Architecture,
-    is_libcxx: bool,
+    string_abi: native_inspector::CppStringAbi,
 
     image: Arc<dyn RuntimeImage + Send + Sync>,
 }
@@ -906,7 +921,7 @@ impl NativeInspectorRuntime for NodeRuntime {
             stop,
             caller,
             delegate,
-            self.is_libcxx,
+            self.string_abi,
         )
     }
 
@@ -942,7 +957,7 @@ impl NativeInspectorRuntime for NodeRuntime {
         native_inspector::server(
             self.native_inspector.as_ref().map_err(Clone::clone)?,
             stop,
-            self.is_libcxx,
+            self.string_abi,
         )
         .map(|server| server.map(|server| (server.agent, server.target)))
     }
@@ -966,7 +981,7 @@ impl NativeInspectorRuntime for NodeRuntime {
         message: VirtualAddress,
         expected: &[u8],
     ) -> Result<bool, Arc<str>> {
-        native_inspector::received_matches(stop, message, expected, self.is_libcxx)
+        native_inspector::received_matches(stop, message, expected, self.string_abi)
     }
 
     fn inspector_endpoint(
@@ -976,7 +991,7 @@ impl NativeInspectorRuntime for NodeRuntime {
         native_inspector::endpoint(
             self.native_inspector.as_ref().map_err(Clone::clone)?,
             stop,
-            self.is_libcxx,
+            self.string_abi,
         )
     }
 }

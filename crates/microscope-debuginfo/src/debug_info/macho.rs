@@ -135,6 +135,24 @@ pub fn parse_native_object(bytes: &[u8]) -> Result<object::File<'_>, String> {
     object::File::parse(slice).map_err(|e| e.to_string())
 }
 
+/// Parses an ELF, thin Mach-O, or universal (fat32/fat64) Mach-O binary from
+/// any [`ReadRef`] (such as [`super::elf_file::SymbolReader`]), unwrapping the
+/// `arm64` slice via [`SliceRef`] without reading the whole file into memory.
+pub fn parse_native_read_ref<'data, R: ReadRef<'data>>(
+    data: R,
+) -> Result<object::File<'data, SliceRef<R>>, String> {
+    let len = data
+        .len()
+        .map_err(|()| "failed to read object length".to_owned())?;
+    let head = data.read_bytes_at(0, len.min(4)).unwrap_or(&[]);
+    let (offset, size) = if is_macho_magic(head) {
+        extract_macho_slice_range(data, len).map_err(|e| e.to_string())?
+    } else {
+        (0, len)
+    };
+    object::File::parse(SliceRef::new(data, offset, size)).map_err(|e| e.to_string())
+}
+
 /// Computes `(offset, size)` for a thin or universal Mach-O slice over any [`ReadRef`].
 pub fn extract_macho_slice_range<'data, R: ReadRef<'data>>(
     data: R,

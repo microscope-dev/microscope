@@ -72,6 +72,9 @@ impl ImageExtension for PythonImageExtension {
 
     fn is_runtime_binary(&self, probe: &dyn RuntimeProbe) -> bool {
         probe.has_nonempty_section(".PyRuntime")
+            || probe.has_nonempty_section("PyRuntime")
+            || (probe.strtab_might_contain(b"Py_InitializeEx")
+                && probe.has_symbol("Py_InitializeEx", true))
             || (probe.strtab_might_contain(b"PyInit__asyncio")
                 && probe.has_symbol("PyInit__asyncio", true))
     }
@@ -118,22 +121,24 @@ pub fn generated_python_layout(name: &str) -> Option<PythonLayout> {
 
 pub type PythonEarlyRuntime = (PythonRuntime, Option<ImageAddress>);
 
-/// Reads CPython runtime metadata directly from an ELF file on disk.
+/// Reads CPython runtime metadata directly from an ELF or Mach-O (thin or universal) file on disk.
 #[must_use]
 pub fn python_runtime(path: &Path) -> Option<PythonRuntime> {
     let file = microscope_debuginfo::debug_info::elf_file::SymbolReader::new(
         std::fs::File::open(path).ok()?,
     );
-    extract::runtime(&object::File::parse(&file).ok()?)
+    let object = microscope_debuginfo::debug_info::macho::parse_native_read_ref(&file).ok()?;
+    extract::runtime(&object)
 }
 
-/// Reads CPython runtime metadata and `PyCode_Type` directly from an ELF file on disk.
+/// Reads CPython runtime metadata and `PyCode_Type` directly from an ELF or Mach-O file on disk.
 #[must_use]
 pub fn python_early_runtime(path: &Path) -> Option<PythonEarlyRuntime> {
     let file = microscope_debuginfo::debug_info::elf_file::SymbolReader::new(
         std::fs::File::open(path).ok()?,
     );
-    extract::early_runtime(&object::File::parse(&file).ok()?)
+    let object = microscope_debuginfo::debug_info::macho::parse_native_read_ref(&file).ok()?;
+    extract::early_runtime(&object)
 }
 
 /// Detects a CPython runtime model on `image`, if present.
@@ -142,4 +147,50 @@ pub fn detect_model(
     image: &Arc<dyn RuntimeImage + Send + Sync>,
 ) -> Option<Result<Arc<dyn RuntimeModel>, Unbound>> {
     detect(image)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FakeProbe {
+        sections: &'static [&'static str],
+        symbols: &'static [&'static str],
+    }
+
+    impl RuntimeProbe for FakeProbe {
+        fn has_nonempty_section(&self, name: &str) -> bool {
+            self.sections.contains(&name)
+        }
+        fn strtab_might_contain(&self, needle: &[u8]) -> bool {
+            let Ok(s) = std::str::from_utf8(needle) else {
+                return false;
+            };
+            self.symbols.iter().any(|sym| sym.contains(s))
+        }
+        fn has_symbol(&self, name: &str, _defined_only: bool) -> bool {
+            self.symbols.contains(&name)
+        }
+    }
+
+    #[test]
+    fn macho_pyruntime_and_py_initialize_are_detected_as_runtime_binaries() {
+        let ext = PythonImageExtension;
+        assert!(ext.is_runtime_binary(&FakeProbe {
+            sections: &["PyRuntime"],
+            symbols: &[],
+        }));
+        assert!(ext.is_runtime_binary(&FakeProbe {
+            sections: &[],
+            symbols: &["Py_InitializeEx"],
+        }));
+        assert!(!ext.is_runtime_binary(&FakeProbe {
+            sections: &["__text"],
+            symbols: &["main"],
+        }));
+        assert_eq!(
+            EXCEPTION_FILTERS,
+            microscope_runtimes::runtime_model::PYTHON_EXCEPTION_FILTERS
+        );
+    }
 }

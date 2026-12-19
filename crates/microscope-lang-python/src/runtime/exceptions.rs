@@ -3,29 +3,8 @@ use std::sync::Arc;
 use super::agent;
 use crate::ExceptionStops;
 use microscope_core::{ExceptionFilter, LanguageExceptionKind, VirtualAddress};
+pub use microscope_runtimes::runtime_model::PYTHON_EXCEPTION_FILTERS as EXCEPTION_FILTERS;
 use microscope_runtimes::runtime_model::{RuntimeException, RuntimeStop};
-
-pub const EXCEPTION_FILTERS: [ExceptionFilter; 2] = [RAISED, UNCAUGHT];
-
-const RAISED: ExceptionFilter = ExceptionFilter {
-    id: "python-raised",
-    language: "Python",
-    kind: LanguageExceptionKind::Raised,
-    label: "Every Python exception",
-    description: "Stop wherever Python code raises an exception, or one reaches Python code, \
-                  whether or not the program then catches it",
-    default: false,
-};
-
-const UNCAUGHT: ExceptionFilter = ExceptionFilter {
-    id: "python-uncaught",
-    language: "Python",
-    kind: LanguageExceptionKind::Unhandled,
-    label: "Uncaught Python exceptions",
-    description: "Stop where an exception leaves a thread's outermost Python frame, before Python \
-                  prints its traceback",
-    default: false,
-};
 
 const MAX_MESSAGE: u64 = 1 << 13;
 

@@ -40,6 +40,8 @@ pub(super) struct GoArchRegs {
     pub c_arg0: DwarfRegister,
     pub c_arg0_name: &'static str,
     pub sp_name: &'static str,
+    pub vdso_saved_sp: (DwarfRegister, &'static str),
+    pub clone_stack_arg: (DwarfRegister, &'static str),
 }
 
 impl GoArchRegs {
@@ -56,6 +58,8 @@ impl GoArchRegs {
                 c_arg0: RDI,
                 c_arg0_name: "rdi",
                 sp_name: "rsp",
+                vdso_saved_sp: (R12, "r12"),
+                clone_stack_arg: (RSI, "rsi"),
             },
             Architecture::Aarch64 => Self {
                 pc: aarch64::PC,
@@ -68,6 +72,8 @@ impl GoArchRegs {
                 c_arg0: aarch64::X0,
                 c_arg0_name: "x0",
                 sp_name: "sp",
+                vdso_saved_sp: (aarch64::X20, "x20"),
+                clone_stack_arg: (aarch64::X1, "x1"),
             },
         }
     }
@@ -748,7 +754,8 @@ impl super::StackSwitchingRuntime for GoRuntime {
             // Go's vDSO wrappers switch to `g0` and stash the goroutine's `RSP`
             // in `R12` while setting `m.vdsoSP` non-zero.
             Some("runtime.nanotime1" | "runtime.vgetrandom1") => {
-                let r12 = register(R12, "r12")?;
+                let (saved_reg, saved_name) = regs.vdso_saved_sp;
+                let saved_sp = register(saved_reg, saved_name)?;
                 let gs = self
                     .thread_gs(stop, thread)?
                     .ok_or("the thread runs no goroutine")?;
@@ -758,18 +765,19 @@ impl super::StackSwitchingRuntime for GoRuntime {
                 )
                 .ok_or("the thread's m is unreadable")?;
 
-                if vdso_sp == 0 || !self.stack(stop, gs.g)?.contains(&r12) {
+                if vdso_sp == 0 || !self.stack(stop, gs.g)?.contains(&saved_sp) {
                     return Ok(Crossing::Stay);
                 }
 
                 let mut registers = frame.clone();
-                registers.set(regs.sp, r12);
+                registers.set(regs.sp, saved_sp);
                 return Ok(Crossing::Resume(registers));
             }
 
             Some("runtime.clone") => {
+                let (stk_reg, stk_name) = regs.clone_stack_arg;
                 return Ok(
-                    if register(regs.sp, regs.sp_name)? == register(RSI, "rsi")? {
+                    if register(regs.sp, regs.sp_name)? == register(stk_reg, stk_name)? {
                         Crossing::Outermost
                     } else {
                         Crossing::Stay
@@ -884,8 +892,12 @@ impl GoRuntime {
                 .ok_or_else(|| Arc::<str>::from(format!("asmcgocall's {what} is unreadable")))
         };
 
-        let g = read(sp.wrapping_add(8), "goroutine")?;
-        let saved = read(sp, "saved stack pointer")?;
+        let (g_off, saved_off) = match self.image.target().architecture {
+            Architecture::X86_64 => (8, 0),
+            Architecture::Aarch64 => (0, 8),
+        };
+        let g = read(sp.wrapping_add(g_off), "goroutine")?;
+        let saved = read(sp.wrapping_add(saved_off), "saved stack pointer")?;
         let caller = if g == 0 {
             saved
         } else {

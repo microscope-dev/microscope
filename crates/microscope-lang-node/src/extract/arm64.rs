@@ -279,6 +279,28 @@ const fn decode_blr(word: u32) -> Option<u8> {
     Some(((word >> 5) & 0x1f) as u8)
 }
 
+/// `LDP xt1, xt2, [xn, #simm7*8]` (64-bit signed offset): returns `(rt1, rt2, rn, signed_offset)`.
+const fn decode_ldp64_offset(word: u32) -> Option<(u8, u8, u8, i64)> {
+    if (word & 0xffc0_0000) != 0xa940_0000 {
+        return None;
+    }
+    let simm7 = sign_extend(((word >> 15) & 0x7f) as u64, 7) * 8;
+    let rt2 = ((word >> 10) & 0x1f) as u8;
+    let rn = ((word >> 5) & 0x1f) as u8;
+    let rt1 = (word & 0x1f) as u8;
+    Some((rt1, rt2, rn, simm7))
+}
+
+/// `CMP xn, xm` (`SUBS xzr, xn, xm` 64-bit shifted register, shift 0): returns `(rn, rm)`.
+const fn decode_cmp64_reg(word: u32) -> Option<(u8, u8)> {
+    if (word & 0xffe0_fc1f) != 0xeb00_001f {
+        return None;
+    }
+    let rm = ((word >> 16) & 0x1f) as u8;
+    let rn = ((word >> 5) & 0x1f) as u8;
+    Some((rn, rm))
+}
+
 /// `CBZ` / `CBNZ` (64-bit): returns `(is_nz, rt)`.
 const fn decode_cbz64(word: u32) -> Option<(bool, u8)> {
     if (word & 0xfe00_0000) != 0xb400_0000 {
@@ -977,6 +999,60 @@ fn find_activation_via_agent_start(object: &object::File<'_>) -> Option<(u64, Op
     Some((wakeup?, x2_adrs.last().copied()))
 }
 
+const ARM64_REGISTRIES: [(&str, bool); 4] = [
+    (
+        "_ZN4node9inspector12_GLOBAL__N_1L22start_io_thread_agentsE",
+        true,
+    ),
+    (
+        "_ZN4node9inspector12_GLOBAL__N_122start_io_thread_agentsE",
+        true,
+    ),
+    (
+        "_ZN4node9inspector12_GLOBAL__N_1L21start_io_thread_asyncE",
+        false,
+    ),
+    (
+        "_ZN4node9inspector12_GLOBAL__N_121start_io_thread_asyncE",
+        false,
+    ),
+];
+
+fn extract_request_io_thread_async_offset(object: &object::File<'_>) -> Option<u64> {
+    let (req_addr, req_size) = find_cpp_function(
+        object,
+        "RequestIoThreadStart",
+        "node::inspector::Agent::RequestIoThreadStart()",
+    )?;
+    let async_send_fn = find_named_function(object, "uv_async_send").map(|(a, _)| a);
+    let words = func_words(object, req_addr, req_size, 512)?;
+    let mut this_reg = 0_u8;
+    let mut candidate_off: Option<u64> = None;
+    for &(pc, word) in &words {
+        if let Some((rd, rm)) = decode_mov_reg(word)
+            && rm == this_reg
+        {
+            this_reg = rd;
+        } else if let Some((0, rn, off)) = decode_ldr64_uimm(word)
+            && rn == this_reg
+            && off > 0
+            && off <= 4096
+        {
+            candidate_off = Some(off);
+        } else if let Some((_, target)) = decode_branch(pc, word) {
+            if let Some(off) = candidate_off
+                && async_send_fn.is_none_or(|fn_addr| target == fn_addr)
+            {
+                return Some(off);
+            }
+            candidate_off = None;
+        } else if is_ret(word) {
+            break;
+        }
+    }
+    None
+}
+
 fn inspector_activation_arm64(
     object: &object::File<'_>,
 ) -> Result<(ImageAddress, ImageAddress, bool, Option<InspectorStartup>), Arc<str>> {
@@ -988,11 +1064,12 @@ fn inspector_activation_arm64(
     .or_else(|| find_activation_via_agent_start(object).map(|(h, _)| (h, 64)))
     .ok_or("the module names no StartIoThreadWakeup")?;
 
-    // Extract semaphore address from `StartIoThreadWakeup`.
+    // Extract semaphore address and `uv_sem_post` target from `StartIoThreadWakeup`.
     let handler_words = func_words(object, handler_addr, handler_size, 64)
         .ok_or("StartIoThreadWakeup has no code")?;
     let mut pages = [None::<u64>; 32];
     let mut sem_addr: Option<u64> = None;
+    let mut sem_post_target: Option<u64> = None;
     for &(pc, word) in &handler_words {
         if let Some((rd, page)) = decode_adrp(pc, word) {
             if let Some(slot) = pages.get_mut(usize::from(rd)) {
@@ -1002,9 +1079,27 @@ fn inspector_activation_arm64(
             && let Some(Some(page)) = pages.get(usize::from(rn))
         {
             sem_addr = Some(page.wrapping_add(imm));
+        } else if let Some((_, target)) = decode_branch(pc, word)
+            && sem_addr.is_some()
+        {
+            sem_post_target = Some(target);
+            break;
         }
     }
     let sem_addr = sem_addr.ok_or("StartIoThreadWakeup does not address start_io_thread_sem")?;
+
+    // Check named registry symbols (`start_io_thread_agents` vector vs `start_io_thread_async`).
+    let mut named_registry: Option<(u64, bool)> = None;
+    for (name, is_vec) in ARM64_REGISTRIES {
+        if let Some((addr, _)) = find_named(object, name)
+            && is_writable_data(object, addr, if is_vec { 24 } else { 8 })
+        {
+            if named_registry.is_some_and(|prev| prev != (addr, is_vec)) {
+                return Err("Node's inspector registry symbols disagree".into());
+            }
+            named_registry = Some((addr, is_vec));
+        }
+    }
 
     // Locate `StartIoThreadMain` (either directly by symbol or via `adr` inside `Agent::Start`).
     let main_addr = find_cpp_function(
@@ -1018,19 +1113,22 @@ fn inspector_activation_arm64(
 
     let main_words =
         read_text_words(object, main_addr, 768).ok_or("StartIoThreadMain has no code")?;
+    let sem_wait_fn = find_named_function(object, "uv_sem_wait").map(|(a, _)| a);
 
     // Walk `StartIoThreadMain`:
     // - `adrp + add x_base, ...` computes base near `sem_addr`
     // - `add x0, x_base, #d` where `base + d == sem_addr` followed by `bl uv_sem_wait`
     //   -> `before_wait = bl_pc`, `after_wait = bl_pc + 4`
-    // - `adrp x_reg, page` + `ldr x_agent, [x_reg, #off]` followed by `cbz x_agent`
-    //   -> `registry = page + off` (`start_io_thread_async`), `check = ldr_pc`!
+    // - single-agent (`vector = false`): `ldr x_agent, [x_reg, #off]` + `cbz x_agent`
+    // - vector-of-agents (`vector = true`): `ldp x_b, x_e, [x_base, #off]` (or paired `ldr`
+    //   at `va` and `va + 8`) + `cmp x_b, x_e`
     let mut m_pages = [None::<u64>; 32];
     let mut m_addrs = [None::<u64>; 32];
     let mut last_x0: Option<u64> = None;
-    let mut wait_calls: Vec<u64> = Vec::new();
-    let mut registry_candidate: Option<(u64, u64)> = None;
-    let mut last_global_ldr: Option<(u8, u64, u64)> = None;
+    let mut wait_calls: Vec<(u64, u64)> = Vec::new();
+    let mut registry_candidate: Option<(u64, bool)> = named_registry;
+    let mut last_global_ldr: Option<(u8, u64)> = None;
+    let mut last_pair_regs: Option<(u8, u8, u64)> = None;
 
     for &(pc, word) in &main_words {
         if let Some((rd, page)) = decode_adrp(pc, word) {
@@ -1052,46 +1150,104 @@ fn inspector_activation_arm64(
                     last_x0 = Some(va);
                 }
             }
-        } else if let Some((true, _target)) = decode_branch(pc, word) {
-            if last_x0 == Some(sem_addr) {
-                wait_calls.push(pc);
+        } else if let Some((true, target)) = decode_branch(pc, word) {
+            if last_x0 == Some(sem_addr)
+                && Some(target) != sem_post_target
+                && sem_wait_fn.is_none_or(|fn_addr| target == fn_addr)
+            {
+                wait_calls.push((pc, target));
             }
             last_x0 = None;
-        } else if let Some((rt, rn, off)) = decode_ldr64_uimm(word)
-            && let Some(Some(page)) = m_pages.get(usize::from(rn))
+        } else if let Some((rt1, rt2, rn, off)) = decode_ldp64_offset(word)
+            && registry_candidate.is_none()
         {
-            let va = page.wrapping_add(off);
-            if is_writable_data(object, va, 8) {
-                last_global_ldr = Some((rt, va, pc));
+            let base = m_addrs
+                .get(usize::from(rn))
+                .copied()
+                .flatten()
+                .or_else(|| m_pages.get(usize::from(rn)).copied().flatten());
+            if let Some(b) = base {
+                let va = b.wrapping_add_signed(off);
+                if is_writable_data(object, va, 24) {
+                    last_pair_regs = Some((rt1, rt2, va));
+                }
             }
+        } else if let Some((rt, rn, off)) = decode_ldr64_uimm(word)
+            && registry_candidate.is_none()
+        {
+            let base = m_addrs
+                .get(usize::from(rn))
+                .copied()
+                .flatten()
+                .or_else(|| m_pages.get(usize::from(rn)).copied().flatten());
+            if let Some(b) = base {
+                let va = b.wrapping_add(off);
+                if let Some((prev_rt, prev_va)) = last_global_ldr
+                    && va == prev_va.wrapping_add(8)
+                    && is_writable_data(object, prev_va, 24)
+                {
+                    last_pair_regs = Some((prev_rt, rt, prev_va));
+                }
+                if is_writable_data(object, va, 8) {
+                    last_global_ldr = Some((rt, va));
+                }
+            }
+        } else if let Some((rn, rm)) = decode_cmp64_reg(word)
+            && let Some((r1, r2, va)) = last_pair_regs
+            && ((rn == r1 && rm == r2) || (rn == r2 && rm == r1))
+            && registry_candidate.is_none()
+        {
+            registry_candidate = Some((va, true));
         } else if let Some((false, rt)) = decode_cbz64(word)
-            && let Some((lrt, va, lpc)) = last_global_ldr
+            && let Some((lrt, va)) = last_global_ldr
             && lrt == rt
             && registry_candidate.is_none()
         {
-            registry_candidate = Some((va, lpc));
+            registry_candidate = Some((va, false));
         } else if is_ret(word) {
             break;
         }
     }
 
-    let (registry, check_pc) =
-        registry_candidate.ok_or("StartIoThreadMain does not load start_io_thread_async")?;
+    let (registry, vector) = registry_candidate
+        .ok_or("StartIoThreadMain does not load start_io_thread_async/start_io_thread_agents")?;
 
-    // Prefer the loop's `uv_sem_wait` call (second call if there's an initial + loop wait).
-    let wait_pc = wait_calls.get(1).or_else(|| wait_calls.first()).copied();
+    // All semaphore-wait calls on `sem_addr` must invoke the same `uv_sem_wait` target;
+    // prefer the loop's `uv_sem_wait` call (second call if there's an initial + loop wait).
+    let wait_pc = match wait_calls.first().copied() {
+        Some((_, first_target)) if wait_calls.iter().all(|&(_, t)| t == first_target) => wait_calls
+            .get(1)
+            .or_else(|| wait_calls.first())
+            .map(|&(pc, _)| pc),
+        _ => None,
+    };
 
-    let startup = wait_pc.map(|wp| InspectorStartup {
-        before_wait: ImageAddress::new(wp),
-        after_wait: ImageAddress::new(wp.wrapping_add(4)),
-        check: ImageAddress::new(check_pc),
-        async_offset: 0,
-    });
+    let check_addr = find_cpp_function(
+        object,
+        "CheckImmediate",
+        "node::Environment::CheckImmediate(uv_check_s*)",
+    )
+    .map(|(a, _)| ImageAddress::new(a));
+    let async_offset = if vector {
+        extract_request_io_thread_async_offset(object)
+    } else {
+        Some(0)
+    };
+
+    let startup = match (wait_pc, check_addr, async_offset) {
+        (Some(wp), Some(check), Some(async_offset)) => Some(InspectorStartup {
+            before_wait: ImageAddress::new(wp),
+            after_wait: ImageAddress::new(wp.wrapping_add(4)),
+            check,
+            async_offset,
+        }),
+        _ => None,
+    };
 
     Ok((
         ImageAddress::new(handler_addr),
         ImageAddress::new(registry),
-        false,
+        vector,
         startup,
     ))
 }
@@ -1298,6 +1454,17 @@ mod tests {
             insp.targets
         );
         assert!(insp.close.is_some(), "expected inspector close hooks");
-        assert!(insp.startup.is_some(), "expected inspector startup hooks");
+        let startup = insp.startup.expect("expected inspector startup hooks");
+        let (check_imm_addr, _) = super::find_cpp_function(
+            &obj,
+            "CheckImmediate",
+            "node::Environment::CheckImmediate(uv_check_s*)",
+        )
+        .expect("Environment::CheckImmediate symbol");
+        assert_eq!(
+            startup.check.get(),
+            check_imm_addr,
+            "startup.check must point to main-thread Environment::CheckImmediate, not StartIoThreadMain"
+        );
     }
 }

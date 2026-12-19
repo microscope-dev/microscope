@@ -541,8 +541,8 @@ pub const PYTHON_EXCEPTION_FILTERS: [ExceptionFilter; 2] = [
         language: "Python",
         kind: microscope_core::LanguageExceptionKind::Raised,
         label: "Every Python exception",
-        description: "Stop wherever a Python exception is raised, whether or not the program \
-                      then catches it",
+        description: "Stop wherever Python code raises an exception, or one reaches Python code, \
+                      whether or not the program then catches it",
         default: false,
     },
     ExceptionFilter {
@@ -550,7 +550,8 @@ pub const PYTHON_EXCEPTION_FILTERS: [ExceptionFilter; 2] = [
         language: "Python",
         kind: microscope_core::LanguageExceptionKind::Unhandled,
         label: "Uncaught Python exceptions",
-        description: "Stop where a Python exception nothing catches ends the thread or program",
+        description: "Stop where an exception leaves a thread's outermost Python frame, before \
+                      Python prints its traceback",
         default: false,
     },
 ];

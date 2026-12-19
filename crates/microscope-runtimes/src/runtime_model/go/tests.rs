@@ -65,6 +65,10 @@ impl Image {
 }
 
 impl RuntimeImage for Image {
+    fn target(&self) -> microscope_core::TargetDescription {
+        RuntimeImage::target(self.module.as_ref())
+    }
+
     fn producers(&self) -> Vec<&str> {
         self.module.producers().collect()
     }
@@ -631,4 +635,190 @@ proptest! {
         }
         prop_assert_eq!(found(gs.len() as u64 + 1, None), Ok(None));
     }
+}
+
+#[test]
+fn arm64_cgo_vdso_and_clone_crossings_use_aarch64_conventions() {
+    use super::super::Crossing;
+    use microscope_core::TargetDescription;
+    use microscope_debuginfo::unwind::{RegisterFile, aarch64};
+
+    #[derive(Debug)]
+    struct SyntheticArm64GoImage;
+
+    impl RuntimeImage for SyntheticArm64GoImage {
+        fn target(&self) -> TargetDescription {
+            TargetDescription::AARCH64_MACOS
+        }
+        fn producers(&self) -> Vec<&str> {
+            vec!["Go cmd/compile go1.24.1"]
+        }
+        fn constant(&self, name: &str) -> Option<IntegerValue> {
+            let val = match name {
+                "runtime._Gidle" => 0,
+                "runtime._Grunnable" => 1,
+                "runtime._Grunning" => 2,
+                "runtime._Gsyscall" => 3,
+                "runtime._Gwaiting" => 4,
+                "runtime._Gdead" => 6,
+                "runtime._Gcopystack" => 8,
+                "runtime._Gpreempted" => 9,
+                "runtime._Gscan" => 0x1000,
+                _ => return None,
+            };
+            Some(IntegerValue::Unsigned(val))
+        }
+        fn symbol(&self, name: &str) -> Option<ImageSymbol> {
+            let addr = match name {
+                "runtime.allgs" => 0x2000,
+                "runtime.allglen" => 0x2008,
+                "runtime.tls_g" => 0x2080,
+                _ => return None,
+            };
+            Some(ImageSymbol {
+                address: ImageAddress::new(addr),
+                size: Some(8),
+            })
+        }
+        fn function_answering(&self, _: &str) -> Option<ImageSymbol> {
+            None
+        }
+        fn symbol_at(&self, _: ImageAddress) -> Option<Arc<str>> {
+            None
+        }
+        fn has_function(&self, name: &str) -> bool {
+            matches!(
+                name,
+                "runtime.goexit" | "runtime.asmcgocall" | "runtime.nanotime1" | "runtime.clone"
+            )
+        }
+        fn function_body(&self, _: &str) -> Option<ImageAddress> {
+            None
+        }
+        fn member(&self, type_name: &str, path: &[&str]) -> Option<Member> {
+            let (offset, size) = match (type_name, path) {
+                ("runtime.g", []) => (0, 128),
+                ("runtime.g", ["stack", "lo"]) => (0, 8),
+                ("runtime.g", ["stack", "hi"]) => (8, 8),
+                ("runtime.g", ["m"]) => (16, 8),
+                ("runtime.g", ["sched", "sp"]) => (24, 8),
+                ("runtime.g", ["sched", "pc"]) => (32, 8),
+                ("runtime.g", ["sched", "bp"]) => (40, 8),
+                ("runtime.g", ["sched", "lr"]) => (48, 8),
+                ("runtime.g", ["atomicstatus", "value"] | ["atomicstatus"]) => (56, 4),
+                ("runtime.g", ["goid"]) => (64, 8),
+                ("runtime.g", ["waitreason"]) => (72, 1),
+                ("runtime.g", ["gopc"]) => (80, 8),
+                ("runtime.g", ["startpc"]) => (88, 8),
+                ("runtime.g", ["labels"]) => (96, 8),
+                ("runtime.m", ["g0"]) => (0, 8),
+                ("runtime.m", ["gsignal"]) => (8, 8),
+                ("runtime.m", ["curg"]) => (16, 8),
+                ("runtime.m", ["vdsoSP"]) => (24, 8),
+                ("runtime.m", ["procid"]) => (32, 8),
+                ("internal/runtime/pprof/label.Set", ["List"]) => (0, 24),
+                ("internal/runtime/pprof/label.Label", []) => (0, 32),
+                ("internal/runtime/pprof/label.Label", ["Key"]) => (0, 16),
+                ("internal/runtime/pprof/label.Label", ["Value"]) => (16, 16),
+                _ => return None,
+            };
+            Some(Member { offset, size })
+        }
+        fn function_name(&self, address: ImageAddress) -> Option<Arc<str>> {
+            match address.get() {
+                0x1100 => Some("runtime.asmcgocall".into()),
+                0x1200 => Some("runtime.nanotime1".into()),
+                0x1300 => Some("runtime.clone".into()),
+                _ => None,
+            }
+        }
+        fn thread_local(&self, _: &str) -> Option<Result<ThreadLocal, Arc<str>>> {
+            None
+        }
+    }
+
+    let img: Arc<dyn RuntimeImage + Send + Sync> = Arc::new(SyntheticArm64GoImage);
+    let stack = super::go_stack_layout(img.as_ref())
+        .expect("go binary")
+        .expect("bound stack layout");
+    assert_eq!(stack.sched_lr, Some(48));
+
+    let model = super::detect(img)
+        .expect("detected Go")
+        .expect("bound Go model");
+    let switcher = model.stack_switching().expect("Go stack-switching facet");
+
+    let mut mem = Memory {
+        file: Arc::new([]),
+        written: BTreeMap::new(),
+        threads: BTreeMap::from([(ThreadId::new(1), 0x9000)]),
+        reads: RefCell::default(),
+    };
+    let g0 = 0x3000_u64;
+    let curg = 0x4000_u64;
+    let m = 0x5000_u64;
+    // Darwin `runtime.tls_g` slot at 0x2080 holds offset 0x18 from thread_pointer (0x9000 -> 0x9018).
+    mem.word(0x2080, 0x18);
+    mem.word(0x9018, g0);
+    // `allgs` slice at 0x2000: `[ptr = 0x2100, len = 1, cap = 1]` -> `[curg]`.
+    mem.word(0x2000, 0x2100);
+    mem.word(0x2008, 1);
+    mem.word(0x2010, 1);
+    mem.word(0x2100, curg);
+    // `g0`: stack `[0x6000, 0x7000)`, `m = 0x5000`.
+    mem.write(g0, &[0; 128]);
+    mem.word(g0, 0x6000);
+    mem.word(g0 + 8, 0x7000);
+    mem.word(g0 + 16, m);
+    // `curg`: stack `[0x8000, 0x8800)`, `m = 0x5000`, status = `_Gsyscall` (3), goid = 7.
+    mem.write(curg, &[0; 128]);
+    mem.word(curg, 0x8000);
+    mem.word(curg + 8, 0x8800);
+    mem.word(curg + 16, m);
+    mem.write(curg + 56, &3_u32.to_le_bytes());
+    mem.word(curg + 64, 7);
+    // `m`: `g0`, `gsignal = 0`, `curg`, `vdsoSP = 0x8700`.
+    mem.word(m, g0);
+    mem.word(m + 8, 0);
+    mem.word(m + 16, curg);
+    mem.word(m + 24, 0x8700);
+
+    // 1. `asmcgocall` on arm64: `[sp] = curg`, `[sp + 8] = saved_depth` (0x120 -> caller SP 0x86e0).
+    let g0_sp = 0x6f00_u64;
+    mem.word(g0_sp, curg);
+    mem.word(g0_sp + 8, 0x120);
+    let cgo_frame = RegisterFile::new([(aarch64::PC, 0x1100), (aarch64::SP, g0_sp)]);
+    let cgo_cross = switcher
+        .cross(&mem, ThreadId::new(1), &cgo_frame, true)
+        .expect("arm64 asmcgocall crossing");
+    assert!(
+        matches!(cgo_cross, Crossing::Resume(ref regs) if regs.get(aarch64::SP) == Some(0x8800 - 0x120)),
+        "unexpected cgo crossing: {cgo_cross:?}"
+    );
+
+    // 2. `nanotime1` on arm64: saved goroutine SP is in `x20` (not `x86_64` `r12`).
+    mem.word(0x9018, curg);
+    let vdso_frame = RegisterFile::new([
+        (aarch64::PC, 0x1200),
+        (aarch64::SP, g0_sp),
+        (aarch64::X20, 0x8740),
+    ]);
+    let vdso_cross = switcher
+        .cross(&mem, ThreadId::new(1), &vdso_frame, true)
+        .expect("arm64 nanotime1 crossing");
+    assert!(
+        matches!(vdso_cross, Crossing::Resume(ref regs) if regs.get(aarch64::SP) == Some(0x8740)),
+        "unexpected nanotime1 crossing: {vdso_cross:?}"
+    );
+
+    // 3. `runtime.clone` on arm64: child stack arg is in `x1` (not `x86_64` `rsi`).
+    let clone_frame = RegisterFile::new([
+        (aarch64::PC, 0x1300),
+        (aarch64::SP, 0x6ff0),
+        (aarch64::X1, 0x6ff0),
+    ]);
+    assert!(matches!(
+        switcher.cross(&mem, ThreadId::new(1), &clone_frame, false),
+        Ok(Crossing::Outermost)
+    ));
 }
