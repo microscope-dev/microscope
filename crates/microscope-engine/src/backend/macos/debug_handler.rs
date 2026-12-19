@@ -23,7 +23,7 @@ use crate::{Result, TargetOs, ThreadId};
 use super::dyld::DyldHeaderKey;
 use super::exceptions::{
     EXC_DEFAULT_BEHAVIOR, ExcDisposition, ExceptionHandler, PendingException, ProcessExit,
-    REPLY_HANDLED, THREAD_STATE_NONE, install_dual_mask_send_right,
+    REPLY_HANDLED, REPLY_NOT_HANDLED, THREAD_STATE_NONE, install_dual_mask_send_right,
 };
 use super::group::MacosGroupHub;
 use super::sys::{
@@ -155,8 +155,13 @@ pub(super) struct ProcessState {
     pub(super) dyld_mappings_cache: Option<(DyldHeaderKey, crate::target::traits::ProcessMappings)>,
     /// Last shared-cache slide observed from `dyld_all_image_infos`.
     pub(super) shared_cache_slide: u64,
-    /// Pending signals to forward on resume via `PT_THUPDATE`.
+    /// Pending signals to forward on resume via `PT_THUPDATE` (or `KERN_FAILURE`
+    /// conversion on hardware Mach exceptions).
     pub(super) pending_forward_sig: BTreeMap<ThreadId, i32>,
+    /// Hardware Mach faults (`EXC_BAD_ACCESS`, `EXC_BAD_INSTRUCTION`, `EXC_ARITHMETIC`)
+    /// replied with `REPLY_NOT_HANDLED` so XNU `ux_exception` converts them into a
+    /// fatal BSD signal whose follow-up `EXC_SOFT_SIGNAL` must be passed straight through.
+    pub(super) forwarding_hw_fault: BTreeMap<ThreadId, i32>,
     /// Whether `PT_DETACH` has already been called.
     pub(super) detached: bool,
     /// Non-blocking wait events buffered for `poll_status`.
@@ -194,6 +199,7 @@ impl ProcessState {
             self.sibling_guards.remove(tid);
             self.stepping.remove(tid);
             self.watch_step.remove(tid);
+            self.forwarding_hw_fault.remove(tid);
         }
         (added, removed)
     }
@@ -230,6 +236,19 @@ impl ProcessState {
         }
     }
 
+    fn reply_held_stop(&mut self, tid: ThreadId, stop: HeldStop) {
+        let pid_i32 = i32::try_from(self.pid).unwrap_or(0);
+        let sig = self.pending_forward_sig.remove(&tid).unwrap_or(0);
+        if stop.is_bsd_signal {
+            let _ = stop.exc.reply(REPLY_HANDLED, None, Some((pid_i32, sig)));
+        } else if sig != 0 {
+            self.forwarding_hw_fault.insert(tid, sig);
+            let _ = stop.exc.reply(REPLY_NOT_HANDLED, None, None);
+        } else {
+            let _ = stop.exc.reply(REPLY_HANDLED, None, None);
+        }
+    }
+
     pub(super) fn maybe_resume_target(&mut self, resumed_tid: ThreadId, single_step: bool) {
         if !single_step && self.starting_threads.remove(&resumed_tid) {
             return;
@@ -251,11 +270,8 @@ impl ProcessState {
             // Mach exceptions, and release task_suspend2.
             self.sibling_guards.clear();
             let held = std::mem::take(&mut self.held);
-            let pid_i32 = i32::try_from(self.pid).unwrap_or(0);
             for (tid, stop) in held {
-                let sig = self.pending_forward_sig.remove(&tid).unwrap_or(0);
-                let bsd = stop.is_bsd_signal.then_some((pid_i32, sig));
-                let _ = stop.exc.reply(REPLY_HANDLED, None, bsd);
+                self.reply_held_stop(tid, stop);
             }
             self.suspend = None;
         } else {
@@ -272,11 +288,8 @@ impl ProcessState {
                 }
             }
             self.sibling_guards.remove(&resumed_tid);
-            let pid_i32 = i32::try_from(self.pid).unwrap_or(0);
             if let Some(stop) = self.held.remove(&resumed_tid) {
-                let sig = self.pending_forward_sig.remove(&resumed_tid).unwrap_or(0);
-                let bsd = stop.is_bsd_signal.then_some((pid_i32, sig));
-                let _ = stop.exc.reply(REPLY_HANDLED, None, bsd);
+                self.reply_held_stop(resumed_tid, stop);
             }
             self.suspend = None;
         }
@@ -354,6 +367,29 @@ impl ExceptionHandler for DebugExceptionHandler {
 
         let tid = ThreadId::new(exc.thread_id);
 
+        if exc.exception == EXC_CRASH {
+            return ExcDisposition::ReplyNow {
+                kern_return: REPLY_HANDLED,
+                updated_state: None,
+                bsd_signal: None,
+            };
+        }
+
+        // Under XNU `PT_ATTACHEXC`, even `SIGKILL` arrives as `EXC_SOFT_SIGNAL`
+        // before terminating the process; pass it straight through via `PT_THUPDATE`
+        // so `SIGKILL` never turns into a stoppable exception stop.
+        if exc.exception == EXC_SOFTWARE
+            && exc.codes[0] == EXC_SOFT_SIGNAL
+            && exc.codes[1] == i64::from(Signal::SIGKILL.number())
+        {
+            let pid_i32 = i32::try_from(st.pid).unwrap_or(0);
+            return ExcDisposition::ReplyNow {
+                kern_return: REPLY_HANDLED,
+                updated_state: None,
+                bsd_signal: Some((pid_i32, Signal::SIGKILL.number())),
+            };
+        }
+
         if st.swallow_attach_sigstop
             && exc.exception == EXC_SOFTWARE
             && exc.codes[0] == EXC_SOFT_SIGNAL
@@ -365,6 +401,18 @@ impl ExceptionHandler for DebugExceptionHandler {
                 kern_return: REPLY_HANDLED,
                 updated_state: None,
                 bsd_signal: Some((pid_i32, 0)),
+            };
+        }
+
+        if exc.exception == EXC_SOFTWARE
+            && exc.codes[0] == EXC_SOFT_SIGNAL
+            && let Some(fwd_sig) = st.forwarding_hw_fault.remove(&tid)
+        {
+            let pid_i32 = i32::try_from(st.pid).unwrap_or(0);
+            return ExcDisposition::ReplyNow {
+                kern_return: REPLY_HANDLED,
+                updated_state: None,
+                bsd_signal: Some((pid_i32, fwd_sig)),
             };
         }
 
@@ -556,6 +604,7 @@ impl ExceptionHandler for DebugExceptionHandler {
                         st.atomic_step.clear();
                         st.watch_step.clear();
                         st.debug_regs.clear();
+                        st.forwarding_hw_fault.clear();
                         st.sibling_guards.clear();
                         st.suspend = st.task.suspend().ok();
                         st.stopped.clear();
@@ -839,6 +888,7 @@ impl ExceptionHandler for DebugExceptionHandler {
                     st.atomic_step.clear();
                     st.watch_step.clear();
                     st.debug_regs.clear();
+                    st.forwarding_hw_fault.clear();
                     st.sibling_guards.clear();
                     st.suspend = None;
                     st.stopped.clear();
@@ -895,6 +945,25 @@ impl ExceptionHandler for DebugExceptionHandler {
             if sys::mach_msg_send(&msg).is_ok() {
                 let _ = reply.into_raw();
             }
+        }
+    }
+
+    fn on_process_exiting(&mut self) {
+        if let Ok(mut guard) = self.state.lock()
+            && let Some(st) = guard.as_mut()
+        {
+            if let Some(ref saved) = st.saved_exc_ports {
+                super::exceptions::restore_exception_ports(&st.task, saved);
+            }
+            st.sibling_guards.clear();
+            let pid_i32 = i32::try_from(st.pid).unwrap_or(0);
+            let held = std::mem::take(&mut st.held);
+            for (_, stop) in held {
+                let bsd = stop.is_bsd_signal.then_some((pid_i32, 0));
+                let _ = stop.exc.reply(REPLY_HANDLED, None, bsd);
+            }
+            let _ = st.task.release_preload();
+            st.suspend = None;
         }
     }
 

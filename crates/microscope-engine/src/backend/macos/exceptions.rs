@@ -18,7 +18,7 @@ use crate::{Error, Result};
 
 use super::sys::{
     self, EXC_MASK_ARITHMETIC, EXC_MASK_BAD_ACCESS, EXC_MASK_BAD_INSTRUCTION, EXC_MASK_BREAKPOINT,
-    EXC_MASK_CRASH, EXC_MASK_SOFTWARE, KERN_SUCCESS, KernError, MACH_RCV_TIMED_OUT, ReceiveRight,
+    EXC_MASK_SOFTWARE, KERN_SUCCESS, KernError, MACH_RCV_TIMED_OUT, ReceiveRight,
     SavedExceptionPorts, SendOnceRight, SendRight, SuspendToken,
 };
 use super::task::MacosTask;
@@ -34,11 +34,12 @@ pub const EXC_STATE_IDENTITY_BEHAVIOR: u32 = EXCEPTION_STATE_IDENTITY | MACH_EXC
 /// `THREAD_STATE_NONE` from Apple SDK `<mach/arm/thread_status.h>` (5 on arm64).
 pub const THREAD_STATE_NONE: i32 = 5;
 
-pub const OTHER_EXCEPTION_MASKS: u32 = EXC_MASK_BAD_ACCESS
-    | EXC_MASK_BAD_INSTRUCTION
-    | EXC_MASK_ARITHMETIC
-    | EXC_MASK_SOFTWARE
-    | EXC_MASK_CRASH;
+// Never include `EXC_MASK_CRASH`: XNU delivers `EXC_CRASH` synchronously inside
+// `exit1()` when a process terminates from any fatal signal (including external
+// `SIGKILL` or forwarded `SIGTERM`/`SIGSEGV`), which would block process exit on
+// the debugger's exception port instead of letting `waitpid`/`kqueue` observe it.
+pub const OTHER_EXCEPTION_MASKS: u32 =
+    EXC_MASK_BAD_ACCESS | EXC_MASK_BAD_INSTRUCTION | EXC_MASK_ARITHMETIC | EXC_MASK_SOFTWARE;
 
 pub const ALL_EXCEPTION_MASKS: u32 = EXC_MASK_BREAKPOINT | OTHER_EXCEPTION_MASKS;
 
@@ -166,6 +167,10 @@ pub trait ExceptionHandler: Send + 'static {
     }
 
     fn on_process_exit(&mut self, pid: u32, exit: ProcessExit);
+
+    /// Invoked once `P_LEXIT` / `SZOMB` is observed so any held Mach exceptions or
+    /// `task_suspend2` tokens are released before waiting for final exit status.
+    fn on_process_exiting(&mut self) {}
 
     /// Invoked on the exception thread when `stop` is requested while `exc_port`
     /// is still alive, allowing clean detach (restore bytes/ports + drain queued
@@ -470,7 +475,7 @@ fn run_exception_loop<H: ExceptionHandler>(
         }
 
         // 3. Check for target process exit via waitpid(WNOHANG) or kqueue NOTE_EXIT.
-        if let Some(exit) = poll_process_exit(pid, kq.as_ref(), reap_waitpid) {
+        if let Some(exit) = poll_process_exit(pid, kq.as_ref(), reap_waitpid, handler) {
             handler.on_process_exit(pid, exit);
             break;
         }
@@ -520,41 +525,78 @@ fn drain_handoff_port<H: ExceptionHandler>(hport: &ReceiveRight, handler: &mut H
     }
 }
 
-fn poll_process_exit(
+fn poll_process_exit<H: ExceptionHandler>(
     pid: u32,
     kq: Option<&nix::sys::event::Kqueue>,
     reap_waitpid: bool,
+    handler: &mut H,
 ) -> Option<ProcessExit> {
-    if reap_waitpid
-        && let Ok(raw_pid) = i32::try_from(pid)
-        && let Ok(Some(status)) = sys::waitpid_status(raw_pid, true)
-    {
-        match status {
-            WaitStatus::Exited(_, code) => return Some(ProcessExit::Exited(code)),
-            WaitStatus::Signaled(_, sig, core) => {
-                return Some(ProcessExit::Signaled(sig as i32, core));
-            }
-            _ => {}
-        }
-    }
-    if let Some(kq) = kq
-        && let Ok(Some((exited_pid, raw_status))) = sys::kqueue_poll_exit(kq, Duration::ZERO)
-        && exited_pid == pid
-    {
+    let check_wait_and_kqueue = || -> Option<ProcessExit> {
         if reap_waitpid
             && let Ok(raw_pid) = i32::try_from(pid)
             && let Ok(Some(status)) = sys::waitpid_status(raw_pid, true)
         {
-            return match status {
-                WaitStatus::Exited(_, code) => Some(ProcessExit::Exited(code)),
-                WaitStatus::Signaled(_, sig, core) => Some(ProcessExit::Signaled(sig as i32, core)),
-                _ => Some(decode_wait4_status(raw_status)),
-            };
+            match status {
+                WaitStatus::Exited(_, code) => return Some(ProcessExit::Exited(code)),
+                WaitStatus::Signaled(_, sig, core) => {
+                    return Some(ProcessExit::Signaled(sig as i32, core));
+                }
+                _ => {}
+            }
         }
-        return Some(decode_wait4_status(raw_status));
+        if let Some(kq) = kq
+            && let Ok(Some((exited_pid, raw_status))) = sys::kqueue_poll_exit(kq, Duration::ZERO)
+            && exited_pid == pid
+        {
+            if reap_waitpid
+                && let Ok(raw_pid) = i32::try_from(pid)
+                && let Ok(Some(status)) = sys::waitpid_status(raw_pid, true)
+            {
+                return match status {
+                    WaitStatus::Exited(_, code) => Some(ProcessExit::Exited(code)),
+                    WaitStatus::Signaled(_, sig, core) => {
+                        Some(ProcessExit::Signaled(sig as i32, core))
+                    }
+                    _ => Some(decode_wait4_status(raw_status)),
+                };
+            }
+            return Some(decode_wait4_status(raw_status));
+        }
+        None
+    };
+
+    if let Some(exit) = check_wait_and_kqueue() {
+        return Some(exit);
     }
     if sys::process_exited(pid) {
-        return Some(ProcessExit::Exited(0));
+        // Release any held Mach exception replies and `task_suspend2` guard first so
+        // a dying inferior can complete `exit1()`.
+        handler.on_process_exiting();
+        // In XNU, `proc_pidinfo(PROC_PIDTBSDINFO)` returns `None` as soon as
+        // `exit1()` sets `P_LEXIT`—before VM teardown finishes setting `SZOMB`,
+        // posting `NOTE_EXIT`, or waking `waitpid(WNOHANG)`. Wait for the kernel
+        // exit status to publish (returns `ECHILD` immediately if already reaped)
+        // so we never clobber a real signal or exit code with `Exited(0)`.
+        if reap_waitpid
+            && let Ok(raw_pid) = i32::try_from(pid)
+            && let Ok(Some(status)) = sys::waitpid_status(raw_pid, false)
+        {
+            match status {
+                WaitStatus::Exited(_, code) => return Some(ProcessExit::Exited(code)),
+                WaitStatus::Signaled(_, sig, core) => {
+                    return Some(ProcessExit::Signaled(sig as i32, core));
+                }
+                _ => {}
+            }
+        }
+        if let Some(kq) = kq
+            && let Ok(Some((exited_pid, raw_status))) =
+                sys::kqueue_poll_exit(kq, Duration::from_millis(250))
+            && exited_pid == pid
+        {
+            return Some(decode_wait4_status(raw_status));
+        }
+        return Some(check_wait_and_kqueue().unwrap_or(ProcessExit::Exited(0)));
     }
     None
 }

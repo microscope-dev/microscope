@@ -134,6 +134,7 @@ impl MacosDebugBackend {
             dyld_mappings_cache: None,
             shared_cache_slide: slide,
             pending_forward_sig: BTreeMap::new(),
+            forwarding_hw_fault: BTreeMap::new(),
             detached: false,
             polled_events: BTreeMap::new(),
             messages: None,
@@ -232,6 +233,7 @@ impl MacosDebugBackend {
             dyld_mappings_cache: None,
             shared_cache_slide: slide,
             pending_forward_sig: BTreeMap::new(),
+            forwarding_hw_fault: BTreeMap::new(),
             detached: false,
             polled_events: BTreeMap::new(),
             messages: None,
@@ -519,30 +521,49 @@ impl ControlOps for MacosDebugBackend {
     fn kill(&self, process: ProcessId, signal: Signal) -> Result<()> {
         let pid =
             i32::try_from(process.get()).map_err(|_| Error::InvalidProcessId(process.get()))?;
-        if let Ok(mut guard) = self.state.lock()
+        let mut detach_after_sigkill = false;
+        // Only `SIGKILL` bypasses `Controller`'s trap-repair resume path (`begin_execution`);
+        // for catchable signals like `SIGTERM` (`DebuggerHandle::terminate`), leave `st.held`
+        // and `st.suspend` intact so `Controller` repairs any active `brk #0` before resuming.
+        if signal == Signal::SIGKILL
+            && let Ok(mut guard) = self.state.lock()
             && let Some(st) = guard.as_mut()
         {
+            if let Some(ref saved) = st.saved_exc_ports {
+                restore_exception_ports(&st.task, saved);
+            }
+            detach_after_sigkill = !st.launched && !st.detached;
+            if detach_after_sigkill {
+                st.detached = true;
+            }
             st.sibling_guards.clear();
             let held = std::mem::take(&mut st.held);
             for (_, stop) in held {
-                let _ = stop.exc.reply(REPLY_HANDLED, None, None);
+                let bsd = stop.is_bsd_signal.then_some((pid, 0));
+                let _ = stop.exc.reply(REPLY_HANDLED, None, bsd);
             }
             let _ = st.task.release_preload();
             st.suspend = None;
         }
         let _ = sys::kill_process(pid, signal.number());
+        if detach_after_sigkill {
+            let _ = sys::ptrace_detach(pid, 0);
+        }
         Ok(())
     }
 
     fn reap(&self, process: ProcessId) -> Result<()> {
+        let mut should_waitpid = true;
         if let Ok(mut guard) = self.state.lock()
             && let Some(st) = guard.as_mut()
-            && let Some(mut child) = st.child.take()
         {
-            let _ = child.wait();
-            return Ok(());
+            if let Some(mut child) = st.child.take() {
+                let _ = child.wait();
+                return Ok(());
+            }
+            should_waitpid = st.launched;
         }
-        if let Ok(pid) = i32::try_from(process.get()) {
+        if should_waitpid && let Ok(pid) = i32::try_from(process.get()) {
             let _ = sys::waitpid_status(pid, true);
         }
         Ok(())
@@ -959,6 +980,7 @@ impl ProcessDiscovery for MacosDebugBackend {
                 dyld_mappings_cache: None,
                 shared_cache_slide: slide,
                 pending_forward_sig: BTreeMap::new(),
+                forwarding_hw_fault: BTreeMap::new(),
                 detached: false,
                 polled_events: BTreeMap::new(),
                 messages: None,
@@ -993,13 +1015,18 @@ impl ProcessDiscovery for MacosDebugBackend {
             })
             .map_err(|e| Error::internal(format!("failed to spawn wait relay thread: {e}")))?;
 
-        let (task, exc_port, handoff_port) = self.with_state_mut(|st| {
+        let (task, exc_port, handoff_port, reap_waitpid) = self.with_state_mut(|st| {
             st.messages = Some(wait_tx.clone());
             let exc_port = st
                 .exc_port
                 .take()
                 .ok_or_else(|| Error::internal("Mach exception port already consumed"))?;
-            Ok((Arc::clone(&st.task), exc_port, st.handoff_port.clone()))
+            Ok((
+                Arc::clone(&st.task),
+                exc_port,
+                st.handoff_port.clone(),
+                st.launched,
+            ))
         })?;
         let handler = DebugExceptionHandler {
             state: Arc::clone(&self.state),
@@ -1007,7 +1034,11 @@ impl ProcessDiscovery for MacosDebugBackend {
             tracer_pid: i32::try_from(std::process::id()).unwrap_or(0),
             group_hub: self.group_hub.clone(),
         };
-        let session = MachExceptionSession::spawn(task, exc_port, handoff_port, handler)?;
+        let session = if reap_waitpid {
+            MachExceptionSession::spawn(task, exc_port, handoff_port, handler)?
+        } else {
+            MachExceptionSession::spawn_non_reaping(task, exc_port, handoff_port, handler)?
+        };
         Ok(Waiter::new(Box::new(MachWaiterDriver {
             session: Some(session),
             state: Arc::clone(&self.state),

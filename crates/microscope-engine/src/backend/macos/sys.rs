@@ -388,16 +388,15 @@ pub(super) fn for_each_socket_fd(pid: u32, mut visit: impl FnMut(&[u8; 792])) {
     }
 }
 
-pub fn process_args_and_env(pid: u32) -> io::Result<(Vec<u8>, Vec<u8>)> {
-    let raw = c_int::try_from(pid)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid pid"))?;
-    let mib = [CTL_KERN, KERN_PROCARGS2, raw];
+fn sysctl_mib(mib: &[c_int]) -> io::Result<Vec<u8>> {
+    let mib_len = c_uint::try_from(mib.len())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid sysctl mib length"))?;
     let mut size = 0_usize;
-    // SAFETY: Queries size for `KERN_PROCARGS2`.
+    // SAFETY: Queries required buffer size for `mib` (`mib.as_ptr()` valid for `mib_len` elements).
     if unsafe {
         sysctl(
             mib.as_ptr(),
-            3,
+            mib_len,
             std::ptr::null_mut(),
             &raw mut size,
             std::ptr::null(),
@@ -409,11 +408,11 @@ pub fn process_args_and_env(pid: u32) -> io::Result<(Vec<u8>, Vec<u8>)> {
     }
     let mut buf = vec![0_u8; size.max(16)];
     let mut actual = buf.len();
-    // SAFETY: `buf` has capacity `actual` bytes.
+    // SAFETY: `buf` has capacity `actual` bytes and `mib` has `mib_len` elements.
     if unsafe {
         sysctl(
             mib.as_ptr(),
-            3,
+            mib_len,
             buf.as_mut_ptr().cast::<c_void>(),
             &raw mut actual,
             std::ptr::null(),
@@ -424,6 +423,13 @@ pub fn process_args_and_env(pid: u32) -> io::Result<(Vec<u8>, Vec<u8>)> {
         return Err(io::Error::last_os_error());
     }
     buf.truncate(actual);
+    Ok(buf)
+}
+
+pub fn process_args_and_env(pid: u32) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    let raw = c_int::try_from(pid)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid pid"))?;
+    let buf = sysctl_mib(&[CTL_KERN, KERN_PROCARGS2, raw])?;
     parse_procargs2(&buf)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "malformed KERN_PROCARGS2"))
 }

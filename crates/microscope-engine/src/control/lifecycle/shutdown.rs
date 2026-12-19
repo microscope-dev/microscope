@@ -129,8 +129,30 @@ pub(crate) fn handle_exec_event<P: LiveTraceOps>(ctrl: &mut Controller<P>, pid: 
 
     let tgid = inferior.tgid;
     if matches!(survivor.expected, ExpectedStop::AdoptedExec) {
+        if old_tid != pid {
+            inferior.tracked.insert(old_tid, Tracked::Retired);
+        }
+        for other in std::mem::take(&mut inferior.threads).into_keys() {
+            inferior.tracked.insert(other, Tracked::Retired);
+        }
+        inferior.tracked.remove(&pid);
+        inferior.main_thread = pid;
         survivor.expected = ExpectedStop::InitialExec;
         inferior.threads.insert(pid, survivor);
+        if let Some(active) = inferior.run.execution_mut() {
+            if !active.resume_threads.is_empty() {
+                active.resume_threads = BTreeSet::from([pid]);
+            }
+            if matches!(active.scope, ResumeScope::Thread(_)) {
+                active.scope = ResumeScope::Thread(pid);
+            }
+        }
+        if let Some(barrier) = inferior.run.barrier_mut() {
+            let trigger = barrier.triggering_thread();
+            if trigger != pid {
+                barrier.replace_triggering_thread(trigger, pid);
+            }
+        }
         if executable_load_bias(ctrl, tgid).is_err() {
             return Err(backend_error(TargetError::ExecutedAnotherProgram(
                 ctrl.modules.main.executable.to_path_buf(),
@@ -172,7 +194,7 @@ pub(crate) fn handle_exec_event<P: LiveTraceOps>(ctrl: &mut Controller<P>, pid: 
     if let Some(barrier) = inferior.run.barrier_mut() {
         let trigger = barrier.triggering_thread();
         if trigger != pid {
-            barrier.thread_exited(trigger, pid, &ExitStatus::Code(0));
+            barrier.replace_triggering_thread(trigger, pid);
         }
     }
     if let Some(stop) = inferior.run.stop_mut() {

@@ -929,3 +929,124 @@ int main(int argc, char **argv) {
     let _ = child.wait();
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fatal_hw_fault_continue_and_external_sigkill_report_signaled_exit_without_hanging() {
+    let dir = temp_dir("hw-fault-and-sigkill");
+
+    // 1. Hardware `EXC_BAD_ACCESS` (`SIGSEGV`) stops once as an Exception and, when
+    // continued with default `Pass` disposition, converts via `REPLY_NOT_HANDLED`
+    // (`KERN_FAILURE`) into a fatal BSD `SIGSEGV` exit instead of re-faulting or
+    // deadlocking on `EXC_CRASH`.
+    let fault_bin = compile_c(
+        &dir,
+        "hw_fault",
+        r#"
+int main(void) {
+    volatile int *p = (volatile int *)1;
+    *p = 7;
+    return 0;
+}
+"#,
+        &[],
+    );
+    let fault_dbg = Debugger::new(&fault_bin).expect("new hw_fault");
+    let fault_handle = fault_dbg.handle();
+    let first_stop = tokio::time::timeout(Duration::from_secs(5), fault_handle.run())
+        .await
+        .expect("hw_fault initial stop timed out")
+        .expect("run hw_fault");
+    assert!(
+        matches!(first_stop, StopReason::Exception(ref info) if info.code == 11),
+        "expected SIGSEGV Exception stop, got {first_stop:?}"
+    );
+    let exit_stop = tokio::time::timeout(Duration::from_secs(5), fault_handle.resume())
+        .await
+        .expect("continuing past fatal EXC_BAD_ACCESS must terminate without hanging")
+        .expect("resume hw_fault to signaled exit");
+    assert!(
+        matches!(exit_stop, StopReason::Exited(ExitStatus::Terminated(ref info)) if info.code == 11),
+        "expected Exited(Terminated SIGSEGV), got {exit_stop:?}"
+    );
+    fault_dbg.shutdown().await.expect("shutdown hw_fault");
+
+    // 2. External `SIGKILL` (`kill -9`) on a running debuggee delivers `Exited(Terminated SIGKILL)`
+    // promptly without blocking XNU `exit1()` on `EXC_CRASH`.
+    let spin_bin = compile_c(
+        &dir,
+        "ext_kill_spin",
+        r#"
+#include <unistd.h>
+__attribute__((noinline)) void ready_marker(void) {}
+int main(void) {
+    ready_marker();
+    for (;;) {
+        usleep(10000); // sleep-ok: workload
+    }
+}
+"#,
+        &[],
+    );
+    let spin_dbg = Debugger::new(&spin_bin).expect("new ext_kill_spin");
+    let spin_handle = spin_dbg.handle();
+    let _ = spin_handle
+        .add_breakpoint(BreakpointSpec::Function("ready_marker".to_owned()))
+        .await
+        .expect("bp ready_marker");
+    let bp_stop = spin_handle.run().await.expect("run ext_kill_spin");
+    assert!(matches!(bp_stop, StopReason::Breakpoint { .. }));
+    let snap = spin_handle.snapshot().await.expect("snapshot");
+    let pid_u64 = snap
+        .inferior
+        .live_process()
+        .expect("live inferior pid")
+        .get();
+    let pid_i32 = i32::try_from(pid_u64).expect("pid fits i32");
+
+    let resume_fut = spin_handle.resume();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let _ = super::sys::kill_process(pid_i32, crate::target::signals::Signal::SIGKILL.number());
+    });
+    let killed_stop = tokio::time::timeout(Duration::from_secs(5), resume_fut)
+        .await
+        .expect("external SIGKILL must not hang waiting for EXC_CRASH reply")
+        .expect("resume observed external SIGKILL");
+    assert!(
+        matches!(killed_stop, StopReason::Exited(ExitStatus::Terminated(ref info)) if info.code == 9),
+        "expected Exited(Terminated SIGKILL), got {killed_stop:?}"
+    );
+    spin_dbg.shutdown().await.expect("shutdown ext_kill_spin");
+
+    // 3. `terminate()` (`SIGTERM`) while STOPPED at a breakpoint repairs the trap
+    // cleanly and terminates with `SIGTERM` (15).
+    let term_dbg = Debugger::new(&spin_bin).expect("new term_dbg");
+    let term_handle = term_dbg.handle();
+    let _ = term_handle
+        .add_breakpoint(BreakpointSpec::Function("ready_marker".to_owned()))
+        .await
+        .expect("bp ready_marker");
+    let _ = term_handle.run().await.expect("run term_dbg to bp");
+    let mut term_events = term_handle.subscribe();
+    term_handle
+        .terminate()
+        .await
+        .expect("terminate while stopped");
+    let term_status = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(crate::DebuggerEvent::InferiorExited { status, .. }) =
+                term_events.recv().await
+            {
+                break status;
+            }
+        }
+    })
+    .await
+    .expect("terminate while stopped must not hang");
+    assert!(
+        matches!(term_status, ExitStatus::Terminated(ref info) if info.code == 15),
+        "expected Terminated(SIGTERM=15), got {term_status:?}"
+    );
+    term_dbg.shutdown().await.expect("shutdown term_dbg");
+    let _ = fs::remove_dir_all(&dir);
+}

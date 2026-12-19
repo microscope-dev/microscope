@@ -264,6 +264,12 @@ impl StopBarrier {
         }
     }
 
+    pub const fn replace_triggering_thread(&mut self, old: Pid, replacement: Pid) {
+        if self.triggering_thread.get() == old.get() {
+            self.triggering_thread = replacement;
+        }
+    }
+
     pub fn restate_watchpoint(&mut self, pid: Pid, reason: &StopReason) {
         if self.triggering_thread == pid
             && matches!(self.reason, Some(StopReason::Watchpoint { .. }))

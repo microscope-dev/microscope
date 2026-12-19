@@ -4,7 +4,7 @@
 //! debugger is attached before `exec` replaces this process with the target program.
 
 use std::ffi::OsString;
-use std::io::{self, Read as _};
+use std::io;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt as _;
 use std::path::PathBuf;
@@ -40,24 +40,82 @@ pub fn run(arguments: impl IntoIterator<Item = OsString>) -> ExitCode {
     ExitCode::from(127)
 }
 
+fn wait_for_debugger_ack(reader: &mut impl io::Read) -> io::Result<()> {
+    let mut traced = [0];
+    loop {
+        match reader.read(&mut traced) {
+            Ok(1) => return Ok(()),
+            Ok(_) => {
+                return Err(io::Error::other(
+                    "the debugger stopped before it could debug it",
+                ));
+            }
+            // On macOS, `ptrace(PT_ATTACHEXC)` delivers `SIGSTOP` while the
+            // launcher is blocked waiting for the 1-byte go-ahead, waking
+            // `read(2)` with `EINTR` once the debugger resumes it.
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 fn launch(args: &LauncherArgs) -> io::Error {
     let mut adapter = match UnixStream::connect(&args.connect) {
         Ok(adapter) => adapter,
         Err(error) => return error,
     };
 
-    let mut traced = [0];
+    if let Err(error) = wait_for_debugger_ack(&mut adapter) {
+        return error;
+    }
 
-    match adapter.read(&mut traced) {
-        Ok(1) => {
-            crate::sys::disable_aslr_before_exec();
+    crate::sys::disable_aslr_before_exec();
 
-            let Some((program, arguments)) = args.command.split_first() else {
-                return io::Error::other("no program was given");
-            };
-            Command::new(program).args(arguments).exec()
+    let Some((program, arguments)) = args.command.split_first() else {
+        return io::Error::other("no program was given");
+    };
+    Command::new(program).args(arguments).exec()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct EintrThenByteReader {
+        interrupts_remaining: usize,
+        delivered: bool,
+    }
+
+    impl io::Read for EintrThenByteReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.interrupts_remaining > 0 {
+                self.interrupts_remaining -= 1;
+                return Err(io::Error::from(io::ErrorKind::Interrupted));
+            }
+            if !self.delivered
+                && let Some(slot) = buf.first_mut()
+            {
+                *slot = b'x';
+                self.delivered = true;
+                return Ok(1);
+            }
+            Ok(0)
         }
-        Ok(_) => io::Error::other("the debugger stopped before it could debug it"),
-        Err(error) => error,
+    }
+
+    #[test]
+    fn wait_for_debugger_ack_retries_eintr_from_attach_sigstop() {
+        let mut reader = EintrThenByteReader {
+            interrupts_remaining: 3,
+            delivered: false,
+        };
+        assert!(wait_for_debugger_ack(&mut reader).is_ok());
+
+        let mut eof_after_eintr = EintrThenByteReader {
+            interrupts_remaining: 1,
+            delivered: true,
+        };
+        let err = wait_for_debugger_ack(&mut eof_after_eintr).expect_err("EOF must fail");
+        assert!(err.to_string().contains("stopped before it could debug"));
     }
 }
