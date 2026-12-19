@@ -1079,6 +1079,7 @@ impl PostMortemDriver {
             BTreeMap::new(),
         );
 
+        let target_os = main.image.target().os;
         let mut driver = Self {
             target,
             tgid,
@@ -1094,7 +1095,7 @@ impl PostMortemDriver {
             holdings: RefCell::default(),
             views: Views::default(),
             runtime_models: RefCell::default(),
-            signals: SignalPolicies::default(),
+            signals: SignalPolicies::for_os(target_os),
             exception_stops: crate::ExceptionStops::default(),
             exec_stops: false,
             step_into_runtime: false,
@@ -1291,7 +1292,7 @@ impl PostMortemDriver {
                 policy,
                 reply,
             } => {
-                let _ = reply.send(match Signal::from_code(signal) {
+                let _ = reply.send(match Signal::from_code_for(self.signals.os(), signal) {
                     Some(signal) => Ok(self.signals.set(signal, policy)),
                     None => Err(Error::UnknownSignal(signal)),
                 });
@@ -1358,7 +1359,8 @@ fn core_exception(thread: &CoreThread, os: crate::TargetOs) -> Option<ExceptionI
 
     Some(ExceptionInfo::new(
         number,
-        signals::describe(
+        signals::describe_for(
+            os,
             &name,
             signal.number,
             signal.code,

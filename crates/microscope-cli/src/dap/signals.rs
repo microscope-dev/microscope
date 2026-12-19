@@ -99,7 +99,7 @@ const SYSCALLS: &str = "syscalls";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selection {
-    stopping: BTreeSet<u64>,
+    enabled: BTreeMap<&'static str, Option<Vec<String>>>,
     exceptions: ExceptionStops,
 
     syscalls: Option<Arc<[microscope_engine::syscalls::SyscallId]>>,
@@ -113,8 +113,9 @@ impl Default for Selection {
             .map(|filter| (filter.id, None))
             .collect();
         Self {
+            enabled,
             exceptions: ExceptionStops::default(),
-            ..Self::from_filters(&enabled)
+            syscalls: None,
         }
     }
 }
@@ -142,8 +143,13 @@ fn syscall_list(text: &str) -> Result<Arc<[microscope_engine::syscalls::SyscallI
 }
 
 impl Selection {
+    #[cfg(test)]
     pub fn stops(&self, code: u64) -> bool {
-        self.stopping.contains(&code)
+        self.stops_for(microscope_engine::backend::HOST_OS, code)
+    }
+
+    pub fn stops_for(&self, os: microscope_engine::TargetOs, code: u64) -> bool {
+        self.stopping_for(os).contains(&code)
     }
 
     pub const fn exceptions(&self) -> ExceptionStops {
@@ -154,7 +160,15 @@ impl Selection {
         self.syscalls.as_ref()
     }
 
+    #[cfg(test)]
     pub fn parse(arguments: &SetExceptionBreakpointsArguments) -> (Self, Vec<Value>) {
+        Self::parse_for(None, arguments)
+    }
+
+    pub fn parse_for(
+        target_os: Option<microscope_engine::TargetOs>,
+        arguments: &SetExceptionBreakpointsArguments,
+    ) -> (Self, Vec<Value>) {
         let mut enabled = BTreeMap::new();
         let mut exceptions = ExceptionStops::NONE;
         let mut syscalls = None;
@@ -205,7 +219,7 @@ impl Selection {
                 continue;
             };
 
-            let signals = match condition.map(signal_list).transpose() {
+            let signals = match condition.map(|c| signal_list(target_os, c)).transpose() {
                 Ok(signals) => signals,
                 Err(message) => {
                     breakpoints.push(unverified(&message));
@@ -219,47 +233,50 @@ impl Selection {
 
         (
             Self {
+                enabled,
                 exceptions,
                 syscalls,
-                ..Self::from_filters(&enabled)
             },
             breakpoints,
         )
     }
 
-    fn from_filters(enabled: &BTreeMap<&str, Option<BTreeSet<u64>>>) -> Self {
+    fn stopping_for(&self, os: microscope_engine::TargetOs) -> BTreeSet<u64> {
         let grouped = FILTERS
             .iter()
             .filter_map(|filter| filter.signals)
             .flatten()
-            .filter_map(|name| microscope_engine::signal_named(name))
+            .filter_map(|name| microscope_engine::signal_named_for(os, name))
             .collect::<BTreeSet<_>>();
         let mut stopping = BTreeSet::new();
 
         for filter in &FILTERS {
-            match enabled.get(filter.id) {
+            match self.enabled.get(filter.id) {
                 None => {}
-                Some(Some(listed)) => stopping.extend(listed),
+                Some(Some(listed)) => {
+                    stopping.extend(
+                        listed
+                            .iter()
+                            .filter_map(|name| microscope_engine::signal_named_for(os, name)),
+                    );
+                }
                 Some(None) => match filter.signals {
                     Some(names) => {
                         stopping.extend(
                             names
                                 .iter()
-                                .filter_map(|name| microscope_engine::signal_named(name)),
+                                .filter_map(|name| microscope_engine::signal_named_for(os, name)),
                         );
                     }
                     None => stopping.extend(
-                        microscope_engine::signal_codes().filter(|code| !grouped.contains(code)),
+                        microscope_engine::signal_codes_for(os)
+                            .filter(|code| !grouped.contains(code)),
                     ),
                 },
             }
         }
 
-        Self {
-            stopping,
-            exceptions: ExceptionStops::default(),
-            syscalls: None,
-        }
+        stopping
     }
 }
 
@@ -267,14 +284,34 @@ fn unverified(message: &str) -> Value {
     json!({"verified": false, "message": message, "reason": "failed"})
 }
 
-fn signal_list(text: &str) -> Result<BTreeSet<u64>, String> {
-    text.split(',')
+fn is_known_signal(target_os: Option<microscope_engine::TargetOs>, name: &str) -> bool {
+    match target_os {
+        Some(os) => microscope_engine::signal_named_for(os, name).is_some(),
+        None => [
+            microscope_engine::TargetOs::Linux,
+            microscope_engine::TargetOs::Macos,
+        ]
+        .into_iter()
+        .any(|os| microscope_engine::signal_named_for(os, name).is_some()),
+    }
+}
+
+fn signal_list(
+    target_os: Option<microscope_engine::TargetOs>,
+    text: &str,
+) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for name in text
+        .split(',')
         .map(str::trim)
         .filter(|name| !name.is_empty())
-        .map(|name| {
-            microscope_engine::signal_named(name).ok_or_else(|| format!("unknown signal '{name}'"))
-        })
-        .collect()
+    {
+        if !is_known_signal(target_os, name) {
+            return Err(format!("unknown signal '{name}'"));
+        }
+        out.push(name.to_owned());
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -347,5 +384,20 @@ mod tests {
                 unverified("unknown signal 'SIGNOPE'"),
             ]
         );
+    }
+
+    #[test]
+    fn stops_for_resolves_cross_os_signal_numbers_for_core_dumps() {
+        use microscope_engine::TargetOs;
+
+        let selection = Selection::default();
+        // SIGBUS is 7 on Linux, 10 on macOS; SIGURG (routine, non-stopping) is 23 on Linux, 16 on macOS.
+        assert!(selection.stops_for(TargetOs::Linux, 7));
+        assert!(!selection.stops_for(TargetOs::Linux, 23));
+        assert!(selection.stops_for(TargetOs::Linux, 34));
+
+        assert!(selection.stops_for(TargetOs::Macos, 10));
+        assert!(!selection.stops_for(TargetOs::Macos, 16));
+        assert!(!selection.stops_for(TargetOs::Macos, 34));
     }
 }

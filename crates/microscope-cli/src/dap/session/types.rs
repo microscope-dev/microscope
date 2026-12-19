@@ -309,7 +309,7 @@ pub(super) struct Target {
     pub(super) start: Start,
     pub(super) stop_on_entry: bool,
     pub(super) source_paths: microscope_engine::SourcePathMap,
-    pub(super) signals: Vec<(u64, Vec<String>)>,
+    pub(super) signals: Vec<(String, Vec<String>)>,
 
     pub(super) default_policies: HashMap<u64, SignalPolicy>,
     pub(super) applied_policies: HashMap<u64, SignalPolicy>,
@@ -444,8 +444,9 @@ pub(super) async fn step_settings(
     step_skips: microscope_engine::StepSkips,
 ) -> Result<HashMap<u64, SignalPolicy>, ErrorBody> {
     let mut default_policies = HashMap::new();
+    let target_os = handle.target_os();
 
-    for code in microscope_engine::signal_codes() {
+    for code in microscope_engine::signal_codes_for(target_os) {
         default_policies.insert(code, handle.signal_policy(code).await.map_err(error)?);
     }
 
@@ -501,10 +502,13 @@ pub(super) fn exit_code(status: &ExitStatus) -> i64 {
 const DESCRIBED_ELSEWHERE: &str = "internal: the session describes this stop itself";
 
 pub fn stop_kind(reason: &StopReason) -> &'static str {
-    describe_stop(reason).0
+    describe_stop_for(microscope_engine::backend::HOST_OS, reason).0
 }
 
-pub(super) fn describe_stop(reason: &StopReason) -> (&'static str, Option<String>, Option<String>) {
+pub(super) fn describe_stop_for(
+    os: microscope_engine::TargetOs,
+    reason: &StopReason,
+) -> (&'static str, Option<String>, Option<String>) {
     match reason {
         StopReason::Step { .. }
         | StopReason::StepIncomplete { .. }
@@ -546,7 +550,7 @@ pub(super) fn describe_stop(reason: &StopReason) -> (&'static str, Option<String
         } => (
             "exception",
             Some(info.description.to_string()),
-            Some(signal_text(info.code)),
+            Some(signal_text_for(os, info.code)),
         ),
         StopReason::CoreDump { exception: None } => (
             "exception",
@@ -641,6 +645,6 @@ pub const fn language_exception_text(
     }
 }
 
-pub fn signal_text(code: u64) -> String {
-    microscope_engine::signal_name(code).unwrap_or_else(|| format!("signal {code}"))
+pub fn signal_text_for(os: microscope_engine::TargetOs, code: u64) -> String {
+    microscope_engine::signal_name_for(os, code).unwrap_or_else(|| format!("signal {code}"))
 }

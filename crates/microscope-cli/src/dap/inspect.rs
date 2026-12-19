@@ -14,7 +14,7 @@ use super::protocol::{
 };
 
 use super::run::Stop;
-use super::session::{Session, error, parse, signal_text};
+use super::session::{Session, error, parse, signal_text_for};
 use super::values::{self, Options};
 use crate::present::{self, Filter, Item, ListError, Listed, Presenter, Window, complete};
 
@@ -1057,11 +1057,17 @@ impl Session {
             )));
         }
 
+        let target_os = self
+            .target_handle()
+            .map_or(microscope_engine::backend::HOST_OS, |h| h.target_os());
         let (id, description) = match &stop.reason {
             StopReason::Exception(info)
             | StopReason::CoreDump {
                 exception: Some(info),
-            } => (signal_text(info.code), info.description.to_string()),
+            } => (
+                signal_text_for(target_os, info.code),
+                info.description.to_string(),
+            ),
             StopReason::CoreDump { exception: None } => (
                 "core dump".to_owned(),
                 "the core dump records no signal".to_owned(),

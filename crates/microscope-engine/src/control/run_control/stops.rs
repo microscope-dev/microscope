@@ -78,9 +78,11 @@ pub(crate) fn handle_classified_stop<P: LiveTraceOps>(
         ClassifiedStop::Watch(owners) => handle_watch_stop(ctrl, pid, owners),
         ClassifiedStop::Trace { watch } => handle_trace_stop(ctrl, pid, watch),
         ClassifiedStop::SignalDelivery(pending) => handle_signal_stop(ctrl, pid, pending),
-        ClassifiedStop::GroupStop(signal) => {
-            begin_visible_stop(ctrl, pid, StopReason::Exception(exception_info(signal)))
-        }
+        ClassifiedStop::GroupStop(signal) => begin_visible_stop(
+            ctrl,
+            pid,
+            StopReason::Exception(exception_info(ctrl.ptrace.target().os, signal)),
+        ),
 
         ClassifiedStop::Superseded => {
             let inferior = ctrl.session.inferior_mut().ok_or(Error::NotRunning)?;
@@ -501,7 +503,7 @@ fn handle_signal_stop<P: LiveTraceOps>(
             revision: ctrl.revision,
             process_id: process_id(inferior.tgid),
             thread_id: debug_thread_id(pid),
-            exception: pending_exception_info(pending),
+            exception: pending_exception_info(ctrl.ptrace.target().os, pending),
         });
     }
 
@@ -558,10 +560,11 @@ fn stop_for_signal<P: LiveTraceOps>(
     let thread = inferior.thread_mut(pid)?;
     thread.expected = ExpectedStop::None;
     thread.pending_signal = Some(pending);
+    let os = ctrl.ptrace.target().os;
     begin_visible_stop(
         ctrl,
         pid,
-        StopReason::Exception(pending_exception_info(pending)),
+        StopReason::Exception(pending_exception_info(os, pending)),
     )
 }
 fn signal_during_repair<P: LiveTraceOps>(

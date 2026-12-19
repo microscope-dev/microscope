@@ -234,10 +234,31 @@ const MAX_SOCKET_PATH: usize = 103;
 #[cfg(not(target_os = "macos"))]
 const MAX_SOCKET_PATH: usize = 107;
 
+/// RAII handle keeping a shortened Unix socket address valid across `bind`/`connect`.
+pub(crate) enum SocketPathGuard {
+    #[cfg(target_os = "linux")]
+    Directory(std::fs::File),
+    #[cfg(not(target_os = "linux"))]
+    Symlink(PathBuf),
+}
+
+impl Drop for SocketPathGuard {
+    fn drop(&mut self) {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Directory(_) => {}
+            #[cfg(not(target_os = "linux"))]
+            Self::Symlink(link) => {
+                let _ = std::fs::remove_file(link);
+            }
+        }
+    }
+}
+
 /// A path the kernel accepts for the socket at `path`, however long `path`
 /// is: on Linux a longer one is named through `/proc/self/fd/<dir>/<name>`;
-/// on macOS we shorten via relative path from cwd or a short symlink in `/tmp`.
-pub(crate) fn socket_address(path: &Path) -> std::io::Result<(PathBuf, Option<std::fs::File>)> {
+/// on macOS we shorten via relative path from cwd or a transient `/tmp` symlink.
+pub(crate) fn socket_address(path: &Path) -> std::io::Result<(PathBuf, Option<SocketPathGuard>)> {
     if path.as_os_str().len() <= MAX_SOCKET_PATH {
         return Ok((path.to_path_buf(), None));
     }
@@ -251,28 +272,50 @@ pub(crate) fn socket_address(path: &Path) -> std::io::Result<(PathBuf, Option<st
         use std::os::fd::AsRawFd as _;
         let directory = std::fs::File::open(parent)?;
         let short = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd())).join(name);
-        Ok((short, Some(directory)))
+        Ok((short, Some(SocketPathGuard::Directory(directory))))
     }
     #[cfg(not(target_os = "linux"))]
     {
         if let Ok(cwd) = std::env::current_dir()
             && let Ok(rel) = path.strip_prefix(&cwd)
+            && !rel.as_os_str().is_empty()
             && rel.as_os_str().len() <= MAX_SOCKET_PATH
         {
             return Ok((rel.to_path_buf(), None));
         }
-        // Fallback: open parent dir to validate existence and use canonical path if shorter.
-        let directory = std::fs::File::open(parent)?;
-        if let Ok(canonical_parent) = std::fs::canonicalize(parent) {
-            let candidate = canonical_parent.join(name);
-            if candidate.as_os_str().len() <= MAX_SOCKET_PATH {
-                return Ok((candidate, Some(directory)));
+        // Validate parent directory exists and resolve to an absolute path so a
+        // `/tmp/.us-<hex>` symlink always reaches `parent` regardless of cwd.
+        let abs_parent = std::fs::canonicalize(parent)?;
+        let canonical_candidate = abs_parent.join(name);
+        if canonical_candidate.as_os_str().len() <= MAX_SOCKET_PATH {
+            return Ok((canonical_candidate, None));
+        }
+        for _ in 0..16 {
+            let mut rnd = [0_u8; 8];
+            let _ = getrandom::fill(&mut rnd);
+            let mut hex = String::with_capacity(16);
+            for b in rnd {
+                use std::fmt::Write as _;
+                let _ = write!(hex, "{b:02x}");
+            }
+            let link_path = PathBuf::from(format!("/tmp/.us-{hex}"));
+            match std::os::unix::fs::symlink(&abs_parent, &link_path) {
+                Ok(()) => {
+                    let short = link_path.join(name);
+                    if short.as_os_str().len() <= MAX_SOCKET_PATH {
+                        return Ok((short, Some(SocketPathGuard::Symlink(link_path))));
+                    }
+                    let _ = std::fs::remove_file(&link_path);
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
             }
         }
         Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             format!(
-                "Unix socket path {} exceeds macOS {MAX_SOCKET_PATH}-byte limit",
+                "Unix socket path {} exceeds {MAX_SOCKET_PATH}-byte sun_path limit",
                 path.display()
             ),
         ))
@@ -1190,4 +1233,70 @@ fn collect_ndjson<R: BufRead>(reader: R) -> Result<ExecutedQuery> {
         rows,
         truncated: false,
     })
+}
+
+#[cfg(test)]
+mod socket_path_tests {
+    use super::*;
+    use std::io::Read as _;
+    use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn socket_address_binds_and_connects_beyond_sun_path_limit_without_leaking_symlinks() {
+        let mut rnd = [0_u8; 8];
+        let _ = getrandom::fill(&mut rnd);
+        let tag: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
+        let root = std::env::temp_dir().join(format!("uscope-long-uds-{tag}"));
+        let deep = root
+            .join("segment_alpha_0000000000000000000000000000")
+            .join("segment_bravo_1111111111111111111111111111")
+            .join("segment_charlie_22222222222222222222222222");
+        std::fs::create_dir_all(&deep).expect("create deep dir");
+        let sock_path = deep.join("query.sock");
+        assert!(
+            sock_path.as_os_str().len() > 130,
+            "expected >130-byte socket path, got {}",
+            sock_path.display()
+        );
+
+        let symlink_created;
+        let listener = {
+            let (addr, guard) = socket_address(&sock_path).expect("shorten long socket path");
+            assert!(addr.as_os_str().len() <= MAX_SOCKET_PATH);
+            #[cfg(not(target_os = "linux"))]
+            {
+                symlink_created = match &guard {
+                    Some(SocketPathGuard::Symlink(p)) => Some(p.clone()),
+                    None => None,
+                };
+            }
+            #[cfg(target_os = "linux")]
+            {
+                symlink_created = Option::<PathBuf>::None;
+            }
+            UnixListener::bind(&addr).expect("bind shortened socket")
+        };
+        if let Some(link) = &symlink_created {
+            assert!(
+                std::fs::symlink_metadata(link).is_err(),
+                "transient /tmp symlink must be unlinked once SocketPathGuard drops"
+            );
+        }
+        assert!(
+            std::fs::symlink_metadata(&sock_path).is_ok(),
+            "real socket file must exist in deep directory"
+        );
+
+        let mut client = connect_socket(&sock_path).expect("connect shortened socket");
+        let (mut server, _) = listener.accept().expect("accept shortened socket");
+        client.write_all(b"ping").expect("write");
+        let mut buf = [0_u8; 4];
+        server.read_exact(&mut buf).expect("read");
+        assert_eq!(&buf, b"ping");
+
+        drop(client);
+        drop(server);
+        drop(listener);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

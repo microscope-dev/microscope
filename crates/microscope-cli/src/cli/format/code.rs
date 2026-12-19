@@ -1107,6 +1107,7 @@ pub fn globals(page: &GlobalVariablePage, renderer: Renderer<'_>) -> String {
 }
 
 pub fn signal_policies(
+    os: microscope_engine::TargetOs,
     policies: &[(u64, microscope_engine::SignalPolicy)],
     renderer: Renderer<'_>,
 ) -> String {
@@ -1124,7 +1125,8 @@ pub fn signal_policies(
                 Role::Name,
                 format_args!(
                     "{:<8}",
-                    microscope_engine::signal_name(*code).unwrap_or_else(|| code.to_string())
+                    microscope_engine::signal_name_for(os, *code)
+                        .unwrap_or_else(|| code.to_string())
                 )
             ),
             yes_no(policy.stop),

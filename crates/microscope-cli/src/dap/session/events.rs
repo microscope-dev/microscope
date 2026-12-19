@@ -13,7 +13,7 @@ use super::super::protocol::{self, ErrorBody, GotoArguments, ThreadArguments};
 use super::super::run::{News, Run, Stop};
 use super::Session;
 use super::types::{
-    Closed, OUTPUT_DRAIN, Owner, describe_stop, error, exit_code, parse, signal_text,
+    Closed, OUTPUT_DRAIN, Owner, describe_stop_for, error, exit_code, parse, signal_text_for,
 };
 
 pub(super) async fn group_event(session: &mut Session, event: GroupEvent) -> Result<(), Closed> {
@@ -597,7 +597,15 @@ pub(super) async fn stopped(
             )
         }
         StopReason::Exited(_) => return Ok(()),
-        other => describe_stop(other),
+        other => {
+            let os = session
+                .phase
+                .target()
+                .map_or(microscope_engine::backend::HOST_OS, |t| {
+                    t.handle.target_os()
+                });
+            describe_stop_for(os, other)
+        }
     };
 
     body["reason"] = kind.into();
@@ -636,13 +644,19 @@ pub(super) async fn exited(
         }
     }
 
+    let target_os = session
+        .phase
+        .target()
+        .map_or(microscope_engine::backend::HOST_OS, |t| {
+            t.handle.target_os()
+        });
     session.set_run(Run::NoProcess);
     if let ExitStatus::Terminated(info) = status {
         session
             .client
             .important(format!(
                 "the program was terminated by {} ({})",
-                signal_text(info.code),
+                signal_text_for(target_os, info.code),
                 info.description
             ))
             .await?;

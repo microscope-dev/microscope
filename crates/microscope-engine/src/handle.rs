@@ -60,6 +60,16 @@ impl DebuggerHandle {
     }
 
     #[must_use]
+    pub fn target(&self) -> crate::TargetDescription {
+        self.program.borrow().target()
+    }
+
+    #[must_use]
+    pub fn target_os(&self) -> crate::TargetOs {
+        self.target().os
+    }
+
+    #[must_use]
     pub const fn core_dump(&self) -> Option<&Arc<CoreDumpInfo>> {
         self.core_dump.as_ref()
     }

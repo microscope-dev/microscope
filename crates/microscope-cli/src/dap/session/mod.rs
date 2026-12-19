@@ -29,7 +29,7 @@ mod types;
 
 pub use types::{
     Answer, Cancelled, Client, ClientSupport, Closed, Inbound, Responses, error,
-    language_exception_text, parse, signal_text, stop_kind,
+    language_exception_text, parse, signal_text_for, stop_kind,
 };
 use types::{
     Header, Input, Owner, Phase, Target, Unshown, capabilities, next_event, next_group_event,

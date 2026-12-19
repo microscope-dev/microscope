@@ -685,8 +685,9 @@ impl Cli {
     }
 
     async fn apply_signal_settings(&self) -> Result<()> {
+        let os = self.debugger().target_os();
         for (name, actions) in &self.session.settings.config.signals {
-            let Some(code) = microscope_engine::signal_named(name) else {
+            let Some(code) = microscope_engine::signal_named_for(os, name) else {
                 bail!("unknown signal '{name}' in [signals]");
             };
 

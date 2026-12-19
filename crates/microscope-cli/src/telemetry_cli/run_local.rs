@@ -287,11 +287,12 @@ fn build_telemetry_config(
         .collect();
 
     if machine_wide {
-        cfg.host_metrics.enabled = collect.metrics;
+        let is_linux = cfg!(target_os = "linux");
+        cfg.host_metrics.enabled = is_linux && collect.metrics;
         cfg.host_metrics.interval_secs = 5;
         cfg.host_metrics.lifecycle_bpf = false;
-        cfg.journald.enabled = collect.logs;
-        cfg.kmsg.enabled = collect.logs;
+        cfg.journald.enabled = is_linux && collect.logs;
+        cfg.kmsg.enabled = is_linux && collect.logs;
     }
 
     cfg
@@ -856,5 +857,32 @@ fn discover_and_probe_loop(
             }
             thread::sleep(Duration::from_millis(100));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn machine_wide_config_only_enables_linux_kernel_log_sources_on_linux() {
+        let args = RunArgs {
+            collect: Vec::new(),
+            scrape: Vec::new(),
+            output: None,
+            retain: "128MB".to_owned(),
+            command: Vec::new(),
+        };
+        let collect = CollectSet {
+            logs: true,
+            metrics: true,
+            traces: true,
+            profile: false,
+            output: false,
+        };
+        let cfg = build_telemetry_config(&args, collect, Path::new("/tmp/uscope-test"), true);
+        assert_eq!(cfg.journald.enabled, cfg!(target_os = "linux"));
+        assert_eq!(cfg.kmsg.enabled, cfg!(target_os = "linux"));
+        assert_eq!(cfg.host_metrics.enabled, cfg!(target_os = "linux"));
     }
 }

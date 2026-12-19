@@ -41,7 +41,7 @@ impl Session {
                 .map_err(error)?;
             bytes.extend_from_slice(&read.bytes);
             if let MemoryReadCompletion::Incomplete { next_address, .. } = read.completion {
-                let page_size = microscope_engine::backend::page_size() as u64;
+                let page_size = microscope_engine::target_page_size(handle.target());
                 let page_end = (next_address.get() / page_size + 1) * page_size;
                 unreadable = (page_end - next_address.get()).min(requested - bytes.len() as u64);
                 break;

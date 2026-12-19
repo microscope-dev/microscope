@@ -391,7 +391,10 @@ impl Model {
             }
             Step::Exit => self.ended_with(ExitStatus::Code(0)),
             Step::Death => {
-                self.ended_with(ExitStatus::Terminated(exception_info(Signal::SIGKILL)));
+                self.ended_with(ExitStatus::Terminated(exception_info(
+                    crate::TargetOs::Linux,
+                    Signal::SIGKILL,
+                )));
             }
             Step::Fork => self.child = true,
             Step::ChildStop => {

@@ -719,24 +719,11 @@ impl ExceptionHandler for DebugExceptionHandler {
                         events.push(WaitEvent::Stopped(tid, Signal::SIGTRAP));
                     }
                     other => {
-                        let (sig, fault_addr) = match other {
-                            EXC_BAD_ACCESS => (
-                                if exc.codes[0] == 2 {
-                                    Signal::MACOS_SIGBUS
-                                } else {
-                                    Signal::SIGSEGV
-                                },
-                                Some(exc.codes[1].cast_unsigned()),
-                            ),
-                            EXC_BAD_INSTRUCTION => (Signal::SIGILL, None),
-                            EXC_ARITHMETIC => (Signal::SIGFPE, None),
-                            EXC_CRASH => (Signal::SIGABRT, None),
-                            _ => (Signal::SIGTRAP, None),
-                        };
+                        let (sig, code, fault_addr) = translate_mach_fault(other, exc.codes);
                         st.siginfo.insert(
                             tid,
                             SignalMetadata {
-                                code: 1,
+                                code,
                                 sender: None,
                                 fault_address: fault_addr,
                             },
@@ -878,5 +865,116 @@ impl ExceptionHandler for DebugExceptionHandler {
             ),
         };
         self.emit(event);
+    }
+}
+
+/// Maps a Darwin Mach hardware exception `(exception, codes)` to `(Signal, si_code, fault_addr)`
+/// matching XNU ARM64 `ux_exception` / `<mach/arm/exception.h>` / `<sys/signal.h>`.
+fn translate_mach_fault(exc: i32, codes: [i64; 2]) -> (Signal, i32, Option<u64>) {
+    // `<mach/kern_return.h>` and `<mach/arm/exception.h>` constants.
+    const KERN_PROTECTION_FAILURE: i64 = 2;
+    const KERN_CODESIGN_ERROR: i64 = 50;
+    const EXC_ARM_DA_ALIGN: i64 = 0x101;
+    const EXC_ARM_SP_ALIGN: i64 = 0x103;
+    const EXC_ARM_PAC_FAIL: i64 = 0x105;
+    const EXC_ARM_MTE_TAGCHECK_FAIL: i64 = 0x106;
+    const EXC_ARM_MTE_CANONICAL_FAIL: i64 = 0x107;
+
+    match exc {
+        EXC_BAD_ACCESS => {
+            let addr = Some(codes[1].cast_unsigned());
+            match codes[0] {
+                // `BUS_ADRERR = 2` on Darwin.
+                KERN_PROTECTION_FAILURE | KERN_CODESIGN_ERROR => (Signal::MACOS_SIGBUS, 2, addr),
+                // `BUS_ADRALN = 1` on Darwin.
+                EXC_ARM_DA_ALIGN | EXC_ARM_SP_ALIGN => (Signal::MACOS_SIGBUS, 1, addr),
+                // `SEGV_ACCERR = 2` on Darwin.
+                EXC_ARM_PAC_FAIL | EXC_ARM_MTE_TAGCHECK_FAIL | EXC_ARM_MTE_CANONICAL_FAIL => {
+                    (Signal::SIGSEGV, 2, addr)
+                }
+                // `KERN_INVALID_ADDRESS = 1` and all other VM faults -> `SEGV_MAPERR = 1`.
+                _ => (Signal::SIGSEGV, 1, addr),
+            }
+        }
+        // `ILL_ILLOPC = 1` on Darwin.
+        EXC_BAD_INSTRUCTION => (Signal::SIGILL, 1, None),
+        EXC_ARITHMETIC => {
+            // `<mach/arm/exception.h>` `EXC_ARM_FP_*` -> Darwin `FPE_*`.
+            let fpe_code = match codes[0] {
+                2 => 1, // EXC_ARM_FP_DZ -> FPE_FLTDIV
+                3 => 2, // EXC_ARM_FP_OF -> FPE_FLTOVF
+                4 => 3, // EXC_ARM_FP_UF -> FPE_FLTUND
+                5 => 4, // EXC_ARM_FP_IX -> FPE_FLTRES
+                _ => 5, // EXC_ARM_FP_IO / other -> FPE_FLTINV
+            };
+            (Signal::SIGFPE, fpe_code, None)
+        }
+        EXC_CRASH => (Signal::SIGABRT, SI_USER, None),
+        _ => (Signal::SIGTRAP, 1, None),
+    }
+}
+
+#[cfg(test)]
+mod fault_tests {
+    use super::*;
+    use crate::target::signals::describe_for;
+
+    #[test]
+    fn mach_fault_translation_matches_darwin_xnu_si_codes() {
+        let (sig, code, addr) = translate_mach_fault(EXC_BAD_ACCESS, [1, 0xdead]);
+        assert_eq!((sig, code, addr), (Signal::SIGSEGV, 1, Some(0xdead)));
+        assert_eq!(
+            describe_for(
+                TargetOs::Macos,
+                &sig.name_for(TargetOs::Macos),
+                sig.number(),
+                code,
+                addr,
+                None
+            ),
+            "SIGSEGV (SEGV_MAPERR) at 0xdead"
+        );
+
+        let (sig, code, addr) = translate_mach_fault(EXC_BAD_ACCESS, [2, 0x2000]);
+        assert_eq!((sig, code, addr), (Signal::MACOS_SIGBUS, 2, Some(0x2000)));
+        assert_eq!(
+            describe_for(
+                TargetOs::Macos,
+                &sig.name_for(TargetOs::Macos),
+                sig.number(),
+                code,
+                addr,
+                None
+            ),
+            "SIGBUS (BUS_ADRERR) at 0x2000"
+        );
+
+        let (sig, code, addr) = translate_mach_fault(EXC_BAD_ACCESS, [0x101, 0x2003]);
+        assert_eq!((sig, code, addr), (Signal::MACOS_SIGBUS, 1, Some(0x2003)));
+        assert_eq!(
+            describe_for(
+                TargetOs::Macos,
+                &sig.name_for(TargetOs::Macos),
+                sig.number(),
+                code,
+                addr,
+                None
+            ),
+            "SIGBUS (BUS_ADRALN) at 0x2003"
+        );
+
+        let (sig, code, _) = translate_mach_fault(EXC_ARITHMETIC, [2, 0]);
+        assert_eq!((sig, code), (Signal::SIGFPE, 1));
+        assert_eq!(
+            describe_for(
+                TargetOs::Macos,
+                &sig.name_for(TargetOs::Macos),
+                sig.number(),
+                code,
+                None,
+                None
+            ),
+            "SIGFPE (FPE_FLTDIV)"
+        );
     }
 }

@@ -524,7 +524,8 @@ impl<P: TargetRead> Controller<P> {
                 policy,
                 reply,
             } => {
-                let _ = reply.send(match Signal::from_code(signal) {
+                let os = self.ptrace.target().os;
+                let _ = reply.send(match Signal::from_code_for(os, signal) {
                     Some(signal) => {
                         follow::share(self, follow::Setting::Signal(signal, policy));
                         Ok(self.traps.signals.set(signal, policy))
@@ -650,11 +651,14 @@ impl<P: LiveTraceOps> Controller<P> {
             WaitEvent::Exited(pid, code) => {
                 lifecycle::handle_terminal(self, pid, ExitStatus::Code(i64::from(code)))
             }
-            WaitEvent::Signaled(pid, signal, _) => lifecycle::handle_terminal(
-                self,
-                pid,
-                ExitStatus::Terminated(exception_info(signal)),
-            ),
+            WaitEvent::Signaled(pid, signal, _) => {
+                let os = self.ptrace.target().os;
+                lifecycle::handle_terminal(
+                    self,
+                    pid,
+                    ExitStatus::Terminated(exception_info(os, signal)),
+                )
+            }
             WaitEvent::PtraceEvent(pid, signal, crate::target::events::EVENT_STOP) => {
                 self.handle_event_stop(pid, signal)
             }

@@ -1,7 +1,13 @@
 //! Dedicated `rayon` worker pools for debug-info loading, with per-worker CPU
 //! time accounting.
 
+#[cfg(not(target_os = "linux"))]
+use std::cell::RefCell;
 use std::num::NonZeroUsize;
+#[cfg(not(target_os = "linux"))]
+use std::sync::Arc;
+#[cfg(not(target_os = "linux"))]
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -30,14 +36,32 @@ static SMALL: OnceLock<rayon::ThreadPool> = OnceLock::new();
 #[cfg(target_os = "linux")]
 static CLOCKS: Mutex<Vec<nix::time::ClockId>> = Mutex::new(Vec::new());
 
+#[cfg(not(target_os = "linux"))]
+static WORKER_SLOTS: Mutex<Vec<Arc<AtomicU64>>> = Mutex::new(Vec::new());
+
+#[cfg(not(target_os = "linux"))]
+static CALLER_SLOTS: Mutex<Vec<Arc<AtomicU64>>> = Mutex::new(Vec::new());
+
+#[cfg(not(target_os = "linux"))]
+thread_local! {
+    static WORKER_SLOT: RefCell<Option<Arc<AtomicU64>>> = const { RefCell::new(None) };
+    static CALLER_SLOT: RefCell<Option<Arc<AtomicU64>>> = const { RefCell::new(None) };
+}
+
+#[cfg(not(target_os = "linux"))]
+#[derive(Clone, Copy)]
+struct InFlight {
+    workers_base: u64,
+    callers_base: u64,
+    process_base: u64,
+}
+
 static MEASURED: Mutex<Measured> = Mutex::new(Measured {
     running: 0,
     #[cfg(target_os = "linux")]
     cpu: None,
     #[cfg(not(target_os = "linux"))]
-    accumulated: Duration::ZERO,
-    #[cfg(not(target_os = "linux"))]
-    active_start: None,
+    in_flight: None,
 });
 
 struct Measured {
@@ -45,9 +69,7 @@ struct Measured {
     #[cfg(target_os = "linux")]
     cpu: Option<Duration>,
     #[cfg(not(target_os = "linux"))]
-    accumulated: Duration,
-    #[cfg(not(target_os = "linux"))]
-    active_start: Option<Duration>,
+    in_flight: Option<InFlight>,
 }
 
 fn measured() -> std::sync::MutexGuard<'static, Measured> {
@@ -57,19 +79,86 @@ fn measured() -> std::sync::MutexGuard<'static, Measured> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn process_cpu() -> Duration {
+fn duration_to_ns(duration: Duration) -> u64 {
+    u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn thread_cpu_ns() -> u64 {
+    nix::time::clock_gettime(nix::time::ClockId::CLOCK_THREAD_CPUTIME_ID)
+        .map_or(0, |ts| duration_to_ns(Duration::from(ts)))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn process_cpu_ns() -> u64 {
     nix::time::clock_gettime(nix::time::ClockId::CLOCK_PROCESS_CPUTIME_ID)
-        .map_or(Duration::ZERO, Duration::from)
+        .map_or(0, |ts| duration_to_ns(Duration::from(ts)))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn sum_slots(slots: &Mutex<Vec<Arc<AtomicU64>>>) -> u64 {
+    slots
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .fold(0_u64, |acc, slot| {
+            acc.saturating_add(slot.load(Ordering::Relaxed))
+        })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn update_worker_slot() {
+    let now = thread_cpu_ns();
+    WORKER_SLOT.with(|cell| {
+        if let Some(slot) = cell.borrow().as_ref() {
+            slot.store(now, Ordering::Relaxed);
+        }
+    });
+}
+
+#[cfg(not(target_os = "linux"))]
+fn update_current_thread_slot() {
+    let now = thread_cpu_ns();
+    let is_worker = WORKER_SLOT.with(|cell| {
+        if let Some(slot) = cell.borrow().as_ref() {
+            slot.store(now, Ordering::Relaxed);
+            true
+        } else {
+            false
+        }
+    });
+    if is_worker {
+        return;
+    }
+    CALLER_SLOT.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        if let Some(slot) = guard.as_ref() {
+            slot.store(now, Ordering::Relaxed);
+        } else {
+            let slot = Arc::new(AtomicU64::new(now));
+            CALLER_SLOTS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(Arc::clone(&slot));
+            *guard = Some(slot);
+        }
+    });
 }
 
 struct Running;
 
 impl Running {
     fn start() -> Self {
+        #[cfg(not(target_os = "linux"))]
+        update_current_thread_slot();
         let mut measured = measured();
         #[cfg(not(target_os = "linux"))]
         if measured.running == 0 {
-            measured.active_start = Some(process_cpu());
+            measured.in_flight = Some(InFlight {
+                workers_base: sum_slots(&WORKER_SLOTS),
+                callers_base: sum_slots(&CALLER_SLOTS),
+                process_base: process_cpu_ns(),
+            });
         }
         measured.running += 1;
         #[cfg(target_os = "linux")]
@@ -90,12 +179,21 @@ impl Drop for Running {
             measured.cpu = None;
         }
         #[cfg(not(target_os = "linux"))]
-        if measured.running == 0
-            && let Some(started) = measured.active_start.take()
-        {
-            measured.accumulated = measured
-                .accumulated
-                .saturating_add(process_cpu().saturating_sub(started));
+        if measured.running == 0 {
+            measured.in_flight = None;
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+struct FlushPoolOnDrop;
+
+#[cfg(not(target_os = "linux"))]
+impl Drop for FlushPoolOnDrop {
+    fn drop(&mut self) {
+        update_worker_slot();
+        if !std::thread::panicking() {
+            rayon::broadcast(|_| update_worker_slot());
         }
     }
 }
@@ -113,7 +211,16 @@ fn register_worker() {
 }
 
 #[cfg(not(target_os = "linux"))]
-const fn register_worker() {}
+fn register_worker() {
+    let slot = Arc::new(AtomicU64::new(thread_cpu_ns()));
+    WORKER_SLOT.with(|cell| {
+        *cell.borrow_mut() = Some(Arc::clone(&slot));
+    });
+    WORKER_SLOTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(slot);
+}
 
 #[cfg(target_os = "linux")]
 #[must_use]
@@ -139,11 +246,19 @@ pub fn cpu() -> Duration {
 #[cfg(not(target_os = "linux"))]
 #[must_use]
 pub fn cpu() -> Duration {
+    update_current_thread_slot();
     let measured = measured();
-    let active = measured.active_start.map_or(Duration::ZERO, |started| {
-        process_cpu().saturating_sub(started)
-    });
-    measured.accumulated.saturating_add(active)
+    let exact = sum_slots(&WORKER_SLOTS);
+    if let Some(in_flight) = measured.in_flight {
+        let callers_delta = sum_slots(&CALLER_SLOTS).saturating_sub(in_flight.callers_base);
+        let process_delta = process_cpu_ns().saturating_sub(in_flight.process_base);
+        let est = in_flight
+            .workers_base
+            .saturating_add(process_delta.saturating_sub(callers_delta));
+        Duration::from_nanos(exact.max(est))
+    } else {
+        Duration::from_nanos(exact)
+    }
 }
 
 pub fn resolve(
@@ -215,6 +330,22 @@ pub fn configure(
     Ok(running)
 }
 
+fn run_on_pool<R: Send>(pool: &rayon::ThreadPool, work: impl FnOnce() -> R + Send) -> R {
+    #[cfg(target_os = "linux")]
+    {
+        let _running = Running::start();
+        pool.install(work)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        pool.install(|| {
+            let _running = Running::start();
+            let _flush = FlushPoolOnDrop;
+            work()
+        })
+    }
+}
+
 /// Runs `work` on the shared loader pool, or inline if already on a `rayon`
 /// worker thread to avoid nested pool switches.
 #[doc(hidden)]
@@ -228,8 +359,7 @@ pub fn install<R: Send>(work: impl FnOnce() -> R + Send) -> Result<R, JobsError>
         None => start(resolve_here(None, None)?)?,
     };
 
-    let _running = Running::start();
-    Ok(pool.install(work))
+    Ok(run_on_pool(pool, work))
 }
 
 /// Runs small loads on a dedicated single-thread pool so they don't spin up the
@@ -252,14 +382,54 @@ pub fn install_small<R: Send>(work: impl FnOnce() -> R + Send) -> Result<R, Jobs
         SMALL.get_or_init(|| pool)
     };
 
-    let _running = Running::start();
-    Ok(pool.install(work))
+    Ok(run_on_pool(pool, work))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::Ordering;
+
+    #[test]
+    fn concurrent_non_pool_cpu_is_not_attributed_to_the_pool() {
+        use std::sync::Barrier;
+
+        // Warm the pool once before measuring.
+        install(|| ()).expect("the pool");
+        let before = cpu();
+        let barrier = Barrier::new(2);
+
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                install(|| {
+                    barrier.wait();
+                    // Park on a condvar/sleep without burning worker CPU while the
+                    // outside thread burns 40 ms of CPU time.
+                    barrier.wait();
+                })
+                .expect("the pool");
+            });
+
+            barrier.wait();
+            let burn_start =
+                nix::time::clock_gettime(nix::time::ClockId::CLOCK_THREAD_CPUTIME_ID).unwrap();
+            while Duration::from(
+                nix::time::clock_gettime(nix::time::ClockId::CLOCK_THREAD_CPUTIME_ID).unwrap(),
+            )
+            .saturating_sub(Duration::from(burn_start))
+                < Duration::from_millis(40)
+            {
+                std::hint::spin_loop();
+            }
+            barrier.wait();
+        });
+
+        let pool_spent = cpu().saturating_sub(before);
+        assert!(
+            pool_spent < Duration::from_millis(10),
+            "expected idle pool workers to accrue <10ms while non-pool thread burned 40ms, got {pool_spent:?}"
+        );
+    }
 
     #[test]
     fn work_still_running_on_the_pool_is_counted() {

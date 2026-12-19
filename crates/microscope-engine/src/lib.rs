@@ -281,12 +281,34 @@ pub fn signal_named(name: &str) -> Option<u64> {
 }
 
 #[must_use]
+pub fn signal_named_for(os: TargetOs, name: &str) -> Option<u64> {
+    target::signals::Signal::named_for(os, name).map(target::signals::Signal::code)
+}
+
+#[must_use]
 pub fn signal_name(code: u64) -> Option<String> {
     backend::signal_name(code)
 }
 
+#[must_use]
+pub fn signal_name_for(os: TargetOs, code: u64) -> Option<String> {
+    target::signals::Signal::from_code_for(os, code).map(|signal| signal.name_for(os))
+}
+
 pub fn signal_codes() -> impl Iterator<Item = u64> {
     backend::signal_codes()
+}
+
+pub fn signal_codes_for(os: TargetOs) -> impl Iterator<Item = u64> {
+    target::signals::Signal::all_for(os).map(target::signals::Signal::code)
+}
+
+#[must_use]
+pub const fn target_page_size(target: TargetDescription) -> u64 {
+    match (target.architecture, target.os) {
+        (Architecture::Aarch64, TargetOs::Macos) => 16 * 1024,
+        _ => 4 * 1024,
+    }
 }
 
 #[doc(hidden)]

@@ -60,7 +60,7 @@ pub struct Configuration {
     pub source_paths: SourcePathMap,
     pub syntax: AssemblySyntax,
 
-    pub signals: Vec<(u64, Vec<String>)>,
+    pub signals: Vec<(String, Vec<String>)>,
 
     pub view_files: Vec<PathBuf>,
     pub working_directory: Option<PathBuf>,
@@ -324,9 +324,21 @@ fn common(
 
     let mut signals = Vec::new();
 
+    let is_core = matches!(start, Start::Core(_));
     for (name, actions) in parsed.signals {
-        let code = microscope_engine::signal_named(&name)
-            .ok_or_else(|| format!("invalid {what} at signals.{name}: unknown signal"))?;
+        let valid = if is_core {
+            [
+                microscope_engine::TargetOs::Linux,
+                microscope_engine::TargetOs::Macos,
+            ]
+            .into_iter()
+            .any(|os| microscope_engine::signal_named_for(os, &name).is_some())
+        } else {
+            microscope_engine::signal_named(&name).is_some()
+        };
+        if !valid {
+            return Err(format!("invalid {what} at signals.{name}: unknown signal"));
+        }
         let actions = match actions {
             Actions::One(action) => vec![action],
             Actions::Many(actions) => actions,
@@ -343,7 +355,7 @@ fn common(
                 .map_err(|error| format!("invalid {what} at signals.{name}: {error}"))?;
         }
 
-        signals.push((code, actions));
+        signals.push((name, actions));
     }
 
     let follow = match (parsed.follow, parsed.follow_forks) {

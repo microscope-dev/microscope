@@ -358,7 +358,8 @@ pub(super) async fn set_exception_breakpoints(
 ) -> Result<Value, ErrorBody> {
     let arguments =
         parse::<SetExceptionBreakpointsArguments>(arguments, "setExceptionBreakpoints arguments")?;
-    let (selection, breakpoints) = Selection::parse(&arguments);
+    let target_os = session.phase.target().map(|t| t.handle.target_os());
+    let (selection, breakpoints) = Selection::parse_for(target_os, &arguments);
     session.exceptions = selection;
     apply_signal_policies(session).await?;
     Ok(json!({"breakpoints": breakpoints}))
@@ -398,15 +399,20 @@ pub(super) async fn apply_signal_policies(session: &mut Session) -> Result<(), E
         }
     }
 
-    for code in microscope_engine::signal_codes() {
+    let target_os = target.handle.target_os();
+    for code in microscope_engine::signal_codes_for(target_os) {
         let mut policy = *target
             .default_policies
             .get(&code)
             .ok_or_else(|| ErrorBody::new(format!("signal {code} has no default policy")))?;
-        policy.stop = session.exceptions.stops(code);
+        policy.stop = session.exceptions.stops_for(target_os, code);
         policy.print |= policy.stop;
 
-        for (_, actions) in target.signals.iter().filter(|(signal, _)| *signal == code) {
+        for (_, actions) in target
+            .signals
+            .iter()
+            .filter(|(name, _)| microscope_engine::signal_named_for(target_os, name) == Some(code))
+        {
             for action in actions {
                 crate::present::command_specs::apply_signal_action(&mut policy, action)
                     .map_err(|error| ErrorBody::new(error.to_string()))?;

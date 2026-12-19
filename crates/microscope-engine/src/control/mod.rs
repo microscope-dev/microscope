@@ -138,15 +138,17 @@ pub(crate) const fn process_id(pid: ProcessId) -> ProcessId {
     pid
 }
 
-pub(crate) fn exception_info(signal: Signal) -> ExceptionInfo {
-    ExceptionInfo::new(signal.code(), signal.to_string())
+pub(crate) fn exception_info(os: crate::TargetOs, signal: Signal) -> ExceptionInfo {
+    ExceptionInfo::new(signal.code(), signal.name_for(os))
 }
 
-fn pending_exception_info(pending: PendingSignal) -> ExceptionInfo {
+fn pending_exception_info(os: crate::TargetOs, pending: PendingSignal) -> ExceptionInfo {
+    let name = pending.signal.name_for(os);
     ExceptionInfo::new(
         pending.signal.code(),
-        signals::describe(
-            &pending.signal.name(),
+        signals::describe_for(
+            os,
+            &name,
             pending.signal.number(),
             pending.code,
             pending.fault_address,

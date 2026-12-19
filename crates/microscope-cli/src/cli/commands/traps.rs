@@ -865,12 +865,14 @@ pub(super) async fn watch(
 }
 
 pub(super) async fn list_signals(session: &CommandSession) -> Result<String> {
+    let os = session.debugger().target_os();
     let mut policies = Vec::new();
-    for code in microscope_engine::signal_codes() {
+    for code in microscope_engine::signal_codes_for(os) {
         policies.push((code, session.debugger().signal_policy(code).await?));
     }
 
     Ok(format::signal_policies(
+        os,
         &policies,
         session.renderers.stdout(),
     ))
@@ -880,8 +882,9 @@ pub(super) async fn handle_signal(session: &CommandSession, arguments: &[&str]) 
     let Some((&name, actions)) = arguments.split_first() else {
         bail!("handle needs a signal");
     };
-    let code =
-        microscope_engine::signal_named(name).ok_or_else(|| anyhow!("unknown signal '{name}'"))?;
+    let os = session.debugger().target_os();
+    let code = microscope_engine::signal_named_for(os, name)
+        .ok_or_else(|| anyhow!("unknown signal '{name}'"))?;
     let mut policy = session.debugger().signal_policy(code).await?;
 
     for action in actions {
@@ -893,6 +896,7 @@ pub(super) async fn handle_signal(session: &CommandSession, arguments: &[&str]) 
     }
 
     Ok(format::signal_policies(
+        os,
         &[(code, policy)],
         session.renderers.stdout(),
     ))

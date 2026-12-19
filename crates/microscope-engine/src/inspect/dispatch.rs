@@ -312,7 +312,7 @@ impl<P: TargetRead> TargetView<'_, P> {
 
             InspectRequest::SignalPolicy { signal, reply } => {
                 let _ = reply.send(
-                    Signal::from_code(signal)
+                    Signal::from_code_for(self.signals.os(), signal)
                         .map(|signal| self.signals.get(signal))
                         .ok_or(Error::UnknownSignal(signal)),
                 );

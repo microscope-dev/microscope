@@ -7,6 +7,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 use microscope_data::sanitize::{Sanitizer, sanitize_process_exec_args};
@@ -16,7 +17,35 @@ use super::normalizer::{
     MetricKindTag, RawLog, RawMetric, RawSenderContext, TelemetryEvent, unix_now_ns,
 };
 
-const TICKS_PER_SEC: f64 = 100.0;
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "sysconf CLK_TCK and PAGE_SIZE are small positive integers"
+)]
+fn clock_ticks_per_sec() -> f64 {
+    static TICKS: OnceLock<f64> = OnceLock::new();
+    *TICKS.get_or_init(|| {
+        nix::unistd::sysconf(nix::unistd::SysconfVar::CLK_TCK)
+            .ok()
+            .flatten()
+            .filter(|&v| v > 0)
+            .map_or(100.0, |v| v as f64)
+    })
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "sysconf PAGE_SIZE is an exact power of two"
+)]
+fn host_page_size_bytes() -> f64 {
+    static PAGE_BYTES: OnceLock<f64> = OnceLock::new();
+    *PAGE_BYTES.get_or_init(|| {
+        nix::unistd::sysconf(nix::unistd::SysconfVar::PAGE_SIZE)
+            .ok()
+            .flatten()
+            .filter(|&v| v > 0)
+            .map_or(4096.0, |v| v as f64)
+    })
+}
 
 /// Collects host-level procfs/sysfs metrics, PSI, cgroup v2 metrics, and tracked-process metrics.
 #[must_use]
@@ -120,7 +149,7 @@ fn collect_proc_stat(
                         "node_cpu_seconds_total",
                         MetricKindTag::Counter,
                         "s",
-                        ticks / TICKS_PER_SEC,
+                        ticks / clock_ticks_per_sec(),
                         labels,
                         ctx,
                     );
@@ -752,6 +781,7 @@ fn collect_process_metrics(
     labels.insert("pid".to_owned(), pid.to_string());
 
     // After ')': index 11 = utime, 12 = stime, 17 = num_threads, 21 = rss (pages)
+    let ticks_per_sec = clock_ticks_per_sec();
     if let Some(utime) = after.get(11).and_then(|s| s.parse::<f64>().ok()) {
         push_metric(
             out,
@@ -759,7 +789,7 @@ fn collect_process_metrics(
             "process.cpu.user_seconds",
             MetricKindTag::Counter,
             "s",
-            utime / TICKS_PER_SEC,
+            utime / ticks_per_sec,
             labels.clone(),
             &ctx,
         );
@@ -771,7 +801,7 @@ fn collect_process_metrics(
             "process.cpu.system_seconds",
             MetricKindTag::Counter,
             "s",
-            stime / TICKS_PER_SEC,
+            stime / ticks_per_sec,
             labels.clone(),
             &ctx,
         );
@@ -795,7 +825,7 @@ fn collect_process_metrics(
             "process.memory.rss_bytes",
             MetricKindTag::Gauge,
             "By",
-            rss_pages * 4096.0,
+            rss_pages * host_page_size_bytes(),
             labels.clone(),
             &ctx,
         );
@@ -994,9 +1024,11 @@ mod tests {
             |e| matches!(e, TelemetryEvent::Metric(m) if m.name == "node_memory_MemTotal_bytes"),
         );
         let has_proc = events.iter().any(
-            |e| matches!(e, TelemetryEvent::Metric(m) if m.name == "process.memory.rss_bytes"),
+            |e| matches!(e, TelemetryEvent::Metric(m) if m.name == "process.memory.rss_bytes" && (m.value - 500.0 * host_page_size_bytes()).abs() < 1.0),
         );
         assert!(has_cpu && has_mem && has_proc);
+        assert!(clock_ticks_per_sec() > 0.0);
+        assert!(host_page_size_bytes() >= 4096.0);
     }
 
     #[test]

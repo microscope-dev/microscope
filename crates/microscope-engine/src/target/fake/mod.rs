@@ -206,7 +206,7 @@ fn user_breakpoint_supersedes_a_coincident_exception_barrier() {
         unreachable!("three threads");
     };
 
-    let exception = exception_info(Signal::LINUX_SIGURG);
+    let exception = exception_info(crate::TargetOs::Linux, Signal::LINUX_SIGURG);
     harness.thread(pid).reason = Some(StopReason::Exception(exception.clone()));
     harness.thread(breakpoint_thread).state = NativeThreadState::Running;
     let pending = harness.thread(pending_thread);

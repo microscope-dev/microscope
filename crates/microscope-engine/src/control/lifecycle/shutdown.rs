@@ -694,7 +694,12 @@ pub(crate) fn handle_shutdown_wait<P: LiveTraceOps>(
             handle_terminal(ctrl, pid, ExitStatus::Code(i64::from(code)))
         }
         WaitEvent::Signaled(pid, signal, _) => {
-            handle_terminal(ctrl, pid, ExitStatus::Terminated(exception_info(signal)))
+            let os = ctrl.ptrace.target().os;
+            handle_terminal(
+                ctrl,
+                pid,
+                ExitStatus::Terminated(exception_info(os, signal)),
+            )
         }
         WaitEvent::PtraceEvent(pid, _, event) if event == crate::target::events::EVENT_EXIT => {
             adopt_unannounced_fork_children(ctrl, pid);
@@ -728,7 +733,12 @@ pub(crate) fn handle_detach_wait<P: LiveTraceOps>(
             handle_terminal(ctrl, pid, ExitStatus::Code(i64::from(code)))
         }
         WaitEvent::Signaled(pid, signal, _) => {
-            handle_terminal(ctrl, pid, ExitStatus::Terminated(exception_info(signal)))
+            let os = ctrl.ptrace.target().os;
+            handle_terminal(
+                ctrl,
+                pid,
+                ExitStatus::Terminated(exception_info(os, signal)),
+            )
         }
         WaitEvent::PtraceEvent(pid, _, event) if event == crate::target::events::EVENT_EXIT => {
             adopt_unannounced_fork_children(ctrl, pid);
