@@ -151,3 +151,53 @@ fn attached_process_threads_discovers_process_and_named_threads() {
         "expected thread named uscope-attach-t in {threads:?}"
     );
 }
+
+#[test]
+fn copy_of_process_memory_proves_in_process_code_copy_across_platforms() {
+    use crate::unwind::code_copies::Source;
+
+    let mut original = vec![0_u8; 256];
+    for (idx, byte) in original.iter_mut().enumerate() {
+        *byte = u8::try_from((idx * 37 + 11) & 0xff).unwrap_or(0);
+    }
+    let copied = original.clone();
+    let orig_addr = original.as_ptr() as u64;
+    let start = copied.as_ptr() as u64;
+    let end = start + copied.len() as u64;
+
+    let image = crate::ModuleImage::new(
+        PathBuf::from("test"),
+        HOST_TARGET,
+        crate::AddressRange {
+            start: crate::ImageAddress::new(0x1000),
+            end: crate::ImageAddress::new(0x2000),
+        },
+        crate::model::ModuleMetadata::default(),
+    );
+    let load_bias = crate::LoadBias::between(
+        crate::ImageAddress::new(0x1000),
+        crate::VirtualAddress::new(orig_addr),
+    );
+    let loaded = crate::LoadedModule {
+        id: crate::ModuleId::new(1),
+        image: crate::ModuleImageId::new(1),
+        load_bias,
+        window: None,
+    };
+    let sources = [Source {
+        key: 42_u32,
+        image: &image,
+        loaded,
+        stored: vec![(
+            crate::ImageAddress::new(0x1000),
+            crate::ImageAddress::new(0x1100),
+        )],
+    }];
+
+    let proven = copy_of_process_memory(std::process::id(), &(start..end), &sources)
+        .expect("prove live process code copy on host platform");
+    assert_eq!(proven.source, 42);
+    assert_eq!(proven.image_start, crate::ImageAddress::new(0x1000));
+    assert_eq!(proven.length, 256);
+    drop((original, copied));
+}

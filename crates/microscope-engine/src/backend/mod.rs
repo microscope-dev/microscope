@@ -716,29 +716,13 @@ pub fn copy_of_process_memory<K: Copy>(
     range: &std::ops::Range<u64>,
     sources: &[crate::unwind::code_copies::Source<'_, K>],
 ) -> Option<crate::unwind::code_copies::Proven<K, ()>> {
-    #[cfg(target_os = "linux")]
-    {
-        linux::perf::copy_of(pid, range, sources)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = (pid, range, sources);
-        None
-    }
+    perf::copy_of(pid, range, sources)
 }
 
 pub fn code_keepers(
     info: &crate::debug_info::DebugInfo,
 ) -> Vec<Arc<dyn crate::runtime_model::RuntimeModel>> {
-    #[cfg(target_os = "linux")]
-    {
-        linux::perf::code_keepers(info)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = info;
-        Vec::new()
-    }
+    perf::code_keepers(info)
 }
 
 pub fn stored_code_of(
@@ -747,15 +731,7 @@ pub fn stored_code_of(
     loaded: crate::LoadedModule,
     mapped: std::ops::Range<u64>,
 ) -> Vec<(crate::ImageAddress, crate::ImageAddress)> {
-    #[cfg(target_os = "linux")]
-    {
-        linux::perf::stored_code_of(keepers, pid, loaded, mapped)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = (keepers, pid, loaded, mapped);
-        Vec::new()
-    }
+    perf::stored_code_of(keepers, pid, loaded, mapped)
 }
 
 pub fn stored_code(
@@ -764,15 +740,7 @@ pub fn stored_code(
     loaded: crate::LoadedModule,
     range: std::ops::Range<u64>,
 ) -> Vec<(crate::ImageAddress, crate::ImageAddress)> {
-    #[cfg(target_os = "linux")]
-    {
-        linux::perf::stored_code(pid, info, loaded, range)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = (pid, info, loaded, range);
-        Vec::new()
-    }
+    perf::stored_code(pid, info, loaded, range)
 }
 
 pub fn monotonic_ns() -> u64 {
