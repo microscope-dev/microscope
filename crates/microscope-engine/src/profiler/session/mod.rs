@@ -202,14 +202,23 @@ fn ready(
     None
 }
 
+pub fn record_watched(
+    command: Command,
+    options: &RecordOptions,
+    watch: &mut Watch<'_>,
+) -> Result<Recording, RecordError> {
+    record_watched_with_pid(command, options, watch, |_| {})
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "launching, attaching the samplers, and recording happen in order"
 )]
-pub fn record_watched(
+pub fn record_watched_with_pid(
     mut command: Command,
     options: &RecordOptions,
     watch: &mut Watch<'_>,
+    on_launched: impl FnOnce(u32),
 ) -> Result<Recording, RecordError> {
     let _span = crate::span!("record");
     let mut options = resolved(options)?;
@@ -283,6 +292,7 @@ pub fn record_watched(
         executed,
         gate,
     } = launched?;
+    on_launched(pid);
     apply_queue_limit(&mut events, &options);
     if let Some(why) = unwalked {
         options.walk = Walk::Unable(why);

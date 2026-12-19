@@ -25,7 +25,7 @@ use anyhow::{Context as _, Result, bail};
 use clap::Args;
 use microscope_data::sanitize::{Builtin, HashKey, Sanitizer};
 use microscope_engine::profiler::{
-    Preset, ProbeSelection, RecordOptions, SyscallLevel, Watch, record_attached,
+    Preset, ProbeSelection, RecordOptions, SyscallLevel, Watch, record_watched_with_pid,
 };
 use microscope_telemetry::{
     TelemetryConfig, TelemetryRuntime,
@@ -298,7 +298,11 @@ fn build_telemetry_config(
     cfg
 }
 
-fn record_child(pid: u32, path: &Path) -> Result<()> {
+fn run_and_record_child(
+    cmd: Command,
+    path: &Path,
+    on_launched: impl FnOnce(u32),
+) -> Result<std::process::ExitStatus> {
     let mut options = RecordOptions::preset(Preset::Production);
     // Buffer startup samples while the recorder loads the child's debug info.
     options.ring_pages = Preset::Development.ring_pages();
@@ -314,9 +318,8 @@ fn record_child(pid: u32, path: &Path) -> Result<()> {
     // Perf timestamps are monotonic; trace spans use Unix nanoseconds.
     let mono_ns = clock_gettime(ClockId::CLOCK_MONOTONIC)?.num_nanoseconds();
     let offset_ns = unix_now_ns().saturating_sub(mono_ns);
-    let mut capture = record_attached(pid, &options, &mut watch)?
-        .profile
-        .into_capture();
+    let recording = record_watched_with_pid(cmd, &options, &mut watch, on_launched)?;
+    let mut capture = recording.profile.into_capture();
     microscope_data::object::shift_capture_times(&mut capture, offset_ns);
 
     let file = std::fs::OpenOptions::new()
@@ -325,7 +328,7 @@ fn record_child(pid: u32, path: &Path) -> Result<()> {
         .mode(0o600)
         .open(path)?;
     microscope_data::capture::file::write(&capture, BufWriter::new(file))?;
-    Ok(())
+    Ok(recording.status)
 }
 
 #[allow(clippy::too_many_lines)]
@@ -439,11 +442,6 @@ async fn run_local_inner(
         let service_name = Path::new(program)
             .file_name()
             .map_or_else(|| "app".to_owned(), |n| n.to_string_lossy().into_owned());
-        let mut cmd = Command::new(program);
-        if let Some(rest) = args.command.get(1..) {
-            cmd.args(rest);
-        }
-        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
 
         // Automatic OTel / StatsD / DogStatsD env wiring (only if not already set).
         let mut auto_env: Vec<(&str, String)> = Vec::new();
@@ -465,16 +463,84 @@ async fn run_local_inner(
         if let Some(sock) = &rt.bound.statsd_uds {
             auto_env.push(("DD_DOGSTATSD_SOCKET", sock.display().to_string()));
         }
-        for (k, v) in auto_env {
-            if std::env::var_os(k).is_none() {
-                cmd.env(k, v);
-            }
-        }
 
-        let mut child = cmd
-            .spawn()
-            .with_context(|| format!("failed to launch '{}'", program.to_string_lossy()))?;
-        let child_pid = child.id();
+        let build_cmd = |out_tx: std::io::PipeWriter, err_tx: std::io::PipeWriter| {
+            let mut cmd = Command::new(program);
+            if let Some(rest) = args.command.get(1..) {
+                cmd.args(rest);
+            }
+            cmd.stdout(Stdio::from(out_tx)).stderr(Stdio::from(err_tx));
+            for (k, v) in &auto_env {
+                if std::env::var_os(k).is_none() {
+                    cmd.env(k, v);
+                }
+            }
+            cmd
+        };
+
+        let (mut out_rx, out_tx) = std::io::pipe()?;
+        let (mut err_rx, err_tx) = std::io::pipe()?;
+        let profile_path = run_dir.join("profile.usprof");
+
+        let (child_pid, mut wait_task): (
+            u32,
+            tokio::task::JoinHandle<std::io::Result<std::process::ExitStatus>>,
+        ) = if collect.profile {
+            let cmd = build_cmd(out_tx, err_tx);
+            let (pid_tx, pid_rx) = std::sync::mpsc::sync_channel::<Result<u32, String>>(1);
+            let profile_out = profile_path.clone();
+            let handle = tokio::task::spawn_blocking(move || {
+                let mut sent = false;
+                match run_and_record_child(cmd, &profile_out, |pid| {
+                    sent = true;
+                    let _ = pid_tx.send(Ok(pid));
+                }) {
+                    Ok(status) => Ok(status),
+                    Err(err) => {
+                        if !sent {
+                            let _ = pid_tx.send(Err(format!("{err:#}")));
+                        } else {
+                            eprintln!(
+                                "warning: could not record {}: {err:#}",
+                                profile_out.display()
+                            );
+                        }
+                        Err(std::io::Error::other(err.to_string()))
+                    }
+                }
+            });
+            match pid_rx.recv() {
+                Ok(Ok(pid)) => (pid, handle),
+                Ok(Err(err_msg)) => {
+                    let _ = handle.await;
+                    eprintln!(
+                        "warning: could not record {}: {err_msg}",
+                        profile_path.display()
+                    );
+                    let (next_out_rx, next_out_tx) = std::io::pipe()?;
+                    let (next_err_rx, next_err_tx) = std::io::pipe()?;
+                    out_rx = next_out_rx;
+                    err_rx = next_err_rx;
+                    let mut fallback =
+                        build_cmd(next_out_tx, next_err_tx)
+                            .spawn()
+                            .with_context(|| {
+                                format!("failed to launch '{}'", program.to_string_lossy())
+                            })?;
+                    let pid = fallback.id();
+                    let fb_handle = tokio::task::spawn_blocking(move || fallback.wait());
+                    (pid, fb_handle)
+                }
+                Err(_) => bail!("profiler launch channel closed unexpectedly"),
+            }
+        } else {
+            let mut child = build_cmd(out_tx, err_tx)
+                .spawn()
+                .with_context(|| format!("failed to launch '{}'", program.to_string_lossy()))?;
+            let pid = child.id();
+            let handle = tokio::task::spawn_blocking(move || child.wait());
+            (pid, handle)
+        };
 
         let base_sender = RawSenderContext {
             project: Some("local".to_owned()),
@@ -485,79 +551,85 @@ async fn run_local_inner(
             ..RawSenderContext::default()
         };
 
-        let out_handle = child.stdout.take().map(|stdout| {
+        let out_handle = {
             let tx = rt.sender();
             let sender = base_sender.clone();
             let capture = collect.output;
-            thread::Builder::new()
-                .name("microscope-child-stdout".to_owned())
-                .spawn(move || {
-                    let mut reader = BufReader::new(stdout);
-                    let mut line = String::new();
-                    loop {
-                        line.clear();
-                        match reader.read_line(&mut line) {
-                            Ok(0) | Err(_) => break,
-                            Ok(_) => {
-                                let mut out = std::io::stdout().lock();
-                                let _ = out.write_all(line.as_bytes());
-                                let _ = out.flush();
-                                drop(out);
-                                if capture {
-                                    let trimmed = line.trim_end_matches(['\r', '\n']).to_owned();
-                                    if !trimmed.is_empty() {
-                                        let log = line_to_raw_log(
-                                            unix_now_ns(),
-                                            "stdout",
-                                            trimmed,
-                                            &sender,
-                                        );
-                                        let _ = tx.blocking_send(TelemetryEvent::Log(log));
+            Some(
+                thread::Builder::new()
+                    .name("microscope-child-stdout".to_owned())
+                    .spawn(move || {
+                        let mut reader = BufReader::new(out_rx);
+                        let mut line = String::new();
+                        loop {
+                            line.clear();
+                            match reader.read_line(&mut line) {
+                                Ok(0) | Err(_) => break,
+                                Ok(_) => {
+                                    let mut out = std::io::stdout().lock();
+                                    let _ = out.write_all(line.as_bytes());
+                                    let _ = out.flush();
+                                    drop(out);
+                                    if capture {
+                                        let trimmed =
+                                            line.trim_end_matches(['\r', '\n']).to_owned();
+                                        if !trimmed.is_empty() {
+                                            let log = line_to_raw_log(
+                                                unix_now_ns(),
+                                                "stdout",
+                                                trimmed,
+                                                &sender,
+                                            );
+                                            let _ = tx.blocking_send(TelemetryEvent::Log(log));
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                })
-        });
+                    }),
+            )
+        };
 
-        let err_handle = child.stderr.take().map(|stderr| {
+        let err_handle = {
             let tx = rt.sender();
             let sender = base_sender.clone();
             let capture = collect.output;
-            thread::Builder::new()
-                .name("microscope-child-stderr".to_owned())
-                .spawn(move || {
-                    let mut reader = BufReader::new(stderr);
-                    let mut line = String::new();
-                    loop {
-                        line.clear();
-                        match reader.read_line(&mut line) {
-                            Ok(0) | Err(_) => break,
-                            Ok(_) => {
-                                let mut err = std::io::stderr().lock();
-                                let _ = err.write_all(line.as_bytes());
-                                let _ = err.flush();
-                                drop(err);
-                                if capture {
-                                    let trimmed = line.trim_end_matches(['\r', '\n']).to_owned();
-                                    if !trimmed.is_empty() {
-                                        let log = line_to_raw_log(
-                                            unix_now_ns(),
-                                            "stderr",
-                                            trimmed,
-                                            &sender,
-                                        );
-                                        let _ = tx.blocking_send(TelemetryEvent::Log(log));
+            Some(
+                thread::Builder::new()
+                    .name("microscope-child-stderr".to_owned())
+                    .spawn(move || {
+                        let mut reader = BufReader::new(err_rx);
+                        let mut line = String::new();
+                        loop {
+                            line.clear();
+                            match reader.read_line(&mut line) {
+                                Ok(0) | Err(_) => break,
+                                Ok(_) => {
+                                    let mut err = std::io::stderr().lock();
+                                    let _ = err.write_all(line.as_bytes());
+                                    let _ = err.flush();
+                                    drop(err);
+                                    if capture {
+                                        let trimmed =
+                                            line.trim_end_matches(['\r', '\n']).to_owned();
+                                        if !trimmed.is_empty() {
+                                            let log = line_to_raw_log(
+                                                unix_now_ns(),
+                                                "stderr",
+                                                trimmed,
+                                                &sender,
+                                            );
+                                            let _ = tx.blocking_send(TelemetryEvent::Log(log));
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                })
-        });
+                    }),
+            )
+        };
 
-        // Background /proc LISTEN port auto-discovery for Prometheus /metrics.
+        // Background LISTEN port auto-discovery for Prometheus /metrics.
         let stop_disc = Arc::clone(&stop_bg);
         let disc_thread = if collect.metrics {
             let dyn_targets = Arc::clone(&rt.dynamic_scrapes);
@@ -574,19 +646,6 @@ async fn run_local_inner(
         };
 
         // Wait for child exit OR Ctrl-C / SIGTERM (forwarding signal to child).
-        let profile_path = run_dir.join("profile.usprof");
-        let mut wait_task = tokio::task::spawn_blocking(move || {
-            // The recorder watches a pidfd. Reap only afterwards so the PID cannot be reused.
-            if collect.profile
-                && let Err(e) = record_child(child_pid, &profile_path)
-            {
-                eprintln!(
-                    "warning: could not record {}: {e:#}",
-                    profile_path.display()
-                );
-            }
-            child.wait()
-        });
         let status = tokio::select! {
             res = &mut wait_task => {
                 res.context("child wait task panicked")??
@@ -770,5 +829,44 @@ mod tests {
         assert_eq!(cfg.journald.enabled, expected);
         assert_eq!(cfg.kmsg.enabled, expected);
         assert_eq!(cfg.host_metrics.enabled, expected);
+    }
+
+    #[test]
+    fn profiled_child_launch_records_usprof_without_pid_attach_entitlement() {
+        use std::io::Read as _;
+
+        let dir = std::env::temp_dir().join(format!(
+            "microscope-run-profile-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let profile_path = dir.join("profile.usprof");
+
+        let (mut out_rx, out_tx) = std::io::pipe().expect("stdout pipe");
+        let mut cmd = Command::new("python3");
+        cmd.args(["-c", "print('hello-run-local')"])
+            .stdout(Stdio::from(out_tx))
+            .stderr(Stdio::null());
+
+        let mut launched_pid = 0_u32;
+        let status = run_and_record_child(cmd, &profile_path, |pid| {
+            launched_pid = pid;
+        })
+        .expect("record launched python3 child");
+        assert!(status.success());
+        assert!(launched_pid > 0);
+        assert!(profile_path.is_file(), "expected profile.usprof");
+
+        let mut stdout_text = String::new();
+        out_rx
+            .read_to_string(&mut stdout_text)
+            .expect("read stdout");
+        assert_eq!(stdout_text.trim(), "hello-run-local");
+
+        let raw = std::fs::read(&profile_path).expect("read profile.usprof");
+        let decoded = microscope_data::capture::file::read(&raw).expect("decode USCOPEOB");
+        assert!(!decoded.truncated);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

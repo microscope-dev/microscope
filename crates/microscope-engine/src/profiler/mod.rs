@@ -65,7 +65,7 @@ pub use annotate::{CodeBlock, CodeLine, Disassembly, InstructionCost, LineCost, 
 pub use collector::ProbeSelection;
 pub use session::{
     Attachment, RecordNote, Recording, Save, Watch, affordable_rate, record, record_attached,
-    record_attached_many, record_attached_many_exact, record_watched,
+    record_attached_many, record_attached_many_exact, record_watched, record_watched_with_pid,
 };
 pub use symbols::ModuleSymbols;
 pub use syscall_trace::capture::SyscallCapture;
