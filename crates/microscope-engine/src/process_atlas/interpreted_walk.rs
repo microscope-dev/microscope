@@ -429,11 +429,6 @@ fn read_u16(read: &dyn Fn(u64, &mut [u8]) -> bool, addr: u64) -> Option<u16> {
     read(addr, &mut buf).then(|| u16::from_le_bytes(buf))
 }
 
-fn read_u32(read: &dyn Fn(u64, &mut [u8]) -> bool, addr: u64) -> Option<u32> {
-    let mut buf = [0_u8; 4];
-    read(addr, &mut buf).then(|| u32::from_le_bytes(buf))
-}
-
 const fn v8_is_heap_object(layout: &RawV8Layout, word: u64) -> bool {
     (word & layout.heap_object_tag_mask as u64) == layout.heap_object_tag as u64
         && word > layout.heap_object_tag as u64
@@ -480,37 +475,12 @@ fn v8_resolve_isolate(
                 .map_or((V8_ISOLATE_UNREADABLE, 0), |iso| (V8_ISOLATE_READ, iso))
         }
         V8_ISOLATE_MACHO_TLV => {
-            if tsd_base == 0 || layout.isolate_slot == 0 {
-                return (V8_ISOLATE_UNREADABLE, 0);
-            }
-            let mut desc = [0_u8; 24];
-            if !read(layout.isolate_slot, &mut desc) {
-                return (V8_ISOLATE_UNREADABLE, 0);
-            }
-            let raw_thunk = u64::from_le_bytes(desc[0..8].try_into().unwrap_or([0; 8]));
-            let thunk = raw_thunk & 0x0000_7fff_ffff_ffff;
-            let compact_32 = thunk != 0
-                && read_u32(read, thunk).is_some_and(|insn| (insn & 0xffff_ffe0) == 0xb940_0800);
-            let (key, offset) = if compact_32 {
-                (
-                    u64::from(u32::from_le_bytes(desc[8..12].try_into().unwrap_or([0; 4]))),
-                    u64::from(u32::from_le_bytes(
-                        desc[12..16].try_into().unwrap_or([0; 4]),
-                    )),
-                )
-            } else {
-                (
-                    u64::from_le_bytes(desc[8..16].try_into().unwrap_or([0; 8])),
-                    u64::from_le_bytes(desc[16..24].try_into().unwrap_or([0; 8])),
-                )
-            };
-            let Some(slot_addr) = key.checked_mul(8).and_then(|o| tsd_base.checked_add(o)) else {
-                return (V8_ISOLATE_UNREADABLE, 0);
-            };
-            let Some(block_base) = read_u64(read, slot_addr).filter(|&b| b != 0) else {
-                return (V8_ISOLATE_UNREADABLE, 0);
-            };
-            let Some(var_addr) = block_base.checked_add(offset) else {
+            let Ok(var_addr) = crate::debug_info::macho::resolve_macho_tlv(
+                crate::backend::HOST_TARGET.architecture,
+                layout.isolate_slot,
+                tsd_base,
+                |va, buf| read(va, buf),
+            ) else {
                 return (V8_ISOLATE_UNREADABLE, 0);
             };
             read_u64(read, var_addr)

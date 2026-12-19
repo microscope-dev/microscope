@@ -234,6 +234,102 @@ pub fn strip_leading_underscore(name: &[u8]) -> &[u8] {
         .unwrap_or(name)
 }
 
+/// Failure reason when resolving a 24-byte Mach-O `tlv_descriptor`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MachoTlvError {
+    /// `tsd_base` (`TPIDRRO_EL0 & !7` or `%gs:0`) is zero.
+    MissingTsdBase,
+    /// The 24-byte `tlv_descriptor` at `descriptor_va` could not be read.
+    UnreadableDescriptor,
+    /// `tsd_base + key * 8` or `block_base + offset` overflowed `u64`.
+    AddressOverflow,
+    /// The thread's TSD slot at `tsd_base + key * 8` could not be read.
+    UnreadableSlot { key: u64, slot_addr: u64 },
+    /// The thread's TSD slot holds `0` (the TLV block has not been allocated on this thread yet).
+    Uninitialized,
+}
+
+/// Resolves a 24-byte Mach-O `tlv_descriptor` (`__DATA,__thread_vars`) for a
+/// thread whose Darwin pthread TSD slot array starts at `tsd_base`.
+///
+/// Supports both `dyld`'s compact 32-bit `(key: u32, offset: u32)` descriptor
+/// layout (macOS 15+ `_tlv_get_addr`: `ldr w*, [x0, #8]` on `arm64`,
+/// `movl 8(%rdi), %eax` on `x86_64`) and the legacy 64-bit
+/// `(key: u64, offset: u64)` descriptor layout, stripping PAC/TBI bits from
+/// `thunk` via [`crate::unwind::strip_code_address`] before inspecting it.
+pub fn resolve_macho_tlv(
+    arch: microscope_core::Architecture,
+    descriptor_va: u64,
+    tsd_base: u64,
+    mut read_mem: impl FnMut(u64, &mut [u8]) -> bool,
+) -> Result<u64, MachoTlvError> {
+    let tsd_base = tsd_base & !7;
+    if tsd_base == 0 {
+        return Err(MachoTlvError::MissingTsdBase);
+    }
+    if descriptor_va == 0 {
+        return Err(MachoTlvError::UnreadableDescriptor);
+    }
+
+    let mut desc = [0_u8; 24];
+    if !read_mem(descriptor_va, &mut desc) {
+        return Err(MachoTlvError::UnreadableDescriptor);
+    }
+
+    let raw_thunk = u64::from_le_bytes([
+        desc[0], desc[1], desc[2], desc[3], desc[4], desc[5], desc[6], desc[7],
+    ]);
+    let target =
+        microscope_core::TargetDescription::for_arch_os(arch, microscope_core::TargetOs::Macos);
+    let thunk = crate::unwind::strip_code_address(target, raw_thunk);
+    let compact_32 = thunk != 0
+        && match arch {
+            microscope_core::Architecture::Aarch64 => {
+                let mut insn = [0_u8; 4];
+                read_mem(thunk, &mut insn)
+                    && (u32::from_le_bytes(insn) & 0xffff_ffe0) == 0xb940_0800
+            }
+            microscope_core::Architecture::X86_64 => {
+                let mut insn = [0_u8; 3];
+                read_mem(thunk, &mut insn) && insn == [0x8b, 0x47, 0x08]
+            }
+        };
+
+    let (key, offset) = if compact_32 {
+        (
+            u64::from(u32::from_le_bytes([desc[8], desc[9], desc[10], desc[11]])),
+            u64::from(u32::from_le_bytes([desc[12], desc[13], desc[14], desc[15]])),
+        )
+    } else {
+        (
+            u64::from_le_bytes([
+                desc[8], desc[9], desc[10], desc[11], desc[12], desc[13], desc[14], desc[15],
+            ]),
+            u64::from_le_bytes([
+                desc[16], desc[17], desc[18], desc[19], desc[20], desc[21], desc[22], desc[23],
+            ]),
+        )
+    };
+
+    let slot_addr = key
+        .checked_mul(8)
+        .and_then(|byte_off| tsd_base.checked_add(byte_off))
+        .ok_or(MachoTlvError::AddressOverflow)?;
+
+    let mut block_bytes = [0_u8; 8];
+    if !read_mem(slot_addr, &mut block_bytes) {
+        return Err(MachoTlvError::UnreadableSlot { key, slot_addr });
+    }
+    let block_base = u64::from_le_bytes(block_bytes);
+    if block_base == 0 {
+        return Err(MachoTlvError::Uninitialized);
+    }
+
+    block_base
+        .checked_add(offset)
+        .ok_or(MachoTlvError::AddressOverflow)
+}
+
 /// Parsed metadata from a Mach-O `LC_CODE_SIGNATURE` superblob.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodeSignatureInfo {
@@ -965,6 +1061,105 @@ mod tests {
         fuzz_signature(&[]);
         fuzz_signature(&[0xfa, 0xde, 0x0c, 0xc0, 0, 0, 0, 12, 0, 0, 0, 0]);
         fuzz_signature(&[0xff; 64]);
+    }
+
+    #[test]
+    fn resolves_macho_tlv_compact_and_legacy_across_arm64_and_x86_64() {
+        use std::collections::BTreeMap;
+
+        fn make_reader<'a>(
+            regions: &'a BTreeMap<u64, Vec<u8>>,
+        ) -> impl FnMut(u64, &mut [u8]) -> bool + 'a {
+            move |va: u64, out: &mut [u8]| -> bool {
+                regions
+                    .range(..=va)
+                    .next_back()
+                    .is_some_and(|(&base, data)| {
+                        let off = usize::try_from(va - base).ok();
+                        off.and_then(|o| data.get(o..o + out.len()))
+                            .is_some_and(|slice| {
+                                out.copy_from_slice(slice);
+                                true
+                            })
+                    })
+            }
+        }
+
+        // 1. ARM64 compact 32-bit descriptor with PAC-signed thunk + low-3-bit CPU id in TPIDRRO_EL0.
+        let mut mem = BTreeMap::new();
+        let thunk_va = 0x1_8000_1000_u64;
+        let pac_thunk = thunk_va | (0x5a_u64 << 48);
+        mem.insert(thunk_va, 0xb940_0810_u32.to_le_bytes().to_vec()); // ldr w16, [x0, #8]
+        let mut desc = Vec::with_capacity(24);
+        desc.extend_from_slice(&pac_thunk.to_le_bytes());
+        desc.extend_from_slice(&3_u32.to_le_bytes()); // key = 3
+        desc.extend_from_slice(&0x28_u32.to_le_bytes()); // offset = 0x28
+        desc.extend_from_slice(&0xdead_beef_cafe_babe_u64.to_le_bytes()); // metadata
+        mem.insert(0x1_0000_8000, desc);
+        mem.insert(
+            0x2_0000_0000 + 3 * 8,
+            0x3_0000_1000_u64.to_le_bytes().to_vec(),
+        );
+
+        assert_eq!(
+            resolve_macho_tlv(
+                microscope_core::Architecture::Aarch64,
+                0x1_0000_8000,
+                0x2_0000_0005, // low 3 bits hold CPU number
+                make_reader(&mem),
+            ),
+            Ok(0x3_0000_1028)
+        );
+
+        // 2. ARM64 legacy 64-bit descriptor (`ldr x16, [x0, #8]` = 0xf940_0410) + uninitialized 0 slot.
+        mem.insert(thunk_va, 0xf940_0410_u32.to_le_bytes().to_vec());
+        let mut legacy = Vec::with_capacity(24);
+        legacy.extend_from_slice(&thunk_va.to_le_bytes());
+        legacy.extend_from_slice(&5_u64.to_le_bytes());
+        legacy.extend_from_slice(&0x40_u64.to_le_bytes());
+        mem.insert(0x1_0000_8100, legacy);
+        mem.insert(0x2_0000_0000 + 5 * 8, 0_u64.to_le_bytes().to_vec());
+        assert_eq!(
+            resolve_macho_tlv(
+                microscope_core::Architecture::Aarch64,
+                0x1_0000_8100,
+                0x2_0000_0000,
+                make_reader(&mem),
+            ),
+            Err(MachoTlvError::Uninitialized)
+        );
+        mem.insert(
+            0x2_0000_0000 + 5 * 8,
+            0x4_0000_0000_u64.to_le_bytes().to_vec(),
+        );
+        assert_eq!(
+            resolve_macho_tlv(
+                microscope_core::Architecture::Aarch64,
+                0x1_0000_8100,
+                0x2_0000_0000,
+                make_reader(&mem),
+            ),
+            Ok(0x4_0000_0040)
+        );
+
+        // 3. x86_64 compact 32-bit descriptor (`movl 8(%rdi), %eax` = [0x8b, 0x47, 0x08]).
+        let x86_thunk = 0x7ff8_0010_0000_u64;
+        mem.insert(x86_thunk, vec![0x8b, 0x47, 0x08, 0xc3]);
+        let mut x86_compact = Vec::with_capacity(24);
+        x86_compact.extend_from_slice(&x86_thunk.to_le_bytes());
+        x86_compact.extend_from_slice(&3_u32.to_le_bytes());
+        x86_compact.extend_from_slice(&0x18_u32.to_le_bytes());
+        x86_compact.extend_from_slice(&0xaaaa_bbbb_cccc_dddd_u64.to_le_bytes());
+        mem.insert(0x1_0000_8200, x86_compact);
+        assert_eq!(
+            resolve_macho_tlv(
+                microscope_core::Architecture::X86_64,
+                0x1_0000_8200,
+                0x2_0000_0000,
+                make_reader(&mem),
+            ),
+            Ok(0x3_0000_1018)
+        );
     }
 
     #[cfg(target_os = "macos")]

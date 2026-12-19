@@ -13,7 +13,6 @@ use super::dyld::read_dyld_snapshot;
 use super::sys::{self, ReceiveRight};
 use super::task::{MacosTask, classify_binary_refusal, classify_pid_refusal};
 use super::threads::{list_threads, read_registers};
-use super::tls::resolve_macho_tlv;
 
 static SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -256,17 +255,27 @@ int main(void) {
 
     let suspended = task.suspend().expect("suspend tlv_probe");
     let threads = list_threads(&task).expect("list threads");
-    let resolved_first =
-        resolve_macho_tlv(&task, threads[0].tsd_base, first_va).expect("resolve Mach-O TLV 1");
+    let resolved_first = crate::debug_info::macho::resolve_macho_tlv(
+        crate::Architecture::Aarch64,
+        first_va,
+        threads[0].tsd_base,
+        |va, buf| task.read_memory_exact(va, buf).is_ok(),
+    )
+    .expect("resolve Mach-O TLV 1");
     let live_first = task
-        .read_u64(resolved_first.get())
+        .read_u64(resolved_first)
         .expect("read live TLV 1 value");
     assert_eq!(live_first, 0x1357_2468_ace0_1235);
 
-    let resolved_second =
-        resolve_macho_tlv(&task, threads[0].tsd_base, second_va).expect("resolve Mach-O TLV 2");
+    let resolved_second = crate::debug_info::macho::resolve_macho_tlv(
+        crate::Architecture::Aarch64,
+        second_va,
+        threads[0].tsd_base,
+        |va, buf| task.read_memory_exact(va, buf).is_ok(),
+    )
+    .expect("resolve Mach-O TLV 2");
     let live_second = task
-        .read_u64(resolved_second.get())
+        .read_u64(resolved_second)
         .expect("read live TLV 2 value");
     assert_eq!(live_second, 0x9988_7766_5544_3324);
     drop(suspended);

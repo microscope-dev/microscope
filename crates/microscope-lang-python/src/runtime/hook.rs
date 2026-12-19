@@ -4,14 +4,12 @@
 //! (`microscope_python_sequence`), and a page-aligned writable control slot
 //! (`microscope_python_control`) for out-of-process command updates.
 
-pub const SYMBOL: &str = "microscope_python_hook";
-pub const SEQUENCE_SYMBOL: &str = "microscope_python_sequence";
-pub const CONTROL_SYMBOL: &str = "microscope_python_control";
+pub use super::hook_abi::{
+    CONTROL_CAPACITY, CONTROL_HEADER, CONTROL_MAGIC, CONTROL_SIZE, CONTROL_SYMBOL, SEQUENCE_SYMBOL,
+    SYMBOL,
+};
+
 pub const CONTROL_OFFSET: usize = 4096;
-pub const CONTROL_HEADER: usize = 32;
-pub const CONTROL_CAPACITY: u32 = 64 * 1024;
-pub const CONTROL_SIZE: usize = CONTROL_HEADER + CONTROL_CAPACITY as usize;
-pub const CONTROL_MAGIC: &[u8; 8] = b"MICPYC02";
 const DYNAMIC_OFFSET: usize = CONTROL_OFFSET + CONTROL_SIZE;
 const DYNAMIC_SIZE: usize = 96;
 

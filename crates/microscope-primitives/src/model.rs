@@ -155,6 +155,23 @@ impl TargetDescription {
         pointer_width: PointerWidth::Bits64,
     };
 
+    pub const X86_64_MACOS: Self = Self {
+        architecture: Architecture::X86_64,
+        os: TargetOs::Macos,
+        byte_order: ByteOrder::Little,
+        pointer_width: PointerWidth::Bits64,
+    };
+
+    #[must_use]
+    pub const fn for_arch_os(architecture: Architecture, os: TargetOs) -> Self {
+        Self {
+            architecture,
+            os,
+            byte_order: ByteOrder::Little,
+            pointer_width: PointerWidth::Bits64,
+        }
+    }
+
     #[must_use]
     pub const fn object_format(self) -> ObjectFormat {
         match (self.architecture, self.os) {

@@ -1,9 +1,10 @@
-//! Discovers CPython runtime metadata and struct layouts from ELF binaries.
+//! Discovers CPython runtime metadata and struct layouts from ELF, Mach-O, and
+//! PE/COFF binaries.
 //!
 //! CPython 3.13+ embeds a `_Py_DebugOffsets` table in `.PyRuntime` prefixed with
 //! `"xdebugpy"`. Because that table omits internal fields needed for inspection,
-//! we cross-check it against pre-generated header layouts and merge the two;
-//! CPython 3.12 relies solely on exact-version generated layouts.
+//! we cross-check it against pre-generated `(OS, Architecture)` header layouts
+//! and merge the two; CPython 3.12 relies solely on exact-version generated layouts.
 
 mod schemas;
 
@@ -16,13 +17,15 @@ mod conformance;
 
 use std::sync::Arc;
 
-use object::{Object, ObjectSection, ObjectSymbol};
+use object::{BinaryFormat, Object, ObjectSection, ObjectSymbol};
 
 use crate::layout::{
     Constant, FREE_THREADED, Field, GENERATED_TABLE, MAX_STRUCTURE, PyVersion, PythonLayout,
     PythonRuntime, TARGET_TABLE,
 };
-use microscope_core::{AddressRange, CodeRole, FunctionInfo, ImageAddress, SymbolInfo};
+use microscope_core::{
+    AddressRange, Architecture, CodeRole, FunctionInfo, ImageAddress, SymbolInfo,
+};
 
 pub(super) const RUNTIME_SECTION: &str = ".PyRuntime";
 pub(super) const MACHO_RUNTIME_SECTION: &str = "PyRuntime";
@@ -87,6 +90,136 @@ const _: () = {
             constant += 1;
         }
 
+        at += 1;
+    }
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PythonOs {
+    Linux,
+    Macos,
+    Windows,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PythonPlatform {
+    os: PythonOs,
+    arch: Architecture,
+}
+
+impl PythonPlatform {
+    #[cfg(test)]
+    const LINUX_X86_64: Self = Self {
+        os: PythonOs::Linux,
+        arch: Architecture::X86_64,
+    };
+
+    #[cfg(test)]
+    const MACOS_ARM64: Self = Self {
+        os: PythonOs::Macos,
+        arch: Architecture::Aarch64,
+    };
+
+    fn from_object<'data, R: object::ReadRef<'data>>(
+        object: &object::File<'data, R>,
+    ) -> Result<Self, Arc<str>> {
+        let os = match object.format() {
+            BinaryFormat::Elf => PythonOs::Linux,
+            BinaryFormat::MachO => PythonOs::Macos,
+            BinaryFormat::Pe => PythonOs::Windows,
+            other => {
+                return Err(
+                    format!("microscope has no CPython layout for {other:?} binaries").into(),
+                );
+            }
+        };
+        let arch = match object.architecture() {
+            object::Architecture::X86_64 => Architecture::X86_64,
+            object::Architecture::Aarch64 => Architecture::Aarch64,
+            other => {
+                return Err(
+                    format!("microscope has no CPython layout for {other:?} binaries").into(),
+                );
+            }
+        };
+        Ok(Self { os, arch })
+    }
+
+    const fn label(self) -> &'static str {
+        match (self.os, self.arch) {
+            (PythonOs::Linux, Architecture::X86_64) => "linux-x86_64",
+            (PythonOs::Linux, Architecture::Aarch64) => "linux-arm64",
+            (PythonOs::Macos, Architecture::Aarch64) => "macos-arm64",
+            (PythonOs::Macos, Architecture::X86_64) => "macos-x86_64",
+            (PythonOs::Windows, Architecture::X86_64) => "windows-x86_64",
+            (PythonOs::Windows, Architecture::Aarch64) => "windows-arm64",
+        }
+    }
+}
+
+const fn starts_with_bytes(haystack: &[u8], prefix: &[u8]) -> bool {
+    if haystack.len() < prefix.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < prefix.len() {
+        if haystack[i] != prefix[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+const fn generated_platform(name: &str) -> PythonPlatform {
+    let bytes = name.as_bytes();
+    if starts_with_bytes(bytes, b"macos-arm64-") {
+        PythonPlatform {
+            os: PythonOs::Macos,
+            arch: Architecture::Aarch64,
+        }
+    } else if starts_with_bytes(bytes, b"macos-x86_64-") {
+        PythonPlatform {
+            os: PythonOs::Macos,
+            arch: Architecture::X86_64,
+        }
+    } else if starts_with_bytes(bytes, b"linux-arm64-") {
+        PythonPlatform {
+            os: PythonOs::Linux,
+            arch: Architecture::Aarch64,
+        }
+    } else if starts_with_bytes(bytes, b"windows-x86_64-") {
+        PythonPlatform {
+            os: PythonOs::Windows,
+            arch: Architecture::X86_64,
+        }
+    } else if starts_with_bytes(bytes, b"windows-arm64-") {
+        PythonPlatform {
+            os: PythonOs::Windows,
+            arch: Architecture::Aarch64,
+        }
+    } else {
+        assert!(
+            !starts_with_bytes(bytes, b"macos-")
+                && !starts_with_bytes(bytes, b"linux-")
+                && !starts_with_bytes(bytes, b"windows-"),
+            "any OS-prefixed CPython generated layout must include an explicit architecture"
+        );
+        PythonPlatform {
+            os: PythonOs::Linux,
+            arch: Architecture::X86_64,
+        }
+    }
+}
+
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a const block fails the build on an index out of bounds"
+)]
+const _: () = {
+    let mut at = 0;
+    while at < layouts::GENERATED.len() {
+        let _ = generated_platform(layouts::GENERATED[at].name);
         at += 1;
     }
 };
@@ -195,8 +328,14 @@ pub fn runtime<'data, R: object::ReadRef<'data>>(
         end: ImageAddress::new(section.address().saturating_add(section.size())),
     };
     let bytes = section.data().ok().filter(|bytes| !bytes.is_empty());
-    let is_macho = matches!(object, object::File::MachO64(_));
-    let (version, flags, layout) = describe(bytes, py_version(object), is_macho);
+    let (version, flags, layout) = match PythonPlatform::from_object(object) {
+        Ok(platform) => describe(bytes, py_version(object), platform),
+        Err(reason) => (
+            py_version(object).map_or(PyVersion(0), PyVersion),
+            0,
+            Err(reason),
+        ),
+    };
     debug_assert_eq!(
         flags & !(FREE_THREADED | TARGET_TABLE | GENERATED_TABLE),
         0,
@@ -227,7 +366,7 @@ pub fn runtime<'data, R: object::ReadRef<'data>>(
 fn describe(
     bytes: Option<&[u8]>,
     symbol: Option<u32>,
-    is_macho: bool,
+    platform: PythonPlatform,
 ) -> (PyVersion, u16, Result<PythonLayout, Arc<str>>) {
     let Some(table) = bytes.filter(|bytes| bytes.starts_with(COOKIE)) else {
         let Some(version) = symbol.map(PyVersion) else {
@@ -244,9 +383,9 @@ fn describe(
         let layout = if version.minor() >= 13 {
             Err(format!("CPython {version} has no offsets table in its .PyRuntime section").into())
         } else if version.major() == 3 && version.minor() == 12 && version.is_final() {
-            generated_minor(version, false, is_macho)
+            generated_minor(version, false, platform)
         } else {
-            generated_exactly(version, false, is_macho)
+            generated_exactly(version, false, platform)
         };
         return (version, GENERATED_TABLE, layout);
     };
@@ -300,12 +439,12 @@ fn describe(
     (
         version,
         flags,
-        from_table(version, free_threaded, table, is_macho),
+        from_table(version, free_threaded, table, platform),
     )
 }
 
-fn matches_platform(name: &str, is_macho: bool) -> bool {
-    name.starts_with("macos-") == is_macho
+fn matches_platform(name: &str, platform: PythonPlatform) -> bool {
+    generated_platform(name) == platform
 }
 
 /// Distro and standalone builds can differ in compile-time options that shift
@@ -316,7 +455,7 @@ fn from_table(
     version: PyVersion,
     free_threaded: bool,
     table: &[u8],
-    is_macho: bool,
+    platform: PythonPlatform,
 ) -> Result<PythonLayout, Arc<str>> {
     let build = if free_threaded { "free-threaded " } else { "" };
     let schema = match (version.major(), version.minor()) {
@@ -372,20 +511,21 @@ fn from_table(
             .filter(|generated| {
                 PyVersion(generated.version).minor() == version.minor()
                     && generated.free_threaded == free_threaded
-                    && matches_platform(generated.name, is_macho)
+                    && matches_platform(generated.name, platform)
             })
             .map(|generated| (generated.name, generated.layout()))
             .collect::<Vec<_>>();
         if candidates.is_empty() {
             return Err(format!(
-                "microscope has no layout of {build}CPython 3.{}",
-                version.minor()
+                "microscope has no layout of {build}CPython 3.{} on {}",
+                version.minor(),
+                platform.label()
             )
             .into());
         }
         candidates
     } else {
-        vec![("", generated_exactly(version, free_threaded, is_macho)?)]
+        vec![("", generated_exactly(version, free_threaded, platform)?)]
     };
 
     let builds = candidates
@@ -427,23 +567,23 @@ fn from_table(
 fn generated_minor(
     version: PyVersion,
     free_threaded: bool,
-    is_macho: bool,
+    platform: PythonPlatform,
 ) -> Result<PythonLayout, Arc<str>> {
-    if let Ok(exact) = generated_exactly(version, free_threaded, is_macho) {
+    if let Ok(exact) = generated_exactly(version, free_threaded, platform) {
         return Ok(exact);
     }
 
     let mut matching = layouts::GENERATED.iter().filter(|generated| {
         PyVersion(generated.version).minor() == version.minor()
             && generated.free_threaded == free_threaded
-            && matches_platform(generated.name, is_macho)
+            && matches_platform(generated.name, platform)
     });
     let Some(first) = matching.next() else {
-        return generated_exactly(version, free_threaded, is_macho);
+        return generated_exactly(version, free_threaded, platform);
     };
     let layout = first.layout();
     if matching.any(|other| other.layout() != layout) {
-        return generated_exactly(version, free_threaded, is_macho);
+        return generated_exactly(version, free_threaded, platform);
     }
     Ok(layout)
 }
@@ -451,14 +591,14 @@ fn generated_minor(
 fn generated_exactly(
     version: PyVersion,
     free_threaded: bool,
-    is_macho: bool,
+    platform: PythonPlatform,
 ) -> Result<PythonLayout, Arc<str>> {
     layouts::GENERATED
         .iter()
         .find(|generated| {
             generated.version == version.0
                 && generated.free_threaded == free_threaded
-                && matches_platform(generated.name, is_macho)
+                && matches_platform(generated.name, platform)
         })
         .map(Generated::layout)
         .ok_or_else(|| {
@@ -468,18 +608,28 @@ fn generated_exactly(
                     .filter(|generated| {
                         PyVersion(generated.version).minor() == version.minor()
                             && generated.free_threaded == free_threaded
-                            && matches_platform(generated.name, is_macho)
+                            && matches_platform(generated.name, platform)
                     })
                     .map(|generated| {
                         format!("{} ({})", PyVersion(generated.version), generated.name)
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
-                format!(
-                    "CPython {version} is not a release microscope has checked the layout of; \
-                     it has checked {known}"
-                )
-                .into()
+                if known.is_empty() {
+                    let build = if free_threaded { "free-threaded " } else { "" };
+                    format!(
+                        "microscope has no layout of {build}CPython 3.{} on {}",
+                        version.minor(),
+                        platform.label()
+                    )
+                    .into()
+                } else {
+                    format!(
+                        "CPython {version} is not a release microscope has checked the layout of; \
+                         it has checked {known}"
+                    )
+                    .into()
+                }
             } else {
                 unsupported(version)
             }
@@ -581,6 +731,63 @@ fn validated(
         .any(|(at, owner)| owners.iter().take(at).any(|before| before == owner))
     {
         return Err(format!("CPython {version}'s frame owners {owners:?} repeat").into());
+    }
+
+    // Validate monotonic ordering of `_gil_runtime_state` and any post-`_gil`
+    // `PyInterpreterState` fields (whose offsets depend on target pthread
+    // mutex/condvar sizes).
+    if let Some(gil) = layout.field(Field::InterpreterGil) {
+        let mut gil_last = gil;
+        for inner in [Field::InterpreterGilHolder, Field::InterpreterGilLocked] {
+            if let Some(off) = layout.field(inner) {
+                if off < gil {
+                    return Err(format!(
+                        "CPython {version}'s layout places {} ({off}) before _gil ({gil})",
+                        inner.name()
+                    )
+                    .into());
+                }
+                gil_last = gil_last.max(off);
+            }
+        }
+        for post_gil in [
+            Field::DebugEnabled,
+            Field::InterpreterAsyncioTasksHead,
+            Field::InterpreterStaticTypes,
+            Field::InterpreterStaticExtensionTypes,
+        ] {
+            if let Some(off) = layout.field(post_gil)
+                && off <= gil_last
+            {
+                return Err(format!(
+                    "CPython {version}'s layout places post-_gil {} ({off}) inside or before _gil ({gil_last})",
+                    post_gil.name()
+                )
+                .into());
+            }
+        }
+    }
+
+    for (start_field, end_field) in [
+        (
+            Field::InterpreterStaticTypes,
+            Field::InterpreterStaticTypesEnd,
+        ),
+        (
+            Field::InterpreterStaticExtensionTypes,
+            Field::InterpreterStaticExtensionTypesEnd,
+        ),
+    ] {
+        if let (Some(start), Some(end)) = (layout.field(start_field), layout.field(end_field))
+            && end < start
+        {
+            return Err(format!(
+                "CPython {version}'s layout places {} ({end}) before {} ({start})",
+                end_field.name(),
+                start_field.name()
+            )
+            .into());
+        }
     }
 
     Ok(layout)
@@ -730,7 +937,7 @@ mod tests {
     fn a_table_is_completed_by_the_build_it_agrees_with() {
         let static_types = |name| {
             let (version, bytes) = table_of(name, schemas::V3_14);
-            let layout = describe(Some(&bytes), Some(version), false)
+            let layout = describe(Some(&bytes), Some(version), PythonPlatform::LINUX_X86_64)
                 .2
                 .expect("a layout");
             layout.field(Field::InterpreterStaticTypes)
@@ -748,7 +955,7 @@ mod tests {
 
         let thread_size = |name| {
             let (version, bytes) = table_of(name, schemas::V3_13);
-            let layout = describe(Some(&bytes), Some(version), false)
+            let layout = describe(Some(&bytes), Some(version), PythonPlatform::LINUX_X86_64)
                 .2
                 .expect("a layout");
             layout.field(Field::ThreadSize)
@@ -773,7 +980,7 @@ mod tests {
                 .expect("3.14's table places the GIL");
         bytes[at..at + 8].copy_from_slice(&1u64.to_le_bytes());
 
-        let refused = describe(Some(&bytes), Some(version), false)
+        let refused = describe(Some(&bytes), Some(version), PythonPlatform::LINUX_X86_64)
             .2
             .expect_err("no build agrees");
         assert!(
@@ -792,14 +999,14 @@ mod tests {
                 .expect("3.14's table places co_qualname");
         bytes[at..at + 8].copy_from_slice(&u64::from(u32::MAX).to_le_bytes());
 
-        let refused = describe(Some(&bytes), Some(version), false)
+        let refused = describe(Some(&bytes), Some(version), PythonPlatform::LINUX_X86_64)
             .2
             .expect_err("no structure is that long");
         assert!(refused.contains("past any structure"), "{refused}");
 
         let (version, mut bytes) = table_of("3.14", schemas::V3_14);
         bytes[16..24].copy_from_slice(&2u64.to_le_bytes());
-        let refused = describe(Some(&bytes), Some(version), false)
+        let refused = describe(Some(&bytes), Some(version), PythonPlatform::LINUX_X86_64)
             .2
             .expect_err("2 is no flag");
         assert!(refused.contains("free_threaded"), "{refused}");
@@ -807,7 +1014,13 @@ mod tests {
 
     #[test]
     fn versions_microscope_has_not_checked_are_refused_by_name() {
-        let refused = |bytes: Option<&[u8]>, symbol| match describe(bytes, symbol, false).2 {
+        let refused = |bytes: Option<&[u8]>, symbol| match describe(
+            bytes,
+            symbol,
+            PythonPlatform::LINUX_X86_64,
+        )
+        .2
+        {
             Err(reason) => reason.to_string(),
             Ok(_) => panic!("{symbol:x?} was read"),
         };
@@ -860,7 +1073,8 @@ mod tests {
             (0x030c_0ef0, "3.12.14".to_string()),
             (checked.version, PyVersion(checked.version).to_string()),
         ] {
-            let (version, flags, layout) = describe(Some(&[1, 0, 0, 0]), Some(raw), false);
+            let (version, flags, layout) =
+                describe(Some(&[1, 0, 0, 0]), Some(raw), PythonPlatform::LINUX_X86_64);
             assert_eq!(version.to_string(), expected);
             assert_eq!(flags, GENERATED_TABLE);
             let layout = validated(version, false, layout.expect("a layout")).expect("valid");
@@ -869,13 +1083,66 @@ mod tests {
     }
 
     #[test]
+    fn platform_matching_isolates_os_and_architecture_combinations() {
+        let (mac_ver, mac_bytes) = table_of("macos-arm64-3.14", schemas::V3_14);
+        let mac_layout = describe(Some(&mac_bytes), Some(mac_ver), PythonPlatform::MACOS_ARM64)
+            .2
+            .expect("macos-arm64-3.14 layout");
+        let mac_validated = validated(PyVersion(mac_ver), false, mac_layout).expect("valid");
+        assert_eq!(mac_validated.field(Field::DebugEnabled), Some(8124));
+
+        // Linux arm64, macOS x86_64, and Windows x86_64 must never silently misbind
+        // to Linux x86_64 or macOS arm64 layouts (even on 3.13 where V3_13 omits post-_gil offsets).
+        let (py313_ver, py313_bytes) = table_of("3.13", schemas::V3_13);
+        for (platform, expected_label) in [
+            (
+                PythonPlatform {
+                    os: PythonOs::Linux,
+                    arch: Architecture::Aarch64,
+                },
+                "linux-arm64",
+            ),
+            (
+                PythonPlatform {
+                    os: PythonOs::Macos,
+                    arch: Architecture::X86_64,
+                },
+                "macos-x86_64",
+            ),
+            (
+                PythonPlatform {
+                    os: PythonOs::Windows,
+                    arch: Architecture::X86_64,
+                },
+                "windows-x86_64",
+            ),
+        ] {
+            let refused = describe(Some(&py313_bytes), Some(py313_ver), platform)
+                .2
+                .expect_err("unchecked OS/arch pair must not misbind");
+            assert!(
+                refused.contains(expected_label),
+                "expected refusal naming {expected_label}, got: {refused}"
+            );
+        }
+
+        // Post-_gil validation rejects a corrupted post-_gil field placed inside or before _gil.
+        let mut bad_post_gil = mac_validated;
+        bad_post_gil.set_field(Field::InterpreterAsyncioTasksHead, 7792);
+        let err = validated(PyVersion(mac_ver), false, bad_post_gil).expect_err("post-_gil check");
+        assert!(err.contains("post-_gil"), "{err}");
+    }
+
+    #[test]
     fn each_interpreter_in_the_matrix_agrees_with_its_headers() {
         let root = std::env::var_os("MICROSCOPE_CPYTHON")
             .expect("MICROSCOPE_CPYTHON names the interpreters; run tests in the dev shell");
+        let mut checked = 0_usize;
         for generated in layouts::GENERATED
             .iter()
-            .filter(|generated| matches_platform(generated.name, false))
+            .filter(|generated| std::path::Path::new(&root).join(generated.name).exists())
         {
+            checked += 1;
             let module =
                 conformance::runtime_module(&std::path::Path::new(&root).join(generated.name));
             let bytes = std::fs::read(module).expect("read the module");
@@ -910,6 +1177,10 @@ mod tests {
                 generated.name
             );
         }
+        assert!(
+            checked > 0,
+            "MICROSCOPE_CPYTHON contained no matrix entries"
+        );
     }
 
     #[test]

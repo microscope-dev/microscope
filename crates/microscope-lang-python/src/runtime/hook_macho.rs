@@ -7,7 +7,7 @@
 //! SHA-256 `LC_CODE_SIGNATURE` (`CS_ADHOC | CS_LINKER_SIGNED`) so `dlopen(3)`
 //! loads it directly on Apple Silicon without invoking external signing tools.
 
-use super::hook::{
+use super::hook_abi::{
     CONTROL_CAPACITY, CONTROL_MAGIC, CONTROL_SIZE, CONTROL_SYMBOL, SEQUENCE_SYMBOL, SYMBOL,
 };
 

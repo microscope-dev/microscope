@@ -153,6 +153,10 @@ impl<'a> LiveProcessMemory<'a> {
 }
 
 impl RuntimeStop for LiveProcessMemory<'_> {
+    fn target(&self) -> crate::TargetDescription {
+        crate::backend::HOST_TARGET
+    }
+
     fn runs(&self) -> bool {
         true
     }

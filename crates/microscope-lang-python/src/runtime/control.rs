@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use super::{PythonRuntime, agent, exceptions, frames, hook, injection, objects, threads, values};
+use super::{PythonRuntime, agent, exceptions, frames, injection, objects, threads, values};
 use crate::layout::{Field, PythonLayout};
 use microscope_core::{ImageAddress, ThreadId, VirtualAddress};
 use microscope_runtimes::runtime_model::{
@@ -319,13 +319,17 @@ const UNLISTED_CODE: &str = "CPython 3.13's free-threaded build stops listing co
      collector once a second thread starts, so the agent could not find code already running; \
      Python breakpoints need 3.14t or a build with the GIL";
 
+const UNSUPPORTED_HOOK_TARGET: &str = "microscope has no companion hook library for this Python target architecture and binary format";
+
 impl PythonRuntime {
     const fn bootstrapped(&self) -> bool {
         self.version.minor() < 14
     }
 
     const fn agent_refused(&self) -> Option<&'static str> {
-        if self.free_threaded && self.version.minor() < 14 {
+        if !super::hook_abi::is_supported(self.target) {
+            Some(UNSUPPORTED_HOOK_TARGET)
+        } else if self.free_threaded && self.version.minor() < 14 {
             Some(UNLISTED_CODE)
         } else {
             None
@@ -335,14 +339,11 @@ impl PythonRuntime {
 
 impl RuntimeAgent for PythonRuntime {
     fn library(&self) -> Vec<u8> {
-        match self.target.os {
-            microscope_core::TargetOs::Macos => super::hook_macho::library(),
-            microscope_core::TargetOs::Linux => hook::library(),
-        }
+        super::hook_abi::library_for(self.target).unwrap_or_default()
     }
 
     fn control_symbol(&self) -> &'static str {
-        hook::CONTROL_SYMBOL
+        super::hook_abi::CONTROL_SYMBOL
     }
 
     fn entries(&self) -> &[ImageAddress] {
@@ -470,7 +471,7 @@ impl RuntimeAgent for PythonRuntime {
 
     fn internal_hooks(&self) -> &[microscope_runtimes::runtime_model::HookPlace] {
         &[microscope_runtimes::runtime_model::HookPlace::Companion(
-            hook::SYMBOL,
+            super::hook_abi::SYMBOL,
         )]
     }
 
@@ -484,7 +485,8 @@ impl RuntimeAgent for PythonRuntime {
         {
             return Ok(microscope_runtimes::runtime_model::HookEvent::AgentEntry);
         }
-        if hook != microscope_runtimes::runtime_model::HookPlace::Companion(hook::SYMBOL) {
+        if hook != microscope_runtimes::runtime_model::HookPlace::Companion(super::hook_abi::SYMBOL)
+        {
             return Err("not Python's agent hook".into());
         }
         let args = microscope_debuginfo::unwind::arguments(self.target.architecture);
@@ -610,14 +612,14 @@ pub(super) fn command(
     if generation <= previous || !control.get().is_multiple_of(8) {
         return Err("the Python command sequence or alignment is invalid".into());
     }
-    let mut header = [0; hook::CONTROL_HEADER];
+    let mut header = [0; super::hook_abi::CONTROL_HEADER];
     if !stop.read(control, &mut header) {
         return Err("the Python command header cannot be read".into());
     }
 
-    if &header[..8] != hook::CONTROL_MAGIC
+    if &header[..8] != super::hook_abi::CONTROL_MAGIC
         || header[8..16] != previous.to_le_bytes()
-        || header[20..24] != hook::CONTROL_CAPACITY.to_le_bytes()
+        || header[20..24] != super::hook_abi::CONTROL_CAPACITY.to_le_bytes()
         || header[24..] != [0; 8]
     {
         return Err("the Python command header or acknowledged sequence changed".into());
@@ -633,7 +635,7 @@ pub(super) fn command(
         .map_err(|failure| Arc::<str>::from(failure.to_string()))?;
     let length = u32::try_from(payload.len())
         .ok()
-        .filter(|length| *length <= hook::CONTROL_CAPACITY)
+        .filter(|length| *length <= super::hook_abi::CONTROL_CAPACITY)
         .ok_or_else(|| {
             Arc::<str>::from("the Python configuration exceeds its bounded command slot")
         })?;
@@ -642,7 +644,7 @@ pub(super) fn command(
     // Write payload and length before updating the generation word so the
     // in-process sequence reader only observes a fully written command.
     for (offset, bytes) in [
-        (hook::CONTROL_HEADER as u64, payload),
+        (super::hook_abi::CONTROL_HEADER as u64, payload),
         (16, length.to_le_bytes().to_vec()),
         (8, generation.to_le_bytes().to_vec()),
     ] {

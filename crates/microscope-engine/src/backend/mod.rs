@@ -9,6 +9,11 @@ pub const HOST_OS: crate::TargetOs = crate::TargetOs::Linux;
 #[cfg(target_os = "macos")]
 pub const HOST_OS: crate::TargetOs = crate::TargetOs::Macos;
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub const HOST_TARGET: crate::TargetDescription = crate::TargetDescription::X86_64;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub const HOST_TARGET: crate::TargetDescription = crate::TargetDescription::AARCH64_MACOS;
+
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub mod linux;

@@ -530,7 +530,7 @@ fn each_asyncio_build_agrees_with_its_debug_section() {
 
     for generated in layouts::GENERATED
         .iter()
-        .filter(|generated| super::matches_platform(generated.name, false))
+        .filter(|generated| Path::new(&root).join(generated.name).exists())
     {
         let layout = generated.layout();
         if layout.field(Field::TaskNode).is_none() {

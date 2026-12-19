@@ -166,62 +166,34 @@ fn darwin_tlv_address(
     load_bias: LoadBias,
     descriptor_image_addr: u64,
 ) -> Result<u64, TlsError> {
+    use crate::debug_info::macho::{MachoTlvError, resolve_macho_tlv};
+
     let regs = services
         .registers(thread)
         .ok_or_else(|| failed("could not read thread registers for Mach-O TLV lookup"))?;
-    let tsd_base = regs.thread_pointer() & !7;
-    if tsd_base == 0 {
-        return Err(failed(
-            "thread has no Darwin TSD base (TPIDRRO_EL0 is zero)",
-        ));
-    }
     let descriptor_va = load_bias
         .load(crate::ImageAddress::new(descriptor_image_addr))
         .ok_or_else(|| failed("Mach-O TLV descriptor address overflow"))?
         .get();
-    let mut desc = [0_u8; 24];
-    if !services.read(descriptor_va, &mut desc) {
-        return Err(failed(format!(
+    resolve_macho_tlv(
+        regs.architecture(),
+        descriptor_va,
+        regs.thread_pointer(),
+        |va, buf| services.read(va, buf),
+    )
+    .map_err(|err| match err {
+        MachoTlvError::MissingTsdBase => {
+            failed("thread has no Darwin TSD base (TPIDRRO_EL0 is zero)")
+        }
+        MachoTlvError::UnreadableDescriptor => failed(format!(
             "Mach-O TLV descriptor at {descriptor_va:#x} is unreadable"
-        )));
-    }
-    let read_le = |off: usize| -> u64 {
-        desc.get(off..off + 8)
-            .and_then(|s| <[u8; 8]>::try_from(s).ok())
-            .map_or(0, u64::from_le_bytes)
-    };
-    let thunk = read_le(0);
-    let word1 = read_le(8);
-    let word2 = read_le(16);
-
-    let stripped_thunk = thunk & 0x0000_7fff_ffff_ffff;
-    let mut insn_bytes = [0_u8; 4];
-    let compact_32 = stripped_thunk != 0
-        && services.read(stripped_thunk, &mut insn_bytes)
-        && (u32::from_le_bytes(insn_bytes) & 0xffff_ffe0) == 0xb940_0800;
-    let (key, offset) = if compact_32 {
-        (word1 & 0xffff_ffff, word1 >> 32)
-    } else {
-        (word1, word2)
-    };
-
-    let slot_addr = key
-        .checked_mul(8)
-        .and_then(|o| tsd_base.checked_add(o))
-        .ok_or_else(|| failed("Mach-O TLV TSD slot overflow"))?;
-    let mut block_bytes = [0_u8; 8];
-    if !services.read(slot_addr, &mut block_bytes) {
-        return Err(failed(format!(
+        )),
+        MachoTlvError::AddressOverflow => failed("Mach-O TLV address overflow"),
+        MachoTlvError::UnreadableSlot { key, slot_addr } => failed(format!(
             "Darwin TSD slot {key} at {slot_addr:#x} is unreadable"
-        )));
-    }
-    let block_base = u64::from_le_bytes(block_bytes);
-    if block_base == 0 {
-        return Err(TlsError::Deferred);
-    }
-    block_base
-        .checked_add(offset)
-        .ok_or_else(|| failed("Mach-O TLV address overflow"))
+        )),
+        MachoTlvError::Uninitialized => TlsError::Deferred,
+    })
 }
 
 pub(crate) fn thread_pointer(

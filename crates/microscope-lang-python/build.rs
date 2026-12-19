@@ -1,4 +1,3 @@
-use std::hash::Hasher as _;
 use std::path::{Path, PathBuf};
 
 fn main() {
@@ -16,16 +15,17 @@ fn main() {
         if path.is_dir() {
             collect(&manifest, &path, &mut files);
         } else {
-            files.push((root.to_owned(), path.to_string_lossy().into_owned()));
+            files.push((root.to_owned(), path));
         }
     }
-    files.sort();
+    files.sort_by(|left, right| left.0.cmp(&right.0));
 
-    let mut digest = std::hash::DefaultHasher::new();
+    let mut digest = Fnv1a64::new();
     for (name, path) in files {
         let contents = std::fs::read(&path).expect("read a source file");
         digest.write(name.as_bytes());
-        digest.write_usize(contents.len());
+        digest.write(&[0]);
+        digest.write(&(contents.len() as u64).to_le_bytes());
         digest.write(&contents);
     }
 
@@ -36,22 +36,47 @@ fn main() {
     }
 }
 
-fn collect(root: &Path, directory: &Path, files: &mut Vec<(String, String)>) {
+fn collect(root: &Path, directory: &Path, files: &mut Vec<(String, PathBuf)>) {
     let Ok(entries) = std::fs::read_dir(directory) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
         if let Ok(relative) = path.strip_prefix(root) {
-            println!("cargo::rerun-if-changed={}", relative.display());
+            let normalized = normalize_relative(relative);
+            println!("cargo::rerun-if-changed={normalized}");
             if path.is_dir() {
                 collect(root, &path, files);
             } else {
-                files.push((
-                    relative.to_string_lossy().into_owned(),
-                    path.to_string_lossy().into_owned(),
-                ));
+                files.push((normalized, path));
             }
         }
+    }
+}
+
+fn normalize_relative(relative: &Path) -> String {
+    relative
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+struct Fnv1a64(u64);
+
+impl Fnv1a64 {
+    const fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 ^= u64::from(byte);
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    const fn finish(self) -> u64 {
+        self.0
     }
 }

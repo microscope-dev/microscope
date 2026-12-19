@@ -12,6 +12,7 @@ mod expressions;
 mod frames;
 mod gil;
 mod hook;
+mod hook_abi;
 mod hook_macho;
 mod injection;
 mod instances;

@@ -61,6 +61,10 @@ struct Image {
 const VERIFIED_SOURCE: &str = "/crates/tokio-1.51.6/src/runtime/task/raw.rs";
 
 impl RuntimeImage for Image {
+    fn target(&self) -> microscope_core::TargetDescription {
+        RuntimeImage::target(self.module.as_ref())
+    }
+
     fn producers(&self) -> Vec<&str> {
         self.module.producers().collect()
     }

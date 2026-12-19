@@ -418,6 +418,10 @@ mod tests {
     struct Symbols;
 
     impl RuntimeImage for Symbols {
+        fn target(&self) -> microscope_core::TargetDescription {
+            microscope_core::TargetDescription::X86_64
+        }
+
         fn producers(&self) -> Vec<&str> {
             Vec::new()
         }

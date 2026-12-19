@@ -164,6 +164,10 @@ fn blocked_futex(registers: &Registers) -> Option<u64> {
 }
 
 impl<P: TargetRead> RuntimeStop for ProcessStop<'_, P> {
+    fn target(&self) -> crate::TargetDescription {
+        self.ptrace.target()
+    }
+
     fn target_thread_id(&self, thread: ThreadId) -> Option<crate::runtime_model::TargetThreadId> {
         if self.threads.binary_search(&thread).is_err() {
             return None;

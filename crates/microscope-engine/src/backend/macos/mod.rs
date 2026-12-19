@@ -30,7 +30,6 @@ pub(crate) mod task;
 mod task_tests;
 pub(crate) mod threads;
 pub(crate) mod tid_map;
-pub(crate) mod tls;
 pub mod types;
 pub mod wire;
 
