@@ -265,12 +265,30 @@ fn login_with_token(agent: &ureq::Agent, server: &Server, token: &str) -> Result
     Ok(())
 }
 
+fn resolve_verify_url(server: &Server, raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        bail!("server returned an invalid login verification URL");
+    }
+    if trimmed.starts_with('/') {
+        return Ok(server.url(trimmed));
+    }
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        bail!("refusing non-HTTP login verification URL: {trimmed}");
+    };
+    if !matches!(scheme, "https" | "http") {
+        bail!("refusing non-HTTP login verification URL scheme: {scheme}");
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let origin = format!("{scheme}://{authority}");
+    Server::parse(&origin)
+        .with_context(|| format!("refusing insecure login verification URL: {origin}"))?;
+    Ok(trimmed.to_owned())
+}
+
 fn login_via_browser(agent: &ureq::Agent, server: &Server, no_browser: bool) -> Result<()> {
-    let hostname = std::fs::read_to_string("/etc/hostname")
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "workstation".to_owned());
+    let hostname =
+        microscope_engine::backend::hostname().unwrap_or_else(|| "workstation".to_owned());
     let start_body = serde_json::to_vec(&StartRequest { label: hostname })?;
     let mut start_resp = agent
         .post(server.url("/api/cli/login/start"))
@@ -290,11 +308,7 @@ fn login_via_browser(agent: &ureq::Agent, server: &Server, no_browser: bool) -> 
     let started: StartResponse =
         serde_json::from_str(&start_text).context("unexpected login start response")?;
 
-    let verify_url = if started.verify_url.starts_with('/') {
-        server.url(&started.verify_url)
-    } else {
-        started.verify_url
-    };
+    let verify_url = resolve_verify_url(server, &started.verify_url)?;
     eprintln!("Open this URL in your browser to approve CLI sign-in:");
     eprintln!("  {verify_url}");
     eprintln!("Confirmation code: {}", started.user_code);
@@ -411,4 +425,43 @@ fn logout() -> Result<()> {
         println!("Not signed in.");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_url_rejects_flag_injection_and_non_http_schemes() {
+        let (server, _) = Server::parse("https://microscope.example.com").expect("server");
+        assert_eq!(
+            resolve_verify_url(&server, "/cli/approve?code=ABCD").expect("relative"),
+            "https://microscope.example.com/cli/approve?code=ABCD"
+        );
+        assert_eq!(
+            resolve_verify_url(&server, "https://auth.microscope.example.com/verify")
+                .expect("https"),
+            "https://auth.microscope.example.com/verify"
+        );
+        assert_eq!(
+            resolve_verify_url(&server, "http://127.0.0.1:3000/verify").expect("localhost http"),
+            "http://127.0.0.1:3000/verify"
+        );
+
+        for rejected in [
+            "",
+            "-aCalculator",
+            "--args",
+            "file:///System/Applications/Calculator.app",
+            "smb://attacker.example/share",
+            "javascript:alert(1)",
+            "http://remote.example.com/verify",
+            "https://microscope.example.com/verify\n--evil",
+        ] {
+            assert!(
+                resolve_verify_url(&server, rejected).is_err(),
+                "expected {rejected:?} to be rejected"
+            );
+        }
+    }
 }
