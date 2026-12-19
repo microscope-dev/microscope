@@ -1573,3 +1573,111 @@ fn tables_round_trip_all_time_units_and_merge_chunks_preserves_duplicates() {
         assert_eq!(merged.sanitizer_counts[0].fired, u64::MAX);
     }
 }
+
+#[test]
+fn syscalls_exceeding_u16_max_round_trip_with_blobs_and_darwin_errnos_format_by_abi() {
+    use std::sync::Arc;
+
+    use crate::capture::records::Syscall;
+    use crate::view::{AnswerOptions, CaptureView};
+
+    let mut builder = CaptureBuilder::new();
+    let _proc = builder.process(Pid::new(99), 1_000);
+    let tid = builder.thread(Pid::new(99), Tid::new(99), 1_000);
+    let mut cap = builder.finish();
+
+    // 1. High syscall number (> u16::MAX) with a captured blob must round-trip through USCOPEOB.
+    let mut blob = Vec::new();
+    blob.extend_from_slice(&[0_u8, 0, 0, 0]);
+    blob.extend_from_slice(&0_u32.to_le_bytes());
+    blob.extend_from_slice(&4_u32.to_le_bytes());
+    blob.extend_from_slice(b"test");
+    let blob_len = u32::try_from(blob.len()).expect("u32");
+    cap.syscall_blobs = blob;
+    cap.syscalls.push(Syscall {
+        entered: 1_100,
+        exited: 1_200,
+        ret: -38,
+        args: [0x1234, 0, 0, 0, 0, 0],
+        thread: tid,
+        number: 0x1_0005,
+        stack: NONE,
+        captures: 0,
+        captures_len: blob_len,
+        abi: microscope_syscalls::Abi::X86_64.code(),
+        outcome: 0,
+        flags: 0,
+    });
+    // 2. DarwinBsd read failing with EAGAIN (35 on Darwin; 35 on Linux is EDEADLK!).
+    cap.syscalls.push(Syscall {
+        entered: 1_300,
+        exited: 1_400,
+        ret: -35,
+        args: [3, 0x2000, 64, 0, 0, 0],
+        thread: tid,
+        number: 3, // Darwin BSD SYS_read
+        stack: NONE,
+        captures: NONE,
+        captures_len: 0,
+        abi: microscope_syscalls::Abi::DarwinBsd.code(),
+        outcome: 1, // Outcome::Failed (ret holds -errno = -35)
+        flags: 0,
+    });
+
+    let chunk = ChunkData {
+        capture: cap,
+        chunks: vec![ChunkRow {
+            agent: 1,
+            number: 1,
+            start: 1_000,
+            end: 2_000,
+            sampled_ns: 0,
+            preset: 1,
+            time_unit: TimeUnit::Ns,
+            policy: 1,
+            rules: String::new(),
+        }],
+        dimensions: Vec::new(),
+        sanitizer_counts: Vec::new(),
+    };
+    let enc = encode_tables(&chunk, TimeUnit::Ns, DEFAULT_ZSTD_LEVEL, 0).expect("encode");
+    let raw: Vec<super::RawSection<'_>> = enc
+        .iter()
+        .map(|s| super::RawSection {
+            kind: s.kind,
+            rows: s.rows,
+            key: s.key,
+            checksum: 0,
+            bytes: &s.bytes,
+        })
+        .collect();
+    let dec = decode_tables(&raw).expect("decode");
+    assert_eq!(dec.capture.syscalls.len(), 2);
+    assert_eq!(dec.capture.syscalls.number[0], 0x1_0005);
+    assert_eq!(dec.capture.syscalls.captures_len[0], blob_len);
+
+    let view = CaptureView::new(Arc::new(dec.capture), "1".into(), "test".into(), None);
+    let (summary, _) = view
+        .answer(
+            "syscallSummary",
+            serde_json::json!({}),
+            AnswerOptions::default(),
+        )
+        .expect("summary");
+    let rows = summary["rows"].as_array().expect("rows array");
+    let read_row = rows
+        .iter()
+        .find(|r| r["name"].as_str().is_some_and(|n| n.starts_with("read")))
+        .expect("Darwin read row");
+    assert_eq!(read_row["errnos"][0]["name"].as_str(), Some("EAGAIN"));
+
+    let call_name = read_row["name"].as_str().expect("name");
+    let (detail, _) = view
+        .answer(
+            "syscallDetail",
+            serde_json::json!({ "call": call_name }),
+            AnswerOptions::default(),
+        )
+        .expect("detail");
+    assert_eq!(detail["errnos"][0]["name"].as_str(), Some("EAGAIN"));
+}

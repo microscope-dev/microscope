@@ -246,11 +246,11 @@ fn every_error_prints_a_name_of_its_own() {
 #[test]
 fn futex_shows_the_bits_it_does_not_name() {
     let mut out = Tokens::default();
-    enumeration(&mut out, "futex", 0x8000_0000);
+    enumeration(&mut out, Abi::X86_64, "futex", 0x8000_0000);
     assert_eq!(out.text(), "FUTEX_WAIT|0x80000000");
 
     let mut out = Tokens::default();
-    enumeration(&mut out, "futex", 0x200 | 0x100 | 0x80 | 9);
+    enumeration(&mut out, Abi::X86_64, "futex", 0x200 | 0x100 | 0x80 | 9);
     assert_eq!(
         out.text(),
         "FUTEX_WAIT_BITSET_PRIVATE|FUTEX_CLOCK_REALTIME|0x200"
@@ -281,6 +281,89 @@ fn linux_at_fdcwd_formats_independently_of_host_os() {
         line(&darwin_cwd),
         r#"openat(-2, "/etc/hosts", O_RDONLY) = -1 EBADF (Bad file descriptor)"#
     );
+}
+
+#[test]
+fn darwin_open_mmap_fcntl_signals_and_at_fdcwd_format_with_darwin_constants() {
+    use crate::model::{CaptureState, ReadAt, SyscallId, Tid};
+
+    let mut fds = FdTable::default();
+    fds.apply(&TraceEvent::Call(SyscallEvent {
+        call: SyscallId::named(Abi::DarwinBsd, "chdir").expect("chdir"),
+        outcome: Outcome::Returned(0),
+        ..event("chdir", &[0x1000], 0, &[(0, b"/Users/alice\0")])
+    }));
+
+    // Darwin openat_nocancel(-2, "file.txt", O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC, 0644)
+    // Darwin O_CREAT=0x200, O_TRUNC=0x400, O_CLOEXEC=0x1000000.
+    let openat_ev = SyscallEvent {
+        call: SyscallId::named(Abi::DarwinBsd, "openat_nocancel").expect("openat_nocancel"),
+        outcome: Outcome::Returned(5),
+        ..event(
+            "openat",
+            &[
+                (-2_i64).cast_unsigned(),
+                0x2000,
+                1 | 0x0200 | 0x0400 | 0x0100_0000,
+                0o644,
+            ],
+            5,
+            &[(1, b"file.txt\0")],
+        )
+    };
+    fds.apply_call(&openat_ev);
+    let formatted = super::call(
+        &openat_ev,
+        Context {
+            fds: Some(&fds),
+            before: false,
+        },
+    )
+    .text();
+    assert_eq!(
+        formatted,
+        r#"openat_nocancel(AT_FDCWD</Users/alice>, "file.txt", O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC, 0644) = 5</Users/alice/file.txt>"#
+    );
+
+    // Darwin kill(pid, 10) -> SIGBUS (10 on Linux is SIGUSR1).
+    let kill_ev = SyscallEvent {
+        call: SyscallId::named(Abi::DarwinBsd, "kill").expect("kill"),
+        outcome: Outcome::Returned(0),
+        ..event("kill", &[42, 10], 0, &[])
+    };
+    assert_eq!(line(&kill_ev), "kill(42, SIGBUS) = 0");
+
+    // Darwin fcntl(5, F_DUPFD_CLOEXEC=67, 10) tracks the duplicated cloexec fd.
+    let fcntl_ev = SyscallEvent {
+        call: SyscallId::named(Abi::DarwinBsd, "fcntl").expect("fcntl"),
+        outcome: Outcome::Returned(12),
+        ..event("fcntl", &[5, 67, 10], 12, &[])
+    };
+    assert_eq!(line(&fcntl_ev), "fcntl(5, F_DUPFD_CLOEXEC, 0xa) = 12");
+    fds.apply_call(&fcntl_ev);
+    let duped = fds.describe(openat_ev.process, 12).expect("fd 12 tracked");
+    assert_eq!(duped.text.as_ref(), "/Users/alice/file.txt");
+    assert!(duped.cloexec);
+
+    // Darwin pipe() takes zero pointer arguments.
+    let pipe_ev = SyscallEvent {
+        thread: Tid::new(1),
+        process: openat_ev.process,
+        call: SyscallId::named(Abi::DarwinBsd, "pipe").expect("pipe"),
+        args: [0xdead_beef, 0, 0, 0, 0, 0],
+        captured: vec![Capture {
+            arg: 0,
+            when: ReadAt::Exit,
+            state: CaptureState::Complete,
+            bytes: Arc::from([99_u8; 8]),
+        }],
+        outcome: Outcome::Returned(7),
+        entered: Some(10),
+        exited: Some(20),
+        stack: None,
+        flags: EventFlags::default(),
+    };
+    assert_eq!(line(&pipe_ev), "pipe() = 7");
 }
 
 mod properties {
@@ -494,7 +577,7 @@ mod properties {
             let mut out = Tokens::default();
             match definition.shape {
                 sets::Shape::Flags => flags(&mut out, &event, set, word),
-                sets::Shape::Enum => enumeration(&mut out, set, word),
+                sets::Shape::Enum => enumeration(&mut out, Abi::X86_64, set, word),
             }
 
             let text = out.text();

@@ -17,8 +17,8 @@ use super::super::protocol::{
 };
 use super::super::{SourceLines, ViewError};
 use super::{
-    CLASSES, Grouping, MOST_BUCKETS, MOST_LINES, SITE_MARGIN, Seen, Selection, Trace, calls,
-    counts, end_text, is_connect, known, named_path, row, site, tokens, walk,
+    CLASSES, Grouping, MOST_BUCKETS, MOST_LINES, SITE_MARGIN, Seen, Selection, Trace, add_errnos,
+    calls, counts_by_name, end_text, is_connect, known, named_path, row, site, tokens, walk,
 };
 
 pub(in crate::view) fn summary(
@@ -28,14 +28,15 @@ pub(in crate::view) fn summary(
 ) -> Result<SyscallSummary, ViewError> {
     let selection = Selection::new(capture, trace, &query.query)?;
     let mut grouping = Grouping::new(capture, trace, query.group);
-    let mut groups: BTreeMap<String, (String, SyscallStats)> = BTreeMap::new();
+    let mut groups: BTreeMap<String, (String, SyscallStats, BTreeMap<String, u64>)> =
+        BTreeMap::new();
     let mut processes = BTreeSet::new();
-    let mut add = |key: String, name: String, stats: &SyscallStats| {
-        groups
+    let mut add = |key: String, name: String, abi: crate::syscalls::Abi, stats: &SyscallStats| {
+        let entry = groups
             .entry(key)
-            .or_insert_with(|| (name, SyscallStats::default()))
-            .1
-            .merge(stats);
+            .or_insert_with(|| (name, SyscallStats::default(), BTreeMap::new()));
+        entry.1.merge(stats);
+        add_errnos(&mut entry.2, abi, &stats.errors_by_errno);
     };
 
     known(trace, &selection, |index, call, fds| {
@@ -47,7 +48,7 @@ pub(in crate::view) fn summary(
         let (key, name) = grouping.row(index, call, fds);
         let mut one = SyscallStats::default();
         one.add(call.outcome, call.duration(), bytes_moved(call));
-        add(key, name, &one);
+        add(key, name, call.call.abi, &one);
     });
 
     let counted = !trace.counted.by_call.is_empty();
@@ -77,12 +78,12 @@ pub(in crate::view) fn summary(
             SyscallGroup::Process => (pid.to_string(), pid.to_string()),
         };
 
-        add(key, name, stats);
+        add(key, name, id.abi, stats);
     }
 
     let mut rows: Vec<SyscallRow> = groups
         .into_iter()
-        .map(|(key, (name, stats))| row(key, name, &stats))
+        .map(|(key, (name, stats, errnos))| row(key, name, &stats, &errnos))
         .collect();
     rows.sort_by(|a, b| {
         (b.total_ns, b.calls)
@@ -190,10 +191,14 @@ pub(in crate::view) fn detail(
 
     let selection = Selection::new(capture, trace, &query.query)?;
     let mut selected = SyscallStats::default();
+    let mut selected_errnos: BTreeMap<String, u64> = BTreeMap::new();
     let mut chosen = Vec::new();
     calls(trace, &selection, |index, call, _| {
         if named(call) {
-            selected.add(call.outcome, call.duration(), bytes_moved(call));
+            let mut one = SyscallStats::default();
+            one.add(call.outcome, call.duration(), bytes_moved(call));
+            selected.merge(&one);
+            add_errnos(&mut selected_errnos, call.call.abi, &one.errors_by_errno);
             chosen.push(index);
         }
     });
@@ -245,7 +250,7 @@ pub(in crate::view) fn detail(
     Ok(SyscallDetail {
         whole,
         selected: histogram,
-        errnos: counts(&selected.errors_by_errno),
+        errnos: counts_by_name(&selected_errnos),
         slow_ns,
         callers,
         unplaced,
@@ -442,9 +447,18 @@ pub(in crate::view) fn call(
 }
 
 fn opens(call: &SyscallEvent) -> bool {
-    call.call
-        .name()
-        .is_some_and(|name| matches!(name, "open" | "openat" | "openat2" | "creat"))
+    call.call.name().is_some_and(|name| {
+        matches!(
+            name,
+            "open"
+                | "open_nocancel"
+                | "open_dprotected_np"
+                | "openat"
+                | "openat_nocancel"
+                | "openat2"
+                | "creat"
+        )
+    })
 }
 
 pub(in crate::view) fn files(
@@ -491,7 +505,7 @@ pub(in crate::view) fn files(
         if call
             .call
             .name()
-            .is_some_and(|name| matches!(name, "fsync" | "fdatasync"))
+            .is_some_and(|name| matches!(name, "fsync" | "fsync_nocancel" | "fdatasync"))
         {
             entry.sync_ns += took;
         }
@@ -543,8 +557,10 @@ pub(in crate::view) fn network(
             });
         if connect {
             endpoint.connects += 1;
-            if matches!(call.outcome, Outcome::Failed(errno) if present::errno(errno).0 != "EINPROGRESS")
-            {
+            if matches!(
+                call.outcome,
+                Outcome::Failed(errno) if present::errno_for(call.call.abi, errno).0 != "EINPROGRESS"
+            ) {
                 endpoint.failed += 1;
             }
             endpoint.connect_ns += call.duration().unwrap_or(0);

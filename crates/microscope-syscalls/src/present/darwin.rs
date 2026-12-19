@@ -3,6 +3,113 @@
 
 pub const AT_FDCWD: i32 = -2;
 
+/// Darwin signal table (`<sys/signal.h>`).
+pub const SIGNALS: &[(i32, &str)] = &[
+    (1, "SIGHUP"),
+    (2, "SIGINT"),
+    (3, "SIGQUIT"),
+    (4, "SIGILL"),
+    (5, "SIGTRAP"),
+    (6, "SIGABRT"),
+    (7, "SIGEMT"),
+    (8, "SIGFPE"),
+    (9, "SIGKILL"),
+    (10, "SIGBUS"),
+    (11, "SIGSEGV"),
+    (12, "SIGSYS"),
+    (13, "SIGPIPE"),
+    (14, "SIGALRM"),
+    (15, "SIGTERM"),
+    (16, "SIGURG"),
+    (17, "SIGSTOP"),
+    (18, "SIGTSTP"),
+    (19, "SIGCONT"),
+    (20, "SIGCHLD"),
+    (21, "SIGTTIN"),
+    (22, "SIGTTOU"),
+    (23, "SIGIO"),
+    (24, "SIGXCPU"),
+    (25, "SIGXFSZ"),
+    (26, "SIGVTALRM"),
+    (27, "SIGPROF"),
+    (28, "SIGWINCH"),
+    (29, "SIGINFO"),
+    (30, "SIGUSR1"),
+    (31, "SIGUSR2"),
+];
+
+pub const OPEN_FLAGS: &[(u64, &str)] = &[
+    (0x0000_0004, "O_NONBLOCK"),
+    (0x0000_0008, "O_APPEND"),
+    (0x0000_0010, "O_SHLOCK"),
+    (0x0000_0020, "O_EXLOCK"),
+    (0x0000_0040, "O_ASYNC"),
+    (0x0000_0080, "O_FSYNC"),
+    (0x0000_0100, "O_NOFOLLOW"),
+    (0x0000_0200, "O_CREAT"),
+    (0x0000_0400, "O_TRUNC"),
+    (0x0000_0800, "O_EXCL"),
+    (0x0000_8000, "O_EVTONLY"),
+    (0x0002_0000, "O_NOCTTY"),
+    (0x0010_0000, "O_DIRECTORY"),
+    (0x0020_0000, "O_SYMLINK"),
+    (0x0040_0000, "O_DSYNC"),
+    (0x0100_0000, "O_CLOEXEC"),
+    (0x2000_0000, "O_NOFOLLOW_ANY"),
+];
+
+pub const MMAP_FLAGS: &[(u64, &str)] = &[
+    (0x0010, "MAP_FIXED"),
+    (0x0020, "MAP_RENAME"),
+    (0x0040, "MAP_NORESERVE"),
+    (0x0200, "MAP_HASSEMAPHORE"),
+    (0x0400, "MAP_STACK"),
+    (0x0800, "MAP_JIT"),
+    (0x1000, "MAP_ANON"),
+    (0x8000, "MAP_RESILIENT_CODESIGN"),
+    (0x1_0000, "MAP_RESILIENT_MEDIA"),
+    (0x2_0000, "MAP_32BIT"),
+    (0x4_0000, "MAP_TRANSLATED_ALLOW_EXECUTE"),
+    (0x8_0000, "MAP_UNIX03"),
+];
+
+pub const FCNTL_CMDS: &[(u64, &str)] = &[
+    (0, "F_DUPFD"),
+    (1, "F_GETFD"),
+    (2, "F_SETFD"),
+    (3, "F_GETFL"),
+    (4, "F_SETFL"),
+    (5, "F_GETOWN"),
+    (6, "F_SETOWN"),
+    (7, "F_GETLK"),
+    (8, "F_SETLK"),
+    (9, "F_SETLKW"),
+    (50, "F_GETPATH"),
+    (51, "F_FULLFSYNC"),
+    (67, "F_DUPFD_CLOEXEC"),
+    (73, "F_SETNOSIGPIPE"),
+    (74, "F_GETNOSIGPIPE"),
+];
+
+pub const AF_FAMILIES: &[(u64, &str)] = &[
+    (0, "AF_UNSPEC"),
+    (1, "AF_UNIX"),
+    (2, "AF_INET"),
+    (17, "AF_LINK"),
+    (18, "AF_ROUTE"),
+    (30, "AF_INET6"),
+    (32, "AF_SYSTEM"),
+    (40, "AF_VSOCK"),
+];
+
+pub const SOL_LEVELS: &[(u64, &str)] = &[
+    (0, "IPPROTO_IP"),
+    (6, "IPPROTO_TCP"),
+    (17, "IPPROTO_UDP"),
+    (41, "IPPROTO_IPV6"),
+    (0xffff, "SOL_SOCKET"),
+];
+
 /// Darwin BSD errno table from Apple SDK `<sys/errno.h>`.
 pub const ERRNOS: &[(u16, &str, &str)] = &[
     (1, "EPERM", "Operation not permitted"),

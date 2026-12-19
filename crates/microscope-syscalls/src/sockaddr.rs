@@ -1,6 +1,8 @@
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
+use super::model::Abi;
+
 pub const AF_UNSPEC: u16 = 0;
 
 pub const AF_UNIX: u16 = 1;
@@ -8,6 +10,8 @@ pub const AF_UNIX: u16 = 1;
 pub const AF_INET: u16 = 2;
 
 pub const AF_INET6: u16 = 10;
+
+pub const DARWIN_AF_INET6: u16 = 30;
 
 pub const AF_NETLINK: u16 = 16;
 
@@ -40,8 +44,19 @@ pub enum SocketAddress {
 impl SocketAddress {
     #[must_use]
     pub fn parse(bytes: &[u8]) -> Option<Self> {
-        let (family, rest) = bytes.split_first_chunk::<2>()?;
-        let family = u16::from_le_bytes(*family);
+        Self::parse_for(Abi::X86_64, bytes)
+    }
+
+    #[must_use]
+    pub fn parse_for(abi: Abi, bytes: &[u8]) -> Option<Self> {
+        let is_darwin = abi.is_darwin();
+        let (header, rest) = bytes.split_first_chunk::<2>()?;
+        let family = if is_darwin {
+            let f = u16::from(header[1]);
+            if f == DARWIN_AF_INET6 { AF_INET6 } else { f }
+        } else {
+            u16::from_le_bytes(*header)
+        };
         let port = |rest: &[u8]| Some(u16::from_be_bytes(rest.get(..2)?.try_into().ok()?));
         let word = |slice: Option<&[u8]>| Some(u32::from_le_bytes(slice?.try_into().ok()?));
 
@@ -57,7 +72,7 @@ impl SocketAddress {
                 scope: word(rest.get(22..26)).unwrap_or(0),
             },
             AF_UNIX => {
-                let path = if rest.first() == Some(&0) {
+                let path = if !is_darwin && rest.first() == Some(&0) {
                     rest.to_vec()
                 } else {
                     rest.split(|&byte| byte == 0)
@@ -68,7 +83,7 @@ impl SocketAddress {
 
                 Self::Unix(path)
             }
-            AF_NETLINK => Self::Netlink {
+            AF_NETLINK if !is_darwin => Self::Netlink {
                 pid: word(rest.get(2..6))?,
                 groups: word(rest.get(6..10))?,
             },
@@ -157,5 +172,31 @@ mod tests {
             "[::1]:80"
         );
         assert_eq!(SocketAddress::parse(&[2]), None);
+
+        // BSD/Darwin sockaddr starts with `[sa_len, sa_family]` and uses `AF_INET6 = 30`.
+        let darwin_inet = [16_u8, 2, 0x1f, 0x90, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(
+            SocketAddress::parse_for(Abi::DarwinBsd, &darwin_inet)
+                .expect("darwin ipv4")
+                .endpoint(),
+            "127.0.0.1:8080"
+        );
+        let mut darwin_inet6 = vec![28_u8, 30, 0x01, 0xbb, 0, 0, 0, 0];
+        darwin_inet6.extend_from_slice(&Ipv6Addr::LOCALHOST.octets());
+        darwin_inet6.extend_from_slice(&[0, 0, 0, 0]);
+        assert_eq!(
+            SocketAddress::parse_for(Abi::DarwinBsd, &darwin_inet6)
+                .expect("darwin ipv6")
+                .endpoint(),
+            "[::1]:443"
+        );
+        let mut darwin_unix = vec![20_u8, 1];
+        darwin_unix.extend_from_slice(b"/tmp/mac.sock\0");
+        assert_eq!(
+            SocketAddress::parse_for(Abi::DarwinBsd, &darwin_unix)
+                .expect("darwin unix")
+                .endpoint(),
+            "/tmp/mac.sock"
+        );
     }
 }

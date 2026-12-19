@@ -982,11 +982,28 @@ fn darwin_spec_alias(name: &str) -> Option<&str> {
     }
 }
 
+static DARWIN_OVERRIDE_SPECS: LazyLock<BTreeMap<&'static str, Spec>> = LazyLock::new(|| {
+    // Darwin BSD `pipe(void)` takes zero pointer arguments in the kernel (returning
+    // `(read_fd, write_fd)` in `(x0, x1)`), unlike Linux `pipe(int pipefd[2])`.
+    [("pipe", " -> fd", "desc")]
+        .into_iter()
+        .filter_map(|(name, sig, classes)| Some((name, parse(sig, classes).ok()?)))
+        .collect()
+});
+
 static BY_CALL: LazyLock<[Vec<Known>; Abi::COUNT]> = LazyLock::new(|| {
     Abi::ALL.map(|abi| {
         super::table::calls(abi)
             .iter()
             .map(|&(_, name)| {
+                if abi == Abi::DarwinBsd
+                    && let Some(override_spec) = DARWIN_OVERRIDE_SPECS.get(name)
+                {
+                    return Known {
+                        spec: Some(override_spec),
+                        arg_names: Some(&[]),
+                    };
+                }
                 let lookup_name = if abi == Abi::DarwinBsd && !SPECS.contains_key(name) {
                     darwin_spec_alias(name).unwrap_or(name)
                 } else {

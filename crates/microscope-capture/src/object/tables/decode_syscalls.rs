@@ -27,6 +27,7 @@ pub(super) fn decode_syscalls(
     struct DecodedGroup {
         abi: u8,
         number: u32,
+        overflow_numbers: Option<Vec<u32>>,
         durations: Vec<i64>,
         threads: Vec<u32>,
         rets: Vec<i64>,
@@ -95,6 +96,11 @@ pub(super) fn decode_syscalls(
             } else {
                 None
             };
+            let overflow_numbers = if page.optional_column(group_id, 8).is_some() {
+                Some(read_u32_col(&page, group_id, 8, group_rows)?)
+            } else {
+                None
+            };
 
             let mut args: [Option<Vec<u64>>; 6] = [None, None, None, None, None, None];
             for (slot, arg_idx) in args.iter_mut().zip(0_u8..6) {
@@ -108,6 +114,7 @@ pub(super) fn decode_syscalls(
             groups.push(DecodedGroup {
                 abi: entry.abi,
                 number: u32::from(entry.number.get()),
+                overflow_numbers,
                 durations,
                 threads,
                 rets,
@@ -158,13 +165,19 @@ pub(super) fn decode_syscalls(
                 }
             }
 
+            let row_number = group
+                .overflow_numbers
+                .as_ref()
+                .and_then(|nums| nums.get(pos).copied())
+                .unwrap_or(group.number);
+
             syscalls.push(Syscall {
                 entered,
                 exited,
                 ret: group.rets.get(pos).copied().unwrap_or(0),
                 args: call_args,
                 thread: group.threads.get(pos).copied().unwrap_or(NONE),
-                number: group.number,
+                number: row_number,
                 stack: group.stacks.get(pos).copied().unwrap_or(NONE),
                 captures: NONE,
                 captures_len: group.cap_lens.get(pos).copied().unwrap_or(0),
@@ -374,8 +387,9 @@ pub(super) fn decode_syscall_blobs(
 
                 let hdr = group.headers.get(pos).copied().unwrap_or(0);
                 let arg = (hdr & 0xff) as u8;
+                let expected_group_nr = u16::try_from(call_number).unwrap_or(u16::MAX);
                 if group.abi != call_abi
-                    || u32::from(group.number) != call_number
+                    || group.number != expected_group_nr
                     || group.argument != arg
                 {
                     return Err(ObjectError::Layout(

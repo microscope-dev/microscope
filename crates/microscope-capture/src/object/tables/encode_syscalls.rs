@@ -71,8 +71,7 @@ pub(super) fn encode_syscalls(
         let mut prev_exit = first_time;
 
         for call in page_rows {
-            let nr = u16::try_from(call.number)
-                .map_err(|_| ObjectError::Layout("syscall number exceeds u16".into()))?;
+            let nr = u16::try_from(call.number).unwrap_or(u16::MAX);
             let gk = (call.abi, nr);
             let slot = *kind_to_slot.entry(gk).or_insert_with(|| {
                 let s = group_keys.len();
@@ -169,9 +168,17 @@ pub(super) fn encode_syscalls(
             let mut flags = Vec::with_capacity(n);
             let mut unseen: Vec<u64> = Vec::new();
             let mut any_unseen = false;
+            let mut overflow_numbers: Vec<u64> = if nr == u16::MAX {
+                Vec::with_capacity(n)
+            } else {
+                Vec::new()
+            };
             let mut args: Vec<Vec<u64>> = (0..arg_count).map(|_| Vec::with_capacity(n)).collect();
 
             for (row_i, call) in rows.iter().enumerate() {
+                if nr == u16::MAX {
+                    overflow_numbers.push(u64::from(call.number));
+                }
                 let entered = call.entered;
                 let exited = call.exited;
                 let mask = u8::from(entered == UNSEEN) | (u8::from(exited == UNSEEN) << 1);
@@ -220,6 +227,9 @@ pub(super) fn encode_syscalls(
             add_plain_u64_col(&mut w, g, 6, &flags)?;
             if any_unseen {
                 add_plain_u64_col(&mut w, g, 7, &unseen)?;
+            }
+            if !overflow_numbers.is_empty() {
+                add_plain_u64_col(&mut w, g, 8, &overflow_numbers)?;
             }
 
             if !args.is_empty() {
@@ -398,8 +408,7 @@ pub(super) fn encode_syscall_blobs(
         let (abi, nr, est_bytes) = if bytes.is_empty() {
             (call.abi, 0_u16, 10_usize)
         } else {
-            let nr = u16::try_from(call.number)
-                .map_err(|_| ObjectError::Layout("syscall number exceeds u16".into()))?;
+            let nr = u16::try_from(call.number).unwrap_or(u16::MAX);
             let mut est = 16_usize;
             for item in captures_iter(bytes) {
                 let cap = item.ok_or_else(|| {

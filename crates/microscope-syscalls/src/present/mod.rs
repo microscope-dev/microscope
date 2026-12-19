@@ -185,6 +185,17 @@ pub fn errno_named(name: &str) -> Option<Errno> {
 }
 
 #[must_use]
+pub fn signal_for(abi: Abi, number: i32) -> String {
+    if abi.is_darwin() {
+        return darwin::SIGNALS
+            .iter()
+            .find(|&&(n, _)| n == number)
+            .map_or_else(|| number.to_string(), |&(_, name)| (*name).to_owned());
+    }
+    signal(number)
+}
+
+#[must_use]
 pub fn signal(number: i32) -> String {
     if let Some(&(_, name)) = names::SIGNALS.iter().find(|&&(n, _)| n == number) {
         return format!("SIG{name}");
@@ -298,15 +309,27 @@ pub fn entry(event: &SyscallEvent, context: Context<'_>) -> Tokens {
 }
 
 fn shown_arguments(event: &SyscallEvent, spec: &Spec) -> usize {
-    const O_CREAT: u64 = 0o100;
-    const O_TMPFILE: u64 = 0o20_000_000;
+    let is_darwin = event.call.abi.is_darwin();
+    let o_creat: u64 = if is_darwin { 0x0200 } else { 0o100 };
+    let o_tmpfile: u64 = if is_darwin { 0 } else { 0o20_000_000 };
     let a = event.args;
     let all = spec.args.len();
+    let raw_name = event.call.name().unwrap_or_default();
+    let name = if is_darwin {
+        raw_name.strip_suffix("_nocancel").unwrap_or(raw_name)
+    } else {
+        raw_name
+    };
 
-    match event.call.name().unwrap_or_default() {
-        "open" if a[1] & (O_CREAT | O_TMPFILE) == 0 => 2,
-        "openat" if a[2] & (O_CREAT | O_TMPFILE) == 0 => 3,
-        "fcntl" if matches!(a[1] & 0xffff_ffff, 1 | 3 | 9 | 11 | 1025 | 1032 | 1034) => 2,
+    match name {
+        "open" | "open_dprotected_np" if a[1] & (o_creat | o_tmpfile) == 0 => 2,
+        "openat" if a[2] & (o_creat | o_tmpfile) == 0 => 3,
+        "fcntl" if is_darwin && matches!(a[1] & 0xffff_ffff, 1 | 3 | 5 | 51 | 74) => 2,
+        "fcntl"
+            if !is_darwin && matches!(a[1] & 0xffff_ffff, 1 | 3 | 9 | 11 | 1025 | 1032 | 1034) =>
+        {
+            2
+        }
         "futex" => match a[1] & 0x7f {
             1 => 3,
             0 | 6 | 13 => 4,
@@ -465,7 +488,7 @@ fn argument(
                 out.push(Kind::Constant, "AT_FDCWD");
                 if let Some(cwd) = context
                     .fds
-                    .and_then(|table| table.describe(event.process, i64::from(at_fdcwd)))
+                    .and_then(|table| table.describe(event.process, -100))
                 {
                     out.punct("<");
                     out.push(Kind::Path, cwd.text.as_ref());
@@ -475,10 +498,16 @@ fn argument(
                 descriptor(out, event.process, fd_value(word), context);
             }
         }
-        Arg::Signal => out.push(Kind::Constant, signal(int(word))),
+        Arg::Signal => out.push(Kind::Constant, signal_for(event.call.abi, int(word))),
         Arg::Flags(set) => flags(out, event, set, word),
-        Arg::Enum("ipproto") if !matches!(event.args[0], 2 | 10) => out.number(int(word)),
-        Arg::Enum(set) => enumeration(out, set, word),
+        Arg::Enum("ipproto")
+            if !(event.args[0] == 2
+                || (!event.call.abi.is_darwin() && event.args[0] == 10)
+                || (event.call.abi.is_darwin() && event.args[0] == 30)) =>
+        {
+            out.number(int(word));
+        }
+        Arg::Enum(set) => enumeration(out, event.call.abi, set, word),
         Arg::Path | Arg::Str => string_argument(out, event, index, word, arg == Arg::Path),
         Arg::StrArray => string_array(out, event, index, word),
         Arg::Mem {
@@ -506,7 +535,8 @@ fn named_bits(names: &[(u64, &str)], mut value: u64) -> Vec<String> {
 }
 
 fn flags(out: &mut Tokens, event: &SyscallEvent, set: &str, word: u64) {
-    let Some(definition) = sets::set(set) else {
+    let is_darwin = event.call.abi.is_darwin();
+    let Some(definition) = sets::set_for(event.call.abi, set) else {
         hex(out, word);
         return;
     };
@@ -531,25 +561,26 @@ fn flags(out: &mut Tokens, event: &SyscallEvent, set: &str, word: u64) {
             );
             rest &= !3;
 
-            if rest & 0o4_010_000 == 0o4_010_000 {
+            if !is_darwin && rest & 0o4_010_000 == 0o4_010_000 {
                 parts.push("O_SYNC".to_owned());
                 rest &= !0o4_010_000;
             }
 
-            if rest & 0o20_200_000 == 0o20_200_000 {
+            if !is_darwin && rest & 0o20_200_000 == 0o20_200_000 {
                 parts.push("O_TMPFILE".to_owned());
                 rest &= !0o20_200_000;
             }
         }
         "mmap_flags" => {
-            let kind = rest & 0xf;
-            parts.push(
-                sets::MAP_TYPES
-                    .iter()
-                    .find(|&&(m, _)| m == kind)
-                    .map_or_else(|| format!("{kind:#x}"), |&(_, name)| name.to_owned()),
-            );
-            rest &= !0xf;
+            let mask = if is_darwin { 0x3 } else { 0xf };
+            let kind = rest & mask;
+            if let Some(&(_, name)) = sets::MAP_TYPES.iter().find(|&&(m, _)| m == kind) {
+                parts.push(name.to_owned());
+                rest &= !mask;
+            } else if !is_darwin {
+                parts.push(format!("{kind:#x}"));
+                rest &= !mask;
+            }
         }
         "sock_type" => {
             let kind = rest & 0xf;
@@ -597,8 +628,8 @@ fn flags(out: &mut Tokens, event: &SyscallEvent, set: &str, word: u64) {
     out.push(Kind::Constant, parts.join("|"));
 }
 
-fn enumeration(out: &mut Tokens, set: &str, word: u64) {
-    let Some(definition) = sets::set(set) else {
+fn enumeration(out: &mut Tokens, abi: Abi, set: &str, word: u64) {
+    let Some(definition) = sets::set_for(abi, set) else {
         hex(out, word);
         return;
     };
@@ -829,7 +860,21 @@ fn memory(
             let random = event.call.name() == Some("getrandom");
             quote(out, shown, Some(STRING_LIMIT), truncated, random);
         }
-        MemKind::Struct(structure) if event.call.abi != Abi::X86_64 => {
+        MemKind::Struct(structure)
+            if !matches!(
+                (event.call.abi, structure),
+                (Abi::X86_64, _)
+                    | (
+                        Abi::DarwinBsd,
+                        specs::Struct::Sockaddr
+                            | specs::Struct::Int
+                            | specs::Struct::U64
+                            | specs::Struct::Fds2
+                            | specs::Struct::WaitStatus
+                            | specs::Struct::Iovec
+                    )
+            ) =>
+        {
             let _ = structure;
             pointer(out, word);
         }

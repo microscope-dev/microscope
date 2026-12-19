@@ -719,6 +719,21 @@ pub fn set(name: &str) -> Option<Set> {
     })
 }
 
+#[must_use]
+pub fn set_for(abi: crate::Abi, name: &str) -> Option<Set> {
+    if abi.is_darwin() {
+        match name {
+            "open" => return Some(flags(super::darwin::OPEN_FLAGS)),
+            "mmap_flags" => return Some(flags(super::darwin::MMAP_FLAGS)),
+            "fcntl" => return Some(values(super::darwin::FCNTL_CMDS)),
+            "af" => return Some(values(super::darwin::AF_FAMILIES)),
+            "sol" => return Some(values(super::darwin::SOL_LEVELS)),
+            _ => {}
+        }
+    }
+    set(name)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

@@ -543,7 +543,10 @@ impl Decode<'_, '_> {
                     _ => b.0.len(),
                 };
 
-                let address = SocketAddress::parse(b.0.get(..length).unwrap_or(b.0))?;
+                let address = SocketAddress::parse_for(
+                    self.event.call.abi,
+                    b.0.get(..length).unwrap_or(b.0),
+                )?;
                 self.constant(address.to_string());
             }
             Struct::WaitStatus => {

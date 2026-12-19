@@ -211,9 +211,11 @@ impl FdTable {
 
     #[must_use]
     pub fn resolve(&self, process: Pid, dirfd: i64, path: &str) -> String {
-        self.processes
-            .get(&process)
-            .map_or_else(|| path.to_owned(), |known| resolve(known, dirfd, path))
+        let normalized_dirfd = if dirfd == -2 { AT_FDCWD } else { dirfd };
+        self.processes.get(&process).map_or_else(
+            || path.to_owned(),
+            |known| resolve(known, normalized_dirfd, path),
+        )
     }
 
     #[must_use]
@@ -402,6 +404,7 @@ impl FdTable {
             raw_name
         };
         let o_cloexec = if is_darwin { 0x0100_0000 } else { O_CLOEXEC };
+        let f_dupfd_cloexec = if is_darwin { 67 } else { F_DUPFD_CLOEXEC };
         let einprogress = if is_darwin { 36 } else { EINPROGRESS };
 
         // Non-blocking `connect` returns `EINPROGRESS` while still binding the socket's remote endpoint.
@@ -512,13 +515,13 @@ impl FdTable {
                     }
                 }
             }
-            "fcntl" if a[1] == F_DUPFD || a[1] == F_DUPFD_CLOEXEC => {
+            "fcntl" if a[1] == F_DUPFD || a[1] == f_dupfd_cloexec => {
                 let copy = process.fds.get(&fd(a[0])).cloned();
                 if let Some(description) = copy {
                     process.fds.insert(
                         result,
                         Description {
-                            cloexec: a[1] == F_DUPFD_CLOEXEC,
+                            cloexec: a[1] == f_dupfd_cloexec,
                             ..description
                         },
                     );
@@ -531,8 +534,15 @@ impl FdTable {
             }
             "socket" => {
                 #[expect(clippy::cast_possible_truncation, reason = "the kernel reads ints")]
+                let raw_family = a[0] as u16;
+                let family = if is_darwin && raw_family == sockaddr::DARWIN_AF_INET6 {
+                    sockaddr::AF_INET6
+                } else {
+                    raw_family
+                };
+                #[expect(clippy::cast_possible_truncation, reason = "the kernel reads ints")]
                 let socket = Socket {
-                    family: a[0] as u16,
+                    family,
                     kind: (a[1] & 0xf) as u32,
                     ..Socket::default()
                 };
@@ -542,7 +552,7 @@ impl FdTable {
                     Description {
                         text: socket.text().into(),
                         kind: Kind::Socket(socket),
-                        cloexec: a[1] & SOCK_CLOEXEC != 0,
+                        cloexec: !is_darwin && a[1] & SOCK_CLOEXEC != 0,
                     },
                 );
             }
@@ -559,15 +569,27 @@ impl FdTable {
 
                 socket.remote = event
                     .capture(1)
-                    .and_then(|capture| SocketAddress::parse(&capture.bytes))
+                    .and_then(|capture| SocketAddress::parse_for(event.call.abi, &capture.bytes))
                     .map(|address| address.endpoint());
-                let cloexec = name == "accept4" && a[3] & SOCK_CLOEXEC != 0;
+                let cloexec = !is_darwin && name == "accept4" && a[3] & SOCK_CLOEXEC != 0;
                 process.fds.insert(
                     result,
                     Description {
                         text: socket.text().into(),
                         kind: Kind::Socket(socket),
                         cloexec,
+                    },
+                );
+            }
+            "pipe" if is_darwin => {
+                // Darwin BSD `pipe(void)` takes zero pointer arguments and returns
+                // `(read_fd, write_fd)` in `(x0, x1)`; we at least record `result` (`x0`).
+                process.fds.insert(
+                    result,
+                    Description {
+                        text: "pipe:[]".into(),
+                        kind: Kind::Pipe,
+                        cloexec: false,
                     },
                 );
             }
@@ -682,7 +704,7 @@ impl FdTable {
     fn address(process: &mut Process, fd: i64, event: &SyscallEvent, arg: u8, remote: bool) {
         let Some(address) = event
             .capture(arg)
-            .and_then(|capture| SocketAddress::parse(&capture.bytes))
+            .and_then(|capture| SocketAddress::parse_for(event.call.abi, &capture.bytes))
         else {
             return;
         };

@@ -333,7 +333,7 @@ pub(super) fn known(
 }
 
 pub(super) fn is_connect(call: &SyscallEvent) -> bool {
-    call.call.name() == Some("connect")
+    matches!(call.call.name(), Some("connect" | "connect_nocancel"))
 }
 
 pub(super) fn site<'a>(
@@ -385,15 +385,15 @@ fn class(call: &SyscallEvent) -> &'static str {
         .map_or("other", Class::name)
 }
 
-fn errno_name(errno: u16) -> String {
-    present::errno(Errno(errno)).0
+fn errno_name_for(abi: crate::syscalls::Abi, errno: u16) -> String {
+    present::errno_for(abi, Errno(errno)).0
 }
 
-pub(super) fn counts(errnos: &BTreeMap<u16, u64>) -> Vec<SyscallCount> {
+pub(super) fn counts_by_name(errnos: &BTreeMap<String, u64>) -> Vec<SyscallCount> {
     let mut counts: Vec<SyscallCount> = errnos
         .iter()
-        .map(|(&errno, &count)| SyscallCount {
-            name: errno_name(errno),
+        .map(|(name, &count)| SyscallCount {
+            name: name.clone(),
             count,
         })
         .collect();
@@ -401,7 +401,22 @@ pub(super) fn counts(errnos: &BTreeMap<u16, u64>) -> Vec<SyscallCount> {
     counts
 }
 
-pub(super) fn row(key: String, name: String, stats: &SyscallStats) -> SyscallRow {
+pub(super) fn add_errnos(
+    into: &mut BTreeMap<String, u64>,
+    abi: crate::syscalls::Abi,
+    by_errno: &BTreeMap<u16, u64>,
+) {
+    for (&errno, &count) in by_errno {
+        *into.entry(errno_name_for(abi, errno)).or_default() += count;
+    }
+}
+
+pub(super) fn row(
+    key: String,
+    name: String,
+    stats: &SyscallStats,
+    errnos: &BTreeMap<String, u64>,
+) -> SyscallRow {
     SyscallRow {
         key,
         name,
@@ -414,7 +429,7 @@ pub(super) fn row(key: String, name: String, stats: &SyscallStats) -> SyscallRow
         p99_ns: stats.quantile_ns(0.99),
         max_ns: stats.max_ns,
         bytes: stats.bytes,
-        errnos: counts(&stats.errors_by_errno),
+        errnos: counts_by_name(errnos),
     }
 }
 
