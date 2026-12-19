@@ -83,8 +83,8 @@ pub use unix::{
 
 pub(crate) use os::process_exe_link;
 pub use os::{
-    Asleep, ControllerJoin, GroupBackend, RunningTls, ThreadFiles, WakeSignal,
-    attached_process_threads, bpf, capture_thread_id, current_thread_id,
+    Asleep, ControllerJoin, GroupBackend, ProcessAccessTable, ProcessHandle, RunningTls,
+    ThreadFiles, WakeSignal, attached_process_threads, bpf, capture_thread_id, current_thread_id,
     debugger_entitlement_remediation, hardware_cycles_error_detail, jit_fallback_jitdump_paths,
     jit_identify, jit_read_jitdump, jit_read_map_with_identity, live_memory_pid,
     live_process_threads, load_system_cached_module, loopback_listeners, mapped_executable_paths,

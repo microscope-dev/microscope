@@ -141,6 +141,7 @@ const NAMING_BLOCK: usize = 4096;
 
 pub(super) struct Interpreted {
     pub(super) outputs: Vec<u64>,
+    access_table: crate::process_atlas::ProcessAccessTable,
     found: BTreeMap<Pid, Found>,
 
     spans: BTreeMap<(u32, &'static str), Span>,
@@ -215,9 +216,18 @@ enum Drained {
 }
 
 impl Interpreted {
+    #[cfg(test)]
     pub(super) fn new(outputs: Vec<u64>) -> Self {
+        Self::with_access_table(outputs, crate::process_atlas::ProcessAccessTable::default())
+    }
+
+    pub(super) fn with_access_table(
+        outputs: Vec<u64>,
+        access_table: crate::process_atlas::ProcessAccessTable,
+    ) -> Self {
         Self {
             outputs,
+            access_table,
             found: BTreeMap::new(),
             spans: BTreeMap::new(),
             isolates: BTreeMap::new(),
@@ -230,6 +240,13 @@ impl Interpreted {
             fresh: Vec::new(),
             runtimes: HashMap::default(),
         }
+    }
+
+    pub(super) fn set_access_table(
+        &mut self,
+        access_table: crate::process_atlas::ProcessAccessTable,
+    ) {
+        self.access_table = access_table;
     }
 
     fn early_runtime_for(&mut self, file: std::path::PathBuf, inode: u64) -> EarlyRuntime {
@@ -362,7 +379,8 @@ impl Interpreted {
                 {
                     return Some(existing.clone());
                 }
-                let stop = LiveStop::memory(pid.get(), loaded.load_bias);
+                let stop =
+                    LiveStop::with_access(self.access_table.access(pid.get()), loaded.load_bias);
                 let model = crate::runtime_extensions::detect_runtimes(&image)
                     .into_iter()
                     .flatten()
@@ -441,8 +459,9 @@ impl Interpreted {
         }
 
         let aligned = record.to_vec();
+        let proc_access = self.access_table.access(pid.get());
         let drained = if let Some((bias, early)) = self.early_python.get(&pid).cloned() {
-            let stop = LiveStop::memory(pid.get(), bias);
+            let stop = LiveStop::with_access(proc_access, bias);
             Drained::Read(read_record_with(
                 |stop, frames| early.sampled_frames(stop, frames),
                 &stop,
@@ -453,7 +472,7 @@ impl Interpreted {
             .get(&pid)
             .and_then(|found| found.runtime.as_ref())
         {
-            let stop = LiveStop::memory(pid.get(), runtime.bias);
+            let stop = LiveStop::with_access(proc_access, runtime.bias);
             match &runtime.kind {
                 Kind::Python { model, .. } => {
                     Drained::Read(read_record(model.as_ref(), &stop, Some(&aligned)))
@@ -489,7 +508,7 @@ impl Interpreted {
                 Kind::Go { .. } => return,
             }
         } else if let Some((bias, early)) = self.early_v8.get(&pid).cloned() {
-            let stop = LiveStop::memory(pid.get(), bias);
+            let stop = LiveStop::with_access(proc_access, bias);
             let blocks = self
                 .memory
                 .entry(pid)
@@ -573,7 +592,7 @@ impl Interpreted {
             return Sampled::None;
         };
 
-        let stop = LiveStop::memory(pid.get(), runtime.bias);
+        let stop = LiveStop::with_access(self.access_table.access(pid.get()), runtime.bias);
         match &runtime.kind {
             Kind::Python { model, .. } => match self.early_python.get(&pid) {
                 Some((bias, early)) if *bias == runtime.bias => {
@@ -627,7 +646,8 @@ impl Interpreted {
             pid.get(),
         )
         .map(Layout::Python);
-        let stop = LiveStop::for_threads(pid.get(), runtime.bias);
+        let access = self.access_table.access(pid.get());
+        let stop = LiveStop::for_access_threads(access.clone(), runtime.bias);
         let hosts = match ThreadIds::new(&stop) {
             Ok(hosts) => hosts,
             Err(problem) => {
@@ -642,7 +662,8 @@ impl Interpreted {
         };
 
         let mut walked = model.interpreted_runtime()?.walked_threads(&stop)?;
-        let threads = mapped_threads(&mut walked, &hosts);
+        let threads =
+            mapped_threads_with(&mut walked, &hosts, |host| access.mapped_thread_id(host));
 
         Some(Walked {
             pid: pid.get(),
@@ -1050,9 +1071,18 @@ impl MappingGaps<'_> {
     }
 }
 
+#[cfg(test)]
 fn mapped_threads(
     walked: &mut runtime_model::Partial<Vec<runtime_model::WalkedThread>>,
     hosts: &ThreadIds,
+) -> Vec<(u32, u64, u64)> {
+    mapped_threads_with(walked, hosts, crate::backend::mapped_kernel_thread_id)
+}
+
+fn mapped_threads_with(
+    walked: &mut runtime_model::Partial<Vec<runtime_model::WalkedThread>>,
+    hosts: &ThreadIds,
+    map_tid: impl Fn(crate::ThreadId) -> Result<u32, String>,
 ) -> Vec<(u32, u64, u64)> {
     let mut gaps = MappingGaps {
         gaps: &mut walked.gaps,
@@ -1068,7 +1098,7 @@ fn mapped_threads(
                 continue;
             }
         };
-        let host = match crate::backend::mapped_kernel_thread_id(host) {
+        let host = match map_tid(host) {
             Ok(host) => host,
             Err(why) => {
                 gaps.push(|| why.into());
@@ -1120,376 +1150,5 @@ pub(super) fn unknown_cuts(native: &[(u32, bool)]) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn walked_frames_go_before_their_native_frames_in_order() {
-        let at = VirtualAddress::new;
-        let natives = [
-            (at(0x10), Some(0x100)),
-            (at(0x20), None),
-            (at(0x20), None),
-            (at(0x30), Some(0x400)),
-        ];
-        assert_eq!(
-            positions(
-                &natives,
-                &[(0x200, at(0x20)), (0x300, at(0x20)), (0x500, at(0x40))]
-            ),
-            [1, 2, 4]
-        );
-        assert_eq!(positions(&natives, &[(0x999, at(0x30))]), [4]);
-        assert_eq!(positions(&natives, &[(0x400, at(0x30))]), [3]);
-    }
-
-    #[test]
-    fn only_a_stack_in_the_loop_can_lack_interpreted_frames() {
-        assert!(unknown_cuts(&[(1, false), (2, true), (3, false)]));
-        assert!(!unknown_cuts(&[(1, false), (3, false)]));
-        assert!(!unknown_cuts(&[]));
-    }
-
-    #[test]
-    fn segments_go_before_their_activations_in_order() {
-        let native = [(1, false), (2, true), (3, false), (4, true), (5, false)];
-        let segments = [vec![10, 11], vec![20]];
-        assert_eq!(
-            splice(&native, &segments),
-            Some(vec![1, 10, 11, 2, 3, 20, 4, 5])
-        );
-        assert_eq!(splice(&native, &segments[..1]), None);
-        assert_eq!(splice(&[(1, false)], &[]), Some(vec![1]));
-        assert_eq!(splice(&[(1, true)], &[vec![]]), Some(vec![1]));
-    }
-
-    #[test]
-    fn isolates_are_numbered_by_first_sight_while_a_thread_holds_them() {
-        let mut numbers = IsolateNumbers::default();
-        let (main, worker, helper) = (Tid::new(10), Tid::new(11), Tid::new(12));
-        assert_eq!(numbers.number(main, 0xa000), Some(1));
-        assert_eq!(numbers.number(main, 0xa000), Some(1));
-        assert_eq!(numbers.number(worker, 0xb000), Some(2));
-        assert_eq!(numbers.number(helper, 0xa000), Some(1));
-        assert_eq!(numbers.number(helper, 0), None);
-        assert_eq!(numbers.number(main, 0xa000), Some(1));
-
-        assert_eq!(numbers.number(worker, 0), None);
-        assert_eq!(numbers.number(worker, 0xb000), Some(2));
-
-        numbers.exited(worker);
-        assert_eq!(numbers.number(helper, 0xb000), Some(3));
-
-        assert_eq!(numbers.number(helper, 0), None);
-        let late = Tid::new(14);
-        assert_eq!(numbers.number(late, 0xb000), Some(4));
-        assert_eq!(numbers.number(helper, 0xb000), Some(4));
-
-        numbers.exited(main);
-        assert_eq!(numbers.number(Tid::new(13), 0xa000), Some(5));
-    }
-
-    fn walked(pc: u64, shared: u64, at_instruction: bool) -> sampler::RawV8Frame {
-        sampler::RawV8Frame {
-            fp: pc << 4,
-            pc,
-            function: shared + 1,
-            shared,
-            script: 0x50,
-            script_id: 3,
-            bytecode: 0,
-            bytecode_offset: 0,
-            literal_id: 1,
-            at_instruction: u32::from(at_instruction),
-        }
-    }
-
-    fn names(sampled: &Sampled) -> Vec<String> {
-        let Sampled::Placed { frames, .. } = sampled else {
-            return vec![format!("{sampled:?}")];
-        };
-        frames
-            .iter()
-            .flat_map(|frame| frame.functions.iter())
-            .map(|function| function.function.to_string())
-            .collect()
-    }
-
-    fn named(frame: &SampledCodeFrame) -> Vec<crate::RecordedFrame> {
-        let how = match (frame.generated, frame.after_call) {
-            (true, _) => "compiled",
-            (false, false) => "innermost",
-            (false, true) => "called",
-        };
-        vec![crate::RecordedFrame {
-            function: format!("{:#x} {how}", frame.shared).into(),
-            language: crate::SourceLanguage::JavaScript,
-            place: None,
-            generated: None,
-            first_line: None,
-            declared_in: None,
-            problem: None,
-        }]
-    }
-
-    #[test]
-    fn a_frame_in_code_its_drain_has_not_mapped_is_kept_once_its_mapping_is() {
-        let frames = [
-            walked(0x1000, 0xa0, true),
-            walked(0x2001, 0xb0, false),
-            walked(0x3001, 0xc0, false),
-        ];
-        let stack = sampler::V8Stack {
-            end: V8End::Complete,
-            isolate: V8Isolate::NotRead,
-            frames: &frames,
-        };
-        let drained_owner = |address| match address {
-            0x1000 => Some(Owner::Unknown),
-            0x2000 => Some(Owner::Builtins),
-            _ => None,
-        };
-        let drain =
-            || drain_v8(&stack, &drained_owner, &mut |frame| Some(named(frame))).expect("a layout");
-
-        let mapped = drain().settle(&|address| match address {
-            0x1000 => Some(Owner::Generated),
-            other => drained_owner(other),
-        });
-        assert_eq!(names(&mapped), ["0xa0 compiled", "0xb0 called"]);
-
-        let unmapped = drain().settle(&drained_owner);
-        assert_eq!(names(&unmapped), ["0xb0 innermost"]);
-
-        let known = drain_v8(
-            &stack,
-            &|address| match address {
-                0x1000 => Some(Owner::Builtins),
-                other => drained_owner(other),
-            },
-            &mut |frame| Some(named(frame)),
-        )
-        .expect("a layout")
-        .settle(&|_| None);
-        assert_eq!(names(&known), ["0xa0 innermost", "0xb0 called"]);
-    }
-
-    #[test]
-    fn missing_javascript_frames_cut_a_stack_that_runs_v8() {
-        use crate::capture::records::Truncation;
-        let placed = |ended, unreadable| Sampled::Placed {
-            frames: Vec::new(),
-            ended,
-            unreadable,
-        };
-        for (sampled, runs, cut) in [
-            (Sampled::Unknown, true, Some(Truncation::InterpretedUnknown)),
-            (Sampled::Unknown, false, None),
-            (
-                placed(false, true),
-                true,
-                Some(Truncation::InterpretedEnded),
-            ),
-            (placed(false, true), false, None),
-            (
-                placed(true, false),
-                false,
-                Some(Truncation::InterpretedEnded),
-            ),
-            (placed(false, false), true, None),
-            (Sampled::None, true, None),
-        ] {
-            assert_eq!(v8_cut(&sampled, runs), cut, "{sampled:?}, runs V8: {runs}");
-        }
-    }
-
-    #[test]
-    fn each_run_of_samples_in_one_isolate_is_one_span() {
-        let mut interpreted = Interpreted::new(Vec::new());
-        let mut builder = CaptureBuilder::new();
-        let (pid, tid) = (Pid::new(10), Tid::new(10));
-        let thread = builder.thread(pid, tid, 0);
-        for (time, isolate) in [
-            (10, V8Isolate::Read(0xa000)),
-            (20, V8Isolate::Read(0xa000)),
-            (30, V8Isolate::Unreadable),
-            (40, V8Isolate::Read(0xa000)),
-            (50, V8Isolate::Read(0)),
-            (60, V8Isolate::Read(0xb000)),
-            (70, V8Isolate::NotRead),
-        ] {
-            interpreted.isolate(&mut builder, (pid, tid, thread), (time, 10), isolate);
-        }
-        interpreted.close(&mut builder);
-        let capture = builder.finish();
-        let mut spans: Vec<(i64, i64, String)> = capture
-            .zones
-            .iter()
-            .map(|zone| (zone.start, zone.end, capture.string(zone.value).to_owned()))
-            .collect();
-        spans.sort();
-        assert_eq!(
-            spans,
-            [
-                (0, 20, "1".to_owned()),
-                (30, 40, "1".to_owned()),
-                (50, 60, "2".to_owned()),
-            ]
-        );
-    }
-
-    #[test]
-    fn each_run_of_one_gil_label_is_one_span() {
-        let mut interpreted = Interpreted::new(Vec::new());
-        let mut builder = CaptureBuilder::new();
-        let thread = builder.thread(Pid::new(1), crate::model::Tid::new(1), 0);
-
-        for (time, gil) in [
-            (10, Gil::Held),
-            (20, Gil::Held),
-            (30, Gil::Waiting),
-            (40, Gil::Released),
-            (50, Gil::Held),
-            (90, Gil::Held),
-        ] {
-            interpreted.label(&mut builder, thread, (time, 10), gil);
-        }
-
-        interpreted.close(&mut builder);
-        let capture = builder.finish();
-        let mut spans: Vec<(i64, i64, String)> = capture
-            .zones
-            .iter()
-            .map(|zone| (zone.start, zone.end, capture.string(zone.value).to_owned()))
-            .collect();
-        spans.sort();
-        assert_eq!(
-            spans,
-            [
-                (0, 20, "held".to_owned()),
-                (20, 30, "waiting".to_owned()),
-                (40, 50, "held".to_owned()),
-                (80, 90, "held".to_owned()),
-            ]
-        );
-    }
-
-    #[test]
-    fn proven_namespace_ids_preserve_good_states_and_report_missing_ones() {
-        let host = crate::ThreadId::new(5000);
-        let collision = crate::ThreadId::new(7);
-        let hosts = ThreadIds::read(vec![host, collision], |_| {
-            vec![
-                (host, runtime_model::TargetThreadId::new(7).unwrap()),
-                (collision, runtime_model::TargetThreadId::new(8).unwrap()),
-            ]
-        })
-        .unwrap();
-        let mut walked = runtime_model::Partial {
-            value: [(7, 0x1000), (8, 0x2000), (9, 0x3000)]
-                .map(|(native, state)| runtime_model::WalkedThread {
-                    native,
-                    state: VirtualAddress::new(state),
-                })
-                .to_vec(),
-            gaps: vec!["existing runtime gap".into()],
-        };
-        assert_eq!(
-            mapped_threads(&mut walked, &hosts),
-            [(7, 0x2000, 8), (5000, 0x1000, 7)]
-        );
-        assert_eq!(walked.gaps.len(), 2);
-        assert_eq!(&*walked.gaps[0], "existing runtime gap");
-        assert!(walked.gaps[1].contains('9') && walked.gaps[1].contains("no proven"));
-    }
-
-    #[test]
-    fn ambiguous_namespace_ids_and_host_ids_outside_the_kernel_range_are_visible() {
-        for ambiguous in [false, true] {
-            let first = crate::ThreadId::new(if ambiguous {
-                5000
-            } else {
-                u64::from(u32::MAX) + 1
-            });
-            let second = crate::ThreadId::new(5001);
-            let hosts = ThreadIds::read(vec![first, second], |_| {
-                let mut pairs = vec![(first, runtime_model::TargetThreadId::new(7).unwrap())];
-                if ambiguous {
-                    pairs.push((second, runtime_model::TargetThreadId::new(7).unwrap()));
-                }
-                pairs
-            })
-            .unwrap();
-            let mut walked = runtime_model::Partial {
-                value: vec![runtime_model::WalkedThread {
-                    native: 7,
-                    state: VirtualAddress::new(0x1000),
-                }],
-                gaps: Vec::new(),
-            };
-            assert!(mapped_threads(&mut walked, &hosts).is_empty());
-            assert_eq!(walked.gaps.len(), 1);
-            assert!(walked.gaps[0].contains(if ambiguous { "ambiguous" } else { "TID range" }));
-        }
-    }
-
-    #[test]
-    fn mapping_diagnostics_are_bounded_without_losing_later_proven_states() {
-        let host = crate::ThreadId::new(5000);
-        let hosts = ThreadIds::read(vec![host], |_| {
-            vec![(host, runtime_model::TargetThreadId::new(7).unwrap())]
-        })
-        .unwrap();
-        let mut walked = runtime_model::Partial {
-            value: (10..10010)
-                .map(|native| runtime_model::WalkedThread {
-                    native,
-                    state: VirtualAddress::new(native * 8),
-                })
-                .collect::<Vec<_>>(),
-            gaps: vec!["existing runtime gap".into()],
-        };
-        walked.value.push(runtime_model::WalkedThread {
-            native: 7,
-            state: VirtualAddress::new(0x7777),
-        });
-        assert_eq!(mapped_threads(&mut walked, &hosts), [(5000, 0x7777, 7)]);
-        assert!(
-            walked.gaps.len() <= 10,
-            "{} mapping diagnostics",
-            walked.gaps.len()
-        );
-        assert!(walked.gaps.last().unwrap().contains("10000"));
-        assert_eq!(&*walked.gaps[0], "existing runtime gap");
-    }
-
-    #[test]
-    fn multiple_python_states_on_one_host_thread_are_not_chosen_arbitrarily() {
-        let mut walked = runtime_model::Partial {
-            value: vec![
-                runtime_model::WalkedThread {
-                    native: 7,
-                    state: VirtualAddress::new(0x1000),
-                },
-                runtime_model::WalkedThread {
-                    native: 7,
-                    state: VirtualAddress::new(0x2000),
-                },
-            ],
-            gaps: Vec::new(),
-        };
-        let hosts = ThreadIds::read(vec![crate::ThreadId::new(5000)], |_| {
-            vec![(
-                crate::ThreadId::new(5000),
-                runtime_model::TargetThreadId::new(7).unwrap(),
-            )]
-        })
-        .unwrap();
-        let mapped = mapped_threads(&mut walked, &hosts);
-        assert!(
-            mapped.is_empty(),
-            "one kernel key cannot select between interpreter states: {mapped:?}"
-        );
-        assert!(!walked.gaps.is_empty());
-    }
-}
+#[path = "interpreted_tests.rs"]
+mod tests;

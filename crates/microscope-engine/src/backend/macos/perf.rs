@@ -8,7 +8,6 @@ use std::collections::BTreeSet;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::sync::Arc;
@@ -21,13 +20,11 @@ pub use crate::target::perf_types::{
     SamplingPrecision, TopDown, is_anonymous, is_vdso,
 };
 
-use super::debug_modules;
-use super::dyld::read_dyld_snapshot;
 use super::posix;
 use super::sampler::{CLOCK_EVENT_ID, SamplerConfig, SamplerSession, SamplerShared};
 use super::sys::{self as mac_sys, ReceiveRight, RusageCounters};
-use super::task::{MacosTask, PreloadSpawn, lookup_live_task, register_live_task};
-use super::tid_map::{DarwinTidMap, register_tid_map};
+use super::task::{MacosTask, PreloadSpawn};
+use super::{ProcessAccessTable, ProcessHandle, debug_modules};
 
 pub mod sys {
     use std::os::fd::BorrowedFd;
@@ -382,6 +379,24 @@ impl Events {
         follow_children: bool,
         start_immediately: bool,
     ) -> Result<Self, OpenError> {
+        Self::from_tasks_with_table(
+            tasks,
+            handoff_port,
+            options,
+            follow_children,
+            start_immediately,
+            ProcessAccessTable::new_session(),
+        )
+    }
+
+    fn from_tasks_with_table(
+        tasks: Vec<Arc<MacosTask>>,
+        handoff_port: Option<Arc<ReceiveRight>>,
+        options: &EventOptions,
+        follow_children: bool,
+        start_immediately: bool,
+        access_table: ProcessAccessTable,
+    ) -> Result<Self, OpenError> {
         if matches!(options.source, Source::Breakpoint { .. })
             && let Some(reason) =
                 crate::target::capability::PlatformCapabilities::for_os(crate::TargetOs::Macos)
@@ -390,11 +405,10 @@ impl Events {
         {
             return Err(OpenError::Unsupported(reason));
         }
-        let tid_map = Arc::new(DarwinTidMap::new());
         for task in &tasks {
-            register_tid_map(task.pid(), &tid_map);
+            access_table.register_task(task);
         }
-        let shared = SamplerShared::new(tid_map).map_err(OpenError::NoProcess)?;
+        let shared = SamplerShared::new(access_table).map_err(OpenError::NoProcess)?;
         shared.set_running(start_immediately);
         let config = sampler_config(options, follow_children);
         let session =
@@ -450,6 +464,11 @@ impl Events {
     #[must_use]
     pub(super) fn shared(&self) -> Arc<SamplerShared> {
         Arc::clone(&self.shared)
+    }
+
+    #[must_use]
+    pub fn access_table(&self) -> crate::process_atlas::ProcessAccessTable {
+        crate::process_atlas::ProcessAccessTable::from_backend(self.shared.access_table())
     }
 
     #[must_use]
@@ -722,18 +741,26 @@ pub fn launch(
 
     let pid = task.pid();
     let task = Arc::new(task);
-    register_live_task(&task);
+    let access_table = ProcessAccessTable::new_session();
+    access_table.register_task(&task);
 
     let mut initial_tasks = vec![Arc::clone(&task)];
     for (handoff, tp, rp) in other_handoffs {
         let child_task = Arc::new(MacosTask::from_handoff(handoff.pid, tp, rp, None));
-        register_live_task(&child_task);
+        access_table.register_task(&child_task);
         let _ = child_task.release_preload();
         initial_tasks.push(child_task);
     }
 
-    let events = Events::from_tasks(initial_tasks, Some(handoff_port), options, true, false)
-        .map_err(LaunchError::Events)?;
+    let events = Events::from_tasks_with_table(
+        initial_tasks,
+        Some(handoff_port),
+        options,
+        true,
+        false,
+        access_table,
+    )
+    .map_err(LaunchError::Events)?;
 
     if let Err(why) = held(pid, &events) {
         if let Ok(raw) = i32::try_from(pid) {
@@ -850,10 +877,7 @@ pub fn descendants_except(root: u32, skip: &BTreeSet<u32>) -> Vec<u32> {
 
 #[must_use]
 pub fn program_bias(pid: u32) -> Option<crate::LoadBias> {
-    let task = lookup_live_task(pid)?;
-    let path = mac_sys::process_path(pid)?;
-    let base = debug_modules::static_text_vmaddr(&path)?;
-    debug_modules::main_executable_load_bias(&task, &path, base).ok()
+    ProcessHandle::from_pid(pid).program_bias()
 }
 
 #[must_use]
@@ -874,111 +898,27 @@ pub const fn is_hardware_fallback_error(_error: &io::Error) -> bool {
 }
 
 pub fn read_memory(pid: u32, address: u64, buffer: &mut [u8]) -> io::Result<usize> {
-    if pid == std::process::id() {
-        return mac_sys::mach_vm_read(&mac_sys::self_task_send_right(), address, buffer)
-            .map_err(|_| io::Error::from_raw_os_error(14));
-    }
-    if let Some(task) = lookup_live_task(pid) {
-        return task.read_memory(address, buffer);
-    }
-    if mac_sys::process_exited(pid) {
-        return Err(io::Error::from_raw_os_error(mac_sys::ESRCH));
-    }
-    let task = MacosTask::attach_pid(pid).map_err(|e| io::Error::other(e.to_string()))?;
-    task.read_memory(address, buffer)
+    ProcessHandle::from_pid(pid).read_memory(address, buffer)
 }
 
 pub fn read_memory_each(pid: u32, reads: &mut [(crate::VirtualAddress, &mut [u8])]) -> Vec<bool> {
-    if pid == std::process::id() {
-        let port = mac_sys::self_task_send_right();
-        return reads
-            .iter_mut()
-            .map(|(addr, buf)| mac_sys::mach_vm_read(&port, addr.get(), buf).is_ok())
-            .collect();
-    }
-    let task = lookup_live_task(pid).or_else(|| MacosTask::attach_pid(pid).ok().map(Arc::new));
-    let Some(task) = task else {
-        return vec![false; reads.len()];
-    };
-    reads
-        .iter_mut()
-        .map(|(addr, buf)| task.read_memory_exact(addr.get(), buf).is_ok())
-        .collect()
+    ProcessHandle::from_pid(pid).read_memory_each(reads)
 }
 
 pub fn write_memory(pid: u32, address: u64, bytes: &[u8]) -> io::Result<()> {
-    if pid == std::process::id() {
-        return mac_sys::mach_vm_write(&mac_sys::self_task_send_right(), address, bytes)
-            .map_err(|_| io::Error::from_raw_os_error(14));
-    }
-    if let Some(task) = lookup_live_task(pid) {
-        return task.write_memory(address, bytes);
-    }
-    if mac_sys::process_exited(pid) {
-        return Err(io::Error::from_raw_os_error(mac_sys::ESRCH));
-    }
-    let task = MacosTask::attach_pid(pid).map_err(|e| io::Error::other(e.to_string()))?;
-    task.write_memory(address, bytes)
+    ProcessHandle::from_pid(pid).write_memory(address, bytes)
 }
 
 pub fn mappings(pid: u32) -> io::Result<Vec<Mapped>> {
-    let Some(task) = lookup_live_task(pid) else {
-        return Ok(Vec::new());
-    };
-    let snap = read_dyld_snapshot(&task, false).map_err(|e| io::Error::other(e.to_string()))?;
-    let mut out = Vec::with_capacity(snap.images.len());
-    let mut dyld_ranges = Vec::with_capacity(snap.images.len());
-    for img in snap.images {
-        let inode = std::fs::metadata(&img.path).map_or(0, |m| m.ino());
-        let len = super::sampler::macho_image_span(&img.path).unwrap_or(0x1000);
-        let end = img.load_address.saturating_add(len);
-        dyld_ranges.push((img.load_address, end));
-        out.push(Mapped {
-            start: img.load_address,
-            end,
-            file_offset: 0,
-            inode,
-            executable: true,
-            writable: false,
-            path: img.path.as_os_str().as_bytes().to_vec(),
-        });
-    }
-    if let Ok(regions) = task.vm_regions() {
-        for r in regions {
-            if r.size == 0 || (r.protection & super::types::VM_PROT_EXECUTE) == 0 {
-                continue;
-            }
-            let r_end = r.address.saturating_add(r.size);
-            if dyld_ranges.iter().any(|&(s, e)| r.address < e && s < r_end) {
-                continue;
-            }
-            out.push(Mapped {
-                start: r.address,
-                end: r_end,
-                file_offset: 0,
-                inode: 0,
-                executable: true,
-                writable: (r.protection & super::types::VM_PROT_WRITE) != 0,
-                path: b"//anon".to_vec(),
-            });
-        }
-    }
-    Ok(out)
+    ProcessHandle::from_pid(pid).mappings()
 }
 
 pub fn mapping_at(pid: u32, address: u64) -> io::Result<Option<Mapped>> {
-    let all = mappings(pid)?;
-    Ok(all
-        .into_iter()
-        .find(|m| m.start <= address && address < m.end))
+    ProcessHandle::from_pid(pid).mapping_at(address)
 }
 
 pub fn mappings_at(pid: u32, addresses: &[u64]) -> io::Result<Vec<Mapped>> {
-    let all = mappings(pid)?;
-    Ok(all
-        .into_iter()
-        .filter(|m| addresses.iter().any(|&a| m.start <= a && a < m.end))
-        .collect())
+    ProcessHandle::from_pid(pid).mappings_at(addresses)
 }
 
 #[must_use]
@@ -1006,23 +946,7 @@ pub fn copy_of<K: Copy>(
     range: &std::ops::Range<u64>,
     sources: &[crate::unwind::code_copies::Source<'_, K>],
 ) -> Option<crate::unwind::code_copies::Proven<K, ()>> {
-    use crate::unwind::code_copies::{PROBE, compare_bytes, prove};
-    const CHUNK: usize = 64 * 1024;
-
-    let access = crate::process_atlas::ProcessAccess::from_pid(pid);
-    let mut read = |address, len| {
-        let mut bytes = vec![0; len];
-        let n = access.read_memory(address, &mut bytes).ok()?;
-        bytes.truncate(n);
-        Some(bytes)
-    };
-    let mut probe = |address| {
-        let mut bytes = [0; PROBE];
-        (access.read_memory(address, &mut bytes).ok()? == PROBE).then_some(bytes)
-    };
-    let mut compare =
-        |source, copy, limit| (compare_bytes(&mut read, source, copy, limit, CHUNK), ());
-    prove(range, sources, &mut probe, &mut compare)
+    crate::process_atlas::ProcessAccess::from_pid(pid).copy_of_memory(range, sources)
 }
 
 pub fn code_keepers(
@@ -1046,7 +970,7 @@ pub fn stored_code(
     loaded: crate::LoadedModule,
     mapped: std::ops::Range<u64>,
 ) -> Vec<(crate::ImageAddress, crate::ImageAddress)> {
-    stored_code_of(&code_keepers(info), pid, loaded, mapped)
+    crate::process_atlas::ProcessAccess::from_pid(pid).stored_code(info, loaded, mapped)
 }
 
 pub fn stored_code_of(
@@ -1055,22 +979,7 @@ pub fn stored_code_of(
     loaded: crate::LoadedModule,
     mapped: std::ops::Range<u64>,
 ) -> Vec<(crate::ImageAddress, crate::ImageAddress)> {
-    if keepers.is_empty() {
-        return Vec::new();
-    }
-    let stop = crate::process_atlas::LiveProcessMemory::memory(pid, loaded.load_bias);
-    keepers
-        .iter()
-        .filter_map(|model| model.jit_code())
-        .flat_map(|jit| jit.process_code(&stop))
-        .filter(|range| mapped.start <= range.start.get() && range.end.get() <= mapped.end)
-        .map(|range| {
-            (
-                loaded.load_bias.wrapping_unload(range.start),
-                loaded.load_bias.wrapping_unload(range.end),
-            )
-        })
-        .collect()
+    crate::process_atlas::ProcessAccess::from_pid(pid).stored_code_of(keepers, loaded, mapped)
 }
 
 #[must_use]

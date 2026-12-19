@@ -21,14 +21,12 @@ pub mod breakpoints {
 
     use crate::syscalls::{Loss, ProcessEnd, TraceEvent};
 
+    use super::super::ProcessAccessTable;
     use super::super::exceptions::{
         MachExceptionSession, install_syscall_ports, restore_exception_ports,
     };
     use super::super::sys::{self, ReceiveRight};
-    use super::super::task::{
-        MacosTask, classify_pid_refusal, lookup_live_task, register_live_task,
-    };
-    use super::super::tid_map::{DarwinTidMap, lookup_tid_map, register_tid_map};
+    use super::super::task::{MacosTask, classify_pid_refusal};
     use super::handler::{
         BreakerConfig, SyscallBreakerHandler, TracedProcess, scan_and_patch_stubs,
     };
@@ -51,16 +49,17 @@ pub mod breakpoints {
         pid: u32,
         held: bool,
         options: &TraceOptions,
+        access_table: &ProcessAccessTable,
         events: mpsc::Sender<TraceEvent>,
     ) -> Result<(ActiveTarget, u64), BreakpointError> {
-        let task = if let Some(live) = lookup_live_task(pid) {
+        let task = if let Some(live) = access_table.lookup_task(pid) {
             live
         } else {
             let attached = Arc::new(
                 MacosTask::attach_pid(pid)
                     .map_err(|_| BreakpointError::Attach(classify_pid_refusal(pid)))?,
             );
-            register_live_task(&attached);
+            access_table.register_task(&attached);
             attached
         };
 
@@ -117,11 +116,7 @@ pub mod breakpoints {
         let raw_tp = task
             .with_port(super::super::sys::SendRight::as_raw)
             .map_err(|e| BreakpointError::Setup(e.to_string()))?;
-        let tid_map = lookup_tid_map(pid).unwrap_or_else(|| {
-            let map = Arc::new(DarwinTidMap::new());
-            register_tid_map(pid, &map);
-            map
-        });
+        let tid_map = access_table.tid_map();
         let traced = TracedProcess {
             task: Arc::clone(&task),
             saved_ports: Some(saved_ports),
@@ -146,7 +141,8 @@ pub mod breakpoints {
             stacks: options.stacks.clone(),
             kept_per_second: options.kept_per_second,
         };
-        let handler = SyscallBreakerHandler::new(pid, exc_send, traced, config, events);
+        let handler =
+            SyscallBreakerHandler::new(pid, exc_send, traced, access_table.clone(), config, events);
         let session = MachExceptionSession::spawn_non_reaping(task, exc_port, None, handler)
             .map_err(|e| BreakpointError::Setup(e.to_string()))?;
 
@@ -209,8 +205,21 @@ pub mod breakpoints {
         stop: &AtomicBool,
         sink: &mut impl Sink,
     ) -> Result<Finished, BreakpointError> {
+        let table = ProcessAccessTable::new_session();
+        trace_held_with(pid, options, &table, stop, sink)
+    }
+
+    /// Traces syscalls on a freshly launched process sharing `access_table`
+    /// with the active profiler session.
+    pub fn trace_held_with(
+        pid: u32,
+        options: &TraceOptions,
+        access_table: &ProcessAccessTable,
+        stop: &AtomicBool,
+        sink: &mut impl Sink,
+    ) -> Result<Finished, BreakpointError> {
         let (tx, rx) = mpsc::channel();
-        let (active, unmatched) = start_one(pid, true, options, tx)?;
+        let (active, unmatched) = start_one(pid, true, options, access_table, tx)?;
         if unmatched > 0 {
             sink.event(TraceEvent::Lost {
                 time: sys::monotonic_ns(),
@@ -230,8 +239,20 @@ pub mod breakpoints {
         stop: &AtomicBool,
         sink: &mut impl Sink,
     ) -> Result<Finished, BreakpointError> {
+        let table = ProcessAccessTable::new_session();
+        trace_running_with(pid, options, &table, stop, sink)
+    }
+
+    /// Attaches to an already-running macOS process sharing `access_table`.
+    pub fn trace_running_with(
+        pid: u32,
+        options: &TraceOptions,
+        access_table: &ProcessAccessTable,
+        stop: &AtomicBool,
+        sink: &mut impl Sink,
+    ) -> Result<Finished, BreakpointError> {
         let (tx, rx) = mpsc::channel();
-        let (active, unmatched) = start_one(pid, false, options, tx)?;
+        let (active, unmatched) = start_one(pid, false, options, access_table, tx)?;
         if unmatched > 0 {
             sink.event(TraceEvent::Lost {
                 time: sys::monotonic_ns(),
@@ -251,6 +272,18 @@ pub mod breakpoints {
         stop: &AtomicBool,
         sink: &mut impl Sink,
     ) -> Result<Finished, BreakpointError> {
+        let table = ProcessAccessTable::new_session();
+        trace_running_many_with(pids, options, &table, stop, sink)
+    }
+
+    /// Attaches to multiple already-running macOS processes sharing `access_table`.
+    pub fn trace_running_many_with(
+        pids: &[u32],
+        options: &TraceOptions,
+        access_table: &ProcessAccessTable,
+        stop: &AtomicBool,
+        sink: &mut impl Sink,
+    ) -> Result<Finished, BreakpointError> {
         if pids.is_empty() {
             return Err(BreakpointError::Attach(
                 "no process IDs provided for syscall tracing".to_owned(),
@@ -260,7 +293,7 @@ pub mod breakpoints {
         let mut active = Vec::with_capacity(pids.len());
         let mut total_unmatched = 0_u64;
         for &pid in pids {
-            match start_one(pid, false, options, tx.clone()) {
+            match start_one(pid, false, options, access_table, tx.clone()) {
                 Ok((target, unmatched)) => {
                     total_unmatched = total_unmatched.saturating_add(unmatched);
                     active.push(target);

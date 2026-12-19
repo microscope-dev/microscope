@@ -34,12 +34,13 @@ mod wait_hub;
 pub(crate) use super::reaped;
 pub(crate) use host::process_exe_link;
 pub use host::{
-    WakeSignal, current_thread_id, debugger_entitlement_remediation, hardware_cycles_error_detail,
-    jit_fallback_jitdump_paths, jit_identify, jit_read_jitdump, jit_read_map_with_identity,
-    live_process_threads, load_system_cached_module, loopback_listeners, monotonic_ns,
-    open_in_sysroot, open_regular_path, open_sysroot, os_product_version, own_vdso,
-    pid_namespace_id, poll_socket_and_wake, process_began_by, process_cmdline, process_cpu,
-    process_environ, process_executable_path, process_path, set_tcp_quickack, thread_cpu,
+    ProcessAccessTable, ProcessHandle, WakeSignal, current_thread_id,
+    debugger_entitlement_remediation, hardware_cycles_error_detail, jit_fallback_jitdump_paths,
+    jit_identify, jit_read_jitdump, jit_read_map_with_identity, live_process_threads,
+    load_system_cached_module, loopback_listeners, monotonic_ns, open_in_sysroot,
+    open_regular_path, open_sysroot, os_product_version, own_vdso, pid_namespace_id,
+    poll_socket_and_wake, process_began_by, process_cmdline, process_cpu, process_environ,
+    process_executable_path, process_path, set_tcp_quickack, thread_cpu,
 };
 #[cfg(test)]
 pub use host::{bind_unlistening_tcp_socket, has_thread_named};

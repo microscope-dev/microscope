@@ -28,8 +28,24 @@ pub mod breakpoints {
     }
 
     pub fn trace_held(
+        pid: u32,
+        options: &TraceOptions,
+        stop: &AtomicBool,
+        sink: &mut impl Sink,
+    ) -> Result<Finished, BreakpointError> {
+        trace_held_with(
+            pid,
+            options,
+            &crate::backend::ProcessAccessTable::default(),
+            stop,
+            sink,
+        )
+    }
+
+    pub fn trace_held_with(
         _pid: u32,
         _options: &TraceOptions,
+        _access_table: &crate::backend::ProcessAccessTable,
         _stop: &AtomicBool,
         _sink: &mut impl Sink,
     ) -> Result<Finished, BreakpointError> {
@@ -39,8 +55,24 @@ pub mod breakpoints {
     }
 
     pub fn trace_running(
+        pid: u32,
+        options: &TraceOptions,
+        stop: &AtomicBool,
+        sink: &mut impl Sink,
+    ) -> Result<Finished, BreakpointError> {
+        trace_running_with(
+            pid,
+            options,
+            &crate::backend::ProcessAccessTable::default(),
+            stop,
+            sink,
+        )
+    }
+
+    pub fn trace_running_with(
         _pid: u32,
         _options: &TraceOptions,
+        _access_table: &crate::backend::ProcessAccessTable,
         _stop: &AtomicBool,
         _sink: &mut impl Sink,
     ) -> Result<Finished, BreakpointError> {
@@ -50,8 +82,24 @@ pub mod breakpoints {
     }
 
     pub fn trace_running_many(
+        pids: &[u32],
+        options: &TraceOptions,
+        stop: &AtomicBool,
+        sink: &mut impl Sink,
+    ) -> Result<Finished, BreakpointError> {
+        trace_running_many_with(
+            pids,
+            options,
+            &crate::backend::ProcessAccessTable::default(),
+            stop,
+            sink,
+        )
+    }
+
+    pub fn trace_running_many_with(
         _pids: &[u32],
         _options: &TraceOptions,
+        _access_table: &crate::backend::ProcessAccessTable,
         _stop: &AtomicBool,
         _sink: &mut impl Sink,
     ) -> Result<Finished, BreakpointError> {

@@ -2,20 +2,329 @@
 //! sysroot confinement, self-pipe `WakeSignal`) matching the symmetric `backend`
 //! host contract.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io;
 use std::net::SocketAddr;
 use std::os::fd::{BorrowedFd, OwnedFd};
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::ProcessId;
-use crate::target::perf_types::{MapError, ProcessIdentity};
+use crate::model::Tid;
+use crate::target::perf_types::{MapError, Mapped, ProcessIdentity};
+use crate::{LoadBias, ProcessId, ThreadId, VirtualAddress};
 
-use super::{WakeSignal, debug_modules, dyld, perf, process_path, process_start_time, sys, task};
+use super::{
+    WakeSignal, debug_modules, dyld, perf, process_path, process_start_time, sys, task, threads,
+    tid_map,
+};
+
+#[derive(Debug)]
+struct ProcessTableInner {
+    tasks: RwLock<BTreeMap<u32, Arc<task::MacosTask>>>,
+    tid_map: Arc<tid_map::DarwinTidMap>,
+}
+
+/// Session-scoped table of live [`task::MacosTask`] handles and
+/// [`tid_map::DarwinTidMap`] identities on macOS.
+///
+/// Replaces process-global mutable task/TID statics so concurrent profiler and
+/// syscall-tracing sessions remain isolated and Mach send rights drop
+/// deterministically when a session finishes.
+#[derive(Clone, Debug, Default)]
+pub struct ProcessAccessTable {
+    inner: Option<Arc<ProcessTableInner>>,
+}
+
+impl ProcessAccessTable {
+    #[must_use]
+    pub fn new_session() -> Self {
+        Self {
+            inner: Some(Arc::new(ProcessTableInner {
+                tasks: RwLock::new(BTreeMap::new()),
+                tid_map: Arc::new(tid_map::DarwinTidMap::new()),
+            })),
+        }
+    }
+
+    #[must_use]
+    pub fn handle(&self, pid: u32) -> ProcessHandle {
+        let cached = OnceLock::new();
+        if let Some(live) = self.lookup_task(pid) {
+            let _ = cached.set(live);
+        }
+        ProcessHandle {
+            pid,
+            table: self.clone(),
+            cached: Arc::new(cached),
+        }
+    }
+
+    pub(crate) fn register_task(&self, task: &Arc<task::MacosTask>) {
+        if let Some(inner) = &self.inner
+            && let Ok(mut guard) = inner.tasks.write()
+        {
+            guard.insert(task.pid(), Arc::clone(task));
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn lookup_task(&self, pid: u32) -> Option<Arc<task::MacosTask>> {
+        self.inner
+            .as_ref()?
+            .tasks
+            .read()
+            .ok()
+            .and_then(|guard| guard.get(&pid).cloned())
+    }
+
+    #[must_use]
+    pub(crate) fn tid_map(&self) -> Arc<tid_map::DarwinTidMap> {
+        self.inner.as_ref().map_or_else(
+            || Arc::new(tid_map::DarwinTidMap::new()),
+            |i| Arc::clone(&i.tid_map),
+        )
+    }
+}
+
+/// Concrete macOS live-process handle owning a session-scoped or lazily
+/// attached [`task::MacosTask`].
+#[derive(Clone, Debug)]
+pub struct ProcessHandle {
+    pid: u32,
+    table: ProcessAccessTable,
+    cached: Arc<OnceLock<Arc<task::MacosTask>>>,
+}
+
+impl ProcessHandle {
+    #[must_use]
+    pub fn from_pid(pid: u32) -> Self {
+        Self {
+            pid,
+            table: ProcessAccessTable::default(),
+            cached: Arc::new(OnceLock::new()),
+        }
+    }
+
+    #[must_use]
+    pub const fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    fn resolve_task(&self) -> io::Result<Arc<task::MacosTask>> {
+        if let Some(live) = self.table.lookup_task(self.pid) {
+            return Ok(live);
+        }
+        if let Some(cached) = self.cached.get() {
+            return Ok(Arc::clone(cached));
+        }
+        if self.pid == std::process::id() {
+            let own = Arc::new(task::MacosTask::from_handoff(
+                self.pid,
+                sys::self_task_send_right(),
+                None,
+                None,
+            ));
+            let _ = self.cached.set(Arc::clone(&own));
+            return Ok(own);
+        }
+        if sys::process_exited(self.pid) {
+            return Err(io::Error::from_raw_os_error(sys::ESRCH));
+        }
+        let attached = Arc::new(
+            task::MacosTask::attach_pid(self.pid).map_err(|e| io::Error::other(e.to_string()))?,
+        );
+        self.table.register_task(&attached);
+        let _ = self.cached.set(Arc::clone(&attached));
+        Ok(attached)
+    }
+
+    pub fn read_memory(&self, address: u64, buffer: &mut [u8]) -> io::Result<usize> {
+        self.resolve_task()?.read_memory(address, buffer)
+    }
+
+    #[must_use]
+    pub fn read_memory_each(&self, reads: &mut [(VirtualAddress, &mut [u8])]) -> Vec<bool> {
+        let Ok(task) = self.resolve_task() else {
+            return vec![false; reads.len()];
+        };
+        reads
+            .iter_mut()
+            .map(|(addr, buf)| task.read_memory_exact(addr.get(), buf).is_ok())
+            .collect()
+    }
+
+    pub fn write_memory(&self, address: u64, bytes: &[u8]) -> io::Result<()> {
+        self.resolve_task()?.write_memory(address, bytes)
+    }
+
+    #[must_use]
+    pub fn threads(&self) -> Vec<ThreadId> {
+        let mut tids = super::live_process_threads(self.pid);
+        if tids.is_empty()
+            && let Some(task) = self.table.lookup_task(self.pid)
+            && let Ok(listed) = threads::list_threads(&task)
+        {
+            tids = listed
+                .into_iter()
+                .map(|t| ThreadId::new(t.thread_id))
+                .collect();
+        }
+        tids.sort_unstable();
+        tids
+    }
+
+    pub fn running_thread_pointers(&self) -> std::result::Result<Vec<(u64, u64)>, String> {
+        let task = self
+            .resolve_task()
+            .map_err(|_| task::classify_pid_refusal(self.pid))?;
+        let listed = threads::list_threads(&task).map_err(|e| e.to_string())?;
+        Ok(listed
+            .into_iter()
+            .map(|t| (t.thread_id, t.tsd_base))
+            .collect())
+    }
+
+    #[must_use]
+    pub fn capture_thread_id(&self, thread: ThreadId) -> Option<u32> {
+        if let Some(inner) = &self.table.inner
+            && let Some(tid) = inner.tid_map.get(thread.get())
+        {
+            return Some(tid.get());
+        }
+        u32::try_from(thread.get()).ok().filter(|&id| id > 0)
+    }
+
+    pub fn mapped_thread_id(&self, host: ThreadId) -> std::result::Result<u32, String> {
+        self.capture_thread_id(host).ok_or_else(|| {
+            format!("debugger thread {host} is outside Darwin's 32-bit capture TID range")
+        })
+    }
+
+    pub fn mappings(&self) -> io::Result<Vec<Mapped>> {
+        let Ok(task) = self.resolve_task() else {
+            return Ok(Vec::new());
+        };
+        let snap =
+            dyld::read_dyld_snapshot(&task, false).map_err(|e| io::Error::other(e.to_string()))?;
+        let mut out = Vec::with_capacity(snap.images.len());
+        let mut dyld_ranges = Vec::with_capacity(snap.images.len());
+        for img in snap.images {
+            let inode = fs::metadata(&img.path).map_or(0, |m| m.ino());
+            let len = super::sampler::macho_image_span(&img.path).unwrap_or(0x1000);
+            let end = img.load_address.saturating_add(len);
+            dyld_ranges.push((img.load_address, end));
+            out.push(Mapped {
+                start: img.load_address,
+                end,
+                file_offset: 0,
+                inode,
+                executable: true,
+                writable: false,
+                path: img.path.as_os_str().as_bytes().to_vec(),
+            });
+        }
+        if let Ok(regions) = task.vm_regions() {
+            for r in regions {
+                if r.size == 0 || (r.protection & super::types::VM_PROT_EXECUTE) == 0 {
+                    continue;
+                }
+                let r_end = r.address.saturating_add(r.size);
+                if dyld_ranges.iter().any(|&(s, e)| r.address < e && s < r_end) {
+                    continue;
+                }
+                out.push(Mapped {
+                    start: r.address,
+                    end: r_end,
+                    file_offset: 0,
+                    inode: 0,
+                    executable: true,
+                    writable: (r.protection & super::types::VM_PROT_WRITE) != 0,
+                    path: b"//anon".to_vec(),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn mapping_at(&self, address: u64) -> io::Result<Option<Mapped>> {
+        let all = self.mappings()?;
+        Ok(all
+            .into_iter()
+            .find(|m| m.start <= address && address < m.end))
+    }
+
+    pub fn mappings_at(&self, addresses: &[u64]) -> io::Result<Vec<Mapped>> {
+        let all = self.mappings()?;
+        Ok(all
+            .into_iter()
+            .filter(|m| addresses.iter().any(|&a| m.start <= a && a < m.end))
+            .collect())
+    }
+
+    #[must_use]
+    pub fn attached_threads(&self) -> (Option<String>, Vec<(Tid, Option<String>)>) {
+        let proc_name = sys::proc_bsd_summary(self.pid)
+            .map(|s| s.name)
+            .filter(|n| !n.is_empty())
+            .or_else(|| {
+                process_path(self.pid)
+                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                    .filter(|n| !n.is_empty())
+            });
+
+        let ports = self.resolve_task().ok().and_then(|t| {
+            t.with_port(sys::task_threads)
+                .ok()
+                .and_then(std::result::Result::ok)
+        });
+
+        let tid_map = self.table.tid_map();
+        let mut threads = Vec::new();
+        if let Some(ports) = ports {
+            for (idx, port) in ports.iter().enumerate() {
+                let Ok((darwin_tid, _)) = sys::thread_identifier_info(port) else {
+                    continue;
+                };
+                let tid = tid_map.map(self.pid, darwin_tid, idx == 0);
+                let name = sys::thread_extended_name(port).filter(|n| !n.is_empty());
+                threads.push((tid, name));
+            }
+        }
+        (proc_name, threads)
+    }
+
+    #[must_use]
+    pub fn mapped_executable_paths(&self) -> Vec<PathBuf> {
+        let mut seen = BTreeSet::new();
+        if let Some(main) = process_path(self.pid).and_then(|p| fs::canonicalize(p).ok()) {
+            seen.insert(main);
+        }
+        if let Ok(live_task) = self.resolve_task()
+            && let Ok(snap) = dyld::read_dyld_snapshot(&live_task, false)
+        {
+            for img in snap.images {
+                if img.path.is_file()
+                    && let Ok(canon) = fs::canonicalize(&img.path)
+                {
+                    seen.insert(canon);
+                }
+            }
+        }
+        seen.into_iter().collect()
+    }
+
+    #[must_use]
+    pub fn program_bias(&self) -> Option<LoadBias> {
+        let task = self.resolve_task().ok()?;
+        let path = process_path(self.pid)?;
+        let base = debug_modules::static_text_vmaddr(&path)?;
+        debug_modules::main_executable_load_bias(&task, &path, base).ok()
+    }
+}
 
 #[must_use]
 pub fn load_system_cached_module(
@@ -41,24 +350,7 @@ pub(crate) fn process_exe_link(process: i32) -> io::Result<(PathBuf, PathBuf)> {
 
 #[must_use]
 pub fn mapped_executable_paths(pid: u32) -> Vec<PathBuf> {
-    let mut seen = BTreeSet::new();
-    if let Some(main) = process_path(pid).and_then(|p| fs::canonicalize(p).ok()) {
-        seen.insert(main);
-    }
-    let live_task =
-        task::lookup_live_task(pid).or_else(|| task::MacosTask::attach_pid(pid).ok().map(Arc::new));
-    if let Some(live_task) = live_task
-        && let Ok(snap) = dyld::read_dyld_snapshot(&live_task, false)
-    {
-        for img in snap.images {
-            if img.path.is_file()
-                && let Ok(canon) = fs::canonicalize(&img.path)
-            {
-                seen.insert(canon);
-            }
-        }
-    }
-    seen.into_iter().collect()
+    ProcessHandle::from_pid(pid).mapped_executable_paths()
 }
 
 pub const fn pid_namespace_id(_pid: u32) -> std::result::Result<(u64, u64), String> {

@@ -710,6 +710,7 @@ impl SyscallTrace {
         stack_bytes: u32,
         watched: bool,
         initial_go_layout: Option<crate::backend::bpf::sampler::RawGoLayout>,
+        access_table: crate::process_atlas::ProcessAccessTable,
     ) -> Result<Option<Self>, String> {
         let _span = crate::span!("record syscalls start");
         let options = &recording.syscalls;
@@ -736,12 +737,14 @@ impl SyscallTrace {
             Traced::RunningMany { follow, .. } => *follow,
             Traced::Held(_) | Traced::Running(_) => true,
         };
+        let mut initial_stacks = stacks::Stacks::default();
+        initial_stacks.set_access_table(access_table.clone());
         let trace = TraceOptions {
             calls: options.traced(),
             limits,
             verbose: level == SyscallLevel::Full,
             follow,
-            stacks: Some(SharedStacks::default()),
+            stacks: Some(Arc::new(Mutex::new(initial_stacks))),
             kept_per_second: options.kept_per_second,
         };
         let engine = BpfOptions {
@@ -838,7 +841,15 @@ impl SyscallTrace {
             .name("microscope-record-syscalls".into())
             .spawn(move || {
                 let _ending = ending;
-                run(traced, engine, shared_bpf, &trace, &stopped, &mut sink)
+                run(
+                    traced,
+                    engine,
+                    shared_bpf,
+                    &trace,
+                    &access_table,
+                    &stopped,
+                    &mut sink,
+                )
             })
             .map_err(|error| error.to_string())?;
         if seen.recv().is_ok() {
@@ -981,6 +992,7 @@ fn run(
     engine: RunEngine,
     shared_bpf: Option<SharedBpfEngine>,
     trace: &TraceOptions,
+    access_table: &crate::process_atlas::ProcessAccessTable,
     stop: &AtomicBool,
     sink: &mut Held,
 ) -> Result<(), String> {
@@ -1099,14 +1111,22 @@ fn run(
             return proc_syscalls::sample_running(&pids, interval, trace, stop, sink);
         }
         (Traced::Held(pid), RunEngine::Breakpoints) => {
-            breakpoints::trace_held(pid, trace, stop, sink).map_err(|error| error.to_string())
+            breakpoints::trace_held_with(pid, trace, access_table.as_backend(), stop, sink)
+                .map_err(|error| error.to_string())
         }
         (Traced::Running(pid), RunEngine::Breakpoints) => {
-            breakpoints::trace_running(pid, trace, stop, sink).map_err(|error| error.to_string())
+            breakpoints::trace_running_with(pid, trace, access_table.as_backend(), stop, sink)
+                .map_err(|error| error.to_string())
         }
         (Traced::RunningMany { pids, .. }, RunEngine::Breakpoints) => {
-            breakpoints::trace_running_many(&pids, trace, stop, sink)
-                .map_err(|error| error.to_string())
+            breakpoints::trace_running_many_with(
+                &pids,
+                trace,
+                access_table.as_backend(),
+                stop,
+                sink,
+            )
+            .map_err(|error| error.to_string())
         }
     };
 

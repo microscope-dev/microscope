@@ -638,7 +638,8 @@ impl Processor {
             return;
         }
 
-        let live_mapping = crate::backend::process_mapping_at(pid.get(), code.start);
+        let access = self.modules.access_table.access(pid.get());
+        let live_mapping = access.mapping_at(code.start);
         let read_only = live_mapping.as_ref().is_ok_and(|mapping| {
             mapping
                 .as_ref()
@@ -656,26 +657,27 @@ impl Processor {
                             stored: image
                                 .copied
                                 .into_iter()
-                                .chain(crate::backend::stored_code_of(
-                                    image
-                                        .code_keepers
-                                        .get_or_init(|| crate::backend::code_keepers(info)),
-                                    pid.get(),
-                                    mapped.loaded,
-                                    mapped.start..mapped.end,
-                                ))
+                                .chain(
+                                    access.stored_code_of(
+                                        image
+                                            .code_keepers
+                                            .get_or_init(|| crate::backend::code_keepers(info)),
+                                        mapped.loaded,
+                                        mapped.start..mapped.end,
+                                    ),
+                                )
                                 .collect(),
                         },
                     )
                     .collect();
-                crate::backend::copy_of_process_memory(pid.get(), &code, &sources)
+                access.copy_of_memory(&code, &sources)
             })
             .flatten()
             .and_then(|proven| {
                 let source = process.mapped.get(proven.source)?;
                 Some((*source, proven.image_start, proven.length))
             })
-            .or_else(|| match_exited_v8_builtin_copy(pid, &code, &live_mapping, &v8));
+            .or_else(|| match_exited_v8_builtin_copy(&access, &code, &live_mapping, &v8));
         drop(v8);
 
         let Some((source, image_start, length)) = copy else {
@@ -893,9 +895,10 @@ impl Processor {
                     })
             })
         });
+        let access = self.modules.access_table.access(sample.pid.get());
         let refreshed = process
             .jit
-            .refresh(sample.pid.get(), sample.time, unnamed, descriptors);
+            .refresh_with_access(&access, sample.time, unnamed, descriptors);
         if let Some(problem) = process.jit.take_problem() {
             self.sink.builder.setting(
                 &format!("perf map {}", sample.pid),
@@ -925,11 +928,12 @@ impl Processor {
         }
 
         let read = super::super::session::monotonic();
+        let access_table = &self.modules.access_table;
         let mappings = self
             .modules
             .processes
             .keys()
-            .filter_map(|&pid| Some((pid, crate::backend::process_mappings(pid.get()).ok()?)))
+            .filter_map(|&pid| Some((pid, access_table.access(pid.get()).mappings().ok()?)))
             .collect();
         record!("record: a ring lost records at {time}, mappings read at {read}");
         self.modules.lost_mappings.push_back((read, mappings));
@@ -1031,7 +1035,12 @@ impl Processor {
             return false;
         }
 
-        let Ok(mut mappings) = crate::backend::process_mappings_at(pid.get(), &unseen) else {
+        let Ok(mut mappings) = self
+            .modules
+            .access_table
+            .access(pid.get())
+            .mappings_at(&unseen)
+        else {
             return false;
         };
         mappings.sort_by_key(|mapping| mapping.start);

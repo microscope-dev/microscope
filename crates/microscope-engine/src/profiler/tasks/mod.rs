@@ -9,7 +9,7 @@ use std::sync::Arc;
 use super::RecordError;
 use crate::capture::records::{Truncation, role_number};
 use crate::debug_info::DebugInfo;
-pub(super) use crate::process_atlas::{InterpretedWait, LiveStop, process_threads as threads};
+pub(super) use crate::process_atlas::{InterpretedWait, LiveStop, ProcessAccess};
 use crate::runtime_model::{self, RuntimeStop};
 use crate::{
     Debugger, DebuggerHandle, ExecutionContext, FrameKind, ModuleId, ModuleImage, ProcessId,
@@ -98,7 +98,7 @@ impl Snapshot {
 }
 
 pub struct Snapshotter {
-    pid: u32,
+    access: ProcessAccess,
     program: Program,
 
     thread_pointers: BTreeMap<(u64, u64), u64>,
@@ -206,17 +206,18 @@ fn code_at(
 }
 
 impl Snapshotter {
-    pub fn new(
-        pid: u32,
+    pub fn with_access(
+        access: ProcessAccess,
         program: &Path,
         debug_files: &crate::DebugFileOptions,
     ) -> Result<Self, RecordError> {
         let _span = crate::span!("task snapshot load");
+        let pid = access.pid();
         let program = Program::load(program, debug_files)
             .map_err(|error| RecordError::Program(error.to_string()))?
             .keeping_modules();
         Ok(Self {
-            pid,
+            access,
             program,
             thread_pointers: BTreeMap::new(),
             runtimes: BTreeMap::new(),
@@ -224,6 +225,10 @@ impl Snapshotter {
             kept: RefCell::default(),
             files: BTreeMap::new(),
         })
+    }
+
+    const fn pid(&self) -> u32 {
+        self.access.pid()
     }
 
     pub fn take(
@@ -250,14 +255,12 @@ impl Snapshotter {
         reads: Reads,
         modules: &[(crate::LoadedModule, DebugInfo)],
     ) -> Result<Snapshot, crate::Error> {
-        let _held = crate::backend::reaped::REAPED.hold(self.pid);
+        let pid = self.pid();
+        let _held = crate::backend::reaped::REAPED.hold(pid);
         let debugger = Debugger::for_program(self.program.clone())?;
         let handle = debugger.handle();
 
-        let read = match handle
-            .observe_process(ProcessId::new(u64::from(self.pid)))
-            .await
-        {
+        let read = match handle.observe_process(ProcessId::new(u64::from(pid))).await {
             Ok(stop) => {
                 let mut read = read(&handle, stop, reads).await;
                 if reads.threads
@@ -590,7 +593,8 @@ impl Snapshotter {
     ) -> Live {
         let _span = crate::span!("live task snapshot");
         let mut snapshot = Snapshot::default();
-        if exited(self.pid) {
+        let pid = self.pid();
+        if exited(pid) {
             self.files.clear();
             return Live::Exited;
         }
@@ -602,7 +606,7 @@ impl Snapshotter {
             return Live::Taken(snapshot);
         }
 
-        let threads = threads(self.pid);
+        let threads = self.access.threads();
         let starts = self.thread_starts(&threads);
         let learning = self.learn_thread_pointers(&starts);
         let pointers = starts
@@ -624,8 +628,8 @@ impl Snapshotter {
         let mut seen = 0;
 
         for (loaded, info) in modules.iter().filter(|(loaded, _)| loaded.window.is_none()) {
-            let stop = LiveStop::with_threads_and_tls(
-                self.pid,
+            let stop = LiveStop::with_access_threads_and_tls(
+                self.access.clone(),
                 loaded.load_bias,
                 threads.clone(),
                 &pointers,
@@ -686,7 +690,7 @@ impl Snapshotter {
             snapshot.note_empty_tasks(seen);
         }
 
-        if exited(self.pid) {
+        if exited(pid) {
             Live::Exited
         } else {
             Live::Taken(snapshot)
@@ -698,12 +702,12 @@ impl Snapshotter {
         modules: &[(crate::LoadedModule, DebugInfo)],
         snapshot: &mut Snapshot,
     ) {
-        let threads = threads(self.pid);
+        let threads = self.access.threads();
         let pointers = BTreeMap::new();
 
         for (loaded, info) in modules.iter().filter(|(loaded, _)| loaded.window.is_none()) {
-            let stop = LiveStop::with_threads_and_tls(
-                self.pid,
+            let stop = LiveStop::with_access_threads_and_tls(
+                self.access.clone(),
                 loaded.load_bias,
                 threads.clone(),
                 &pointers,
@@ -723,13 +727,14 @@ impl Snapshotter {
     }
 
     fn thread_starts(&mut self, threads: &[crate::ThreadId]) -> BTreeMap<u64, u64> {
+        let pid = self.pid();
         let tids: Vec<u64> = threads.iter().map(|thread| thread.get()).collect();
-        keep_files(&mut self.files, self.pid, &tids, MOST_KEPT_THREADS);
+        keep_files(&mut self.files, pid, &tids, MOST_KEPT_THREADS);
         tids.iter()
             .filter_map(|&tid| {
                 let start = match self.files.get(&tid) {
                     Some(files) => Some(files.start()),
-                    None => thread_start(self.pid, tid),
+                    None => thread_start(pid, tid),
                 };
                 Some((tid, start?))
             })
@@ -744,7 +749,9 @@ impl Snapshotter {
             return Ok(());
         }
 
-        let listed = crate::backend::running_thread_pointers(self.pid)?
+        let listed = self
+            .access
+            .running_thread_pointers()?
             .into_iter()
             .collect::<BTreeMap<_, _>>();
 
@@ -772,7 +779,7 @@ fn label(model: &dyn runtime_model::RuntimeModel, stop: &LiveStop<'_>, snapshot:
         .thread_labels
         .extend(labels.value.into_iter().filter_map(|labels| {
             Some((
-                crate::backend::capture_thread_id(stop.pid, labels.thread)?,
+                stop.access().capture_thread_id(labels.thread)?,
                 labels.labels,
             ))
         }));
@@ -1024,7 +1031,7 @@ impl LiveRuntime<'_> {
         let files = if let Some(files) = self.files.get(&tid) {
             files
         } else {
-            opened = open_unkept(stop.pid, tid, start)?;
+            opened = open_unkept(stop.pid(), tid, start)?;
             &opened
         };
         let io = |error: std::io::Error| Arc::<str>::from(error.to_string());

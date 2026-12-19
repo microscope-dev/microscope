@@ -18,14 +18,15 @@ use crate::syscalls::{
     TraceEvent,
 };
 
+use super::super::ProcessAccessTable;
 use super::super::exceptions::{
     ExcDisposition, ExceptionHandler, PendingException, ProcessExit, REPLY_HANDLED,
     REPLY_NOT_HANDLED, drain_pending_exceptions, install_syscall_ports_send_right,
     restore_exception_ports,
 };
 use super::super::sys::{self, ReceiveRight, SavedExceptionPorts, SendRight, SuspendToken};
-use super::super::task::{MacosTask, lookup_live_task, register_live_task};
-use super::super::tid_map::{DarwinTidMap, lookup_tid_map, register_tid_map};
+use super::super::task::MacosTask;
+use super::super::tid_map::DarwinTidMap;
 use super::super::wire::{ArmThreadState64, EXC_BREAKPOINT, EXC_SOFTWARE};
 use super::stubs::{EntryInsn, ExitInsn, StubKind, SyscallStub, cpsr_carry, scan_process_stubs};
 
@@ -226,6 +227,7 @@ impl RateLimiter {
 pub(super) struct SyscallBreakerHandler {
     root_pid: u32,
     exc_send: SendRight,
+    access_table: ProcessAccessTable,
     processes: BTreeMap<u32, TracedProcess>,
     in_flight: HashMap<(u32, u64), Vec<InFlightCall>>,
     config: BreakerConfig,
@@ -239,6 +241,7 @@ impl SyscallBreakerHandler {
         root_pid: u32,
         exc_send: SendRight,
         initial: TracedProcess,
+        access_table: ProcessAccessTable,
         config: BreakerConfig,
         events: Sender<TraceEvent>,
     ) -> Self {
@@ -248,6 +251,7 @@ impl SyscallBreakerHandler {
         Self {
             root_pid,
             exc_send,
+            access_table,
             processes,
             in_flight: HashMap::new(),
             config,
@@ -290,12 +294,14 @@ impl SyscallBreakerHandler {
         if !self.config.follow || self.processes.contains_key(&child_pid) {
             return;
         }
-        let Some(child_task) = lookup_live_task(child_pid)
+        let Some(child_task) = self
+            .access_table
+            .lookup_task(child_pid)
             .or_else(|| MacosTask::attach_pid(child_pid).ok().map(Arc::new))
         else {
             return;
         };
-        register_live_task(&child_task);
+        self.access_table.register_task(&child_task);
         let Ok(raw_tp) = child_task.with_port(SendRight::as_raw) else {
             return;
         };
@@ -310,11 +316,7 @@ impl SyscallBreakerHandler {
             restore_exception_ports(&child_task, &saved_ports);
             return;
         };
-        let tid_map = lookup_tid_map(child_pid).unwrap_or_else(|| {
-            let map = Arc::new(DarwinTidMap::new());
-            register_tid_map(child_pid, &map);
-            map
-        });
+        let tid_map = self.access_table.tid_map();
         let child_proc = TracedProcess {
             task: Arc::clone(&child_task),
             saved_ports: Some(saved_ports),
@@ -427,7 +429,8 @@ impl SyscallBreakerHandler {
         };
         let raw_tp = cloned_tp.as_raw();
         let child_task = Arc::new(MacosTask::from_handoff(child_pid, cloned_tp, None, None));
-        let tid_map = lookup_tid_map(child_pid).unwrap_or_else(|| Arc::new(DarwinTidMap::new()));
+        self.access_table.register_task(&child_task);
+        let tid_map = self.access_table.tid_map();
         let child_proc = TracedProcess {
             task: child_task,
             saved_ports: None,

@@ -15,8 +15,103 @@ use nix::errno::Errno;
 use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
 use nix::time::{ClockId, clock_gettime};
 
-use crate::ProcessId;
-use crate::target::perf_types::{MapError, ProcessIdentity};
+use crate::model::Tid;
+use crate::target::perf_types::{MapError, Mapped, ProcessIdentity};
+use crate::{LoadBias, ProcessId, ThreadId, VirtualAddress};
+
+/// Zero-overhead session table handle on Linux (Linux `/proc` and
+/// `process_vm_readv` operate directly on kernel `pid: u32` without stateful
+/// Mach port rights).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ProcessAccessTable;
+
+impl ProcessAccessTable {
+    #[must_use]
+    pub const fn new_session() -> Self {
+        Self
+    }
+
+    #[must_use]
+    pub const fn handle(self, pid: u32) -> ProcessHandle {
+        ProcessHandle::from_pid(pid)
+    }
+}
+
+/// Concrete Linux live-process handle (`pid: u32`).
+#[derive(Clone, Copy, Debug)]
+pub struct ProcessHandle {
+    pid: u32,
+}
+
+impl ProcessHandle {
+    #[must_use]
+    pub const fn from_pid(pid: u32) -> Self {
+        Self { pid }
+    }
+
+    #[must_use]
+    pub const fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    pub fn read_memory(&self, address: u64, buffer: &mut [u8]) -> io::Result<usize> {
+        super::perf::read_memory(self.pid, address, buffer)
+    }
+
+    #[must_use]
+    pub fn read_memory_each(&self, reads: &mut [(VirtualAddress, &mut [u8])]) -> Vec<bool> {
+        super::perf::read_memory_each(self.pid, reads)
+    }
+
+    pub fn write_memory(&self, address: u64, bytes: &[u8]) -> io::Result<()> {
+        super::perf::write_memory(self.pid, address, bytes)
+    }
+
+    #[must_use]
+    pub fn threads(&self) -> Vec<ThreadId> {
+        live_process_threads(self.pid)
+    }
+
+    pub fn running_thread_pointers(&self) -> std::result::Result<Vec<(u64, u64)>, String> {
+        super::running_thread_pointers(self.pid)
+    }
+
+    #[must_use]
+    pub fn capture_thread_id(&self, thread: ThreadId) -> Option<u32> {
+        super::capture_thread_id(self.pid, thread)
+    }
+
+    pub fn mapped_thread_id(&self, host: ThreadId) -> std::result::Result<u32, String> {
+        super::mapped_kernel_thread_id(host)
+    }
+
+    pub fn mappings(&self) -> io::Result<Vec<Mapped>> {
+        super::perf::mappings(self.pid)
+    }
+
+    pub fn mapping_at(&self, address: u64) -> io::Result<Option<Mapped>> {
+        super::perf::mapping_at(self.pid, address)
+    }
+
+    pub fn mappings_at(&self, addresses: &[u64]) -> io::Result<Vec<Mapped>> {
+        super::perf::mappings_at(self.pid, addresses)
+    }
+
+    #[must_use]
+    pub fn attached_threads(&self) -> (Option<String>, Vec<(Tid, Option<String>)>) {
+        super::attached_process_threads(self.pid)
+    }
+
+    #[must_use]
+    pub fn mapped_executable_paths(&self) -> Vec<PathBuf> {
+        super::mapped_executable_paths(self.pid)
+    }
+
+    #[must_use]
+    pub fn program_bias(&self) -> Option<LoadBias> {
+        super::perf::program_bias(self.pid)
+    }
+}
 
 #[must_use]
 pub const fn os_product_version() -> Option<String> {

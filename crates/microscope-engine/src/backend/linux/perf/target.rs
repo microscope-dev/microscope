@@ -1135,22 +1135,7 @@ pub fn stored_code_of(
     loaded: crate::LoadedModule,
     mapped: std::ops::Range<u64>,
 ) -> Vec<(crate::ImageAddress, crate::ImageAddress)> {
-    if keepers.is_empty() {
-        return Vec::new();
-    }
-    let stop = crate::process_atlas::LiveProcessMemory::memory(pid, loaded.load_bias);
-    keepers
-        .iter()
-        .filter_map(|model| model.jit_code())
-        .flat_map(|jit| jit.process_code(&stop))
-        .filter(|range| mapped.start <= range.start.get() && range.end.get() <= mapped.end)
-        .map(|range| {
-            (
-                loaded.load_bias.wrapping_unload(range.start),
-                loaded.load_bias.wrapping_unload(range.end),
-            )
-        })
-        .collect()
+    crate::process_atlas::ProcessAccess::from_pid(pid).stored_code_of(keepers, loaded, mapped)
 }
 
 pub fn read_memory(pid: u32, address: u64, buffer: &mut [u8]) -> std::io::Result<usize> {

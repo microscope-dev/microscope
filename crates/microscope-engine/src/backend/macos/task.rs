@@ -15,7 +15,7 @@ use std::io;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
+use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use crate::debug_info::macho::parse_code_signature;
@@ -529,6 +529,14 @@ impl MacosTask {
             .map_err(|e| Error::internal(format!("task_suspend2 failed for pid {}: {e}", self.pid)))
     }
 
+    fn map_vm_error(&self, op: &str, address: u64, err: KernError) -> io::Error {
+        if matches!(err.0, 37 | 0x1000_0003) || sys::process_exited(self.pid) {
+            io::Error::from_raw_os_error(sys::ESRCH)
+        } else {
+            io::Error::other(format!("{op}({address:#x}): {err}"))
+        }
+    }
+
     pub fn read_memory(&self, address: u64, buf: &mut [u8]) -> io::Result<usize> {
         if buf.is_empty() {
             return Ok(0);
@@ -552,9 +560,7 @@ impl MacosTask {
                     .unwrap_or(buf.len())
                     .min(buf.len());
                 if first_chunk >= buf.len() {
-                    return Err(io::Error::other(format!(
-                        "mach_vm_read_overwrite({address:#x}): {first_err}"
-                    )));
+                    return Err(self.map_vm_error("mach_vm_read_overwrite", address, first_err));
                 }
                 let mut total = 0_usize;
                 let mut addr = address;
@@ -579,9 +585,7 @@ impl MacosTask {
                 if total > 0 {
                     Ok(total)
                 } else {
-                    Err(io::Error::other(format!(
-                        "mach_vm_read_overwrite({address:#x}): {first_err}"
-                    )))
+                    Err(self.map_vm_error("mach_vm_read_overwrite", address, first_err))
                 }
             }
         }
@@ -620,7 +624,7 @@ impl MacosTask {
             .read()
             .map_err(|_| io::Error::other("task port lock poisoned"))?;
         sys::mach_vm_write(&guard, address, data)
-            .map_err(|e| io::Error::other(format!("mach_vm_write({address:#x}): {e}")))
+            .map_err(|e| self.map_vm_error("mach_vm_write", address, e))
     }
 
     /// Patches one or more code sites using 16 KiB page-batched
@@ -767,27 +771,4 @@ impl MacosTask {
         self.with_port(|port| Self::read_stack_from_port(port, sp, out))
             .unwrap_or(0)
     }
-}
-
-static LIVE_TASKS: OnceLock<Mutex<BTreeMap<u32, Weak<MacosTask>>>> = OnceLock::new();
-
-fn live_tasks() -> &'static Mutex<BTreeMap<u32, Weak<MacosTask>>> {
-    LIVE_TASKS.get_or_init(|| Mutex::new(BTreeMap::new()))
-}
-
-/// Registers an active [`MacosTask`] so [`crate::process_atlas::ProcessAccess`]
-/// (`Collector`, `Jit`, `LiveProcessMemory`, `Snapshotter`) can access live
-/// memory and mappings without calling `task_for_pid(2)` again.
-pub fn register_live_task(task: &Arc<MacosTask>) {
-    if let Ok(mut guard) = live_tasks().lock() {
-        guard.retain(|_, weak| weak.strong_count() > 0);
-        guard.insert(task.pid(), Arc::downgrade(task));
-    }
-}
-
-/// Looks up a previously registered live [`MacosTask`] by BSD PID.
-#[must_use]
-pub fn lookup_live_task(pid: u32) -> Option<Arc<MacosTask>> {
-    let guard = live_tasks().lock().ok()?;
-    guard.get(&pid).and_then(Weak::upgrade)
 }

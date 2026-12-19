@@ -44,8 +44,8 @@ fn a_live_task_snapshot_without_a_discoverable_runtime_says_so() {
         window: None,
     };
     let modules = [(loaded, info)];
-    let mut snapshotter = super::Snapshotter::new(
-        std::process::id(),
+    let mut snapshotter = super::Snapshotter::with_access(
+        super::ProcessAccess::from_pid(std::process::id()),
         &program,
         &crate::DebugFileOptions::default(),
     )
@@ -71,13 +71,12 @@ fn a_live_task_snapshot_without_a_discoverable_runtime_says_so() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_stop_read_through_blocks_keeps_what_it_read() {
     use crate::runtime_model::{RuntimeStop, StopMemory};
     let mut buffer = vec![1_u8; 8192];
     let at = buffer.as_ptr() as u64 + 100;
-    let pid = std::process::id();
+    let access = super::ProcessAccess::from_pid(std::process::id());
     let bias = crate::LoadBias::default();
     let read = |stop: &super::LiveStop<'_>| {
         let mut byte = [0];
@@ -96,15 +95,15 @@ fn a_stop_read_through_blocks_keeps_what_it_read() {
     };
 
     let blocks = StopMemory::with_block(4096);
-    let through = super::LiveStop::memory(pid, bias).through(&blocks);
+    let through = super::LiveStop::with_access(access.clone(), bias).through(&blocks);
     assert_eq!(read(&through), 1);
     buffer[100] = 2;
     std::hint::black_box(&buffer);
     assert_eq!(read(&through), 1, "kept from the first read");
-    assert_eq!(read(&super::LiveStop::memory(pid, bias)), 2);
+    assert_eq!(read(&super::LiveStop::with_access(access.clone(), bias)), 2);
     let afresh = StopMemory::with_block(4096);
     assert_eq!(
-        read(&super::LiveStop::memory(pid, bias).through(&afresh)),
+        read(&super::LiveStop::with_access(access, bias).through(&afresh)),
         2
     );
 }
@@ -270,8 +269,12 @@ fn a_live_snapshot_of_an_exited_process_says_it_exited() {
         .spawn()
         .expect("start the program");
     let pid = child.id();
-    let mut snapshotter = Snapshotter::new(pid, &program, &crate::DebugFileOptions::default())
-        .expect("read the program");
+    let mut snapshotter = Snapshotter::with_access(
+        super::ProcessAccess::from_pid(pid),
+        &program,
+        &crate::DebugFileOptions::default(),
+    )
+    .expect("read the program");
     let deadline = Instant::now() + Duration::from_secs(20);
     while !zombie(pid) {
         assert!(Instant::now() < deadline, "the program never exited");

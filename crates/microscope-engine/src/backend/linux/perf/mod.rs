@@ -742,6 +742,11 @@ impl Events {
             .collect()
     }
 
+    #[must_use]
+    pub fn access_table(&self) -> crate::process_atlas::ProcessAccessTable {
+        crate::process_atlas::ProcessAccessTable::default()
+    }
+
     pub fn drain(&self, out: &mut Vec<u8>) -> usize {
         if self.buffered.is_none() {
             let before = out.len();

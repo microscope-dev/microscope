@@ -41,15 +41,22 @@ pub(super) fn drive(
         .budget
         .filter(|_| any_started)
         .map(|budget| Pacer::new(budget, monotonic(), processor, syscalls, thin, options));
+    let access_table = events.access_table();
     let mut snapshots: Vec<Snapshots> = started
         .iter()
-        .filter_map(|&pid| snapshotters(pid, options, walker.is_some()))
+        .filter_map(|&pid| snapshotters(access_table.access(pid), options, walker.is_some()))
         .collect();
     let mut probes = started
         .first()
         .copied()
         .filter(|_| options.probes != ProbeSelection::Off)
-        .map(|pid| Collector::new(pid, options.probes.clone(), options.probe_timeout));
+        .map(|pid| {
+            Collector::with_access(
+                access_table.access(pid),
+                options.probes.clone(),
+                options.probe_timeout,
+            )
+        });
     let started = any_started;
 
     let segmented = !matches!(options.cuts, Cuts::Whole);
@@ -345,14 +352,18 @@ fn save_when_due(
     (save.to)(Profile::from_capture(capture));
 }
 
-fn snapshotters(pid: u32, options: &RecordOptions, walking: bool) -> Option<Snapshots> {
+fn snapshotters(
+    access: crate::process_atlas::ProcessAccess,
+    options: &RecordOptions,
+    walking: bool,
+) -> Option<Snapshots> {
     let reads = Reads {
         tasks: true,
         threads: !walking,
     };
     options
         .snapshots
-        .map(|every| Snapshots::new(pid, every, !options.snapshots_stop(), reads, options))
+        .map(|every| Snapshots::new(access, every, !options.snapshots_stop(), reads, options))
 }
 
 pub(super) fn fell_behind(late: Duration, took: Duration, every: Duration) -> Option<String> {
@@ -382,7 +393,14 @@ struct Snapshots {
 }
 
 impl Snapshots {
-    fn new(pid: u32, every: Duration, live: bool, reads: Reads, options: &RecordOptions) -> Self {
+    fn new(
+        access: crate::process_atlas::ProcessAccess,
+        every: Duration,
+        live: bool,
+        reads: Reads,
+        options: &RecordOptions,
+    ) -> Self {
+        let pid = access.pid();
         let debug_files = crate::DebugFileOptions {
             directories: options.debug_directories.clone(),
             ..crate::DebugFileOptions::default()
@@ -392,7 +410,7 @@ impl Snapshots {
             .unwrap_or_else(|| crate::backend::process_executable_path(pid));
         let loading = std::thread::Builder::new()
             .name("microscope-snapshot-load".into())
-            .spawn(move || Snapshotter::new(pid, &program, &debug_files));
+            .spawn(move || Snapshotter::with_access(access, &program, &debug_files));
         let (loading, load_error) = match loading {
             Ok(loading) => (Some(loading), None),
             Err(error) => (

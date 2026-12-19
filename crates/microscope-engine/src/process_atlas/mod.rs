@@ -13,10 +13,10 @@ pub mod sampler_wire;
 pub mod symbols;
 pub mod syscall_stacks;
 
-pub use access::ProcessAccess;
+pub use access::{ProcessAccess, ProcessAccessTable};
 
 pub use intervals::{IntervalMapped, uncover};
-pub use memory::{LiveProcessMemory, LiveStop, process_threads};
+pub use memory::{LiveProcessMemory, LiveStop};
 #[cfg(test)]
 pub use symbols::OwnedLine;
 pub use symbols::{

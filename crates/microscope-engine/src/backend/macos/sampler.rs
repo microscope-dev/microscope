@@ -23,10 +23,11 @@ use crate::target::perf_encode::{
 };
 use crate::target::perf_types::{Blocks, Counts};
 
+use super::ProcessAccessTable;
 use super::dyld::{DyldHeaderKey, read_dyld_header_key, read_dyld_snapshot};
 use super::posix;
 use super::sys::{self, ReceiveRight, SendOnceRight, SendRight};
-use super::task::{MacosTask, register_live_task};
+use super::task::MacosTask;
 use super::tid_map::DarwinTidMap;
 use super::wire::{DecodedMessage, PreloadHandoff, decode_message, encode_preload_go_ahead};
 
@@ -112,6 +113,7 @@ pub struct SamplerShared {
     reader_cpu_ns: AtomicU64,
     max_queue_bytes: AtomicU64,
     suspend_ns_samples: Mutex<Vec<u64>>,
+    access_table: ProcessAccessTable,
     tid_map: Arc<DarwinTidMap>,
     pending_tasks: Mutex<Vec<(u32, u32, Arc<MacosTask>)>>,
     has_interpreted: AtomicBool,
@@ -129,8 +131,9 @@ impl std::fmt::Debug for SamplerShared {
 }
 
 impl SamplerShared {
-    pub fn new(tid_map: Arc<DarwinTidMap>) -> std::io::Result<Arc<Self>> {
+    pub fn new(access_table: ProcessAccessTable) -> std::io::Result<Arc<Self>> {
         let (wake_read, wake_write) = posix::create_pipe()?;
+        let tid_map = access_table.tid_map();
         Ok(Arc::new(Self {
             queue: Mutex::new(Blocks::default()),
             wake_read,
@@ -143,11 +146,17 @@ impl SamplerShared {
             reader_cpu_ns: AtomicU64::new(0),
             max_queue_bytes: AtomicU64::new(64 * 1024 * 1024),
             suspend_ns_samples: Mutex::new(Vec::new()),
+            access_table,
             tid_map,
             pending_tasks: Mutex::new(Vec::new()),
             has_interpreted: AtomicBool::new(false),
             interpreted: Mutex::new(BTreeMap::new()),
         }))
+    }
+
+    #[must_use]
+    pub fn access_table(&self) -> ProcessAccessTable {
+        self.access_table.clone()
     }
 
     pub fn set_py_layout(&self, pid: u32, layout: RawPyLayout) {
@@ -310,7 +319,7 @@ impl SamplerShared {
     }
 
     pub fn add_task(&self, ppid: u32, task: Arc<MacosTask>) {
-        register_live_task(&task);
+        self.access_table.register_task(&task);
         if let Ok(mut guard) = self.pending_tasks.lock() {
             guard.push((task.pid(), ppid, task));
         }
@@ -339,7 +348,7 @@ impl SamplerSession {
         config: SamplerConfig,
     ) -> std::io::Result<Self> {
         for task in &initial_tasks {
-            register_live_task(task);
+            shared.access_table.register_task(task);
         }
         let shared_bg = Arc::clone(&shared);
         let thread = thread::Builder::new()
@@ -580,7 +589,7 @@ fn drain_child_handoffs(
             continue;
         }
         let task = Arc::new(MacosTask::from_handoff(pid, tp, reply, None));
-        register_live_task(&task);
+        shared.access_table.register_task(&task);
         let mut out = shared.take_empty_buf();
         let t = sys::monotonic_ns();
         encode_fork(&mut out, CLOCK_EVENT_ID, pid, ppid, pid, ppid, t);

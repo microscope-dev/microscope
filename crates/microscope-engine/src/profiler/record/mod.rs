@@ -161,7 +161,7 @@ fn load_pending_source(
 }
 
 fn match_exited_v8_builtin_copy(
-    pid: Pid,
+    access: &crate::process_atlas::ProcessAccess,
     code: &std::ops::Range<u64>,
     live_mapping: &std::io::Result<Option<perf::Mapped>>,
     v8: &[(usize, &Mapped, &Image, &DebugInfo)],
@@ -171,7 +171,8 @@ fn match_exited_v8_builtin_copy(
     // each isolate's page-aligned builtin remap against a copy range already
     // proven on this `Image` (or its static `Builtins_*` span).
     let mapping_gone = live_mapping.as_ref().map_or(true, Option::is_none)
-        || crate::backend::process_mapping_at(pid.get(), code.start)
+        || access
+            .mapping_at(code.start)
             .map_or(true, |mapping| mapping.is_none());
     if !mapping_gone {
         return None;
@@ -239,6 +240,7 @@ impl Processor {
                 ibs_stalls_event: None,
             },
             modules: ProfilerModules {
+                access_table: crate::process_atlas::ProcessAccessTable::default(),
                 search,
                 images: Vec::new(),
                 image_index: HashMap::default(),
@@ -350,8 +352,18 @@ impl Processor {
         self.sink.root_pid = Some(pid);
     }
 
+    pub fn set_access_table(&mut self, table: crate::process_atlas::ProcessAccessTable) {
+        if let Some(interpreted) = &mut self.probes.interpreted {
+            interpreted.set_access_table(table.clone());
+        }
+        self.modules.access_table = table;
+    }
+
     pub fn interpret(&mut self, outputs: Vec<u64>) {
-        self.probes.interpreted = Some(Interpreted::new(outputs));
+        self.probes.interpreted = Some(Interpreted::with_access_table(
+            outputs,
+            self.modules.access_table.clone(),
+        ));
     }
 
     pub fn walked_early(&mut self) -> Vec<Walked> {
@@ -412,7 +424,8 @@ impl Processor {
         self.reorder.first.get_or_insert(time);
         self.reorder.latest = self.reorder.latest.max(time);
 
-        let (proc_name, threads) = crate::backend::attached_process_threads(pid.get());
+        let access = self.modules.access_table.access(pid.get());
+        let (proc_name, threads) = access.attached_threads();
         let process = self.sink.builder.process(pid, at);
         if let Some(name) = proc_name {
             self.sink.builder.process_name(process, &name);
@@ -427,7 +440,7 @@ impl Processor {
             }
         }
 
-        for mapped in crate::backend::process_mappings(pid.get()).unwrap_or_default() {
+        for mapped in access.mappings().unwrap_or_default() {
             self.mmap(&decode::Mmap {
                 pid,
                 start: mapped.start,

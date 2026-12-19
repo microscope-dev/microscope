@@ -261,6 +261,7 @@ pub(super) struct CaptureSink {
 
 /// Per-process mappings, deduplicated ELF/JIT/vDSO images, and deferred debug loading.
 pub(super) struct ProfilerModules {
+    pub(super) access_table: crate::process_atlas::ProcessAccessTable,
     pub(super) search: DebugFileSearch,
     pub(super) images: Vec<Image>,
     pub(super) image_index: HashMap<(PathBuf, u64), usize>,

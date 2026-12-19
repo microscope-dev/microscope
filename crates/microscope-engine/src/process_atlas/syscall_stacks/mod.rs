@@ -1,3 +1,5 @@
+mod live;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -32,29 +34,29 @@ use crate::{
 pub const MOST_FRAMES: usize = 256;
 
 #[derive(Clone)]
-struct Mapped {
-    start: u64,
-    end: u64,
-    path: Arc<str>,
-    loaded: LoadedModule,
-    image: Image,
+pub(super) struct Mapped {
+    pub(super) start: u64,
+    pub(super) end: u64,
+    pub(super) path: Arc<str>,
+    pub(super) loaded: LoadedModule,
+    pub(super) image: Image,
 
-    generated: bool,
+    pub(super) generated: bool,
 
-    anonymous: bool,
+    pub(super) anonymous: bool,
 }
 
 #[derive(Clone, Default)]
-struct Image {
-    info: Option<Arc<DebugInfo>>,
-    identity: Option<Arc<Identity>>,
+pub(super) struct Image {
+    pub(super) info: Option<Arc<DebugInfo>>,
+    pub(super) identity: Option<Arc<Identity>>,
 
-    deferred: Option<Arc<Deferred>>,
+    pub(super) deferred: Option<Arc<Deferred>>,
 }
 
-struct Deferred {
-    path: PathBuf,
-    full: std::sync::OnceLock<Option<DebugInfo>>,
+pub(super) struct Deferred {
+    pub(super) path: PathBuf,
+    pub(super) full: std::sync::OnceLock<Option<DebugInfo>>,
 }
 
 impl Image {
@@ -80,14 +82,14 @@ impl Image {
 }
 
 #[derive(Debug)]
-struct Identity {
+pub(super) struct Identity {
     build_id: Option<String>,
     digest: [u8; 16],
     size: u64,
 }
 
 impl Identity {
-    fn of(data: &[u8]) -> Self {
+    pub(super) fn of(data: &[u8]) -> Self {
         let build_id = crate::debug_info::macho::parse_native_object(data)
             .ok()
             .and_then(|file| object::Object::build_id(&file).ok().flatten().map(hex));
@@ -114,28 +116,29 @@ type Names = (Option<(Arc<str>, u64)>, Option<(String, u64)>);
 type ProcessInterpreter = Option<(Arc<dyn RuntimeModel>, LoadedModule)>;
 
 pub struct Stacks {
-    search: DebugFileSearch,
-    images: HashMap<(PathBuf, u64), Image>,
+    pub(super) access_table: super::ProcessAccessTable,
+    pub(super) search: DebugFileSearch,
+    pub(super) images: HashMap<(PathBuf, u64), Image>,
 
-    processes: BTreeMap<Pid, Arc<Vec<Mapped>>>,
+    pub(super) processes: BTreeMap<Pid, Arc<Vec<Mapped>>>,
     retired: HashMap<Pid, Vec<Mapped>>,
-    exited: std::collections::BTreeSet<Pid>,
+    pub(super) exited: std::collections::BTreeSet<Pid>,
     rules: FrameRules,
 
     names: HashMap<(ModuleImageId, u64), Names>,
-    next_module: u32,
+    pub(super) next_module: u32,
 
-    next_image: u32,
+    pub(super) next_image: u32,
 
     vdso: Vdso,
 
-    runtimes: HashMap<(Pid, ModuleId), Option<Arc<dyn RuntimeModel>>>,
+    pub(super) runtimes: HashMap<(Pid, ModuleId), Option<Arc<dyn RuntimeModel>>>,
 
-    process_interpreters: HashMap<Pid, ProcessInterpreter>,
+    pub(super) process_interpreters: HashMap<Pid, ProcessInterpreter>,
 
     uncovered: HashMap<Pid, std::collections::BTreeSet<u64>>,
 
-    anonymous: std::collections::BTreeSet<Pid>,
+    pub(super) anonymous: std::collections::BTreeSet<Pid>,
 }
 
 impl std::fmt::Debug for Stacks {
@@ -223,13 +226,12 @@ impl Default for Stacks {
     }
 }
 
-struct Live(u32);
+struct Live(super::ProcessAccess);
 
 impl MemoryReader for Live {
     fn read_u64(&mut self, address: VirtualAddress) -> Option<u64> {
         let mut word = [0; 8];
-        (crate::backend::read_process_memory(self.0, address.get(), &mut word).ok()? == 8)
-            .then(|| u64::from_le_bytes(word))
+        (self.0.read_memory(address.get(), &mut word).ok()? == 8).then(|| u64::from_le_bytes(word))
     }
 }
 
@@ -237,6 +239,7 @@ impl Stacks {
     #[must_use]
     pub fn new(options: &DebugFileOptions) -> Self {
         Self {
+            access_table: super::ProcessAccessTable::default(),
             search: crate::runtime_extensions::with_default_extensions(DebugFileSearch::new(
                 options,
             )),
@@ -254,6 +257,10 @@ impl Stacks {
             uncovered: HashMap::default(),
             anonymous: std::collections::BTreeSet::new(),
         }
+    }
+
+    pub fn set_access_table(&mut self, table: super::ProcessAccessTable) {
+        self.access_table = table;
     }
 
     pub fn mapped(&mut self, mmap: &decode::Mmap<'_>) {
@@ -293,7 +300,7 @@ impl Stacks {
             })
     }
 
-    fn module(&mut self, mmap: &decode::Mmap<'_>) -> Option<Mapped> {
+    pub(super) fn module(&mut self, mmap: &decode::Mmap<'_>) -> Option<Mapped> {
         let (image, bias) = if perf_types::is_vdso(mmap) {
             let (image, link) = self.vdso()?;
             let start = VirtualAddress::new(mmap.start);
@@ -438,12 +445,13 @@ impl Stacks {
             .iter()
             .find_map(|&(register, value)| (register == pc_reg).then_some(value));
         let read_pid = crate::backend::live_memory_pid(process.get(), thread);
+        let read_access = self.access_table.access(read_pid);
         self.cover(process, instruction);
         let (mut frames, mut end) = unwind_memory(
             self.modules(process).as_slice(),
             target,
             registers,
-            &mut Live(read_pid),
+            &mut Live(read_access.clone()),
             MOST_FRAMES,
         );
         if self.uncover(process, &frames, end, &[]) {
@@ -451,12 +459,13 @@ impl Stacks {
                 self.modules(process).as_slice(),
                 target,
                 registers,
-                &mut Live(read_pid),
+                &mut Live(read_access),
                 MOST_FRAMES,
             );
         }
         let runtime = self.interpreter(process);
         let mut stack = stack(&frames, end);
+        let proc_access = self.access_table.access(process.get());
         if let Some((model, loaded)) = &runtime
             && model
                 .jit_code()
@@ -466,8 +475,12 @@ impl Stacks {
                 .map(|pointer| (thread, pointer))
                 .into_iter()
                 .collect();
-            let stop =
-                LiveStop::for_stopped_thread(process.get(), thread, &pointers, loaded.load_bias);
+            let stop = LiveStop::for_stopped_access_thread(
+                proc_access,
+                thread,
+                &pointers,
+                loaded.load_bias,
+            );
             stack.interpreted = self
                 .code_frames(process, model.as_ref(), loaded, &stop, thread, &frames)
                 .into();
@@ -477,8 +490,8 @@ impl Stacks {
         let modules = self.modules(process);
         if let Some((model, loaded)) = runtime
             && let Some(read) = model.interpreted_runtime().and_then(|interp| {
-                interp.interpreted(&LiveStop::for_thread(
-                    process.get(),
+                interp.interpreted(&LiveStop::for_access_thread(
+                    proc_access,
                     thread,
                     loaded.load_bias,
                 ))
@@ -502,6 +515,7 @@ impl Stacks {
             return cached.clone();
         }
         let mut found = None;
+        let proc_access = self.access_table.access(process.get());
         for mapped in self.processes.get(&process)?.iter() {
             if mapped.loaded.window.is_some() {
                 continue;
@@ -518,7 +532,7 @@ impl Stacks {
                     {
                         return None;
                     }
-                    let stop = LiveStop::memory(process.get(), mapped.loaded.load_bias);
+                    let stop = LiveStop::with_access(proc_access.clone(), mapped.loaded.load_bias);
                     crate::runtime_extensions::detect_runtimes(&image)
                         .into_iter()
                         .flatten()
@@ -816,7 +830,8 @@ impl Stacks {
         {
             let modules = self.modules(process);
             let activations = activations(model.as_ref(), &modules, &frames);
-            let stop = LiveStop::memory(process.get(), loaded.load_bias);
+            let stop =
+                LiveStop::with_access(self.access_table.access(process.get()), loaded.load_bias);
             let thread = crate::ThreadId::new(0);
             let read = match read_record(model.as_ref(), &stop, python) {
                 Sampled::Frames { frames, ended } => InterpretedStacks {
@@ -839,7 +854,8 @@ impl Stacks {
                 .truncated
                 .or_else(|| truncation.map(|reason| reason as u8));
         } else if let Some((model, loaded)) = runtime {
-            let stop = LiveStop::memory(process.get(), loaded.load_bias);
+            let stop =
+                LiveStop::with_access(self.access_table.access(process.get()), loaded.load_bias);
             let stored = model
                 .jit_code()
                 .map_or_else(Vec::new, |jit| jit.process_code(&stop));
@@ -1116,241 +1132,6 @@ impl Stacks {
         if let Some(mapped) = self.processes.get(&parent).cloned() {
             self.processes.insert(child, mapped);
         }
-    }
-
-    pub fn read_maps(&mut self, process: Pid) {
-        self.forget(process);
-        self.cover(process, None);
-    }
-
-    fn cover(&mut self, process: Pid, address: Option<u64>) {
-        self.exited.remove(&process);
-        let known = self.processes.get(&process).is_some_and(|mapped| {
-            address.is_none_or(|address| {
-                mapped
-                    .iter()
-                    .any(|mapped| mapped.start <= address && address < mapped.end)
-            })
-        });
-        if known && !self.anonymous.contains(&process) {
-            return;
-        }
-
-        let Ok(mappings) = crate::backend::process_mappings(process.get()) else {
-            return;
-        };
-        self.anonymous.remove(&process);
-
-        let mut modules = Vec::new();
-        let mut unplaced = Vec::new();
-        for mapping in &mappings {
-            let mmap = decode::Mmap {
-                pid: process,
-                start: mapping.start,
-                length: mapping.end - mapping.start,
-                file_offset: mapping.file_offset,
-                inode: Some(mapping.inode),
-                executable: mapping.executable,
-                path: &mapping.path,
-                time: 0,
-            };
-
-            match self.module(&mmap) {
-                Some(mapped) => modules.push(mapped),
-                // A file's code that no segment places, such as V8's builtins
-                // remapped from the binary beside its code range.
-                None if mapping.executable && mapping.path.starts_with(b"/") => {
-                    unplaced.push(mapping);
-                }
-                None => {}
-            }
-        }
-
-        let anonymous: Vec<&perf_types::Mapped> = mappings
-            .iter()
-            .filter(|mapping| perf_types::is_anonymous(mapping))
-            .collect();
-        self.runtime_code(process, &mut modules, &anonymous, &unplaced);
-        let previous = self.processes.remove(&process).unwrap_or_default();
-        modules.extend(Arc::unwrap_or_clone(previous).into_iter().filter(|mapped| {
-            mapped.anonymous
-                && mappings
-                    .iter()
-                    .all(|mapping| mapping.end <= mapped.start || mapping.start >= mapped.end)
-        }));
-        self.runtimes.retain(|&(of, _), _| of != process);
-        self.process_interpreters.remove(&process);
-        self.processes.insert(process, Arc::new(modules));
-    }
-
-    fn runtime_code(
-        &mut self,
-        process: Pid,
-        modules: &mut Vec<Mapped>,
-        anonymous: &[&perf_types::Mapped],
-        unplaced: &[&perf_types::Mapped],
-    ) {
-        let v8 = modules.iter().any(|mapped| {
-            mapped
-                .image
-                .info
-                .as_ref()
-                .is_some_and(|info| microscope_lang_node::is_v8(&info.image))
-        });
-        if !v8 || (anonymous.is_empty() && unplaced.is_empty()) {
-            return;
-        }
-
-        let sources: Vec<crate::unwind::code_copies::Source<'_, usize>> = modules
-            .iter()
-            .enumerate()
-            .filter_map(|(index, mapped)| {
-                let info = mapped.image.info.as_ref()?;
-                Some(crate::unwind::code_copies::Source {
-                    key: index,
-                    image: &info.image,
-                    loaded: mapped.loaded,
-                    stored: crate::backend::stored_code(
-                        process.get(),
-                        info,
-                        mapped.loaded,
-                        mapped.start..mapped.end,
-                    ),
-                })
-            })
-            .collect();
-        let found: Vec<_> = anonymous
-            .iter()
-            .map(|mapping| (mapping, true))
-            .chain(unplaced.iter().map(|mapping| (mapping, false)))
-            .map(|(mapping, anonymous)| {
-                let range = mapping.start..mapping.end;
-                let copy = (!mapping.writable)
-                    .then(|| {
-                        crate::backend::copy_of_process_memory(process.get(), &range, &sources)
-                    })
-                    .flatten()
-                    .map(|proven| (proven.source, proven.image_start, proven.length));
-                (range, copy, anonymous)
-            })
-            .collect();
-        drop(sources);
-
-        for (range, copy, anonymous) in found {
-            // Only anonymous memory can hold V8's generated code.
-            if copy.is_none() && !anonymous {
-                continue;
-            }
-            let id = ModuleId::new(self.next_module);
-            self.next_module += 1;
-            let mapped = if let Some((source, image_start, length)) = copy {
-                #[expect(
-                    clippy::indexing_slicing,
-                    reason = "a source's key is its module's index, and modules only grow"
-                )]
-                let source = &modules[source];
-                let image_end = ImageAddress::new(image_start.get().saturating_add(length));
-                Mapped {
-                    start: range.start,
-                    end: range.start.saturating_add(length),
-                    path: Arc::clone(&source.path),
-                    loaded: LoadedModule {
-                        id,
-                        image: source.loaded.image,
-                        load_bias: LoadBias::between(image_start, VirtualAddress::new(range.start)),
-                        window: Some(crate::AddressRange {
-                            start: image_start,
-                            end: image_end,
-                        }),
-                    },
-                    image: source.image.clone(),
-                    generated: false,
-                    anonymous: true,
-                }
-            } else {
-                let Some(mapped) = self.generated(id, range) else {
-                    continue;
-                };
-                mapped
-            };
-            modules.push(mapped);
-        }
-    }
-
-    fn generated(&mut self, id: ModuleId, range: std::ops::Range<u64>) -> Option<Mapped> {
-        let path = format!("[V8 code {:#x}]", range.start);
-        let image_id = self.next_image_id();
-        let bounds = crate::AddressRange {
-            start: ImageAddress::new(range.start),
-            end: ImageAddress::new(range.end),
-        };
-        let info =
-            crate::debug_info::runtime_code::load(std::path::Path::new(&path), image_id, bounds)
-                .ok()?;
-        Some(Mapped {
-            start: range.start,
-            end: range.end,
-            path: path.into(),
-            loaded: LoadedModule {
-                id,
-                image: image_id,
-                load_bias: LoadBias::new(0),
-                window: None,
-            },
-            image: Image {
-                info: Some(Arc::new(info)),
-                identity: None,
-                deferred: None,
-            },
-            generated: true,
-            anonymous: true,
-        })
-    }
-
-    const fn next_image_id(&mut self) -> ModuleImageId {
-        let id = ModuleImageId::new(self.next_image);
-        self.next_image += 1;
-        id
-    }
-
-    fn image(&mut self, file: &std::path::Path, inode: u64) -> Image {
-        let key = (file.to_path_buf(), inode);
-        if let Some(image) = self.images.get(&key) {
-            return image.clone();
-        }
-
-        let id = self.next_image_id();
-        let image = crate::image::backing::read_input(file)
-            .ok()
-            .map(|(data, _)| {
-                let loaded =
-                    crate::debug_info::load_profile_module_bytes(file, &data, id, &self.search)
-                        .ok();
-                Image {
-                    deferred: loaded
-                        .as_ref()
-                        .is_some_and(|(_, deferred)| *deferred)
-                        .then(|| {
-                            Arc::new(Deferred {
-                                path: file.to_path_buf(),
-                                full: std::sync::OnceLock::new(),
-                            })
-                        }),
-                    info: loaded.map(|(info, _)| Arc::new(info)),
-                    identity: Some(Arc::new(Identity::of(&data))),
-                }
-            })
-            .or_else(|| {
-                let info = crate::backend::load_system_cached_module(file, id)?;
-                Some(Image {
-                    info: Some(Arc::new(info)),
-                    identity: None,
-                    deferred: None,
-                })
-            })
-            .unwrap_or_default();
-        self.images.insert(key, image.clone());
-        image
     }
 }
 

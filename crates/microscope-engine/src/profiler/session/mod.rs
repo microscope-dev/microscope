@@ -233,6 +233,7 @@ pub fn record_watched(
     let exclude_kernel = !options.kernel_stacks;
     let topdown = options.topdown;
     let launched = perf::launch(command, &events, &launch, |pid, events| {
+        processor.set_access_table(events.access_table());
         register_perf_events(&mut processor, events, &options);
         pmu = perf::PmuCounters::open_opportunistic(pid, true, exclude_kernel, topdown);
         let initial_go_layout = which(&program)
@@ -263,6 +264,7 @@ pub fn record_watched(
                 stack_bytes,
                 watched,
                 initial_go_layout,
+                events.access_table(),
             )?;
         }
 
@@ -303,7 +305,14 @@ pub fn record_watched(
         let Ok(()) = gate.open() else { return };
         let started: Vec<u32> = executed.recv().is_ok().then_some(pid).into_iter().collect();
         if options.syscalls.engine == SyscallEngine::Proc && !started.is_empty() {
-            match SyscallTrace::beside(Traced::Running(pid), options, stack_bytes, watched, None) {
+            match SyscallTrace::beside(
+                Traced::Running(pid),
+                options,
+                stack_bytes,
+                watched,
+                None,
+                events.access_table(),
+            ) {
                 Ok(started_trace) => syscalls = started_trace,
                 Err(error) => {
                     proc_syscalls_err = Some(error);
@@ -541,6 +550,7 @@ fn run_attached(
             held,
         )?),
     };
+    processor.set_access_table(attached.events().access_table());
     register_perf_events(&mut processor, attached.events(), &options);
     apply_queue_limit(attached.events_mut(), &options);
 
@@ -562,8 +572,15 @@ fn run_attached(
             follow: follow_descendants,
         },
     };
-    let syscalls = SyscallTrace::beside(traced, options, stack_bytes, watched, None)
-        .map_err(RecordError::Syscalls)?;
+    let syscalls = SyscallTrace::beside(
+        traced,
+        options,
+        stack_bytes,
+        watched,
+        None,
+        attached.events().access_table(),
+    )
+    .map_err(RecordError::Syscalls)?;
 
     let now = monotonic();
     let mut attached_pids = std::collections::BTreeSet::new();

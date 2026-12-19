@@ -49,15 +49,16 @@ use crate::group::following as group_following;
 use crate::{Error, ModuleImage, NameMatch, NamedProcess, ProcessId, Result};
 
 pub(crate) use host::process_exe_link;
+pub use host::{
+    ProcessAccessTable, ProcessHandle, current_thread_id, hardware_cycles_error_detail,
+    jit_fallback_jitdump_paths, jit_identify, jit_read_jitdump, jit_read_map_with_identity,
+    load_system_cached_module, loopback_listeners, mapped_executable_paths, monotonic_ns,
+    open_in_sysroot, open_regular_path, open_sysroot, own_vdso, pid_namespace_id,
+    poll_socket_and_wake, process_began_by, process_cmdline, process_environ,
+    process_executable_path, set_tcp_quickack,
+};
 #[cfg(test)]
 pub use host::{bind_unlistening_tcp_socket, has_thread_named};
-pub use host::{
-    current_thread_id, hardware_cycles_error_detail, jit_fallback_jitdump_paths, jit_identify,
-    jit_read_jitdump, jit_read_map_with_identity, load_system_cached_module, loopback_listeners,
-    mapped_executable_paths, monotonic_ns, open_in_sysroot, open_regular_path, open_sysroot,
-    own_vdso, pid_namespace_id, poll_socket_and_wake, process_began_by, process_cmdline,
-    process_environ, process_executable_path, set_tcp_quickack,
-};
 pub use sys::{
     ProcessSummary, ProcessTaskStats, hostname, list_listening_loopback_sockets,
     list_listening_tcp_ports, os_product_version, process_task_stats,
@@ -280,16 +281,7 @@ fn file_name(path: &str) -> String {
 }
 
 pub fn running_thread_pointers(pid: u32) -> std::result::Result<Vec<(u64, u64)>, String> {
-    let task = if let Some(live) = task::lookup_live_task(pid) {
-        live
-    } else {
-        Arc::new(task::MacosTask::attach_pid(pid).map_err(|_| task::classify_pid_refusal(pid))?)
-    };
-    let listed = threads::list_threads(&task).map_err(|e| e.to_string())?;
-    Ok(listed
-        .into_iter()
-        .map(|t| (t.thread_id, t.tsd_base))
-        .collect())
+    ProcessHandle::from_pid(pid).running_thread_pointers()
 }
 
 #[must_use]
@@ -313,20 +305,11 @@ pub fn target_thread_id(
 
 #[must_use]
 pub fn capture_thread_id(process: u32, thread: crate::ThreadId) -> Option<u32> {
-    if let Some(map) = tid_map::lookup_tid_map(process)
-        && let Some(tid) = map.get(thread.get())
-    {
-        return Some(tid.get());
-    }
-    u32::try_from(thread.get()).ok()
+    ProcessHandle::from_pid(process).capture_thread_id(thread)
 }
 
 pub fn mapped_kernel_thread_id(host: crate::ThreadId) -> std::result::Result<u32, String> {
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "matches Darwin secondary capture TID derivation"
-    )]
-    Ok(capture_thread_id(0, host).unwrap_or((host.get() as u32) | 0x8000_0000))
+    ProcessHandle::from_pid(0).mapped_thread_id(host)
 }
 
 #[must_use]
@@ -349,48 +332,11 @@ pub fn live_process_threads(pid: u32) -> Vec<crate::ThreadId> {
         .collect()
 }
 
-/// Returns `(process_name, [(capture_tid, thread_name)])` for an attached live
-/// Darwin process so `Recorder::attached` populates process and thread names
-/// without relying on Linux `/proc/{pid}/comm`.
 #[must_use]
 pub fn attached_process_threads(
     pid: u32,
 ) -> (Option<String>, Vec<(crate::model::Tid, Option<String>)>) {
-    let proc_name = sys::proc_bsd_summary(pid)
-        .map(|s| s.name)
-        .filter(|n| !n.is_empty())
-        .or_else(|| {
-            process_path(pid)
-                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-                .filter(|n| !n.is_empty())
-        });
-
-    let ports = if pid == std::process::id() {
-        sys::task_threads(&sys::self_task_send_right()).ok()
-    } else {
-        task::lookup_live_task(pid)
-            .or_else(|| task::MacosTask::attach_pid(pid).ok().map(Arc::new))
-            .and_then(|t| {
-                t.with_port(sys::task_threads)
-                    .ok()
-                    .and_then(std::result::Result::ok)
-            })
-    };
-
-    let tid_map =
-        tid_map::lookup_tid_map(pid).unwrap_or_else(|| Arc::new(tid_map::DarwinTidMap::new()));
-    let mut threads = Vec::new();
-    if let Some(ports) = ports {
-        for (idx, port) in ports.iter().enumerate() {
-            let Ok((darwin_tid, _)) = sys::thread_identifier_info(port) else {
-                continue;
-            };
-            let tid = tid_map.map(pid, darwin_tid, idx == 0);
-            let name = sys::thread_extended_name(port).filter(|n| !n.is_empty());
-            threads.push((tid, name));
-        }
-    }
-    (proc_name, threads)
+    ProcessHandle::from_pid(pid).attached_threads()
 }
 
 /// Self-pipe wakeup primitive mirroring Linux `eventfd` for the CDP transport.
