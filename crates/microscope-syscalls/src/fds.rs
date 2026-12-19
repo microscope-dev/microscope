@@ -540,10 +540,9 @@ impl FdTable {
                 } else {
                     raw_family
                 };
-                #[expect(clippy::cast_possible_truncation, reason = "the kernel reads ints")]
                 let socket = Socket {
                     family,
-                    kind: (a[1] & 0xf) as u32,
+                    kind: u32::try_from(a[1] & 0xf).unwrap_or(0),
                     ..Socket::default()
                 };
 

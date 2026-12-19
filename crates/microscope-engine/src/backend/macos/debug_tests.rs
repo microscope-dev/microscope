@@ -402,7 +402,7 @@ static void *worker(void *arg) {
     int idx = (int)(intptr_t)arg;
     atomic_fetch_add(&g_ready, 1);
     while (!atomic_load(&g_go)) {
-        usleep(1000);
+        usleep(1000); // sleep-ok: workload
     }
     if (idx == 31) {
         worker_hit(idx);
@@ -416,7 +416,7 @@ int main(void) {
         pthread_create(&th[i], NULL, worker, (void *)(intptr_t)i);
     }
     while (atomic_load(&g_ready) < 64) {
-        usleep(1000);
+        usleep(1000); // sleep-ok: workload
     }
     atomic_store(&g_go, 1);
     for (int i = 0; i < 64; i++) {
@@ -693,6 +693,10 @@ int main(void) {{
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercises arm64 stxr exclusive watchpoints, wide stp watchpoints, PID attach, and zero-sleep detach end-to-end"
+)]
 async fn live_macos_debugger_watchpoint_handles_atomic_stxr_and_wide_stp_and_detach() {
     let dir = temp_dir("watch_atomic_stp");
     let bin = compile_c(
@@ -800,6 +804,7 @@ int main(void) {
     let sleeper_bin = compile_c(
         &dir,
         "detach_sleeper",
+        // sleep-ok: parked
         "#include <unistd.h>\nint main(void) { usleep(5000000); return 0; }\n",
         &[],
     );
@@ -884,7 +889,7 @@ int main(void) {
     let pre_exec = compile_c(
         &dir,
         "pre_exec",
-        r#"
+        r"
 #include <signal.h>
 #include <unistd.h>
 int main(int argc, char **argv) {
@@ -897,7 +902,7 @@ int main(int argc, char **argv) {
     execv(argv[1], args);
     return 99;
 }
-"#,
+",
         &[],
     );
     sign_get_task_allow(&pre_exec);
@@ -917,7 +922,7 @@ int main(int argc, char **argv) {
                 .expect("resume across attached exec")
             {
                 StopReason::Exited(status) => break status,
-                StopReason::Exec { .. } | StopReason::Exception(_) => continue,
+                StopReason::Exec { .. } | StopReason::Exception(_) => {}
                 other => panic!("unexpected stop across attached exec: {other:?}"),
             }
         }
@@ -931,6 +936,10 @@ int main(int argc, char **argv) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies fatal hardware fault forwarding, running external SIGKILL, and stopped SIGTERM trap-repair end-to-end"
+)]
 async fn fatal_hw_fault_continue_and_external_sigkill_report_signaled_exit_without_hanging() {
     let dir = temp_dir("hw-fault-and-sigkill");
 
@@ -941,13 +950,13 @@ async fn fatal_hw_fault_continue_and_external_sigkill_report_signaled_exit_witho
     let fault_bin = compile_c(
         &dir,
         "hw_fault",
-        r#"
+        r"
 int main(void) {
     volatile int *p = (volatile int *)1;
     *p = 7;
     return 0;
 }
-"#,
+",
         &[],
     );
     let fault_dbg = Debugger::new(&fault_bin).expect("new hw_fault");
@@ -975,7 +984,7 @@ int main(void) {
     let spin_bin = compile_c(
         &dir,
         "ext_kill_spin",
-        r#"
+        r"
 #include <unistd.h>
 __attribute__((noinline)) void ready_marker(void) {}
 int main(void) {
@@ -984,7 +993,7 @@ int main(void) {
         usleep(10000); // sleep-ok: workload
     }
 }
-"#,
+",
         &[],
     );
     let spin_dbg = Debugger::new(&spin_bin).expect("new ext_kill_spin");
@@ -996,17 +1005,19 @@ int main(void) {
     let bp_stop = spin_handle.run().await.expect("run ext_kill_spin");
     assert!(matches!(bp_stop, StopReason::Breakpoint { .. }));
     let snap = spin_handle.snapshot().await.expect("snapshot");
-    let pid_u64 = snap
-        .inferior
-        .live_process()
-        .expect("live inferior pid")
-        .get();
-    let pid_i32 = i32::try_from(pid_u64).expect("pid fits i32");
+    let target_pid = i32::try_from(
+        snap.inferior
+            .live_process()
+            .expect("live inferior pid")
+            .get(),
+    )
+    .expect("pid fits i32");
 
     let resume_fut = spin_handle.resume();
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        let _ = super::sys::kill_process(pid_i32, crate::target::signals::Signal::SIGKILL.number());
+        tokio::time::sleep(Duration::from_millis(30)).await; // sleep-ok: race
+        let _ =
+            super::sys::kill_process(target_pid, crate::target::signals::Signal::SIGKILL.number());
     });
     let killed_stop = tokio::time::timeout(Duration::from_secs(5), resume_fut)
         .await

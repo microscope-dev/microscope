@@ -51,9 +51,9 @@ thread_local! {
 #[cfg(not(target_os = "linux"))]
 #[derive(Clone, Copy)]
 struct InFlight {
-    workers_base: u64,
-    callers_base: u64,
-    process_base: u64,
+    workers: u64,
+    callers: u64,
+    process: u64,
 }
 
 static MEASURED: Mutex<Measured> = Mutex::new(Measured {
@@ -120,12 +120,10 @@ fn update_worker_slot() {
 fn update_current_thread_slot() {
     let now = thread_cpu_ns();
     let is_worker = WORKER_SLOT.with(|cell| {
-        if let Some(slot) = cell.borrow().as_ref() {
+        cell.borrow().as_ref().is_some_and(|slot| {
             slot.store(now, Ordering::Relaxed);
             true
-        } else {
-            false
-        }
+        })
     });
     if is_worker {
         return;
@@ -155,9 +153,9 @@ impl Running {
         #[cfg(not(target_os = "linux"))]
         if measured.running == 0 {
             measured.in_flight = Some(InFlight {
-                workers_base: sum_slots(&WORKER_SLOTS),
-                callers_base: sum_slots(&CALLER_SLOTS),
-                process_base: process_cpu_ns(),
+                workers: sum_slots(&WORKER_SLOTS),
+                callers: sum_slots(&CALLER_SLOTS),
+                process: process_cpu_ns(),
             });
         }
         measured.running += 1;
@@ -249,16 +247,17 @@ pub fn cpu() -> Duration {
     update_current_thread_slot();
     let measured = measured();
     let exact = sum_slots(&WORKER_SLOTS);
-    if let Some(in_flight) = measured.in_flight {
-        let callers_delta = sum_slots(&CALLER_SLOTS).saturating_sub(in_flight.callers_base);
-        let process_delta = process_cpu_ns().saturating_sub(in_flight.process_base);
-        let est = in_flight
-            .workers_base
-            .saturating_add(process_delta.saturating_sub(callers_delta));
-        Duration::from_nanos(exact.max(est))
-    } else {
-        Duration::from_nanos(exact)
-    }
+    measured.in_flight.map_or_else(
+        || Duration::from_nanos(exact),
+        |in_flight| {
+            let callers_delta = sum_slots(&CALLER_SLOTS).saturating_sub(in_flight.callers);
+            let process_delta = process_cpu_ns().saturating_sub(in_flight.process);
+            let est = in_flight
+                .workers
+                .saturating_add(process_delta.saturating_sub(callers_delta));
+            Duration::from_nanos(exact.max(est))
+        },
+    )
 }
 
 pub fn resolve(

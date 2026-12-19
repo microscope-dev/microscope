@@ -574,19 +574,17 @@ impl EmitCtx<'_> {
                 BinaryOp::Add | BinaryOp::Sub => {
                     let lt = self.column_type_of(left)?;
                     let rt = self.column_type_of(right)?;
-                    if lt == ColumnType::Timestamp && rt == ColumnType::Duration {
-                        Some(ColumnType::Timestamp)
-                    } else if *op == BinaryOp::Add
-                        && lt == ColumnType::Duration
-                        && rt == ColumnType::Timestamp
+                    if (lt == ColumnType::Timestamp && rt == ColumnType::Duration)
+                        || (*op == BinaryOp::Add
+                            && lt == ColumnType::Duration
+                            && rt == ColumnType::Timestamp)
                     {
                         Some(ColumnType::Timestamp)
-                    } else if *op == BinaryOp::Sub
+                    } else if (*op == BinaryOp::Sub
                         && lt == ColumnType::Timestamp
-                        && rt == ColumnType::Timestamp
+                        && rt == ColumnType::Timestamp)
+                        || (lt == ColumnType::Duration && rt == ColumnType::Duration)
                     {
-                        Some(ColumnType::Duration)
-                    } else if lt == ColumnType::Duration && rt == ColumnType::Duration {
                         Some(ColumnType::Duration)
                     } else if lt.is_numeric() && rt.is_numeric() {
                         Some(if lt == ColumnType::Float || rt == ColumnType::Float {

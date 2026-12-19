@@ -211,7 +211,7 @@ void busy_burst(uint64_t duration_ns) {
 int main(void) {
     for (int i = 0; i < 20; i++) {
         busy_burst(15000000ULL);
-        usleep(20000);
+        usleep(20000); // sleep-ok: workload
     }
     return 0;
 }
@@ -334,6 +334,7 @@ int main(void) {
     launched.gate.open().expect("open launch gate");
     let mut total_blocks = 0_usize;
     let mut buf = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(30);
     let status = loop {
         buf.clear();
         total_blocks += launched.events.drain(&mut buf);
@@ -344,7 +345,8 @@ int main(void) {
                 .expect("join exit")
                 .expect("wait status");
         }
-        std::thread::sleep(Duration::from_millis(5));
+        assert!(Instant::now() < deadline, "8-thread workload timed out");
+        std::thread::sleep(Duration::from_millis(5)); // sleep-ok: poll
     };
     assert!(status.success());
 
@@ -505,7 +507,7 @@ fn live_macos_profiler_sigkill_survival_100_runs() {
         loop {
             buf.clear();
             let _ = launched.events.drain(&mut buf);
-            std::thread::sleep(Duration::from_millis(1));
+            std::thread::sleep(Duration::from_millis(1)); // sleep-ok: parked
         }
     }
 
@@ -522,7 +524,7 @@ int main(int argc, char **argv) {
     char done_path[512];
     snprintf(done_path, sizeof(done_path), "%s.done", argv[1]);
     for (int i = 0; i < 6; i++) {
-        usleep(10000);
+        usleep(10000); // sleep-ok: workload
     }
     FILE *f = fopen(done_path, "w");
     if (f) {
@@ -561,13 +563,13 @@ int main(int argc, char **argv) {
                 wait_start.elapsed() < Duration::from_secs(5),
                 "iter {iter}: sampler helper did not start target in time"
             );
-            std::thread::sleep(Duration::from_millis(1));
+            std::thread::sleep(Duration::from_millis(1)); // sleep-ok: poll
         }
 
         // Randomized 2..18 ms delay, then SIGKILL the sampler mid-sampling.
         seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
         let delay_ms = 2 + (seed >> 48) % 17;
-        std::thread::sleep(Duration::from_millis(delay_ms));
+        std::thread::sleep(Duration::from_millis(delay_ms)); // sleep-ok: race
         let _ = sampler.kill();
         let _ = sampler.wait();
 
@@ -578,7 +580,7 @@ int main(int argc, char **argv) {
                 done_wait.elapsed() < Duration::from_secs(2),
                 "iter {iter}: grandchild left suspended after SIGKILL of sampler!"
             );
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(5)); // sleep-ok: poll
         }
     }
     eprintln!("SIGKILL survival: 100/100 runs left target unsuspended and completed cleanly");
@@ -628,7 +630,7 @@ fn main() {
         let _z = microscope_probes::zone!("macos_sdk_zone");
         microscope_probes::plot!("macos_sdk_plot", f64::from(i) + 1.5);
         microscope_probes::message!("macos_sdk_msg");
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(10)); // sleep-ok: workload
     }
 }
 "#,
@@ -703,14 +705,14 @@ fn live_macos_running_thread_pointers_and_process_began_by_work_on_child() {
 
 static void *worker(void *arg) {
     (void)arg;
-    usleep(5000000);
+    usleep(5000000); // sleep-ok: parked
     return NULL;
 }
 
 int main(void) {
     pthread_t th;
     pthread_create(&th, NULL, worker, NULL);
-    usleep(5000000);
+    usleep(5000000); // sleep-ok: parked
     pthread_join(th, NULL);
     return 0;
 }
@@ -755,7 +757,9 @@ int main(void) {
         "expected >= 2 running thread pointers on macOS child, got {pointers:?}"
     );
     assert!(
-        pointers.iter().all(|&(_, tsd)| tsd != 0 && (tsd & 7) == 0),
+        pointers
+            .iter()
+            .all(|&(_, tsd)| tsd != 0 && tsd.trailing_zeros() >= 3),
         "expected aligned non-zero Darwin TSD pointers, got {pointers:?}"
     );
 

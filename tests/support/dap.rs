@@ -1262,17 +1262,34 @@ impl Dap {
         }
 
         if let Some((pid, attached)) = self.process {
-            let status = std::fs::read_to_string(format!("/proc/{pid}/status"));
-            if attached {
-                let status = status.unwrap_or_else(|_| self.fail("the attached process is gone"));
-                if !status
-                    .lines()
-                    .any(|line| line.split_whitespace().eq(["TracerPid:", "0"]))
-                {
-                    self.fail("the attached process is still traced");
+            #[cfg(target_os = "linux")]
+            {
+                let status = std::fs::read_to_string(format!("/proc/{pid}/status"));
+                if attached {
+                    let status =
+                        status.unwrap_or_else(|_| self.fail("the attached process is gone"));
+                    if !status
+                        .lines()
+                        .any(|line| line.split_whitespace().eq(["TracerPid:", "0"]))
+                    {
+                        self.fail("the attached process is still traced");
+                    }
+                } else if status.is_ok_and(|status| !status.contains("State:\tZ")) {
+                    self.fail(&format!("the launched process {pid} outlived the session"));
                 }
-            } else if status.is_ok_and(|status| !status.contains("State:\tZ")) {
-                self.fail(&format!("the launched process {pid} outlived the session"));
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                if attached {
+                    let exists = i32::try_from(pid).is_ok_and(|raw| {
+                        nix::sys::signal::kill(nix::unistd::Pid::from_raw(raw), None).is_ok()
+                    });
+                    if !exists {
+                        self.fail("the attached process is gone");
+                    }
+                } else if crate::support::process_alive(i64::from(pid)) {
+                    self.fail(&format!("the launched process {pid} outlived the session"));
+                }
             }
         }
 

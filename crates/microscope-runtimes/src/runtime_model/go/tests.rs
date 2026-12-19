@@ -692,11 +692,11 @@ impl RuntimeImage for SyntheticArm64GoImage {
     fn member(&self, type_name: &str, path: &[&str]) -> Option<Member> {
         let (offset, size) = match (type_name, path) {
             ("runtime.g", []) => (0, 128),
-            ("runtime.g", ["stack", "lo"]) => (0, 8),
-            ("runtime.g", ["stack", "hi"]) => (8, 8),
-            ("runtime.g", ["m"]) => (16, 8),
-            ("runtime.g", ["sched", "sp"]) => (24, 8),
-            ("runtime.g", ["sched", "pc"]) => (32, 8),
+            ("runtime.g", ["stack", "lo"]) | ("runtime.m", ["g0"]) => (0, 8),
+            ("runtime.g", ["stack", "hi"]) | ("runtime.m", ["gsignal"]) => (8, 8),
+            ("runtime.g", ["m"]) | ("runtime.m", ["curg"]) => (16, 8),
+            ("runtime.g", ["sched", "sp"]) | ("runtime.m", ["vdsoSP"]) => (24, 8),
+            ("runtime.g", ["sched", "pc"]) | ("runtime.m", ["procid"]) => (32, 8),
             ("runtime.g", ["sched", "bp"]) => (40, 8),
             ("runtime.g", ["sched", "lr"]) => (48, 8),
             ("runtime.g", ["atomicstatus", "value"] | ["atomicstatus"]) => (56, 4),
@@ -705,11 +705,6 @@ impl RuntimeImage for SyntheticArm64GoImage {
             ("runtime.g", ["gopc"]) => (80, 8),
             ("runtime.g", ["startpc"]) => (88, 8),
             ("runtime.g", ["labels"]) => (96, 8),
-            ("runtime.m", ["g0"]) => (0, 8),
-            ("runtime.m", ["gsignal"]) => (8, 8),
-            ("runtime.m", ["curg"]) => (16, 8),
-            ("runtime.m", ["vdsoSP"]) => (24, 8),
-            ("runtime.m", ["procid"]) => (32, 8),
             ("internal/runtime/pprof/label.Set", ["List"]) => (0, 24),
             ("internal/runtime/pprof/label.Label", []) => (0, 32),
             ("internal/runtime/pprof/label.Label", ["Key"]) => (0, 16),
@@ -826,6 +821,34 @@ fn arm64_cgo_vdso_and_clone_crossings_use_aarch64_conventions() {
 fn running_goroutine_resolves_host_thread_when_procid_is_darwin_pthread_or_namespace_tid() {
     use super::super::{TargetThreadId, TaskContext};
 
+    struct NamespacedStop<'a> {
+        inner: &'a Memory,
+        host: ThreadId,
+        ns_tid: u64,
+    }
+    impl RuntimeStop for NamespacedStop<'_> {
+        fn read(&self, address: VirtualAddress, bytes: &mut [u8]) -> bool {
+            self.inner.read(address, bytes)
+        }
+        fn thread_pointer(&self, _: ThreadId) -> Option<u64> {
+            None
+        }
+        fn instruction(&self, _: ThreadId) -> Option<VirtualAddress> {
+            None
+        }
+        fn load_bias(&self) -> microscope_core::LoadBias {
+            self.inner.load_bias()
+        }
+        fn threads(&self) -> Vec<ThreadId> {
+            vec![self.host]
+        }
+        fn target_thread_id(&self, thread: ThreadId) -> Option<TargetThreadId> {
+            (thread == self.host)
+                .then(|| TargetThreadId::new(self.ns_tid))
+                .flatten()
+        }
+    }
+
     let host_thread = ThreadId::new(20_160_637);
     let darwin_pthread_self = 0x1_6f24_e000_u64;
     let tsd_base = 0x9000_u64;
@@ -896,34 +919,6 @@ fn running_goroutine_resolves_host_thread_when_procid_is_darwin_pthread_or_names
     );
 
     // Also verify PID-namespace fallback via `TargetThreadId` when TLS `g` is unavailable.
-    struct NamespacedStop<'a> {
-        inner: &'a Memory,
-        host: ThreadId,
-        ns_tid: u64,
-    }
-    impl RuntimeStop for NamespacedStop<'_> {
-        fn read(&self, address: VirtualAddress, bytes: &mut [u8]) -> bool {
-            self.inner.read(address, bytes)
-        }
-        fn thread_pointer(&self, _: ThreadId) -> Option<u64> {
-            None
-        }
-        fn instruction(&self, _: ThreadId) -> Option<VirtualAddress> {
-            None
-        }
-        fn load_bias(&self) -> microscope_core::LoadBias {
-            self.inner.load_bias()
-        }
-        fn threads(&self) -> Vec<ThreadId> {
-            vec![self.host]
-        }
-        fn target_thread_id(&self, thread: ThreadId) -> Option<TargetThreadId> {
-            (thread == self.host)
-                .then(|| TargetThreadId::new(self.ns_tid))
-                .flatten()
-        }
-    }
-
     mem.word(m + 32, 7);
     let ns_stop = NamespacedStop {
         inner: &mem,

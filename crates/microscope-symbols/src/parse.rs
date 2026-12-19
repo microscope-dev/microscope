@@ -18,7 +18,7 @@ const GO_HEADER_SIZE: usize = 8 + 8 * 8;
 const GO_FUNC_SIZE: usize = 44;
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct RawRange {
+pub struct RawRange {
     pub(super) start: u64,
     pub(super) end: u64,
     pub(super) depth: u32,
@@ -27,16 +27,16 @@ pub(super) struct RawRange {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) struct ChainId(pub(super) u32);
+pub struct ChainId(pub(super) u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) struct ChainNode {
+pub struct ChainNode {
     pub(super) frame: InlineFrame,
     pub(super) parent: Option<ChainId>,
 }
 
 #[derive(Default)]
-pub(super) struct DwarfRanges {
+pub struct DwarfRanges {
     pub(super) ranges: Vec<RawRange>,
     pub(super) chains: InlineChains,
 }
@@ -46,7 +46,7 @@ pub(super) struct DwarfRanges {
 /// Avoids cloning a `Vec<InlineFrame>` for every range during DIE traversal;
 /// chains are materialized into the flat `inlines` table only for winning spans.
 #[derive(Default)]
-pub(super) struct InlineChains {
+pub struct InlineChains {
     pub(super) nodes: Vec<ChainNode>,
     ids: foldhash::HashMap<ChainNode, ChainId>,
 }
@@ -314,7 +314,7 @@ fn collect_object_symbols(
     Ok(had_static)
 }
 
-pub(super) fn read_section_budgeted<'data>(
+pub fn read_section_budgeted<'data>(
     file: &object::File<'data>,
     name: &str,
     used: &mut u64,

@@ -41,7 +41,9 @@ fn modules_and_sources_describe_the_loaded_program() {
         "{names:?}"
     );
     assert!(
-        names.iter().any(|(name, _)| name.starts_with("ld-linux")),
+        names.iter().any(|(name, _)| {
+            name.starts_with("ld-linux") || name.starts_with("libSystem") || name == "dyld"
+        }),
         "{names:?}"
     );
     assert_eq!(modules["totalModules"], names.len());
@@ -259,11 +261,22 @@ fn completions_offer_commands_members_registers_and_names() {
     assert_eq!(complete(&mut dap, "x."), []);
     assert_eq!(complete(&mut dap, "missing."), []);
 
-    let registers = labels(&complete(&mut dap, "$r"));
-    for register in ["rax", "rip", "rsp"] {
-        assert!(registers.contains(&register.to_owned()), "{registers:?}");
+    #[cfg(target_arch = "x86_64")]
+    {
+        let registers = labels(&complete(&mut dap, "$r"));
+        for register in ["rax", "rip", "rsp"] {
+            assert!(registers.contains(&register.to_owned()), "{registers:?}");
+        }
+        assert!(registers.iter().all(|register| register.starts_with('r')));
     }
-    assert!(registers.iter().all(|register| register.starts_with('r')));
+    #[cfg(target_arch = "aarch64")]
+    {
+        let registers = labels(&complete(&mut dap, "$x"));
+        for register in ["x0", "x1", "x28"] {
+            assert!(registers.contains(&register.to_owned()), "{registers:?}");
+        }
+        assert!(registers.iter().all(|register| register.starts_with('x')));
+    }
 
     let commands = complete(&mut dap, "wat");
     for command in ["watch", "watchpoints"] {

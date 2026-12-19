@@ -11,7 +11,7 @@ use crate::target::signals::Signal;
 
 /// Linux x86-64 `AUDIT_ARCH_X86_64` value (`0xc000_003e`).
 pub const AUDIT_ARCH_X86_64: u32 = 0xc000_003e;
-/// Linux AArch64 `AUDIT_ARCH_AARCH64` value (`0xc000_00b7`).
+/// Linux `AArch64` `AUDIT_ARCH_AARCH64` value (`0xc000_00b7`).
 pub const AUDIT_ARCH_AARCH64: u32 = 0xc000_00b7;
 
 // Ptrace event codes (matching Linux `PTRACE_EVENT_*` constants).
@@ -36,7 +36,7 @@ pub const TRAP_HWBKPT: i32 = 4;
 pub const TRAP_HARDWARE_BREAKPOINT: i32 = TRAP_HWBKPT;
 pub const TRAP_UNKNOWN: i32 = 5;
 
-/// Linux x86-64 and AArch64 `SYS_exit` and `SYS_futex` syscall numbers used when
+/// Linux x86-64 and `AArch64` `SYS_exit` and `SYS_futex` syscall numbers used when
 /// inspecting Linux targets or ELF core dumps on any host OS.
 pub const LINUX_X86_64_SYS_EXIT: u64 = 60;
 pub const LINUX_X86_64_SYS_FUTEX: u64 = 202;

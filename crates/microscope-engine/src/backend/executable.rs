@@ -216,7 +216,7 @@ pub(super) fn interpreter_line(path: &Path) -> Result<Option<PathBuf>> {
 /// Resolves `#!/usr/bin/env [-S] <program> [args...]` scripts directly to the
 /// target interpreter on `PATH` so macOS SIP's `/usr/bin/env` does not strip
 /// `DYLD_INSERT_LIBRARIES`.
-pub(crate) fn resolve_shebang_env_command(
+pub fn resolve_shebang_env_command(
     script: &Path,
     user_args: &[std::ffi::OsString],
 ) -> Option<(PathBuf, Vec<std::ffi::OsString>)> {

@@ -81,11 +81,11 @@ name = "microscope"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-description = "A Linux x86-64 native debugger"
+description = "Native debugger, profiler, syscall tracer, and telemetry engine for Linux and macOS"
 repository = "https://github.com/microscope-dev/microscope"
 readme = "README.md"
 publish = false
-keywords = ["debugger", "dwarf", "linux", "ptrace"]
+keywords = ["debugger", "profiler", "dwarf", "linux", "macos"]
 categories = ["command-line-utilities", "development-tools::debugging"]
 
 [features]
@@ -128,6 +128,8 @@ getrandom = "0.3"
 jsonschema = { version = "0.58", default-features = false }
 microscope-data = { path = "crates/microscope-data", features = ["test-strategies"] }
 mimalloc = { version = "0.1", default-features = false }
+nix = { version = "0.31", features = ["feature", "fs", "net", "poll", "process", "resource", "signal", "term", "time"] }
+object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
 proptest-state-machine = "0.6"
 regex = "1.13"
@@ -141,8 +143,7 @@ zstd = "0.14"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 iced-x86 = { version = "1.22", default-features = false, features = ["decoder", "gas", "instr_info", "intel", "std"] }
-nix = { version = "0.31", features = ["feature", "fs", "net", "personality", "poll", "ptrace", "process", "resource", "sched", "signal", "term", "time", "uio"] }
-object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
+nix = { version = "0.31", features = ["personality", "ptrace", "sched", "uio"] }
 
 [profile.test]
 opt-level = 1

@@ -14,21 +14,29 @@ allowed=(
   crates/microscope-infra/src/ring.rs                              # perf ring shared memory
   crates/microscope-infra/src/timings/alloc.rs                     # the counting allocator
   crates/microscope-infra/tests/miri.rs                            # the tests of the files above
-  crates/microscope-cli/src/cli/syscalls.rs   # localtime_r
-  crates/microscope-cli/src/cli/config/files.rs # remove_var before any thread starts
-  crates/microscope-cli/src/lib.rs            # the same, and mimalloc option before threads start
-  src/main.rs                                 # the global allocator
-  src/bin/microscope-tools.rs             # mimalloc's option before any thread starts
-  crates/microscope-debuginfo/src/image/backing.rs  # mapping image cache entries
-  crates/microscope-wasm/src/exports.rs   # #[no_mangle] wasm exports; no unsafe operations
-  tests/support/memory_cap.rs             # the tests' capped allocator
-  tests/support/mod.rs                    # tgkill
+  crates/microscope-cli/src/cli/config/files.rs                    # remove_var before any thread starts
+  crates/microscope-cli/src/lib.rs                                 # the same, and mimalloc option before threads start
+  src/bin/microscope-tools.rs                                      # mimalloc's option before any thread starts
+  crates/microscope-debuginfo/src/image/backing.rs                 # mapping image cache entries
+  crates/microscope-wasm/src/exports.rs                            # #[no_mangle] wasm exports; no unsafe operations
+  tests/support/memory_cap.rs                                      # the tests' capped allocator
+  tests/support/mod.rs                                             # tgkill
 )
 
 failed=0
 for manifest in Cargo.toml fuzz/Cargo.toml; do
   if ! grep -qx 'unsafe_code = "deny"' "$manifest"; then
     echo "error: $manifest no longer denies unsafe_code" >&2
+    failed=1
+  fi
+done
+
+for entry in "${allowed[@]}"; do
+  if [[ ! -f "$entry" ]]; then
+    echo "error: stale unsafe-sites allowlist entry does not exist: $entry" >&2
+    failed=1
+  elif ! grep -v 'forbid(unsafe_code)' "$entry" | grep -q 'unsafe_code'; then
+    echo "error: stale unsafe-sites allowlist entry no longer uses unsafe_code: $entry" >&2
     failed=1
   fi
 done

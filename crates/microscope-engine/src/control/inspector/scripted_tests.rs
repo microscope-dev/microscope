@@ -67,7 +67,7 @@ impl FakeInspector {
         let last_read = Arc::clone(&read);
         thread::spawn(move || {
             if let Some(socket) = accept(&listener, lag) {
-                thread::sleep(lag);
+                thread::sleep(lag); // sleep-ok: race
                 serve(socket, &request_sender, &command_receiver, &last_read);
             }
             let _ = gone_sender.send(());
@@ -146,13 +146,13 @@ fn accept(listener: &TcpListener, lag: Duration) -> Option<WebSocket<TcpStream>>
                 if started.elapsed() > DEADLINE * 4 {
                     return None;
                 }
-                thread::sleep(Duration::from_millis(1));
+                thread::sleep(Duration::from_millis(1)); // sleep-ok: poll
             }
             Err(_) => return None,
         }
     };
     stream.set_nonblocking(false).ok()?;
-    thread::sleep(lag);
+    thread::sleep(lag); // sleep-ok: race
     let socket = tungstenite::accept(stream).ok()?;
     socket
         .get_ref()
@@ -291,7 +291,7 @@ impl Scripted {
                 Ok(_) => panic!("a controller message that is not the inspector's"),
                 Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
                     assert!(started.elapsed() < DEADLINE, "no inspector message came");
-                    thread::sleep(Duration::from_millis(1));
+                    thread::sleep(Duration::from_millis(1)); // sleep-ok: poll
                 }
                 Err(error) => panic!("the controller's queue failed: {error}"),
             }

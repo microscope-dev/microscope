@@ -1292,6 +1292,8 @@ extern "C" fn ptrace_deny_attach_sigsegv_handler(sig: c_int, info: *mut c_void, 
 }
 
 pub fn ptrace_attachexc(pid: i32) -> io::Result<()> {
+    static GUARD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     if let Ok(u_pid) = u32::try_from(pid)
         && proc_bsdinfo(u_pid).is_some_and(|info| (info.pbi_flags & P_LNOATTACH) != 0)
     {
@@ -1300,7 +1302,6 @@ pub fn ptrace_attachexc(pid: i32) -> io::Result<()> {
             "target process denied attachment via PT_DENY_ATTACH",
         ));
     }
-    static GUARD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = GUARD_LOCK.lock().ok();
     let mut prev = SigAction {
         handler: 0,

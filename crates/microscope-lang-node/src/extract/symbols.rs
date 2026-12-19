@@ -137,7 +137,7 @@ impl<'a, 'data> ExtractorSymbols<'a, 'data> {
                         entry.has_text_at_first = true;
                     }
                 })
-                .or_insert(NameEntry {
+                .or_insert_with(|| NameEntry {
                     first_def: (addr, size),
                     all_defs_agree: true,
                     unique_text_fn: if kind == SymbolKind::Text {
@@ -309,7 +309,6 @@ fn is_immutable_text_section<'a>(section: &impl ObjectSection<'a>) -> bool {
             let required = u64::from(object::elf::SHF_ALLOC | object::elf::SHF_EXECINSTR);
             sh_flags & required == required && sh_flags & u64::from(object::elf::SHF_WRITE) == 0
         }
-        SectionFlags::MachO { .. } => section.kind() == SectionKind::Text,
         _ => section.kind() == SectionKind::Text,
     }
 }

@@ -64,6 +64,35 @@ if (( ! skip_build )); then
 fi
 
 if [[ "$(uname -s)" == Darwin ]]; then
+    if [[ -f target/debug/microscope ]]; then
+        plist="$(mktemp "${TMPDIR:-/tmp}/microscope-test-ent.XXXXXX.plist")"
+        cat > "$plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.cs.debugger</key>
+    <true/>
+    <key>com.apple.security.get-task-allow</key>
+    <true/>
+</dict>
+</plist>
+EOF
+        sign_sh="$(dirname "${BASH_SOURCE[0]}")/sign.sh"
+        for dep_bin in target/debug/deps/microscope-*; do
+            if [[ -f "$dep_bin" && -x "$dep_bin" && "${dep_bin##*/}" != *.* ]]; then
+                cp "$dep_bin" "${dep_bin}.sigtmp"
+                "$sign_sh" --entitlements "$plist" "${dep_bin}.sigtmp" >/dev/null 2>&1 || true
+                touch -r "$dep_bin" "${dep_bin}.sigtmp"
+                mv -f "${dep_bin}.sigtmp" "$dep_bin"
+            fi
+        done
+        cp target/debug/microscope target/debug/microscope.sigtmp
+        "$sign_sh" --entitlements "$plist" target/debug/microscope.sigtmp >/dev/null 2>&1 || true
+        touch -r target/debug/microscope target/debug/microscope.sigtmp
+        mv -f target/debug/microscope.sigtmp target/debug/microscope
+        rm -f "$plist"
+    fi
     exec cargo nextest run "${run_args[@]}" "$@"
 fi
 exec "$(dirname "${BASH_SOURCE[0]}")/contained.sh" setarch "$(uname -m)" cargo nextest run "${run_args[@]}" "$@"

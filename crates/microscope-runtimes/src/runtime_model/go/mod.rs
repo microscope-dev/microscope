@@ -1029,16 +1029,17 @@ impl MThreads {
         match self.by_m.get(&m) {
             Some(&Some(host_tid)) => Some(host_tid),
             Some(&None) => None,
-            None => {
-                if let Some(ref ids) = self.by_target_tid {
-                    ids.lookup(procid).ok()
-                } else if self.threads.is_empty() {
-                    Some(ThreadId::new(procid))
-                } else {
-                    let candidate = ThreadId::new(procid);
-                    self.threads.contains(&candidate).then_some(candidate)
-                }
-            }
+            None => self.by_target_tid.as_ref().map_or_else(
+                || {
+                    if self.threads.is_empty() {
+                        Some(ThreadId::new(procid))
+                    } else {
+                        let candidate = ThreadId::new(procid);
+                        self.threads.contains(&candidate).then_some(candidate)
+                    }
+                },
+                |ids| ids.lookup(procid).ok(),
+            ),
         }
     }
 }

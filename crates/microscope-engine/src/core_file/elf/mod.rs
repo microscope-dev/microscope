@@ -395,12 +395,12 @@ fn parse_prfpreg_aarch64(bytes: &[u8]) -> Result<FloatingRegisters, CoreError> {
     for (index, slot) in v.iter_mut().enumerate() {
         *slot = bytes_at(bytes, index * 16)?;
     }
-    let fpsr = u32::from_le_bytes(bytes_at(bytes, 512)?);
-    let fpcr = u32::from_le_bytes(bytes_at(bytes, 516)?);
+    let status_reg = u32::from_le_bytes(bytes_at(bytes, 512)?);
+    let control_reg = u32::from_le_bytes(bytes_at(bytes, 516)?);
     Ok(FloatingRegisters::Aarch64(aarch64::FloatingRegisters {
         v,
-        fpsr,
-        fpcr,
+        fpsr: status_reg,
+        fpcr: control_reg,
     }))
 }
 

@@ -527,15 +527,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn discover_symbol_paths_finds_macho_and_prefers_sibling_dsym() {
         let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join("build/test-programs/macho");
         let dsym_bin = fixture_dir.join("clang-c-o0-dsym");
-        if !dsym_bin.is_file() {
-            return;
-        }
+        assert!(
+            dsym_bin.is_file(),
+            "missing Mach-O fixture {}; run `just build-test-programs`",
+            dsym_bin.display()
+        );
 
         let discovered = discover_symbol_paths(&[dsym_bin]).expect("discover Mach-O + dSYM");
         assert_eq!(discovered.len(), 1);

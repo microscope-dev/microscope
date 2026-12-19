@@ -104,6 +104,10 @@ impl DebugRegShadow {
     }
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "tracks independent BSD attach, preload launch, initial stop, and detach lifecycle flags"
+)]
 pub(super) struct ProcessState {
     pub(super) pid: u32,
     pub(super) task: Arc<MacosTask>,
@@ -273,7 +277,6 @@ impl ProcessState {
             for (tid, stop) in held {
                 self.reply_held_stop(tid, stop);
             }
-            self.suspend = None;
         } else {
             // Single-thread resume or step while sibling threads must remain stopped:
             // temporarily `thread_suspend` every still-stopped sibling, reply to
@@ -291,8 +294,8 @@ impl ProcessState {
             if let Some(stop) = self.held.remove(&resumed_tid) {
                 self.reply_held_stop(resumed_tid, stop);
             }
-            self.suspend = None;
         }
+        self.suspend = None;
     }
 }
 
@@ -310,6 +313,10 @@ impl DebugExceptionHandler {
 }
 
 impl ExceptionHandler for DebugExceptionHandler {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "fast-path inline Mach exception filter for child tasks, execve, SIGKILL, fault forwarding, and watchpoint step-overs"
+    )]
     fn on_exception(&mut self, exc: &PendingException) -> ExcDisposition {
         let Ok(mut guard) = self.state.lock() else {
             return ExcDisposition::ReplyNow {

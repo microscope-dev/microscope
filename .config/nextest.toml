@@ -11,11 +11,11 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 [profile.check]
 default-filter = '''
 not (
-    (package(microscope-cli) & test(/^cli::group::tests::/))
+    (package(microscope-cli) & test(/^(cli::group::tests::|cli::symbols::tests::discover_symbol_paths_finds_macho)/))
   | (package(microscope-symbols) & test(/^tests::(compiled_c_fixture|zlib_compressed_dwarf|symtab_only_c_fixture|stripped_go_binary)/))
   | (package(microscope-debuginfo) & test(/^debug_info::(dwarf::(cache_tests|symbolize::tests::(lazy_symbol|symbolize_file)|tests::(every_number_of_workers|a_load_past|indexed_fde|loading_a_large|plt_stubs))|elf::tests::accessors_are_decoded|elf_file::tests::|gopclntab::tests::(prologue_ends|the_reader_agrees)|js_source_map::node_oracle|tests::a_batch_answers)|^unwind::sample::tests::(a_copy_without|a_register_saved|both_threads_of_a_sampled)/))
   | (package(microscope-engine) & test(/^backend::linux::(follow::tests::(a_runtime|the_policy)|native::signal_action::tests::an_active_kill|perf::tests::(a_full_ring|a_reader_|a_waiting_processor))|^backend::macos::(debug_tests::live_|runtime_tests::live_|sampler_tests::live_|syscalls::tests::live_|task_tests::)|^core_file::macho_tests::live_|^control::(node_launch::tests::inherited_options|python_launch::tests::only_cpython)|^process_atlas::syscall_stacks::tests::the_vdso|^target::fake::traps::glibc_signal_trampoline|^group::tests::(a_continue|a_group_keeps|a_member_continued|a_resume|a_stop_arriving)|^profiler::(annotate::tests::(lazy_symbolization|decode_orders_blocks_hottest_first)|collector::tests::(a_site_defined|sites_that_switched)|record::tests::(a_drain_|a_mapping_over|a_module_whose|a_sample_allocates|a_stack_|code_a_live_read)|session::tests::(a_full_breakpoint|a_program_ending|breakpoint_samples)|tasks::tests::a_live_)/))
-  | (package(microscope-runtimes) & test(/^runtime_model::(go::(exceptions::tests::|tests::)|tokio::tests::)/))
+  | (package(microscope-runtimes) & test(/^runtime_model::(go::(exceptions::tests::|tests::(a_goroutine|a_missing|a_threads|an_unreadable|pages_join))|tokio::tests::)/))
   | (package(microscope-lang-python) & test(/^extract::(conformance|tests::each_interpreter)|^runtime::(agent::tests::a_whole_state|linetable::tests::each_interpreter|text::tests::each_character)/))
   | (package(microscope-lang-node) & test(/^extract::(conformance|inspector|isolate_oracle|tests::(every_build|the_heaps))|^runtime::native_inspector::tests::string_view_layout/))
 )
@@ -23,9 +23,10 @@ not (
 
 
 # macOS full crate suite used by `just test` / `just verify` on Darwin.
-# Runs all fixture-free unit/integration tests across workspace crates plus all live macOS
-# debugger, profiler, syscall, runtime, core-dump, and Mach-O oracle tests, excluding only
-# tests that require the Linux `build/test-programs` ELF/CPython/Node fixture corpus.
+# Runs all fixture-free unit/integration tests across workspace crates, all live macOS
+# debugger, profiler, syscall, runtime, core-dump, and Mach-O oracle tests, and all
+# cross-platform `interfaces` and `dap` integration tests, excluding only tests that
+# require the Linux ELF/GCC/CPython/Node fixture corpus or Linux `/proc` / `PTRACE_STOP`.
 [profile.darwin]
 default-filter = '''
 not (
@@ -33,13 +34,20 @@ not (
   | (package(microscope-symbols) & test(/^tests::(compiled_c_fixture|zlib_compressed_dwarf|symtab_only_c_fixture|stripped_go_binary)/))
   | (package(microscope-debuginfo) & test(/^debug_info::(dwarf::(cache_tests|symbolize::tests::(lazy_symbol|symbolize_file)|tests::(every_number_of_workers|a_load_past|indexed_fde|loading_a_large|plt_stubs))|elf::tests::accessors_are_decoded|elf_file::tests::|gopclntab::tests::(prologue_ends|the_reader_agrees)|js_source_map::node_oracle|tests::a_batch_answers)|^unwind::sample::tests::(a_copy_without|a_register_saved|both_threads_of_a_sampled)/))
   | (package(microscope-engine) & test(/^backend::linux::(follow::tests::(a_runtime|the_policy)|native::signal_action::tests::an_active_kill|perf::tests::(a_full_ring|a_reader_|a_waiting_processor))|^control::(node_launch::tests::inherited_options|python_launch::tests::only_cpython)|^process_atlas::syscall_stacks::tests::the_vdso|^target::fake::traps::glibc_signal_trampoline|^group::tests::(a_continue|a_group_keeps|a_member_continued|a_resume|a_stop_arriving)|^profiler::(annotate::tests::(lazy_symbolization|decode_orders_blocks_hottest_first)|collector::tests::(a_site_defined|sites_that_switched)|record::tests::(a_drain_|a_mapping_over|a_module_whose|a_sample_allocates|a_stack_|code_a_live_read)|session::tests::(a_full_breakpoint|a_program_ending|breakpoint_samples)|tasks::tests::a_live_)/))
-  | (package(microscope-runtimes) & test(/^runtime_model::(go::(exceptions::tests::|tests::)|tokio::tests::)/))
+  | (package(microscope-runtimes) & test(/^runtime_model::(go::(exceptions::tests::|tests::(a_goroutine|a_missing|a_threads|an_unreadable|pages_join))|tokio::tests::)/))
   | (package(microscope-lang-python) & test(/^extract::(conformance|tests::each_interpreter)|^runtime::(agent::tests::a_whole_state|linetable::tests::each_interpreter|text::tests::each_character)/))
   | (package(microscope-lang-node) & test(/^extract::(conformance|inspector|isolate_oracle|tests::(every_build|the_heaps))|^runtime::native_inspector::tests::string_view_layout/))
+  | (binary(dap) & test(/^(catchpoints|chaos|differential|forks|goroutines|node|panics|phases|python|tokio|variables|watch|writes)::|^execution::(another_threads_breakpoint|every_co_hit_thread|signals_stop_as_exceptions|single_thread_requests|step_in_goes_into_the_target)|^faults::a_program_killed_from_outside|^lifecycle::core_dumps_|^memory::memory_reads_return|^robustness::(killing_the_adapter|missed_events)|^terminal::a_program_that_executes_another/))
+  | (binary(interfaces) & test(/^(cli_inspect|cli_profile)::|^cli::(a_batch_run_fails|a_cli_panic_releases|a_program_named_alone|bench_smoke_checks|command_line_errors|double_dash_accepts|files_that_are_no_program|termination_signals_release|timings_report)|^config::(settings_layer_flags|the_step_setting_enters)|^repl::(a_runs_process_notices|interactive_empty_lines_repeat|interactive_pp_lays|interactive_tab_completes)|^web::(a_drawing_brings|repository_views_reload|views_given_on_the_command_line)/))
 )
 '''
 
 [[profile.darwin.overrides]]
+filter = 'package(microscope-engine) & test(/^backend::macos::(sampler_tests::live_macos_profiler_8_threads_overhead_and_suspend_p99|debug_tests::live_macos_debugger_breakpoints_unwind_locals_tls_stepping_and_port_hygiene)$/)'
+threads-required = 'num-test-threads'
+priority = 100
+
+[[profile.check.overrides]]
 filter = 'package(microscope-engine) & test(/^backend::macos::(sampler_tests::live_macos_profiler_8_threads_overhead_and_suspend_p99|debug_tests::live_macos_debugger_breakpoints_unwind_locals_tls_stepping_and_port_hygiene)$/)'
 threads-required = 'num-test-threads'
 priority = 100
@@ -87,11 +95,6 @@ threads-required = 'num-test-threads'
 priority = 100
 
 [[profile.default.overrides]]
-filter = 'package(microscope-engine) & test(/^backend::macos::(sampler_tests::live_macos_profiler_8_threads_overhead_and_suspend_p99|debug_tests::live_macos_debugger_breakpoints_unwind_locals_tls_stepping_and_port_hygiene)$/)'
-threads-required = 'num-test-threads'
-priority = 100
-
-[[profile.check.overrides]]
 filter = 'package(microscope-engine) & test(/^backend::macos::(sampler_tests::live_macos_profiler_8_threads_overhead_and_suspend_p99|debug_tests::live_macos_debugger_breakpoints_unwind_locals_tls_stepping_and_port_hygiene)$/)'
 threads-required = 'num-test-threads'
 priority = 100

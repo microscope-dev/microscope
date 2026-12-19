@@ -13,8 +13,26 @@ from pathlib import Path
 
 ROOT = Path.cwd()
 SRC = ROOT / "tests/fixtures/macho"
-OUT = ROOT / "build/test-programs/macho"
+C_FIXTURES = ROOT / "tests/fixtures/c"
+GO_SERVER = ROOT / "tests/fixtures/go/server"
+TEST_PROGRAMS = ROOT / "build/test-programs"
+OUT = TEST_PROGRAMS / "macho"
 STAMP = OUT / ".macho.stamp"
+
+DARWIN_C_FIXTURES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("basic.c", "basic", ()),
+    ("spin.c", "spin", ()),
+    ("process-environment.c", "process-environment", ()),
+    ("output-streams.c", "output-streams", ()),
+    ("line-sliding.c", "line-sliding", ()),
+    ("terminate.c", "terminate", ()),
+    ("fatal-signal.c", "fatal-signal", ()),
+    ("command-names.c", "command-names", ()),
+    ("attach.c", "attach", ()),
+    ("hit-counts.c", "hit-counts-gcc-o0", ()),
+    ("hit-count-threads.c", "hit-count-threads", ("-pthread",)),
+    ("variables.c", "variables-gcc-o0", ()),
+)
 
 
 def run(cmd: list[str], *, env: dict[str, str] | None = None, capture: bool = False) -> subprocess.CompletedProcess[str]:
@@ -46,6 +64,16 @@ def inputs_hash() -> str:
         if p.is_file():
             h.update(str(p.relative_to(SRC)).encode())
             h.update(p.read_bytes())
+    if platform.system() == "Darwin":
+        for src_name, _, _ in DARWIN_C_FIXTURES:
+            cp = C_FIXTURES / src_name
+            if cp.is_file():
+                h.update(src_name.encode())
+                h.update(cp.read_bytes())
+        for gp in sorted(GO_SERVER.rglob("*")):
+            if gp.is_file():
+                h.update(str(gp.relative_to(ROOT)).encode())
+                h.update(gp.read_bytes())
     return h.hexdigest()
 
 
@@ -186,16 +214,58 @@ def build_darwin_fixtures() -> None:
         shutil.copy2(base_bin, dst)
         run([str(sign_script), *flags, str(dst)])
 
+    # 5. Native Darwin C & Go integration fixtures in `build/test-programs/` for
+    #    cross-platform `tests/interfaces` and `tests/dap` suites on macOS.
+    #    Compile `.c -> .o -> binary` in two steps so `dsymutil` links full DWARF
+    #    from the retained object files.
+    TEST_PROGRAMS.mkdir(parents=True, exist_ok=True)
+    objs_dir = TEST_PROGRAMS / ".objs"
+    objs_dir.mkdir(parents=True, exist_ok=True)
+    run(["clang", "-g", "-O0", "-c", str(C_FIXTURES / "basic.c"), "-o", str(TEST_PROGRAMS / "basic.o")])
+    for src_name, out_name, extra in DARWIN_C_FIXTURES:
+        obj = objs_dir / f"{out_name}.o"
+        dst = TEST_PROGRAMS / out_name
+        dsym = TEST_PROGRAMS / f"{out_name}.dSYM"
+        run(["clang", "-std=c17", "-g", "-O0", "-fno-omit-frame-pointer", *extra, "-c", str(C_FIXTURES / src_name), "-o", str(obj)])
+        run(["clang", "-std=c17", "-g", "-O0", "-fno-omit-frame-pointer", *extra, str(obj), "-o", str(dst)])
+        if dsym.exists():
+            shutil.rmtree(dsym)
+        run(["dsymutil", str(dst), "-o", str(dsym)])
+        run([str(sign_script), "--get-task-allow", str(dst)])
+
+
+def _build_darwin_go_server(sign_script: Path) -> None:
+    go_env = os.environ.copy()
+    go_env["CGO_ENABLED"] = "0"
+    go_env["GOCACHE"] = str(OUT / ".go-cache")
+    go_env["GOPATH"] = str(OUT / ".go-path")
+    for out_name, extra in (
+        ("server-go-o0", ("-gcflags=all=-N -l",)),
+        ("server-go-trimpath", ("-gcflags=all=-N -l", "-trimpath")),
+    ):
+        dst = TEST_PROGRAMS / out_name
+        res = subprocess.run(
+            ["go", "build", *extra, "-o", str(dst), "."],
+            cwd=GO_SERVER,
+            env=go_env,
+            text=True,
+        )
+        if res.returncode != 0:
+            raise RuntimeError(f"go build failed for {dst}")
+        run([str(sign_script), "--get-task-allow", str(dst)])
+
 
 def build_macho_fixtures() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     sig = inputs_hash()
-    if STAMP.is_file() and STAMP.read_text(encoding="utf-8").strip() == sig:
+    darwin_ready = platform.system() != "Darwin" or (TEST_PROGRAMS / "server-go-o0").is_file()
+    if STAMP.is_file() and STAMP.read_text(encoding="utf-8").strip() == sig and darwin_ready:
         print(f"[cached] {OUT}", flush=True)
         return
     build_cross_fixtures()
     if platform.system() == "Darwin":
         build_darwin_fixtures()
+        _build_darwin_go_server(ROOT / "scripts/sign.sh")
     STAMP.write_text(sig + "\n", encoding="utf-8")
     print(f"[built ] {OUT}", flush=True)
 

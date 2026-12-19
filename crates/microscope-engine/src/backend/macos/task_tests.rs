@@ -202,7 +202,7 @@ int main(void) {
     g_tls_second += 2;
     printf("%p %p\n", (void*)&g_tls_val, (void*)&g_tls_second);
     fflush(stdout);
-    usleep(500000);
+    usleep(500000); // sleep-ok: parked
     return 0;
 }
 "#,
@@ -245,7 +245,7 @@ int main(void) {
 
     // Let main() initialize both TLVs and sleep briefly.
     task.release_preload().expect("release");
-    std::thread::sleep(std::time::Duration::from_millis(120));
+    std::thread::sleep(std::time::Duration::from_millis(120)); // sleep-ok: workload
 
     let suspended = task.suspend().expect("suspend tlv_probe");
     let threads = list_threads(&task).expect("list threads");
@@ -321,10 +321,11 @@ fn refusal_diagnostics_classify_apple_platform_and_hardened_binaries() {
     let plain_bin = compile_c(
         &dir,
         "plain_bin",
+        // sleep-ok: parked
         "#include <unistd.h>\nint main(void) { sleep(5); return 0; }\n",
     );
     let mut plain_child = Command::new(&plain_bin).spawn().expect("spawn plain_bin");
-    std::thread::sleep(std::time::Duration::from_millis(30));
+    std::thread::sleep(std::time::Duration::from_millis(30)); // sleep-ok: workload
     let plain_refusal = classify_pid_refusal(plain_child.id());
     assert!(
         plain_refusal.contains("Target is ad-hoc signed without get-task-allow")

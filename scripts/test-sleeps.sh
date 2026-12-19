@@ -55,7 +55,7 @@ done < <(
   git ls-files -z --cached --others --exclude-standard -- 'src/**.rs' 'crates/**.rs' 'sdk/**.rs' \
     | existing \
     | xargs -0 awk '
-      FNR == 1 { whole = FILENAME ~ /(^|\/)tests(\/|\.rs$)/; armed = 0; depth = 0 }
+      FNR == 1 { whole = FILENAME ~ /(^|\/)tests(\/|\.rs$)|_tests\.rs$/; armed = 0; depth = 0 }
       /^[[:space:]]*#\[cfg\(test\)\][[:space:]]*$/ { armed = 1; next }
       armed && /^[[:space:]]*(pub(\([a-z]+\))? )?mod [a-z_0-9]+ \{/ { armed = 0; depth = 1; next }
       { armed = 0 }

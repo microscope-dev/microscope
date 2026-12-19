@@ -227,7 +227,8 @@ pub fn frame_pointer_rule_for<U: UnwindInfo + ?Sized>(
                         // AAPCS64 places `[x29, x30]` either at the top (`CFA == x29 + 16`, Darwin ABI)
                         // or at the bottom of the frame (`stp x29, x30, [sp, #-N]!; mov x29, sp` -> `CFA == x29 + N`).
                         Architecture::Aarch64 => {
-                            step.cfa.get() >= FRAME + 16 && (step.cfa.get() - FRAME) % 8 == 0
+                            step.cfa.get() >= FRAME + 16
+                                && (step.cfa.get() - FRAME).is_multiple_of(8)
                         }
                     } =>
             {
@@ -587,12 +588,11 @@ mod tests {
                 registers: &RegisterFile,
                 _memory: &mut dyn MemoryReader,
             ) -> Result<VirtualAddress, UnwindTermination> {
-                let fp =
-                    registers
-                        .get(aarch64::FP)
-                        .ok_or(UnwindTermination::RegisterUnavailable {
-                            register: "fp".into(),
-                        })?;
+                let fp = registers.get(aarch64::FP).ok_or_else(|| {
+                    UnwindTermination::RegisterUnavailable {
+                        register: "fp".into(),
+                    }
+                })?;
                 Ok(VirtualAddress::new(fp + 48))
             }
 

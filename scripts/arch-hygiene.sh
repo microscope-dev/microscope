@@ -34,13 +34,15 @@ errors: list[str] = []
 
 def is_ignored_test_or_gen(path: Path) -> bool:
     name = path.name
+    rel = path.as_posix()
     if (
         name.endswith(".gen.rs")
-        or name in {"tests.rs", "properties.rs", "fake.rs", "sample.rs"}
+        or name in {"tests.rs", "properties.rs", "fake.rs"}
         or name.endswith("_tests.rs")
+        or rel == "crates/microscope-debuginfo/src/image/sample.rs"
     ):
         return True
-    return "tests" in path.parts
+    return "tests" in path.parts or "fake" in path.parts
 
 
 # ---------------------------------------------------------------------------
@@ -213,9 +215,64 @@ for crate, forbidden in FORBIDDEN_EDGES.items():
 # ---------------------------------------------------------------------------
 # 5. Intra-crate module boundaries
 # ---------------------------------------------------------------------------
+_CFG_TEST_ATTR_RE = re.compile(r"#\[cfg\((?:test|all\(\s*test\b[^)]*\))\)\]")
+
+
+def _skip_rust_item(text: str, pos: int) -> int:
+    """Advances past one Rust item starting at `pos` (after `#[cfg(test)]`),
+    handling comments, strings, char literals, and balanced `{ ... }` or `;`."""
+    n = len(text)
+    depth = 0
+    saw_brace = False
+    i = pos
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if ch == "/" and nxt == "/":
+            nl = text.find("\n", i + 2)
+            i = n if nl == -1 else nl + 1
+            continue
+        if ch == "/" and nxt == "*":
+            end = text.find("*/", i + 2)
+            i = n if end == -1 else end + 2
+            continue
+        if ch == '"':
+            i += 1
+            while i < n:
+                if text[i] == "\\":
+                    i += 2
+                    continue
+                if text[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "{":
+            depth += 1
+            saw_brace = True
+        elif ch == "}":
+            depth -= 1
+            if saw_brace and depth <= 0:
+                return i + 1
+        elif ch == ";" and not saw_brace and depth == 0:
+            return i + 1
+        i += 1
+    return n
+
+
 def strip_cfg_test_tail(text: str) -> str:
-    m = re.search(r"#\[cfg\((?:test|all\(\s*test\b[^)]*\))\)\]", text)
-    return text if not m else text[: m.start()]
+    """Strips every `#[cfg(test)]` / `#[cfg(all(test, ...))]` item from `text`
+    without truncating subsequent production items."""
+    out: list[str] = []
+    cursor = 0
+    while True:
+        m = _CFG_TEST_ATTR_RE.search(text, cursor)
+        if not m:
+            out.append(text[cursor:])
+            break
+        out.append(text[cursor : m.start()])
+        cursor = _skip_rust_item(text, m.end())
+    return "".join(out)
 
 
 linux_backend_dir = Path("crates/microscope-engine/src/backend/linux")
@@ -318,6 +375,7 @@ CFG_TARGET_ALLOWLIST = {
     # Layer 4 host OS adapter seams
     "crates/microscope-telemetry/src/sys.rs",
     "crates/microscope-cli/src/sys.rs",
+    "crates/microscope-agent/src/run.rs",
     # Developer tools & root binary entrypoints
     "crates/microscope-tools/src/tools/mod.rs",
     "src/lib.rs",
@@ -328,19 +386,13 @@ CFG_TARGET_RE = re.compile(
     r"\bcfg(?:_attr)?!\s*\((?![^)]*target_arch\s*=\s*\"wasm32\")[^)]*target_(?:os|arch)"
     r"|\bcfg\s*\((?![^)]*target_arch\s*=\s*\"wasm32\")[^)]*target_(?:os|arch)"
 )
-TEST_ONLY_FILES = {
-    "crates/microscope-engine/src/control/inspector/connections.rs",
-}
 for path in sorted(prod_files):
     rel = path.as_posix()
     if (
         rel.startswith("crates/microscope-engine/src/backend/")
         or rel in CFG_TARGET_ALLOWLIST
-        or rel in TEST_ONLY_FILES
+        or rel.startswith("crates/microscope-wasm/")
     ):
-        continue
-    # Skip Linux-only fleet agent crate (not built on macOS) and WASM crate.
-    if rel.startswith("crates/microscope-agent/") or rel.startswith("crates/microscope-wasm/"):
         continue
     prod = strip_cfg_test_tail(path.read_text(encoding="utf-8"))
     code = "\n".join(

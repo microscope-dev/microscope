@@ -282,8 +282,9 @@ impl Registers {
     #[must_use]
     pub const fn indirect_result_first_arg(&self, cc: CallingConvention) -> u64 {
         match (self, cc) {
-            (Self::Aarch64(r), CallingConvention::Aapcs64) => r.arguments()[0],
-            (Self::Aarch64(r), CallingConvention::Arm64Windows) => r.arguments()[0],
+            (Self::Aarch64(r), CallingConvention::Aapcs64 | CallingConvention::Arm64Windows) => {
+                r.arguments()[0]
+            }
             (Self::X86_64(r), _) => r.arguments()[1],
             (Self::Aarch64(r), CallingConvention::SystemV | CallingConvention::Win64) => {
                 r.arguments()[1]

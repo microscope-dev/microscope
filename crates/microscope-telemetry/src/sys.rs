@@ -74,7 +74,10 @@ pub fn recv_udp(socket: &UdpSocket, buf: &mut [u8]) -> io::Result<(usize, IpAddr
 }
 
 /// Enables `SO_PASSCRED` on a bound Unix datagram socket where supported (Linux).
-#[cfg_attr(not(target_os = "linux"), allow(clippy::unnecessary_wraps))]
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(clippy::unnecessary_wraps, clippy::missing_const_for_fn)
+)]
 pub fn enable_uds_credentials(sock: &StdUnixDatagram) -> anyhow::Result<()> {
     #[cfg(target_os = "linux")]
     setsockopt(sock, PassCred, &true)?;

@@ -87,55 +87,12 @@ impl crate::telemetry::host_metrics::LifecycleSource for EngineLifecycleBpf {
     }
 }
 
+#[must_use]
 pub fn lifecycle_starter() -> crate::telemetry::host_metrics::LifecycleStarter {
     Box::new(|| {
         let bpf = microscope_engine::agent_hooks::LifecycleBpf::start()?;
         Ok(Box::new(EngineLifecycleBpf(bpf)))
     })
-}
-
-#[cfg(test)]
-mod lifecycle_bpf_tests {
-    use super::*;
-    use crate::telemetry::{
-        host_metrics::{LifecycleSource as _, lifecycle_event_to_telemetry},
-        normalizer::TelemetryEvent,
-    };
-    use microscope_data::sanitize::{Builtin, HashKey, Sanitizer};
-
-    #[test]
-    #[ignore = "needs CAP_BPF and CAP_PERFMON via the microscope-bpf launcher"]
-    fn live_lifecycle_records_child_exec_and_exit_status() {
-        let mut bpf = EngineLifecycleBpf(
-            microscope_engine::agent_hooks::LifecycleBpf::start().expect("start LifecycleBpf"),
-        );
-        let mut child = std::process::Command::new("sh")
-            .args(["-c", "exit 37"])
-            .spawn()
-            .expect("spawn sh");
-        assert_eq!(child.wait().expect("wait sh").code(), Some(37));
-        let san = Sanitizer::new(&Builtin::DEFAULT, Vec::new(), HashKey::new(b"test"));
-        let logs: Vec<_> = bpf
-            .drain()
-            .into_iter()
-            .filter(|ev| ev.pid == child.id())
-            .map(|ev| {
-                let TelemetryEvent::Log(log) = lifecycle_event_to_telemetry(&ev, None, None, &san)
-                else {
-                    unreachable!()
-                };
-                log
-            })
-            .collect();
-        assert_eq!(logs.len(), 2);
-        assert_eq!(logs[0].event, "process_exec");
-        assert_eq!(
-            logs[0].attrs["process.ppid"],
-            std::process::id().to_string()
-        );
-        assert_eq!(logs[1].event, "process_exit");
-        assert_eq!(logs[1].attrs["process.exit_code"], "37");
-    }
 }
 
 impl TelemetrySink for SpoolSink {
@@ -283,4 +240,48 @@ pub(super) fn start(
         );
     }
     Ok(runtime)
+}
+
+#[cfg(test)]
+mod lifecycle_bpf_tests {
+    use super::*;
+    use crate::telemetry::{
+        host_metrics::{LifecycleSource as _, lifecycle_event_to_telemetry},
+        normalizer::TelemetryEvent,
+    };
+    use microscope_data::sanitize::{Builtin, HashKey, Sanitizer};
+
+    #[test]
+    #[ignore = "needs CAP_BPF and CAP_PERFMON via the microscope-bpf launcher"]
+    fn live_lifecycle_records_child_exec_and_exit_status() {
+        let mut bpf = EngineLifecycleBpf(
+            microscope_engine::agent_hooks::LifecycleBpf::start().expect("start LifecycleBpf"),
+        );
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "exit 37"])
+            .spawn()
+            .expect("spawn sh");
+        assert_eq!(child.wait().expect("wait sh").code(), Some(37));
+        let san = Sanitizer::new(&Builtin::DEFAULT, Vec::new(), HashKey::new(b"test"));
+        let logs: Vec<_> = bpf
+            .drain()
+            .into_iter()
+            .filter(|ev| ev.pid == child.id())
+            .map(|ev| {
+                let TelemetryEvent::Log(log) = lifecycle_event_to_telemetry(&ev, None, None, &san)
+                else {
+                    unreachable!()
+                };
+                log
+            })
+            .collect();
+        assert_eq!(logs.len(), 2);
+        assert_eq!(logs[0].event, "process_exec");
+        assert_eq!(
+            logs[0].attrs["process.ppid"],
+            std::process::id().to_string()
+        );
+        assert_eq!(logs[1].event, "process_exit");
+        assert_eq!(logs[1].attrs["process.exit_code"], "37");
+    }
 }

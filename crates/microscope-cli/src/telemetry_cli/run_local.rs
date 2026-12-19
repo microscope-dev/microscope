@@ -497,13 +497,13 @@ async fn run_local_inner(
                 }) {
                     Ok(status) => Ok(status),
                     Err(err) => {
-                        if !sent {
-                            let _ = pid_tx.send(Err(format!("{err:#}")));
-                        } else {
+                        if sent {
                             eprintln!(
                                 "warning: could not record {}: {err:#}",
                                 profile_out.display()
                             );
+                        } else {
+                            let _ = pid_tx.send(Err(format!("{err:#}")));
                         }
                         Err(std::io::Error::other(err.to_string()))
                     }

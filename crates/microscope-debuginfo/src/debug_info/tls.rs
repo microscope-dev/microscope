@@ -24,6 +24,10 @@ use microscope_core::ImageAddress;
 ///   otherwise uses positive static TP offsets (`max(16, p_align) + offset`)
 ///   for main executables or dynamic module offsets for shared libraries.
 #[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "resolves ELF x86-64/AArch64 static, GOT, and dynamic TLS entries alongside Mach-O TLVs"
+)]
 pub fn load_thread_locals<'data, R: object::ReadRef<'data>>(
     object: &object::File<'data, R>,
 ) -> BTreeMap<Arc<str>, Result<ThreadLocal, Arc<str>>> {
@@ -514,7 +518,7 @@ fn elf_x86_64_tls_access<'data, R: object::ReadRef<'data>>(
         if !instructions.next().is_some_and(|next| fs_access(&next)) {
             return Err("the accessor reads its slot but not through the thread pointer".into());
         }
-        return Ok(ThreadLocal::Slot(ImageAddress::new(slot))).map(TlsAccess::Found);
+        return Ok(TlsAccess::Found(ThreadLocal::Slot(ImageAddress::new(slot))));
     }
 
     if fs_access(&first)

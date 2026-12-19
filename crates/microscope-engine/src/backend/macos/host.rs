@@ -336,7 +336,7 @@ pub fn load_system_cached_module(
     cache.load_image(path_str, id).ok()
 }
 
-pub(crate) fn process_exe_link(process: i32) -> io::Result<(PathBuf, PathBuf)> {
+pub fn process_exe_link(process: i32) -> io::Result<(PathBuf, PathBuf)> {
     let pid = u32::try_from(process)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid pid"))?;
     let path = process_path(pid).ok_or_else(|| {
@@ -377,15 +377,15 @@ pub fn process_began_by(pid: u32, time: i64) -> bool {
     let Ok(raw_pid) = i32::try_from(pid) else {
         return false;
     };
-    let Some(start_epoch_us) = process_start_time(raw_pid) else {
+    let Some(began_us) = process_start_time(raw_pid) else {
         return false;
     };
     let Ok(now_epoch) = SystemTime::now().duration_since(UNIX_EPOCH) else {
         return false;
     };
     let now_epoch_ns = i128::try_from(now_epoch.as_nanos()).unwrap_or(i128::MAX);
-    let start_epoch_ns = i128::from(start_epoch_us).saturating_mul(1_000);
-    let age_ns = now_epoch_ns.saturating_sub(start_epoch_ns);
+    let began_epoch_ns = i128::from(began_us).saturating_mul(1_000);
+    let age_ns = now_epoch_ns.saturating_sub(began_epoch_ns);
     let now_mono_ns = i128::from(sys::monotonic_ns());
     let began_mono_ns = now_mono_ns.saturating_sub(age_ns);
     began_mono_ns <= i128::from(time)
@@ -455,7 +455,7 @@ pub fn open_in_sysroot(
     let mut symlink_hops = 0_usize;
 
     while let Some(segment_path) = queue.pop_front() {
-        let mut comps = segment_path.components().peekable();
+        let mut comps = segment_path.components();
         while let Some(comp) = comps.next() {
             match comp {
                 Component::RootDir | Component::Prefix(_) => {
@@ -553,8 +553,7 @@ pub fn host_cpu_model() -> String {
 /// Lists this user's attachable processes other than `microscope` itself, busiest first.
 #[expect(
     clippy::cast_precision_loss,
-    clippy::unnecessary_wraps,
-    reason = "matches symmetric backend::list_attachable_processes signature"
+    reason = "f64 lifetime CPU percentage display precision"
 )]
 pub fn list_attachable_processes() -> io::Result<Vec<crate::backend::AttachableProcess>> {
     let microscope_pid = std::process::id();

@@ -19,13 +19,14 @@ fn macho_fixture_dir() -> PathBuf {
         .join("build/test-programs/macho")
 }
 
-fn require_fixtures() -> Option<PathBuf> {
+fn require_fixtures() -> PathBuf {
     let dir = macho_fixture_dir();
-    if dir.join(".macho.stamp").is_file() {
-        Some(dir)
-    } else {
-        None
-    }
+    assert!(
+        dir.join(".macho.stamp").is_file(),
+        "missing Mach-O test fixtures in {}; run `just build-test-programs`",
+        dir.display()
+    );
+    dir
 }
 
 fn load_fixture(path: &Path) -> DebugInfo {
@@ -129,9 +130,7 @@ fn verify_compact_unwind_against_llvm(path: &Path, unwind_oracle: &str) {
 
 #[test]
 fn cross_platform_zig_go_and_fat_macho_fixtures_load_and_match_llvm_oracles() {
-    let Some(dir) = require_fixtures() else {
-        return;
-    };
+    let dir = require_fixtures();
 
     // 1. Zig C arm64 O0 & O2
     for name in ["zig-c-o0", "zig-c-o2"] {
@@ -193,9 +192,7 @@ fn cross_platform_zig_go_and_fat_macho_fixtures_load_and_match_llvm_oracles() {
 #[test]
 #[allow(clippy::too_many_lines)]
 fn darwin_noso_debug_map_matches_dsym_for_clang_and_rust() {
-    let Some(dir) = require_fixtures() else {
-        return;
-    };
+    let dir = require_fixtures();
 
     // 1. Clang C O0 & O2: N_OSO debug map vs .dSYM bundle equivalence + LLVM oracles
     for base in ["clang-c-o0", "clang-c-o2"] {
@@ -316,9 +313,7 @@ fn darwin_noso_debug_map_matches_dsym_for_clang_and_rust() {
 #[cfg(target_os = "macos")]
 #[test]
 fn darwin_code_signature_flags_and_entitlements_parse_accurately() {
-    let Some(dir) = require_fixtures() else {
-        return;
-    };
+    let dir = require_fixtures();
 
     let plain = parse_code_signature(&std::fs::read(dir.join("signed-plain")).unwrap())
         .expect("signed-plain code signature");

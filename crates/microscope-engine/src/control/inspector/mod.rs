@@ -2,7 +2,7 @@ pub(super) mod addons;
 pub(super) mod arming;
 pub(super) mod assignments;
 #[cfg(test)]
-mod connections;
+mod connections_tests;
 mod functions;
 pub(super) mod interrupts;
 mod maps;

@@ -51,7 +51,7 @@ struct UnitParsed {
     clippy::too_many_lines,
     reason = "loads DWARF sections, fans out multi-CU parsing across a bounded rayon pool, and merges deterministically"
 )]
-pub(super) fn collect_dwarf(
+pub fn collect_dwarf(
     file: &object::File<'_>,
     builder: &mut IndexBuilder,
     out_ranges: &mut DwarfRanges,

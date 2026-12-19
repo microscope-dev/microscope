@@ -613,6 +613,10 @@ impl Processor {
         self.stats.loading += self.own_cpu().saturating_sub(began);
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "registers V8 embedded/generated code windows and refreshes live process memory views"
+    )]
     pub(super) fn v8_code(
         &mut self,
         pid: Pid,

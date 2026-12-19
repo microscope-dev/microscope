@@ -27,6 +27,7 @@ use microscope::{
     LoadedModuleSnapshot, ProcessId, Program, RegisterRole, RegisterSnapshot, Result, ResumeScope,
     StackFrameId, StateSnapshot, StepKind, StopReason, ThreadId, VirtualAddress,
 };
+#[cfg(target_os = "linux")]
 use nix::sys::personality::{self, Persona};
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
@@ -58,12 +59,24 @@ impl ScratchDir {
         ));
 
         std::fs::create_dir_all(&path).expect("create scratch directory");
+        let path = std::fs::canonicalize(&path).unwrap_or(path);
         Self(path)
     }
 
     pub fn path(&self) -> &Path {
         &self.0
     }
+}
+
+pub fn process_alive(pid: i64) -> bool {
+    let Ok(unsigned_pid) = u32::try_from(pid) else {
+        return false;
+    };
+    let Ok(signed_pid) = i32::try_from(pid) else {
+        return false;
+    };
+    nix::sys::signal::kill(nix::unistd::Pid::from_raw(signed_pid), None).is_ok()
+        && !microscope::backend::process_exited(microscope::model::Pid::new(unsigned_pid))
 }
 
 pub fn corrupt_section(from: &Path, to: &Path, section: &str) {
@@ -189,9 +202,25 @@ impl ExternalProcess {
         let pid = process.process_id().get();
         let deadline = Instant::now() + DEADLINE;
 
+        #[cfg(target_os = "linux")]
         while std::fs::read_link(format!("/proc/{pid}/exe")).ok().as_ref() != Some(&image)
             || !std::fs::read_to_string(format!("/proc/{pid}/maps"))
                 .is_ok_and(|maps| maps.contains("/libc.so"))
+        {
+            assert!(
+                Instant::now() < deadline,
+                "{} did not start",
+                path.display()
+            );
+            std::thread::yield_now();
+        }
+        #[cfg(not(target_os = "linux"))]
+        while u32::try_from(pid)
+            .ok()
+            .and_then(microscope::backend::process_path)
+            .and_then(|p| std::fs::canonicalize(p).ok())
+            .as_ref()
+            != Some(&image)
         {
             assert!(
                 Instant::now() < deadline,
@@ -864,8 +893,9 @@ impl Scenario {
 
     fn assert_reaped(&self) {
         for process_id in &self.process_ids {
-            let path = PathBuf::from(format!("/proc/{process_id}"));
-            if path.exists() {
+            if let Ok(raw) = u32::try_from(process_id.get())
+                && !microscope::backend::process_exited(microscope::model::Pid::new(raw))
+            {
                 self.fail(&format!("inferior {process_id} was not reaped"));
             }
         }
@@ -898,6 +928,7 @@ pub fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
     }
 }
 
+#[cfg(target_os = "linux")]
 pub fn wait_for_system_call(process: ProcessId, number: u64) {
     let path = format!("/proc/{process}/syscall");
 
@@ -908,6 +939,7 @@ pub fn wait_for_system_call(process: ProcessId, number: u64) {
     });
 }
 
+#[cfg(target_os = "linux")]
 pub fn signal_thread(process: ProcessId, thread: microscope::ThreadId, signal: nix::libc::c_int) {
     let (Ok(process), Ok(thread)) = (
         nix::libc::pid_t::try_from(process.get()),
@@ -1018,9 +1050,13 @@ pub fn source_line(path: &str, marker: &str) -> u64 {
     u64::try_from(index + 1).expect("line fits u64")
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(clippy::missing_const_for_fn))]
 pub fn randomize_addresses() {
-    let persona = personality::get().expect("read this thread's personality");
-    personality::set(persona - Persona::ADDR_NO_RANDOMIZE).expect("randomize addresses");
+    #[cfg(target_os = "linux")]
+    {
+        let persona = personality::get().expect("read this thread's personality");
+        personality::set(persona - Persona::ADDR_NO_RANDOMIZE).expect("randomize addresses");
+    }
 }
 
 async fn join_request(task: JoinHandle<Result<StopReason>>) -> Result<StopReason> {
@@ -1068,6 +1104,7 @@ pub fn microscope_tools_bin() -> PathBuf {
 
 pub const VDSO: &str = "[vdso]";
 
+#[cfg(target_os = "linux")]
 pub fn vdso_mapping(process: ProcessId) -> std::ops::Range<u64> {
     let maps = std::fs::read_to_string(format!("/proc/{process}/maps")).expect("read maps");
     let (start, end) = maps
@@ -1083,6 +1120,7 @@ pub fn vdso_mapping(process: ProcessId) -> std::ops::Range<u64> {
 
 /// Returns every `.dynsym` function symbol in the running kernel's `[vdso]`
 /// covering `offset`, paired with the byte offset from that symbol's start.
+#[cfg(target_os = "linux")]
 pub fn vdso_symbols_at(offset: u64) -> Vec<(String, u64)> {
     use object::{Object as _, ObjectSymbol as _, SymbolKind};
     use std::os::unix::fs::FileExt as _;

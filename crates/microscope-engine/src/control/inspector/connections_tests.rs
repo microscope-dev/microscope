@@ -248,7 +248,11 @@ impl Node {
                 }
                 Ok(_) => panic!("a controller message that is not the inspector's"),
                 Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
-                    std::thread::sleep(Duration::from_millis(1));
+                    assert!(
+                        started.elapsed() < Duration::from_secs(5),
+                        "the connection never settled: {delivered:?}"
+                    );
+                    std::thread::sleep(Duration::from_millis(1)); // sleep-ok: poll
                 }
                 Err(error) => panic!("the controller's queue failed: {error}"),
             }

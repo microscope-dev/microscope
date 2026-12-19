@@ -139,10 +139,9 @@ impl<'a> TargetPath<'a> {
         if rest.is_empty() {
             return None;
         }
-        let last = match rest.rfind(['/', '\\']) {
-            Some(idx) => rest.get(idx + 1..).unwrap_or_default(),
-            None => rest,
-        };
+        let last = rest
+            .rfind(['/', '\\'])
+            .map_or(rest, |idx| rest.get(idx + 1..).unwrap_or_default());
         match last {
             "" | "." | ".." => None,
             name => Some(name),
@@ -248,13 +247,12 @@ fn next_raw_segment(s: &str) -> Option<(&str, &str)> {
     if s.is_empty() {
         return None;
     }
-    match s.find(['/', '\\']) {
-        Some(idx) => Some((
+    s.find(['/', '\\']).map_or(Some((s, "")), |idx| {
+        Some((
             s.get(..idx).unwrap_or_default(),
             s.get(idx + 1..).unwrap_or_default(),
-        )),
-        None => Some((s, "")),
-    }
+        ))
+    })
 }
 
 fn raw_segments(mut s: &str) -> impl Iterator<Item = &str> {
@@ -288,7 +286,7 @@ fn parse_unc_server_share(after_slashes: &str) -> Option<(TargetRoot<'_>, &str)>
     Some((TargetRoot::Unc { server, share }, tail))
 }
 
-fn roots_match(a: Option<TargetRoot<'_>>, b: Option<TargetRoot<'_>>) -> bool {
+const fn roots_match(a: Option<TargetRoot<'_>>, b: Option<TargetRoot<'_>>) -> bool {
     match (a, b) {
         (None, None) | (Some(TargetRoot::Posix), Some(TargetRoot::Posix)) => true,
         (

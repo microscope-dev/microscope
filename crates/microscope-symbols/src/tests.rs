@@ -1203,35 +1203,35 @@ fn macho_aliased_zero_size_symbols_do_not_wipe_out_subsequent_functions() {
 fn fat_macho_prefers_arm64_all_over_preceding_arm64e_slice() {
     use object::macho;
 
-    let arm64e_uuid = [0xee; 16];
-    let arm64_uuid = [0x64; 16];
-    let arm64e_exe = build_synthetic_macho64(
+    let ptrauth_uuid = [0xee; 16];
+    let plain_uuid = [0x64; 16];
+    let ptrauth_exe = build_synthetic_macho64(
         macho::CPU_TYPE_ARM64,
         macho::MH_EXECUTE,
-        arm64e_uuid,
+        ptrauth_uuid,
         0x1_0000_0000,
         0x80,
         &[("_arm64e_fn", 0x00)],
     );
-    let arm64_exe = build_synthetic_macho64(
+    let plain_exe = build_synthetic_macho64(
         macho::CPU_TYPE_ARM64,
         macho::MH_EXECUTE,
-        arm64_uuid,
+        plain_uuid,
         0x1_0000_0000,
         0x80,
         &[("_arm64_fn", 0x00)],
     );
 
     let mut fat = wrap_fat32(&[
-        (macho::CPU_TYPE_ARM64, &arm64e_exe),
-        (macho::CPU_TYPE_ARM64, &arm64_exe),
+        (macho::CPU_TYPE_ARM64, &ptrauth_exe),
+        (macho::CPU_TYPE_ARM64, &plain_exe),
     ]);
     // Set slice 0's cpusubtype to ARM64E (2 | 0x8000_0000) and slice 1's to ARM64_ALL (0).
-    let arm64e_subtype = macho::CPU_SUBTYPE_ARM64E | macho::CPU_SUBTYPE_PTRAUTH_ABI;
-    fat[12..16].copy_from_slice(&arm64e_subtype.to_be_bytes());
+    let ptrauth_subtype = macho::CPU_SUBTYPE_ARM64E | macho::CPU_SUBTYPE_PTRAUTH_ABI;
+    fat[12..16].copy_from_slice(&ptrauth_subtype.to_be_bytes());
     fat[32..36].copy_from_slice(&macho::CPU_SUBTYPE_ARM64_ALL.to_be_bytes());
 
-    let expected = BuildId::from_bytes(&arm64_uuid).expect("uuid");
+    let expected = BuildId::from_bytes(&plain_uuid).expect("uuid");
     assert_eq!(super::extract_build_id(&fat).expect("build_id"), expected);
     assert_eq!(
         super::read_object_build_id_from_reader(&mut std::io::Cursor::new(&fat))

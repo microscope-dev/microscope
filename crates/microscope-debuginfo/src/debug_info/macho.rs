@@ -135,9 +135,10 @@ pub fn parse_native_object(bytes: &[u8]) -> Result<object::File<'_>, String> {
     object::File::parse(slice).map_err(|e| e.to_string())
 }
 
-/// Parses an ELF, thin Mach-O, or universal (fat32/fat64) Mach-O binary from
-/// any [`ReadRef`] (such as [`super::elf_file::SymbolReader`]), unwrapping the
-/// `arm64` slice via [`SliceRef`] without reading the whole file into memory.
+/// Parses an ELF, thin Mach-O, or universal Mach-O binary from any [`ReadRef`].
+///
+/// Unwraps the target `arm64` slice via [`SliceRef`] without reading the entire
+/// file into memory.
 pub fn parse_native_read_ref<'data, R: ReadRef<'data>>(
     data: R,
 ) -> Result<object::File<'data, SliceRef<R>>, String> {
@@ -1067,9 +1068,9 @@ mod tests {
     fn resolves_macho_tlv_compact_and_legacy_across_arm64_and_x86_64() {
         use std::collections::BTreeMap;
 
-        fn make_reader<'a>(
-            regions: &'a BTreeMap<u64, Vec<u8>>,
-        ) -> impl FnMut(u64, &mut [u8]) -> bool + 'a {
+        fn make_reader(
+            regions: &BTreeMap<u64, Vec<u8>>,
+        ) -> impl FnMut(u64, &mut [u8]) -> bool + '_ {
             move |va: u64, out: &mut [u8]| -> bool {
                 regions
                     .range(..=va)

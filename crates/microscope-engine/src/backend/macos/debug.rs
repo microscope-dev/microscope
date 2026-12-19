@@ -77,13 +77,8 @@ impl MacosDebugBackend {
         let saved_exc_ports = install_dual_mask_ports(&task, &exc_port)?;
         // Direct children called `PT_TRACE_ME` inside `libmicroscope_preload.dylib`,
         // whereas grandchildren (`ppid != tracer_pid`) are not yet `P_TRACED`.
-        let mut swallow_attach_sigstop = false;
-        if !sys::is_process_ptraced(pid)
-            && let Ok(pid_i32) = i32::try_from(pid)
-            && sys::ptrace_attachexc(pid_i32).is_ok()
-        {
-            swallow_attach_sigstop = true;
-        }
+        let swallow_attach_sigstop = !sys::is_process_ptraced(pid)
+            && i32::try_from(pid).is_ok_and(|pid_i32| sys::ptrace_attachexc(pid_i32).is_ok());
         let live = threads::list_threads(&task)?;
         let main_tid = live.first().map_or_else(
             || ThreadId::new(u64::from(pid)),
@@ -502,7 +497,6 @@ impl ControlOps for MacosDebugBackend {
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
         loop {
             match sys::ptrace_detach(pid_i32, forward_sig) {
-                Ok(()) => break,
                 Err(err)
                     if !at_bsd_stop
                         && err.raw_os_error() == Some(16) // EBUSY while XNU transitions into BSD SIGSTOP
@@ -510,7 +504,7 @@ impl ControlOps for MacosDebugBackend {
                 {
                     std::thread::yield_now();
                 }
-                Err(_) => break,
+                Ok(()) | Err(_) => break,
             }
         }
         let _ = sys::kill_process(pid_i32, Signal::MACOS_SIGCONT.number());
@@ -553,16 +547,17 @@ impl ControlOps for MacosDebugBackend {
     }
 
     fn reap(&self, process: ProcessId) -> Result<()> {
-        let mut should_waitpid = true;
-        if let Ok(mut guard) = self.state.lock()
+        let should_waitpid = if let Ok(mut guard) = self.state.lock()
             && let Some(st) = guard.as_mut()
         {
             if let Some(mut child) = st.child.take() {
                 let _ = child.wait();
                 return Ok(());
             }
-            should_waitpid = st.launched;
-        }
+            st.launched
+        } else {
+            true
+        };
         if should_waitpid && let Ok(pid) = i32::try_from(process.get()) {
             let _ = sys::waitpid_status(pid, true);
         }
@@ -1054,16 +1049,13 @@ impl ProcessDiscovery for MacosDebugBackend {
             return Err(Error::NotRunning);
         }
         self.ensure_attached_state(pid)?;
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| Error::internal("macOS backend state lock poisoned"))?;
-        let st = guard.as_mut().ok_or(Error::NotRunning)?;
-        let _ = st.refresh_threads_locked();
-        if st.threads.is_empty() {
-            return Err(Error::NotRunning);
-        }
-        Ok(st.threads.keys().copied().collect())
+        self.with_state_mut(|st| {
+            let _ = st.refresh_threads_locked();
+            if st.threads.is_empty() {
+                return Err(Error::NotRunning);
+            }
+            Ok(st.threads.keys().copied().collect())
+        })
     }
 
     fn main_thread(&self, process: ProcessId) -> ThreadId {

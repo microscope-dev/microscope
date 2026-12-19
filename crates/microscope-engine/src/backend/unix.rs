@@ -126,10 +126,6 @@ pub fn validate_private_dir(path: &Path) -> io::Result<bool> {
     )
     .map_err(io::Error::from)?;
     let stat = fstat(&fd).map_err(io::Error::from)?;
-    #[expect(
-        clippy::unnecessary_cast,
-        reason = "st_mode is u16 on Darwin and u32 on Linux"
-    )]
     let mode = u32::from(stat.st_mode) & 0o777;
     Ok(stat.st_uid == effective_uid() && mode == 0o700)
 }

@@ -14,7 +14,6 @@ declare -A allow_lines=(
     ["tests/profiler/syscalls.rs"]=3263
     ["crates/microscope-debuginfo/src/image/tests.rs"]=2836
     ["tests/debugger/values.rs"]=2613
-    ["crates/microscope-expr/src/eval/fake.rs"]=2443
     ["tests/debugger/stepping.rs"]=2439
     ["crates/microscope-capture/src/analysis/tests.rs"]=2388
     ["tests/debugger/watchpoints.rs"]=2299
@@ -33,7 +32,7 @@ while IFS= read -r file; do
     fi
 done < <(
     find tests -type f -name '*.rs'
-    find crates -type f \( -name 'tests.rs' -o -name '*_tests.rs' -o -path '*/tests/*.rs' -o -name 'fake.rs' \)
+    find crates -type f \( -name 'tests.rs' -o -name '*_tests.rs' -o -path '*/tests/*.rs' -o -name 'fake.rs' -o -path '*/fake/*.rs' \)
     find web/test web/e2e -type f \( -name '*.ts' -o -name '*.tsx' \) 2>/dev/null
 )
 

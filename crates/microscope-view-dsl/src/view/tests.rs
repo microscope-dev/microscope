@@ -1819,6 +1819,10 @@ fn a_cycle_behind_a_checkpoint_is_still_found() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies both Linux and Darwin std::sync::Mutex and std::time::Instant view schemas in one matrix"
+)]
 fn rust_std_mutex_and_instant_bind_macos_and_linux_layouts() {
     let mut world = World::new();
     let i32_ty = world.base("i32", E::Signed, 4);

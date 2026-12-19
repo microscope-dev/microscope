@@ -7,7 +7,6 @@ decoding_fuzz_targets := "elf-symbols dwarf-load gopclntab js-source-map image c
 js_files := "web/src web/test web/e2e web/*.ts web/*.json editors/vscode views/visualizers"
 dev_enroll_key := "mse_nvuwg4tponrw64dffvsgk5rnmvxhe33mnrwwk3tufvvwk6jb2nwhedoh"
 miri_seeds := "0..8"
-portable_crates := "microscope-primitives microscope-core microscope-infra microscope-symbols microscope-syscalls microscope-capture microscope-sanitize microscope-sql microscope-data microscope-cloud-wire microscope-wasm microscope-expr microscope-view-dsl microscope-debuginfo microscope-runtimes microscope-lang-python microscope-lang-node"
 darwin_pure_rust_crates := "microscope-primitives microscope-core microscope-syscalls microscope-sql microscope-expr microscope-view-dsl"
 
 [private]
@@ -52,7 +51,7 @@ check *args:
         test_threads="$(nproc)"
         if (( test_threads > {{max_test_threads}} )); then test_threads={{max_test_threads}}; fi
 
-        pkg_args=()
+        pkg_filter=""
         if (( $# == 0 && ${#changed_rs[@]} > 0 )) && [[ -z "$(git status --porcelain -- "Cargo.toml" "crates/*/Cargo.toml" "Cargo.lock")" ]]; then
             all_in_crates=1
             declare -A touched_pkgs=()
@@ -65,15 +64,18 @@ check *args:
                 fi
             done
             if (( all_in_crates == 1 && ${#touched_pkgs[@]} >= 1 && ${#touched_pkgs[@]} <= 3 )); then
+                exprs=()
                 for pkg in "${!touched_pkgs[@]}"; do
-                    pkg_args+=(-p "$pkg")
+                    exprs+=("package($pkg)")
                 done
+                IFS='|' pkg_filter="${exprs[*]}"
             fi
         fi
 
-        if (( ${#pkg_args[@]} > 0 )); then
+        if [[ -n "$pkg_filter" ]]; then
             MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" XDG_CONFIG_HOME="$PWD/target/test-config" \
-                cargo nextest run --profile check --test-threads "$test_threads" "${pkg_args[@]}" \
+                cargo nextest run --profile check --workspace --exclude microscope \
+                --test-threads "$test_threads" -E "$pkg_filter" \
                 --lib --status-level fail --final-status-level slow --failure-output immediate
             if [[ "$(uname -s)" == Darwin ]]; then
                 cargo check --quiet --workspace --lib --bins
@@ -138,6 +140,10 @@ fmt:
     cargo fmt
     cargo fmt --manifest-path fuzz/Cargo.toml
     cargo fmt --manifest-path sdk/rust-probes/Cargo.toml
+    mapfile -t changed_fixtures < <(git status --porcelain -- "tests/fixtures/rust/*.rs" | awk '$1 !~ /D/ { print $NF }' | while read -r f; do [[ -f "$f" ]] && printf "%s\n" "$f"; done)
+    if (( ${#changed_fixtures[@]} > 0 )); then
+        rustfmt --edition 2024 "${changed_fixtures[@]}"
+    fi
     if [[ ! -f web/node_modules/.modules.yaml || web/pnpm-lock.yaml -nt web/node_modules/.modules.yaml ]]; then
         (cd web && pnpm install --frozen-lockfile --silent)
     fi
@@ -157,13 +163,29 @@ test *ARGS:
     test_threads="$(nproc)"
     if (( test_threads > {{max_test_threads}} )); then test_threads={{max_test_threads}}; fi
     if [[ "$(uname -s)" == Darwin ]]; then
+        needs_fixtures=1
+        has_profile=0
+        for arg in "$@"; do
+            if [[ "$arg" == "--lib" ]]; then needs_fixtures=0; fi
+            if [[ "$arg" == "--test" || "$arg" == "--tests" || "$arg" == "--all-targets" ]]; then needs_fixtures=1; fi
+            if [[ "$arg" == "-P" || "$arg" == "--profile" || "$arg" == --profile=* ]]; then has_profile=1; fi
+        done
+        if (( needs_fixtures )); then
+            just build-test-programs
+        fi
+        profile_args=()
+        if (( ! has_profile )); then
+            profile_args+=(--profile darwin)
+        fi
         if (( $# == 0 )); then
             MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" \
-                ./scripts/nextest.sh --profile darwin --workspace --exclude microscope --lib --tests --test-threads "$test_threads"
+                ./scripts/nextest.sh "${profile_args[@]}" --workspace --exclude microscope --lib --tests --test-threads "$test_threads"
+            MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" \
+                ./scripts/nextest.sh "${profile_args[@]}" -p microscope --test interfaces --test dap --test-threads "$test_threads"
             CARGO_TARGET_DIR="$PWD/target/sdk-probes" cargo test --quiet --manifest-path sdk/rust-probes/Cargo.toml --features c
         else
             MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" \
-                ./scripts/nextest.sh --test-threads "$test_threads" "$@"
+                ./scripts/nextest.sh "${profile_args[@]}" --test-threads "$test_threads" "$@"
         fi
         exit 0
     fi
@@ -403,7 +425,7 @@ lint:
     cargo fmt --check
     if [[ "$(uname -s)" == Darwin ]]; then
         cargo clippy --workspace --exclude microscope --all-targets -- -D warnings
-        cargo clippy -p microscope --lib --bins -- -D warnings
+        cargo clippy -p microscope --lib --bins --test interfaces --test dap -- -D warnings
     else
         cargo clippy --all-targets --all-features -- -D warnings
     fi
@@ -414,6 +436,7 @@ lint:
             darwin_args+=(-p "$pkg")
         done
         env -u RUSTFLAGS cargo check --quiet "${darwin_args[@]}" --target aarch64-apple-darwin --lib
+        CARGO_TARGET_DIR="$PWD/target/sdk-probes" env -u RUSTFLAGS cargo check --quiet --manifest-path sdk/rust-probes/Cargo.toml --target aarch64-apple-darwin --lib
     fi
     cargo check --quiet --manifest-path fuzz/Cargo.toml
     cargo fmt --check --manifest-path sdk/rust-probes/Cargo.toml

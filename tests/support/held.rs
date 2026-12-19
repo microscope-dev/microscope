@@ -93,7 +93,7 @@ pub fn recorded_until(
     let pid = next("microscope: keeping the last ")
         .and_then(|rest| {
             let (_, pid) = rest.split_once("`kill -USR2 ")?;
-            pid.split_once('`')?.0.parse().ok()
+            pid.split_once('`')?.0.parse::<i32>().ok()
         })
         .map(nix::unistd::Pid::from_raw);
     let mut input = child.stdin.take().expect("its input");

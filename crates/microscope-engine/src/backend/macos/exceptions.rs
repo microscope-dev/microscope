@@ -601,7 +601,7 @@ fn poll_process_exit<H: ExceptionHandler>(
     None
 }
 
-pub(crate) const fn decode_wait4_status(raw_status: i32) -> ProcessExit {
+pub const fn decode_wait4_status(raw_status: i32) -> ProcessExit {
     let term_sig = raw_status & 0x7f;
     if term_sig == 0 {
         ProcessExit::Exited((raw_status >> 8) & 0xff)

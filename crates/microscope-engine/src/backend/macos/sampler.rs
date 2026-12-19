@@ -171,6 +171,10 @@ impl SamplerShared {
         }
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "matches the Linux BPF sampler handle method signature"
+    )]
     pub fn set_go_layout(&self, _pid: u32, _layout: RawGoLayout) {}
 
     pub fn forget_walker(&self, pid: u32) {

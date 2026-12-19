@@ -471,7 +471,9 @@ fn collect_text_symbol_spans<'data, R: object::ReadRef<'data>>(
                 continue;
             };
             let sec_end = sec.address().saturating_add(sec.size());
-            let next_addr = raw[idx + 1..]
+            let next_addr = raw
+                .get(idx + 1..)
+                .unwrap_or_default()
                 .iter()
                 .take_while(|&&(s, _, _, _)| s == sec_idx)
                 .map(|&(_, a, _, _)| a)

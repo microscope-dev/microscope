@@ -210,7 +210,7 @@ func main() {
 	for i := 0; i < 4; i++ {
 		<-ready
 	}
-	time.Sleep(10 * time.Millisecond)
+	time.Sleep(10 * time.Millisecond) // sleep-ok: workload
 	_ = stopMarker(41)
 	close(done)
 }
@@ -499,7 +499,7 @@ function jsBpTarget(val) {
 }
 
 function jsCaller() {
-  const timer = setTimeout(() => {}, 60000);
+  const timer = setTimeout(() => {}, 60000); // sleep-ok: parked
   const ans = jsBpTarget(21);
   clearTimeout(timer);
   return ans;

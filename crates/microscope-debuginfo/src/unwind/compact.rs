@@ -550,8 +550,7 @@ fn prefill_window_from_memory(
         let aligned = vaddr & !7;
         let qword = memory.read_u64(VirtualAddress::new(aligned))?;
         let shift = (vaddr & 4) * 8;
-        #[expect(clippy::cast_possible_truncation, reason = "masked to 32 bits")]
-        Some(((qword >> shift) & 0xffff_ffff) as u32)
+        u32::try_from((qword >> shift) & 0xffff_ffff).ok()
     };
 
     if let Some(w) = read_mem_u32(pc) {

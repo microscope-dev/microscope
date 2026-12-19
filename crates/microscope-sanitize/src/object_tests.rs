@@ -690,9 +690,9 @@ fn darwin_bsd_syscall_paths_are_redacted_across_chunk_and_verbatim_paths() {
         sanitizer_counts: Vec::new(),
     };
 
-    let sanitized = sanitize_chunk(data.clone(), TimeUnit::Ns, &sanitizer);
+    let redacted_chunk = sanitize_chunk(data.clone(), TimeUnit::Ns, &sanitizer);
     assert!(
-        !sanitized
+        !redacted_chunk
             .data()
             .capture
             .syscall_blobs

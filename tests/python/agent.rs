@@ -18,6 +18,8 @@ impl Drop for Reaped {
 
 #[path = "../../crates/microscope-lang-python/src/runtime/hook.rs"]
 mod hook;
+#[path = "../../crates/microscope-lang-python/src/runtime/hook_abi.rs"]
+mod hook_abi;
 
 const PEP_768: [&str; 2] = ["3.14", "3.15t"];
 

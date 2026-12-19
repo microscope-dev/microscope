@@ -786,6 +786,10 @@ impl Stacks {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "reconciles mapping generations, truncated stacks, interpreted Python/Node/Go frames, and shared-cache symbols"
+    )]
     pub fn finish_sampled(
         &mut self,
         process: Pid,

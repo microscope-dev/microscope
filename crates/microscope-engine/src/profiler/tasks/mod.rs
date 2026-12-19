@@ -282,16 +282,19 @@ impl Snapshotter {
 }
 
 fn thread_start(pid: u32, tid: u64) -> Option<u64> {
-    if let Ok(tid32) = u32::try_from(tid) {
-        crate::backend::thread_start_time(
-            crate::model::Pid::new(pid),
-            crate::model::Tid::new(tid32),
-        )
-    } else {
-        i32::try_from(pid)
-            .ok()
-            .and_then(crate::backend::process_start_time)
-    }
+    u32::try_from(tid).map_or_else(
+        |_| {
+            i32::try_from(pid)
+                .ok()
+                .and_then(crate::backend::process_start_time)
+        },
+        |tid32| {
+            crate::backend::thread_start_time(
+                crate::model::Pid::new(pid),
+                crate::model::Tid::new(tid32),
+            )
+        },
+    )
 }
 
 async fn read(
@@ -732,10 +735,10 @@ impl Snapshotter {
         keep_files(&mut self.files, pid, &tids, MOST_KEPT_THREADS);
         tids.iter()
             .filter_map(|&tid| {
-                let start = match self.files.get(&tid) {
-                    Some(files) => Some(files.start()),
-                    None => thread_start(pid, tid),
-                };
+                let start = self
+                    .files
+                    .get(&tid)
+                    .map_or_else(|| thread_start(pid, tid), |files| Some(files.start()));
                 Some((tid, start?))
             })
             .collect()

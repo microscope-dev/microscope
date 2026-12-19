@@ -154,11 +154,12 @@ impl<P: TargetRead> ProcessStop<'_, P> {
 }
 
 fn blocked_futex(target: crate::TargetDescription, registers: &Registers) -> Option<u64> {
+    // EINTR, ERESTARTSYS, ERESTARTNOINTR, ERESTARTNOHAND, ERESTART_RESTARTBLOCK.
+    const INTERRUPTED: [i64; 5] = [-4, -512, -513, -514, -516];
+
     if target.os != crate::TargetOs::Linux {
         return None;
     }
-    // EINTR, ERESTARTSYS, ERESTARTNOINTR, ERESTARTNOHAND, ERESTART_RESTARTBLOCK.
-    const INTERRUPTED: [i64; 5] = [-4, -512, -513, -514, -516];
     let expected = match target.architecture {
         crate::Architecture::X86_64 => crate::target::events::LINUX_X86_64_SYS_FUTEX,
         crate::Architecture::Aarch64 => crate::target::events::LINUX_AARCH64_SYS_FUTEX,

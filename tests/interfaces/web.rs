@@ -762,12 +762,14 @@ fn stopping_the_server_ends_the_program_it_launched() {
         .as_i64()
         .expect("the process id");
     page.event("stopped", |_| true);
-    let alive = Path::new("/proc").join(process.to_string());
-    assert!(alive.exists());
+    assert!(support::process_alive(process));
 
     let status = web.stop();
     assert!(status.success(), "{status}");
-    assert!(!alive.exists(), "the debuggee outlived microscope web");
+    assert!(
+        !support::process_alive(process),
+        "the debuggee outlived microscope web"
+    );
 }
 
 #[test]

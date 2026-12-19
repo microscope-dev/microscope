@@ -378,10 +378,10 @@ int main(void) {
 
     // Unwind frame_fn at +4 (mid-prologue, before x29 is established): must use static
     // `read_insn` rather than dereferencing unestablished x29!
-    let caller_fp = 0x1_6f00_5000_u64;
+    let saved_frame_ptr = 0x1_6f00_5000_u64;
     let mid_prologue_regs = RegisterFile::new([
         (aarch64::SP, caller_sp - 32),
-        (aarch64::FP, caller_fp),
+        (aarch64::FP, saved_frame_ptr),
         (aarch64::LR, caller_lr),
     ]);
     let mid_step = info
@@ -392,7 +392,7 @@ int main(void) {
             &mut empty_mem,
         )
         .expect("unwind frame_fn mid-prologue via LazyProved read_insn");
-    assert_eq!(mid_step.registers.get(aarch64::FP), Some(caller_fp));
+    assert_eq!(mid_step.registers.get(aarch64::FP), Some(saved_frame_ptr));
     assert_eq!(mid_step.registers.get(aarch64::PC), Some(caller_lr));
     assert_eq!(mid_step.cfa.get(), caller_sp);
 

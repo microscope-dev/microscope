@@ -244,7 +244,7 @@ pub(in crate::view) fn detail(
             .then_with(|| a.site.cmp(&b.site))
     });
 
-    let mut histogram = selected.log2_ns.clone();
+    let mut histogram = selected.log2_ns;
     histogram.resize(stats::BUCKETS, 0);
 
     Ok(SyscallDetail {

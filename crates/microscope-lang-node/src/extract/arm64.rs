@@ -837,10 +837,6 @@ pub(super) fn node_tasks(
 
 /// Recovers the complete [`NodeInspector`] layout from an `AArch64` Node binary
 /// (supporting both `libc++` Mach-O/ELF and `libstdc++` ELF builds).
-#[expect(
-    clippy::too_many_lines,
-    reason = "proves inspector activation, URL offsets, close hooks, startup hooks, and targets together"
-)]
 pub(super) fn node_inspector(syms: &ExtractorSymbols<'_, '_>) -> Result<NodeInspector, Arc<str>> {
     // 1. Agent::GetWsUrl -> `io` offset (`ldr x0, [x0, #io]; cbz x0`)
     let io = {

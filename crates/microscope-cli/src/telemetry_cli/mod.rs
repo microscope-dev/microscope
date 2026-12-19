@@ -1154,8 +1154,8 @@ mod socket_path_tests {
     fn socket_address_binds_and_connects_beyond_sun_path_limit_without_leaking_symlinks() {
         let mut rnd = [0_u8; 8];
         let _ = getrandom::fill(&mut rnd);
-        let tag: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
-        let root = std::env::temp_dir().join(format!("uscope-long-uds-{tag}"));
+        let tag = u64::from_ne_bytes(rnd);
+        let root = std::env::temp_dir().join(format!("uscope-long-uds-{tag:016x}"));
         let deep = root
             .join("segment_alpha_0000000000000000000000000000")
             .join("segment_bravo_1111111111111111111111111111")

@@ -54,6 +54,10 @@ pub(super) struct LazyProved {
     cache: Mutex<LazyProvedCache>,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "bridges lazy Mach-O/ELF file opening, compact-unwind tables, and live memory reader"
+)]
 pub(super) fn try_compact_unwind(
     slot: &std::sync::OnceLock<Option<LazyProved>>,
     path: &Path,

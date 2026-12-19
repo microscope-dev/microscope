@@ -202,7 +202,7 @@ fn pipes_are_cloexec_and_wait4_exit_status_decodes_codes_and_signals() {
         super::exceptions::ProcessExit::Signaled(9, false)
     );
     assert_eq!(
-        super::exceptions::decode_wait4_status(11 | 0x80),
+        super::exceptions::decode_wait4_status(0x0b | 0x80),
         super::exceptions::ProcessExit::Signaled(11, true)
     );
 }

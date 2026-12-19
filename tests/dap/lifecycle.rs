@@ -123,9 +123,15 @@ fn stop_on_entry_stops_before_the_program_runs_any_code() {
     assert_eq!(stop.reason, "entry");
     let frames = dap.inspect_as(Profile::VsCode, &stop);
 
+    #[cfg(target_os = "linux")]
     assert_eq!(
         frames[0]["name"].as_str(),
         Some("_start (unsized symbol)"),
+        "{frames:?}"
+    );
+    #[cfg(target_os = "macos")]
+    assert!(
+        !frames.is_empty() && frames[0]["name"].as_str() != Some("main"),
         "{frames:?}"
     );
     assert!(dap.output_text(started.mark, "stdout").is_empty());

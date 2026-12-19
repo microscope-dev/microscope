@@ -412,7 +412,7 @@ fn load_selected_entries(entries: &[ObjectEntry], limits: LoadLimits) -> LoadedD
     }
     let groups: Vec<(PathBuf, Vec<&ObjectEntry>)> = by_file.into_iter().collect();
 
-    let per_file: Vec<(Vec<LoadedObject>, Vec<u8>, Vec<String>, u64)> = groups
+    let per_file: Vec<BackingFileLoad> = groups
         .into_par_iter()
         .map(|(file_path, group_entries)| load_backing_file(&file_path, &group_entries, limits))
         .collect();
@@ -441,11 +441,17 @@ fn load_selected_entries(entries: &[ObjectEntry], limits: LoadLimits) -> LoadedD
     }
 }
 
+type BackingFileLoad = (Vec<LoadedObject>, Vec<u8>, Vec<String>, u64);
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "handles standalone .o files and .a/.rlib archives with mtime verification in one pass"
+)]
 fn load_backing_file(
     file_path: &Path,
     entries: &[&ObjectEntry],
     limits: LoadLimits,
-) -> (Vec<LoadedObject>, Vec<u8>, Vec<String>, u64) {
+) -> BackingFileLoad {
     use std::os::unix::fs::MetadataExt as _;
 
     let Ok(meta) = std::fs::metadata(file_path) else {
@@ -545,7 +551,7 @@ fn load_backing_file(
                 entry.raw_path
             ));
             continue;
-        };
+        }
         if let Some((loaded, obj_views, used)) = load_object_bytes(member_bytes, entry, limits) {
             total = total.saturating_add(used);
             if !obj_views.is_empty() {

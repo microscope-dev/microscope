@@ -144,6 +144,10 @@ pub struct PathsBuilder {
 }
 
 #[cfg(all(not(target_arch = "wasm32"), unix))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "matches the fallible non-Unix path_to_bytes signature"
+)]
 fn path_to_bytes(path: &Path) -> Option<&[u8]> {
     Some(path.as_os_str().as_bytes())
 }

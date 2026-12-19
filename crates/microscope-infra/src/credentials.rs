@@ -37,6 +37,18 @@ pub fn normalize_origin(url: &str) -> String {
 }
 
 #[must_use]
+#[cfg(windows)]
+fn platform_config_dir() -> Option<PathBuf> {
+    std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+}
+
+#[cfg(not(windows))]
+const fn platform_config_dir() -> Option<PathBuf> {
+    None
+}
+
 pub fn credentials_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os(CREDENTIALS_ENV).filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(path));
@@ -44,18 +56,7 @@ pub fn credentials_path() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
-        .or_else(|| {
-            #[cfg(windows)]
-            {
-                std::env::var_os("APPDATA")
-                    .map(PathBuf::from)
-                    .filter(|p| p.is_absolute())
-            }
-            #[cfg(not(windows))]
-            {
-                None
-            }
-        })
+        .or_else(platform_config_dir)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
     Some(base.join("microscope").join("credentials.json"))
 }

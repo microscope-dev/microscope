@@ -985,8 +985,7 @@ fn darwin_spec_alias(name: &str) -> Option<&str> {
 static DARWIN_OVERRIDE_SPECS: LazyLock<BTreeMap<&'static str, Spec>> = LazyLock::new(|| {
     // Darwin BSD `pipe(void)` takes zero pointer arguments in the kernel (returning
     // `(read_fd, write_fd)` in `(x0, x1)`), unlike Linux `pipe(int pipefd[2])`.
-    [("pipe", " -> fd", "desc")]
-        .into_iter()
+    std::iter::once(("pipe", " -> fd", "desc"))
         .filter_map(|(name, sig, classes)| Some((name, parse(sig, classes).ok()?)))
         .collect()
 });

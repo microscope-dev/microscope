@@ -1,13 +1,7 @@
-
-
-
-
-
-
 use std::cell::{Cell, OnceCell, RefCell, UnsafeCell};
 use std::cmp::Reverse;
-use std::convert::Infallible;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, LinkedList, VecDeque};
+use std::convert::Infallible;
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fmt::Debug;
 use std::hint::black_box;
@@ -20,7 +14,6 @@ use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU32};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime};
-
 
 #[expect(dead_code, reason = "the debugger reads it")]
 enum Shape {
@@ -35,12 +28,10 @@ struct Point {
     y: i32,
 }
 
-
 #[expect(dead_code, reason = "the debugger reads it")]
 struct Meters(u32);
 
-
-
+#[cfg(not(target_os = "macos"))]
 #[repr(C)]
 struct Reading {
     seconds: i64,
@@ -99,31 +90,33 @@ fn main() {
     let lost_text = 0x10 as *const String; // VIEW: lost_text => problem: inaccessible
     let no_text: *const String = std::ptr::null(); // VIEW: no_text => stored
 
-
-
     let mut four: Vec<i32> = Vec::with_capacity(8);
     four.extend([10, 11, 12, 13]);
     // SAFETY: a Vec<i32> is three words, and the result is never read or
     // dropped; the debugger reads it.
     let mut fields: [usize; 3] = unsafe { std::mem::transmute(ManuallyDrop::new(four)) };
-    let length = fields.iter().position(|field| *field == 4).expect("a length field");
+    let length = fields
+        .iter()
+        .position(|field| *field == 4)
+        .expect("a length field");
     fields[length] = 9;
     // SAFETY: as above.
     let past_capacity: ManuallyDrop<Vec<i32>> = unsafe { std::mem::transmute(fields) }; // VIEW: past_capacity.value.0 => problem: check
-
 
     let three = BTreeMap::from([(1_i32, 1_i32), (2, 2), (3, 3)]);
     // SAFETY: a BTreeMap is three words, and the result is never read or
     // dropped; the debugger reads it.
     let mut fields: [usize; 3] = unsafe { std::mem::transmute(ManuallyDrop::new(three)) };
-    let length = fields.iter().position(|field| *field == 3).expect("a length field");
+    let length = fields
+        .iter()
+        .position(|field| *field == 3)
+        .expect("a length field");
     fields[length] = 5;
     // SAFETY: as above.
     let overcounted: ManuallyDrop<BTreeMap<i32, i32>> = unsafe { std::mem::transmute(fields) }; // VIEW: overcounted.value.0 => problem: declares 5 elements and generates 3
 
     // SAFETY: the vector is never read or dropped; the debugger reads it.
     let dangling = ManuallyDrop::new(unsafe { Vec::from_raw_parts(0x10 as *mut i32, 2, 2) }); // VIEW: dangling.value.0 => len=2 [<unavailable>, …]
-
 
     let boxed: Box<i32> = Box::new(42); // VIEW: boxed => 42
     let rc = Rc::new(7_u64); // VIEW: rc => 7
@@ -133,7 +126,6 @@ fn main() {
     let dropped = Rc::downgrade(&Rc::new(1_u8)); // VIEW: dropped => dropped
     let arc = Arc::new(String::from("shared")); // VIEW: arc => "shared"
     let arc_weak = Arc::downgrade(&arc); // VIEW: arc_weak => children: capacity = 6, strong = 1, weak = 1, [raw]
-
 
     // VIEW: *arc => "shared"
     let cell = Cell::new(5_i32); // VIEW: cell => 5
@@ -151,7 +143,6 @@ fn main() {
     let shape = Shape::Square { side: 4 }; // VIEW: shape => Square {side: 4}
     let dynamic: Box<dyn Debug> = Box::new(Point { x: 1, y: 2 }); // VIEW: dynamic => Point {x: 1, y: 2}
 
-
     let pair = (1, "two", 3.5); // VIEW: pair => (1, "two", 3.5)
     // VIEW: pair => children: __0 = 1, __1 = "two", __2 = 3.5, [raw]
     let meters = Meters(7); // VIEW: meters => Meters(7)
@@ -165,8 +156,17 @@ fn main() {
     let no_time = Duration::ZERO; // VIEW: no_time => 0s
     let instant = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000); // VIEW: instant => 2023-11-14 22:13:20 +0000 UTC
     let before_epoch = SystemTime::UNIX_EPOCH - Duration::from_millis(1500); // VIEW: before_epoch => 1969-12-31 23:59:58.5 +0000 UTC
+    #[cfg(not(target_os = "macos"))]
     // SAFETY: an Instant is a monotonic reading of this layout on Linux.
-    let uptime: Instant = unsafe { std::mem::transmute(Reading { seconds: 5, nanoseconds: 0 }) }; // VIEW: uptime => 5s
+    let uptime: Instant = unsafe {
+        std::mem::transmute(Reading {
+            seconds: 5,
+            nanoseconds: 0,
+        })
+    }; // VIEW: uptime => 5s
+    #[cfg(target_os = "macos")]
+    // SAFETY: an Instant is a u64 nanosecond reading on macOS arm64.
+    let uptime: Instant = unsafe { std::mem::transmute(5_000_000_000_u64) };
     let counter = AtomicU32::new(5); // VIEW: counter => 5
     let signed_counter = AtomicI64::new(-9); // VIEW: signed_counter => -9
     let ready = AtomicBool::new(true); // VIEW: ready => true
@@ -256,10 +256,38 @@ fn main() {
     ));
     black_box((&pair, &meters, &nested, &wrapping, &saturating, &reversed));
     black_box((&elapsed, &tiny, &no_time, &instant, &before_epoch, &uptime));
-    black_box((&counter, &signed_counter, &ready, &slot, &nonzero, &maybe_nonzero));
-    black_box((&non_null, &once, &no_once, &once_lock, &no_once_lock, &rw_lock));
-    black_box((&reading, &linked, &no_linked, &heap, &shared_text, &atomic_text));
-    black_box((&shared_slice, &path_ref, &os_ref, &c_ref, &c_ref_too, &pinned));
+    black_box((
+        &counter,
+        &signed_counter,
+        &ready,
+        &slot,
+        &nonzero,
+        &maybe_nonzero,
+    ));
+    black_box((
+        &non_null,
+        &once,
+        &no_once,
+        &once_lock,
+        &no_once_lock,
+        &rw_lock,
+    ));
+    black_box((
+        &reading,
+        &linked,
+        &no_linked,
+        &heap,
+        &shared_text,
+        &atomic_text,
+    ));
+    black_box((
+        &shared_slice,
+        &path_ref,
+        &os_ref,
+        &c_ref,
+        &c_ref_too,
+        &pinned,
+    ));
     black_box((&pinned_ref, &writing, &unsafe_cell, &infallible, &never_ok));
     barrier(std::ptr::from_ref(&text).cast());
     std::process::exit(i32::from(ints.len() + many.len() != 303));

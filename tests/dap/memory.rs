@@ -171,7 +171,8 @@ fn disassembly_returns_exactly_the_rows_asked_for_around_any_address() {
     assert_eq!(call.len(), 1);
     let text = call[0]["instruction"].as_str().expect("text");
     assert!(
-        text.starts_with("call") && text.contains("<breakpoint_target>"),
+        (text.starts_with("call") || text.starts_with("bl"))
+            && (text.contains("<breakpoint_target>") || text.contains("<breakpoint_target ")),
         "{text}"
     );
 

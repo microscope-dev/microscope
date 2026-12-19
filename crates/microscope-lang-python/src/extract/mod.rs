@@ -157,16 +157,16 @@ impl PythonPlatform {
     }
 }
 
-const fn starts_with_bytes(haystack: &[u8], prefix: &[u8]) -> bool {
-    if haystack.len() < prefix.len() {
-        return false;
-    }
-    let mut i = 0;
-    while i < prefix.len() {
-        if haystack[i] != prefix[i] {
+const fn starts_with_bytes(mut haystack: &[u8], mut prefix: &[u8]) -> bool {
+    while let [p, p_rest @ ..] = prefix {
+        let [h, h_rest @ ..] = haystack else {
+            return false;
+        };
+        if *h != *p {
             return false;
         }
-        i += 1;
+        haystack = h_rest;
+        prefix = p_rest;
     }
     true
 }
@@ -656,6 +656,10 @@ const READ_WHOLE: [Field; 6] = [
     Field::DictUnicodeEntrySize,
 ];
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "checks every extracted CPython field offset and size invariant in one validation table"
+)]
 fn validated(
     version: PyVersion,
     free_threaded: bool,

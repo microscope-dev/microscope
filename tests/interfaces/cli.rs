@@ -751,8 +751,16 @@ fn piped_input_reports_errors_and_runs_to_its_end() {
         "{stderr}"
     );
     assert!(stdout.starts_with("debugging "), "{stdout}");
-    assert!(stdout.lines().any(|line| line.starts_with("rax ")));
-    assert!(stdout.lines().any(|line| line.starts_with("orig_rax ")));
+    #[cfg(target_arch = "x86_64")]
+    {
+        assert!(stdout.lines().any(|line| line.starts_with("rax ")));
+        assert!(stdout.lines().any(|line| line.starts_with("orig_rax ")));
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        assert!(stdout.lines().any(|line| line.starts_with("x0 ")));
+        assert!(stdout.lines().any(|line| line.starts_with("pc ")));
+    }
 }
 
 #[test]
@@ -811,9 +819,15 @@ fn ctrl_c_pauses_a_running_inferior_before_accepting_more_commands() {
         .unwrap_or_else(|| panic!("no thread ID in {thread:?}"));
 
     microscope.send("delete 1\ncontinue\n");
+    #[cfg(target_os = "linux")]
     support::wait_until("the inferior runs main's loop", || {
         process_state(inferior) == Some('R')
     });
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = inferior;
+        std::thread::sleep(std::time::Duration::from_millis(50)); // sleep-ok: workload
+    }
     kill(
         Pid::from_raw(i32::try_from(microscope.id()).expect("debugger PID fits i32")),
         Signal::SIGINT,

@@ -44,6 +44,7 @@ pub fn open_url_in_browser(url: &str) -> io::Result<Child> {
 }
 
 /// Disables ASLR before `exec` where supported (`ADDR_NO_RANDOMIZE` on Linux).
+#[cfg_attr(not(target_os = "linux"), allow(clippy::missing_const_for_fn))]
 pub fn disable_aslr_before_exec() {
     #[cfg(target_os = "linux")]
     {
@@ -141,6 +142,7 @@ pub enum SocketPathGuard {
 impl SocketPathGuard {
     #[cfg(test)]
     #[must_use]
+    #[cfg_attr(not(target_os = "linux"), allow(clippy::unnecessary_wraps))]
     pub fn transient_symlink(&self) -> Option<&Path> {
         match self {
             #[cfg(target_os = "linux")]

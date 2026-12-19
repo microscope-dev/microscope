@@ -285,15 +285,17 @@ fn unverified(message: &str) -> Value {
 }
 
 fn is_known_signal(target_os: Option<microscope_engine::TargetOs>, name: &str) -> bool {
-    match target_os {
-        Some(os) => microscope_engine::signal_named_for(os, name).is_some(),
-        None => [
-            microscope_engine::TargetOs::Linux,
-            microscope_engine::TargetOs::Macos,
-        ]
-        .into_iter()
-        .any(|os| microscope_engine::signal_named_for(os, name).is_some()),
-    }
+    target_os.map_or_else(
+        || {
+            [
+                microscope_engine::TargetOs::Linux,
+                microscope_engine::TargetOs::Macos,
+            ]
+            .into_iter()
+            .any(|os| microscope_engine::signal_named_for(os, name).is_some())
+        },
+        |os| microscope_engine::signal_named_for(os, name).is_some(),
+    )
 }
 
 fn signal_list(
