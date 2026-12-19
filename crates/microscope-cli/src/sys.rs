@@ -134,7 +134,13 @@ pub fn open_regular_file_beneath(
 /// RAII handle keeping a shortened Unix socket address valid across `bind`/`connect`.
 pub enum SocketPathGuard {
     #[cfg(target_os = "linux")]
-    Directory(File),
+    Directory(
+        #[expect(
+            dead_code,
+            reason = "RAII fd keeps /proc/self/fd/<fd> open across bind/connect"
+        )]
+        File,
+    ),
     #[cfg(not(target_os = "linux"))]
     Symlink(PathBuf),
 }
@@ -142,6 +148,7 @@ pub enum SocketPathGuard {
 impl SocketPathGuard {
     #[cfg(test)]
     #[must_use]
+    #[allow(clippy::missing_const_for_fn)]
     #[cfg_attr(not(target_os = "linux"), allow(clippy::unnecessary_wraps))]
     pub fn transient_symlink(&self) -> Option<&Path> {
         match self {
