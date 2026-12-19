@@ -817,39 +817,40 @@ fn arm64_cgo_vdso_and_clone_crossings_use_aarch64_conventions() {
     ));
 }
 
+struct NamespacedStop<'a> {
+    inner: &'a Memory,
+    host: ThreadId,
+    ns_tid: u64,
+    tls_queried: std::cell::Cell<bool>,
+}
+
+impl RuntimeStop for NamespacedStop<'_> {
+    fn read(&self, address: VirtualAddress, bytes: &mut [u8]) -> bool {
+        self.inner.read(address, bytes)
+    }
+    fn thread_pointer(&self, _: ThreadId) -> Option<u64> {
+        self.tls_queried.set(true);
+        None
+    }
+    fn instruction(&self, _: ThreadId) -> Option<VirtualAddress> {
+        None
+    }
+    fn load_bias(&self) -> microscope_core::LoadBias {
+        self.inner.load_bias()
+    }
+    fn threads(&self) -> Vec<ThreadId> {
+        vec![self.host]
+    }
+    fn target_thread_id(&self, thread: ThreadId) -> Option<super::super::TargetThreadId> {
+        (thread == self.host)
+            .then(|| super::super::TargetThreadId::new(self.ns_tid))
+            .flatten()
+    }
+}
+
 #[test]
 fn running_goroutine_resolves_host_thread_when_procid_is_darwin_pthread_or_namespace_tid() {
-    use super::super::{TargetThreadId, TaskContext};
-
-    struct NamespacedStop<'a> {
-        inner: &'a Memory,
-        host: ThreadId,
-        ns_tid: u64,
-        tls_queried: std::cell::Cell<bool>,
-    }
-    impl RuntimeStop for NamespacedStop<'_> {
-        fn read(&self, address: VirtualAddress, bytes: &mut [u8]) -> bool {
-            self.inner.read(address, bytes)
-        }
-        fn thread_pointer(&self, _: ThreadId) -> Option<u64> {
-            self.tls_queried.set(true);
-            None
-        }
-        fn instruction(&self, _: ThreadId) -> Option<VirtualAddress> {
-            None
-        }
-        fn load_bias(&self) -> microscope_core::LoadBias {
-            self.inner.load_bias()
-        }
-        fn threads(&self) -> Vec<ThreadId> {
-            vec![self.host]
-        }
-        fn target_thread_id(&self, thread: ThreadId) -> Option<TargetThreadId> {
-            (thread == self.host)
-                .then(|| TargetThreadId::new(self.ns_tid))
-                .flatten()
-        }
-    }
+    use super::super::TaskContext;
 
     let host_thread = ThreadId::new(20_160_637);
     let darwin_pthread_self = 0x1_6f24_e000_u64;
