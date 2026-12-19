@@ -242,6 +242,7 @@ impl Interpreted {
         }
     }
 
+    #[allow(clippy::missing_const_for_fn)]
     pub(super) fn set_access_table(
         &mut self,
         access_table: crate::process_atlas::ProcessAccessTable,

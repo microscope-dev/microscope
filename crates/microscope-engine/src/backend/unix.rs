@@ -126,6 +126,7 @@ pub fn validate_private_dir(path: &Path) -> io::Result<bool> {
     )
     .map_err(io::Error::from)?;
     let stat = fstat(&fd).map_err(io::Error::from)?;
+    #[allow(clippy::useless_conversion)]
     let mode = u32::from(stat.st_mode) & 0o777;
     Ok(stat.st_uid == effective_uid() && mode == 0o700)
 }

@@ -131,7 +131,7 @@ pub const fn load_system_cached_module(
     None
 }
 
-pub(crate) fn process_exe_link(process: i32) -> io::Result<(PathBuf, PathBuf)> {
+pub fn process_exe_link(process: i32) -> io::Result<(PathBuf, PathBuf)> {
     let leader = PathBuf::from(format!("/proc/{process}/exe"));
     let error = match fs::read_link(&leader) {
         Ok(display) => return Ok((leader, display)),
@@ -595,6 +595,27 @@ pub fn listening_tcp_ports(pids: &[u32]) -> BTreeSet<u16> {
 }
 
 #[cfg(test)]
+pub fn bind_unlistening_tcp_socket() -> io::Result<(OwnedFd, SocketAddr)> {
+    use rustix::net::{AddressFamily, SocketType};
+
+    let socket = rustix::net::socket(AddressFamily::INET, SocketType::STREAM, None)?;
+    rustix::net::bind(&socket, &SocketAddr::from(([127, 0, 0, 1], 0)))?;
+    let address = rustix::net::getsockname(&socket)?
+        .try_into()
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "non-IPv4"))?;
+    Ok((socket, address))
+}
+
+#[cfg(test)]
+#[must_use]
+pub fn has_thread_named(name: &str) -> bool {
+    fs::read_dir("/proc/self/task")
+        .expect("tasks")
+        .filter_map(|task| fs::read_to_string(task.ok()?.path().join("comm")).ok())
+        .any(|comm| comm.trim() == name)
+}
+
+#[cfg(test)]
 mod proc_stat_tests {
     use super::*;
 
@@ -619,25 +640,4 @@ mod proc_stat_tests {
         );
         assert_eq!(status_real_uid("Name:\tx\n"), None);
     }
-}
-
-#[cfg(test)]
-pub fn bind_unlistening_tcp_socket() -> io::Result<(OwnedFd, SocketAddr)> {
-    use rustix::net::{AddressFamily, SocketType};
-
-    let socket = rustix::net::socket(AddressFamily::INET, SocketType::STREAM, None)?;
-    rustix::net::bind(&socket, &SocketAddr::from(([127, 0, 0, 1], 0)))?;
-    let address = rustix::net::getsockname(&socket)?
-        .try_into()
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "non-IPv4"))?;
-    Ok((socket, address))
-}
-
-#[cfg(test)]
-#[must_use]
-pub fn has_thread_named(name: &str) -> bool {
-    fs::read_dir("/proc/self/task")
-        .expect("tasks")
-        .filter_map(|task| fs::read_to_string(task.ok()?.path().join("comm")).ok())
-        .any(|comm| comm.trim() == name)
 }

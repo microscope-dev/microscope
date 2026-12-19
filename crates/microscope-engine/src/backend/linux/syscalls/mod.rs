@@ -36,7 +36,7 @@ pub mod breakpoints {
         trace_held_with(
             pid,
             options,
-            &crate::backend::ProcessAccessTable::default(),
+            &crate::backend::ProcessAccessTable::new_session(),
             stop,
             sink,
         )
@@ -63,7 +63,7 @@ pub mod breakpoints {
         trace_running_with(
             pid,
             options,
-            &crate::backend::ProcessAccessTable::default(),
+            &crate::backend::ProcessAccessTable::new_session(),
             stop,
             sink,
         )
@@ -90,7 +90,7 @@ pub mod breakpoints {
         trace_running_many_with(
             pids,
             options,
-            &crate::backend::ProcessAccessTable::default(),
+            &crate::backend::ProcessAccessTable::new_session(),
             stop,
             sink,
         )
