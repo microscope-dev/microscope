@@ -1061,3 +1061,80 @@ int main(void) {
     term_dbg.shutdown().await.expect("shutdown term_dbg");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sigkill_at_breakpoint_never_forwards_residual_brk_to_saved_exception_port() {
+    let dir = temp_dir("sigkill-brk-canary");
+    // Child installs its own non-replying `EXC_MASK_BREAKPOINT` port before attach,
+    // simulating an overloaded `ReportCrash` port stored in `saved_exc_ports`.
+    // Killing the child while stopped at `brk #0` must queue `SIGKILL` and clear
+    // exception ports to `MACH_PORT_NULL` so it terminates immediately without
+    // deadlocking on the saved exception port.
+    let bin = compile_c(
+        &dir,
+        "canary_bp",
+        r"
+#include <mach/mach.h>
+#include <stdio.h>
+#include <unistd.h>
+
+__attribute__((noinline)) void hit_me(int i) {
+    (void)i;
+}
+
+int main(void) {
+    mach_port_t canary = MACH_PORT_NULL;
+    mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &canary);
+    mach_port_insert_right(mach_task_self(), canary, canary, MACH_MSG_TYPE_MAKE_SEND);
+    task_set_exception_ports(
+        mach_task_self(),
+        EXC_MASK_BREAKPOINT,
+        canary,
+        EXCEPTION_DEFAULT | MACH_EXCEPTION_CODES,
+        THREAD_STATE_NONE
+    );
+    printf(&quot;READY\n&quot;);
+    fflush(stdout);
+    for (int i = 0;; i++) {
+        hit_me(i);
+        usleep(5000); // sleep-ok: workload
+    }
+}
+"
+        .replace("&quot;", "\"")
+        .as_str(),
+        &[],
+    );
+    sign_get_task_allow(&bin);
+
+    let mut child = Command::new(&bin)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn canary_bp");
+    let mut ready_buf = [0_u8; 6];
+    std::io::Read::read_exact(child.stdout.as_mut().expect("child stdout"), &mut ready_buf)
+        .expect("wait for READY after canary exception port install");
+    assert_eq!(&ready_buf, b"READY\n");
+
+    let pid = crate::ProcessId::new(u64::from(child.id()));
+    let dbg = Debugger::attach(pid).await.expect("attach to canary_bp");
+    let handle = dbg.handle();
+    let _ = handle
+        .add_breakpoint(BreakpointSpec::Function("hit_me".to_owned()))
+        .await
+        .expect("add hit_me breakpoint");
+    let stop = tokio::time::timeout(Duration::from_secs(5), handle.resume())
+        .await
+        .expect("hit_me breakpoint timed out")
+        .expect("resume to hit_me");
+    assert!(matches!(stop, StopReason::Breakpoint { .. }));
+
+    tokio::time::timeout(Duration::from_secs(5), handle.kill())
+        .await
+        .expect("kill() at brk #0 must not block on saved exception port")
+        .expect("kill canary_bp");
+    let status = child.wait().expect("reap canary_bp");
+    assert!(!status.success());
+    dbg.shutdown().await.expect("shutdown canary_bp");
+    let _ = fs::remove_dir_all(&dir);
+}

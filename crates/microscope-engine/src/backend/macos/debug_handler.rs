@@ -959,9 +959,7 @@ impl ExceptionHandler for DebugExceptionHandler {
         if let Ok(mut guard) = self.state.lock()
             && let Some(st) = guard.as_mut()
         {
-            if let Some(ref saved) = st.saved_exc_ports {
-                super::exceptions::restore_exception_ports(&st.task, saved);
-            }
+            super::exceptions::clear_exception_ports(&st.task);
             st.sibling_guards.clear();
             let pid_i32 = i32::try_from(st.pid).unwrap_or(0);
             let held = std::mem::take(&mut st.held);

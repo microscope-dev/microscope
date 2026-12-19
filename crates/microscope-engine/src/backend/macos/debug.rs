@@ -34,7 +34,8 @@ use super::debug_handler::{DebugExceptionHandler, ProcessState, WatchStep};
 use super::debug_modules;
 use super::dyld::{read_dyld_header_key, read_dyld_snapshot};
 use super::exceptions::{
-    MachExceptionSession, REPLY_HANDLED, install_dual_mask_ports, restore_exception_ports,
+    MachExceptionSession, REPLY_HANDLED, clear_exception_ports, install_dual_mask_ports,
+    restore_exception_ports,
 };
 use super::group::MacosGroupHub;
 use super::sys::{self, ReceiveRight};
@@ -515,17 +516,27 @@ impl ControlOps for MacosDebugBackend {
     fn kill(&self, process: ProcessId, signal: Signal) -> Result<()> {
         let pid =
             i32::try_from(process.get()).map_err(|_| Error::InvalidProcessId(process.get()))?;
+        if signal != Signal::SIGKILL {
+            // For catchable signals like `SIGTERM` (`DebuggerHandle::terminate`), leave
+            // `st.held` and `st.suspend` intact so `Controller` repairs any active `brk #0`
+            // trap via `begin_execution` before resuming.
+            let _ = sys::kill_process(pid, signal.number());
+            return Ok(());
+        }
+
+        // For `SIGKILL`:
+        // 1. Queue `SIGKILL` in the kernel FIRST while threads remain held/suspended so
+        //    `AST_BSD` terminates every thread before returning to EL0 user instructions.
+        // 2. Clear task exception ports to `MACH_PORT_NULL` instead of restoring
+        //    `saved_exc_ports` (`ReportCrash`), preventing any residual `brk #0` trap
+        //    from blocking inside a `ReportCrash` Mach exception RPC.
+        // 3. Release held Mach exception RPCs and `task_suspend2` so `exit1()` completes.
+        let _ = sys::kill_process(pid, signal.number());
         let mut detach_after_sigkill = false;
-        // Only `SIGKILL` bypasses `Controller`'s trap-repair resume path (`begin_execution`);
-        // for catchable signals like `SIGTERM` (`DebuggerHandle::terminate`), leave `st.held`
-        // and `st.suspend` intact so `Controller` repairs any active `brk #0` before resuming.
-        if signal == Signal::SIGKILL
-            && let Ok(mut guard) = self.state.lock()
+        if let Ok(mut guard) = self.state.lock()
             && let Some(st) = guard.as_mut()
         {
-            if let Some(ref saved) = st.saved_exc_ports {
-                restore_exception_ports(&st.task, saved);
-            }
+            clear_exception_ports(&st.task);
             detach_after_sigkill = !st.launched && !st.detached;
             if detach_after_sigkill {
                 st.detached = true;
@@ -533,13 +544,12 @@ impl ControlOps for MacosDebugBackend {
             st.sibling_guards.clear();
             let held = std::mem::take(&mut st.held);
             for (_, stop) in held {
-                let bsd = stop.is_bsd_signal.then_some((pid, 0));
+                let bsd = stop.is_bsd_signal.then_some((pid, signal.number()));
                 let _ = stop.exc.reply(REPLY_HANDLED, None, bsd);
             }
             let _ = st.task.release_preload();
             st.suspend = None;
         }
-        let _ = sys::kill_process(pid, signal.number());
         if detach_after_sigkill {
             let _ = sys::ptrace_detach(pid, 0);
         }

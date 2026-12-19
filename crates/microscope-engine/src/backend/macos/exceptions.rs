@@ -294,6 +294,21 @@ pub fn install_dual_mask_send_right(
     Ok(saved)
 }
 
+/// Clears all debugger-managed Mach exception ports on `task` to `MACH_PORT_NULL`
+/// so a `SIGKILL`ed or exiting inferior never forwards residual `brk #0` traps to
+/// macOS `ReportCrash`.
+pub fn clear_exception_ports(task: &MacosTask) {
+    let _ = task.with_port(|t| {
+        let _ = sys::set_exception_ports(
+            t,
+            ALL_EXCEPTION_MASKS,
+            None,
+            EXC_DEFAULT_BEHAVIOR,
+            THREAD_STATE_NONE,
+        );
+    });
+}
+
 /// Restores previously saved exception ports on `task` during clean detach.
 pub fn restore_exception_ports(task: &MacosTask, saved: &SavedExceptionPorts) {
     let _ = task.with_port(|t| {
