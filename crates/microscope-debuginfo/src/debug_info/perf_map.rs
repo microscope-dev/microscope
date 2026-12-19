@@ -333,6 +333,9 @@ impl PerfMapUnwind {
         let unknown = UnwindTermination::NoUnwindInfo {
             address: VirtualAddress::new(address),
         };
+        if self.target.architecture != microscope_core::Architecture::X86_64 {
+            return Err(unknown);
+        }
         let Some((start, function)) = self
             .functions
             .range(..=address)
@@ -626,5 +629,52 @@ mod tests {
             .line_entry_containing(ImageAddress::new(0x1018))
             .expect("has jitdump debug line");
         assert_eq!(line.location.line.get(), 42);
+    }
+
+    #[test]
+    fn aarch64_jit_code_load_skips_x86_decoder_and_uses_aarch64_fp_fallback() {
+        // Construct arm64 machine code bytes whose byte pattern would confuse x86_64
+        // prologue decoding if `PerfMapUnwind::frame` did not check `self.target.architecture`.
+        let arm64_code: Arc<[u8]> = Arc::from([
+            0xfd, 0x7b, 0xbf, 0xa9, // stp x29, x30, [sp, #-16]!
+            0xfd, 0x03, 0x00, 0x91, // mov x29, sp
+            0x20, 0x00, 0x80, 0x52, // mov w0, #1
+            0xfd, 0x7b, 0xc1, 0xa8, // ldp x29, x30, [sp], #16
+            0xc0, 0x03, 0x5f, 0xd6, // ret
+        ]);
+        let jitted = [Jitted {
+            entry: named(0x2000, 0x2040, "V8:jitHot"),
+            code: Some(arm64_code),
+        }];
+        let info = load_with_options_for(
+            Path::new("/tmp/jit-arm64.dump"),
+            ModuleImageId::new(1),
+            AddressRange {
+                start: ImageAddress::new(0x2000),
+                end: ImageAddress::new(0x3000),
+            },
+            &jitted,
+            &[],
+            true,
+            microscope_core::TargetDescription::AARCH64_MACOS,
+        )
+        .expect("loads aarch64 jitdump");
+
+        let mut memory = Words(BTreeMap::from([(0x8000, 0x9000), (0x8008, 0x1_0000_4400)]));
+        let registers = RegisterFile::new([
+            (crate::unwind::aarch64::SP, 0x7ff0),
+            (crate::unwind::aarch64::FP, 0x8000),
+            (crate::unwind::aarch64::LR, 0x1_0000_2010),
+        ]);
+        let step = info
+            .unwind
+            .unwind(ImageAddress::new(0x2008), &registers, &mut memory)
+            .expect("falls back to arm64 x29/x30 unwinding");
+        assert_eq!(
+            step.registers.get(crate::unwind::aarch64::PC),
+            Some(0x1_0000_4400)
+        );
+        assert_eq!(step.registers.get(crate::unwind::aarch64::FP), Some(0x9000));
+        assert_eq!(step.cfa.get(), 0x8010);
     }
 }

@@ -219,9 +219,17 @@ pub fn frame_pointer_rule_for<U: UnwindInfo + ?Sized>(
         Ok(step) => match step.registers.get(pc_reg) {
             None => FramePointerRule::Outermost,
             Some(caller)
-                if step.cfa.get() == FRAME + 16
-                    && caller == expected_caller
-                    && step.registers.get(fp_reg) == Some(!FRAME) =>
+                if caller == expected_caller
+                    && step.registers.get(fp_reg) == Some(!FRAME)
+                    && match arch {
+                        // System V / x86-64 places `[rbp, rip]` at the top of the frame (`CFA == rbp + 16`).
+                        Architecture::X86_64 => step.cfa.get() == FRAME + 16,
+                        // AAPCS64 places `[x29, x30]` either at the top (`CFA == x29 + 16`, Darwin ABI)
+                        // or at the bottom of the frame (`stp x29, x30, [sp, #-N]!; mov x29, sp` -> `CFA == x29 + N`).
+                        Architecture::Aarch64 => {
+                            step.cfa.get() >= FRAME + 16 && (step.cfa.get() - FRAME) % 8 == 0
+                        }
+                    } =>
             {
                 FramePointerRule::Kept
             }
@@ -565,6 +573,72 @@ mod tests {
         assert_eq!(
             collect(context(3, 30), callers(), 1),
             (vec![3], UnwindTermination::DepthLimit)
+        );
+    }
+
+    #[test]
+    fn frame_pointer_rule_accepts_aapcs64_bottom_of_frame_record() {
+        struct BottomFpUnwind;
+
+        impl UnwindInfo for BottomFpUnwind {
+            fn cfa(
+                &self,
+                _address: ImageAddress,
+                registers: &RegisterFile,
+                _memory: &mut dyn MemoryReader,
+            ) -> Result<VirtualAddress, UnwindTermination> {
+                let fp =
+                    registers
+                        .get(aarch64::FP)
+                        .ok_or(UnwindTermination::RegisterUnavailable {
+                            register: "fp".into(),
+                        })?;
+                Ok(VirtualAddress::new(fp + 48))
+            }
+
+            fn unwind(
+                &self,
+                address: ImageAddress,
+                registers: &RegisterFile,
+                memory: &mut dyn MemoryReader,
+            ) -> Result<UnwindStep, UnwindTermination> {
+                let cfa = self.cfa(address, registers, memory)?;
+                let fp = registers.get(aarch64::FP).unwrap();
+                let saved_fp = memory.read_u64(VirtualAddress::new(fp)).unwrap();
+                let saved_lr = memory.read_u64(VirtualAddress::new(fp + 8)).unwrap();
+                let mut next = RegisterFile::new([
+                    (aarch64::FP, saved_fp),
+                    (
+                        aarch64::PC,
+                        strip_code_address(TargetDescription::AARCH64_LINUX, saved_lr),
+                    ),
+                    (aarch64::SP, cfa.get()),
+                ]);
+                let _ = &mut next;
+                Ok(UnwindStep {
+                    registers: next,
+                    cfa,
+                    signal_frame: false,
+                })
+            }
+        }
+
+        assert_eq!(
+            frame_pointer_rule_for(
+                TargetDescription::AARCH64_LINUX,
+                &BottomFpUnwind,
+                ImageAddress::new(0x1000),
+            ),
+            FramePointerRule::Kept
+        );
+        // On x86-64, `[rbp, rip]` must sit at `CFA - 16`, so `fp + 48` is NotKept.
+        assert_eq!(
+            frame_pointer_rule_for(
+                TargetDescription::X86_64,
+                &BottomFpUnwind,
+                ImageAddress::new(0x1000),
+            ),
+            FramePointerRule::NotKept
         );
     }
 }

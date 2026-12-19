@@ -559,7 +559,7 @@ fn load_object_bytes(
     let mut total_bytes = 0_u64;
 
     for id in &wanted {
-        let Some(section) = obj.section_by_name(id.name()) else {
+        let Some(section) = find_macho_dwarf_section(&obj, id.name()) else {
             continue;
         };
         let Ok(raw) =
@@ -572,7 +572,7 @@ fn load_object_bytes(
         // remapped per-function through `AddressRemap` during line decoding so
         // dead-stripped or reordered functions retain exact line addresses.
         if *id != SectionId::DebugLine
-            && let Some(section) = obj.section_by_name(id.name())
+            && let Some(section) = find_macho_dwarf_section(&obj, id.name())
         {
             apply_macho_dwarf_relocations(&obj, &section, &remap, &by_name, &mut buf);
         }
@@ -592,6 +592,29 @@ fn load_object_bytes(
             .ok()?;
 
     Some((LoadedObject { sections, remap }, total_bytes))
+}
+
+fn find_macho_dwarf_section<'data, 'file>(
+    obj: &'file object::File<'data>,
+    canonical_name: &str,
+) -> Option<object::Section<'data, 'file>> {
+    if let Some(sec) = obj.section_by_name(canonical_name) {
+        return Some(sec);
+    }
+    let suffix = canonical_name.strip_prefix(".debug_")?;
+    for prefix in ["__debug_", "__zdebug_", ".zdebug_"] {
+        let full = format!("{prefix}{suffix}");
+        if let Some(sec) = obj.section_by_name(&full) {
+            return Some(sec);
+        }
+        if full.len() > 16
+            && let Some(short) = full.get(..16)
+            && let Some(sec) = obj.section_by_name(short)
+        {
+            return Some(sec);
+        }
+    }
+    None
 }
 
 fn apply_macho_dwarf_relocations(

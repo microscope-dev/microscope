@@ -376,6 +376,14 @@ pub fn function_ranges(data: &[u8], text_base: u64) -> Vec<AddressRange<ImageAdd
     ranges
 }
 
+/// Returns the function start `ImageAddress` covering `address` when described
+/// by a non-empty compact-unwind entry.
+#[must_use]
+pub fn function_start(data: &[u8], text_base: u64, address: ImageAddress) -> Option<u64> {
+    let entry = lookup(data, text_base, address)?;
+    ((entry.encoding & UNWIND_ARM64_MODE_MASK) != UNWIND_ARM64_MODE_NONE).then_some(entry.start)
+}
+
 /// Looks up the LSDA address for the function covering `address`, if present.
 #[must_use]
 pub fn lookup_lsda(
@@ -439,27 +447,130 @@ pub fn unwind_arm64(
         UNWIND_ARM64_MODE_DWARF => CompactUnwindResult::UseDwarf {
             eh_frame_offset: entry.encoding & UNWIND_ARM64_DWARF_OFFSET_MASK,
         },
-        UNWIND_ARM64_MODE_FRAMELESS => unwind_frameless(
-            entry,
-            address.get(),
-            target,
-            registers,
-            clobbered,
-            &read_insn,
-        ),
-        UNWIND_ARM64_MODE_FRAME | UNWIND_ARM64_MODE_FRAME_PAC => unwind_frame(
-            entry,
-            address.get(),
-            target,
-            registers,
-            clobbered,
-            memory,
-            &read_insn,
-        ),
+        UNWIND_ARM64_MODE_FRAMELESS => {
+            let fallback = prefill_window_from_memory(
+                entry.start,
+                address.get(),
+                16,
+                target,
+                registers,
+                memory,
+                &read_insn,
+            );
+            unwind_frameless(entry, address.get(), target, registers, clobbered, &|pc| {
+                read_insn(pc).or_else(|| fallback.lookup(pc))
+            })
+        }
+        UNWIND_ARM64_MODE_FRAME | UNWIND_ARM64_MODE_FRAME_PAC => {
+            let fallback = prefill_window_from_memory(
+                entry.start,
+                address.get(),
+                64,
+                target,
+                registers,
+                memory,
+                &read_insn,
+            );
+            unwind_frame(
+                entry,
+                address.get(),
+                target,
+                registers,
+                clobbered,
+                memory,
+                &|pc| read_insn(pc).or_else(|| fallback.lookup(pc)),
+            )
+        }
         _ => CompactUnwindResult::Error(UnwindTermination::UnsupportedUnwindInfo {
             feature: format!("compact unwind mode {mode:#010x}").into(),
         }),
     }
+}
+
+struct InsnWindow {
+    prologue_base: u64,
+    prologue_len: usize,
+    prologue: [Option<u32>; 17],
+    epilogue_prev: Option<(u64, u32)>,
+    epilogue_cur: Option<(u64, u32)>,
+}
+
+impl InsnWindow {
+    fn lookup(&self, pc: u64) -> Option<u32> {
+        if let Some((addr, word)) = self.epilogue_cur
+            && addr == pc
+        {
+            return Some(word);
+        }
+        if let Some((addr, word)) = self.epilogue_prev
+            && addr == pc
+        {
+            return Some(word);
+        }
+        if pc >= self.prologue_base && (pc - self.prologue_base).is_multiple_of(4) {
+            let idx = usize::try_from((pc - self.prologue_base) / 4).ok()?;
+            if idx < self.prologue_len {
+                return *self.prologue.get(idx)?;
+            }
+        }
+        None
+    }
+}
+
+/// Prefetches up to `max_prologue_bytes` of prologue instructions plus `(pc - 4, pc)`
+/// from runtime `memory` when `read_insn` does not supply static code bytes (e.g.
+/// `dyld_shared_cache` virtual images or in-memory test modules) and `registers`
+/// carries a real `PROGRAM_COUNTER`.
+fn prefill_window_from_memory(
+    func_start: u64,
+    pc: u64,
+    max_prologue_bytes: u64,
+    target: TargetDescription,
+    registers: &RegisterFile,
+    memory: &mut dyn MemoryReader,
+    read_insn: &impl Fn(u64) -> Option<u32>,
+) -> InsnWindow {
+    let mut win = InsnWindow {
+        prologue_base: func_start,
+        prologue_len: 0,
+        prologue: [None; 17],
+        epilogue_prev: None,
+        epilogue_cur: None,
+    };
+    if read_insn(pc).is_some() {
+        return win;
+    }
+    let Some(raw_runtime_pc) = registers.get(aarch64::PROGRAM_COUNTER) else {
+        return win;
+    };
+    let runtime_pc = strip_code_address(target, raw_runtime_pc);
+    let load_bias = runtime_pc.wrapping_sub(pc);
+    let mut read_mem_u32 = |img_pc: u64| -> Option<u32> {
+        let vaddr = img_pc.wrapping_add(load_bias);
+        let aligned = vaddr & !7;
+        let qword = memory.read_u64(VirtualAddress::new(aligned))?;
+        let shift = (vaddr & 4) * 8;
+        #[expect(clippy::cast_possible_truncation, reason = "masked to 32 bits")]
+        Some(((qword >> shift) & 0xffff_ffff) as u32)
+    };
+
+    if let Some(w) = read_mem_u32(pc) {
+        win.epilogue_cur = Some((pc, w));
+        if let Some(prev) = pc.checked_sub(4)
+            && let Some(pw) = read_mem_u32(prev)
+        {
+            win.epilogue_prev = Some((prev, pw));
+        }
+    }
+    let offset = pc.saturating_sub(func_start);
+    if offset <= max_prologue_bytes {
+        let count = usize::try_from(offset / 4 + 1).unwrap_or(0).min(17);
+        for (i, slot) in win.prologue.iter_mut().enumerate().take(count) {
+            *slot = read_mem_u32(func_start.saturating_add((i as u64) * 4));
+        }
+        win.prologue_len = count;
+    }
+    win
 }
 
 fn unwind_frameless(
@@ -1343,6 +1454,26 @@ int main(void) {
             .expect("unwind frameless leaf_fn");
         assert_eq!(leaf_step.registers.get(aarch64::PC), Some(caller_lr));
         assert_eq!(leaf_step.cfa.get(), caller_sp);
+
+        // Unwind frame_fn at +4 (mid-prologue, before x29 is established): must use static
+        // `read_insn` rather than dereferencing unestablished x29!
+        let caller_fp = 0x1_6f00_5000_u64;
+        let mid_prologue_regs = RegisterFile::new([
+            (aarch64::SP, caller_sp - 32),
+            (aarch64::FP, caller_fp),
+            (aarch64::LR, caller_lr),
+        ]);
+        let mid_step = info
+            .unwind
+            .unwind(
+                ImageAddress::new(frame_sym.address().get() + 4),
+                &mid_prologue_regs,
+                &mut empty_mem,
+            )
+            .expect("unwind frame_fn mid-prologue via LazyProved read_insn");
+        assert_eq!(mid_step.registers.get(aarch64::FP), Some(caller_fp));
+        assert_eq!(mid_step.registers.get(aarch64::PC), Some(caller_lr));
+        assert_eq!(mid_step.cfa.get(), caller_sp);
 
         // Unwind frame_fn in its body: frame_pointer_rule must report Kept!
         let frame_body = ImageAddress::new(frame_sym.address().get() + 16);

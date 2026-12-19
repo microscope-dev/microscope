@@ -12,7 +12,7 @@ use std::os::unix::fs::FileExt as _;
 use std::path::Path;
 use std::sync::Mutex;
 
-use object::{Object as _, ObjectSection as _};
+use object::{Object as _, ObjectSection as _, ReadRef};
 
 use super::super::x86_64::frames::{self, CodeFrame};
 use crate::image::unwind::{FdeLookup, UnwindView};
@@ -54,6 +54,51 @@ pub(super) struct LazyProved {
     cache: Mutex<LazyProvedCache>,
 }
 
+pub(super) fn try_compact_unwind(
+    slot: &std::sync::OnceLock<Option<LazyProved>>,
+    path: &Path,
+    tables: &crate::image::Image,
+    view: UnwindView<'_>,
+    address: ImageAddress,
+    registers: &crate::unwind::RegisterFile,
+    clobbered: &[crate::unwind::DwarfRegister],
+    memory: &mut dyn crate::unwind::MemoryReader,
+) -> Option<std::result::Result<crate::unwind::UnwindStep, microscope_core::UnwindTermination>> {
+    let target = tables.target();
+    if target.architecture != microscope_core::Architecture::Aarch64
+        || target.os != microscope_core::TargetOs::Macos
+        || view.compact_unwind().is_empty()
+    {
+        return None;
+    }
+    match crate::unwind::compact::unwind_arm64(
+        view.compact_unwind(),
+        view.text_base().unwrap_or(0),
+        address,
+        target,
+        registers,
+        clobbered,
+        memory,
+        |pc| read_code_u32(slot, path, tables, ImageAddress::new(pc)),
+    ) {
+        crate::unwind::compact::CompactUnwindResult::Unwound(step) => Some(Ok(*step)),
+        crate::unwind::compact::CompactUnwindResult::Error(err) => Some(Err(err)),
+        crate::unwind::compact::CompactUnwindResult::UseDwarf { .. }
+        | crate::unwind::compact::CompactUnwindResult::NoEntry => None,
+    }
+}
+
+pub(super) fn read_code_u32(
+    slot: &std::sync::OnceLock<Option<LazyProved>>,
+    path: &Path,
+    tables: &crate::image::Image,
+    address: ImageAddress,
+) -> Option<u32> {
+    slot.get_or_init(|| LazyProved::open(path, tables))
+        .as_ref()?
+        .read_u32(address)
+}
+
 /// Returns true when the ELF has more than [`DEFER_UNDESCRIBED_BYTES`] of
 /// `.text` not covered by `.eh_frame` / `.debug_frame`.
 pub(super) fn should_defer_undescribed(
@@ -77,18 +122,27 @@ pub(super) fn should_defer_undescribed(
 }
 
 impl LazyProved {
-    /// Opens `path` and parses only its ELF section headers (and in-memory
-    /// symbol starts from `tables`) so individual functions can be proved on
-    /// demand via `pread`.
+    /// Opens `path` and parses only its executable section headers (supporting
+    /// ELF, thin Mach-O, and universal Mach-O slices) so individual functions or
+    /// instructions can be read on demand via `pread`.
     pub(super) fn open(path: &Path, tables: &crate::image::Image) -> Option<Self> {
         let file = File::open(path).ok()?;
+        let file_len = file.metadata().ok()?.len();
         let cache = object::read::ReadCache::new(&file);
-        let object = object::File::parse(&cache).ok()?;
+        let head = ReadRef::read_bytes_at(&cache, 0, file_len.min(4)).ok()?;
+        let (slice_offset, slice_len) = if crate::debug_info::macho::is_macho_magic(head) {
+            crate::debug_info::macho::extract_macho_slice_range(&cache, file_len).ok()?
+        } else {
+            (0, file_len)
+        };
+        let slice = crate::debug_info::macho::SliceRef::new(&cache, slice_offset, slice_len);
+        let object = object::File::parse(slice).ok()?;
         let sections: Vec<TextSection> = object
             .sections()
             .filter(|section| section.kind() == object::SectionKind::Text)
             .filter_map(|section| {
-                let (file_offset, size) = section.file_range()?;
+                let (rel_offset, size) = section.file_range()?;
+                let file_offset = slice_offset.checked_add(rel_offset)?;
                 (size > 0).then_some(TextSection {
                     vaddr: section.address(),
                     file_offset,
@@ -114,6 +168,19 @@ impl LazyProved {
             symbol_starts,
             cache: Mutex::default(),
         })
+    }
+
+    pub(super) fn read_u32(&self, address: ImageAddress) -> Option<u32> {
+        let addr = address.get();
+        let section = self.sections.iter().find(|sec| {
+            addr >= sec.vaddr && addr.saturating_add(4) <= sec.vaddr.saturating_add(sec.size)
+        })?;
+        let file_offset = section
+            .file_offset
+            .checked_add(addr.checked_sub(section.vaddr)?)?;
+        let mut word = [0_u8; 4];
+        read_exact_at(&self.file, &mut word, file_offset).ok()?;
+        Some(u32::from_le_bytes(word))
     }
 
     pub(super) fn frame(&self, view: UnwindView<'_>, address: ImageAddress) -> Option<CodeFrame> {

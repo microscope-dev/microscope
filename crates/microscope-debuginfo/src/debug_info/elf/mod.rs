@@ -413,6 +413,19 @@ pub fn function_starts_in_range<'data, R: object::ReadRef<'data>>(
         }
     }
 
+    let overlaps_macho_stubs = code_sections.iter().any(|section| {
+        matches!(section.name, b"__stubs" | b"__auth_stubs")
+            && section.start < max_addr
+            && min_addr < section.end
+    });
+    if overlaps_macho_stubs {
+        for stub in crate::debug_info::macho::collect_stubs(object) {
+            if stub.address >= min_addr && stub.address < max_addr {
+                starts.push(ImageAddress::new(stub.address));
+            }
+        }
+    }
+
     starts.sort_unstable();
     starts.dedup();
     starts
@@ -643,7 +656,28 @@ pub fn load_symbols_for_pcs<'data, R: object::ReadRef<'data>>(
         collect_plt(object, &slots, &mut raw);
     }
 
-    if raw.values().any(|sym| sym.exported) {
+    let hits_macho_stubs = sections.code.iter().any(|section| {
+        matches!(section.name, b"__stubs" | b"__auth_stubs")
+            && any_pc_in_range(pcs, section.start, section.end)
+    });
+    if hits_macho_stubs {
+        for stub in crate::debug_info::macho::collect_stubs(object) {
+            if any_pc_in_range(pcs, stub.address, stub.address.saturating_add(stub.size)) {
+                raw.entry((stub.name, stub.address)).or_insert(RawSymbol {
+                    kind: SymbolKind::Function,
+                    binding: SymbolBinding::Local,
+                    exported: false,
+                    size: stub.size,
+                    code_section: Some(stub.section_range),
+                    storage_section: None,
+                    unversioned: true,
+                    versions: Vec::new(),
+                });
+            }
+        }
+    }
+
+    if object.format() == object::BinaryFormat::Elf && raw.values().any(|sym| sym.exported) {
         // Pull in any dynamic symbols sharing a name with a matched exported
         // symbol so GNU symbol versioning disambiguates identically to `load_symbols`.
         let matched_names: BTreeSet<Box<[u8]>> = raw

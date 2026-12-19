@@ -132,7 +132,7 @@ pub fn disassemble_image(
 
     let bytes = std::fs::read(executable)
         .map_err(|error| Error::internal(format!("reading {}: {error}", executable.display())))?;
-    let file = object::File::parse(bytes.as_slice())
+    let file = crate::debug_info::macho::parse_native_object(&bytes)
         .map_err(|error| Error::internal(format!("parsing {}: {error}", executable.display())))?;
 
     let target_desc = image.target();
@@ -220,7 +220,7 @@ pub fn disassemble_inlined_symbol(
 
     let bytes = std::fs::read(executable)
         .map_err(|error| Error::internal(format!("reading {}: {error}", executable.display())))?;
-    let file = object::File::parse(bytes.as_slice())
+    let file = crate::debug_info::macho::parse_native_object(&bytes)
         .map_err(|error| Error::internal(format!("parsing {}: {error}", executable.display())))?;
 
     let target_desc = image.target();

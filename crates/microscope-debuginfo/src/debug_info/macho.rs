@@ -123,6 +123,18 @@ pub fn extract_macho_slice(bytes: &[u8]) -> Result<&[u8], MachoSliceError> {
         .ok_or(MachoSliceError::SliceOutOfBounds)
 }
 
+/// Parses an ELF, thin Mach-O, or universal (fat32/fat64) Mach-O binary from
+/// `bytes`, automatically unwrapping the `arm64` slice when given a universal
+/// Mach-O archive.
+pub fn parse_native_object(bytes: &[u8]) -> Result<object::File<'_>, String> {
+    let slice = if is_macho_magic(bytes) {
+        extract_macho_slice(bytes).map_err(|e| e.to_string())?
+    } else {
+        bytes
+    };
+    object::File::parse(slice).map_err(|e| e.to_string())
+}
+
 /// Computes `(offset, size)` for a thin or universal Mach-O slice over any [`ReadRef`].
 pub fn extract_macho_slice_range<'data, R: ReadRef<'data>>(
     data: R,

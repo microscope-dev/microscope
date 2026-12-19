@@ -761,25 +761,17 @@ impl UnwindInfo for DwarfUnwindInfo {
     ) -> std::result::Result<VirtualAddress, UnwindTermination> {
         let target = self.tables.target();
         let view = self.view();
-        if target.architecture == Architecture::Aarch64
-            && target.os == TargetOs::Macos
-            && !view.compact_unwind().is_empty()
-        {
-            match crate::unwind::compact::unwind_arm64(
-                view.compact_unwind(),
-                view.text_base().unwrap_or(0),
-                address,
-                target,
-                registers,
-                self.call_clobbered_registers(address),
-                memory,
-                |_| None,
-            ) {
-                crate::unwind::compact::CompactUnwindResult::Unwound(step) => return Ok(step.cfa),
-                crate::unwind::compact::CompactUnwindResult::Error(err) => return Err(err),
-                crate::unwind::compact::CompactUnwindResult::UseDwarf { .. }
-                | crate::unwind::compact::CompactUnwindResult::NoEntry => {}
-            }
+        if let Some(res) = lazy_unwind::try_compact_unwind(
+            &self.lazy_proved,
+            &self.path,
+            &self.tables,
+            view,
+            address,
+            registers,
+            self.call_clobbered_registers(address),
+            memory,
+        ) {
+            return res.map(|step| step.cfa);
         }
         let sections = UnwindSections::in_image(view, target.architecture);
         let result = cfa_from_section(
@@ -846,25 +838,17 @@ impl UnwindInfo for DwarfUnwindInfo {
         let target = self.tables.target();
         let view = self.view();
         let clobbered = self.call_clobbered_registers(address);
-        if target.architecture == Architecture::Aarch64
-            && target.os == TargetOs::Macos
-            && !view.compact_unwind().is_empty()
-        {
-            match crate::unwind::compact::unwind_arm64(
-                view.compact_unwind(),
-                view.text_base().unwrap_or(0),
-                address,
-                target,
-                registers,
-                clobbered,
-                memory,
-                |_| None,
-            ) {
-                crate::unwind::compact::CompactUnwindResult::Unwound(step) => return Ok(*step),
-                crate::unwind::compact::CompactUnwindResult::Error(err) => return Err(err),
-                crate::unwind::compact::CompactUnwindResult::UseDwarf { .. }
-                | crate::unwind::compact::CompactUnwindResult::NoEntry => {}
-            }
+        if let Some(res) = lazy_unwind::try_compact_unwind(
+            &self.lazy_proved,
+            &self.path,
+            &self.tables,
+            view,
+            address,
+            registers,
+            clobbered,
+            memory,
+        ) {
+            return res;
         }
         let sections = UnwindSections::in_image(view, target.architecture);
         let restored = || view.restored(address);

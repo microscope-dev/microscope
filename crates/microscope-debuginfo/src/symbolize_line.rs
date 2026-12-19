@@ -262,6 +262,16 @@ fn unnamed_function(image: &ModuleImage, address: ImageAddress) -> Option<u64> {
     [view.eh_frame_index(), view.debug_frame_index()]
         .into_iter()
         .find_map(|index| index.function_start(address.get()))
+        .or_else(|| {
+            let compact = view.compact_unwind();
+            (!compact.is_empty()).then(|| {
+                crate::unwind::compact::function_start(
+                    compact,
+                    view.text_base().unwrap_or(0),
+                    address,
+                )
+            })?
+        })
         .or_else(|| view.proved_function_start(address))
 }
 
