@@ -1253,12 +1253,12 @@ async fn invalid_core_files_fail_with_typed_errors() {
                 "crash-gcc-o0-segv.core",
                 "edited.core",
                 |bytes| {
-                    bytes[18..20].copy_from_slice(&elf::EM_AARCH64.to_le_bytes());
+                    bytes[18..20].copy_from_slice(&elf::EM_RISCV.to_le_bytes());
                 },
             )
             .1,
         ),
-        "only x86-64",
+        "only x86-64 and AArch64",
     );
     invalid(
         open(

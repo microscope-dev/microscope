@@ -382,6 +382,8 @@ fn lookups_agree_with_nodes_decoder() {
             "node {build} disagrees:\n{}",
             tally.mismatches.join("\n")
         );
-        assert!(tally.earlier_line > 0 && tally.past_the_end > 0);
+        // Node 22 and 24 carried an off-by-one on trailing 1-field unmapped segments
+        // (`past_the_end > 0`); Node 26 fixed it (`past_the_end == 0`, 0 mismatches).
+        assert!(tally.earlier_line > 0 && (build == "26" || tally.past_the_end > 0));
     }
 }
