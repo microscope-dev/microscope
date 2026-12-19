@@ -109,12 +109,12 @@ fn a_stop_read_through_blocks_keeps_what_it_read() {
 }
 
 #[cfg(target_os = "linux")]
-fn blocked() -> (std::thread::JoinHandle<()>, std::os::fd::OwnedFd, u32) {
+fn blocked() -> (std::thread::JoinHandle<()>, std::os::fd::OwnedFd, u64) {
     let (ready, started) = std::sync::mpsc::channel();
     let (reader, writer) = nix::unistd::pipe().unwrap();
     let thread = std::thread::spawn(move || {
         ready
-            .send(u32::try_from(nix::unistd::gettid().as_raw()).unwrap())
+            .send(u64::try_from(nix::unistd::gettid().as_raw()).unwrap())
             .unwrap();
         let mut byte = [0];
         let _ = nix::unistd::read(&reader, &mut byte);
@@ -207,7 +207,7 @@ fn the_files_of_a_thread_that_exited_are_dropped_and_opened_again() {
 fn files_are_kept_for_so_many_threads_as_they_stay() {
     let pid = std::process::id();
     let threads: Vec<_> = (0..3).map(|_| blocked()).collect();
-    let mut tids: Vec<u32> = threads.iter().map(|&(_, _, tid)| tid).collect();
+    let mut tids: Vec<u64> = threads.iter().map(|&(_, _, tid)| tid).collect();
     tids.sort_unstable();
     let mut files = super::ThreadsFiles::new();
     super::keep_files(&mut files, pid, &tids, 2);

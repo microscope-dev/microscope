@@ -165,6 +165,7 @@ pub use backend::unsafe_parts;
 
 #[doc(hidden)]
 pub mod python_agent {
+    pub use microscope_lang_python::runtime::hook;
     pub use microscope_lang_python::{
         agent_bootstrap as bootstrap, agent_script as script, is_agent_filename,
     };

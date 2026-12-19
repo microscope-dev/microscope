@@ -165,10 +165,12 @@ test *ARGS:
     if [[ "$(uname -s)" == Darwin ]]; then
         needs_fixtures=1
         has_profile=0
+        has_target_selection=0
         for arg in "$@"; do
             if [[ "$arg" == "--lib" ]]; then needs_fixtures=0; fi
             if [[ "$arg" == "--test" || "$arg" == "--tests" || "$arg" == "--all-targets" ]]; then needs_fixtures=1; fi
             if [[ "$arg" == "-P" || "$arg" == "--profile" || "$arg" == --profile=* ]]; then has_profile=1; fi
+            if [[ "$arg" == "-p" || "$arg" == "--package" || "$arg" == --package=* || "$arg" == "--workspace" || "$arg" == "--test" || "$arg" == --test=* ]]; then has_target_selection=1; fi
         done
         if (( needs_fixtures )); then
             just build-test-programs
@@ -183,9 +185,14 @@ test *ARGS:
             MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" \
                 ./scripts/nextest.sh "${profile_args[@]}" -p microscope --test interfaces --test dap --test-threads "$test_threads"
             CARGO_TARGET_DIR="$PWD/target/sdk-probes" cargo test --quiet --manifest-path sdk/rust-probes/Cargo.toml --features c
-        else
+        elif (( has_target_selection )); then
             MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" \
                 ./scripts/nextest.sh "${profile_args[@]}" --test-threads "$test_threads" "$@"
+        else
+            MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" \
+                ./scripts/nextest.sh "${profile_args[@]}" --workspace --exclude microscope --lib --tests --test-threads "$test_threads" "$@"
+            MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" \
+                ./scripts/nextest.sh "${profile_args[@]}" -p microscope --test interfaces --test dap --test-threads "$test_threads" "$@"
         fi
         exit 0
     fi

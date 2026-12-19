@@ -1041,9 +1041,14 @@ mod tests {
         let has_mem = events.iter().any(
             |e| matches!(e, TelemetryEvent::Metric(m) if m.name == "node_memory_MemTotal_bytes"),
         );
-        let has_proc = events.iter().any(
-            |e| matches!(e, TelemetryEvent::Metric(m) if m.name == "process.memory.rss_bytes" && (m.value - 500.0 * host_page_size_bytes()).abs() < 1.0),
-        );
+        let has_proc = events.iter().any(|e| {
+            matches!(
+                e,
+                TelemetryEvent::Metric(m)
+                    if m.name == "process.memory.rss_bytes"
+                        && 500.0_f64.mul_add(-host_page_size_bytes(), m.value).abs() < 1.0
+            )
+        });
         assert!(has_cpu && has_mem && has_proc);
         assert!(clock_ticks_per_sec() > 0.0);
         assert!(host_page_size_bytes() >= 4096.0);

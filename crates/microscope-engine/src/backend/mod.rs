@@ -67,6 +67,7 @@ pub use macos_syscall_stubs::fuzz_darwin_syscall_stubs;
 #[cfg(not(target_os = "macos"))]
 pub use macos_wire::fuzz_mach_exception;
 
+#[cfg(target_os = "macos")]
 pub(crate) use executable::resolve_shebang_env_command;
 pub use executable::{
     AttachableProcess, ControllerChannels, ControllerMessage, EventSender, Executable,

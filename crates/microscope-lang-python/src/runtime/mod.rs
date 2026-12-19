@@ -11,7 +11,8 @@ mod exceptions;
 mod expressions;
 mod frames;
 mod gil;
-mod hook;
+#[doc(hidden)]
+pub mod hook;
 mod hook_abi;
 mod hook_macho;
 mod injection;

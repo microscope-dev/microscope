@@ -131,7 +131,7 @@ pub fn parse_maps(maps: &str) -> Result<Vec<ModuleMapping>> {
                 String::from_utf8_lossy(raw).into_owned(),
             ))
         })?;
-        let Some(path) = entry.path_str() else {
+        let Ok(path) = std::str::from_utf8(entry.path) else {
             continue;
         };
         if entry.inode == 0 || !path.starts_with('/') {

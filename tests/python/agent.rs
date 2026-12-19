@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use object::{Object as _, ObjectSection as _, ObjectSegment as _, ObjectSymbol as _};
 
-use microscope::python_agent;
+use microscope::python_agent::{self, hook};
 
 use crate::support::{ScratchDir, python};
 
@@ -15,11 +15,6 @@ impl Drop for Reaped {
         let _ = self.0.wait();
     }
 }
-
-#[path = "../../crates/microscope-lang-python/src/runtime/hook.rs"]
-mod hook;
-#[path = "../../crates/microscope-lang-python/src/runtime/hook_abi.rs"]
-mod hook_abi;
 
 const PEP_768: [&str; 2] = ["3.14", "3.15t"];
 

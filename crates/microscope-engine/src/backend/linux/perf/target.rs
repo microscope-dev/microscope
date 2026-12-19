@@ -958,7 +958,7 @@ fn gate(
 }
 
 pub fn own_vdso() -> Option<(Vec<u8>, u64)> {
-    crate::process_atlas::maps::own_vdso()
+    crate::backend::own_vdso()
 }
 
 pub(super) use crate::target::perf_types::Mapped;

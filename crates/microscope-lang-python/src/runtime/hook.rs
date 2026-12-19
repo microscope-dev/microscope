@@ -58,6 +58,7 @@ const _: () = assert!(
     "the string table ends before the hash table"
 );
 
+#[must_use]
 #[expect(
     clippy::too_many_lines,
     reason = "one fixed ELF layout keeps offsets auditable together"
