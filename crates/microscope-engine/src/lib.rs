@@ -402,7 +402,9 @@ fn execution_end(event: DebuggerEvent, execution: ExecutionId) -> Option<Result<
 }
 
 const REQUEST_CAPACITY: usize = 32;
-const EVENT_CAPACITY: usize = 256;
+/// Default per-debugger broadcast ring capacity; sized above macOS dyld shared-cache
+/// umbrella bursts (~330 `StateChanged` + `ModuleLoaded`/`ModuleUnloaded` events per launch/exit).
+const EVENT_CAPACITY: usize = 1024;
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn event_capacity() -> usize {

@@ -401,8 +401,21 @@ impl CommandSession {
         self.member_execution_end(&reason, &mut lines).await?;
         let elapsed = started.elapsed();
 
-        while let Ok(event) = events.try_recv() {
-            lines.record(&debugger, Ok(event), self.renderers.stdout());
+        loop {
+            match events.try_recv() {
+                Ok(event) => lines.record(&debugger, Ok(event), self.renderers.stdout()),
+                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(missed)) => {
+                    lines.record(
+                        &debugger,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)),
+                        self.renderers.stdout(),
+                    );
+                }
+                Err(
+                    tokio::sync::broadcast::error::TryRecvError::Empty
+                    | tokio::sync::broadcast::error::TryRecvError::Closed,
+                ) => break,
+            }
         }
         let lines = lines.finish(self.renderers.stdout()).await;
         let stop = self.stop_report(&reason, elapsed, ui).await;

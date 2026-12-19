@@ -133,3 +133,13 @@ fn resuming_cancels_queued_inspections_but_not_console_commands() {
     assert!(session.take_cancellation(&json!(9)));
     assert!(!session.take_cancellation(&json!(9)));
 }
+
+#[test]
+fn try_recv_past_lag_preserves_retained_tail_events_after_overflow() {
+    let (tx, mut rx) = broadcast::channel::<u32>(4);
+    for seq in 1..=7 {
+        let _ = tx.send(seq);
+    }
+    let drained: Vec<u32> = std::iter::from_fn(|| try_recv_past_lag(&mut rx)).collect();
+    assert_eq!(drained, vec![4, 5, 6, 7]);
+}

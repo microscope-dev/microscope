@@ -1036,7 +1036,7 @@ impl Session {
     }
 
     fn queued_event(&mut self) -> Option<DebuggerEvent> {
-        self.phase.target_mut()?.events.as_mut()?.try_recv().ok()
+        try_recv_past_lag(self.phase.target_mut()?.events.as_mut()?)
     }
 
     fn abandon_start(&mut self) -> Option<Header> {
@@ -1371,6 +1371,18 @@ impl Session {
 
     pub(super) async fn forget_module(&mut self, id: ModuleId) -> Result<(), Closed> {
         events::forget_module(self, id).await
+    }
+}
+
+pub(super) fn try_recv_past_lag<T: Clone>(rx: &mut broadcast::Receiver<T>) -> Option<T> {
+    loop {
+        match rx.try_recv() {
+            Ok(item) => return Some(item),
+            Err(broadcast::error::TryRecvError::Lagged(_)) => {}
+            Err(broadcast::error::TryRecvError::Empty | broadcast::error::TryRecvError::Closed) => {
+                return None;
+            }
+        }
     }
 }
 

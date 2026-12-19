@@ -156,8 +156,19 @@ impl Driver {
                     biased;
                     event = events.recv() => event,
                     () = handle.ended() => {
-                        while let Ok(event) = events.try_recv() {
-                            let _ = internal.send(Internal::Event(member, event));
+                        loop {
+                            match events.try_recv() {
+                                Ok(event) => {
+                                    let _ = internal.send(Internal::Event(member, event));
+                                }
+                                Err(broadcast::error::TryRecvError::Lagged(_)) => {
+                                    let _ = internal.send(Internal::Lagged(member));
+                                }
+                                Err(
+                                    broadcast::error::TryRecvError::Empty
+                                    | broadcast::error::TryRecvError::Closed,
+                                ) => break,
+                            }
                         }
                         let _ = internal.send(Internal::Ended(member));
                         return;
