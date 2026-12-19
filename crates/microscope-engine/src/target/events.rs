@@ -11,6 +11,8 @@ use crate::target::signals::Signal;
 
 /// Linux x86-64 `AUDIT_ARCH_X86_64` value (`0xc000_003e`).
 pub const AUDIT_ARCH_X86_64: u32 = 0xc000_003e;
+/// Linux AArch64 `AUDIT_ARCH_AARCH64` value (`0xc000_00b7`).
+pub const AUDIT_ARCH_AARCH64: u32 = 0xc000_00b7;
 
 // Ptrace event codes (matching Linux `PTRACE_EVENT_*` constants).
 pub const EVENT_FORK: i32 = 1;
@@ -34,10 +36,12 @@ pub const TRAP_HWBKPT: i32 = 4;
 pub const TRAP_HARDWARE_BREAKPOINT: i32 = TRAP_HWBKPT;
 pub const TRAP_UNKNOWN: i32 = 5;
 
-/// Linux x86-64 `SYS_exit` (60) and `SYS_futex` (202) syscall numbers used when
+/// Linux x86-64 and AArch64 `SYS_exit` and `SYS_futex` syscall numbers used when
 /// inspecting Linux targets or ELF core dumps on any host OS.
 pub const LINUX_X86_64_SYS_EXIT: u64 = 60;
 pub const LINUX_X86_64_SYS_FUTEX: u64 = 202;
+pub const LINUX_AARCH64_SYS_EXIT: u64 = 93;
+pub const LINUX_AARCH64_SYS_FUTEX: u64 = 98;
 
 pub const OP_ENTRY: u8 = 1;
 pub const OP_EXIT: u8 = 2;
@@ -57,7 +61,7 @@ pub const fn syscall_from_registers(arch: u32, registers: &Registers) -> (Syscal
     let info = SyscallInfo {
         op: OP_EXIT,
         arch,
-        number: registers.syscall_number(),
+        number: registers.syscall_number(crate::TargetOs::Linux),
         args: registers.syscall_arguments(arch),
         value: 0,
     };

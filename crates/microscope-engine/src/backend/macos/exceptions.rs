@@ -7,8 +7,6 @@
 //! strict RAII port `urefs` accounting, `kqueue` `NOTE_EXIT` monitoring, and
 //! preload child handoff reception.
 
-#![allow(dead_code)]
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
@@ -391,10 +389,6 @@ impl MachExceptionSession {
     #[must_use]
     pub fn failed(&self) -> bool {
         self.failed.load(Ordering::Acquire)
-    }
-
-    pub fn request_stop(&self) {
-        self.stop.store(true, Ordering::Release);
     }
 
     pub fn stop_and_join(mut self) {

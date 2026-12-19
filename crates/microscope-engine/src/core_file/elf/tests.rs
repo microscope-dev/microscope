@@ -1,4 +1,5 @@
 use super::*;
+use crate::core_file::model::CoreBytes;
 use crate::target::events::{SI_KERNEL, SI_SIGIO, SI_TIMER, SI_TKILL, SI_USER};
 use crate::target::signals::Signal;
 
@@ -35,6 +36,10 @@ fn align4(bytes: &mut Vec<u8>) {
 }
 
 fn core_bytes(notes: &[Note], loads: &[Load]) -> Vec<u8> {
+    core_bytes_for_machine(elf::EM_X86_64, notes, loads)
+}
+
+fn core_bytes_for_machine(machine: u16, notes: &[Note], loads: &[Load]) -> Vec<u8> {
     let mut note_bytes = Vec::new();
     for note in notes {
         let name_size = u32::try_from(note.owner.len() + 1).unwrap();
@@ -53,7 +58,7 @@ fn core_bytes(notes: &[Note], loads: &[Load]) -> Vec<u8> {
     let mut bytes = vec![0; notes_offset];
     put(&mut bytes, 0, b"\x7fELF\x02\x01\x01");
     put(&mut bytes, 16, &elf::ET_CORE.to_le_bytes());
-    put(&mut bytes, 18, &elf::EM_X86_64.to_le_bytes());
+    put(&mut bytes, 18, &machine.to_le_bytes());
     put(&mut bytes, 20, &1_u32.to_le_bytes());
     put(&mut bytes, 32, &(ELF_HEADER_SIZE as u64).to_le_bytes());
     put(
@@ -368,8 +373,8 @@ fn malformed_metadata_is_rejected_with_its_reason() {
         ),
         (
             "machine",
-            header_edit(18, &elf::EM_AARCH64.to_le_bytes()),
-            "only x86-64",
+            header_edit(18, &elf::EM_RISCV.to_le_bytes()),
+            "only x86-64 and AArch64",
         ),
         ("big endian", header_edit(5, &[2]), "little-endian"),
         ("32-bit", header_edit(4, &[1]), "not a 64-bit ELF file"),
@@ -803,26 +808,23 @@ impl Model {
                 flags: elf::PF_R,
             })
             .collect();
-        let core = CoreDump {
-            segments,
-            ..CoreDump::new(
-                CoreBytes::Memory(self.core.clone().into()),
-                ParsedCore {
-                    target: crate::TargetDescription::X86_64,
-                    address_bits: None,
-                    process: CoreProcess {
-                        pid: 1,
-                        name: "".into(),
-                        arguments: "".into(),
-                    },
-                    threads: Vec::new(),
-                    auxv: Vec::new(),
-                    files: Vec::new(),
-                    macho_images: Vec::new(),
-                    segments: Vec::new(),
+        let core = CoreDump::new(
+            CoreBytes::Memory(self.core.clone().into()),
+            ParsedCore {
+                target: crate::TargetDescription::X86_64,
+                address_bits: None,
+                process: CoreProcess {
+                    pid: 1,
+                    name: "".into(),
+                    arguments: "".into(),
                 },
-            )
-        };
+                threads: Vec::new(),
+                auxv: Vec::new(),
+                files: Vec::new(),
+                macho_images: Vec::new(),
+                segments,
+            },
+        );
         CoreMemory::new(Arc::new(core), self.backings.clone())
     }
 }
@@ -1020,4 +1022,97 @@ proptest::proptest! {
             }
         }
     }
+}
+
+#[test]
+fn aarch64_elf_core_decodes_prstatus_fpsimd_and_arm_tls() {
+    let mut prstatus_arm = vec![0_u8; AARCH64_PRSTATUS_SIZE];
+    put(
+        &mut prstatus_arm,
+        PRSTATUS_SIGNAL_OFFSET,
+        &11_u16.to_le_bytes(),
+    );
+    put(
+        &mut prstatus_arm,
+        PRSTATUS_PID_OFFSET,
+        &4242_i32.to_le_bytes(),
+    );
+    put(
+        &mut prstatus_arm,
+        PRSTATUS_REGISTERS_OFFSET,
+        &0x1111_2222_3333_4444_u64.to_le_bytes(),
+    );
+    put(
+        &mut prstatus_arm,
+        PRSTATUS_REGISTERS_OFFSET + 29 * 8,
+        &0xffff_0000_0000_1000_u64.to_le_bytes(),
+    );
+    put(
+        &mut prstatus_arm,
+        PRSTATUS_REGISTERS_OFFSET + 30 * 8,
+        &0x0000_aaaa_bbbb_0010_u64.to_le_bytes(),
+    );
+    put(
+        &mut prstatus_arm,
+        PRSTATUS_REGISTERS_OFFSET + 31 * 8,
+        &0xffff_0000_0000_0fe0_u64.to_le_bytes(),
+    );
+    put(
+        &mut prstatus_arm,
+        PRSTATUS_REGISTERS_OFFSET + 32 * 8,
+        &0x0000_aaaa_bbbb_0040_u64.to_le_bytes(),
+    );
+    put(
+        &mut prstatus_arm,
+        PRSTATUS_REGISTERS_OFFSET + 33 * 8,
+        &0x6000_0000_u64.to_le_bytes(),
+    );
+
+    let mut prfpreg_arm = vec![0_u8; AARCH64_PRFPREG_SIZE];
+    put(
+        &mut prfpreg_arm,
+        0,
+        &0xdead_beef_cafe_babe_u128.to_le_bytes(),
+    );
+    put(&mut prfpreg_arm, 512, &0x1000_0010_u32.to_le_bytes());
+    put(&mut prfpreg_arm, 516, &0x0200_0000_u32.to_le_bytes());
+
+    let notes = [
+        note(
+            elf::NT_PRPSINFO,
+            prpsinfo(4242, b"arm64_app", b"arm64_app --flag"),
+        ),
+        note(elf::NT_PRSTATUS, prstatus_arm),
+        note(elf::NT_PRFPREG, prfpreg_arm),
+        Note {
+            owner: b"LINUX",
+            kind: NT_ARM_TLS,
+            descriptor: 0x0000_ffff_9999_0000_u64.to_le_bytes().to_vec(),
+        },
+    ];
+    let bytes = core_bytes_for_machine(elf::EM_AARCH64, &notes, &[]);
+    let core = CoreDump::from_bytes(bytes.into()).expect("parse EM_AARCH64 ELF core");
+    assert_eq!(core.target(), crate::TargetDescription::AARCH64_LINUX);
+    assert_eq!(core.process.pid, 4242);
+    assert_eq!(&*core.process.name, "arm64_app");
+
+    let thread = core.thread(4242).expect("thread 4242");
+    assert_eq!(thread.current_signal, 11);
+    let arm_regs = thread.registers.as_aarch64().expect("aarch64 registers");
+    assert_eq!(arm_regs.x[0], 0x1111_2222_3333_4444);
+    assert_eq!(arm_regs.fp, 0xffff_0000_0000_1000);
+    assert_eq!(arm_regs.lr, 0x0000_aaaa_bbbb_0010);
+    assert_eq!(arm_regs.sp, 0xffff_0000_0000_0fe0);
+    assert_eq!(arm_regs.pc, 0x0000_aaaa_bbbb_0040);
+    assert_eq!(arm_regs.cpsr, 0x6000_0000);
+    assert_eq!(arm_regs.tpidrro, 0x0000_ffff_9999_0000);
+
+    let fp = thread
+        .xstate
+        .as_ref()
+        .and_then(FloatingRegisters::as_aarch64)
+        .expect("aarch64 fpsimd");
+    assert_eq!(u128::from_le_bytes(fp.v[0]), 0xdead_beef_cafe_babe);
+    assert_eq!(fp.fpsr, 0x1000_0010);
+    assert_eq!(fp.fpcr, 0x0200_0000);
 }

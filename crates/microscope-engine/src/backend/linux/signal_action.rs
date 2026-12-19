@@ -166,6 +166,7 @@ fn query_stopped(
     let signal_number = u64::try_from(signal.number())
         .map_err(|_| Error::internal("a signal number is negative"))?;
     query.prepare_syscall(
+        crate::TargetOs::Linux,
         nix::libc::SYS_rt_sigaction,
         [signal_number, 0, scratch, 8, 0, 0],
     );

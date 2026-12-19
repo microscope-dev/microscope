@@ -6,8 +6,6 @@
 //! refusals using `csops` and `LC_CODE_SIGNATURE`, and provides page-batched
 //! icache-flushed code patching and VM read/write helpers.
 
-#![allow(dead_code)]
-
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
@@ -721,11 +719,6 @@ impl MacosTask {
                 && address < r.address.saturating_add(r.size)
                 && (r.protection & VM_PROT_EXECUTE) != 0
         }))
-    }
-
-    pub fn task_events(&self) -> Result<sys::TaskEventsInfo> {
-        self.with_port(sys::task_events_info)?
-            .map_err(|e| Error::internal(format!("task_info(TASK_EVENTS_INFO) failed: {e}")))
     }
 
     /// Reads up to `out.len()` active stack bytes starting at `sp` using an

@@ -43,12 +43,12 @@ impl Bytes {
     fn peek(&self, address: u64) -> Result<u64> {
         self.word_bytes(address)
             .map(u64::from_le_bytes)
-            .ok_or_else(|| backend_error(LinuxError::System(Errno::EIO)))
+            .ok_or_else(|| backend_error(TargetError::System(Errno::EIO)))
     }
 
     fn poke(&mut self, address: u64, value: u64) -> Result<()> {
         self.word_bytes(address)
-            .ok_or_else(|| backend_error(LinuxError::System(Errno::EIO)))?;
+            .ok_or_else(|| backend_error(TargetError::System(Errno::EIO)))?;
         for (offset, byte) in value.to_le_bytes().into_iter().enumerate() {
             self.set(address + offset as u64, byte);
         }

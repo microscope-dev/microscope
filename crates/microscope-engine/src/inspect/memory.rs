@@ -8,7 +8,7 @@ use crate::ThreadId as Pid;
 
 use crate::control::trap::Trap;
 use crate::control::{
-    BreakpointSite, LinuxError, MAX_LOGICAL_MEMORY_READ, MAX_PUBLIC_MEMORY_READ, backend_error,
+    BreakpointSite, MAX_LOGICAL_MEMORY_READ, MAX_PUBLIC_MEMORY_READ, TargetError, backend_error,
 };
 use crate::protocol::{ProcessId, StopId};
 use crate::target::traits::TargetRead;
@@ -148,7 +148,7 @@ pub fn read_logical_memory_with(
     mut read_word: impl FnMut(u64) -> std::result::Result<u64, MemoryAccessError>,
 ) -> Result<LogicalMemoryRead> {
     if size > MAX_LOGICAL_MEMORY_READ {
-        return Err(backend_error(LinuxError::MemoryReadTooLarge {
+        return Err(backend_error(TargetError::MemoryReadTooLarge {
             size,
             maximum: MAX_LOGICAL_MEMORY_READ,
         }));

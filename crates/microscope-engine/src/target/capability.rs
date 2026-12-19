@@ -3,9 +3,9 @@
 
 use std::sync::Arc;
 
-use crate::TargetOs;
 use crate::arch::{aarch64, debug_registers};
 use crate::protocol::{WatchAccess, WatchpointCapabilities};
+use crate::{Architecture, TargetDescription, TargetOs};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Support {
@@ -46,6 +46,33 @@ pub struct HardwareLayout {
     pub watch_timing: WatchTiming,
 }
 
+impl HardwareLayout {
+    /// Exhaustive per-architecture hardware debug register layout.
+    #[must_use]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "hardware breakpoint/watchpoint slot counts are <= 16"
+    )]
+    pub const fn for_arch(arch: Architecture) -> Self {
+        match arch {
+            Architecture::X86_64 => Self {
+                breakpoint_slots: debug_registers::SLOT_COUNT as u32,
+                watchpoint_slots: debug_registers::SLOT_COUNT as u32,
+                max_watch_slot_bytes: debug_registers::MAX_SLOT_BYTES,
+                shared_slots: true,
+                watch_timing: WatchTiming::After,
+            },
+            Architecture::Aarch64 => Self {
+                breakpoint_slots: aarch64::HARDWARE_BREAKPOINT_SLOTS as u32,
+                watchpoint_slots: aarch64::HARDWARE_WATCHPOINT_SLOTS as u32,
+                max_watch_slot_bytes: aarch64::MAX_WATCHPOINT_SLOT_BYTES,
+                shared_slots: false,
+                watch_timing: WatchTiming::Before,
+            },
+        }
+    }
+}
+
 #[expect(
     clippy::struct_excessive_bools,
     reason = "each flag represents an independent OS capability contract dimension"
@@ -75,10 +102,6 @@ pub struct PlatformCapabilities {
 impl PlatformCapabilities {
     /// Exhaustive per-OS capability table (mechanically checked to contain no wildcard arm).
     #[must_use]
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "hardware breakpoint/watchpoint slot counts are <= 16"
-    )]
     pub const fn for_os(os: TargetOs) -> Self {
         match os {
             TargetOs::Linux => Self {
@@ -99,13 +122,7 @@ impl PlatformCapabilities {
                 prod_preset_allows_syscalls: true,
                 fleet_agent: Support::Yes,
                 kmsg_and_journald: Support::Yes,
-                hardware_layout: HardwareLayout {
-                    breakpoint_slots: debug_registers::SLOT_COUNT as u32,
-                    watchpoint_slots: debug_registers::SLOT_COUNT as u32,
-                    max_watch_slot_bytes: debug_registers::MAX_SLOT_BYTES,
-                    shared_slots: true,
-                    watch_timing: WatchTiming::After,
-                },
+                hardware_layout: HardwareLayout::for_arch(Architecture::X86_64),
             },
             TargetOs::Macos => Self {
                 os: TargetOs::Macos,
@@ -143,20 +160,23 @@ impl PlatformCapabilities {
                     "fleet agent is not supported on macOS: requires Linux eBPF, perf_event_open, and /proc",
                 ),
                 kmsg_and_journald: Support::No("kmsg and journald log sources are Linux-only"),
-                hardware_layout: HardwareLayout {
-                    breakpoint_slots: aarch64::HARDWARE_BREAKPOINT_SLOTS as u32,
-                    watchpoint_slots: aarch64::HARDWARE_WATCHPOINT_SLOTS as u32,
-                    max_watch_slot_bytes: aarch64::MAX_WATCHPOINT_SLOT_BYTES,
-                    shared_slots: false,
-                    watch_timing: WatchTiming::Before,
-                },
+                hardware_layout: HardwareLayout::for_arch(Architecture::Aarch64),
             },
+        }
+    }
+
+    /// Combines per-OS capabilities with per-architecture hardware debug register layout.
+    #[must_use]
+    pub const fn for_target(target: TargetDescription) -> Self {
+        Self {
+            hardware_layout: HardwareLayout::for_arch(target.architecture),
+            ..Self::for_os(target.os)
         }
     }
 
     #[must_use]
     pub const fn host() -> Self {
-        Self::for_os(crate::backend::HOST_OS)
+        Self::for_target(crate::backend::HOST_TARGET)
     }
 
     #[must_use]

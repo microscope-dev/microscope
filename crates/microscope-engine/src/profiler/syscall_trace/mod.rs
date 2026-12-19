@@ -213,31 +213,34 @@ impl SyscallOptions {
         caps: &PlatformCapabilities,
         stopping: Stopping,
     ) -> Result<Option<super::RecordNote>, String> {
-        if caps.os == crate::TargetOs::Macos {
-            return match self.level {
-                SyscallLevel::Off => Ok(None),
-                SyscallLevel::Counts => {
-                    if self.asked {
-                        Err(caps
-                            .syscall_counts
-                            .unsupported_reason()
-                            .unwrap_or("--syscalls counts is not supported on macOS")
-                            .to_owned())
-                    } else {
-                        self.level = SyscallLevel::Off;
-                        Ok(None)
+        match caps.os {
+            crate::TargetOs::Macos => {
+                return match self.level {
+                    SyscallLevel::Off => Ok(None),
+                    SyscallLevel::Counts => {
+                        if self.asked {
+                            Err(caps
+                                .syscall_counts
+                                .unsupported_reason()
+                                .unwrap_or("--syscalls counts is not supported on macOS")
+                                .to_owned())
+                        } else {
+                            self.level = SyscallLevel::Off;
+                            Ok(None)
+                        }
                     }
-                }
-                SyscallLevel::Sampled => Err(
-                    "--syscalls sampled is not supported on macOS: requires Linux /proc; use --syscalls calls (or --syscall-filter) instead"
-                        .to_owned(),
-                ),
-                SyscallLevel::Calls | SyscallLevel::Full => {
-                    self.engine = SyscallEngine::Breakpoints;
-                    self.check()?;
-                    Ok(Some(super::RecordNote::SyscallsBreakpoints))
-                }
-            };
+                    SyscallLevel::Sampled => Err(
+                        "--syscalls sampled is not supported on macOS: requires Linux /proc; use --syscalls calls (or --syscall-filter) instead"
+                            .to_owned(),
+                    ),
+                    SyscallLevel::Calls | SyscallLevel::Full => {
+                        self.engine = SyscallEngine::Breakpoints;
+                        self.check()?;
+                        Ok(Some(super::RecordNote::SyscallsBreakpoints))
+                    }
+                };
+            }
+            crate::TargetOs::Linux => {}
         }
 
         if self.level == SyscallLevel::Sampled {

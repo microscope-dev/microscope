@@ -19,7 +19,7 @@ use super::vdso::{AT_SYSINFO_EHDR, VDSO_NAME, read_memory_image};
 use crate::backend::{ControllerChannels, ControllerMessage, EventSender, FileIdentity};
 use crate::control::code_copies::{self, CopyTables, observe_code_copies_in, stored_code_in};
 use crate::control::modules::{loader_link_maps, locate_tls_modules_in};
-use crate::control::{BreakpointSite, LinuxError, MainProgram, RuntimeModule, backend_error};
+use crate::control::{BreakpointSite, MainProgram, RuntimeModule, TargetError, backend_error};
 use crate::inspect::holdings::HoldingNumbers;
 use crate::inspect::memory::MemoryAccessError;
 use crate::inspect::presentation::Views;
@@ -107,7 +107,7 @@ impl CoreTarget {
         self.memory
             .core()
             .thread(pid.get())
-            .ok_or_else(|| backend_error(LinuxError::UnknownCoreThread(pid.get())))
+            .ok_or_else(|| backend_error(TargetError::UnknownCoreThread(pid.get())))
     }
 }
 
@@ -194,7 +194,7 @@ impl TargetRead for CoreTarget {
             .map_err(|error| match error {
                 MemoryAccessError::Fatal(error) => error,
                 MemoryAccessError::Inaccessible | MemoryAccessError::Partial { .. } => {
-                    backend_error(LinuxError::MemoryInaccessible {
+                    backend_error(TargetError::MemoryInaccessible {
                         address: VirtualAddress::new(address),
                     })
                 }
@@ -235,7 +235,7 @@ impl TargetRead for CoreTarget {
             .xstate
             .clone()
             .or_else(|| thread.fxsave.as_deref().map(FloatingRegisters::from_fxsave))
-            .ok_or_else(|| backend_error(LinuxError::CoreFloatingRegistersUnsaved(pid.get())))
+            .ok_or_else(|| backend_error(TargetError::CoreFloatingRegistersUnsaved(pid.get())))
     }
 
     fn tls_address(
@@ -677,7 +677,7 @@ fn resolve_modules(core: &CoreDump, options: &CoreDumpOptions) -> Result<Resolve
         };
 
         let number = u32::try_from(libraries.len() + 1)
-            .map_err(|_| backend_error(LinuxError::ModuleIdExhausted))?;
+            .map_err(|_| backend_error(TargetError::ModuleIdExhausted))?;
         let image_id = ModuleImageId::new(number);
         let debug =
             crate::debug_info::load_module_bytes(&file.path, &file.data, image_id, &search)?;
@@ -698,7 +698,7 @@ fn resolve_modules(core: &CoreDump, options: &CoreDumpOptions) -> Result<Resolve
     }
 
     let number = u32::try_from(libraries.len() + 1)
-        .map_err(|_| backend_error(LinuxError::ModuleIdExhausted))?;
+        .map_err(|_| backend_error(TargetError::ModuleIdExhausted))?;
     let memory_modules = resolve_vdso(core, number)?
         .and_then(|(module, vdso)| {
             modules.push(module);
@@ -1058,7 +1058,7 @@ impl PostMortemDriver {
 
         locate_tls_modules_in(main.c_library, main.id, &mut modules, &link_maps);
         let next_module_id = u32::try_from(modules.len())
-            .map_err(|_| backend_error(LinuxError::ModuleIdExhausted))?;
+            .map_err(|_| backend_error(TargetError::ModuleIdExhausted))?;
         let next_image_id = next_module_id;
 
         let threads = thread_pids
@@ -1371,100 +1371,5 @@ fn core_exception(thread: &CoreThread, os: crate::TargetOs) -> Option<ExceptionI
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn unproven_candidates_follow_the_identity_policy_in_order_of_usability() {
-        let candidate = |path: &str, rejection| Rejected {
-            path: PathBuf::from(path),
-            rejection,
-        };
-
-        let unplaced = || Rejection::Unplaced("unplaced".to_owned());
-        let mismatch = |file| Rejection::Mismatch(file, format!("{file} differs"));
-        let mixed = || {
-            vec![
-                candidate("/a", unplaced()),
-                candidate("/b", mismatch("b")),
-                candidate("/c", Rejection::Unverifiable("c")),
-                candidate("/d", Rejection::Unverifiable("d")),
-            ]
-        };
-
-        let mismatched = || {
-            vec![
-                candidate("/a", unplaced()),
-                candidate("/b", mismatch("b")),
-                candidate("/c", mismatch("c")),
-            ]
-        };
-
-        let only_unplaced = || vec![candidate("/a", unplaced())];
-
-        assert!(matches!(choose_unproven::<()>(Vec::new(), false), Ok(None)));
-        assert!(matches!(choose_unproven::<()>(Vec::new(), true), Ok(None)));
-
-        assert!(matches!(
-            choose_unproven(mixed(), true),
-            Ok(Some(("c", ModuleIdentity::Unverified)))
-        ));
-        assert!(matches!(
-            choose_unproven(mismatched(), true),
-            Ok(Some(("b", ModuleIdentity::Mismatched { detail }))) if &*detail == "b differs"
-        ));
-        assert!(matches!(
-            choose_unproven(only_unplaced(), true),
-            Err(Error::CoreModuleUnplaceable { path, .. }) if path == Path::new("/a")
-        ));
-
-        assert!(matches!(
-            choose_unproven(mixed(), false),
-            Err(Error::CoreModuleUnverified { path }) if path == Path::new("/c")
-        ));
-        assert!(matches!(
-            choose_unproven(mismatched(), false),
-            Err(Error::CoreModuleMismatch { path, detail })
-                if path == Path::new("/b") && detail == "b differs"
-        ));
-        assert!(matches!(
-            choose_unproven(only_unplaced(), false),
-            Err(Error::CoreModuleMismatch { path, detail })
-                if path == Path::new("/a") && detail == "unplaced"
-        ));
-    }
-
-    #[test]
-    fn post_mortem_rejects_launch_by_exec() {
-        let (reply, mut receiver) = tokio::sync::oneshot::channel();
-        crate::protocol::ControlRequest::LaunchByExec {
-            process_id: crate::ProcessId::new(1),
-            stop_at_entry: false,
-            release: Box::new(|| {}),
-            reply,
-        }
-        .reject_post_mortem();
-        assert!(matches!(
-            receiver.try_recv(),
-            Ok(Err(Error::PostMortemTarget))
-        ));
-    }
-
-    #[test]
-    fn elf_core_architecture_check_is_independent_of_host_arch() {
-        assert!(
-            crate::debug_info::check_architecture_for(
-                crate::TargetDescription::X86_64,
-                crate::Architecture::X86_64,
-            )
-            .is_ok()
-        );
-        assert!(
-            crate::debug_info::check_architecture_for(
-                crate::TargetDescription::AARCH64_MACOS,
-                crate::Architecture::X86_64,
-            )
-            .is_err()
-        );
-    }
-}
+#[path = "post_mortem_tests.rs"]
+mod tests;

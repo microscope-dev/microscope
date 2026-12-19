@@ -25,7 +25,7 @@ use super::debug_registers::{DebugRegisterPlan, SlotAccess};
 use super::frames::{StackRoot, frame_lookup_address};
 use super::memory::read_logical_memory;
 use super::{
-    Controller, Inferior, LinuxError, NativeThreadState, WatchRecord, backend_error, debug_pid,
+    Controller, Inferior, NativeThreadState, TargetError, WatchRecord, backend_error, debug_pid,
     debug_thread_id, validate_image_current,
 };
 use crate::target::traits::{ControlOps, LiveTraceOps, TargetRead, is_vanished_tracee};
@@ -104,7 +104,7 @@ pub fn add_watchpoint<P: LiveTraceOps>(
         .traps
         .next_watchpoint_id
         .checked_add(1)
-        .ok_or_else(|| backend_error(LinuxError::WatchpointIdExhausted))?;
+        .ok_or_else(|| backend_error(TargetError::WatchpointIdExhausted))?;
     let plan = (options.enabled && !inferior.traps.stack_moves.sets_aside(task))
         .then(|| planned_with(&inferior.traps.watch.plan, id, &chunks, slot_access))
         .transpose()?;
@@ -444,7 +444,7 @@ pub fn arm_all_threads<P: LiveTraceOps>(
                         Ok(()) | Err(ArmFailure::ThreadGone) => {}
                         Err(recovery) => {
                             let _ = ctrl.ptrace.kill(inferior.tgid, Signal::SIGKILL);
-                            return Err(backend_error(LinuxError::WatchpointArmRecovery {
+                            return Err(backend_error(TargetError::WatchpointArmRecovery {
                                 cause: cause.to_string(),
                                 recovery: arm_error(armed, &recovery).to_string(),
                             }));
@@ -1297,7 +1297,7 @@ fn arm_error(pid: Pid, failure: &ArmFailure) -> Error {
         ArmFailure::Unsupported(description) => {
             Error::HardwareWatchpointsUnavailable(description.as_str().into())
         }
-        ArmFailure::System(error) => backend_error(LinuxError::System(*error)),
+        ArmFailure::System(error) => backend_error(TargetError::System(*error)),
     }
 }
 

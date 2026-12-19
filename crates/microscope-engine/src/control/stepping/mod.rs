@@ -22,7 +22,7 @@ use crate::target::traits::LiveTraceOps;
 
 use super::{
     ActiveKind, BreakpointOwner, Controller, Edit, EpilogueTraversal, ExpectedStop, Inferior,
-    LinuxError, NativeThreadState, Resume, ReturnTraversal, StepStart, backend_error,
+    NativeThreadState, Resume, ReturnTraversal, StepStart, TargetError, backend_error,
     debug_thread_id, is_superseded, process_id, steps_instructions, validate_process,
     validate_public_stop, validate_resumable, validate_stopped_thread,
 };
@@ -325,7 +325,7 @@ pub(super) fn complete_user_step<P: LiveTraceOps>(
 }
 fn check_still_stopped<P: LiveTraceOps>(ctrl: &Controller<P>, pid: Pid) -> Result<()> {
     if is_superseded(&ctrl.ptrace.signal_metadata(pid)) {
-        return Err(backend_error(LinuxError::System(Errno::ESRCH)));
+        return Err(backend_error(TargetError::System(Errno::ESRCH)));
     }
 
     Ok(())

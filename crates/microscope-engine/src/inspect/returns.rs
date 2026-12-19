@@ -11,7 +11,7 @@ use crate::{ImageAddress, ModuleId, Result, StackFrameId, Variable, VariableKind
 use super::activation::Activation;
 use super::callers::FrameAt;
 use super::frames::{FrameRegisters, StackRoot};
-use super::inspection::{LinuxVariableRuntime, variable_context};
+use super::inspection::{TargetVariableRuntime, variable_context};
 use crate::control::RuntimeModule;
 use crate::target::traits::TargetRead;
 
@@ -156,8 +156,8 @@ fn thread_runtime<'a, P: TargetRead>(
     module: &'a RuntimeModule,
     pid: Pid,
     registers: &'a FrameRegisters,
-) -> LinuxVariableRuntime<'a, P> {
-    LinuxVariableRuntime {
+) -> TargetVariableRuntime<'a, P> {
+    TargetVariableRuntime {
         ptrace: view.ptrace,
         pid,
         thread: Some(pid),

@@ -18,7 +18,7 @@ use crate::{
 };
 
 use super::frames::{FrameRegisters, PhysicalFrame, PhysicalStack, StackRoot, unwind_module_for};
-use super::inspection::LinuxVariableRuntime;
+use super::inspection::TargetVariableRuntime;
 use crate::control::RuntimeModule;
 use crate::target::traits::TargetRead;
 use crate::unwind::DEFAULT_MAX_FRAMES;
@@ -264,7 +264,7 @@ impl<'a, P: TargetRead> Callers<'a, P> {
         caller: &RuntimeModule,
         caller_frame: &PhysicalFrame,
         caller_at: FrameAt,
-        read: impl FnOnce(&mut LinuxVariableRuntime<'_, P>) -> T,
+        read: impl FnOnce(&mut TargetVariableRuntime<'_, P>) -> T,
     ) -> T {
         let modules = self.view.unwind_modules(&self.process);
         let reader = self.root.reader();
@@ -282,7 +282,7 @@ impl<'a, P: TargetRead> Callers<'a, P> {
             caller_frame,
         );
         let caller_registers = FrameRegisters::Caller(caller_frame.registers.clone());
-        let mut caller_runtime = LinuxVariableRuntime {
+        let mut caller_runtime = TargetVariableRuntime {
             ptrace: self.view.ptrace,
             pid: reader,
             thread: self.root.thread(),
@@ -411,7 +411,7 @@ struct Chain<'c, 'r, 'a, P: TargetRead> {
     callee: &'a RuntimeModule,
     caller: &'a RuntimeModule,
     site: CallSiteId,
-    caller_runtime: &'c mut LinuxVariableRuntime<'r, P>,
+    caller_runtime: &'c mut TargetVariableRuntime<'r, P>,
 }
 
 impl<P: TargetRead> Chain<'_, '_, '_, P> {

@@ -631,10 +631,11 @@ pub(super) fn note_inspector_hook<P: LiveTraceOps>(
             .into_iter()
             .find(|bound| bound.id == runtime)
             .ok_or(Error::NotRunning)?;
+    let cc = ctrl.ptrace.target().calling_convention();
     let mut registers = ctrl.ptrace.registers(pid)?;
     let pending = registers.pending_return(|address| ctrl.ptrace.read_word(pid, address))?;
     let caller = pending.returns_to;
-    let delegate = VirtualAddress::new(registers.indirect_result_first_arg());
+    let delegate = VirtualAddress::new(registers.indirect_result_first_arg(cc));
     let target = crate::inspect::runtimes::with_runtime_stop(
         &ctrl.target_view(),
         &ctrl.process_view(inferior),
@@ -654,7 +655,7 @@ pub(super) fn note_inspector_hook<P: LiveTraceOps>(
     let Some(target) = target else {
         return Ok(());
     };
-    let result_ptr = registers.indirect_result_pointer();
+    let result_ptr = registers.indirect_result_pointer(cc);
     for offset in [0, 8, 16] {
         let address = result_ptr
             .checked_add(offset)

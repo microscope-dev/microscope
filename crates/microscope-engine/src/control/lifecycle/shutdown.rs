@@ -20,9 +20,9 @@ use super::super::breakpoints::{lift_all_traps, reinstall_all_traps};
 use super::super::session::{Ended, Session, Shutdown, Traced};
 use super::super::trap::{AtTrap, Lift, Trap};
 use super::super::{
-    ActiveKind, ClassifiedStop, Controller, ExpectedStop, InferiorOrigin, LinuxError,
-    NativeThreadState, Orphans, Start, Terminating, TraceThread, Tracked, VforkWindow,
-    backend_error, debug_thread_id, exception_info, process_id,
+    ActiveKind, ClassifiedStop, Controller, ExpectedStop, InferiorOrigin, NativeThreadState,
+    Orphans, Start, TargetError, Terminating, TraceThread, Tracked, VforkWindow, backend_error,
+    debug_thread_id, exception_info, process_id,
 };
 use crate::target::traits::{LiveTraceOps, is_vanished_tracee};
 
@@ -132,7 +132,7 @@ pub(crate) fn handle_exec_event<P: LiveTraceOps>(ctrl: &mut Controller<P>, pid: 
         survivor.expected = ExpectedStop::InitialExec;
         inferior.threads.insert(pid, survivor);
         if executable_load_bias(ctrl, tgid).is_err() {
-            return Err(backend_error(LinuxError::ExecutedAnotherProgram(
+            return Err(backend_error(TargetError::ExecutedAnotherProgram(
                 ctrl.modules.main.executable.to_path_buf(),
             )));
         }
@@ -395,7 +395,7 @@ pub(crate) fn handle_terminal<P: LiveTraceOps>(
         });
 
         if let Some(startup) = startup {
-            startup.fail(backend_error(LinuxError::ExitedBeforeStop(status)));
+            startup.fail(backend_error(TargetError::ExitedBeforeStop(status)));
         }
 
         if ctrl
@@ -712,9 +712,9 @@ pub(crate) fn handle_shutdown_wait<P: LiveTraceOps>(
             adopt_unannounced_fork_children(ctrl, pid);
             kill_inferior(ctrl).and_then(|()| ctrl.ptrace.continue_during_shutdown(pid))
         }
-        other @ WaitEvent::Continued(_) => Err(backend_error(LinuxError::UnexpectedWait(format!(
-            "{other:?}"
-        )))),
+        other @ WaitEvent::Continued(_) => Err(backend_error(TargetError::UnexpectedWait(
+            format!("{other:?}"),
+        ))),
     };
 
     if let Err(error) = result {
@@ -792,9 +792,9 @@ pub(crate) fn handle_detach_wait<P: LiveTraceOps>(
                 Ok(())
             })
         }
-        other @ WaitEvent::Continued(_) => Err(backend_error(LinuxError::UnexpectedWait(format!(
-            "{other:?}"
-        )))),
+        other @ WaitEvent::Continued(_) => Err(backend_error(TargetError::UnexpectedWait(
+            format!("{other:?}"),
+        ))),
     };
 
     if let Err(error) = result.and_then(|()| detach_when_stopped(ctrl)) {

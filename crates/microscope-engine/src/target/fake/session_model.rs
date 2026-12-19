@@ -143,11 +143,11 @@ const PENDING: &str = "pending";
 const REFUSED: Errno = Errno::EPERM;
 
 fn refused() -> String {
-    format!("{:?}", backend_error(LinuxError::System(REFUSED)))
+    format!("{:?}", backend_error(TargetError::System(REFUSED)))
 }
 
 fn exited_before_stop(status: ExitStatus) -> String {
-    format!("{:?}", backend_error(LinuxError::ExitedBeforeStop(status)))
+    format!("{:?}", backend_error(TargetError::ExitedBeforeStop(status)))
 }
 
 impl Model {

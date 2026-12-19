@@ -18,11 +18,10 @@ use std::sync::Arc;
 #[cfg(debug_assertions)]
 use super::PANIC_AFTER;
 use super::{
-    ClassifiedStop, Controller, Edit, Ending, ExpectedStop, Inferior, LinuxError,
-    NativeThreadState, Start, assignments, awaits, backend_error, breakpoints, catchpoints,
-    classify, debug_pid, debug_thread_id, evaluation, exception_info, follow, inspector,
-    internal_stops, invariants, lifecycle, process_id, run_control, runtime_agents, session,
-    watchpoints, writes,
+    ClassifiedStop, Controller, Edit, Ending, ExpectedStop, Inferior, NativeThreadState, Start,
+    TargetError, assignments, awaits, backend_error, breakpoints, catchpoints, classify, debug_pid,
+    debug_thread_id, evaluation, exception_info, follow, inspector, internal_stops, invariants,
+    lifecycle, process_id, run_control, runtime_agents, session, watchpoints, writes,
 };
 
 impl<P: LiveTraceOps> Controller<P> {
@@ -630,7 +629,7 @@ impl<P: LiveTraceOps> Controller<P> {
                 return Ok(());
             }
 
-            return Err(backend_error(LinuxError::UnexpectedWait(format!(
+            return Err(backend_error(TargetError::UnexpectedWait(format!(
                 "unowned {status:?}"
             ))));
         }
@@ -679,7 +678,7 @@ impl<P: LiveTraceOps> Controller<P> {
                     run_control::handle_classified_stop(self, pid, stop)
                 }
             }
-            other @ WaitEvent::Continued(_) => Err(backend_error(LinuxError::UnexpectedWait(
+            other @ WaitEvent::Continued(_) => Err(backend_error(TargetError::UnexpectedWait(
                 format!("{other:?}"),
             ))),
         }
@@ -850,7 +849,7 @@ pub(super) fn validate_resumable(inferior: &Inferior) -> Result<()> {
 
 pub(super) fn validate_image_current(inferior: &Inferior) -> Result<()> {
     if let Some(reason) = &inferior.unfollowed_exec {
-        return Err(backend_error(LinuxError::UnsupportedExec(reason.clone())));
+        return Err(backend_error(TargetError::UnsupportedExec(reason.clone())));
     }
 
     Ok(())

@@ -180,7 +180,7 @@ pub fn attached_process_threads(
 
 #[must_use]
 pub fn mapped_executable_paths(pid: u32) -> Vec<std::path::PathBuf> {
-    let Ok(bytes) = crate::process_atlas::maps::read_proc_maps_bytes(pid) else {
+    let Ok(bytes) = modules::read_proc_maps_bytes(pid) else {
         return Vec::new();
     };
     let mut seen = std::collections::BTreeSet::new();

@@ -11,7 +11,7 @@ use crate::arch::aarch64::{
     BREAKPOINT_OPCODE_BYTES, MDSCR_EL1_SS, encode_watchpoint, find_watchpoint_exclusive_end,
 };
 use crate::arch::debug_registers;
-use crate::control::{LinuxError, backend_error};
+use crate::control::{TargetError, backend_error};
 use crate::target::errno::TargetErrno;
 use crate::target::events::{
     EVENT_CLONE, EVENT_EXEC, EVENT_STOP, SI_KERNEL, SI_TKILL, SI_USER, SignalMetadata,
@@ -202,7 +202,7 @@ impl ProcessState {
         self.threads
             .get(&tid)
             .map(|(p, _, _)| p)
-            .ok_or_else(|| backend_error(LinuxError::System(TargetErrno::ESRCH)))
+            .ok_or_else(|| backend_error(TargetError::System(TargetErrno::ESRCH)))
     }
 
     pub(super) fn thread_tsd(&self, tid: ThreadId) -> u64 {

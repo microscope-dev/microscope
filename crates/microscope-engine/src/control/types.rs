@@ -40,7 +40,7 @@ impl SessionLease {
     pub fn acquire() -> Result<Self> {
         SESSION_ACTIVE
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .map_err(|_| backend_error(LinuxError::SessionActive))?;
+            .map_err(|_| backend_error(TargetError::SessionActive))?;
         Ok(Self {
             owns_global_lease: true,
         })
@@ -605,7 +605,7 @@ impl Inferior {
     pub(crate) fn trap_event(&mut self, pid: Pid, event: TrapEvent) -> Result<()> {
         let thread = self.thread_mut(pid)?;
         thread.trap = thread.trap.on(event).map_err(|transition| {
-            backend_error(LinuxError::UnexpectedWait(format!(
+            backend_error(TargetError::UnexpectedWait(format!(
                 "thread {pid} at a trap: {transition}"
             )))
         })?;
@@ -732,7 +732,7 @@ pub struct RuntimeModule {
 
 #[allow(dead_code)]
 #[derive(Debug, thiserror::Error)]
-pub enum LinuxError {
+pub enum TargetError {
     #[error("system tracing operation failed: {0}")]
     System(#[from] crate::target::errno::TargetErrno),
 
@@ -754,7 +754,7 @@ pub enum LinuxError {
     #[error("dynamic-loader rendezvous is malformed: {0}")]
     LoaderRendezvous(String),
 
-    #[error("another Linux tracing session is already active in this process")]
+    #[error("another tracing session is already active in this process")]
     SessionActive,
 
     #[error("the target's thread list did not stabilize while attaching")]

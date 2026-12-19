@@ -4,8 +4,6 @@
 //! and shared-cache slide, hiding `libmicroscope_preload.dylib` from user
 //! module lists by default.
 
-#![allow(dead_code)]
-
 use std::path::{Path, PathBuf};
 
 use crate::{Error, Result};
@@ -17,7 +15,6 @@ use super::task::{MacosTask, PRELOAD_DYLIB_BASENAME};
 const OFF_INFO_ARRAY_COUNT: u64 = 4;
 const OFF_INFO_ARRAY: u64 = 8;
 const OFF_NOTIFICATION: u64 = 16;
-const OFF_DYLD_LOAD_ADDR: u64 = 32;
 const OFF_SHARED_CACHE_SLIDE: u64 = 152;
 const OFF_CHANGE_TIMESTAMP: u64 = 184;
 const DYLD_HEADER_BYTES: usize = 192;
@@ -74,7 +71,6 @@ pub struct DyldImage {
 pub struct DyldSnapshot {
     pub images: Vec<DyldImage>,
     pub notifier_address: Option<u64>,
-    pub dyld_load_address: u64,
     pub shared_cache_slide: u64,
 }
 
@@ -91,7 +87,6 @@ pub fn read_dyld_snapshot(task: &MacosTask, include_preload: bool) -> Result<Dyl
         return Ok(DyldSnapshot {
             images: Vec::new(),
             notifier_address: None,
-            dyld_load_address: 0,
             shared_cache_slide: 0,
         });
     }
@@ -108,7 +103,6 @@ pub fn read_dyld_snapshot(task: &MacosTask, include_preload: bool) -> Result<Dyl
     let count = read_u32(&header, OFF_INFO_ARRAY_COUNT).unwrap_or(0);
     let array_ptr = read_u64(&header, OFF_INFO_ARRAY).unwrap_or(0);
     let notifier = read_u64(&header, OFF_NOTIFICATION).filter(|&a| a != 0);
-    let dyld_load = read_u64(&header, OFF_DYLD_LOAD_ADDR).unwrap_or(0);
     let cache_slide = if read_len >= usize::try_from(OFF_SHARED_CACHE_SLIDE).unwrap_or(152) + 8 {
         read_u64(&header, OFF_SHARED_CACHE_SLIDE).unwrap_or(0)
     } else {
@@ -140,7 +134,6 @@ pub fn read_dyld_snapshot(task: &MacosTask, include_preload: bool) -> Result<Dyl
     Ok(DyldSnapshot {
         images,
         notifier_address: notifier,
-        dyld_load_address: dyld_load,
         shared_cache_slide: cache_slide,
     })
 }

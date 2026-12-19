@@ -18,7 +18,7 @@ use crate::{
 };
 
 use crate::inspect::frames::{FrameRegisters, FrameScope, ResolvedFrame, StackRoot};
-use crate::inspect::inspection::LinuxVariableRuntime;
+use crate::inspect::inspection::TargetVariableRuntime;
 
 use crate::arch::Registers;
 use crate::control::RuntimeModule;
@@ -70,7 +70,7 @@ impl<'a, P: TargetRead> Frame<'a, P> {
         self.view.modules.get(&id)
     }
 
-    pub fn runtime(&self, module: &'a RuntimeModule) -> LinuxVariableRuntime<'a, P> {
+    pub fn runtime(&self, module: &'a RuntimeModule) -> TargetVariableRuntime<'a, P> {
         crate::inspect::inspection::frame_runtime(
             &self.view,
             &self.process,

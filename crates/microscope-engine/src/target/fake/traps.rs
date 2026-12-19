@@ -692,7 +692,7 @@ fn a_failed_read_of_watched_bytes_is_an_error_rather_than_a_change() {
         matches!(
             error,
             Error::Backend(error)
-                if matches!(error.downcast_ref::<LinuxError>(), Some(LinuxError::System(Errno::EPERM)))
+                if matches!(error.downcast_ref::<TargetError>(), Some(TargetError::System(Errno::EPERM)))
         )
     };
 

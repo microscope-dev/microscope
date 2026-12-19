@@ -12,7 +12,7 @@ use crate::protocol::{
 use crate::{BreakpointLocation, Error, ManagedLocation, Result, VirtualAddress};
 
 use super::trap::TrapEvent;
-use super::{BreakpointOwner, Controller, LinuxError, backend_error};
+use super::{BreakpointOwner, Controller, TargetError, backend_error};
 use crate::target::traits::{LiveTraceOps, TargetRead, is_vanished_tracee};
 
 mod sites;
@@ -261,7 +261,7 @@ pub fn add_breakpoint<P: LiveTraceOps>(
         .traps
         .next_breakpoint_id
         .checked_add(1)
-        .ok_or_else(|| backend_error(LinuxError::BreakpointIdExhausted))?;
+        .ok_or_else(|| backend_error(TargetError::BreakpointIdExhausted))?;
     let breakpoint = Breakpoint {
         hit_condition: options.hit_condition,
         condition: options.condition,
@@ -676,7 +676,7 @@ pub fn remove_all_breakpoints<P: LiveTraceOps>(
                         if is_vanished_tracee(&recovery) {
                             return Err(recovery);
                         }
-                        return Err(backend_error(LinuxError::BreakpointRemoveRecovery {
+                        return Err(backend_error(TargetError::BreakpointRemoveRecovery {
                             cause: cause.to_string(),
                             recovery: recovery.to_string(),
                         }));

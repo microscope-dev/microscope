@@ -22,7 +22,7 @@ use tokio::sync::mpsc;
 
 use crate::arch::{FloatingRegisters, Registers};
 use crate::backend::{ControllerMessage, FileIdentity};
-use crate::control::{LinuxError, backend_error};
+use crate::control::{TargetError, backend_error};
 use crate::debug_info::DebugInfo;
 use crate::inspect::allocate_stop_id;
 use crate::inspect::memory::MemoryAccessError;
@@ -46,7 +46,7 @@ use super::{WAITER_THREAD_NAME, errno_from_nix, linux_pid, linux_tid, process_id
 pub use crate::target::events::decode_siginfo;
 
 fn sys_err(error: Errno) -> Error {
-    backend_error(LinuxError::System(errno_from_nix(error)))
+    backend_error(TargetError::System(errno_from_nix(error)))
 }
 
 pub fn process_program(pid: Pid) -> Result<ProcessProgram> {
@@ -55,7 +55,7 @@ pub fn process_program(pid: Pid) -> Result<ProcessProgram> {
     let link = PathBuf::from(format!("/proc/{pid}/exe"));
     let path = fs::read_link(&link)?;
     let unreadable = |reason: String| {
-        backend_error(LinuxError::ProgramUnreadable {
+        backend_error(TargetError::ProgramUnreadable {
             path: path.clone(),
             reason,
         })
@@ -352,7 +352,7 @@ impl ControlOps for LinuxPtrace {
         self.assert_owner_thread();
         let pid = linux_tid(thread)?;
         let native = super::arch::registers_to_native(&registers)
-            .ok_or_else(|| backend_error(LinuxError::UnsupportedRegisterWrite))?;
+            .ok_or_else(|| backend_error(TargetError::UnsupportedRegisterWrite))?;
         ptrace::setregs(pid, native).map_err(sys_err)
     }
 
@@ -838,7 +838,7 @@ pub fn thread_group_id(pid: Pid) -> Result<Pid> {
     super::proc_status::tgid(&status)
         .and_then(|group| i32::try_from(group).ok())
         .map(Pid::from_raw)
-        .ok_or_else(|| backend_error(LinuxError::ProcFile(path)))
+        .ok_or_else(|| backend_error(TargetError::ProcFile(path)))
 }
 
 pub fn process_threads(process: Pid) -> Result<Vec<Pid>> {

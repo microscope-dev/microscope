@@ -13,7 +13,7 @@ use crate::arch::{FloatingRegisters, Registers};
 use crate::backend::{ControllerMessage, FileIdentity};
 use crate::control::memory::{install_site, lift_site, reinstall_site, remove_site};
 use crate::control::trap::Lift;
-use crate::control::{BreakpointOwner, BreakpointSite, LinuxError, backend_error};
+use crate::control::{BreakpointOwner, BreakpointSite, TargetError, backend_error};
 use crate::debug_info::DebugInfo;
 use crate::inspect::memory::MemoryAccessError;
 use crate::protocol::{LaunchOptions, StopId};
@@ -174,7 +174,7 @@ pub trait TargetRead {
     }
 
     fn floating_registers(&self, _thread: ThreadId) -> Result<FloatingRegisters> {
-        Err(backend_error(LinuxError::UnsupportedFloatingRegisters))
+        Err(backend_error(TargetError::UnsupportedFloatingRegisters))
     }
 
     fn optional_floating_registers(&self, thread: ThreadId) -> Option<FloatingRegisters> {
@@ -332,7 +332,7 @@ pub trait ControlOps: TargetRead {
             Err(MemoryAccessError::Inaccessible) => return Ok(()),
             Err(MemoryAccessError::Fatal(error)) => return Err(error),
             Err(MemoryAccessError::Partial { .. }) => {
-                return Err(backend_error(LinuxError::System(TargetErrno::EIO)));
+                return Err(backend_error(TargetError::System(TargetErrno::EIO)));
             }
         };
         let mut bytes = word.to_ne_bytes();
@@ -404,7 +404,7 @@ pub trait ProcessDiscovery {
     }
 
     fn process_program(&self, _process: ProcessId) -> Result<ProcessProgram> {
-        Err(backend_error(LinuxError::UnsupportedExec(
+        Err(backend_error(TargetError::UnsupportedExec(
             "the inferior replaced its program, which this tracer cannot read".to_owned(),
         )))
     }
@@ -481,10 +481,8 @@ pub fn is_vanished_tracee(error: &crate::Error) -> bool {
         return false;
     };
     detail
-        .downcast_ref::<LinuxError>()
-        .is_some_and(|error| matches!(error, LinuxError::System(TargetErrno::ESRCH)))
+        .downcast_ref::<TargetError>()
+        .is_some_and(|error| matches!(error, TargetError::System(TargetErrno::ESRCH)))
 }
 
-pub use ControlOps as PtraceOps;
-pub use LiveTraceOps as LinuxTraceOps;
 pub use TargetRead as InspectionOps;

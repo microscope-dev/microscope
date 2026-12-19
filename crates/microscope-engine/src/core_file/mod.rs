@@ -7,6 +7,7 @@ pub mod macho;
 mod macho_modules;
 #[cfg(test)]
 mod macho_tests;
+pub mod model;
 pub mod post_mortem;
 pub mod vdso;
 

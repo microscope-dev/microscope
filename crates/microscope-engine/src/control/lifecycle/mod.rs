@@ -22,7 +22,7 @@ use super::breakpoints::install_logical_breakpoint;
 use super::session::{Session, Startup, Traced};
 use super::{
     ActiveExecution, ActiveKind, ClassifiedStop, Controller, ExpectedStop, Inferior,
-    InferiorOrigin, LinuxError, NativeThreadState, Start, StopBarrier, TraceThread, Tracked,
+    InferiorOrigin, NativeThreadState, Start, StopBarrier, TargetError, TraceThread, Tracked,
     Waiter, backend_error, debug_thread_id, is_superseded, process_id,
 };
 use crate::target::traits::{LiveTraceOps, is_vanished_tracee};
@@ -587,7 +587,7 @@ fn replace_main_program<P: LiveTraceOps>(
 ) -> Result<crate::LoadBias> {
     let program = ctrl.ptrace.process_program(pid)?;
     let unloadable = |reason: String| {
-        backend_error(LinuxError::ProgramUnreadable {
+        backend_error(TargetError::ProgramUnreadable {
             path: program.path.clone(),
             reason,
         })
@@ -618,12 +618,12 @@ fn replace_main_program<P: LiveTraceOps>(
         .modules
         .next_module_id
         .checked_add(1)
-        .ok_or_else(|| backend_error(LinuxError::ModuleIdExhausted))?;
+        .ok_or_else(|| backend_error(TargetError::ModuleIdExhausted))?;
     ctrl.modules.next_image_id = ctrl
         .modules
         .next_image_id
         .checked_add(1)
-        .ok_or_else(|| backend_error(LinuxError::ModuleImageIdExhausted))?;
+        .ok_or_else(|| backend_error(TargetError::ModuleImageIdExhausted))?;
 
     install_main_program(
         ctrl,
@@ -794,7 +794,7 @@ pub(super) fn seize_untraced_threads<P: LiveTraceOps>(ctrl: &mut Controller<P>) 
 
         *rescans += 1;
         if *rescans > MAX_ATTACH_RESCANS {
-            return Err(backend_error(LinuxError::AttachThreadsUnstable));
+            return Err(backend_error(TargetError::AttachThreadsUnstable));
         }
 
         let mut waiting = false;
@@ -1019,10 +1019,7 @@ fn leader_exiting_alone<P: LiveTraceOps>(
         return Ok(None);
     };
 
-    if registers.syscall_number().cast_signed()
-        != crate::target::events::LINUX_X86_64_SYS_EXIT.cast_signed()
-        || word & 0x7f != 0
-    {
+    if !registers.is_linux_thread_exit_syscall() || word & 0x7f != 0 {
         return Ok(None);
     }
 
@@ -1084,7 +1081,7 @@ fn handle_clone_event<P: LiveTraceOps>(ctrl: &mut Controller<P>, parent: Pid) ->
             ctrl,
             parent,
             StopReason::Unclassifiable {
-                description: backend_error(LinuxError::UnsupportedClone(child_tgid.get()))
+                description: backend_error(TargetError::UnsupportedClone(child_tgid.get()))
                     .to_string()
                     .into(),
             },

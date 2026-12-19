@@ -20,7 +20,7 @@ use crate::{
 };
 
 use super::breakpoints::MovedCode;
-use super::{Controller, LinuxError, RuntimeModule, backend_error};
+use super::{Controller, RuntimeModule, TargetError, backend_error};
 
 pub(crate) fn locate_tls_modules_in(
     c_library: CLibrary,
@@ -304,7 +304,7 @@ fn number_new_modules<P: LiveTraceOps>(
             .modules
             .next_module_id
             .checked_add(1)
-            .ok_or_else(|| backend_error(LinuxError::ModuleIdExhausted))?;
+            .ok_or_else(|| backend_error(TargetError::ModuleIdExhausted))?;
         let kept = ctrl
             .modules
             .kept
@@ -319,7 +319,7 @@ fn number_new_modules<P: LiveTraceOps>(
                 .modules
                 .next_image_id
                 .checked_add(1)
-                .ok_or_else(|| backend_error(LinuxError::ModuleImageIdExhausted))?;
+                .ok_or_else(|| backend_error(TargetError::ModuleImageIdExhausted))?;
             image
         };
         bound.insert(image_id);
@@ -540,7 +540,7 @@ pub fn loader_link_maps(
 
     while current.get() != 0 {
         if result.len() == MAX_LINK_MAPS || !visited.insert(current) {
-            return Err(backend_error(LinuxError::LoaderRendezvous(
+            return Err(backend_error(TargetError::LoaderRendezvous(
                 "link_map traversal exceeded its bound or formed a cycle".to_owned(),
             )));
         }
@@ -572,7 +572,7 @@ pub fn mapped_module_load_bias(mapping: &ModuleMapping) -> Result<LoadBias> {
     let page_mask = !(page_size - 1);
     let file = object::ReadCache::new(fs::File::open(&mapping.path)?);
     let object =
-        object::File::parse(&file).map_err(|error| Error::backend(LinuxError::Object(error)))?;
+        object::File::parse(&file).map_err(|error| Error::backend(TargetError::Object(error)))?;
 
     for segment in object.segments() {
         let (file_offset, _) = segment.file_range();
@@ -594,8 +594,8 @@ pub fn mapped_module_load_bias(mapping: &ModuleMapping) -> Result<LoadBias> {
             .start
             .checked_sub(image_start)
             .map(LoadBias::new)
-            .ok_or_else(|| backend_error(LinuxError::LoadBias(mapping.path.clone())));
+            .ok_or_else(|| backend_error(TargetError::LoadBias(mapping.path.clone())));
     }
 
-    Err(backend_error(LinuxError::LoadBias(mapping.path.clone())))
+    Err(backend_error(TargetError::LoadBias(mapping.path.clone())))
 }

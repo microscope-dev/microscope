@@ -44,8 +44,8 @@ use crate::control::session::{Session, Shutdown, Startup};
 use crate::control::trap::{AtTrap, Lift, Trap};
 use crate::control::{
     ActiveExecution, ActiveKind, BREAKPOINT_OPCODE, BreakpointOwner, BreakpointSite,
-    ClassifiedStop, Controller, Edit, ExpectedStop, Inferior, InferiorOrigin, LinuxError,
-    NativeThreadState, RawStopRecord, SessionLease, StepOwner, StepStart, TraceThread, Tracked,
+    ClassifiedStop, Controller, Edit, ExpectedStop, Inferior, InferiorOrigin, NativeThreadState,
+    RawStopRecord, SessionLease, StepOwner, StepStart, TargetError, TraceThread, Tracked,
     backend_error, debug_registers, debug_thread_id, exception_info, process_id,
 };
 use crate::debug_info::DebugInfo;
@@ -572,7 +572,7 @@ impl FakeTrace {
             if *remaining == 0 {
                 let error = *error;
                 *failing = None;
-                return Err(backend_error(LinuxError::System(error)));
+                return Err(backend_error(TargetError::System(error)));
             }
             *remaining -= 1;
         }
@@ -596,7 +596,7 @@ impl FakeTrace {
         }
 
         if self.killed.borrow().contains(&pid) {
-            return Err(backend_error(LinuxError::System(Errno::ESRCH)));
+            return Err(backend_error(TargetError::System(Errno::ESRCH)));
         }
 
         Ok(())
@@ -647,7 +647,7 @@ impl TargetRead for FakeTrace {
         self.reach(pid, "read_word")?;
 
         if self.unreadable.borrow().contains(&address) {
-            return Err(backend_error(LinuxError::System(Errno::EIO)));
+            return Err(backend_error(TargetError::System(Errno::EIO)));
         }
 
         Ok(self.memory.borrow().get(&address).copied().unwrap_or(0))
@@ -667,9 +667,9 @@ impl TargetRead for FakeTrace {
         };
 
         if let Some(errno) = failure {
-            return Err(MemoryAccessError::Fatal(backend_error(LinuxError::System(
-                errno,
-            ))));
+            return Err(MemoryAccessError::Fatal(backend_error(
+                TargetError::System(errno),
+            )));
         }
 
         self.read_word(pid, address)
@@ -754,7 +754,7 @@ impl ControlOps for FakeTrace {
 
         if let Some(remaining) = self.memory_write_failure.borrow_mut().as_mut() {
             if *remaining == 0 {
-                return Err(backend_error(LinuxError::System(Errno::EIO)));
+                return Err(backend_error(TargetError::System(Errno::EIO)));
             }
             *remaining -= 1;
         }
@@ -769,7 +769,7 @@ impl ControlOps for FakeTrace {
         self.record(format!("continue {pid} {sig}"));
 
         if self.vanished.borrow().contains(&pid) {
-            return Err(backend_error(LinuxError::System(Errno::ESRCH)));
+            return Err(backend_error(TargetError::System(Errno::ESRCH)));
         }
 
         if self.queued_traps.borrow_mut().remove(&pid) {
@@ -819,7 +819,7 @@ impl ControlOps for FakeTrace {
         self.reach(pid, "set_options")?;
 
         if self.vanished.borrow().contains(&pid) {
-            return Err(backend_error(LinuxError::System(Errno::ESRCH)));
+            return Err(backend_error(TargetError::System(Errno::ESRCH)));
         }
 
         Ok(())
@@ -845,7 +845,7 @@ impl ControlOps for FakeTrace {
         self.record(format!("request_stop {thread}"));
 
         if self.vanished.borrow().contains(&thread) {
-            return Err(backend_error(LinuxError::System(Errno::ESRCH)));
+            return Err(backend_error(TargetError::System(Errno::ESRCH)));
         }
 
         Ok(())
@@ -1066,7 +1066,7 @@ impl ProcessDiscovery for FakeTrace {
                     .get(path)
                     .is_some_and(|(_, loads)| *loads);
                 if !loads {
-                    return Err(backend_error(LinuxError::System(Errno::Other(8))));
+                    return Err(backend_error(TargetError::System(Errno::Other(8))));
                 }
 
                 let tables = crate::model::seal(

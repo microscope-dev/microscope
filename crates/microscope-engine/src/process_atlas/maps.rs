@@ -1,8 +1,6 @@
-//! Unified `/proc/<pid>/maps` reader and parser (with zombie-leader `/task/*/maps` fallback)
-//! and `own_vdso` loader shared across the debugger, profiler, and syscall tracer.
+//! Pure `/proc/<pid>/maps` text/byte-slice parsers and `[vdso]` range locator.
 
 use std::ops::Range;
-use std::path::Path;
 
 /// Parsed entry from one line of `/proc/<pid>/maps`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,39 +66,11 @@ pub fn parse_maps_lines(maps: &[u8]) -> impl Iterator<Item = Result<MapEntry<'_>
         .map(|line| parse_maps_line(line).ok_or(line))
 }
 
-/// Reads `<proc_pid>/maps`, falling back to any thread's `task/*/maps` when the
-/// leader's maps file is empty (for instance, after the leader exited as a zombie).
-pub fn read_proc_maps_bytes_in(proc_pid: &Path) -> std::io::Result<Vec<u8>> {
-    let maps = std::fs::read(proc_pid.join("maps"))?;
-    if !maps.is_empty() {
-        return Ok(maps);
-    }
-
-    let Ok(threads) = std::fs::read_dir(proc_pid.join("task")) else {
-        return Ok(maps);
-    };
-
-    Ok(threads
-        .filter_map(|thread| std::fs::read(thread.ok()?.path().join("maps")).ok())
-        .find(|maps| !maps.is_empty())
-        .unwrap_or(maps))
-}
-
-/// Reads `/proc/<pid>/maps` as raw bytes with zombie-leader `task/*/maps` fallback.
-pub fn read_proc_maps_bytes(pid: u32) -> std::io::Result<Vec<u8>> {
-    read_proc_maps_bytes_in(Path::new(&format!("/proc/{pid}")))
-}
-
-/// Reads `/proc/<pid>/maps` as UTF-8 text with zombie-leader `task/*/maps` fallback.
-#[allow(dead_code)]
-pub fn read_proc_maps_string(pid: u32) -> std::io::Result<String> {
-    let bytes = read_proc_maps_bytes(pid)?;
-    String::from_utf8(bytes)
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
-}
-
 /// Finds the contiguous `[vdso]` virtual-address range inside `/proc/<pid>/maps` text.
-#[allow(dead_code)]
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "used by Linux own_vdso and unit tests")
+)]
 #[must_use]
 pub fn vdso_mapping(maps: &str) -> Option<Range<u64>> {
     let mut mapping: Option<Range<u64>> = None;
@@ -115,11 +85,4 @@ pub fn vdso_mapping(maps: &str) -> Option<Range<u64>> {
         }
     }
     mapping
-}
-
-/// Reads the current process's `[vdso]` image and its ELF link base address.
-#[allow(dead_code)]
-#[must_use]
-pub fn own_vdso() -> Option<(Vec<u8>, u64)> {
-    crate::backend::own_vdso()
 }

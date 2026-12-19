@@ -92,8 +92,8 @@ use dispatch::{
     validate_resumable, validate_stopped_thread,
 };
 pub use types::{
-    ActiveExecution, BreakpointOwner, BreakpointSite, Inferior, LinuxError, NativeThreadState,
-    SessionLease, TraceThread, WatchRecord, WatchState,
+    ActiveExecution, BreakpointOwner, BreakpointSite, Inferior, NativeThreadState, SessionLease,
+    TargetError, TraceThread, WatchRecord, WatchState,
 };
 #[cfg(test)]
 pub(crate) use types::{
@@ -115,7 +115,7 @@ pub(crate) const MAX_VALUE_CHILD_PAGE_LIMIT: u32 = 256;
 
 static SESSION_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-pub fn backend_error(error: LinuxError) -> Error {
+pub fn backend_error(error: TargetError) -> Error {
     Error::backend(error)
 }
 

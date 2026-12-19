@@ -1000,7 +1000,7 @@ pub fn identify(mmap: &decode::Mmap<'_>) -> Option<(PathBuf, crate::LoadBias)> {
 }
 
 pub(super) fn read_maps_bytes_in(proc_pid: &std::path::Path) -> std::io::Result<Vec<u8>> {
-    crate::process_atlas::maps::read_proc_maps_bytes_in(proc_pid)
+    crate::backend::linux::modules::read_proc_maps_bytes_in(proc_pid)
 }
 
 pub fn mappings(pid: u32) -> std::io::Result<Vec<Mapped>> {

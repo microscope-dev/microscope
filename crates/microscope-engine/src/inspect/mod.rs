@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::control::code_copies::Copy as CodeCopy;
 use crate::control::inspector::Inspectors;
 use crate::control::{
-    BreakpointOwner, BreakpointSite, LinuxError, MainProgram, RuntimeModule, backend_error,
+    BreakpointOwner, BreakpointSite, MainProgram, RuntimeModule, TargetError, backend_error,
 };
 use crate::protocol::{Breakpoint, FramePresentation, StopId, StopReason};
 use crate::target::signals::SignalPolicies;
@@ -195,7 +195,7 @@ impl<'a> ProcessView<'a> {
 
     pub fn validate_image_current(&self) -> Result<()> {
         if let Some(reason) = self.unfollowed_exec {
-            return Err(backend_error(LinuxError::UnsupportedExec(
+            return Err(backend_error(TargetError::UnsupportedExec(
                 reason.to_owned(),
             )));
         }

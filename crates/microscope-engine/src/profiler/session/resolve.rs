@@ -83,10 +83,10 @@ impl RecordOptions {
         &mut self,
         caps: &PlatformCapabilities,
     ) -> Result<Vec<RecordNote>, RecordError> {
-        if caps.os == crate::TargetOs::Macos {
-            return self.resolve_macos(caps);
+        match caps.os {
+            crate::TargetOs::Linux => self.resolve_linux(caps),
+            crate::TargetOs::Macos => self.resolve_macos(caps),
         }
-        self.resolve_linux(caps)
     }
 
     fn resolve_linux(

@@ -5,7 +5,8 @@ use std::sync::Arc;
 use crate::debug_info::{VariableRegister, VariableRuntimeError};
 use crate::unwind::{DwarfRegister, RegisterFile};
 use crate::{
-    Architecture, ExecutionContext, RegisterId, RegisterSnapshot, TargetDescription, VirtualAddress,
+    Architecture, CallingConvention, ExecutionContext, RegisterId, RegisterSnapshot,
+    TargetDescription, TargetOs, VirtualAddress,
 };
 
 pub mod aarch64;
@@ -258,25 +259,35 @@ impl Registers {
     }
 
     /// Address of the caller-allocated indirect-result (`sret`) buffer for a
-    /// C++ function returning a non-trivial struct by value.
+    /// C++ function returning a non-trivial struct by value under `cc`.
     ///
-    /// On System V `x86_64`, `sret` is passed in `rdi` (shifting `this` to `rsi`).
-    /// On AAPCS64 (`aarch64`), `sret` is passed in `x8` (`this` stays in `x0`).
+    /// - `SystemV` / `Win64` (`x86_64`): `sret` is passed in the first argument
+    ///   register (`rdi` / `rcx`), shifting `this` to the second argument register.
+    /// - `Aapcs64` (`aarch64`): `sret` is passed in `x8` (`this` stays in `x0`).
     #[must_use]
-    pub const fn indirect_result_pointer(&self) -> u64 {
-        match self {
-            Self::X86_64(r) => r.arguments()[0],
-            Self::Aarch64(r) => r.x[8],
+    pub const fn indirect_result_pointer(&self, cc: CallingConvention) -> u64 {
+        match (self, cc) {
+            (Self::Aarch64(r), CallingConvention::Aapcs64 | CallingConvention::Arm64Windows) => {
+                r.x[8]
+            }
+            (Self::X86_64(r), _) => r.arguments()[0],
+            (Self::Aarch64(r), CallingConvention::SystemV | CallingConvention::Win64) => {
+                r.arguments()[0]
+            }
         }
     }
 
     /// First explicit parameter (`this` for a C++ member function) of a function
-    /// returning a non-trivial struct via indirect result (`sret`).
+    /// returning a non-trivial struct via indirect result (`sret`) under `cc`.
     #[must_use]
-    pub const fn indirect_result_first_arg(&self) -> u64 {
-        match self {
-            Self::X86_64(r) => r.arguments()[1],
-            Self::Aarch64(r) => r.arguments()[0],
+    pub const fn indirect_result_first_arg(&self, cc: CallingConvention) -> u64 {
+        match (self, cc) {
+            (Self::Aarch64(r), CallingConvention::Aapcs64) => r.arguments()[0],
+            (Self::Aarch64(r), CallingConvention::Arm64Windows) => r.arguments()[0],
+            (Self::X86_64(r), _) => r.arguments()[1],
+            (Self::Aarch64(r), CallingConvention::SystemV | CallingConvention::Win64) => {
+                r.arguments()[1]
+            }
         }
     }
 
@@ -329,10 +340,19 @@ impl Registers {
     }
 
     #[must_use]
-    pub const fn syscall_number(&self) -> u64 {
+    pub const fn syscall_number(&self, os: TargetOs) -> u64 {
+        match (self, os) {
+            (Self::X86_64(r), _) => r.syscall_number(),
+            (Self::Aarch64(r), TargetOs::Linux) => r.x[8],
+            (Self::Aarch64(r), TargetOs::Macos) => r.x[16],
+        }
+    }
+
+    #[must_use]
+    pub const fn is_linux_thread_exit_syscall(&self) -> bool {
         match self {
-            Self::X86_64(r) => r.syscall_number(),
-            Self::Aarch64(r) => r.x[16],
+            Self::X86_64(r) => r.syscall_number() == crate::target::events::LINUX_X86_64_SYS_EXIT,
+            Self::Aarch64(r) => r.x[8] == crate::target::events::LINUX_AARCH64_SYS_EXIT,
         }
     }
 
@@ -340,7 +360,7 @@ impl Registers {
     pub const fn syscall_audit_arch(&self) -> u32 {
         match self {
             Self::X86_64(r) => r.syscall_audit_arch(),
-            Self::Aarch64(_) => 0,
+            Self::Aarch64(_) => crate::target::events::AUDIT_ARCH_AARCH64,
         }
     }
 
@@ -366,10 +386,14 @@ impl Registers {
         }
     }
 
-    pub const fn prepare_syscall(&mut self, number: i64, arguments: [u64; 6]) {
-        match self {
-            Self::X86_64(r) => r.prepare_syscall(number, arguments),
-            Self::Aarch64(r) => {
+    pub const fn prepare_syscall(&mut self, os: TargetOs, number: i64, arguments: [u64; 6]) {
+        match (self, os) {
+            (Self::X86_64(r), _) => r.prepare_syscall(number, arguments),
+            (Self::Aarch64(r), TargetOs::Linux) => {
+                r.x[8] = number.cast_unsigned();
+                [r.x[0], r.x[1], r.x[2], r.x[3], r.x[4], r.x[5]] = arguments;
+            }
+            (Self::Aarch64(r), TargetOs::Macos) => {
                 r.x[16] = number.cast_unsigned();
                 [r.x[0], r.x[1], r.x[2], r.x[3], r.x[4], r.x[5]] = arguments;
             }

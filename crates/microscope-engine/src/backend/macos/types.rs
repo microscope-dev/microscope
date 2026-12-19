@@ -1,7 +1,5 @@
 //! Safe Darwin data types and byte-slice parsers shared by `backend::macos`.
 
-#![allow(dead_code)]
-
 use std::fmt;
 use std::path::PathBuf;
 
@@ -88,18 +86,6 @@ pub struct ThreadBasicInfo {
     pub run_state: i32,
     pub flags: i32,
     pub suspend_count: i32,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct TaskEventsInfo {
-    pub faults: i32,
-    pub pageins: i32,
-    pub cow_faults: i32,
-    pub messages_sent: i32,
-    pub messages_received: i32,
-    pub syscalls_mach: i32,
-    pub syscalls_unix: i32,
-    pub csw: i32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

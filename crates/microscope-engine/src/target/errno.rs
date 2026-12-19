@@ -17,24 +17,6 @@ pub enum TargetErrno {
     Other(i32),
 }
 
-impl TargetErrno {
-    #[must_use]
-    pub const fn as_raw(self) -> i32 {
-        match self {
-            Self::EPERM => 1,
-            Self::ESRCH => 3,
-            Self::EIO => 5,
-            Self::EAGAIN => 11,
-            Self::EACCES => 13,
-            Self::EFAULT => 14,
-            Self::EINVAL => 22,
-            Self::ECHILD => 10,
-            Self::ENOSPC => 28,
-            Self::Other(code) => code,
-        }
-    }
-}
-
 impl fmt::Display for TargetErrno {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

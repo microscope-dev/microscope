@@ -1,22 +1,29 @@
-use crate::arch::x86_64::{
-    ELF_MACHINE, FLOATING_REGISTERS_SIZE, GENERAL_REGISTER_COUNT, PRSTATUS_SIZE,
-};
-use crate::arch::{FloatingRegisters, Registers};
-use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::fs::File;
-use std::io;
 use std::ops::Range;
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::FileExt as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use object::elf;
 use object::read::elf::{ElfFile64, FileHeader as _, Note, NoteIterator, ProgramHeader as _};
-use object::{LittleEndian, ReadCache, ReadRef};
+use object::{LittleEndian, ReadRef};
 
+use crate::arch::aarch64;
+use crate::arch::x86_64::{
+    ELF_MACHINE, FLOATING_REGISTERS_SIZE, GENERAL_REGISTER_COUNT, PRSTATUS_SIZE,
+};
+use crate::arch::{FloatingRegisters, Registers};
 use crate::{ImageAddress, LoadBias, VirtualAddress};
+
+use super::model::strip_deleted;
+pub(crate) use super::model::{
+    CoreDump, CoreError, CoreFileMapping, CoreMemory, CoreMemoryError, CoreProcess, CoreSegment,
+    CoreSignal, CoreThread, FileBacking, ImageMappings, ParsedCore, image_mappings, invalid,
+};
+
+const AARCH64_PRSTATUS_SIZE: usize = 392;
+const AARCH64_PRFPREG_SIZE: usize = 528;
+const NT_ARM_TLS: u32 = 0x401;
 
 const PRSTATUS_SIGNAL_OFFSET: usize = 12;
 const PRSTATUS_PID_OFFSET: usize = 32;
@@ -43,320 +50,10 @@ pub(crate) const AT_PHDR: u64 = 3;
 
 pub(crate) const AT_ENTRY: u64 = 9;
 
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum CoreError {
-    #[error(transparent)]
-    Io(#[from] io::Error),
-
-    #[error("{0}")]
-    Invalid(String),
-}
-
-pub(crate) fn invalid(message: impl Into<String>) -> CoreError {
-    CoreError::Invalid(message.into())
-}
-
-#[derive(Debug)]
-pub(crate) enum CoreMemoryError {
-    Unavailable,
-    Io(io::Error),
-}
-
-enum CoreBytes {
-    File(File),
-
-    Memory(Arc<[u8]>),
-}
-
-impl CoreBytes {
-    fn read_exact_at(&self, buffer: &mut [u8], offset: u64) -> io::Result<()> {
-        match self {
-            Self::File(file) => file.read_exact_at(buffer, offset),
-
-            Self::Memory(bytes) => {
-                let start = usize::try_from(offset)
-                    .map_err(|_| io::Error::from(io::ErrorKind::UnexpectedEof))?;
-                let source = start
-                    .checked_add(buffer.len())
-                    .and_then(|end| bytes.get(start..end))
-                    .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
-                buffer.copy_from_slice(source);
-                Ok(())
-            }
-        }
-    }
-}
-
-/// Scans sparse file holes via `SEEK_HOLE`/`SEEK_DATA` so `CoreDump::written`
-/// can tell unwritten stack pages apart from zeroed pages that were actually touched.
-fn holes(file: &File, len: u64) -> Vec<Range<u64>> {
-    crate::backend::sparse_file_holes(file, len)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CoreProcess {
-    pub(crate) pid: u32,
-    pub(crate) name: Arc<str>,
-    pub(crate) arguments: Arc<str>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CoreSignal {
-    pub(crate) number: i32,
-    pub(crate) code: i32,
-
-    pub(crate) fault_address: Option<u64>,
-
-    pub(crate) sender: Option<i32>,
-}
-
-#[derive(Clone)]
-pub(crate) struct CoreThread {
-    pub(crate) tid: u64,
-    pub(crate) name: Option<Arc<str>>,
-
-    pub(crate) current_signal: u16,
-    pub(crate) registers: Registers,
-    pub(crate) fxsave: Option<Arc<[u8; FLOATING_REGISTERS_SIZE]>>,
-    pub(crate) xstate: Option<FloatingRegisters>,
-    pub(crate) signal: Option<CoreSignal>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CoreFileMapping {
-    pub(crate) start: u64,
-    pub(crate) end: u64,
-    pub(crate) file_offset: u64,
-    pub(crate) path: PathBuf,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CoreSegment {
-    pub(crate) start: u64,
-    pub(crate) end: u64,
-    pub(crate) file_offset: u64,
-    pub(crate) recorded: u64,
-    pub(crate) saved: u64,
-
-    pub(crate) flags: u32,
-}
-
-pub(crate) struct CoreDump {
-    source: CoreBytes,
-    target: crate::TargetDescription,
-    address_bits: Option<u32>,
-    pub(crate) process: CoreProcess,
-
-    pub(crate) threads: Vec<CoreThread>,
-    pub(crate) auxv: Vec<(u64, u64)>,
-    pub(crate) files: Vec<CoreFileMapping>,
-    macho_images: Vec<super::macho::MachoCoreImage>,
-    segments: Vec<CoreSegment>,
-
-    holes: Vec<Range<u64>>,
-}
-
-pub(crate) struct ParsedCore {
-    pub(crate) target: crate::TargetDescription,
-    pub(crate) address_bits: Option<u32>,
-    pub(crate) process: CoreProcess,
-    pub(crate) threads: Vec<CoreThread>,
-    pub(crate) auxv: Vec<(u64, u64)>,
-    pub(crate) files: Vec<CoreFileMapping>,
-    pub(crate) macho_images: Vec<super::macho::MachoCoreImage>,
-    pub(crate) segments: Vec<CoreSegment>,
-}
-
-const MACHO_MAGIC_64_LE: [u8; 4] = [0xcf, 0xfa, 0xed, 0xfe];
-
-impl CoreDump {
-    pub(crate) fn open(path: &Path) -> Result<Self, CoreError> {
-        let file = File::open(path)?;
-        let len = file.metadata()?.len();
-        let cache = ReadCache::new(file);
-        let metadata = parse_any(&cache, len)?;
-        let file = cache.into_inner();
-        let holes = holes(&file, len);
-        Ok(Self {
-            holes,
-            ..Self::new(CoreBytes::File(file), metadata)
-        })
-    }
-
-    pub(crate) fn from_bytes(bytes: Arc<[u8]>) -> Result<Self, CoreError> {
-        let metadata = parse_any(bytes.as_ref(), bytes.len() as u64)?;
-        Ok(Self::new(CoreBytes::Memory(bytes), metadata))
-    }
-
-    pub(crate) fn from_macho_bytes(bytes: Arc<[u8]>) -> Result<Self, CoreError> {
-        let metadata = super::macho::parse(bytes.as_ref(), bytes.len() as u64)?;
-        Ok(Self::new(CoreBytes::Memory(bytes), metadata))
-    }
-
-    fn new(source: CoreBytes, metadata: ParsedCore) -> Self {
-        Self {
-            source,
-            target: metadata.target,
-            address_bits: metadata.address_bits,
-            process: metadata.process,
-            threads: metadata.threads,
-            auxv: metadata.auxv,
-            files: metadata.files,
-            macho_images: metadata.macho_images,
-            segments: metadata.segments,
-            holes: Vec::new(),
-        }
-    }
-
-    pub(crate) const fn target(&self) -> crate::TargetDescription {
-        self.target
-    }
-
-    pub(crate) const fn address_bits(&self) -> Option<u32> {
-        self.address_bits
-    }
-
-    pub(crate) const fn is_macho(&self) -> bool {
-        matches!(self.target.os, crate::TargetOs::Macos)
-    }
-
-    pub(crate) fn macho_images(&self) -> &[super::macho::MachoCoreImage] {
-        &self.macho_images
-    }
-
-    pub(crate) fn segments(&self) -> &[CoreSegment] {
-        &self.segments
-    }
-
-    pub(crate) const fn strip_address(&self, address: u64) -> u64 {
-        if let Some(bits) = self.address_bits
-            && bits > 0
-            && bits < 64
-            && ((address >> 55) & 1) == 0
-        {
-            return address & ((1_u64 << bits) - 1);
-        }
-        crate::unwind::strip_code_address(self.target, address)
-    }
-
-    pub(crate) fn written(&self, address: u64) -> bool {
-        self.saved_run(address).is_none_or(|(offset, _)| {
-            let hole = self.holes.partition_point(|hole| hole.end <= offset);
-            self.holes.get(hole).is_none_or(|hole| offset < hole.start)
-        })
-    }
-
-    pub(crate) fn auxv(&self) -> &[(u64, u64)] {
-        &self.auxv
-    }
-
-    pub(crate) fn auxv_value(&self, key: u64) -> Option<u64> {
-        self.auxv
-            .iter()
-            .find_map(|&(entry, value)| (entry == key).then_some(value))
-    }
-
-    pub(crate) fn anonymous_code(&self) -> Vec<(std::ops::Range<u64>, bool)> {
-        self.segments
-            .iter()
-            .filter(|segment| {
-                segment.flags & elf::PF_X != 0
-                    && !self
-                        .files
-                        .iter()
-                        .any(|file| file.start < segment.end && segment.start < file.end)
-            })
-            .map(|segment| (segment.start..segment.end, segment.flags & elf::PF_W != 0))
-            .collect()
-    }
-
-    pub(crate) fn thread(&self, tid: u64) -> Option<&CoreThread> {
-        self.threads.iter().find(|thread| thread.tid == tid)
-    }
-
-    fn segment(&self, address: u64) -> Option<&CoreSegment> {
-        let index = self
-            .segments
-            .partition_point(|segment| segment.start <= address)
-            .checked_sub(1)?;
-        self.segments
-            .get(index)
-            .filter(|segment| address < segment.end)
-    }
-
-    fn next_segment_start(&self, address: u64) -> u64 {
-        let index = self
-            .segments
-            .partition_point(|segment| segment.start <= address);
-        self.segments
-            .get(index)
-            .map_or(u64::MAX, |segment| segment.start)
-    }
-
-    fn saved_run(&self, address: u64) -> Option<(u64, u64)> {
-        let segment = self.segment(address)?;
-        let offset = address - segment.start;
-        (offset < segment.saved).then(|| (segment.file_offset + offset, segment.saved - offset))
-    }
-
-    fn truncated(&self, address: u64) -> bool {
-        self.segment(address).is_some_and(|segment| {
-            let offset = address - segment.start;
-            segment.saved <= offset && offset < segment.recorded
-        })
-    }
-
-    pub(crate) fn read_saved(
-        &self,
-        address: u64,
-        buffer: &mut [u8],
-    ) -> Result<(), CoreMemoryError> {
-        let mut done = 0;
-
-        while done < buffer.len() {
-            let current = address
-                .checked_add(done as u64)
-                .ok_or(CoreMemoryError::Unavailable)?;
-            let (offset, run) = self
-                .saved_run(current)
-                .ok_or(CoreMemoryError::Unavailable)?;
-            let count = usize::try_from(run)
-                .unwrap_or(usize::MAX)
-                .min(buffer.len() - done);
-            #[expect(
-                clippy::indexing_slicing,
-                reason = "done < buffer.len() and count <= buffer.len() - done"
-            )]
-            let chunk = &mut buffer[done..done + count];
-            self.source
-                .read_exact_at(chunk, offset)
-                .map_err(CoreMemoryError::Io)?;
-            done += count;
-        }
-
-        Ok(())
-    }
-
-    pub(crate) fn saved_ranges(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
-        self.segments
-            .iter()
-            .filter(|segment| segment.saved != 0)
-            .map(|segment| (segment.start, segment.start + segment.saved))
-    }
-}
-
-fn parse_any<'data, R: ReadRef<'data>>(data: R, len: u64) -> Result<ParsedCore, CoreError> {
-    if len >= 4
-        && let Ok(head) = data.read_bytes_at(0, 4)
-        && head == MACHO_MAGIC_64_LE
-    {
-        return super::macho::parse(data, len);
-    }
-
-    parse(data, len)
-}
-
-fn parse<'data, R: ReadRef<'data>>(data: R, len: u64) -> Result<ParsedCore, CoreError> {
+pub(super) fn parse_elf<'data, R: ReadRef<'data>>(
+    data: R,
+    len: u64,
+) -> Result<ParsedCore, CoreError> {
     let header = elf::FileHeader64::<LittleEndian>::parse(data)
         .map_err(|error| invalid(format!("not a 64-bit ELF file: {error}")))?;
     let endian = header
@@ -366,9 +63,12 @@ fn parse<'data, R: ReadRef<'data>>(data: R, len: u64) -> Result<ParsedCore, Core
         return Err(invalid("the ELF file is not a core dump"));
     }
 
-    if header.e_machine.get(endian) != ELF_MACHINE {
-        return Err(invalid("only x86-64 core dumps are supported"));
-    }
+    let machine = header.e_machine.get(endian);
+    let target = match machine {
+        ELF_MACHINE => crate::TargetDescription::X86_64,
+        elf::EM_AARCH64 => crate::TargetDescription::AARCH64_LINUX,
+        _ => return Err(invalid("only x86-64 and AArch64 core dumps are supported")),
+    };
 
     let program_headers = header
         .program_headers(endian, data)
@@ -422,7 +122,7 @@ fn parse<'data, R: ReadRef<'data>>(data: R, len: u64) -> Result<ParsedCore, Core
                     .notes(endian, data)
                     .map_err(|error| invalid(format!("note segment is malformed: {error}")))?
                     .ok_or_else(|| invalid("note segment is malformed"))?;
-                parse_notes(&mut iterator, &mut notes)?;
+                parse_notes(&mut iterator, machine, &mut notes)?;
             }
             _ => {}
         }
@@ -448,7 +148,7 @@ fn parse<'data, R: ReadRef<'data>>(data: R, len: u64) -> Result<ParsedCore, Core
     }
 
     Ok(ParsedCore {
-        target: crate::TargetDescription::X86_64,
+        target,
         address_bits: None,
         process,
         threads: notes.threads,
@@ -469,6 +169,7 @@ struct NoteState {
 
 fn parse_notes(
     iterator: &mut NoteIterator<'_, elf::FileHeader64<LittleEndian>>,
+    machine: u16,
     state: &mut NoteState,
 ) -> Result<(), CoreError> {
     while let Some(note) = iterator
@@ -476,7 +177,8 @@ fn parse_notes(
         .map_err(|error| invalid(format!("note is malformed: {error}")))?
     {
         if note.name() == b"LINUX" {
-            if note.n_type(LittleEndian) == elf::NT_X86_XSTATE
+            if machine == ELF_MACHINE
+                && note.n_type(LittleEndian) == elf::NT_X86_XSTATE
                 && let Some(xstate) = FloatingRegisters::from_xstate(note.desc())
             {
                 let thread = current_thread(state, "NT_X86_XSTATE")?;
@@ -486,6 +188,21 @@ fn parse_notes(
                         thread.tid
                     )));
                 }
+            } else if machine == elf::EM_AARCH64 && note.n_type(LittleEndian) == NT_ARM_TLS {
+                let tls_ptr = u64_at(note.desc(), 0).map_err(|_| {
+                    invalid(format!(
+                        "NT_ARM_TLS has {} bytes; expected 8",
+                        note.desc().len()
+                    ))
+                })?;
+                if note.desc().len() != 8 {
+                    return Err(invalid(format!(
+                        "NT_ARM_TLS has {} bytes; expected 8",
+                        note.desc().len()
+                    )));
+                }
+                let thread = current_thread(state, "NT_ARM_TLS")?;
+                thread.registers.set_thread_pointer(tls_ptr);
             }
             continue;
         }
@@ -497,7 +214,10 @@ fn parse_notes(
         let descriptor = note.desc();
         match note.n_type(LittleEndian) {
             elf::NT_PRSTATUS => {
-                let thread = parse_prstatus(descriptor)?;
+                let thread = match machine {
+                    elf::EM_AARCH64 => parse_prstatus_aarch64(descriptor)?,
+                    _ => parse_prstatus(descriptor)?,
+                };
                 if state.threads.iter().any(|known| known.tid == thread.tid) {
                     return Err(invalid(format!("thread {} is described twice", thread.tid)));
                 }
@@ -506,18 +226,28 @@ fn parse_notes(
             }
             elf::NT_PRFPREG => {
                 let thread = current_thread(state, "NT_FPREGSET")?;
-                let fxsave: [u8; FLOATING_REGISTERS_SIZE] =
-                    descriptor.try_into().map_err(|_| {
-                        invalid(format!(
-                            "NT_FPREGSET has {} bytes; expected {FLOATING_REGISTERS_SIZE}",
-                            descriptor.len()
-                        ))
-                    })?;
-                if thread.fxsave.replace(Arc::new(fxsave)).is_some() {
-                    return Err(invalid(format!(
-                        "thread {} has two NT_FPREGSET notes",
-                        thread.tid
-                    )));
+                if machine == elf::EM_AARCH64 {
+                    let neon = parse_prfpreg_aarch64(descriptor)?;
+                    if thread.xstate.replace(neon).is_some() {
+                        return Err(invalid(format!(
+                            "thread {} has two NT_FPREGSET notes",
+                            thread.tid
+                        )));
+                    }
+                } else {
+                    let fxsave: [u8; FLOATING_REGISTERS_SIZE] =
+                        descriptor.try_into().map_err(|_| {
+                            invalid(format!(
+                                "NT_FPREGSET has {} bytes; expected {FLOATING_REGISTERS_SIZE}",
+                                descriptor.len()
+                            ))
+                        })?;
+                    if thread.fxsave.replace(Arc::new(fxsave)).is_some() {
+                        return Err(invalid(format!(
+                            "thread {} has two NT_FPREGSET notes",
+                            thread.tid
+                        )));
+                    }
                 }
             }
             elf::NT_SIGINFO => {
@@ -607,6 +337,71 @@ fn parse_prstatus(bytes: &[u8]) -> Result<CoreThread, CoreError> {
         xstate: None,
         signal: None,
     })
+}
+
+fn parse_prstatus_aarch64(bytes: &[u8]) -> Result<CoreThread, CoreError> {
+    if bytes.len() != AARCH64_PRSTATUS_SIZE {
+        return Err(invalid(format!(
+            "NT_PRSTATUS has {} bytes; expected {AARCH64_PRSTATUS_SIZE}",
+            bytes.len()
+        )));
+    }
+
+    let tid = u32::try_from(i32_at(bytes, PRSTATUS_PID_OFFSET)?)
+        .ok()
+        .filter(|tid| *tid != 0)
+        .ok_or_else(|| invalid("NT_PRSTATUS names an invalid thread identifier"))?;
+    let mut x = [0_u64; 29];
+    for (index, slot) in x.iter_mut().enumerate() {
+        *slot = u64_at(bytes, PRSTATUS_REGISTERS_OFFSET + index * 8)?;
+    }
+    let fp = u64_at(bytes, PRSTATUS_REGISTERS_OFFSET + 29 * 8)?;
+    let lr = u64_at(bytes, PRSTATUS_REGISTERS_OFFSET + 30 * 8)?;
+    let sp = u64_at(bytes, PRSTATUS_REGISTERS_OFFSET + 31 * 8)?;
+    let pc = u64_at(bytes, PRSTATUS_REGISTERS_OFFSET + 32 * 8)?;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "Linux user_pt_regs pstate low 32 bits match NZCV/CPSR"
+    )]
+    let cpsr = u64_at(bytes, PRSTATUS_REGISTERS_OFFSET + 33 * 8)? as u32;
+
+    Ok(CoreThread {
+        tid: u64::from(tid),
+        name: None,
+        current_signal: u16_at(bytes, PRSTATUS_SIGNAL_OFFSET)?,
+        registers: Registers::Aarch64(aarch64::Registers {
+            x,
+            fp,
+            lr,
+            sp,
+            pc,
+            cpsr,
+            tpidrro: 0,
+        }),
+        fxsave: None,
+        xstate: None,
+        signal: None,
+    })
+}
+
+fn parse_prfpreg_aarch64(bytes: &[u8]) -> Result<FloatingRegisters, CoreError> {
+    if bytes.len() != AARCH64_PRFPREG_SIZE {
+        return Err(invalid(format!(
+            "NT_FPREGSET has {} bytes; expected {AARCH64_PRFPREG_SIZE}",
+            bytes.len()
+        )));
+    }
+    let mut v = [[0_u8; 16]; 32];
+    for (index, slot) in v.iter_mut().enumerate() {
+        *slot = bytes_at(bytes, index * 16)?;
+    }
+    let fpsr = u32::from_le_bytes(bytes_at(bytes, 512)?);
+    let fpcr = u32::from_le_bytes(bytes_at(bytes, 516)?);
+    Ok(FloatingRegisters::Aarch64(aarch64::FloatingRegisters {
+        v,
+        fpsr,
+        fpcr,
+    }))
 }
 
 fn parse_siginfo(bytes: &[u8]) -> Result<CoreSignal, CoreError> {
@@ -721,64 +516,6 @@ fn parse_files(bytes: &[u8]) -> Result<Vec<CoreFileMapping>, CoreError> {
     }
 
     Ok(files)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ImageMappings {
-    pub(crate) path: PathBuf,
-    pub(crate) mappings: Vec<CoreFileMapping>,
-}
-
-impl ImageMappings {
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "every instance is built from its mapping at file offset zero and only grows"
-    )]
-    fn first(&self) -> &CoreFileMapping {
-        debug_assert!(
-            !self.mappings.is_empty(),
-            "an image instance has no mappings"
-        );
-        &self.mappings[0]
-    }
-
-    pub(crate) fn start(&self) -> u64 {
-        self.first().start
-    }
-
-    pub(crate) fn contains(&self, address: u64) -> bool {
-        self.mappings
-            .iter()
-            .any(|mapping| (mapping.start..mapping.end).contains(&address))
-    }
-}
-
-pub(crate) fn image_mappings(files: &[CoreFileMapping]) -> Vec<ImageMappings> {
-    let mut sorted = files.to_vec();
-    sorted.sort_by_key(|mapping| mapping.start);
-    let mut images: Vec<ImageMappings> = Vec::new();
-    let mut latest = BTreeMap::<PathBuf, usize>::new();
-
-    for mapping in sorted {
-        let path = strip_deleted(&mapping.path);
-        if mapping.file_offset == 0 {
-            latest.insert(path.clone(), images.len());
-            images.push(ImageMappings {
-                path,
-                mappings: vec![mapping],
-            });
-        } else if let Some(image) = latest.get(&path).and_then(|&index| images.get_mut(index)) {
-            image.mappings.push(mapping);
-        }
-    }
-
-    images
-}
-
-fn strip_deleted(path: &Path) -> PathBuf {
-    let bytes = path.as_os_str().as_bytes();
-    let trimmed = bytes.strip_suffix(b" (deleted)").unwrap_or(bytes);
-    PathBuf::from(OsStr::from_bytes(trimmed))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1265,137 +1002,6 @@ fn compare_read_only_content(
     }
 
     Ok(Ok(compared))
-}
-
-#[derive(Clone)]
-pub(crate) struct FileBacking {
-    start: u64,
-    end: u64,
-    file_offset: u64,
-    data: Arc<[u8]>,
-}
-
-impl FileBacking {
-    pub(crate) fn for_image(
-        image: &ImageMappings,
-        data: &Arc<[u8]>,
-        read_only: &[Range<u64>],
-    ) -> Vec<Self> {
-        image
-            .mappings
-            .iter()
-            .flat_map(|mapping| {
-                read_only.iter().filter_map(move |range| {
-                    let start = mapping.start.max(range.start);
-                    let end = mapping.end.min(range.end);
-                    (start < end).then(|| Self {
-                        start,
-                        end,
-                        file_offset: mapping.file_offset.saturating_add(start - mapping.start),
-                        data: Arc::clone(data),
-                    })
-                })
-            })
-            .collect()
-    }
-}
-
-/// Virtual address space of a core dump, reading saved core segments first and
-/// falling back to verified read-only `FileBacking` ranges for omitted pages.
-pub(crate) struct CoreMemory {
-    core: Arc<CoreDump>,
-    backings: Vec<FileBacking>,
-}
-
-impl CoreMemory {
-    pub(crate) fn new(core: Arc<CoreDump>, mut backings: Vec<FileBacking>) -> Self {
-        backings.sort_by_key(|backing| backing.start);
-        Self { core, backings }
-    }
-
-    pub(crate) const fn core(&self) -> &Arc<CoreDump> {
-        &self.core
-    }
-
-    /// The file mappings that verified files back, including copies of their
-    /// code outside their images.
-    pub(crate) fn backed_files(&self) -> Vec<Range<u64>> {
-        self.backings
-            .iter()
-            .map(|backing| backing.start..backing.end)
-            .collect()
-    }
-
-    pub(crate) fn read(&self, address: u64, buffer: &mut [u8]) -> Result<(), CoreMemoryError> {
-        let mut done = 0;
-
-        while done < buffer.len() {
-            let current = address
-                .checked_add(done as u64)
-                .ok_or(CoreMemoryError::Unavailable)?;
-            #[expect(
-                clippy::indexing_slicing,
-                reason = "the loop runs while done < buffer.len()"
-            )]
-            let rest = &mut buffer[done..];
-            let count = if let Some((offset, run)) = self.core.saved_run(current) {
-                let count = usize::try_from(run).unwrap_or(usize::MAX).min(rest.len());
-                #[expect(clippy::indexing_slicing, reason = "count <= rest.len()")]
-                let chunk = &mut rest[..count];
-                self.core
-                    .source
-                    .read_exact_at(chunk, offset)
-                    .map_err(CoreMemoryError::Io)?;
-                count
-            } else if self.core.truncated(current) {
-                return Err(CoreMemoryError::Unavailable);
-            } else {
-                let limit = self.core.next_segment_start(current) - current;
-                self.read_backing(current, rest, limit)?
-            };
-
-            done += count;
-        }
-
-        Ok(())
-    }
-
-    fn read_backing(
-        &self,
-        address: u64,
-        buffer: &mut [u8],
-        limit: u64,
-    ) -> Result<usize, CoreMemoryError> {
-        let index = self
-            .backings
-            .partition_point(|backing| backing.start <= address)
-            .checked_sub(1)
-            .ok_or(CoreMemoryError::Unavailable)?;
-        let backing = self
-            .backings
-            .get(index)
-            .ok_or(CoreMemoryError::Unavailable)?;
-        if address >= backing.end {
-            return Err(CoreMemoryError::Unavailable);
-        }
-
-        let run = (backing.end - address).min(limit);
-        let count = usize::try_from(run).unwrap_or(usize::MAX).min(buffer.len());
-        let offset = backing
-            .file_offset
-            .checked_add(address - backing.start)
-            .and_then(|offset| usize::try_from(offset).ok())
-            .ok_or(CoreMemoryError::Unavailable)?;
-
-        let source = offset
-            .checked_add(count)
-            .and_then(|end| backing.data.get(offset..end))
-            .ok_or(CoreMemoryError::Unavailable)?;
-        #[expect(clippy::indexing_slicing, reason = "count <= buffer.len()")]
-        let target = &mut buffer[..count];
-        target.copy_from_slice(source);
-        Ok(count)
-    }
 }
 
 pub(crate) fn fuzz(data: &[u8]) {

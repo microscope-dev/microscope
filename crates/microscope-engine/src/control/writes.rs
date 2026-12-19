@@ -9,7 +9,7 @@ use crate::{CodeInstanceId, Error, ModuleId, ProcessId, Result, VirtualAddress};
 use super::memory::{read_logical_memory, write_logical_memory_with};
 use super::trap::TrapEvent;
 use super::{
-    Controller, LinuxError, backend_error, debug_thread_id, process_id, validate_process,
+    Controller, TargetError, backend_error, debug_thread_id, process_id, validate_process,
     validate_public_stop, validate_resumable, validate_stopped_thread,
 };
 use crate::target::traits::LiveTraceOps;
@@ -159,7 +159,7 @@ pub(super) fn write_register<P: LiveTraceOps>(
     let mut registers = ctrl.ptrace.registers(pid)?;
     let slot = registers
         .slot(register)
-        .ok_or_else(|| backend_error(LinuxError::UnsupportedRegisterWrite))?;
+        .ok_or_else(|| backend_error(TargetError::UnsupportedRegisterWrite))?;
     let mut value = slot.to_le_bytes();
     for (to, from) in value.iter_mut().zip(bytes) {
         *to = *from;

@@ -10,7 +10,9 @@ use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::event::{EvFlags, EventFilter, FilterFlag, KEvent, Kqueue};
 use nix::sys::resource::{UsageWho, getrusage};
 use nix::sys::signal::{Signal as NixSignal, kill};
+use nix::sys::time::TimeValLike as _;
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
+use nix::time::{ClockId, clock_gettime};
 use nix::unistd::Pid;
 
 pub use crate::backend::unix::{
@@ -18,6 +20,22 @@ pub use crate::backend::unix::{
     poll_socket as poll_single, poll_two, set_cloexec, set_nonblocking, socket_error,
     sparse_file_holes,
 };
+
+#[must_use]
+pub fn monotonic_ns() -> u64 {
+    clock_gettime(ClockId::CLOCK_MONOTONIC)
+        .ok()
+        .and_then(|ts| u64::try_from(ts.num_nanoseconds()).ok())
+        .unwrap_or(0)
+}
+
+#[must_use]
+pub fn thread_cpu() -> Duration {
+    clock_gettime(ClockId::CLOCK_THREAD_CPUTIME_ID)
+        .ok()
+        .and_then(|ts| u64::try_from(ts.num_nanoseconds()).ok())
+        .map_or(Duration::ZERO, Duration::from_nanos)
+}
 
 #[must_use]
 pub fn process_cpu() -> Duration {
@@ -136,4 +154,75 @@ pub fn drain_pipe(fd: BorrowedFd<'_>) {
 
 pub fn signal_pipe(fd: BorrowedFd<'_>) {
     let _ = nix::unistd::write(fd, &[1_u8]);
+}
+
+const SZOMB: u32 = 5;
+const P_TRACED: u32 = 0x0000_0800;
+
+#[must_use]
+pub fn process_start_time(pid: i32) -> Option<u64> {
+    let info = super::sys::proc_bsdinfo(u32::try_from(pid).ok()?)?;
+    Some(
+        info.pbi_start_tvsec
+            .saturating_mul(1_000_000)
+            .saturating_add(info.pbi_start_tvusec),
+    )
+}
+
+#[must_use]
+pub fn process_exited(pid: u32) -> bool {
+    super::sys::proc_bsdinfo(pid).is_none_or(|info| info.pbi_status == SZOMB)
+}
+
+#[must_use]
+pub fn is_process_ptraced(pid: u32) -> bool {
+    super::sys::proc_bsdinfo(pid).is_some_and(|info| (info.pbi_flags & P_TRACED) != 0)
+}
+
+#[must_use]
+pub fn proc_bsd_summary(pid: u32) -> Option<super::types::ProcessSummary> {
+    let info = super::sys::proc_bsdinfo(pid)?;
+    let n = super::types::c_bytes_to_string(&info.pbi_name);
+    let name = if n.is_empty() {
+        super::types::c_bytes_to_string(&info.pbi_comm)
+    } else {
+        n
+    };
+    Some(super::types::ProcessSummary {
+        pid,
+        ppid: info.pbi_ppid,
+        uid: info.pbi_ruid,
+        name,
+        path: super::sys::process_path(pid),
+        start_time_us: info
+            .pbi_start_tvsec
+            .saturating_mul(1_000_000)
+            .saturating_add(info.pbi_start_tvusec),
+    })
+}
+
+#[must_use]
+pub fn list_listening_tcp_ports(pid: u32) -> Vec<u16> {
+    let mut ports = Vec::new();
+    super::sys::for_each_socket_fd(pid, |buf| {
+        if let Some(port) = super::types::parse_listening_tcp_port(buf) {
+            ports.push(port);
+        }
+    });
+    ports.sort_unstable();
+    ports.dedup();
+    ports
+}
+
+#[must_use]
+pub fn list_listening_loopback_sockets(pid: u32) -> Vec<std::net::SocketAddr> {
+    let mut addrs = Vec::new();
+    super::sys::for_each_socket_fd(pid, |buf| {
+        if let Some(addr) = super::types::parse_listening_loopback_socket(buf) {
+            addrs.push(addr);
+        }
+    });
+    addrs.sort_unstable();
+    addrs.dedup();
+    addrs
 }

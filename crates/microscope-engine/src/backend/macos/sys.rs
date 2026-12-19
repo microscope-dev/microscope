@@ -4,21 +4,24 @@
 //! `kqueue` syscalls live here behind safe Rust wrappers and RAII port guards,
 //! keeping the rest of `backend::macos` `#![deny(unsafe_code)]`.
 
-#![allow(unsafe_code, dead_code)]
+#![allow(unsafe_code)]
 
+#[cfg(test)]
 use std::collections::BTreeMap;
 use std::ffi::{c_char, c_int, c_uint, c_void};
 use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
 #[allow(unused_imports)]
 pub use super::posix::{
-    access_executable, connect_nonblocking_socket, effective_uid, hostname, kill_process,
-    kqueue_create, kqueue_poll_exit, kqueue_watch_exit, mkfifo_0600, page_size, poll_single,
-    poll_two, process_cpu, set_nonblocking, socket_error, sparse_file_holes, waitpid_status,
+    access_executable, connect_nonblocking_socket, effective_uid, hostname, is_process_ptraced,
+    kill_process, kqueue_create, kqueue_poll_exit, kqueue_watch_exit,
+    list_listening_loopback_sockets, list_listening_tcp_ports, mkfifo_0600, monotonic_ns,
+    page_size, poll_single, poll_two, proc_bsd_summary, process_cpu, process_exited,
+    process_start_time, set_nonblocking, socket_error, sparse_file_holes, thread_cpu,
+    waitpid_status,
 };
 #[allow(unused_imports)]
 pub use super::types::{
@@ -26,12 +29,11 @@ pub use super::types::{
     ARM_NEON_STATE64_COUNT, ARM_NEON_STATE64_FLAVOR, ArmDebugState64, EXC_MASK_ARITHMETIC,
     EXC_MASK_BAD_ACCESS, EXC_MASK_BAD_INSTRUCTION, EXC_MASK_BREAKPOINT, EXC_MASK_CRASH,
     EXC_MASK_SOFTWARE, KERN_INVALID_TASK, KERN_SUCCESS, KernError, MACH_RCV_TIMED_OUT,
-    ProcessSummary, ProcessTaskStats, RusageCounters, TaskEventsInfo, ThreadBasicInfo,
-    VM_PROT_COPY, VM_PROT_EXECUTE, VM_PROT_READ, VM_PROT_WRITE, VmRegionInfo,
+    ProcessSummary, ProcessTaskStats, RusageCounters, ThreadBasicInfo, VM_PROT_COPY,
+    VM_PROT_EXECUTE, VM_PROT_READ, VM_PROT_WRITE, VmRegionInfo,
 };
 use super::types::{
-    AlignedBytes, ProcBsdInfo, ProcFdInfo, SigAction, c_bytes_to_string,
-    parse_listening_loopback_socket, parse_listening_tcp_port, parse_proc_taskinfo,
+    AlignedBytes, ProcBsdInfo, ProcFdInfo, SigAction, c_bytes_to_string, parse_proc_taskinfo,
     parse_procargs2,
 };
 use super::wire::{
@@ -44,8 +46,6 @@ pub const O_DIRECTORY: c_int = 0x10_0000;
 pub const O_CLOEXEC: c_int = 0x100_0000;
 pub const ESRCH: c_int = 3;
 
-const CLOCK_MONOTONIC: c_int = 6;
-const CLOCK_THREAD_CPUTIME_ID: c_int = 16;
 const CTL_KERN: c_int = 1;
 const KERN_PROCARGS2: c_int = 49;
 const PROC_ALL_PIDS: c_uint = 1;
@@ -63,8 +63,6 @@ const THREAD_IDENTIFIER_INFO: u32 = 4;
 const THREAD_IDENTIFIER_INFO_COUNT: u32 = 6;
 const THREAD_EXTENDED_INFO: u32 = 5;
 const THREAD_EXTENDED_INFO_COUNT: u32 = 28;
-const TASK_EVENTS_INFO: u32 = 2;
-const TASK_EVENTS_INFO_COUNT: u32 = 8;
 const TASK_DYLD_INFO: u32 = 17;
 const TASK_DYLD_INFO_COUNT: u32 = 5;
 const MATTR_CACHE: i32 = 1;
@@ -81,14 +79,11 @@ const MACH_RCV_TIMEOUT: u32 = 0x0000_0100;
 const SIGSEGV: c_int = 11;
 const SA_ONSTACK: c_int = 0x0001;
 const SA_SIGINFO: c_int = 0x0040;
-const SZOMB: u32 = 5;
-const P_TRACED: u32 = 0x0000_0800;
 const P_LNOATTACH: u32 = 0x0000_1000;
 const RUSAGE_INFO_V4: c_int = 4;
 
 unsafe extern "C" {
     fn proc_pid_rusage(pid: c_int, flavor: c_int, buffer: *mut c_void) -> c_int;
-    fn clock_gettime_nsec_np(clock_id: c_int) -> u64;
     fn pthread_self() -> usize;
     fn pthread_threadid_np(thread: *mut c_void, thread_id: *mut u64) -> c_int;
     fn sysctlbyname(
@@ -161,6 +156,7 @@ unsafe extern "C" {
     ) -> i32;
     fn thread_info(target_act: u32, flavor: u32, info_out: *mut i32, info_cnt: *mut u32) -> i32;
     fn mach_ports_register(target_task: u32, init_port_set: *const u32, cnt: u32) -> i32;
+    #[cfg(test)]
     fn mach_port_names(
         task: u32,
         names: *mut *mut u32,
@@ -168,24 +164,13 @@ unsafe extern "C" {
         types: *mut *mut u32,
         types_cnt: *mut u32,
     ) -> i32;
+    #[cfg(test)]
     fn mach_port_get_refs(task: u32, name: u32, right: u32, refs: *mut u32) -> i32;
 }
 
 // ===========================================================================
 // Darwin clocks, sysctl, and libproc queries
 // ===========================================================================
-
-#[must_use]
-pub fn monotonic_ns() -> u64 {
-    // SAFETY: `clock_gettime_nsec_np` is a thread-safe libSystem clock query.
-    unsafe { clock_gettime_nsec_np(CLOCK_MONOTONIC) }
-}
-
-#[must_use]
-pub fn thread_cpu() -> Duration {
-    // SAFETY: `clock_gettime_nsec_np` is thread-safe.
-    Duration::from_nanos(unsafe { clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) })
-}
 
 #[must_use]
 pub fn current_thread_id() -> u32 {
@@ -251,7 +236,7 @@ pub fn process_path(pid: u32) -> Option<PathBuf> {
     Some(PathBuf::from(std::ffi::OsStr::from_bytes(buf.get(..len)?)))
 }
 
-fn proc_bsdinfo(pid: u32) -> Option<ProcBsdInfo> {
+pub(super) fn proc_bsdinfo(pid: u32) -> Option<ProcBsdInfo> {
     let raw = c_int::try_from(pid).ok()?;
     let mut info = ProcBsdInfo::default();
     let size = c_int::try_from(size_of::<ProcBsdInfo>()).ok()?;
@@ -266,26 +251,6 @@ fn proc_bsdinfo(pid: u32) -> Option<ProcBsdInfo> {
         )
     };
     (usize::try_from(n).ok()? >= size_of::<ProcBsdInfo>()).then_some(info)
-}
-
-#[must_use]
-pub fn process_start_time(pid: i32) -> Option<u64> {
-    let info = proc_bsdinfo(u32::try_from(pid).ok()?)?;
-    Some(
-        info.pbi_start_tvsec
-            .saturating_mul(1_000_000)
-            .saturating_add(info.pbi_start_tvusec),
-    )
-}
-
-#[must_use]
-pub fn process_exited(pid: u32) -> bool {
-    proc_bsdinfo(pid).is_none_or(|info| info.pbi_status == SZOMB)
-}
-
-#[must_use]
-pub fn is_process_ptraced(pid: u32) -> bool {
-    proc_bsdinfo(pid).is_some_and(|info| (info.pbi_flags & P_TRACED) != 0)
 }
 
 #[must_use]
@@ -313,28 +278,6 @@ pub fn list_all_pids() -> Vec<u32> {
     pids.sort_unstable();
     pids.dedup();
     pids
-}
-
-#[must_use]
-pub fn proc_bsd_summary(pid: u32) -> Option<ProcessSummary> {
-    let info = proc_bsdinfo(pid)?;
-    let n = c_bytes_to_string(&info.pbi_name);
-    let name = if n.is_empty() {
-        c_bytes_to_string(&info.pbi_comm)
-    } else {
-        n
-    };
-    Some(ProcessSummary {
-        pid,
-        ppid: info.pbi_ppid,
-        uid: info.pbi_ruid,
-        name,
-        path: process_path(pid),
-        start_time_us: info
-            .pbi_start_tvsec
-            .saturating_mul(1_000_000)
-            .saturating_add(info.pbi_start_tvusec),
-    })
 }
 
 #[must_use]
@@ -389,7 +332,7 @@ pub fn process_task_stats(pid: u32) -> Option<ProcessTaskStats> {
         .flatten()
 }
 
-fn for_each_socket_fd(pid: u32, mut visit: impl FnMut(&[u8; 792])) {
+pub(super) fn for_each_socket_fd(pid: u32, mut visit: impl FnMut(&[u8; 792])) {
     let Ok(raw) = c_int::try_from(pid) else {
         return;
     };
@@ -435,32 +378,6 @@ fn for_each_socket_fd(pid: u32, mut visit: impl FnMut(&[u8; 792])) {
             visit(&sock_buf);
         }
     }
-}
-
-#[must_use]
-pub fn list_listening_tcp_ports(pid: u32) -> Vec<u16> {
-    let mut ports = Vec::new();
-    for_each_socket_fd(pid, |buf| {
-        if let Some(port) = parse_listening_tcp_port(buf) {
-            ports.push(port);
-        }
-    });
-    ports.sort_unstable();
-    ports.dedup();
-    ports
-}
-
-#[must_use]
-pub fn list_listening_loopback_sockets(pid: u32) -> Vec<std::net::SocketAddr> {
-    let mut addrs = Vec::new();
-    for_each_socket_fd(pid, |buf| {
-        if let Some(addr) = parse_listening_loopback_socket(buf) {
-            addrs.push(addr);
-        }
-    });
-    addrs.sort_unstable();
-    addrs.dedup();
-    addrs
 }
 
 pub fn process_args_and_env(pid: u32) -> io::Result<(Vec<u8>, Vec<u8>)> {
@@ -738,6 +655,7 @@ pub struct SavedExceptionPorts {
     pub flavors: Vec<i32>,
 }
 
+#[cfg(test)]
 #[must_use]
 pub fn snapshot_mach_ports() -> BTreeMap<u32, u32> {
     let (mut names_ptr, mut names_cnt) = (std::ptr::null_mut::<u32>(), 0_u32);
@@ -910,32 +828,6 @@ pub fn task_dyld_info(task: &SendRight) -> Result<(u64, u64, u32), KernError> {
         u64::from(buf[2]) | (u64::from(buf[3]) << 32),
         buf[4],
     ))
-}
-
-pub fn task_events_info(task: &SendRight) -> Result<TaskEventsInfo, KernError> {
-    let (mut buf, mut count) = ([0_i32; 8], TASK_EVENTS_INFO_COUNT);
-    // SAFETY: `buf` matches `struct task_events_info` (32 bytes).
-    let kr = unsafe {
-        mach2::task::task_info(
-            task.as_raw(),
-            TASK_EVENTS_INFO,
-            buf.as_mut_ptr(),
-            &raw mut count,
-        )
-    };
-    if kr != KERN_SUCCESS {
-        return Err(KernError(kr));
-    }
-    Ok(TaskEventsInfo {
-        faults: buf[0],
-        pageins: buf[1],
-        cow_faults: buf[2],
-        messages_sent: buf[3],
-        messages_received: buf[4],
-        syscalls_mach: buf[5],
-        syscalls_unix: buf[6],
-        csw: buf[7],
-    })
 }
 
 pub fn get_exception_ports(task: &SendRight, mask: u32) -> Result<SavedExceptionPorts, KernError> {
@@ -1181,24 +1073,6 @@ pub fn thread_get_neon_state64(
     };
     if kr == KERN_SUCCESS {
         Ok(raw.0)
-    } else {
-        Err(KernError(kr))
-    }
-}
-
-pub fn thread_get_debug_state64(thread: &SendRight) -> Result<ArmDebugState64, KernError> {
-    let (mut state, mut count) = (ArmDebugState64::default(), ARM_DEBUG_STATE64_COUNT);
-    // SAFETY: `ArmDebugState64` matches `arm_debug_state64_t` (520 bytes).
-    let kr = unsafe {
-        mach2::thread_act::thread_get_state(
-            thread.as_raw(),
-            ARM_DEBUG_STATE64_FLAVOR,
-            (&raw mut state).cast::<u32>(),
-            &raw mut count,
-        )
-    };
-    if kr == KERN_SUCCESS {
-        Ok(state)
     } else {
         Err(KernError(kr))
     }

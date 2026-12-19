@@ -10,7 +10,7 @@ use object::macho;
 use object::read::macho::{MachHeader as _, Segment as _};
 use object::{LittleEndian, ReadRef};
 
-use crate::control::{LinuxError, backend_error};
+use crate::control::{TargetError, backend_error};
 use crate::debug_info::dyld_cache::SharedCache;
 use crate::debug_info::macho::{SliceRef, extract_macho_slice_range};
 use crate::protocol::{CoreDumpOptions, CoreModuleState, ModuleIdentity};
@@ -613,7 +613,7 @@ struct MachoLibraryResolver<'a> {
 impl MachoLibraryResolver<'_> {
     fn next_module_number(&self) -> EngineResult<u32> {
         u32::try_from(self.libraries.len() + self.memory_modules.len() + 1)
-            .map_err(|_| backend_error(LinuxError::ModuleIdExhausted))
+            .map_err(|_| backend_error(TargetError::ModuleIdExhausted))
     }
 
     fn resolve_one(&mut self, image: &MachoCoreImage) -> EngineResult<()> {

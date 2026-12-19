@@ -6,7 +6,7 @@
 //! Windows/BSD backends) so 100% of frame naming, GIL attribution, and stack
 //! splicing is shared across all operating systems.
 
-#![allow(dead_code)]
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use zerocopy::IntoBytes as _;
 

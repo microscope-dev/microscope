@@ -20,7 +20,7 @@ use super::frames::{
     source_step_destination,
 };
 
-use super::{ActiveKind, Controller, LinuxError, StepStart, backend_error};
+use super::{ActiveKind, Controller, StepStart, TargetError, backend_error};
 use crate::target::traits::LiveTraceOps;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,7 +172,7 @@ fn enclosing_activation<P: LiveTraceOps>(
         {
             let cfa = provider
                 .frame_cfa(&context)
-                .map_err(|reason| backend_error(LinuxError::CallerUnavailable(reason)))?;
+                .map_err(|reason| backend_error(TargetError::CallerUnavailable(reason)))?;
             let resume =
                 super::stepping::executable_return_address(ctrl, pid, context.instruction)?;
 

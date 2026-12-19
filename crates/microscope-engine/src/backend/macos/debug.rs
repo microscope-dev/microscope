@@ -13,7 +13,7 @@ use crate::arch::debug_registers;
 use crate::arch::{FloatingRegisters, Registers, SavedTrap};
 use crate::backend::{ControllerMessage, FileIdentity};
 use crate::control::trap::{Lift, Trap};
-use crate::control::{BreakpointOwner, BreakpointSite, LinuxError, backend_error};
+use crate::control::{BreakpointOwner, BreakpointSite, TargetError, backend_error};
 use crate::debug_info::{DebugFileSearch, DebugInfo};
 use crate::inspect::allocate_stop_id;
 use crate::inspect::memory::MemoryAccessError;
@@ -325,7 +325,7 @@ impl TargetRead for MacosDebugBackend {
         self.with_state(|st| {
             st.task
                 .read_u64(address)
-                .map_err(|_| backend_error(LinuxError::System(TargetErrno::EIO)))
+                .map_err(|_| backend_error(TargetError::System(TargetErrno::EIO)))
         })
     }
 
@@ -340,9 +340,9 @@ impl TargetRead for MacosDebugBackend {
                 .lock()
                 .map_err(|_| MemoryAccessError::Fatal(Error::internal("state lock poisoned")))?;
             let Some(st) = guard.as_ref() else {
-                return Err(MemoryAccessError::Fatal(backend_error(LinuxError::System(
-                    TargetErrno::ESRCH,
-                ))));
+                return Err(MemoryAccessError::Fatal(backend_error(
+                    TargetError::System(TargetErrno::ESRCH),
+                )));
             };
             let t = Arc::clone(&st.task);
             drop(guard);
@@ -572,7 +572,7 @@ impl ControlOps for MacosDebugBackend {
         self.with_state(|st| {
             st.task
                 .write_memory(address, &value.to_le_bytes())
-                .map_err(|_| backend_error(LinuxError::System(TargetErrno::EIO)))
+                .map_err(|_| backend_error(TargetError::System(TargetErrno::EIO)))
         })
     }
 
@@ -674,7 +674,7 @@ impl ControlOps for MacosDebugBackend {
             st.event_messages
                 .get_mut(&thread)
                 .and_then(VecDeque::pop_front)
-                .ok_or_else(|| backend_error(LinuxError::System(TargetErrno::EIO)))
+                .ok_or_else(|| backend_error(TargetError::System(TargetErrno::EIO)))
         })
     }
 
@@ -697,7 +697,7 @@ impl ControlOps for MacosDebugBackend {
     fn request_stop(&self, _process: ProcessId, thread: ThreadId) -> Result<()> {
         self.with_state_mut(|st| {
             if !st.threads.contains_key(&thread) {
-                return Err(backend_error(LinuxError::System(TargetErrno::ESRCH)));
+                return Err(backend_error(TargetError::System(TargetErrno::ESRCH)));
             }
             if st.suspend.is_none() {
                 st.suspend = st.task.suspend().ok();
@@ -791,7 +791,7 @@ impl ControlOps for MacosDebugBackend {
             let orig = st
                 .task
                 .read_u32(address.get())
-                .map_err(|_| backend_error(LinuxError::System(TargetErrno::EIO)))?;
+                .map_err(|_| backend_error(TargetError::System(TargetErrno::EIO)))?;
             st.task
                 .patch_instructions(&[(address.get(), &BREAKPOINT_OPCODE_BYTES)])?;
             sites.insert(

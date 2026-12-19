@@ -12,7 +12,7 @@ pub(crate) use crate::inspect::memory::read_logical_memory_with;
 pub use crate::inspect::memory::{MemoryAccessError, read_logical_block, read_logical_memory};
 
 use super::trap::{Lift, Trap};
-use super::{BREAKPOINT_OPCODE, BreakpointOwner, BreakpointSite, LinuxError, backend_error};
+use super::{BREAKPOINT_OPCODE, BreakpointOwner, BreakpointSite, TargetError, backend_error};
 
 /// For any byte covered by an installed trap, the new value is recorded in `original_byte`
 /// only after `write_word` succeeds, so a failed write never desyncs breakpoint state.
@@ -184,9 +184,9 @@ pub fn remove_site_owner(
 ) -> Result<Option<BreakpointSite>> {
     let site = sites
         .get_mut(&address)
-        .ok_or_else(|| backend_error(LinuxError::BreakpointSiteMissing(address)))?;
+        .ok_or_else(|| backend_error(TargetError::BreakpointSiteMissing(address)))?;
     if !site.owners.contains(&owner) {
-        return Err(backend_error(LinuxError::BreakpointOwnerMissing(address)));
+        return Err(backend_error(TargetError::BreakpointOwnerMissing(address)));
     }
 
     if site.owners.len() > 1 {

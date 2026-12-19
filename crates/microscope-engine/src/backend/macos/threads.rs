@@ -1,20 +1,18 @@
 //! Thread enumeration and arm64 register/debug-state helpers over [`MacosTask`].
 
-#![allow(dead_code)]
-
 use crate::arch::aarch64;
 use crate::arch::{FloatingRegisters, Registers};
-use crate::control::{LinuxError, backend_error};
+use crate::control::{TargetError, backend_error};
 use crate::target::errno::TargetErrno;
 use crate::{Error, Result};
 
-use super::sys::{self, ArmDebugState64, KernError, SendRight, ThreadBasicInfo};
+use super::sys::{self, ArmDebugState64, KernError, SendRight};
 
 fn map_thread_error(op: &str, err: KernError) -> Error {
     // KERN_TERMINATED (37) / KERN_INVALID_ARGUMENT (4) / MACH_SEND_INVALID_DEST
     // indicate the Mach thread exited concurrently — map to ESRCH like Linux ptrace.
     if matches!(err.0, 4 | 37 | 0x1000_0003) {
-        backend_error(LinuxError::System(TargetErrno::ESRCH))
+        backend_error(TargetError::System(TargetErrno::ESRCH))
     } else {
         Error::internal(format!("{op} failed: {err}"))
     }
@@ -98,18 +96,9 @@ pub fn read_floating_registers(port: &SendRight) -> Result<FloatingRegisters> {
     }))
 }
 
-pub fn read_debug_state(port: &SendRight) -> Result<ArmDebugState64> {
-    sys::thread_get_debug_state64(port)
-        .map_err(|e| map_thread_error("thread_get_state(ARM_DEBUG_STATE64)", e))
-}
-
 pub fn write_debug_state(port: &SendRight, state: &ArmDebugState64) -> Result<()> {
     sys::thread_set_debug_state64(port, state)
         .map_err(|e| map_thread_error("thread_set_state(ARM_DEBUG_STATE64)", e))
-}
-
-pub fn read_basic_info(port: &SendRight) -> Result<ThreadBasicInfo> {
-    sys::thread_basic_info(port).map_err(|e| map_thread_error("thread_info(THREAD_BASIC_INFO)", e))
 }
 
 #[cfg(test)]

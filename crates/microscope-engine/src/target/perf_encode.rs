@@ -2,7 +2,7 @@
 //! records for non-Linux sampling backends (macOS Mach suspend-and-copy,
 //! future Windows ETW / BSD backends).
 
-#![allow(dead_code)]
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use super::perf_decode::{AARCH64_DWARF_REGISTERS, ABI_AARCH64};
 

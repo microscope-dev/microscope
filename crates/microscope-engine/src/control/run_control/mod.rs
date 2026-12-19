@@ -17,10 +17,10 @@ use super::breakpoints::{
 use super::new_task::NewTask;
 use super::trap::{AtTrap, Lift, Trap, TrapEvent};
 use super::{
-    ActiveExecution, ActiveKind, BreakpointOwner, Controller, ExpectedStop, LinuxError,
-    NativeThreadState, PendingSignal, Resume, StepOwner, StopBarrier, backend_error,
-    debug_thread_id, process_id, scoped_threads, validate_process, validate_public_stop,
-    validate_resumable, validate_stopped_thread,
+    ActiveExecution, ActiveKind, BreakpointOwner, Controller, ExpectedStop, NativeThreadState,
+    PendingSignal, Resume, StepOwner, StopBarrier, TargetError, backend_error, debug_thread_id,
+    process_id, scoped_threads, validate_process, validate_public_stop, validate_resumable,
+    validate_stopped_thread,
 };
 use crate::target::traits::{LiveTraceOps, is_vanished_tracee};
 
@@ -361,7 +361,7 @@ pub(crate) fn begin_execution<P: LiveTraceOps>(
         let cause = error.to_string();
         if let Err(recovery) = recover_partial_resume(ctrl) {
             let _ = super::lifecycle::kill_inferior(ctrl);
-            return Err(backend_error(LinuxError::ResumeRecovery {
+            return Err(backend_error(TargetError::ResumeRecovery {
                 cause,
                 recovery: recovery.to_string(),
             }));
@@ -411,7 +411,7 @@ fn install_plan<P: LiveTraceOps>(
         if let Err(recovery) = remove_breakpoint_owner_from(&ctrl.ptrace, inferior, address, owner)
         {
             let _ = ctrl.ptrace.kill(inferior.tgid, Signal::SIGKILL);
-            return Err(backend_error(LinuxError::ResumeRecovery {
+            return Err(backend_error(TargetError::ResumeRecovery {
                 cause: error.to_string(),
                 recovery: recovery.to_string(),
             }));
@@ -633,7 +633,7 @@ pub(super) fn start_next_repair<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Re
     };
 
     if inferior.thread(pid)?.pending_signal.is_some() {
-        return Err(backend_error(LinuxError::UnexpectedWait(format!(
+        return Err(backend_error(TargetError::UnexpectedWait(format!(
             "repair thread {pid} has a pending signal"
         ))));
     }

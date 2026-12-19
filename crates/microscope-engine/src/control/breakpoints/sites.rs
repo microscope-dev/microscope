@@ -13,7 +13,7 @@ use crate::{
 
 use super::super::memory::{MemoryAccessError, holding_word, remove_site_owner};
 use super::super::trap::{Lift, Trap, TrapEvent};
-use super::super::{BreakpointOwner, Controller, Inferior, LinuxError, backend_error};
+use super::super::{BreakpointOwner, Controller, Inferior, TargetError, backend_error};
 use crate::target::traits::{ControlOps, LiveTraceOps, TargetRead, is_vanished_tracee};
 
 pub fn remove_breakpoint_owner<P: LiveTraceOps>(
@@ -93,7 +93,7 @@ pub fn install_additional_plan_breakpoints<P: LiveTraceOps>(
                     remove_breakpoint_owner_from(&ctrl.ptrace, inferior, address, owner)
                 {
                     let _ = ctrl.ptrace.kill(inferior.tgid, Signal::SIGKILL);
-                    return Err(backend_error(LinuxError::ResumeRecovery {
+                    return Err(backend_error(TargetError::ResumeRecovery {
                         cause: error.to_string(),
                         recovery: recovery.to_string(),
                     }));
@@ -634,7 +634,7 @@ pub fn install_logical_breakpoint(
                     if is_vanished_tracee(&recovery) {
                         return Err(recovery);
                     }
-                    return Err(backend_error(LinuxError::BreakpointInstallRecovery {
+                    return Err(backend_error(TargetError::BreakpointInstallRecovery {
                         cause: cause.to_string(),
                         recovery: recovery.to_string(),
                     }));
@@ -646,8 +646,8 @@ pub fn install_logical_breakpoint(
                     &cause,
                     Error::Backend(err)
                         if matches!(
-                            err.downcast_ref::<LinuxError>(),
-                            Some(LinuxError::System(
+                            err.downcast_ref::<TargetError>(),
+                            Some(TargetError::System(
                                 crate::target::errno::TargetErrno::EIO | crate::target::errno::TargetErrno::EFAULT
                             ))
                         )
@@ -660,12 +660,12 @@ pub fn install_logical_breakpoint(
                     && relocated != address
                     && ptrace.read_word(pid, relocated.get()).is_ok()
                 {
-                    return Err(backend_error(LinuxError::UnrelocatedAddressBreakpoint {
+                    return Err(backend_error(TargetError::UnrelocatedAddressBreakpoint {
                         address,
                         relocated,
                     }));
                 }
-                return Err(backend_error(LinuxError::MemoryInaccessible { address }));
+                return Err(backend_error(TargetError::MemoryInaccessible { address }));
             }
 
             return Err(cause);
@@ -694,9 +694,9 @@ pub fn remove_logical_breakpoint(
             .traps
             .breakpoints
             .get(&address)
-            .ok_or_else(|| backend_error(LinuxError::BreakpointSiteMissing(address)))?;
+            .ok_or_else(|| backend_error(TargetError::BreakpointSiteMissing(address)))?;
         if !site.owners.contains(&owner) {
-            return Err(backend_error(LinuxError::BreakpointOwnerMissing(address)));
+            return Err(backend_error(TargetError::BreakpointOwnerMissing(address)));
         }
     }
 
@@ -716,7 +716,7 @@ pub fn remove_logical_breakpoint(
                     if is_vanished_tracee(&recovery) {
                         return Err(recovery);
                     }
-                    return Err(backend_error(LinuxError::BreakpointRemoveRecovery {
+                    return Err(backend_error(TargetError::BreakpointRemoveRecovery {
                         cause: cause.to_string(),
                         recovery: recovery.to_string(),
                     }));

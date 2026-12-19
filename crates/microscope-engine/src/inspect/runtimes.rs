@@ -1,5 +1,4 @@
 use crate::arch::Registers;
-use crate::arch::x86_64::NATIVE_AUDIT_ARCH;
 use crate::inspect::{ProcessView, TargetView};
 use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -154,11 +153,18 @@ impl<P: TargetRead> ProcessStop<'_, P> {
     }
 }
 
-fn blocked_futex(registers: &Registers) -> Option<u64> {
+fn blocked_futex(target: crate::TargetDescription, registers: &Registers) -> Option<u64> {
+    if target.os != crate::TargetOs::Linux {
+        return None;
+    }
     // EINTR, ERESTARTSYS, ERESTARTNOINTR, ERESTARTNOHAND, ERESTART_RESTARTBLOCK.
     const INTERRUPTED: [i64; 5] = [-4, -512, -513, -514, -516];
-    let [address, ..] = registers.syscall_arguments(NATIVE_AUDIT_ARCH);
-    (registers.syscall_number() == crate::target::events::LINUX_X86_64_SYS_FUTEX
+    let expected = match target.architecture {
+        crate::Architecture::X86_64 => crate::target::events::LINUX_X86_64_SYS_FUTEX,
+        crate::Architecture::Aarch64 => crate::target::events::LINUX_AARCH64_SYS_FUTEX,
+    };
+    let [address, ..] = registers.syscall_arguments(registers.syscall_audit_arch());
+    (registers.syscall_number(crate::TargetOs::Linux) == expected
         && INTERRUPTED.contains(&registers.syscall_result().cast_signed()))
     .then_some(address)
 }
@@ -225,7 +231,7 @@ impl<P: TargetRead> RuntimeStop for ProcessStop<'_, P> {
     fn blocked_futex(&self, thread: ThreadId) -> Option<u64> {
         let pid = debug_pid(thread).ok()?;
         let registers = self.ptrace.registers(pid).ok()?;
-        blocked_futex(&registers)
+        blocked_futex(self.ptrace.target(), &registers)
     }
 
     fn thread_pointer(&self, thread: ThreadId) -> Option<u64> {

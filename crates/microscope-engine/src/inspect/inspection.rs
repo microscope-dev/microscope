@@ -109,8 +109,8 @@ pub fn frame_runtime<'a, P: TargetRead>(
     root: &StackRoot,
     frame: &'a ResolvedFrame,
     module: &'a RuntimeModule,
-) -> LinuxVariableRuntime<'a, P> {
-    LinuxVariableRuntime {
+) -> TargetVariableRuntime<'a, P> {
+    TargetVariableRuntime {
         ptrace: view.ptrace,
         pid: root.reader(),
         thread: root.thread(),
@@ -640,7 +640,7 @@ pub fn global_context_address(
         .map(|(_, address)| address)
 }
 
-pub struct LinuxVariableRuntime<'a, P: TargetRead> {
+pub struct TargetVariableRuntime<'a, P: TargetRead> {
     pub ptrace: &'a P,
 
     pub pid: Pid,
@@ -661,7 +661,7 @@ pub struct LinuxVariableRuntime<'a, P: TargetRead> {
     pub below_stack_pointer: Option<std::ops::Range<u64>>,
 }
 
-impl<P: TargetRead> VariableRuntime for LinuxVariableRuntime<'_, P> {
+impl<P: TargetRead> VariableRuntime for TargetVariableRuntime<'_, P> {
     fn function_at(&self, address: VirtualAddress) -> Option<Arc<str>> {
         self.callers.as_ref()?.function_at(address)
     }

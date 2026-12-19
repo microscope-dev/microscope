@@ -2,8 +2,6 @@
 //! profiler (`SamplerSession`), emitting standard `perf_decode` binary
 //! records into [`Blocks`] so 100% of `profiler/record::Processor` is reused.
 
-#![allow(dead_code)]
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
@@ -310,19 +308,13 @@ impl SamplerShared {
 
     /// Returns recorded `task_suspend2`..`task_resume2` durations (nanoseconds)
     /// for p99 overhead verification.
+    #[cfg(test)]
     #[must_use]
     pub fn suspend_durations_ns(&self) -> Vec<u64> {
         self.suspend_ns_samples
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default()
-    }
-
-    pub fn add_task(&self, ppid: u32, task: Arc<MacosTask>) {
-        self.access_table.register_task(&task);
-        if let Ok(mut guard) = self.pending_tasks.lock() {
-            guard.push((task.pid(), ppid, task));
-        }
     }
 }
 
@@ -360,11 +352,6 @@ impl SamplerSession {
             shared,
             thread: Some(thread),
         })
-    }
-
-    #[must_use]
-    pub const fn shared(&self) -> &Arc<SamplerShared> {
-        &self.shared
     }
 
     pub fn stop_and_join(&mut self) {

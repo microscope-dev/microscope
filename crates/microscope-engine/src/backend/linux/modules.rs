@@ -8,7 +8,7 @@ use nix::unistd::Pid;
 
 use crate::backend::FileIdentity;
 pub use crate::control::modules::{identify_mapped_module, mapped_module_load_bias};
-use crate::control::{LinuxError, backend_error};
+use crate::control::{TargetError, backend_error};
 pub use crate::target::traits::{AnonymousCode, ModuleMapping, ProcessMappings};
 use crate::{LoadBias, Result};
 
@@ -32,7 +32,37 @@ pub fn load_bias_in(
         .find(|mapping| mapping.inode == identity.inode && mapping.file_offset == 0)
         .and_then(|mapping| mapping.start.checked_sub(image_base))
         .map(LoadBias::new)
-        .ok_or_else(|| backend_error(LinuxError::LoadBias(executable.to_owned())))
+        .ok_or_else(|| backend_error(TargetError::LoadBias(executable.to_owned())))
+}
+
+/// Reads `<proc_pid>/maps`, falling back to any thread's `task/*/maps` when the
+/// leader's maps file is empty (for instance, after the leader exited as a zombie).
+pub fn read_proc_maps_bytes_in(proc_pid: &Path) -> std::io::Result<Vec<u8>> {
+    let maps = std::fs::read(proc_pid.join("maps"))?;
+    if !maps.is_empty() {
+        return Ok(maps);
+    }
+
+    let Ok(threads) = std::fs::read_dir(proc_pid.join("task")) else {
+        return Ok(maps);
+    };
+
+    Ok(threads
+        .filter_map(|thread| std::fs::read(thread.ok()?.path().join("maps")).ok())
+        .find(|maps| !maps.is_empty())
+        .unwrap_or(maps))
+}
+
+/// Reads `/proc/<pid>/maps` as raw bytes with zombie-leader `task/*/maps` fallback.
+pub fn read_proc_maps_bytes(pid: u32) -> std::io::Result<Vec<u8>> {
+    read_proc_maps_bytes_in(Path::new(&format!("/proc/{pid}")))
+}
+
+/// Reads `/proc/<pid>/maps` as UTF-8 text with zombie-leader `task/*/maps` fallback.
+pub fn read_proc_maps_string(pid: u32) -> std::io::Result<String> {
+    let bytes = read_proc_maps_bytes(pid)?;
+    String::from_utf8(bytes)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
 }
 
 /// Reads `/proc/<pid>/maps`, falling back to any thread's `task/*/maps` when the
@@ -40,7 +70,7 @@ pub fn load_bias_in(
 pub fn read_maps(pid: Pid) -> std::io::Result<String> {
     let raw = u32::try_from(pid.as_raw())
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid pid"))?;
-    crate::process_atlas::maps::read_proc_maps_string(raw)
+    read_proc_maps_string(raw)
 }
 
 pub fn module_mappings(pid: Pid) -> Result<Vec<ModuleMapping>> {
@@ -97,7 +127,7 @@ pub fn parse_maps(maps: &str) -> Result<Vec<ModuleMapping>> {
 
     for parsed in crate::process_atlas::maps::parse_maps_lines(maps.as_bytes()) {
         let entry = parsed.map_err(|raw| {
-            backend_error(LinuxError::InvalidMapping(
+            backend_error(TargetError::InvalidMapping(
                 String::from_utf8_lossy(raw).into_owned(),
             ))
         })?;

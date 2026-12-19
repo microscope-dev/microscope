@@ -27,7 +27,7 @@ use crate::target::traits::LiveTraceOps;
 
 use super::super::memory::read_logical_memory;
 use super::super::{
-    ActiveKind, Controller, Inferior, LinuxError, NativeThreadState, StepStart, backend_error,
+    ActiveKind, Controller, Inferior, NativeThreadState, StepStart, TargetError, backend_error,
     steps_instructions,
 };
 
@@ -650,7 +650,7 @@ fn outer_step_out_start<P: LiveTraceOps>(
             ));
         }
 
-        let caller_unavailable = |reason| backend_error(LinuxError::CallerUnavailable(reason));
+        let caller_unavailable = |reason| backend_error(TargetError::CallerUnavailable(reason));
         let activation = crate::inspect::frames::stack_view(&ctrl.target_view(), pid).activation(
             resolved.cfa.clone().map_err(|_| {
                 caller_unavailable(crate::UnwindTermination::InvalidCaller {
@@ -719,7 +719,7 @@ pub(in crate::control) fn top_cfa<P: LiveTraceOps>(
     let inferior = ctrl.session.inferior().ok_or(Error::NotRunning)?;
     stack_unwinder(ctrl, inferior, pid, native)
         .frame_cfa(&innermost_frame(native))
-        .map_err(|reason| backend_error(LinuxError::CallerUnavailable(reason)))
+        .map_err(|reason| backend_error(TargetError::CallerUnavailable(reason)))
 }
 pub(in crate::control) fn location_for_activation<P: LiveTraceOps>(
     ctrl: &Controller<P>,
@@ -783,7 +783,9 @@ pub(in crate::control) fn caller_address<P: LiveTraceOps>(
     let inferior = ctrl.session.inferior().ok_or(Error::NotRunning)?;
     match stack_unwinder(ctrl, inferior, pid, native).caller(&innermost_frame(native)) {
         CallerResult::Caller(caller) => executable_return_address(ctrl, pid, caller.instruction),
-        CallerResult::Finished(reason) => Err(backend_error(LinuxError::CallerUnavailable(reason))),
+        CallerResult::Finished(reason) => {
+            Err(backend_error(TargetError::CallerUnavailable(reason)))
+        }
     }
 }
 pub(in crate::control) fn executable_return_address<P: LiveTraceOps>(
@@ -795,7 +797,7 @@ pub(in crate::control) fn executable_return_address<P: LiveTraceOps>(
         return Ok(address);
     }
 
-    Err(backend_error(LinuxError::CallerUnavailable(
+    Err(backend_error(TargetError::CallerUnavailable(
         crate::UnwindTermination::InvalidCaller {
             description: format!("return address {address} is not in executable memory").into(),
         },
@@ -1094,7 +1096,7 @@ fn find_activation(
             provider
                 .dwarf
                 .frame_cfa(&context)
-                .map_err(|reason| backend_error(LinuxError::CallerUnavailable(reason)))?,
+                .map_err(|reason| backend_error(TargetError::CallerUnavailable(reason)))?,
         );
         if frame == activation {
             let level =
@@ -1110,7 +1112,7 @@ fn find_activation(
             CallerResult::Caller(caller) => caller,
             CallerResult::Finished(crate::UnwindTermination::Complete) => return Ok(None),
             CallerResult::Finished(reason) => {
-                return Err(backend_error(LinuxError::CallerUnavailable(reason)));
+                return Err(backend_error(TargetError::CallerUnavailable(reason)));
             }
         };
     }
@@ -1223,7 +1225,7 @@ pub(in crate::control) fn is_caller_unavailable(error: &Error) -> bool {
     matches!(
         error,
         Error::Backend(error)
-            if matches!(error.downcast_ref::<LinuxError>(), Some(LinuxError::CallerUnavailable(_)))
+            if matches!(error.downcast_ref::<TargetError>(), Some(TargetError::CallerUnavailable(_)))
     )
 }
 
