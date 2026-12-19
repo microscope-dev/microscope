@@ -637,105 +637,104 @@ proptest! {
     }
 }
 
+#[derive(Debug)]
+struct SyntheticArm64GoImage;
+
+impl RuntimeImage for SyntheticArm64GoImage {
+    fn target(&self) -> microscope_core::TargetDescription {
+        microscope_core::TargetDescription::AARCH64_MACOS
+    }
+    fn producers(&self) -> Vec<&str> {
+        vec!["Go cmd/compile go1.27.0"]
+    }
+    fn constant(&self, name: &str) -> Option<IntegerValue> {
+        let val = match name {
+            "runtime._Gidle" => 0,
+            "runtime._Grunnable" => 1,
+            "runtime._Grunning" => 2,
+            "runtime._Gsyscall" => 3,
+            "runtime._Gwaiting" => 4,
+            "runtime._Gdead" => 6,
+            "runtime._Gcopystack" => 8,
+            "runtime._Gpreempted" => 9,
+            "runtime._Gscan" => 0x1000,
+            _ => return None,
+        };
+        Some(IntegerValue::Unsigned(val))
+    }
+    fn symbol(&self, name: &str) -> Option<ImageSymbol> {
+        let addr = match name {
+            "runtime.allgs" => 0x2000,
+            "runtime.allglen" => 0x2020,
+            "runtime.tls_g" => 0x2080,
+            _ => return None,
+        };
+        Some(ImageSymbol {
+            address: ImageAddress::new(addr),
+            size: Some(8),
+        })
+    }
+    fn function_answering(&self, _: &str) -> Option<ImageSymbol> {
+        None
+    }
+    fn symbol_at(&self, _: ImageAddress) -> Option<Arc<str>> {
+        None
+    }
+    fn has_function(&self, name: &str) -> bool {
+        matches!(
+            name,
+            "runtime.goexit" | "runtime.asmcgocall" | "runtime.nanotime1" | "runtime.clone"
+        )
+    }
+    fn function_body(&self, _: &str) -> Option<ImageAddress> {
+        None
+    }
+    fn member(&self, type_name: &str, path: &[&str]) -> Option<Member> {
+        let (offset, size) = match (type_name, path) {
+            ("runtime.g", []) => (0, 128),
+            ("runtime.g", ["stack", "lo"]) => (0, 8),
+            ("runtime.g", ["stack", "hi"]) => (8, 8),
+            ("runtime.g", ["m"]) => (16, 8),
+            ("runtime.g", ["sched", "sp"]) => (24, 8),
+            ("runtime.g", ["sched", "pc"]) => (32, 8),
+            ("runtime.g", ["sched", "bp"]) => (40, 8),
+            ("runtime.g", ["sched", "lr"]) => (48, 8),
+            ("runtime.g", ["atomicstatus", "value"] | ["atomicstatus"]) => (56, 4),
+            ("runtime.g", ["goid"]) => (64, 8),
+            ("runtime.g", ["waitreason"]) => (72, 1),
+            ("runtime.g", ["gopc"]) => (80, 8),
+            ("runtime.g", ["startpc"]) => (88, 8),
+            ("runtime.g", ["labels"]) => (96, 8),
+            ("runtime.m", ["g0"]) => (0, 8),
+            ("runtime.m", ["gsignal"]) => (8, 8),
+            ("runtime.m", ["curg"]) => (16, 8),
+            ("runtime.m", ["vdsoSP"]) => (24, 8),
+            ("runtime.m", ["procid"]) => (32, 8),
+            ("internal/runtime/pprof/label.Set", ["List"]) => (0, 24),
+            ("internal/runtime/pprof/label.Label", []) => (0, 32),
+            ("internal/runtime/pprof/label.Label", ["Key"]) => (0, 16),
+            ("internal/runtime/pprof/label.Label", ["Value"]) => (16, 16),
+            _ => return None,
+        };
+        Some(Member { offset, size })
+    }
+    fn function_name(&self, address: ImageAddress) -> Option<Arc<str>> {
+        match address.get() {
+            0x1100 => Some("runtime.asmcgocall".into()),
+            0x1200 => Some("runtime.nanotime1".into()),
+            0x1300 => Some("runtime.clone".into()),
+            _ => None,
+        }
+    }
+    fn thread_local(&self, _: &str) -> Option<Result<ThreadLocal, Arc<str>>> {
+        None
+    }
+}
+
 #[test]
 fn arm64_cgo_vdso_and_clone_crossings_use_aarch64_conventions() {
     use super::super::Crossing;
-    use microscope_core::TargetDescription;
     use microscope_debuginfo::unwind::{RegisterFile, aarch64};
-
-    #[derive(Debug)]
-    struct SyntheticArm64GoImage;
-
-    impl RuntimeImage for SyntheticArm64GoImage {
-        fn target(&self) -> TargetDescription {
-            TargetDescription::AARCH64_MACOS
-        }
-        fn producers(&self) -> Vec<&str> {
-            vec!["Go cmd/compile go1.24.1"]
-        }
-        fn constant(&self, name: &str) -> Option<IntegerValue> {
-            let val = match name {
-                "runtime._Gidle" => 0,
-                "runtime._Grunnable" => 1,
-                "runtime._Grunning" => 2,
-                "runtime._Gsyscall" => 3,
-                "runtime._Gwaiting" => 4,
-                "runtime._Gdead" => 6,
-                "runtime._Gcopystack" => 8,
-                "runtime._Gpreempted" => 9,
-                "runtime._Gscan" => 0x1000,
-                _ => return None,
-            };
-            Some(IntegerValue::Unsigned(val))
-        }
-        fn symbol(&self, name: &str) -> Option<ImageSymbol> {
-            let addr = match name {
-                "runtime.allgs" => 0x2000,
-                "runtime.allglen" => 0x2008,
-                "runtime.tls_g" => 0x2080,
-                _ => return None,
-            };
-            Some(ImageSymbol {
-                address: ImageAddress::new(addr),
-                size: Some(8),
-            })
-        }
-        fn function_answering(&self, _: &str) -> Option<ImageSymbol> {
-            None
-        }
-        fn symbol_at(&self, _: ImageAddress) -> Option<Arc<str>> {
-            None
-        }
-        fn has_function(&self, name: &str) -> bool {
-            matches!(
-                name,
-                "runtime.goexit" | "runtime.asmcgocall" | "runtime.nanotime1" | "runtime.clone"
-            )
-        }
-        fn function_body(&self, _: &str) -> Option<ImageAddress> {
-            None
-        }
-        fn member(&self, type_name: &str, path: &[&str]) -> Option<Member> {
-            let (offset, size) = match (type_name, path) {
-                ("runtime.g", []) => (0, 128),
-                ("runtime.g", ["stack", "lo"]) => (0, 8),
-                ("runtime.g", ["stack", "hi"]) => (8, 8),
-                ("runtime.g", ["m"]) => (16, 8),
-                ("runtime.g", ["sched", "sp"]) => (24, 8),
-                ("runtime.g", ["sched", "pc"]) => (32, 8),
-                ("runtime.g", ["sched", "bp"]) => (40, 8),
-                ("runtime.g", ["sched", "lr"]) => (48, 8),
-                ("runtime.g", ["atomicstatus", "value"] | ["atomicstatus"]) => (56, 4),
-                ("runtime.g", ["goid"]) => (64, 8),
-                ("runtime.g", ["waitreason"]) => (72, 1),
-                ("runtime.g", ["gopc"]) => (80, 8),
-                ("runtime.g", ["startpc"]) => (88, 8),
-                ("runtime.g", ["labels"]) => (96, 8),
-                ("runtime.m", ["g0"]) => (0, 8),
-                ("runtime.m", ["gsignal"]) => (8, 8),
-                ("runtime.m", ["curg"]) => (16, 8),
-                ("runtime.m", ["vdsoSP"]) => (24, 8),
-                ("runtime.m", ["procid"]) => (32, 8),
-                ("internal/runtime/pprof/label.Set", ["List"]) => (0, 24),
-                ("internal/runtime/pprof/label.Label", []) => (0, 32),
-                ("internal/runtime/pprof/label.Label", ["Key"]) => (0, 16),
-                ("internal/runtime/pprof/label.Label", ["Value"]) => (16, 16),
-                _ => return None,
-            };
-            Some(Member { offset, size })
-        }
-        fn function_name(&self, address: ImageAddress) -> Option<Arc<str>> {
-            match address.get() {
-                0x1100 => Some("runtime.asmcgocall".into()),
-                0x1200 => Some("runtime.nanotime1".into()),
-                0x1300 => Some("runtime.clone".into()),
-                _ => None,
-            }
-        }
-        fn thread_local(&self, _: &str) -> Option<Result<ThreadLocal, Arc<str>>> {
-            None
-        }
-    }
 
     let img: Arc<dyn RuntimeImage + Send + Sync> = Arc::new(SyntheticArm64GoImage);
     let stack = super::go_stack_layout(img.as_ref())
@@ -760,10 +759,10 @@ fn arm64_cgo_vdso_and_clone_crossings_use_aarch64_conventions() {
     // Darwin `runtime.tls_g` slot at 0x2080 holds offset 0x18 from thread_pointer (0x9000 -> 0x9018).
     mem.word(0x2080, 0x18);
     mem.word(0x9018, g0);
-    // `allgs` slice at 0x2000: `[ptr = 0x2100, len = 1, cap = 1]` -> `[curg]`.
+    // `allgs` slice at 0x2000: `[ptr = 0x2100, cap = 1]` and `allglen` at 0x2020 = 1 -> `[curg]`.
     mem.word(0x2000, 0x2100);
     mem.word(0x2008, 1);
-    mem.word(0x2010, 1);
+    mem.word(0x2020, 1);
     mem.word(0x2100, curg);
     // `g0`: stack `[0x6000, 0x7000)`, `m = 0x5000`.
     mem.write(g0, &[0; 128]);
@@ -821,4 +820,127 @@ fn arm64_cgo_vdso_and_clone_crossings_use_aarch64_conventions() {
         switcher.cross(&mem, ThreadId::new(1), &clone_frame, false),
         Ok(Crossing::Outermost)
     ));
+}
+
+#[test]
+fn running_goroutine_resolves_host_thread_when_procid_is_darwin_pthread_or_namespace_tid() {
+    use super::super::{TargetThreadId, TaskContext};
+
+    let host_thread = ThreadId::new(20_160_637);
+    let darwin_pthread_self = 0x1_6f24_e000_u64;
+    let tsd_base = 0x9000_u64;
+
+    let img: Arc<dyn RuntimeImage + Send + Sync> = Arc::new(SyntheticArm64GoImage);
+    let model = super::detect(img)
+        .expect("detected Go")
+        .expect("bound Go model");
+    let tasks_rt = model.task_runtime().expect("tasks");
+
+    let mut mem = Memory {
+        file: Arc::new([]),
+        written: BTreeMap::new(),
+        threads: BTreeMap::from([(host_thread, tsd_base)]),
+        reads: RefCell::default(),
+    };
+    let g0 = 0x3000_u64;
+    let curg = 0x4000_u64;
+    let m = 0x5000_u64;
+
+    // Darwin `runtime.tls_g` slot at 0x2080 holds offset 0x18 -> `0x9018` points to `curg`.
+    mem.word(0x2080, 0x18);
+    mem.word(tsd_base + 0x18, curg);
+    // `allgs` slice at 0x2000: `[ptr = 0x2100, cap = 1]`, `allglen` at 0x2020 = 1.
+    mem.word(0x2000, 0x2100);
+    mem.word(0x2008, 1);
+    mem.word(0x2020, 1);
+    mem.word(0x2100, curg);
+
+    // `g0` and running `curg` (status `_Grunning = 2`, `goid = 11`, `m = 0x5000`).
+    mem.write(g0, &[0; 128]);
+    mem.word(g0, 0x6000);
+    mem.word(g0 + 8, 0x7000);
+    mem.word(g0 + 16, m);
+
+    mem.write(curg, &[0; 128]);
+    mem.word(curg, 0x8000);
+    mem.word(curg + 8, 0x8800);
+    mem.word(curg + 16, m);
+    mem.write(curg + 56, &2_u32.to_le_bytes());
+    mem.word(curg + 64, 11);
+
+    // `m`: `g0`, `gsignal = 0`, `curg`, `vdsoSP = 0`, `procid = pthread_self()`.
+    mem.word(m, g0);
+    mem.word(m + 8, 0);
+    mem.word(m + 16, curg);
+    mem.word(m + 24, 0);
+    mem.word(m + 32, darwin_pthread_self);
+
+    let page = tasks_rt.tasks(&mem, 0, 16, false);
+    assert!(page.gaps.is_empty(), "{:?}", page.gaps);
+    assert_eq!(page.value.tasks.len(), 1);
+    assert_eq!(page.value.tasks[0].thread, Some(host_thread));
+
+    let ctx = tasks_rt
+        .task_context(
+            &mem,
+            TaskRef {
+                number: 11,
+                locator: Some(curg),
+            },
+        )
+        .expect("task_context")
+        .expect("found goroutine 11");
+    assert!(
+        matches!(ctx, TaskContext::OnThread(tid) if tid == host_thread),
+        "expected OnThread({host_thread:?}), got {ctx:?}"
+    );
+
+    // Also verify PID-namespace fallback via `TargetThreadId` when TLS `g` is unavailable.
+    struct NamespacedStop<'a> {
+        inner: &'a Memory,
+        host: ThreadId,
+        ns_tid: u64,
+    }
+    impl RuntimeStop for NamespacedStop<'_> {
+        fn read(&self, address: VirtualAddress, bytes: &mut [u8]) -> bool {
+            self.inner.read(address, bytes)
+        }
+        fn thread_pointer(&self, _: ThreadId) -> Option<u64> {
+            None
+        }
+        fn instruction(&self, _: ThreadId) -> Option<VirtualAddress> {
+            None
+        }
+        fn load_bias(&self) -> microscope_core::LoadBias {
+            self.inner.load_bias()
+        }
+        fn threads(&self) -> Vec<ThreadId> {
+            vec![self.host]
+        }
+        fn target_thread_id(&self, thread: ThreadId) -> Option<TargetThreadId> {
+            (thread == self.host)
+                .then(|| TargetThreadId::new(self.ns_tid))
+                .flatten()
+        }
+    }
+
+    mem.word(m + 32, 7);
+    let ns_stop = NamespacedStop {
+        inner: &mem,
+        host: ThreadId::new(90_007),
+        ns_tid: 7,
+    };
+    let ns_page = tasks_rt.tasks(&ns_stop, 0, 16, false);
+    assert_eq!(ns_page.value.tasks[0].thread, Some(ThreadId::new(90_007)));
+
+    // And when `procid` is a Darwin `pthread_t` not matching any `TargetThreadId` AND TLS is absent,
+    // `thread` resolves to `None` instead of fabricating `ThreadId(0x1_6f24_e000)`.
+    mem.word(m + 32, darwin_pthread_self);
+    let unmapped_stop = NamespacedStop {
+        inner: &mem,
+        host: host_thread,
+        ns_tid: host_thread.get(),
+    };
+    let unmapped_page = tasks_rt.tasks(&unmapped_stop, 0, 16, false);
+    assert_eq!(unmapped_page.value.tasks[0].thread, None);
 }

@@ -896,7 +896,7 @@ impl ProcessDiscovery for MacosDebugBackend {
             other_handoffs,
         } = MacosTask::spawn_with_preload(
             executable,
-            &options,
+            options,
             &handoff_port,
             &[("MICROSCOPE_PRELOAD_TRACE_PPID", &tracer_ppid)],
             release_others,

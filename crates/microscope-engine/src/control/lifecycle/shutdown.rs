@@ -3,7 +3,7 @@
 //! Multi-thread attach loops over `/proc/<pid>/task` until no unseized threads remain and
 //! verifies `process_start_time` to reject PID reuse during attach.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::super::signals::Signal;
@@ -140,8 +140,11 @@ pub(crate) fn handle_exec_event<P: LiveTraceOps>(ctrl: &mut Controller<P>, pid: 
         return handle_initial_stop(ctrl, pid);
     }
 
-    for pid in std::mem::take(&mut inferior.threads).into_keys() {
-        inferior.tracked.insert(pid, Tracked::Retired);
+    if old_tid != pid {
+        inferior.tracked.insert(old_tid, Tracked::Retired);
+    }
+    for other in std::mem::take(&mut inferior.threads).into_keys() {
+        inferior.tracked.insert(other, Tracked::Retired);
     }
     survivor.state = NativeThreadState::Stopped;
     survivor.expected = ExpectedStop::None;
@@ -158,6 +161,24 @@ pub(crate) fn handle_exec_event<P: LiveTraceOps>(ctrl: &mut Controller<P>, pid: 
     inferior.tracked.remove(&pid);
     inferior.main_thread = pid;
     inferior.threads.insert(pid, survivor);
+    if let Some(active) = inferior.run.execution_mut() {
+        if !active.resume_threads.is_empty() {
+            active.resume_threads = BTreeSet::from([pid]);
+        }
+        if matches!(active.scope, ResumeScope::Thread(_)) {
+            active.scope = ResumeScope::Thread(pid);
+        }
+    }
+    if let Some(barrier) = inferior.run.barrier_mut() {
+        let trigger = barrier.triggering_thread();
+        if trigger != pid {
+            barrier.thread_exited(trigger, pid, &ExitStatus::Code(0));
+        }
+    }
+    if let Some(stop) = inferior.run.stop_mut() {
+        stop.presentations.clear();
+        stop.selected_thread = Some(pid);
+    }
     inferior.traps.breakpoints.clear();
     inferior.traps.former_sites.clear();
     inferior.traps.plan_sites.clear();

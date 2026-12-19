@@ -8,6 +8,8 @@ mod exceptions;
 mod layout;
 mod types;
 
+use std::cell::OnceCell;
+use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use layout::{GStatus, Goroutines, Labels, Layout, Missing, Threads};
@@ -309,6 +311,7 @@ impl GoRuntime {
         &self,
         stop: &dyn RuntimeStop,
         names: &Names,
+        m_threads: &OnceCell<MThreads>,
         g: u64,
     ) -> Result<Option<RuntimeTask>, Arc<str>> {
         let layout = self.goroutines()?;
@@ -345,7 +348,13 @@ impl GoRuntime {
             };
 
             let procid = m_word(layout.m_procid)?;
-            (procid != 0 && m_word(layout.m_curg)? == g).then(|| ThreadId::new(procid))
+            if procid != 0 && m_word(layout.m_curg)? == g {
+                m_threads
+                    .get_or_init(|| MThreads::new(self, stop))
+                    .resolve(m, procid)
+            } else {
+                None
+            }
         };
 
         let base = status & !layout.statuses.scan;
@@ -432,6 +441,7 @@ impl GoRuntime {
         };
 
         let names = self.names(stop);
+        let m_threads = OnceCell::new();
 
         let labels = self.layout.labels.as_ref();
         if let Err(reason) = labels {
@@ -445,7 +455,7 @@ impl GoRuntime {
                 break;
             }
 
-            match self.goroutine(stop, names, g) {
+            match self.goroutine(stop, names, &m_threads, g) {
                 Ok(Some(task)) if program_only && task.internal => {}
                 Ok(Some(mut task)) => {
                     if let Ok(layout) = labels {
@@ -624,7 +634,7 @@ impl super::TaskRuntime for GoRuntime {
         }
 
         let names = self.names(stop);
-        self.goroutine(stop, names, g)?
+        self.goroutine(stop, names, &OnceCell::new(), g)?
             .map(|task| {
                 Some(StartedTask {
                     task,
@@ -682,7 +692,7 @@ impl super::StackSwitchingRuntime for GoRuntime {
         }
 
         let names = self.names(stop);
-        self.goroutine(stop, names, g)?
+        self.goroutine(stop, names, &OnceCell::new(), g)?
             .map(|task| task.number)
             .ok_or_else(|| format!("copystack moves {g:#x}, which runs no goroutine").into())
     }
@@ -974,6 +984,65 @@ struct ThreadGs {
     curg: u64,
 }
 
+/// Maps `runtime.m` addresses (and `m.procid` target thread IDs) to debugger
+/// host [`ThreadId`]s at a stop.
+///
+/// Go writes OS-specific values into `m.procid` (`gettid()` in the target's
+/// PID namespace on Linux, `pthread_self()` pointer on Darwin, Win32 thread ID
+/// on Windows), whereas debugger [`ThreadId`]s are host thread identifiers
+/// (e.g. Mach `THREAD_IDENTIFIER_INFO.thread_id` on macOS or outer-namespace
+/// TID on Linux). Matching `g.m` against each stopped host thread's TLS `g.m`
+/// resolves the exact host thread across every OS, falling back to
+/// [`super::thread_ids::ThreadIds`] when TLS is unavailable.
+struct MThreads {
+    threads: Vec<ThreadId>,
+    by_m: BTreeMap<u64, Option<ThreadId>>,
+    by_target_tid: Option<super::thread_ids::ThreadIds>,
+}
+
+impl MThreads {
+    fn new(runtime: &GoRuntime, stop: &dyn RuntimeStop) -> Self {
+        let threads = stop.threads();
+        let mut by_m = BTreeMap::new();
+        for &host_tid in &threads {
+            if let Ok(Some(gs)) = runtime.thread_gs(stop, host_tid) {
+                by_m.entry(gs.m)
+                    .and_modify(|known| {
+                        if *known != Some(host_tid) {
+                            *known = None;
+                        }
+                    })
+                    .or_insert(Some(host_tid));
+            }
+        }
+        let by_target_tid = (!threads.is_empty())
+            .then(|| super::thread_ids::ThreadIds::new(stop).ok())
+            .flatten();
+        Self {
+            threads,
+            by_m,
+            by_target_tid,
+        }
+    }
+
+    fn resolve(&self, m: u64, procid: u64) -> Option<ThreadId> {
+        match self.by_m.get(&m) {
+            Some(&Some(host_tid)) => Some(host_tid),
+            Some(&None) => None,
+            None => {
+                if let Some(ref ids) = self.by_target_tid {
+                    ids.lookup(procid).ok()
+                } else if self.threads.is_empty() {
+                    Some(ThreadId::new(procid))
+                } else {
+                    let candidate = ThreadId::new(procid);
+                    self.threads.contains(&candidate).then_some(candidate)
+                }
+            }
+        }
+    }
+}
+
 impl GoRuntime {
     fn find(
         &self,
@@ -982,11 +1051,12 @@ impl GoRuntime {
     ) -> Result<Option<(u64, RuntimeTask)>, Arc<str>> {
         let layout = self.goroutines()?;
         let names = self.names(stop);
+        let m_threads = OnceCell::new();
         let number = task.number;
         let numbered = |g: u64| word(stop, VirtualAddress::new(g.wrapping_add(layout.goid)));
         if let Some(g) = task.locator
             && numbered(g) == Some(number)
-            && let Ok(Some(found)) = self.goroutine(stop, names, g)
+            && let Ok(Some(found)) = self.goroutine(stop, names, &m_threads, g)
         {
             return Ok(Some((g, found)));
         }
@@ -995,11 +1065,13 @@ impl GoRuntime {
 
         for g in self.allgs(stop)? {
             match numbered(g) {
-                Some(found) if found == number => match self.goroutine(stop, names, g) {
-                    Ok(Some(task)) => return Ok(Some((g, task))),
-                    Ok(None) => {}
-                    Err(reason) => unreadable = unreadable.or(Some(reason)),
-                },
+                Some(found) if found == number => {
+                    match self.goroutine(stop, names, &m_threads, g) {
+                        Ok(Some(task)) => return Ok(Some((g, task))),
+                        Ok(None) => {}
+                        Err(reason) => unreadable = unreadable.or(Some(reason)),
+                    }
+                }
                 Some(_) => {}
                 None => {
                     unreadable = unreadable

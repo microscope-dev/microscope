@@ -257,7 +257,7 @@ impl MacosTask {
     /// third tuple element (or released immediately if `release_others` is set).
     pub fn spawn_with_preload(
         executable: &Path,
-        options: &LaunchOptions,
+        options: LaunchOptions,
         handoff_port: &ReceiveRight,
         extra_env: &[(&str, &str)],
         release_others: bool,
@@ -265,10 +265,7 @@ impl MacosTask {
         let resolved = crate::backend::resolve_shebang_env_command(executable, &options.arguments);
         let (spawn_program, spawn_args): (PathBuf, Vec<OsString>) = match resolved {
             Some((interp, args)) => (interp, args),
-            None => (
-                executable.to_path_buf(),
-                options.arguments.iter().map(OsString::from).collect(),
-            ),
+            None => (executable.to_path_buf(), options.arguments),
         };
 
         if let Some(refusal) = classify_binary_refusal(&spawn_program) {
@@ -277,10 +274,10 @@ impl MacosTask {
 
         let mut cmd = Command::new(&spawn_program);
         cmd.args(&spawn_args);
-        if let Some(dir) = &options.working_directory {
+        if let Some(dir) = options.working_directory {
             cmd.current_dir(dir);
         }
-        for (key, value) in &options.environment {
+        for (key, value) in options.environment {
             match value {
                 Some(val) => {
                     cmd.env(key, val);
@@ -289,6 +286,15 @@ impl MacosTask {
                     cmd.env_remove(key);
                 }
             }
+        }
+        if let Some(stdin) = options.stdin {
+            cmd.stdin(stdin);
+        }
+        if let Some(stdout) = options.stdout {
+            cmd.stdout(stdout);
+        }
+        if let Some(stderr) = options.stderr {
+            cmd.stderr(stderr);
         }
         Self::spawn_prepared_command_with_preload(
             cmd,

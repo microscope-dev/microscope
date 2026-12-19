@@ -333,18 +333,23 @@ impl ExceptionHandler for DebugExceptionHandler {
         }
 
         // 1b. Pre-dyld kernel `execve` SIGTRAP arrives with the replacement task
-        // port before `dyld` runs `libmicroscope_preload.dylib`. Swallow it inline
-        // so `dyld` initializes and delivers the post-dyld preload handoff.
+        // port before `dyld` runs `libmicroscope_preload.dylib`. When preload
+        // handoff is active, swallow it inline so `dyld` initializes and delivers
+        // the post-dyld preload handoff; otherwise (`launch_by_exec` / attached
+        // `execve`), stop in `on_exception_batch` to swap `st.task` directly.
         let cur_raw = st.task.with_port(SendRight::as_raw).unwrap_or(0);
         if exc.task_pid == Some(st.pid) && exc.task_port.as_raw() != cur_raw {
-            let pid_i32 = i32::try_from(st.pid).unwrap_or(0);
-            let bsd_signal = (exc.exception == EXC_SOFTWARE && exc.codes[0] == EXC_SOFT_SIGNAL)
-                .then_some((pid_i32, 0));
-            return ExcDisposition::ReplyNow {
-                kern_return: REPLY_HANDLED,
-                updated_state: None,
-                bsd_signal,
-            };
+            if st.handoff_port.is_some() {
+                let pid_i32 = i32::try_from(st.pid).unwrap_or(0);
+                let bsd_signal = (exc.exception == EXC_SOFTWARE && exc.codes[0] == EXC_SOFT_SIGNAL)
+                    .then_some((pid_i32, 0));
+                return ExcDisposition::ReplyNow {
+                    kern_return: REPLY_HANDLED,
+                    updated_state: None,
+                    bsd_signal,
+                };
+            }
+            return ExcDisposition::SuspendAndBatch;
         }
 
         let tid = ThreadId::new(exc.thread_id);
@@ -480,12 +485,19 @@ impl ExceptionHandler for DebugExceptionHandler {
 
             // Reconcile live Darwin threads (silent creation & exit).
             // Skip the `task_threads` + `proc_pidinfo` scan on the hot single-step
-            // fast path when only one known thread is stepping.
+            // fast path when only one known thread is stepping, or when `batch`
+            // carries an `execve` replacement task port (the pre-`exec` `st.task`
+            // has already been torn down by XNU and must not emit spurious thread
+            // exits before `EVENT_EXEC`).
+            let cur_task_raw = st.task.with_port(SendRight::as_raw).unwrap_or(0);
+            let has_exec_swap = batch
+                .iter()
+                .any(|e| e.task_pid == Some(st.pid) && e.task_port.as_raw() != cur_task_raw);
             let hot_single_step = batch.len() == 1
                 && batch
                     .first()
                     .is_some_and(|e| st.stepping.contains_key(&ThreadId::new(e.thread_id)));
-            let (added, removed) = if hot_single_step {
+            let (added, removed) = if hot_single_step || has_exec_swap {
                 (Vec::new(), Vec::new())
             } else {
                 st.refresh_threads_locked()
@@ -524,14 +536,66 @@ impl ExceptionHandler for DebugExceptionHandler {
                 st.stopped.insert(tid);
 
                 // Pre-dyld kernel `execve` SIGTRAP arrives with the replacement task
-                // port before `dyld` has populated `dyld_all_image_infos` or run
-                // `libmicroscope_preload.dylib`. Swallow it inline so `dyld` runs
-                // and delivers the clean post-dyld `on_preload_handoff` `EVENT_EXEC`.
+                // port. When preload handoff is active, swallow it inline so `dyld`
+                // runs and delivers `on_preload_handoff`; when attached without
+                // preload (`launch_by_exec` / `Debugger::attach`), swap `st.task`
+                // directly to `exc.task_port` and emit `EVENT_EXEC`.
                 let cur_raw = st.task.with_port(SendRight::as_raw).unwrap_or(0);
                 if exc.task_pid == Some(st.pid) && exc.task_port.as_raw() != cur_raw {
+                    let is_bsd_signal =
+                        exc.exception == EXC_SOFTWARE && exc.codes[0] == EXC_SOFT_SIGNAL;
+                    if st.handoff_port.is_none()
+                        && let Ok(new_task_port) = exc.task_port.try_clone()
+                    {
+                        let old_main = st.main_tid;
+                        let _ = st.task.swap_exec_handoff(new_task_port, None);
+                        st.dyld_mappings_cache = None;
+                        st.held.clear();
+                        st.stepping.clear();
+                        st.last_step_pc.clear();
+                        st.atomic_step.clear();
+                        st.watch_step.clear();
+                        st.debug_regs.clear();
+                        st.sibling_guards.clear();
+                        st.suspend = st.task.suspend().ok();
+                        st.stopped.clear();
+                        st.starting_threads.clear();
+                        st.threads.clear();
+                        if let Some(ref send) = st.exc_send_right
+                            && let Ok(saved) = install_dual_mask_send_right(&st.task, send)
+                        {
+                            st.saved_exc_ports = Some(saved);
+                        }
+                        let _ = st.refresh_threads_locked();
+                        let new_main = if st.threads.contains_key(&tid) {
+                            tid
+                        } else {
+                            st.threads.keys().next().copied().unwrap_or(tid)
+                        };
+                        st.main_tid = new_main;
+                        st.stopped.insert(new_main);
+                        st.siginfo.insert(
+                            new_main,
+                            SignalMetadata {
+                                code: SI_KERNEL,
+                                sender: None,
+                                fault_address: None,
+                            },
+                        );
+                        st.held.insert(new_main, HeldStop { exc, is_bsd_signal });
+                        st.event_messages
+                            .entry(new_main)
+                            .or_default()
+                            .push_back(old_main.get().cast_signed());
+                        events.push(WaitEvent::PtraceEvent(
+                            new_main,
+                            Signal::SIGTRAP,
+                            EVENT_EXEC,
+                        ));
+                        continue;
+                    }
                     let pid_i32 = i32::try_from(st.pid).unwrap_or(0);
-                    let bsd = (exc.exception == EXC_SOFTWARE && exc.codes[0] == EXC_SOFT_SIGNAL)
-                        .then_some((pid_i32, 0));
+                    let bsd = is_bsd_signal.then_some((pid_i32, 0));
                     let _ = exc.reply(REPLY_HANDLED, None, bsd);
                     continue;
                 }

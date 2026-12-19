@@ -821,3 +821,111 @@ int main(void) {
     let _ = sleeper.wait();
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn launch_options_stdio_and_attached_execve_preserve_streams_and_swap_task_port() {
+    use std::io::Read;
+    use std::process::Stdio;
+
+    let dir = temp_dir("stdio-and-attached-exec");
+
+    // 1. Verify LaunchOptions::{stdin, stdout, stderr} are wired into MacosTask::spawn_with_preload
+    // so null stdin returns EOF immediately (instead of hanging on inherited stdin) and stdout/stderr
+    // stay separated on their dedicated pipes.
+    let stdio_bin = compile_c(
+        &dir,
+        "stdio_target",
+        r#"
+#include <stdio.h>
+int main(void) {
+    int ch = getchar();
+    fprintf(stdout, "OUT:%d\n", ch == EOF ? 1 : 0);
+    fflush(stdout);
+    fprintf(stderr, "ERR:separate\n");
+    fflush(stderr);
+    return ch == EOF ? 0 : 2;
+}
+"#,
+        &[],
+    );
+
+    let (mut out_read, out_write) = std::io::pipe().expect("stdout pipe");
+    let (mut err_read, err_write) = std::io::pipe().expect("stderr pipe");
+
+    let debugger = Debugger::new(&stdio_bin).expect("launch stdio_target");
+    let handle = debugger.handle();
+    let reason = tokio::time::timeout(
+        Duration::from_secs(5),
+        handle.run_with(crate::LaunchOptions {
+            stdin: Some(Stdio::null()),
+            stdout: Some(Stdio::from(out_write)),
+            stderr: Some(Stdio::from(err_write)),
+            ..crate::LaunchOptions::default()
+        }),
+    )
+    .await
+    .expect("stdio_target must not hang on getchar() when stdin is Stdio::null()")
+    .expect("run stdio_target");
+    assert_eq!(reason, StopReason::Exited(ExitStatus::Code(0)));
+    debugger.shutdown().await.expect("shutdown stdio_target");
+
+    let mut out_str = String::new();
+    let mut err_str = String::new();
+    out_read.read_to_string(&mut out_str).expect("read stdout");
+    err_read.read_to_string(&mut err_str).expect("read stderr");
+    assert_eq!(out_str, "OUT:1\n");
+    assert_eq!(err_str, "ERR:separate\n");
+
+    // 2. Verify non-preload attached `execve` swaps the task port to the replacement
+    // task and follows the new image cleanly to completion.
+    let post_exec = compile_c(&dir, "post_exec", "int main(void) { return 42; }\n", &[]);
+    sign_get_task_allow(&post_exec);
+
+    let pre_exec = compile_c(
+        &dir,
+        "pre_exec",
+        r#"
+#include <signal.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+    if (argc < 2) return 1;
+    // Wait briefly so Debugger::attach seizes us before execv.
+    for (int i = 0; i < 40; i++) {
+        usleep(10000); // sleep-ok: workload
+    }
+    char *args[] = { argv[1], NULL };
+    execv(argv[1], args);
+    return 99;
+}
+"#,
+        &[],
+    );
+    sign_get_task_allow(&pre_exec);
+
+    let mut child = Command::new(&pre_exec)
+        .arg(&post_exec)
+        .spawn()
+        .expect("spawn pre_exec");
+    let pid = crate::ProcessId::new(u64::from(child.id()));
+    let attached = Debugger::attach(pid).await.expect("attach to pre_exec");
+    let attached_handle = attached.handle();
+    let exec_done = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match attached_handle
+                .resume()
+                .await
+                .expect("resume across attached exec")
+            {
+                StopReason::Exited(status) => break status,
+                StopReason::Exec { .. } | StopReason::Exception(_) => continue,
+                other => panic!("unexpected stop across attached exec: {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("attached execve timed out");
+    assert_eq!(exec_done, ExitStatus::Code(42));
+    attached.shutdown().await.expect("shutdown attached");
+    let _ = child.wait();
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -77,14 +77,8 @@ int main(void) {
             mut child,
             task,
             other_handoffs,
-        } = MacosTask::spawn_with_preload(
-            &bin,
-            &LaunchOptions::default(),
-            &handoff_port,
-            &[],
-            true,
-        )
-        .expect("spawn with embedded preload");
+        } = MacosTask::spawn_with_preload(&bin, LaunchOptions::default(), &handoff_port, &[], true)
+            .expect("spawn with embedded preload");
         assert!(other_handoffs.is_empty());
 
         // Child is paused inside libmicroscope_preload.dylib constructor before main().
@@ -217,7 +211,7 @@ int main(void) {
     let handoff_port = ReceiveRight::allocate().expect("allocate handoff port");
     let super::task::PreloadSpawn {
         mut child, task, ..
-    } = MacosTask::spawn_with_preload(&bin, &LaunchOptions::default(), &handoff_port, &[], true)
+    } = MacosTask::spawn_with_preload(&bin, LaunchOptions::default(), &handoff_port, &[], true)
         .expect("spawn tlv_probe");
 
     let hidden = read_dyld_snapshot(&task, false).expect("dyld snapshot");
