@@ -52,16 +52,25 @@ pub fn extract_object_slice(bytes: &[u8]) -> Result<&[u8], SymbolError> {
     }
 }
 
+const fn fat_arch_rank(cputype: u32, cpusubtype: u32) -> u8 {
+    let subtype = cpusubtype & !macho::CPU_SUBTYPE_MASK;
+    match cputype {
+        macho::CPU_TYPE_ARM64 => match subtype {
+            macho::CPU_SUBTYPE_ARM64_ALL => 0,
+            macho::CPU_SUBTYPE_ARM64E => 1,
+            _ => 2,
+        },
+        macho::CPU_TYPE_X86_64 => 3,
+        _ => 4,
+    }
+}
+
 fn pick_fat_arch<A: object::read::macho::FatArch>(arches: &[A]) -> Result<&A, SymbolError> {
     arches
         .iter()
-        .find(|a| a.cputype() == macho::CPU_TYPE_ARM64)
-        .or_else(|| {
-            arches
-                .iter()
-                .find(|a| a.cputype() == macho::CPU_TYPE_X86_64)
-        })
-        .or_else(|| arches.first())
+        .enumerate()
+        .min_by_key(|&(idx, a)| (fat_arch_rank(a.cputype(), a.cpusubtype()), idx))
+        .map(|(_, a)| a)
         .ok_or_else(|| SymbolError::NotElf("empty fat Mach-O archive".to_owned()))
 }
 
@@ -237,45 +246,40 @@ pub fn read_macho_uuid_from_reader<R: io::Read + io::Seek>(
 }
 
 fn pick_fat32_offset(entries: &[u8]) -> Option<u64> {
-    let mut arm64 = None;
-    let mut x86_64 = None;
-    let mut first = None;
-    for chunk in entries.as_chunks::<20>().0 {
-        let cputype = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-        let offset = u64::from(u32::from_be_bytes([
-            chunk[8], chunk[9], chunk[10], chunk[11],
-        ]));
-        if first.is_none() {
-            first = Some(offset);
-        }
-        if cputype == macho::CPU_TYPE_ARM64 && arm64.is_none() {
-            arm64 = Some(offset);
-        } else if cputype == macho::CPU_TYPE_X86_64 && x86_64.is_none() {
-            x86_64 = Some(offset);
-        }
-    }
-    arm64.or(x86_64).or(first)
+    entries
+        .as_chunks::<20>()
+        .0
+        .iter()
+        .enumerate()
+        .min_by_key(|&(idx, chunk)| {
+            let cputype = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            let cpusubtype = u32::from_be_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+            (fat_arch_rank(cputype, cpusubtype), idx)
+        })
+        .map(|(_, chunk)| {
+            u64::from(u32::from_be_bytes([
+                chunk[8], chunk[9], chunk[10], chunk[11],
+            ]))
+        })
 }
 
 fn pick_fat64_offset(entries: &[u8]) -> Option<u64> {
-    let mut arm64 = None;
-    let mut x86_64 = None;
-    let mut first = None;
-    for chunk in entries.as_chunks::<32>().0 {
-        let cputype = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-        let offset = u64::from_be_bytes([
-            chunk[8], chunk[9], chunk[10], chunk[11], chunk[12], chunk[13], chunk[14], chunk[15],
-        ]);
-        if first.is_none() {
-            first = Some(offset);
-        }
-        if cputype == macho::CPU_TYPE_ARM64 && arm64.is_none() {
-            arm64 = Some(offset);
-        } else if cputype == macho::CPU_TYPE_X86_64 && x86_64.is_none() {
-            x86_64 = Some(offset);
-        }
-    }
-    arm64.or(x86_64).or(first)
+    entries
+        .as_chunks::<32>()
+        .0
+        .iter()
+        .enumerate()
+        .min_by_key(|&(idx, chunk)| {
+            let cputype = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            let cpusubtype = u32::from_be_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+            (fat_arch_rank(cputype, cpusubtype), idx)
+        })
+        .map(|(_, chunk)| {
+            u64::from_be_bytes([
+                chunk[8], chunk[9], chunk[10], chunk[11], chunk[12], chunk[13], chunk[14],
+                chunk[15],
+            ])
+        })
 }
 
 fn read_thin_macho_uuid<R: io::Read + io::Seek>(

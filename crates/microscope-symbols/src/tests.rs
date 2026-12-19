@@ -1145,6 +1145,105 @@ fn parse_object_handles_synthetic_arm64_macho_dsym_and_fat_slices() {
     super::fuzz_symbol_input(&fat[..24]);
 }
 
+#[test]
+fn macho_aliased_zero_size_symbols_do_not_wipe_out_subsequent_functions() {
+    use object::{Object as _, ObjectSection as _, macho};
+
+    let uuid = [0x42; 16];
+    let text_vaddr = 0x1_0000_0000_u64;
+    let exe = build_synthetic_macho64(
+        macho::CPU_TYPE_ARM64,
+        macho::MH_EXECUTE,
+        uuid,
+        text_vaddr,
+        0x100,
+        &[
+            ("_ctor_alias_a", 0x00),
+            ("_ctor_alias_b", 0x00),
+            ("_after_first", 0x20),
+            ("_after_second", 0x40),
+        ],
+    );
+
+    let (index, _) = super::parse_object(&exe, &ParseBudget::SERVER).expect("parse_object");
+    let obj = object::File::parse(exe.as_slice()).expect("parse macho");
+    let text_start = obj
+        .sections()
+        .find(|s| s.name() == Ok("__text"))
+        .expect("__text")
+        .address();
+
+    let at_alias = index.lookup(text_start + 0x04);
+    assert_eq!(at_alias.len(), 1);
+    assert!(
+        matches!(
+            at_alias[0].name.as_str(),
+            "_ctor_alias_a" | "ctor_alias_a" | "_ctor_alias_b" | "ctor_alias_b"
+        ),
+        "unexpected alias lookup: {:?}",
+        at_alias[0].name
+    );
+
+    let at_first = index.lookup(text_start + 0x24);
+    assert_eq!(at_first.len(), 1);
+    assert!(matches!(
+        at_first[0].name.as_str(),
+        "after_first" | "_after_first"
+    ));
+
+    let at_second = index.lookup(text_start + 0x44);
+    assert_eq!(at_second.len(), 1);
+    assert!(matches!(
+        at_second[0].name.as_str(),
+        "after_second" | "_after_second"
+    ));
+}
+
+#[test]
+fn fat_macho_prefers_arm64_all_over_preceding_arm64e_slice() {
+    use object::macho;
+
+    let arm64e_uuid = [0xee; 16];
+    let arm64_uuid = [0x64; 16];
+    let arm64e_exe = build_synthetic_macho64(
+        macho::CPU_TYPE_ARM64,
+        macho::MH_EXECUTE,
+        arm64e_uuid,
+        0x1_0000_0000,
+        0x80,
+        &[("_arm64e_fn", 0x00)],
+    );
+    let arm64_exe = build_synthetic_macho64(
+        macho::CPU_TYPE_ARM64,
+        macho::MH_EXECUTE,
+        arm64_uuid,
+        0x1_0000_0000,
+        0x80,
+        &[("_arm64_fn", 0x00)],
+    );
+
+    let mut fat = wrap_fat32(&[
+        (macho::CPU_TYPE_ARM64, &arm64e_exe),
+        (macho::CPU_TYPE_ARM64, &arm64_exe),
+    ]);
+    // Set slice 0's cpusubtype to ARM64E (2 | 0x8000_0000) and slice 1's to ARM64_ALL (0).
+    let arm64e_subtype = macho::CPU_SUBTYPE_ARM64E | macho::CPU_SUBTYPE_PTRAUTH_ABI;
+    fat[12..16].copy_from_slice(&arm64e_subtype.to_be_bytes());
+    fat[32..36].copy_from_slice(&macho::CPU_SUBTYPE_ARM64_ALL.to_be_bytes());
+
+    let expected = BuildId::from_bytes(&arm64_uuid).expect("uuid");
+    assert_eq!(super::extract_build_id(&fat).expect("build_id"), expected);
+    assert_eq!(
+        super::read_object_build_id_from_reader(&mut std::io::Cursor::new(&fat))
+            .expect("reader")
+            .expect("some"),
+        expected
+    );
+    let (index, _) = super::parse_object(&fat, &ParseBudget::SERVER).expect("parse_object");
+    assert!(index.contains_function("arm64_fn"));
+    assert!(!index.contains_function("arm64e_fn"));
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn compiled_macos_arm64_binary_and_dsym_parse_via_parse_object() {

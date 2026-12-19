@@ -298,9 +298,9 @@ fn collect_object_symbols(
     for i in 0..raw_entries.len() {
         let (addr, size, sec_end, _, ref name) = raw_entries[i];
         let next_addr = raw_entries
-            .get(i + 1)
-            .map(|e| e.0)
-            .filter(|&next| next > addr && next <= sec_end);
+            .get(i + 1..)
+            .and_then(|tail| tail.iter().map(|e| e.0).find(|&next| next > addr))
+            .filter(|&next| next <= sec_end);
         let end = if size > 0 {
             addr.saturating_add(size)
         } else if let Some(next) = next_addr {
@@ -995,6 +995,13 @@ fn find_go_moduledata_text(
 }
 
 pub fn resolve_gopclntab_text_start(file: &object::File<'_>) -> Option<u64> {
+    resolve_gopclntab_text_start_with_budget(file, &ParseBudget::SERVER)
+}
+
+pub fn resolve_gopclntab_text_start_with_budget(
+    file: &object::File<'_>,
+    budget: &ParseBudget,
+) -> Option<u64> {
     let sec_name = if file.section_by_name(".gopclntab").is_some() {
         ".gopclntab"
     } else if file.section_by_name(".data.rel.ro.gopclntab").is_some() {
@@ -1007,8 +1014,7 @@ pub fn resolve_gopclntab_text_start(file: &object::File<'_>) -> Option<u64> {
     let sec = file.section_by_name(sec_name)?;
     let table_addr = sec.address();
     let mut used = 0_u64;
-    let budget = ParseBudget::SERVER;
-    let data = read_section_budgeted(file, sec_name, &mut used, &budget).ok()?;
+    let data = read_section_budgeted(file, sec_name, &mut used, budget).ok()?;
     if data.len() < GO_HEADER_SIZE {
         return None;
     }
@@ -1078,7 +1084,12 @@ pub fn resolve_gopclntab_text_start(file: &object::File<'_>) -> Option<u64> {
         })
         .or_else(|| {
             file.symbols()
-                .find(|sym| sym.name_bytes().ok() == Some(b"runtime.text"))
+                .find(|sym| {
+                    matches!(
+                        sym.name_bytes().ok(),
+                        Some(b"runtime.text" | b"_runtime.text")
+                    )
+                })
                 .map(|sym| sym.address())
                 .filter(|&b| fits_exec(b))
         })
