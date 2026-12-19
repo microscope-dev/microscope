@@ -628,3 +628,113 @@ fn encode_post_rejects_compressed_tables_exceeding_decode_budget() {
         Err(ObjectError::OverBudget)
     ));
 }
+
+#[test]
+fn darwin_bsd_syscall_paths_are_redacted_across_chunk_and_verbatim_paths() {
+    let sanitizer = Sanitizer::new(&Builtin::ALL, Vec::new(), HashKey::new(b"test-key"));
+    let path_payload = b"/Users/alice/.ssh/id_rsa\0";
+
+    let mut builder = CaptureBuilder::new();
+    let proc_id = builder.process(Pid::new(42), 1_000);
+    builder.process_name(proc_id, "app");
+    let thread_id = builder.thread(Pid::new(42), Tid::new(42), 1_000);
+    builder.thread_name(thread_id, "main");
+
+    let mut cap = builder.finish();
+    let mut blob = Vec::new();
+    // Arg 0 (`path` in Darwin BSD `open` #5).
+    blob.extend_from_slice(&[0_u8, 0, 0, 0]);
+    blob.extend_from_slice(&0_u32.to_le_bytes());
+    blob.extend_from_slice(
+        &u32::try_from(path_payload.len())
+            .expect("u32")
+            .to_le_bytes(),
+    );
+    blob.extend_from_slice(path_payload);
+    let cap_len = u32::try_from(blob.len()).expect("u32");
+    cap.syscall_blobs = blob;
+    cap.syscalls.push(Syscall {
+        entered: 1_100,
+        exited: 1_200,
+        ret: 3,
+        args: [0x1000, 0, 0, 0, 0, 0],
+        thread: thread_id,
+        number: 5, // Darwin BSD SYS_open
+        stack: NONE,
+        captures: 0,
+        captures_len: cap_len,
+        abi: microscope_syscalls::Abi::DarwinBsd.code(),
+        outcome: 0,
+        flags: 0,
+    });
+
+    assert!(
+        !crate::capture_is_clean_for_sanitizer(&cap, &sanitizer),
+        "Darwin BSD open(/Users/alice/...) must not appear clean to HomeDirectories"
+    );
+
+    let data = ChunkData {
+        capture: cap,
+        chunks: vec![ChunkRow {
+            agent: 1,
+            number: 1,
+            start: 1_000,
+            end: 2_000,
+            sampled_ns: 0,
+            preset: 1,
+            time_unit: TimeUnit::Ns,
+            policy: 1,
+            rules: String::new(),
+        }],
+        dimensions: Vec::new(),
+        sanitizer_counts: Vec::new(),
+    };
+
+    let sanitized = sanitize_chunk(data.clone(), TimeUnit::Ns, &sanitizer);
+    assert!(
+        !sanitized
+            .data()
+            .capture
+            .syscall_blobs
+            .windows(b"alice".len())
+            .any(|w| w == b"alice"),
+        "sanitize_chunk must redact /Users/alice in DarwinBsd open path"
+    );
+
+    let encoded = encode_tables(&data, TimeUnit::Ns, DEFAULT_ZSTD_LEVEL, 0).expect("encode");
+    let raw: Vec<RawSection<'_>> = encoded
+        .iter()
+        .map(|s| RawSection {
+            kind: s.kind,
+            rows: s.rows,
+            key: s.key,
+            checksum: 0,
+            bytes: &s.bytes,
+        })
+        .collect();
+    let (resanitized, verbatim) =
+        re_sanitize_sections_verbatim(&raw, &sanitizer, DEFAULT_ZSTD_LEVEL).expect("resanitize");
+    assert!(
+        !verbatim,
+        "verbatim re-sanitization must rewrite DarwinBsd open path"
+    );
+    let raw_after: Vec<RawSection<'_>> = resanitized
+        .iter()
+        .map(|s| RawSection {
+            kind: s.kind,
+            rows: s.rows,
+            key: s.key,
+            checksum: 0,
+            bytes: &s.bytes,
+        })
+        .collect();
+    let decoded = decode_tables(&raw_after).expect("decode");
+    assert!(
+        !decoded
+            .capture
+            .syscall_blobs
+            .windows(b"alice".len())
+            .any(|w| w == b"alice"),
+        "re_sanitize_sections_verbatim must redact /Users/alice in DarwinBsd open path"
+    );
+}

@@ -181,17 +181,8 @@ pub fn encode_post(
     })
 }
 
-const fn abi_of(code: u8) -> Option<Abi> {
-    match code {
-        0 => Some(Abi::X86_64),
-        1 => Some(Abi::X86_32),
-        2 => Some(Abi::X32),
-        _ => None,
-    }
-}
-
 fn capture_field_class(abi: u8, number: u32, arg: u8) -> FieldClass {
-    let spec_arg = abi_of(abi)
+    let spec_arg = Abi::from_code(abi)
         .and_then(|abi| specs::spec(SyscallId::new(abi, number)))
         .and_then(|spec| spec.args.get(usize::from(arg)).copied());
     match spec_arg {
