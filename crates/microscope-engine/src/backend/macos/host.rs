@@ -1,0 +1,276 @@
+//! macOS-specific host queries (`libproc`, `dyld`, Mach `clock_gettime_nsec_np`,
+//! sysroot confinement, self-pipe `WakeSignal`) matching the symmetric `backend`
+//! host contract.
+
+use std::collections::{BTreeSet, VecDeque};
+use std::fs;
+use std::io;
+use std::net::SocketAddr;
+use std::os::fd::{BorrowedFd, OwnedFd};
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::ProcessId;
+use crate::target::perf_types::{MapError, ProcessIdentity};
+
+use super::{WakeSignal, debug_modules, dyld, perf, process_path, process_start_time, sys, task};
+
+#[must_use]
+pub fn load_system_cached_module(
+    path: &Path,
+    id: crate::ModuleImageId,
+) -> Option<crate::debug_info::DebugInfo> {
+    let cache = debug_modules::system_shared_cache()?;
+    let path_str = path.to_str()?;
+    cache.load_image(path_str, id).ok()
+}
+
+pub(crate) fn process_exe_link(process: i32) -> io::Result<(PathBuf, PathBuf)> {
+    let pid = u32::try_from(process)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid pid"))?;
+    let path = process_path(pid).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "could not resolve executable path for process",
+        )
+    })?;
+    Ok((path.clone(), path))
+}
+
+#[must_use]
+pub fn mapped_executable_paths(pid: u32) -> Vec<PathBuf> {
+    let mut seen = BTreeSet::new();
+    if let Some(main) = process_path(pid).and_then(|p| fs::canonicalize(p).ok()) {
+        seen.insert(main);
+    }
+    let live_task =
+        task::lookup_live_task(pid).or_else(|| task::MacosTask::attach_pid(pid).ok().map(Arc::new));
+    if let Some(live_task) = live_task
+        && let Ok(snap) = dyld::read_dyld_snapshot(&live_task, false)
+    {
+        for img in snap.images {
+            if img.path.is_file()
+                && let Ok(canon) = fs::canonicalize(&img.path)
+            {
+                seen.insert(canon);
+            }
+        }
+    }
+    seen.into_iter().collect()
+}
+
+pub const fn pid_namespace_id(_pid: u32) -> std::result::Result<(u64, u64), String> {
+    Ok((0, 0))
+}
+
+#[must_use]
+pub const fn own_vdso() -> Option<(Vec<u8>, u64)> {
+    None
+}
+
+#[must_use]
+pub fn monotonic_ns() -> u64 {
+    sys::monotonic_ns()
+}
+
+#[must_use]
+pub fn hardware_cycles_error_detail(error: &io::Error) -> String {
+    error.to_string()
+}
+
+#[must_use]
+pub fn process_began_by(pid: u32, time: i64) -> bool {
+    let Ok(raw_pid) = i32::try_from(pid) else {
+        return false;
+    };
+    let Some(start_epoch_us) = process_start_time(raw_pid) else {
+        return false;
+    };
+    let Ok(now_epoch) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+        return false;
+    };
+    let now_epoch_ns = i128::try_from(now_epoch.as_nanos()).unwrap_or(i128::MAX);
+    let start_epoch_ns = i128::from(start_epoch_us).saturating_mul(1_000);
+    let age_ns = now_epoch_ns.saturating_sub(start_epoch_ns);
+    let now_mono_ns = i128::from(sys::monotonic_ns());
+    let began_mono_ns = now_mono_ns.saturating_sub(age_ns);
+    began_mono_ns <= i128::from(time)
+}
+
+#[must_use]
+pub fn process_executable_path(pid: u32) -> PathBuf {
+    process_path(pid).unwrap_or_else(|| PathBuf::from(format!("pid-{pid}")))
+}
+
+#[must_use]
+pub fn current_thread_id() -> u32 {
+    sys::current_thread_id()
+}
+
+#[must_use]
+pub fn jit_identify(pid: u32) -> Option<ProcessIdentity> {
+    perf::jit::identify(pid)
+}
+
+#[must_use]
+pub fn jit_fallback_jitdump_paths(pid: u32, cached: Option<ProcessIdentity>) -> Vec<String> {
+    perf::jit::fallback_jitdump_paths(pid, cached)
+}
+
+pub fn jit_read_jitdump(
+    pid: u32,
+    cached: Option<ProcessIdentity>,
+    recorded_since: Option<SystemTime>,
+    path: &str,
+    from: u64,
+    limit: u64,
+) -> std::result::Result<Vec<u8>, MapError> {
+    perf::jit::read_jitdump(pid, cached, recorded_since, path, from, limit)
+}
+
+pub fn jit_read_map_with_identity(
+    pid: u32,
+    cached: Option<ProcessIdentity>,
+    recorded_since: Option<SystemTime>,
+    from: u64,
+    limit: u64,
+) -> std::result::Result<(String, Vec<u8>), MapError> {
+    perf::jit::read_map_with_identity(pid, cached, recorded_since, from, limit)
+}
+
+pub fn open_sysroot(path: &Path) -> io::Result<OwnedFd> {
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(sys::O_DIRECTORY | sys::O_CLOEXEC)
+        .open(path)
+        .map(Into::into)
+}
+
+/// Safely resolves `recorded` confined within `sysroot_path` on Darwin,
+/// interpreting symlinks (including absolute symlinks like `/lib/foo.dylib`)
+/// relative to `sysroot_path` and clamping `..` at the sysroot boundary so no
+/// component can escape to the host filesystem.
+pub fn open_in_sysroot(
+    _sysroot_dir: &OwnedFd,
+    sysroot_path: &Path,
+    recorded: &Path,
+) -> io::Result<(fs::File, PathBuf, PathBuf)> {
+    let root = fs::canonicalize(sysroot_path)?;
+    let mut current = root.clone();
+    let mut queue: VecDeque<PathBuf> = VecDeque::from([recorded.to_path_buf()]);
+    let mut symlink_hops = 0_usize;
+
+    while let Some(segment_path) = queue.pop_front() {
+        let mut comps = segment_path.components().peekable();
+        while let Some(comp) = comps.next() {
+            match comp {
+                Component::RootDir | Component::Prefix(_) => {
+                    current.clone_from(&root);
+                }
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    if current != root && current.starts_with(&root) {
+                        let _ = current.pop();
+                        if !current.starts_with(&root) {
+                            current.clone_from(&root);
+                        }
+                    }
+                }
+                Component::Normal(name) => {
+                    let next = current.join(name);
+                    let meta = fs::symlink_metadata(&next)?;
+                    if meta.file_type().is_symlink() {
+                        symlink_hops += 1;
+                        if symlink_hops > 40 {
+                            return Err(io::Error::from_raw_os_error(62)); // ELOOP
+                        }
+                        let target = fs::read_link(&next)?;
+                        let rest: PathBuf = comps.collect();
+                        if !rest.as_os_str().is_empty() {
+                            queue.push_front(rest);
+                        }
+                        queue.push_front(target);
+                        break;
+                    }
+                    current = next;
+                }
+            }
+        }
+    }
+
+    if !current.starts_with(&root) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "path escapes sysroot",
+        ));
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(sys::O_NOFOLLOW | sys::O_NONBLOCK | sys::O_CLOEXEC)
+        .open(&current)?;
+    Ok((file, current.clone(), current))
+}
+
+pub fn open_regular_path(path: &Path) -> io::Result<(fs::File, PathBuf, PathBuf)> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(sys::O_NONBLOCK | sys::O_CLOEXEC)
+        .open(path)?;
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    Ok((file, canonical.clone(), canonical))
+}
+
+pub fn process_environ(pid: ProcessId) -> io::Result<Vec<u8>> {
+    let raw = u32::try_from(pid.get())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid pid"))?;
+    sys::process_args_and_env(raw).map(|(_, env)| env)
+}
+
+pub fn process_cmdline(pid: ProcessId) -> io::Result<Vec<u8>> {
+    let raw = u32::try_from(pid.get())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid pid"))?;
+    sys::process_args_and_env(raw).map(|(cmd, _)| cmd)
+}
+
+pub fn loopback_listeners(pid: ProcessId) -> std::result::Result<Vec<SocketAddr>, Arc<str>> {
+    let raw = u32::try_from(pid.get())
+        .map_err(|_| Arc::<str>::from("cannot read the process's sockets: invalid pid"))?;
+    Ok(sys::list_listening_loopback_sockets(raw))
+}
+
+pub const fn set_tcp_quickack(_stream: &std::net::TcpStream) -> io::Result<()> {
+    Ok(())
+}
+
+pub fn poll_socket_and_wake(
+    socket: BorrowedFd<'_>,
+    readable: bool,
+    writable: bool,
+    wake: &WakeSignal,
+) -> io::Result<(bool, bool)> {
+    super::super::unix::poll_two(socket, readable, writable, wake.as_fd())
+}
+
+#[cfg(test)]
+pub fn bind_unlistening_tcp_socket() -> io::Result<(OwnedFd, SocketAddr)> {
+    // On Darwin XNU, connecting to a bound-but-unlistening TCP socket drops
+    // SYN silently instead of sending RST. Accepting a local connection and
+    // closing the listener + peer leaves the accepted fd in `CLOSE_WAIT`,
+    // holding the port against re-binding (`EADDRINUSE`) while immediately
+    // refusing new connections (`ECONNREFUSED`).
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?;
+    let peer = std::net::TcpStream::connect(address)?;
+    let (accepted, _) = listener.accept()?;
+    drop(listener);
+    drop(peer);
+    Ok((OwnedFd::from(accepted), address))
+}
+
+#[cfg(test)]
+#[must_use]
+pub fn has_thread_named(name: &str) -> bool {
+    super::threads::self_has_thread_named(name)
+}

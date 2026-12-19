@@ -1,3 +1,9 @@
+use std::fs;
+use std::path::Path;
+
+use crate::protocol::{ControlRequest, InspectRequest, Request};
+
+use super::executable::interpreter_line;
 use super::*;
 
 fn interpreter_of(head: &[u8]) -> Option<PathBuf> {

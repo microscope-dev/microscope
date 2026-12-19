@@ -1,174 +1,23 @@
-//! Safe POSIX helpers for `backend::macos` backed by `nix` and `rustix` (zero `unsafe`).
-
-#![allow(dead_code)]
+//! Process, `kqueue`, and self-pipe POSIX helpers for `backend::macos`
+//! backed by `nix` and [`crate::backend::unix`] (zero `unsafe`).
 
 use std::io;
-use std::net::SocketAddr;
-use std::ops::Range;
-use std::os::fd::{AsRawFd as _, BorrowedFd, OwnedFd};
-use std::path::Path;
+use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
 use std::time::Duration;
 
 use nix::errno::Errno;
-use nix::fcntl::{FcntlArg, FdFlag, OFlag, fcntl};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::event::{EvFlags, EventFilter, FilterFlag, KEvent, Kqueue};
 use nix::sys::resource::{UsageWho, getrusage};
 use nix::sys::signal::{Signal as NixSignal, kill};
-use nix::sys::socket::{
-    AddressFamily, SockFlag, SockType, SockaddrIn, SockaddrIn6, connect, getsockopt, socket,
-    sockopt::SocketError,
-};
-use nix::sys::stat::Mode;
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
-use nix::unistd::{AccessFlags, Pid, SysconfVar, Whence, access, lseek, mkfifo, sysconf};
+use nix::unistd::Pid;
 
-#[must_use]
-pub fn page_size() -> usize {
-    sysconf(SysconfVar::PAGE_SIZE)
-        .ok()
-        .flatten()
-        .and_then(|v| usize::try_from(v).ok())
-        .filter(|&v| v > 0)
-        .unwrap_or(16384)
-}
-
-#[must_use]
-pub fn effective_uid() -> u32 {
-    rustix::process::geteuid().as_raw()
-}
-
-#[must_use]
-pub fn hostname() -> Option<String> {
-    nix::unistd::gethostname()
-        .ok()
-        .and_then(|s| s.into_string().ok())
-        .filter(|s| !s.is_empty())
-}
-
-pub fn mkfifo_0600(path: &Path) -> io::Result<()> {
-    mkfifo(path, Mode::from_bits_truncate(0o600)).map_err(io::Error::from)
-}
-
-#[must_use]
-pub fn access_executable(path: &Path) -> bool {
-    access(path, AccessFlags::X_OK).is_ok()
-}
-
-pub fn sparse_file_holes(file: &std::fs::File, len: u64) -> Vec<Range<u64>> {
-    let seek = |offset: u64, whence: Whence| -> Option<u64> {
-        let off = i64::try_from(offset).ok()?;
-        lseek(file, off, whence)
-            .ok()
-            .and_then(|pos| u64::try_from(pos).ok())
-    };
-    let mut holes = Vec::new();
-    let mut offset = 0;
-    while offset < len {
-        let Some(hole) = seek(offset, Whence::SeekHole).filter(|hole| *hole < len) else {
-            break;
-        };
-        let data = seek(hole, Whence::SeekData).unwrap_or(len).min(len);
-        if data <= hole {
-            break;
-        }
-        holes.push(hole..data);
-        offset = data;
-    }
-    holes
-}
-
-pub fn set_nonblocking(fd: BorrowedFd<'_>) -> io::Result<()> {
-    let flags = fcntl(fd, FcntlArg::F_GETFL).map_err(io::Error::from)?;
-    let next = OFlag::from_bits_retain(flags) | OFlag::O_NONBLOCK;
-    fcntl(fd, FcntlArg::F_SETFL(next)).map_err(io::Error::from)?;
-    Ok(())
-}
-
-pub fn poll_single(
-    fd: BorrowedFd<'_>,
-    readable: bool,
-    writable: bool,
-    timeout: Duration,
-) -> io::Result<bool> {
-    let mut flags = PollFlags::empty();
-    if readable {
-        flags |= PollFlags::POLLIN;
-    }
-    if writable {
-        flags |= PollFlags::POLLOUT;
-    }
-    let ms = PollTimeout::try_from(timeout).unwrap_or(PollTimeout::MAX);
-    let mut pfds = [PollFd::new(fd, flags)];
-    loop {
-        match poll(&mut pfds, ms) {
-            Ok(_) => return Ok(pfds[0].revents().is_some_and(|r| !r.is_empty())),
-            Err(Errno::EINTR) => {}
-            Err(err) => return Err(io::Error::from(err)),
-        }
-    }
-}
-
-pub fn poll_two(
-    sock: BorrowedFd<'_>,
-    readable: bool,
-    writable: bool,
-    wake: BorrowedFd<'_>,
-) -> io::Result<(bool, bool)> {
-    let mut flags = PollFlags::empty();
-    if readable {
-        flags |= PollFlags::POLLIN;
-    }
-    if writable {
-        flags |= PollFlags::POLLOUT;
-    }
-    let mut pfds = [
-        PollFd::new(sock, flags),
-        PollFd::new(wake, PollFlags::POLLIN),
-    ];
-    loop {
-        match poll(&mut pfds, PollTimeout::NONE) {
-            Ok(_) => {
-                return Ok((
-                    pfds[0].revents().is_some_and(|r| !r.is_empty()),
-                    pfds[1].revents().is_some_and(|r| !r.is_empty()),
-                ));
-            }
-            Err(Errno::EINTR) => {}
-            Err(err) => return Err(io::Error::from(err)),
-        }
-    }
-}
-
-pub fn connect_nonblocking_socket(address: SocketAddr) -> io::Result<OwnedFd> {
-    let family = if address.is_ipv4() {
-        AddressFamily::Inet
-    } else {
-        AddressFamily::Inet6
-    };
-    let fd = socket(family, SockType::Stream, SockFlag::empty(), None).map_err(io::Error::from)?;
-    set_cloexec(std::os::fd::AsFd::as_fd(&fd))?;
-    set_nonblocking(std::os::fd::AsFd::as_fd(&fd))?;
-    let res = match address {
-        SocketAddr::V4(v4) => {
-            let sa = SockaddrIn::from(v4);
-            connect(fd.as_raw_fd(), &sa)
-        }
-        SocketAddr::V6(v6) => {
-            let sa = SockaddrIn6::from(v6);
-            connect(fd.as_raw_fd(), &sa)
-        }
-    };
-    match res {
-        Ok(()) | Err(Errno::EINPROGRESS) => Ok(fd),
-        Err(err) => Err(io::Error::from(err)),
-    }
-}
-
-pub fn socket_error(fd: BorrowedFd<'_>) -> io::Result<Option<io::Error>> {
-    let code = getsockopt(&fd, SocketError).map_err(io::Error::from)?;
-    Ok((code != 0).then(|| io::Error::from_raw_os_error(code)))
-}
+pub use crate::backend::unix::{
+    access_executable, connect_nonblocking_socket, effective_uid, hostname, mkfifo_0600, page_size,
+    poll_socket as poll_single, poll_two, set_cloexec, set_nonblocking, socket_error,
+    sparse_file_holes,
+};
 
 #[must_use]
 pub fn process_cpu() -> Duration {
@@ -244,16 +93,11 @@ pub fn kqueue_poll_exit(kq: &Kqueue, timeout: Duration) -> io::Result<Option<(u3
 
 pub fn create_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     let (read_fd, write_fd) = nix::unistd::pipe().map_err(io::Error::from)?;
-    set_cloexec(std::os::fd::AsFd::as_fd(&read_fd))?;
-    set_cloexec(std::os::fd::AsFd::as_fd(&write_fd))?;
-    set_nonblocking(std::os::fd::AsFd::as_fd(&read_fd))?;
-    set_nonblocking(std::os::fd::AsFd::as_fd(&write_fd))?;
+    set_cloexec(read_fd.as_fd())?;
+    set_cloexec(write_fd.as_fd())?;
+    set_nonblocking(read_fd.as_fd())?;
+    set_nonblocking(write_fd.as_fd())?;
     Ok((read_fd, write_fd))
-}
-
-fn set_cloexec(fd: BorrowedFd<'_>) -> io::Result<()> {
-    fcntl(fd, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).map_err(io::Error::from)?;
-    Ok(())
 }
 
 pub fn poll_two_readable(

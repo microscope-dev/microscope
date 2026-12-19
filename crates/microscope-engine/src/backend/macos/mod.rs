@@ -14,6 +14,7 @@ mod debug_tests;
 pub(crate) mod dyld;
 pub(crate) mod exceptions;
 mod group;
+mod host;
 pub mod perf;
 pub(crate) mod posix;
 #[cfg(test)]
@@ -33,10 +34,8 @@ pub(crate) mod tid_map;
 pub mod types;
 pub mod wire;
 
-use std::fs;
 use std::io::{self, Read as _, Write as _};
-use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+use std::os::fd::{AsFd as _, BorrowedFd};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -49,6 +48,16 @@ use crate::debug_info::DebugInfo;
 use crate::group::following as group_following;
 use crate::{Error, ModuleImage, NameMatch, NamedProcess, ProcessId, Result};
 
+pub(crate) use host::process_exe_link;
+#[cfg(test)]
+pub use host::{bind_unlistening_tcp_socket, has_thread_named};
+pub use host::{
+    current_thread_id, hardware_cycles_error_detail, jit_fallback_jitdump_paths, jit_identify,
+    jit_read_jitdump, jit_read_map_with_identity, load_system_cached_module, loopback_listeners,
+    mapped_executable_paths, monotonic_ns, open_in_sysroot, open_regular_path, open_sysroot,
+    own_vdso, pid_namespace_id, poll_socket_and_wake, process_began_by, process_cmdline,
+    process_environ, process_executable_path, set_tcp_quickack,
+};
 pub use sys::{
     ProcessSummary, ProcessTaskStats, hostname, list_listening_loopback_sockets,
     list_listening_tcp_ports, os_product_version, process_task_stats,
@@ -63,11 +72,6 @@ pub fn list_user_processes() -> Vec<ProcessSummary> {
         .filter(|p| p.uid == uid)
         .collect()
 }
-
-pub const LIVE_DEBUG_UNAVAILABLE: &str =
-    "live macOS debugging is not yet enabled in this build (lands in Phase 4)";
-pub const LIVE_PROFILE_UNAVAILABLE: &str =
-    "live macOS profiling is not yet enabled in this build (lands in Phase 5)";
 
 pub enum ControllerJoin {
     Thread(JoinHandle<()>),
@@ -389,135 +393,6 @@ pub fn attached_process_threads(
     (proc_name, threads)
 }
 
-pub fn process_environ(pid: ProcessId) -> io::Result<Vec<u8>> {
-    let raw = u32::try_from(pid.get())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid pid"))?;
-    sys::process_args_and_env(raw).map(|(_, env)| env)
-}
-
-pub fn process_cmdline(pid: ProcessId) -> io::Result<Vec<u8>> {
-    let raw = u32::try_from(pid.get())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid pid"))?;
-    sys::process_args_and_env(raw).map(|(cmd, _)| cmd)
-}
-
-pub fn open_sysroot(path: &Path) -> io::Result<OwnedFd> {
-    fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(sys::O_DIRECTORY | sys::O_CLOEXEC)
-        .open(path)
-        .map(Into::into)
-}
-
-/// Safely resolves `recorded` confined within `sysroot_path` on Darwin,
-/// interpreting symlinks (including absolute symlinks like `/lib/foo.dylib`)
-/// relative to `sysroot_path` and clamping `..` at the sysroot boundary so no
-/// component can escape to the host filesystem.
-pub fn open_in_sysroot(
-    _sysroot_dir: &OwnedFd,
-    sysroot_path: &Path,
-    recorded: &Path,
-) -> io::Result<(fs::File, PathBuf, PathBuf)> {
-    use std::path::Component;
-
-    let root = fs::canonicalize(sysroot_path)?;
-    let mut current = root.clone();
-    let mut queue: std::collections::VecDeque<PathBuf> =
-        std::collections::VecDeque::from([recorded.to_path_buf()]);
-    let mut symlink_hops = 0_usize;
-
-    while let Some(segment_path) = queue.pop_front() {
-        let mut comps = segment_path.components().peekable();
-        while let Some(comp) = comps.next() {
-            match comp {
-                Component::RootDir | Component::Prefix(_) => {
-                    current.clone_from(&root);
-                }
-                Component::CurDir => {}
-                Component::ParentDir => {
-                    if current != root && current.starts_with(&root) {
-                        let _ = current.pop();
-                        if !current.starts_with(&root) {
-                            current.clone_from(&root);
-                        }
-                    }
-                }
-                Component::Normal(name) => {
-                    let next = current.join(name);
-                    let meta = fs::symlink_metadata(&next)?;
-                    if meta.file_type().is_symlink() {
-                        symlink_hops += 1;
-                        if symlink_hops > 40 {
-                            return Err(io::Error::from_raw_os_error(62)); // ELOOP
-                        }
-                        let target = fs::read_link(&next)?;
-                        let rest: PathBuf = comps.collect();
-                        if !rest.as_os_str().is_empty() {
-                            queue.push_front(rest);
-                        }
-                        queue.push_front(target);
-                        break;
-                    }
-                    current = next;
-                }
-            }
-        }
-    }
-
-    if !current.starts_with(&root) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "path escapes sysroot",
-        ));
-    }
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(sys::O_NOFOLLOW | sys::O_NONBLOCK | sys::O_CLOEXEC)
-        .open(&current)?;
-    Ok((file, current.clone(), current))
-}
-
-pub fn open_regular_path(path: &Path) -> io::Result<(fs::File, PathBuf, PathBuf)> {
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(sys::O_NONBLOCK | sys::O_CLOEXEC)
-        .open(path)?;
-    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    Ok((file, canonical.clone(), canonical))
-}
-
-pub fn open_nonblock_read(path: &Path) -> io::Result<fs::File> {
-    fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(sys::O_NONBLOCK | sys::O_CLOEXEC)
-        .open(path)
-}
-
-pub fn open_nonblock_no_follow(path: &Path) -> io::Result<fs::File> {
-    fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(sys::O_NOFOLLOW | sys::O_NONBLOCK | sys::O_CLOEXEC)
-        .open(path)
-}
-
-pub fn open_fifo_rdwr_nonblock_nofollow(path: &Path) -> io::Result<OwnedFd> {
-    fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(sys::O_NONBLOCK | sys::O_NOFOLLOW | sys::O_CLOEXEC)
-        .open(path)
-        .map(Into::into)
-}
-
-pub fn validate_private_dir(path: &Path) -> io::Result<bool> {
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(sys::O_DIRECTORY | sys::O_NOFOLLOW | sys::O_CLOEXEC)
-        .open(path)?;
-    let meta = file.metadata()?;
-    Ok(meta.uid() == sys::effective_uid() && meta.mode() & 0o777 == 0o700)
-}
-
 /// Self-pipe wakeup primitive mirroring Linux `eventfd` for the CDP transport.
 pub struct WakeSignal {
     reader: io::PipeReader,
@@ -604,7 +479,7 @@ impl ThreadFiles {
     pub fn open(_pid: u32, _tid: u32) -> io::Result<Self> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            LIVE_PROFILE_UNAVAILABLE,
+            "Linux /proc thread files are not available on macOS",
         ))
     }
 
@@ -625,7 +500,7 @@ impl ThreadFiles {
     pub fn switches(&self) -> io::Result<(u64, u64)> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            LIVE_PROFILE_UNAVAILABLE,
+            "Linux /proc thread context-switch counters are not available on macOS",
         ))
     }
 }
