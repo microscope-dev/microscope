@@ -613,6 +613,72 @@ fn quantile_math_explicit_exponential_and_log2() {
     assert!((1024.0..=1117.0).contains(&log2_q), "got {log2_q}");
 }
 
+#[test]
+fn duckdb_duration_aggregates_and_search_null_semantics_match_interp() {
+    let opts = PlanOptions {
+        now_ns: NOW_NS,
+        window: None,
+        enforce_raw_retention: false,
+    };
+    let q_dur = parse(
+        "SELECT avg(abs(duration)), quantile(0.9, abs(duration)), \
+         sum(CASE WHEN status = 'error' THEN duration ELSE CAST(0 AS DURATION) END) FROM spans",
+    )
+    .unwrap();
+    let planned_dur = plan(check(q_dur).unwrap(), opts).unwrap();
+    let duck_dur = duckdb::translate(&planned_dur).unwrap();
+    assert!(
+        duck_dur
+            .sql
+            .contains("CAST(ROUND(AVG(ABS(duration_ns))) AS BIGINT)"),
+        "unexpected avg(abs(duration)) SQL: {}",
+        duck_dur.sql
+    );
+    assert!(
+        duck_dur
+            .sql
+            .contains("CAST(ROUND(quantile_cont(ABS(duration_ns), ?)) AS BIGINT)"),
+        "unexpected quantile(0.9, abs(duration)) SQL: {}",
+        duck_dur.sql
+    );
+    assert!(
+        duck_dur.sql.contains("CAST(SUM(CASE WHEN"),
+        "unexpected sum(CASE duration) SQL: {}",
+        duck_dur.sql
+    );
+
+    let ds = catalog_dataset();
+    let ctx = EvalContext {
+        now_ns: NOW_NS,
+        window: None,
+    };
+    let expected_logs = eval_query(&parse("SELECT count(*) FROM logs").unwrap(), &ds, ctx)
+        .unwrap()
+        .rows[0][0]
+        .clone();
+    for (sql, expected_fragment) in [
+        (
+            "SELECT count(*) FROM logs WHERE NOT search(attrs['missing_key'], '')",
+            "((element_at(attrs, ?)[1]) IS NOT NULL)",
+        ),
+        (
+            "SELECT count(*) FROM logs WHERE NOT search(attrs['missing_key'], 'needle')",
+            "COALESCE((regexp_matches(lower(element_at(attrs, ?)[1]), ?)), FALSE)",
+        ),
+    ] {
+        let q = parse(sql).unwrap();
+        let res = eval_query(&q, &ds, ctx).unwrap();
+        assert_eq!(res.rows[0][0], expected_logs, "interp: {sql}");
+        let planned = plan(check(q).unwrap(), opts).unwrap();
+        let duck = duckdb::translate(&planned).unwrap();
+        assert!(
+            duck.sql.contains(expected_fragment),
+            "expected `{expected_fragment}` in `{}`",
+            duck.sql
+        );
+    }
+}
+
 fn sql_expression() -> impl Strategy<Value = String> {
     let atom = prop_oneof![
         prop::sample::select(vec![

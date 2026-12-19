@@ -763,6 +763,46 @@ fn duckdb_matches_interpreter_on_generated_queries() {
 }
 
 #[test]
+fn duckdb_matches_interpreter_on_nested_duration_aggregates_and_nullable_search() {
+    let (store, ds) = seeded_store();
+    for sql in [
+        "SELECT avg(abs(duration)), quantile(0.9, abs(duration)), \
+         sum(CASE WHEN status = 'error' THEN duration ELSE CAST(0 AS DURATION) END) FROM spans",
+        "SELECT count(*) FROM logs WHERE NOT search(attrs['missing_key'], '')",
+        "SELECT count(*) FROM logs WHERE NOT search(attrs['missing_key'], 'needle')",
+        "SELECT count(*) FROM logs WHERE search(attrs['user.id'], '')",
+        "SELECT count(*) FROM logs WHERE NOT search(attrs['user.id'], '')",
+    ] {
+        let ast = parse(sql).unwrap();
+        let planned = plan(
+            check(ast.clone()).unwrap(),
+            PlanOptions {
+                now_ns: NOW_NS,
+                window: None,
+                enforce_raw_retention: false,
+            },
+        )
+        .unwrap();
+        let expected = eval_query(
+            &ast,
+            &ds,
+            EvalContext {
+                now_ns: NOW_NS,
+                window: None,
+            },
+        )
+        .unwrap();
+        let actual = store.execute_plan(&planned).unwrap();
+        assert!(
+            rows_match(&expected.rows, &actual.rows),
+            "DuckDB vs interpreter mismatch!\nSQL: {sql}\nexpected: {:?}\nactual:   {:?}",
+            expected.rows,
+            actual.rows
+        );
+    }
+}
+
+#[test]
 #[ignore = "stress: 100k differential queries run under just stress"]
 fn duckdb_matches_interpreter_on_100k_generated_queries() {
     run_differential_batch(0x5712_E550, 100_000);

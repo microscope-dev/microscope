@@ -1817,3 +1817,122 @@ fn a_cycle_behind_a_checkpoint_is_still_found() {
         "{found:?}"
     );
 }
+
+#[test]
+fn rust_std_mutex_and_instant_bind_macos_and_linux_layouts() {
+    let mut world = World::new();
+    let i32_ty = world.base("i32", E::Signed, 4);
+    let i64_ty = world.base("i64", E::Signed, 8);
+    let u32_ty = world.base("u32", E::Unsigned, 4);
+    let u64_ty = world.base("u64", E::Unsigned, 8);
+    let u8_ty = world.base("u8", E::Unsigned, 1);
+    let u8_ptr = world.pointer(Some(u8_ty));
+
+    let unsafe_i32 = world.record("UnsafeCell<i32>", 4, &[("value", i32_ty, 0)]);
+    let poison_bool = world.record("AtomicBool", 1, &[("v", u8_ty, 0)]);
+    let poison_flag = world.record("Flag", 1, &[("failed", poison_bool, 0)]);
+
+    // Darwin `std::sync::Mutex<i32>`: `inner.pal` is an `OnceBox<pthread_mutex_t>` pointer,
+    // with the 8-byte owner thread-id word at `+ 24` inside the 64-byte `pthread_mutex_t`.
+    let once_box = world.record("OnceBox<pthread_mutex_t>", 8, &[("ptr", u8_ptr, 0)]);
+    let darwin_pal = world.record("pthread::Mutex", 8, &[("pal", once_box, 0)]);
+    let darwin_mutex = world.record(
+        "std::sync::poison::mutex::Mutex<i32>",
+        16,
+        &[
+            ("inner", darwin_pal, 0),
+            ("poison", poison_flag, 8),
+            ("data", unsafe_i32, 12),
+        ],
+    );
+    world.identify(
+        darwin_mutex,
+        SourceLanguage::Rust,
+        &["std", "sync", "poison", "mutex"],
+        "Mutex",
+        vec![TypeArgument::Type(i32_ty)],
+    );
+
+    let unlocked_box = world.allocate(&bytes(&[0; 8]));
+    let mut locked_words = [0_u64; 8];
+    locked_words[3] = 0x1234_5678; // +24 bytes: owner tid
+    let locked_box = world.allocate(&bytes(&locked_words));
+
+    let make_darwin_mutex = |pal_ptr: u64, val: i32| {
+        let mut raw = vec![0_u8; 16];
+        raw[..8].copy_from_slice(&pal_ptr.to_le_bytes());
+        raw[12..16].copy_from_slice(&val.to_le_bytes());
+        raw
+    };
+    world.variable("uninit_mtx", darwin_mutex, &make_darwin_mutex(0, 9));
+    world.variable(
+        "unlocked_mtx",
+        darwin_mutex,
+        &make_darwin_mutex(unlocked_box, 11),
+    );
+    world.variable(
+        "locked_mtx",
+        darwin_mutex,
+        &make_darwin_mutex(locked_box, 13),
+    );
+
+    // Darwin `std::time::Instant { t: u64 }` and Linux `Instant(Timespec { tv_sec, tv_nsec })`.
+    let darwin_instant = world.record("std::time::Instant", 8, &[("t", u64_ty, 0)]);
+    world.identify(
+        darwin_instant,
+        SourceLanguage::Rust,
+        &["std", "time"],
+        "Instant",
+        Vec::new(),
+    );
+    world.variable("darwin_uptime", darwin_instant, &bytes(&[5_000_000_000]));
+
+    let timespec = world.record(
+        "Timespec",
+        16,
+        &[("tv_sec", i64_ty, 0), ("tv_nsec", u32_ty, 8)],
+    );
+    let linux_instant = world.record("std::time::Instant", 16, &[("__0", timespec, 0)]);
+    world.identify(
+        linux_instant,
+        SourceLanguage::Rust,
+        &["std", "time"],
+        "Instant",
+        Vec::new(),
+    );
+    world.variable("linux_uptime", linux_instant, &bytes(&[5, 0]));
+
+    let built_in = ViewSet::built_in();
+    assert_eq!(summary(&mut world, &built_in, "uninit_mtx"), "9");
+    assert_eq!(summary(&mut world, &built_in, "unlocked_mtx"), "11");
+    assert_eq!(summary(&mut world, &built_in, "locked_mtx"), "13");
+
+    for (var, expected_locked) in [
+        ("uninit_mtx", "locked = false"),
+        ("unlocked_mtx", "locked = false"),
+        ("locked_mtx", "locked = true"),
+    ] {
+        let bound_mtx = bound(&world, &built_in, var);
+        let this = place(&world, var);
+        let kids: Vec<String> = children(
+            &bound_mtx,
+            &mut world,
+            this,
+            0,
+            0,
+            10,
+            &mut Checkpoints::default(),
+        )
+        .expect("mutex children")
+        .iter()
+        .map(rendered)
+        .collect();
+        assert!(
+            kids.iter().any(|c| c == expected_locked),
+            "{var}: expected `{expected_locked}` in {kids:?}"
+        );
+    }
+
+    assert_eq!(summary(&mut world, &built_in, "darwin_uptime"), "5s");
+    assert_eq!(summary(&mut world, &built_in, "linux_uptime"), "5s");
+}

@@ -527,15 +527,141 @@ impl EmitCtx<'_> {
     }
 
     fn column_type_of(&self, expr: &Expr) -> Option<ColumnType> {
-        if let ExprKind::Column(c) = &expr.kind {
-            table_spec(self.table).column(c).map(|col| col.ty)
-        } else {
-            None
+        match &expr.kind {
+            ExprKind::Literal(lit) => Some(match lit {
+                Literal::Bool(_) => ColumnType::Bool,
+                Literal::Int(_) => ColumnType::Int,
+                Literal::Float(_) => ColumnType::Float,
+                Literal::Null | Literal::String(_) => ColumnType::String,
+                Literal::Interval(_) => ColumnType::Duration,
+            }),
+            ExprKind::Column(c) => {
+                let lower = c.to_ascii_lowercase();
+                table_spec(self.table)
+                    .column(&lower)
+                    .map(|col| col.ty)
+                    .or_else(|| {
+                        self.aliases
+                            .get(&lower)
+                            .filter(|aliased| {
+                                !matches!(&aliased.kind, ExprKind::Column(ac) if ac.eq_ignore_ascii_case(c))
+                            })
+                            .and_then(|aliased| self.column_type_of(aliased))
+                    })
+            }
+            ExprKind::MapIndex { .. } => Some(ColumnType::String),
+            ExprKind::Unary {
+                op: UnaryOp::Not, ..
+            } => Some(ColumnType::Bool),
+            ExprKind::Unary {
+                op: UnaryOp::Neg,
+                expr: inner,
+            } => self.column_type_of(inner),
+            ExprKind::IsNull { .. } | ExprKind::Between { .. } | ExprKind::InList { .. } => {
+                Some(ColumnType::Bool)
+            }
+            ExprKind::Binary { left, op, right } => match op {
+                BinaryOp::And
+                | BinaryOp::Or
+                | BinaryOp::Like
+                | BinaryOp::ILike
+                | BinaryOp::Eq
+                | BinaryOp::Neq
+                | BinaryOp::Lt
+                | BinaryOp::Lte
+                | BinaryOp::Gt
+                | BinaryOp::Gte => Some(ColumnType::Bool),
+                BinaryOp::Add | BinaryOp::Sub => {
+                    let lt = self.column_type_of(left)?;
+                    let rt = self.column_type_of(right)?;
+                    if lt == ColumnType::Timestamp && rt == ColumnType::Duration {
+                        Some(ColumnType::Timestamp)
+                    } else if *op == BinaryOp::Add
+                        && lt == ColumnType::Duration
+                        && rt == ColumnType::Timestamp
+                    {
+                        Some(ColumnType::Timestamp)
+                    } else if *op == BinaryOp::Sub
+                        && lt == ColumnType::Timestamp
+                        && rt == ColumnType::Timestamp
+                    {
+                        Some(ColumnType::Duration)
+                    } else if lt == ColumnType::Duration && rt == ColumnType::Duration {
+                        Some(ColumnType::Duration)
+                    } else if lt.is_numeric() && rt.is_numeric() {
+                        Some(if lt == ColumnType::Float || rt == ColumnType::Float {
+                            ColumnType::Float
+                        } else {
+                            ColumnType::Int
+                        })
+                    } else {
+                        None
+                    }
+                }
+                BinaryOp::Mul => {
+                    let lt = self.column_type_of(left)?;
+                    let rt = self.column_type_of(right)?;
+                    (lt.is_numeric() && rt.is_numeric()).then_some(
+                        if lt == ColumnType::Float || rt == ColumnType::Float {
+                            ColumnType::Float
+                        } else {
+                            ColumnType::Int
+                        },
+                    )
+                }
+                BinaryOp::Div => Some(ColumnType::Float),
+            },
+            ExprKind::Case {
+                branches,
+                else_expr,
+                ..
+            } => branches
+                .iter()
+                .find_map(|b| self.column_type_of(&b.then))
+                .or_else(|| else_expr.as_deref().and_then(|e| self.column_type_of(e))),
+            ExprKind::Cast { target, .. } => Some(match target {
+                TypeName::Int => ColumnType::Int,
+                TypeName::Float => ColumnType::Float,
+                TypeName::String => ColumnType::String,
+                TypeName::Bool => ColumnType::Bool,
+                TypeName::Timestamp => ColumnType::Timestamp,
+                TypeName::Duration => ColumnType::Duration,
+            }),
+            ExprKind::Function { name, args, .. } => match name.to_ascii_lowercase().as_str() {
+                "count" | "length" => Some(ColumnType::Int),
+                "rate" | "increase" | "round" | "floor" | "ceil" => Some(ColumnType::Float),
+                "now" | "time_bucket" => Some(ColumnType::Timestamp),
+                "search" => Some(ColumnType::Bool),
+                "lower" | "upper" | "substr" | "split_part" => Some(ColumnType::String),
+                "abs" | "min" | "max" | "last" | "sum" => {
+                    args.first().and_then(|a| self.column_type_of(a))
+                }
+                "avg" => match args.first().and_then(|a| self.column_type_of(a)) {
+                    Some(ColumnType::Int) => Some(ColumnType::Float),
+                    other => other,
+                },
+                "quantile" => match args.get(1).and_then(|a| self.column_type_of(a)) {
+                    Some(ColumnType::Duration) => Some(ColumnType::Duration),
+                    Some(_) => Some(ColumnType::Float),
+                    None => None,
+                },
+                "coalesce" | "nullif" => args
+                    .iter()
+                    .find(|a| !matches!(a.kind, ExprKind::Literal(Literal::Null)))
+                    .or_else(|| args.first())
+                    .and_then(|a| self.column_type_of(a)),
+                _ => None,
+            },
         }
     }
 
     fn is_severity_col(&self, expr: &Expr) -> bool {
-        self.column_type_of(expr) == Some(ColumnType::Severity)
+        matches!(
+            &expr.kind,
+            ExprKind::Column(c)
+                if table_spec(self.table).column(c).map(|col| col.ty)
+                    == Some(ColumnType::Severity)
+        )
     }
 
     fn emit_typed_rhs(
@@ -746,7 +872,7 @@ impl EmitCtx<'_> {
                 };
                 let tokens = tokenize_search(words);
                 if tokens.is_empty() {
-                    return Ok("TRUE".to_owned());
+                    return Ok(format!("(({body_sql}) IS NOT NULL)"));
                 }
                 let mut checks = Vec::with_capacity(tokens.len());
                 for tok in tokens {
@@ -754,7 +880,7 @@ impl EmitCtx<'_> {
                     let p = self.push_param(DuckParam::String(pattern));
                     checks.push(format!("regexp_matches(lower({body_sql}), {p})"));
                 }
-                Ok(format!("({})", checks.join(" AND ")))
+                Ok(format!("COALESCE(({}), FALSE)", checks.join(" AND ")))
             }
             "count" => {
                 if star || args.is_empty() {

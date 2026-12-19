@@ -148,8 +148,9 @@ view rust core::cell::RefCell<T> {
 }
 
 view rust std::**::Mutex<T> {
+    let locked = (inner(inner.futex) != 0) or ((inner(inner.pal) as usize) != 0 && *(((inner(inner.pal) as usize) + 24) as *u64) != 0)
     show value(data.value)
-    field locked = inner(inner.futex) != 0
+    field locked = locked
     field poisoned = inner(poison.failed) != 0
 }
 
@@ -213,7 +214,8 @@ view rust std::**::SystemTime {
 
 view rust std::**::Instant {
     let time = inner(self)
-    show value(time.tv_sec * 1000000000 + inner(time.tv_nsec))
+    let nanos = (time.tv_sec * 1000000000 + inner(time.tv_nsec)) or (time.secs * 1000000000 + inner(time.nanos)) or (time + 0)
+    show value(nanos)
     format self as duration(ns)
 }
 
