@@ -19,6 +19,7 @@ pub mod model;
 pub mod rust_std;
 pub mod spans;
 pub mod strings;
+pub mod target_path;
 
 #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-strategies")))]
 pub mod test_strategies;
@@ -31,12 +32,13 @@ pub use catalog::{
     Severity, SignalKind, SpanKind, SpanStatus, TableName, TableSpec,
 };
 pub use model::{
-    Architecture, ByteOrder, CodeRole, Pid, PointerWidth, TargetDescription, TargetOs, Tid,
-    Truncation, role_number, role_of,
+    Architecture, ByteOrder, CallingConvention, CodeRole, ObjectFormat, Pid, PointerWidth,
+    TargetDescription, TargetOs, Tid, Truncation, role_number, role_of,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use strings::{PathId, Paths, PathsBuilder};
 pub use strings::{StrId, Strings, StringsBuilder, valid_pool, valid_reference};
+pub use target_path::{TargetComponent, TargetPath, TargetRoot};
 
 /// Sentinel index for absent optional row or string references.
 ///

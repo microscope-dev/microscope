@@ -90,7 +90,11 @@ impl Trace {
 
     pub(super) fn program(&self, pid: Pid) -> Option<String> {
         let (_, image) = self.processes.get(pid)?.images.last()?;
-        Some(image.rsplit('/').next().unwrap_or(image).to_owned())
+        Some(
+            microscope_primitives::TargetPath::new(image)
+                .basename_or_raw()
+                .to_owned(),
+        )
     }
 }
 

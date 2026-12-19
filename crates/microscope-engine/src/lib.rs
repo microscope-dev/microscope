@@ -26,7 +26,8 @@ macro_rules! record {
 #[doc(hidden)]
 pub use microscope_core::flight_recorder;
 pub use microscope_core::{
-    demangle, error, inspection, record, rust_names, source_map, suggest, type_identity,
+    CallingConvention, ObjectFormat, TargetComponent, TargetPath, TargetRoot, demangle, error,
+    inspection, record, rust_names, source_map, suggest, type_identity,
 };
 pub use microscope_infra::{count, credentials, pool, span, timings};
 pub mod step_skip;
@@ -305,10 +306,7 @@ pub fn signal_codes_for(os: TargetOs) -> impl Iterator<Item = u64> {
 
 #[must_use]
 pub const fn target_page_size(target: TargetDescription) -> u64 {
-    match (target.architecture, target.os) {
-        (Architecture::Aarch64, TargetOs::Macos) => 16 * 1024,
-        _ => 4 * 1024,
-    }
+    target.min_page_size()
 }
 
 #[doc(hidden)]

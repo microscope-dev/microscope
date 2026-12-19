@@ -1,9 +1,9 @@
 //! NUL-terminated string and path pools indexed by `u32` byte offset (`StrId`,
 //! `PathId`).
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), unix))]
 use std::ffi::OsStr;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), unix))]
 use std::os::unix::ffi::OsStrExt as _;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
@@ -143,10 +143,30 @@ pub struct PathsBuilder {
     ids: foldhash::HashMap<Box<[u8]>, PathId>,
 }
 
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+fn path_to_bytes(path: &Path) -> Option<&[u8]> {
+    Some(path.as_os_str().as_bytes())
+}
+
+#[cfg(all(not(target_arch = "wasm32"), not(unix)))]
+fn path_to_bytes(path: &Path) -> Option<&[u8]> {
+    path.to_str().map(str::as_bytes)
+}
+
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+fn bytes_to_path(bytes: &[u8]) -> &Path {
+    Path::new(OsStr::from_bytes(bytes))
+}
+
+#[cfg(all(not(target_arch = "wasm32"), not(unix)))]
+fn bytes_to_path(bytes: &[u8]) -> &Path {
+    Path::new(std::str::from_utf8(bytes).unwrap_or("\u{fffd}"))
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 impl PathsBuilder {
     pub fn intern(&mut self, path: &Path) -> Option<PathId> {
-        let bytes = path.as_os_str().as_bytes();
+        let bytes = path_to_bytes(path)?;
         if bytes.contains(&0) {
             return None;
         }
@@ -177,7 +197,7 @@ pub struct Paths<'a>(pub &'a [u8]);
 impl<'a> Paths<'a> {
     #[must_use]
     pub fn get(self, id: PathId) -> &'a Path {
-        Path::new(OsStr::from_bytes(terminated(self.0, id.0)))
+        bytes_to_path(terminated(self.0, id.0))
     }
 }
 

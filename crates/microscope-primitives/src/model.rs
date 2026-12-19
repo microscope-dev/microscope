@@ -73,26 +73,43 @@ impl Pid {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Architecture {
     X86_64,
     Aarch64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TargetOs {
     Linux,
     Macos,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Binary container format of a target executable, shared library, or core dump.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ObjectFormat {
+    Elf,
+    MachO,
+    PeCoff,
+}
+
+/// Default C / C++ integer and aggregate calling convention of a target ABI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CallingConvention {
+    SystemV,
+    Aapcs64,
+    Win64,
+    Arm64Windows,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ByteOrder {
     Little,
 
     Big,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PointerWidth {
     Bits32,
     Bits64,
@@ -108,7 +125,7 @@ impl PointerWidth {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TargetDescription {
     pub architecture: Architecture,
     pub os: TargetOs,
@@ -137,6 +154,33 @@ impl TargetDescription {
         byte_order: ByteOrder::Little,
         pointer_width: PointerWidth::Bits64,
     };
+
+    #[must_use]
+    pub const fn object_format(self) -> ObjectFormat {
+        match (self.architecture, self.os) {
+            (Architecture::X86_64 | Architecture::Aarch64, TargetOs::Linux) => ObjectFormat::Elf,
+            (Architecture::X86_64 | Architecture::Aarch64, TargetOs::Macos) => ObjectFormat::MachO,
+        }
+    }
+
+    #[must_use]
+    pub const fn calling_convention(self) -> CallingConvention {
+        match (self.architecture, self.os) {
+            (Architecture::X86_64, TargetOs::Linux | TargetOs::Macos) => CallingConvention::SystemV,
+            (Architecture::Aarch64, TargetOs::Linux | TargetOs::Macos) => {
+                CallingConvention::Aapcs64
+            }
+        }
+    }
+
+    #[must_use]
+    pub const fn min_page_size(self) -> u64 {
+        match (self.architecture, self.os) {
+            (Architecture::Aarch64, TargetOs::Macos) => 16 * 1024,
+            (Architecture::X86_64, TargetOs::Linux | TargetOs::Macos)
+            | (Architecture::Aarch64, TargetOs::Linux) => 4 * 1024,
+        }
+    }
 }
 
 /// Semantic classification of a frame or function (e.g. runtime internal,

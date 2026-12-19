@@ -1,5 +1,6 @@
 use std::fs;
 use std::io::Write as _;
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
@@ -43,6 +44,18 @@ pub fn credentials_path() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
+        .or_else(|| {
+            #[cfg(windows)]
+            {
+                std::env::var_os("APPDATA")
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_absolute())
+            }
+            #[cfg(not(windows))]
+            {
+                None
+            }
+        })
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
     Some(base.join("microscope").join("credentials.json"))
 }
@@ -92,9 +105,12 @@ pub fn save_to(path: &Path, creds: &Credentials) -> anyhow::Result<()> {
     // pre-existing shared directories (e.g. `~/.config/microscope`) untouched.
     let dir_existed = dir.exists();
     fs::create_dir_all(dir)?;
+    #[cfg(unix)]
     if !dir_existed {
         let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
     }
+    #[cfg(not(unix))]
+    let _ = dir_existed;
     let payload = serde_json::to_vec_pretty(creds)?;
     let (tmp, mut file) = create_exclusive_temp(dir, ".credentials")?;
     let write_result = (|| -> std::io::Result<()> {
@@ -127,12 +143,11 @@ fn create_exclusive_temp(dir: &Path, prefix: &str) -> std::io::Result<(PathBuf, 
             let _ = write!(hex, "{b:02x}");
         }
         let candidate = dir.join(format!("{prefix}.{hex}.tmp"));
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&candidate)
-        {
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        match opts.open(&candidate) {
             Ok(file) => return Ok((candidate, file)),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
                 last_err = Some(err);

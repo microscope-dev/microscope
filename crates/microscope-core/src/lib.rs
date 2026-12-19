@@ -41,6 +41,9 @@ pub(crate) use microscope_primitives::test_strategies;
 
 pub use error::{Error, Result};
 pub use inspection::MAX_INSPECTION_LIMITS;
+pub use microscope_primitives::{
+    CallingConvention, ObjectFormat, TargetComponent, TargetPath, TargetRoot,
+};
 pub use model::{
     Accessibility, AddressDescription, AddressRange, AddressValue, Architecture, ArgumentOrigin,
     ArrayBound, ArrayDimension, ArrayExtent, ArrayOrdering, Backtrace, BaseClass,

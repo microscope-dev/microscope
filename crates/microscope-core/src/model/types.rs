@@ -638,10 +638,10 @@ pub fn c_base_type(target: TargetDescription, ty: CBaseType) -> Option<BaseType>
         return None;
     }
 
-    let (char_encoding, long_double_bytes) = match (target.architecture, target.os) {
-        (Architecture::X86_64, _) => (E::SignedCharacter, 16),
-        (Architecture::Aarch64, TargetOs::Macos) => (E::SignedCharacter, 8),
-        (Architecture::Aarch64, TargetOs::Linux) => (E::UnsignedCharacter, 16),
+    let (char_encoding, long_bytes, long_double_bytes) = match (target.architecture, target.os) {
+        (Architecture::X86_64, TargetOs::Linux | TargetOs::Macos) => (E::SignedCharacter, 8, 16),
+        (Architecture::Aarch64, TargetOs::Macos) => (E::SignedCharacter, 8, 8),
+        (Architecture::Aarch64, TargetOs::Linux) => (E::UnsignedCharacter, 8, 16),
     };
 
     let (encoding, byte_size) = match ty {
@@ -652,8 +652,10 @@ pub fn c_base_type(target: TargetDescription, ty: CBaseType) -> Option<BaseType>
         CBaseType::UnsignedShort => (E::Unsigned, 2),
         CBaseType::Int => (E::Signed, 4),
         CBaseType::UnsignedInt => (E::Unsigned, 4),
-        CBaseType::Long | CBaseType::LongLong => (E::Signed, 8),
-        CBaseType::UnsignedLong | CBaseType::UnsignedLongLong => (E::Unsigned, 8),
+        CBaseType::Long => (E::Signed, long_bytes),
+        CBaseType::UnsignedLong => (E::Unsigned, long_bytes),
+        CBaseType::LongLong => (E::Signed, 8),
+        CBaseType::UnsignedLongLong => (E::Unsigned, 8),
         CBaseType::Float => (E::Floating, 4),
         CBaseType::Double => (E::Floating, 8),
         CBaseType::LongDouble => (E::Floating, long_double_bytes),

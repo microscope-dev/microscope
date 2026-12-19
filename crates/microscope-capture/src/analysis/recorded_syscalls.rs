@@ -2,10 +2,9 @@
 //! capture syscall, note, and stat tables.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
 use std::sync::Arc;
 
-use microscope_primitives::rust_std::{standard_library, standard_library_function};
+use microscope_primitives::rust_std::{standard_library_function, standard_library_str};
 
 use super::keys::{address_name, module_basename};
 use crate::capture::Capture;
@@ -416,9 +415,10 @@ pub fn syscall_place(capture: &Capture, row: u32) -> Option<SyscallPlace<'_>> {
             .is_some_and(|frame| frame.kind == FrameKind::Interpreted as u8)
     };
     let place = |frame: u32| {
-        let line = capture.frame_lines(frame).iter().find(|line| {
-            line.file != NONE && !standard_library(Path::new(capture.string(line.file)))
-        })?;
+        let line = capture
+            .frame_lines(frame)
+            .iter()
+            .find(|line| line.file != NONE && !standard_library_str(capture.string(line.file)))?;
         Some(SyscallPlace {
             function: function_name(capture, line.function),
             file: capture.string(line.file),

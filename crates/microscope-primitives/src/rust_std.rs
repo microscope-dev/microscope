@@ -2,6 +2,8 @@
 
 use std::path::{Component, Path};
 
+use crate::TargetPath;
+
 /// Returns whether a demangled Rust symbol belongs entirely to `std`, `core`,
 /// or `alloc`.
 ///
@@ -51,22 +53,12 @@ pub fn standard_library_function(name: &str) -> bool {
     )
 }
 
-/// Returns whether a source path belongs to the Rust toolchain's standard
-/// library (`library/{core,alloc,std,panic_unwind,panic_abort}`).
-#[must_use]
-pub fn standard_library(path: &Path) -> bool {
-    let parts = path
-        .components()
-        .filter_map(|component| match component {
-            Component::Normal(part) => part.to_str(),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
+fn standard_library_parts(parts: &[&str]) -> bool {
     parts.iter().enumerate().any(|(at, part)| {
         let toolchain = match at.checked_sub(3).and_then(|start| parts.get(start..at)) {
             Some([_, "rustc", commit]) => commit.len() == 40,
             Some(["rustlib", "src", "rust"]) => true,
-            _ => at == 2 && matches!(parts.as_slice(), ["rustc", commit, ..] if commit.len() == 40),
+            _ => at == 2 && matches!(parts, ["rustc", commit, ..] if commit.len() == 40),
         };
         *part == "library"
             && toolchain
@@ -77,4 +69,50 @@ pub fn standard_library(path: &Path) -> bool {
                 )
             })
     })
+}
+
+/// Returns whether a UTF-8 target source path (POSIX `/` or Windows `\`)
+/// belongs to the Rust toolchain's standard library.
+#[must_use]
+pub fn standard_library_str(path: &str) -> bool {
+    let parts: Vec<&str> = TargetPath::new(path).normal_components().collect();
+    standard_library_parts(&parts)
+}
+
+/// Returns whether a source path belongs to the Rust toolchain's standard
+/// library (`library/{core,alloc,std,panic_unwind,panic_abort}`).
+#[must_use]
+pub fn standard_library(path: &Path) -> bool {
+    if let Some(text) = path.to_str() {
+        return standard_library_str(text);
+    }
+    let parts = path
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(part) => part.to_str(),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    standard_library_parts(&parts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_posix_and_windows_rust_stdlib_paths_on_any_host() {
+        assert!(standard_library(Path::new(
+            "/rustc/051478957371ee0084a7c0913941d2a8c4757bb9/library/std/src/rt.rs"
+        )));
+        assert!(standard_library(Path::new(
+            r"C:\Users\runner\.rustup\toolchains\stable\lib\rustlib\src\rust\library\core\src\ops\function.rs"
+        )));
+        assert!(standard_library_str(
+            r"\rustc\051478957371ee0084a7c0913941d2a8c4757bb9\library\alloc\src\vec\mod.rs"
+        ));
+        assert!(!standard_library_str(
+            r"C:\work\my_project\library\std\src\lib.rs"
+        ));
+    }
 }

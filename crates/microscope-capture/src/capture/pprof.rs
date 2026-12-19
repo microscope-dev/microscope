@@ -464,7 +464,7 @@ impl<'a> Encoder<'a> {
             && let Some(module) = self.capture.modules.get(module_row as usize)
         {
             let path = self.capture.string(module.path);
-            let base = path.rsplit('/').next().unwrap_or(path);
+            let base = microscope_primitives::TargetPath::new(path).basename_or_raw();
             if base.is_empty() {
                 format!("[{reason}]")
             } else {

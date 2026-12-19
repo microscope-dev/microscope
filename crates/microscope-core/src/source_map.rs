@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use crate::{Error, Result};
+use crate::{Error, Result, TargetComponent, TargetPath};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SourcePathMap {
@@ -28,11 +28,34 @@ impl SourcePathMap {
     pub fn candidates(&self, recorded: &Path) -> Vec<PathBuf> {
         let bare = recorded.strip_prefix(".").unwrap_or(recorded);
         let rewrites = self.rules.iter().filter_map(|(from, to)| {
-            let rest = recorded
+            if let Ok(rest) = recorded
                 .strip_prefix(from)
                 .or_else(|_| bare.strip_prefix(from))
-                .ok()?;
-            Some(to.join(rest))
+            {
+                return Some(to.join(rest));
+            }
+            // Cross-OS fallback for non-native target paths (e.g. Windows `C:\...`
+            // or `\`-separated paths inspected on macOS or Linux).
+            let (rec_str, from_str) = (recorded.to_str()?, from.to_str()?);
+            if !rec_str.contains('\\') && !from_str.contains('\\') {
+                return None;
+            }
+            let rec_tp = TargetPath::new(rec_str);
+            let bare_tp = rec_tp.strip_prefix(TargetPath::new(".")).unwrap_or(rec_tp);
+            let from_tp = TargetPath::new(from_str);
+            let rest_tp = rec_tp
+                .strip_prefix(from_tp)
+                .or_else(|| bare_tp.strip_prefix(from_tp))?;
+            let mut joined = to.clone();
+            for comp in rest_tp.components() {
+                match comp {
+                    TargetComponent::Normal(seg) => joined.push(seg),
+                    TargetComponent::CurDir => joined.push("."),
+                    TargetComponent::ParentDir => joined.push(".."),
+                    TargetComponent::Root(_) => {}
+                }
+            }
+            Some(joined)
         });
 
         let mut candidates = Vec::new();
@@ -161,5 +184,19 @@ mod tests {
 
             prop_assert_eq!(map.candidates(&recorded_path), expected);
         }
+    }
+
+    #[test]
+    fn rewrites_windows_drive_and_backslash_target_paths_on_any_host() {
+        let mut map = SourcePathMap::new();
+        map.push(r"C:\build\workspace", "/Users/dev/workspace")
+            .unwrap();
+        assert_eq!(
+            map.candidates(Path::new(r"C:\build\workspace\crates\app\src\main.rs")),
+            [
+                PathBuf::from("/Users/dev/workspace/crates/app/src/main.rs"),
+                PathBuf::from(r"C:\build\workspace\crates\app\src\main.rs"),
+            ]
+        );
     }
 }

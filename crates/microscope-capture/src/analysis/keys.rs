@@ -213,7 +213,7 @@ fn short_file(file: &str) -> &str {
         return file;
     }
 
-    file.rsplit('/').next().unwrap_or(file)
+    microscope_primitives::TargetPath::new(file).basename_or_raw()
 }
 
 #[expect(
@@ -996,7 +996,7 @@ impl<'a> Keys<'a> {
                     NONE => format!("{name}:{line}"),
                     file => {
                         let path = capture.string(file);
-                        let file = path.rsplit('/').next().unwrap_or(path);
+                        let file = microscope_primitives::TargetPath::new(path).basename_or_raw();
                         format!("{name} {file}:{line}")
                     }
                 }
@@ -1119,7 +1119,7 @@ impl<'a> Keys<'a> {
 
 #[must_use]
 pub fn module_basename(path: &str) -> &str {
-    path.rsplit('/').find(|s| !s.is_empty()).unwrap_or(path)
+    microscope_primitives::TargetPath::new(path).basename_or_raw()
 }
 
 #[must_use]
