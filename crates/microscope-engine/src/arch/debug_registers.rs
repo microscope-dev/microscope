@@ -329,12 +329,23 @@ impl DebugRegisterPlan {
     /// Resolves watchpoint owners matching a slotless hardware watchpoint fault
     /// address (used on `AArch64`, where `FAR_EL1` / Mach `code[1]` reports the
     /// accessed address rather than a DR6 slot bitmask).
+    ///
+    /// Prefers exact slot containment and falls back to 16-byte wide-store/load
+    /// overlap (`stp` / 128-bit SIMD accesses whose `FAR_EL1` reports the access
+    /// base address `< slot.chunk.address`).
     #[must_use]
     pub fn owners_for_address(&self, address: u64) -> BTreeSet<WatchpointId> {
         let mut owners = BTreeSet::new();
         for slot in self.slots.iter().flatten() {
             if address >= slot.chunk.address && address < slot.chunk.end() {
                 owners.extend(slot.owners.iter().copied());
+            }
+        }
+        if owners.is_empty() {
+            for slot in self.slots.iter().flatten() {
+                if address < slot.chunk.address && slot.chunk.address.saturating_sub(address) < 16 {
+                    owners.extend(slot.owners.iter().copied());
+                }
             }
         }
         owners
@@ -703,5 +714,18 @@ mod tests {
         );
         assert!(status_has_hits(0b1000));
         assert!(!status_has_hits(STATUS_IDLE | 1 << 14));
+
+        // `owners_for_address`: exact containment wins; 16-byte wide-store base falls back cleanly.
+        assert_eq!(plan.owners_for_address(0x5000), BTreeSet::from([first]));
+        assert_eq!(
+            plan.owners_for_address(0x5008),
+            BTreeSet::from([second, shared])
+        );
+        let second_only = plan.without_watchpoint(first);
+        assert_eq!(
+            second_only.owners_for_address(0x5000),
+            BTreeSet::from([second, shared])
+        );
+        assert_eq!(second_only.owners_for_address(0x4ff8), BTreeSet::new());
     }
 }

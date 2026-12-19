@@ -30,7 +30,7 @@ use crate::{
     Error, LoadBias, ModuleImageId, ProcessId, Result, TargetDescription, ThreadId, VirtualAddress,
 };
 
-use super::debug_handler::{DebugExceptionHandler, ProcessState};
+use super::debug_handler::{DebugExceptionHandler, ProcessState, WatchStep};
 use super::debug_modules;
 use super::dyld::{read_dyld_header_key, read_dyld_snapshot};
 use super::exceptions::{
@@ -449,6 +449,17 @@ impl ControlOps for MacosDebugBackend {
         for (_, (addr, orig)) in atomic {
             let _ = st.task.patch_instructions(&[(addr, &orig)]);
         }
+        let watch_steps = std::mem::take(&mut st.watch_step);
+        for (_, step) in watch_steps {
+            if let WatchStep::Atomic {
+                temp_addr,
+                orig_bytes,
+                ..
+            } = step
+            {
+                let _ = st.task.patch_instructions(&[(temp_addr, &orig_bytes)]);
+            }
+        }
 
         // 2. Clear all hardware breakpoints/watchpoints on every thread + task.
         st.clear_all_debug_state();
@@ -477,10 +488,20 @@ impl ControlOps for MacosDebugBackend {
 
         let _ = st.task.release_preload();
         st.suspend = None;
-        if !at_bsd_stop {
-            std::thread::sleep(std::time::Duration::from_millis(5));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+        loop {
+            match sys::ptrace_detach(pid_i32, forward_sig) {
+                Ok(()) => break,
+                Err(err)
+                    if !at_bsd_stop
+                        && err.raw_os_error() == Some(16) // EBUSY while XNU transitions into BSD SIGSTOP
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::yield_now();
+                }
+                Err(_) => break,
+            }
         }
-        let _ = sys::ptrace_detach(pid_i32, forward_sig);
         let _ = sys::kill_process(pid_i32, Signal::MACOS_SIGCONT.number());
         drop(guard);
         Ok(true)

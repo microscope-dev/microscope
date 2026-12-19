@@ -667,3 +667,125 @@ int main(void) {{
     group.shutdown().await.expect("shutdown ProcessGroup");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn live_macos_debugger_watchpoint_handles_atomic_stxr_and_wide_stp_and_detach() {
+    let dir = temp_dir("watch_atomic_stp");
+    let bin = compile_c(
+        &dir,
+        "watch_atomic_stp",
+        r#"
+#include <stdint.h>
+
+volatile uint64_t g_atomic = 10;
+struct Pair {
+    uint64_t first;
+    uint64_t second;
+} __attribute__((aligned(16)));
+struct Pair g_pair = { 1, 2 };
+
+__attribute__((noinline)) void atomic_bump(volatile uint64_t *ptr) {
+    uint64_t oldv, tmp;
+    uint32_t status;
+    __asm__ volatile(
+        "1:\n"
+        "ldxr %0, [%3]\n"
+        "add %1, %0, #5\n"
+        "stxr %w2, %1, [%3]\n"
+        "cbnz %w2, 1b\n"
+        : "=&r"(oldv), "=&r"(tmp), "=&r"(status)
+        : "r"(ptr)
+        : "memory"
+    );
+}
+
+__attribute__((noinline)) void wide_store_pair(struct Pair *p, uint64_t a, uint64_t b) {
+    __asm__ volatile(
+        "stp %1, %2, [%0]\n"
+        :
+        : "r"(p), "r"(a), "r"(b)
+        : "memory"
+    );
+}
+
+int main(void) {
+    atomic_bump(&g_atomic);
+    wide_store_pair(&g_pair, 100, 200);
+    return (g_atomic == 15 && g_pair.second == 200) ? 0 : 1;
+}
+"#,
+        &[],
+    );
+
+    let debugger = Debugger::new(&bin).expect("open watch_atomic_stp");
+    let handle = debugger.handle();
+
+    let _ = handle
+        .add_breakpoint(BreakpointSpec::Function("main".into()))
+        .await
+        .expect("bp main");
+    let _ = handle.run().await.expect("launch watch_atomic_stp");
+
+    // 1. Watch `g_atomic` mutated via `ldxr`..`stxr` (would livelock under MDSCR_EL1.SS).
+    let atomic_expr = Expression::parse("g_atomic").expect("parse g_atomic");
+    let wp_atomic = handle
+        .watch(&atomic_expr, WatchAccess::Change)
+        .await
+        .expect("watch g_atomic");
+
+    // 2. Watch `g_pair.second` (+8) mutated via 16-byte `stp` at `&g_pair` (+0).
+    let pair_expr = Expression::parse("g_pair.second").expect("parse g_pair.second");
+    let wp_pair = handle
+        .watch(&pair_expr, WatchAccess::Change)
+        .await
+        .expect("watch g_pair.second");
+
+    let stop1 = tokio::time::timeout(Duration::from_secs(5), handle.resume())
+        .await
+        .expect("atomic stxr watchpoint must not livelock")
+        .expect("resume to atomic watchpoint");
+    let StopReason::Watchpoint { hits: hits1 } = stop1 else {
+        panic!("expected atomic Watchpoint stop, got {stop1:?}");
+    };
+    assert_eq!(hits1[0].watchpoint, wp_atomic.id);
+    assert_eq!(hits1[0].current.as_deref(), Some(&15_u64.to_le_bytes()[..]));
+
+    let stop2 = tokio::time::timeout(Duration::from_secs(5), handle.resume())
+        .await
+        .expect("wide stp watchpoint timed out")
+        .expect("resume to wide stp watchpoint");
+    let StopReason::Watchpoint { hits: hits2 } = stop2 else {
+        panic!("expected wide stp Watchpoint stop, got {stop2:?}");
+    };
+    assert_eq!(hits2[0].watchpoint, wp_pair.id);
+    assert_eq!(
+        hits2[0].current.as_deref(),
+        Some(&200_u64.to_le_bytes()[..])
+    );
+
+    // 3. Resume to exit 0 (verifying `g_atomic == 15 && g_pair.second == 200` in target memory).
+    let exit_reason = handle
+        .resume()
+        .await
+        .expect("resume after wide stp watchpoint");
+    assert_eq!(exit_reason, StopReason::Exited(ExitStatus::Code(0)));
+    debugger.shutdown().await.expect("shutdown");
+
+    // 4. Also exercise zero-sleep `detach` from a live attached target (`!at_bsd_stop` / `shutdown`).
+    let sleeper_bin = compile_c(
+        &dir,
+        "detach_sleeper",
+        "#include <unistd.h>\nint main(void) { usleep(5000000); return 0; }\n",
+        &[],
+    );
+    let mut sleeper = Command::new(&sleeper_bin).spawn().expect("spawn sleeper");
+    let pid = crate::ProcessId::new(u64::from(sleeper.id()));
+    let attached = Debugger::attach(pid).await.expect("attach to sleeper");
+    attached
+        .shutdown()
+        .await
+        .expect("zero-sleep detach on shutdown");
+    let _ = sleeper.kill();
+    let _ = sleeper.wait();
+    let _ = fs::remove_dir_all(&dir);
+}

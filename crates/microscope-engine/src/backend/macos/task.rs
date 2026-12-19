@@ -651,7 +651,16 @@ impl MacosTask {
         }
 
         self.with_port(|task| -> Result<()> {
+            let regions = sys::mach_vm_regions(task).unwrap_or_default();
             for (page, page_patches) in by_page {
+                let restore_prot = regions
+                    .iter()
+                    .find(|r| page >= r.address && page < r.address.saturating_add(r.size))
+                    .map_or(VM_PROT_READ | VM_PROT_EXECUTE, |r| {
+                        (r.protection & (VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE))
+                            | VM_PROT_READ
+                            | VM_PROT_EXECUTE
+                    });
                 let rw = VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY;
                 if let Err(err) = sys::mach_vm_protect(task, page, PAGE_SIZE, false, rw) {
                     // Fallback without VM_PROT_COPY for already-writable anonymous/JIT pages.
@@ -680,20 +689,14 @@ impl MacosTask {
                 }
 
                 let _ = sys::mach_vm_cache_flush(task, page, PAGE_SIZE);
-                let restore = sys::mach_vm_protect(
-                    task,
-                    page,
-                    PAGE_SIZE,
-                    false,
-                    VM_PROT_READ | VM_PROT_EXECUTE,
-                );
+                let restore = sys::mach_vm_protect(task, page, PAGE_SIZE, false, restore_prot);
 
                 if let Some(err) = write_err {
                     return Err(err);
                 }
                 restore.map_err(|e| {
                     Error::internal(format!(
-                        "mach_vm_protect(RX) restore failed at {page:#x}: {e}"
+                        "mach_vm_protect({restore_prot:#x}) restore failed at {page:#x}: {e}"
                     ))
                 })?;
             }

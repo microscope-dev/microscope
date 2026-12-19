@@ -7,7 +7,9 @@ use std::process::Child;
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex};
 
-use crate::arch::aarch64::{BREAKPOINT_OPCODE_BYTES, MDSCR_EL1_SS, encode_watchpoint};
+use crate::arch::aarch64::{
+    BREAKPOINT_OPCODE_BYTES, MDSCR_EL1_SS, encode_watchpoint, find_watchpoint_exclusive_end,
+};
 use crate::arch::debug_registers;
 use crate::control::{LinuxError, backend_error};
 use crate::target::errno::TargetErrno;
@@ -41,6 +43,17 @@ const WATCH_SUBCODE_ARM: i64 = 0x102;
 pub(super) struct HeldStop {
     pub(super) exc: PendingException,
     pub(super) is_bsd_signal: bool,
+}
+
+pub(super) enum WatchStep {
+    SingleStep {
+        fault_address: u64,
+    },
+    Atomic {
+        temp_addr: u64,
+        orig_bytes: [u8; 4],
+        fault_address: u64,
+    },
 }
 
 #[derive(Default)]
@@ -132,8 +145,8 @@ pub(super) struct ProcessState {
     pub(super) last_step_pc: BTreeMap<ThreadId, u64>,
     /// Active atomic `ldxr`..`stxr` step-over temporary breakpoint per thread: `(addr, orig_bytes)`.
     pub(super) atomic_step: BTreeMap<ThreadId, (u64, [u8; 4])>,
-    /// Active pre-write watchpoint step-over per thread: `fault_address`.
-    pub(super) watch_step: BTreeMap<ThreadId, u64>,
+    /// Active pre-access watchpoint step-over per thread.
+    pub(super) watch_step: BTreeMap<ThreadId, WatchStep>,
     /// Per-thread watchpoint shadow state.
     pub(super) debug_regs: BTreeMap<ThreadId, DebugRegShadow>,
     /// Cached `dyld_all_image_infos` header key + converted mappings so hot
@@ -244,8 +257,8 @@ impl ProcessState {
                 let _ = stop.exc.reply(REPLY_HANDLED, None, bsd);
             }
             self.suspend = None;
-        } else if single_step {
-            // Single-thread step while sibling threads must remain stopped:
+        } else {
+            // Single-thread resume or step while sibling threads must remain stopped:
             // temporarily `thread_suspend` every still-stopped sibling, reply to
             // `resumed_tid`, and drop `SuspendToken` so only `resumed_tid` runs.
             let still_stopped: Vec<ThreadId> = self.stopped.iter().copied().collect();
@@ -356,20 +369,69 @@ impl ExceptionHandler for DebugExceptionHandler {
             }
         }
 
-        // 3. Pre-write ARM64 hardware watchpoint: disarm WCR on this thread and
-        // single-step the ONE faulting store instruction inline (~20 us) so
-        // memory holds the new value and PC advances past the store.
+        // 3. Pre-access ARM64 hardware watchpoint: disarm WCR on this thread and
+        // execute past the faulting access so memory holds the new value and PC
+        // advances. When the fault lands inside an `ldxr`..`stxr` exclusive loop,
+        // use a temporary breakpoint outside the retry branch instead of
+        // `MDSCR_EL1.SS` (which would clear the exclusive monitor and livelock).
         if exc.exception == EXC_BREAKPOINT
             && (exc.codes[0] == WATCH_SUBCODE_EXC || exc.codes[0] == WATCH_SUBCODE_ARM)
             && !st.watch_step.contains_key(&tid)
         {
             let far = exc.codes[1].cast_unsigned();
+            if !st.atomic_step.contains_key(&tid)
+                && let Some(inline) = &exc.inline_state
+            {
+                let mut insn_bytes = [0_u8; 64];
+                if st
+                    .task
+                    .read_memory(inline.pc, &mut insn_bytes)
+                    .is_ok_and(|n| n >= 8)
+                {
+                    let words: Vec<u32> = insn_bytes
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|c| u32::from_le_bytes(*c))
+                        .collect();
+                    if let Some(end_pc) = find_watchpoint_exclusive_end(inline.pc, &words)
+                        && let Ok(orig) = st.task.read_u32(end_pc)
+                        && st
+                            .task
+                            .patch_instructions(&[(end_pc, &BREAKPOINT_OPCODE_BYTES)])
+                            .is_ok()
+                    {
+                        if sys::thread_set_debug_state64(
+                            &exc.thread_port,
+                            &ArmDebugState64::default(),
+                        )
+                        .is_ok()
+                        {
+                            st.watch_step.insert(
+                                tid,
+                                WatchStep::Atomic {
+                                    temp_addr: end_pc,
+                                    orig_bytes: orig.to_le_bytes(),
+                                    fault_address: far,
+                                },
+                            );
+                            return ExcDisposition::ReplyNow {
+                                kern_return: REPLY_HANDLED,
+                                updated_state: None,
+                                bsd_signal: None,
+                            };
+                        }
+                        let _ = st.task.patch_instructions(&[(end_pc, &orig.to_le_bytes())]);
+                    }
+                }
+            }
             let disarmed = ArmDebugState64 {
                 mdscr_el1: MDSCR_EL1_SS,
                 ..ArmDebugState64::default()
             };
             if sys::thread_set_debug_state64(&exc.thread_port, &disarmed).is_ok() {
-                st.watch_step.insert(tid, far);
+                st.watch_step
+                    .insert(tid, WatchStep::SingleStep { fault_address: far });
                 return ExcDisposition::ReplyNow {
                     kern_return: REPLY_HANDLED,
                     updated_state: None,
@@ -543,8 +605,23 @@ impl ExceptionHandler for DebugExceptionHandler {
                         events.push(WaitEvent::Stopped(tid, signal));
                     }
                     EXC_BREAKPOINT => {
-                        // 1. Completion of a pre-write watchpoint single-step?
-                        if let Some(far) = st.watch_step.remove(&tid) {
+                        // 1. Completion of a pre-access watchpoint step-over?
+                        if let Some(step) = st.watch_step.remove(&tid) {
+                            let far = match step {
+                                WatchStep::SingleStep { fault_address } => fault_address,
+                                WatchStep::Atomic {
+                                    temp_addr,
+                                    orig_bytes,
+                                    fault_address,
+                                } => {
+                                    let _ = st.task.patch_instructions(&[(temp_addr, &orig_bytes)]);
+                                    fault_address
+                                }
+                            };
+                            st.stepping.remove(&tid);
+                            if let Some(inline) = &exc.inline_state {
+                                st.last_step_pc.insert(tid, inline.pc);
+                            }
                             let _ = st.arm_thread_debug_state(tid, false);
                             st.siginfo.insert(
                                 tid,

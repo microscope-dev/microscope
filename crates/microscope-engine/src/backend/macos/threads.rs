@@ -100,15 +100,14 @@ pub fn read_floating_registers(port: &SendRight) -> Result<FloatingRegisters> {
 
 pub fn read_debug_state(port: &SendRight) -> Result<ArmDebugState64> {
     sys::thread_get_debug_state64(port)
-        .map_err(|e| Error::internal(format!("thread_get_state(ARM_DEBUG_STATE64) failed: {e}")))
+        .map_err(|e| map_thread_error("thread_get_state(ARM_DEBUG_STATE64)", e))
 }
 
 pub fn write_debug_state(port: &SendRight, state: &ArmDebugState64) -> Result<()> {
     sys::thread_set_debug_state64(port, state)
-        .map_err(|e| Error::internal(format!("thread_set_state(ARM_DEBUG_STATE64) failed: {e}")))
+        .map_err(|e| map_thread_error("thread_set_state(ARM_DEBUG_STATE64)", e))
 }
 
 pub fn read_basic_info(port: &SendRight) -> Result<ThreadBasicInfo> {
-    sys::thread_basic_info(port)
-        .map_err(|e| Error::internal(format!("thread_info(THREAD_BASIC_INFO) failed: {e}")))
+    sys::thread_basic_info(port).map_err(|e| map_thread_error("thread_info(THREAD_BASIC_INFO)", e))
 }

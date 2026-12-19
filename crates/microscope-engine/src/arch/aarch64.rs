@@ -502,6 +502,40 @@ pub fn find_exclusive_sequence_end(pc: u64, words: &[u32]) -> Option<u64> {
     None
 }
 
+/// Computes the temporary-breakpoint step-over address when a pre-access
+/// `ARM64` hardware watchpoint traps at `pc` inside an exclusive-monitor
+/// (`ldxr`/`ldaxr`/`ldxp` .. `stxr`/`stlxr`/`stxp`) atomic sequence.
+///
+/// A write watchpoint traps at `StoreExclusive` (whose debug exception clears
+/// the CPU's exclusive monitor so single-stepping `stxr` would fail and loop
+/// forever), whereas a read/read-write watchpoint traps at `LoadExclusive`.
+#[must_use]
+pub fn find_watchpoint_exclusive_end(pc: u64, words: &[u32]) -> Option<u64> {
+    use microscope_debuginfo::aarch64::Insn;
+
+    let first = *words.first()?;
+    match Insn::decode(first) {
+        Insn::LoadExclusive { .. } => find_exclusive_sequence_end(pc, words),
+        Insn::StoreExclusive { .. } => {
+            let mut end_idx = 1_usize;
+            if let Some(&next_word) = words.get(1) {
+                let backward = matches!(
+                    Insn::decode(next_word),
+                    Insn::Cbnz { offset, .. }
+                        | Insn::Cbz { offset, .. }
+                        | Insn::BCond { offset, .. }
+                        if offset < 0
+                );
+                if backward {
+                    end_idx = 2;
+                }
+            }
+            Some(pc.wrapping_add((end_idx as u64) * 4))
+        }
+        _ => None,
+    }
+}
+
 /// Emulates simple `AArch64` instructions used in syscall stubs and trap
 /// handlers (`movz`, `movn`, `b`, `b.cond`, `ret`, `nop`) directly on `regs`.
 ///
@@ -615,8 +649,15 @@ mod tests {
             0xd65f_03c0_u32, // ret
         ];
         assert_eq!(find_exclusive_sequence_end(0x1000, &words), Some(0x1010));
+        assert_eq!(find_watchpoint_exclusive_end(0x1000, &words), Some(0x1010));
+        // Write watchpoint trapping directly at `stxr` (0x1008) steps past `cbnz` to 0x1010.
+        assert_eq!(
+            find_watchpoint_exclusive_end(0x1008, &words[2..]),
+            Some(0x1010)
+        );
         // Non-exclusive instruction returns None.
         assert_eq!(find_exclusive_sequence_end(0x1000, &words[1..]), None);
+        assert_eq!(find_watchpoint_exclusive_end(0x1000, &words[1..]), None);
     }
 
     #[test]
