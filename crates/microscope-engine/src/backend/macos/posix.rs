@@ -10,7 +10,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use nix::errno::Errno;
-use nix::fcntl::{FcntlArg, OFlag, fcntl};
+use nix::fcntl::{FcntlArg, FdFlag, OFlag, fcntl};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::event::{EvFlags, EventFilter, FilterFlag, KEvent, Kqueue};
 use nix::sys::resource::{UsageWho, getrusage};
@@ -147,6 +147,7 @@ pub fn connect_nonblocking_socket(address: SocketAddr) -> io::Result<OwnedFd> {
         AddressFamily::Inet6
     };
     let fd = socket(family, SockType::Stream, SockFlag::empty(), None).map_err(io::Error::from)?;
+    set_cloexec(std::os::fd::AsFd::as_fd(&fd))?;
     set_nonblocking(std::os::fd::AsFd::as_fd(&fd))?;
     let res = match address {
         SocketAddr::V4(v4) => {
@@ -212,7 +213,7 @@ pub fn kqueue_watch_exit(kq: &Kqueue, pid: u32) -> io::Result<()> {
         usize::try_from(pid).unwrap_or(0),
         EventFilter::EVFILT_PROC,
         EvFlags::EV_ADD | EvFlags::EV_ONESHOT,
-        FilterFlag::NOTE_EXIT,
+        FilterFlag::NOTE_EXIT | FilterFlag::NOTE_EXITSTATUS,
         0,
         0,
     );
@@ -220,7 +221,7 @@ pub fn kqueue_watch_exit(kq: &Kqueue, pid: u32) -> io::Result<()> {
     Ok(())
 }
 
-pub fn kqueue_poll_exit(kq: &Kqueue, timeout: Duration) -> io::Result<Option<u32>> {
+pub fn kqueue_poll_exit(kq: &Kqueue, timeout: Duration) -> io::Result<Option<(u32, i32)>> {
     let mut out = [KEvent::new(
         0,
         EventFilter::EVFILT_PROC,
@@ -231,7 +232,11 @@ pub fn kqueue_poll_exit(kq: &Kqueue, timeout: Duration) -> io::Result<Option<u32
     )];
     let ts = nix::sys::time::TimeSpec::from_duration(timeout);
     match kq.kevent(&[], &mut out, Some(*ts.as_ref())) {
-        Ok(n) if n > 0 => Ok(u32::try_from(out[0].ident()).ok()),
+        Ok(n) if n > 0 => {
+            let pid = u32::try_from(out[0].ident()).ok();
+            let raw_status = i32::try_from(out[0].data() & 0xffff).unwrap_or(0);
+            Ok(pid.map(|p| (p, raw_status)))
+        }
         Ok(_) | Err(Errno::EINTR) => Ok(None),
         Err(err) => Err(io::Error::from(err)),
     }
@@ -239,9 +244,16 @@ pub fn kqueue_poll_exit(kq: &Kqueue, timeout: Duration) -> io::Result<Option<u32
 
 pub fn create_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     let (read_fd, write_fd) = nix::unistd::pipe().map_err(io::Error::from)?;
+    set_cloexec(std::os::fd::AsFd::as_fd(&read_fd))?;
+    set_cloexec(std::os::fd::AsFd::as_fd(&write_fd))?;
     set_nonblocking(std::os::fd::AsFd::as_fd(&read_fd))?;
     set_nonblocking(std::os::fd::AsFd::as_fd(&write_fd))?;
     Ok((read_fd, write_fd))
+}
+
+fn set_cloexec(fd: BorrowedFd<'_>) -> io::Result<()> {
+    fcntl(fd, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).map_err(io::Error::from)?;
+    Ok(())
 }
 
 pub fn poll_two_readable(

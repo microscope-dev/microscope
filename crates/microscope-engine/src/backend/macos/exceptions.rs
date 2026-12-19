@@ -63,9 +63,14 @@ pub struct PendingException {
 
 impl PendingException {
     pub(super) fn from_decoded(decoded: &DecodedException) -> Option<Self> {
-        let thread_port = SendRight::from_raw(decoded.thread_port)?;
-        let task_port = SendRight::from_raw(decoded.task_port)?;
+        // Wrap all three raw port names into RAII handles before returning early
+        // so a malformed/dead port never leaks the sibling kernel urefs.
+        let thread_port = SendRight::from_raw(decoded.thread_port);
+        let task_port = SendRight::from_raw(decoded.task_port);
         let reply_port = SendOnceRight::from_raw(decoded.reply_port);
+        let (Some(thread_port), Some(task_port)) = (thread_port, task_port) else {
+            return None;
+        };
         let thread_id = sys::thread_identifier_info(&thread_port).map_or(0, |(tid, _)| tid);
         let task_pid = sys::pid_for_task_port(&task_port).ok();
         Some(Self {
@@ -457,12 +462,10 @@ fn run_exception_loop<H: ExceptionHandler>(
                         }
                     }
                     Ok(DecodedMessage::PreloadHandoff(handoff)) => {
-                        if let Some(tp) = SendRight::from_raw(handoff.task_port) {
-                            handler.on_preload_handoff(
-                                handoff,
-                                tp,
-                                SendOnceRight::from_raw(handoff.reply_port),
-                            );
+                        let tp = SendRight::from_raw(handoff.task_port);
+                        let rp = SendOnceRight::from_raw(handoff.reply_port);
+                        if let Some(tp) = tp {
+                            handler.on_preload_handoff(handoff, tp, rp);
                         }
                     }
                     Err(_) => {}
@@ -510,14 +513,12 @@ fn drain_handoff_port<H: ExceptionHandler>(hport: &ReceiveRight, handler: &mut H
         match sys::mach_msg_recv(hport, &mut buf, Some(0)) {
             Ok(n) => {
                 let slice = buf.get(..n).unwrap_or_default();
-                if let Ok(DecodedMessage::PreloadHandoff(handoff)) = decode_message(slice)
-                    && let Some(tp) = SendRight::from_raw(handoff.task_port)
-                {
-                    handler.on_preload_handoff(
-                        handoff,
-                        tp,
-                        SendOnceRight::from_raw(handoff.reply_port),
-                    );
+                if let Ok(DecodedMessage::PreloadHandoff(handoff)) = decode_message(slice) {
+                    let tp = SendRight::from_raw(handoff.task_port);
+                    let rp = SendOnceRight::from_raw(handoff.reply_port);
+                    if let Some(tp) = tp {
+                        handler.on_preload_handoff(handoff, tp, rp);
+                    }
                 }
             }
             Err(_) => break,
@@ -543,7 +544,7 @@ fn poll_process_exit(
         }
     }
     if let Some(kq) = kq
-        && let Ok(Some(exited_pid)) = sys::kqueue_poll_exit(kq, Duration::ZERO)
+        && let Ok(Some((exited_pid, raw_status))) = sys::kqueue_poll_exit(kq, Duration::ZERO)
         && exited_pid == pid
     {
         if reap_waitpid
@@ -553,15 +554,26 @@ fn poll_process_exit(
             return match status {
                 WaitStatus::Exited(_, code) => Some(ProcessExit::Exited(code)),
                 WaitStatus::Signaled(_, sig, core) => Some(ProcessExit::Signaled(sig as i32, core)),
-                _ => Some(ProcessExit::Exited(0)),
+                _ => Some(decode_wait4_status(raw_status)),
             };
         }
-        return Some(ProcessExit::Exited(0));
+        return Some(decode_wait4_status(raw_status));
     }
     if sys::process_exited(pid) {
         return Some(ProcessExit::Exited(0));
     }
     None
+}
+
+pub(crate) const fn decode_wait4_status(raw_status: i32) -> ProcessExit {
+    let term_sig = raw_status & 0x7f;
+    if term_sig == 0 {
+        ProcessExit::Exited((raw_status >> 8) & 0xff)
+    } else if term_sig != 0x7f {
+        ProcessExit::Signaled(term_sig, (raw_status & 0x80) != 0)
+    } else {
+        ProcessExit::Exited(0)
+    }
 }
 
 /// Ensures `KERN_SUCCESS` constant is exported cleanly for callers.

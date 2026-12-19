@@ -366,18 +366,62 @@ pub fn open_sysroot(path: &Path) -> io::Result<OwnedFd> {
         .map(Into::into)
 }
 
-/// Safely resolves `recorded` confined within `sysroot_path` on Darwin by
-/// canonicalizing both root and candidate and verifying `starts_with`.
+/// Safely resolves `recorded` confined within `sysroot_path` on Darwin,
+/// interpreting symlinks (including absolute symlinks like `/lib/foo.dylib`)
+/// relative to `sysroot_path` and clamping `..` at the sysroot boundary so no
+/// component can escape to the host filesystem.
 pub fn open_in_sysroot(
     _sysroot_dir: &OwnedFd,
     sysroot_path: &Path,
     recorded: &Path,
 ) -> io::Result<(fs::File, PathBuf, PathBuf)> {
+    use std::path::Component;
+
     let root = fs::canonicalize(sysroot_path)?;
-    let relative = recorded.strip_prefix("/").unwrap_or(recorded);
-    let candidate = root.join(relative);
-    let canonical = fs::canonicalize(&candidate)?;
-    if !canonical.starts_with(&root) {
+    let mut current = root.clone();
+    let mut queue: std::collections::VecDeque<PathBuf> =
+        std::collections::VecDeque::from([recorded.to_path_buf()]);
+    let mut symlink_hops = 0_usize;
+
+    while let Some(segment_path) = queue.pop_front() {
+        let mut comps = segment_path.components().peekable();
+        while let Some(comp) = comps.next() {
+            match comp {
+                Component::RootDir | Component::Prefix(_) => {
+                    current.clone_from(&root);
+                }
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    if current != root && current.starts_with(&root) {
+                        let _ = current.pop();
+                        if !current.starts_with(&root) {
+                            current.clone_from(&root);
+                        }
+                    }
+                }
+                Component::Normal(name) => {
+                    let next = current.join(name);
+                    let meta = fs::symlink_metadata(&next)?;
+                    if meta.file_type().is_symlink() {
+                        symlink_hops += 1;
+                        if symlink_hops > 40 {
+                            return Err(io::Error::from_raw_os_error(62)); // ELOOP
+                        }
+                        let target = fs::read_link(&next)?;
+                        let rest: PathBuf = comps.collect();
+                        if !rest.as_os_str().is_empty() {
+                            queue.push_front(rest);
+                        }
+                        queue.push_front(target);
+                        break;
+                    }
+                    current = next;
+                }
+            }
+        }
+    }
+
+    if !current.starts_with(&root) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "path escapes sysroot",
@@ -385,9 +429,9 @@ pub fn open_in_sysroot(
     }
     let file = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(sys::O_NONBLOCK | sys::O_CLOEXEC)
-        .open(&canonical)?;
-    Ok((file, canonical.clone(), canonical))
+        .custom_flags(sys::O_NOFOLLOW | sys::O_NONBLOCK | sys::O_CLOEXEC)
+        .open(&current)?;
+    Ok((file, current.clone(), current))
 }
 
 pub fn open_regular_path(path: &Path) -> io::Result<(fs::File, PathBuf, PathBuf)> {

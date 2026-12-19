@@ -368,6 +368,9 @@ pub enum Error {
     #[error("catchpoint {0} was not found")]
     CatchpointNotFound(u64),
 
+    #[error("{0}")]
+    UnsupportedCapability(&'static str),
+
     #[error("{0} watchpoints are unsupported by this target's debug hardware")]
     UnsupportedWatchAccess(crate::WatchAccess),
 

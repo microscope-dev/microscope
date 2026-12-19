@@ -8,15 +8,13 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt as _;
+use std::io::{Read as _, Write as _};
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::ThreadId;
 use crate::target::traits::AgentFiles;
-
-static DIR_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug)]
 struct MacosAgentFiles {
@@ -30,36 +28,59 @@ fn problem(error: impl std::fmt::Display) -> Arc<str> {
     format!("macOS agent file operation failed: {error}").into()
 }
 
+fn random_hex_128() -> Result<String, Arc<str>> {
+    let mut bytes = [0_u8; 16];
+    let mut urandom = fs::File::open("/dev/urandom").map_err(problem)?;
+    urandom.read_exact(&mut bytes).map_err(problem)?;
+    let mut out = String::with_capacity(32);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{b:02x}");
+    }
+    Ok(out)
+}
+
 pub(super) fn create(library: &[u8]) -> Result<Box<dyn AgentFiles>, Arc<str>> {
-    let seq = DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let [lo, hi] = now
-        .to_le_bytes()
-        .as_chunks::<8>()
-        .0
-        .try_into()
-        .map_or([0_u64, 0_u64], |[a, b]: [[u8; 8]; 2]| {
-            [u64::from_le_bytes(a), u64::from_le_bytes(b)]
-        });
-    let random = format!(
-        "{:016x}{:016x}",
-        (u64::from(std::process::id()) << 32) ^ seq,
-        lo ^ hi
-    );
-    let dir_name = format!(
-        "{}{random}",
-        microscope_lang_python::SCRIPT_DIRECTORY_PREFIX
-    );
     let tmp_root = fs::canonicalize("/tmp").unwrap_or_else(|_| PathBuf::from("/tmp"));
-    let directory = tmp_root.join(dir_name);
-    fs::create_dir(&directory).map_err(problem)?;
-    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).map_err(problem)?;
+    let mut directory = PathBuf::new();
+    let mut created = false;
+    for _ in 0..8 {
+        let dir_name = format!(
+            "{}{}",
+            microscope_lang_python::SCRIPT_DIRECTORY_PREFIX,
+            random_hex_128()?
+        );
+        let candidate = tmp_root.join(dir_name);
+        let mut builder = fs::DirBuilder::new();
+        builder.mode(0o700);
+        match builder.create(&candidate) {
+            Ok(()) => {
+                directory = candidate;
+                created = true;
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(problem(e)),
+        }
+    }
+    if !created {
+        return Err("failed to allocate unique private macOS agent directory".into());
+    }
 
     let lib_path = directory.join("hook.dylib");
-    fs::write(&lib_path, library).map_err(problem)?;
-    fs::set_permissions(&lib_path, fs::Permissions::from_mode(0o700)).map_err(problem)?;
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o700)
+            .open(&lib_path)?;
+        f.write_all(library)?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_dir_all(&directory);
+        return Err(problem(err));
+    }
 
     let library = lib_path
         .to_str()

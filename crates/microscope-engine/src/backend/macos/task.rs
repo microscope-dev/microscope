@@ -391,10 +391,11 @@ impl MacosTask {
                     else {
                         continue;
                     };
-                    let Some(task_port) = SendRight::from_raw(handoff.task_port) else {
+                    let task_port = SendRight::from_raw(handoff.task_port);
+                    let reply_port = SendOnceRight::from_raw(handoff.reply_port);
+                    let Some(task_port) = task_port else {
                         continue;
                     };
-                    let reply_port = SendOnceRight::from_raw(handoff.reply_port);
                     if handoff.pid == child_pid {
                         let task =
                             Self::from_handoff(child_pid, task_port, reply_port, Some(dylib));

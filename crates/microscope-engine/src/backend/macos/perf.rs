@@ -382,6 +382,14 @@ impl Events {
         follow_children: bool,
         start_immediately: bool,
     ) -> Result<Self, OpenError> {
+        if matches!(options.source, Source::Breakpoint { .. })
+            && let Some(reason) =
+                crate::target::capability::PlatformCapabilities::for_os(crate::TargetOs::Macos)
+                    .function_entry_sampling
+                    .unsupported_reason()
+        {
+            return Err(OpenError::Unsupported(reason));
+        }
         let tid_map = Arc::new(DarwinTidMap::new());
         for task in &tasks {
             register_tid_map(task.pid(), &tid_map);
@@ -639,7 +647,7 @@ fn watch_pids(pids: Vec<u32>) -> io::Result<ProcessWatch> {
             }
             while !stop_bg.load(std::sync::atomic::Ordering::Acquire) {
                 if let Some(ref kq) = kq
-                    && let Ok(Some(exited)) =
+                    && let Ok(Some((exited, _))) =
                         mac_sys::kqueue_poll_exit(kq, Duration::from_millis(20))
                 {
                     remaining.remove(&exited);
@@ -678,6 +686,14 @@ pub fn launch(
     launch: &LaunchOptions,
     held: impl FnOnce(u32, &Events) -> Result<(), String>,
 ) -> Result<Launched, LaunchError> {
+    if launch.no_address_randomization
+        && let Some(reason) =
+            crate::target::capability::PlatformCapabilities::for_os(crate::TargetOs::Macos)
+                .disable_aslr
+                .unsupported_reason()
+    {
+        return Err(LaunchError::Events(OpenError::Unsupported(reason)));
+    }
     let program = PathBuf::from(command.get_program());
     let resolved_prog = resolve_program_path(&program).unwrap_or(program);
 

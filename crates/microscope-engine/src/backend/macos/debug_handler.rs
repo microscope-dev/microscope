@@ -110,6 +110,7 @@ pub(super) struct ProcessState {
     pub(super) child: Option<Child>,
     pub(super) launched: bool,
     pub(super) initial_stop_seen: bool,
+    pub(super) swallow_attach_sigstop: bool,
     pub(super) main_tid: ThreadId,
     pub(super) saved_exc_ports: Option<SavedExceptionPorts>,
     pub(super) exc_port: Option<ReceiveRight>,
@@ -347,6 +348,20 @@ impl ExceptionHandler for DebugExceptionHandler {
         }
 
         let tid = ThreadId::new(exc.thread_id);
+
+        if st.swallow_attach_sigstop
+            && exc.exception == EXC_SOFTWARE
+            && exc.codes[0] == EXC_SOFT_SIGNAL
+            && exc.codes[1] == i64::from(Signal::MACOS_SIGSTOP.number())
+        {
+            st.swallow_attach_sigstop = false;
+            let pid_i32 = i32::try_from(st.pid).unwrap_or(0);
+            return ExcDisposition::ReplyNow {
+                kern_return: REPLY_HANDLED,
+                updated_state: None,
+                bsd_signal: Some((pid_i32, 0)),
+            };
+        }
 
         // 2. Spurious post-continue single-step trap on Apple Silicon XNU.
         if exc.exception == EXC_BREAKPOINT

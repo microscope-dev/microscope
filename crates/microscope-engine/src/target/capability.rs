@@ -56,6 +56,8 @@ pub struct PlatformCapabilities {
     pub live_debug: Support,
     pub attach_by_pid: Support,
     pub disable_aslr: Support,
+    pub syscall_catchpoints: Support,
+    pub function_entry_sampling: Support,
     pub cpu_profiling: Support,
     pub hardware_pmu_cycles: Support,
     pub kernel_stacks: Support,
@@ -84,6 +86,8 @@ impl PlatformCapabilities {
                 live_debug: Support::Yes,
                 attach_by_pid: Support::Yes,
                 disable_aslr: Support::Yes,
+                syscall_catchpoints: Support::Yes,
+                function_entry_sampling: Support::Yes,
                 cpu_profiling: Support::Yes,
                 hardware_pmu_cycles: Support::Yes,
                 kernel_stacks: Support::Yes,
@@ -111,6 +115,12 @@ impl PlatformCapabilities {
                 ),
                 disable_aslr: Support::No(
                     "disabling ASLR at launch is not supported on macOS: _POSIX_SPAWN_DISABLE_ASLR is a private interface",
+                ),
+                syscall_catchpoints: Support::No(
+                    "debugger syscall catchpoints are not supported on macOS: use `microscope syscalls` or `microscope record --syscalls calls` instead",
+                ),
+                function_entry_sampling: Support::No(
+                    "function-entry hardware breakpoint sampling (`--event function:...`) is not supported on macOS: requires Linux perf_event_open",
                 ),
                 cpu_profiling: Support::Yes,
                 hardware_pmu_cycles: Support::No(
@@ -215,10 +225,15 @@ mod tests {
         let linux = PlatformCapabilities::for_os(TargetOs::Linux);
         assert!(linux.fleet_agent.is_supported());
         assert!(linux.syscall_counts.is_supported());
+        assert!(linux.syscall_catchpoints.is_supported());
+        assert!(linux.function_entry_sampling.is_supported());
         assert!(linux.syscall_default_on_record);
         assert_eq!(linux.hardware_layout.watch_timing, WatchTiming::After);
 
         let macos = PlatformCapabilities::for_os(TargetOs::Macos);
+        assert!(macos.syscall_catchpoints.unsupported_reason().is_some());
+        assert!(macos.function_entry_sampling.unsupported_reason().is_some());
+        assert!(macos.disable_aslr.unsupported_reason().is_some());
         assert_eq!(
             macos.fleet_agent.unsupported_reason(),
             Some(

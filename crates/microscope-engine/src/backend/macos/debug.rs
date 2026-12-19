@@ -73,6 +73,15 @@ impl MacosDebugBackend {
             .map_err(|e| Error::internal(format!("allocate Mach exception port failed: {e}")))?;
         let exc_send_right = exc_port.make_send_right().ok();
         let saved_exc_ports = install_dual_mask_ports(&task, &exc_port)?;
+        // Direct children called `PT_TRACE_ME` inside `libmicroscope_preload.dylib`,
+        // whereas grandchildren (`ppid != tracer_pid`) are not yet `P_TRACED`.
+        let mut swallow_attach_sigstop = false;
+        if !sys::is_process_ptraced(pid)
+            && let Ok(pid_i32) = i32::try_from(pid)
+            && sys::ptrace_attachexc(pid_i32).is_ok()
+        {
+            swallow_attach_sigstop = true;
+        }
         let live = threads::list_threads(&task)?;
         let main_tid = live.first().map_or_else(
             || ThreadId::new(u64::from(pid)),
@@ -100,6 +109,7 @@ impl MacosDebugBackend {
             child: None,
             launched: true,
             initial_stop_seen: true,
+            swallow_attach_sigstop,
             main_tid,
             saved_exc_ports: Some(saved_exc_ports),
             exc_port: Some(exc_port),
@@ -193,6 +203,7 @@ impl MacosDebugBackend {
             child: None,
             launched: false,
             initial_stop_seen: false,
+            swallow_attach_sigstop: false,
             main_tid,
             saved_exc_ports: Some(saved_exc_ports),
             exc_port: Some(exc_port),
@@ -927,6 +938,7 @@ impl ProcessDiscovery for MacosDebugBackend {
                 child: Some(child),
                 launched: true,
                 initial_stop_seen: false,
+                swallow_attach_sigstop: false,
                 main_tid,
                 saved_exc_ports: Some(saved_exc_ports),
                 exc_port: Some(exc_port),

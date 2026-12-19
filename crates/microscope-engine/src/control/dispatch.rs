@@ -318,16 +318,25 @@ impl<P: LiveTraceOps> Controller<P> {
                 phase,
                 condition,
                 reply,
-            } => internal_stops::edit(
-                self,
-                Edit::AddCatchpoint {
-                    id: None,
-                    calls,
-                    phase,
-                    condition,
-                    reply,
-                },
-            ),
+            } => {
+                let caps = crate::target::capability::PlatformCapabilities::for_os(
+                    self.ptrace.target().os,
+                );
+                if let Some(reason) = caps.syscall_catchpoints.unsupported_reason() {
+                    let _ = reply.send(Err(crate::Error::UnsupportedCapability(reason)));
+                } else {
+                    internal_stops::edit(
+                        self,
+                        Edit::AddCatchpoint {
+                            id: None,
+                            calls,
+                            phase,
+                            condition,
+                            reply,
+                        },
+                    );
+                }
+            }
             ControlRequest::RemoveCatchpoint { id, reply } => {
                 internal_stops::edit(self, Edit::RemoveCatchpoint { id, reply });
             }

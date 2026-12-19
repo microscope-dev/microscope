@@ -169,3 +169,76 @@ fn mach_vm_regions_enumerates_self_task_without_spinning() {
         "expected executable VM region covering self test function {fn_addr:#x}"
     );
 }
+
+#[test]
+fn pipes_are_cloexec_and_wait4_exit_status_decodes_codes_and_signals() {
+    use nix::fcntl::{FcntlArg, FdFlag, fcntl};
+
+    let (r, w) = super::posix::create_pipe().expect("create_pipe");
+    let r_flags = fcntl(&r, FcntlArg::F_GETFD).expect("F_GETFD read");
+    let w_flags = fcntl(&w, FcntlArg::F_GETFD).expect("F_GETFD write");
+    assert!(FdFlag::from_bits_truncate(r_flags).contains(FdFlag::FD_CLOEXEC));
+    assert!(FdFlag::from_bits_truncate(w_flags).contains(FdFlag::FD_CLOEXEC));
+
+    assert_eq!(
+        super::exceptions::decode_wait4_status(42 << 8),
+        super::exceptions::ProcessExit::Exited(42)
+    );
+    assert_eq!(
+        super::exceptions::decode_wait4_status(9),
+        super::exceptions::ProcessExit::Signaled(9, false)
+    );
+    assert_eq!(
+        super::exceptions::decode_wait4_status(11 | 0x80),
+        super::exceptions::ProcessExit::Signaled(11, true)
+    );
+}
+
+#[test]
+fn agent_files_are_private_0700_and_open_in_sysroot_confines_absolute_symlinks() {
+    use std::io::Read as _;
+    use std::os::unix::fs::MetadataExt as _;
+
+    let mut files = super::agent_files::create(b"macho-stub").expect("create agent_files");
+    let lib_path = std::path::PathBuf::from(files.library().expect("lib path"));
+    let dir_path = lib_path.parent().expect("agent dir").to_path_buf();
+    assert_eq!(
+        std::fs::metadata(&dir_path).expect("dir meta").mode() & 0o777,
+        0o700
+    );
+    assert_eq!(
+        std::fs::metadata(&lib_path).expect("lib meta").mode() & 0o777,
+        0o700
+    );
+    files.close().expect("close agent_files");
+    assert!(!dir_path.exists());
+
+    // Sysroot confinement: absolute symlink `/usr/lib/real.txt` resolves inside sysroot,
+    // and `../../../../etc/passwd` is clamped at sysroot root instead of escaping to host `/etc/passwd`.
+    let root = std::env::temp_dir().join(format!("microscope-sysroot-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("usr/lib")).expect("mkdir usr/lib");
+    std::fs::create_dir_all(root.join("bin")).expect("mkdir bin");
+    std::fs::write(root.join("usr/lib/real.txt"), b"inside-sysroot").expect("write real.txt");
+    std::os::unix::fs::symlink("/usr/lib/real.txt", root.join("bin/abs_link"))
+        .expect("create absolute symlink");
+    let dir_fd = super::open_sysroot(&root).expect("open_sysroot");
+
+    let (mut opened, _, _) =
+        super::open_in_sysroot(&dir_fd, &root, std::path::Path::new("/bin/abs_link"))
+            .expect("resolve internal absolute symlink");
+    let mut content = String::new();
+    opened.read_to_string(&mut content).expect("read confined");
+    assert_eq!(content, "inside-sysroot");
+
+    assert!(
+        super::open_in_sysroot(
+            &dir_fd,
+            &root,
+            std::path::Path::new("/../../../../etc/hosts")
+        )
+        .is_err(),
+        "dot-dot traversal must never escape sysroot to host /etc/hosts"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

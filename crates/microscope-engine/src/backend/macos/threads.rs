@@ -111,3 +111,15 @@ pub fn write_debug_state(port: &SendRight, state: &ArmDebugState64) -> Result<()
 pub fn read_basic_info(port: &SendRight) -> Result<ThreadBasicInfo> {
     sys::thread_basic_info(port).map_err(|e| map_thread_error("thread_info(THREAD_BASIC_INFO)", e))
 }
+
+#[cfg(test)]
+#[must_use]
+pub fn self_has_thread_named(needle: &str) -> bool {
+    let self_task = sys::self_task_send_right();
+    let Ok(ports) = sys::task_threads(&self_task) else {
+        return false;
+    };
+    ports
+        .iter()
+        .any(|port| sys::thread_extended_name(port).as_deref() == Some(needle))
+}

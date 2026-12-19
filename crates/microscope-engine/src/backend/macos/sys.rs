@@ -52,8 +52,6 @@ const PROC_ALL_PIDS: c_uint = 1;
 const PROC_PIDLISTFDS: c_int = 1;
 const PROC_PIDTBSDINFO: c_int = 3;
 const PROC_PIDTASKINFO: c_int = 4;
-#[cfg(test)]
-const PROC_PIDTHREADINFO: c_int = 5;
 const PROC_PIDLISTTHREADS: c_int = 6;
 const PROC_PIDFDSOCKETINFO: c_int = 3;
 const PROX_FDTYPE_SOCKET: u32 = 2;
@@ -81,7 +79,11 @@ const MACH_SEND_MSG: u32 = 0x0000_0001;
 const MACH_RCV_MSG: u32 = 0x0000_0002;
 const MACH_RCV_TIMEOUT: u32 = 0x0000_0100;
 const SIGSEGV: c_int = 11;
+const SA_ONSTACK: c_int = 0x0001;
 const SA_SIGINFO: c_int = 0x0040;
+const SZOMB: u32 = 5;
+const P_TRACED: u32 = 0x0000_0800;
+const P_LNOATTACH: u32 = 0x0000_1000;
 const RUSAGE_INFO_V4: c_int = 4;
 
 unsafe extern "C" {
@@ -278,7 +280,12 @@ pub fn process_start_time(pid: i32) -> Option<u64> {
 
 #[must_use]
 pub fn process_exited(pid: u32) -> bool {
-    proc_bsdinfo(pid).is_none()
+    proc_bsdinfo(pid).is_none_or(|info| info.pbi_status == SZOMB)
+}
+
+#[must_use]
+pub fn is_process_ptraced(pid: u32) -> bool {
+    proc_bsdinfo(pid).is_some_and(|info| (info.pbi_flags & P_TRACED) != 0)
 }
 
 #[must_use]
@@ -494,32 +501,6 @@ pub fn process_args_and_env(pid: u32) -> io::Result<(Vec<u8>, Vec<u8>)> {
     buf.truncate(actual);
     parse_procargs2(&buf)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "malformed KERN_PROCARGS2"))
-}
-
-#[cfg(test)]
-#[must_use]
-pub fn has_thread_named(pid: u32, needle: &str) -> bool {
-    let Ok(raw_pid) = c_int::try_from(pid) else {
-        return false;
-    };
-    for tid in process_threads(pid) {
-        let mut raw = [0_u8; 112];
-        // SAFETY: `raw` matches `sizeof(struct proc_threadinfo)` (112 bytes); `pth_name` is 48..112.
-        if unsafe {
-            proc_pidinfo(
-                raw_pid,
-                PROC_PIDTHREADINFO,
-                tid,
-                raw.as_mut_ptr().cast::<c_void>(),
-                112,
-            )
-        } == 112
-            && c_bytes_to_string(&raw[48..112]) == needle
-        {
-            return true;
-        }
-    }
-    false
 }
 
 pub fn self_task_send_right() -> SendRight {
@@ -1423,6 +1404,14 @@ extern "C" fn ptrace_deny_attach_sigsegv_handler(sig: c_int, info: *mut c_void, 
 }
 
 pub fn ptrace_attachexc(pid: i32) -> io::Result<()> {
+    if let Ok(u_pid) = u32::try_from(pid)
+        && proc_bsdinfo(u_pid).is_some_and(|info| (info.pbi_flags & P_LNOATTACH) != 0)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "target process denied attachment via PT_DENY_ATTACH",
+        ));
+    }
     static GUARD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = GUARD_LOCK.lock().ok();
     let mut prev = SigAction {
@@ -1433,7 +1422,7 @@ pub fn ptrace_attachexc(pid: i32) -> io::Result<()> {
     let next = SigAction {
         handler: ptrace_deny_attach_sigsegv_handler as *const () as usize,
         mask: 0,
-        flags: SA_SIGINFO,
+        flags: SA_SIGINFO | SA_ONSTACK,
     };
     // SAFETY: Temporarily guards only the calling thread during `ptrace(PT_ATTACHEXC)`.
     let installed = unsafe { sigaction(SIGSEGV, &raw const next, &raw mut prev) } == 0;

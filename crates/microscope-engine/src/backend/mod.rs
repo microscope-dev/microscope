@@ -1482,7 +1482,7 @@ pub fn has_thread_named(name: &str) -> bool {
     }
     #[cfg(target_os = "macos")]
     {
-        macos::sys::has_thread_named(std::process::id(), name)
+        macos::threads::self_has_thread_named(name)
     }
 }
 
