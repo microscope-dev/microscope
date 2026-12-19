@@ -1031,7 +1031,7 @@ async fn mirror(
 }
 
 fn command_line(process: ProcessId) -> String {
-    std::fs::read(format!("/proc/{}/cmdline", process.get()))
+    crate::backend::process_cmdline(process)
         .map(|line| {
             line.split(|byte| *byte == 0)
                 .filter(|argument| !argument.is_empty())
@@ -1040,4 +1040,19 @@ fn command_line(process: ProcessId) -> String {
                 .join(" ")
         })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod command_line_tests {
+    use super::*;
+
+    #[test]
+    fn command_line_resolves_current_process_across_platforms() {
+        let self_pid = ProcessId::new(u64::from(std::process::id()));
+        let cmd = command_line(self_pid);
+        assert!(
+            !cmd.is_empty(),
+            "expected non-empty command line for current process {self_pid}"
+        );
+    }
 }

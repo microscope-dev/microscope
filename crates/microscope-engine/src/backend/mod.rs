@@ -62,9 +62,9 @@ pub use crate::inspect::async_frames::resume_address;
 
 #[cfg(target_os = "linux")]
 pub use linux::{
-    Asleep, ControllerJoin, GroupBackend, RunningTls, ThreadFiles, bpf, capture_thread_id,
-    live_memory_pid, mapped_kernel_thread_id, perf, process_exited, process_start_time,
-    processes_named, running_thread_pointers, spawn_controller, spawn_group,
+    Asleep, ControllerJoin, GroupBackend, RunningTls, ThreadFiles, attached_process_threads, bpf,
+    capture_thread_id, live_memory_pid, mapped_kernel_thread_id, perf, process_exited,
+    process_start_time, processes_named, running_thread_pointers, spawn_controller, spawn_group,
     syscalls as syscall_engines, target_thread_id, target_thread_ids, thread_start_time,
     trace_on_exec, with_system_cached_object,
 };
@@ -72,11 +72,12 @@ pub use linux::{
 #[cfg(target_os = "macos")]
 pub use macos::{
     Asleep, ControllerJoin, GroupBackend, ProcessSummary, ProcessTaskStats, RunningTls,
-    ThreadFiles, WakeSignal, bpf, capture_thread_id, list_listening_tcp_ports, list_user_processes,
-    live_memory_pid, mapped_kernel_thread_id, perf, process_exited, process_start_time,
-    process_task_stats, processes_named, running_thread_pointers, spawn_controller, spawn_group,
-    syscalls as syscall_engines, target_thread_id, target_thread_ids, thread_start_time,
-    trace_on_exec, with_system_cached_object,
+    ThreadFiles, WakeSignal, attached_process_threads, bpf, capture_thread_id,
+    list_listening_tcp_ports, list_user_processes, live_memory_pid, mapped_kernel_thread_id, perf,
+    process_exited, process_start_time, process_task_stats, processes_named,
+    running_thread_pointers, spawn_controller, spawn_group, syscalls as syscall_engines,
+    target_thread_id, target_thread_ids, thread_start_time, trace_on_exec,
+    with_system_cached_object,
 };
 
 pub fn hostname() -> Option<String> {

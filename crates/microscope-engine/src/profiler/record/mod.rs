@@ -411,31 +411,19 @@ impl Processor {
         let at = time.cast_signed();
         self.reorder.first.get_or_insert(time);
         self.reorder.latest = self.reorder.latest.max(time);
-        let name = |path: String| {
-            std::fs::read_to_string(path)
-                .ok()
-                .map(|name| name.trim_end().to_owned())
-        };
 
+        let (proc_name, threads) = crate::backend::attached_process_threads(pid.get());
         let process = self.sink.builder.process(pid, at);
-        if let Some(name) = name(format!("/proc/{pid}/comm")) {
+        if let Some(name) = proc_name {
             self.sink.builder.process_name(process, &name);
         }
 
         self.read_command(pid, at);
 
-        if let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) {
-            let mut tids: Vec<Tid> = tasks
-                .filter_map(|task| task.ok()?.file_name().to_str()?.parse().ok())
-                .map(Tid::new)
-                .collect();
-            tids.sort_unstable();
-
-            for tid in tids {
-                let thread = self.thread(pid, tid, at);
-                if let Some(name) = name(format!("/proc/{pid}/task/{tid}/comm")) {
-                    self.sink.builder.thread_name(thread, &name);
-                }
+        for (tid, thread_name) in threads {
+            let thread = self.thread(pid, tid, at);
+            if let Some(name) = thread_name {
+                self.sink.builder.thread_name(thread, &name);
             }
         }
 

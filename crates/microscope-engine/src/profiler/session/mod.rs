@@ -513,7 +513,7 @@ fn run_attached(
             let mut desc = String::new();
             for &pid in pids {
                 let exe = crate::backend::process_path(pid)
-                    .unwrap_or_else(|| PathBuf::from(format!("/proc/{pid}/exe")));
+                    .unwrap_or_else(|| crate::backend::process_executable_path(pid));
                 let (bytes, this_desc) = stack_copy(&mut processor, &exe, Some(pid), options.stack);
                 if bytes >= stack_bytes {
                     stack_bytes = bytes;

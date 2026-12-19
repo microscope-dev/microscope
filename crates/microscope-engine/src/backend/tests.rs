@@ -118,3 +118,36 @@ fn advance_jump_preempt_and_stop_reads_are_classified() {
         .reads_one_stop()
     );
 }
+
+#[test]
+fn attached_process_threads_discovers_process_and_named_threads() {
+    use std::sync::{Arc, Barrier};
+
+    let ready = Arc::new(Barrier::new(2));
+    let done = Arc::new(Barrier::new(2));
+    let ready_thread = Arc::clone(&ready);
+    let done_thread = Arc::clone(&done);
+    let handle = std::thread::Builder::new()
+        .name("uscope-attach-t".into())
+        .spawn(move || {
+            ready_thread.wait();
+            done_thread.wait();
+        })
+        .expect("spawn named thread");
+
+    ready.wait();
+    let (proc_name, threads) = attached_process_threads(std::process::id());
+    done.wait();
+    handle.join().expect("join named thread");
+
+    assert!(
+        proc_name.as_deref().is_some_and(|n| !n.is_empty()),
+        "expected non-empty process name, got {proc_name:?}"
+    );
+    assert!(
+        threads
+            .iter()
+            .any(|(_, name)| name.as_deref() == Some("uscope-attach-t")),
+        "expected thread named uscope-attach-t in {threads:?}"
+    );
+}

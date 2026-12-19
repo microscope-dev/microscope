@@ -1,5 +1,4 @@
 use std::os::fd::BorrowedFd;
-use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -390,7 +389,7 @@ impl Snapshots {
         };
 
         let program = crate::backend::process_path(pid)
-            .unwrap_or_else(|| PathBuf::from(format!("/proc/{pid}/exe")));
+            .unwrap_or_else(|| crate::backend::process_executable_path(pid));
         let loading = std::thread::Builder::new()
             .name("microscope-snapshot-load".into())
             .spawn(move || Snapshotter::new(pid, &program, &debug_files));

@@ -345,6 +345,50 @@ pub fn live_process_threads(pid: u32) -> Vec<crate::ThreadId> {
         .collect()
 }
 
+/// Returns `(process_name, [(capture_tid, thread_name)])` for an attached live
+/// Darwin process so `Recorder::attached` populates process and thread names
+/// without relying on Linux `/proc/{pid}/comm`.
+#[must_use]
+pub fn attached_process_threads(
+    pid: u32,
+) -> (Option<String>, Vec<(crate::model::Tid, Option<String>)>) {
+    let proc_name = sys::proc_bsd_summary(pid)
+        .map(|s| s.name)
+        .filter(|n| !n.is_empty())
+        .or_else(|| {
+            process_path(pid)
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .filter(|n| !n.is_empty())
+        });
+
+    let ports = if pid == std::process::id() {
+        sys::task_threads(&sys::self_task_send_right()).ok()
+    } else {
+        task::lookup_live_task(pid)
+            .or_else(|| task::MacosTask::attach_pid(pid).ok().map(Arc::new))
+            .and_then(|t| {
+                t.with_port(sys::task_threads)
+                    .ok()
+                    .and_then(std::result::Result::ok)
+            })
+    };
+
+    let tid_map =
+        tid_map::lookup_tid_map(pid).unwrap_or_else(|| Arc::new(tid_map::DarwinTidMap::new()));
+    let mut threads = Vec::new();
+    if let Some(ports) = ports {
+        for (idx, port) in ports.iter().enumerate() {
+            let Ok((darwin_tid, _)) = sys::thread_identifier_info(port) else {
+                continue;
+            };
+            let tid = tid_map.map(pid, darwin_tid, idx == 0);
+            let name = sys::thread_extended_name(port).filter(|n| !n.is_empty());
+            threads.push((tid, name));
+        }
+    }
+    (proc_name, threads)
+}
+
 pub fn process_environ(pid: ProcessId) -> io::Result<Vec<u8>> {
     let raw = u32::try_from(pid.get())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid pid"))?;

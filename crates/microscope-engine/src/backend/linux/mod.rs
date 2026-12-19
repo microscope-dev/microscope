@@ -140,6 +140,32 @@ pub fn live_memory_pid(process: u32, thread: u64) -> u32 {
 }
 
 #[must_use]
+pub fn attached_process_threads(
+    pid: u32,
+) -> (Option<String>, Vec<(crate::model::Tid, Option<String>)>) {
+    let read_comm = |path: String| {
+        std::fs::read_to_string(path)
+            .ok()
+            .map(|name| name.trim_end().to_owned())
+            .filter(|name| !name.is_empty())
+    };
+    let proc_name = read_comm(format!("/proc/{pid}/comm"));
+    let mut threads = Vec::new();
+    if let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) {
+        let mut tids: Vec<crate::model::Tid> = tasks
+            .filter_map(|task| task.ok()?.file_name().to_str()?.parse().ok())
+            .map(crate::model::Tid::new)
+            .collect();
+        tids.sort_unstable();
+        for tid in tids {
+            let tname = read_comm(format!("/proc/{pid}/task/{tid}/comm"));
+            threads.push((tid, tname));
+        }
+    }
+    (proc_name, threads)
+}
+
+#[must_use]
 pub fn mapped_executable_paths(pid: u32) -> Vec<std::path::PathBuf> {
     let Ok(bytes) = crate::process_atlas::maps::read_proc_maps_bytes(pid) else {
         return Vec::new();
