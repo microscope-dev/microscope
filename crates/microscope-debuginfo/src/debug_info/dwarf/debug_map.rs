@@ -190,6 +190,7 @@ pub(super) struct LoadedObject {
 /// Result of loading an `N_OSO` debug map's referenced `.o` and `.rlib` objects.
 pub(super) struct LoadedDebugMap {
     pub(super) objects: Vec<LoadedObject>,
+    pub(super) embedded_views: Vec<u8>,
     pub(super) warnings: Vec<String>,
     pub(super) input_bytes: u64,
 }
@@ -411,22 +412,30 @@ fn load_selected_entries(entries: &[ObjectEntry], limits: LoadLimits) -> LoadedD
     }
     let groups: Vec<(PathBuf, Vec<&ObjectEntry>)> = by_file.into_iter().collect();
 
-    let per_file: Vec<(Vec<LoadedObject>, Vec<String>, u64)> = groups
+    let per_file: Vec<(Vec<LoadedObject>, Vec<u8>, Vec<String>, u64)> = groups
         .into_par_iter()
         .map(|(file_path, group_entries)| load_backing_file(&file_path, &group_entries, limits))
         .collect();
 
     let mut objects = Vec::new();
+    let mut embedded_views = Vec::new();
     let mut warnings = Vec::new();
     let mut input_bytes = 0_u64;
-    for (mut objs, mut warns, bytes) in per_file {
+    for (mut objs, views, mut warns, bytes) in per_file {
         objects.append(&mut objs);
+        if !views.is_empty() {
+            if !embedded_views.is_empty() && !embedded_views.ends_with(b"\n") {
+                embedded_views.push(b'\n');
+            }
+            embedded_views.extend_from_slice(&views);
+        }
         warnings.append(&mut warns);
         input_bytes = input_bytes.saturating_add(bytes);
     }
 
     LoadedDebugMap {
         objects,
+        embedded_views,
         warnings,
         input_bytes,
     }
@@ -436,11 +445,12 @@ fn load_backing_file(
     file_path: &Path,
     entries: &[&ObjectEntry],
     limits: LoadLimits,
-) -> (Vec<LoadedObject>, Vec<String>, u64) {
+) -> (Vec<LoadedObject>, Vec<u8>, Vec<String>, u64) {
     use std::os::unix::fs::MetadataExt as _;
 
     let Ok(meta) = std::fs::metadata(file_path) else {
         return (
+            Vec::new(),
             Vec::new(),
             vec![format!("object file {} was not found", file_path.display())],
             0,
@@ -450,6 +460,7 @@ fn load_backing_file(
 
     let Ok(bytes) = crate::image::backing::read_named(file_path) else {
         return (
+            Vec::new(),
             Vec::new(),
             vec![format!(
                 "object file {} could not be read",
@@ -462,6 +473,7 @@ fn load_backing_file(
     let is_archive = entries.iter().any(|entry| entry.archive_member.is_some());
     if !is_archive {
         let mut objects = Vec::new();
+        let mut views = Vec::new();
         let mut warnings = Vec::new();
         let mut total = 0_u64;
         for entry in entries {
@@ -472,16 +484,23 @@ fn load_backing_file(
                 ));
                 continue;
             }
-            if let Some((loaded, used)) = load_object_bytes(&bytes, entry, limits) {
+            if let Some((loaded, obj_views, used)) = load_object_bytes(&bytes, entry, limits) {
                 total = total.saturating_add(used);
+                if !obj_views.is_empty() {
+                    if !views.is_empty() && !views.ends_with(b"\n") {
+                        views.push(b'\n');
+                    }
+                    views.extend_from_slice(&obj_views);
+                }
                 objects.push(loaded);
             }
         }
-        return (objects, warnings, total);
+        return (objects, views, warnings, total);
     }
 
     let Ok(archive) = ArchiveFile::parse(bytes.as_slice()) else {
         return (
+            Vec::new(),
             Vec::new(),
             vec![format!(
                 "archive {} referenced by debug map is malformed",
@@ -504,6 +523,7 @@ fn load_backing_file(
     }
 
     let mut objects = Vec::new();
+    let mut views = Vec::new();
     let mut warnings = Vec::new();
     let mut total = 0_u64;
 
@@ -525,27 +545,34 @@ fn load_backing_file(
                 entry.raw_path
             ));
             continue;
-        }
-        if let Some((loaded, used)) = load_object_bytes(member_bytes, entry, limits) {
+        };
+        if let Some((loaded, obj_views, used)) = load_object_bytes(member_bytes, entry, limits) {
             total = total.saturating_add(used);
+            if !obj_views.is_empty() {
+                if !views.is_empty() && !views.ends_with(b"\n") {
+                    views.push(b'\n');
+                }
+                views.extend_from_slice(&obj_views);
+            }
             objects.push(loaded);
         }
     }
 
-    (objects, warnings, total)
+    (objects, views, warnings, total)
 }
 
 fn load_object_bytes(
     bytes: &[u8],
     entry: &ObjectEntry,
     limits: LoadLimits,
-) -> Option<(LoadedObject, u64)> {
+) -> Option<(LoadedObject, Vec<u8>, u64)> {
     let slice = if crate::debug_info::macho::is_macho_magic(bytes) {
         crate::debug_info::macho::extract_macho_slice(bytes).ok()?
     } else {
         bytes
     };
     let obj = object::File::parse(slice).ok()?;
+    let obj_views = super::load::embedded_views(&obj, limits.most_decompressed).unwrap_or_default();
     let (remap, by_name) = AddressRemap::from_object_and_map(&obj, entry);
 
     let mut wanted = Vec::new();
@@ -591,7 +618,7 @@ fn load_object_bytes(
         DwarfSections::load(|id| Ok::<_, ()>(owned_map.remove(&id).unwrap_or(Cow::Borrowed(&[]))))
             .ok()?;
 
-    Some((LoadedObject { sections, remap }, total_bytes))
+    Some((LoadedObject { sections, remap }, obj_views, total_bytes))
 }
 
 fn find_macho_dwarf_section<'data, 'file>(

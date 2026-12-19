@@ -377,8 +377,14 @@ pub fn run(options: &Options) -> Result<String> {
             }
         } else {
             let started = Instant::now();
+            let target = modules_now
+                .first()
+                .map_or(microscope_engine::TargetDescription::X86_64, |m| {
+                    m.image.target()
+                });
             let (frames, end) = unwind_memory(
                 modules_now.as_slice(),
+                target,
                 &live_registers,
                 &mut Live(&memory),
                 LIMIT,
@@ -396,6 +402,7 @@ pub fn run(options: &Options) -> Result<String> {
                 let started = Instant::now();
                 let (frames, end) = unwind_sample(
                     modules_now.as_slice(),
+                    target,
                     rules,
                     SampledState {
                         registers: &live_registers,
@@ -411,6 +418,7 @@ pub fn run(options: &Options) -> Result<String> {
                 let started = Instant::now();
                 let (frames, end) = unwind_memory(
                     modules_now.as_slice(),
+                    target,
                     &live_registers,
                     &mut CopiedStack(rsp, copied.get(..*bytes).unwrap_or(copied)),
                     LIMIT,
@@ -616,9 +624,15 @@ pub fn run(options: &Options) -> Result<String> {
                     };
                     frames = 0;
                     let started = Instant::now();
+                    let target = modules_now
+                        .first()
+                        .map_or(microscope_engine::TargetDescription::X86_64, |m| {
+                            m.image.target()
+                        });
                     for sample in &kept {
                         let (unwound, _) = unwind_sample(
                             modules_now.as_slice(),
+                            target,
                             rules,
                             SampledState {
                                 registers: &sample.registers,

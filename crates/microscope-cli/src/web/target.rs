@@ -7,22 +7,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use microscope_engine::object::OBJECT_MAGIC;
-
-const ELF_MAGIC: &[u8; 4] = b"\x7fELF";
-
-/// `e_type` of an ELF core dump.
-const ET_CORE: u16 = 4;
-
-/// Mach-O 64-bit / 32-bit / universal (fat) magics and `MH_CORE` file type.
-const MH_MAGIC_64: u32 = 0xfeed_facf;
-const MH_CIGAM_64: u32 = 0xcffa_edfe;
-const MH_MAGIC: u32 = 0xfeed_face;
-const MH_CIGAM: u32 = 0xcefa_edfe;
-const FAT_MAGIC: u32 = 0xcafe_babe;
-const FAT_CIGAM: u32 = 0xbeba_feca;
-const FAT_MAGIC_64: u32 = 0xcafe_babf;
-const FAT_CIGAM_64: u32 = 0xbfba_feca;
-const MH_CORE: u32 = 4;
+use microscope_engine::symbols::{SniffedObjectKind, sniff_object_kind};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
@@ -237,7 +222,7 @@ fn kind(path: &Path) -> Result<Kind, String> {
         ));
     }
 
-    let mut head = [0_u8; 18];
+    let mut head = [0_u8; 64];
     let mut file = std::fs::File::open(path)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
     let mut read = 0;
@@ -259,54 +244,13 @@ fn kind(path: &Path) -> Result<Kind, String> {
         return Ok(Kind::Capture);
     }
 
-    if head.starts_with(ELF_MAGIC) {
-        // e_type sits at offset 16, in the byte order EI_DATA (offset 5) names.
-        let kind = match (head.get(5), head.get(16..18)) {
-            (Some(1), Some(&[a, b])) => u16::from_le_bytes([a, b]),
-            (Some(2), Some(&[a, b])) => u16::from_be_bytes([a, b]),
-            _ => return Err(format!("{} is a truncated ELF file", path.display())),
-        };
-        return Ok(if kind == ET_CORE {
-            Kind::Core
-        } else {
-            Kind::Program
-        });
-    }
-
-    if let Some(&[a, b, c, d]) = head.get(..4) {
-        let magic_be = u32::from_be_bytes([a, b, c, d]);
-        if matches!(magic_be, MH_MAGIC_64 | MH_CIGAM_64 | MH_MAGIC | MH_CIGAM) {
-            let little = matches!(magic_be, MH_CIGAM_64 | MH_CIGAM);
-            let Some(&[f0, f1, f2, f3]) = head.get(12..16) else {
-                return Err(format!("{} is a truncated Mach-O file", path.display()));
-            };
-            let filetype = if little {
-                u32::from_le_bytes([f0, f1, f2, f3])
-            } else {
-                u32::from_be_bytes([f0, f1, f2, f3])
-            };
-            return Ok(if filetype == MH_CORE {
-                Kind::Core
-            } else {
-                Kind::Program
-            });
+    match sniff_object_kind(head) {
+        Some(SniffedObjectKind::CoreDump(_)) => return Ok(Kind::Core),
+        Some(SniffedObjectKind::ExecutableOrLibrary(_)) => return Ok(Kind::Program),
+        Some(SniffedObjectKind::Truncated(fmt)) => {
+            return Err(format!("{} is a truncated {fmt} file", path.display()));
         }
-        if matches!(
-            magic_be,
-            FAT_MAGIC | FAT_CIGAM | FAT_MAGIC_64 | FAT_CIGAM_64
-        ) && let Some(&[n0, n1, n2, n3]) = head.get(4..8)
-        {
-            // Distinguish Mach-O universal binaries (small nfat_arch) from Java class files
-            // (0xCAFEBABE followed by minor/major bytecode version >= 45).
-            let nfat = if matches!(magic_be, FAT_MAGIC | FAT_MAGIC_64) {
-                u32::from_be_bytes([n0, n1, n2, n3])
-            } else {
-                u32::from_le_bytes([n0, n1, n2, n3])
-            };
-            if (1..=32).contains(&nfat) {
-                return Ok(Kind::Program);
-            }
-        }
+        None => {}
     }
 
     if metadata.permissions().mode() & 0o111 != 0 {
@@ -353,7 +297,7 @@ mod tests {
 
     fn elf(kind: u16, big_endian: bool) -> Vec<u8> {
         let mut bytes = vec![0_u8; 64];
-        bytes[..4].copy_from_slice(ELF_MAGIC);
+        bytes[..4].copy_from_slice(b"\x7fELF");
         bytes[4] = 2;
         bytes[5] = if big_endian { 2 } else { 1 };
         let kind = if big_endian {
@@ -559,13 +503,22 @@ mod tests {
         macho_core[12..16].copy_from_slice(&4_u32.to_le_bytes());
         let core_path = files.write("macho_core", &macho_core, 0o600);
 
-        // Universal / fat Mach-O binary (FAT_MAGIC big-endian 0xcafebabe).
+        // Universal / fat Mach-O binary (FAT_MAGIC big-endian 0xcafebabe, nfat_arch = 1,
+        // non-executable permissions 0o644 so magic header sniffing itself is exercised).
         let mut fat_bin = [0_u8; 32];
         fat_bin[..4].copy_from_slice(&[0xca, 0xfe, 0xba, 0xbe]);
-        let fat_path = files.write("fat_bin", &fat_bin, 0o755);
+        fat_bin[4..8].copy_from_slice(&1_u32.to_be_bytes());
+        let fat_path = files.write("fat_bin", &fat_bin, 0o644);
+
+        // Java `.class` file (0xCAFEBABE + minor=0, major=55) must NOT be treated as fat Mach-O.
+        let mut java_class = [0_u8; 32];
+        java_class[..4].copy_from_slice(&[0xca, 0xfe, 0xba, 0xbe]);
+        java_class[6..8].copy_from_slice(&55_u16.to_be_bytes());
+        let java_path = files.write("App.class", &java_class, 0o644);
 
         assert_eq!(kind(&exec_path), Ok(Kind::Program));
         assert_eq!(kind(&core_path), Ok(Kind::Core));
         assert_eq!(kind(&fat_path), Ok(Kind::Program));
+        assert!(kind(&java_path).is_err());
     }
 }

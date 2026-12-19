@@ -155,6 +155,13 @@ enum Vdso {
     Unreadable,
 }
 
+const fn host_target() -> crate::TargetDescription {
+    match crate::backend::HOST_OS {
+        crate::TargetOs::Macos => crate::TargetDescription::AARCH64_MACOS,
+        crate::TargetOs::Linux => crate::TargetDescription::X86_64,
+    }
+}
+
 pub struct Unwinding {
     mapped: Arc<Vec<Mapped>>,
 }
@@ -177,7 +184,15 @@ impl Unwinding {
                 })
             })
             .collect();
-        let (frames, mut end) = unwind_sample(modules.as_slice(), rules, sample, MOST_FRAMES);
+        let target = sample
+            .registers
+            .iter()
+            .any(|&(r, _)| r == crate::unwind::aarch64::PC)
+            .then_some(host_target())
+            .or_else(|| modules.first().map(|m| m.image.target()))
+            .unwrap_or_else(host_target);
+        let (frames, mut end) =
+            unwind_sample(modules.as_slice(), target, rules, sample, MOST_FRAMES);
         if sample.stack.is_empty()
             && matches!(end, StackEnd::Truncated(Truncation::StackCopyExhausted, _))
             && let Some(frame) = frames.last()
@@ -393,6 +408,23 @@ impl Stacks {
         self.process_interpreters.remove(&process);
     }
 
+    fn process_target(
+        &self,
+        process: Pid,
+        registers: &[(crate::unwind::DwarfRegister, u64)],
+    ) -> crate::TargetDescription {
+        if registers
+            .iter()
+            .any(|&(r, _)| r == crate::unwind::aarch64::PC)
+        {
+            return host_target();
+        }
+        self.processes
+            .get(&process)
+            .and_then(|m| m.iter().find_map(|e| e.image.info.as_deref()))
+            .map_or_else(host_target, |info| info.image.target())
+    }
+
     pub fn unwind_live(
         &mut self,
         process: Pid,
@@ -400,13 +432,16 @@ impl Stacks {
         registers: &[(crate::unwind::DwarfRegister, u64)],
         thread_pointer: Option<u64>,
     ) -> CallStack {
-        let instruction = registers.iter().find_map(|&(register, value)| {
-            (register == crate::unwind::PROGRAM_COUNTER).then_some(value)
-        });
+        let target = self.process_target(process, registers);
+        let pc_reg = crate::unwind::program_counter(target.architecture);
+        let instruction = registers
+            .iter()
+            .find_map(|&(register, value)| (register == pc_reg).then_some(value));
         let read_pid = crate::backend::live_memory_pid(process.get(), thread);
         self.cover(process, instruction);
         let (mut frames, mut end) = unwind_memory(
             self.modules(process).as_slice(),
+            target,
             registers,
             &mut Live(read_pid),
             MOST_FRAMES,
@@ -414,6 +449,7 @@ impl Stacks {
         if self.uncover(process, &frames, end, &[]) {
             (frames, end) = unwind_memory(
                 self.modules(process).as_slice(),
+                target,
                 registers,
                 &mut Live(read_pid),
                 MOST_FRAMES,

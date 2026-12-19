@@ -1,5 +1,6 @@
 use super::fuzz::fuzz_object;
 use super::sections::{decompress, stub_frames};
+use crate::ThreadLocal;
 use object::write;
 use object::{Architecture, BinaryFormat, Endianness};
 use proptest::strategy::Strategy as _;

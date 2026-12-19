@@ -155,19 +155,18 @@ pub(super) fn unwind_with_modules(
     (limit, stack_bytes): (usize, u64),
     frames: &mut Vec<SampledFrame>,
 ) -> (StackEnd, Option<crate::VirtualAddress>) {
-    use crate::unwind::PROGRAM_COUNTER;
+    let target = modules.target_for_sample(registers, chain);
+    let pc_reg = crate::unwind::program_counter(target.architecture);
 
-    // For precise samples (PEBS / AMD IBS), the kernel writes the precise IP
-    // into `REGS_USER` while `RSP`/`RBP`/stack copy and `PERF_SAMPLE_CALLCHAIN`
+    // For precise samples (PEBS / AMD IBS / Arm SPE), the kernel writes the precise IP
+    // into `REGS_USER` while `SP`/`FP`/stack copy and `PERF_SAMPLE_CALLCHAIN`
     // reflect the interrupt state. When they differ, unwind CFI from the
     // consistent interrupt IP (`chain[0]`) and attribute the leaf to the
     // precise IP so prologue/epilogue/ret skew cannot corrupt caller stacks.
     let pc_entry = sample
         .exact_ip
         .then(|| {
-            let pc_idx = registers
-                .iter()
-                .position(|&(reg, _)| reg == PROGRAM_COUNTER)?;
+            let pc_idx = registers.iter().position(|&(reg, _)| reg == pc_reg)?;
             let precise_ip = registers.get(pc_idx)?.1;
             let intr_ip = *chain.first()?;
             (precise_ip != intr_ip).then_some((pc_idx, precise_ip, intr_ip))
@@ -185,7 +184,7 @@ pub(super) fn unwind_with_modules(
         stack: sample.stack,
         chain,
     };
-    let end = unwind_sample_into(&**modules, rules, state, limit, frames);
+    let end = unwind_sample_into(&**modules, target, rules, state, limit, frames);
     let leaf_unwind_address = if let Some((pc_idx, precise_ip, _intr_ip)) = pc_entry {
         if let Some(slot) = registers.get_mut(pc_idx) {
             slot.1 = precise_ip;

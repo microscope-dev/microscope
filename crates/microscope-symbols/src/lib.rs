@@ -16,6 +16,7 @@
     )
 )]
 
+mod dwarf;
 mod extract;
 mod index;
 mod macho;
@@ -566,7 +567,91 @@ pub fn zstd_decompress_bounded(bytes: &[u8], max_bytes: usize) -> Result<Vec<u8>
     Ok(out)
 }
 
+/// High-level object container classification derived from magic/header bytes
+/// (at least 18 bytes recommended).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SniffedObjectKind {
+    ExecutableOrLibrary(object::BinaryFormat),
+    CoreDump(object::BinaryFormat),
+    Truncated(&'static str),
+}
+
+/// Sniffs the leading bytes of a file to classify ELF, thin/universal Mach-O,
+/// or PE/COFF executables, shared libraries, and core dumps without reading the
+/// full file.
+///
+/// Rejects Java `.class` files (`0xCAFEBABE` with `major_version >= 45` or
+/// `nfat_arch == 0`) so they are never misclassified as universal Mach-O binaries.
+#[must_use]
+pub fn sniff_object_kind(head: &[u8]) -> Option<SniffedObjectKind> {
+    use object::{BinaryFormat, macho as m};
+
+    if head.starts_with(b"\x7fELF") {
+        let kind = match (head.get(5), head.get(16..18)) {
+            (Some(1), Some(&[a, b])) => u16::from_le_bytes([a, b]),
+            (Some(2), Some(&[a, b])) => u16::from_be_bytes([a, b]),
+            _ => return Some(SniffedObjectKind::Truncated("ELF")),
+        };
+        return Some(if kind == elf::ET_CORE {
+            SniffedObjectKind::CoreDump(BinaryFormat::Elf)
+        } else {
+            SniffedObjectKind::ExecutableOrLibrary(BinaryFormat::Elf)
+        });
+    }
+
+    if let Some(&[a, b, c, d]) = head.get(..4) {
+        let magic_be = u32::from_be_bytes([a, b, c, d]);
+        if matches!(
+            magic_be,
+            m::MH_MAGIC_64 | m::MH_CIGAM_64 | m::MH_MAGIC | m::MH_CIGAM
+        ) {
+            let little = matches!(magic_be, m::MH_CIGAM_64 | m::MH_CIGAM);
+            let Some(&[f0, f1, f2, f3]) = head.get(12..16) else {
+                return Some(SniffedObjectKind::Truncated("Mach-O"));
+            };
+            let filetype = if little {
+                u32::from_le_bytes([f0, f1, f2, f3])
+            } else {
+                u32::from_be_bytes([f0, f1, f2, f3])
+            };
+            return Some(if filetype == m::MH_CORE {
+                SniffedObjectKind::CoreDump(BinaryFormat::MachO)
+            } else {
+                SniffedObjectKind::ExecutableOrLibrary(BinaryFormat::MachO)
+            });
+        }
+
+        if matches!(
+            magic_be,
+            m::FAT_MAGIC | m::FAT_CIGAM | m::FAT_MAGIC_64 | m::FAT_CIGAM_64
+        ) && let Some(&[n0, n1, n2, n3]) = head.get(4..8)
+        {
+            let nfat = if matches!(magic_be, m::FAT_MAGIC | m::FAT_MAGIC_64) {
+                u32::from_be_bytes([n0, n1, n2, n3])
+            } else {
+                u32::from_le_bytes([n0, n1, n2, n3])
+            };
+            if (1..=32).contains(&nfat) {
+                return Some(SniffedObjectKind::ExecutableOrLibrary(BinaryFormat::MachO));
+            }
+        }
+
+        // Windows minidump (`MDMP`).
+        if &[a, b, c, d] == b"MDMP" {
+            return Some(SniffedObjectKind::CoreDump(BinaryFormat::Pe));
+        }
+    }
+
+    // PE/COFF DOS MZ stub (`MZ`) with plausible `e_lfanew` field present.
+    if head.len() >= 64 && head.starts_with(b"MZ") {
+        return Some(SniffedObjectKind::ExecutableOrLibrary(BinaryFormat::Pe));
+    }
+
+    None
+}
+
 pub fn fuzz_symbol_input(data: &[u8]) {
+    let _ = sniff_object_kind(data);
     let _ = extract_build_id(data);
     let _ = has_dwarf_sections(data);
     let _ = has_debug_or_symtab(data);

@@ -89,5 +89,15 @@ pub use shared::{
 pub use source_map::SourcePathMap;
 
 pub const EMBEDDED_VIEWS_SECTION: &str = ".debug_microscope_views";
+pub const EMBEDDED_VIEWS_MACHO_SECTION: &str = "__uscope_views";
+pub const EMBEDDED_VIEWS_PE_SECTION: &str = ".uscopev";
+pub const EMBEDDED_VIEWS_SECTIONS: [&str; 5] = [
+    EMBEDDED_VIEWS_SECTION,
+    EMBEDDED_VIEWS_MACHO_SECTION,
+    // 16-byte Mach-O section-name truncations of `.debug_microscope_views` / `__debug_microscope_views`.
+    ".debug_microscop",
+    "__debug_microsco",
+    EMBEDDED_VIEWS_PE_SECTION,
+];
 pub const MAX_TUPLE_DEPTH: usize = 8;
 pub const MAX_TUPLE_KEYS: usize = 64;

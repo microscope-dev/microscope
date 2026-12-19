@@ -1427,6 +1427,7 @@ mod load;
 #[cfg(test)]
 mod tests;
 mod unwind;
+mod unwind_eval;
 
 #[cfg(test)]
 use functions::collect_unit_functions_for_pcs;

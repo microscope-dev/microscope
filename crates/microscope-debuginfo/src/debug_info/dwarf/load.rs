@@ -715,7 +715,19 @@ pub(super) fn load_image(
                     reason,
                 }),
             },
-            embedded_views: embedded_views(dwarf_object, limits.most_decompressed)?,
+            embedded_views: {
+                let mut views = embedded_views(dwarf_object, limits.most_decompressed)?;
+                if views.is_empty() && debug_object.is_some() {
+                    views = embedded_views(&object, limits.most_decompressed)?;
+                }
+                if views.is_empty()
+                    && let Some(loaded) = &loaded_debug_map
+                    && !loaded.embedded_views.is_empty()
+                {
+                    views.clone_from(&loaded.embedded_views);
+                }
+                views
+            },
         },
     })
 }
@@ -751,7 +763,9 @@ pub(super) fn embedded_views(
     object: &object::File<'_>,
     most: u64,
 ) -> std::result::Result<Vec<u8>, DwarfError> {
-    let section = object.section_by_name(microscope_core::EMBEDDED_VIEWS_SECTION);
+    let section = microscope_core::EMBEDDED_VIEWS_SECTIONS
+        .into_iter()
+        .find_map(|name| object.section_by_name(name));
     Ok(crate::debug_info::compressed::read_one(section, most)?.into_owned())
 }
 

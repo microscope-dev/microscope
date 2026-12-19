@@ -91,24 +91,26 @@ impl MemoryReader for StackCopy<'_> {
 
 pub fn unwind_sample<M: Modules + ?Sized>(
     modules: &M,
+    target: TargetDescription,
     rules: &mut FrameRules,
     sample: SampledState<'_>,
     limit: usize,
 ) -> (Vec<SampledFrame>, StackEnd) {
     let mut frames = Vec::new();
-    let end = unwind_sample_into(modules, rules, sample, limit, &mut frames);
+    let end = unwind_sample_into(modules, target, rules, sample, limit, &mut frames);
     (frames, end)
 }
 
 pub fn unwind_sample_into<M: Modules + ?Sized>(
     modules: &M,
+    target: TargetDescription,
     rules: &mut FrameRules,
     sample: SampledState<'_>,
     limit: usize,
     frames: &mut Vec<SampledFrame>,
 ) -> StackEnd {
     frames.clear();
-    let end = sampled_frames(modules, rules, sample, limit, frames);
+    let end = sampled_frames(modules, target, rules, sample, limit, frames);
     debug_assert!(
         frames.len() <= limit,
         "a sample unwound to {} frames, past its limit of {limit}",
@@ -117,56 +119,15 @@ pub fn unwind_sample_into<M: Modules + ?Sized>(
     end
 }
 
-fn detect_target<M: Modules + ?Sized>(
-    modules: &M,
-    registers: &RegisterFile,
-    chain: &[u64],
-) -> TargetDescription {
-    if let Some(pc) = registers.get(super::aarch64::PC) {
-        if let Some((index, _)) = modules.module_at(VirtualAddress::new(pc)) {
-            let target = modules.module(index).image.target();
-            if target.architecture == Architecture::Aarch64 {
-                return target;
-            }
-        }
-        for &addr in chain {
-            if let Some((index, _)) = modules.module_at(VirtualAddress::new(addr)) {
-                let target = modules.module(index).image.target();
-                if target.architecture == Architecture::Aarch64 {
-                    return target;
-                }
-            }
-        }
-        // DWARF register 32 (`aarch64::PC`) is never present in x86-64 user
-        // register samples, whereas register 16 (`x86_64::PROGRAM_COUNTER`)
-        // collides with AArch64 `x16`. Never fall through to the x86-64 branch.
-        return TargetDescription::AARCH64_MACOS;
-    }
-    if let Some(pc) = registers.get(super::x86_64::PROGRAM_COUNTER)
-        && let Some((index, _)) = modules.module_at(VirtualAddress::new(pc))
-    {
-        let target = modules.module(index).image.target();
-        if target.architecture == Architecture::X86_64 {
-            return target;
-        }
-    }
-    for &addr in chain {
-        if let Some((index, _)) = modules.module_at(VirtualAddress::new(addr)) {
-            return modules.module(index).image.target();
-        }
-    }
-    TargetDescription::X86_64
-}
-
 fn sampled_frames<M: Modules + ?Sized>(
     modules: &M,
+    target: TargetDescription,
     rules: &mut FrameRules,
     sample: SampledState<'_>,
     limit: usize,
     frames: &mut Vec<SampledFrame>,
 ) -> StackEnd {
     let registers = RegisterFile::new(sample.registers.iter().copied());
-    let target = detect_target(modules, &registers, sample.chain);
     let arch = target.architecture;
     let Some(instruction) = registers
         .get(program_counter(arch))
@@ -234,12 +195,12 @@ fn sampled_frames<M: Modules + ?Sized>(
 
 pub fn unwind_memory<M: Modules + ?Sized>(
     modules: &M,
+    target: TargetDescription,
     registers: &[(DwarfRegister, u64)],
     memory: &mut dyn MemoryReader,
     limit: usize,
 ) -> (Vec<SampledFrame>, StackEnd) {
     let registers = RegisterFile::new(registers.iter().copied());
-    let target = detect_target(modules, &registers, &[]);
     let Some(instruction) = registers.get(program_counter(target.architecture)) else {
         return (Vec::new(), StackEnd::Truncated(Truncation::NoStack, None));
     };
@@ -781,6 +742,7 @@ mod tests {
 
         let (frames, end) = unwind_sample(
             &modules[..],
+            info.image.target(),
             &mut FrameRules::default(),
             SampledState {
                 registers,
@@ -1084,7 +1046,13 @@ mod tests {
             (aarch64::SP, 0x1_6fff_4000),
             (aarch64::FP, 0x1_6fff_4010),
         ];
-        let (frames, end) = unwind_memory(&modules[..], &regs, &mut memory, 16);
+        let (frames, end) = unwind_memory(
+            &modules[..],
+            TargetDescription::AARCH64_MACOS,
+            &regs,
+            &mut memory,
+            16,
+        );
         assert_eq!(end, StackEnd::Complete);
         let pcs: Vec<u64> = frames.iter().map(|f| f.address.get()).collect();
         assert_eq!(
@@ -1096,7 +1064,7 @@ mod tests {
     }
 
     #[test]
-    fn detect_target_does_not_confuse_aarch64_x16_with_x86_64_rip() {
+    fn explicit_target_uses_aarch64_pc_even_when_x16_points_into_an_x86_stub() {
         use std::path::PathBuf;
 
         use microscope_core::AddressRange;
@@ -1148,11 +1116,23 @@ mod tests {
             image: &x86_stub,
             unwind: &unwind,
         }];
-        let regs = RegisterFile::new([
+        let regs = [
             (DwarfRegister::new(16), 0x1_8089_4944), // AArch64 x16, collides with x86_64::RIP
             (aarch64::PC, 0x1_0400_1234),            // Unmapped / unloaded AArch64 PC
-        ]);
-        let target = detect_target(&modules[..], &regs, &[]);
-        assert_eq!(target, TargetDescription::AARCH64_MACOS);
+        ];
+        let (frames, end) = unwind_sample(
+            &modules[..],
+            TargetDescription::AARCH64_LINUX,
+            &mut FrameRules::default(),
+            SampledState {
+                registers: &regs,
+                stack: &[],
+                chain: &[],
+            },
+            16,
+        );
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].address.get(), 0x1_0400_1234);
+        assert_eq!(end, StackEnd::Truncated(Truncation::UnmappedAddress, None));
     }
 }

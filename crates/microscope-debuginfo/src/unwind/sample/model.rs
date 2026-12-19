@@ -569,6 +569,7 @@ fn unwind(stack: &Stack, sample: SampledState<'_>) -> (Vec<SampledFrame>, StackE
     }];
     unwind_sample(
         &modules[..],
+        image.target(),
         &mut FrameRules::default(),
         sample,
         stack.limit,

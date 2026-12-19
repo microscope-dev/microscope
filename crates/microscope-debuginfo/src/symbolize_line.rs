@@ -249,7 +249,7 @@ pub fn qualify_anonymous_callable(
         return Arc::from(format!("{outer}::{name}"));
     }
     if let Some((file, line)) = declared {
-        let base = file.rsplit('/').next().unwrap_or(&file);
+        let base = microscope_core::TargetPath::new(&file).basename_or_raw();
         if !base.is_empty() && line > 0 {
             return Arc::from(format!("{name}@{base}:{line}"));
         }

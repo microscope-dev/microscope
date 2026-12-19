@@ -1141,15 +1141,21 @@ impl LiveRuntime<'_> {
         registers: &crate::unwind::RegisterFile,
         after_call: bool,
     ) -> Option<(Vec<WaitFrame>, LivePages<'_>)> {
+        let target = self.image.target();
         let mut pages = LivePages {
             stop: self.stop,
-            start: registers.get(crate::unwind::STACK_POINTER)?,
+            start: registers.get(crate::unwind::stack_pointer(target.architecture))?,
             pages: BTreeMap::new(),
         };
 
         let registers: Vec<_> = registers.iter().collect();
-        let (unwound, end) =
-            crate::unwind::sample::unwind_memory(self.modules, &registers, &mut pages, LIVE_FRAMES);
+        let (unwound, end) = crate::unwind::sample::unwind_memory(
+            self.modules,
+            target,
+            &registers,
+            &mut pages,
+            LIVE_FRAMES,
+        );
         let mut frames: Vec<WaitFrame> = unwound
             .iter()
             .enumerate()

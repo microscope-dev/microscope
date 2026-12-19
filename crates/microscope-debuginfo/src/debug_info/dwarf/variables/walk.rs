@@ -219,7 +219,7 @@ pub(super) fn walk_unit<'data>(
                             unit,
                             entry,
                             language,
-                            target.architecture,
+                            target.calling_convention(),
                             types,
                         )
                     } else {

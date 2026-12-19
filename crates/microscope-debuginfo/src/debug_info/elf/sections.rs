@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn is_executable<'data, R: object::ReadRef<'data>>(
+pub(in crate::debug_info) fn is_executable<'data, R: object::ReadRef<'data>>(
     elf: &object::read::elf::ElfFile64<'data, object::Endianness, R>,
 ) -> bool {
     let endian = elf.endian();

@@ -61,6 +61,47 @@ pub(super) struct ModuleIndex {
     last_piece: AtomicUsize,
 }
 
+impl ModuleIndex {
+    pub(super) fn target_for_sample(
+        &self,
+        registers: &[(crate::unwind::DwarfRegister, u64)],
+        chain: &[u64],
+    ) -> crate::TargetDescription {
+        use crate::unwind::Modules as _;
+        if let Some(&(_, pc)) = registers
+            .iter()
+            .find(|&&(r, _)| r == crate::unwind::aarch64::PC)
+        {
+            if let Some((idx, _)) = self.module_at(VirtualAddress::new(pc)) {
+                let target = self.module(idx).image.target();
+                if target.architecture == crate::Architecture::Aarch64 {
+                    return target;
+                }
+            }
+            if let Some((img, _)) = self
+                .infos
+                .iter()
+                .find(|(img, _)| img.target().architecture == crate::Architecture::Aarch64)
+            {
+                return img.target();
+            }
+            return match crate::backend::HOST_OS {
+                crate::TargetOs::Macos => crate::TargetDescription::AARCH64_MACOS,
+                crate::TargetOs::Linux => crate::TargetDescription::AARCH64_LINUX,
+            };
+        }
+        if let Some((img, _)) = self.infos.first() {
+            return img.target();
+        }
+        for &addr in chain {
+            if let Some((idx, _)) = self.module_at(VirtualAddress::new(addr)) {
+                return self.module(idx).image.target();
+            }
+        }
+        crate::TargetDescription::X86_64
+    }
+}
+
 impl std::fmt::Debug for ModuleIndex {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ModuleIndex")

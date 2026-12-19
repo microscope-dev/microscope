@@ -25,6 +25,7 @@ pub mod pread_file;
 mod roles;
 pub mod runtime_code;
 mod separate;
+pub mod tls;
 pub mod x86_64;
 
 pub use dwarf::code_bytes;

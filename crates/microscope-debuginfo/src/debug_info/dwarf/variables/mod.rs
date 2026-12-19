@@ -211,7 +211,7 @@ fn abi_returns<'data>(
     unit: &gimli::Unit<Reader<'data>>,
     entry: &gimli::DebuggingInformationEntry<Reader<'data>>,
     language: SourceLanguage,
-    architecture: microscope_core::Architecture,
+    calling_convention: microscope_core::CallingConvention,
     types: &mut TypeArenaBuilder<'_, 'data>,
 ) -> Option<returns::ReturnConvention> {
     let chain = origin_chain(units, unit_index, entry).unwrap_or_default();
@@ -237,9 +237,15 @@ fn abi_returns<'data>(
         language,
         rewritten,
     });
-    match architecture {
-        microscope_core::Architecture::X86_64 => Some(returns::ReturnConvention::SystemV(info)),
-        microscope_core::Architecture::Aarch64 => Some(returns::ReturnConvention::Aapcs64(info)),
+    match calling_convention {
+        microscope_core::CallingConvention::SystemV => {
+            Some(returns::ReturnConvention::SystemV(info))
+        }
+        microscope_core::CallingConvention::Aapcs64 => {
+            Some(returns::ReturnConvention::Aapcs64(info))
+        }
+        microscope_core::CallingConvention::Win64
+        | microscope_core::CallingConvention::Arm64Windows => None,
     }
 }
 
