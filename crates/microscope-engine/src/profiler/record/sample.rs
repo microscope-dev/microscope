@@ -357,7 +357,7 @@ impl Processor {
         }
 
         self.native_frames(frames, owners, (&mut scratch.named, &mut scratch.keys));
-        let (interpreted, running) = self.sampled_interpreted(sample, thread);
+        let (interpreted, running) = self.sampled_interpreted(sample, thread, frames);
         self.activations(sample.pid, &scratch.named, &mut scratch.native);
         let native = &scratch.native;
 
@@ -499,6 +499,7 @@ impl Processor {
         &mut self,
         sample: &decode::Sample<'_>,
         thread: u32,
+        frames: &[crate::unwind::sample::SampledFrame],
     ) -> (Sampled, Option<u64>) {
         let paired = self.probes.paired.take();
         let Some(interpreted) = &mut self.probes.interpreted else {
@@ -542,6 +543,7 @@ impl Processor {
             sample.pid,
             paired.as_ref().map(|(key, bytes)| (*key, bytes.as_slice())),
             &code,
+            frames,
         );
         let running = stack.and_then(|stack| stack.running_task);
         self.probes.paired = paired;

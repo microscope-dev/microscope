@@ -254,11 +254,7 @@ pub fn positions(
                 .enumerate()
                 .skip(next)
                 .find(|(_, (native, pointer))| {
-                    if address.get() == 0 {
-                        fp != 0 && *pointer == Some(fp)
-                    } else {
-                        *native == address && pointer.is_none_or(|pointer| pointer == fp)
-                    }
+                    *native == address && pointer.is_none_or(|pointer| pointer == fp)
                 })
                 .map(|(index, _)| index);
             found.map_or(natives.len(), |index| {

@@ -548,13 +548,15 @@ impl Interpreted {
         pid: Pid,
         record: Option<(RecordKey, &[u8])>,
         code: &dyn Fn(u64) -> Option<CodeAt>,
+        natives: &[crate::unwind::sample::SampledFrame],
     ) -> Sampled {
         match record.and_then(|(key, _)| self.drained.remove(&key)) {
             Some(Drained::Read(sampled)) => sampled,
-            Some(Drained::V8(drained, model)) => {
-                drained.settle(&|address| owner_with(|img| model.owns_code(img), code, address))
-            }
-            None => self.sampled(pid, record.map(|(_, bytes)| bytes), code),
+            Some(Drained::V8(drained, model)) => drained.settle(
+                &|address| owner_with(|img| model.owns_code(img), code, address),
+                natives,
+            ),
+            None => self.sampled(pid, record.map(|(_, bytes)| bytes), code, natives),
         }
     }
 
@@ -584,6 +586,7 @@ impl Interpreted {
         pid: Pid,
         record: Option<&[u8]>,
         code: &dyn Fn(u64) -> Option<CodeAt>,
+        natives: &[crate::unwind::sample::SampledFrame],
     ) -> Sampled {
         let Some(runtime) = self
             .found
@@ -601,7 +604,7 @@ impl Interpreted {
                 }
                 _ => read_record(model.as_ref(), &stop, record),
             },
-            Kind::V8 { model, .. } => read_v8_record(model.as_ref(), &stop, record, code),
+            Kind::V8 { model, .. } => read_v8_record(model.as_ref(), &stop, record, code, natives),
             Kind::Go { .. } => Sampled::None,
         }
     }
@@ -902,12 +905,13 @@ fn drain_v8(
         } else {
             sampled.pc
         };
-        let (owner, record_address) = match owner(address) {
-            Some(known) => (known, address),
-            // A `-fomit-frame-pointer` native C callee invoked directly from compiled V8
-            // leaves `%rbp` pointing at its V8 caller's `JavaScriptFrame` while `pc` is in
-            // the native addon; anchor it by `fp` (`address = 0`) onto that caller frame.
-            None if !after_call => (Owner::Generated, 0),
+        let owner = match owner(address) {
+            Some(known) => known,
+            // A `-fomit-frame-pointer` native leaf can leave `%rbp` pointing at a V8
+            // caller frame while `pc` is in unowned runtime C/C++ code. Defer it so
+            // `settle` keeps it only when the unwound native stack proves a V8-owned
+            // caller frame owns `sampled.fp`.
+            None if !after_call => Owner::Unknown,
             None => continue,
         };
         let frame = |generated, after_call| SampledCodeFrame {
@@ -950,7 +954,7 @@ fn drain_v8(
         };
         frames.push(DrainedFrame {
             frame_pointer: sampled.fp,
-            address: VirtualAddress::new(record_address),
+            address: VirtualAddress::new(address),
             after_call,
             owner,
             compiled,
@@ -966,15 +970,47 @@ fn drain_v8(
 }
 
 impl DrainedV8 {
-    fn settle(self, owner: &dyn Fn(u64) -> Option<Owner>) -> Sampled {
+    fn settle(
+        self,
+        owner: &dyn Fn(u64) -> Option<Owner>,
+        natives: &[crate::unwind::sample::SampledFrame],
+    ) -> Sampled {
         let mut called = false;
         let mut frames = Vec::with_capacity(self.frames.len());
         for frame in self.frames {
-            let owner = match frame.owner {
-                Owner::Unknown => owner(frame.address.get()),
-                known => Some(known),
+            let (resolved_owner, address) = match frame.owner {
+                Owner::Unknown => match owner(frame.address.get()) {
+                    Some(known @ (Owner::Generated | Owner::Builtins)) => {
+                        (Some(known), frame.address)
+                    }
+                    // Only treat an unowned leaf as a borrowed V8 caller when the unwound
+                    // native stack has a V8-owned frame at the same frame pointer; otherwise
+                    // a C++ frame with a spilled `JSFunction` at `[rbp - offset]` would emit
+                    // a phantom JS frame and misclassify the real frame below it as `called`.
+                    None | Some(Owner::Unknown)
+                        if !frame.after_call && frame.frame_pointer != 0 =>
+                    {
+                        let borrowed = natives.iter().find_map(|native| {
+                            if native.frame_pointer != Some(frame.frame_pointer) {
+                                return None;
+                            }
+                            match owner(native.address.get()) {
+                                Some(known @ (Owner::Generated | Owner::Builtins)) => {
+                                    Some((known, native.address))
+                                }
+                                _ => None,
+                            }
+                        });
+                        match borrowed {
+                            Some((known, address)) => (Some(known), address),
+                            None => (None, frame.address),
+                        }
+                    }
+                    other => (other, frame.address),
+                },
+                known => (Some(known), frame.address),
             };
-            let functions = match owner {
+            let functions = match resolved_owner {
                 None | Some(Owner::Unknown) => continue,
                 Some(Owner::Generated) => frame.compiled,
                 Some(Owner::Builtins) if frame.after_call && called => frame.called,
@@ -987,7 +1023,7 @@ impl DrainedV8 {
             called = true;
             frames.push(PlacedFrame {
                 frame_pointer: frame.frame_pointer,
-                address: frame.address,
+                address,
                 functions,
             });
         }
@@ -1028,9 +1064,10 @@ pub fn read_v8_record(
     stop: &LiveStop<'_>,
     record: Option<&[u8]>,
     code: &dyn Fn(u64) -> Option<CodeAt>,
+    natives: &[crate::unwind::sample::SampledFrame],
 ) -> Sampled {
     drain_v8_record(model, stop, record, code).map_or(Sampled::Unknown, |drained| {
-        drained.settle(&|address| owner(model, code, address))
+        drained.settle(&|address| owner(model, code, address), natives)
     })
 }
 

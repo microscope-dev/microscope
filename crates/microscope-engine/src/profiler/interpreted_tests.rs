@@ -109,6 +109,16 @@ fn named(frame: &SampledCodeFrame) -> Vec<crate::RecordedFrame> {
     }]
 }
 
+fn native_frame(address: u64, frame_pointer: Option<u64>) -> crate::unwind::sample::SampledFrame {
+    crate::unwind::sample::SampledFrame {
+        address: VirtualAddress::new(address),
+        module: None,
+        role: crate::CodeRole::Ordinary,
+        frame_pointer,
+        cfa: None,
+    }
+}
+
 #[test]
 fn a_frame_in_code_its_drain_has_not_mapped_is_kept_once_its_mapping_is() {
     let frames = [
@@ -129,13 +139,16 @@ fn a_frame_in_code_its_drain_has_not_mapped_is_kept_once_its_mapping_is() {
     let drain =
         || drain_v8(&stack, &drained_owner, &mut |frame| Some(named(frame))).expect("a layout");
 
-    let mapped = drain().settle(&|address| match address {
-        0x1000 => Some(Owner::Generated),
-        other => drained_owner(other),
-    });
+    let mapped = drain().settle(
+        &|address| match address {
+            0x1000 => Some(Owner::Generated),
+            other => drained_owner(other),
+        },
+        &[],
+    );
     assert_eq!(names(&mapped), ["0xa0 compiled", "0xb0 called"]);
 
-    let unmapped = drain().settle(&drained_owner);
+    let unmapped = drain().settle(&drained_owner, &[]);
     assert_eq!(names(&unmapped), ["0xb0 innermost"]);
 
     let known = drain_v8(
@@ -147,7 +160,7 @@ fn a_frame_in_code_its_drain_has_not_mapped_is_kept_once_its_mapping_is() {
         &mut |frame| Some(named(frame)),
     )
     .expect("a layout")
-    .settle(&|_| None);
+    .settle(&|_| None, &[]);
     assert_eq!(names(&known), ["0xa0 innermost", "0xb0 called"]);
 }
 
@@ -162,12 +175,19 @@ fn a_frameless_native_leaf_borrowing_a_v8_frame_pointer_places_its_caller() {
     };
     let owner_fn = |address| match address {
         0x2000 => Some(Owner::Builtins),
-        // `0x9000` is a mapped `-fomit-frame-pointer` native C addon (`None`).
+        0x7f00_1608 => Some(Owner::Generated),
+        // `0x9000` is a mapped `-fomit-frame-pointer` native C leaf (`None`).
         _ => None,
     };
+    let native_stack = [
+        native_frame(0x9000, None),
+        native_frame(0x8800, None),
+        native_frame(0x7f00_1608, Some(0x9000 << 4)),
+        native_frame(0x2000, Some(0x2001 << 4)),
+    ];
     let settled = drain_v8(&stack, &owner_fn, &mut |frame| Some(named(frame)))
         .expect("a layout")
-        .settle(&owner_fn);
+        .settle(&owner_fn, &native_stack);
     assert_eq!(names(&settled), ["0xa0 compiled", "0xb0 called"]);
     let Sampled::Placed { frames: placed, .. } = settled else {
         panic!("expected Placed");
@@ -183,6 +203,40 @@ fn a_frameless_native_leaf_borrowing_a_v8_frame_pointer_places_its_caller() {
         (at(0x2000), Some(0x2001 << 4)),
     ];
     assert_eq!(positions(&natives, &walked_pos), [2, 3]);
+}
+
+#[test]
+fn a_cpp_frame_with_spilled_js_function_is_not_mistaken_for_a_borrowed_v8_caller() {
+    // Models a sample inside V8 C++ (`0x9000`, e.g. `String::ToCString` called from
+    // `DebugNameCStr` at `0x8800`) whose C++ frame pointer (`0x9000 << 4`) happens to
+    // pass the BPF walker's `JSFunction` heuristic while the real Ignition frame sits
+    // below a bytecode handler at `0x2000`.
+    let frames = [walked(0x9000, 0xa0, true), walked(0x2001, 0xb0, false)];
+    let stack = sampler::V8Stack {
+        end: V8End::Complete,
+        isolate: V8Isolate::NotRead,
+        frames: &frames,
+    };
+    let owner_fn = |address| match address {
+        0x2000 => Some(Owner::Builtins),
+        _ => None,
+    };
+    let native_stack = [
+        native_frame(0x9000, Some(0x9000 << 4)),
+        native_frame(0x8800, Some(0x9000 << 4)),
+        native_frame(0x2000, Some(0x2001 << 4)),
+    ];
+    let settled = drain_v8(&stack, &owner_fn, &mut |frame| Some(named(frame)))
+        .expect("a layout")
+        .settle(&owner_fn, &native_stack);
+    // The C++ frame must be dropped and must not flip `called` to true for `0xb0`.
+    assert_eq!(names(&settled), ["0xb0 innermost"]);
+
+    // Likewise when no native frame matches the C++ frame pointer at all.
+    let unmatched = drain_v8(&stack, &owner_fn, &mut |frame| Some(named(frame)))
+        .expect("a layout")
+        .settle(&owner_fn, &[native_frame(0x2000, Some(0x2001 << 4))]);
+    assert_eq!(names(&unmatched), ["0xb0 innermost"]);
 }
 
 #[test]
