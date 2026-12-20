@@ -166,9 +166,10 @@ acquire_lock() {
     printf '%s\n' "$$" > "$lock_dir/pid"
 }
 
-if [[ ! -s "$env_file" ]]; then
+if [[ ! -s "$env_file" || ! -e "$profile" ]]; then
     acquire_lock
-    if [[ ! -s "$env_file" ]]; then
+    if [[ ! -s "$env_file" || ! -e "$profile" ]]; then
+        rm -f "$env_file" "$profile" "$profile"-*
         tmp="${env_file}.tmp.$$"
         nix --extra-experimental-features 'nix-command flakes' print-dev-env \
             --no-update-lock-file --profile "$profile" "$repo#$shell_attr" > "$tmp"
