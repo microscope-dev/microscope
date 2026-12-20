@@ -31,11 +31,15 @@ for manifest in Cargo.toml fuzz/Cargo.toml; do
   fi
 done
 
+uses_unsafe_code() {
+  awk 'index($0, "unsafe_code") && !index($0, "forbid(unsafe_code)") { found = 1; exit 0 } END { exit(found ? 0 : 1) }' "$1"
+}
+
 for entry in "${allowed[@]}"; do
   if [[ ! -f "$entry" ]]; then
     echo "error: stale unsafe-sites allowlist entry does not exist: $entry" >&2
     failed=1
-  elif ! grep -v 'forbid(unsafe_code)' "$entry" | grep -q 'unsafe_code'; then
+  elif ! uses_unsafe_code "$entry"; then
     echo "error: stale unsafe-sites allowlist entry no longer uses unsafe_code: $entry" >&2
     failed=1
   fi
@@ -43,7 +47,7 @@ done
 
 while IFS= read -r -d '' file; do
   [[ -f "$file" ]] || continue
-  grep -v 'forbid(unsafe_code)' "$file" | grep -q 'unsafe_code' || continue
+  uses_unsafe_code "$file" || continue
   if [[ " ${allowed[*]} " != *" $file "* ]]; then
     echo "error: $file allows unsafe code; keep it in the files scripts/unsafe-sites.sh lists" >&2
     failed=1
