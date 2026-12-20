@@ -1007,8 +1007,11 @@ mod bpf {
             .arg(node::node(ENTRY))
             .args([
                 "-e",
-                "function spin() { const end = Date.now() + 1500; let n = 0; \
-                 while (Date.now() < end) n++; return n; } spin();",
+                "function spin() { const start = process.cpuUsage().user; \
+                 const wall = Date.now() + 15000; let n = 0; \
+                 while (process.cpuUsage().user - start < 1500000 && Date.now() < wall) { \
+                   for (let i = 0; i < 2000000; i++) n = (n + i) | 0; \
+                 } return n; } spin();",
             ])
             .env_remove("NODE_OPTIONS")
             .env("MICROSCOPE_CACHE_DIR", "")
