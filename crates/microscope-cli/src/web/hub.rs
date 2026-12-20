@@ -1000,4 +1000,82 @@ mod tests {
         assert!(permitted(Role::Control, "initialize", &json!({})).is_err());
         assert!(permitted(Role::View, "initialize", &json!({})).is_err());
     }
+
+    #[tokio::test]
+    async fn a_page_is_answered_while_its_launch_loads() {
+        let (session, mut inbox) = Embedded::stalled();
+        let mut initial = state();
+        initial.session = Some(session);
+        let hub = Hub(Arc::new(Mutex::new(initial)));
+
+        let (client, mut frames) = hub.join(Role::Control, Value::Null, "0.1.0");
+        assert_eq!(texts(&mut frames)[0]["type"], "hello");
+
+        // `launch` spawns its load so `receive` returns while the session has not answered yet.
+        hub.receive(
+            client,
+            FromPage::Request {
+                id: 1,
+                command: "launch".to_owned(),
+                arguments: json!({"program": "slow"}),
+            },
+        )
+        .await;
+        hub.receive(
+            client,
+            FromPage::Request {
+                id: 2,
+                command: BREAKPOINTS.to_owned(),
+                arguments: json!({"functions": []}),
+            },
+        )
+        .await;
+
+        let answered = texts(&mut frames);
+        let responses: Vec<_> = answered
+            .iter()
+            .filter(|message| message["type"] == "response")
+            .collect();
+        assert_eq!(responses.len(), 1, "{answered:?}");
+        assert_eq!(responses[0]["id"], 2);
+        assert_eq!(responses[0]["success"], true);
+
+        let Some(crate::dap::Inbound::Request { command, .. }) = inbox.recv().await else {
+            panic!("expected launch request");
+        };
+        assert_eq!(command, "launch");
+
+        let Some(crate::dap::Inbound::Request { seq, command, .. }) = inbox.recv().await else {
+            panic!("expected cancel probe");
+        };
+        assert_eq!(command, "cancel");
+
+        hub.with(|state| {
+            route(
+                state,
+                Outgoing::Response {
+                    request_seq: seq,
+                    command,
+                    result: Ok(json!({})),
+                    binary: None,
+                },
+            );
+        });
+
+        let mut loaded = None;
+        let mut launched = None;
+        while loaded.is_none() || launched.is_none() {
+            let Some(Frame::Text(text)) = frames.recv().await else {
+                panic!("expected text frame");
+            };
+            let message: Value = serde_json::from_str(&text).expect("JSON");
+            match message["type"].as_str() {
+                Some("event") if message["event"] == "microscope/status" => loaded = Some(message),
+                Some("response") if message["id"] == 1 => launched = Some(message),
+                _ => {}
+            }
+        }
+        assert_eq!(loaded.expect("status")["body"]["status"], "loaded");
+        assert_eq!(launched.expect("launch")["success"], true);
+    }
 }

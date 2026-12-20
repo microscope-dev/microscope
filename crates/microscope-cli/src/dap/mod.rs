@@ -36,7 +36,11 @@ use tokio::sync::mpsc;
 
 pub use protocol::{Binary, ErrorBody, Outgoing};
 use protocol::{Incoming, MessageError};
-use session::{Client, Inbound, Session};
+#[cfg(test)]
+pub(crate) use session::Inbound;
+#[cfg(not(test))]
+use session::Inbound;
+use session::{Client, Session};
 
 /// Serves the Debug Adapter Protocol for one client at a time.
 #[derive(clap::Args)]
@@ -289,6 +293,19 @@ impl Embedded {
     #[must_use]
     pub fn refuser(&self) -> Refuser {
         Refuser(Arc::clone(&self.responses))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stalled() -> (Self, mpsc::Receiver<Inbound>) {
+        let (requests, inbox) = mpsc::channel(64);
+        (
+            Self {
+                requests,
+                cancelled: session::Cancelled::default(),
+                responses: Arc::default(),
+            },
+            inbox,
+        )
     }
 }
 

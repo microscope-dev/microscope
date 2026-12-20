@@ -644,25 +644,6 @@ fn the_launcher_starts_a_program_and_starts_over_when_it_ends() {
 }
 
 #[test]
-fn a_page_is_answered_while_its_launch_loads() {
-    let web = Web::start(&[]);
-    let mut page = web.control();
-
-    // The hub answers the list itself, at once, while loading takes the session a while; a
-    // page whose loop waited on the load would hear neither until the program was loaded.
-    let launch = page.send("launch", json!({"program": fixture("basic")}));
-    let list = page.send("microscope/breakpoints", json!({"functions": []}));
-    while !page.responses.contains_key(&u64::from(list)) {
-        page.pump();
-        assert!(
-            !page.responses.contains_key(&u64::from(launch)),
-            "the launch was answered first"
-        );
-    }
-    assert_eq!(page.answer(launch)["success"], true);
-}
-
-#[test]
 fn every_page_hears_that_a_continued_program_runs() {
     let web = Web::start(&[&fixture("basic")]);
     let mut page = web.control();
