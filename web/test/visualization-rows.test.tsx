@@ -58,7 +58,7 @@ it.each([false, true])(
     const controller = new AbortController();
     for (const width of [200, 400]) {
       const theme = width === 200 ? "light" : "dark";
-      document.documentElement.dataset.theme = theme;
+      document.documentElement.dataset.mode = theme;
       const frame = await drawRows(box, code, { rows, dense }, width, {
         signal: controller.signal,
         label: (row) => `Event ${rows[row]}`,

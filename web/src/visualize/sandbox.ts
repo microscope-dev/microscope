@@ -677,7 +677,7 @@ export function contextFor(
 }
 
 export function currentTheme(): "light" | "dark" {
-  const chosen = document.documentElement.dataset.theme;
+  const chosen = document.documentElement.dataset.mode;
   if (chosen === "light" || chosen === "dark") {
     return chosen;
   }
@@ -686,15 +686,21 @@ export function currentTheme(): "light" | "dark" {
 
 let colors: CanvasRenderingContext2D | null = null;
 
-/** A color as #rrggbb, which microscope.color.scale reads; a canvas serializes it so. */
+/**
+ * A color as #rrggbb, which microscope.color.scale reads. Themes mix colors in OKLab, which a
+ * canvas would keep as oklab(…), so draw the color and read it back.
+ */
 function sixDigits(color: string): string {
-  colors ??= document.createElement("canvas").getContext("2d");
+  colors ??= document.createElement("canvas").getContext("2d", { willReadFrequently: true });
   if (colors === null) {
     return color;
   }
+  colors.clearRect(0, 0, 1, 1);
   colors.fillStyle = "#000000";
   colors.fillStyle = color;
-  return String(colors.fillStyle);
+  colors.fillRect(0, 0, 1, 1);
+  const [r = 0, g = 0, b = 0] = colors.getImageData(0, 0, 1, 1).data;
+  return `#${[r, g, b].map((part) => part.toString(16).padStart(2, "0")).join("")}`;
 }
 
 /**

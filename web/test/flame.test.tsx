@@ -9,7 +9,7 @@ import { FlameGraph } from "../src/charts/flame/FlameGraph";
 import { drawFlame, hitTest } from "../src/charts/flame/render";
 import { chartColors } from "../src/charts/theme";
 import { functionsOf } from "../src/fleet/tree";
-import { setTheme } from "../src/prefs";
+import { setPrefs } from "../src/prefs";
 import { type CallTree, formatWeight } from "../src/profiler/model";
 import { expectBudget, measure, PERF } from "./perf";
 import { expectAccessible, render, settleTransitions } from "./render";
@@ -352,7 +352,7 @@ describe("flamegraph", () => {
     for (const theme of ["light", "dark"] as const) {
       goldenTest(`matches the ${mode} ${theme} golden`, async () => {
         await page.viewport(900, 500);
-        setTheme(theme);
+        setPrefs({ mode: theme });
         await document.fonts.load("11px 'JetBrains Mono'");
         mount(profile(diff), 640);
         settleTransitions();
@@ -366,7 +366,7 @@ describe("flamegraph", () => {
   for (const theme of ["light", "dark"] as const) {
     goldenTest(`matches the root-at-the-bottom ${theme} golden`, async () => {
       await page.viewport(900, 500);
-      setTheme(theme);
+      setPrefs({ mode: theme });
       await document.fonts.load("11px 'JetBrains Mono'");
       mount(profile(), 640, "flame");
       settleTransitions();

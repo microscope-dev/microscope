@@ -1,0 +1,142 @@
+.appearance {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.themes {
+  min-width: 0;
+  margin: 0 0 var(--space-2);
+  padding: 0;
+  border: 0;
+}
+
+.themes legend {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--control-h);
+  padding: 0;
+  color: var(--ink-muted);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(150px, 100%), 1fr));
+  gap: var(--space-3);
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.card:hover {
+  background: var(--bg-hover);
+}
+
+.card:has(:checked) {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.card:has(:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 3px;
+}
+
+.previews {
+  display: flex;
+}
+
+.preview {
+  flex: 1;
+  min-width: 0;
+  height: 56px;
+}
+
+.canvas {
+  fill: var(--bg-canvas);
+}
+
+.bar {
+  fill: var(--bar);
+}
+
+.panel {
+  fill: var(--bg-surface);
+}
+
+.ink {
+  fill: var(--ink-primary);
+}
+
+.action {
+  fill: var(--action);
+}
+
+.data {
+  fill: var(--accent);
+}
+
+.error {
+  fill: var(--status-err);
+}
+
+.name {
+  padding: var(--space-2);
+  font-weight: 600;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-1) var(--space-4);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.row > label {
+  color: var(--ink-muted);
+}
+
+.control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  min-height: var(--control-h);
+}
+
+.select {
+  min-height: var(--control-h);
+  max-width: 100%;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  font: inherit;
+}
+
+.saved {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--status-ok);
+  font-size: 0.9em;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+@media (width < 520px) {
+  .row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

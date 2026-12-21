@@ -1,9 +1,8 @@
-import "@fontsource/ibm-plex-sans/400.css";
-import "@fontsource/ibm-plex-sans/600.css";
-import "@fontsource/jetbrains-mono/400.css";
 import "../src/styles/palette.css";
 import "../src/styles/semantic.css";
+import "../src/styles/themes.css";
 import "../src/styles/density.css";
+import "../src/styles/fonts.css";
 import "../src/styles/base.css";
 import { afterEach, beforeAll, beforeEach, expect } from "vitest";
 
@@ -41,6 +40,8 @@ afterEach(() => {
   cleanup();
   clearToasts();
   localStorage.clear();
-  delete document.documentElement.dataset.theme;
-  delete document.documentElement.dataset.density;
+  const { dataset } = document.documentElement;
+  for (const name of Object.keys(dataset)) {
+    delete dataset[name];
+  }
 });

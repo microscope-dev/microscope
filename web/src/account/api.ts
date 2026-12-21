@@ -1,5 +1,5 @@
 import { getJson, isRecord, sendJson } from "../api";
-import { DENSITIES, type Density, THEMES, type Theme } from "../prefs";
+import { parsePrefs, type Prefs } from "../prefs";
 
 /** A passkey on the account. Times are Unix seconds. */
 export interface Passkey {
@@ -46,12 +46,6 @@ export interface BrowserSession {
   browser: string | null;
   os: string | null;
   signInMethod: string | null;
-}
-
-/** Per-user UI preferences persisted on the server. */
-export interface UserPreferences {
-  theme: Theme;
-  density: Density;
 }
 
 const shapeError = (what: string) => new Error(`${what} answered with an unexpected shape`);
@@ -210,32 +204,35 @@ export async function revokeSession(id: number): Promise<void> {
   await sendJson("DELETE", `/api/users/me/sessions/${id}`);
 }
 
-const oneOf = <T extends string>(allowed: readonly T[], value: unknown): value is T =>
-  typeof value === "string" && (allowed as readonly string[]).includes(value);
+/** Each preference's name on the wire. */
+const PREF_FIELDS = {
+  mode: "mode",
+  density: "density",
+  theme: "theme",
+  uiFont: "ui_font",
+  codeFont: "code_font",
+} as const satisfies Record<keyof Prefs, string>;
 
-export function parsePreferences(body: unknown): UserPreferences {
-  const what = "GET /api/users/me/preferences";
-  if (!isRecord(body) || !oneOf(THEMES, body.theme) || !oneOf(DENSITIES, body.density)) {
-    throw shapeError(what);
+const PREF_NAMES = Object.keys(PREF_FIELDS) as (keyof Prefs)[];
+
+export function parsePreferences(body: unknown): Prefs {
+  if (!isRecord(body)) {
+    throw shapeError("GET /api/users/me/preferences");
   }
-  return {
-    theme: body.theme,
-    density: body.density,
-  };
+  return parsePrefs(Object.fromEntries(PREF_NAMES.map((name) => [name, body[PREF_FIELDS[name]]])));
 }
 
-export async function fetchPreferences(): Promise<UserPreferences> {
+export async function fetchPreferences(): Promise<Prefs> {
   return parsePreferences(await getJson("/api/users/me/preferences"));
 }
 
-export async function savePreferences(patch: Partial<UserPreferences>): Promise<UserPreferences> {
-  const wire: Record<string, string> = {};
-  if (patch.theme !== undefined) {
-    wire.theme = patch.theme;
-  }
-  if (patch.density !== undefined) {
-    wire.density = patch.density;
-  }
+export async function savePreferences(patch: Partial<Prefs>): Promise<Prefs> {
+  const wire = Object.fromEntries(
+    PREF_NAMES.filter((name) => patch[name] !== undefined).map((name) => [
+      PREF_FIELDS[name],
+      patch[name],
+    ]),
+  );
   return parsePreferences(await sendJson("PATCH", "/api/users/me/preferences", wire));
 }
 

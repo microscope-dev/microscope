@@ -33,8 +33,8 @@
   min-height: var(--control-h);
   padding: 0 var(--space-3);
   border-radius: var(--radius-sm);
-  background: var(--accent);
-  color: var(--accent-fg);
+  background: var(--action);
+  color: var(--action-fg);
   font-weight: 600;
   text-decoration: none;
 }

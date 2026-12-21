@@ -15,6 +15,7 @@ export interface DrawerProps {
   onClose: () => void;
   account: Account | null;
   onSignOut: () => void;
+  onOpenAppearance: () => void;
 }
 
 /** The phone navigation: everything the desktop top bar holds, stacked in a side sheet. */
@@ -156,7 +157,7 @@ export function Drawer(props: DrawerProps) {
             </ul>
           </Show>
           <Show when={runtime.mode === "local"}>
-            <Entries entries={prefEntries()} />
+            <Entries entries={prefEntries(props.onOpenAppearance)} />
           </Show>
         </section>
       </div>

@@ -19,8 +19,8 @@
 }
 
 .primaryLink {
-  background: var(--accent);
-  color: var(--accent-fg);
+  background: var(--action);
+  color: var(--action-fg);
 }
 
 .primaryLink:hover {

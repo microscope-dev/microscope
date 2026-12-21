@@ -5,20 +5,23 @@ import {
   createMemo,
   createSignal,
   Errored,
+  lazy,
   Loading,
   onSettled,
   Show,
 } from "solid-js";
 
 import { savePreferences } from "../account/api";
+import { CODE_FONTS, THEMES, UI_FONTS } from "../appearance/library";
 import { createWatcher, WatcherContext } from "../dashboards/packages/watch";
 import { sectionNames, sections } from "../home/sections";
 import { NotFound } from "../pages/Placeholder";
-import { DENSITIES, setDensity, setTheme, THEMES } from "../prefs";
+import { DENSITIES, MODES, type Prefs, setPrefs } from "../prefs";
 import { useProducts } from "../product";
 import { useRuntime } from "../runtime";
 import { CommandPalette } from "../ui/CommandPalette";
 import type { Command } from "../ui/commands";
+import { Dialog } from "../ui/Dialog";
 import { ErrorState, LoadingState } from "../ui/States";
 import { ToastRegion } from "../ui/Toast";
 import { recordVisit, visitKey } from "../visits";
@@ -30,6 +33,10 @@ import { SignOutDialog } from "./SignOutDialog";
 import { TopBar, useArea, useNavProducts } from "./TopBar";
 
 import styles from "./Shell.module.css";
+
+const Appearance = lazy(async () => ({
+  default: (await import("../appearance/Appearance")).Appearance,
+}));
 
 export interface ShellProps {
   account: Account | null;
@@ -131,6 +138,7 @@ export function Shell(props: ShellProps) {
   const nav = useNavProducts();
   const [palette, setPalette] = createSignal(false);
   const [drawer, setDrawer] = createSignal(false);
+  const [appearance, setAppearance] = createSignal(false);
   const [signingOut, setSigningOut] = createSignal(false);
 
   const area = useArea();
@@ -179,30 +187,47 @@ export function Shell(props: ShellProps) {
             ],
       ),
     );
+    const choose = (patch: Partial<Prefs>) => () => {
+      setPrefs(patch);
+      if (runtime.mode === "cloud" && props.account) {
+        void savePreferences(patch).catch(() => {});
+      }
+    };
     const prefs: Command[] = [
       ...THEMES.map((each) => ({
-        id: `theme-${each}`,
+        id: `theme-${each.id}`,
         group: "Theme",
-        title: `Use ${each} theme`,
-        keywords: "appearance color dark light",
-        run: () => {
-          setTheme(each);
-          if (runtime.mode === "cloud" && props.account) {
-            void savePreferences({ theme: each }).catch(() => {});
-          }
-        },
+        title: `Use the ${each.name} theme`,
+        keywords: "appearance color",
+        run: choose({ theme: each.id }),
+      })),
+      ...MODES.map((each) => ({
+        id: `mode-${each}`,
+        group: "Mode",
+        title: `Use ${each} mode`,
+        keywords: "appearance theme color dark light",
+        run: choose({ mode: each }),
+      })),
+      ...[{ id: "theme" as const, label: "the theme's font" }, ...UI_FONTS].map((each) => ({
+        id: `ui-font-${each.id}`,
+        group: "Font",
+        title: `Use ${each.label} for the interface`,
+        keywords: "appearance typeface",
+        run: choose({ uiFont: each.id }),
+      })),
+      ...[{ id: "theme" as const, label: "the theme's font" }, ...CODE_FONTS].map((each) => ({
+        id: `code-font-${each.id}`,
+        group: "Font",
+        title: `Use ${each.label} for code`,
+        keywords: "appearance typeface mono",
+        run: choose({ codeFont: each.id }),
       })),
       ...DENSITIES.map((each) => ({
         id: `density-${each}`,
         group: "Density",
         title: `Use ${each} density`,
         keywords: "spacing size",
-        run: () => {
-          setDensity(each);
-          if (runtime.mode === "cloud" && props.account) {
-            void savePreferences({ density: each }).catch(() => {});
-          }
-        },
+        run: choose({ density: each }),
       })),
     ];
     const account: Command[] =
@@ -263,6 +288,7 @@ export function Shell(props: ShellProps) {
         onSignOut={requestSignOut}
         onOpenPalette={() => setPalette(true)}
         onOpenDrawer={() => setDrawer(true)}
+        onOpenAppearance={() => setAppearance(true)}
       />
       <main id="main" tabindex="-1" class={workspace() ? styles.workspace : styles.page}>
         <Show when={!hidden()} fallback={<NotFound />}>
@@ -280,7 +306,21 @@ export function Shell(props: ShellProps) {
         onClose={() => setDrawer(false)}
         account={props.account}
         onSignOut={requestSignOut}
+        onOpenAppearance={() => {
+          setDrawer(false);
+          setAppearance(true);
+        }}
       />
+      {/* `microscope web` has no account to keep these in, so they stay in this browser. */}
+      <Show when={runtime.mode === "local"}>
+        <Dialog open={appearance()} onClose={() => setAppearance(false)} title="Theme and fonts">
+          <Show when={appearance()}>
+            <Loading fallback={<LoadingState label="Loading…" />}>
+              <Appearance onChange={setPrefs} />
+            </Loading>
+          </Show>
+        </Dialog>
+      </Show>
       <SignOutDialog
         open={signingOut()}
         onClose={() => setSigningOut(false)}

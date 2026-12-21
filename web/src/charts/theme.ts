@@ -2,7 +2,8 @@ import { createSignal } from "solid-js";
 
 /**
  * Canvas cannot read CSS variables, so charts resolve the semantic tokens to colors here. The
- * result is cached until the theme changes: the root's data-theme or the system color scheme.
+ * result is cached until the look changes: the root's attributes, the system color scheme, or
+ * a font that finished loading.
  */
 export interface ChartColors {
   surface: string;
@@ -36,9 +37,18 @@ function watch(): void {
   watching = true;
   new MutationObserver(bump).observe(document.documentElement, {
     attributes: true,
-    attributeFilter: ["data-theme", "data-density", "style", "class"],
+    attributeFilter: [
+      "data-theme",
+      "data-mode",
+      "data-density",
+      "data-ui-font",
+      "data-code-font",
+      "style",
+      "class",
+    ],
   });
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", bump);
+  document.fonts.addEventListener("loadingdone", bump);
 }
 
 /** Read inside an effect to redraw when the theme changes. */

@@ -583,16 +583,16 @@ describe("the theme", () => {
   it("gives renderers every color as #rrggbb, in light and dark", () => {
     const root = document.documentElement;
     for (const theme of ["light", "dark"]) {
-      root.dataset.theme = theme;
+      root.dataset.mode = theme;
       const colors = pagePalette();
       for (const color of Object.values(colors).flat()) {
         expect(color).toMatch(/^#[0-9a-f]{6}$/u);
       }
       expect(colors.ink).not.toBe(colors.surface);
     }
-    root.dataset.theme = "light";
+    root.dataset.mode = "light";
     const light = pagePalette().surface;
-    root.dataset.theme = "dark";
+    root.dataset.mode = "dark";
     expect(pagePalette().surface).not.toBe(light);
   });
 });

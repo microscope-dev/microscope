@@ -16,7 +16,7 @@ import {
 } from "../src/charts/timeline/render";
 import { Timeline } from "../src/charts/timeline/Timeline";
 import type { View } from "../src/charts/timeseries";
-import { setDensity, setTheme } from "../src/prefs";
+import { setPrefs } from "../src/prefs";
 import type { Column, SortKey } from "../src/table/rows";
 import { Table } from "../src/table/Table";
 import { expectBudget, measure, PERF } from "./perf";
@@ -234,7 +234,7 @@ describe("virtualized table", () => {
       return (second?.getBoundingClientRect().top ?? 0) - (first?.getBoundingClientRect().top ?? 0);
     };
     expect(gap()).toBe(24);
-    setDensity("comfortable");
+    setPrefs({ density: "comfortable" });
     await expect.poll(() => (flush(), gap())).toBe(30);
     expect(domRows()[0]?.getBoundingClientRect().height).toBe(30);
 
@@ -299,7 +299,7 @@ describe("virtualized table", () => {
       expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
       expect(domRows()[0]?.getBoundingClientRect().height).toBe(44);
       for (const theme of ["light", "dark"] as const) {
-        setTheme(theme);
+        setPrefs({ mode: theme });
         settleTransitions();
         await expectAccessible();
       }
@@ -517,7 +517,7 @@ describe("heatmap", () => {
       ]),
     ];
     for (const theme of ["light", "dark"] as const) {
-      setTheme(theme);
+      setPrefs({ mode: theme });
       await document.fonts.load("11px 'IBM Plex Sans'");
       render(() => (
         <div style={{ width: "640px", height: "180px", position: "relative" }}>
@@ -535,7 +535,7 @@ describe("heatmap", () => {
   goldenTest("matches the latency golden in light and dark", async () => {
     await page.viewport(900, 500);
     for (const theme of ["light", "dark"] as const) {
-      setTheme(theme);
+      setPrefs({ mode: theme });
       await document.fonts.load("11px 'IBM Plex Sans'");
       render(() => (
         <div style={{ width: "640px", height: "220px", position: "relative" }}>

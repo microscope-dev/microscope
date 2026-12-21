@@ -1,0 +1,472 @@
+/*
+ * The theme library. To add a theme, add a block here and a line in appearance/library.ts.
+ * Every block sets the same short list of --t-* colors, as light-dark(light, dark); the rules
+ * at the top work out the other tokens. test/themes.test.tsx checks every theme for readable
+ * text and for errors that stand out from other data, color-blind viewers included.
+ *
+ *   --t-canvas, --t-surface  the page and the panels on it
+ *   --t-ink                  text
+ *   --t-data                 charts, links and selection
+ *   --t-action               the main button on a page
+ *   --t-error, --t-warn      trouble
+ *   --t-bar, --t-bar-ink     the top bar; --t-bar-mode is dark for a dark bar in light mode
+ *   --t-line, --t-line-strong  how much ink is in a border
+ *   --t-hue-2 to --t-hue-8   chart series after the first, as OKLCH hues at --t-chroma
+ *
+ * "original" lives in semantic.css, which also has every token's default.
+ */
+[data-theme] {
+  --t-bar: var(--t-surface);
+  --t-bar-ink: var(--t-ink);
+  --t-bar-mode: initial;
+  --t-line: 15%;
+  --t-line-strong: 36%;
+}
+
+[data-theme]:not([data-theme="original"]) {
+  --bg-canvas: var(--t-canvas);
+  --bg-surface: var(--t-surface);
+  --bg-sunken: color-mix(in oklab, var(--t-canvas), var(--t-ink) 4%);
+  --bg-elevated: light-dark(
+    var(--t-surface),
+    color-mix(in oklab, var(--t-surface), var(--t-ink) 4%)
+  );
+  --bg-hover: color-mix(in oklab, var(--t-surface), var(--t-ink) 8%);
+  --bg-selected: light-dark(
+    color-mix(in oklab, var(--t-surface), var(--t-data) 17%),
+    color-mix(in oklab, var(--t-surface), var(--t-data) 22%)
+  );
+  --bar: var(--t-bar);
+
+  --border-subtle: color-mix(in oklab, var(--t-canvas), var(--t-ink) var(--t-line));
+  --border-strong: color-mix(in oklab, var(--t-canvas), var(--t-ink) var(--t-line-strong));
+
+  --ink-primary: var(--t-ink);
+  --ink-muted: color-mix(in oklab, var(--t-canvas), var(--t-ink) 88%);
+  --ink-subtle: color-mix(in oklab, var(--t-canvas), var(--t-ink) 81%);
+
+  --accent: var(--t-data);
+  --accent-fg: light-dark(#ffffff, #0b0d10);
+  --accent-soft: var(--bg-selected);
+  --action: var(--t-action);
+  --action-fg: light-dark(#ffffff, #0b0d10);
+  --focus-ring: var(--t-data);
+
+  --status-ok: var(--t-data);
+  --status-ok-bg: color-mix(in oklab, var(--t-surface), var(--t-data) 14%);
+  --status-warn: var(--t-warn);
+  --status-warn-bg: color-mix(in oklab, var(--t-surface), var(--t-warn) 14%);
+  --status-err: var(--t-error);
+  --status-err-bg: color-mix(in oklab, var(--t-surface), var(--t-error) 14%);
+
+  --chart-grid: color-mix(in oklab, var(--t-surface), var(--t-ink) 12%);
+  --chart-axis: var(--ink-muted);
+  --chart-series-1: var(--t-data);
+  --chart-series-2: light-dark(
+    oklch(0.63 var(--t-chroma) var(--t-hue-2)),
+    oklch(0.79 var(--t-chroma) var(--t-hue-2))
+  );
+  --chart-series-3: light-dark(
+    oklch(0.5 var(--t-chroma) var(--t-hue-3)),
+    oklch(0.66 var(--t-chroma) var(--t-hue-3))
+  );
+  --chart-series-4: light-dark(
+    oklch(0.66 var(--t-chroma) var(--t-hue-4)),
+    oklch(0.82 var(--t-chroma) var(--t-hue-4))
+  );
+  --chart-series-5: light-dark(
+    oklch(0.53 var(--t-chroma) var(--t-hue-5)),
+    oklch(0.69 var(--t-chroma) var(--t-hue-5))
+  );
+  --chart-series-6: light-dark(
+    oklch(0.6 var(--t-chroma) var(--t-hue-6)),
+    oklch(0.76 var(--t-chroma) var(--t-hue-6))
+  );
+  --chart-series-7: light-dark(
+    oklch(0.68 var(--t-chroma) var(--t-hue-7)),
+    oklch(0.84 var(--t-chroma) var(--t-hue-7))
+  );
+  --chart-series-8: light-dark(
+    oklch(0.48 var(--t-chroma) var(--t-hue-8)),
+    oklch(0.64 var(--t-chroma) var(--t-hue-8))
+  );
+  --chart-heat-0: color-mix(in oklab, var(--t-surface), var(--t-data) 6%);
+  --chart-heat-1: color-mix(in oklab, var(--t-surface), var(--t-data) 22%);
+  --chart-heat-2: color-mix(in oklab, var(--t-surface), var(--t-data) 42%);
+  --chart-heat-3: color-mix(in oklab, var(--t-surface), var(--t-data) 64%);
+  --chart-heat-4: var(--t-data);
+  --chart-heat-5: color-mix(in oklab, var(--t-data), var(--t-ink) 32%);
+  --chart-heat-6: color-mix(in oklab, var(--t-data), var(--t-ink) 64%);
+  --diff-improve-1: color-mix(in oklab, var(--t-surface), var(--t-data) 35%);
+  --diff-improve-2: color-mix(in oklab, var(--t-surface), var(--t-data) 65%);
+  --diff-improve-3: var(--t-data);
+  --diff-regress-1: color-mix(in oklab, var(--t-surface), var(--t-error) 35%);
+  --diff-regress-2: color-mix(in oklab, var(--t-surface), var(--t-error) 65%);
+  --diff-regress-3: var(--t-error);
+  --diff-neutral: var(--bg-hover);
+
+  --syntax-keyword: light-dark(
+    oklch(0.42 var(--t-chroma) var(--t-hue-2)),
+    oklch(0.82 var(--t-chroma) var(--t-hue-2))
+  );
+  --syntax-string: light-dark(
+    oklch(0.42 var(--t-chroma) var(--t-hue-5)),
+    oklch(0.82 var(--t-chroma) var(--t-hue-5))
+  );
+  --syntax-number: light-dark(
+    oklch(0.42 var(--t-chroma) var(--t-hue-3)),
+    oklch(0.82 var(--t-chroma) var(--t-hue-3))
+  );
+  --syntax-type: light-dark(
+    oklch(0.42 var(--t-chroma) var(--t-hue-4)),
+    oklch(0.82 var(--t-chroma) var(--t-hue-4))
+  );
+  --syntax-function: light-dark(
+    oklch(0.42 var(--t-chroma) var(--t-hue-6)),
+    oklch(0.82 var(--t-chroma) var(--t-hue-6))
+  );
+}
+
+/* The top bar takes its own colors, and so do the menus that open from it. */
+:root[data-theme]:not([data-theme="original"]) [data-topbar] {
+  color: var(--t-bar-ink);
+  color-scheme: var(--t-bar-mode, inherit);
+  --bg-surface: var(--bar);
+  --bg-elevated: color-mix(in oklab, var(--bar), var(--t-bar-ink) 4%);
+  --bg-sunken: color-mix(in oklab, var(--bar), var(--t-bar-ink) 7%);
+  --bg-hover: color-mix(in oklab, var(--bar), var(--t-bar-ink) 14%);
+  --border-subtle: color-mix(in oklab, var(--bar), var(--t-bar-ink) var(--t-line));
+  --border-strong: color-mix(in oklab, var(--bar), var(--t-bar-ink) var(--t-line-strong));
+  --ink-primary: var(--t-bar-ink);
+  --ink-muted: color-mix(in oklab, var(--bar), var(--t-bar-ink) 90%);
+  --ink-subtle: color-mix(in oklab, var(--bar), var(--t-bar-ink) 83%);
+  --accent: var(--t-bar-ink);
+  --accent-soft: color-mix(in oklab, var(--bar), var(--t-bar-ink) 16%);
+  --focus-ring: var(--t-bar-ink);
+}
+
+[data-theme="instrument"] {
+  --t-canvas: light-dark(#d9e1d8, #10191a);
+  --t-surface: light-dark(#f2f5ef, #182425);
+  --t-ink: light-dark(#1e293b, #e6ede4);
+  --t-data: light-dark(#006291, #3bb9f4);
+  --t-action: light-dark(#1e293b, #38b6f1);
+  --t-error: light-dark(#ab3200, #ff9a62);
+  --t-warn: light-dark(#7a5200, #e8c25a);
+  --t-bar: #1e293b;
+  --t-bar-ink: #f4f6f5;
+  --t-bar-mode: dark;
+  --t-chroma: 0.11;
+  --t-hue-2: 48;
+  --t-hue-3: 205;
+  --t-hue-4: 155;
+  --t-hue-5: 95;
+  --t-hue-6: 270;
+  --t-hue-7: 320;
+  --t-hue-8: 180;
+  --radius-sm: 0px;
+  --radius-md: 0px;
+}
+
+[data-theme="brass"] {
+  --t-canvas: light-dark(#e4e0d3, #12110e);
+  --t-surface: light-dark(#f7f5ee, #1c1a16);
+  --t-ink: light-dark(#23201a, #efeadc);
+  --t-data: light-dark(#196670, #f3dfa4);
+  --t-action: light-dark(#23201a, #d9b25f);
+  --t-error: light-dark(#a3281f, #fe9b8c);
+  --t-warn: light-dark(#7d5600, #f0c35a);
+  --t-bar: #1c1a16;
+  --t-bar-ink: #f4f6f5;
+  --t-bar-mode: dark;
+  --t-chroma: 0.095;
+  --t-hue-2: 200;
+  --t-hue-3: 45;
+  --t-hue-4: 150;
+  --t-hue-5: 250;
+  --t-hue-6: 110;
+  --t-hue-7: 20;
+  --t-hue-8: 300;
+  --radius-sm: 2px;
+  --radius-md: 2px;
+}
+
+[data-theme="cockpit"] {
+  --t-canvas: light-dark(#c9d1d6, #0d1419);
+  --t-surface: light-dark(#e9edef, #152029);
+  --t-ink: light-dark(#17222b, #e3ebf0);
+  --t-data: light-dark(#015f4b, #a6f7d6);
+  --t-action: light-dark(#17222b, #4fd6a5);
+  --t-error: light-dark(#9a1b15, #fea79c);
+  --t-warn: light-dark(#714d02, #ffbf47);
+  --t-bar: #263843;
+  --t-bar-ink: #f4f6f5;
+  --t-bar-mode: dark;
+  --t-chroma: 0.115;
+  --t-hue-2: 75;
+  --t-hue-3: 215;
+  --t-hue-4: 325;
+  --t-hue-5: 110;
+  --t-hue-6: 250;
+  --t-hue-7: 35;
+  --t-hue-8: 190;
+  --radius-sm: 3px;
+  --radius-md: 3px;
+}
+
+[data-theme="blueprint"] {
+  --t-canvas: light-dark(#e3ebf5, #0a2543);
+  --t-surface: light-dark(#fbfdff, #103157);
+  --t-ink: light-dark(#0b2a4f, #eaf3ff);
+  --t-data: light-dark(#1456a8, #9bcffd);
+  --t-action: light-dark(#0b2a4f, #eaf3ff);
+  --t-error: light-dark(#ba2e17, #ffb7a5);
+  --t-warn: light-dark(#7d5200, #ffd27a);
+  --t-bar: #0b2a4f;
+  --t-bar-ink: #f4f6f5;
+  --t-bar-mode: dark;
+  --t-chroma: 0.1;
+  --t-hue-2: 70;
+  --t-hue-3: 205;
+  --t-hue-4: 30;
+  --t-hue-5: 285;
+  --t-hue-6: 150;
+  --t-hue-7: 100;
+  --t-hue-8: 330;
+  --radius-sm: 0px;
+  --radius-md: 0px;
+}
+
+[data-theme="herbarium"] {
+  --t-canvas: light-dark(#e2e5d4, #11170f);
+  --t-surface: light-dark(#f6f7ee, #1a2217);
+  --t-ink: light-dark(#24301f, #e9eedd);
+  --t-data: light-dark(#1a5a50, #d3efb4);
+  --t-action: light-dark(#2f4a28, #9bcb7e);
+  --t-error: light-dark(#b3280b, #ffa997);
+  --t-warn: light-dark(#7d5700, #e9c062);
+  --t-bar: #2a3f25;
+  --t-bar-ink: #f4f6f5;
+  --t-bar-mode: dark;
+  --t-chroma: 0.1;
+  --t-hue-2: 80;
+  --t-hue-3: 45;
+  --t-hue-4: 170;
+  --t-hue-5: 110;
+  --t-hue-6: 230;
+  --t-hue-7: 20;
+  --t-hue-8: 300;
+  --radius-sm: 4px;
+  --radius-md: 4px;
+}
+
+[data-theme="agar"] {
+  --t-canvas: light-dark(#f2dfcf, #1c0b0e);
+  --t-surface: light-dark(#fdf5ec, #291216);
+  --t-ink: light-dark(#3a1518, #f8e6dc);
+  --t-data: light-dark(#1c5a66, #fbe3b8);
+  --t-action: light-dark(#5b1a24, #f0a878);
+  --t-error: light-dark(#ba1619, #fd9a9b);
+  --t-warn: light-dark(#815000, #ffcb70);
+  --t-bar: #5b1a24;
+  --t-bar-ink: #f4f6f5;
+  --t-bar-mode: dark;
+  --t-chroma: 0.115;
+  --t-hue-2: 65;
+  --t-hue-3: 340;
+  --t-hue-4: 90;
+  --t-hue-5: 40;
+  --t-hue-6: 190;
+  --t-hue-7: 300;
+  --t-hue-8: 140;
+  --radius-sm: 5px;
+  --radius-md: 8px;
+}
+
+[data-theme="phosphor"] {
+  --t-canvas: light-dark(#dcebdd, #040a06);
+  --t-surface: light-dark(#f5fbf4, #0a140d);
+  --t-ink: light-dark(#0e2b1b, #d3f5dc);
+  --t-data: light-dark(#0b7040, #a4ffc6);
+  --t-action: light-dark(#0e2b1b, #59e58c);
+  --t-error: light-dark(#b4321a, #ff9175);
+  --t-warn: light-dark(#725800, #f2d25c);
+  --t-chroma: 0.12;
+  --t-hue-2: 105;
+  --t-hue-3: 185;
+  --t-hue-4: 75;
+  --t-hue-5: 130;
+  --t-hue-6: 210;
+  --t-hue-7: 50;
+  --t-hue-8: 240;
+  --radius-sm: 0px;
+  --radius-md: 0px;
+}
+
+[data-theme="darkroom"] {
+  --t-canvas: light-dark(#dedddc, #0f0706);
+  --t-surface: light-dark(#f6f5f4, #1a0d0b);
+  --t-ink: light-dark(#1b1918, #f3dcd6);
+  --t-data: light-dark(#4b4745, #f3e6e1);
+  --t-action: light-dark(#1b1918, #e8705c);
+  --t-error: light-dark(#b90d05, #ff8d7b);
+  --t-warn: light-dark(#7a5300, #f3b35c);
+  --t-chroma: 0.075;
+  --t-hue-2: 50;
+  --t-hue-3: 15;
+  --t-hue-4: 70;
+  --t-hue-5: 40;
+  --t-hue-6: 350;
+  --t-hue-7: 60;
+  --t-hue-8: 20;
+  --radius-sm: 0px;
+  --radius-md: 0px;
+}
+
+[data-theme="basalt"] {
+  --t-canvas: light-dark(#e6e6e6, #0f0f0f);
+  --t-surface: light-dark(#fafafa, #1a1a1a);
+  --t-ink: light-dark(#161616, #ededed);
+  --t-data: light-dark(#4a4a4a, #bdbdbd);
+  --t-action: light-dark(#161616, #ededed);
+  --t-error: light-dark(#a53d05, #ff8b3d);
+  --t-warn: light-dark(#7a5400, #e8c15a);
+  --t-chroma: 0.045;
+  --t-hue-2: 250;
+  --t-hue-3: 70;
+  --t-hue-4: 210;
+  --t-hue-5: 95;
+  --t-hue-6: 280;
+  --t-hue-7: 30;
+  --t-hue-8: 180;
+  --radius-sm: 2px;
+  --radius-md: 2px;
+}
+
+[data-theme="glacier"] {
+  --t-canvas: light-dark(#dcebf0, #0a1a21);
+  --t-surface: light-dark(#f8fdfe, #11262f);
+  --t-ink: light-dark(#0f2f3a, #e0f2f7);
+  --t-data: light-dark(#056c88, #7edcf2);
+  --t-action: light-dark(#0f4657, #7edcf2);
+  --t-error: light-dark(#b82a3c, #ffa3ab);
+  --t-warn: light-dark(#7a5500, #f5cb74);
+  --t-chroma: 0.095;
+  --t-hue-2: 185;
+  --t-hue-3: 250;
+  --t-hue-4: 20;
+  --t-hue-5: 160;
+  --t-hue-6: 280;
+  --t-hue-7: 85;
+  --t-hue-8: 330;
+  --radius-sm: 5px;
+  --radius-md: 6px;
+}
+
+[data-theme="tidepool"] {
+  --t-canvas: light-dark(#d5e6e1, #071c1f);
+  --t-surface: light-dark(#f3faf7, #0d292c);
+  --t-ink: light-dark(#0c2e30, #def1ec);
+  --t-data: light-dark(#0b6b6b, #5fd4c4);
+  --t-action: light-dark(#0c4244, #ff9e86);
+  --t-error: light-dark(#b12d1e, #fea18c);
+  --t-warn: light-dark(#7a5500, #f4ca6b);
+  --t-bar: #0c4244;
+  --t-bar-ink: #f4f6f5;
+  --t-bar-mode: dark;
+  --t-chroma: 0.115;
+  --t-hue-2: 35;
+  --t-hue-3: 165;
+  --t-hue-4: 75;
+  --t-hue-5: 220;
+  --t-hue-6: 10;
+  --t-hue-7: 120;
+  --t-hue-8: 290;
+  --radius-sm: 5px;
+  --radius-md: 8px;
+}
+
+[data-theme="litmus"] {
+  --t-canvas: light-dark(#e7e1ec, #12102a);
+  --t-surface: light-dark(#faf7fc, #1b1838);
+  --t-ink: light-dark(#231c45, #ece9fb);
+  --t-data: light-dark(#3c3f9e, #a3a8ff);
+  --t-action: light-dark(#2b2a6b, #a3a8ff);
+  --t-error: light-dark(#b51b54, #ff86ad);
+  --t-warn: light-dark(#815000, #f5c66c);
+  --t-bar: #2b2a6b;
+  --t-bar-ink: #f4f6f5;
+  --t-bar-mode: dark;
+  --t-chroma: 0.115;
+  --t-hue-2: 5;
+  --t-hue-3: 245;
+  --t-hue-4: 330;
+  --t-hue-5: 60;
+  --t-hue-6: 205;
+  --t-hue-7: 305;
+  --t-hue-8: 150;
+  --radius-sm: 3px;
+  --radius-md: 3px;
+}
+
+[data-theme="stain"] {
+  --t-canvas: light-dark(#f3f3f6, #07060c);
+  --t-surface: light-dark(#ffffff, #0f0d17);
+  --t-ink: light-dark(#1b1630, #eeecf5);
+  --t-data: light-dark(#5a35a0, #a796ff);
+  --t-action: light-dark(#1b1630, #eeecf5);
+  --t-error: light-dark(#b91763, #ff79b2);
+  --t-warn: light-dark(#8a2f7a, #e3a0e0);
+  --t-chroma: 0.12;
+  --t-hue-2: 195;
+  --t-hue-3: 65;
+  --t-hue-4: 250;
+  --t-hue-5: 310;
+  --t-hue-6: 145;
+  --t-hue-7: 95;
+  --t-hue-8: 285;
+  --radius-sm: 0px;
+  --radius-md: 0px;
+}
+
+[data-theme="polarized"] {
+  --t-canvas: light-dark(#e6e8e6, #121414);
+  --t-surface: light-dark(#f8f9f7, #1a1d1d);
+  --t-ink: light-dark(#1a1d1d, #eef1ef);
+  --t-data: light-dark(#00665f, #96f2e4);
+  --t-action: light-dark(#00665f, #3fd0bd);
+  --t-error: light-dark(#b3154f, #fd9db6);
+  --t-warn: light-dark(#87500a, #f0b04a);
+  --t-chroma: 0.14;
+  --t-hue-2: 55;
+  --t-hue-3: 330;
+  --t-hue-4: 90;
+  --t-hue-5: 285;
+  --t-hue-6: 15;
+  --t-hue-7: 165;
+  --t-hue-8: 200;
+  --radius-sm: 2px;
+  --radius-md: 2px;
+}
+
+[data-theme="contrast"] {
+  --t-canvas: light-dark(#ffffff, #000000);
+  --t-surface: light-dark(#ffffff, #000000);
+  --t-ink: light-dark(#000000, #ffffff);
+  --t-data: light-dark(#0033a0, #7cc4ff);
+  --t-action: light-dark(#000000, #ffffff);
+  --t-error: light-dark(#8d0000, #ff9d9d);
+  --t-warn: light-dark(#5c3d00, #ffd84d);
+  --t-chroma: 0.16;
+  --t-hue-2: 40;
+  --t-hue-3: 150;
+  --t-hue-4: 330;
+  --t-hue-5: 90;
+  --t-hue-6: 200;
+  --t-hue-7: 295;
+  --t-hue-8: 20;
+  --t-line: 50%;
+  --t-line-strong: 90%;
+  --radius-sm: 0px;
+  --radius-md: 0px;
+}

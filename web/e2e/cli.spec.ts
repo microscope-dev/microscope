@@ -138,12 +138,29 @@ test("account preferences persist and sign out everywhere ends the session", asy
   await page.goto(`${auth.origin}/app/account`);
   await expect(page.getByRole("region", { name: "Profile" }).getByText(who.email)).toBeVisible();
 
-  const theme = page.getByRole("combobox", { name: "Theme" });
-  await theme.selectOption("dark");
-  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-  await expect(page.getByRole("status")).toContainText("Saved");
+  const root = page.locator("html");
+  const saved = page.getByRole("status").filter({ hasText: "Saved" });
+  const save = async (change: () => Promise<unknown>) => {
+    const answer = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/preferences") && response.request().method() === "PATCH",
+    );
+    await change();
+    expect((await answer).ok()).toBe(true);
+    await expect(saved).toBeVisible();
+  };
+  await save(() => page.getByRole("combobox", { name: "Mode" }).selectOption("dark"));
+  await save(() => page.getByText("Instrument", { exact: true }).click());
+  await save(() => page.getByRole("combobox", { name: "Interface font" }).selectOption("lexend"));
+
+  // Another device has nothing cached, so what it shows came from the account.
+  await page.evaluate(() => localStorage.clear());
   await page.reload();
-  await expect(theme).toHaveValue("dark");
+  await expect(root).toHaveAttribute("data-mode", "dark");
+  await expect(root).toHaveAttribute("data-theme", "instrument");
+  await expect(root).toHaveAttribute("data-ui-font", "lexend");
+  await expect(root).toHaveAttribute("data-code-font", "plex-mono");
+  await expect(page.getByRole("radio", { name: "Instrument" })).toBeChecked();
 
   await page.goto(`${auth.origin}/app/account/security`);
   await page.getByRole("button", { name: "Sign out everywhere" }).click();

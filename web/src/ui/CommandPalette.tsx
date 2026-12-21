@@ -112,7 +112,7 @@ export function CommandPalette(props: CommandPaletteProps) {
             (c) =>
               c.group !== "Go to" &&
               !c.disabled &&
-              !["Account", "Theme", "Density"].includes(c.group),
+              !["Account", "Theme", "Mode", "Font", "Density"].includes(c.group),
           )
           .slice(0, 5),
       );

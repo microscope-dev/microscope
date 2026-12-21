@@ -14,6 +14,8 @@ body {
   font: var(--font-ui) / 1.45 var(--font-sans);
   color: var(--ink-primary);
   background: var(--bg-canvas);
+  /* Code fonts would draw != and => as one symbol; show the exact characters. */
+  font-variant-ligatures: none;
   -webkit-text-size-adjust: 100%;
 }
 

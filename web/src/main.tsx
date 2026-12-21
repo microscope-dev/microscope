@@ -1,10 +1,8 @@
-import "@fontsource/ibm-plex-sans/latin-400.css";
-import "@fontsource/ibm-plex-sans/latin-600.css";
-import "@fontsource/ibm-plex-sans/latin-700.css";
-import "@fontsource/jetbrains-mono/latin-400.css";
 import "./styles/palette.css";
 import "./styles/semantic.css";
+import "./styles/themes.css";
 import "./styles/density.css";
+import "./styles/fonts.css";
 import "./styles/base.css";
 import { render } from "@solidjs/web";
 

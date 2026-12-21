@@ -2,7 +2,7 @@ import { createSignal, flush } from "solid-js";
 import { describe, expect, test } from "vitest";
 import { page, userEvent } from "vitest/browser";
 
-import { applyPrefs, setDensity, setTheme } from "../src/prefs";
+import { applyPrefs, setPrefs } from "../src/prefs";
 import { Button } from "../src/ui/Button";
 import { CommandPalette } from "../src/ui/CommandPalette";
 import { type Command, commandIndex } from "../src/ui/commands";
@@ -316,7 +316,7 @@ describe("Tabs", () => {
 describe("Button", () => {
   for (const theme of ["light", "dark"] as const) {
     test(`a primary button that enables shows its fill at once in ${theme}`, async () => {
-      setTheme(theme);
+      setPrefs({ mode: theme });
       const [off, setOff] = createSignal(true);
       render(() => (
         <Button variant="primary" disabled={off()}>
@@ -398,7 +398,7 @@ describe("the rest of the kit", () => {
       </main>
     ));
     for (const each of ["light", "dark"] as const) {
-      act(() => setTheme(each));
+      act(() => setPrefs({ mode: each }));
       await expectAccessible();
     }
   });
@@ -416,12 +416,12 @@ describe("tokens", () => {
       </main>
     ));
     for (const each of ["light", "dark"] as const) {
-      act(() => setTheme(each));
+      act(() => setPrefs({ mode: each }));
       await expectAccessible();
     }
   });
 
-  test("theme and density change the look through tokens alone", () => {
+  test("mode and density change the look through tokens alone", () => {
     render(() => <Button>Plain</Button>);
     const button = page.getByRole("button", { name: "Plain" }).element();
     const look = () => {
@@ -430,24 +430,27 @@ describe("tokens", () => {
       return { bg: style.backgroundColor, ink: style.color, height: style.minHeight };
     };
 
-    act(() => setTheme("light"));
+    act(() => setPrefs({ mode: "light" }));
     const light = look();
-    act(() => setTheme("dark"));
+    act(() => setPrefs({ mode: "dark" }));
     const dark = look();
     expect(dark.bg).not.toBe(light.bg);
     expect(dark.ink).not.toBe(light.ink);
 
-    act(() => setDensity("comfortable"));
+    act(() => setPrefs({ density: "comfortable" }));
     expect(look().height).toBe("32px");
-    act(() => setDensity("compact"));
+    act(() => setPrefs({ density: "compact" }));
     expect(look().height).toBe("26px");
-    expect(localStorage.getItem("microscope-theme")).toBe("dark");
+    expect(JSON.parse(localStorage.getItem("microscope-prefs") ?? "")).toMatchObject({
+      mode: "dark",
+      density: "compact",
+    });
   });
 
-  test("system theme follows the OS setting", async () => {
-    act(() => setTheme("system"));
+  test("system mode follows the OS setting", async () => {
+    act(() => setPrefs({ mode: "system" }));
     applyPrefs();
-    expect(document.documentElement.dataset.theme).toBeUndefined();
+    expect(document.documentElement.dataset.mode).toBeUndefined();
     await page.viewport(1440, 900);
     const scheme = getComputedStyle(document.documentElement).colorScheme;
     expect(scheme).toBe("light dark");

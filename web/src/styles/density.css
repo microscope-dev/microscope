@@ -6,15 +6,13 @@
   --topbar-h: 36px;
   --row-h: 24px;
   --control-h: 26px;
-  --font-ui: 13px;
-  --font-code: 12px;
+  --font-ui: calc(13px * var(--ui-scale, 1));
+  --font-code: calc(12px * var(--code-scale, 1));
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
   --space-6: 24px;
-  --radius-sm: 3px;
-  --radius-md: 6px;
   --motion-fast: 120ms;
   --page-max-w: 1120px;
   --drawer-w: min(320px, 86vw);
@@ -24,8 +22,8 @@
   --topbar-h: 40px;
   --row-h: 30px;
   --control-h: 32px;
-  --font-ui: 14px;
-  --font-code: 13px;
+  --font-ui: calc(14px * var(--ui-scale, 1));
+  --font-code: calc(13px * var(--code-scale, 1));
 }
 
 @media (width < 1024px) {
@@ -34,8 +32,8 @@
     --topbar-h: 44px;
     --row-h: 44px;
     --control-h: 44px;
-    --font-ui: 15px;
-    --font-code: 13px;
+    --font-ui: calc(15px * var(--ui-scale, 1));
+    --font-code: calc(13px * var(--code-scale, 1));
   }
 }
 

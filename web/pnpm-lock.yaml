@@ -187,12 +187,63 @@ importers:
       '@codemirror/view':
         specifier: 6.44.3
         version: 6.44.3
+      '@fontsource/atkinson-hyperlegible-mono':
+        specifier: 5.3.1
+        version: 5.3.1
+      '@fontsource/atkinson-hyperlegible-next':
+        specifier: 5.3.1
+        version: 5.3.1
+      '@fontsource/b612':
+        specifier: 5.3.1
+        version: 5.3.1
+      '@fontsource/b612-mono':
+        specifier: 5.3.1
+        version: 5.3.1
+      '@fontsource/familjen-grotesk':
+        specifier: 5.3.1
+        version: 5.3.1
+      '@fontsource/figtree':
+        specifier: 5.3.1
+        version: 5.3.1
+      '@fontsource/fira-code':
+        specifier: 5.3.1
+        version: 5.3.1
+      '@fontsource/hanken-grotesk':
+        specifier: 5.3.1
+        version: 5.3.1
+      '@fontsource/ibm-plex-mono':
+        specifier: 5.3.2
+        version: 5.3.2
       '@fontsource/ibm-plex-sans':
         specifier: 5.3.0
         version: 5.3.0
+      '@fontsource/inconsolata':
+        specifier: 5.3.1
+        version: 5.3.1
+      '@fontsource/inter':
+        specifier: 5.3.2
+        version: 5.3.2
       '@fontsource/jetbrains-mono':
         specifier: 5.3.0
         version: 5.3.0
+      '@fontsource/lexend':
+        specifier: 5.3.1
+        version: 5.3.1
+      '@fontsource/public-sans':
+        specifier: 5.3.1
+        version: 5.3.1
+      '@fontsource/source-code-pro':
+        specifier: 5.3.2
+        version: 5.3.2
+      '@fontsource/source-sans-3':
+        specifier: 5.3.2
+        version: 5.3.2
+      '@fontsource/source-serif-4':
+        specifier: 5.3.2
+        version: 5.3.2
+      '@fontsource/spline-sans-mono':
+        specifier: 5.3.1
+        version: 5.3.1
       '@lezer/highlight':
         specifier: 1.2.5
         version: 1.2.5
@@ -300,11 +351,62 @@ packages:
   '@endo/immutable-arraybuffer@2.0.0':
     resolution: {integrity: sha512-xvfJvo4CgETh6UjSKwhNsFLZrqrTf2k4ZFpcprEN2UtCQRSOk+CcLP70kFbrOesB2Z/c1z9MaUZDS1JY6IlnUg==}
 
+  '@fontsource/atkinson-hyperlegible-mono@5.3.1':
+    resolution: {integrity: sha512-S+hQ0n4YYYihRpgrsIVri3syqkSVAnVEzJ1rSDoJ+rvjyL1JnRq3/105/h3qkqtCcLNcxY9cgX2txM8e+mt44g==}
+
+  '@fontsource/atkinson-hyperlegible-next@5.3.1':
+    resolution: {integrity: sha512-1rns40sm/+KEdu4BfW71d5UTU/+VzuilnIyPSs/kWNl0hzJs43MPhzD9FlUopzNWK+zLOILcYFauymy8tLJN/A==}
+
+  '@fontsource/b612-mono@5.3.1':
+    resolution: {integrity: sha512-p2HeU6635VTmoCntMHDGeGHLiP5b0Mv7NSNDYy5aN1sKWmwhmOiou8EPI4qRyjpGCuVvJFUZLf5/EmuHNxa2Ag==}
+
+  '@fontsource/b612@5.3.1':
+    resolution: {integrity: sha512-Vq7gDC4OlNDArQNBNa/6Uy57ft6eOVfUwTnzDGt4n2pbYQ5zV/LrQNG62C21SFGk/CaILbsTpUBg0J3eyKo7Mg==}
+
+  '@fontsource/familjen-grotesk@5.3.1':
+    resolution: {integrity: sha512-m89bd+kcczZU6IYjamEyjqSOfawIF4E3X0lnhcKsWCVRJRM1O90pBZW82fs9Ck8fq1oV7k7BtGwoD8TeK5tk7w==}
+
+  '@fontsource/figtree@5.3.1':
+    resolution: {integrity: sha512-gFL+iWf8pq4tHWaeRzPyQlZZF/0hqDOUhkg1y+6pRmVFmOUGn7GqasNFTmlWoiolxzAvEVjUdHD39Qio8zcK8Q==}
+
+  '@fontsource/fira-code@5.3.1':
+    resolution: {integrity: sha512-8wNl/W7XnXCLCK7NP53+Va3MMfiyrynTX9Zqx08U3GRYmVpZgXM5lCFdFM/9cfsHJ/b8tIpSVzKnch502O7cBQ==}
+
+  '@fontsource/hanken-grotesk@5.3.1':
+    resolution: {integrity: sha512-y52alRCQgLPrl7ugQZd7COvLfp4oSzgKJtKE/7Gry3gGQa2dsK1yrsHPGQvI3n2aFS83AZSg/kLyhfg/TTZyhQ==}
+
+  '@fontsource/ibm-plex-mono@5.3.2':
+    resolution: {integrity: sha512-FTiS2Eikv25AeMo5qslJhEAV4VWzREQE37VzgXCd3ekccNCGaegEhJdj+rPTvAIxNbshImF1GzOcLFQR9d6T/w==}
+
   '@fontsource/ibm-plex-sans@5.3.0':
     resolution: {integrity: sha512-CbE4CbbEEZJX860XyUiRpsksXIQR8Rp2XDva2VO53NJox9tVNtusrysd2x5YkUEY3ErQ66W1IiiQL8/wihhw5w==}
 
+  '@fontsource/inconsolata@5.3.1':
+    resolution: {integrity: sha512-ofXjWY8M8gH/Q4FqekVEECfo3I+ArSNoav/shIynW0G/1UoyxY7qCdC8uCfQeYNoHZrclHLm8vOkwRG6ThDIMg==}
+
+  '@fontsource/inter@5.3.2':
+    resolution: {integrity: sha512-I+pXQo1WKffhFiryhbijhnUhoTYAy5WXaAXrRWe7VzMFEKUyQEnSrbNB3IogsYpw1rD0RUNm5SzrV5CCuBMQ7w==}
+
   '@fontsource/jetbrains-mono@5.3.0':
     resolution: {integrity: sha512-fqDfB5I9f1p1TV486aUgB9t8zP84P0O1FtQR5Ol9vjwPy+S+EIGlVYm1cvj2W5shcZMTg2nZFdVMoH5wFu8a1A==}
+
+  '@fontsource/lexend@5.3.1':
+    resolution: {integrity: sha512-gaHeY5TWiquQA/t7G7fixNChNdzQkUv3/EV9NeqyvvYRMb0b3Bh7SrKFzwDiDV5Ln06a7LlbhMrpNTXo4C/+EA==}
+
+  '@fontsource/public-sans@5.3.1':
+    resolution: {integrity: sha512-6aLgm0nsA6Te51Ej7WEa0GSKavf2o60g6pL+xCgywbbIu8uGCkCfC2VKeekFcBJQ8EWl2KGYdciQmYzKAHiJ7Q==}
+
+  '@fontsource/source-code-pro@5.3.2':
+    resolution: {integrity: sha512-pQX3lBJMQ+GXkMUy3zuRX5y4TUdeugcSqK6zsAJ3uEP2n54MArqx/S9f1y5JEzmfrm7kZWUQpQrfVWAoxr6ksA==}
+
+  '@fontsource/source-sans-3@5.3.2':
+    resolution: {integrity: sha512-outzgu8IAX3zQ/YI5IxjDQ1Ibg7ksY/2lsqF2IoLWcy7awDHm6SuPVJCoqpLak8RIQbWvzqJqcx0b9tY8PSQKg==}
+
+  '@fontsource/source-serif-4@5.3.2':
+    resolution: {integrity: sha512-HA1ODuOAOy/gNDqPIqzFA9R6d0zmqtpHVBnhZzDBfvWVodYSy57CD0V5hHdduZ+67YV6w10tZqJ2ngrUAwuWKQ==}
+
+  '@fontsource/spline-sans-mono@5.3.1':
+    resolution: {integrity: sha512-kGJcjGXhQKNucQFak0HWIxjFynoc6dRHb9TOzzSdRYdOXsH3/dWxGnLQHk+iobY1VL1g4gezux6tpyIOBn8g3w==}
 
   '@jridgewell/gen-mapping@0.3.13':
     resolution: {integrity: sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA==}
@@ -1422,9 +1524,43 @@ snapshots:
 
   '@endo/immutable-arraybuffer@2.0.0': {}
 
+  '@fontsource/atkinson-hyperlegible-mono@5.3.1': {}
+
+  '@fontsource/atkinson-hyperlegible-next@5.3.1': {}
+
+  '@fontsource/b612-mono@5.3.1': {}
+
+  '@fontsource/b612@5.3.1': {}
+
+  '@fontsource/familjen-grotesk@5.3.1': {}
+
+  '@fontsource/figtree@5.3.1': {}
+
+  '@fontsource/fira-code@5.3.1': {}
+
+  '@fontsource/hanken-grotesk@5.3.1': {}
+
+  '@fontsource/ibm-plex-mono@5.3.2': {}
+
   '@fontsource/ibm-plex-sans@5.3.0': {}
 
+  '@fontsource/inconsolata@5.3.1': {}
+
+  '@fontsource/inter@5.3.2': {}
+
   '@fontsource/jetbrains-mono@5.3.0': {}
+
+  '@fontsource/lexend@5.3.1': {}
+
+  '@fontsource/public-sans@5.3.1': {}
+
+  '@fontsource/source-code-pro@5.3.2': {}
+
+  '@fontsource/source-sans-3@5.3.2': {}
+
+  '@fontsource/source-serif-4@5.3.2': {}
+
+  '@fontsource/spline-sans-mono@5.3.1': {}
 
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:

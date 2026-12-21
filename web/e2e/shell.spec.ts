@@ -154,19 +154,29 @@ test.describe("local mode", () => {
     await expect(drawer).toBeHidden();
   });
 
-  test("theme and density choices stick across reloads", async ({ page, local }) => {
+  test("appearance choices stick across reloads", async ({ page, local }) => {
     await page.goto(`${local.origin}/app/dashboards`);
     await page.getByRole("button", { name: "Settings" }).click();
-    await page.getByRole("menuitemradio", { name: "Theme: Dark" }).click();
+    await page.getByRole("menuitemradio", { name: "Mode: Dark" }).click();
     await page.getByRole("button", { name: "Settings" }).click();
     await page.getByRole("menuitemradio", { name: "Density: Comfortable" }).click();
+    await page.getByRole("button", { name: "Settings" }).click();
+    await page.getByRole("menuitem", { name: "Theme and fonts…" }).click();
+    const dialog = page.getByRole("dialog", { name: "Theme and fonts" });
+    await dialog.getByText("Instrument", { exact: true }).click();
+    await dialog.getByLabel("Code font").selectOption("fira");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
     await page.reload();
     const root = page.locator("html");
-    await expect(root).toHaveAttribute("data-theme", "dark");
+    await expect(root).toHaveAttribute("data-theme", "instrument");
+    await expect(root).toHaveAttribute("data-ui-font", "b612");
+    await expect(root).toHaveAttribute("data-code-font", "fira");
+    await expect(root).toHaveAttribute("data-mode", "dark");
     await expect(root).toHaveAttribute("data-density", "comfortable");
     await expect(page.getByRole("banner")).toHaveCSS("height", "40px");
     await page.getByRole("button", { name: "Settings" }).click();
-    await expect(page.getByRole("menuitemradio", { name: "Theme: Dark" })).toHaveAttribute(
+    await expect(page.getByRole("menuitemradio", { name: "Mode: Dark" })).toHaveAttribute(
       "aria-checked",
       "true",
     );

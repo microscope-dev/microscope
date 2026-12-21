@@ -3,7 +3,7 @@ import { createSignal, onSettled, Show, untrack } from "solid-js";
 
 import { fetchPreferences } from "./account/api";
 import { onUnauthorized } from "./api";
-import { setDensity, setTheme } from "./prefs";
+import { setPrefs } from "./prefs";
 import { createProducts, type Product, ProductsContext } from "./product";
 import { PRODUCTS } from "./products";
 import { appRoutes } from "./routes";
@@ -89,9 +89,7 @@ function Routed(props: {
       if (found !== null) {
         void (async () => {
           try {
-            const prefs = await fetchPreferences();
-            setTheme(prefs.theme);
-            setDensity(prefs.density);
+            setPrefs(await fetchPreferences());
           } catch {
             // Keep cached local preferences if the server cannot be reached.
           }

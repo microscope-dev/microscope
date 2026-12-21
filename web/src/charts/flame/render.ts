@@ -117,6 +117,8 @@ export function drawFlame(ctx: CanvasRenderingContext2D, frame: FlameFrame): Fla
   ctx.fillStyle = colors.surface;
   ctx.fillRect(0, 0, frame.width, frame.height);
   ctx.font = `${Math.round(11 * dpr)}px ${colors.mono}`;
+  // Turns ligatures off, so a frame named operator!= keeps its own characters.
+  ctx.textRendering = "optimizeSpeed";
   ctx.textBaseline = "middle";
   ctx.textAlign = "left";
   const charWidth = ctx.measureText("M").width;

@@ -1,10 +1,14 @@
 /*
- * Layer 2: semantic tokens. Each token is light-dark(light, dark), so the theme is just the
- * root's color-scheme: system by default, or forced by data-theme.
+ * Layer 2: semantic tokens. Each token is light-dark(light, dark), so the mode is just the
+ * color-scheme: system by default, or forced by data-mode. These are the original theme's
+ * values; themes.css has the others.
  */
 :root {
   color-scheme: light dark;
+}
 
+:root,
+[data-theme="original"] {
   --bg-canvas: light-dark(var(--p-neutral-25), var(--p-neutral-950));
   --bg-surface: light-dark(var(--p-neutral-0), var(--p-neutral-930));
   --bg-sunken: light-dark(var(--p-neutral-50), var(--p-neutral-900));
@@ -12,6 +16,8 @@
   --bg-hover: light-dark(var(--p-neutral-100), var(--p-neutral-850));
   --bg-selected: light-dark(var(--p-blue-50), var(--p-blue-900));
   --bg-scrim: light-dark(var(--p-scrim-light), var(--p-scrim-dark));
+
+  --bar: var(--bg-surface);
 
   --border-subtle: light-dark(var(--p-neutral-150), var(--p-neutral-800));
   --border-strong: light-dark(var(--p-neutral-200), var(--p-neutral-700));
@@ -23,6 +29,8 @@
   --accent: light-dark(var(--p-blue-600), var(--p-blue-300));
   --accent-fg: light-dark(var(--p-neutral-0), var(--p-blue-950));
   --accent-soft: light-dark(var(--p-blue-50), var(--p-blue-900));
+  --action: var(--accent);
+  --action-fg: var(--accent-fg);
   --focus-ring: light-dark(var(--p-blue-600), var(--p-blue-300));
 
   --status-ok: light-dark(var(--p-green-700), var(--p-green-400));
@@ -69,12 +77,15 @@
 
   --font-sans: var(--p-font-sans);
   --font-mono: var(--p-font-mono);
+
+  --radius-sm: 3px;
+  --radius-md: 6px;
 }
 
-:root[data-theme="light"] {
+[data-mode="light"] {
   color-scheme: light;
 }
 
-:root[data-theme="dark"] {
+[data-mode="dark"] {
   color-scheme: dark;
 }

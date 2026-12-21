@@ -2,7 +2,7 @@ import { useLocation } from "@solidjs/router";
 import { createMemo, For, Show } from "solid-js";
 
 import { isSignInPage, nextFrom, withNext } from "../auth/next";
-import { DENSITIES, density, setDensity, setTheme, theme, THEMES } from "../prefs";
+import { DENSITIES, MODES, prefs, setPrefs } from "../prefs";
 import { type Area, type Product, useProducts } from "../product";
 import { useRuntime } from "../runtime";
 import { MenuIcon, SearchIcon, SettingsIcon } from "../ui/icons";
@@ -17,27 +17,30 @@ export interface TopBarProps {
   onSignOut: () => void;
   onOpenPalette: () => void;
   onOpenDrawer: () => void;
+  onOpenAppearance: () => void;
 }
 
 const capitalize = (word: string) => `${word[0]?.toUpperCase() ?? ""}${word.slice(1)}`;
 
-/** The theme and density choices, shared by the account menu and the drawer. */
-export function prefEntries(): MenuEntry[] {
+/** The appearance choices of `microscope web`, shared by the settings menu and the drawer. */
+export function prefEntries(onOpenAppearance: () => void): MenuEntry[] {
   return [
-    ...THEMES.map((each): MenuEntry => ({
+    { kind: "item", id: "appearance", label: "Theme and fonts…", run: onOpenAppearance },
+    { kind: "separator", id: "appearance-separator" },
+    ...MODES.map((each): MenuEntry => ({
       kind: "radio",
-      id: `theme-${each}`,
-      label: `Theme: ${capitalize(each)}`,
-      checked: theme() === each,
-      run: () => setTheme(each),
+      id: `mode-${each}`,
+      label: `Mode: ${capitalize(each)}`,
+      checked: prefs().mode === each,
+      run: () => setPrefs({ mode: each }),
     })),
     { kind: "separator", id: "prefs-separator" },
     ...DENSITIES.map((each): MenuEntry => ({
       kind: "radio",
       id: `density-${each}`,
       label: `Density: ${capitalize(each)}`,
-      checked: density() === each,
-      run: () => setDensity(each),
+      checked: prefs().density === each,
+      run: () => setPrefs({ density: each }),
     })),
   ];
 }
@@ -97,11 +100,11 @@ export function TopBar(props: TopBarProps) {
         { kind: "item", id: "sign-out", label: "Sign out", run: props.onSignOut },
       ];
     }
-    return prefEntries();
+    return prefEntries(props.onOpenAppearance);
   });
 
   return (
-    <header class={styles.bar}>
+    <header class={styles.bar} data-topbar>
       <button
         type="button"
         class={[styles.icon, styles.phoneOnly]}
