@@ -28,23 +28,40 @@
 .bar {
   margin-bottom: 14px;
 }
-form.bar label {
+.filters {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--ink-muted);
-  font-size: 13px;
-  max-width: 100%;
-}
-form.bar input,
-form.bar select {
+  flex-wrap: wrap;
+  gap: var(--space-2);
   min-width: 0;
-  padding: 6px 9px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--bg-surface);
-  color: var(--ink-primary);
-  font: inherit;
+}
+.toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg-canvas);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) 0 var(--space-3);
+}
+@media (max-width: 740px), (max-height: 500px) {
+  .toolbar {
+    position: static;
+  }
+}
+@media (max-width: 520px) {
+  .filters {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-1);
+  }
+  .filters > button {
+    justify-content: space-between;
+    padding: 0 var(--space-1);
+  }
 }
 details.card {
   margin-bottom: 12px;

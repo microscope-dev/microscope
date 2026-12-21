@@ -1,11 +1,10 @@
 import { useLocation, useNavigate, useParams } from "@solidjs/router";
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, Show } from "solid-js";
 
 import { isRecord } from "../api";
 import { SignedIn } from "../auth/SignedIn";
-import { Board, download, type Source } from "../dashboards/Board";
+import { Board, type Source } from "../dashboards/Board";
 import capture from "../dashboards/capture.json";
-import { Editor } from "../dashboards/editor";
 import { linkedFocus, withoutFocus } from "../dashboards/focus";
 import type { Dashboard } from "../dashboards/model";
 import { Catalog } from "../dashboards/packages/Catalog";
@@ -13,15 +12,15 @@ import { previousHour, type Scope } from "../dashboards/sql";
 import { starters } from "../dashboards/starters";
 import { parseDashboard } from "../dashboards/validate";
 import { ALL } from "../home/sections";
-import { dashboardFilters } from "../links";
 import { fetchOrgs, fetchProjects, type Project } from "../orgs/api";
 import { createLoad } from "../profiler/async";
 import { openCloud } from "../profiler/cloud";
-import { Button } from "../ui/Button";
 import { ErrorState, LoadingState } from "../ui/States";
-import { decode, int, timeRange } from "../url";
+import { decode, encode, int, text, type TimeRange, timeRange } from "../url";
 import { fetchDashboard, fetchSession, type Session } from "./saved";
 import { SavedControls } from "./SavedControls";
+import { ScopeFilters } from "./ScopeFilters";
+import { TimeControls } from "./TimeControls";
 
 import styles from "../dashboards/board.module.css";
 
@@ -69,19 +68,10 @@ function savedScope(org: number, project: number | null, raw: Record<string, unk
 
 const pages = { board: "dashboard", session: "investigation", capture: "capture" };
 type Kind = keyof typeof pages;
-async function load(kind: Kind, id: string, search: string, signal: AbortSignal): Promise<Opened> {
-  const query = decode(
-    {
-      ...dashboardFilters,
-      org: int(0),
-      owner: int(0),
-      range: timeRange({ kind: "relative", seconds: 3600 }),
-    },
-    search,
-  );
+async function load(kind: Kind, id: string, orgId: number, signal: AbortSignal): Promise<Opened> {
   const saved: Opened["saved"] = {};
   let definition: Dashboard;
-  let scope: Scope = { org: query.org };
+  let scope: Scope = { org: orgId };
   let fixed = false;
   let captureId = kind === "capture" ? Number(id) : null;
   if (kind === "session") {
@@ -97,7 +87,7 @@ async function load(kind: Kind, id: string, search: string, signal: AbortSignal)
     definition = await parseDashboard(JSON.stringify(captureId ? capture : starters.get(id)));
     if (id === "profile-comparison") scope.compare = previousHour;
   } else {
-    const board = await fetchDashboard(id, query.org);
+    const board = await fetchDashboard(id, orgId);
     if (board.locked) throw new Error("You no longer have access to this dashboard's sources.");
     definition = board.definition;
     scope = savedScope(board.orgId, board.projectId, board.scope);
@@ -106,7 +96,6 @@ async function load(kind: Kind, id: string, search: string, signal: AbortSignal)
     if (board.canEdit && !board.builtin) saved.revision = board.revision;
   }
   if (captureId) {
-    if (kind === "capture" && query.owner) scope.org = query.owner;
     const opened = await openCloud(String(captureId), false, signal);
     const data =
       opened.where === "browser"
@@ -120,17 +109,6 @@ async function load(kind: Kind, id: string, search: string, signal: AbortSignal)
       saved,
       fixed: true,
     };
-  }
-  if (!saved.session) {
-    if (!fixed && query.project) scope.project = query.project;
-    if (query.machine) scope.machine = query.machine;
-    if (query.service) scope.service = query.service;
-    if (query.environment) scope.environment = query.environment;
-    if (query.range.kind === "absolute") {
-      scope.fromNs = String(BigInt(query.range.startMs) * 1000000n);
-      scope.toNs = String(BigInt(query.range.endMs) * 1000000n);
-    } else if (!scope.fromNs && (!scope.seconds || new URLSearchParams(search).has("range")))
-      scope.seconds = query.range.seconds;
   }
   const [all, orgs] = await Promise.all([fetchProjects(), fetchOrgs()]);
   const org = orgs.find((o) => o.id === scope.org);
@@ -150,12 +128,61 @@ async function load(kind: Kind, id: string, search: string, signal: AbortSignal)
   };
 }
 
+function windowOf(scope: Scope): TimeRange {
+  return scope.fromNs && scope.toNs
+    ? {
+        kind: "absolute",
+        startMs: Number(BigInt(scope.fromNs) / 1000000n),
+        endMs: Number(BigInt(scope.toNs) / 1000000n),
+      }
+    : { kind: "relative", seconds: scope.seconds ?? 3600 };
+}
+
 function Workspace(props: { opened: Opened; id: string }) {
   const { definition, source: initial, projects, saved, fixed } = props.opened;
   const [draft, edit] = createSignal(definition);
-  const [source, bind] = createSignal(initial);
+  const [editing, setEditing] = createSignal(false);
+  const [following, follow] = createSignal(false);
+  const filters = initial.kind === "cloud" && !saved.session;
+  const base = initial.scope;
+  const schema = {
+    project: int(base.project ?? 0),
+    machine: int(base.machine ?? 0),
+    service: text(base.service),
+    environment: text(base.environment),
+    range: timeRange(windowOf(base)),
+  };
   const location = useLocation();
   const navigate = useNavigate();
+  const source = createMemo((): Source => {
+    if (!filters) return initial;
+    const { project, machine, service, environment, range } = decode(schema, location.search);
+    const scope: Scope = { org: base.org };
+    if (base.compare) scope.compare = base.compare;
+    if (fixed && base.project) scope.project = base.project;
+    else if (project) scope.project = project;
+    if (machine) scope.machine = machine;
+    if (service) scope.service = service;
+    if (environment) scope.environment = environment;
+    if (range.kind === "relative") scope.seconds = range.seconds;
+    else if (schema.range.equal(range, schema.range.fallback) && base.fromNs && base.toNs) {
+      scope.fromNs = base.fromNs;
+      scope.toNs = base.toNs;
+    } else {
+      scope.fromNs = String(BigInt(range.startMs) * 1000000n);
+      scope.toNs = String(BigInt(range.endMs) * 1000000n);
+    }
+    return { ...initial, scope };
+  });
+  const available = () =>
+    !filters || !source().scope.project || projects.some((p) => p.id === source().scope.project);
+  const playback = {
+    live: () => following() && !source().scope.fromNs,
+    bindRefresh: (fn: () => void) => {
+      refresh = fn;
+    },
+  };
+  let refresh: () => void;
   const board = createMemo(() => ({
     source: source(),
     focus: linkedFocus(props.id, location.search),
@@ -164,102 +191,110 @@ function Workspace(props: { opened: Opened; id: string }) {
     navigate(`${location.pathname}${withoutFocus(location.search)}${location.hash}`, {
       scroll: false,
     });
-  function apply(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const scope = { ...initial.scope };
-    if (!fixed) {
-      delete scope.project;
-      if (form.get("project")) scope.project = Number(form.get("project"));
-    }
-    delete scope.service;
-    delete scope.environment;
-    const service = String(form.get("service") ?? "").trim();
-    const environment = String(form.get("environment") ?? "").trim();
-    if (service) scope.service = service;
-    if (environment) scope.environment = environment;
-    if (form.get("window")) {
-      delete scope.fromNs;
-      delete scope.toNs;
-      scope.seconds = Number(form.get("window"));
-    }
-    bind({ ...initial, scope });
+  function apply(scope: Scope) {
+    const search = encode(
+      schema,
+      {
+        project: scope.project ?? 0,
+        machine: scope.machine ?? 0,
+        service: scope.service ?? "",
+        environment: scope.environment ?? "",
+        range: windowOf(scope),
+      },
+      withoutFocus(location.search),
+    );
+    navigate(`${location.pathname}${search}${location.hash}`, { scroll: false });
   }
   return (
     <div class={styles.page}>
-      <div class={styles.bar}>
-        <h1>{draft().title}</h1>
-        <span class={styles.space} />
-        <Editor dashboard={draft()} change={edit} source={source()} />
-        <Button onClick={() => download(draft())}>Export JSON</Button>
-        <SavedControls
-          dashboard={draft()}
-          listOwner={props.opened.listOwner}
-          change={edit}
-          source={source()}
-          live={props.id === "live"}
-          {...saved}
-        />
-      </div>
-      <Show when={saved.session && initial.kind === "cloud"}>
-        <p>
-          {[
-            projects.find((p) => p.id === initial.scope.project)?.name ?? "All readable projects",
-            initial.scope.service,
-            initial.scope.environment,
-          ]
-            .filter(Boolean)
-            .join(" · ")}
-        </p>
-      </Show>
-      <Show when={!saved.session && initial.kind === "cloud"}>
-        <form class={styles.bar} onSubmit={apply}>
-          <label>
-            Project{" "}
-            <select name="project" disabled={fixed} value={String(initial.scope.project ?? "")}>
-              <option value="">All readable projects</option>
-              <For each={projects}>{(p) => <option value={String(p.id)}>{p.name}</option>}</For>
-            </select>
-          </label>
-          <label>
-            Service{" "}
-            <input name="service" placeholder="All services" value={initial.scope.service ?? ""} />
-          </label>
-          <label>
-            Environment{" "}
-            <input
-              name="environment"
-              placeholder="All environments"
-              value={initial.scope.environment ?? ""}
-            />
-          </label>
-          <label>
-            Window{" "}
-            <select name="window">
-              <option value="">
-                {initial.scope.fromNs
-                  ? "Recorded range"
-                  : `Last ${(initial.scope.seconds ?? 3600) / 60} min`}
-              </option>
-              <option value="900">Last 15 minutes</option>
-              <option value="3600">Last hour</option>
-              <option value="86400">Last day</option>
-            </select>
-          </label>
-          <Button type="submit">Apply</Button>
-        </form>
-      </Show>
-      <Catalog />
-      <Show when={board()} keyed>
-        {(bound) => (
-          <Board
-            source={bound.source}
-            dashboard={draft()}
-            change={edit}
-            initialFocus={bound.focus}
-            clearFocus={clearFocus}
+      <Show
+        when={available()}
+        fallback={
+          <ErrorState
+            title="Cannot open dashboard"
+            error={new Error("This project is unavailable.")}
           />
-        )}
+        }
+      >
+        <div class={styles.bar} data-saved={saved.session ? "session" : undefined}>
+          <SavedControls
+            dashboard={draft()}
+            listOwner={props.opened.listOwner}
+            change={edit}
+            editing={editing()}
+            setEditing={setEditing}
+            source={source()}
+            live={props.id === "live"}
+            {...saved}
+          />
+        </div>
+        <Show when={!filters}>
+          <div class={styles.toolbar}>
+            <span>
+              {[
+                saved.session && definition.title,
+                initial.kind === "capture"
+                  ? initial.name
+                  : (projects.find((p) => p.id === initial.scope.project)?.name ??
+                    "All readable projects"),
+                initial.scope.service,
+                initial.scope.environment,
+                initial.scope.machine && `Machine ${initial.scope.machine}`,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </span>
+            <Show when={initial.scope.fromNs && initial.scope.toNs}>
+              <span>
+                {[initial.scope.fromNs, initial.scope.toNs]
+                  .map((ns) =>
+                    new Date(Number(BigInt(ns ?? 0) / 1000000n))
+                      .toISOString()
+                      .replace("T", " ")
+                      .replace("Z", ""),
+                  )
+                  .join(" – ")}{" "}
+                UTC
+              </span>
+            </Show>
+          </div>
+        </Show>
+        <Show when={filters}>
+          <div class={styles.toolbar}>
+            <div class={styles.filters}>
+              <ScopeFilters
+                scope={source().scope}
+                projects={projects}
+                fixed={fixed}
+                owner={props.opened.listOwner}
+                change={apply}
+              />
+            </div>
+            <TimeControls
+              scope={source().scope}
+              change={apply}
+              live={playback.live()}
+              follow={follow}
+              refresh={() => refresh()}
+            />
+          </div>
+        </Show>
+        <Show when={editing()}>
+          <Catalog />
+        </Show>
+        <Show when={board()} keyed>
+          {(bound) => (
+            <Board
+              source={bound.source}
+              dashboard={draft()}
+              change={edit}
+              editing={editing()}
+              playback={playback}
+              initialFocus={bound.focus}
+              clearFocus={clearFocus}
+            />
+          )}
+        </Show>
       </Show>
     </div>
   );
@@ -267,10 +302,13 @@ function Workspace(props: { opened: Opened; id: string }) {
 
 function Open(props: { kind: Kind; id: string }) {
   const location = useLocation();
-  // Changing a search selection must not reload the workspace and discard edits.
+  // Scope changes rebind panel reads without discarding the dashboard draft.
   const state = createLoad(
-    () => ({ kind: props.kind, id: props.id, search: withoutFocus(location.search) }),
-    ({ kind, id, search }, signal) => load(kind, id, search, signal),
+    () => {
+      const { org, owner } = decode({ org: int(0), owner: int(0) }, location.search);
+      return { kind: props.kind, id: props.id, org: props.kind === "capture" ? owner : org };
+    },
+    ({ kind, id, org }, signal) => load(kind, id, org, signal),
   );
   const result = () => {
     const current = state();

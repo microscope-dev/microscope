@@ -16,16 +16,17 @@ interface Props {
   source: Source;
 }
 
-export function Editor(props: Props) {
+export function Editor(props: Props & { layout?: boolean }) {
   const [open, setOpen] = createSignal(false);
   return (
     <>
-      <Button onClick={() => setOpen(true)}>Edit</Button>
+      <Button onClick={() => setOpen(true)}>{props.layout ? "Edit layout" : "Edit"}</Button>
       <Show when={open()}>
         <Session
           dashboard={props.dashboard}
           source={props.source}
           change={props.change}
+          layout={props.layout ?? false}
           close={() => setOpen(false)}
         />
       </Show>
@@ -33,7 +34,16 @@ export function Editor(props: Props) {
   );
 }
 
-export function Session(props: Props & { close: () => void; initialPanel?: Panel }) {
+export function newPanel(board: Dashboard, source: Source): Panel {
+  const base = { title: "New panel", id: freshId(board), width: 6 };
+  return source.kind === "capture"
+    ? { ...base, profile: "cpu", view: "flame" }
+    : { ...base, sql: defaultSql, view: "logs" };
+}
+
+export function Session(
+  props: Props & { close: () => void; initialPanel?: Panel; layout?: boolean },
+) {
   const original = untrack(() => props.dashboard);
   const history: Dashboard[] = [];
   const [draft, setDraft] = createSignal(original);
@@ -74,18 +84,6 @@ export function Session(props: Props & { close: () => void; initialPanel?: Panel
       setBusy(false);
     }
   }
-  function add() {
-    const base = { title: "New panel", id: freshId(draft()), width: 6 };
-    edit(
-      props.source.kind === "capture"
-        ? { ...base, profile: "cpu", view: "flame" }
-        : {
-            ...base,
-            sql: defaultSql,
-            view: "logs",
-          },
-    );
-  }
   let disposed = false;
   onCleanup(() => {
     disposed = true;
@@ -112,7 +110,13 @@ export function Session(props: Props & { close: () => void; initialPanel?: Panel
     <div class={styles.session}>
       <Dialog
         open
-        title={props.initialPanel ? "Edit panel" : "Edit dashboard"}
+        title={
+          props.initialPanel
+            ? original.panels.includes(props.initialPanel)
+              ? "Edit panel"
+              : "Add panel"
+            : "Edit dashboard"
+        }
         variant="wide"
         onClose={close}
       >
@@ -157,7 +161,7 @@ export function Session(props: Props & { close: () => void; initialPanel?: Panel
           </Show>
           <Show when={!panel() && json() === undefined}>
             <div class={styles.row}>
-              <Button onClick={add}>Add panel</Button>
+              <Button onClick={() => edit(newPanel(draft(), props.source))}>Add panel</Button>
               <Button onClick={() => setJson(JSON.stringify(draft(), null, 2))}>Edit JSON</Button>
               <Button
                 disabled={draft() === original}
@@ -216,12 +220,16 @@ export function Session(props: Props & { close: () => void; initialPanel?: Panel
             </For>
             <div class={styles.row}>
               <Button variant="primary" disabled={!dirty()} onClick={() => save(false)}>
-                Save
+                {props.layout ? "Apply layout" : "Save"}
               </Button>
-              <Button onClick={() => save(true)}>Save as copy</Button>
+              <Show when={!props.layout}>
+                <Button onClick={() => save(true)}>Save as copy</Button>
+              </Show>
               <Button onClick={close}>Cancel</Button>
             </div>
-            <small>Changes stay in this session. Export JSON to keep a file.</small>
+            <Show when={!props.layout}>
+              <small>Changes stay in this session. Export JSON to keep a file.</small>
+            </Show>
           </Show>
         </fieldset>
         <Show when={error()}>

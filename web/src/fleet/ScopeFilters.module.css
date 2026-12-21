@@ -1,0 +1,91 @@
+.trigger,
+.fixed,
+button.active {
+  max-width: 100%;
+}
+
+.fixed,
+.menu input {
+  display: inline-flex;
+  gap: var(--space-1);
+  align-items: center;
+  min-height: var(--control-h);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font: inherit;
+}
+
+.label {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.value {
+  max-width: 22ch;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+button.active {
+  background: var(--bg-selected);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+button.plus {
+  justify-self: start;
+  background: transparent;
+  border-color: transparent;
+  color: var(--ink-muted);
+  justify-content: center;
+  font-size: 20px;
+}
+
+.menu {
+  width: 216px;
+  max-width: 100%;
+}
+
+.menu input {
+  width: 100%;
+  margin-bottom: var(--space-2);
+}
+
+.options {
+  max-height: 40vh;
+  overflow: auto;
+  margin-bottom: calc(-1 * var(--space-1));
+}
+
+.options button {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: var(--row-h);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: start;
+  overflow-wrap: anywhere;
+  outline-offset: -2px;
+}
+
+.options button:hover,
+.options button:focus-visible {
+  background: var(--bg-hover);
+}
+
+.options span {
+  order: 1;
+  margin-inline-start: auto;
+  color: var(--accent);
+}

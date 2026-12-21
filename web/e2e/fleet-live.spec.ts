@@ -27,11 +27,11 @@ test("a live dashboard recovers from a failed read, drills into CPU, and filters
     await expect(functions.getByRole("alert")).toBeVisible();
 
     fail = false;
-    const live = page.getByLabel(/Live ·/u);
-    await live.check();
+    const live = page.getByRole("button", { name: /^Live/u });
+    await live.click();
     const box = functions.getByRole("listbox");
     await expect(box).toBeVisible({ timeout: 30000 });
-    await live.uncheck();
+    await live.click();
     await expect(functions.getByRole("alert")).toHaveCount(0);
 
     await box.press("Home");
@@ -49,10 +49,12 @@ test("a live dashboard recovers from a failed read, drills into CPU, and filters
     expect((await compare).postData()).toContain("3600");
 
     const cpu = page.getByRole("region", { name: "Inclusive CPU" });
-    const service = page.getByLabel("Service", { exact: true });
+    await page.getByRole("button", { name: "Service All" }).click();
+    const service = page.getByLabel("Find Service");
     await service.fill("missing");
     await service.press("Enter");
     await expect(cpu).toContainText("No data in this selection");
+    await page.getByRole("button", { name: "Service missing" }).click();
     await service.clear();
     await service.press("Enter");
     await expect(cpu.getByRole("listbox")).toBeVisible();
@@ -69,16 +71,18 @@ test("the service health starter applies the selected project to its SQL panels"
   const org = await orgByApi(page, auth, unique("Health "));
   const project = await projectByApi(page, auth, org, "checkout");
   await page.goto(`${auth.origin}/app/dashboards/service-health?org=${org}`);
-  await page
-    .getByRole("combobox", { name: "Project", exact: true })
-    .selectOption({ label: "checkout" });
-  await page.getByLabel("Service", { exact: true }).fill("shop");
-  await page.getByLabel("Environment", { exact: true }).fill("prod");
+  await page.getByRole("button", { name: "Project All" }).click();
+  await page.getByRole("button", { name: "checkout", exact: true }).click();
+  await page.getByRole("button", { name: "Environment All" }).click();
+  await page.getByLabel("Find Environment").fill("prod");
+  await page.getByLabel("Find Environment").press("Enter");
+  await page.getByRole("button", { name: "Service All" }).click();
+  await page.getByLabel("Find Service").fill("shop");
   const sql = page.waitForResponse(
     (r) =>
       r.url().endsWith("/api/query/sql") && !!r.request().postData()?.includes('"service":"shop"'),
   );
-  await page.getByRole("button", { name: "Apply" }).click();
+  await page.getByLabel("Find Service").press("Enter");
   const result = await sql;
   expect(result.request().postDataJSON()).toMatchObject({
     org: String(org),
@@ -90,4 +94,16 @@ test("the service health starter applies the selected project to its SQL panels"
   await expect(page.getByRole("region", { name: "Requests per minute" })).toContainText(
     "No data in this selection",
   );
+  await page.getByRole("button", { name: "Last hour" }).click();
+  await page.getByRole("menuitemradio", { name: "Last 15 min" }).click();
+  await expect(page).toHaveURL(/range=15m/u);
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Service shop" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Environment prod" })).toBeVisible();
+  await page.getByRole("button", { name: "Previous window" }).click();
+  await expect(page).toHaveURL(/range=\d+-\d+/u);
+  await page.goBack();
+  await expect(page.getByRole("button", { name: "Last 15 min" })).toBeVisible();
+  await page.goForward();
+  await expect(page.getByRole("button", { name: /UTC/u })).toBeVisible();
 });

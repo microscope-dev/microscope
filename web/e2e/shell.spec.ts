@@ -37,7 +37,7 @@ test.describe("local mode", () => {
     await expect(page.getByText(/fleet/iu)).toHaveCount(0);
     await page.goto(`${local.origin}/app/dashboards/local`);
     await expect(page.getByLabel("Open captures")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Save investigation…" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Save investigation" })).toHaveCount(0);
   });
 
   test("Ctrl+K finds and runs a command from the keyboard", async ({ page, local }) => {
@@ -199,8 +199,8 @@ test.describe("cloud mode", () => {
     );
 
     await page.goto(`${cloud.origin}/app/dashboards/live`);
-    await expect(page.getByRole("button", { name: "Save as a copy…" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Save investigation…" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "More actions" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Save investigation" })).toBeVisible();
     await expect(trail.locator('[aria-current="page"]')).toHaveText("Live fleet");
     await trail.getByRole("link", { name: "Dashboards" }).click();
     await expect(trail).toHaveText("Dashboards");

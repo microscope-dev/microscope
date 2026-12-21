@@ -71,15 +71,16 @@ async function stopped(app: LocalApp, page: Page) {
 /** Saves the live dashboard once it shows data, then starts an investigation from it. */
 async function savedViews(page: Page, app: AuthApp, org: number) {
   await page.goto(`${app.origin}/app/dashboards/live?org=${org}`);
-  await page.getByLabel(/Live ·/u).check();
+  await page.getByRole("button", { name: "Live", exact: true }).click();
   await expect(page.getByRole("listbox").first()).toBeVisible({ timeout: 30000 });
-  await page.getByRole("button", { name: "Save as a copy…" }).click();
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Duplicate dashboard" }).click();
   const dialog = page.getByRole("dialog", { name: "Save as a dashboard" });
   await dialog.getByLabel("Name").fill(unique("Audit "));
   await dialog.getByRole("button", { name: "Save dashboard" }).click();
   await expect(page).toHaveURL(/\/dashboards\/\d+\?org=\d+$/u);
   const dashboard = /dashboards\/(\d+)/u.exec(page.url())?.[1] ?? "";
-  await page.getByRole("button", { name: "Save investigation…" }).click();
+  await page.getByRole("button", { name: "Save investigation" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Save investigation" }).click();
   await expect(page).toHaveURL(/\/sessions\/\d+$/u);
   const session = /sessions\/(\d+)/u.exec(page.url())?.[1] ?? "";

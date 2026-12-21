@@ -3,11 +3,12 @@ import { createEffect, createSignal, For, Show, untrack } from "solid-js";
 
 import { errorMessage, isStatus } from "../auth/errors";
 import { FormError, useAction } from "../auth/forms";
-import type { Source } from "../dashboards/Board";
-import type { Dashboard } from "../dashboards/model";
+import { download, type Source } from "../dashboards/Board";
+import { Editor, newPanel, Session as PanelEditor } from "../dashboards/editor";
+import type { Dashboard, Panel } from "../dashboards/model";
 import { bytes } from "../data/parts";
 import { sectionHref, sections } from "../home/sections";
-import { sessionPage } from "../links";
+import { dashboardAt, sessionPage } from "../links";
 import { fetchOrgs, fetchProjects } from "../orgs/api";
 import { createLoad, type Loaded } from "../profiler/async";
 import { useBreadcrumbs, usePageCommands } from "../shell/chrome";
@@ -15,6 +16,8 @@ import { Button } from "../ui/Button";
 import type { Command } from "../ui/commands";
 import { Dialog } from "../ui/Dialog";
 import { aria, uniqueId } from "../ui/focus";
+import { BookmarkIcon, PencilIcon } from "../ui/icons";
+import { Menu, type MenuEntry } from "../ui/Menu";
 import { toast } from "../ui/Toast";
 import {
   createDashboard,
@@ -282,6 +285,8 @@ function PinDialog(props: {
 
 export function SavedControls(props: {
   live: boolean;
+  editing: boolean;
+  setEditing: (editing: boolean) => void;
   listOwner: number;
   dashboard: Dashboard;
   change: (board: Dashboard) => void;
@@ -296,6 +301,13 @@ export function SavedControls(props: {
   >(null);
   const close = () => setDialog(null);
   const [revision, setRevision] = createSignal(props.revision);
+  const [baseline, setBaseline] = createSignal(props.dashboard);
+  const [adding, setAdding] = createSignal<Panel>();
+  function finish(board: Dashboard) {
+    setBaseline(board);
+    props.change(board);
+    props.setEditing(false);
+  }
   const [session, setSession] = createSignal(props.session);
   useBreadcrumbs(() => {
     const investigation = session();
@@ -327,6 +339,8 @@ export function SavedControls(props: {
     const draft = props.dashboard;
     try {
       setRevision(await updateDashboard(props.id, tag, draft));
+      if (props.dashboard === draft) finish(draft);
+      else setBaseline(draft);
       toast({ message: `Saved ${draft.title}`, tone: "ok" });
     } catch (error) {
       if (!isStatus(error, 412)) throw error;
@@ -340,7 +354,7 @@ export function SavedControls(props: {
     const next = await fetchDashboard(props.id, props.source.scope.org);
     if (dialog() !== "conflict") return;
     if (reload) {
-      props.change(next.definition);
+      finish(next.definition);
       setRevision(next.canEdit ? next.revision : undefined);
       close();
     } else setLatest(next);
@@ -363,9 +377,43 @@ export function SavedControls(props: {
   const copy = () => setDialog("new");
   const startInvestigation = () => setDialog("session");
   const pin = () => setDialog("pin");
+  function actions(): MenuEntry[] {
+    const items: MenuEntry[] = [];
+    if (canCopy())
+      items.push({ kind: "item", id: "copy", label: "Duplicate dashboard", run: copy });
+    items.push({
+      kind: "item",
+      id: "export",
+      label: "Export JSON",
+      run: () => download(props.dashboard),
+    });
+    if (editable())
+      items.push(
+        { kind: "separator", id: "danger" },
+        {
+          kind: "item",
+          id: "delete",
+          label: "Delete dashboard…",
+          disabled: save.busy(),
+          run: () => setDialog("delete"),
+        },
+      );
+    return items;
+  }
+  function explore() {
+    const { project = 0, service = "", environment = "", machine = 0 } = props.source.scope;
+    navigate(dashboardAt({ org: props.listOwner, project, service, environment, machine }));
+  }
+  function badge() {
+    if (props.editing) return "Editing";
+    if (session()) return "Investigation";
+    if (props.source.kind === "capture") return "Capture";
+    if (!props.id) return "Preset";
+    return editable() ? props.source.name : "View only";
+  }
   usePageCommands(() => {
     const commands: Command[] = [];
-    if (editable())
+    if (editable() && props.editing)
       commands.push({
         id: "dashboard.save",
         title: "Save dashboard",
@@ -378,7 +426,7 @@ export function SavedControls(props: {
       commands.push(
         {
           id: "dashboard.copy",
-          title: "Save as a copy…",
+          title: "Duplicate dashboard",
           group: "Dashboard",
           keywords: "duplicate clone dashboard",
           run: copy,
@@ -403,112 +451,175 @@ export function SavedControls(props: {
   });
   return (
     <>
-      <Show when={props.id}>
-        <span class={styles.title} data-saved="dashboard">
-          <Show when={editable()} fallback={<span class={styles.badge}>View only</span>}>
-            <Button disabled={save.busy()} onClick={saveChanges}>
-              Save dashboard
-            </Button>
-            <Button disabled={save.busy()} onClick={() => setDialog("delete")}>
-              Delete…
-            </Button>
+      <div class={styles.title}>
+        <h1>
+          <Show when={session()} fallback={props.dashboard.title}>
+            {(shown) => sessionName(shown())}
           </Show>
-        </span>
-      </Show>
+        </h1>
+        <span class={styles.badge}>{badge()}</span>
+      </div>
       <FormError error={save.error() ?? unpin.error()} />
-      <Show when={canCopy()}>
-        <Button onClick={copy}>Save as a copy…</Button>
-        <Button onClick={startInvestigation}>Save investigation…</Button>
-      </Show>
-      <NewDashboard
-        open={dialog() === "new"}
-        onClose={close}
-        listOwner={props.listOwner}
-        source={props.source}
-        dashboard={props.dashboard}
-      />
-      <Dialog open={dialog() === "session"} onClose={close} title="Save investigation">
-        <div class={styles.dialogForm}>
-          <p>
-            Save a separate copy of this dashboard with a fixed time window. Pin it afterwards to
-            keep data past retention.
-          </p>
-          <p class={styles.note}>{retention}</p>
-          <FormError error={investigate.error()} />
-          <div class={styles.actions}>
-            <Button onClick={close}>Cancel</Button>
-            <Button
-              variant="primary"
-              disabled={investigate.busy()}
-              onClick={() => void investigate.start()}
-            >
-              Save investigation
-            </Button>
-          </div>
-        </div>
-      </Dialog>
-      <Dialog open={dialog() === "delete"} onClose={close} title="Delete dashboard">
-        <p>Delete this dashboard for everyone? Links to it will stop working.</p>
-        <FormError error={remove.error()} />
-        <div class={styles.actions}>
-          <Button onClick={close}>Cancel</Button>
-          <Button variant="danger" disabled={remove.busy()} onClick={() => void remove.start()}>
-            Delete dashboard
-          </Button>
-        </div>
-      </Dialog>
-      <Dialog open={dialog() === "conflict"} onClose={close} title="Dashboard changed">
-        <p>Someone else saved first. Your draft is still here. Reloading discards it.</p>
-        <Show when={latest()}>
-          {(saved) => (
-            <div class={styles.actions}>
-              <label>
-                Your draft
-                <textarea readonly rows={16} value={JSON.stringify(props.dashboard, null, 2)} />
-              </label>
-              <label>
-                Saved dashboard
-                <textarea readonly rows={16} value={JSON.stringify(saved().definition, null, 2)} />
-              </label>
-            </div>
-          )}
-        </Show>
-        <FormError error={compare.error()} />
-        <div class={styles.actions}>
-          <Button onClick={close}>Keep editing</Button>
-          <Button disabled={compare.busy()} onClick={() => void compare.start(false)}>
-            Compare
-          </Button>
-          <Button disabled={compare.busy()} onClick={() => void compare.start(true)}>
-            Reload
-          </Button>
-          <Button onClick={() => setDialog("new")}>Save as a copy…</Button>
-        </div>
-      </Dialog>
-      <Show when={session()}>
-        {(shown) => (
-          <span class={styles.title} data-saved="session">
-            {sessionName(shown())}
-            <Show
-              when={shown().pinStatus === "pinned"}
-              fallback={
-                <Show when={canPin()}>
-                  <Button onClick={pin}>Pin…</Button>
-                </Show>
-              }
-            >
-              <span class={styles.badge} data-pinned>
-                Pinned · {bytes(shown().pinnedBytes)}
-              </span>
-              <Show when={canPin()}>
-                <Button disabled={unpin.busy()} onClick={() => void unpin.start()}>
-                  Unpin
+      <div class={styles.dashboardActions}>
+        <Show
+          when={props.editing}
+          fallback={
+            <>
+              <Show when={canCopy()}>
+                <Button variant="primary" onClick={startInvestigation}>
+                  <BookmarkIcon />
+                  Save investigation
                 </Button>
               </Show>
-            </Show>
-          </span>
-        )}
-      </Show>
+              <Show when={session() && props.source.kind === "cloud"}>
+                <Button onClick={explore}>Explore live data</Button>
+              </Show>
+              <Show when={!session() && (!props.id || editable())}>
+                <Button onClick={() => props.setEditing(true)}>
+                  <PencilIcon />
+                  Edit
+                </Button>
+              </Show>
+            </>
+          }
+        >
+          <Button onClick={() => setAdding(newPanel(props.dashboard, props.source))}>
+            + Add panel
+          </Button>
+          <Editor layout dashboard={props.dashboard} source={props.source} change={props.change} />
+          <Button disabled={save.busy()} onClick={() => finish(baseline())}>
+            Cancel
+          </Button>
+          <Show
+            when={canCopy()}
+            fallback={
+              <Button variant="primary" onClick={() => props.setEditing(false)}>
+                Done
+              </Button>
+            }
+          >
+            <Button
+              variant="primary"
+              disabled={save.busy()}
+              onClick={() => (editable() ? saveChanges() : copy())}
+            >
+              {editable() ? "Save changes" : "Save as copy"}
+            </Button>
+          </Show>
+        </Show>
+        <Show when={adding()} keyed>
+          {(panel) => (
+            <PanelEditor
+              dashboard={props.dashboard}
+              source={props.source}
+              change={props.change}
+              initialPanel={panel}
+              close={() => setAdding()}
+            />
+          )}
+        </Show>
+        <NewDashboard
+          open={dialog() === "new"}
+          onClose={close}
+          listOwner={props.listOwner}
+          source={props.source}
+          dashboard={props.dashboard}
+        />
+        <Dialog open={dialog() === "session"} onClose={close} title="Save investigation">
+          <div class={styles.dialogForm}>
+            <p>
+              Save a separate copy of this dashboard with a fixed time window. Pin it afterwards to
+              keep data past retention.
+            </p>
+            <p class={styles.note}>{retention}</p>
+            <FormError error={investigate.error()} />
+            <div class={styles.actions}>
+              <Button onClick={close}>Cancel</Button>
+              <Button
+                variant="primary"
+                disabled={investigate.busy()}
+                onClick={() => void investigate.start()}
+              >
+                Save investigation
+              </Button>
+            </div>
+          </div>
+        </Dialog>
+        <Dialog open={dialog() === "delete"} onClose={close} title="Delete dashboard">
+          <p>Delete this dashboard for everyone? Links to it will stop working.</p>
+          <FormError error={remove.error()} />
+          <div class={styles.actions}>
+            <Button onClick={close}>Cancel</Button>
+            <Button variant="danger" disabled={remove.busy()} onClick={() => void remove.start()}>
+              Delete dashboard
+            </Button>
+          </div>
+        </Dialog>
+        <Dialog open={dialog() === "conflict"} onClose={close} title="Dashboard changed">
+          <p>Someone else saved first. Your draft is still here. Reloading discards it.</p>
+          <Show when={latest()}>
+            {(saved) => (
+              <div class={styles.actions}>
+                <label>
+                  Your draft
+                  <textarea readonly rows={16} value={JSON.stringify(props.dashboard, null, 2)} />
+                </label>
+                <label>
+                  Saved dashboard
+                  <textarea
+                    readonly
+                    rows={16}
+                    value={JSON.stringify(saved().definition, null, 2)}
+                  />
+                </label>
+              </div>
+            )}
+          </Show>
+          <FormError error={compare.error()} />
+          <div class={styles.actions}>
+            <Button onClick={close}>Keep editing</Button>
+            <Button disabled={compare.busy()} onClick={() => void compare.start(false)}>
+              Compare
+            </Button>
+            <Button disabled={compare.busy()} onClick={() => void compare.start(true)}>
+              Reload
+            </Button>
+            <Button onClick={() => setDialog("new")}>Save as a copy…</Button>
+          </div>
+        </Dialog>
+        <Show when={session()}>
+          {(shown) => (
+            <span class={styles.title}>
+              <Show
+                when={shown().pinStatus === "pinned"}
+                fallback={
+                  <Show when={canPin()}>
+                    <Button variant="primary" onClick={pin}>
+                      Pin investigation
+                    </Button>
+                  </Show>
+                }
+              >
+                <span class={styles.badge} data-pinned>
+                  Pinned · {bytes(shown().pinnedBytes)}
+                </span>
+                <Show when={canPin()}>
+                  <Button disabled={unpin.busy()} onClick={() => void unpin.start()}>
+                    Unpin
+                  </Button>
+                </Show>
+              </Show>
+            </span>
+          )}
+        </Show>
+        <Menu
+          ariaLabel="More actions"
+          label="•••"
+          placement="bottom-end"
+          items={actions()}
+          triggerClass={styles.more ?? ""}
+        />
+      </div>
       <Show when={session()}>
         {(shown) => (
           <PinDialog

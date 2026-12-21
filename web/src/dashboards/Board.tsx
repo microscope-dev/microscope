@@ -36,7 +36,7 @@ export interface Source {
 
 function Card(props: {
   panel: Panel;
-  edit: () => void;
+  edit: (() => void) | undefined;
   answer: Answer | undefined;
   focus: Focus;
   sandbox: Sandbox;
@@ -69,14 +69,18 @@ function Card(props: {
             {raw() ? "Chart" : "Data"}
           </Button>
         </Show>
-        <Button
-          variant="ghost"
-          aria-label={`Edit panel: ${props.panel.title}`}
-          title="Edit panel"
-          onClick={props.edit}
-        >
-          •••
-        </Button>
+        <Show when={props.edit} keyed>
+          {(edit) => (
+            <Button
+              variant="ghost"
+              aria-label={`Edit panel: ${props.panel.title}`}
+              title="Edit panel"
+              onClick={edit}
+            >
+              •••
+            </Button>
+          )}
+        </Show>
       </header>
       <Show when={props.answer?.loading}>
         <small role="status">Reading…</small>
@@ -116,6 +120,8 @@ export function Board(props: {
   change: (board: Dashboard) => void;
   initialFocus?: Focus;
   clearFocus?: () => void;
+  playback?: { live: () => boolean; bindRefresh: (refresh: () => void) => void };
+  editing?: boolean;
 }) {
   const { source } = props;
   const [editing, edit] = createSignal<Panel>();
@@ -128,7 +134,8 @@ export function Board(props: {
   const [focus, setFocus] = createSignal<Focus>(initial);
   const [selection, inspect] = createSignal("");
   const [frame, showFrame] = createSignal<Frame>();
-  const [live, follow] = createSignal(source.active ?? false);
+  const [localLive, follow] = createSignal(source.active ?? false);
+  const live = props.playback?.live ?? localLive;
   let opening: Promise<void> | undefined;
   const reads = refreshes(
     async (query, signal) => {
@@ -162,6 +169,7 @@ export function Board(props: {
       ? props.dashboard.panels.filter((panel) => !panel.profile)
       : props.dashboard.panels;
   const refresh = () => reads.update(readable(), true);
+  props.playback?.bindRefresh(refresh);
   usePageCommands(() => [
     {
       id: "dashboard.refresh",
@@ -236,52 +244,58 @@ export function Board(props: {
   }
   return (
     <>
-      <div class={styles.bar}>
-        <strong>{source.name}</strong>
-        <Show when={source.scope.machine}>Machine {source.scope.machine}</Show>
-        <Show when={source.scope.fromNs && source.scope.toNs}>
-          <small>
-            {[source.scope.fromNs, source.scope.toNs]
-              .map((ns) =>
-                new Date(Number(BigInt(ns ?? 0) / 1000000n))
-                  .toISOString()
-                  .replace("T", " ")
-                  .replace(".000Z", "Z"),
-              )
-              .join(" → ")}
-          </small>
-        </Show>
-        <Show when={focus().bucket}>
-          <span>Selected bucket</span>
-        </Show>
-        <Show when={focus().fn}>
-          <code>Function {focus().fn}</code>
-        </Show>
-        <Show when={focus().trace}>
-          <code>Trace {focus().trace}</code>
-        </Show>
-        <Show when={focus().span}>
-          <span>CPU near {focus().span?.service} · time overlap only</span>
-        </Show>
-        <Show when={focus() !== initial}>
-          <Button onClick={() => history.back()}>Back</Button>
-        </Show>
-        <Show when={initial.fn || initial.trace}>
-          <Button onClick={props.clearFocus}>Clear {initial.fn ? "function" : "trace"}</Button>
-        </Show>
-        <span class={styles.space} />
-        <Show when={source.kind !== "capture"}>
-          <label>
-            <input
-              type="checkbox"
-              checked={live()}
-              onChange={(e) => follow(e.currentTarget.checked)}
-            />{" "}
-            Live · 5s
-          </label>
-        </Show>
-        <Button onClick={refresh}>Refresh</Button>
-      </div>
+      <Show when={!props.playback || focus() !== initial || initial.fn || initial.trace}>
+        <div class={styles.bar}>
+          <Show when={!props.playback}>
+            <strong>{source.name}</strong>
+            <Show when={source.scope.machine}>Machine {source.scope.machine}</Show>
+            <Show when={source.scope.fromNs && source.scope.toNs}>
+              <small>
+                {[source.scope.fromNs, source.scope.toNs]
+                  .map((ns) =>
+                    new Date(Number(BigInt(ns ?? 0) / 1000000n))
+                      .toISOString()
+                      .replace("T", " ")
+                      .replace(".000Z", "Z"),
+                  )
+                  .join(" → ")}
+              </small>
+            </Show>
+          </Show>
+          <Show when={focus().bucket}>
+            <span>Selected bucket</span>
+          </Show>
+          <Show when={focus().fn}>
+            <code>Function {focus().fn}</code>
+          </Show>
+          <Show when={focus().trace}>
+            <code>Trace {focus().trace}</code>
+          </Show>
+          <Show when={focus().span}>
+            <span>CPU near {focus().span?.service} · time overlap only</span>
+          </Show>
+          <Show when={focus() !== initial}>
+            <Button onClick={() => history.back()}>Back</Button>
+          </Show>
+          <Show when={initial.fn || initial.trace}>
+            <Button onClick={props.clearFocus}>Clear {initial.fn ? "function" : "trace"}</Button>
+          </Show>
+          <Show when={!props.playback}>
+            <span class={styles.space} />
+            <Show when={source.kind !== "capture"}>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={live()}
+                  onChange={(e) => follow(e.currentTarget.checked)}
+                />{" "}
+                Live · 5s
+              </label>
+            </Show>
+            <Button onClick={refresh}>Refresh</Button>
+          </Show>
+        </div>
+      </Show>
       <Show when={selection()}>
         <output class={styles.selection}>{selection()}</output>
       </Show>
@@ -290,7 +304,7 @@ export function Board(props: {
           {(panel) => (
             <Card
               panel={panel}
-              edit={() => edit(panel)}
+              edit={props.editing === false ? undefined : () => edit(panel)}
               answer={
                 source.active && panel.profile
                   ? { loading: false, error: "CPU will be available when recording finishes." }

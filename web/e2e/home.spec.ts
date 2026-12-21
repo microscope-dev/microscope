@@ -62,7 +62,7 @@ test("the organization follows the sidebar and Recent opens an unpinned investig
     await expect(page).toHaveURL(`${auth.origin}/app/dashboards/live?org=${org}`);
     expect((await recorded).status()).toBe(204);
     recorded = visitRecorded(page);
-    await page.getByRole("button", { name: "Save investigation…" }).click();
+    await page.getByRole("button", { name: "Save investigation" }).click();
     await page.getByRole("dialog").getByRole("button", { name: "Save investigation" }).click();
     expect((await recorded).status()).toBe(204);
     const url = page.url();

@@ -8,7 +8,8 @@ import { skipServices, unique } from "./support";
 test.skip(skipServices, "MICROSCOPE_E2E_SKIP_SERVICES=1 skips the tests that run services");
 
 async function saveDashboard(page: Page, name: string): Promise<string> {
-  await page.getByRole("button", { name: "Save as a copy…" }).click();
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Duplicate dashboard" }).click();
   const dialog = page.getByRole("dialog", { name: "Save as a dashboard" });
   await dialog.getByLabel("Name").fill(name);
   await dialog.getByRole("button", { name: "Save dashboard" }).click();
@@ -19,16 +20,17 @@ async function saveDashboard(page: Page, name: string): Promise<string> {
 
 async function openLive(page: Page, app: AuthApp, org: number) {
   await page.goto(`${app.origin}/app/dashboards/live?org=${org}`);
-  await expect(page.getByLabel("Service", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Service All" })).toBeVisible();
 }
 
 async function saveSession(page: Page) {
-  await page.getByRole("button", { name: "Save investigation…" }).click();
+  await page.getByRole("button", { name: "Save investigation" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Save investigation" }).click();
 }
 
 async function changePanelTitle(page: Page, title: string) {
   await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await page.getByRole("button", { name: "Edit layout" }).click();
   const editor = page.getByRole("dialog", { name: "Edit dashboard" });
   await editor
     .getByRole("group", { name: "Inclusive CPU" })
@@ -36,8 +38,22 @@ async function changePanelTitle(page: Page, title: string) {
     .click();
   await editor.getByLabel("Panel title").fill(title);
   await editor.getByRole("button", { name: "Apply" }).click();
-  await editor.getByRole("button", { name: "Save", exact: true }).click();
+  await editor.getByRole("button", { name: "Apply layout" }).click();
 }
+
+test("changing the time window keeps preset edits until Cancel", async ({ page, auth }) => {
+  await signedIn(page, auth);
+  await page.goto(`${auth.origin}/app/dashboards/live`);
+  await changePanelTitle(page, "Working draft");
+  await page.getByRole("button", { name: "Previous window" }).click();
+  await expect(page).toHaveURL(/range=\d+-\d+/u);
+  await expect(page.getByRole("region", { name: "Working draft" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Save as copy" })).toBeVisible();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Inclusive CPU" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Edit panel: Inclusive CPU" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Save investigation" })).toBeVisible();
+});
 
 test("investigation breadcrumbs clear filters while Back restores them", async ({ page, auth }) => {
   await signedIn(page, auth);
@@ -105,7 +121,8 @@ test("dashboard breadcrumbs show all organizations while deletion returns to Per
   const copy = await saveDashboard(page, unique("Copy "));
   expect(copy).not.toBe(id);
   await expect(page).toHaveURL(`${auth.origin}/app/dashboards/${copy}`);
-  await page.getByRole("button", { name: "Delete…" }).click();
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Delete dashboard…" }).click();
   await page
     .getByRole("dialog", { name: "Delete dashboard" })
     .getByRole("button", { name: "Delete dashboard" })
@@ -131,9 +148,9 @@ test("two tabs can compare conflicting dashboard edits before reloading", async 
   const changed = page.waitForResponse(
     (r) => r.url().includes("/api/dashboards/") && r.request().method() === "PATCH",
   );
-  await page.getByRole("button", { name: "Save dashboard" }).click();
+  await page.getByRole("button", { name: "Save changes" }).click();
   expect((await changed).ok()).toBe(true);
-  await second.getByRole("button", { name: "Save dashboard" }).click();
+  await second.getByRole("button", { name: "Save changes" }).click();
   const conflict = second.getByRole("dialog", { name: "Dashboard changed" });
   await conflict.getByRole("button", { name: "Compare" }).click();
   await expect(conflict.getByLabel("Your draft")).toHaveValue(/My draft/u);
@@ -162,12 +179,13 @@ test("a dashboard saves, reopens from Home, edits, and deletes", async ({ page, 
   await page.reload();
   await expect(trail.locator('[aria-current="page"]')).toHaveText(name);
   await changePanelTitle(page, "Cost by stack");
-  await page.getByRole("button", { name: "Save dashboard" }).click();
+  await page.getByRole("button", { name: "Save changes" }).click();
   await expect(page.getByText(`Saved ${name}`)).toBeVisible();
   await page.reload();
   await expect(page.getByRole("region", { name: "Cost by stack" })).toBeVisible();
 
-  await page.getByRole("button", { name: "Delete…" }).click();
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Delete dashboard…" }).click();
   await page
     .getByRole("dialog", { name: "Delete dashboard" })
     .getByRole("button", { name: "Delete dashboard" })
@@ -185,13 +203,16 @@ test("pinning an investigation shows its size and it can be reopened and unpinne
   const fleet = await recordingFleet(page, auth);
   try {
     await openLive(page, auth, fleet.org);
-    await page.getByLabel(/Live ·/u).check();
+    await page.getByRole("button", { name: "Live", exact: true }).click();
     await expect(page.getByRole("listbox").first()).toBeVisible({ timeout: 30000 });
     await saveSession(page);
     await expect(page).toHaveURL(/\/app\/dashboards\/sessions\/\d+$/u);
     const id = /sessions\/(\d+)/u.exec(page.url())?.[1] ?? "";
 
-    await page.locator("[data-saved=session]").getByRole("button", { name: "Pin…" }).click();
+    await page
+      .locator("[data-saved=session]")
+      .getByRole("button", { name: "Pin investigation" })
+      .click();
     const dialog = page.getByRole("dialog", { name: "Pin this investigation" });
     await expect(dialog.locator("[data-estimate]")).toHaveText(
       /^Pinning holds about [\d.]+ [KMG]?B from 1 machine past retention\./u,

@@ -18,6 +18,18 @@ function Icon(props: { children: JSX.Element }) {
   );
 }
 
+export const BookmarkIcon = () => (
+  <Icon>
+    <path d="M4 2h8v12l-4-3-4 3Z" />
+  </Icon>
+);
+
+export const PencilIcon = () => (
+  <Icon>
+    <path d="M2 11l9-9 3 3-9 9H2ZM9 4l3 3" />
+  </Icon>
+);
+
 export const MenuIcon = () => (
   <Icon>
     <path d="M2.5 4h11M2.5 8h11M2.5 12h11" />
