@@ -41,6 +41,27 @@ async function changePanelTitle(page: Page, title: string) {
   await editor.getByRole("button", { name: "Apply layout" }).click();
 }
 
+test("Save as shows a fixed audience only when scoped to one project", async ({ page, auth }) => {
+  await signedIn(page, auth);
+  const name = unique("Payments ");
+  const project = await page.request.post(`${auth.origin}/api/projects`, { data: { name } });
+  expect(project.ok()).toBe(true);
+  const dialog = page.getByRole("dialog", { name: "Save as a dashboard" });
+  const audience = dialog.getByRole("combobox", { name: "Visible to" });
+  const label = `People with access to ${name}`;
+  await page.goto(`${auth.origin}/app/dashboards/service-health`);
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await page.getByRole("button", { name: "Save as copy" }).click();
+  await expect(dialog.getByLabel("Dashboard name")).toBeFocused();
+  await audience.selectOption({ label });
+  await dialog.getByRole("button", { name: "Save dashboard" }).click();
+  await expect(page).toHaveURL(/\/app\/dashboards\/\d+$/u);
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Duplicate dashboard" }).click();
+  await expect(dialog.getByText(label)).toBeVisible();
+  await expect(audience).toHaveCount(0);
+});
+
 test("panel gestures preview, cancel and persist only on save", async ({ page, auth }) => {
   await signedIn(page, auth);
   await page.setViewportSize({ width: 1280, height: 900 });

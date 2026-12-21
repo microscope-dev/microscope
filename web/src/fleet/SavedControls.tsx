@@ -1,8 +1,8 @@
 import { useNavigate } from "@solidjs/router";
-import { createEffect, createSignal, For, Show, untrack } from "solid-js";
+import { createEffect, createSignal, Match, Show, Switch, untrack } from "solid-js";
 
 import { errorMessage, isStatus } from "../auth/errors";
-import { FormError, useAction } from "../auth/forms";
+import { Field, FormError, useAction } from "../auth/forms";
 import { download, type Source } from "../dashboards/Board";
 import { Editor, newPanel, Session as PanelEditor } from "../dashboards/editor";
 import type { Dashboard, Panel } from "../dashboards/model";
@@ -15,9 +15,10 @@ import { useBreadcrumbs, usePageCommands } from "../shell/chrome";
 import { Button } from "../ui/Button";
 import type { Command } from "../ui/commands";
 import { Dialog } from "../ui/Dialog";
-import { aria, uniqueId } from "../ui/focus";
+import { aria } from "../ui/focus";
 import { BookmarkIcon, PencilIcon } from "../ui/icons";
 import { Menu, type MenuEntry } from "../ui/Menu";
+import { Select } from "../ui/Select";
 import { toast } from "../ui/Toast";
 import {
   createDashboard,
@@ -69,23 +70,6 @@ async function placesFor({ org, project }: Source["scope"]): Promise<Place[]> {
   ];
 }
 
-function NameField(props: { label: string; value: string; onInput: (value: string) => void }) {
-  const id = uniqueId("name");
-  return (
-    <span class={styles.field}>
-      <label for={id}>{props.label}</label>
-      <input
-        id={id}
-        data-autofocus
-        value={props.value}
-        maxlength={100}
-        autocomplete="off"
-        onInput={(event) => props.onInput(event.currentTarget.value)}
-      />
-    </span>
-  );
-}
-
 /** Saves the workspace as a new dashboard and opens it. */
 function NewDashboard(props: {
   open: boolean;
@@ -97,24 +81,25 @@ function NewDashboard(props: {
   const navigate = useNavigate();
   const [name, setName] = createSignal("");
   const [place, setPlace] = createSignal(0);
-  const placeId = uniqueId("place");
   // Loaded each time the dialog opens, for the org the workspace shows then.
   const loaded = createLoad(() => (props.open ? props.source.scope : null), placesFor);
   const places = () => {
     const state = loaded();
-    return state.kind === "ready" ? state.value : null;
+    return state.kind === "ready" ? state.value : [];
   };
+  const canSave = () => !save.busy() && places().length > 0;
   createEffect(
     () => props.open,
     (open) => {
       if (open) {
         setName(untrack(() => props.dashboard.title));
         setPlace(0);
+        save.setError(null);
       }
     },
   );
   const save = useAction(async () => {
-    const chosen = places()?.[place()];
+    const chosen = places()[place()];
     if (!chosen) {
       throw new Error("Pick who can see the dashboard.");
     }
@@ -136,52 +121,55 @@ function NewDashboard(props: {
         class={styles.dialogForm}
         onSubmit={(event) => {
           event.preventDefault();
-          if (!save.busy() && (places()?.length ?? 0) > 0) {
+          if (canSave()) {
             void save.start();
           }
         }}
       >
-        <p class={styles.note}>The copy keeps this scope and these panels.</p>
-        <NameField label="Name" value={name()} onInput={setName} />
-        <Show when={places()} fallback={<FormError error={failed(loaded())} />}>
-          {(found) => (
-            <Show
-              when={found().length > 0}
-              fallback={
-                <p class={styles.note}>
-                  Saving a dashboard here needs write access to one of this fleet's projects, or
-                  owning the organization.
-                </p>
-              }
-            >
-              <span class={styles.field}>
-                <label for={placeId}>Who can see it</label>
-                <select
-                  id={placeId}
-                  onChange={(event) => setPlace(Number(event.currentTarget.value))}
-                >
-                  <For each={found()}>
-                    {(each, at) => (
-                      <option value={at()} selected={at() === place()}>
-                        {each.label}
-                      </option>
-                    )}
-                  </For>
-                </select>
-              </span>
-            </Show>
-          )}
-        </Show>
+        <p class={styles.note}>The new dashboard keeps your panels, filters and time range.</p>
+        <Field
+          label="Dashboard name"
+          name="dashboard-title"
+          autofocus
+          value={name()}
+          onInput={setName}
+          maxLength={100}
+        />
+        <Switch>
+          <Match when={loaded().kind === "loading"}>
+            <p class={styles.note} role="status">
+              Loading visibility…
+            </p>
+          </Match>
+          <Match when={failed(loaded())}>
+            <FormError error={failed(loaded())} />
+          </Match>
+          <Match when={places().length === 0}>
+            <p class={styles.note}>
+              You need project write access or organization ownership to save a dashboard here.
+            </p>
+          </Match>
+          <Match when={places().length === 1}>
+            <div class={styles.visibility}>
+              <strong>Visible to</strong>
+              {places()[0]?.label}
+            </div>
+          </Match>
+          <Match when={places().length > 1}>
+            <Select
+              label="Visible to"
+              value={String(place())}
+              options={places().map((each, index) => ({ value: String(index), label: each.label }))}
+              onChange={(value) => setPlace(Number(value))}
+            />
+          </Match>
+        </Switch>
         <FormError error={save.error()} />
         <div class={styles.actions}>
           <Button type="button" onClick={props.onClose}>
             Cancel
           </Button>
-          <Button
-            type="submit"
-            variant="primary"
-            aria-disabled={aria(save.busy() || (places()?.length ?? 0) === 0)}
-          >
+          <Button type="submit" variant="primary" aria-disabled={aria(!canSave())}>
             Save dashboard
           </Button>
         </div>
@@ -249,7 +237,15 @@ function PinDialog(props: {
           }
         }}
       >
-        <NameField label="Name" value={name()} onInput={setName} />
+        <Field
+          label="Name"
+          name="investigation-title"
+          autofocus
+          required={false}
+          value={name()}
+          onInput={setName}
+          maxLength={100}
+        />
         <p class={styles.note}>
           {props.session().captureId ? "Pinning keeps the capture file." : retention}
         </p>

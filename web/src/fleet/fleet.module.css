@@ -1,26 +1,12 @@
-.field {
-  display: inline-flex;
-  align-items: center;
+.visibility {
+  display: flex;
+  flex-direction: column;
   gap: var(--space-1);
-  min-width: 0;
-  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
-.field select {
-  min-width: 0;
+.dialogForm select {
   text-overflow: ellipsis;
-}
-
-.field select,
-.field input {
-  min-height: var(--control-h);
-  max-width: 100%;
-  padding: 0 var(--space-2);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--bg-surface);
-  color: var(--ink-primary);
-  font: inherit;
 }
 
 .actions {
@@ -80,8 +66,8 @@
 .dialogForm {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
-  min-width: min(28rem, 80vw);
+  gap: var(--space-4);
+  min-width: 0;
 }
 
 .dialogForm .actions {
