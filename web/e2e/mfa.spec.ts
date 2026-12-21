@@ -80,7 +80,8 @@ test.describe("two-factor authentication", () => {
     await expect(
       page.getByRole("img", { name: "QR code for your authenticator app" }),
     ).toBeVisible();
-    const secret = (await page.locator("code").textContent()) ?? "";
+    const section = page.getByRole("region", { name: "Two-factor authentication" });
+    const secret = (await section.getByRole("code").textContent()) ?? "";
     expect(secret).toMatch(/^[A-Z2-7]{32}$/u);
 
     // A wrong authenticator code is refused inline.
