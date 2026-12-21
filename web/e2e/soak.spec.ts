@@ -130,7 +130,7 @@ test.describe("soak", () => {
             .waitForEvent("response", (r) => r.url().endsWith("/api/query/flame"));
           await refresh.click();
           expect((await answer).ok()).toBe(true);
-          await expect(page.getByText("Reading…")).toHaveCount(0);
+          await expect(page.locator('[data-panel][aria-busy="true"]')).toHaveCount(0);
         }
       };
       await expect(page.getByText("No data in this selection.")).toHaveCount(2);

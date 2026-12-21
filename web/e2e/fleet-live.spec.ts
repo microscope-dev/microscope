@@ -34,6 +34,40 @@ test("a live dashboard recovers from a failed read, drills into CPU, and filters
     await live.click();
     await expect(functions.getByRole("alert")).toHaveCount(0);
 
+    const geometry = () =>
+      box.evaluate((chart) => {
+        const content = chart.closest("[data-panel]")?.firstElementChild;
+        if (!content) throw new Error("Missing panel content");
+        return {
+          top: chart.getBoundingClientRect().top,
+          overflow: content.scrollHeight - content.clientHeight,
+        };
+      });
+    const before = await geometry();
+    const previous = await box.elementHandle();
+    let release: () => void = () => {};
+    const held = new Promise<void>((done) => {
+      release = done;
+    });
+    await page.route(
+      "**/api/query/flame",
+      async (route) => {
+        await held;
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    try {
+      await page.getByRole("button", { name: "Refresh", exact: true }).click();
+      await expect(functions).toHaveAttribute("aria-busy", "true");
+      expect(await geometry()).toEqual(before);
+    } finally {
+      release();
+    }
+    await expect(functions).toHaveAttribute("aria-busy", "false");
+    await previous.waitForElementState("hidden");
+    expect(await geometry()).toEqual(before);
+
     await box.press("Home");
     await expect(box.getByRole("option")).toContainText("hot_function");
     await box.press("Enter");

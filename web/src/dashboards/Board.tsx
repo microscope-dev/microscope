@@ -65,6 +65,7 @@ function Card(props: {
         "--panel-rows": rows(height()),
       }}
       aria-label={props.panel.title}
+      aria-busy={props.answer?.loading ? "true" : "false"}
     >
       <div class={styles.content}>
         <header>
@@ -104,7 +105,7 @@ function Card(props: {
             )}
           </Show>
         </header>
-        <Show when={props.answer?.loading}>
+        <Show when={props.answer?.loading && !data()}>
           <small role="status">Reading…</small>
         </Show>
         <Show when={props.answer?.error}>
