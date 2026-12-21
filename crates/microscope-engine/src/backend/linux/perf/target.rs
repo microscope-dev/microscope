@@ -150,6 +150,11 @@ pub(super) fn sideband_attr(
         sample_type: decode::SAMPLE_ID_TYPE,
         flags: start
             | inherit_flags(follow_descendants)
+            | if options.kernel {
+                0
+            } else {
+                flag::EXCLUDE_KERNEL
+            }
             | flag::EXCLUDE_HV
             | flag::SAMPLE_ID_ALL
             | flag::USE_CLOCKID

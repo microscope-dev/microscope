@@ -622,3 +622,47 @@ fn read_maps_bytes_falls_back_to_task_maps_when_leader_is_empty() {
     let _ = std::fs::remove_dir_all(&root);
     assert_eq!(bytes, fallback);
 }
+
+#[test]
+fn user_only_sampling_excludes_the_kernel_on_every_event_including_sideband() {
+    for source in [
+        Source::Clock {
+            period: Duration::from_millis(1),
+        },
+        Source::Event {
+            kind: sys::TYPE_HARDWARE,
+            config: sys::COUNT_HW_CPU_CYCLES,
+            period: 1000,
+            freq: true,
+        },
+        Source::Breakpoint {
+            address: 0x1000,
+            period: 1,
+        },
+        Source::Mappings,
+    ] {
+        for kernel in [false, true] {
+            let options = EventOptions {
+                source,
+                extra_sources: Vec::new(),
+                stack_bytes: 512,
+                kernel,
+                ring_pages: 4,
+                switches: true,
+            };
+            let primary = attr(&options, 0, true);
+            assert_eq!(
+                primary.flags & sys::flag::EXCLUDE_KERNEL != 0,
+                !kernel,
+                "primary attr for {source:?} with kernel={kernel}"
+            );
+            if let Some(sideband) = sideband_attr(&options, 0, true) {
+                assert_eq!(
+                    sideband.flags & sys::flag::EXCLUDE_KERNEL != 0,
+                    !kernel,
+                    "sideband attr for {source:?} with kernel={kernel}"
+                );
+            }
+        }
+    }
+}
