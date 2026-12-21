@@ -394,6 +394,7 @@ struct Shared {
 
     blocked: Vec<InFlight>,
     blocked_at: u64,
+    cut_retained: Vec<crate::model::Pid>,
 }
 
 #[derive(Clone)]
@@ -800,6 +801,7 @@ impl SyscallTrace {
             quiet_until: 0,
             blocked: Vec::new(),
             blocked_at: 0,
+            cut_retained: Vec::new(),
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let budget = Arc::new(Budgeted::default());
@@ -1145,6 +1147,135 @@ enum Taken {
     Rest,
 }
 
+struct CutSnapshot {
+    settings: Vec<(String, String)>,
+    trigger: Option<String>,
+    dropped: u64,
+    events: Vec<TraceEvent>,
+    counted: Folded,
+    blocked: Vec<InFlight>,
+    blocked_at: Option<u64>,
+}
+
+struct CutRetained<'a> {
+    shared: &'a Mutex<Shared>,
+    stacks: Option<&'a SharedStacks>,
+    reap: bool,
+}
+
+impl Drop for CutRetained<'_> {
+    fn drop(&mut self) {
+        let mut shared = lock(self.shared);
+        shared.cut_retained.clear();
+        if self.reap {
+            reap_exited_stacks(&shared, self.stacks);
+        }
+        drop(shared);
+    }
+}
+
+fn snapshot_shared(
+    shared: &Mutex<Shared>,
+    pin_stacks: bool,
+    start: u64,
+    stop: u64,
+    taken: Taken,
+) -> CutSnapshot {
+    let mut shared = lock(shared);
+    let settings = shared.settings.clone();
+    let trigger = (taken != Taken::Live)
+        .then(|| shared.saving.take())
+        .flatten();
+    let dropped = if taken != Taken::Live && shared.dropped > 0 {
+        std::mem::take(&mut shared.dropped)
+    } else {
+        0
+    };
+
+    if let Some(length) = shared.window {
+        let passed = start.min(stop.saturating_sub(length));
+        while shared
+            .events
+            .front()
+            .is_some_and(|event| event.time() < passed)
+        {
+            shared.events.pop_front();
+        }
+
+        while shared
+            .counted
+            .front()
+            .is_some_and(|(time, _)| *time <= passed)
+        {
+            shared.counted.pop_front();
+        }
+    }
+
+    let all = taken != Taken::Span;
+    let mut events = Vec::new();
+    let mut counted = Folded::default();
+    if shared.window.is_some() || taken == Taken::Live {
+        events.extend(
+            shared
+                .events
+                .iter()
+                .filter(|event| all || event.time() < stop)
+                .cloned(),
+        );
+
+        for (_, stats) in shared
+            .counted
+            .iter()
+            .filter(|(time, _)| all || *time <= stop)
+        {
+            counted.merge(stats);
+        }
+    } else {
+        while let Some(event) = shared
+            .events
+            .pop_front_if(|event| all || event.time() < stop)
+        {
+            events.push(event);
+        }
+
+        while let Some((_, stats)) = shared
+            .counted
+            .pop_front_if(|(time, _)| all || *time <= stop)
+        {
+            counted.merge(&stats);
+        }
+    }
+
+    let (blocked_at, blocked) = if taken == Taken::Live {
+        (Some(shared.blocked_at), shared.blocked.clone())
+    } else {
+        (None, Vec::new())
+    };
+
+    if pin_stacks {
+        shared.cut_retained.clear();
+        shared.cut_retained.extend(
+            events
+                .iter()
+                .filter_map(event_process)
+                .chain(blocked.iter().map(|call| call.process)),
+        );
+        shared.cut_retained.sort_unstable();
+        shared.cut_retained.dedup();
+    }
+    drop(shared);
+
+    CutSnapshot {
+        settings,
+        trigger,
+        dropped,
+        events,
+        counted,
+        blocked,
+        blocked_at,
+    }
+}
+
 fn cut(
     shared: &Mutex<Shared>,
     stacks: Option<&SharedStacks>,
@@ -1154,100 +1285,45 @@ fn cut(
 ) -> Capture {
     let (start, stop) = samples.span();
     let (start, stop) = (start.cast_unsigned(), stop.cast_unsigned());
+    let snapshot = snapshot_shared(shared, stacks.is_some(), start, stop, taken);
+    let retained = stacks.map(|_| CutRetained {
+        shared,
+        stacks,
+        reap: taken != Taken::Rest,
+    });
+
     let mut capture = SyscallCapture::new(stacks.cloned());
-    {
-        let mut shared = lock(shared);
-        for (key, value) in &shared.settings {
-            capture.setting(key, value);
-        }
-
-        if taken != Taken::Live
-            && let Some(reason) = shared.saving.take()
-        {
-            capture.setting("trigger", &reason);
-        }
-
-        if taken != Taken::Live && shared.dropped > 0 {
-            capture.event(&TraceEvent::Lost {
-                time: start,
-                count: std::mem::take(&mut shared.dropped),
-                why: Loss::Dropped,
-            });
-        }
-
-        if let Some(length) = shared.window {
-            let passed = start.min(stop.saturating_sub(length));
-            while shared
-                .events
-                .front()
-                .is_some_and(|event| event.time() < passed)
-            {
-                shared.events.pop_front();
-            }
-
-            while shared
-                .counted
-                .front()
-                .is_some_and(|(time, _)| *time <= passed)
-            {
-                shared.counted.pop_front();
-            }
-        }
-
-        let all = taken != Taken::Span;
-        let mut counted = Folded::default();
-        if shared.window.is_some() || taken == Taken::Live {
-            for event in shared
-                .events
-                .iter()
-                .filter(|event| all || event.time() < stop)
-            {
-                capture.event(event);
-            }
-
-            for (_, stats) in shared
-                .counted
-                .iter()
-                .filter(|(time, _)| all || *time <= stop)
-            {
-                counted.merge(stats);
-            }
+    for (key, value) in &snapshot.settings {
+        capture.setting(key, value);
+    }
+    if let Some(reason) = snapshot.trigger {
+        capture.setting("trigger", &reason);
+    }
+    if snapshot.dropped > 0 {
+        capture.event(&TraceEvent::Lost {
+            time: start,
+            count: snapshot.dropped,
+            why: Loss::Dropped,
+        });
+    }
+    for event in &snapshot.events {
+        capture.event(event);
+    }
+    if !snapshot.counted.by_call.is_empty() {
+        if per_process {
+            let collapsed = snapshot.counted.collapse_to_process();
+            capture.counted(&collapsed);
         } else {
-            while let Some(event) = shared
-                .events
-                .pop_front_if(|event| all || event.time() < stop)
-            {
-                capture.event(&event);
-            }
-
-            while let Some((_, stats)) = shared
-                .counted
-                .pop_front_if(|(time, _)| all || *time <= stop)
-            {
-                counted.merge(&stats);
-            }
-        }
-
-        if !counted.by_call.is_empty() {
-            if per_process {
-                let collapsed = counted.collapse_to_process();
-                capture.counted(&collapsed);
-            } else {
-                capture.counted(&counted);
-            }
-        }
-
-        if taken == Taken::Live {
-            capture.setting(BLOCKED_AT, &shared.blocked_at.to_string());
-            for call in &shared.blocked {
-                capture.event(&TraceEvent::Call(call.unfinished()));
-            }
-        }
-
-        if taken != Taken::Rest {
-            reap_exited_stacks(&shared, stacks);
+            capture.counted(&snapshot.counted);
         }
     }
+    if let Some(at) = snapshot.blocked_at {
+        capture.setting(BLOCKED_AT, &at.to_string());
+        for call in &snapshot.blocked {
+            capture.event(&TraceEvent::Call(call.unfinished()));
+        }
+    }
+    drop(retained);
 
     let mut builder = CaptureBuilder::new();
     builder.absorb(samples);
@@ -1276,11 +1352,13 @@ fn reap_exited_stacks(shared: &Shared, stacks: Option<&SharedStacks>) {
     if !stacks.has_exited() {
         return;
     }
-    let mut retained: std::collections::BTreeSet<crate::model::Pid> =
-        shared.events.iter().filter_map(event_process).collect();
-    for call in &shared.blocked {
-        retained.insert(call.process);
-    }
+    let retained: std::collections::BTreeSet<crate::model::Pid> = shared
+        .events
+        .iter()
+        .filter_map(event_process)
+        .chain(shared.blocked.iter().map(|call| call.process))
+        .chain(shared.cut_retained.iter().copied())
+        .collect();
     stacks.reap_exited(&retained);
 }
 

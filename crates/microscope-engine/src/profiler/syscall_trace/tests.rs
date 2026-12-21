@@ -63,6 +63,7 @@ fn a_trace_that_kept_no_calls_leaves_the_samples_span() {
         quiet_until: 0,
         blocked: Vec::new(),
         blocked_at: 0,
+        cut_retained: Vec::new(),
     });
     let mut samples = CaptureBuilder::new();
     samples.setting("start", "5000000000");
@@ -91,6 +92,7 @@ fn a_session_that_stops_cutting_drops_its_oldest_calls_as_lost() {
         quiet_until: 0,
         blocked: Vec::new(),
         blocked_at: 0,
+        cut_retained: Vec::new(),
     }));
     let mut sink = Held {
         shared: Arc::clone(&shared),
@@ -171,6 +173,7 @@ fn prod_counts_collapse_threads_to_per_process_rows() {
         quiet_until: 0,
         blocked: Vec::new(),
         blocked_at: 0,
+        cut_retained: Vec::new(),
     });
     let samples = CaptureBuilder::new().finish();
 
@@ -239,6 +242,7 @@ fn launcher_exec_does_not_trigger_save_on_slow() {
         quiet_until: 0,
         blocked: Vec::new(),
         blocked_at: 0,
+        cut_retained: Vec::new(),
     }));
     let mut sink = Held {
         shared: Arc::clone(&shared),
@@ -323,6 +327,7 @@ fn dropping_a_trace_joins_its_reader_thread_before_returning() {
             quiet_until: 0,
             blocked: Vec::new(),
             blocked_at: 0,
+            cut_retained: Vec::new(),
         })),
         stacks: None,
         level: SyscallLevel::Calls,
@@ -333,4 +338,90 @@ fn dropping_a_trace_joins_its_reader_thread_before_returning() {
     drop(trace);
     assert!(exited.load(Ordering::SeqCst));
     helper.join().expect("helper finishes");
+}
+
+#[test]
+fn cut_releases_shared_lock_while_symbolizing_stacks() {
+    let pid = crate::model::Pid::new(42);
+    let signal = |time, with_stack: bool| TraceEvent::Signal {
+        thread: crate::model::Tid::new(42),
+        process: pid,
+        time,
+        signal: 10,
+        code: None,
+        sender: None,
+        info: None,
+        stack: with_stack.then(|| crate::syscalls::CallStack {
+            addresses: Arc::from([0x1000_u64]),
+            truncated: None,
+            interpreted: Arc::from([]),
+        }),
+    };
+
+    let shared = Arc::new(Mutex::new(Shared {
+        events: VecDeque::from([signal(1000, true)]),
+        counted: VecDeque::new(),
+        settings: Vec::new(),
+        window: Some(10_000),
+        held_for: None,
+        dropped: 0,
+        flushing: false,
+        flush_every: FLUSH_EVERY,
+        last_flush: 0,
+        trigger: None,
+        saving: None,
+        quiet_until: 0,
+        blocked: Vec::new(),
+        blocked_at: 0,
+        cut_retained: Vec::new(),
+    }));
+    let stacks: SharedStacks = Arc::new(Mutex::new(stacks::Stacks::default()));
+
+    let mut samples = CaptureBuilder::new();
+    samples.setting("start", "0");
+    samples.setting("end", "5000");
+    let samples = samples.finish();
+
+    // Hold `stacks` so `cut()` blocks inside `SyscallCapture::event` while symbolizing.
+    let stacks_guard = stacks.lock().unwrap_or_else(PoisonError::into_inner);
+    let shared_for_cut = Arc::clone(&shared);
+    let stacks_for_cut = Arc::clone(&stacks);
+    let cut_thread = std::thread::spawn(move || {
+        cut(
+            &shared_for_cut,
+            Some(&stacks_for_cut),
+            &samples,
+            Taken::Span,
+            false,
+        )
+    });
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let mut reader_unblocked = false;
+    while std::time::Instant::now() < deadline {
+        if let Ok(mut guard) = shared.try_lock()
+            && guard.cut_retained == [pid]
+        {
+            guard.events.push_back(signal(2000, false));
+            reader_unblocked = true;
+            break;
+        }
+        std::thread::yield_now();
+    }
+    drop(stacks_guard);
+    let capture = cut_thread.join().expect("cut finishes");
+
+    assert!(
+        reader_unblocked,
+        "cut() must release shared.lock() before acquiring stacks.lock()"
+    );
+    assert!(lock(&shared).cut_retained.is_empty());
+    assert_eq!(lock(&shared).events.len(), 2);
+    let times: Vec<i64> = capture
+        .syscall_notes
+        .iter()
+        .filter(|note| note.kind == crate::capture::records::NoteKind::Signal as u8)
+        .map(|note| note.time)
+        .collect();
+    assert_eq!(times, [1000]);
 }
