@@ -64,36 +64,52 @@ test("custom controls save typed settings and role mappings without embedding co
   });
 });
 
-test("JSON and form share a draft; invalid edits, undo and keyboard reorder preserve other panels", async () => {
+test("JSON validates width and panel edits and undo preserve layout", async () => {
   const change = vi.fn();
   render(() => <Editor dashboard={board} source={cloud} change={change} />);
   await button("Edit").click();
   await button("Edit JSON").click();
   const sql = "SELECT ts FROM logs";
-  await page
-    .getByLabelText("Dashboard JSON")
-    .fill(JSON.stringify(board).replace("SELECT * FROM logs", sql));
+  const panel = { ...board.panels[0], sql, width: 8, view: { mark: "logs", panelHeight: 360 } };
+  const json = page.getByLabelText("Dashboard JSON");
+  await json.fill(JSON.stringify({ ...board, panels: [{ ...panel, width: 13 }, board.panels[1]] }));
+  await button("Apply").click();
+  await expect
+    .poll(() => document.body.textContent)
+    .toContain("/panels/0/width: expected an integer from 1 to 12");
+  await json.fill(JSON.stringify({ ...board, panels: [panel, board.panels[1]] }));
   await button("Apply").click();
   await button("Edit panel").first().click();
   await expect.element(page.getByLabelText("SQL", { exact: true })).toHaveTextContent(sql);
   await expect.element(page.getByRole("radio", { name: "Logs" })).toBeChecked();
   await chart("Table").click();
-  await page.getByLabelText("Width").fill("13");
-  await button("Apply").click();
-  await expect
-    .poll(() => document.body.textContent)
-    .toContain("/panels/0/width: expected an integer from 1 to 12");
-  await page.getByLabelText("Width").fill("8");
   await button("Apply").click();
   await button("Remove").first().click();
   await button("Undo").click();
-  button("Down").first().element().focus();
-  await userEvent.keyboard("{Enter}");
   expect(change).not.toHaveBeenCalled();
   await button("Save").click();
   expect(change).toHaveBeenCalledWith({
     ...board,
-    panels: [board.panels[1], { ...board.panels[0], sql, width: 8, view: "table" }],
+    panels: [{ ...panel, view: { mark: "table", panelHeight: 360 } }, board.panels[1]],
+  });
+});
+
+test("switching to a CPU query keeps the panel dimensions", async () => {
+  const change = vi.fn();
+  const panel = { id: "a", title: "Events", width: 7 };
+  const dashboard: Dashboard = {
+    ...board,
+    panels: [{ ...panel, sql: "SELECT * FROM logs", view: { mark: "logs", panelHeight: 320 } }],
+  };
+  render(() => <Editor dashboard={dashboard} source={cloud} change={change} layout />);
+  await button("Manage panels").click();
+  await button("Edit panel").click();
+  await page.getByRole("combobox", { name: "Query" }).selectOptions("cpu");
+  await button("Apply").click();
+  await button("Apply layout").click();
+  expect(change).toHaveBeenCalledWith({
+    ...board,
+    panels: [{ ...panel, profile: "cpu", view: { mark: "flame", panelHeight: 320 } }],
   });
 });
 

@@ -8,21 +8,13 @@ export function freshId(board: Dashboard) {
   return `panel-${n}`;
 }
 
-export function arrange(
-  board: Dashboard,
-  panel: Panel,
-  action: "up" | "down" | "duplicate" | "remove",
-): Dashboard {
+export function arrange(board: Dashboard, panel: Panel, action: "duplicate" | "remove"): Dashboard {
   const panels = board.panels.slice();
   const index = panels.indexOf(panel);
   if (index < 0) return board;
   if (action === "duplicate")
     panels.splice(index + 1, 0, { ...panel, id: freshId(board), title: `${panel.title} (copy)` });
-  else {
-    panels.splice(index, 1);
-    if (action !== "remove")
-      panels.splice(Math.max(0, index + (action === "up" ? -1 : 1)), 0, panel);
-  }
+  else panels.splice(index, 1);
   return { ...board, panels };
 }
 

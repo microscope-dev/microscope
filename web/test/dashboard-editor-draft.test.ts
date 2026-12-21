@@ -7,13 +7,13 @@ import { arrange, command } from "../src/dashboards/editor/draft";
 import type { Dashboard } from "../src/dashboards/model";
 import { parseDashboard } from "../src/dashboards/validate";
 
-test("move and duplicate preserve other panels through a validator round trip", async () => {
+test("duplicate and remove preserve other panels through a validator round trip", async () => {
   const wasm = await readFile(new URL("../generated/microscope.wasm", import.meta.url));
   vi.stubGlobal("fetch", () => Promise.resolve(new Response(wasm)));
   try {
     await fc.assert(
       fc.asyncProperty(
-        fc.array(fc.integer({ min: 1, max: 12 }), { minLength: 2, maxLength: 24 }),
+        fc.array(fc.integer({ min: 1, max: 12 }), { minLength: 1, maxLength: 24 }),
         fc.nat(),
         fc.string(),
         async (widths, seed, setting) => {
@@ -28,21 +28,21 @@ test("move and duplicate preserve other panels through a validator round trip", 
               view: { mark: "future", setting },
             })),
           };
-          const i = seed % (widths.length - 1);
+          const i = seed % widths.length;
           const item = board.panels[i];
           if (!item) throw new Error("Missing generated panel");
           const before = JSON.stringify(board);
-          const moved = arrange(board, item, "down");
-          expect(moved.panels[i + 1]).toBe(item);
-          const copy = arrange(moved, item, "duplicate");
+          const copy = arrange(board, item, "duplicate");
           const parsed = await parseDashboard(JSON.stringify(copy));
           expect(parsed).toStrictEqual(copy);
-          expect(parsed.panels[i + 2]).toEqual({
+          const duplicate = parsed.panels[i + 1];
+          if (!duplicate) throw new Error("Missing duplicate");
+          expect(duplicate).toEqual({
             ...item,
             id: `panel-${widths.length + 1}`,
             title: `${item.title} (copy)`,
           });
-          expect(arrange(moved, item, "up")).toEqual(board);
+          expect(arrange(parsed, duplicate, "remove")).toEqual(board);
           expect(JSON.stringify(board)).toBe(before);
         },
       ),

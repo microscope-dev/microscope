@@ -6,7 +6,8 @@ import { Button } from "../ui/Button";
 import { Sandbox } from "../visualize/sandbox";
 import { Session } from "./editor";
 import { type Focus, narrow, pick, profileScope, sqlFocus } from "./focus";
-import { type Dashboard, type Frame, markOf, type Panel, type Result } from "./model";
+import { createLayout, rows, type Size } from "./layout";
+import { type Dashboard, type Frame, markOf, type Panel, panelHeight, type Result } from "./model";
 import { createProfiles, ProfileDetails } from "./profiles";
 import { type Answer, queryOf, refreshes } from "./refresh";
 import { type Scope, sqlReader } from "./sql";
@@ -36,6 +37,7 @@ export interface Source {
 
 function Card(props: {
   panel: Panel;
+  layout: ReturnType<typeof createLayout>;
   edit: (() => void) | undefined;
   answer: Answer | undefined;
   focus: Focus;
@@ -44,6 +46,8 @@ function Card(props: {
   choose: (data: Result, index: number) => void;
 }) {
   const [raw, toggle] = createSignal(false);
+  const [preview, setPreview] = createSignal<Size>();
+  const height = () => preview()?.height ?? panelHeight(props.panel.view);
   const data = createMemo(() => {
     const result = props.answer?.data;
     return result?.kind === "rows" ? narrow(result, props.focus) : result;
@@ -55,61 +59,91 @@ function Card(props: {
   return (
     <section
       class={styles.card}
-      style={{ "grid-column": `span ${props.panel.width}` }}
+      data-panel={props.panel.id}
+      style={{
+        "grid-column": `span ${preview()?.width ?? props.panel.width}`,
+        "--panel-rows": rows(height()),
+      }}
       aria-label={props.panel.title}
     >
-      <header>
-        <h2>{props.panel.title}</h2>
-        <Show when={data()}>
-          <small>
-            {count()} {props.panel.profile ? "frames" : "rows"}
-            {data()?.truncated ? " · truncated" : ""}
-          </small>
-          <Button variant="ghost" onClick={() => toggle((v) => !v)}>
-            {raw() ? "Chart" : "Data"}
-          </Button>
-        </Show>
-        <Show when={props.edit} keyed>
-          {(edit) => (
-            <Button
-              variant="ghost"
-              aria-label={`Edit panel: ${props.panel.title}`}
-              title="Edit panel"
-              onClick={edit}
-            >
-              •••
+      <div class={styles.content}>
+        <header>
+          <h2>
+            <Show when={props.edit} fallback={props.panel.title}>
+              <button
+                type="button"
+                data-handle="move"
+                aria-label={`Move panel: ${props.panel.title}`}
+                title="Drag or use arrow keys to move"
+                onPointerDown={(e) => props.layout.start(e, props.panel, "move", setPreview)}
+                onKeyDown={(e) => props.layout.key(e, props.panel, "move")}
+              >
+                {props.panel.title}
+              </button>
+            </Show>
+          </h2>
+          <Show when={data()}>
+            <small>
+              {count()} {props.panel.profile ? "frames" : "rows"}
+              {data()?.truncated ? " · truncated" : ""}
+            </small>
+            <Button variant="ghost" onClick={() => toggle((v) => !v)}>
+              {raw() ? "Chart" : "Data"}
             </Button>
+          </Show>
+          <Show when={props.edit} keyed>
+            {(edit) => (
+              <Button
+                variant="ghost"
+                aria-label={`Edit panel: ${props.panel.title}`}
+                title="Edit panel"
+                onClick={edit}
+              >
+                •••
+              </Button>
+            )}
+          </Show>
+        </header>
+        <Show when={props.answer?.loading}>
+          <small role="status">Reading…</small>
+        </Show>
+        <Show when={props.answer?.error}>
+          <p role="alert">
+            {data() ? "Stale · " : ""}
+            {props.answer?.error}
+          </p>
+        </Show>
+        <Show when={data()}>
+          {(result) => (
+            <Show when={count()} fallback={<p>No data in this selection.</p>}>
+              <Visualization
+                viewportHeight={height()}
+                sandbox={props.sandbox}
+                cursor={props.cursor}
+                data={result()}
+                view={raw() ? (props.panel.profile ? "tree" : "table") : props.panel.view}
+                select={(i) => props.choose(result(), i)}
+              />
+            </Show>
           )}
         </Show>
-      </header>
-      <Show when={props.answer?.loading}>
-        <small role="status">Reading…</small>
+        <details>
+          <summary>
+            {markOf(props.panel.view)} · {props.panel.profile ? "CPU by time overlap" : "SQL"}
+          </summary>
+          <code>{props.panel.sql ?? "Sampled CPU, not attributed to a request"}</code>
+        </details>
+      </div>
+      <Show when={props.edit}>
+        <button
+          type="button"
+          data-handle="resize"
+          aria-label={`Resize panel: ${props.panel.title}`}
+          title="Drag or use arrow keys to resize"
+          onPointerDown={(e) => props.layout.start(e, props.panel, "resize", setPreview)}
+          onKeyDown={(e) => props.layout.key(e, props.panel, "resize")}
+        />
       </Show>
-      <Show when={props.answer?.error}>
-        <p role="alert">
-          {data() ? "Stale · " : ""}
-          {props.answer?.error}
-        </p>
-      </Show>
-      <Show when={data()}>
-        {(result) => (
-          <Show when={count()} fallback={<p>No data in this selection.</p>}>
-            <Visualization
-              sandbox={props.sandbox}
-              cursor={props.cursor}
-              data={result()}
-              view={raw() ? (props.panel.profile ? "tree" : "table") : props.panel.view}
-              select={(i) => props.choose(result(), i)}
-            />
-          </Show>
-        )}
-      </Show>
-      <details>
-        <summary>
-          {markOf(props.panel.view)} · {props.panel.profile ? "CPU by time overlap" : "SQL"}
-        </summary>
-        <code>{props.panel.sql ?? "Sampled CPU, not attributed to a request"}</code>
-      </details>
     </section>
   );
 }
@@ -124,6 +158,7 @@ export function Board(props: {
   editing?: boolean;
 }) {
   const { source } = props;
+  const layout = createLayout(() => props.dashboard, props.change);
   const [editing, edit] = createSignal<Panel>();
   const sandbox = new Sandbox("/visualizer-frame");
   const cursor = createTimeCursor();
@@ -299,10 +334,11 @@ export function Board(props: {
       <Show when={selection()}>
         <output class={styles.selection}>{selection()}</output>
       </Show>
-      <div class={styles.grid}>
+      <div class={styles.grid} data-panel-grid="">
         <For each={props.dashboard.panels}>
           {(panel) => (
             <Card
+              layout={layout}
               panel={panel}
               edit={props.editing === false ? undefined : () => edit(panel)}
               answer={

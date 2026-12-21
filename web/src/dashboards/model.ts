@@ -11,6 +11,26 @@ export interface Dashboard {
 
 export const markOf = (view: View) => (typeof view === "string" ? view : view.mark);
 
+export const defaultPanelHeight = 216;
+
+export function boundedHeight(height: unknown): number {
+  return typeof height === "number" && Number.isFinite(height)
+    ? Math.max(120, Math.min(1200, Math.round(height)))
+    : defaultPanelHeight;
+}
+
+export function panelHeight(view: View): number {
+  return typeof view === "string" ? defaultPanelHeight : boundedHeight(view.panelHeight);
+}
+
+export function withPanelHeight(view: View, height: number): View {
+  const settings: View = typeof view === "string" ? { mark: view } : { ...view };
+  const pixels = boundedHeight(height);
+  if (pixels === defaultPanelHeight) delete settings.panelHeight;
+  else settings.panelHeight = pixels;
+  return Object.keys(settings).length === 1 ? settings.mark : settings;
+}
+
 export type Cell = string | number | boolean | null | string[];
 export interface Column {
   name: string;

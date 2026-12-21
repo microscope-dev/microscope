@@ -84,9 +84,97 @@ details.card > summary {
   flex: 1;
 }
 .grid {
+  position: relative;
   display: grid;
+  grid-auto-rows: 12px;
   grid-template-columns: repeat(12, minmax(0, 1fr));
   gap: 12px;
+}
+.grid > .card {
+  position: relative;
+  grid-row: span var(--panel-rows);
+  padding: 0;
+  min-height: 0;
+}
+.content {
+  box-sizing: border-box;
+  height: 100%;
+  overflow: auto;
+  padding: 10px 14px;
+}
+.card [data-handle] {
+  border: none;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  touch-action: none;
+  user-select: none;
+}
+.card [data-handle="move"] {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  width: 100%;
+  min-height: 32px;
+  font: inherit;
+  cursor: grab;
+}
+.card [data-handle="move"]::before {
+  content: "";
+  flex: 0 0 10px;
+  height: 15px;
+  margin-right: 8px;
+  background: radial-gradient(circle, var(--ink-muted) 1.2px, transparent 1.4px) 0 0 / 5px 5px;
+}
+.card [data-handle="resize"] {
+  position: absolute;
+  inset: auto 0 0 auto;
+  width: 32px;
+  height: 32px;
+  cursor: nwse-resize;
+  color: var(--ink-muted);
+}
+.card [data-handle="resize"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 5px 5px auto;
+  width: 13px;
+  height: 13px;
+  background: linear-gradient(
+    135deg,
+    transparent 43%,
+    currentColor 44% 52%,
+    transparent 53% 68%,
+    currentColor 69% 77%,
+    transparent 78%
+  );
+}
+.card [data-handle]:hover {
+  color: var(--accent);
+}
+.grid:has(> [data-drag="move"])::before {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  box-sizing: border-box;
+  left: var(--slot-x);
+  top: var(--slot-y);
+  width: var(--slot-width);
+  height: var(--slot-height);
+  border: 1px dashed var(--accent);
+  border-radius: var(--radius-md);
+  background: var(--accent-soft);
+}
+.grid > [data-drag] {
+  z-index: 1;
+  border-color: var(--accent);
+  box-shadow: 0 8px 24px #0003;
+}
+.grid:has([data-drag="move"]) {
+  cursor: grabbing;
+}
+.grid:has([data-drag="resize"]) {
+  cursor: nwse-resize;
 }
 .card {
   min-width: 0;
@@ -156,6 +244,9 @@ details.card > summary {
   .grid {
     display: flex;
     flex-direction: column;
+  }
+  .grid > .card {
+    height: calc(var(--panel-rows) * 24px - 12px);
   }
   .page {
     padding: 10px;

@@ -5,13 +5,18 @@ import { Button } from "../ui/Button";
 import { drawRows } from "../visualize/draw";
 import type { Sandbox } from "../visualize/sandbox";
 import type { Band, Visualization as Plot } from "../visualize/visualization";
-import { type Cell, type Column, markOf, type Result, type View } from "./model";
+import {
+  type Cell,
+  type Column,
+  defaultPanelHeight,
+  markOf,
+  type Result,
+  type View,
+} from "./model";
 import { plugin, prepare } from "./packages";
 import { isFlame, rowHeight, scrollBlock } from "./packages/project";
 
 import styles from "./board.module.css";
-
-const viewportHeight = 216;
 
 /** A cell as text, with nanosecond timestamps in ISO 8601 at full precision. */
 export function cellText(column: Column, value: Cell | undefined) {
@@ -69,6 +74,7 @@ export function createTimeCursor() {
     signal: AbortSignal,
     viewport: HTMLElement,
     start: number,
+    viewportHeight: number,
   ) => {
     if (!timeAxis) return;
     const origin = BigInt(timeAxis.fromNs);
@@ -140,8 +146,10 @@ export function Visualization(props: {
   cursor?: ReturnType<typeof createTimeCursor>;
   data: Result;
   view: View;
+  viewportHeight?: number;
   select: (index: number) => void;
 }) {
+  const viewportHeight = () => props.viewportHeight ?? defaultPanelHeight;
   const [width, resize] = createSignal(0);
   const [offset, scroll] = createSignal(0);
   const [height, setHeight] = createSignal(0);
@@ -153,7 +161,7 @@ export function Visualization(props: {
   const renderer = createMemo(() => plugin(markOf(props.view)));
   const block = createMemo(() => {
     const projection = renderer()?.projection;
-    return projection ? scrollBlock(projection, width(), viewportHeight) : 0;
+    return projection ? scrollBlock(projection, width(), viewportHeight()) : 0;
   });
   // Scroll the existing drawing natively. Replace it only when we need another block.
   const start = createMemo(() => {
@@ -193,8 +201,9 @@ export function Visualization(props: {
         zoom(),
         renderer(),
         block(),
+        viewportHeight(),
       ] as const,
-    ([data, view, w, y, , , focus, visualizer, size]) => {
+    ([data, view, w, y, , , focus, visualizer, size, pixels]) => {
       const target = mount;
       const container = viewport;
       if (!target || !container || !w) return;
@@ -205,11 +214,8 @@ export function Visualization(props: {
         const zoomable = visualizer && isFlame(visualizer.projection);
         const settings =
           focus && zoomable ? { ...(typeof view === "string" ? { mark } : view), focus } : view;
-        const slice = prepare(settings, data, w, y, 3 * size || viewportHeight);
-        slice.input.height = Math.max(
-          viewportHeight,
-          Math.min(slice.input.height, slice.height - y),
-        );
+        const slice = prepare(settings, data, w, y, 3 * size || pixels);
+        slice.input.height = Math.max(pixels, Math.min(slice.input.height, slice.height - y));
         const key = (i: number) =>
           data.kind === "tree" ? data.frames[i]?.key : JSON.stringify(data.rows[i]);
         const label = (i: number) => describe(data, slice.indices[i] ?? -1);
@@ -249,7 +255,7 @@ export function Visualization(props: {
         });
         if (!drawn || signal.aborted) return;
         const { element: holder, plot } = drawn;
-        props.cursor?.(holder, plot, label, signal, container, y);
+        props.cursor?.(holder, plot, label, signal, container, y, pixels);
         const focused = element.contains(document.activeElement);
         element.style.top = `${y}px`;
         element.replaceChildren(holder);
@@ -311,7 +317,7 @@ export function Visualization(props: {
           viewport = el;
         }}
         onScroll={(e) => scroll(e.currentTarget.scrollTop)}
-        style={{ height: error() ? "0" : `${viewportHeight}px` }}
+        style={{ height: error() ? "0" : `${viewportHeight()}px` }}
       >
         <div style={{ height: `${height()}px` }}>
           <div

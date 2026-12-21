@@ -5,7 +5,7 @@ import { Button } from "../../ui/Button";
 import { uniqueId } from "../../ui/focus";
 import { Sandbox } from "../../visualize/sandbox";
 import type { Source } from "../Board";
-import { markOf, type Panel, type Result } from "../model";
+import { markOf, type Panel, panelHeight, type Result, withPanelHeight } from "../model";
 import { marks, plugin, type Option, validOption } from "../packages";
 import { fit, project, roles } from "../packages/project";
 import { createProfiles } from "../profiles";
@@ -28,14 +28,12 @@ export function PanelForm(props: {
 }) {
   const initial = props.initial;
   const [title, setTitle] = createSignal(initial.title);
-  const [width, resize] = createSignal(initial.width);
   const [profile, setProfile] = createSignal(!!initial.profile);
   const [sql, setSql] = createSignal(initial.sql ?? defaultSql);
   const [view, setView] = createSignal(initial.view);
   createEffect(
     () =>
       title() !== initial.title ||
-      width() !== initial.width ||
       view() !== initial.view ||
       profile() !== !!initial.profile ||
       (!profile() && sql() !== initial.sql),
@@ -210,7 +208,7 @@ export function PanelForm(props: {
         return;
       }
     }
-    const base = { id: initial.id, title: title(), width: width(), view: current };
+    const base = { id: initial.id, title: title(), width: initial.width, view: current };
     const item = selected();
     if (item && typeof current !== "string" && current.mark.includes("/")) {
       // Record the source used for this edit, without pinning future redraws to it.
@@ -219,6 +217,7 @@ export function PanelForm(props: {
       const hex = Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join("");
       base.view = { ...current, digest: `sha256:${hex}` };
     }
+    base.view = withPanelHeight(base.view, panelHeight(initial.view));
     props.apply(profile() ? { ...base, profile: "cpu" } : { ...base, sql: sql() });
   }
   const actions = (
@@ -247,16 +246,6 @@ export function PanelForm(props: {
       <div class={styles.head}>
         <label class={styles.grow}>
           Panel title <input value={title()} onInput={(e) => setTitle(e.currentTarget.value)} />
-        </label>
-        <label>
-          Width
-          <input
-            type="number"
-            min="1"
-            max="12"
-            value={width()}
-            onInput={(e) => resize(e.currentTarget.valueAsNumber)}
-          />
         </label>
         <label>
           Query

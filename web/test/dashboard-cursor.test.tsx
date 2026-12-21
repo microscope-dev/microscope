@@ -1,3 +1,4 @@
+import { createSignal } from "solid-js";
 import { expect, test, vi } from "vitest";
 
 import type { Rows, Tree } from "../src/dashboards/model";
@@ -133,6 +134,27 @@ test.for([
     else expect(viewport.scrollTop).toBe(viewport.scrollHeight - viewport.clientHeight);
   },
 );
+
+test("resizing only the viewport height redraws the chart", async () => {
+  const [height, resize] = createSignal(320);
+  const sandbox = framed();
+  const root = render(() => (
+    <Visualization
+      sandbox={sandbox}
+      data={data}
+      view="bars"
+      viewportHeight={height()}
+      select={() => {}}
+    />
+  ));
+  const viewport = root.querySelector<HTMLElement>(`.${styles.viewport}`);
+  const plotHeight = () => viewport?.querySelector<HTMLElement>('[role="listbox"]')?.clientHeight;
+  await expect.poll(plotHeight).toBe(320);
+  expect(viewport?.clientHeight).toBe(320);
+  resize(140);
+  await expect.poll(plotHeight).toBe(140);
+  expect(viewport?.clientHeight).toBe(140);
+});
 
 test("keyboard navigation and synchronized readouts follow the visible window", async () => {
   const sandbox = framed();

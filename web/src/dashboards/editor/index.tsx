@@ -20,7 +20,7 @@ export function Editor(props: Props & { layout?: boolean }) {
   const [open, setOpen] = createSignal(false);
   return (
     <>
-      <Button onClick={() => setOpen(true)}>{props.layout ? "Edit layout" : "Edit"}</Button>
+      <Button onClick={() => setOpen(true)}>{props.layout ? "Manage panels" : "Edit"}</Button>
       <Show when={open()}>
         <Session
           dashboard={props.dashboard}
@@ -187,7 +187,7 @@ export function Session(
             </label>
             <strong>{draft().title}</strong>
             <For each={draft().panels}>
-              {(item, index) => (
+              {(item) => (
                 <div class={styles.row} role="group" aria-label={item.title}>
                   <span class={styles.panel}>
                     {item.title}
@@ -197,18 +197,6 @@ export function Session(
                     </small>
                   </span>
                   <Button onClick={() => edit(item)}>Edit panel</Button>
-                  <Button
-                    disabled={index() === 0}
-                    onClick={() => record(arrange(draft(), item, "up"))}
-                  >
-                    Up
-                  </Button>
-                  <Button
-                    disabled={index() === draft().panels.length - 1}
-                    onClick={() => record(arrange(draft(), item, "down"))}
-                  >
-                    Down
-                  </Button>
                   <Button onClick={() => record(arrange(draft(), item, "duplicate"))}>
                     Duplicate
                   </Button>

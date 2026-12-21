@@ -43,7 +43,7 @@ export function parsePlugin(source: string): Plugin {
   for (const [key, value] of Object.entries(options)) {
     if (
       !key.trim() ||
-      ["mark", "fields", "digest", "focus"].includes(key) ||
+      ["mark", "fields", "digest", "focus", "panelHeight"].includes(key) ||
       Object.hasOwn(Object.prototype, key)
     )
       throw new Error(`${id}: invalid option name ${key}`);
@@ -123,7 +123,7 @@ export function prepare(view: View, result: Result, width: number, offset: numbe
   const options = { ...pkg.options };
   let focus: string | undefined;
   for (const [key, value] of Object.entries(settings)) {
-    if (key === "fields" || key === "mark" || key === "digest") continue;
+    if (["fields", "mark", "digest", "panelHeight"].includes(key)) continue;
     if (key === "focus" && isFlame(pkg.projection) && typeof value === "string") {
       focus = value;
       continue;

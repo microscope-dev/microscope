@@ -2,7 +2,14 @@ import { runInNewContext } from "node:vm";
 
 import { expect, test } from "vitest";
 
-import type { Result, Rows, Tree, View } from "../src/dashboards/model";
+import {
+  panelHeight,
+  type Result,
+  type Rows,
+  type Tree,
+  type View,
+  withPanelHeight,
+} from "../src/dashboards/model";
 import { marks, parsePlugin, prepare } from "../src/dashboards/packages";
 import { validate } from "../src/visualize/visualization";
 
@@ -13,6 +20,22 @@ function data(schema: string, rows: Rows["rows"]): Rows {
   });
   return { kind: "rows", columns, rows, truncated: false };
 }
+
+test("panel height is bounded layout metadata, not a plugin option", () => {
+  expect(panelHeight("table")).toBe(216);
+  expect(panelHeight({ mark: "table", panelHeight: "300" })).toBe(216);
+  expect(panelHeight({ mark: "table", panelHeight: 1500 })).toBe(1200);
+  const small = withPanelHeight("table", 10);
+  expect(small).toEqual({ mark: "table", panelHeight: 120 });
+  expect(withPanelHeight(small, 216)).toBe("table");
+  expect(prepare(small, data("name", [["a"]]), 300, 0, 120).input.options).toEqual({});
+
+  const view = { mark: "team/chart@1", fields: { value: "n" }, digest: "abc", color: "blue" };
+  const taller = withPanelHeight(view, 319.8);
+  expect(taller).toEqual({ ...view, panelHeight: 320 });
+  expect(withPanelHeight(taller, 216)).toEqual(view);
+  expect(panelHeight(taller)).toBe(320);
+});
 
 test("table plugins receive typed cells in column order for the visible window", () => {
   const result = data("a b c d", [
@@ -288,6 +311,7 @@ test("the manifest must be the first line and declare valid options", () => {
     { id: "line" },
     { projection: "constructor" },
     { options: { mark: 1 } },
+    { options: { panelHeight: 300 } },
     { options: { bad: 0 } },
     { options: { bad: [] } },
   ])

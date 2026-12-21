@@ -80,9 +80,6 @@
 .head .grow input {
   flex: 1;
 }
-.head input[type="number"] {
-  width: 72px;
-}
 .panes {
   display: grid;
   grid-template-columns: minmax(0, 1.3fr) minmax(340px, 1fr);

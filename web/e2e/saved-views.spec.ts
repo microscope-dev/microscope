@@ -30,7 +30,7 @@ async function saveSession(page: Page) {
 
 async function changePanelTitle(page: Page, title: string) {
   await page.getByRole("button", { name: "Edit", exact: true }).click();
-  await page.getByRole("button", { name: "Edit layout" }).click();
+  await page.getByRole("button", { name: "Manage panels" }).click();
   const editor = page.getByRole("dialog", { name: "Edit dashboard" });
   await editor
     .getByRole("group", { name: "Inclusive CPU" })
@@ -40,6 +40,52 @@ async function changePanelTitle(page: Page, title: string) {
   await editor.getByRole("button", { name: "Apply" }).click();
   await editor.getByRole("button", { name: "Apply layout" }).click();
 }
+
+test("panel gestures preview, cancel and persist only on save", async ({ page, auth }) => {
+  await signedIn(page, auth);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto(`${auth.origin}/app/dashboards/service-health`);
+  const name = unique("Layout ");
+  await saveDashboard(page, name);
+  const edit = page.getByRole("button", { name: "Edit", exact: true });
+  const move = page.getByRole("button", { name: "Move panel: Requests per minute" });
+  const resize = page.getByRole("button", { name: "Resize panel: Requests per minute" });
+  const requests = page.getByRole("region", { name: "Requests per minute" });
+  const first = page.locator("[data-panel]").first();
+  await expect(move).toHaveCount(0);
+  await edit.click();
+  const originalHeight = await requests.evaluate((el) => el.clientHeight);
+  const corner = await resize.boundingBox();
+  if (!corner) throw new Error("Missing resize handle");
+  for (const cancel of [true, false]) {
+    await resize.hover();
+    await page.mouse.down();
+    await page.mouse.move(corner.x + 16 - 100, corner.y + 16 + 48, { steps: 5 });
+    await expect.poll(() => requests.evaluate((el) => el.clientHeight)).toBe(originalHeight + 48);
+    if (cancel) await page.keyboard.press("Escape");
+    await page.mouse.up();
+    if (cancel)
+      await expect.poll(() => requests.evaluate((el) => el.clientHeight)).toBe(originalHeight);
+  }
+  await move.dragTo(page.getByRole("region", { name: "Errors per minute" }));
+  await expect(first).toHaveAttribute("aria-label", "Errors per minute");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(edit).toBeVisible();
+  await page.reload();
+  await expect(first).toHaveAttribute("aria-label", "Errors per minute");
+  await expect(resize).toHaveCount(0);
+  await expect(requests).toHaveCSS("grid-column-start", "span 5");
+  expect(await requests.evaluate((el) => el.clientHeight)).toBe(originalHeight + 48);
+  await edit.click();
+  await move.press("ArrowLeft");
+  await expect(first).toHaveAttribute("aria-label", "Requests per minute");
+  await resize.press("ArrowRight");
+  await expect(resize).toBeFocused();
+  await expect(requests).toHaveCSS("grid-column-start", "span 6");
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(first).toHaveAttribute("aria-label", "Errors per minute");
+  await expect(requests).toHaveCSS("grid-column-start", "span 5");
+});
 
 test("changing the time window keeps preset edits until Cancel", async ({ page, auth }) => {
   await signedIn(page, auth);
