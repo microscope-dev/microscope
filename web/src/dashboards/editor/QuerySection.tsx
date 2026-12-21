@@ -1,12 +1,12 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, For, lazy, Loading, Show } from "solid-js";
 
-import { getJson, isRecord } from "../../api";
+import { getJson } from "../../api";
 import { Button } from "../../ui/Button";
 import type { Source } from "../Board";
 import type { Cell, Column, Rows, View } from "../model";
 import type { Fit, Projection } from "../packages/project";
-import { sqlCatalog } from "../validate";
+import { type Catalog, readCatalog, sqlCatalog } from "../validate";
 import { cellText } from "../Visualization";
 import { guides, needs } from "./guide";
 
@@ -14,11 +14,7 @@ import styles from "./editor.module.css";
 
 const SqlEditor = lazy(() => import("./SqlEditor"), { export: "SqlEditor" });
 
-export interface Catalog {
-  tables: { name: string; columns: { name: string; type: string; description: string }[] }[];
-  functions: { name: string; signature: string }[];
-  examples: { title: string; sql: string }[];
-}
+export type { Catalog } from "../validate";
 
 export const defaultSql = "SELECT ts, severity, body FROM logs ORDER BY ts DESC LIMIT 50";
 
@@ -67,14 +63,8 @@ export function Query(props: {
       const schema = source.kind === "run" ? getJson("/api/run/schema", { signal }) : sqlCatalog();
       schema
         .then((value) => {
-          if (!isRecord(value) || !Array.isArray(value.tables) || !Array.isArray(value.examples))
-            throw new Error("Invalid schema");
           if (signal.aborted) return null;
-          return set({
-            tables: value.tables,
-            examples: value.examples,
-            functions: Array.isArray(value.functions) ? value.functions : [],
-          });
+          return set(readCatalog(value));
         })
         .catch((reason: unknown) => {
           if (!signal.aborted) fail(String(reason));

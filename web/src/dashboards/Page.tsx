@@ -1,12 +1,13 @@
+import { useNavigate } from "@solidjs/router";
 import { createEffect, createSignal, onSettled, Show } from "solid-js";
 
 import { getJson, isRecord } from "../api";
-import { takeHandedOff } from "../profiler/handoff";
+import { openCaptureCommand, takeHandedOff } from "../profiler/handoff";
 import { UploadDialog } from "../profiler/Upload";
 import { useRuntime } from "../runtime";
-import { useBreadcrumbs } from "../shell/chrome";
+import { useBreadcrumbs, usePageCommands } from "../shell/chrome";
 import { Button } from "../ui/Button";
-import { Board, type Source } from "./Board";
+import { Board, download, type Source } from "./Board";
 import captureBoard from "./capture.json";
 import { Editor } from "./editor";
 import type { Dashboard } from "./model";
@@ -17,16 +18,6 @@ import { starters } from "./starters";
 import { parseDashboard } from "./validate";
 
 import styles from "./board.module.css";
-
-export function download(board: Dashboard) {
-  const anchor = document.createElement("a");
-  anchor.href = URL.createObjectURL(
-    new Blob([JSON.stringify(board, null, 2) + "\n"], { type: "application/json" }),
-  );
-  anchor.download = `${board.title}.json`;
-  anchor.click();
-  setTimeout(() => URL.revokeObjectURL(anchor.href), 0);
-}
 
 function capture(name: string, index: number) {
   return {
@@ -59,6 +50,24 @@ export function LocalPage() {
   const [source, bind] = createSignal<Source>();
   const [upload, setUpload] = createSignal(false);
   const [dashboard, edit] = createSignal<Dashboard>(health as Dashboard);
+  const showUpload = () => setUpload(true);
+  if (runtime.mode === "local") {
+    const navigate = useNavigate();
+    usePageCommands(() => [
+      openCaptureCommand(navigate),
+      ...(source() && uploadable()
+        ? [
+            {
+              id: "capture.upload",
+              title: "Upload capture…",
+              group: "Quick actions",
+              keywords: "share cloud recording .usprof",
+              run: showUpload,
+            },
+          ]
+        : []),
+    ]);
+  }
   if (runtime.mode === "cloud") {
     useBreadcrumbs(() => ({
       parents: [{ label: "Captures", href: "/app/dashboards/captures" }],
@@ -165,7 +174,7 @@ export function LocalPage() {
               <h1>{dashboard().title}</h1>
               <span class={styles.space} />
               <Show when={uploadable()}>
-                <Button onClick={() => setUpload(true)}>Upload</Button>
+                <Button onClick={showUpload}>Upload</Button>
                 <UploadDialog
                   open={upload()}
                   onClose={() => setUpload(false)}
@@ -185,6 +194,7 @@ export function LocalPage() {
         <label>
           Open captures{" "}
           <input
+            data-capture-picker
             type="file"
             multiple
             accept=".usprof"

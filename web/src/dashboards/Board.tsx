@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 
 import type { Capture, Input } from "../profiler/source";
+import { usePageCommands } from "../shell/chrome";
 import { Button } from "../ui/Button";
 import { Sandbox } from "../visualize/sandbox";
 import { Session } from "./editor";
@@ -12,6 +13,16 @@ import { type Scope, sqlReader } from "./sql";
 import { createTimeCursor, describe, Visualization } from "./Visualization";
 
 import styles from "./board.module.css";
+
+export function download(board: Dashboard) {
+  const anchor = document.createElement("a");
+  anchor.href = URL.createObjectURL(
+    new Blob([JSON.stringify(board, null, 2) + "\n"], { type: "application/json" }),
+  );
+  anchor.download = `${board.title}.json`;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(anchor.href), 0);
+}
 
 export interface Source {
   name: string;
@@ -103,6 +114,8 @@ export function Board(props: {
   source: Source;
   dashboard: Dashboard;
   change: (board: Dashboard) => void;
+  initialFocus?: Focus;
+  clearFocus?: () => void;
 }) {
   const { source } = props;
   const [editing, edit] = createSignal<Panel>();
@@ -111,7 +124,8 @@ export function Board(props: {
   const profiles = createProfiles();
   const sql = sqlReader();
   const [answers, publish] = createSignal(new Map<string, Answer>());
-  const [focus, setFocus] = createSignal<Focus>({});
+  const initial = props.initialFocus ?? {};
+  const [focus, setFocus] = createSignal<Focus>(initial);
   const [selection, inspect] = createSignal("");
   const [frame, showFrame] = createSignal<Frame>();
   const [live, follow] = createSignal(source.active ?? false);
@@ -148,6 +162,22 @@ export function Board(props: {
       ? props.dashboard.panels.filter((panel) => !panel.profile)
       : props.dashboard.panels;
   const refresh = () => reads.update(readable(), true);
+  usePageCommands(() => [
+    {
+      id: "dashboard.refresh",
+      title: "Refresh dashboard",
+      group: "Dashboard",
+      keywords: "reload panels queries rerun",
+      run: refresh,
+    },
+    {
+      id: "dashboard.export",
+      title: "Export dashboard JSON",
+      group: "Dashboard",
+      keywords: "download save file layout",
+      run: () => download(props.dashboard),
+    },
+  ]);
   let previous: Focus = {};
   createEffect(
     () => [readable(), focus()] as const,
@@ -157,7 +187,7 @@ export function Board(props: {
         previous.bucket?.toNs !== next.bucket?.toNs;
       reads.update(panels, (query) =>
         query.profile
-          ? bucketChanged || previous.span !== next.span
+          ? bucketChanged || previous.span !== next.span || previous.fn !== next.fn
           : JSON.stringify(sqlFocus(query.sql, previous, source.scope)) !==
             JSON.stringify(sqlFocus(query.sql, next, source.scope)),
       );
@@ -171,7 +201,7 @@ export function Board(props: {
   }
   const binding = crypto.getRandomValues(new Uint32Array(4)).join("-");
   const back = (event: PopStateEvent) => {
-    reset(event.state?.binding === binding ? event.state.dashboardFocus : {});
+    reset(event.state?.binding === binding ? event.state.dashboardFocus : initial);
   };
   const resume = () => {
     if (!document.hidden && live()) refresh();
@@ -224,14 +254,20 @@ export function Board(props: {
         <Show when={focus().bucket}>
           <span>Selected bucket</span>
         </Show>
+        <Show when={focus().fn}>
+          <code>Function {focus().fn}</code>
+        </Show>
         <Show when={focus().trace}>
           <code>Trace {focus().trace}</code>
         </Show>
         <Show when={focus().span}>
           <span>CPU near {focus().span?.service} · time overlap only</span>
         </Show>
-        <Show when={focus().bucket || focus().trace || focus().span}>
+        <Show when={focus() !== initial}>
           <Button onClick={() => history.back()}>Back</Button>
+        </Show>
+        <Show when={initial.fn || initial.trace}>
+          <Button onClick={props.clearFocus}>Clear {initial.fn ? "function" : "trace"}</Button>
         </Show>
         <span class={styles.space} />
         <Show when={source.kind !== "capture"}>

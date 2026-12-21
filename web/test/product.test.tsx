@@ -198,10 +198,10 @@ describe("a product module", () => {
     await userEvent.keyboard("{Control>}k{/Control}");
     const palette = page.getByRole("dialog");
     await expect
-      .element(palette.getByRole("option", { name: /^Mock\s*Ping the mock$/u }))
+      .element(palette.getByRole("option", { name: /^Ping the mock\s*Mock$/u }))
       .toBeVisible();
-    await expect.element(palette.getByRole("option", { name: /^Go to\s*Mock$/u })).toBeVisible();
-    await userEvent.click(palette.getByRole("option", { name: /^Mock\s*Ping the mock$/u }));
+    await expect.element(palette.getByRole("option", { name: /^Mock\s*Go to$/u })).toBeVisible();
+    await userEvent.click(palette.getByRole("option", { name: /^Ping the mock\s*Mock$/u }));
     expect(pings).toBe(2);
     await expectAccessible();
   });

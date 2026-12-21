@@ -1,3 +1,4 @@
+import { useNavigate } from "@solidjs/router";
 import type { JSX } from "@solidjs/web";
 import { createSignal, For, onSettled, Show } from "solid-js";
 
@@ -8,10 +9,13 @@ import { ALL, resourceOwner } from "../home/sections";
 import { dashboardAt } from "../links";
 import { fetchOrgs } from "../orgs/api";
 import { createLoad, type Loaded, shown } from "../profiler/async";
+import { usePageCommands } from "../shell/chrome";
 import { Button } from "../ui/Button";
+import type { Command } from "../ui/commands";
 import { Dialog } from "../ui/Dialog";
 import { aria } from "../ui/focus";
 import { EmptyState, ErrorState, LoadingState } from "../ui/States";
+import { copy } from "../ui/Toast";
 import {
   ago,
   type Detail,
@@ -117,6 +121,46 @@ function Machine(props: { detail: Detail; listOwner: number; onChanged: () => vo
   const inventory = (): Inventory => props.detail.inventory;
   const system = () => inventory().system;
   const otherTags = () => Object.entries(props.detail.tags).filter(([key]) => key !== ENVIRONMENT);
+  const navigate = useNavigate();
+  const explore = () => dashboardAt({ org: props.listOwner, machine: props.detail.id });
+  usePageCommands(() => {
+    const { hostname, key } = props.detail;
+    const commands: Command[] = [];
+    if (props.listOwner !== ALL) {
+      commands.push({
+        id: "machine.explore",
+        title: "Explore this machine",
+        group: "Machine",
+        keywords: `open dashboards live fleet ${hostname}`,
+        run: () => navigate(explore()),
+      });
+      if (key)
+        commands.push({
+          id: "machine.key",
+          title: "Open this machine’s enrollment key",
+          group: "Machine",
+          keywords: key.name,
+          run: () => navigate(keysHref(key.id)),
+        });
+    }
+    if (hostname)
+      commands.push({
+        id: "machine.hostname",
+        title: "Copy hostname",
+        group: "Machine",
+        keywords: `host name ${hostname}`,
+        run: () => void copy("hostname", hostname),
+      });
+    if (key)
+      commands.push({
+        id: "machine.copy-key",
+        title: "Copy enrollment key name",
+        group: "Machine",
+        keywords: key.name,
+        run: () => void copy("key name", key.name),
+      });
+    return commands;
+  });
   return (
     <>
       <div class={styles.actions}>
@@ -127,10 +171,7 @@ function Machine(props: { detail: Detail; listOwner: number; onChanged: () => vo
             : `Last seen ${ago(props.detail.last_seen_at, Date.now())}`}
         </span>
         <Show when={props.listOwner !== ALL}>
-          <a
-            class={styles.actionLink}
-            href={dashboardAt({ org: props.listOwner, machine: props.detail.id })}
-          >
+          <a class={styles.actionLink} href={explore()}>
             Open in Dashboards
           </a>
         </Show>

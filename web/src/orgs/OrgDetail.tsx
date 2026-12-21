@@ -1,10 +1,10 @@
-import { useLocation, useParams } from "@solidjs/router";
+import { useLocation, useNavigate, useParams } from "@solidjs/router";
 import type { JSX } from "@solidjs/web";
 import { Loading, Show } from "solid-js";
 
 import { NotFound } from "../pages/Placeholder";
 import { useRuntime } from "../runtime";
-import { useBreadcrumbs } from "../shell/chrome";
+import { tabCommands, useBreadcrumbs, usePageCommands } from "../shell/chrome";
 import { DetailHeader, isUnder, RouteTabs } from "../ui/MasterDetail";
 import { EmptyState, LoadingState } from "../ui/States";
 import { ROLE_LABEL } from "./api";
@@ -88,6 +88,8 @@ function Tabs(props: { view: OrgView }) {
     ...(sso() ? [tab("sso", "Single sign-on")] : []),
     tab("settings", "Settings"),
   ];
+  const navigate = useNavigate();
+  usePageCommands(() => tabCommands("Organization", tabs(), navigate));
   useBreadcrumbs(() => ({
     parents: [
       { label: "Organizations", href: "/app/orgs" },

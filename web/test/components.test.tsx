@@ -5,7 +5,7 @@ import { page, userEvent } from "vitest/browser";
 import { applyPrefs, setDensity, setTheme } from "../src/prefs";
 import { Button } from "../src/ui/Button";
 import { CommandPalette } from "../src/ui/CommandPalette";
-import type { Command } from "../src/ui/commands";
+import { type Command, commandIndex } from "../src/ui/commands";
 import { Dialog } from "../src/ui/Dialog";
 import { FilterChip } from "../src/ui/FilterChip";
 import { Menu, type MenuEntry, MenuGroup } from "../src/ui/Menu";
@@ -13,6 +13,7 @@ import { Popover } from "../src/ui/Popover";
 import { EmptyState, ErrorState, LoadingState } from "../src/ui/States";
 import { Tabs } from "../src/ui/Tabs";
 import { toast, ToastRegion } from "../src/ui/Toast";
+import { expectBudget, measure, PERF } from "./perf";
 import { act, expectAccessible, render, settleTransitions } from "./render";
 
 const focused = () => document.activeElement;
@@ -224,6 +225,23 @@ test("a tap inside a short drawer keeps it open; a tap on the backdrop closes it
 });
 
 describe("CommandPalette", () => {
+  test("ranks 1,000 indexed commands within a keystroke budget", PERF, async () => {
+    const match = commandIndex(
+      Array.from({ length: 1000 }, (_, i) => ({
+        id: String(i),
+        title: `Checkout service production node ${i}`,
+        group: "Machines",
+        keywords: "hosts agents servers dev linux",
+        run: () => {},
+      })),
+    );
+    const costs = await measure(30, (step) => {
+      const matches = match(step % 2 ? "prod node" : "ckts");
+      expect(matches).toHaveLength(1000);
+    });
+    expectBudget("1k command ranking", costs, "p95", 5);
+  });
+
   test("filters as you type, moves with arrows, and runs on Enter", async () => {
     const ran: string[] = [];
     const commands: Command[] = ["Debugger", "Dashboards", "Machines"].map((title) => ({
@@ -245,7 +263,7 @@ describe("CommandPalette", () => {
     flush();
     const options = () =>
       [...document.querySelectorAll('[role="option"]')].map((each) => each.textContent);
-    expect(options()).toEqual(["Go toDebugger", "Go toDashboards"]);
+    expect(options()).toEqual(["DebuggerGo to", "DashboardsGo to"]);
     await press("{ArrowDown}");
     expect(input.getAttribute("aria-activedescendant")).toBe(
       document.querySelectorAll('[role="option"]')[1]?.id,

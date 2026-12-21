@@ -4,6 +4,15 @@ import styles from "./Toast.module.css";
 
 export type ToastTone = "info" | "ok" | "err";
 
+export async function copy(label: string, value: string) {
+  try {
+    await navigator.clipboard.writeText(value);
+    toast({ message: `Copied ${label}.`, tone: "ok" });
+  } catch {
+    toast({ message: `Could not copy ${label}.`, tone: "err" });
+  }
+}
+
 export interface ToastOptions {
   message: string;
   tone?: ToastTone;

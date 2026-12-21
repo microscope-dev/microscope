@@ -4,6 +4,7 @@ import { Loaded, useLoad } from "../account/Frame";
 import { errorMessage, isStatus } from "../auth/errors";
 import { Field, FormError, formValues } from "../auth/forms";
 import { useSession } from "../shell/account";
+import { usePageCommands } from "../shell/chrome";
 import { Button } from "../ui/Button";
 import { aria } from "../ui/focus";
 import { Section } from "../ui/Section";
@@ -146,6 +147,15 @@ function Pending(props: { invitations: () => Invitation[]; onChanged: () => Prom
 function InviteForm(props: { onSent: () => Promise<void> }) {
   const view = useOrg();
   let form: HTMLFormElement | undefined;
+  usePageCommands(() => [
+    {
+      id: "org.invite",
+      title: "Invite a member",
+      group: "Organization",
+      keywords: "send invitation teammate user",
+      run: () => form?.querySelector<HTMLInputElement>('input[name="username"]')?.focus(),
+    },
+  ]);
   const send = useOrgAction(async (username: string, as: Role) => {
     try {
       await invite(view.org().id, username, as);

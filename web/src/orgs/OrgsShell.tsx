@@ -5,6 +5,7 @@ import { createEffect, createSignal, For, Loading, Show } from "solid-js";
 import { Loaded, useLoad } from "../account/Frame";
 import { Field, FormError, formValues, useAction } from "../auth/forms";
 import { SignedIn } from "../auth/SignedIn";
+import { usePageCommands } from "../shell/chrome";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { aria } from "../ui/focus";
@@ -100,6 +101,15 @@ function Shell(props: { children?: JSX.Element }) {
           reload: load.reload,
           openCreate: () => setCreating(true),
         };
+        usePageCommands(() => [
+          {
+            id: "org.new",
+            title: "New organization…",
+            group: "Organization",
+            keywords: "create team workspace",
+            run: catalog.openCreate,
+          },
+        ]);
         return (
           <CatalogContext value={catalog}>
             <MasterDetail
@@ -135,7 +145,7 @@ function Shell(props: { children?: JSX.Element }) {
                   </NavGroup>
                 </>
               }
-              footer={<Button onClick={() => setCreating(true)}>+ New organization</Button>}
+              footer={<Button onClick={catalog.openCreate}>+ New organization</Button>}
             >
               <Loading fallback={<LoadingState label="Loading…" />}>{props.children}</Loading>
             </MasterDetail>

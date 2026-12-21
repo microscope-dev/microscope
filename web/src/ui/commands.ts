@@ -22,8 +22,7 @@ function subsequence(needle: string, haystack: string): boolean {
   return needle.length === 0;
 }
 
-function score(token: string, command: Command): number {
-  const title = command.title.toLowerCase();
+function score(token: string, title: string, extra: string): number {
   const index = title.indexOf(token);
   if (index === 0) {
     return 4;
@@ -31,7 +30,6 @@ function score(token: string, command: Command): number {
   if (index > 0) {
     return /[\s\-/]/u.test(title[index - 1] ?? "") ? 3 : 2;
   }
-  const extra = `${command.group} ${command.keywords ?? ""}`.toLowerCase();
   if (extra.includes(token)) {
     return 1;
   }
@@ -42,26 +40,28 @@ function score(token: string, command: Command): number {
  * Commands that match every word of the query, best first. Words match the title, then the
  * group and keywords, then letters of the title in order. Ties keep their given order.
  */
-export function matchCommands(commands: readonly Command[], query: string): Command[] {
-  const tokens = query.toLowerCase().split(/\s+/u).filter(Boolean);
-  if (tokens.length === 0) {
-    return [...commands];
-  }
-  const ranked: { command: Command; total: number; at: number }[] = [];
-  for (const [at, command] of commands.entries()) {
-    let total = 0;
-    for (const token of tokens) {
-      const each = score(token, command);
-      if (each === 0) {
-        total = 0;
-        break;
+export function commandIndex<T extends Command>(commands: readonly T[]) {
+  const index = commands.map((command) => ({
+    command,
+    title: command.title.toLowerCase(),
+    extra: `${command.group} ${command.keywords ?? ""}`.toLowerCase(),
+  }));
+  return (query: string) => {
+    const text = query.toLowerCase().trim();
+    const tokens = text.split(/\s+/u);
+    const ranked: { command: T; total: number }[] = [];
+    for (const { command, title, extra } of index) {
+      let total = 0;
+      for (const token of tokens) {
+        const each = score(token, title, extra);
+        if (!each) {
+          total = 0;
+          break;
+        }
+        total += each;
       }
-      total += each;
+      if (total) ranked.push({ command, total: title === text ? 5 : total / tokens.length });
     }
-    if (total > 0) {
-      ranked.push({ command, total, at });
-    }
-  }
-  ranked.sort((a, b) => b.total - a.total || a.at - b.at);
-  return ranked.map((entry) => entry.command);
+    return ranked.toSorted((a, b) => b.total - a.total);
+  };
 }

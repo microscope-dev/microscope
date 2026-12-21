@@ -1,6 +1,7 @@
 import { createSignal, For, Show } from "solid-js";
 
 import { FormError, useAction } from "../auth/forms";
+import { usePageCommands } from "../shell/chrome";
 import { Button } from "../ui/Button";
 import { aria, uniqueId } from "../ui/focus";
 import { toast } from "../ui/Toast";
@@ -152,6 +153,15 @@ export function EnrollCommand(props: { minted: Minted }) {
       () => toast({ message: "Could not copy. Select the command and copy it.", tone: "err" }),
     );
   };
+  usePageCommands(() => [
+    {
+      id: "machine.enroll",
+      title: "Copy enrollment command",
+      group: "Machine",
+      keywords: "install agent key",
+      run: copy,
+    },
+  ]);
   return (
     <div class={styles.section} role="group" aria-label="Enroll command">
       <p>

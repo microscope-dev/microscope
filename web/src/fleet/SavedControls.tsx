@@ -10,8 +10,9 @@ import { sectionHref, sections } from "../home/sections";
 import { sessionPage } from "../links";
 import { fetchOrgs, fetchProjects } from "../orgs/api";
 import { createLoad, type Loaded } from "../profiler/async";
-import { useBreadcrumbs } from "../shell/chrome";
+import { useBreadcrumbs, usePageCommands } from "../shell/chrome";
 import { Button } from "../ui/Button";
+import type { Command } from "../ui/commands";
 import { Dialog } from "../ui/Dialog";
 import { aria, uniqueId } from "../ui/focus";
 import { toast } from "../ui/Toast";
@@ -356,15 +357,56 @@ export function SavedControls(props: {
     setSession({ ...current, pinStatus: "none", pinnedBytes: 0 });
     toast({ message: "Unpinned. The data now follows retention.", tone: "ok" });
   });
+  const editable = () => revision() && /^\d+$/u.test(props.id ?? "");
+  const canCopy = () => !session() && props.source.kind === "cloud";
+  const saveChanges = () => void save.start();
+  const copy = () => setDialog("new");
+  const startInvestigation = () => setDialog("session");
+  const pin = () => setDialog("pin");
+  usePageCommands(() => {
+    const commands: Command[] = [];
+    if (editable())
+      commands.push({
+        id: "dashboard.save",
+        title: "Save dashboard",
+        group: "Dashboard",
+        keywords: "update changes",
+        disabled: save.busy(),
+        run: saveChanges,
+      });
+    if (canCopy())
+      commands.push(
+        {
+          id: "dashboard.copy",
+          title: "Save as a copy…",
+          group: "Dashboard",
+          keywords: "duplicate clone dashboard",
+          run: copy,
+        },
+        {
+          id: "dashboard.investigate",
+          title: "Save investigation…",
+          group: "Dashboard",
+          keywords: "investigate session snapshot fixed window",
+          run: startInvestigation,
+        },
+      );
+    if (session() && session()?.pinStatus !== "pinned" && canPin())
+      commands.push({
+        id: "investigation.pin",
+        title: "Pin investigation…",
+        group: "Investigation",
+        keywords: "keep retention",
+        run: pin,
+      });
+    return commands;
+  });
   return (
     <>
       <Show when={props.id}>
         <span class={styles.title} data-saved="dashboard">
-          <Show
-            when={revision() && /^\d+$/u.test(props.id ?? "")}
-            fallback={<span class={styles.badge}>View only</span>}
-          >
-            <Button disabled={save.busy()} onClick={() => void save.start()}>
+          <Show when={editable()} fallback={<span class={styles.badge}>View only</span>}>
+            <Button disabled={save.busy()} onClick={saveChanges}>
               Save dashboard
             </Button>
             <Button disabled={save.busy()} onClick={() => setDialog("delete")}>
@@ -374,9 +416,9 @@ export function SavedControls(props: {
         </span>
       </Show>
       <FormError error={save.error() ?? unpin.error()} />
-      <Show when={!session() && props.source.kind === "cloud"}>
-        <Button onClick={() => setDialog("new")}>Save as a copy…</Button>
-        <Button onClick={() => setDialog("session")}>Save investigation…</Button>
+      <Show when={canCopy()}>
+        <Button onClick={copy}>Save as a copy…</Button>
+        <Button onClick={startInvestigation}>Save investigation…</Button>
       </Show>
       <NewDashboard
         open={dialog() === "new"}
@@ -451,7 +493,7 @@ export function SavedControls(props: {
               when={shown().pinStatus === "pinned"}
               fallback={
                 <Show when={canPin()}>
-                  <Button onClick={() => setDialog("pin")}>Pin…</Button>
+                  <Button onClick={pin}>Pin…</Button>
                 </Show>
               }
             >

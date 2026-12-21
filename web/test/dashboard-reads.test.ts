@@ -1,7 +1,14 @@
 import { expect, test } from "vitest";
 
 import { ApiError } from "../src/api";
-import { narrow, pick, profileScope, sqlFocus } from "../src/dashboards/focus";
+import {
+  linkedFocus,
+  narrow,
+  pick,
+  profileScope,
+  sqlFocus,
+  withoutFocus,
+} from "../src/dashboards/focus";
 import type { Panel, Rows } from "../src/dashboards/model";
 import { type Answer, refreshes } from "../src/dashboards/refresh";
 import { decodeRows } from "../src/dashboards/sql";
@@ -14,6 +21,27 @@ const panel: Panel = {
   view: "logs",
 };
 const result: Rows = { kind: "rows", columns: [], rows: [], truncated: false };
+
+test("live function links preserve the symbol and fleet filters when selecting and clearing", () => {
+  const scope = { org: 7, service: "store", environment: "prod" };
+  const search = "?org=7&service=store&environment=prod&fn=C%2B%2B%3A%3Aread";
+  expect(profileScope(scope, linkedFocus("live", search))).toEqual({ ...scope, fn: "C++::read" });
+  expect(withoutFocus(search)).toBe("?environment=prod&org=7&service=store");
+  expect(linkedFocus("live", withoutFocus(search))).toEqual({});
+  expect(linkedFocus("service-health", search)).toEqual({});
+});
+
+test("service health links narrow trace reads only for valid nonzero trace IDs", () => {
+  const trace = "0123456789abcdef0123456789abcdef";
+  const search = `?service=store&trace=${trace.toUpperCase()}`;
+  const focus = linkedFocus("service-health", search);
+  expect(sqlFocus("SELECT * FROM spans", focus, { org: 0 })).toEqual({ trace });
+  expect(withoutFocus(search)).toBe("?service=store");
+  expect(linkedFocus("live", search)).toEqual({});
+  for (const bad of [trace.slice(1), "0".repeat(32), "z".repeat(32)]) {
+    expect(linkedFocus("service-health", `?trace=${bad}`)).toEqual({});
+  }
+});
 
 test("CPU overlap stays inside the board, bucket and service even for partial spans", () => {
   const scope = { org: 1, service: "checkout", fromNs: "130", toNs: "250" };

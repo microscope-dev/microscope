@@ -1,11 +1,25 @@
+import { decode, encode, text } from "../url";
 import type { Rows } from "./model";
 import type { Scope } from "./sql";
 
 export interface Focus {
+  fn?: string;
   trace?: string;
   bucket?: { fromNs: string; toNs: string };
   span?: { fromNs: string; toNs: string; service: string };
 }
+
+const selection = { fn: text(), trace: text() };
+const validTrace = (value: string) => /^[a-f\d]{32}$/iu.test(value) && !/^0+$/u.test(value);
+
+export function linkedFocus(id: string, search: string): Focus {
+  const { fn, trace } = decode(selection, search);
+  if (id === "live" && fn.trim()) return { fn };
+  if (id === "service-health" && validTrace(trace)) return { trace: trace.toLowerCase() };
+  return {};
+}
+
+export const withoutFocus = (search: string) => encode(selection, { fn: "", trace: "" }, search);
 
 function intersect(scope: Scope, fromNs: string, toNs: string) {
   return {
@@ -14,10 +28,10 @@ function intersect(scope: Scope, fromNs: string, toNs: string) {
   };
 }
 
-export function profileScope(scope: Scope, { span, bucket }: Focus): Scope {
+export function profileScope(scope: Scope, { span, bucket, fn }: Focus) {
   if (span?.service && scope.service && span.service !== scope.service)
     throw new Error("The selected span is outside the current service.");
-  const range = { ...scope };
+  const range = { ...scope, ...(fn ? { fn } : {}) };
   for (const window of [bucket, span]) {
     if (window) Object.assign(range, intersect(range, window.fromNs, window.toNs));
   }
@@ -41,7 +55,7 @@ export function pick(focus: Focus, data: Rows, index: number, sql: string): Focu
   if (!row) return focus;
   const field = (key: string) => String(row[data.columns.findIndex((c) => c.name === key)] ?? "");
   const trace = field("trace_id");
-  const exact = /^[a-f\d]{32}$/iu.test(trace) && !/^0+$/u.test(trace);
+  const exact = validTrace(trace);
   const time = String(row[data.columns.findIndex((c) => c.type === "timestamp")] ?? "");
   if (/^\d+$/u.test(time)) {
     const duration = field("duration");

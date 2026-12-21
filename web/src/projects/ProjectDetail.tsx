@@ -5,7 +5,7 @@ import { createContext, createEffect, Loading, Show, useContext } from "solid-js
 import { dashboardAt } from "../links";
 import type { Project } from "../orgs/api";
 import { NotFound } from "../pages/Placeholder";
-import { useBreadcrumbs } from "../shell/chrome";
+import { tabCommands, useBreadcrumbs, usePageCommands } from "../shell/chrome";
 import { Button } from "../ui/Button";
 import { DetailHeader, RouteTabs } from "../ui/MasterDetail";
 import { Section } from "../ui/Section";
@@ -75,6 +75,7 @@ export function ProjectsLanding() {
 /** Center detail pane for one project: header, horizontal tabs, and sub-route content. */
 export function ProjectDetail(props: { children?: JSX.Element }) {
   const params = useParams<{ id?: string }>();
+  const navigate = useNavigate();
   const location = useLocation();
   const catalog = useProjectsCatalog();
   const tab = (href: string, label: string) => ({
@@ -103,6 +104,17 @@ export function ProjectDetail(props: { children?: JSX.Element }) {
           tab(`${base()}/symbols`, "Symbols"),
           tab(`${base()}/settings`, "Settings"),
         ];
+        const explore = () => dashboardAt({ org: orgId(), project: proj().id });
+        usePageCommands(() => [
+          {
+            id: "project.explore",
+            title: "Explore this project",
+            group: "Project",
+            keywords: `open dashboards live fleet ${proj().name}`,
+            run: () => navigate(explore()),
+          },
+          ...tabCommands("Project", tabs(), navigate),
+        ]);
         useBreadcrumbs(() => ({
           parents: [
             { label: "Projects", href: "/app/projects" },
@@ -123,10 +135,7 @@ export function ProjectDetail(props: { children?: JSX.Element }) {
               breadcrumb={proj().org?.name ?? "Personal"}
               title={proj().name}
               actions={
-                <a
-                  href={dashboardAt({ org: orgId(), project: proj().id })}
-                  class={styles.primaryLink}
-                >
+                <a href={explore()} class={styles.primaryLink}>
                   Open in Dashboards
                 </a>
               }

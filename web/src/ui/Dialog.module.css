@@ -16,8 +16,14 @@
 }
 
 .top {
-  width: min(560px, calc(100vw - 2 * var(--space-4)));
+  width: min(680px, calc(100vw - 2 * var(--space-3)));
   margin-top: max(56px, 10vh);
+}
+
+@media (max-width: 600px) {
+  .top {
+    margin-top: var(--space-3);
+  }
 }
 
 .wide {

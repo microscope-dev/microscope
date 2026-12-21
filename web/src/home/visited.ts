@@ -20,7 +20,9 @@ export const visitTypes = {
 } as const;
 
 /** Where a visit goes, from the parts services sent back. */
-export function visitHref(visit: Visited): string {
+export function visitHref(
+  visit: Pick<Visited, "kind" | "id" | "org" | "personal" | "filter">,
+): string {
   const org = visit.personal ? null : visit.org;
   switch (visit.kind) {
     case "session":

@@ -2,18 +2,19 @@ import { useNavigate } from "@solidjs/router";
 import { createSignal, For } from "solid-js";
 
 import { AppPage } from "../pages/Placeholder";
-import { handOff } from "../profiler/handoff";
+import { handOff, openCaptureCommand } from "../profiler/handoff";
+import { usePageCommands } from "../shell/chrome";
 import { Button } from "../ui/Button";
 import { Section } from "../ui/Section";
+import { templates } from "./templates";
 
 import styles from "../pages/pages.module.css";
 
-export const templates = [
-  ["service-health", "Service health", "Inspect requests, errors, logs and CPU."],
-  ["profile-comparison", "Profile comparison", "Compare CPU cost across two profiles."],
-] as const;
+export { templates };
 
 export function LocalLibrary() {
+  const navigate = useNavigate();
+  usePageCommands(() => [openCaptureCommand(navigate)]);
   return (
     <AppPage title="Dashboards">
       <a href="/app/dashboards/local">Open the local run or capture</a>
@@ -66,6 +67,7 @@ export function Dropzone() {
         ref={(element) => {
           picker = element;
         }}
+        data-capture-picker
         type="file"
         accept=".usprof"
         multiple

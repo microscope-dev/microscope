@@ -3,7 +3,8 @@ import { describe, expect, test } from "vitest";
 import { createProducts } from "../src/product";
 import { PRODUCTS } from "../src/products";
 import { parseFeatures, parseLocal } from "../src/runtime";
-import { matchCommands, type Command } from "../src/ui/commands";
+import { parseSearch } from "../src/shell/search";
+import { commandIndex, type Command } from "../src/ui/commands";
 
 describe("areas", () => {
   const products = createProducts(PRODUCTS);
@@ -91,7 +92,25 @@ describe("command search", () => {
     command("Step over", "Debug"),
     command("Organizations"),
   ];
-  const titles = (query: string) => matchCommands(all, query).map((each) => each.title);
+  const match = commandIndex(all);
+  const titles = (query: string) => match(query).map((each) => each.command.title);
+
+  test("an exact name beats a prefix", () => {
+    expect(commandIndex([command("CPU time"), command("CPU")])("cpu")[0]?.command.title).toBe(
+      "CPU",
+    );
+  });
+
+  test("filters compose without interpreting IPv6 addresses as filters", () => {
+    expect(parseSearch("org:Kauri env:prod machine:web tag:team=payments ::1")).toEqual({
+      org: "Kauri",
+      env: "prod",
+      kind: "machine",
+      tag: "team=payments",
+      q: "web ::1",
+    });
+    expect(parseSearch("type:investigation checkout")).toEqual({ kind: "session", q: "checkout" });
+  });
 
   test("an empty query lists everything in order", () => {
     expect(titles("")).toEqual(all.map((each) => each.title));

@@ -1,14 +1,14 @@
-import { useLocation, useParams } from "@solidjs/router";
-import { createSignal, For, Show } from "solid-js";
+import { useLocation, useNavigate, useParams } from "@solidjs/router";
+import { createMemo, createSignal, For, Show } from "solid-js";
 
 import { isRecord } from "../api";
 import { SignedIn } from "../auth/SignedIn";
-import { Board, type Source } from "../dashboards/Board";
+import { Board, download, type Source } from "../dashboards/Board";
 import capture from "../dashboards/capture.json";
 import { Editor } from "../dashboards/editor";
+import { linkedFocus, withoutFocus } from "../dashboards/focus";
 import type { Dashboard } from "../dashboards/model";
 import { Catalog } from "../dashboards/packages/Catalog";
-import { download } from "../dashboards/Page";
 import { previousHour, type Scope } from "../dashboards/sql";
 import { starters } from "../dashboards/starters";
 import { parseDashboard } from "../dashboards/validate";
@@ -150,10 +150,20 @@ async function load(kind: Kind, id: string, search: string, signal: AbortSignal)
   };
 }
 
-function Workspace(props: { opened: Opened; live: boolean }) {
+function Workspace(props: { opened: Opened; id: string }) {
   const { definition, source: initial, projects, saved, fixed } = props.opened;
   const [draft, edit] = createSignal(definition);
   const [source, bind] = createSignal(initial);
+  const location = useLocation();
+  const navigate = useNavigate();
+  const board = createMemo(() => ({
+    source: source(),
+    focus: linkedFocus(props.id, location.search),
+  }));
+  const clearFocus = () =>
+    navigate(`${location.pathname}${withoutFocus(location.search)}${location.hash}`, {
+      scroll: false,
+    });
   function apply(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -187,7 +197,7 @@ function Workspace(props: { opened: Opened; live: boolean }) {
           listOwner={props.opened.listOwner}
           change={edit}
           source={source()}
-          live={props.live}
+          live={props.id === "live"}
           {...saved}
         />
       </div>
@@ -240,8 +250,16 @@ function Workspace(props: { opened: Opened; live: boolean }) {
         </form>
       </Show>
       <Catalog />
-      <Show when={source()} keyed>
-        {(bound) => <Board source={bound} dashboard={draft()} change={edit} />}
+      <Show when={board()} keyed>
+        {(bound) => (
+          <Board
+            source={bound.source}
+            dashboard={draft()}
+            change={edit}
+            initialFocus={bound.focus}
+            clearFocus={clearFocus}
+          />
+        )}
       </Show>
     </div>
   );
@@ -249,8 +267,9 @@ function Workspace(props: { opened: Opened; live: boolean }) {
 
 function Open(props: { kind: Kind; id: string }) {
   const location = useLocation();
+  // Changing a search selection must not reload the workspace and discard edits.
   const state = createLoad(
-    () => ({ kind: props.kind, id: props.id, search: location.search }),
+    () => ({ kind: props.kind, id: props.id, search: withoutFocus(location.search) }),
     ({ kind, id, search }, signal) => load(kind, id, search, signal),
   );
   const result = () => {
@@ -271,7 +290,7 @@ function Open(props: { kind: Kind; id: string }) {
         </Show>
       }
     >
-      {(opened) => <Workspace opened={opened} live={props.id === "live"} />}
+      {(opened) => <Workspace opened={opened} id={props.id} />}
     </Show>
   );
 }

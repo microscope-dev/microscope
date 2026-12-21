@@ -11,7 +11,7 @@ import {
 } from "solid-js";
 
 import { savePreferences } from "../account/api";
-import { ownerFilter, sectionHref, sectionNames } from "../home/sections";
+import { sectionNames, sections } from "../home/sections";
 import { NotFound } from "../pages/Placeholder";
 import { DENSITIES, setDensity, setTheme, THEMES } from "../prefs";
 import { useProducts } from "../product";
@@ -20,10 +20,10 @@ import { CommandPalette } from "../ui/CommandPalette";
 import type { Command } from "../ui/commands";
 import { ErrorState, LoadingState } from "../ui/States";
 import { ToastRegion } from "../ui/Toast";
-import { decode } from "../url";
 import { recordVisit, visitKey } from "../visits";
 import type { Account } from "./account";
 import { pageCommands, workspaceMenus } from "./chrome";
+import { destinations } from "./destinations";
 import { Drawer } from "./Drawer";
 import { SignOutDialog } from "./SignOutDialog";
 import { TopBar, useArea, useNavProducts } from "./TopBar";
@@ -111,6 +111,14 @@ function useRecordVisits(signedIn: () => boolean) {
 const isPaletteKey = (event: KeyboardEvent) =>
   (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "k";
 
+const aliases = {
+  Recent: "home history visited",
+  Dashboards: "boards charts panels templates",
+  Investigations: "sessions pinned saved views incidents",
+  Captures: "profiles recordings uploads usprof",
+  Machines: "hosts servers computers agents fleet nodes",
+};
+
 /** The chrome around every /app page: top bar, drawer, Ctrl+K palette, and toasts. */
 export function Shell(props: ShellProps) {
   const runtime = useRuntime();
@@ -137,7 +145,8 @@ export function Shell(props: ShellProps) {
             id: `section-${title}`,
             group: "Go to",
             title,
-            run: () => navigate(sectionHref(title, decode(ownerFilter, location.search).owner)),
+            keywords: aliases[title],
+            run: () => navigate(sections[title]),
           }))
         : []),
       ...nav().map((each): Command => ({
@@ -196,15 +205,18 @@ export function Shell(props: ShellProps) {
               id: "account",
               group: "Go to",
               title: "Account",
+              keywords: "profile settings preferences",
               run: () => navigate("/app/account"),
             },
             {
               id: "orgs",
               group: "Go to",
               title: "Organizations",
+              keywords: "teams orgs membership workspaces",
               run: () => navigate("/app/orgs"),
             },
             { id: "sign-out", group: "Account", title: "Sign out", run: requestSignOut },
+            ...destinations(navigate, props.account.superAdmin),
           ]
         : [];
     return [...pageCommands(), ...fromMenus, ...goTo, ...account, ...prefs];
@@ -265,7 +277,12 @@ export function Shell(props: ShellProps) {
         onClose={() => setSigningOut(false)}
         onSignedOut={props.onSignedOut}
       />
-      <CommandPalette open={palette()} onClose={() => setPalette(false)} commands={commands()} />
+      <CommandPalette
+        open={palette()}
+        onClose={() => setPalette(false)}
+        commands={commands()}
+        cloud={runtime.mode === "cloud" && props.account ? navigate : undefined}
+      />
       <ToastRegion />
     </div>
   );
