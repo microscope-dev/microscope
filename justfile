@@ -575,7 +575,7 @@ agent-dev PROFILE="test" SERVER="http://127.0.0.1:3000" LAUNCHER="/run/wrappers/
     export MICROSCOPE_RECORD_POST_MS="${MICROSCOPE_RECORD_POST_MS:-5000}"
     launcher=()
     [[ -x "$3" ]] && launcher=("$3")
-    exec "${launcher[@]}" "./target/$dir/microscope" agent run --config /dev/null
+    exec "${launcher[@]}" "./target/$dir/microscope" agent run --config "${MICROSCOPE_DEV_AGENT_CONFIG:-/dev/null}"
 
 [private]
 [script]
