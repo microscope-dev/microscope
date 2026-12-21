@@ -333,6 +333,12 @@ pub trait UnwindInfo: Send + Sync {
         crate::unwind::frame_pointer_rule(self, address)
     }
 
+    /// Whether a function that switches stacks is on its caller's stack at
+    /// `address`, so unwinding it needs nothing special.
+    fn stack_pointer_exact(&self, _address: ImageAddress) -> bool {
+        false
+    }
+
     fn task_register(&self, _address: ImageAddress) -> Option<DwarfRegister> {
         None
     }

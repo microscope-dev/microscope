@@ -254,6 +254,32 @@ impl GoUnwind {
         })
     }
 
+    /// Whether `SP` still holds what `pcsp` assumes, even in a function that
+    /// switches stacks.
+    ///
+    /// Nothing has run at the entry. A function that saves `RBP` switches only
+    /// between the push and the pop, so `SP` is also exact right after the push,
+    /// where `RBP` is still the caller's, and after the pop.
+    #[must_use]
+    pub fn stack_pointer_exact(&self, address: ImageAddress) -> bool {
+        let Some((index, function)) = self.function(address) else {
+            return false;
+        };
+        if address.get() == function.entry {
+            return true;
+        }
+
+        self.architecture == Architecture::X86_64
+            && self
+                .frame_pointer_saved
+                .get(index)
+                .and_then(Option::as_ref)
+                .is_some_and(|saved| {
+                    address.get() == saved.start
+                        || matches!(self.sp_delta(function, address), Ok(0))
+                })
+    }
+
     pub fn recover_frame_pointer(
         &self,
         address: ImageAddress,

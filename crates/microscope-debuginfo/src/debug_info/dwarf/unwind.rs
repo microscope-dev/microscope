@@ -953,6 +953,10 @@ impl UnwindInfo for DwarfUnwindInfo {
             })
     }
 
+    fn stack_pointer_exact(&self, address: ImageAddress) -> bool {
+        self.go().is_some_and(|go| go.stack_pointer_exact(address))
+    }
+
     fn task_register(&self, address: ImageAddress) -> Option<DwarfRegister> {
         let reg = match self.tables.target().architecture {
             Architecture::X86_64 => DwarfRegister::new(14),

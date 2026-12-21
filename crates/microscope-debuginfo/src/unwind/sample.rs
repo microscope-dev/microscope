@@ -285,7 +285,14 @@ fn walk_cfi<M: Modules + ?Sized>(
             return Walked::certain(StackEnd::Complete);
         }
 
-        if role == CodeRole::StackSwitch {
+        let switches = role == CodeRole::StackSwitch
+            && !found.is_some_and(|(index, image_address)| {
+                modules
+                    .module(index)
+                    .unwind
+                    .stack_pointer_exact(image_address)
+            });
+        if switches {
             if arch == Architecture::X86_64
                 && let Some((cfa, next)) =
                     unwind_cgo_alignment_shim(modules, found, &mut registers, memory)
@@ -897,6 +904,107 @@ mod tests {
             &[0, 0, 0, work.returns_to + 0x20],
         );
         assert_eq!(addresses, [rip, work.returns_to - 1]);
+    }
+
+    /// Before its prologue and after its epilogue, a function that switches stacks
+    /// is on its caller's stack and `RBP` is the caller's, so a walk by `RBP`
+    /// would skip the caller.
+    #[test]
+    fn a_sampled_go_stack_switch_finds_its_caller_outside_its_frame() {
+        const STACK: u64 = 0x7000_0000;
+        const CALLERS_FRAME: u64 = STACK + 0x40;
+
+        for name in ["callers-go", "cgo-go-pie"] {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../build/test-programs")
+                .join(name);
+            let data = std::fs::read(&path).expect("build the test programs");
+            let info =
+                crate::debug_info::load_bytes(&path, &data).expect("load its debug information");
+            let file = object::File::parse(&*data).expect("parse it");
+            let text = file.section_by_name(".text").expect("a text section");
+            let code = text.data().expect("text bytes");
+            let returns_to = file
+                .symbols()
+                .find(|symbol| {
+                    symbol.name().is_ok_and(|name| {
+                        name.starts_with("runtime.goexit")
+                            && !name.starts_with("runtime.goexit0")
+                            && !name.starts_with("runtime.goexit1")
+                    })
+                })
+                .expect("goexit")
+                .address()
+                + 1;
+
+            let table = crate::debug_info::gopclntab::load(&file)
+                .expect("read the function table")
+                .expect("a function table");
+            let mut checked = std::collections::BTreeMap::<String, usize>::new();
+
+            for function in table.functions() {
+                if !function.is_go()
+                    || info.image.code_role(ImageAddress::new(function.entry))
+                        != CodeRole::StackSwitch
+                {
+                    continue;
+                }
+
+                let start = usize::try_from(function.entry - text.address()).expect("an offset");
+                let end = usize::try_from(function.end - text.address()).expect("an offset");
+                let instructions =
+                    Decoder::with_ip(64, &code[start..end], function.entry, DecoderOptions::NONE)
+                        .iter()
+                        .collect::<Vec<_>>();
+
+                let mut places = vec![(function.entry, vec![returns_to])];
+                if instructions[0].mnemonic() == Mnemonic::Push
+                    && instructions[0].op0_register() == Register::RBP
+                {
+                    places.push((instructions[0].next_ip(), vec![CALLERS_FRAME, returns_to]));
+                    places.extend(
+                        instructions
+                            .iter()
+                            .filter(|instruction| instruction.mnemonic() == Mnemonic::Ret)
+                            .map(|instruction| (instruction.ip(), vec![returns_to])),
+                    );
+                }
+
+                let function_name = table.name(function).expect("a name").to_string();
+                for (rip, words) in places {
+                    let (addresses, end) = unwind_in(
+                        &info,
+                        &[
+                            (PROGRAM_COUNTER, rip),
+                            (STACK_POINTER, STACK),
+                            (FRAME_POINTER, CALLERS_FRAME),
+                        ],
+                        &words,
+                        &[rip, 0xdead],
+                    );
+                    assert_eq!(
+                        (addresses, end),
+                        (vec![rip, returns_to - 1], StackEnd::Complete),
+                        "{name}: {function_name} at {rip:#x}"
+                    );
+                    *checked.entry(function_name.clone()).or_default() += 1;
+                }
+            }
+
+            for (function, places) in [
+                ("runtime.mcall", 3),
+                ("runtime.morestack", 1),
+                ("runtime.nanotime1", 3),
+                ("runtime.systemstack", 3),
+                ("time.now", 3),
+            ] {
+                let found = checked
+                    .iter()
+                    .find(|(name, _)| name.strip_suffix(".abi0").unwrap_or(name) == function)
+                    .map(|(_, places)| *places);
+                assert_eq!(found, Some(places), "{name}: {function} in {checked:?}");
+            }
+        }
     }
 
     #[test]
