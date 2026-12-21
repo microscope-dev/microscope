@@ -792,6 +792,7 @@ pub fn frameless_lies(stacks: &[SampledStack]) -> Vec<String> {
             StackEnding::Truncated(reason)
                 if reason.starts_with("interpreted frames")
                     || reason.starts_with("stack copy shortened")
+                    || reason == "no stack"
         )
     };
     let silent: Vec<&&SampledStack> = spinning
