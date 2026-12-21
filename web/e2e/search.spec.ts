@@ -4,6 +4,49 @@ import { expectAccessible, skipServices } from "./support";
 
 test.skip(skipServices, "Search needs services");
 
+test("Ctrl+N and Ctrl+P cycle results without changing the query", async ({ page, auth }) => {
+  await signedIn(page, auth);
+  await page.goto(`${auth.origin}/app`);
+  await page.keyboard.press("Control+k");
+  const dialog = page.getByRole("dialog");
+  const box = dialog.getByRole("combobox");
+  const options = dialog.getByRole("option");
+  await box.fill(">");
+  await box.press("Control+p");
+  await expect(options.last()).toHaveAttribute("aria-selected", "true");
+  await box.press("Control+n");
+  await expect(options.first()).toHaveAttribute("aria-selected", "true");
+  await box.press("Control+n");
+  await expect(options.nth(1)).toHaveAttribute("aria-selected", "true");
+  await expect(box).toHaveValue(">");
+  await expect(box).toBeFocused();
+});
+
+test("Left and Right wrap within Browse and otherwise move the caret", async ({ page, auth }) => {
+  await signedIn(page, auth);
+  await page.goto(`${auth.origin}/app`);
+  await page.keyboard.press("Control+k");
+  const dialog = page.getByRole("dialog");
+  const box = dialog.getByRole("combobox");
+  const selected = dialog.getByRole("option", { selected: true });
+  await box.press("ArrowUp");
+  await expect(selected).toContainText("Projects");
+  await box.press("ArrowRight");
+  await expect(selected).toContainText("Dashboards");
+  await box.press("ArrowLeft");
+  await expect(selected).toContainText("Projects");
+  await box.press("ArrowLeft");
+  await expect(selected).toContainText("Machines");
+  await box.press("ArrowUp");
+  await expect(selected).toContainText("Captures");
+  await box.press("Enter");
+  await expect(box).toHaveValue("capture:");
+  await box.press("ArrowLeft");
+  await expect(box).toHaveJSProperty("selectionStart", 7);
+  await box.press("ArrowRight");
+  await expect(box).toHaveJSProperty("selectionStart", 8);
+});
+
 test("late telemetry preserves keyboard selection and SQL stays local", async ({ page, auth }) => {
   await signedIn(page, auth);
   await page.goto(`${auth.origin}/app`);

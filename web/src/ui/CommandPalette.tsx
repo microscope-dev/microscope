@@ -49,6 +49,8 @@ function Highlight(props: { title: string; query: string }) {
   return <>{parts().map((text, index) => (index % 2 ? <mark>{text}</mark> : text))}</>;
 }
 
+const isBrowse = (item: Option) => item.id.startsWith("browse:");
+
 export function CommandPalette(props: CommandPaletteProps) {
   const id = uniqueId("palette");
   const [query, setQuery] = createSignal("");
@@ -224,14 +226,23 @@ export function CommandPalette(props: CommandPaletteProps) {
 
   const onKey = (event: KeyboardEvent) => {
     if (event.isComposing) return;
-    const count = results().length;
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    let { key } = event;
+    if (event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
+      if (key.toLowerCase() === "n") key = "ArrowDown";
+      if (key.toLowerCase() === "p") key = "ArrowUp";
+    }
+    const horizontal = key === "ArrowLeft" || key === "ArrowRight";
+    if (horizontal || key === "ArrowDown" || key === "ArrowUp") {
+      const rows = results();
+      const current = rows[active()];
+      if (horizontal && (!current || !isBrowse(current.item))) return;
       event.preventDefault();
-      if (count > 0) {
-        const step = event.key === "ArrowDown" ? 1 : -1;
-        select(results()[(active() + step + count) % count]?.item.id);
-      }
-    } else if (event.key === "Enter") {
+      if (!current) return;
+      const options = horizontal ? rows.filter(({ item }) => isBrowse(item)) : rows;
+      const at = horizontal ? options.indexOf(current) : active();
+      const step = key === "ArrowDown" || key === "ArrowRight" ? 1 : -1;
+      select(options[(at + step + options.length) % options.length]?.item.id);
+    } else if (key === "Enter") {
       event.preventDefault();
       run(results()[active()]?.item);
     }
@@ -288,7 +299,7 @@ export function CommandPalette(props: CommandPaletteProps) {
               <div
                 id={`${id}-option-${index()}`}
                 role="option"
-                data-browse={command.id.startsWith("browse:") ? "" : undefined}
+                data-browse={isBrowse(command) ? "" : undefined}
                 tabindex="-1"
                 aria-selected={aria(index() === active())}
                 aria-disabled={command.disabled ? "true" : undefined}
