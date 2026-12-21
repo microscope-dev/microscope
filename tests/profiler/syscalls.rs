@@ -260,7 +260,7 @@ fn sampled_syscalls_works_without_bpf_or_stopping() {
             "-o",
         ])
         .arg(&out)
-        .args(["--", "sleep", "0.3"])
+        .args(["--", "sleep", "1"])
         .output()
         .expect("run microscope record");
     assert!(

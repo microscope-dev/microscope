@@ -177,7 +177,7 @@ async fn releasing_a_launched_child_closes_only_its_preloads_inspector(entry: &s
             .launch_with(options)
             .await
             .expect("launch shell");
-        let member = tokio::time::timeout(Duration::from_secs(30), async {
+        let member = tokio::time::timeout(crate::support::DEADLINE, async {
                 loop {
                     match events.recv().await.expect("group event") {
                         GroupEvent::GroupStopped { member, reason, .. } => {

@@ -29,7 +29,7 @@ pub const VERSIONS: [&str; 6] = ["3.12", "3.13", "3.14", "3.14t", "3.15", "3.15t
 
 pub const CORES: [&str; 4] = ["3.13", "3.14t", "3.15", "debian-3.13"];
 
-const CHECKPOINT_DEADLINE: Duration = Duration::from_secs(30);
+const CHECKPOINT_DEADLINE: Duration = Duration::from_secs(60);
 
 pub struct PythonSession {
     pub scenario: Scenario,

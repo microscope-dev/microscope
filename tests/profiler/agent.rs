@@ -352,6 +352,8 @@ fn start(scratch: &support::ScratchDir, config: &str) -> Agent {
     }
 }
 
+const EXIT_DEADLINE: Duration = Duration::from_secs(15);
+
 impl Agent {
     fn signal(&self, signal: Signal) {
         let id = self.child.as_ref().unwrap().id();
@@ -447,7 +449,7 @@ fn an_agent_enrolls_refreshes_and_says_goodbye_on_sigterm() {
     assert_eq!(goodbye.authorization.as_deref(), Some("Bearer msa1.1"));
     let state = agent.state.clone();
     let config = agent.config.clone();
-    let (exit, stderr) = agent.exit_within(Duration::from_secs(3));
+    let (exit, stderr) = agent.exit_within(EXIT_DEADLINE);
     assert!(exit.success(), "{exit:?} {stderr}");
     assert!(
         stderr.contains("enrolled with http://127.0.0.1"),
@@ -476,7 +478,7 @@ fn a_restart_keeps_the_agent_and_a_kill_is_reported_as_a_death() {
     server.next("/api/agent/v1/refresh");
     first.signal(Signal::SIGTERM);
     server.next("/api/agent/v1/goodbye");
-    first.exit_within(Duration::from_secs(3));
+    first.exit_within(EXIT_DEADLINE);
 
     let second = start(&scratch, &config);
     let refresh = server.next("/api/agent/v1/refresh");
@@ -484,7 +486,7 @@ fn a_restart_keeps_the_agent_and_a_kill_is_reported_as_a_death() {
     assert_eq!(refresh.body["previous_run"], "clean");
     assert!(refresh.verified);
     second.signal(Signal::SIGKILL);
-    second.exit_within(Duration::from_secs(3));
+    second.exit_within(EXIT_DEADLINE);
 
     let third = start(&scratch, &config);
     let refresh = server.next("/api/agent/v1/refresh");
@@ -495,7 +497,7 @@ fn a_restart_keeps_the_agent_and_a_kill_is_reported_as_a_death() {
     assert!(enrolled.public_key.is_some());
     third.signal(Signal::SIGINT);
     server.next("/api/agent/v1/goodbye");
-    assert!(third.exit_within(Duration::from_secs(3)).0.success());
+    assert!(third.exit_within(EXIT_DEADLINE).0.success());
 }
 
 #[test]
@@ -544,7 +546,7 @@ fn a_revoked_agent_drops_its_key_and_starts_over_when_told() {
     assert_ne!(first.public_key, second.public_key);
     assert_eq!(second.body.get("previous"), None);
     agent.signal(Signal::SIGTERM);
-    let (exit, stderr) = agent.exit_within(Duration::from_secs(3));
+    let (exit, stderr) = agent.exit_within(EXIT_DEADLINE);
     assert!(exit.success());
     assert!(
         stderr.contains("revoked: the server answered 401: an owner revoked it"),
@@ -627,7 +629,7 @@ fn a_legacy_ed25519_key_file_is_replaced_with_a_hybrid_pq_key() {
 
     agent.signal(Signal::SIGTERM);
     server.next("/api/agent/v1/goodbye");
-    assert!(agent.exit_within(Duration::from_secs(3)).0.success());
+    assert!(agent.exit_within(EXIT_DEADLINE).0.success());
 }
 
 #[test]

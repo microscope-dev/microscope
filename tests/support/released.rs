@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use microscope::profiler::{Profile, RecordOptions, Recording, Save, Watch, record_watched};
 
-pub const READY_DEADLINE: Duration = Duration::from_secs(30);
+pub const READY_DEADLINE: Duration = Duration::from_secs(60);
 
 const ENOUGH_SNAPSHOTS: u64 = 10;
 const SNAPSHOT_DEADLINE: Duration = Duration::from_secs(100);

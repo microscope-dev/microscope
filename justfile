@@ -531,18 +531,29 @@ stress-load COUNT="3" *ARGS: build-test-programs
     cargo nextest run --no-run
     cpus="$(lscpu -p=CORE,SOCKET | grep -v '^#' | sort -u | wc -l)"
     ulimit -c 0
-    cpu_quota="$(( cpus * 50 ))%"
+    if (( cpus <= 4 )); then
+        cpu_quota="$(( cpus * 75 ))%"
+        test_threads="$(( cpus + (cpus + 1) / 2 ))"
+        burner_count=1
+    else
+        cpu_quota="$(( cpus * 50 ))%"
+        test_threads="$(( cpus * 2 ))"
+        burner_count="$(( cpus / 2 ))"
+    fi
     if command -v systemd-run >/dev/null 2>&1 && systemd-run --user --scope -p "CPUQuota=$cpu_quota" -- true >/dev/null 2>&1; then
         export MICROSCOPE_CPU_QUOTA="$cpu_quota"
+        mode="systemd"
     else
         burners=()
         trap 'kill "${burners[@]}" 2>/dev/null || true' EXIT
-        for (( i = 0; i < cpus / 2; i++ )); do (while :; do :; done) & burners+=($!); done
+        for (( i = 0; i < burner_count; i++ )); do (while :; do :; done) & burners+=($!); done
+        mode="burners($burner_count)"
     fi
+    echo "[stress-load] cpus=$cpus quota=$cpu_quota threads=$test_threads mode=$mode"
     MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" \
         MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" \
         ./scripts/contained.sh setarch "$(uname -m)" \
-        cargo nextest run --test-threads "$(( cpus * 2 ))" --stress-count "$1" "${@:2}"
+        cargo nextest run --profile stress --test-threads "$test_threads" --stress-count "$1" "${@:2}"
     if (( ${SOAK_MINUTES:-0} > 0 )); then
         MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" \
             MICROSCOPE_SOAK_SECONDS="$(( SOAK_MINUTES * 60 ))" \

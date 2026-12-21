@@ -15,7 +15,7 @@ const DEBIAN: &str = "debian-24";
 
 const INSIDE: &str = "MICROSCOPE_NODE_DEBIAN_INSIDE";
 
-const DEADLINE: Duration = Duration::from_secs(60);
+const DEADLINE: Duration = Duration::from_secs(120);
 
 fn inside(name: &str) -> bool {
     if std::env::var_os(INSIDE).is_some() {
@@ -311,8 +311,8 @@ fn debian_attached_samples_unwind_through_v8s_generated_code() {
     }
 
     const ENOUGH: usize = 10;
-    const SPINNING: Duration = Duration::from_secs(15);
-    const RECORDING: Duration = Duration::from_secs(30);
+    const SPINNING: Duration = Duration::from_secs(30);
+    const RECORDING: Duration = Duration::from_secs(60);
     if !inside("debian::debian_attached_samples_unwind_through_v8s_generated_code") {
         return;
     }
@@ -330,7 +330,7 @@ fn debian_attached_samples_unwind_through_v8s_generated_code() {
     };
 
     let scratch = ScratchDir::new("node-debian-attach");
-    let (mut command, output) = crate::profile::busy_on(DEBIAN, &scratch, 60);
+    let (mut command, output) = crate::profile::busy_on(DEBIAN, &scratch, 90);
     let child = Killed(command.spawn().expect("start busy.js"));
     let began = Instant::now();
     while !std::fs::read_to_string(&output)

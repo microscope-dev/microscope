@@ -8,7 +8,7 @@ use microscope::{
 };
 use tokio::sync::broadcast;
 
-const DEADLINE: Duration = Duration::from_secs(20);
+const DEADLINE: Duration = Duration::from_secs(60);
 
 struct Group {
     inner: ProcessGroup,

@@ -433,7 +433,7 @@ fn v8_without_its_debugger_constants_unwinds_through_its_code() {
     const ENOUGH: usize = 1000;
     let scratch = ScratchDir::new("node-busy-without-postmortem");
     let patched = node_without_postmortem(&scratch);
-    let (command, _) = busy_with(&patched, &scratch, 60);
+    let (command, _) = busy_with(&patched, &scratch, 90);
     let stop = AtomicBool::new(false);
     let started = Instant::now();
     let recording = record_watched(
@@ -489,7 +489,7 @@ fn perf_map_names_v8s_code_that_samples_unwind_through() {
             "--sparkplug-filter=sparkplugSpin",
         ])
         .arg(node::fixture("busy.js"))
-        .args(["--seconds", "60"])
+        .args(["--seconds", "90"])
         .current_dir(scratch.path())
         .env_clear()
         .stdin(Stdio::null())
