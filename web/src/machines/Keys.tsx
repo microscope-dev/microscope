@@ -20,7 +20,7 @@ import {
   revokeKey,
 } from "./api";
 import { EnrollCommand, type Minted, NewKeyForm } from "./NewKey";
-import { EnrollFrame, OwnerSelect, ownerOf, useOrgs } from "./parts";
+import { EnrollFrame, OrgFailure, OwnerSelect, ownerOf, useOrgs } from "./parts";
 
 import styles from "./machines.module.css";
 
@@ -74,15 +74,11 @@ function Keys() {
         />
       </div>
       <Show when={failure(overview())}>
-        {(failed) =>
-          isStatus(failed().error, 404) ? (
-            <EmptyState title="You are not in this organization">
-              <a href="/app/machines/keys">See your own keys</a>.
-            </EmptyState>
-          ) : (
-            <ErrorState title="Could not load the organization" error={failed().error} />
-          )
-        }
+        {(failed) => (
+          <OrgFailure error={failed().error}>
+            <a href="/app/machines/keys">See your own keys</a>.
+          </OrgFailure>
+        )}
       </Show>
       <Show when={!isStatus(failure(overview())?.error, 404) && shown(overview())}>
         {(found) => (

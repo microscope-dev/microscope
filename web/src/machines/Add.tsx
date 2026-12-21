@@ -2,12 +2,20 @@ import { createEffect, createMemo, createSignal, For, onSettled, Show } from "so
 
 import { isStatus } from "../auth/errors";
 import { createLoad, type Loaded, shown } from "../profiler/async";
-import { EmptyState, ErrorState, LoadingState } from "../ui/States";
+import { ErrorState, LoadingState } from "../ui/States";
 import { int } from "../url";
 import { useQuery } from "../useQuery";
 import { fetchMachines, fetchOverview, type Machine } from "./api";
 import { EnrollCommand, type Minted, NewKeyForm } from "./NewKey";
-import { EnrollFrame, OwnerSelect, ownerName, ownerOf, StateBadge, useOrgs } from "./parts";
+import {
+  EnrollFrame,
+  OrgFailure,
+  OwnerSelect,
+  ownerName,
+  ownerOf,
+  StateBadge,
+  useOrgs,
+} from "./parts";
 
 import styles from "./machines.module.css";
 
@@ -56,15 +64,11 @@ function Add() {
           when={!isStatus(failure(overview())?.error, 404) && shown(overview())}
           fallback={
             <Show when={failure(overview())} fallback={<LoadingState label="Loading…" />}>
-              {(failed) =>
-                isStatus(failed().error, 404) ? (
-                  <EmptyState title="You are not in this organization">
-                    <a href="/app/machines/add">Add one of your own</a>.
-                  </EmptyState>
-                ) : (
-                  <ErrorState title="Could not load the organization" error={failed().error} />
-                )
-              }
+              {(failed) => (
+                <OrgFailure error={failed().error}>
+                  <a href="/app/machines/add">Add one of your own</a>.
+                </OrgFailure>
+              )}
             </Show>
           }
         >

@@ -2,11 +2,13 @@ import { useLocation } from "@solidjs/router";
 import type { JSX } from "@solidjs/web";
 import { createSignal, For, onSettled, Show } from "solid-js";
 
+import { isStatus } from "../auth/errors";
 import { SignedIn } from "../auth/SignedIn";
 import { ownerIn, sections } from "../home/sections";
 import { fetchOrgs, type Org } from "../orgs/api";
 import { uniqueId } from "../ui/focus";
 import { Page } from "../ui/PageFrame";
+import { EmptyState, ErrorState } from "../ui/States";
 import {
   CAPABILITIES,
   CAPABILITY_LABEL,
@@ -45,6 +47,18 @@ export function EnrollFrame(props: { title: string; children: JSX.Element }) {
     >
       <SignedIn>{props.children}</SignedIn>
     </Page>
+  );
+}
+
+/** Why an organization did not load. The children point someone who is not in it elsewhere. */
+export function OrgFailure(props: { error: unknown; children: JSX.Element }) {
+  return (
+    <Show
+      when={isStatus(props.error, 404)}
+      fallback={<ErrorState title="Could not load the organization" error={props.error} />}
+    >
+      <EmptyState title="You are not in this organization">{props.children}</EmptyState>
+    </Show>
   );
 }
 
