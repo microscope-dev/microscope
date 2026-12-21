@@ -1,9 +1,9 @@
 import { type RouteDefinition, useParams } from "@solidjs/router";
 import { lazy, Show } from "solid-js";
 
+import { HomePage } from "../home/product";
 import { NotFound } from "../pages/Placeholder";
 
-const MachinesPage = lazy(() => import("./List"), { export: "MachinesPage" });
 const MachinePage = lazy(() => import("./Detail"), { export: "MachinePage" });
 const AddMachinePage = lazy(() => import("./Add"), { export: "AddPage" });
 const KeysPage = lazy(() => import("./Keys"), { export: "KeysPage" });
@@ -19,7 +19,7 @@ function MachineDetail() {
 }
 
 export const routes: readonly RouteDefinition[] = [
-  { path: "/", component: MachinesPage },
+  { path: "/", component: HomePage },
   { path: "/add", component: AddMachinePage },
   { path: "/keys", component: KeysPage },
   { path: "/:id", component: MachineDetail },

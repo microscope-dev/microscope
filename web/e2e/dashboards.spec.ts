@@ -125,18 +125,17 @@ test("Control+Enter runs the panel's SQL without inserting a newline", async ({ 
   test.setTimeout(30_000);
   const dir = await recordCheckout();
   try {
-    const app = await localApp(
-      ["--run", dir, "--dashboard", path.join(root, "web/src/dashboards/checkout.json")],
-      { cwd: dir },
-    );
+    const app = await localApp(["--run", dir], { cwd: dir });
     try {
       await page.goto(app.control);
-      const latency = panel(page, "Mean latency · ms");
-      await expect(latency).toContainText("3 rows");
-      await latency.getByRole("button", { name: "Edit panel" }).click();
+      await expect(page.getByRole("heading", { name: "Service health" })).toBeVisible();
+      await expect(panel(page, "Request waterfall")).toContainText("4 rows");
+      const logs = panel(page, "Recent logs");
+      await expect(logs).toContainText("4 rows");
+      await logs.getByRole("button", { name: "Edit panel" }).click();
       const editor = page.getByRole("dialog", { name: "Edit panel" });
       const rows = editor.getByRole("table").locator("tbody tr");
-      await expect(rows).toHaveCount(3);
+      await expect(rows).toHaveCount(4);
       const sql = editor.getByLabel("SQL", { exact: true });
       await sql.click();
       await page.keyboard.press("ControlOrMeta+a");
@@ -174,7 +173,7 @@ test("a recorded checkout stays offline from bucket to trace to stack and JSON e
     const file = path.join(views, "budget.js");
     await writeFile(file, budget);
     const app = await localApp(
-      ["--run", dir, "--dashboard", path.join(root, "web/src/dashboards/checkout.json")],
+      ["--run", dir, "--dashboard", path.join(root, "web/test/fixtures/checkout.json")],
       { cwd: dir },
     );
     try {

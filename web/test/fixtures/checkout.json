@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "title": "Checkout",
+  "title": "Checkout fixture",
   "panels": [
     {
       "id": "latency",

@@ -11,9 +11,9 @@ import {
   type RuleKind,
 } from "../data/api";
 import { bytes, Input, useDataAction } from "../data/parts";
+import { fetchCaptures } from "../home/api";
 import { dashboardAt, capturePage } from "../links";
 import { ago, fetchOverview } from "../machines/api";
-import { fetchCaptures } from "../pages/DashboardLibrary";
 import { Button } from "../ui/Button";
 import { aria } from "../ui/focus";
 import { Section } from "../ui/Section";
@@ -250,7 +250,7 @@ export function ProjectOverview() {
                     {(cap) => (
                       <li class={pageStyles.row}>
                         <span class={pageStyles.grow}>
-                          <a href={capturePage(cap.id)}>{cap.name}</a>
+                          <a href={capturePage(cap.id, ctx.orgId())}>{cap.name}</a>
                           <span class={pageStyles.muted}>{ago(cap.createdAt, Date.now())}</span>
                         </span>
                       </li>

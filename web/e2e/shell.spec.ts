@@ -37,7 +37,7 @@ test.describe("local mode", () => {
     await expect(page.getByText(/fleet/iu)).toHaveCount(0);
     await page.goto(`${local.origin}/app/dashboards/local`);
     await expect(page.getByLabel("Open captures")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Save session…" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Save investigation…" })).toHaveCount(0);
   });
 
   test("Ctrl+K finds and runs a command from the keyboard", async ({ page, local }) => {
@@ -178,7 +178,7 @@ test.describe("cloud mode", () => {
 
   test("reads services' features, signs in, and signs out", async ({ page, cloud }) => {
     await page.goto(`${cloud.origin}/app`);
-    await expect(nav(page).getByRole("link")).toHaveText(["Projects", "Dashboards", "Machines"]);
+    await expect(nav(page).getByRole("link")).toHaveText(["Home", "Projects"]);
     await expect(page.getByRole("link", { name: "Sign in", exact: true })).toBeVisible();
 
     const username = await signUp(page, cloud.origin);
@@ -194,7 +194,7 @@ test.describe("cloud mode", () => {
 
     await page.goto(`${cloud.origin}/app/dashboards/live`);
     await expect(page.getByRole("button", { name: "Save as a copy…" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Save session…" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Save investigation…" })).toBeVisible();
 
     await account.click();
     await page.getByRole("menuitem", { name: "Sign out" }).click();
@@ -207,26 +207,29 @@ test.describe("cloud mode", () => {
     expect((await page.request.get(`${cloud.origin}/api/users/me`)).status()).toBe(401);
   });
 
-  test("the Dashboards hub keeps its owner in the URL and undoes it with Back", async ({
+  test("Dashboards keeps the organization in the URL and undoes it with Back", async ({
     page,
     cloud,
   }) => {
     await signUp(page, cloud.origin);
-    const name = unique("Hub ");
+    const name = unique("Team ");
     const made = await page.request.post(`${cloud.origin}/api/orgs`, { data: { name } });
     expect(made.status(), await made.text()).toBe(201);
     const org = ((await made.json()) as { id: number }).id;
 
     await page.goto(`${cloud.origin}/app/dashboards`);
-    const live = page.getByRole("link", { name: "Explore the live fleet" });
+    const live = page.getByRole("link", { name: "Explore live fleet" });
     await expect(live).toHaveAttribute("href", "/app/dashboards/live");
-    await page.getByLabel("Owner").selectOption({ label: name });
+    await page.getByLabel("Organization", { exact: true }).selectOption({ label: name });
     await expect(page).toHaveURL(`${cloud.origin}/app/dashboards?owner=${org}`);
     await expect(live).toHaveAttribute("href", `/app/dashboards/live?org=${org}`);
-    await expect(page.getByText(`Live data from ${name}'s machines`)).toBeVisible();
+    await expect(page.getByRole("link", { name: /Service health/u })).toHaveAttribute(
+      "href",
+      `/app/dashboards/service-health?org=${org}`,
+    );
 
     await page.goBack();
-    await expect(page.getByLabel("Owner")).toHaveValue("0");
+    await expect(page.getByLabel("Organization", { exact: true })).toHaveValue("-1");
     await expect(live).toHaveAttribute("href", "/app/dashboards/live");
   });
 

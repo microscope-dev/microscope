@@ -21,7 +21,7 @@ const PATHS = [
   "/app/dashboards/local",
   "/app/machines/7",
   "/app/login",
-  "/app/dashboards/checkout",
+  "/app/dashboards/service-health",
   "/app/mocks",
   "/app/nope",
 ];
@@ -44,7 +44,7 @@ describe("a new product module", () => {
 
   test("shows its nav entry after the others, and hides cloud-only pages offline", () => {
     const labels = (mode: Mode) => after.nav(mode).map((each) => each.label);
-    expect(labels("cloud")).toEqual(["Projects", "Dashboards", "Machines", "Mock"]);
+    expect(labels("cloud")).toEqual(["Home", "Projects", "Mock"]);
     expect(labels("local")).toEqual(["Debugger", "Dashboards", "Mock"]);
     expect(after.area("/app/mock/fleet/3", "local").id).toBe("missing");
     expect(after.area("/app/mock/fleet/3", "cloud").id).toBe("mock");

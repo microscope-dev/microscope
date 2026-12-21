@@ -56,6 +56,8 @@ export const AUDIT_PAGES: readonly AuditPage[] = [
   // Cloud, signed in as an org owner with a machine, a capture, a dashboard, and a session.
   { route: "/app", mode: "cloud", path: "/app" },
   { route: "/app/dashboards", mode: "cloud", path: "/app/dashboards?owner={org}" },
+  { route: "/app/dashboards/sessions", mode: "cloud", path: "/app/dashboards/sessions" },
+  { route: "/app/dashboards/captures", mode: "cloud", path: "/app/dashboards/captures" },
   {
     route: "/app/dashboards/captures/:id",
     mode: "cloud",

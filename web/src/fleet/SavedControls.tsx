@@ -192,7 +192,7 @@ export function describeEstimate(estimate: PinEstimate): string {
     : `Pinning holds about ${bytes(estimate.estimatedBytes)} from ${machines} past retention. ${used}.`;
 }
 
-/** Keeps a session and pins its data, after saying how much that holds. */
+/** Keeps an investigation and pins its data, after saying how much that holds. */
 function PinDialog(props: {
   open: boolean;
   onClose: () => void;
@@ -230,7 +230,7 @@ function PinDialog(props: {
     props.onClose();
   });
   return (
-    <Dialog open={props.open} onClose={props.onClose} title="Pin this session">
+    <Dialog open={props.open} onClose={props.onClose} title="Pin this investigation">
       <form
         class={styles.dialogForm}
         onSubmit={(event) => {
@@ -267,8 +267,8 @@ function PinDialog(props: {
             )}
           >
             {estimate()
-              ? `Pin session (${bytes((estimate() as PinEstimate).estimatedBytes)})`
-              : "Pin session"}
+              ? `Pin investigation (${bytes((estimate() as PinEstimate).estimatedBytes)})`
+              : "Pin investigation"}
           </Button>
         </div>
       </form>
@@ -360,7 +360,7 @@ export function SavedControls(props: {
       <FormError error={save.error() ?? unpin.error()} />
       <Show when={!session() && props.source.kind === "cloud"}>
         <Button onClick={() => setDialog("new")}>Save as a copy…</Button>
-        <Button onClick={() => setDialog("session")}>Save session…</Button>
+        <Button onClick={() => setDialog("session")}>Save investigation…</Button>
       </Show>
       <NewDashboard
         open={dialog() === "new"}
@@ -368,7 +368,7 @@ export function SavedControls(props: {
         source={props.source}
         dashboard={props.dashboard}
       />
-      <Dialog open={dialog() === "session"} onClose={close} title="Save session">
+      <Dialog open={dialog() === "session"} onClose={close} title="Save investigation">
         <div class={styles.dialogForm}>
           <p>
             Save a separate copy of this dashboard with a fixed time window. Pin it afterwards to
@@ -383,7 +383,7 @@ export function SavedControls(props: {
               disabled={investigate.busy()}
               onClick={() => void investigate.start()}
             >
-              Save session
+              Save investigation
             </Button>
           </div>
         </div>

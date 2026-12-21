@@ -18,21 +18,9 @@ export const sessionPage = (id: number) => `/app/dashboards/sessions/${id}`;
 export const dashboardPage = (id: string, org: number | null) =>
   `/app/dashboards/${encodeURIComponent(id)}${!org || /^\d+$/u.test(id) ? "" : `?org=${org}`}`;
 
-export const capturePage = (id: number) => `/app/dashboards/captures/${id}`;
+export const capturePage = (id: number, org: number | null = null) =>
+  `/app/dashboards/captures/${id}${org ? `?owner=${org}` : ""}`;
 
 export const machinePage = (id: number) => `/app/machines/${id}`;
-
-/** The machine list for an owner (null is personal), narrowed to one environment. */
-export const machinesAt = (org: number | null, environment = "") => {
-  const params = new URLSearchParams();
-  if (org !== null) {
-    params.set("owner", String(org));
-  }
-  if (environment !== "") {
-    params.set("env", environment);
-  }
-  const query = params.toString();
-  return query === "" ? "/app/machines" : `/app/machines?${query}`;
-};
 
 export const projectPage = (id: number) => `/app/projects/${id}`;

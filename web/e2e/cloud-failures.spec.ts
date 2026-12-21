@@ -51,7 +51,7 @@ test("a session that expires mid-use sends to sign in, and back to the same page
   await expect(page.getByText("No machines yet")).toBeVisible();
 
   await page.context().clearCookies();
-  await page.getByRole("link", { name: "Enrollment keys" }).click();
+  await page.getByRole("button", { name: "Enrollment keys" }).click();
   await expect(page).toHaveURL(`${auth.origin}/app/login?next=%2Fapp%2Fmachines%2Fkeys`);
 
   await signIn(page, who);

@@ -169,7 +169,7 @@ k8s.enabled = false
             minute = 60_000
             start = results[0][0][0] // 1_000_000 // minute * minute
             end = results[0][-1][0] // 1_000_000 // minute * minute + minute
-            print(f"http://{serve}/app/dashboards/checkout?org={org}&project={project}&range={start}-{end}", flush=True)
+            print(f"http://{serve}/app/dashboards/service-health?org={org}&project={project}&range={start}-{end}", flush=True)
 
 
 def backend(listen, origin):

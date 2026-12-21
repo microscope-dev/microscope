@@ -53,7 +53,7 @@ const session = record({
   locked: bool,
 });
 export type Session = Checked<typeof session>;
-export const sessionName = (each: Session) => each.name ?? `Session ${each.id}`;
+export const sessionName = (each: Session) => each.name ?? `Investigation ${each.id}`;
 
 const dashboards = record({
   orgId: num,
@@ -108,7 +108,7 @@ async function read<T>(url: string, check: Check<T>, body?: unknown) {
         isRecord(this) &&
         this.kind === "absolute"
       ) {
-        if (!context?.source) throw new Error("Cannot read exact session timestamps.");
+        if (!context?.source) throw new Error("Cannot read exact investigation timestamps.");
         return context.source;
       }
       return value;

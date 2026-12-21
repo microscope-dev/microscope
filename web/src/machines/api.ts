@@ -1,4 +1,5 @@
 import { isRecord, sendJson } from "../api";
+import type { Owner } from "../home/api";
 import type { Org } from "../orgs/api";
 import {
   bool,
@@ -211,6 +212,35 @@ const withQuery = (path: string, params: Record<string, string | number | null>)
 
 export const fetchOverview = (org: OwnerId) => get(withQuery("/api/fleet", { org }), overview);
 
+export async function fetchFleetOverview(owners: readonly Owner[]) {
+  const fleets = await Promise.all(owners.map((owner) => fetchOverview(owner.org)));
+  const total = { live: 0, quiet: 0, stopped: 0, revoked: 0 };
+  const environments = new Set<string>();
+  const choices = new Set<string>();
+  for (const fleet of fleets) {
+    for (const status of STATES) {
+      total[status] += fleet.total[status];
+    }
+    for (const env of fleet.environments) {
+      // An empty environment means untagged, not a selectable filter.
+      if (env !== "") {
+        environments.add(env);
+      }
+    }
+    for (const [key, values] of Object.entries(fleet.tags)) {
+      for (const value of values) {
+        choices.add(`${key}=${value}`);
+      }
+    }
+  }
+  return {
+    agents_on: fleets.every((fleet) => fleet.agents_on),
+    total,
+    environments: [...environments].toSorted(),
+    tags: [...choices].toSorted(),
+  };
+}
+
 export interface Look {
   org: OwnerId;
   q: string;
@@ -256,6 +286,37 @@ export async function everyPage(
     return { machines, more: page.next !== null };
   }
   return everyPage({ ...look, after: page.next }, most, signal, machines);
+}
+
+export type OwnedMachine = Machine & { owner: string };
+
+export async function fetchFleetMachines(
+  owners: readonly Owner[],
+  look: Omit<Look, "org">,
+  most: number,
+  signal: AbortSignal,
+) {
+  const lists = await Promise.all(
+    owners.map(async (owner) => {
+      const page = await everyPage({ ...look, org: owner.org }, most, signal);
+      return {
+        machines: page.machines.map((row) => ({ ...row, owner: owner.name })),
+        more: page.more,
+      };
+    }),
+  );
+  // Match the service's cursor order across owners before applying the display limit.
+  const machines = lists
+    .flatMap((page) => page.machines)
+    .toSorted((a, b) => {
+      const left = a.hostname.toLowerCase();
+      const right = b.hostname.toLowerCase();
+      return left === right ? a.id - b.id : left < right ? -1 : 1;
+    });
+  return {
+    machines: machines.slice(0, most),
+    more: machines.length > most || lists.some((page) => page.more),
+  };
 }
 
 export const fetchMachine = (id: number) => get(`/api/fleet/machines/${id}`, detail);

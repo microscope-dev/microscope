@@ -11,6 +11,7 @@ import {
 } from "solid-js";
 
 import { savePreferences } from "../account/api";
+import { ownerFilter, sectionHref, sectionNames } from "../home/sections";
 import { NotFound } from "../pages/Placeholder";
 import { DENSITIES, setDensity, setTheme, THEMES } from "../prefs";
 import { useProducts } from "../product";
@@ -19,6 +20,7 @@ import { CommandPalette } from "../ui/CommandPalette";
 import type { Command } from "../ui/commands";
 import { ErrorState, LoadingState } from "../ui/States";
 import { ToastRegion } from "../ui/Toast";
+import { decode } from "../url";
 import { recordVisit, visitKey } from "../visits";
 import type { Account } from "./account";
 import { pageCommands, workspaceMenus } from "./chrome";
@@ -131,7 +133,12 @@ export function Shell(props: ShellProps) {
   const commands = createMemo((): Command[] => {
     const goTo: Command[] = [
       ...(runtime.mode === "cloud"
-        ? [{ id: "go-home", group: "Go to", title: "Home", run: () => navigate("/app") }]
+        ? sectionNames.map((title) => ({
+            id: `section-${title}`,
+            group: "Go to",
+            title,
+            run: () => navigate(sectionHref(title, decode(ownerFilter, location.search).owner)),
+          }))
         : []),
       ...nav().map((each): Command => ({
         id: `go-${each.id}`,

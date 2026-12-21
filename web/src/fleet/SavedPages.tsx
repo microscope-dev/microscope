@@ -65,10 +65,20 @@ function savedScope(org: number, project: number | null, raw: Record<string, unk
   return scope;
 }
 
-type Kind = "board" | "session" | "capture";
+const pages = {
+  board: { name: "dashboard", label: "Dashboards", path: "/app/dashboards" },
+  session: { name: "investigation", label: "Investigations", path: "/app/dashboards/sessions" },
+  capture: { name: "capture", label: "Captures", path: "/app/dashboards/captures" },
+};
+type Kind = keyof typeof pages;
 async function load(kind: Kind, id: string, search: string, signal: AbortSignal): Promise<Opened> {
   const query = decode(
-    { ...dashboardFilters, org: int(0), range: timeRange({ kind: "relative", seconds: 3600 }) },
+    {
+      ...dashboardFilters,
+      org: int(0),
+      owner: int(0),
+      range: timeRange({ kind: "relative", seconds: 3600 }),
+    },
     search,
   );
   const saved: Opened["saved"] = {};
@@ -78,7 +88,8 @@ async function load(kind: Kind, id: string, search: string, signal: AbortSignal)
   let captureId = kind === "capture" ? Number(id) : null;
   if (kind === "session") {
     const session = await fetchSession(Number(id));
-    if (session.locked) throw new Error("You no longer have access to this session's sources.");
+    if (session.locked)
+      throw new Error("You no longer have access to this investigation's sources.");
     saved.session = session;
     fixed = true;
     definition = await parseDashboard(JSON.stringify(session.layout));
@@ -97,6 +108,7 @@ async function load(kind: Kind, id: string, search: string, signal: AbortSignal)
     if (board.canEdit && !board.builtin) saved.revision = board.revision;
   }
   if (captureId) {
+    if (kind === "capture" && query.owner) scope.org = query.owner;
     const opened = await openCloud(String(captureId), false, signal);
     const data =
       opened.where === "browser"
@@ -132,8 +144,10 @@ async function load(kind: Kind, id: string, search: string, signal: AbortSignal)
   return { definition, source: { name, scope, inputs: [], kind: "cloud" }, projects, saved, fixed };
 }
 
-function Workspace(props: { opened: Opened }) {
+function Workspace(props: { opened: Opened; kind: Kind }) {
   const { definition, source: initial, projects, saved, fixed } = props.opened;
+  const parent = pages[props.kind];
+  const owner = initial.scope.org ? `?owner=${initial.scope.org}` : "";
   const [draft, edit] = createSignal(definition);
   const [source, bind] = createSignal(initial);
   function apply(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
@@ -160,7 +174,7 @@ function Workspace(props: { opened: Opened }) {
   return (
     <div class={styles.page}>
       <div class={styles.bar}>
-        <a href="/app/dashboards">Dashboards</a>
+        <a href={parent.path + owner}>{parent.label}</a>
         <h1>{draft().title}</h1>
         <span class={styles.space} />
         <Editor dashboard={draft()} change={edit} source={source()} />
@@ -242,12 +256,17 @@ function Open(props: { kind: Kind; id: string }) {
       when={result()}
       keyed
       fallback={
-        <Show when={error()} fallback={<LoadingState label="Opening dashboard…" />}>
-          {(reason) => <ErrorState title="Cannot open dashboard" error={reason()} />}
+        <Show
+          when={error()}
+          fallback={<LoadingState label={`Opening ${pages[props.kind].name}…`} />}
+        >
+          {(reason) => (
+            <ErrorState title={`Cannot open ${pages[props.kind].name}`} error={reason()} />
+          )}
         </Show>
       }
     >
-      {(opened) => <Workspace opened={opened} />}
+      {(opened) => <Workspace opened={opened} kind={props.kind} />}
     </Show>
   );
 }

@@ -20,7 +20,7 @@ describe("areas", () => {
     ["/app/account/security", "account"],
     ["/app/login", "auth"],
     ["/app/cli-login", "auth"],
-    ["/app/dashboards/checkout", "dashboards"],
+    ["/app/dashboards/service-health", "dashboards"],
     ["/app/debugger", "missing"],
     ["/app/machinesx", "missing"],
     ["/app/login/extra", "missing"],
@@ -38,7 +38,7 @@ describe("areas", () => {
     ["/app/dashboards/sessions/9", "missing"],
     ["/app/dashboards/captures/3", "missing"],
     ["/app/dashboards/7", "missing"],
-    ["/app/dashboards/checkout", "missing"],
+    ["/app/dashboards/service-health", "missing"],
     ["/app/dashboards/local", "dashboards"],
     ["/app/dashboards", "dashboards"],
     ["/app/debug/s/local", "debugger"],
@@ -69,9 +69,9 @@ describe("areas", () => {
     expect(products.hides("/app/nowhere", "local")).toBe(false);
   });
 
-  test("the nav lists Projects and Machines only in the cloud, Debugger only locally, and leaves Home to the brand link", () => {
+  test("the cloud groups resource lists under Home and the local library stays independent", () => {
     const labels = (mode: "local" | "cloud") => products.nav(mode).map((each) => each.label);
-    expect(labels("cloud")).toEqual(["Projects", "Dashboards", "Machines"]);
+    expect(labels("cloud")).toEqual(["Home", "Projects"]);
     expect(labels("local")).toEqual(["Debugger", "Dashboards"]);
   });
 });

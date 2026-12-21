@@ -26,7 +26,7 @@ test.describe("dashboard library", () => {
     cloud,
   }) => {
     await signUp(page, cloud.origin);
-    await page.goto(`${cloud.origin}/app/dashboards`);
+    await page.goto(`${cloud.origin}/app/dashboards/captures`);
     await expect(page.getByText("No uploaded captures")).toBeVisible();
 
     await createProject(page, cloud.origin);
@@ -40,7 +40,7 @@ test.describe("dashboard library", () => {
     const made = await page.request.post(`${cloud.origin}/api/orgs`, { data: { name } });
     expect(made.status(), await made.text()).toBe(201);
     await page.reload();
-    await page.getByLabel("Owner").selectOption({ label: name });
+    await page.getByLabel("Organization", { exact: true }).selectOption({ label: name });
     await expect(page.getByText("No uploaded captures")).toBeVisible();
     await page.goBack();
     await expect(link).toBeVisible();
@@ -52,7 +52,7 @@ test.describe("dashboard library", () => {
     ).toBeVisible();
 
     await page.goto(`${cloud.origin}/app/dashboards?owner=999999999`);
-    await expect(page.getByText("Could not load the dashboards")).toBeVisible();
+    await expect(page.getByText("You are not in this organization")).toBeVisible();
   });
 
   test("two dropped .usprof files open compared in the browser without uploading", async ({
@@ -60,7 +60,7 @@ test.describe("dashboard library", () => {
     cloud,
   }) => {
     await signUp(page, cloud.origin);
-    await page.goto(`${cloud.origin}/app/dashboards`);
+    await page.goto(`${cloud.origin}/app/dashboards/captures`);
     const uploads: string[] = [];
     page.on("request", (request) => {
       if (request.url().includes("/api/captures/v1/")) {

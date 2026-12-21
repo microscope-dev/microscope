@@ -141,7 +141,7 @@ describe("a product module", () => {
         .elements()
         .map((link) => link.getAttribute("href")),
     ).toEqual(
-      ["checkout", "service-health", "request", "profile-comparison", "blank"].map(
+      ["service-health", "profile-comparison", "blank"].map(
         (id) => `/app/dashboards/local?starter=${id}`,
       ),
     );

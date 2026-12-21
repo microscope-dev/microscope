@@ -2,7 +2,13 @@ import { createSignal, For, Show, untrack } from "solid-js";
 
 import { Loaded, useLoad } from "../account/Frame";
 import { FormError } from "../auth/forms";
-import { fetchSessions, keepSession, type Session, unpinSession } from "../fleet/saved";
+import {
+  fetchSessions,
+  keepSession,
+  type Session,
+  sessionName,
+  unpinSession,
+} from "../fleet/saved";
 import { sessionPage } from "../links";
 import { Button } from "../ui/Button";
 import { aria, uniqueId } from "../ui/focus";
@@ -77,7 +83,7 @@ function Retention(props: {
   const save = useDataAction(props.onRefused, async () => {
     saved.clear();
     const next = await updateStorage(props.owner, {
-      sessionDays: wholeIn("Session retention", sessions(), 1, 365),
+      sessionDays: wholeIn("Investigation retention", sessions(), 1, 365),
     });
     props.onSaved(next);
     saved.flash(true);
@@ -87,8 +93,8 @@ function Retention(props: {
     <Section title="Retention">
       <p class={styles.muted}>
         Full detail is kept for a short time; per-minute summaries last much longer. Both are the
-        same for every organization. Sessions keep their data until they expire, unless someone pins
-        them.
+        same for every organization. Investigations keep their data until they expire, unless
+        someone pins them.
       </p>
       <Show
         when={props.data.isOwner}
@@ -97,7 +103,7 @@ function Retention(props: {
             <dl class={styles.facts} aria-label="Retention">
               <FixedRetention data={props.data} />
               <div class={styles.fact}>
-                <dt>Sessions</dt>
+                <dt>Investigations</dt>
                 <dd>{props.data.sessionDays} days</dd>
               </div>
             </dl>
@@ -116,7 +122,7 @@ function Retention(props: {
           <dl class={styles.facts} aria-label="Retention">
             <FixedRetention data={props.data} />
             <RetentionField
-              label="Sessions (days)"
+              label="Investigations (days)"
               min={1}
               max={365}
               value={sessions()}
@@ -138,7 +144,7 @@ function Retention(props: {
 
 const DAY = 86_400;
 
-/** Whether a session holds its data, and until when. */
+/** Whether an investigation holds its data, and until when. */
 function standing(session: Session, nowMs: number): string {
   if (session.pinStatus === "pinned") {
     return `Pinned · ${bytes(session.pinnedBytes)}`;
@@ -151,7 +157,7 @@ function standing(session: Session, nowMs: number): string {
 }
 
 /**
- * Pinned storage usage and investigation sessions with keep/unpin controls.
+ * Pinned storage usage and investigations with keep/unpin controls.
  */
 function Sessions(props: { owner: Owner; storage: Storage; onChanged: () => Promise<void> }) {
   const load = useLoad(async () => (await fetchSessions(props.owner ?? 0)).sessions);
@@ -169,12 +175,12 @@ function Sessions(props: { owner: Owner; storage: Storage; onChanged: () => Prom
       : Math.min(100, Math.round((props.storage.pinnedBytes / props.storage.pinCapBytes) * 100));
 
   return (
-    <Section title="Investigation sessions">
+    <Section title="Investigations">
       <div class={styles.quota}>
         <p class={styles.muted}>
           {props.storage.pinnedSessionCount === 1
-            ? "1 pinned session uses"
-            : `${props.storage.pinnedSessionCount} pinned sessions use`}{" "}
+            ? "1 pinned investigation uses"
+            : `${props.storage.pinnedSessionCount} pinned investigations use`}{" "}
           {bytes(props.storage.pinnedBytes)} of {bytes(props.storage.pinCapBytes)}.
         </p>
         <meter
@@ -187,18 +193,20 @@ function Sessions(props: { owner: Owner; storage: Storage; onChanged: () => Prom
           {share()}%
         </meter>
       </div>
-      <Loaded load={load} what="sessions">
+      <Loaded load={load} what="investigations">
         {(list) => (
           <Show
             when={list().length > 0}
-            fallback={<p class={styles.muted}>No sessions yet. Start one from a dashboard.</p>}
+            fallback={
+              <p class={styles.muted}>No investigations yet. Start one from a dashboard.</p>
+            }
           >
-            <ul class={styles.list} aria-label="Investigation sessions">
+            <ul class={styles.list} aria-label="Investigations">
               <For each={list()}>
                 {(each) => (
                   <li class={styles.row}>
                     <span class={styles.grow}>
-                      <a href={sessionPage(each.id)}>{each.name ?? `Session ${each.id}`}</a>
+                      <a href={sessionPage(each.id)}>{sessionName(each)}</a>
                       <span class={styles.muted}>
                         {standing(each, Date.now())} · by {each.ownerUsername}
                       </span>
@@ -238,7 +246,7 @@ function Sessions(props: { owner: Owner; storage: Storage; onChanged: () => Prom
   );
 }
 
-/** How long recorded data is kept, and how much pinned sessions hold. */
+/** How long recorded data is kept, and how much pinned investigations hold. */
 export function StorageTab(props: { owner: Owner }) {
   const load = useLoad(() => fetchStorage(props.owner));
   return (

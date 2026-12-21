@@ -371,7 +371,7 @@ function ProjectBursts(props: {
                   </span>
                 </span>
                 <Show when={each.sessionId}>
-                  {(id) => <a href={sessionPage(id())}>Open session</a>}
+                  {(id) => <a href={sessionPage(id())}>Open investigation</a>}
                 </Show>
               </li>
             )}

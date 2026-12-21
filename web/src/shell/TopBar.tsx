@@ -64,7 +64,12 @@ export function useArea(): () => Area {
   const runtime = useRuntime();
   const location = useLocation();
   const products = useProducts();
-  return createMemo(() => products.area(location.pathname, runtime.mode));
+  return createMemo(() => {
+    const area = products.area(location.pathname, runtime.mode);
+    return runtime.mode === "cloud" && (area.id === "dashboards" || area.id === "machines")
+      ? products.area("/app", "cloud")
+      : area;
+  });
 }
 
 export function TopBar(props: TopBarProps) {
@@ -105,7 +110,7 @@ export function TopBar(props: TopBarProps) {
         <MenuIcon />
       </button>
 
-      <a href="/app" class={styles.brand} aria-current={area().id === "home" ? "page" : undefined}>
+      <a href="/app" class={styles.brand}>
         <span class={styles.mark} aria-hidden="true">
           µ
         </span>

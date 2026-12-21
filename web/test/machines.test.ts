@@ -5,6 +5,8 @@ import {
   defaultKeyName,
   enrollCommand,
   everyPage,
+  fetchFleetMachines,
+  fetchFleetOverview,
   type Look,
   ownerChoices,
   parseTags,
@@ -48,7 +50,11 @@ test("ago rounds down to the largest unit", () => {
   expect(ago(now / 1000 + 10, now)).toBe("just now");
 });
 
-describe("everyPage", () => {
+describe("fleet", () => {
+  const owners = [
+    { org: 7, name: "Acme" },
+    { org: null, name: "Personal" },
+  ];
   const look: Look = {
     org: null,
     q: "",
@@ -92,6 +98,59 @@ describe("everyPage", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  test("adds counts and offers each environment and tag once across owners", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const org = new URL(String(input), "http://test").searchParams.get("org");
+      return Promise.resolve(
+        Response.json({
+          org_id: Number(org ?? 1),
+          role: "owner",
+          agents_on: true,
+          groups: [],
+          total: { live: org === "7" ? 4 : 1, quiet: 1, stopped: 2, revoked: 3 },
+          environments: org === null ? ["", "dev", "prod"] : ["prod"],
+          tags: { team: org === null ? ["sales"] : ["sales", "ops"] },
+        }),
+      );
+    });
+    expect(await fetchFleetOverview(owners)).toEqual({
+      agents_on: true,
+      total: { live: 5, quiet: 2, stopped: 4, revoked: 6 },
+      environments: ["dev", "prod"],
+      tags: ["team=ops", "team=sales"],
+    });
+  });
+
+  test("filters each owner's pages and merges by host and id before truncating", async () => {
+    const asked: [string | null, string | null, string | null][] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const params = new URL(String(input), "http://test").searchParams;
+      const org = params.get("org");
+      const after = params.get("after");
+      asked.push([org, after, params.get("q")]);
+      const row = org === null ? { ...machine(1), hostname: "HOST-2" } : machine(after ? 3 : 2);
+      return Promise.resolve(
+        Response.json({ machines: [row], next: org && !after ? "next" : null }),
+      );
+    });
+    const result = await fetchFleetMachines(
+      owners,
+      { ...look, q: " host " },
+      2,
+      new AbortController().signal,
+    );
+    expect(asked).toEqual([
+      ["7", null, "host"],
+      [null, null, "host"],
+      ["7", "next", "host"],
+    ]);
+    expect(result.machines.map((row) => [row.id, row.owner])).toEqual([
+      [1, "Personal"],
+      [2, "Acme"],
+    ]);
+    expect(result.more).toBe(true);
   });
 
   test("follows the cursor up to the most it may show", async () => {

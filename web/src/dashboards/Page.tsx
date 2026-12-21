@@ -7,11 +7,11 @@ import { useRuntime } from "../runtime";
 import { Button } from "../ui/Button";
 import { Board, type Source } from "./Board";
 import captureBoard from "./capture.json";
-import checkout from "./checkout.json";
 import { Editor } from "./editor";
 import type { Dashboard } from "./model";
 import { Catalog } from "./packages/Catalog";
 import comparison from "./profile-comparison.json";
+import health from "./service-health.json";
 import { starters } from "./starters";
 import { parseDashboard } from "./validate";
 
@@ -57,7 +57,7 @@ export function LocalPage() {
   const [uploadable, allowUpload] = createSignal(false);
   const [source, bind] = createSignal<Source>();
   const [upload, setUpload] = createSignal(false);
-  const [dashboard, edit] = createSignal<Dashboard>(checkout as Dashboard);
+  const [dashboard, edit] = createSignal<Dashboard>(health as Dashboard);
   const [error, fail] = createSignal("");
   function files(selected: readonly File[]) {
     if (selected.length === 0 || selected.length > 2) {

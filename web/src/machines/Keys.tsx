@@ -33,8 +33,7 @@ const tagText = (tags: Record<string, string>) =>
     .map(([key, value]) => (key === ENVIRONMENT ? value : `${key}=${value}`))
     .join(", ");
 
-const machinesHref = (org: OwnerId, key: number) =>
-  `/app/machines?${org === null ? "" : `owner=${org}&`}key=${key}`;
+const machinesHref = (org: OwnerId, key: number) => `/app/machines?owner=${org ?? 0}&key=${key}`;
 
 /** /app/machines/keys: the mse_ keys that let agents enroll, made, inspected, and revoked here. */
 export function KeysPage() {

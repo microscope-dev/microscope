@@ -324,7 +324,7 @@ function BurstList(props: { bursts: Burst[] }) {
                 </span>
               </span>
               <Show when={each.sessionId}>
-                {(id) => <a href={sessionPage(id())}>Open session</a>}
+                {(id) => <a href={sessionPage(id())}>Open investigation</a>}
               </Show>
             </li>
           )}
@@ -502,7 +502,7 @@ export function CollectionTab(props: { owner: Owner }) {
           <Section title="Bursts">
             <p class={styles.muted}>
               A burst records live machines in more detail for a few minutes, then goes back to the
-              policy. It saves a session you can open later.
+              policy. It saves an investigation you can open later.
             </p>
             <Show when={data().recording.policies.length > 0}>
               <Show

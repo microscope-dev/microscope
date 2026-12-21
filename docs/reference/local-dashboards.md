@@ -2,7 +2,7 @@
 
 ```sh
 microscope run -o ./run -- python3 tests/fixtures/telemetry/python/checkout.py
-microscope web --run ./run --dashboard web/src/dashboards/checkout.json
+microscope web --run ./run --dashboard web/src/dashboards/service-health.json
 ```
 
 `--dashboard` is optional. The server reads the JSON object at launch and never writes it back.

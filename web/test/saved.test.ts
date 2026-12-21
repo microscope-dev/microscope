@@ -3,17 +3,18 @@ import * as path from "node:path";
 
 import { afterEach, expect, test, vi } from "vitest";
 
-import checkout from "../src/dashboards/checkout.json";
 import type { Dashboard } from "../src/dashboards/model";
+import health from "../src/dashboards/service-health.json";
 import {
   createDashboard,
   createSession,
   fetchDashboard,
   fetchSession,
+  sessionName,
   updateDashboard,
 } from "../src/fleet/saved";
 
-const file = checkout as Dashboard;
+const file = health as Dashboard;
 const scope = {
   org: 2,
   project: 3,
@@ -84,7 +85,7 @@ test("the file travels alone and only the original revision authorizes a replace
   expect((await fetchDashboard(opened.id, 2)).definition).toEqual(winner);
 });
 
-test("sessions freeze both windows and keep exact nanoseconds and an independent definition", async () => {
+test("investigations freeze both windows and keep exact nanoseconds and an independent definition", async () => {
   const fromNs = "1764000000123456789";
   const toNs = "1764000060000600001";
   let snapshot = "";
@@ -121,6 +122,8 @@ test("sessions freeze both windows and keep exact nanoseconds and an independent
   const made = await createSession({ ...scope, fromNs, toNs }, draft, "7");
   draft.title = "After";
   const session = await fetchSession(made.id);
+  expect(sessionName(session)).toBe("Investigation 4");
+  expect(sessionName({ ...session, name: "Incident" })).toBe("Incident");
   expect(session.layout).toEqual(file);
   expect(session.scope.time_range).toMatchObject({ start_time: fromNs, end_time: toNs });
 });

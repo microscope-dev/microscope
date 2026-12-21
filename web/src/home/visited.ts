@@ -10,14 +10,14 @@ import {
 import { decode } from "../url";
 import type { Visited } from "./api";
 
-export const KIND_LABEL: Record<Visited["kind"], string> = {
-  session: "Session",
-  dashboard: "Dashboard",
-  capture: "Capture",
-  machine: "Machine",
-  project: "Project",
-  live: "Live fleet",
-};
+export const visitTypes = {
+  session: { label: "Investigation", icon: "Investigations" },
+  dashboard: { label: "Dashboard", icon: "Dashboards" },
+  capture: { label: "Capture", icon: "Captures" },
+  machine: { label: "Machine", icon: "Machines" },
+  project: { label: "Project", icon: "Projects" },
+  live: { label: "Live fleet", icon: "Live" },
+} as const;
 
 /** Where a visit goes, from the parts services sent back. */
 export function visitHref(visit: Visited): string {
@@ -28,7 +28,7 @@ export function visitHref(visit: Visited): string {
     case "dashboard":
       return dashboardPage(visit.id, org);
     case "capture":
-      return capturePage(Number(visit.id));
+      return capturePage(Number(visit.id), org);
     case "machine":
       return machinePage(Number(visit.id));
     case "project":

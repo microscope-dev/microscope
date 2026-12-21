@@ -5,7 +5,6 @@ import type { Visited } from "../src/home/api";
 import { visitHref, visitName } from "../src/home/visited";
 import {
   machinePage,
-  machinesAt,
   dashboardAt,
   capturePage,
   dashboardPage,
@@ -55,7 +54,7 @@ describe("which pages are visits", () => {
     "/app/dashboards/captures/1e3",
     "/app/machines",
     "/app/machines/add",
-    machinesAt(7, "prod"),
+    "/app/machines?owner=7&env=prod",
     "/app/projects",
     "/app/projects/personal/settings",
     "/app/projects/5/collection/extra",
@@ -109,7 +108,7 @@ describe("Home's links back", () => {
     }),
     fc.record({
       kind: fc.constant("dashboard" as const),
-      id: fc.oneof(id.map(String), fc.constantFrom("service-health", "request")),
+      id: fc.oneof(id.map(String), fc.constantFrom("service-health", "profile-comparison")),
       org: fc.constant(ORG),
     }),
     fc.record({
@@ -140,6 +139,12 @@ describe("Home's links back", () => {
         expect(back).toEqual(expected);
       }),
     );
+  });
+
+  test("reopen a team capture in its organization", () => {
+    const capture = { kind: "capture", id: 3 } as const;
+    expect(visitHref(echo(capture, false))).toBe("/app/dashboards/captures/3?owner=7");
+    expect(visitHref(echo(capture, true))).toBe("/app/dashboards/captures/3");
   });
 
   test("name a live fleet by its filters", () => {

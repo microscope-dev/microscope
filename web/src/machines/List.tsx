@@ -2,8 +2,9 @@ import { useNavigate } from "@solidjs/router";
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 
 import { isStatus } from "../auth/errors";
+import type { Owner } from "../home/api";
 import { createLoad, type Loaded, shown } from "../profiler/async";
-import type { Column, SortKey } from "../table/rows";
+import { type Column, type SortKey, sortRows } from "../table/rows";
 import { Table } from "../table/Table";
 import { FilterChip } from "../ui/FilterChip";
 import { uniqueId } from "../ui/focus";
@@ -17,30 +18,20 @@ import {
   CAPABILITY_LABEL,
   type Capability,
   ENVIRONMENT,
-  everyPage,
-  fetchOverview,
+  fetchFleetMachines,
+  fetchFleetOverview,
   type Look,
   type Machine,
   type MachineState,
-  type Overview,
+  type OwnedMachine,
   STATE_LABEL,
   STATES,
 } from "./api";
-import {
-  CapabilityBadges,
-  MachinesFrame,
-  OwnerSelect,
-  ownerOf,
-  StateBadge,
-  useOrgs,
-} from "./parts";
+import { CapabilityBadges, StateBadge } from "./parts";
 
 import styles from "./machines.module.css";
 
 const SCHEMA = {
-  /** 0 is the person's own machines. */
-  owner: int(0),
-  q: text(),
   state: oneOf(["any", ...STATES], "any"),
   cap: oneOf(["", ...CAPABILITIES], ""),
   env: text(),
@@ -81,19 +72,21 @@ const toSort = (pairs: readonly Filter[]): SortKey[] =>
     pair.value === "asc" || pair.value === "desc" ? [{ column: pair.key, dir: pair.value }] : [],
   );
 
-/** /app/machines: every enrolled agent, its health, and filters that live in the URL. */
-export function MachinesPage() {
-  return (
-    <MachinesFrame title="Machines">
-      <Fleet />
-    </MachinesFrame>
-  );
+// A 404 must replace the last successful load, even while the next poll is pending.
+async function accessible<T>(request: Promise<T>) {
+  try {
+    return await request;
+  } catch (error) {
+    if (isStatus(error, 404)) {
+      return;
+    }
+    throw error;
+  }
 }
 
-function Fleet() {
+export function Fleet(props: { owners: readonly Owner[]; search: string }) {
   const [query, setQuery] = useQuery(SCHEMA);
   const navigate = useNavigate();
-  const orgs = useOrgs();
   const factor = useFormFactor();
   const [tick, setTick] = createSignal(0);
   onSettled(() => {
@@ -101,10 +94,8 @@ function Fleet() {
     return () => clearInterval(timer);
   });
 
-  const org = () => ownerOf(query().owner);
-  const look = createMemo((): Look => ({
-    org: org(),
-    q: query().q,
+  const look = createMemo((): Omit<Look, "org"> => ({
+    q: props.search.trim(),
     state: query().state,
     capability: query().cap === "" ? null : (query().cap as Capability),
     environment: query().env === "" ? null : query().env,
@@ -116,24 +107,23 @@ function Fleet() {
     limit: PAGE,
   }));
   const overview = createLoad(
-    () => ({ org: org(), tick: tick() }),
-    (key) => fetchOverview(key.org),
+    () => ({ owners: props.owners, tick: tick() }),
+    (key) => accessible(fetchFleetOverview(key.owners)),
   );
   const list = createLoad(
-    () => ({ look: look(), tick: tick() }),
-    (key, signal) => everyPage(key.look, MOST, signal),
+    () => ({ owners: props.owners, look: look(), tick: tick() }),
+    (key, signal) => accessible(fetchFleetMachines(key.owners, key.look, MOST, signal)),
   );
-  // Not in the org (any more): its last counts and machines must not stay on screen.
-  const gone = () => isStatus(failure(overview())?.error, 404);
+  const gone = () => shown(overview()) === undefined || shown(list()) === undefined;
   const filtered = () =>
-    query().q.trim() !== "" ||
+    look().q !== "" ||
     query().state !== "any" ||
     query().cap !== "" ||
     query().env !== "" ||
     query().tag.length > 0 ||
     query().key !== 0;
 
-  const columns: Column<Machine>[] = [
+  const columns: Column<OwnedMachine>[] = [
     {
       id: "host",
       label: "Host",
@@ -141,6 +131,7 @@ function Fleet() {
       href: (row) => `/app/machines/${row.id}`,
       width: "minmax(160px, 2fr)",
     },
+    { id: "owner", label: "Owner", value: (row) => row.owner, width: "minmax(110px, 1fr)" },
     { id: "status", label: "Status", value: (row) => STATE_LABEL[row.state], width: "90px" },
     {
       id: "env",
@@ -165,32 +156,19 @@ function Fleet() {
 
   return (
     <>
-      <div class={styles.toolbar}>
-        <OwnerSelect
-          orgs={orgs()}
-          value={org()}
-          onChange={(next) =>
-            // Tags, environments, and keys belong to the old owner, so they go too.
-            setQuery({ owner: next ?? 0, env: "", tag: [], key: 0 })
-          }
-        />
-        <Search value={query().q} onInput={(q) => setQuery({ q }, { replace: true })} />
-      </div>
       <Show
         when={!gone() && shown(overview())}
         fallback={
-          <Show when={failure(overview())} fallback={<LoadingState label="Loading the fleet…" />}>
-            {(failed) =>
-              isStatus(failed().error, 404) ? (
-                <EmptyState title="You are not in this organization">
-                  It may have been deleted, or you may have left it.{" "}
-                  <a href="/app/machines">See your own machines</a>.
-                </EmptyState>
-              ) : (
-                <ErrorState title="Could not load the fleet" error={failed().error} />
-              )
-            }
-          </Show>
+          gone() ? (
+            <EmptyState title="You are not in this organization">
+              It may have been deleted, or you may have left it.{" "}
+              <a href="/app/machines">See your own machines</a>.
+            </EmptyState>
+          ) : (
+            <Show when={failure(overview())} fallback={<LoadingState label="Loading the fleet…" />}>
+              {(failed) => <ErrorState title="Could not load the fleet" error={failed().error} />}
+            </Show>
+          )
         }
       >
         {(found) => (
@@ -215,7 +193,7 @@ function Fleet() {
       <Show
         when={!gone() && shown(list())}
         fallback={
-          <Show when={list().kind === "loading"}>
+          <Show when={!gone() && list().kind === "loading"}>
             <LoadingState label="Loading machines…" />
           </Show>
         }
@@ -264,7 +242,7 @@ function Fleet() {
                 </div>
               }
             >
-              <Cards machines={found().machines} />
+              <Cards machines={found().machines} columns={columns} sort={toSort(query().sort)} />
             </Show>
           </Show>
         )}
@@ -273,29 +251,8 @@ function Fleet() {
   );
 }
 
-function Search(props: { value: string; onInput: (value: string) => void }) {
-  const id = uniqueId("search");
-  return (
-    <span class={styles.search}>
-      <label for={id}>Search</label>
-      <input
-        id={id}
-        type="search"
-        class={styles.input}
-        placeholder="Host, IP, MAC, instance, region, or node"
-        value={props.value}
-        spellcheck={false}
-        autocomplete="off"
-        onInput={(event) => props.onInput(event.currentTarget.value)}
-      />
-    </span>
-  );
-}
-
-const COUNTED: readonly MachineState[] = ["live", "quiet", "stopped", "revoked"];
-
 function Filters(props: {
-  overview: Overview;
+  overview: Awaited<ReturnType<typeof fetchFleetOverview>>;
   state: MachineState | "any";
   capability: Capability | "";
   env: string;
@@ -313,10 +270,8 @@ function Filters(props: {
     props.overview.total.stopped +
     props.overview.total.revoked;
   const tagChoices = () =>
-    Object.entries(props.overview.tags).flatMap(([key, values]) =>
-      values
-        .filter((value) => !props.tags.some((each) => each.key === key && each.value === value))
-        .map((value) => `${key}=${value}`),
+    props.overview.tags.filter(
+      (tag) => !props.tags.some((each) => `${each.key}=${each.value}` === tag),
     );
   const tagId = uniqueId("tag");
   const envId = uniqueId("env");
@@ -338,7 +293,7 @@ function Filters(props: {
             <strong>{total()}</strong> All
           </button>
         </li>
-        <For each={COUNTED}>
+        <For each={STATES}>
           {(state) => (
             <li>
               <button
@@ -438,15 +393,25 @@ function Filters(props: {
   );
 }
 
-/** Phones get one card per machine; a nine-column table would only scroll sideways. */
-function Cards(props: { machines: readonly Machine[] }) {
+function Cards(props: {
+  machines: readonly OwnedMachine[];
+  columns: readonly Column<OwnedMachine>[];
+  sort: readonly SortKey[];
+}) {
+  const sorted = createMemo(() =>
+    Array.from(
+      sortRows(props.machines, props.columns, props.sort),
+      (index) => props.machines[index],
+    ).filter((row) => row !== undefined),
+  );
   return (
     <ul class={styles.list} aria-label="Machines">
-      <For each={props.machines}>
+      <For each={sorted()}>
         {(machine) => (
           <li class={styles.row}>
             <span class={styles.grow}>
               <a href={`/app/machines/${machine.id}`}>{machine.hostname}</a>
+              <span class={styles.muted}>Owner: {machine.owner}</span>
               <span class={styles.muted}>
                 {[
                   machine.tags[ENVIRONMENT],

@@ -23,8 +23,8 @@ async function openLive(page: Page, app: AuthApp, org: number) {
 }
 
 async function saveSession(page: Page) {
-  await page.getByRole("button", { name: "Save session…" }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "Save session" }).click();
+  await page.getByRole("button", { name: "Save investigation…" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Save investigation" }).click();
 }
 
 async function changePanelTitle(page: Page, title: string) {
@@ -65,7 +65,7 @@ test("two tabs can compare conflicting dashboard edits before reloading", async 
   await expect(second.getByRole("region", { name: "First edit" })).toBeVisible();
 });
 
-test("a dashboard saves, reopens from the hub, edits, and deletes", async ({ page, auth }) => {
+test("a dashboard saves, reopens from Home, edits, and deletes", async ({ page, auth }) => {
   await signedIn(page, auth);
   const org = await orgByApi(page, auth, unique("Dash "));
   await openLive(page, auth, org);
@@ -73,7 +73,8 @@ test("a dashboard saves, reopens from the hub, edits, and deletes", async ({ pag
   const name = unique("Checkout ");
   const id = await saveDashboard(page, name);
 
-  await page.goto(`${auth.origin}/app/dashboards?owner=${org}`);
+  await page.getByRole("main").getByRole("link", { name: "Dashboards", exact: true }).click();
+  await expect(page).toHaveURL(`${auth.origin}/app/dashboards?owner=${org}`);
   await page.getByRole("list", { name: "Dashboards" }).getByRole("link", { name }).click();
   await expect(page).toHaveURL(`${auth.origin}/app/dashboards/${id}?org=${org}`);
   await changePanelTitle(page, "Cost by stack");
@@ -92,7 +93,10 @@ test("a dashboard saves, reopens from the hub, edits, and deletes", async ({ pag
   await expect(page.getByText("Cannot open dashboard")).toBeVisible();
 });
 
-test("pinning a session shows its size and it unpins from the session", async ({ page, auth }) => {
+test("pinning an investigation shows its size and it can be reopened and unpinned", async ({
+  page,
+  auth,
+}) => {
   test.setTimeout(60_000);
   const fleet = await recordingFleet(page, auth);
   try {
@@ -104,18 +108,19 @@ test("pinning a session shows its size and it unpins from the session", async ({
     const id = /sessions\/(\d+)/u.exec(page.url())?.[1] ?? "";
 
     await page.locator("[data-saved=session]").getByRole("button", { name: "Pin…" }).click();
-    const dialog = page.getByRole("dialog", { name: "Pin this session" });
+    const dialog = page.getByRole("dialog", { name: "Pin this investigation" });
     await expect(dialog.locator("[data-estimate]")).toHaveText(
       /^Pinning holds about [\d.]+ [KMG]?B from 1 machine past retention\./u,
     );
     const name = unique("Incident ");
     await dialog.getByLabel("Name").fill(name);
-    await dialog.getByRole("button", { name: /^Pin session \(/u }).click();
+    await dialog.getByRole("button", { name: /^Pin investigation \(/u }).click();
     const badge = page.locator("[data-saved=session] [data-pinned]");
     await expect(badge).toHaveText(/^Pinned · [\d.]+ [KMG]?B$/u);
 
-    await page.goto(`${auth.origin}/app/dashboards?owner=${fleet.org}`);
-    await page.getByRole("list", { name: "Pinned sessions" }).getByRole("link", { name }).click();
+    await page.getByRole("main").getByRole("link", { name: "Investigations", exact: true }).click();
+    await expect(page).toHaveURL(`${auth.origin}/app/dashboards/sessions?owner=${fleet.org}`);
+    await page.getByRole("main").getByRole("link", { name }).click();
     await expect(page).toHaveURL(new RegExp(`/sessions/${id}$`, "u"));
     await page.locator("[data-saved=session]").getByRole("button", { name: "Unpin" }).click();
     await expect(badge).toHaveCount(0);

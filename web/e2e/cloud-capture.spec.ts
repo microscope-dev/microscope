@@ -48,6 +48,9 @@ test.describe("cloud captures", () => {
     });
 
     await page.goto(`${cloud.origin}/app/dashboards/captures/${id}`);
+    await expect(
+      page.getByRole("main").getByRole("link", { name: "Captures", exact: true }),
+    ).toHaveAttribute("href", "/app/dashboards/captures");
     const browserView = await snapshot(page);
     expect(downloads).toHaveLength(1);
     expect(queries).toHaveLength(0);

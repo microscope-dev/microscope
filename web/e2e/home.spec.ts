@@ -6,94 +6,83 @@ import { skipServices } from "./support";
 
 test.skip(skipServices, "MICROSCOPE_E2E_SKIP_SERVICES=1 skips the tests that run services");
 
-const panel = (page: Page, name: string) => page.getByRole("region", { name, exact: true });
-
-/** The shell recording a page as a visit, once someone has stayed on it a moment. */
 const visitRecorded = (page: Page) =>
   page.waitForResponse(
     (response) =>
       response.url().endsWith("/api/users/me/visits") && response.request().method() === "POST",
   );
 
-test("a new account's Home says what is empty and every link goes where it says", async ({
-  page,
-  auth,
-}) => {
+test("a new account can get started without an organization picker", async ({ page, auth }) => {
   await signedIn(page, auth);
   await page.goto(`${auth.origin}/app`);
-  await expect(page.getByRole("heading", { name: "Home", level: 1 })).toBeVisible();
-  await expect(panel(page, "Fleet")).toContainText("No machines are reporting yet");
-  await expect(panel(page, "Investigation sessions")).toContainText("No saved sessions yet");
-  await expect(panel(page, "Recently visited")).toContainText("show up here");
-
-  const follow = async (where: string, link: string, lands: RegExp) => {
-    await page.goto(`${auth.origin}/app`);
-    await panel(page, where).getByRole("link", { name: link, exact: true }).click();
-    await expect(page).toHaveURL(lands);
-  };
-  await follow("Fleet", "Add a machine", /\/app\/machines\/add$/u);
-  await follow("Fleet", "All machines", /\/app\/machines$/u);
-  await expect(page.getByRole("heading", { name: "Machines", level: 1 })).toBeVisible();
-  await follow("Investigation sessions", "Explore the live fleet", /\/app\/dashboards\/live$/u);
-  await expect(page.getByRole("heading", { name: "CPU profile" })).toBeVisible();
-  await follow("Investigation sessions", "Open Dashboards", /\/app\/dashboards$/u);
+  await expect(page.getByRole("heading", { name: "Recent", level: 1 })).toBeVisible();
+  await expect(page.getByText("No recent activity")).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Organization" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Add a machine" })).toHaveAttribute(
+    "href",
+    "/app/machines/add",
+  );
+  await page.getByRole("link", { name: "Open a capture" }).click();
+  await expect(page.locator("[data-dropzone]")).toBeVisible();
+  await page.getByRole("link", { name: "Investigations", exact: true }).click();
+  await expect(page.getByText(/No investigations yet/u)).toBeVisible();
+  await expect(page.getByRole("link", { name: "Explore the live fleet" })).toHaveAttribute(
+    "href",
+    "/app/dashboards/live",
+  );
+  await page.getByRole("link", { name: "Dashboards", exact: true }).click();
+  await expect(page.getByRole("link", { name: /Service health/u })).toBeVisible();
+  await expect(page.locator("[data-dropzone]")).toHaveCount(0);
 });
 
-test("Home leads into the live fleet, saved sessions, machines, and recent pages", async ({
+test("the organization follows the sidebar and Recent opens an unpinned investigation directly", async ({
   page,
   auth,
 }) => {
-  // This journey waits for three separate visit timers.
   test.setTimeout(30_000);
   const { agent, machine, org } = await fleetOfOne(page, auth);
   try {
-    const orgName = (
-      (await (await page.request.get(`${auth.origin}/api/orgs/${org}`)).json()) as {
-        name: string;
-      }
-    ).name;
-
-    // The live fleet, then a session started from it the way a person does. Staying on
-    // each records it as a visit.
+    await page.goto(`${auth.origin}/app`);
+    const owner = page.getByRole("combobox", { name: "Organization", exact: true });
+    const nav = page.getByRole("navigation", { name: "Home sections" });
+    await owner.selectOption(String(org));
+    for (const name of ["Dashboards", "Investigations", "Captures", "Machines"]) {
+      await nav.getByRole("link", { name, exact: true }).click();
+      await expect(page.getByRole("heading", { name, level: 1 })).toBeVisible();
+      await expect(owner).toHaveValue(String(org));
+    }
+    await expect(page.getByRole("link", { name: machine.hostname })).toBeVisible();
+    await nav.getByRole("link", { name: "Investigations" }).click();
     let recorded = visitRecorded(page);
-    await page.goto(`${auth.origin}/app`);
-    const fleet = panel(page, "Fleet");
-    await expect(fleet.getByRole("region", { name: `${orgName} fleet` })).toContainText(
-      "1 of 1 machine live",
-    );
-    await fleet.getByRole("link", { name: `Live dashboard for prod in ${orgName}` }).click();
-    await expect(page).toHaveURL(
-      new RegExp(`/app/dashboards/live\\?(?=.*org=${org})(?=.*environment=prod)`, "u"),
-    );
-    await expect(page.getByLabel("Environment")).toHaveValue("prod");
+    await page.getByRole("link", { name: "Explore the live fleet" }).click();
+    await expect(page).toHaveURL(`${auth.origin}/app/dashboards/live?org=${org}`);
     expect((await recorded).status()).toBe(204);
     recorded = visitRecorded(page);
-    await page.getByRole("button", { name: "Save session…" }).click();
-    await page.getByRole("dialog").getByRole("button", { name: "Save session" }).click();
-    await expect(page).toHaveURL(/\/app\/dashboards\/sessions\/\d+$/u);
-    const session = /sessions\/(\d+)/u.exec(page.url())?.[1] ?? "";
+    await page.getByRole("button", { name: "Save investigation…" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Save investigation" }).click();
     expect((await recorded).status()).toBe(204);
-
-    await page.goto(`${auth.origin}/app`);
-    const recent = page.getByRole("list", { name: "Recently visited" });
-    await expect(recent.getByRole("listitem")).toHaveCount(2);
-    await expect(recent.getByRole("listitem").first()).toContainText(`Session ${session}`);
-    await expect(recent.getByRole("listitem").nth(1)).toContainText(`environment = prod`);
-    await expect(recent.getByRole("listitem").nth(1)).toContainText(`Live fleet · ${orgName}`);
-
-    const sessions = page.getByRole("list", { name: "Investigation sessions" });
-    await expect(sessions).toContainText(`Session ${session}`);
-
-    recorded = visitRecorded(page);
-    await page.goto(`${auth.origin}/app/machines/${machine.id}`);
-    expect((await recorded).status()).toBe(204);
-
-    // Recent pages open what they name.
-    await page.goto(`${auth.origin}/app`);
-    await expect(recent.getByRole("listitem").first()).toContainText(machine.hostname);
-    await recent.getByRole("link", { name: `Session ${session}` }).click();
-    await expect(page).toHaveURL(new RegExp(`/app/dashboards/sessions/${session}$`, "u"));
-    await expect(page.locator("[data-saved=session]")).toContainText(`Session ${session}`);
+    const url = page.url();
+    const title = `Investigation ${url.split("/").at(-1)}`;
+    await page.getByRole("link", { name: "Investigations", exact: true }).click();
+    await expect(page.getByRole("link", { name: title })).toBeVisible();
+    await nav.getByRole("link", { name: "Recent" }).click();
+    const recent = page.getByRole("list", { name: "Recent" });
+    await expect(recent.getByRole("listitem").first()).toContainText(title);
+    await expect(page.getByText("Type", { exact: true })).toHaveCount(0);
+    const investigation = recent.getByRole("link", { name: title });
+    await expect(investigation).toHaveAccessibleDescription("Investigation");
+    await expect(investigation.locator("svg")).toBeVisible();
+    await expect(recent.getByRole("link", { name: "Whole fleet" })).toHaveAccessibleDescription(
+      "Live fleet",
+    );
+    await owner.selectOption("0");
+    await expect(page.getByText("No recent activity")).toBeVisible();
+    await page.goBack();
+    await page.getByRole("searchbox", { name: "Search" }).fill(title);
+    await expect(recent.getByRole("listitem")).toHaveCount(1);
+    await recent.getByRole("link", { name: title }).click();
+    await expect(page).toHaveURL(url);
+    await expect(page.locator("[data-saved=session]")).toContainText(title);
   } finally {
     await agent.stop();
   }

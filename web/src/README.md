@@ -55,7 +55,7 @@ board, `sessionPage(id)` for an investigation and `capturePage(id)` for an uploa
 ## Iterate on dashboards
 
 Run `just up` in the sibling `services` checkout, then `just checkout-example` in `microscope`.
-Open the printed checkout link and sign in with the development seed. Each invocation makes a
+Open the printed Service health link and sign in with the development seed. Each invocation makes a
 fresh organization and records the Python workload through a real agent. Vite reloads UI changes.
 After editing services, run `just build` there and send `kill -HUP PID` to the printed supervisor
 PID to keep the same recording. Use loopback or HTTPS on a trusted tailnet so the browser
@@ -64,7 +64,7 @@ can open a local visualizer directory.
 For a quick check, run `just web test dashboard` or `just web e2e dashboards.spec.ts`.
 To compare the two readers, run `target/debug/microscope run -o /tmp/checkout -- python3 -B
 tests/fixtures/telemetry/python/checkout.py`, then `target/debug/microscope web --run /tmp/checkout`.
-Expect 0, 25 and 400 ms, four logs (two linked), and four spans over 400 ms. CPU samples overlap
+Expect four logs (two linked) and four spans over 400 ms. CPU samples overlap
 the request; the trace ID does not identify their cause.
 
 ## Chart goldens

@@ -68,7 +68,7 @@ async function stopped(app: LocalApp, page: Page) {
   return {};
 }
 
-/** Saves the live dashboard once it shows data, then starts a session from it. */
+/** Saves the live dashboard once it shows data, then starts an investigation from it. */
 async function savedViews(page: Page, app: AuthApp, org: number) {
   await page.goto(`${app.origin}/app/dashboards/live?org=${org}`);
   await page.getByLabel(/Live ·/u).check();
@@ -79,8 +79,8 @@ async function savedViews(page: Page, app: AuthApp, org: number) {
   await dialog.getByRole("button", { name: "Save dashboard" }).click();
   await expect(page).toHaveURL(/\/dashboards\/\d+\?org=\d+$/u);
   const dashboard = /dashboards\/(\d+)/u.exec(page.url())?.[1] ?? "";
-  await page.getByRole("button", { name: "Save session…" }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "Save session" }).click();
+  await page.getByRole("button", { name: "Save investigation…" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Save investigation" }).click();
   await expect(page).toHaveURL(/\/sessions\/\d+$/u);
   const session = /sessions\/(\d+)/u.exec(page.url())?.[1] ?? "";
   return { dashboard, session };

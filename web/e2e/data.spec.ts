@@ -297,7 +297,7 @@ test("recording: change a policy, and start a burst on a live agent", async ({ p
     await expect(bursts).toHaveCount(1);
     await expect(bursts).toContainText(`${projectName}: dev on 1 machine`);
     await expect(bursts).toContainText("Running until");
-    await expect(bursts.getByRole("link", { name: "Open session" })).toHaveAttribute(
+    await expect(bursts.getByRole("link", { name: "Open investigation" })).toHaveAttribute(
       "href",
       /^\/app\/dashboards\/sessions\/\d+$/u,
     );
@@ -370,7 +370,7 @@ test("privacy: the preview redacts live, a bad regex is explained, rules save", 
   await expect(sanitized).toHaveText("cust_1 and cust_2");
 });
 
-test("storage: session retention saves, and detail and summaries are fixed", async ({
+test("storage: investigation retention saves, and detail and summaries are fixed", async ({
   page,
   auth,
 }) => {
@@ -382,7 +382,7 @@ test("storage: session retention saves, and detail and summaries are fixed", asy
   await expect(page.getByLabel("Full detail (days)")).toHaveCount(0);
   await expect(page.getByRole("meter", { name: "Pinned storage used" })).toBeVisible();
 
-  const sessions = page.getByLabel("Sessions (days)");
+  const sessions = page.getByLabel("Investigations (days)");
   // Not the default, so a save that changed nothing cannot pass.
   await expect(sessions).not.toHaveValue("21");
   await sessions.fill("21");
@@ -396,7 +396,7 @@ test("storage: session retention saves, and detail and summaries are fixed", asy
   await expect(
     page
       .getByRole("alert")
-      .filter({ hasText: "Session retention must be a whole number from 1 to 365." }),
+      .filter({ hasText: "Investigation retention must be a whole number from 1 to 365." }),
   ).toBeVisible();
   // services refuses it too, and refuses any change to detail retention.
   for (const data of [
@@ -497,5 +497,5 @@ test("personal workspace has projects master-detail and personal settings", asyn
   ).toContainText(pattern);
   await page.goto(`${auth.origin}/app/projects/personal/settings`);
   await page.getByRole("tab", { name: "Storage" }).click();
-  await expect(page.getByLabel("Sessions (days)")).toBeVisible();
+  await expect(page.getByLabel("Investigations (days)")).toBeVisible();
 });
