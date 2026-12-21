@@ -301,14 +301,21 @@ pub fn frameless_lies(records: &[Value]) -> Vec<String> {
     }
     let early = opens(&records[..ready])
         .into_iter()
-        .filter(|record| ends(record).is_none());
-    let late = opens(&records[ready..]).into_iter().filter(|record| {
-        !ends(record).is_some_and(|reason| reason.starts_with("interpreted frames"))
-    });
-    early
-        .chain(late)
-        .map(|record| format!("an open of /dev/zero hides its missing frames: {record:#}"))
-        .collect()
+        .filter(|record| ends(record).is_none())
+        .map(|record| format!("an open of /dev/zero hides its missing frames: {record:#}"));
+    let late =
+        opens(&records[ready..])
+            .into_iter()
+            .filter_map(|record| match ends(&record).as_deref() {
+                Some(reason) if reason.starts_with("interpreted frames") => None,
+                Some("no stack") => Some(format!(
+                    "an open of /dev/zero lost its BPF stack (CALL_STACK_LOST): {record:#}"
+                )),
+                _ => Some(format!(
+                    "an open of /dev/zero hides its missing frames: {record:#}"
+                )),
+            });
+    early.chain(late).collect()
 }
 
 mod bpf {
@@ -345,7 +352,7 @@ mod bpf {
                     >= OPENS
             })
         };
-        let (profile, _) = held::recorded_until(
+        let (profile, stderr) = held::recorded_until(
             held::bpf(),
             &program,
             &["--syscall-filter", "trace=openat"],
@@ -353,6 +360,61 @@ mod bpf {
             |window| usize::from(enough(window)),
         );
         let lies = frameless_lies(&held::records(&profile));
-        assert!(lies.is_empty(), "{}", lies.join("\n"));
+        if !lies.is_empty() {
+            let lost: Vec<String> = profile
+                .syscalls()
+                .events
+                .iter()
+                .filter_map(|event| match event.event {
+                    microscope::syscalls::TraceEvent::Lost { count, why, .. } => {
+                        Some(format!("{count} {why:?}"))
+                    }
+                    _ => None,
+                })
+                .collect();
+            panic!(
+                "{}\nsyscall losses: {lost:?}\nstderr:\n{stderr}",
+                lies.join("\n")
+            );
+        }
     }
+}
+
+#[test]
+fn frameless_lies_distinguishes_lost_bpf_stacks_from_silent_omissions() {
+    use serde_json::json;
+
+    let probe = json!({
+        "path": "/dev/random",
+        "tid": 1,
+        "stack": [{ "function": "probe" }],
+    });
+    let truncated = json!({
+        "path": "/dev/zero",
+        "tid": 1,
+        "stack": [{ "symbol": "frameless_open" }, { "ends": "interpreted frames ended early" }],
+    });
+    let lost = json!({
+        "path": "/dev/zero",
+        "tid": 1,
+        "stack": [{ "ends": "no stack" }],
+    });
+    let silent = json!({
+        "path": "/dev/zero",
+        "tid": 1,
+        "stack": [{ "symbol": "frameless_open" }],
+    });
+
+    assert!(frameless_lies(&[probe.clone(), truncated.clone()]).is_empty());
+
+    let lost_lies = frameless_lies(&[probe.clone(), truncated.clone(), lost]);
+    assert_eq!(lost_lies.len(), 1);
+    assert!(lost_lies[0].contains("CALL_STACK_LOST"), "{lost_lies:?}");
+
+    let silent_lies = frameless_lies(&[probe, truncated, silent]);
+    assert_eq!(silent_lies.len(), 1);
+    assert!(
+        silent_lies[0].contains("hides its missing frames"),
+        "{silent_lies:?}"
+    );
 }

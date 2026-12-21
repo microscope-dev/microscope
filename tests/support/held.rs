@@ -117,6 +117,12 @@ pub fn recorded_until(
             let _ = input.write_all(b"go\n");
             given += 1;
         }
+        if given < release {
+            if Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50)); // sleep-ok: poll
+        }
     }
     drop(input);
 
