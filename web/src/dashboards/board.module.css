@@ -187,6 +187,8 @@
 }
 .viewport {
   overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ink-subtle) transparent;
 }
 .viewport > div {
   position: relative;
