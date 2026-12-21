@@ -49,6 +49,11 @@ fn collect(root: &Path, directory: &Path, files: &mut Vec<(String, String)>) {
 
     for entry in entries.flatten() {
         let path = entry.path();
+        // Source maps are over 6 MB, and builds that read from disk still have them.
+        if path.extension().is_some_and(|extension| extension == "map") {
+            continue;
+        }
+
         if path.is_dir() {
             collect(root, &path, files);
         } else if let Ok(relative) = path.strip_prefix(root) {
