@@ -47,12 +47,30 @@ mod tests {
 
     #[test]
     fn lists_a_child_this_process_started_and_never_itself() {
+        use std::io::{Read as _, Write as _};
+
         let mut child = std::process::Command::new("cat")
             .arg("-")
             .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
             .spawn()
             .expect("cat starts");
         let pid = child.id();
+
+        // Wait for `cat` to reach userspace: on Linux `posix_spawn`/`vfork`
+        // wakes the parent in `exec_mmap` before `set_task_comm` updates
+        // `/proc/<pid>/comm`.
+        let stdin = child.stdin.as_mut().expect("cat stdin");
+        stdin.write_all(b"x").expect("write readiness byte");
+        stdin.flush().expect("flush readiness byte");
+        let mut ready = [0_u8; 1];
+        child
+            .stdout
+            .as_mut()
+            .expect("cat stdout")
+            .read_exact(&mut ready)
+            .expect("read readiness byte");
+        assert_eq!(ready, *b"x");
 
         let processes = list().expect("lists processes");
         let _ = child.kill();

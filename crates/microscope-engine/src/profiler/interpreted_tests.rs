@@ -269,6 +269,65 @@ fn missing_javascript_frames_cut_a_stack_that_runs_v8() {
 }
 
 #[test]
+fn transient_v8_naming_errors_are_not_cached_across_samples() {
+    let mut cache = HashMap::default();
+    let pid = Pid::new(42);
+    let frame = SampledCodeFrame {
+        frame_pointer: 0x1000,
+        instruction: VirtualAddress::new(0x2000),
+        after_call: false,
+        generated: true,
+        function: 0x3001,
+        shared: 0x4001,
+        script: 0x5001,
+        script_id: 7,
+        literal_id: 3,
+        bytecode: 0,
+        bytecode_offset: 0,
+    };
+
+    let problem_frame = crate::RecordedFrame {
+        function: "<unknown>".into(),
+        language: crate::SourceLanguage::JavaScript,
+        place: None,
+        generated: None,
+        first_line: None,
+        declared_in: None,
+        problem: Some("transient read error".into()),
+    };
+    let mut calls = 0;
+    let first = cache_named(&mut cache, pid, &frame, || {
+        calls += 1;
+        Some(vec![problem_frame.clone()])
+    });
+    assert_eq!(first.as_deref(), Some(&[problem_frame][..]));
+    assert!(cache.is_empty(), "transient problem must not be cached");
+
+    let resolved_frame = crate::RecordedFrame {
+        function: "framelessSpins".into(),
+        language: crate::SourceLanguage::JavaScript,
+        place: None,
+        generated: None,
+        first_line: None,
+        declared_in: None,
+        problem: None,
+    };
+    let second = cache_named(&mut cache, pid, &frame, || {
+        calls += 1;
+        Some(vec![resolved_frame.clone()])
+    });
+    assert_eq!(second.as_deref(), Some(&[resolved_frame.clone()][..]));
+    assert_eq!(calls, 2);
+
+    let third = cache_named(&mut cache, pid, &frame, || {
+        calls += 1;
+        None
+    });
+    assert_eq!(third.as_deref(), Some(&[resolved_frame][..]));
+    assert_eq!(calls, 2, "clean resolved frame should hit the cache");
+}
+
+#[test]
 fn each_run_of_samples_in_one_isolate_is_one_span() {
     let mut interpreted = Interpreted::new(Vec::new());
     let mut builder = CaptureBuilder::new();

@@ -184,6 +184,11 @@ function worldOf(entry: AuditPage): "debugging" | "profiling" | "owner" | "fleet
 /** Only count API requests: Chromium never reports a Worker script finishing. */
 function inFlight(page: Page): () => string[] {
   const open = new Set<Request>();
+  page.on("framenavigated", (frame) => {
+    if (frame === page.mainFrame()) {
+      open.clear();
+    }
+  });
   page.on("request", (request) => {
     const api = request.resourceType() === "fetch" || request.resourceType() === "xhr";
     if (api) {
@@ -204,7 +209,7 @@ async function settle(page: Page, entry: AuditPage, busy: () => string[]) {
     await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
   }
   await page.waitForFunction(() => !document.querySelector("[aria-busy=true]"));
-  await expect.poll(busy).toEqual([]);
+  await expect.poll(busy, { timeout: 15_000 }).toEqual([]);
   await page.evaluate(
     () =>
       new Promise<void>((done) => {

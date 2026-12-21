@@ -215,6 +215,26 @@ enum Drained {
     V8(DrainedV8, V8CodeOwner),
 }
 
+fn cache_named(
+    cache: &mut HashMap<(Pid, NamedFrame), Option<Vec<crate::RecordedFrame>>>,
+    pid: Pid,
+    frame: &SampledCodeFrame,
+    describe: impl FnOnce() -> Option<Vec<crate::RecordedFrame>>,
+) -> Option<Vec<crate::RecordedFrame>> {
+    let key = (pid, NamedFrame::of(frame));
+    if let Some(cached) = cache.get(&key) {
+        return cached.clone();
+    }
+    let resolved = describe();
+    let transient = resolved
+        .as_ref()
+        .is_some_and(|frames| frames.iter().any(|frame| frame.problem.is_some()));
+    if !transient {
+        cache.insert(key, resolved.clone());
+    }
+    resolved
+}
+
 impl Interpreted {
     #[cfg(test)]
     pub(super) fn new(outputs: Vec<u64>) -> Self {
@@ -485,14 +505,11 @@ impl Interpreted {
                     let stop = stop.through(blocks);
                     let named = &mut self.named;
                     let mut name = |frame: &SampledCodeFrame| {
-                        named
-                            .entry((pid, NamedFrame::of(frame)))
-                            .or_insert_with(|| {
-                                model
-                                    .jit_code()
-                                    .and_then(|jit| jit.sampled_code_frame(&stop, frame))
-                            })
-                            .clone()
+                        cache_named(named, pid, frame, || {
+                            model
+                                .jit_code()
+                                .and_then(|jit| jit.sampled_code_frame(&stop, frame))
+                        })
                     };
                     v8_record(Some(&aligned))
                         .and_then(|stack| {
@@ -517,10 +534,7 @@ impl Interpreted {
             let stop = stop.through(blocks);
             let named = &mut self.named;
             let mut name = |frame: &SampledCodeFrame| {
-                named
-                    .entry((pid, NamedFrame::of(frame)))
-                    .or_insert_with(|| early.sampled_code_frame(&stop, frame))
-                    .clone()
+                cache_named(named, pid, frame, || early.sampled_code_frame(&stop, frame))
             };
             v8_record(Some(&aligned))
                 .and_then(|stack| {

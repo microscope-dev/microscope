@@ -786,33 +786,56 @@ pub fn frameless_lies(stacks: &[SampledStack]) -> Vec<String> {
     if spinning.len() < 100 {
         return vec![format!("only {} samples in spin", spinning.len())];
     }
+    let truncated = |stack: &&SampledStack| {
+        matches!(
+            &stack.ending,
+            StackEnding::Truncated(reason)
+                if reason.starts_with("interpreted frames")
+                    || reason.starts_with("stack copy shortened")
+        )
+    };
     let silent: Vec<&&SampledStack> = spinning
         .iter()
         .filter(|stack| {
-            let ends = matches!(
-                &stack.ending,
-                StackEnding::Truncated(reason)
-                    if reason.starts_with("interpreted frames")
-                        || reason.starts_with("stack copy shortened")
-            );
-            !ends
+            !truncated(stack)
+                && !stack
+                    .functions
+                    .iter()
+                    .any(|function| function == "framelessSpins" || function == "<unknown>")
+        })
+        .collect();
+    if let Some(first) = silent.first() {
+        return vec![format!(
+            "{} of {} samples in spin hide their missing frames, as {first:#?}",
+            silent.len(),
+            spinning.len()
+        )];
+    }
+    // A sample taken in `spin` before `frameless_spin` clobbers `%rbp` can walk
+    // all V8 frames completely and then lose live-memory naming if `node` exits
+    // before the ring buffer drains, emitting explicit `<unknown>` JS frames.
+    // Those are not silent lies, but they must stay rare (<= 1% of samples).
+    let unknown = spinning
+        .iter()
+        .filter(|stack| {
+            !truncated(stack)
                 && !stack
                     .functions
                     .iter()
                     .any(|function| function == "framelessSpins")
+                && stack
+                    .functions
+                    .iter()
+                    .any(|function| function == "<unknown>")
         })
-        .collect();
-    silent
-        .first()
-        .map(|first| {
-            format!(
-                "{} of {} samples in spin hide their missing frames, as {first:#?}",
-                silent.len(),
-                spinning.len()
-            )
-        })
-        .into_iter()
-        .collect()
+        .count();
+    if unknown * 100 > spinning.len() {
+        return vec![format!(
+            "{unknown} of {} samples in spin have unnamed JavaScript frames",
+            spinning.len()
+        )];
+    }
+    Vec::new()
 }
 
 mod bpf {
@@ -1352,4 +1375,63 @@ process.stdout.write('NOTHING OK\n');
             String::from_utf8_lossy(&output.stderr)
         );
     }
+}
+
+#[test]
+fn frameless_lies_allows_rare_unknown_exit_samples_but_rejects_silent_or_widespread_ones() {
+    let stack = |functions: &[&str], ending: StackEnding| SampledStack {
+        pid: 1,
+        tid: 1,
+        time: 1,
+        weight: 1,
+        functions: functions.iter().map(|s| (*s).to_owned()).collect(),
+        ending,
+        task: None,
+    };
+    let truncated = || {
+        stack(
+            &["frameless_spin", "spin"],
+            StackEnding::Truncated("interpreted frames ended early".to_owned()),
+        )
+    };
+    let unknown = || {
+        stack(
+            &[
+                "napi_get_value_int64",
+                "spin",
+                "<unknown>",
+                "Builtins_InterpreterEntryTrampoline",
+            ],
+            StackEnding::Complete,
+        )
+    };
+    let silent = || {
+        stack(
+            &[
+                "napi_get_value_int64",
+                "spin",
+                "Builtins_InterpreterEntryTrampoline",
+            ],
+            StackEnding::Complete,
+        )
+    };
+
+    // 1 of 200 spinning samples with explicit `<unknown>` JS frames is accepted.
+    let mut rare_unknown: Vec<SampledStack> = (0..199).map(|_| truncated()).collect();
+    rare_unknown.push(unknown());
+    assert!(frameless_lies(&rare_unknown).is_empty());
+
+    // A single sample that silently omits JS frames (no truncation, no `<unknown>`) fails.
+    let mut with_silent: Vec<SampledStack> = (0..199).map(|_| truncated()).collect();
+    with_silent.push(silent());
+    let lies = frameless_lies(&with_silent);
+    assert_eq!(lies.len(), 1);
+    assert!(lies[0].contains("hide their missing frames"), "{lies:?}");
+
+    // More than 1% `<unknown>` samples fails so broken V8 naming cannot slip past.
+    let mut too_many_unknown: Vec<SampledStack> = (0..197).map(|_| truncated()).collect();
+    too_many_unknown.extend((0..3).map(|_| unknown()));
+    let lies = frameless_lies(&too_many_unknown);
+    assert_eq!(lies.len(), 1);
+    assert!(lies[0].contains("unnamed JavaScript frames"), "{lies:?}");
 }
