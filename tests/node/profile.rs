@@ -844,51 +844,6 @@ mod bpf {
 
     #[test]
     #[ignore = "needs CAP_BPF and CAP_PERFMON: run with `just test-bpf`"]
-    fn samples_hold_each_spinning_threads_javascript_frames() {
-        let launcher = std::env::var_os("MICROSCOPE_BPF_LAUNCHER")
-            .expect("MICROSCOPE_BPF_LAUNCHER names the microscope-bpf wrapper");
-        let scratch = ScratchDir::new("node-busy-bpf");
-        let profile = scratch.path().join("busy.usprof");
-        let (fixture, output) = busy(&scratch, 10);
-        let mut command = Command::new(launcher);
-        command
-            .arg(crate::support::microscope_bin())
-            .args(["record", "--output"])
-            .arg(&profile)
-            .arg("--")
-            .arg(fixture.get_program())
-            .args(fixture.get_args())
-            .env_remove("NODE_OPTIONS")
-            .stdin(Stdio::null())
-            .stdout(std::fs::File::create(&output).expect("the fixture's output"))
-            .stderr(Stdio::piped());
-        let finished = command.output().expect("run microscope");
-        assert!(
-            finished.status.success(),
-            "{}",
-            String::from_utf8_lossy(&finished.stderr)
-        );
-
-        let truth = spinning(&std::fs::read_to_string(&output).expect("the fixture's output"));
-        assert_eq!(truth.len(), 2, "{truth:#?}");
-        let profile = Profile::read(&profile).expect("read the profile").profile;
-        let paths = paths(&profile, Source::Samples, Look::Code);
-        let missing = missing(&truth, &paths);
-        assert!(missing.is_empty(), "{}\n{paths:#?}", missing.join("\n"));
-        let lines = called_lines(&std::fs::read_to_string(&output).expect("the fixture's output"));
-        let misplaced = misplaced(&truth, &lines, &paths);
-        assert!(misplaced.is_empty(), "{misplaced:#?}\n{paths:#?}");
-
-        let (unknown, total) = unknown_share(&paths);
-        eprintln!("samples with an unknown JavaScript frame: {unknown} of {total} ns");
-        assert!(
-            unknown * 100 <= total,
-            "{unknown} of {total} ns: {paths:#?}"
-        );
-    }
-
-    #[test]
-    #[ignore = "needs CAP_BPF and CAP_PERFMON: run with `just test-bpf`"]
     fn samples_carry_each_threads_own_isolate() {
         for entry in [ENTRY, "22"] {
             samples_carry_each_threads_own_isolate_on(entry);
@@ -1211,6 +1166,12 @@ mod bpf {
             );
             let misplaced = misplaced(&truth, &called_lines(&text), &paths);
             assert!(misplaced.is_empty(), "{pid}: {misplaced:#?}\n{paths:#?}");
+
+            let (unknown, total) = unknown_share(&paths);
+            assert!(
+                unknown * 100 <= total,
+                "{pid}: {unknown} of {total} ns: {paths:#?}"
+            );
         }
     }
 
