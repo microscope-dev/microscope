@@ -50,13 +50,19 @@ test("the fleet: a real agent shows online with its tags, and filters live in th
     await expect(page.getByRole("button", { name: "Remove filter cluster=lab-1" })).toBeVisible();
     await expect(mine).toBeVisible();
 
+    const filtered = page.url();
     await mine.getByRole("link", { name: host }).click();
     const parent = page
       .getByRole("navigation", { name: "Breadcrumb" })
       .getByRole("link", { name: "Machines" });
-    await expect(parent).toHaveAttribute("href", `/app/machines?owner=${org}`);
+    await expect(parent).toHaveAttribute("href", "/app/machines");
+    await page.goBack();
+    await expect(page).toHaveURL(filtered);
+    await expect(search(page)).toHaveValue(node);
+    await page.goForward();
     await parent.click();
-    await expect(page).toHaveURL(listUrl);
+    await expect(page).toHaveURL(`${auth.origin}/app/machines`);
+    await expect(search(page)).toHaveValue("");
     await expect(mine).toBeVisible();
     await search(page).fill(unique("nothing-"));
     await expect(page.getByText("No machines match")).toBeVisible();
@@ -75,7 +81,7 @@ test("a personal machine opens its own live fleet without a team ID", async ({ p
     const trail = page.getByRole("navigation", { name: "Breadcrumb" });
     await expect(trail.getByRole("link", { name: "Machines" })).toHaveAttribute(
       "href",
-      "/app/machines?owner=0",
+      "/app/machines",
     );
     await page.getByRole("link", { name: "Open in Dashboards" }).click();
     await expect(page).toHaveURL(`${auth.origin}/app/dashboards/live?machine=${machine.id}`);

@@ -39,10 +39,7 @@ async function changePanelTitle(page: Page, title: string) {
   await editor.getByRole("button", { name: "Save", exact: true }).click();
 }
 
-test("personal investigation deep links return to Personal, even after joining a team", async ({
-  page,
-  auth,
-}) => {
+test("investigation breadcrumbs clear filters while Back restores them", async ({ page, auth }) => {
   await signedIn(page, auth);
   await page.goto(`${auth.origin}/app/dashboards/live`);
   await saveSession(page);
@@ -51,7 +48,7 @@ test("personal investigation deep links return to Personal, even after joining a
   const title = `Investigation ${detail.split("/").at(-1)}`;
   const trail = page.getByRole("navigation", { name: "Breadcrumb" });
   const parent = trail.getByRole("link", { name: "Investigations" });
-  const list = `${auth.origin}/app/dashboards/sessions?owner=0`;
+  const list = `${auth.origin}/app/dashboards/sessions`;
   await parent.click();
   await expect(page).toHaveURL(list);
   await expect(page.getByRole("link", { name: title })).toBeVisible();
@@ -63,7 +60,8 @@ test("personal investigation deep links return to Personal, even after joining a
   await parent.click();
   await expect(page).toHaveURL(list);
   const owner = page.getByRole("combobox", { name: "Organization" });
-  await expect(owner).toHaveValue("0");
+  await expect(owner).toHaveValue("-1");
+  await owner.selectOption("0");
   await owner.selectOption(String(team));
   await expect(page.getByText(/No investigations yet/u)).toBeVisible();
   await page.goBack();
@@ -71,9 +69,12 @@ test("personal investigation deep links return to Personal, even after joining a
   await page.getByRole("link", { name: title }).click();
   await expect(page).toHaveURL(detail);
   await page.goBack();
-  await expect(page).toHaveURL(list);
+  await expect(page).toHaveURL(`${list}?owner=0`);
+  await expect(owner).toHaveValue("0");
   await page.goForward();
-  await expect(parent).toHaveAttribute("href", "/app/dashboards/sessions?owner=0");
+  await parent.click();
+  await expect(page).toHaveURL(list);
+  await expect(owner).toHaveValue("-1");
   await page.goto(`${auth.origin}/app/dashboards/sessions?owner=999999999`);
   await expect(page.getByText("You are not in this organization")).toBeVisible();
   await expect(page.getByRole("link", { name: title })).toHaveCount(0);
@@ -81,7 +82,7 @@ test("personal investigation deep links return to Personal, even after joining a
   await expect(page.getByText("This organization is unavailable.")).toBeVisible();
 });
 
-test("personal dashboard breadcrumbs and deletion use the same owner as Home", async ({
+test("dashboard breadcrumbs show all organizations while deletion returns to Personal", async ({
   page,
   auth,
 }) => {
@@ -96,9 +97,9 @@ test("personal dashboard breadcrumbs and deletion use the same owner as Home", a
     .getByRole("navigation", { name: "Breadcrumb" })
     .getByRole("link", { name: "Dashboards" })
     .click();
-  const list = `${auth.origin}/app/dashboards?owner=0`;
+  const list = `${auth.origin}/app/dashboards`;
   await expect(page).toHaveURL(list);
-  await expect(page.getByRole("combobox", { name: "Organization" })).toHaveValue("0");
+  await expect(page.getByRole("combobox", { name: "Organization" })).toHaveValue("-1");
   await page.getByRole("list", { name: "Dashboards" }).getByRole("link", { name }).click();
   await expect(page).toHaveURL(`${auth.origin}/app/dashboards/${id}`);
   const copy = await saveDashboard(page, unique("Copy "));
@@ -109,7 +110,7 @@ test("personal dashboard breadcrumbs and deletion use the same owner as Home", a
     .getByRole("dialog", { name: "Delete dashboard" })
     .getByRole("button", { name: "Delete dashboard" })
     .click();
-  await expect(page).toHaveURL(list);
+  await expect(page).toHaveURL(`${list}?owner=0`);
   await expect(page.getByRole("list", { name: "Dashboards" }).getByRole("link")).toHaveText([
     new RegExp(name, "u"),
   ]);
@@ -150,12 +151,12 @@ test("a dashboard saves, reopens from Home, edits, and deletes", async ({ page, 
   const id = await saveDashboard(page, name);
   await expect(page).toHaveURL(`${auth.origin}/app/dashboards/${id}?org=${org}`);
 
-  // A link from Recent has no org hint. The dashboard's own team must win.
+  // A link from Recent has no org hint.
   await page.goto(`${auth.origin}/app/dashboards/${id}`);
   const trail = page.getByRole("navigation", { name: "Breadcrumb" });
   await expect(trail.locator('[aria-current="page"]')).toHaveText(name);
   await trail.getByRole("link", { name: "Dashboards", exact: true }).click();
-  await expect(page).toHaveURL(`${auth.origin}/app/dashboards?owner=${org}`);
+  await expect(page).toHaveURL(`${auth.origin}/app/dashboards`);
   await page.getByRole("list", { name: "Dashboards" }).getByRole("link", { name }).click();
   await expect(page).toHaveURL(`${auth.origin}/app/dashboards/${id}?org=${org}`);
   await page.reload();
@@ -204,7 +205,7 @@ test("pinning an investigation shows its size and it can be reopened and unpinne
     const trail = page.getByRole("navigation", { name: "Breadcrumb" });
     await expect(trail.locator('[aria-current="page"]')).toHaveText(name);
     await trail.getByRole("link", { name: "Investigations", exact: true }).click();
-    await expect(page).toHaveURL(`${auth.origin}/app/dashboards/sessions?owner=${fleet.org}`);
+    await expect(page).toHaveURL(`${auth.origin}/app/dashboards/sessions`);
     await page.getByRole("main").getByRole("link", { name }).click();
     await expect(page).toHaveURL(new RegExp(`/sessions/${id}$`, "u"));
     await page.locator("[data-saved=session]").getByRole("button", { name: "Unpin" }).click();

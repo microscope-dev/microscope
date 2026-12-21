@@ -33,7 +33,10 @@ async function snapshot(page: Page) {
 test.describe("cloud captures", () => {
   test.skip(skipServices, "MICROSCOPE_E2E_SKIP_SERVICES=1 skips the tests that run services");
 
-  test("an uploaded capture's investigation returns to Personal", async ({ page, cloud }) => {
+  test("an uploaded capture's investigation returns to all investigations", async ({
+    page,
+    cloud,
+  }) => {
     await signUp(page, cloud.origin);
     await createProject(page, cloud.origin);
     await uploadCapture(page, cloud.origin, HEAD);
@@ -47,7 +50,7 @@ test.describe("cloud captures", () => {
       .getByRole("navigation", { name: "Breadcrumb" })
       .getByRole("link", { name: "Investigations" })
       .click();
-    await expect(page).toHaveURL(`${list}?owner=0`);
+    await expect(page).toHaveURL(list);
     await row.click();
     await expect(page).toHaveURL(detail);
   });
@@ -80,9 +83,14 @@ test.describe("cloud captures", () => {
     await page.route("**/download", (route) =>
       route.fulfill({ headers: { "content-length": "2000000000" }, body: "" }),
     );
-    await page.reload();
+    await page.goto(`${cloud.origin}/app/dashboards/captures/${id}?owner=999999999`);
     expect(await snapshot(page)).toEqual(browserView);
     expect(queries.length).toBeGreaterThan(0);
+    await page
+      .getByRole("navigation", { name: "Breadcrumb" })
+      .getByRole("link", { name: "Captures" })
+      .click();
+    await expect(page).toHaveURL(`${cloud.origin}/app/dashboards/captures`);
   });
 
   test("microscope web uploads a capture it was started with", async ({ page, browser }) => {

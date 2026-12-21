@@ -3,7 +3,7 @@ import type { JSX } from "@solidjs/web";
 import { createSignal, For, onSettled, Show } from "solid-js";
 
 import { SignedIn } from "../auth/SignedIn";
-import { ownerFilter, sectionHref } from "../home/sections";
+import { ownerFilter, sections } from "../home/sections";
 import { fetchOrgs, type Org } from "../orgs/api";
 import { useBreadcrumbs } from "../shell/chrome";
 import { uniqueId } from "../ui/focus";
@@ -31,7 +31,7 @@ export function MachinesFrame(props: { title: string; listOwner?: number; childr
   const location = useLocation();
   const owner = () => props.listOwner ?? decode(ownerFilter, location.search).owner;
   useBreadcrumbs(() => ({
-    parents: [{ label: "Machines", href: sectionHref("Machines", owner()) }],
+    parents: [{ label: "Machines", href: sections.Machines }],
     current: props.title,
   }));
   return (

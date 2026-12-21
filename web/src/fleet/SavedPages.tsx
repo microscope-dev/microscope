@@ -12,7 +12,7 @@ import { download } from "../dashboards/Page";
 import { previousHour, type Scope } from "../dashboards/sql";
 import { starters } from "../dashboards/starters";
 import { parseDashboard } from "../dashboards/validate";
-import { ALL, resourceOwner } from "../home/sections";
+import { ALL } from "../home/sections";
 import { dashboardFilters } from "../links";
 import { fetchOrgs, fetchProjects, type Project } from "../orgs/api";
 import { createLoad } from "../profiler/async";
@@ -107,10 +107,7 @@ async function load(kind: Kind, id: string, search: string, signal: AbortSignal)
   }
   if (captureId) {
     if (kind === "capture" && query.owner) scope.org = query.owner;
-    const [opened, teams] = await Promise.all([
-      openCloud(String(captureId), false, signal),
-      saved.session ? fetchOrgs() : null,
-    ]);
+    const opened = await openCloud(String(captureId), false, signal);
     const data =
       opened.where === "browser"
         ? { name: opened.input.name, inputs: [opened.input] }
@@ -118,7 +115,7 @@ async function load(kind: Kind, id: string, search: string, signal: AbortSignal)
     return {
       definition,
       source: { kind: "capture", scope, captureId, ...data },
-      listOwner: teams ? resourceOwner(scope.org, teams) : query.owner || ALL,
+      listOwner: ALL,
       projects: [],
       saved,
       fixed: true,

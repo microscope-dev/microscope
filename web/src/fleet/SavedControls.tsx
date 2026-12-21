@@ -6,7 +6,7 @@ import { FormError, useAction } from "../auth/forms";
 import type { Source } from "../dashboards/Board";
 import type { Dashboard } from "../dashboards/model";
 import { bytes } from "../data/parts";
-import { sectionHref } from "../home/sections";
+import { sectionHref, sections } from "../home/sections";
 import { sessionPage } from "../links";
 import { fetchOrgs, fetchProjects } from "../orgs/api";
 import { createLoad, type Loaded } from "../profiler/async";
@@ -300,7 +300,7 @@ export function SavedControls(props: {
     const investigation = session();
     const source = props.source;
     const trail = (label: "Investigations" | "Captures" | "Dashboards", current: string) => ({
-      parents: [{ label, href: sectionHref(label, props.listOwner) }],
+      parents: [{ label, href: sections[label] }],
       current,
     });
     if (investigation) return trail("Investigations", sessionName(investigation));
