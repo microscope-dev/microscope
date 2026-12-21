@@ -1,5 +1,5 @@
 /*
- * Layer 3: density and layout. Compact is the desktop default and comfortable is a user
+ * Density and layout tokens. Compact is the desktop default and comfortable is a user
  * preference. Below 1024px everything switches to touch sizes so tap targets are at least 44px.
  */
 :root {

@@ -1,4 +1,3 @@
-import "../src/styles/palette.css";
 import "../src/styles/semantic.css";
 import "../src/styles/themes.css";
 import "../src/styles/density.css";
@@ -6,6 +5,7 @@ import "../src/styles/fonts.css";
 import "../src/styles/base.css";
 import { afterEach, beforeAll, beforeEach, expect } from "vitest";
 
+import { parsePrefs, setPrefs } from "../src/prefs";
 import { clearToasts } from "../src/ui/Toast";
 import { cleanup } from "./render";
 
@@ -24,15 +24,23 @@ console.warn = (...args: unknown[]) => {
 };
 
 beforeAll(async () => {
-  await Promise.all([
-    document.fonts.load('400 13px "IBM Plex Sans"'),
-    document.fonts.load('600 13px "IBM Plex Sans"'),
-    document.fonts.load('400 13px "JetBrains Mono"'),
-  ]);
+  setPrefs(parsePrefs(null));
+  const style = getComputedStyle(document.documentElement);
+  const [sans, mono] = [
+    style.getPropertyValue("--font-sans"),
+    style.getPropertyValue("--font-mono"),
+  ];
+  await Promise.all(
+    [`400 13px ${sans}`, `600 13px ${sans}`, `400 13px ${mono}`].map((font) =>
+      document.fonts.load(font),
+    ),
+  );
 });
 
 beforeEach(() => {
   solidWarnings.length = 0;
+  setPrefs(parsePrefs(null));
+  localStorage.clear();
 });
 
 afterEach(() => {

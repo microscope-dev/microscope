@@ -1,4 +1,3 @@
-import "./styles/palette.css";
 import "./styles/semantic.css";
 import "./styles/themes.css";
 import "./styles/density.css";

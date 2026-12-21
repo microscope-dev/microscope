@@ -163,14 +163,14 @@ test.describe("local mode", () => {
     await page.getByRole("button", { name: "Settings" }).click();
     await page.getByRole("menuitem", { name: "Theme and fonts…" }).click();
     const dialog = page.getByRole("dialog", { name: "Theme and fonts" });
-    await dialog.getByText("Instrument", { exact: true }).click();
+    await dialog.getByText("Tidepool", { exact: true }).click();
     await dialog.getByLabel("Code font").selectOption("fira");
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
     await page.reload();
     const root = page.locator("html");
-    await expect(root).toHaveAttribute("data-theme", "instrument");
-    await expect(root).toHaveAttribute("data-ui-font", "b612");
+    await expect(root).toHaveAttribute("data-theme", "tidepool");
+    await expect(root).toHaveAttribute("data-ui-font", "hanken");
     await expect(root).toHaveAttribute("data-code-font", "fira");
     await expect(root).toHaveAttribute("data-mode", "dark");
     await expect(root).toHaveAttribute("data-density", "comfortable");

@@ -5,7 +5,7 @@
  */
 
 /** What someone who has not picked a theme sees. */
-export const DEFAULT_THEME: ThemeId = "original";
+export const DEFAULT_THEME: ThemeId = "instrument";
 
 export const UI_FONTS = [
   { id: "plex", label: "IBM Plex Sans" },
@@ -39,7 +39,6 @@ export type CodeFontId = (typeof CODE_FONTS)[number]["id"];
 
 /** `ui` and `code` are the fonts a theme comes with. */
 const themes = [
-  { id: "original", name: "Original", ui: "plex", code: "jetbrains" },
   {
     id: "instrument",
     name: "Instrument",

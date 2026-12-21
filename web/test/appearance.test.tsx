@@ -47,10 +47,10 @@ function server(stored: Record<string, unknown> = {}) {
 describe("preferences", () => {
   test("a theme brings its fonts, and a chosen font outlasts the theme", () => {
     applyPrefs();
-    expect(dataset).toMatchObject({ theme: "original", uiFont: "plex", codeFont: "jetbrains" });
-
-    act(() => setPrefs({ theme: "instrument" }));
     expect(dataset).toMatchObject({ theme: "instrument", uiFont: "b612", codeFont: "plex-mono" });
+
+    act(() => setPrefs({ theme: "tidepool" }));
+    expect(dataset).toMatchObject({ theme: "tidepool", uiFont: "hanken", codeFont: "spline-mono" });
 
     act(() => setPrefs({ codeFont: "fira" }));
     act(() => setPrefs({ theme: "stain" }));
@@ -125,9 +125,9 @@ describe("the account's Appearance section", () => {
   test("arrow keys move through the themes", async () => {
     server();
     render(() => <PreferenceSections />);
-    (page.getByRole("radio", { name: "Original" }).element() as HTMLElement).focus();
+    (page.getByRole("radio", { name: "Instrument" }).element() as HTMLElement).focus();
     await userEvent.keyboard("{ArrowRight}");
-    await expect.poll(() => dataset.theme).toBe("instrument");
+    await expect.poll(() => dataset.theme).toBe("brass");
   });
 
   test("is accessible in both modes", async () => {

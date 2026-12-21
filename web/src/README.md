@@ -79,8 +79,8 @@ that changed, and commit them with the change.
 
 A theme is one block in `styles/themes.css` and one line in `appearance/library.ts`. Copy a block,
 change its `--t-*` colors, and pick it in Account under Appearance, or with Theme and fonts in the
-settings menu of `microscope web`. The rules at the top of the file work out every other token, so
-components need no changes. `just web test themes` fails if text is hard to read or if errors look
+settings menu of `microscope web`. `styles/semantic.css` works out every other token, so components
+need no changes. `just web test themes` fails if text is hard to read or if errors look
 too much like other data, with the pair of colors to fix.
 
 A font is its faces and a rule in `styles/fonts.css`, and a line in `appearance/library.ts`.

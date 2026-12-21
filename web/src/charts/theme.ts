@@ -1,5 +1,7 @@
 import { createSignal } from "solid-js";
 
+import { rgbOf } from "./rgb";
+
 /**
  * Canvas cannot read CSS variables, so charts resolve the semantic tokens to colors here. The
  * result is cached until the look changes: the root's attributes, the system color scheme, or
@@ -71,7 +73,7 @@ export function chartColors(): ChartColors {
   document.body.append(probe);
   const read = (token: string) => {
     probe.style.color = `var(${token})`;
-    return getComputedStyle(probe).color;
+    return `rgb(${rgbOf(getComputedStyle(probe).color).join(", ")})`;
   };
   const style = getComputedStyle(document.body);
   const colors: ChartColors = {

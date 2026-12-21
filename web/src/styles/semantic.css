@@ -1,85 +1,10 @@
 /*
- * Layer 2: semantic tokens. Each token is light-dark(light, dark), so the mode is just the
- * color-scheme: system by default, or forced by data-mode. These are the original theme's
- * values; themes.css has the others.
+ * Semantic tokens, which components use. The rules here work them out from the few --t-* colors
+ * each theme in themes.css sets. A color is light-dark(light, dark), so the mode is just the
+ * color-scheme: system by default, or forced by data-mode.
  */
 :root {
   color-scheme: light dark;
-}
-
-:root,
-[data-theme="original"] {
-  --bg-canvas: light-dark(var(--p-neutral-25), var(--p-neutral-950));
-  --bg-surface: light-dark(var(--p-neutral-0), var(--p-neutral-930));
-  --bg-sunken: light-dark(var(--p-neutral-50), var(--p-neutral-900));
-  --bg-elevated: light-dark(var(--p-neutral-0), var(--p-neutral-900));
-  --bg-hover: light-dark(var(--p-neutral-100), var(--p-neutral-850));
-  --bg-selected: light-dark(var(--p-blue-50), var(--p-blue-900));
-  --bg-scrim: light-dark(var(--p-scrim-light), var(--p-scrim-dark));
-
-  --bar: var(--bg-surface);
-
-  --border-subtle: light-dark(var(--p-neutral-150), var(--p-neutral-800));
-  --border-strong: light-dark(var(--p-neutral-200), var(--p-neutral-700));
-
-  --ink-primary: light-dark(var(--p-neutral-920), var(--p-neutral-50));
-  --ink-muted: light-dark(var(--p-neutral-600), var(--p-neutral-300));
-  --ink-subtle: light-dark(var(--p-neutral-500), var(--p-neutral-400));
-
-  --accent: light-dark(var(--p-blue-600), var(--p-blue-300));
-  --accent-fg: light-dark(var(--p-neutral-0), var(--p-blue-950));
-  --accent-soft: light-dark(var(--p-blue-50), var(--p-blue-900));
-  --action: var(--accent);
-  --action-fg: var(--accent-fg);
-  --focus-ring: light-dark(var(--p-blue-600), var(--p-blue-300));
-
-  --status-ok: light-dark(var(--p-green-700), var(--p-green-400));
-  --status-ok-bg: light-dark(var(--p-green-50), var(--p-green-950));
-  --status-warn: light-dark(var(--p-amber-800), var(--p-amber-300));
-  --status-warn-bg: light-dark(var(--p-amber-50), var(--p-amber-950));
-  --status-err: light-dark(var(--p-red-700), var(--p-red-300));
-  --status-err-bg: light-dark(var(--p-red-50), var(--p-red-950));
-
-  --chart-grid: light-dark(var(--p-neutral-150), var(--p-neutral-800));
-  --chart-axis: light-dark(var(--p-neutral-600), var(--p-neutral-300));
-  --chart-series-1: var(--p-cat-1);
-  --chart-series-2: var(--p-cat-2);
-  --chart-series-3: var(--p-cat-3);
-  --chart-series-4: var(--p-cat-4);
-  --chart-series-5: var(--p-cat-5);
-  --chart-series-6: var(--p-cat-6);
-  --chart-series-7: var(--p-cat-7);
-  --chart-series-8: var(--p-cat-8);
-  --chart-heat-0: var(--p-seq-0);
-  --chart-heat-1: var(--p-seq-1);
-  --chart-heat-2: var(--p-seq-2);
-  --chart-heat-3: var(--p-seq-3);
-  --chart-heat-4: var(--p-seq-4);
-  --chart-heat-5: var(--p-seq-5);
-  --chart-heat-6: var(--p-seq-6);
-  --diff-improve-3: var(--p-div-improve-3);
-  --diff-improve-2: var(--p-div-improve-2);
-  --diff-improve-1: var(--p-div-improve-1);
-  --diff-neutral: light-dark(var(--p-neutral-100), var(--p-neutral-850));
-  --diff-regress-1: var(--p-div-regress-1);
-  --diff-regress-2: var(--p-div-regress-2);
-  --diff-regress-3: var(--p-div-regress-3);
-
-  --syntax-keyword: light-dark(var(--p-purple-700), var(--p-purple-300));
-  --syntax-string: light-dark(var(--p-green-700), var(--p-green-400));
-  --syntax-number: light-dark(var(--p-amber-800), var(--p-amber-300));
-  --syntax-type: light-dark(var(--p-blue-600), var(--p-blue-300));
-  --syntax-function: light-dark(var(--p-orange-800), var(--p-orange-300));
-
-  --shadow-elevated:
-    0 1px 2px light-dark(var(--p-shadow-light), var(--p-shadow-dark)),
-    0 10px 28px light-dark(var(--p-shadow-light), var(--p-shadow-dark));
-
-  --font-sans: var(--p-font-sans);
-  --font-mono: var(--p-font-mono);
-
-  --radius-sm: 3px;
-  --radius-md: 6px;
 }
 
 [data-mode="light"] {
@@ -88,4 +13,137 @@
 
 [data-mode="dark"] {
   color-scheme: dark;
+}
+
+[data-theme] {
+  --t-bar: var(--t-surface);
+  --t-bar-ink: var(--t-ink);
+  --t-bar-mode: initial;
+  --t-line: 15%;
+  --t-line-strong: 36%;
+
+  --bg-canvas: var(--t-canvas);
+  --bg-surface: var(--t-surface);
+  --bg-sunken: color-mix(in oklab, var(--t-canvas), var(--t-ink) 4%);
+  --bg-elevated: light-dark(
+    var(--t-surface),
+    color-mix(in oklab, var(--t-surface), var(--t-ink) 4%)
+  );
+  --bg-hover: color-mix(in oklab, var(--t-surface), var(--t-ink) 8%);
+  --bg-selected: light-dark(
+    color-mix(in oklab, var(--t-surface), var(--t-data) 17%),
+    color-mix(in oklab, var(--t-surface), var(--t-data) 22%)
+  );
+  --bg-scrim: light-dark(rgb(10 14 22 / 42%), rgb(0 0 0 / 60%));
+  --bar: var(--t-bar);
+
+  --border-subtle: color-mix(in oklab, var(--t-canvas), var(--t-ink) var(--t-line));
+  --border-strong: color-mix(in oklab, var(--t-canvas), var(--t-ink) var(--t-line-strong));
+
+  --ink-primary: var(--t-ink);
+  --ink-muted: color-mix(in oklab, var(--t-canvas), var(--t-ink) 88%);
+  --ink-subtle: color-mix(in oklab, var(--t-canvas), var(--t-ink) 81%);
+
+  --accent: var(--t-data);
+  --accent-fg: light-dark(#ffffff, #0b0d10);
+  --accent-soft: var(--bg-selected);
+  --action: var(--t-action);
+  --action-fg: light-dark(#ffffff, #0b0d10);
+  --focus-ring: var(--t-data);
+
+  --status-ok: var(--t-data);
+  --status-ok-bg: color-mix(in oklab, var(--t-surface), var(--t-data) 14%);
+  --status-warn: var(--t-warn);
+  --status-warn-bg: color-mix(in oklab, var(--t-surface), var(--t-warn) 14%);
+  --status-err: var(--t-error);
+  --status-err-bg: color-mix(in oklab, var(--t-surface), var(--t-error) 14%);
+
+  --chart-grid: color-mix(in oklab, var(--t-surface), var(--t-ink) 12%);
+  --chart-axis: var(--ink-muted);
+  --chart-series-1: var(--t-data);
+  --chart-series-2: light-dark(
+    oklch(0.63 var(--t-chroma) var(--t-hue-2)),
+    oklch(0.79 var(--t-chroma) var(--t-hue-2))
+  );
+  --chart-series-3: light-dark(
+    oklch(0.5 var(--t-chroma) var(--t-hue-3)),
+    oklch(0.66 var(--t-chroma) var(--t-hue-3))
+  );
+  --chart-series-4: light-dark(
+    oklch(0.66 var(--t-chroma) var(--t-hue-4)),
+    oklch(0.82 var(--t-chroma) var(--t-hue-4))
+  );
+  --chart-series-5: light-dark(
+    oklch(0.53 var(--t-chroma) var(--t-hue-5)),
+    oklch(0.69 var(--t-chroma) var(--t-hue-5))
+  );
+  --chart-series-6: light-dark(
+    oklch(0.6 var(--t-chroma) var(--t-hue-6)),
+    oklch(0.76 var(--t-chroma) var(--t-hue-6))
+  );
+  --chart-series-7: light-dark(
+    oklch(0.68 var(--t-chroma) var(--t-hue-7)),
+    oklch(0.84 var(--t-chroma) var(--t-hue-7))
+  );
+  --chart-series-8: light-dark(
+    oklch(0.48 var(--t-chroma) var(--t-hue-8)),
+    oklch(0.64 var(--t-chroma) var(--t-hue-8))
+  );
+  --chart-heat-0: color-mix(in oklab, var(--t-surface), var(--t-data) 6%);
+  --chart-heat-1: color-mix(in oklab, var(--t-surface), var(--t-data) 22%);
+  --chart-heat-2: color-mix(in oklab, var(--t-surface), var(--t-data) 42%);
+  --chart-heat-3: color-mix(in oklab, var(--t-surface), var(--t-data) 64%);
+  --chart-heat-4: var(--t-data);
+  --chart-heat-5: color-mix(in oklab, var(--t-data), var(--t-ink) 32%);
+  --chart-heat-6: color-mix(in oklab, var(--t-data), var(--t-ink) 64%);
+  --diff-improve-1: color-mix(in oklab, var(--t-surface), var(--t-data) 35%);
+  --diff-improve-2: color-mix(in oklab, var(--t-surface), var(--t-data) 65%);
+  --diff-improve-3: var(--t-data);
+  --diff-regress-1: color-mix(in oklab, var(--t-surface), var(--t-error) 35%);
+  --diff-regress-2: color-mix(in oklab, var(--t-surface), var(--t-error) 65%);
+  --diff-regress-3: var(--t-error);
+  --diff-neutral: var(--bg-hover);
+
+  --syntax-keyword: light-dark(
+    oklch(0.42 var(--t-chroma) var(--t-hue-2)),
+    oklch(0.82 var(--t-chroma) var(--t-hue-2))
+  );
+  --syntax-string: light-dark(
+    oklch(0.42 var(--t-chroma) var(--t-hue-5)),
+    oklch(0.82 var(--t-chroma) var(--t-hue-5))
+  );
+  --syntax-number: light-dark(
+    oklch(0.42 var(--t-chroma) var(--t-hue-3)),
+    oklch(0.82 var(--t-chroma) var(--t-hue-3))
+  );
+  --syntax-type: light-dark(
+    oklch(0.42 var(--t-chroma) var(--t-hue-4)),
+    oklch(0.82 var(--t-chroma) var(--t-hue-4))
+  );
+  --syntax-function: light-dark(
+    oklch(0.42 var(--t-chroma) var(--t-hue-6)),
+    oklch(0.82 var(--t-chroma) var(--t-hue-6))
+  );
+
+  --shadow-elevated:
+    0 1px 2px light-dark(rgb(16 24 40 / 12%), rgb(0 0 0 / 50%)),
+    0 10px 28px light-dark(rgb(16 24 40 / 12%), rgb(0 0 0 / 50%));
+}
+
+/* The top bar takes its own colors, and so do the menus that open from it. */
+[data-topbar] {
+  color: var(--t-bar-ink);
+  color-scheme: var(--t-bar-mode, inherit);
+  --bg-surface: var(--bar);
+  --bg-elevated: color-mix(in oklab, var(--bar), var(--t-bar-ink) 4%);
+  --bg-sunken: color-mix(in oklab, var(--bar), var(--t-bar-ink) 7%);
+  --bg-hover: color-mix(in oklab, var(--bar), var(--t-bar-ink) 14%);
+  --border-subtle: color-mix(in oklab, var(--bar), var(--t-bar-ink) var(--t-line));
+  --border-strong: color-mix(in oklab, var(--bar), var(--t-bar-ink) var(--t-line-strong));
+  --ink-primary: var(--t-bar-ink);
+  --ink-muted: color-mix(in oklab, var(--bar), var(--t-bar-ink) 90%);
+  --ink-subtle: color-mix(in oklab, var(--bar), var(--t-bar-ink) 83%);
+  --accent: var(--t-bar-ink);
+  --accent-soft: color-mix(in oklab, var(--bar), var(--t-bar-ink) 16%);
+  --focus-ring: var(--t-bar-ink);
 }

@@ -1,4 +1,5 @@
 import ses from "../../node_modules/ses/dist/ses.umd.min.js?raw";
+import { rgbOf } from "../charts/rgb";
 import { assert } from "./assert";
 import { closeImages } from "./visualization";
 
@@ -684,24 +685,11 @@ export function currentTheme(): "light" | "dark" {
   return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
-let colors: CanvasRenderingContext2D | null = null;
-
-/**
- * A color as #rrggbb, which microscope.color.scale reads. Themes mix colors in OKLab, which a
- * canvas would keep as oklab(…), so draw the color and read it back.
- */
-function sixDigits(color: string): string {
-  colors ??= document.createElement("canvas").getContext("2d", { willReadFrequently: true });
-  if (colors === null) {
-    return color;
-  }
-  colors.clearRect(0, 0, 1, 1);
-  colors.fillStyle = "#000000";
-  colors.fillStyle = color;
-  colors.fillRect(0, 0, 1, 1);
-  const [r = 0, g = 0, b = 0] = colors.getImageData(0, 0, 1, 1).data;
-  return `#${[r, g, b].map((part) => part.toString(16).padStart(2, "0")).join("")}`;
-}
+/** A color as #rrggbb, which microscope.color.scale reads. */
+const sixDigits = (color: string): string =>
+  `#${rgbOf(color)
+    .map((part) => part.toString(16).padStart(2, "0"))
+    .join("")}`;
 
 /**
  * The page's colors, named as renderers know them (see views/visualizers). Read fresh each

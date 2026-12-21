@@ -150,17 +150,17 @@ test("account preferences persist and sign out everywhere ends the session", asy
     await expect(saved).toBeVisible();
   };
   await save(() => page.getByRole("combobox", { name: "Mode" }).selectOption("dark"));
-  await save(() => page.getByText("Instrument", { exact: true }).click());
+  await save(() => page.getByText("Tidepool", { exact: true }).click());
   await save(() => page.getByRole("combobox", { name: "Interface font" }).selectOption("lexend"));
 
   // Another device has nothing cached, so what it shows came from the account.
   await page.evaluate(() => localStorage.clear());
   await page.reload();
   await expect(root).toHaveAttribute("data-mode", "dark");
-  await expect(root).toHaveAttribute("data-theme", "instrument");
+  await expect(root).toHaveAttribute("data-theme", "tidepool");
   await expect(root).toHaveAttribute("data-ui-font", "lexend");
-  await expect(root).toHaveAttribute("data-code-font", "plex-mono");
-  await expect(page.getByRole("radio", { name: "Instrument" })).toBeChecked();
+  await expect(root).toHaveAttribute("data-code-font", "spline-mono");
+  await expect(page.getByRole("radio", { name: "Tidepool" })).toBeChecked();
 
   await page.goto(`${auth.origin}/app/account/security`);
   await page.getByRole("button", { name: "Sign out everywhere" }).click();
