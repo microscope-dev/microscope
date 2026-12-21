@@ -1300,21 +1300,109 @@
           xvfb
         ];
       };
-      # The CLI as a Nix package for Linux, built like darwinMicroscope with the dev shell's toolchain, so
-      # `nix run github:microscope-dev/microscope` and NixOS configurations can use it. glibc and the shared
-      # libduckdb, unlike `just build-static`; no web UI, as in darwinMicroscope (build.rs embeds an empty table).
+      microscopeCargoLock = {
+        lockFile = ./Cargo.lock;
+        outputHashes = {
+          "cpp_demangle-0.5.1" = "sha256-xXWMLkXYxTP8//e1sOCwOV1GWZMMHLYCZQ+KlCFb13o=";
+        };
+      };
+      mkWebAssets = { targetPkgs, targetRust, targetRustPlatform, cargoDeps, pnpmDepsHash }:
+        let
+          wasm = targetPkgs.stdenv.mkDerivation {
+            pname = "microscope-wasm";
+            version = "0.1.0";
+            src = targetPkgs.lib.fileset.toSource {
+              root = ./.;
+              fileset = targetPkgs.lib.fileset.unions [
+                ./Cargo.toml
+                ./Cargo.lock
+                ./README.md
+                ./src
+                ./crates
+                ./sdk/rust-probes
+              ];
+            };
+            inherit cargoDeps;
+            NIX_HARDENING_ENABLE = "";
+            nativeBuildInputs = [
+              targetRustPlatform.cargoSetupHook
+              targetRust
+            ];
+            buildPhase = ''
+              runHook preBuild
+              cargo build --offline --locked -p microscope-wasm \
+                --target wasm32-unknown-unknown --profile wasm \
+                -j "$NIX_BUILD_CORES"
+              runHook postBuild
+            '';
+            installPhase = ''
+              runHook preInstall
+              install -Dm644 target/wasm32-unknown-unknown/wasm/microscope_wasm.wasm \
+                "$out/microscope.wasm"
+              runHook postInstall
+            '';
+          };
+          pnpmDeps = targetPkgs.fetchPnpmDeps {
+            pname = "microscope-web";
+            version = "0.1.0";
+            src = targetPkgs.lib.fileset.toSource {
+              root = ./web;
+              fileset = targetPkgs.lib.fileset.unions [
+                ./web/package.json
+                ./web/pnpm-lock.yaml
+              ];
+            };
+            pnpm = targetPkgs.pnpm_12;
+            fetcherVersion = 4;
+            hash = pnpmDepsHash;
+          };
+        in
+        targetPkgs.stdenvNoCC.mkDerivation {
+          pname = "microscope-web";
+          version = "0.1.0";
+          src = targetPkgs.lib.cleanSourceWith {
+            src = ./web;
+            filter = path: _type:
+              let base = baseNameOf (toString path);
+              in base != "node_modules" && base != "generated";
+          };
+          inherit pnpmDeps;
+          nativeBuildInputs = [
+            targetPkgs.nodejs_24
+            targetPkgs.pnpm_12
+            targetPkgs.pnpmConfigHook
+          ];
+          buildPhase = ''
+            runHook preBuild
+            mkdir -p generated
+            cp ${wasm}/microscope.wasm generated/microscope.wasm
+            ./node_modules/.bin/vite build --logLevel warn --outDir ../build/web --emptyOutDir
+            node bundle-size.ts
+            runHook postBuild
+          '';
+          installPhase = ''
+            runHook preInstall
+            cp -r ../build/web "$out"
+            runHook postInstall
+          '';
+        };
       linuxRustPlatform = pkgs.makeRustPlatform {
         cargo = rust;
         rustc = rust;
+      };
+      linuxCargoDeps = linuxRustPlatform.importCargoLock microscopeCargoLock;
+      linuxWebAssets = mkWebAssets {
+        targetPkgs = pkgs;
+        targetRust = rust;
+        targetRustPlatform = linuxRustPlatform;
+        cargoDeps = linuxCargoDeps;
+        pnpmDepsHash = "sha256-oLOULEMONgKKDzMGQfMiTqX2BK0U9IYY3Jj4x6lQXs4=";
       };
       linuxMicroscope = linuxRustPlatform.buildRustPackage {
         pname = "microscope";
         version = "0.1.0";
         src = pkgs.lib.cleanSource self;
-        cargoLock = {
-          lockFile = ./Cargo.lock;
-          allowBuiltinFetchGit = true;
-        };
+        cargoDeps = linuxCargoDeps;
         cargoBuildFlags = [ "--bin" "microscope" ];
         doCheck = false;
         NIX_HARDENING_ENABLE = "";
@@ -1322,9 +1410,12 @@
         DUCKDB_INCLUDE_DIR = "${duckdbGlibc.dev}/include";
         MICROSCOPE_BPF_CLANG = "${pkgs.llvmPackages.clang-unwrapped}/bin/clang";
         MICROSCOPE_BPF_INCLUDE = "${pkgs.libbpf}/include:${pkgs.linuxHeaders}/include";
-        nativeBuildInputs = [ pkgs.pkg-config ];
-        # nixpkgs' cargo setup links zstd-sys and aws-lc-sys against system libraries.
-        buildInputs = [ duckdbGlibc pkgs.zstd pkgs.aws-lc ];
+        buildInputs = [ duckdbGlibc ];
+        preBuild = ''
+          rm -rf build/web
+          mkdir -p build
+          cp -rL ${linuxWebAssets} build/web
+        '';
         meta.mainProgram = "microscope";
       };
       darwinSystem = "aarch64-darwin";
@@ -1360,11 +1451,19 @@
         cargo = darwinRust;
         rustc = darwinRust;
       };
+      darwinCargoDeps = darwinRustPlatform.importCargoLock microscopeCargoLock;
+      darwinWebAssets = mkWebAssets {
+        targetPkgs = darwinPkgs;
+        targetRust = darwinRust;
+        targetRustPlatform = darwinRustPlatform;
+        cargoDeps = darwinCargoDeps;
+        pnpmDepsHash = "sha256-3Rc/holNVvmJxDZazhjSpcft4fEhjFc7vh2O1b8qDKQ=";
+      };
       darwinMicroscope = darwinRustPlatform.buildRustPackage {
         pname = "microscope";
         version = "0.1.0";
         src = darwinPkgs.lib.cleanSource self;
-        cargoLock.lockFile = ./Cargo.lock;
+        cargoDeps = darwinCargoDeps;
         cargoBuildFlags = [ "--bin" "microscope" ];
         doCheck = false;
         MACOSX_DEPLOYMENT_TARGET = "14.0";
@@ -1375,9 +1474,13 @@
         nativeBuildInputs = [
           darwinPkgs.clang
           darwinPkgs.llvmPackages.bintools-unwrapped
-          darwinPkgs.pkg-config
           darwinPkgs.rcodesign
         ];
+        preBuild = ''
+          rm -rf build/web
+          mkdir -p build
+          cp -rL ${darwinWebAssets} build/web
+        '';
         postFixup = ''
           while IFS= read -r nix_iconv; do
             [ -n "$nix_iconv" ] && llvm-install-name-tool -change "$nix_iconv" /usr/lib/libiconv.2.dylib "$out/bin/microscope"
@@ -1388,6 +1491,7 @@
             --code-signature-flags runtime \
             "$out/bin/microscope"
         '';
+        meta.mainProgram = "microscope";
       };
 
       darwinCoreEnv = {
