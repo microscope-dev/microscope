@@ -303,9 +303,8 @@ fn run_and_record_child(
     path: &Path,
     on_launched: impl FnOnce(u32),
 ) -> Result<std::process::ExitStatus> {
-    let mut options = RecordOptions::preset(Preset::Production);
-    // Buffer startup samples while the recorder loads the child's debug info.
-    options.ring_pages = Preset::Development.ring_pages();
+    let mut options = RecordOptions::preset(Preset::Development);
+    options.off_cpu = false;
     options.syscalls.level = SyscallLevel::Off;
     options.probes = ProbeSelection::Off;
     let mut watch = Watch {

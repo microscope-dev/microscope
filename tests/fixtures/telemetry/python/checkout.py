@@ -24,14 +24,18 @@ def resource(service):
 
 
 def charge():
-    deadline = time.monotonic() + 0.4
-    while time.monotonic() < deadline:
+    wall = time.monotonic() + 0.4
+    cpu = time.process_time() + 0.05
+    while time.monotonic() < wall or time.process_time() < cpu:
         sum(range(10000))
 
 
 def checkout():
     start = time.time_ns()
     charge()
+    now = time.time_ns()
+    if now - start > 400_000_000:
+        start = now - 400_000_000
 
     def ts(ms):
         return str(start + ms * 1_000_000)

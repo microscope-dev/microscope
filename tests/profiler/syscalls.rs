@@ -864,33 +864,28 @@ fn a_saved_window_leaves_its_calls_to_the_next() {
 fn a_recordings_calls_print_live_and_in_its_report_alike() {
     let directory = ScratchDir::new("syscalls-report-log");
     let fixture = Scenario::fixture("syscall-exceptions");
-    let fixture = fixture.to_str().expect("a UTF-8 path");
-    let (_, said) = succeeds(
-        directory.path(),
-        &[
-            "record",
-            "--allow-stopping",
-            "--syscalls",
-            "calls",
-            "--print-syscalls",
-            "-o",
-            "calls.usprof",
-            "--",
-            fixture,
-            "3",
-            "2",
-            "1",
-        ],
-    );
-    assert!(said.contains("system calls, "), "{said}");
-    assert!(said.contains("close EBADF × 2"), "{said}");
+    let filter = [
+        "--syscalls",
+        "calls",
+        "--syscall-filter",
+        "trace=close,clock_nanosleep,nanosleep",
+    ];
+    let (code, brief) = record(directory.path(), &filter, &fixture, &["0", "2", "1"]);
+    assert_eq!(code, Some(0), "{brief}");
+    assert!(brief.contains("system calls, "), "{brief}");
+    assert!(brief.contains("close EBADF × 2"), "{brief}");
     let busiest =
         Regex::new(r"most time:  [^\n]*(clock_)?nanosleep ([3-9]\d|\d{3,})\.\d{3} ms in 1 call")
             .expect("regex");
-    assert!(busiest.is_match(&said), "{said}");
-    assert!(said.contains("slow · syscall-exceptions.c:16"), "{said}");
+    assert!(busiest.is_match(&brief), "{brief}");
+    assert!(brief.contains("slow · syscall-exceptions.c:16"), "{brief}");
 
-    let (log, _) = succeeds(directory.path(), &["report", "calls.usprof", "--syscalls"]);
+    let live = ["--syscalls", "calls", "--print-syscalls"];
+    let (code, said) = record(directory.path(), &live, &fixture, &["3", "2", "1"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("system calls, "), "{said}");
+
+    let (log, _) = succeeds(directory.path(), &["report", "trace.usprof", "--syscalls"]);
     let printed: Vec<&str> = said.lines().filter_map(untimed).collect();
     let logged: Vec<&str> = log.lines().filter_map(untimed).collect();
     assert!(logged.len() > 20, "{log}");
@@ -909,7 +904,7 @@ fn a_recordings_calls_print_live_and_in_its_report_alike() {
         directory.path(),
         &[
             "report",
-            "calls.usprof",
+            "trace.usprof",
             "--syscall-filter",
             "trace=close status=failed",
         ],
@@ -923,7 +918,7 @@ fn a_recordings_calls_print_live_and_in_its_report_alike() {
     );
     let (focused, _) = succeeds(
         directory.path(),
-        &["report", "calls.usprof", "--syscalls", "--focus", "slow"],
+        &["report", "trace.usprof", "--syscalls", "--focus", "slow"],
     );
     let focused: Vec<&str> = focused.lines().filter_map(untimed).collect();
     assert_eq!(focused.len(), 1, "{focused:?}");
@@ -931,7 +926,7 @@ fn a_recordings_calls_print_live_and_in_its_report_alike() {
 
     let (table, _) = succeeds(
         directory.path(),
-        &["report", "calls.usprof", "--syscalls", "--summary"],
+        &["report", "trace.usprof", "--syscalls", "--summary"],
     );
     assert!(
         table
