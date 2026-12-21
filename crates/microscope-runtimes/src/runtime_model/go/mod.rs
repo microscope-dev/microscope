@@ -714,6 +714,15 @@ impl super::StackSwitchingRuntime for GoRuntime {
         )
     }
 
+    fn retries_prologue(&self, entry: ImageAddress) -> bool {
+        self.image.function_name(entry).is_some_and(|name| {
+            matches!(
+                name.strip_suffix(".abi0").unwrap_or(&name),
+                "runtime.morestack" | "runtime.morestack_noctxt"
+            )
+        })
+    }
+
     fn task_stack(
         &self,
         stop: &dyn RuntimeStop,

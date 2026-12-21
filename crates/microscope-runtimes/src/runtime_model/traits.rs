@@ -187,6 +187,12 @@ pub trait StackSwitchingRuntime: Send + Sync + std::fmt::Debug {
         entry: ImageAddress,
         registers: &RegisterFile,
     ) -> Option<Result<VirtualAddress, Arc<str>>>;
+
+    /// Whether `entry` is a prologue stack check (such as Go's `runtime.morestack*`)
+    /// whose caller immediately retries its own entry after returning.
+    fn retries_prologue(&self, _entry: ImageAddress) -> bool {
+        false
+    }
 }
 
 /// Runtime capability for Rust `Future`-based executors with task sets and

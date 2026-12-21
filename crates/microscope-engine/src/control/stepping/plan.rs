@@ -821,6 +821,25 @@ pub(in crate::control) fn stack_unwinder<'a, P: LiveTraceOps>(
         true,
     )
 }
+pub(in crate::control) fn retries_prologue<P: LiveTraceOps>(
+    ctrl: &Controller<P>,
+    rip: VirtualAddress,
+) -> bool {
+    let Some(inferior) = ctrl.session.inferior() else {
+        return false;
+    };
+
+    crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
+        .into_iter()
+        .any(|runtime| {
+            runtime.module.image_address(rip).is_ok_and(|entry| {
+                runtime
+                    .model
+                    .stack_switching()
+                    .is_some_and(|switching| switching.retries_prologue(entry))
+            })
+        })
+}
 pub(in crate::control) fn call_out<P: LiveTraceOps>(
     ctrl: &Controller<P>,
     pid: Pid,

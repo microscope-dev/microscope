@@ -30,8 +30,8 @@ use super::{
 mod plan;
 use plan::{
     Completion, before_breakpoint, call_out, caller_statements, in_step_module,
-    is_caller_unavailable, is_lost_step_evidence, located_activation, passes_over, step_code,
-    step_completion, step_incomplete, top_cfa, undescribed,
+    is_caller_unavailable, is_lost_step_evidence, located_activation, passes_over,
+    retries_prologue, step_code, step_completion, step_incomplete, top_cfa, undescribed,
 };
 pub(super) use plan::{
     Located, call_return, caller_address, code_role, executable_return_address, image_location,
@@ -276,13 +276,31 @@ fn escape_undescribed_code<P: LiveTraceOps>(
     // Judge the call, not its return address: a call that never returns,
     // such as one to `_Unwind_Resume`, can be the last instruction of its function.
     let call = VirtualAddress::new(candidate.get().saturating_sub(1));
-    let described =
-        located(ctrl, call).is_some_and(|located| located.location.physical_instance.is_some());
-    if !described {
+    let Some(caller) = located(ctrl, call) else {
         return Ok(false);
-    }
+    };
+    let Some(instance) = caller.location.physical_instance else {
+        return Ok(false);
+    };
 
-    let mut escape = BTreeSet::from([candidate]);
+    // A prologue stack check (`runtime.morestack*`) returns to a retry jump back
+    // to function entry. Landing at that return address would single-step the
+    // stack check again and can livelock against periodic preemption under load,
+    // so land directly at the callee's post-prologue entries instead.
+    let mut escape = if retries_prologue(ctrl, registers.program_counter()) {
+        let entries: BTreeSet<VirtualAddress> = caller
+            .image
+            .recommended_entries_for_instance(instance)
+            .filter_map(|entry| caller.module.virtual_address(entry.address).ok())
+            .collect();
+        if entries.is_empty() {
+            BTreeSet::from([candidate])
+        } else {
+            entries
+        }
+    } else {
+        BTreeSet::from([candidate])
+    };
     if let Some(target) = call_out {
         escape.insert(target);
     }

@@ -718,6 +718,11 @@ impl RuntimeImage for SyntheticArm64GoImage {
             0x1100 => Some("runtime.asmcgocall".into()),
             0x1200 => Some("runtime.nanotime1".into()),
             0x1300 => Some("runtime.clone".into()),
+            0x1400 => Some("runtime.morestack".into()),
+            0x1410 => Some("runtime.morestack.abi0".into()),
+            0x1420 => Some("runtime.morestack_noctxt".into()),
+            0x1430 => Some("runtime.morestack_noctxt.abi0".into()),
+            0x1440 => Some("runtime.mcall".into()),
             _ => None,
         }
     }
@@ -741,6 +746,19 @@ fn arm64_cgo_vdso_and_clone_crossings_use_aarch64_conventions() {
         .expect("detected Go")
         .expect("bound Go model");
     let switcher = model.stack_switching().expect("Go stack-switching facet");
+
+    for address in [0x1400, 0x1410, 0x1420, 0x1430] {
+        assert!(
+            switcher.retries_prologue(ImageAddress::new(address)),
+            "expected morestack helper at {address:#x} to retry its caller's prologue"
+        );
+    }
+    for address in [0x1100, 0x1200, 0x1300, 0x1440] {
+        assert!(
+            !switcher.retries_prologue(ImageAddress::new(address)),
+            "did not expect {address:#x} to retry a prologue"
+        );
+    }
 
     let mut mem = Memory {
         file: Arc::new([]),

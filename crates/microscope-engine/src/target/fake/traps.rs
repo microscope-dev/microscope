@@ -1339,3 +1339,216 @@ fn reaching_an_escape_site_during_a_sibling_barrier_clears_traps_and_resumes_ste
         ]
     );
 }
+
+#[derive(Debug)]
+struct RetryingStackRuntime {
+    morestack: ImageAddress,
+}
+
+impl crate::runtime_model::RuntimeModel for RetryingStackRuntime {
+    fn stack_switching(&self) -> Option<&dyn crate::runtime_model::StackSwitchingRuntime> {
+        Some(self)
+    }
+}
+
+impl crate::runtime_model::StackSwitchingRuntime for RetryingStackRuntime {
+    fn thread_stacks(
+        &self,
+        _stop: &dyn crate::runtime_model::RuntimeStop,
+        _thread: DebugThreadId,
+    ) -> std::result::Result<Vec<(std::ops::Range<u64>, crate::StackSegment)>, Arc<str>> {
+        Ok(Vec::new())
+    }
+
+    fn cross(
+        &self,
+        _stop: &dyn crate::runtime_model::RuntimeStop,
+        _thread: DebugThreadId,
+        _frame: &crate::unwind::RegisterFile,
+        _after_call: bool,
+    ) -> std::result::Result<crate::runtime_model::Crossing, Arc<str>> {
+        Ok(crate::runtime_model::Crossing::Stay)
+    }
+
+    fn stack_mover(&self) -> Option<ImageAddress> {
+        None
+    }
+
+    fn moving_task(
+        &self,
+        _stop: &dyn crate::runtime_model::RuntimeStop,
+        _registers: &crate::unwind::RegisterFile,
+    ) -> std::result::Result<u64, Arc<str>> {
+        Err("unused".into())
+    }
+
+    fn task_stack(
+        &self,
+        _stop: &dyn crate::runtime_model::RuntimeStop,
+        _task: crate::runtime_model::TaskRef,
+    ) -> std::result::Result<Option<std::ops::Range<u64>>, Arc<str>> {
+        Ok(None)
+    }
+
+    fn call_out(
+        &self,
+        _entry: ImageAddress,
+        _registers: &crate::unwind::RegisterFile,
+    ) -> Option<std::result::Result<VirtualAddress, Arc<str>>> {
+        None
+    }
+
+    fn retries_prologue(&self, entry: ImageAddress) -> bool {
+        entry == self.morestack
+    }
+}
+
+fn morestack_test_image(
+    target: crate::TargetDescription,
+    callee_entry: u64,
+    morestack: u64,
+) -> Arc<ModuleImage> {
+    let function = |id, name: &str, role| crate::FunctionInfo {
+        id: crate::FunctionId::new(id),
+        name: name.into(),
+        linkage_name: None,
+        declaration: None,
+        language: crate::SourceLanguage::Go,
+        role,
+        enclosing: None,
+        coroutine: None,
+        generics: Arc::from([]),
+        main_subprogram: false,
+    };
+    Arc::new(ModuleImage::new(
+        PathBuf::from("/test/go-morestack"),
+        target,
+        AddressRange {
+            start: ImageAddress::new(0x1000),
+            end: ImageAddress::new(0x4000),
+        },
+        crate::model::ModuleMetadata {
+            functions: vec![
+                function(0, "main.fresh", crate::CodeRole::Ordinary),
+                function(1, "runtime.morestack_noctxt", crate::CodeRole::StackSwitch),
+            ],
+            code_instances: vec![
+                crate::CodeInstanceInfo {
+                    id: CodeInstanceId::new(0),
+                    function: crate::FunctionId::new(0),
+                    parent: None,
+                    kind: CodeInstanceKind::OutOfLine,
+                    ranges: Arc::from([AddressRange {
+                        start: ImageAddress::new(0x2000),
+                        end: ImageAddress::new(0x2040),
+                    }]),
+                    breakpoint_entry: Some(crate::BreakpointEntry {
+                        address: ImageAddress::new(callee_entry),
+                        provenance: crate::EntryProvenance::Explicit,
+                    }),
+                },
+                crate::CodeInstanceInfo {
+                    id: CodeInstanceId::new(1),
+                    function: crate::FunctionId::new(1),
+                    parent: None,
+                    kind: CodeInstanceKind::OutOfLine,
+                    ranges: Arc::from([AddressRange {
+                        start: ImageAddress::new(morestack),
+                        end: ImageAddress::new(0x3020),
+                    }]),
+                    breakpoint_entry: None,
+                },
+            ],
+            ..crate::model::ModuleMetadata::default()
+        },
+    ))
+}
+
+#[test]
+fn escaping_a_prologue_stack_check_lands_at_the_callees_entry() {
+    let mut harness = watch_harness(1);
+    let leader = harness.threads[0];
+    let callee_entry = 0x2010_u64;
+    let morestack_return = 0x2038_u64;
+    let morestack = 0x3000_u64;
+    let stack = 0x7000_u64;
+
+    let image = morestack_test_image(harness.controller.ptrace.target(), callee_entry, morestack);
+
+    let main_id = harness.controller.modules.main.id;
+    let image_id = image.id();
+    let unwind: Arc<dyn UnwindInfo> = Arc::new(FixedCfaUnwindInfo);
+    harness.controller.modules.main.image = Arc::clone(&image);
+    harness.controller.modules.main.unwind = Arc::clone(&unwind);
+    if let Some(loaded) = harness.controller.modules.loaded.get_mut(&main_id) {
+        loaded.image = Arc::clone(&image);
+        loaded.unwind = unwind;
+    }
+    harness
+        .controller
+        .session
+        .inferior_mut()
+        .expect("inferior")
+        .loaded_module
+        .image = image_id;
+    harness.controller.runtimes.models.borrow_mut().insert(
+        image_id,
+        vec![Ok(Arc::new(RetryingStackRuntime {
+            morestack: ImageAddress::new(morestack),
+        }))],
+    );
+
+    harness.store(stack, morestack_return);
+    harness.store(callee_entry, 0x90);
+    harness.store(morestack_return, 0x90);
+    harness.trace().set_pc(leader, morestack);
+    harness
+        .trace()
+        .stack_pointers
+        .borrow_mut()
+        .insert(leader, stack);
+
+    let execution = ExecutionId::new(2);
+    let inferior = harness.controller.session.inferior_mut().expect("inferior");
+    inferior.run = RunPhase::running(ActiveExecution {
+        id: execution,
+        kind: step_execution(leader, StepKind::IntoSource, StepStart::default()),
+        scope: ResumeScope::Process(process_id(inferior.tgid)),
+        resume_threads: BTreeSet::from([leader]),
+    });
+    let thread = harness.thread(leader);
+    thread.state = NativeThreadState::Running;
+    thread.expected = ExpectedStop::UserStep {
+        kind: StepKind::IntoSource,
+    };
+    harness.trace().take_actions();
+
+    harness
+        .finish_step(leader)
+        .expect("step into morestack escapes to callee entry");
+
+    let inferior = harness.controller.session.inferior().expect("inferior");
+    let actions = harness.trace().take_actions();
+    assert!(
+        inferior
+            .traps
+            .breakpoints
+            .contains_key(&VirtualAddress::new(callee_entry)),
+        "expected escape breakpoint at callee's post-prologue entry {callee_entry:#x}, got sites {:?}, actions {actions:?}",
+        inferior.traps.breakpoints.keys().collect::<Vec<_>>(),
+    );
+    assert!(
+        !inferior
+            .traps
+            .breakpoints
+            .contains_key(&VirtualAddress::new(morestack_return)),
+        "should not land at the pre-retry morestack return address {morestack_return:#x}"
+    );
+    assert_eq!(
+        actions,
+        [
+            format!("install_site {callee_entry:#x}"),
+            format!("continue {leader} None"),
+        ]
+    );
+}
