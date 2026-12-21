@@ -27,14 +27,6 @@
 [aria-current="page"] .icon {
   color: var(--accent);
 }
-.live {
-  padding: var(--space-1) var(--space-3);
-  color: var(--ink-muted);
-  text-decoration: none;
-}
-.live:hover {
-  color: var(--accent);
-}
 .primary {
   display: inline-flex;
   align-items: center;

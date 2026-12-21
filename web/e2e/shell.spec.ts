@@ -228,7 +228,7 @@ test.describe("cloud mode", () => {
     const org = ((await made.json()) as { id: number }).id;
 
     await page.goto(`${cloud.origin}/app/dashboards`);
-    const live = page.getByRole("link", { name: "Explore live fleet" });
+    const live = page.getByRole("link", { name: "Explore the live fleet" });
     await expect(live).toHaveAttribute("href", "/app/dashboards/live");
     await page.getByLabel("Organization", { exact: true }).selectOption({ label: name });
     await expect(page).toHaveURL(`${cloud.origin}/app/dashboards?owner=${org}`);

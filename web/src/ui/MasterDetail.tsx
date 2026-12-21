@@ -12,7 +12,7 @@ export const isUnder = (pathname: string, base: string): boolean =>
  * the sidebar folds into a row of links above the page.
  */
 export function MasterDetail(props: {
-  title: string;
+  title?: string;
   /** Names the sidebar's navigation landmark. */
   navLabel: string;
   nav: JSX.Element;
@@ -22,7 +22,9 @@ export function MasterDetail(props: {
   return (
     <div class={styles.masterDetail}>
       <aside class={styles.sidebar}>
-        <div class={styles.sidebarTitle}>{props.title}</div>
+        <Show when={props.title}>
+          <div class={styles.sidebarTitle}>{props.title}</div>
+        </Show>
         <nav class={styles.nav} aria-label={props.navLabel}>
           {props.nav}
         </nav>

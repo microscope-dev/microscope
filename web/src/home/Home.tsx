@@ -45,12 +45,6 @@ function Library() {
   const href = (name: Section) => sectionHref(name, owner());
   const org = () => Math.max(0, owner());
   const machineQuery = () => (org() ? `?owner=${org()}` : "");
-  const liveInHeader = () => section() === "Recent" || section() === "Investigations";
-  const live = () => (
-    <a class={liveInHeader() ? styles.primary : styles.live} href={dashboardAt({ org: org() })}>
-      {section() === "Investigations" ? "Explore the live fleet" : "Explore live fleet"}
-    </a>
-  );
   const nav = (name: Section) => (
     <NavLink href={href(name)} current={section() === name}>
       <SymbolIcon name={name} />
@@ -61,15 +55,14 @@ function Library() {
     switch (section()) {
       case "Recent":
       case "Investigations":
-        return live();
+      case "Captures":
+        return null;
       case "Dashboards":
         return (
           <a class={styles.primary} href={dashboardPage("blank", org())}>
             + New dashboard
           </a>
         );
-      case "Captures":
-        return null;
       case "Machines":
         return (
           <>
@@ -85,7 +78,6 @@ function Library() {
   };
   return (
     <MasterDetail
-      title="Home"
       navLabel="Home sections"
       nav={
         <>
@@ -97,9 +89,12 @@ function Library() {
               Projects
             </NavLink>
           </NavGroup>
-          <Show when={!liveInHeader()}>
-            <NavGroup>{live()}</NavGroup>
-          </Show>
+          <NavGroup>
+            <NavLink href={dashboardAt({ org: org() })} current={false}>
+              <SymbolIcon name="Live" />
+              Explore the live fleet
+            </NavLink>
+          </NavGroup>
         </>
       }
     >

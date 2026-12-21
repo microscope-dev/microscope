@@ -45,11 +45,15 @@ test("the organization follows the sidebar and Recent opens an unpinned investig
     await page.goto(`${auth.origin}/app`);
     const owner = page.getByRole("combobox", { name: "Organization", exact: true });
     const nav = page.getByRole("navigation", { name: "Home sections" });
+    const live = nav.getByRole("link", { name: "Explore the live fleet" });
+    await expect(page.getByRole("complementary").getByText("Home", { exact: true })).toHaveCount(0);
     await owner.selectOption(String(org));
+    await expect(live).toHaveAttribute("href", `/app/dashboards/live?org=${org}`);
     for (const name of ["Dashboards", "Investigations", "Captures", "Machines"]) {
       await nav.getByRole("link", { name, exact: true }).click();
       await expect(page.getByRole("heading", { name, level: 1 })).toBeVisible();
       await expect(owner).toHaveValue(String(org));
+      await expect(live).toHaveAttribute("href", `/app/dashboards/live?org=${org}`);
     }
     await expect(page.getByRole("link", { name: machine.hostname })).toBeVisible();
     await nav.getByRole("link", { name: "Investigations" }).click();
