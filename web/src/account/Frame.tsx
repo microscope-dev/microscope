@@ -4,6 +4,7 @@ import { createEffect, createSignal, For, Loading, onCleanup, onSettled, Show } 
 
 import { withNext } from "../auth/next";
 import { useSession } from "../shell/account";
+import { useBreadcrumbs } from "../shell/chrome";
 import { ErrorState, LoadingState } from "../ui/States";
 
 import styles from "./account.module.css";
@@ -33,6 +34,10 @@ export function AccountFrame(props: { children?: JSX.Element }) {
 
   const activeLabel = () =>
     PAGES.find((page) => location.pathname === page.href)?.label ?? "Account";
+  useBreadcrumbs(() => ({
+    parents: [{ label: "Account", href: "/app/account" }],
+    current: activeLabel(),
+  }));
 
   return (
     <div class={styles.layout}>

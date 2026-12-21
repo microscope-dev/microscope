@@ -3,8 +3,11 @@ import type { JSX } from "@solidjs/web";
 import { createSignal, For, onSettled, Show } from "solid-js";
 
 import { SignedIn } from "../auth/SignedIn";
+import { ownerFilter, sectionHref } from "../home/sections";
 import { fetchOrgs, type Org } from "../orgs/api";
+import { useBreadcrumbs } from "../shell/chrome";
 import { uniqueId } from "../ui/focus";
+import { decode } from "../url";
 import {
   CAPABILITIES,
   CAPABILITY_LABEL,
@@ -19,23 +22,24 @@ import {
 import styles from "./machines.module.css";
 
 const PAGES = [
-  { href: "/app/machines", label: "Machines" },
   { href: "/app/machines/add", label: "Add a machine" },
   { href: "/app/machines/keys", label: "Enrollment keys" },
 ] as const;
 
 /** Every Machines page: a title, links between the pages, and a guard for signed-out visitors. */
-export function MachinesFrame(props: {
-  title: string;
-  prefix?: JSX.Element;
-  children: JSX.Element;
-}) {
+export function MachinesFrame(props: { title: string; children: JSX.Element }) {
   const location = useLocation();
+  useBreadcrumbs(() => ({
+    parents: [
+      {
+        label: "Machines",
+        href: sectionHref("Machines", decode(ownerFilter, location.search).owner),
+      },
+    ],
+    current: props.title,
+  }));
   return (
     <div class={styles.page}>
-      <Show when={props.prefix}>
-        <p class={styles.prefix}>{props.prefix}</p>
-      </Show>
       <h1 class={styles.title}>{props.title}</h1>
       <nav class={styles.tabs} aria-label="Machines pages">
         <For each={PAGES}>

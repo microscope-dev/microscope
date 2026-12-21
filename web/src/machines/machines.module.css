@@ -7,15 +7,6 @@
   min-width: 0;
 }
 
-.prefix {
-  margin: 0 0 calc(-1 * var(--space-3));
-  color: var(--ink-muted);
-}
-
-.prefix a {
-  color: inherit;
-}
-
 .title {
   display: flex;
   flex-wrap: wrap;

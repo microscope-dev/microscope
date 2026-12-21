@@ -6,9 +6,11 @@ import { FormError, useAction } from "../auth/forms";
 import type { Source } from "../dashboards/Board";
 import type { Dashboard } from "../dashboards/model";
 import { bytes } from "../data/parts";
+import { ALL, sectionHref } from "../home/sections";
 import { sessionPage } from "../links";
 import { fetchOrgs, fetchProjects } from "../orgs/api";
 import { createLoad, type Loaded } from "../profiler/async";
+import { useBreadcrumbs } from "../shell/chrome";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { aria, uniqueId } from "../ui/focus";
@@ -277,6 +279,7 @@ function PinDialog(props: {
 }
 
 export function SavedControls(props: {
+  live: boolean;
   dashboard: Dashboard;
   change: (board: Dashboard) => void;
   source: Source;
@@ -291,6 +294,17 @@ export function SavedControls(props: {
   const close = () => setDialog(null);
   const [revision, setRevision] = createSignal(props.revision);
   const [session, setSession] = createSignal(props.session);
+  useBreadcrumbs(() => {
+    const investigation = session();
+    const source = props.source;
+    const trail = (label: "Investigations" | "Captures" | "Dashboards", current: string) => ({
+      parents: [{ label, href: sectionHref(label, source.scope.org || ALL) }],
+      current,
+    });
+    if (investigation) return trail("Investigations", sessionName(investigation));
+    if (source.kind === "capture") return trail("Captures", source.name);
+    return trail("Dashboards", props.live ? "Live fleet" : props.dashboard.title);
+  });
   const [latest, setLatest] = createSignal<Awaited<ReturnType<typeof fetchDashboard>>>();
   const owner = createLoad(
     () => (props.session && !props.session.isOwner ? props.session.orgId : null),

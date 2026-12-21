@@ -2,6 +2,7 @@ import { useNavigate } from "@solidjs/router";
 import { For, Show } from "solid-js";
 
 import { FormError, useAction } from "../auth/forms";
+import { useBreadcrumbs } from "../shell/chrome";
 import { Button } from "../ui/Button";
 import { aria } from "../ui/focus";
 import { DetailHeader } from "../ui/MasterDetail";
@@ -16,6 +17,10 @@ import styles from "../ui/page.module.css";
 
 /** /app/orgs/invitations: orgs that asked you to join, each waiting for a yes or a no. */
 export function InvitationsPage() {
+  useBreadcrumbs(() => ({
+    parents: [{ label: "Organizations", href: "/app/orgs" }],
+    current: "Invitations",
+  }));
   const catalog = useOrgsCatalog();
   const navigate = useNavigate();
   const accept = useAction(async (each: MyInvitation) => {

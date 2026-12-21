@@ -490,11 +490,16 @@ test("personal workspace has projects master-detail and personal settings", asyn
   const rules = page.getByRole("region", { name: "Routing rules" });
   await expect(rules).toBeVisible();
   const pattern = unique("mine-");
+  const trail = page.getByRole("navigation", { name: "Breadcrumb" });
+  await expect(trail.getByRole("link")).toHaveText(["Projects", "payments"]);
+  await expect(trail.locator('[aria-current="page"]')).toHaveText("Collection");
   await rules.getByLabel("Pattern").fill(pattern);
   await rules.getByRole("button", { name: "Add rule" }).click();
   await expect(
     rules.getByRole("list", { name: "Routing rules" }).getByRole("listitem"),
   ).toContainText(pattern);
+  await trail.getByRole("link", { name: "payments" }).click();
+  await expect(trail.locator('[aria-current="page"]')).toHaveText("Overview");
   await page.goto(`${auth.origin}/app/projects/personal/settings`);
   await page.getByRole("tab", { name: "Storage" }).click();
   await expect(page.getByLabel("Investigations (days)")).toBeVisible();

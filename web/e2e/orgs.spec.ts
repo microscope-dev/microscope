@@ -95,6 +95,12 @@ test("an owner renames, changes the base permission, and deletes the org", async
   await name.fill(renamed);
   await general.getByRole("button", { name: "Save" }).click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(renamed);
+  const trail = page.getByRole("navigation", { name: "Breadcrumb" });
+  await expect(trail.getByRole("link", { name: renamed })).toHaveAttribute(
+    "href",
+    `/app/orgs/${id}`,
+  );
+  await expect(trail.locator('[aria-current="page"]')).toHaveText("Settings");
 
   await page.getByRole("combobox", { name: "Base permission" }).selectOption("write");
   await expect
@@ -120,4 +126,5 @@ test("an owner renames, changes the base permission, and deletes the org", async
   await dialog.getByRole("button", { name: "Delete for good" }).click();
   await expect(page).toHaveURL(`${auth.origin}/app/orgs`);
   await expect(notified(page, `Deleted ${renamed}.`)).toBeVisible();
+  await expect(trail).toHaveText("Organizations");
 });

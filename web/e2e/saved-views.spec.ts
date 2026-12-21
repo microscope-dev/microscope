@@ -73,10 +73,14 @@ test("a dashboard saves, reopens from Home, edits, and deletes", async ({ page, 
   const name = unique("Checkout ");
   const id = await saveDashboard(page, name);
 
-  await page.getByRole("main").getByRole("link", { name: "Dashboards", exact: true }).click();
+  const trail = page.getByRole("navigation", { name: "Breadcrumb" });
+  await expect(trail.locator('[aria-current="page"]')).toHaveText(name);
+  await trail.getByRole("link", { name: "Dashboards", exact: true }).click();
   await expect(page).toHaveURL(`${auth.origin}/app/dashboards?owner=${org}`);
   await page.getByRole("list", { name: "Dashboards" }).getByRole("link", { name }).click();
   await expect(page).toHaveURL(`${auth.origin}/app/dashboards/${id}?org=${org}`);
+  await page.reload();
+  await expect(trail.locator('[aria-current="page"]')).toHaveText(name);
   await changePanelTitle(page, "Cost by stack");
   await page.getByRole("button", { name: "Save dashboard" }).click();
   await expect(page.getByText(`Saved ${name}`)).toBeVisible();
@@ -118,7 +122,9 @@ test("pinning an investigation shows its size and it can be reopened and unpinne
     const badge = page.locator("[data-saved=session] [data-pinned]");
     await expect(badge).toHaveText(/^Pinned · [\d.]+ [KMG]?B$/u);
 
-    await page.getByRole("main").getByRole("link", { name: "Investigations", exact: true }).click();
+    const trail = page.getByRole("navigation", { name: "Breadcrumb" });
+    await expect(trail.locator('[aria-current="page"]')).toHaveText(name);
+    await trail.getByRole("link", { name: "Investigations", exact: true }).click();
     await expect(page).toHaveURL(`${auth.origin}/app/dashboards/sessions?owner=${fleet.org}`);
     await page.getByRole("main").getByRole("link", { name }).click();
     await expect(page).toHaveURL(new RegExp(`/sessions/${id}$`, "u"));

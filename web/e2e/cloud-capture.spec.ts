@@ -49,7 +49,9 @@ test.describe("cloud captures", () => {
 
     await page.goto(`${cloud.origin}/app/dashboards/captures/${id}`);
     await expect(
-      page.getByRole("main").getByRole("link", { name: "Captures", exact: true }),
+      page
+        .getByRole("navigation", { name: "Breadcrumb" })
+        .getByRole("link", { name: "Captures", exact: true }),
     ).toHaveAttribute("href", "/app/dashboards/captures");
     const browserView = await snapshot(page);
     expect(downloads).toHaveLength(1);
@@ -88,7 +90,12 @@ test.describe("cloud captures", () => {
 
         await account.goto(href);
         await expect(scope(account).getByRole("listbox")).toBeVisible();
-        await expect(account.getByText("shop-head.usprof", { exact: true })).toBeVisible();
+        await expect(
+          account.getByRole("main").getByText("shop-head.usprof", { exact: true }),
+        ).toBeVisible();
+        await expect(account.getByRole("navigation", { name: "Breadcrumb" })).toContainText(
+          "shop-head.usprof",
+        );
       } finally {
         await app.stop();
       }

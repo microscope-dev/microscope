@@ -65,11 +65,7 @@ function savedScope(org: number, project: number | null, raw: Record<string, unk
   return scope;
 }
 
-const pages = {
-  board: { name: "dashboard", label: "Dashboards", path: "/app/dashboards" },
-  session: { name: "investigation", label: "Investigations", path: "/app/dashboards/sessions" },
-  capture: { name: "capture", label: "Captures", path: "/app/dashboards/captures" },
-};
+const pages = { board: "dashboard", session: "investigation", capture: "capture" };
 type Kind = keyof typeof pages;
 async function load(kind: Kind, id: string, search: string, signal: AbortSignal): Promise<Opened> {
   const query = decode(
@@ -144,10 +140,8 @@ async function load(kind: Kind, id: string, search: string, signal: AbortSignal)
   return { definition, source: { name, scope, inputs: [], kind: "cloud" }, projects, saved, fixed };
 }
 
-function Workspace(props: { opened: Opened; kind: Kind }) {
+function Workspace(props: { opened: Opened; live: boolean }) {
   const { definition, source: initial, projects, saved, fixed } = props.opened;
-  const parent = pages[props.kind];
-  const owner = initial.scope.org ? `?owner=${initial.scope.org}` : "";
   const [draft, edit] = createSignal(definition);
   const [source, bind] = createSignal(initial);
   function apply(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
@@ -174,12 +168,17 @@ function Workspace(props: { opened: Opened; kind: Kind }) {
   return (
     <div class={styles.page}>
       <div class={styles.bar}>
-        <a href={parent.path + owner}>{parent.label}</a>
         <h1>{draft().title}</h1>
         <span class={styles.space} />
         <Editor dashboard={draft()} change={edit} source={source()} />
         <Button onClick={() => download(draft())}>Export JSON</Button>
-        <SavedControls dashboard={draft()} change={edit} source={source()} {...saved} />
+        <SavedControls
+          dashboard={draft()}
+          change={edit}
+          source={source()}
+          live={props.live}
+          {...saved}
+        />
       </div>
       <Show when={saved.session && initial.kind === "cloud"}>
         <p>
@@ -256,17 +255,12 @@ function Open(props: { kind: Kind; id: string }) {
       when={result()}
       keyed
       fallback={
-        <Show
-          when={error()}
-          fallback={<LoadingState label={`Opening ${pages[props.kind].name}…`} />}
-        >
-          {(reason) => (
-            <ErrorState title={`Cannot open ${pages[props.kind].name}`} error={reason()} />
-          )}
+        <Show when={error()} fallback={<LoadingState label={`Opening ${pages[props.kind]}…`} />}>
+          {(reason) => <ErrorState title={`Cannot open ${pages[props.kind]}`} error={reason()} />}
         </Show>
       }
     >
-      {(opened) => <Workspace opened={opened} kind={props.kind} />}
+      {(opened) => <Workspace opened={opened} live={props.id === "live"} />}
     </Show>
   );
 }

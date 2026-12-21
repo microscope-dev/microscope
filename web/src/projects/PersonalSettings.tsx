@@ -2,6 +2,7 @@ import { createSignal, Match, Switch } from "solid-js";
 
 import { PrivacyTab } from "../data/PrivacyTab";
 import { StorageTab } from "../data/StorageTab";
+import { useBreadcrumbs } from "../shell/chrome";
 import { DetailHeader } from "../ui/MasterDetail";
 import { Tabs } from "../ui/Tabs";
 
@@ -17,6 +18,10 @@ type SettingsTab = (typeof TABS)[number]["id"];
 /** /app/projects/personal/settings: personal workspace privacy and storage policies. */
 export function PersonalSettings() {
   const [tab, setTab] = createSignal<SettingsTab>("privacy");
+  useBreadcrumbs(() => ({
+    parents: [{ label: "Projects", href: "/app/projects" }],
+    current: "Personal workspace settings",
+  }));
 
   return (
     <>

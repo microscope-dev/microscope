@@ -60,7 +60,7 @@ export function MachinePage(props: { id: number }) {
   );
   const title = () => shown(load())?.hostname ?? "Machine";
   return (
-    <MachinesFrame title={title()} prefix={<a href="/app/machines">Machines</a>}>
+    <MachinesFrame title={title()}>
       <Show
         when={!isStatus(failure(load())?.error, 404) && shown(load())}
         fallback={

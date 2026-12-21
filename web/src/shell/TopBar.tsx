@@ -8,7 +8,7 @@ import { useRuntime } from "../runtime";
 import { MenuIcon, SearchIcon, SettingsIcon } from "../ui/icons";
 import { Menu, type MenuEntry, MenuGroup } from "../ui/Menu";
 import type { Account } from "./account";
-import { workspaceMenus } from "./chrome";
+import { breadcrumbs, workspaceMenus } from "./chrome";
 
 import styles from "./TopBar.module.css";
 
@@ -77,6 +77,7 @@ export function TopBar(props: TopBarProps) {
   const area = useArea();
   const nav = useNavProducts();
   const signInHref = useSignInHref();
+  const current = () => breadcrumbs()?.current ?? area().label;
 
   const accountItems = createMemo((): MenuEntry[] => {
     if (runtime.mode === "cloud" && props.account) {
@@ -117,21 +118,40 @@ export function TopBar(props: TopBarProps) {
         <span class={styles.wideText}>Microscope</span>
       </a>
 
-      <span class={[styles.title, styles.phoneOnly]}>{area().label}</span>
-
-      <nav class={[styles.nav, styles.notPhone]} aria-label="Products">
-        <For each={nav()}>
-          {(each) => (
-            <a
-              href={each.base}
-              class={styles.navLink}
-              aria-current={area().id === each.id ? "page" : undefined}
-            >
-              {each.label}
-            </a>
-          )}
-        </For>
-      </nav>
+      <Show
+        when={runtime.mode === "cloud"}
+        fallback={
+          <>
+            <span class={[styles.title, styles.phoneOnly]}>{area().label}</span>
+            <nav class={[styles.nav, styles.notPhone]} aria-label="Products">
+              <For each={nav()}>
+                {(each) => (
+                  <a
+                    href={each.base}
+                    class={styles.navLink}
+                    aria-current={area().id === each.id ? "page" : undefined}
+                  >
+                    {each.label}
+                  </a>
+                )}
+              </For>
+            </nav>
+          </>
+        }
+      >
+        <nav class={styles.crumbs} aria-label="Breadcrumb">
+          <For each={breadcrumbs()?.parents}>
+            {(parent) => (
+              <a class={styles.parent} href={parent.href} title={parent.label} aria-current="false">
+                <span>{parent.label}</span>
+              </a>
+            )}
+          </For>
+          <span class={styles.title} aria-current="page" title={current()}>
+            {current()}
+          </span>
+        </nav>
+      </Show>
 
       <Show when={workspaceMenus().length > 0}>
         <MenuGroup label="Workspace menus" class={[styles.menus, styles.desktopOnly].join(" ")}>

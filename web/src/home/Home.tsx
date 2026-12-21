@@ -5,6 +5,7 @@ import { Loaded, useLoad } from "../account/Frame";
 import { SignedIn } from "../auth/SignedIn";
 import { Dropzone, templates } from "../dashboards/LocalLibrary";
 import { dashboardAt, dashboardPage } from "../links";
+import { useBreadcrumbs } from "../shell/chrome";
 import { Button } from "../ui/Button";
 import { DetailHeader, MasterDetail, NavGroup, NavLink } from "../ui/MasterDetail";
 import { Select } from "../ui/Select";
@@ -37,6 +38,7 @@ function Library() {
       sectionNames.find((name) => sections[name] === location.pathname.replace(/\/$/u, "")) ??
       "Recent",
   );
+  useBreadcrumbs(() => ({ current: section() }));
   const [query, setQuery] = useQuery(querySchema);
   const owner = createMemo(() => query().owner);
   const load = useLoad(fetchOwners);
@@ -90,6 +92,10 @@ function Library() {
           <NavGroup>{nav("Recent")}</NavGroup>
           <NavGroup>
             <For each={sectionNames.slice(1)}>{nav}</For>
+            <NavLink href="/app/projects" current={false}>
+              <SymbolIcon name="Projects" />
+              Projects
+            </NavLink>
           </NavGroup>
           <Show when={!liveInHeader()}>
             <NavGroup>{live()}</NavGroup>

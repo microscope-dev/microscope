@@ -178,7 +178,7 @@ test.describe("cloud mode", () => {
 
   test("reads services' features, signs in, and signs out", async ({ page, cloud }) => {
     await page.goto(`${cloud.origin}/app`);
-    await expect(nav(page).getByRole("link")).toHaveText(["Home", "Projects"]);
+    await expect(nav(page)).toHaveCount(0);
     await expect(page.getByRole("link", { name: "Sign in", exact: true })).toBeVisible();
 
     const username = await signUp(page, cloud.origin);
@@ -191,10 +191,20 @@ test.describe("cloud mode", () => {
 
     await page.goto(`${cloud.origin}/app/machines`);
     await expect(page.getByRole("heading", { name: "Machines" })).toBeVisible();
+    const trail = page.getByRole("navigation", { name: "Breadcrumb" });
+    await expect(trail).toHaveText("Machines");
+    await expect(page.getByRole("link", { name: "Projects", exact: true })).toHaveAttribute(
+      "href",
+      "/app/projects",
+    );
 
     await page.goto(`${cloud.origin}/app/dashboards/live`);
     await expect(page.getByRole("button", { name: "Save as a copy…" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Save investigation…" })).toBeVisible();
+    await expect(trail.locator('[aria-current="page"]')).toHaveText("Live fleet");
+    await trail.getByRole("link", { name: "Dashboards" }).click();
+    await expect(trail).toHaveText("Dashboards");
+    await expect(trail.getByRole("link")).toHaveCount(0);
 
     await account.click();
     await page.getByRole("menuitem", { name: "Sign out" }).click();

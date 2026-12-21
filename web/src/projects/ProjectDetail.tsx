@@ -5,6 +5,7 @@ import { createContext, createEffect, Loading, Show, useContext } from "solid-js
 import { dashboardAt } from "../links";
 import type { Project } from "../orgs/api";
 import { NotFound } from "../pages/Placeholder";
+import { useBreadcrumbs } from "../shell/chrome";
 import { Button } from "../ui/Button";
 import { DetailHeader, RouteTabs } from "../ui/MasterDetail";
 import { Section } from "../ui/Section";
@@ -102,6 +103,13 @@ export function ProjectDetail(props: { children?: JSX.Element }) {
           tab(`${base()}/symbols`, "Symbols"),
           tab(`${base()}/settings`, "Settings"),
         ];
+        useBreadcrumbs(() => ({
+          parents: [
+            { label: "Projects", href: "/app/projects" },
+            { label: proj().name, href: base() },
+          ],
+          current: tabs().find((item) => item.current)?.label ?? "Overview",
+        }));
         const view: ProjectView = {
           project: proj,
           owner,

@@ -4,6 +4,7 @@ import { getJson, isRecord } from "../api";
 import { takeHandedOff } from "../profiler/handoff";
 import { UploadDialog } from "../profiler/Upload";
 import { useRuntime } from "../runtime";
+import { useBreadcrumbs } from "../shell/chrome";
 import { Button } from "../ui/Button";
 import { Board, type Source } from "./Board";
 import captureBoard from "./capture.json";
@@ -58,6 +59,12 @@ export function LocalPage() {
   const [source, bind] = createSignal<Source>();
   const [upload, setUpload] = createSignal(false);
   const [dashboard, edit] = createSignal<Dashboard>(health as Dashboard);
+  if (runtime.mode === "cloud") {
+    useBreadcrumbs(() => ({
+      parents: [{ label: "Captures", href: "/app/dashboards/captures" }],
+      current: source()?.name ?? "Open a recording",
+    }));
+  }
   const [error, fail] = createSignal("");
   function files(selected: readonly File[]) {
     if (selected.length === 0 || selected.length > 2) {

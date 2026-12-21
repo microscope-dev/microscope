@@ -4,6 +4,7 @@ import { Loading, Show } from "solid-js";
 
 import { NotFound } from "../pages/Placeholder";
 import { useRuntime } from "../runtime";
+import { useBreadcrumbs } from "../shell/chrome";
 import { DetailHeader, isUnder, RouteTabs } from "../ui/MasterDetail";
 import { EmptyState, LoadingState } from "../ui/States";
 import { ROLE_LABEL } from "./api";
@@ -79,17 +80,20 @@ function Tabs(props: { view: OrgView }) {
     };
   };
   const sso = () => props.view.owner() && runtime.mode === "cloud" && runtime.features.sso.saml;
-  return (
-    <RouteTabs
-      label="Organization pages"
-      tabs={[
-        tab("", "Members"),
-        tab("teams", "Teams"),
-        tab("projects", "Projects"),
-        tab("data", "Data", true),
-        ...(sso() ? [tab("sso", "Single sign-on")] : []),
-        tab("settings", "Settings"),
-      ]}
-    />
-  );
+  const tabs = () => [
+    tab("", "Members"),
+    tab("teams", "Teams"),
+    tab("projects", "Projects"),
+    tab("data", "Data", true),
+    ...(sso() ? [tab("sso", "Single sign-on")] : []),
+    tab("settings", "Settings"),
+  ];
+  useBreadcrumbs(() => ({
+    parents: [
+      { label: "Organizations", href: "/app/orgs" },
+      { label: props.view.org().name, href: base() },
+    ],
+    current: tabs().find((item) => item.current)?.label ?? "Members",
+  }));
+  return <RouteTabs label="Organization pages" tabs={tabs()} />;
 }

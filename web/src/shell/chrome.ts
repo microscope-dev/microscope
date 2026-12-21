@@ -1,4 +1,4 @@
-import { createSignal, onSettled } from "solid-js";
+import { createEffect, createSignal, onSettled } from "solid-js";
 
 import type { Command } from "../ui/commands";
 import type { MenuEntry } from "../ui/Menu";
@@ -20,6 +20,22 @@ const [chrome, setChrome] = createSignal<Chrome>(EMPTY);
 
 export const workspaceMenus = () => chrome().menus;
 export const pageCommands = () => chrome().commands;
+
+interface Trail {
+  parents?: readonly { label: string; href: string }[];
+  current: string;
+}
+
+const [breadcrumbs, setTrail] = createSignal<Trail>();
+export { breadcrumbs };
+
+/** Read names from the mounted page so the shell never has to fetch a resource. */
+export function useBreadcrumbs(read: () => Trail) {
+  createEffect(read, (trail) => {
+    setTrail(trail);
+    return () => setTrail((current) => (current === trail ? undefined : current));
+  });
+}
 
 /**
  * Called by a workspace to fill the top bar's menu slot and add its commands to Ctrl+K while
