@@ -1,10 +1,10 @@
+import { createSignal } from "solid-js";
 import { afterEach, expect, test, vi } from "vitest";
-import { page } from "vitest/browser";
 
 import type { Rows } from "../src/dashboards/model";
 import { plugin, prepare, refresh } from "../src/dashboards/packages";
-import { Catalog } from "../src/dashboards/packages/Catalog";
 import budget from "../src/dashboards/packages/latency-budget.js?raw";
+import { createWatcher } from "../src/dashboards/packages/watch";
 import { act, render } from "./render";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -45,18 +45,43 @@ test("custom IDs use their projection, defaults and typed overrides without exec
   expect(() => prepare(mark, series, 300, 0, 90)).toThrow(/missing/u);
 });
 
-test("repository discovery isolates manifest errors and updates a closed catalog", async () => {
+test("repository discovery isolates manifest errors and reloads removed files", async () => {
   const files = [
     { name: "budget", source: budget },
     { name: "bad", source: "// microscope: not JSON" },
   ];
   vi.stubGlobal("fetch", () => Promise.resolve(Response.json(files)));
-  const root = render(() => <Catalog local />);
+  const root = render(() => {
+    const watcher = createWatcher(
+      () => true,
+      () => "local",
+    );
+    return <span>{watcher.error()}</span>;
+  });
   await expect.poll(() => plugin(id)?.source).toBe(budget);
   await expect.poll(() => root.textContent).toContain("bad.js");
   files.length = 0;
   await expect.poll(() => plugin(id), { timeout: 3000 }).toBeUndefined();
   expect(root.textContent).not.toContain("bad.js");
+});
+
+test("switching accounts clears the registry and ignores a pending folder choice", async () => {
+  vi.stubGlobal("showDirectoryPicker", () =>
+    Promise.resolve({ name: "previous", values: () => [] }),
+  );
+  const [account, change] = createSignal("one");
+  let watcher!: ReturnType<typeof createWatcher>;
+  render(() => {
+    watcher = createWatcher(() => false, account);
+    return null;
+  });
+  act(() => watcher.loadFiles([new File([budget], "budget.js")]));
+  await expect.poll(() => plugin(id)?.source).toBe(budget);
+  const choosing = watcher.selectDirectory?.();
+  act(() => change("two"));
+  await choosing;
+  expect(watcher.source()).toBeNull();
+  expect(plugin(id)).toBeUndefined();
 });
 
 test("hosted directories watch JS files until stopped", async () => {
@@ -67,12 +92,18 @@ test("hosted directories watch JS files until stopped", async () => {
       { kind: "file", name: "budget.js", getFile: () => new File([source], "budget.js") },
     ],
   }));
-  const root = render(() => <Catalog />);
-  root.querySelector("summary")?.click();
-  await page.getByRole("button", { name: "Choose visualizer directory" }).click();
+  let watcher!: ReturnType<typeof createWatcher>;
+  render(() => {
+    watcher = createWatcher(
+      () => false,
+      () => "user",
+    );
+    return null;
+  });
+  await watcher.selectDirectory?.();
   await expect.poll(() => plugin(id)?.source).toBe(budget);
   source = `${budget}\n`;
   await expect.poll(() => plugin(id)?.source, { timeout: 3000 }).toBe(source);
-  await page.getByRole("button", { name: "Stop watching" }).click();
+  act(watcher.stop);
   await expect.poll(() => plugin(id)).toBeUndefined();
 });

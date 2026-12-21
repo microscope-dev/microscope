@@ -12,16 +12,17 @@ import { DetailHeader } from "../../ui/MasterDetail";
 import { Select } from "../../ui/Select";
 import { EmptyState } from "../../ui/States";
 import { Tabs } from "../../ui/Tabs";
-import { copy } from "../../ui/Toast";
+import { copy, toast } from "../../ui/Toast";
 import { encode, int, oneOf, text } from "../../url";
 import { useQuery } from "../../useQuery";
 import { Sandbox } from "../../visualize/sandbox";
 import { guides } from "../editor/guide";
 import { Sample } from "../editor/QuerySection";
 import type { Result, Rows } from "../model";
-import { bundled, type Plugin } from "../packages";
+import { bundled, customPlugins, plugin, type Plugin } from "../packages";
 import type { Projection } from "../packages/project";
 import { levelHeight } from "../packages/tree";
+import { useWatcher } from "../packages/watch";
 import { createTimeCursor, Visualization } from "../Visualization";
 import { example } from "./examples";
 
@@ -55,14 +56,28 @@ const catalog = {
 } satisfies Record<Projection, [string, string, string]>;
 
 const ids = Object.keys(catalog) as Projection[];
+const builtIns = ids.flatMap((id) => bundled.get(id) ?? []);
+const origins = ["All visualizers", "Built-in", "Custom"];
+function entry(item: Plugin) {
+  const [name, category, about] = catalog[item.projection];
+  const custom = bundled.get(item.projection) !== item;
+  return {
+    mark: custom ? item.id : item.projection,
+    title: custom ? item.id : name,
+    description: custom ? `Uses ${name} data.` : about,
+    origin: custom ? "Custom" : "Built-in",
+    category,
+  };
+}
 const categories = ["All categories", ...new Set(ids.map((id) => catalog[id][1]))];
 const scenarios = ["Traffic spike", "Steady traffic"];
 const filters = {
   ...ownerFilter,
   q: text(),
   category: oneOf(categories, "All categories"),
+  origin: oneOf(origins, "All visualizers"),
   scenario: oneOf(scenarios, "Traffic spike"),
-  page: int(1, 1, ids.length),
+  page: int(1, 1),
 };
 const tabs = ["Overview", "Data", "Source"].map((label) => ({ label, id: label.toLowerCase() }));
 const pageSize = 9;
@@ -71,7 +86,7 @@ function Scenario() {
   const [query, set] = useQuery(filters);
   return (
     <div class={styles.row}>
-      <span>Example data</span>
+      <span class={styles.scenario}>Example data</span>
       <Select
         label="Example scenario"
         hideLabel
@@ -86,16 +101,33 @@ function Scenario() {
 function Gallery() {
   useBreadcrumbs(() => ({ current: "Visualizers" }));
   const [query, set] = useQuery(filters);
+  const watcher = useWatcher();
+  let files: HTMLInputElement | undefined;
+  const count = createMemo(() => customPlugins().size);
+  function load() {
+    if (!window.isSecureContext) {
+      toast({ message: "Open Microscope over HTTPS or localhost to load local visualizers." });
+      return;
+    }
+    if (watcher.selectDirectory) void watcher.selectDirectory();
+    else files?.click();
+  }
   const sandbox = new Sandbox("/visualizer-frame");
   onCleanup(() => sandbox.dispose());
   const matches = createMemo(() => {
-    const { q, category } = query();
+    const { q, category, origin } = query();
     const term = q.trim().toLowerCase();
-    return ids.filter(
-      (id) =>
-        (category === "All categories" || category === catalog[id][1]) &&
-        [id, ...catalog[id], guides[id].about].join(" ").toLowerCase().includes(term),
-    );
+    return [...customPlugins().values(), ...builtIns].filter((item) => {
+      const info = entry(item);
+      return (
+        (origin === "All visualizers" || origin === info.origin) &&
+        (category === "All categories" || category === info.category) &&
+        [info.mark, ...catalog[item.projection], guides[item.projection].about]
+          .join(" ")
+          .toLowerCase()
+          .includes(term)
+      );
+    });
   });
   const page = () => Math.min(query().page, Math.ceil(matches().length / pageSize) || 1);
   const start = () => (page() - 1) * pageSize;
@@ -103,7 +135,57 @@ function Gallery() {
   const spike = createMemo(() => query().scenario === "Traffic spike");
   return (
     <>
-      <DetailHeader title="Visualizers" badge={`${ids.length} built-in`} actions={<Scenario />} />
+      <DetailHeader
+        title="Visualizers"
+        badge={`${ids.length} built-in${count() ? ` · ${count()} custom` : ""}`}
+        actions={
+          <>
+            <Scenario />
+            <Button variant="primary" onClick={load}>
+              Load visualizers
+            </Button>
+            <Show when={window.isSecureContext && !watcher.selectDirectory}>
+              <input
+                hidden
+                type="file"
+                multiple
+                accept=".js"
+                ref={(el) => {
+                  files = el;
+                }}
+                onChange={(e) => {
+                  const input = e.currentTarget;
+                  if (input.files?.length) watcher.loadFiles(Array.from(input.files));
+                  input.value = "";
+                }}
+              />
+            </Show>
+          </>
+        }
+      />
+      <Show when={watcher.source()} keyed>
+        {(source) => (
+          <div class={styles.pager}>
+            <span role="status">
+              {source === "repository"
+                ? "Watching .microscope/views"
+                : Array.isArray(source)
+                  ? "Files loaded in this tab. Load again to refresh."
+                  : `Watching ${source.name} in this tab`}
+            </span>
+            <Show when={source !== "repository"}>
+              <Button onClick={watcher.stop}>
+                {Array.isArray(source) ? "Unload files" : "Stop watching"}
+              </Button>
+            </Show>
+          </div>
+        )}
+      </Show>
+      <Show when={watcher.error()}>
+        <pre class={styles.code} role="alert">
+          {watcher.error()}
+        </pre>
+      </Show>
       <div class={home.toolbar}>
         <input
           type="search"
@@ -112,6 +194,13 @@ function Gallery() {
           class={[home.search, styles.search]}
           value={query().q}
           onInput={(e) => set({ q: e.currentTarget.value, page: 1 }, { replace: true })}
+        />
+        <Select
+          label="Origin"
+          hideLabel
+          value={query().origin}
+          options={origins.map((label) => ({ label, value: label }))}
+          onChange={(origin) => set({ origin, page: 1 })}
         />
         <Select
           label="Category"
@@ -125,7 +214,11 @@ function Gallery() {
         when={visible().length}
         fallback={
           <EmptyState title="No visualizers match your filters">
-            <Button onClick={() => set({ q: "", category: "All categories", page: 1 })}>
+            <Button
+              onClick={() =>
+                set({ q: "", category: "All categories", origin: "All visualizers", page: 1 })
+              }
+            >
               Clear filters
             </Button>
           </EmptyState>
@@ -133,18 +226,19 @@ function Gallery() {
       >
         <div class={styles.grid}>
           <For each={visible()}>
-            {(id) => {
-              const [name, , description] = catalog[id];
+            {(item) => {
+              const id = item.projection;
+              const { mark, title, description, origin } = entry(item);
               const data = createMemo(() => example(id, spike()));
               return (
                 <a
                   class={styles.tile}
-                  href={`${sections.Visualizers}/${id}${encode(filters, query())}`}
+                  href={`${sections.Visualizers}/${encodeURIComponent(mark)}${encode(filters, query())}`}
                 >
                   <div class={styles.thumbnail} inert aria-hidden="true">
                     <Visualization
                       sandbox={sandbox}
-                      view={id}
+                      view={mark}
                       data={data()}
                       viewportHeight={
                         data().kind === "tree" ? 4 * levelHeight : id === "line" ? 80 : 96
@@ -152,7 +246,12 @@ function Gallery() {
                       select={() => {}}
                     />
                   </div>
-                  <strong>{name}</strong>
+                  <strong>
+                    {title}{" "}
+                    <Show when={origin === "Custom"}>
+                      <small class={styles.badge}>Custom</small>
+                    </Show>
+                  </strong>
                   <span>{description}</span>
                 </a>
               );
@@ -195,13 +294,13 @@ function asRows(result: Result): Rows {
   };
 }
 
-function Overview(props: { id: Projection; data: Result }) {
+function Overview(props: { mark: string; id: Projection; data: Result }) {
   const sandbox = new Sandbox("/visualizer-frame");
   onCleanup(() => sandbox.dispose());
   const cursor = createTimeCursor();
   const [query, set] = useQuery({ budget: int(200, 50, 500) });
   const view = createMemo(() =>
-    props.id === "latency" ? { mark: props.id, above: query().budget } : props.id,
+    props.mark === "latency" ? { mark: props.mark, above: query().budget } : props.mark,
   );
   return (
     <>
@@ -213,7 +312,7 @@ function Overview(props: { id: Projection; data: Result }) {
           data={props.data}
           select={() => {}}
         />
-        <Show when={props.id === "latency"}>
+        <Show when={props.mark === "latency"}>
           <label class={styles.budget}>
             Latency budget
             <input
@@ -247,7 +346,8 @@ function Overview(props: { id: Projection; data: Result }) {
 
 function Detail(props: { item: Plugin }) {
   const id = props.item.projection;
-  const [title, , description] = catalog[id];
+  const { title, description, origin, mark } = entry(props.item);
+  const filename = `${mark.replace("/", "-")}.js`;
   const [query, set] = useQuery({
     ...filters,
     tab: oneOf(
@@ -266,7 +366,7 @@ function Detail(props: { item: Plugin }) {
       </div>
       <DetailHeader
         title={title}
-        badge="Built-in"
+        badge={origin}
         actions={query().tab !== "source" && <Scenario />}
       />
       <p class={styles.description}>{description}</p>
@@ -278,7 +378,7 @@ function Detail(props: { item: Plugin }) {
       >
         <Switch>
           <Match when={query().tab === "overview"}>
-            <Overview id={id} data={data()} />
+            <Overview mark={mark} id={id} data={data()} />
           </Match>
           <Match when={query().tab === "data"}>
             <div class={styles.data}>
@@ -301,14 +401,14 @@ function Detail(props: { item: Plugin }) {
           </Match>
           <Match when={query().tab === "source"}>
             <div class={styles.pager}>
-              <strong>{id}.js</strong>
+              <strong>{filename}</strong>
               <div class={styles.row}>
                 <Button onClick={() => copy("source", props.item.source)}>Copy source</Button>
                 <a
                   href={`data:text/javascript;charset=utf-8,${encodeURIComponent(props.item.source)}`}
-                  download={`${id}.js`}
+                  download={filename}
                 >
-                  Download {id}.js
+                  Download {filename}
                 </a>
               </div>
             </div>
@@ -337,7 +437,21 @@ function Library() {
 function ExamplePage() {
   const params = useParams<{ id: string }>();
   const content = () => (
-    <Show when={bundled.get(params.id)} keyed fallback={<NotFound />}>
+    <Show
+      when={plugin(params.id)}
+      keyed
+      fallback={
+        params.id.includes("/") ? (
+          <div class={styles.page}>
+            <DetailHeader title="Visualizer not loaded" />
+            <p>Load {params.id} in this tab to view it.</p>
+            <a href={sections.Visualizers}>Back to gallery</a>
+          </div>
+        ) : (
+          <NotFound />
+        )
+      }
+    >
       {(item) => <Detail item={item} />}
     </Show>
   );

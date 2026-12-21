@@ -7,7 +7,6 @@ import { Board, type Source } from "../dashboards/Board";
 import capture from "../dashboards/capture.json";
 import { linkedFocus, withoutFocus } from "../dashboards/focus";
 import type { Dashboard } from "../dashboards/model";
-import { Catalog } from "../dashboards/packages/Catalog";
 import { previousHour, type Scope } from "../dashboards/sql";
 import { starters } from "../dashboards/starters";
 import { parseDashboard } from "../dashboards/validate";
@@ -278,9 +277,6 @@ function Workspace(props: { opened: Opened; id: string }) {
               refresh={() => refresh()}
             />
           </div>
-        </Show>
-        <Show when={editing()}>
-          <Catalog />
         </Show>
         <Show when={board()} keyed>
           {(bound) => (

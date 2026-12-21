@@ -5,6 +5,7 @@ export const visualizersProduct: Product = {
   id: "visualizers",
   label: "Visualizers",
   base: sections.Visualizers,
+  nav: "local",
   cloudOnly: false,
   routes: () => import("./routes"),
 };

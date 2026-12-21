@@ -11,6 +11,7 @@ import {
 } from "solid-js";
 
 import { savePreferences } from "../account/api";
+import { createWatcher, WatcherContext } from "../dashboards/packages/watch";
 import { sectionNames, sections } from "../home/sections";
 import { NotFound } from "../pages/Placeholder";
 import { DENSITIES, setDensity, setTheme, THEMES } from "../prefs";
@@ -133,6 +134,10 @@ export function Shell(props: ShellProps) {
   const [signingOut, setSigningOut] = createSignal(false);
 
   const area = useArea();
+  const watcher = createWatcher(
+    () => runtime.mode === "local" && ["dashboards", "visualizers"].includes(area().id),
+    () => props.account?.username,
+  );
   // A real page that this mode hides, such as Machines under `microscope web`.
   const hidden = createMemo(() => products.hides(location.pathname, runtime.mode));
   const workspace = createMemo(() => !hidden() && products.isWorkspace(location.pathname));
@@ -264,7 +269,9 @@ export function Shell(props: ShellProps) {
           {/* A page whose code failed to load, such as when the server went away, says so
               instead of spinning. Anything else is a bug, so it goes to the console too. */}
           <Errored fallback={(error) => <PageFailure error={error()} />}>
-            <Loading fallback={<LoadingState label="Loading…" />}>{props.children}</Loading>
+            <WatcherContext value={watcher}>
+              <Loading fallback={<LoadingState label="Loading…" />}>{props.children}</Loading>
+            </WatcherContext>
           </Errored>
         </Show>
       </main>

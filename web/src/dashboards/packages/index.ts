@@ -73,7 +73,8 @@ for (const projection of Object.keys(roles)) {
   bundled.set(projection, parsePlugin(source));
 }
 
-const [plugins, publish] = createSignal(new Map<string, Plugin>());
+const [plugins, publish] = createSignal<ReadonlyMap<string, Plugin>>(new Map());
+export { plugins as customPlugins };
 export const plugin = (id: string) => bundled.get(id) ?? plugins().get(id);
 export const marks = () => [...bundled.keys(), ...plugins().keys()];
 

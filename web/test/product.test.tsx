@@ -153,7 +153,7 @@ describe("a product module", () => {
     await page.viewport(1440, 900);
     const history = mount("/app/mock");
     await expect.element(page.getByRole("heading", { name: "Mock metrics" })).toBeVisible();
-    expect(navLabels()).toEqual(["Debugger", "Dashboards", "Mock"]);
+    expect(navLabels()).toEqual(["Debugger", "Dashboards", "Visualizers", "Mock"]);
     const link = page.getByRole("navigation", { name: "Products" }).getByRole("link", {
       name: "Mock",
     });

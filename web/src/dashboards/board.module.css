@@ -63,16 +63,6 @@
     padding: 0 var(--space-1);
   }
 }
-details.card {
-  margin-bottom: 12px;
-  background: transparent;
-  border: none;
-  padding: 0;
-}
-details.card > summary {
-  width: fit-content;
-  margin: 0;
-}
 .bar > a,
 .card summary {
   min-height: 28px;

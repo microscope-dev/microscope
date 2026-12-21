@@ -10,7 +10,7 @@ test.describe("local mode", () => {
     await expect(page).toHaveURL(`${local.origin}/app/debug/start`);
     await expect(page.getByRole("heading", { name: "Start debugging" })).toBeVisible();
 
-    await expect(nav(page).getByRole("link")).toHaveText(["Debugger", "Dashboards"]);
+    await expect(nav(page).getByRole("link")).toHaveText(["Debugger", "Dashboards", "Visualizers"]);
     await expect(nav(page).getByRole("link", { name: "Debugger" })).toHaveAttribute(
       "aria-current",
       "page",
@@ -134,7 +134,7 @@ test.describe("local mode", () => {
     const drawer = page.getByRole("dialog", { name: "Navigation" });
     await expect(drawer.getByRole("heading", { name: "Debug" })).toBeVisible();
     await expect(drawer.getByRole("region", { name: "Settings" })).toBeVisible();
-    await expect(drawer.getByRole("link")).toHaveText(["Debugger", "Dashboards"]);
+    await expect(drawer.getByRole("link")).toHaveText(["Debugger", "Dashboards", "Visualizers"]);
     await expect(
       drawer.getByRole("button", { name: /^(Sign (in|up|out)|Account|Organizations)/u }),
     ).toHaveCount(0);

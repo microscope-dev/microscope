@@ -45,3 +45,77 @@ test("browse built-ins, try a budget and return to the filtered gallery", async 
   await page.getByRole("link", { name: "Latency budget" }).click();
   await expect(page.getByText("0 over 200 ms", { exact: true })).toBeVisible();
 });
+
+test("a watched visualizer follows the tab from the gallery to the panel editor", async ({
+  page,
+  auth,
+}) => {
+  const source = (
+    await readFile(new URL("../src/dashboards/packages/latency-budget.js", import.meta.url), "utf8")
+  ).replace('"above":200', '"above":500');
+  await page.addInitScript((code) => {
+    Object.defineProperty(window, "showDirectoryPicker", {
+      value: () => ({
+        name: "views",
+        values: () => [
+          { kind: "file", name: "budget.js", getFile: () => new File([code], "budget.js") },
+        ],
+      }),
+    });
+  }, source);
+  await signedIn(page, auth);
+  await page.goto(`${auth.origin}/app/visualizers`);
+  await page.getByRole("button", { name: "Load visualizers" }).click();
+  const card = page.getByRole("link", { name: /team\/latency-budget@1/u });
+  await expect(card).toContainText("Custom");
+  const origin = page.getByRole("combobox", { name: "Origin" });
+  await origin.selectOption("Built-in");
+  await expect(card).toHaveCount(0);
+  await origin.selectOption("Custom");
+  await expect(page.getByRole("link", { name: /^Latency budget/u })).toHaveCount(0);
+  await card.click();
+  await expect(page.getByText("0 over 500 ms", { exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: "Data" }).click();
+  await expect(page.locator("tbody tr")).toHaveCount(16);
+  await page.getByRole("tab", { name: "Source" }).click();
+  await expect(page.getByRole("tabpanel").locator("pre")).toHaveText(source);
+  await page.getByRole("link", { name: /Back to gallery/u }).click();
+  await expect(origin).toHaveValue("Custom");
+  await page.getByRole("link", { name: "Dashboards", exact: true }).click();
+  await page.getByRole("link", { name: /Service health/u }).click();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(page.getByText(/Custom visualizers/u)).toHaveCount(0);
+  await page.getByRole("button", { name: /Add panel/u }).click();
+  await expect(page.getByRole("radio", { name: /team\/latency-budget@1/u })).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await page.goBack();
+  await page.getByRole("link", { name: "Visualizers", exact: true }).click();
+  await page.getByRole("button", { name: "Stop watching" }).click();
+  await expect(card).toHaveCount(0);
+});
+
+test("browsers without folder access can load individual files for this tab", async ({
+  page,
+  auth,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "showDirectoryPicker", { value: undefined });
+  });
+  await signedIn(page, auth);
+  await page.goto(`${auth.origin}/app/visualizers`);
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Load visualizers" }).click();
+  await (
+    await chooser
+  ).setFiles({
+    name: "budget.js",
+    mimeType: "text/javascript",
+    buffer: await readFile(
+      new URL("../src/dashboards/packages/latency-budget.js", import.meta.url),
+    ),
+  });
+  await page.getByRole("link", { name: /team\/latency-budget@1/u }).click();
+  await expect(page.getByText("4 over 200 ms", { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Visualizer not loaded" })).toBeVisible();
+});

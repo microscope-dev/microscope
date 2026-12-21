@@ -11,7 +11,6 @@ import { Board, download, type Source } from "./Board";
 import captureBoard from "./capture.json";
 import { Editor } from "./editor";
 import type { Dashboard } from "./model";
-import { Catalog } from "./packages/Catalog";
 import comparison from "./profile-comparison.json";
 import health from "./service-health.json";
 import { starters } from "./starters";
@@ -185,7 +184,6 @@ export function LocalPage() {
               <Editor dashboard={dashboard()} change={edit} source={bound} />
               <Button onClick={() => download(dashboard())}>Export JSON</Button>
             </div>
-            <Catalog local />
             <Board source={bound} dashboard={dashboard()} change={edit} />
           </>
         )}
