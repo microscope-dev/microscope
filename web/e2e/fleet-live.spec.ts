@@ -105,6 +105,14 @@ test("the service health starter applies the selected project to its SQL panels"
   const org = await orgByApi(page, auth, unique("Health "));
   const project = await projectByApi(page, auth, org, "checkout");
   await page.goto(`${auth.origin}/app/dashboards/service-health?org=${org}`);
+  const controls = page.getByRole("group", { name: "Dashboard controls" });
+  await expect(controls).toBeVisible();
+  const main = page.getByRole("main");
+  const top = await main.evaluate((el) => {
+    el.scrollTop = 250;
+    return el.getBoundingClientRect().top;
+  });
+  expect(await controls.evaluate((el) => el.getBoundingClientRect().top)).toBe(top);
   await page.getByRole("button", { name: "Project All" }).click();
   await page.getByRole("button", { name: "checkout", exact: true }).click();
   await page.getByRole("button", { name: "Environment All" }).click();

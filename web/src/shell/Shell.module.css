@@ -6,11 +6,12 @@
 }
 
 .page {
+  --page-padding-y: var(--space-6);
   flex: 1;
   min-height: 0;
   overflow: auto;
   scrollbar-gutter: stable;
-  padding: var(--space-6) var(--space-4);
+  padding: var(--page-padding-y) var(--space-4);
 }
 
 .workspace {
@@ -44,6 +45,7 @@
 
 @media (width < 640px) {
   .page {
-    padding: var(--space-4) var(--space-3);
+    --page-padding-y: var(--space-4);
+    padding-inline: var(--space-3);
   }
 }

@@ -36,7 +36,7 @@
 }
 .toolbar {
   position: sticky;
-  top: 0;
+  top: calc(0px - var(--page-padding-y, 0px));
   z-index: 2;
   background: var(--bg-canvas);
   display: flex;

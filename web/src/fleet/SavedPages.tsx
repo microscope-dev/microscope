@@ -259,7 +259,7 @@ function Workspace(props: { opened: Opened; id: string }) {
           </div>
         </Show>
         <Show when={filters}>
-          <div class={styles.toolbar}>
+          <div class={styles.toolbar} role="group" aria-label="Dashboard controls">
             <div class={styles.filters}>
               <ScopeFilters
                 scope={source().scope}
