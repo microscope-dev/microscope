@@ -131,16 +131,16 @@ export function Fleet(props: { owners: readonly Owner[]; search: string }) {
       href: (row) => `/app/machines/${row.id}`,
       width: "minmax(160px, 2fr)",
     },
-    { id: "owner", label: "Owner", value: (row) => row.owner, width: "minmax(110px, 1fr)" },
+    { id: "owner", label: "Owner", value: (row) => row.owner, width: "minmax(160px, 1fr)" },
     { id: "status", label: "Status", value: (row) => STATE_LABEL[row.state], width: "90px" },
     {
       id: "env",
       label: "Environment",
       value: (row) => row.tags[ENVIRONMENT] ?? null,
-      width: "minmax(100px, 1fr)",
+      width: "minmax(120px, 1fr)",
     },
     { id: "tags", label: "Tags", value: tagText, width: "minmax(140px, 2fr)" },
-    { id: "ip", label: "IP", value: (row) => row.primary_ip, width: "minmax(110px, 1fr)" },
+    { id: "ip", label: "IP", value: (row) => row.primary_ip, width: "minmax(136px, 1fr)" },
     { id: "where", label: "Region / node", value: whereText, width: "minmax(120px, 1fr)" },
     { id: "caps", label: "Capabilities", value: capabilityText, width: "minmax(150px, 1fr)" },
     { id: "version", label: "Version", value: (row) => row.agent_version, width: "90px" },
@@ -150,7 +150,7 @@ export function Fleet(props: { owners: readonly Owner[]; search: string }) {
       value: (row) => row.last_seen_at,
       format: (value) => ago(Number(value), Date.now()),
       align: "end",
-      width: "120px",
+      width: "144px",
     },
   ];
 

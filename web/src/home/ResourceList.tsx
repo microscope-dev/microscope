@@ -163,12 +163,7 @@ export function ResourceList(props: {
                       <For each={matches()}>
                         {(item) => (
                           <li>
-                            <a
-                              class={styles.row}
-                              href={item.href}
-                              aria-label={item.name}
-                              title={item.icon && item.detail}
-                            >
+                            <a class={styles.row} href={item.href} title={item.icon && item.detail}>
                               <span>
                                 <Show when={item.icon}>
                                   {(icon) => <SymbolIcon name={icon()} />}
