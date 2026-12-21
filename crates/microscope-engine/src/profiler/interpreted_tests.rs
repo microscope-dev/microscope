@@ -208,10 +208,14 @@ fn a_frameless_native_leaf_borrowing_a_v8_frame_pointer_places_its_caller() {
 #[test]
 fn a_cpp_frame_with_spilled_js_function_is_not_mistaken_for_a_borrowed_v8_caller() {
     // Models a sample inside V8 C++ (`0x9000`, e.g. `String::ToCString` called from
-    // `DebugNameCStr` at `0x8800`) whose C++ frame pointer (`0x9000 << 4`) happens to
+    // `DebugNameCStr` at `0x8800`) whose C++ frame pointer (`0x1_8000`) happens to
     // pass the BPF walker's `JSFunction` heuristic while the real Ignition frame sits
     // below a bytecode handler at `0x2000`.
-    let frames = [walked(0x9000, 0xa0, true), walked(0x2001, 0xb0, false)];
+    let leaf = sampler::RawV8Frame {
+        fp: 0x1_8000,
+        ..walked(0x9000, 0xa0, true)
+    };
+    let frames = [leaf, walked(0x2001, 0xb0, false)];
     let stack = sampler::V8Stack {
         end: V8End::Complete,
         isolate: V8Isolate::NotRead,
@@ -222,8 +226,8 @@ fn a_cpp_frame_with_spilled_js_function_is_not_mistaken_for_a_borrowed_v8_caller
         _ => None,
     };
     let native_stack = [
-        native_frame(0x9000, Some(0x9000 << 4)),
-        native_frame(0x8800, Some(0x9000 << 4)),
+        native_frame(0x9000, Some(0x1_8000)),
+        native_frame(0x8800, Some(0x1_8000)),
         native_frame(0x2000, Some(0x2001 << 4)),
     ];
     let settled = drain_v8(&stack, &owner_fn, &mut |frame| Some(named(frame)))
@@ -237,6 +241,119 @@ fn a_cpp_frame_with_spilled_js_function_is_not_mistaken_for_a_borrowed_v8_caller
         .expect("a layout")
         .settle(&owner_fn, &[native_frame(0x2000, Some(0x2001 << 4))]);
     assert_eq!(names(&unmatched), ["0xb0 innermost"]);
+}
+
+/// `0x1000` to `0x4fff` is V8's own code, and anything else is C++.
+fn v8_code(address: u64) -> Option<Owner> {
+    (0x1000..0x5000)
+        .contains(&address)
+        .then_some(Owner::Builtins)
+}
+
+fn settled(frames: &[sampler::RawV8Frame], natives: &[(u64, u64)]) -> Vec<String> {
+    let stack = sampler::V8Stack {
+        end: V8End::Complete,
+        isolate: V8Isolate::NotRead,
+        frames,
+    };
+    let natives: Vec<_> = natives
+        .iter()
+        .map(|&(address, frame_pointer)| native_frame(address, Some(frame_pointer)))
+        .collect();
+    let settled = drain_v8(&stack, &v8_code, &mut |frame| {
+        let mut named = named(frame);
+        named[0].first_line = Some(1);
+        named[0].place = frame.after_call.then(|| crate::RecordedPlace {
+            path: "busy.js".into(),
+            line: 68,
+            column: 1,
+        });
+        named[0].declared_in = (!frame.after_call).then(|| "busy.js".into());
+        Some(named)
+    })
+    .expect("a layout")
+    .settle(&v8_code, &natives);
+    let Sampled::Placed { frames, .. } = settled else {
+        panic!("expected Placed");
+    };
+    frames
+        .iter()
+        .flat_map(|frame| &frame.functions)
+        .map(|function| {
+            let line = function.place.as_ref().map(|place| place.line);
+            let shared = function.function.split(' ').next().expect("a name");
+            format!("{shared} {line:?} {:?}", function.declared_in)
+        })
+        .collect()
+}
+
+#[test]
+fn a_javascript_frame_has_a_line_only_where_it_called_another() {
+    let (inner, outer) = (walked(0x1000, 0xa0, true), walked(0x2001, 0xb0, false));
+    assert_eq!(
+        settled(
+            &[inner, outer],
+            &[(0x1000, 0x1000 << 4), (0x2000, 0x2001 << 4)]
+        ),
+        ["0xa0 None Some(\"busy.js\")", "0xb0 Some(68) None"]
+    );
+
+    // The handler running a loop in `0xb0` called V8's C++, which is no JavaScript.
+    assert_eq!(
+        settled(&[outer], &[(0x9000, 0x1_8000), (0x2000, 0x2001 << 4)]),
+        ["0xb0 None Some(\"busy.js\")"]
+    );
+}
+
+/// A precise sample's instruction can be in a handler while its frame pointer is
+/// already that of C++ the handler called, whose slots hold a stale `JSFunction`.
+#[test]
+fn a_precise_instruction_in_v8_does_not_vouch_for_a_cpp_frame() {
+    let phantom = sampler::RawV8Frame {
+        fp: 0x1_8000,
+        ..walked(0x1000, 0xb0, true)
+    };
+    let real = walked(0x2001, 0xb0, false);
+    assert_eq!(
+        settled(
+            &[phantom, real],
+            &[
+                (0x9000, 0x1_8000),
+                (0x8800, 0x1_9000),
+                (0x2000, 0x2001 << 4)
+            ]
+        ),
+        ["0xb0 None Some(\"busy.js\")"]
+    );
+}
+
+/// A precise sample stands at the instruction it tagged, so the native stack loses
+/// what that called before the interrupt. The JavaScript frames must lose it too.
+#[test]
+fn javascript_called_after_a_precise_instruction_is_not_part_of_its_stack() {
+    let frames = [
+        walked(0x1000, 0xa0, true),
+        walked(0x1801, 0xa8, false),
+        walked(0x2001, 0xb0, false),
+        walked(0x3001, 0xc0, false),
+    ];
+    assert_eq!(
+        settled(&frames, &[(0x2000, 0x2001 << 4), (0x3000, 0x3001 << 4)]),
+        ["0xb0 None Some(\"busy.js\")", "0xc0 Some(68) None"]
+    );
+
+    // C++ built without frame pointers can leave anything in the leaf's.
+    assert_eq!(
+        settled(
+            &frames[1..],
+            &[
+                (0x9000, 0x7fff_0000),
+                (0x2000, 0x2001 << 4),
+                (0x3000, 0x3001 << 4)
+            ]
+        ),
+        ["0xb0 None Some(\"busy.js\")", "0xc0 Some(68) None"]
+    );
 }
 
 #[test]
