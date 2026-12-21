@@ -4,12 +4,15 @@ import { Loading, Show } from "solid-js";
 
 import { NotFound } from "../pages/Placeholder";
 import { useRuntime } from "../runtime";
-import { tabCommands, useBreadcrumbs, usePageCommands } from "../shell/chrome";
-import { DetailHeader, isUnder, RouteTabs } from "../ui/MasterDetail";
+import { tabCommands, usePageCommands } from "../shell/pageCommands";
+import { Page } from "../ui/PageFrame";
 import { EmptyState, LoadingState } from "../ui/States";
+import { isUnder } from "../url";
 import { ROLE_LABEL } from "./api";
 import { OrgContext, type OrgView, useOrgsCatalog } from "./context";
 import { orgHref } from "./OrgsShell";
+
+const PARENTS = [{ label: "Organizations", href: "/app/orgs" }];
 
 /** An org ID from the URL, or null for anything that is not a positive integer. */
 export function orgId(raw: string | undefined): number | null {
@@ -19,7 +22,7 @@ export function orgId(raw: string | undefined): number | null {
   return Number(raw);
 }
 
-/** The right side of /app/orgs/:id: the org's name, links between its pages, and the page. */
+/** /app/orgs/:id: the org's name, links between its pages, and the page. */
 export function OrgDetail(props: { children?: JSX.Element }) {
   const params = useParams<{ id: string }>();
   return (
@@ -36,12 +39,11 @@ function Detail(props: { id: number; children?: JSX.Element }) {
     <Show
       when={org()}
       fallback={
-        <>
-          <DetailHeader title="Organization not found" />
+        <Page title="Organization not found" parents={PARENTS}>
           <EmptyState title="You are not in this organization">
             It may have been deleted, or you may have left it.
           </EmptyState>
-        </>
+        </Page>
       }
     >
       {(found) => {
@@ -52,14 +54,7 @@ function Detail(props: { id: number; children?: JSX.Element }) {
         };
         return (
           <OrgContext value={view}>
-            <DetailHeader
-              breadcrumb="Organization"
-              title={found().name}
-              badge={ROLE_LABEL[found().role]}
-              badgeTitle="Your role"
-            />
-            <Tabs view={view} />
-            <Loading fallback={<LoadingState label="Loading…" />}>{props.children}</Loading>
+            <OrgPage view={view}>{props.children}</OrgPage>
           </OrgContext>
         );
       }}
@@ -67,7 +62,7 @@ function Detail(props: { id: number; children?: JSX.Element }) {
   );
 }
 
-function Tabs(props: { view: OrgView }) {
+function OrgPage(props: { view: OrgView; children?: JSX.Element }) {
   const location = useLocation();
   const runtime = useRuntime();
   const base = () => orgHref(props.view.org().id);
@@ -90,12 +85,16 @@ function Tabs(props: { view: OrgView }) {
   ];
   const navigate = useNavigate();
   usePageCommands(() => tabCommands("Organization", tabs(), navigate));
-  useBreadcrumbs(() => ({
-    parents: [
-      { label: "Organizations", href: "/app/orgs" },
-      { label: props.view.org().name, href: base() },
-    ],
-    current: tabs().find((item) => item.current)?.label ?? "Members",
-  }));
-  return <RouteTabs label="Organization pages" tabs={tabs()} />;
+  return (
+    <Page
+      parents={PARENTS}
+      title={props.view.org().name}
+      badge={ROLE_LABEL[props.view.org().role]}
+      badgeTitle="Your role"
+      width="form"
+      tabs={{ label: "Organization pages", items: tabs() }}
+    >
+      <Loading fallback={<LoadingState label="Loading…" />}>{props.children}</Loading>
+    </Page>
+  );
 }

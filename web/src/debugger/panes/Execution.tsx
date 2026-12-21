@@ -24,7 +24,7 @@ export function RunToolbar(props: { session: DebugSession }) {
   const s = props.session;
   const { can } = s;
   return (
-    <div class={styles.toolbar} role="toolbar" aria-label="Run controls">
+    <div class={styles.run} role="toolbar" aria-label="Run controls">
       <Show when={s.status() === "loaded"}>
         <Button variant="primary" disabled={!can.start()} onClick={s.run.start}>
           Start

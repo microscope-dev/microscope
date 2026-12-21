@@ -1,7 +1,7 @@
 import { createSignal, For, Show } from "solid-js";
 
 import { FormError, useAction } from "../auth/forms";
-import { usePageCommands } from "../shell/chrome";
+import { usePageCommands } from "../shell/pageCommands";
 import { Button } from "../ui/Button";
 import { aria, uniqueId } from "../ui/focus";
 import { toast } from "../ui/Toast";

@@ -190,3 +190,7 @@ export function encode<S extends Schema>(
   const query = params.toString();
   return query === "" ? "" : `?${query}`;
 }
+
+/** Whether a path is a page itself or one under it. */
+export const isUnder = (pathname: string, base: string): boolean =>
+  pathname === base || pathname.startsWith(`${base}/`);

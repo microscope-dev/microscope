@@ -123,9 +123,7 @@ test.describe("cloud captures", () => {
         await expect(
           account.getByRole("main").getByText("shop-head.usprof", { exact: true }),
         ).toBeVisible();
-        await expect(account.getByRole("navigation", { name: "Breadcrumb" })).toContainText(
-          "shop-head.usprof",
-        );
+        await expect(account.getByRole("heading", { level: 1 })).toHaveText("shop-head.usprof");
       } finally {
         await app.stop();
       }

@@ -11,7 +11,7 @@ import {
 } from "../dock/Dock";
 import { group, split } from "../dock/layout";
 import { useRuntime } from "../runtime";
-import { useWorkspaceChrome, type WorkspaceMenu } from "../shell/chrome";
+import { type WorkspaceMenu, WorkspaceMenus } from "../shell/WorkspaceMenus";
 import { toast } from "../ui/Toast";
 import { int, text } from "../url";
 import { useQuery } from "../useQuery";
@@ -28,7 +28,6 @@ import { RegistersPane, VariablesPane, WatchPane } from "./panes/Values";
 import { debuggerProduct } from "./product";
 import { createDebugSession, type DebugSession } from "./session";
 
-import pages from "../pages/pages.module.css";
 import styles from "./panes.module.css";
 
 const copy = (value: string, done: string) =>
@@ -312,13 +311,15 @@ function Debugger(props: DebuggerProps) {
       ],
     },
   ];
-  useWorkspaceChrome({ menus });
 
   return (
-    <div class={pages.workspace}>
+    <div class={styles.workspace}>
       <h1 class="visually-hidden">{props.title}</h1>
-      <ConnectionBar connection={connection} />
-      <RunToolbar session={session} />
+      <div class={styles.toolbar}>
+        <WorkspaceMenus menus={menus} />
+        <RunToolbar session={session} />
+        <ConnectionBar connection={connection} />
+      </div>
       <DockView dock={dock} label={`${props.title} panes`} />
     </div>
   );

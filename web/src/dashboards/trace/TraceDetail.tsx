@@ -113,7 +113,7 @@ function Waterfall(props: {
   return (
     <>
       <div class={styles.row}>
-        <h1>{root.name}</h1>
+        <h2 class={styles.name}>{root.name}</h2>
         <span
           class={root.error ? styles.bad : root.http.startsWith("4") ? styles.muted : styles.ok}
         >
@@ -345,7 +345,6 @@ export function TraceDetail(props: {
         <button type="button" class={styles.link} onClick={() => props.back()}>
           ‹ Back to requests
         </button>
-        <span class={styles.push}>Trace {props.trace.slice(0, 8)}</span>
       </div>
     </div>
   );

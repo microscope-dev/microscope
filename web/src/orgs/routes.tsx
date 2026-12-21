@@ -2,9 +2,9 @@ import type { RouteDefinition } from "@solidjs/router";
 import { lazy } from "solid-js";
 
 import { OrgDetail } from "./OrgDetail";
-import { OrgsLanding, OrgsShell } from "./OrgsShell";
+import { OrgsShell } from "./OrgsShell";
 
-const InvitationsPage = lazy(() => import("./Invitations"), { export: "InvitationsPage" });
+const OrgList = lazy(() => import("./OrgList"), { export: "OrgList" });
 const OrgMembers = lazy(() => import("./Members"), { export: "OrgMembers" });
 const OrgTeams = lazy(() => import("./Teams"), { export: "OrgTeams" });
 const OrgProjects = lazy(() => import("./Projects"), { export: "OrgProjects" });
@@ -17,8 +17,7 @@ export const routes: readonly RouteDefinition[] = [
     path: "/",
     component: OrgsShell,
     children: [
-      { path: "/", component: OrgsLanding },
-      { path: "/invitations", component: InvitationsPage },
+      { path: "/", component: OrgList },
       {
         path: "/:id",
         component: OrgDetail,

@@ -1,35 +1,28 @@
 import { useNavigate } from "@solidjs/router";
 import type { JSX } from "@solidjs/web";
-import { onSettled, Show } from "solid-js";
+import { onSettled } from "solid-js";
 
-import styles from "./pages.module.css";
+import { Page } from "../ui/PageFrame";
 
-/** The App Page frame. Pages that later epics build show what they will hold until then. */
-export function AppPage(props: { title: string; children?: JSX.Element }) {
-  return (
-    <div class={styles.page}>
-      <h1 class={styles.title}>{props.title}</h1>
-      {props.children}
-    </div>
-  );
-}
+import styles from "../ui/page.module.css";
 
+/** A page that a later epic builds. */
 export function Placeholder(props: { title: string; epic: number; children?: JSX.Element }) {
   return (
-    <AppPage title={props.title}>
-      <p class={styles.note}>This page arrives in epic {props.epic} of the web UI rebuild.</p>
-      <Show when={props.children}>{props.children}</Show>
-    </AppPage>
+    <Page title={props.title}>
+      <p class={styles.muted}>This page arrives in epic {props.epic} of the web UI rebuild.</p>
+      {props.children}
+    </Page>
   );
 }
 
 export function NotFound() {
   return (
-    <AppPage title="Page not found">
-      <p class={styles.note}>
+    <Page title="Page not found">
+      <p class={styles.muted}>
         Nothing lives at this address. <a href="/app">Go home</a>.
       </p>
-    </AppPage>
+    </Page>
   );
 }
 

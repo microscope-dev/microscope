@@ -1,3 +1,23 @@
+.listing {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+/* Machines puts its own filters on the toolbar's row, and its table under it. */
+.oneRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+.oneRow > * {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+.oneRow > .toolbar {
+  display: contents;
+}
 .toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -19,13 +39,9 @@
 .search::placeholder {
   color: var(--ink-muted);
 }
-.icon {
-  vertical-align: middle;
+.row svg {
+  flex-shrink: 0;
   margin-right: var(--space-2);
-  color: var(--ink-muted);
-}
-[aria-current="page"] .icon {
-  color: var(--accent);
 }
 .primary {
   display: inline-flex;
@@ -51,7 +67,7 @@
 }
 .empty,
 .templates a {
-  padding: var(--space-4);
+  padding: var(--space-3);
 }
 .empty p {
   color: var(--ink-muted);
@@ -72,7 +88,7 @@
   align-items: center;
   gap: var(--space-3);
   color: var(--ink-muted);
-  padding: var(--space-3) var(--space-4);
+  padding: var(--space-2) var(--space-3);
   font-size: 0.92em;
   text-decoration: none;
 }
@@ -84,12 +100,8 @@
   display: flex;
   align-items: center;
 }
-.threeColumns .icon {
-  flex-shrink: 0;
-}
 .labels {
   background: var(--bg-canvas);
-  padding-block: var(--space-2);
   border-radius: inherit;
 }
 .row {
@@ -118,7 +130,7 @@
 }
 .templates {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
   gap: var(--space-3);
 }
 .templates h2 {
@@ -130,7 +142,6 @@
   text-decoration: none;
 }
 @media (width < 720px) {
-  nav .icon,
   .labels {
     display: none;
   }
@@ -148,8 +159,5 @@
   }
   .table li:first-child .row {
     border-top: none;
-  }
-  .templates {
-    grid-template-columns: 1fr;
   }
 }

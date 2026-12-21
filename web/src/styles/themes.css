@@ -9,7 +9,7 @@
  *   --t-data                 charts, links and selection
  *   --t-action               the main button on a page
  *   --t-error, --t-warn      trouble
- *   --t-bar, --t-bar-ink     the top bar; --t-bar-mode is dark for a dark bar in light mode
+ *   --t-bar, --t-bar-ink     the sidebar; --t-bar-mode is dark for a dark one in light mode
  *   --t-line, --t-line-strong  how much ink is in a border
  *   --t-hue-2 to --t-hue-8   chart series after the first, as OKLCH hues at --t-chroma
  */

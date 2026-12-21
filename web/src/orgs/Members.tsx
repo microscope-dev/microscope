@@ -4,7 +4,7 @@ import { Loaded, useLoad } from "../account/Frame";
 import { errorMessage, isStatus } from "../auth/errors";
 import { Field, FormError, formValues } from "../auth/forms";
 import { useSession } from "../shell/account";
-import { usePageCommands } from "../shell/chrome";
+import { usePageCommands } from "../shell/pageCommands";
 import { Button } from "../ui/Button";
 import { aria } from "../ui/focus";
 import { Section } from "../ui/Section";

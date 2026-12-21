@@ -1,10 +1,10 @@
 import { useLocation, useNavigate } from "@solidjs/router";
 import type { JSX } from "@solidjs/web";
-import { createEffect, createSignal, For, Loading, onCleanup, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, Loading, onCleanup, onSettled, Show } from "solid-js";
 
 import { withNext } from "../auth/next";
 import { useSession } from "../shell/account";
-import { useBreadcrumbs } from "../shell/chrome";
+import { Page } from "../ui/PageFrame";
 import { ErrorState, LoadingState } from "../ui/States";
 
 import styles from "./account.module.css";
@@ -16,8 +16,8 @@ const PAGES = [
 ] as const;
 
 /**
- * The frame of every account page: a vertical sidebar, content column, and a guard that sends a
- * signed-out visitor to sign in and back. The page itself only renders once signed in.
+ * The frame of every account page: links between them, and a guard that sends a signed-out
+ * visitor to sign in and back. The page itself only renders once signed in.
  */
 export function AccountFrame(props: { children?: JSX.Element }) {
   const session = useSession();
@@ -33,40 +33,23 @@ export function AccountFrame(props: { children?: JSX.Element }) {
     },
   );
 
-  const activeLabel = () =>
-    PAGES.find((page) => location.pathname === page.href)?.label ?? "Account";
-  useBreadcrumbs(() => ({
-    parents: [{ label: "Account", href: "/app/account" }],
-    current: activeLabel(),
-  }));
-
   return (
-    <div class={styles.layout}>
-      <h1 class={styles.pageTitle}>{activeLabel()}</h1>
-      <aside class={styles.sidebar}>
-        <nav class={styles.nav} aria-label="Account pages">
-          <div class={styles.navGroup}>
-            <div class={styles.navGroupLabel}>Account</div>
-            <For each={PAGES}>
-              {(page) => (
-                <a
-                  href={page.href}
-                  class={styles.navLink}
-                  aria-current={location.pathname === page.href ? "page" : undefined}
-                >
-                  {page.label}
-                </a>
-              )}
-            </For>
-          </div>
-        </nav>
-      </aside>
-      <div class={styles.content}>
-        <Show when={session.account()} fallback={<LoadingState label="Loading…" />}>
-          <Loading fallback={<LoadingState label="Loading…" />}>{props.children}</Loading>
-        </Show>
-      </div>
-    </div>
+    <Page
+      title="Account"
+      width="form"
+      tabs={{
+        label: "Account pages",
+        items: PAGES.map(({ href, label }) => ({
+          href,
+          label,
+          current: location.pathname === href,
+        })),
+      }}
+    >
+      <Show when={session.account()} fallback={<LoadingState label="Loading…" />}>
+        <Loading fallback={<LoadingState label="Loading…" />}>{props.children}</Loading>
+      </Show>
+    </Page>
   );
 }
 

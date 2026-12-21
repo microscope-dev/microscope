@@ -5,7 +5,7 @@ import { useAction } from "../auth/forms";
 import { toast } from "../ui/Toast";
 import type { MyInvitation, Org } from "./api";
 
-/** Everything the Organizations sidebar lists, shared with the page beside it. */
+/** The orgs you are in and the ones asking you to join, shared by every org page. */
 export interface OrgsCatalog {
   orgs: () => Org[];
   invitations: () => MyInvitation[];

@@ -6,6 +6,7 @@ import "../src/styles/base.css";
 import { afterEach, beforeAll, beforeEach, expect } from "vitest";
 
 import { parsePrefs, setPrefs } from "../src/prefs";
+import { setFolded } from "../src/shell/fold";
 import { clearToasts } from "../src/ui/Toast";
 import { cleanup } from "./render";
 
@@ -40,6 +41,7 @@ beforeAll(async () => {
 beforeEach(() => {
   solidWarnings.length = 0;
   setPrefs(parsePrefs(null));
+  setFolded(false);
   localStorage.clear();
 });
 

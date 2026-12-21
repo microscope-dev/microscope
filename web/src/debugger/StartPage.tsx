@@ -2,9 +2,9 @@ import { useNavigate } from "@solidjs/router";
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 
 import { getJson, isRecord } from "../api";
-import { AppPage } from "../pages/Placeholder";
 import { useRuntime } from "../runtime";
 import { Button } from "../ui/Button";
+import { Page } from "../ui/PageFrame";
 import { ErrorState, LoadingState } from "../ui/States";
 import { Tabs } from "../ui/Tabs";
 import { useLocalConnection } from "./connection";
@@ -222,7 +222,7 @@ export function StartPage() {
   };
 
   return (
-    <AppPage title="Start debugging">
+    <Page title="Start debugging" width="form">
       <ConnectionBar connection={connection} />
       <Show when={loaded()}>
         <p class={page.notice}>
@@ -414,6 +414,6 @@ export function StartPage() {
           </p>
         </Show>
       </Show>
-    </AppPage>
+    </Page>
   );
 }

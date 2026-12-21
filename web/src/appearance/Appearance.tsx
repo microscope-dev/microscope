@@ -32,15 +32,15 @@ function Preview(props: { theme: string; mode: "light" | "dark" }) {
       aria-hidden="true"
     >
       <path class={styles.canvas} d="M0 0h90v60H0z" />
-      <path class={styles.bar} d="M0 0h90v10H0z" />
-      <path class={styles.panel} d="M8 26h74v27H8z" />
-      <path class={styles.ink} d="M8 16h30v4H8z" />
-      <path class={styles.action} d="M64 14h18v8H64z" />
+      <path class={styles.bar} d="M0 0h14v60H0z" />
+      <path class={styles.panel} d="M20 20h64v34H20z" />
+      <path class={styles.ink} d="M20 9h26v4H20z" />
+      <path class={styles.action} d="M68 7h16v8H68z" />
       <For each={BARS}>
         {(height, at) => (
           <path
             class={at() === 5 ? styles.error : styles.data}
-            d={`M${13 + at() * 9.5} ${50 - height}h6v${height}h-6z`}
+            d={`M${25 + at() * 8} ${50 - height}h5v${height}h-5z`}
           />
         )}
       </For>

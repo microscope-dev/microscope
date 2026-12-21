@@ -23,7 +23,7 @@ const narrow =
     return now.kind === kind && (now as Of<K>);
   };
 
-/** One line under the top bar that says whether the session is reachable and who is here. */
+/** One line that says whether the session is reachable and who is here. */
 export function ConnectionBar(props: { connection: Connection }) {
   const state = () => props.connection.state();
   const pages = () => props.connection.presence()?.pages.length ?? 1;

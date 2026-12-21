@@ -14,7 +14,7 @@ import { ALL, sections } from "../home/sections";
 import { fetchOrgs, fetchProjects, type Project } from "../orgs/api";
 import { createLoad } from "../profiler/async";
 import { openCloud } from "../profiler/cloud";
-import { useBreadcrumbs } from "../shell/chrome";
+import { PageHeader } from "../ui/PageFrame";
 import { ErrorState, LoadingState } from "../ui/States";
 import { decode, encode, int, text, type TimeRange, timeRange } from "../url";
 import { fetchDashboard, fetchSession, type Session, sessionName } from "./saved";
@@ -221,36 +221,50 @@ function Workspace(props: { opened: Opened; id: string }) {
     const previous = isRecord(location.state) ? location.state.fromDashboard : undefined;
     const fromBoard = typeof previous === "string";
     const parent = location.pathname + (fromBoard ? previous : withoutFocus(location.search));
-    useBreadcrumbs(() => ({
-      parents: [
-        saved.session
-          ? { label: "Investigations", href: sections.Investigations }
-          : { label: "Dashboards", href: sections.Dashboards },
-        { label: saved.session ? sessionName(saved.session) : draft().title, href: parent },
-      ],
-      current: `Trace ${id.slice(0, 8)}`,
-    }));
     onSettled(() => {
       document.querySelector("main")?.scrollTo(0, 0);
     });
     const scope = source().scope;
     return (
-      <TraceDetail
-        scope={{ ...scope, ...windowFor(scope) }}
-        trace={id}
-        span={span}
-        change={(selected) => {
-          const search = encode({ span: text() }, { span: selected }, location.search);
-          navigate(`${location.pathname}${search}`, {
-            replace: true,
-            scroll: false,
-            state: location.state,
-          });
-        }}
-        back={() => (fromBoard ? history.back() : clearFocus())}
-      />
+      <>
+        <PageHeader
+          parents={[
+            saved.session
+              ? { label: "Investigations", href: sections.Investigations }
+              : { label: "Dashboards", href: sections.Dashboards },
+            { label: saved.session ? sessionName(saved.session) : draft().title, href: parent },
+          ]}
+          title={`Trace ${id.slice(0, 8)}`}
+        />
+        <TraceDetail
+          scope={{ ...scope, ...windowFor(scope) }}
+          trace={id}
+          span={span}
+          change={(selected) => {
+            const search = encode({ span: text() }, { span: selected }, location.search);
+            navigate(`${location.pathname}${search}`, {
+              replace: true,
+              scroll: false,
+              state: location.state,
+            });
+          }}
+          back={() => (fromBoard ? history.back() : clearFocus())}
+        />
+      </>
     );
   }
+  // What a fixed board shows, under a title that already names the investigation or capture.
+  const about = [
+    saved.session && definition.title,
+    initial.kind === "capture"
+      ? saved.session && initial.name
+      : (projects.find((p) => p.id === initial.scope.project)?.name ?? "All readable projects"),
+    initial.scope.service,
+    initial.scope.environment,
+    initial.scope.machine && `Machine ${initial.scope.machine}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   function apply(scope: Scope) {
     const search = encode(
       schema,
@@ -281,7 +295,7 @@ function Workspace(props: { opened: Opened; id: string }) {
           keyed
           fallback={
             <>
-              <div class={styles.bar} data-saved={saved.session ? "session" : undefined}>
+              <div data-saved={saved.session ? "session" : undefined}>
                 <SavedControls
                   dashboard={draft()}
                   listOwner={props.opened.listOwner}
@@ -293,22 +307,9 @@ function Workspace(props: { opened: Opened; id: string }) {
                   {...saved}
                 />
               </div>
-              <Show when={!filters}>
+              <Show when={!filters && (about || initial.scope.fromNs)}>
                 <div class={styles.toolbar}>
-                  <span>
-                    {[
-                      saved.session && definition.title,
-                      initial.kind === "capture"
-                        ? initial.name
-                        : (projects.find((p) => p.id === initial.scope.project)?.name ??
-                          "All readable projects"),
-                      initial.scope.service,
-                      initial.scope.environment,
-                      initial.scope.machine && `Machine ${initial.scope.machine}`,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </span>
+                  <span>{about}</span>
                   <Show when={initial.scope.fromNs && initial.scope.toNs}>
                     <span>
                       {[initial.scope.fromNs, initial.scope.toNs]

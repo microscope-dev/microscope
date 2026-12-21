@@ -20,7 +20,7 @@ import {
   revokeKey,
 } from "./api";
 import { EnrollCommand, type Minted, NewKeyForm } from "./NewKey";
-import { MachinesFrame, OwnerSelect, ownerOf, useOrgs } from "./parts";
+import { EnrollFrame, OwnerSelect, ownerOf, useOrgs } from "./parts";
 
 import styles from "./machines.module.css";
 
@@ -38,9 +38,9 @@ const machinesHref = (org: OwnerId, key: number) => `/app/machines?owner=${org ?
 /** /app/machines/keys: the mse_ keys that let agents enroll, made, inspected, and revoked here. */
 export function KeysPage() {
   return (
-    <MachinesFrame title="Enrollment keys">
+    <EnrollFrame title="Enrollment keys">
       <Keys />
-    </MachinesFrame>
+    </EnrollFrame>
   );
 }
 

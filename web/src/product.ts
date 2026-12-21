@@ -1,6 +1,7 @@
 import type { RouteDefinition } from "@solidjs/router";
 import { createContext, useContext } from "solid-js";
 
+import type { IconName } from "./home/SymbolIcon";
 import type { Visit } from "./visits";
 
 /**
@@ -15,8 +16,8 @@ export interface Product {
   base: string;
   /** Own only `base` itself, not what is under it. Home uses this for /app. */
   exact?: boolean;
-  /** Where the top bar, drawer, and Ctrl+K list it. Absent keeps it out of the nav. */
-  nav?: "everywhere" | "cloud" | "local";
+  /** Where the sidebar and Ctrl+K list it, and its icon there. Absent keeps it out of both. */
+  nav?: { in: "everywhere" | "cloud" | "local"; icon: IconName };
   /** Needs services: true for the whole product, or a pattern for just some of its pages. */
   cloudOnly: boolean | RegExp;
   /** Runs only under `microscope web`, never in the cloud app. */
@@ -75,7 +76,7 @@ export interface Products {
   /** A real page this mode leaves out, such as Machines under `microscope web` or Debugger in cloud. */
   hides: (path: string, mode: Mode) => boolean;
   isWorkspace: (path: string) => boolean;
-  /** The products in the nav, in list order. */
+  /** The products in the nav, in list order. Home's sections come before them in the cloud. */
   nav: (mode: Mode) => readonly Product[];
   /** The visit a cloud page counts as, if any. */
   visit: (path: string, search: string) => Visit | null;
@@ -96,10 +97,13 @@ export function createProducts(list: readonly Product[]): Products {
     if (product.cloudOnly === true && product.localOnly) {
       throw new Error(`product ${product.id} cannot be both cloud-only and local-only`);
     }
-    if ((product.nav === "everywhere" || product.nav === "local") && product.cloudOnly === true) {
+    if (
+      (product.nav?.in === "everywhere" || product.nav?.in === "local") &&
+      product.cloudOnly === true
+    ) {
       throw new Error(`product ${product.id} is cloud-only, so it cannot be in the local nav`);
     }
-    if ((product.nav === "everywhere" || product.nav === "cloud") && product.localOnly) {
+    if ((product.nav?.in === "everywhere" || product.nav?.in === "cloud") && product.localOnly) {
       throw new Error(`product ${product.id} is local-only, so it cannot be in the cloud nav`);
     }
     const clash = [
@@ -137,7 +141,8 @@ export function createProducts(list: readonly Product[]): Products {
       const at = trim(path);
       return of(at)?.workspaces?.some((pattern) => pattern.test(at)) ?? false;
     },
-    nav: (mode) => list.filter((product) => product.nav === "everywhere" || product.nav === mode),
+    nav: (mode) =>
+      list.filter((product) => product.nav?.in === "everywhere" || product.nav?.in === mode),
     visit: (path, search) => {
       const at = trim(path);
       return of(at)?.visit?.(at, search) ?? null;

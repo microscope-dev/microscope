@@ -78,7 +78,6 @@ test.describe("dashboard library", () => {
     await expect(page).toHaveURL(`${cloud.origin}/app/dashboards/local`);
     const comparison = "shop-base.usprof → shop-head.usprof";
     const trail = page.getByRole("navigation", { name: "Breadcrumb" });
-    await expect(trail.locator('[aria-current="page"]')).toHaveText(comparison);
     await expect(page.getByRole("main").getByText(comparison)).toBeVisible();
     await expect(
       page.getByRole("region", { name: "Change by stack" }).getByRole("listbox"),

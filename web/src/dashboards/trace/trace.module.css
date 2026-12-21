@@ -21,12 +21,13 @@
   flex-wrap: wrap;
   gap: 8px;
 }
-.row h1 {
-  font-size: 19px;
-}
 .row h2 {
   font-size: 14px;
   flex: none;
+}
+.row .name {
+  flex: initial;
+  font-size: 17px;
 }
 .push {
   margin-left: auto;
@@ -180,8 +181,5 @@ span.push,
   }
   .card {
     padding: 9px;
-  }
-  .row h1 {
-    font-size: 17px;
   }
 }

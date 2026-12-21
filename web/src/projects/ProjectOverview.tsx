@@ -85,12 +85,12 @@ function QuickRuleForm(props: { onAdded: () => Promise<void> }) {
 export function ProjectOverview() {
   const ctx = useProject();
   return (
-    <>
+    <div class={styles.overview}>
       <OverviewData />
       <Show when={ctx.project().permission === "admin" && ctx.project().id} keyed>
         {(id) => <ProjectSettings projectId={id} />}
       </Show>
-    </>
+    </div>
   );
 }
 

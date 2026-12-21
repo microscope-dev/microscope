@@ -14,7 +14,6 @@ function Home() {
 export const homeProduct: Product = {
   id: "home",
   label: "Home",
-  nav: "cloud",
   base: "/app",
   exact: true,
   cloudOnly: false,

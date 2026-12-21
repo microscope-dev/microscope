@@ -3,11 +3,10 @@ import type { JSX } from "@solidjs/web";
 import { createSignal, For, onSettled, Show } from "solid-js";
 
 import { SignedIn } from "../auth/SignedIn";
-import { ownerFilter, sections } from "../home/sections";
+import { ownerIn, sections } from "../home/sections";
 import { fetchOrgs, type Org } from "../orgs/api";
-import { useBreadcrumbs } from "../shell/chrome";
 import { uniqueId } from "../ui/focus";
-import { decode } from "../url";
+import { Page } from "../ui/PageFrame";
 import {
   CAPABILITIES,
   CAPABILITY_LABEL,
@@ -26,32 +25,26 @@ const PAGES = [
   { href: "/app/machines/keys", label: "Enrollment keys" },
 ] as const;
 
-/** Every Machines page: a title, links between the pages, and a guard for signed-out visitors. */
-export function MachinesFrame(props: { title: string; listOwner?: number; children: JSX.Element }) {
+/** The pages that bring machines in: links between them, and a guard for signed-out visitors. */
+export function EnrollFrame(props: { title: string; children: JSX.Element }) {
   const location = useLocation();
-  const owner = () => props.listOwner ?? decode(ownerFilter, location.search).owner;
-  useBreadcrumbs(() => ({
-    parents: [{ label: "Machines", href: sections.Machines }],
-    current: props.title,
-  }));
+  const owner = () => ownerIn(location.search);
   return (
-    <div class={styles.page}>
-      <h1 class={styles.title}>{props.title}</h1>
-      <nav class={styles.tabs} aria-label="Machines pages">
-        <For each={PAGES}>
-          {(page) => (
-            <a
-              href={page.href + (owner() > 0 ? `?owner=${owner()}` : "")}
-              class={styles.tab}
-              aria-current={location.pathname === page.href ? "page" : undefined}
-            >
-              {page.label}
-            </a>
-          )}
-        </For>
-      </nav>
+    <Page
+      parents={[{ label: "Machines", href: sections.Machines }]}
+      title={props.title}
+      width="form"
+      tabs={{
+        label: "Machines pages",
+        items: PAGES.map(({ href, label }) => ({
+          href: href + (owner() > 0 ? `?owner=${owner()}` : ""),
+          label,
+          current: location.pathname === href,
+        })),
+      }}
+    >
       <SignedIn>{props.children}</SignedIn>
-    </div>
+    </Page>
   );
 }
 

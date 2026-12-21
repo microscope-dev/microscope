@@ -1,42 +1,10 @@
-.page {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-  max-width: var(--page-max-w);
-  margin: 0 auto;
-  min-width: 0;
+/* The list's toolbar lays these out in its own row. */
+.filters {
+  display: contents;
 }
 
-.title {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  font-size: 1.5em;
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-
-.tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1);
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.tab {
-  display: inline-flex;
-  align-items: center;
-  min-height: var(--control-h);
-  padding: 0 var(--space-3);
-  color: var(--ink-muted);
-  text-decoration: none;
-  border-bottom: 2px solid transparent;
-}
-
-.tab[aria-current="page"] {
-  color: var(--ink-primary);
-  border-bottom-color: var(--accent);
+.wide {
+  flex-basis: 100%;
 }
 
 .section {
@@ -149,8 +117,12 @@
 
 .table {
   display: flex;
-  height: var(--table-height, min(60vh, 520px));
-  min-height: 112px;
+  /* As tall as its rows, header, toolbar, and a scrollbar need, but no taller than the screen. */
+  height: clamp(
+    112px,
+    calc((var(--rows) + 1) * var(--row-h) + var(--control-h) + 18px),
+    calc(100dvh - 112px)
+  );
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   background: var(--bg-surface);
@@ -244,10 +216,15 @@
   overflow-wrap: anywhere;
 }
 
-.grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
-  gap: var(--space-4);
+/* Packed like a newspaper, so a short card does not leave a hole beside a tall one. */
+.cards {
+  columns: 340px;
+  column-gap: var(--space-3);
+}
+
+.cards > * {
+  break-inside: avoid;
+  margin-bottom: var(--space-3);
 }
 
 .list {

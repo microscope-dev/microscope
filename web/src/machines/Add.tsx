@@ -7,7 +7,7 @@ import { int } from "../url";
 import { useQuery } from "../useQuery";
 import { fetchMachines, fetchOverview, type Machine } from "./api";
 import { EnrollCommand, type Minted, NewKeyForm } from "./NewKey";
-import { MachinesFrame, OwnerSelect, ownerName, ownerOf, StateBadge, useOrgs } from "./parts";
+import { EnrollFrame, OwnerSelect, ownerName, ownerOf, StateBadge, useOrgs } from "./parts";
 
 import styles from "./machines.module.css";
 
@@ -21,9 +21,9 @@ const failure = <T,>(state: Loaded<T>) => (state.kind === "error" ? { error: sta
 /** /app/machines/add: make a key, copy one command, and watch the machine arrive. */
 export function AddPage() {
   return (
-    <MachinesFrame title="Add a machine">
+    <EnrollFrame title="Add a machine">
       <Add />
-    </MachinesFrame>
+    </EnrollFrame>
   );
 }
 

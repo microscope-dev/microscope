@@ -1,15 +1,8 @@
 .page {
-  padding: 20px;
-  max-width: 1800px;
-  margin: auto;
-}
-.page h1,
-.page h2 {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-.page h1 {
-  font-size: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
 }
 .page input::file-selector-button {
   min-height: var(--control-h);
@@ -17,6 +10,7 @@
 .page h2 {
   font-size: 15px;
   flex: 1;
+  overflow-wrap: anywhere;
 }
 .bar,
 .card header {
@@ -24,9 +18,6 @@
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-}
-.bar {
-  margin-bottom: 14px;
 }
 .filters {
   display: flex;
@@ -44,7 +35,9 @@
   justify-content: space-between;
   align-items: center;
   gap: var(--space-2);
-  padding: var(--space-2) 0 var(--space-3);
+  padding: var(--space-2) 0;
+  /* The padding covers panels scrolling under it; the page already spaces it. */
+  margin-block: calc(-1 * var(--space-2));
 }
 @media (max-width: 740px), (max-height: 500px) {
   .toolbar {
@@ -251,8 +244,5 @@
   }
   .grid > .card {
     height: calc(var(--panel-rows) * 24px - 12px);
-  }
-  .page {
-    padding: 10px;
   }
 }

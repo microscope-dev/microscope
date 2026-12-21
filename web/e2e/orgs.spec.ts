@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 
 import { expect, signedIn, test } from "./accounts";
-import { inviteByUi, join, makeOrg, orgLink, someoneElse } from "./orgs";
+import { inviteByUi, join, makeOrg, roleBadge, someoneElse } from "./orgs";
 import { skipServices, unique } from "./support";
 
 test.skip(skipServices, "MICROSCOPE_E2E_SKIP_SERVICES=1 skips the tests that run services");
@@ -20,7 +20,7 @@ test("create an org, invite someone, they join, and roles change", async ({
   await signedIn(page, auth);
   const name = unique("Org ");
   const id = await makeOrg(page, auth, name);
-  await expect(orgLink(page, name)).toContainText("Owner");
+  await expect(roleBadge(page)).toHaveText("Owner");
   await expect(memberRows(page)).toHaveCount(1);
 
   // Inviting an unknown username reports an inline error.
@@ -34,11 +34,12 @@ test("create an org, invite someone, they join, and roles change", async ({
     await inviteByUi(page, other.who.username, "Member");
 
     await other.page.goto(`${auth.origin}/app/orgs`);
-    await expect(other.page).toHaveURL(`${auth.origin}/app/orgs/invitations`);
-    await expect(orgLink(other.page, "Invitations")).toContainText("1");
+    await expect(
+      other.page.getByRole("list", { name: "Invitations" }).getByRole("listitem"),
+    ).toHaveCount(1);
     await other.page.getByRole("button", { name: `Join ${name}` }).click();
     await expect(other.page).toHaveURL(`${auth.origin}/app/orgs/${id}`);
-    await expect(orgLink(other.page, name)).toContainText("Member");
+    await expect(roleBadge(other.page)).toHaveText("Member");
 
     await page.reload();
     await expect(memberRows(page)).toHaveCount(2);
@@ -52,7 +53,7 @@ test("create an org, invite someone, they join, and roles change", async ({
       })
       .toBe("owner");
     await other.page.reload();
-    await expect(orgLink(other.page, name)).toContainText("Owner");
+    await expect(roleBadge(other.page)).toHaveText("Owner");
     await expect(other.page.getByRole("region", { name: "Invitations" })).toBeVisible();
   } finally {
     await other.close();
@@ -96,11 +97,13 @@ test("an owner renames, changes the base permission, and deletes the org", async
   await general.getByRole("button", { name: "Save" }).click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(renamed);
   const trail = page.getByRole("navigation", { name: "Breadcrumb" });
-  await expect(trail.getByRole("link", { name: renamed })).toHaveAttribute(
+  await expect(trail.getByRole("link")).toHaveText(["Organizations"]);
+  const pages = page.getByRole("navigation", { name: "Organization pages" });
+  await expect(pages.locator('[aria-current="page"]')).toHaveText("Settings");
+  await expect(pages.getByRole("link", { name: "Members" })).toHaveAttribute(
     "href",
     `/app/orgs/${id}`,
   );
-  await expect(trail.locator('[aria-current="page"]')).toHaveText("Settings");
 
   await page.getByRole("combobox", { name: "Base permission" }).selectOption("write");
   await expect
@@ -126,5 +129,5 @@ test("an owner renames, changes the base permission, and deletes the org", async
   await dialog.getByRole("button", { name: "Delete for good" }).click();
   await expect(page).toHaveURL(`${auth.origin}/app/orgs`);
   await expect(notified(page, `Deleted ${renamed}.`)).toBeVisible();
-  await expect(trail).toHaveText("Organizations");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Organizations");
 });

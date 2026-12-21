@@ -8,7 +8,7 @@ const mock: Product = {
   id: "mock",
   label: "Mock",
   base: "/app/mock",
-  nav: "everywhere",
+  nav: { in: "everywhere", icon: "Live" },
   cloudOnly: /^\/app\/mock\/fleet(\/|$)/u,
   workspaces: [/^\/app\/mock\/ws\/[^/]+$/u],
   routes: () => Promise.resolve({ routes: [] }),
@@ -44,7 +44,7 @@ describe("a new product module", () => {
 
   test("shows its nav entry after the others, and hides cloud-only pages offline", () => {
     const labels = (mode: Mode) => after.nav(mode).map((each) => each.label);
-    expect(labels("cloud")).toEqual(["Home", "Mock"]);
+    expect(labels("cloud")).toEqual(["Mock"]);
     expect(labels("local")).toEqual(["Debugger", "Dashboards", "Visualizers", "Mock"]);
     expect(after.area("/app/mock/fleet/3", "local").id).toBe("missing");
     expect(after.area("/app/mock/fleet/3", "cloud").id).toBe("mock");

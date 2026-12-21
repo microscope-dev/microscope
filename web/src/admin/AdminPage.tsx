@@ -4,11 +4,11 @@ import { createEffect, createSignal, For, Show } from "solid-js";
 import { Loaded, Section, useLoad } from "../account/Frame";
 import { FormError, Message, useAction } from "../auth/forms";
 import { withNext } from "../auth/next";
-import { AppPage } from "../pages/Placeholder";
 import { useRuntime } from "../runtime";
 import { useSession } from "../shell/account";
 import { Button } from "../ui/Button";
 import { aria, uniqueId } from "../ui/focus";
+import { Page } from "../ui/PageFrame";
 import { EmptyState, LoadingState } from "../ui/States";
 import { toast } from "../ui/Toast";
 import {
@@ -307,7 +307,7 @@ export function AdminPage() {
   );
 
   return (
-    <AppPage title="Super Admin">
+    <Page title="Super Admin" width="form">
       <Show when={session.account()} fallback={<LoadingState label="Loading…" />}>
         {(account) => (
           <Show
@@ -320,6 +320,6 @@ export function AdminPage() {
           </Show>
         )}
       </Show>
-    </AppPage>
+    </Page>
   );
 }

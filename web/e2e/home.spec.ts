@@ -26,7 +26,7 @@ test("a new account can get started without an organization picker", async ({ pa
   await expect(page.locator("[data-dropzone]")).toBeVisible();
   await page.getByRole("link", { name: "Investigations", exact: true }).click();
   await expect(page.getByText(/No investigations yet/u)).toBeVisible();
-  await expect(page.getByRole("link", { name: "Explore the live fleet" })).toHaveAttribute(
+  await expect(page.getByRole("link", { name: "Live fleet" })).toHaveAttribute(
     "href",
     "/app/dashboards/live",
   );
@@ -44,9 +44,8 @@ test("the organization follows the sidebar and Recent opens an unpinned investig
   try {
     await page.goto(`${auth.origin}/app`);
     const owner = page.getByRole("combobox", { name: "Organization", exact: true });
-    const nav = page.getByRole("navigation", { name: "Home sections" });
-    const live = nav.getByRole("link", { name: "Explore the live fleet" });
-    await expect(page.getByRole("complementary").getByText("Home", { exact: true })).toHaveCount(0);
+    const nav = page.getByRole("navigation", { name: "Main" });
+    const live = nav.getByRole("link", { name: "Live fleet" });
     await owner.selectOption(String(org));
     await expect(live).toHaveAttribute("href", `/app/dashboards/live?org=${org}`);
     for (const name of ["Dashboards", "Investigations", "Captures", "Machines"]) {
@@ -58,7 +57,7 @@ test("the organization follows the sidebar and Recent opens an unpinned investig
     await expect(page.getByRole("link", { name: machine.hostname })).toBeVisible();
     await nav.getByRole("link", { name: "Investigations" }).click();
     let recorded = visitRecorded(page);
-    await page.getByRole("link", { name: "Explore the live fleet" }).click();
+    await page.getByRole("link", { name: "Live fleet" }).click();
     await expect(page).toHaveURL(`${auth.origin}/app/dashboards/live?org=${org}`);
     expect((await recorded).status()).toBe(204);
     recorded = visitRecorded(page);
@@ -67,7 +66,7 @@ test("the organization follows the sidebar and Recent opens an unpinned investig
     expect((await recorded).status()).toBe(204);
     const url = page.url();
     const title = `Investigation ${url.split("/").at(-1)}`;
-    await page.getByRole("link", { name: "Investigations", exact: true }).click();
+    await nav.getByRole("link", { name: "Investigations", exact: true }).click();
     await expect(page.getByRole("link", { name: title })).toBeVisible();
     await nav.getByRole("link", { name: "Recent" }).click();
     const recent = page.getByRole("list", { name: "Recent" });

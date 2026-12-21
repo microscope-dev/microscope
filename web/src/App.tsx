@@ -135,7 +135,7 @@ function Routed(props: {
         <SessionContext value={session}>
           <Router>
             {(section) => (
-              <Shell account={account() ?? null} onSignedOut={session.signedOut}>
+              <Shell account={account()} onSignedOut={session.signedOut}>
                 {section.children}
               </Shell>
             )}

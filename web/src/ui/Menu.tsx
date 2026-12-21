@@ -56,6 +56,8 @@ export interface MenuProps {
   label: JSX.Element;
   /** Accessible name when the visible label is not text, such as an icon. */
   ariaLabel?: string;
+  /** Names the trigger on hover, when its label is hidden. */
+  title?: string | undefined;
   items: readonly MenuEntry[];
   placement?: Placement;
   triggerClass?: string;
@@ -217,6 +219,7 @@ export function Menu(props: MenuProps) {
         aria-expanded={aria(open())}
         aria-controls={id}
         aria-label={props.ariaLabel}
+        title={props.title}
         popovertarget={id}
         onKeyDown={onTriggerKey}
       >

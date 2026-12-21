@@ -9,10 +9,10 @@ import { TimeSeries } from "../src/charts/TimeSeriesChart";
 import { createDock, definePanes, DockView } from "../src/dock/Dock";
 import { group, split } from "../src/dock/layout";
 import { dashboardAt } from "../src/links";
-import { AppPage } from "../src/pages/Placeholder";
 import type { Product } from "../src/product";
 import { PRODUCTS } from "../src/products";
-import { useWorkspaceChrome } from "../src/shell/chrome";
+import { WorkspaceMenus } from "../src/shell/WorkspaceMenus";
+import { Page } from "../src/ui/PageFrame";
 import { expectAccessible, render } from "./render";
 
 // A stand-in for Metrics: its own routes, nav entry, menus, and panes, plugged in from here
@@ -23,9 +23,9 @@ const SPIKE = { service: "checkout" };
 
 function MockHome() {
   return (
-    <AppPage title="Mock metrics">
+    <Page title="Mock metrics">
       <a href="/app/mock/ws">Open the mock workspace</a>
-    </AppPage>
+    </Page>
   );
 }
 
@@ -37,16 +37,20 @@ function MockWorkspace() {
       { id: "both", label: "Both", layout: split("row", [group(["spikes"]), group(["drill"])]) },
     ],
   });
-  useWorkspaceChrome({
-    menus: [
-      {
-        label: "Mock",
-        items: [{ kind: "item", id: "ping", label: "Ping the mock", run: () => (pings += 1) }],
-      },
-      { label: "View", items: dock.viewItems() },
-    ],
-  });
-  return <DockView dock={dock} label="Mock panes" />;
+  return (
+    <>
+      <WorkspaceMenus
+        menus={[
+          {
+            label: "Mock",
+            items: [{ kind: "item", id: "ping", label: "Ping the mock", run: () => (pings += 1) }],
+          },
+          { label: "View", items: dock.viewItems() },
+        ]}
+      />
+      <DockView dock={dock} label="Mock panes" />
+    </>
+  );
 }
 
 function Broken(): JSX.Element {
@@ -62,7 +66,7 @@ const mock: Product = {
   id: "mock",
   label: "Mock",
   base: "/app/mock",
-  nav: "everywhere",
+  nav: { in: "everywhere", icon: "Live" },
   cloudOnly: /^\/app\/mock\/fleet(\/|$)/u,
   workspaces: [/^\/app\/mock\/ws$/u],
   routes: () =>
@@ -70,7 +74,7 @@ const mock: Product = {
       routes: [
         { path: "/", component: MockHome },
         { path: "/ws", component: MockWorkspace },
-        { path: "/fleet", component: () => <AppPage title="Mock fleet" /> },
+        { path: "/fleet", component: () => <Page title="Mock fleet" /> },
         { path: "/broken", component: Broken },
         { path: "/unloadable", component: Unloadable },
       ],
@@ -113,7 +117,7 @@ function mount(path: string): MemoryHistoryAdapter {
 const shell = () => document.querySelector<HTMLElement>("[data-area]");
 const navLabels = () =>
   page
-    .getByRole("navigation", { name: "Products" })
+    .getByRole("navigation", { name: "Main" })
     .getByRole("link")
     .elements()
     .map((each) => each.textContent);
@@ -149,12 +153,12 @@ describe("a product module", () => {
     await expect.element(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
   });
 
-  test("adds its pages and a top-bar entry without touching the shell", async () => {
+  test("adds its pages and a sidebar entry without touching the shell", async () => {
     await page.viewport(1440, 900);
     const history = mount("/app/mock");
     await expect.element(page.getByRole("heading", { name: "Mock metrics" })).toBeVisible();
     expect(navLabels()).toEqual(["Debugger", "Dashboards", "Visualizers", "Mock"]);
-    const link = page.getByRole("navigation", { name: "Products" }).getByRole("link", {
+    const link = page.getByRole("navigation", { name: "Main" }).getByRole("link", {
       name: "Mock",
     });
     await expect.element(link).toHaveAttribute("aria-current", "page");
@@ -221,17 +225,20 @@ describe("a product module", () => {
     await expectAccessible();
   });
 
-  test("the phone drawer lists it and its workspace menus", async () => {
+  test("on a phone the sheet lists it and its workspace keeps its menus", async () => {
     await page.viewport(390, 844);
     const history = mount("/app/mock");
     await go(history, "/app/mock/ws");
     await expect.element(page.getByRole("tab", { name: "Spikes" })).toBeInTheDocument();
     await userEvent.click(page.getByRole("button", { name: "Open navigation" }));
-    const drawer = page.getByRole("dialog", { name: "Navigation" });
+    const sheet = page.getByRole("dialog", { name: "Navigation" });
     await expect
-      .element(drawer.getByRole("link", { name: "Mock" }))
-      .toHaveAttribute("aria-current", "page");
-    await userEvent.click(drawer.getByRole("button", { name: "Ping the mock" }));
+      .element(sheet.getByRole("link", { name: "Mock" }))
+      .toHaveAttribute("aria-current", "true");
+    await userEvent.keyboard("{Escape}");
+    const menus = page.getByRole("group", { name: "Workspace menus" });
+    await userEvent.click(menus.getByRole("button", { name: "Mock" }));
+    await userEvent.click(page.getByRole("menuitem", { name: "Ping the mock" }));
     expect(pings).toBe(1);
   });
 });

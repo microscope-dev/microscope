@@ -24,13 +24,14 @@ import type { Command } from "../ui/commands";
 import { Dialog } from "../ui/Dialog";
 import { ErrorState, LoadingState } from "../ui/States";
 import { ToastRegion } from "../ui/Toast";
+import { useFormFactor } from "../ui/viewport";
 import { recordVisit, visitKey } from "../visits";
 import type { Account } from "./account";
-import { pageCommands, workspaceMenus } from "./chrome";
 import { destinations } from "./destinations";
-import { Drawer } from "./Drawer";
+import { folded, isFoldKey, setFolded } from "./fold";
+import { pageCommands } from "./pageCommands";
+import { type AccountActions, type Fold, SheetContents, Sidebar, Strip } from "./Sidebar";
 import { SignOutDialog } from "./SignOutDialog";
-import { TopBar, useArea, useNavProducts } from "./TopBar";
 
 import styles from "./Shell.module.css";
 
@@ -39,7 +40,8 @@ const Appearance = lazy(async () => ({
 }));
 
 export interface ShellProps {
-  account: Account | null;
+  /** The signed-in account, null when nobody is, and undefined until services has answered. */
+  account: Account | null | undefined;
   onSignedOut: () => void;
   children?: JSX.Element;
 }
@@ -129,19 +131,18 @@ const aliases = {
   Projects: "services collection routing symbols",
 };
 
-/** The chrome around every /app page: top bar, drawer, Ctrl+K palette, and toasts. */
+/** The chrome around every /app page: the sidebar, Ctrl+K palette, and toasts. */
 export function Shell(props: ShellProps) {
   const runtime = useRuntime();
   const location = useLocation();
   const navigate = useNavigate();
   const products = useProducts();
-  const nav = useNavProducts();
   const [palette, setPalette] = createSignal(false);
-  const [drawer, setDrawer] = createSignal(false);
+  const [sheet, setSheet] = createSignal(false);
   const [appearance, setAppearance] = createSignal(false);
   const [signingOut, setSigningOut] = createSignal(false);
 
-  const area = useArea();
+  const area = createMemo(() => products.area(location.pathname, runtime.mode));
   const watcher = createWatcher(
     () => runtime.mode === "local" && ["dashboards", "visualizers"].includes(area().id),
     () => props.account?.username,
@@ -151,7 +152,28 @@ export function Shell(props: ShellProps) {
   const workspace = createMemo(() => !hidden() && products.isWorkspace(location.pathname));
 
   const requestSignOut = () => setSigningOut(true);
-  useRecordVisits(() => props.account !== null);
+  useRecordVisits(() => Boolean(props.account));
+
+  // Without an account there is nowhere to navigate to. While services is still answering,
+  // only the sign-in pages guess that there is none.
+  const factor = useFormFactor();
+  const signedOut = createMemo(
+    () =>
+      runtime.mode === "cloud" &&
+      (props.account === null || (props.account === undefined && area().id === "auth")),
+  );
+  const strip = () => signedOut() || factor() === "phone";
+  const fold = (): Fold => (factor() === "desktop" ? (folded() ? "unfold" : "fold") : "sheet");
+  // The sheet stands in for the sidebar, so it goes when the sidebar comes back or has to go.
+  createEffect(
+    () => signedOut() || fold() !== "sheet",
+    (gone) => {
+      if (gone) {
+        setSheet(false);
+      }
+    },
+  );
+  const toggle = () => (fold() === "sheet" ? setSheet(true) : setFolded(!folded()));
 
   const commands = createMemo((): Command[] => {
     const goTo: Command[] = [
@@ -164,29 +186,13 @@ export function Shell(props: ShellProps) {
             run: () => navigate(sections[title]),
           }))
         : []),
-      ...nav().map((each): Command => ({
+      ...products.nav(runtime.mode).map((each): Command => ({
         id: `go-${each.id}`,
         group: "Go to",
         title: each.label,
         run: () => navigate(each.base),
       })),
     ];
-    const fromMenus = workspaceMenus().flatMap((menu) =>
-      menu.items.flatMap((entry): Command[] =>
-        entry.kind === "separator"
-          ? []
-          : [
-              {
-                id: `menu-${menu.label}-${entry.id}`,
-                group: menu.label,
-                title: entry.label,
-                ...(entry.kind !== "radio" && entry.shortcut ? { shortcut: entry.shortcut } : {}),
-                ...(entry.kind === "item" && entry.disabled ? { disabled: true } : {}),
-                run: entry.kind === "link" ? () => navigate(entry.href) : entry.run,
-              },
-            ],
-      ),
-    );
     const choose = (patch: Partial<Prefs>) => () => {
       setPrefs(patch);
       if (runtime.mode === "cloud" && props.account) {
@@ -251,14 +257,30 @@ export function Shell(props: ShellProps) {
             ...destinations(navigate, props.account.superAdmin),
           ]
         : [];
-    return [...pageCommands(), ...fromMenus, ...goTo, ...account, ...prefs];
+    const layout: Command[] =
+      signedOut() || fold() === "sheet"
+        ? []
+        : [
+            {
+              id: "sidebar",
+              group: "View",
+              title: folded() ? "Expand sidebar" : "Collapse sidebar",
+              keywords: "navigation menu fold hide show",
+              shortcut: "[",
+              run: toggle,
+            },
+          ];
+    return [...pageCommands(), ...goTo, ...account, ...layout, ...prefs];
   });
 
   const onKey = (event: KeyboardEvent) => {
     if (isPaletteKey(event)) {
       event.preventDefault();
-      setDrawer(false);
+      setSheet(false);
       setPalette((open) => !open);
+    } else if (!signedOut() && isFoldKey(event)) {
+      event.preventDefault();
+      toggle();
     }
   };
   onSettled(() => {
@@ -266,11 +288,26 @@ export function Shell(props: ShellProps) {
     return () => window.removeEventListener("keydown", onKey);
   });
 
+  const actions: AccountActions = {
+    get account() {
+      return props.account;
+    },
+    onSignOut: () => {
+      setSheet(false);
+      requestSignOut();
+    },
+    onOpenAppearance: () => {
+      setSheet(false);
+      setAppearance(true);
+    },
+  };
+
   return (
     <div
       class={styles.shell}
       data-area={area().id}
       data-layout={workspace() ? "workspace" : "page"}
+      data-strip={strip() ? "" : undefined}
     >
       <a
         href="#main"
@@ -283,13 +320,18 @@ export function Shell(props: ShellProps) {
       >
         Skip to content
       </a>
-      <TopBar
-        account={props.account}
-        onSignOut={requestSignOut}
-        onOpenPalette={() => setPalette(true)}
-        onOpenDrawer={() => setDrawer(true)}
-        onOpenAppearance={() => setAppearance(true)}
-      />
+      <Show
+        when={strip()}
+        fallback={
+          <Sidebar {...actions} fold={fold()} onFold={toggle} onSearch={() => setPalette(true)} />
+        }
+      >
+        <Strip
+          signedOut={signedOut()}
+          onMenu={() => setSheet(true)}
+          onSearch={() => setPalette(true)}
+        />
+      </Show>
       <main id="main" tabindex="-1" class={workspace() ? styles.workspace : styles.page}>
         <Show when={!hidden()} fallback={<NotFound />}>
           {/* A page whose code failed to load, such as when the server went away, says so
@@ -301,16 +343,11 @@ export function Shell(props: ShellProps) {
           </Errored>
         </Show>
       </main>
-      <Drawer
-        open={drawer()}
-        onClose={() => setDrawer(false)}
-        account={props.account}
-        onSignOut={requestSignOut}
-        onOpenAppearance={() => {
-          setDrawer(false);
-          setAppearance(true);
-        }}
-      />
+      <Dialog open={sheet()} onClose={() => setSheet(false)} title="Navigation" variant="sheet">
+        <Show when={sheet()}>
+          <SheetContents {...actions} onClose={() => setSheet(false)} />
+        </Show>
+      </Dialog>
       {/* `microscope web` has no account to keep these in, so they stay in this browser. */}
       <Show when={runtime.mode === "local"}>
         <Dialog open={appearance()} onClose={() => setAppearance(false)} title="Theme and fonts">

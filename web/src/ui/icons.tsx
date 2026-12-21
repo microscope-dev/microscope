@@ -50,3 +50,10 @@ export const SettingsIcon = () => (
     <circle cx="5" cy="11.5" r="1.5" />
   </Icon>
 );
+
+/** A panel with its left column marked, for folding the sidebar. */
+export const SidebarIcon = () => (
+  <Icon>
+    <path d="M2.5 3h11v10h-11ZM6 3v10" />
+  </Icon>
+);

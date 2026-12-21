@@ -22,7 +22,7 @@ export const dashboardsProduct: Product = {
   id: "dashboards",
   label: "Dashboards",
   base: "/app/dashboards",
-  nav: "local",
+  nav: { in: "local", icon: "Dashboards" },
   cloudOnly: /^\/app\/dashboards\/(?!local$)/u,
   routes: () => import("./routes"),
   visit,

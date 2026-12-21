@@ -450,7 +450,9 @@ const CELLS = `microscope.draw(({ cells, columns }) => microscope.visualization(
 
 test.describe("canvas visualizations", () => {
   // Fixed size and pixel ratio, so the goldens are exact.
-  test.use({ viewport: VIEWPORTS.desktop, deviceScaleFactor: 2, colorScheme: "light" });
+  // Wide enough that the panes, which scale drawings to fit, are 1440px beside the sidebar.
+  const viewport = { ...VIEWPORTS.desktop, width: VIEWPORTS.desktop.width + 216 };
+  test.use({ viewport, deviceScaleFactor: 2, colorScheme: "light" });
 
   test("thousands of shapes draw crisply at 2× and are named and opened by the pointer", async ({
     page,

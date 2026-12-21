@@ -2,13 +2,11 @@ import { type RouteDefinition, useParams } from "@solidjs/router";
 import { createMemo, For, lazy, Match, onCleanup, Show, Switch } from "solid-js";
 
 import { SignedIn } from "../../auth/SignedIn";
-import { HomeFrame } from "../../home/Home";
 import { ownerFilter, sections } from "../../home/sections";
 import { NotFound } from "../../pages/Placeholder";
 import { useRuntime } from "../../runtime";
-import { useBreadcrumbs } from "../../shell/chrome";
 import { Button } from "../../ui/Button";
-import { DetailHeader } from "../../ui/MasterDetail";
+import { Page } from "../../ui/PageFrame";
 import { Select } from "../../ui/Select";
 import { EmptyState } from "../../ui/States";
 import { Tabs } from "../../ui/Tabs";
@@ -80,7 +78,7 @@ const filters = {
   page: int(1, 1),
 };
 const tabs = ["Overview", "Data", "Source"].map((label) => ({ label, id: label.toLowerCase() }));
-const pageSize = 9;
+const pageSize = 12;
 
 function Scenario() {
   const [query, set] = useQuery(filters);
@@ -99,7 +97,6 @@ function Scenario() {
 }
 
 function Gallery() {
-  useBreadcrumbs(() => ({ current: "Visualizers" }));
   const [query, set] = useQuery(filters);
   const watcher = useWatcher();
   let files: HTMLInputElement | undefined;
@@ -134,35 +131,34 @@ function Gallery() {
   const visible = createMemo(() => matches().slice(start(), start() + pageSize));
   const spike = createMemo(() => query().scenario === "Traffic spike");
   return (
-    <>
-      <DetailHeader
-        title="Visualizers"
-        badge={`${ids.length} built-in${count() ? ` · ${count()} custom` : ""}`}
-        actions={
-          <>
-            <Scenario />
-            <Button variant="primary" onClick={load}>
-              Load visualizers
-            </Button>
-            <Show when={window.isSecureContext && !watcher.selectDirectory}>
-              <input
-                hidden
-                type="file"
-                multiple
-                accept=".js"
-                ref={(el) => {
-                  files = el;
-                }}
-                onChange={(e) => {
-                  const input = e.currentTarget;
-                  if (input.files?.length) watcher.loadFiles(Array.from(input.files));
-                  input.value = "";
-                }}
-              />
-            </Show>
-          </>
-        }
-      />
+    <Page
+      title="Visualizers"
+      badge={`${ids.length} built-in${count() ? ` · ${count()} custom` : ""}`}
+      actions={
+        <>
+          <Scenario />
+          <Button variant="primary" onClick={load}>
+            Load visualizers
+          </Button>
+          <Show when={window.isSecureContext && !watcher.selectDirectory}>
+            <input
+              hidden
+              type="file"
+              multiple
+              accept=".js"
+              ref={(el) => {
+                files = el;
+              }}
+              onChange={(e) => {
+                const input = e.currentTarget;
+                if (input.files?.length) watcher.loadFiles(Array.from(input.files));
+                input.value = "";
+              }}
+            />
+          </Show>
+        </>
+      }
+    >
       <Show when={watcher.source()} keyed>
         {(source) => (
           <div class={styles.pager}>
@@ -277,7 +273,7 @@ function Gallery() {
           </div>
         </Show>
       </Show>
-    </>
+    </Page>
   );
 }
 
@@ -356,19 +352,15 @@ function Detail(props: { item: Plugin }) {
     ),
   });
   const back = () => sections.Visualizers + encode(filters, query());
-  useBreadcrumbs(() => ({ parents: [{ label: "Visualizers", href: back() }], current: title }));
   const spike = createMemo(() => query().scenario === "Traffic spike");
   const data = createMemo(() => example(id, spike()));
   return (
-    <div class={styles.page}>
-      <div>
-        <a href={back()}>‹ Back to gallery</a>
-      </div>
-      <DetailHeader
-        title={title}
-        badge={origin}
-        actions={query().tab !== "source" && <Scenario />}
-      />
+    <Page
+      parents={[{ label: "Visualizers", href: back() }]}
+      title={title}
+      badge={origin}
+      actions={query().tab !== "source" && <Scenario />}
+    >
       <p class={styles.description}>{description}</p>
       <Tabs
         label="Visualizer details"
@@ -376,60 +368,58 @@ function Detail(props: { item: Plugin }) {
         selected={query().tab}
         onSelect={(tab) => set({ tab })}
       >
-        <Switch>
-          <Match when={query().tab === "overview"}>
-            <Overview mark={mark} id={id} data={data()} />
-          </Match>
-          <Match when={query().tab === "data"}>
-            <div class={styles.data}>
-              <Sample data={asRows(data())} />
-            </div>
-            <Show
-              when={guides[id].sql}
-              fallback={<p>CPU profiles use sampled call stacks. Costs are in samples.</p>}
-            >
-              {(sql) => (
-                <>
-                  <div class={styles.pager}>
-                    <strong>Example query</strong>
-                    <Button onClick={() => copy("query", sql())}>Copy SQL</Button>
-                  </div>
-                  <pre class={styles.code}>{sql()}</pre>
-                </>
-              )}
-            </Show>
-          </Match>
-          <Match when={query().tab === "source"}>
-            <div class={styles.pager}>
-              <strong>{filename}</strong>
-              <div class={styles.row}>
-                <Button onClick={() => copy("source", props.item.source)}>Copy source</Button>
-                <a
-                  href={`data:text/javascript;charset=utf-8,${encodeURIComponent(props.item.source)}`}
-                  download={filename}
-                >
-                  Download {filename}
-                </a>
+        <div class={styles.details}>
+          <Switch>
+            <Match when={query().tab === "overview"}>
+              <Overview mark={mark} id={id} data={data()} />
+            </Match>
+            <Match when={query().tab === "data"}>
+              <div class={styles.data}>
+                <Sample data={asRows(data())} />
               </div>
-            </div>
-            <Source source={props.item.source} />
-          </Match>
-        </Switch>
+              <Show
+                when={guides[id].sql}
+                fallback={<p>CPU profiles use sampled call stacks. Costs are in samples.</p>}
+              >
+                {(sql) => (
+                  <>
+                    <div class={styles.pager}>
+                      <strong>Example query</strong>
+                      <Button onClick={() => copy("query", sql())}>Copy SQL</Button>
+                    </div>
+                    <pre class={styles.code}>{sql()}</pre>
+                  </>
+                )}
+              </Show>
+            </Match>
+            <Match when={query().tab === "source"}>
+              <div class={styles.pager}>
+                <strong>{filename}</strong>
+                <div class={styles.row}>
+                  <Button onClick={() => copy("source", props.item.source)}>Copy source</Button>
+                  <a
+                    href={`data:text/javascript;charset=utf-8,${encodeURIComponent(props.item.source)}`}
+                    download={filename}
+                  >
+                    Download {filename}
+                  </a>
+                </div>
+              </div>
+              <Source source={props.item.source} />
+            </Match>
+          </Switch>
+        </div>
       </Tabs>
-    </div>
+    </Page>
   );
 }
 
 function Library() {
   return useRuntime().mode === "local" ? (
-    <div class={styles.page}>
-      <Gallery />
-    </div>
+    <Gallery />
   ) : (
     <SignedIn>
-      <HomeFrame section="Visualizers">
-        <Gallery />
-      </HomeFrame>
+      <Gallery />
     </SignedIn>
   );
 }
@@ -442,11 +432,12 @@ function ExamplePage() {
       keyed
       fallback={
         params.id.includes("/") ? (
-          <div class={styles.page}>
-            <DetailHeader title="Visualizer not loaded" />
+          <Page
+            parents={[{ label: "Visualizers", href: sections.Visualizers }]}
+            title="Visualizer not loaded"
+          >
             <p>Load {params.id} in this tab to view it.</p>
-            <a href={sections.Visualizers}>Back to gallery</a>
-          </div>
+          </Page>
         ) : (
           <NotFound />
         )

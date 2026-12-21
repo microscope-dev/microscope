@@ -1,14 +1,14 @@
 import { useNavigate } from "@solidjs/router";
 import { createSignal, For } from "solid-js";
 
-import { AppPage } from "../pages/Placeholder";
 import { handOff, openCaptureCommand } from "../profiler/handoff";
-import { usePageCommands } from "../shell/chrome";
+import { usePageCommands } from "../shell/pageCommands";
 import { Button } from "../ui/Button";
+import { Page } from "../ui/PageFrame";
 import { Section } from "../ui/Section";
 import { templates } from "./templates";
 
-import styles from "../pages/pages.module.css";
+import styles from "./LocalLibrary.module.css";
 
 export { templates };
 
@@ -16,10 +16,10 @@ export function LocalLibrary() {
   const navigate = useNavigate();
   usePageCommands(() => [openCaptureCommand(navigate)]);
   return (
-    <AppPage title="Dashboards">
+    <Page title="Dashboards">
       <a href="/app/dashboards/local">Open the local run or capture</a>
       <Section title="Start a dashboard">
-        <div class={styles.toolbar}>
+        <div class={styles.starters}>
           <For each={templates}>
             {([id, title]) => <a href={`/app/dashboards/local?starter=${id}`}>{title}</a>}
           </For>
@@ -27,7 +27,7 @@ export function LocalLibrary() {
         </div>
       </Section>
       <Dropzone />
-    </AppPage>
+    </Page>
   );
 }
 

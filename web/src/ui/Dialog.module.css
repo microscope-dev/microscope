@@ -38,14 +38,18 @@
   height: 100%;
 }
 
-.drawer {
-  width: var(--drawer-w);
+.sheet {
+  width: min(320px, 86vw);
   max-width: none;
   height: 100dvh;
   max-height: none;
   margin: 0;
   border-width: 0 1px 0 0;
   border-radius: 0;
+}
+
+.sheet .body {
+  min-height: 100%;
 }
 
 .body {

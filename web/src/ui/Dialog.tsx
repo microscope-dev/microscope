@@ -11,7 +11,8 @@ export interface DialogProps {
   title: string;
   /** Keep the title for assistive technology only. */
   hideTitle?: boolean;
-  variant?: "center" | "drawer" | "top" | "wide";
+  /** A sheet slides over the left edge in the sidebar's colors, to stand in for it. */
+  variant?: "center" | "sheet" | "top" | "wide";
   children: JSX.Element;
 }
 
@@ -75,6 +76,7 @@ export function Dialog(props: DialogProps) {
         });
       }}
       class={[styles.dialog, styles[props.variant ?? "center"]]}
+      data-sidebar={props.variant === "sheet" ? "" : undefined}
       aria-labelledby={titleId}
     >
       <div class={styles.body}>

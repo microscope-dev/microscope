@@ -70,9 +70,9 @@ describe("areas", () => {
     expect(products.hides("/app/nowhere", "local")).toBe(false);
   });
 
-  test("the cloud groups resource lists under Home and the local library stays independent", () => {
+  test("the cloud nav starts from Home's sections and the local one from products", () => {
     const labels = (mode: "local" | "cloud") => products.nav(mode).map((each) => each.label);
-    expect(labels("cloud")).toEqual(["Home"]);
+    expect(labels("cloud")).toEqual([]);
     expect(labels("local")).toEqual(["Debugger", "Dashboards", "Visualizers"]);
   });
 });

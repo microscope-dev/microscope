@@ -59,16 +59,16 @@ function distance(a: Rgb, b: Rgb): number {
   return Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]);
 }
 
-/** Reads tokens as <html data-theme data-mode> would show them, in or out of the top bar. */
+/** Reads tokens as <html data-theme data-mode> would show them, in or out of the sidebar. */
 function reader(theme: string, mode: string) {
   const root = document.documentElement;
   root.dataset.theme = theme;
   root.dataset.mode = mode;
-  return (token: string, topbar = false): Rgb => {
+  return (token: string, sidebar = false): Rgb => {
     const probe = document.createElement("span");
     const parent = document.createElement("div");
-    if (topbar) {
-      parent.dataset.topbar = "";
+    if (sidebar) {
+      parent.dataset.sidebar = "";
     }
     probe.style.color = `var(${token}, magenta)`;
     parent.append(probe);
@@ -96,7 +96,7 @@ const SYNTAX = ["keyword", "string", "number", "type", "function"].map(
   (name) => `--syntax-${name}`,
 );
 
-/** Every pair of colors that text is drawn in, as [text, ground, in the top bar]. */
+/** Every pair of colors that text is drawn in, as [text, ground, in the sidebar]. */
 const PAIRS: readonly (readonly [string, string, boolean])[] = [
   ...TEXT.flatMap((text) => GROUNDS.map((ground) => [text, ground, false] as const)),
   ...SYNTAX.flatMap((text) =>
@@ -122,18 +122,18 @@ describe("the theme library", () => {
   test.for(LOOKS)("$id is readable in $mode", ({ id, mode }) => {
     const read = reader(id, mode);
     const least = (text: string) => (id === "contrast" && !text.startsWith("--syntax-") ? 7 : 4.5);
-    const low = PAIRS.map(([text, ground, topbar]) => ({
+    const low = PAIRS.map(([text, ground, sidebar]) => ({
       text,
-      pair: `${text} on ${ground}${topbar ? " in the top bar" : ""}`,
-      ratio: contrast(read(text, topbar), read(ground, topbar)),
+      pair: `${text} on ${ground}${sidebar ? " in the sidebar" : ""}`,
+      ratio: contrast(read(text, sidebar), read(ground, sidebar)),
     })).filter(({ text, ratio }) => ratio < least(text));
     expect(low.map(({ pair, ratio }) => `${pair}: ${ratio.toFixed(2)}`)).toEqual([]);
   });
 
-  test.for(LOOKS)("$id shows plain text in the top bar in $mode", ({ id, mode }) => {
+  test.for(LOOKS)("$id shows plain text in the sidebar in $mode", ({ id, mode }) => {
     const read = reader(id, mode);
     const bar = document.createElement("header");
-    bar.dataset.topbar = "";
+    bar.dataset.sidebar = "";
     document.body.append(bar);
     const { color } = getComputedStyle(bar);
     bar.remove();

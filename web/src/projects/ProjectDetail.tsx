@@ -4,11 +4,12 @@ import { createContext, createMemo, Loading, Show, useContext } from "solid-js";
 
 import { Loaded, useLoad } from "../account/Frame";
 import { SignedIn } from "../auth/SignedIn";
+import { sections } from "../home/sections";
 import { dashboardAt } from "../links";
 import { fetchProjects, type Project } from "../orgs/api";
 import { NotFound } from "../pages/Placeholder";
-import { tabCommands, useBreadcrumbs, usePageCommands } from "../shell/chrome";
-import { DetailHeader, RouteTabs } from "../ui/MasterDetail";
+import { tabCommands, usePageCommands } from "../shell/pageCommands";
+import { Page } from "../ui/PageFrame";
 import { LoadingState } from "../ui/States";
 
 import styles from "./projects.module.css";
@@ -41,9 +42,7 @@ const parseId = (raw: string | undefined): number | null => {
 export function ProjectDetail(props: { children?: JSX.Element }) {
   return (
     <SignedIn>
-      <div class={styles.project}>
-        <ProjectPage>{props.children}</ProjectPage>
-      </div>
+      <ProjectPage>{props.children}</ProjectPage>
     </SignedIn>
   );
 }
@@ -87,13 +86,6 @@ function ProjectPage(props: { children?: JSX.Element }) {
               },
               ...tabCommands("Project", tabs(), navigate),
             ]);
-            useBreadcrumbs(() => ({
-              parents: [
-                { label: "Projects", href: "/app/projects" },
-                { label: proj().name, href: base() },
-              ],
-              current: tabs().find((item) => item.current)?.label ?? "Overview",
-            }));
             const view: ProjectView = {
               project: proj,
               owner,
@@ -103,17 +95,21 @@ function ProjectPage(props: { children?: JSX.Element }) {
 
             return (
               <ProjectContext value={view}>
-                <DetailHeader
-                  breadcrumb={proj().org?.name ?? "Personal"}
+                <Page
+                  parents={[{ label: "Projects", href: sections.Projects }]}
                   title={proj().name}
+                  badge={proj().org?.name ?? "Personal"}
+                  badgeTitle="Organization"
+                  tabs={{ label: "Project sections", items: tabs() }}
+                  width={location.pathname === base() ? "full" : "form"}
                   actions={
                     <a href={explore()} class={styles.primaryLink}>
                       Explore live data
                     </a>
                   }
-                />
-                <RouteTabs label="Project sections" tabs={tabs()} />
-                <Loading fallback={<LoadingState label="Loading…" />}>{props.children}</Loading>
+                >
+                  <Loading fallback={<LoadingState label="Loading…" />}>{props.children}</Loading>
+                </Page>
               </ProjectContext>
             );
           }}

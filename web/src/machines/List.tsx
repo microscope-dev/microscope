@@ -7,7 +7,6 @@ import { createLoad, type Loaded, shown } from "../profiler/async";
 import { type Column, type SortKey, sortRows } from "../table/rows";
 import { Table } from "../table/Table";
 import { FilterChip } from "../ui/FilterChip";
-import { uniqueId } from "../ui/focus";
 import { EmptyState, ErrorState, LoadingState } from "../ui/States";
 import { useFormFactor } from "../ui/viewport";
 import { filters, type Filter, int, oneOf, text } from "../url";
@@ -225,7 +224,7 @@ export function Fleet(props: { owners: readonly Owner[]; search: string }) {
                 <div
                   class={styles.table}
                   style={{
-                    "--table-height": `${Math.min(520, Math.max(120, found().machines.length * 36 + 88))}px`,
+                    "--rows": found().machines.length,
                   }}
                 >
                   <Table
@@ -273,12 +272,10 @@ function Filters(props: {
     props.overview.tags.filter(
       (tag) => !props.tags.some((each) => `${each.key}=${each.value}` === tag),
     );
-  const tagId = uniqueId("tag");
-  const envId = uniqueId("env");
   return (
-    <>
+    <div class={styles.filters}>
       <Show when={!props.overview.agents_on}>
-        <p class={styles.muted} role="status">
+        <p class={[styles.muted, styles.wide]} role="status">
           This server is not accepting agents, so no machine can enroll or report in.
         </p>
       </Show>
@@ -323,56 +320,48 @@ function Filters(props: {
           )}
         </For>
       </div>
-      <div class={styles.toolbar}>
-        <span class={styles.field}>
-          <label for={envId}>Environment</label>
-          <select
-            id={envId}
-            class={styles.select}
-            onChange={(event) => props.onEnv(event.currentTarget.value)}
-          >
-            <option value="" selected={props.env === ""}>
-              Any
+      <select
+        aria-label="Environment"
+        class={styles.select}
+        onChange={(event) => props.onEnv(event.currentTarget.value)}
+      >
+        <option value="" selected={props.env === ""}>
+          Any environment
+        </option>
+        <For
+          each={
+            props.env === "" || props.overview.environments.includes(props.env)
+              ? props.overview.environments
+              : [props.env, ...props.overview.environments]
+          }
+        >
+          {(env) => (
+            <option value={env} selected={env === props.env}>
+              {env}
             </option>
-            <For
-              each={
-                props.env === "" || props.overview.environments.includes(props.env)
-                  ? props.overview.environments
-                  : [props.env, ...props.overview.environments]
-              }
-            >
-              {(env) => (
-                <option value={env} selected={env === props.env}>
-                  {env}
-                </option>
-              )}
-            </For>
-          </select>
-        </span>
-        <Show when={tagChoices().length > 0}>
-          <span class={styles.field}>
-            <label for={tagId}>Add tag filter</label>
-            <select
-              id={tagId}
-              class={styles.select}
-              onChange={(event) => {
-                const picked = event.currentTarget.value;
-                const at = picked.indexOf("=");
-                event.currentTarget.value = "";
-                if (at > 0) {
-                  props.onTags([
-                    ...props.tags.filter((each) => each.key !== picked.slice(0, at)),
-                    { key: picked.slice(0, at), value: picked.slice(at + 1) },
-                  ]);
-                }
-              }}
-            >
-              <option value="">Pick a tag</option>
-              <For each={tagChoices()}>{(choice) => <option value={choice}>{choice}</option>}</For>
-            </select>
-          </span>
-        </Show>
-      </div>
+          )}
+        </For>
+      </select>
+      <Show when={tagChoices().length > 0}>
+        <select
+          aria-label="Add tag filter"
+          class={styles.select}
+          onChange={(event) => {
+            const picked = event.currentTarget.value;
+            const at = picked.indexOf("=");
+            event.currentTarget.value = "";
+            if (at > 0) {
+              props.onTags([
+                ...props.tags.filter((each) => each.key !== picked.slice(0, at)),
+                { key: picked.slice(0, at), value: picked.slice(at + 1) },
+              ]);
+            }
+          }}
+        >
+          <option value="">Add a tag…</option>
+          <For each={tagChoices()}>{(choice) => <option value={choice}>{choice}</option>}</For>
+        </select>
+      </Show>
       <Show when={props.tags.length > 0 || props.keyId !== 0}>
         <div class={styles.chips} role="group" aria-label="Filters">
           <For each={props.tags}>
@@ -389,7 +378,7 @@ function Filters(props: {
           </Show>
         </div>
       </Show>
-    </>
+    </div>
   );
 }
 

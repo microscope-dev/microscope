@@ -480,7 +480,7 @@ test("Projects uses Home filters, opens details explicitly and defaults creation
 }) => {
   const { org, project, projectName } = await orgWithProject(page, auth);
   await page.goto(`${auth.origin}/app?owner=${org}`);
-  const home = page.getByRole("navigation", { name: "Home sections" });
+  const home = page.getByRole("navigation", { name: "Main" });
   await home.getByRole("link", { name: "Projects" }).click();
   await expect(page).toHaveURL(`${auth.origin}/app/projects?owner=${org}`);
   const list = page.getByRole("list", { name: "Projects" });
@@ -499,7 +499,7 @@ test("Projects uses Home filters, opens details explicitly and defaults creation
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await list.getByRole("link").click();
   await expect(page.getByRole("heading", { level: 1, name: projectName })).toBeVisible();
-  await expect(home).toHaveCount(0);
+  await expect(home.locator("[aria-current]")).toHaveText("Projects");
   await page.goBack();
   await expect(search).toHaveValue(projectName);
   await page.getByLabel("Organization", { exact: true }).selectOption("0");
@@ -562,22 +562,23 @@ test("personal projects return to Home and workspace policies live under Account
   await expect(rules).toBeVisible();
   const pattern = unique("mine-");
   const trail = page.getByRole("navigation", { name: "Breadcrumb" });
-  await expect(trail.getByRole("link")).toHaveText(["Projects", "payments"]);
-  await expect(trail.locator('[aria-current="page"]')).toHaveText("Collection");
+  await expect(trail.getByRole("link")).toHaveText(["Projects"]);
+  const tabs = page.getByRole("navigation", { name: "Project sections" });
+  await expect(tabs.locator('[aria-current="page"]')).toHaveText("Collection");
   await rules.getByLabel("Pattern").fill(pattern);
   await rules.getByRole("button", { name: "Add rule" }).click();
   await expect(
     rules.getByRole("list", { name: "Routing rules" }).getByRole("listitem"),
   ).toContainText(pattern);
-  await trail.getByRole("link", { name: "payments" }).click();
-  await expect(trail.locator('[aria-current="page"]')).toHaveText("Overview");
+  await tabs.getByRole("link", { name: "Overview" }).click();
+  await expect(tabs.locator('[aria-current="page"]')).toHaveText("Overview");
   await trail.getByRole("link", { name: "Projects" }).click();
   await expect(page).toHaveURL(`${auth.origin}/app/projects`);
   await expect(page.getByRole("list", { name: "Projects" })).toContainText("payments");
   await page.goto(`${auth.origin}/app/account`);
   await page.getByRole("link", { name: "Personal workspace" }).click();
   await expect(page).toHaveURL(`${auth.origin}/app/account/workspace`);
-  await expect(trail.getByRole("link")).toHaveText(["Account"]);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Account");
   await page.getByRole("tab", { name: "Storage" }).click();
   await expect(page.getByLabel("Investigations (days)")).toBeVisible();
 });

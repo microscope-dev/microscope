@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 
 import { type AuthApp, expect, linkIn, person, signedIn, test } from "./accounts";
-import { orgByApi, orgLink } from "./orgs";
+import { orgByApi } from "./orgs";
 import { skipServices, unique } from "./support";
 
 test.skip(skipServices, "MICROSCOPE_E2E_SKIP_SERVICES=1 skips the tests that run services");
@@ -63,7 +63,8 @@ test("configure SAML, bad metadata shows error, new person joins, and turn SAML 
     await expect(visitor).toHaveURL(`${auth.origin}/app`);
 
     await visitor.goto(`${auth.origin}/app/orgs`);
-    await expect(orgLink(visitor, name)).toContainText("Member");
+    const mine = visitor.getByRole("list", { name: "Organizations" }).getByRole("listitem");
+    await expect(mine.filter({ hasText: name })).toContainText("Member");
     await page.goto(`${auth.origin}/app/orgs/${org}`);
     await expect(page.getByRole("list", { name: "Members" }).getByRole("listitem")).toHaveCount(2);
 

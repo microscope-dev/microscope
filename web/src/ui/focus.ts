@@ -40,35 +40,42 @@ export function trapTab(event: KeyboardEvent, root: Element): boolean {
   return false;
 }
 
-export type Placement = "bottom-start" | "bottom-end";
+export type Placement = "bottom-start" | "bottom-end" | "top-start";
 
 const GAP = 4;
 const EDGE = 8;
 
 /**
- * Places a fixed-position element under its anchor. It needs no measurement of the element, so
+ * Places a fixed-position element under its anchor, or over it. It needs no measurement of the element, so
  * it runs before a popover is shown, and the max sizes keep it inside the viewport.
  */
 export function place(floating: HTMLElement, anchor: Element, placement: Placement): void {
   const target = anchor.getBoundingClientRect();
   const viewportW = document.documentElement.clientWidth;
   const viewportH = document.documentElement.clientHeight;
-  const top = Math.round(target.bottom + GAP);
-  floating.style.top = `${top}px`;
-  floating.style.bottom = "auto";
-  floating.style.maxHeight = `${Math.max(viewportH - top - EDGE, 120)}px`;
+  if (placement === "top-start") {
+    const bottom = Math.round(viewportH - target.top + GAP);
+    floating.style.top = "auto";
+    floating.style.bottom = `${bottom}px`;
+    floating.style.maxHeight = `${Math.max(viewportH - bottom - EDGE, 120)}px`;
+  } else {
+    const top = Math.round(target.bottom + GAP);
+    floating.style.top = `${top}px`;
+    floating.style.bottom = "auto";
+    floating.style.maxHeight = `${Math.max(viewportH - top - EDGE, 120)}px`;
+  }
 
-  if (placement === "bottom-start") {
+  if (placement === "bottom-end") {
+    const right = Math.round(Math.max(viewportW - target.right, EDGE));
+    floating.style.right = `${right}px`;
+    floating.style.left = "auto";
+    floating.style.maxWidth = `${viewportW - right - EDGE}px`;
+  } else {
     // Leave room for the panels' 200px minimum width before the right edge.
     const left = Math.round(Math.min(Math.max(target.left, EDGE), viewportW - EDGE - 200));
     floating.style.left = `${left}px`;
     floating.style.right = "auto";
     floating.style.maxWidth = `${viewportW - left - EDGE}px`;
-  } else {
-    const right = Math.round(Math.max(viewportW - target.right, EDGE));
-    floating.style.right = `${right}px`;
-    floating.style.left = "auto";
-    floating.style.maxWidth = `${viewportW - right - EDGE}px`;
   }
 }
 

@@ -130,8 +130,8 @@
     0 10px 28px light-dark(rgb(16 24 40 / 12%), rgb(0 0 0 / 50%));
 }
 
-/* The top bar takes its own colors, and so do the menus that open from it. */
-[data-topbar] {
+/* The sidebar takes its own colors, and so do the menus that open from it. */
+[data-sidebar] {
   color: var(--t-bar-ink);
   color-scheme: var(--t-bar-mode, inherit);
   --bg-surface: var(--bar);

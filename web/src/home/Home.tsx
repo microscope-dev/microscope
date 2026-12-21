@@ -1,15 +1,13 @@
 import { useLocation, useNavigate } from "@solidjs/router";
-import type { JSX } from "@solidjs/web";
 import { createMemo, For, lazy, Show } from "solid-js";
 
 import { Loaded, useLoad } from "../account/Frame";
 import { SignedIn } from "../auth/SignedIn";
 import { Dropzone, templates } from "../dashboards/LocalLibrary";
-import { dashboardAt, dashboardPage } from "../links";
+import { dashboardPage } from "../links";
 import { NewProject } from "../projects/NewProject";
-import { useBreadcrumbs } from "../shell/chrome";
 import { Button } from "../ui/Button";
-import { DetailHeader, MasterDetail, NavGroup, NavLink } from "../ui/MasterDetail";
+import { Page } from "../ui/PageFrame";
 import { Select } from "../ui/Select";
 import { EmptyState } from "../ui/States";
 import { filters, int, text } from "../url";
@@ -17,7 +15,6 @@ import { useQuery } from "../useQuery";
 import { fetchOwners, type Owner } from "./api";
 import { ResourceList } from "./ResourceList";
 import { ALL, ownerFilter, type Section, sectionHref, sectionNames, sections } from "./sections";
-import { SymbolIcon } from "./SymbolIcon";
 
 import styles from "./home.module.css";
 
@@ -32,37 +29,6 @@ export function HomePage() {
   );
 }
 
-export function HomeFrame(props: { section: Section; children: JSX.Element }) {
-  const [query] = useQuery(ownerFilter);
-  const nav = (name: Section) => (
-    <NavLink href={sectionHref(name, query().owner)} current={props.section === name}>
-      <SymbolIcon name={name} />
-      {name}
-    </NavLink>
-  );
-  return (
-    <MasterDetail
-      navLabel="Home sections"
-      nav={
-        <>
-          <NavGroup>{nav("Recent")}</NavGroup>
-          <NavGroup>
-            <For each={sectionNames.slice(1)}>{nav}</For>
-          </NavGroup>
-          <NavGroup>
-            <NavLink href={dashboardAt({ org: Math.max(0, query().owner) })} current={false}>
-              <SymbolIcon name="Live" />
-              Explore the live fleet
-            </NavLink>
-          </NavGroup>
-        </>
-      }
-    >
-      {props.children}
-    </MasterDetail>
-  );
-}
-
 function Library() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -73,7 +39,6 @@ function Library() {
           name !== "Visualizers" && sections[name] === location.pathname.replace(/\/$/u, ""),
       ) ?? "Recent",
   );
-  useBreadcrumbs(() => ({ current: section() }));
   const [query, setQuery] = useQuery(querySchema);
   const owner = createMemo(() => query().owner);
   const load = useLoad(fetchOwners);
@@ -112,8 +77,7 @@ function Library() {
     }
   };
   return (
-    <HomeFrame section={section()}>
-      <DetailHeader title={section()} actions={actions()} />
+    <Page title={section()} actions={actions()}>
       <Loaded load={load} what="organizations">
         {(all) => {
           const owners = createMemo(() =>
@@ -128,44 +92,56 @@ function Library() {
                 </EmptyState>
               }
             >
-              <div class={styles.toolbar}>
-                <Show when={all().length > 1}>
-                  <Select
-                    label="Organization"
-                    hideLabel
-                    value={String(owner())}
-                    options={[
-                      { value: String(ALL), label: "All organizations" },
-                      ...all().map((each) => ({ value: String(each.org ?? 0), label: each.name })),
-                    ]}
-                    onChange={(value) =>
-                      setQuery({ owner: Number(value), env: "", tag: [], key: 0 })
+              <div class={section() === "Machines" ? styles.oneRow : styles.listing}>
+                <div class={styles.toolbar}>
+                  <Show when={all().length > 1}>
+                    <Select
+                      label="Organization"
+                      hideLabel
+                      value={String(owner())}
+                      options={[
+                        { value: String(ALL), label: "All organizations" },
+                        ...all().map((each) => ({
+                          value: String(each.org ?? 0),
+                          label: each.name,
+                        })),
+                      ]}
+                      onChange={(value) =>
+                        setQuery({ owner: Number(value), env: "", tag: [], key: 0 })
+                      }
+                    />
+                  </Show>
+                  <input
+                    class={styles.search}
+                    type="search"
+                    aria-label="Search"
+                    placeholder={
+                      section() === "Machines"
+                        ? "Host, IP, MAC, instance, region, or node"
+                        : `Filter ${section().toLowerCase()}…`
+                    }
+                    value={query().q}
+                    onInput={(event) =>
+                      setQuery({ q: event.currentTarget.value }, { replace: true })
                     }
                   />
+                </div>
+                <Show when={owners()} keyed>
+                  {(selected) => (
+                    <Contents
+                      section={section()}
+                      owners={selected}
+                      search={query().q}
+                      org={org()}
+                    />
+                  )}
                 </Show>
-                <input
-                  class={styles.search}
-                  type="search"
-                  aria-label="Search"
-                  placeholder={
-                    section() === "Machines"
-                      ? "Host, IP, MAC, instance, region, or node"
-                      : `Filter ${section().toLowerCase()}…`
-                  }
-                  value={query().q}
-                  onInput={(event) => setQuery({ q: event.currentTarget.value }, { replace: true })}
-                />
               </div>
-              <Show when={owners()} keyed>
-                {(selected) => (
-                  <Contents section={section()} owners={selected} search={query().q} org={org()} />
-                )}
-              </Show>
             </Show>
           );
         }}
       </Loaded>
-    </HomeFrame>
+    </Page>
   );
 }
 

@@ -1,8 +1,8 @@
 import { createRoot, createSignal, flush } from "solid-js";
 import { expect, test, vi } from "vitest";
 
-import { pageCommands, usePageCommands } from "../src/shell/chrome";
 import { destinations } from "../src/shell/destinations";
+import { pageCommands, usePageCommands } from "../src/shell/pageCommands";
 import { commandIndex } from "../src/ui/commands";
 
 // @ts-expect-error -- Node's server build skips effects; exercise browser lifetimes.

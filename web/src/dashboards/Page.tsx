@@ -2,11 +2,13 @@ import { useNavigate } from "@solidjs/router";
 import { createEffect, createSignal, onSettled, Show } from "solid-js";
 
 import { getJson, isRecord } from "../api";
+import { sections } from "../home/sections";
 import { openCaptureCommand, takeHandedOff } from "../profiler/handoff";
 import { UploadDialog } from "../profiler/Upload";
 import { useRuntime } from "../runtime";
-import { useBreadcrumbs, usePageCommands } from "../shell/chrome";
+import { usePageCommands } from "../shell/pageCommands";
 import { Button } from "../ui/Button";
+import { PageHeader } from "../ui/PageFrame";
 import { Board, download, type Source } from "./Board";
 import captureBoard from "./capture.json";
 import { Editor } from "./editor";
@@ -67,12 +69,8 @@ export function LocalPage() {
         : []),
     ]);
   }
-  if (runtime.mode === "cloud") {
-    useBreadcrumbs(() => ({
-      parents: [{ label: "Captures", href: "/app/dashboards/captures" }],
-      current: source()?.name ?? "Open a recording",
-    }));
-  }
+  const parents =
+    runtime.mode === "cloud" ? [{ label: "Captures", href: sections.Captures }] : undefined;
   const [error, fail] = createSignal("");
   function files(selected: readonly File[]) {
     if (selected.length === 0 || selected.length > 2) {
@@ -160,7 +158,7 @@ export function LocalPage() {
         keyed
         fallback={
           <>
-            <h1>Open a recording</h1>
+            <PageHeader parents={parents} title="Open a recording" />
             <p>
               Run <code>microscope web --run DIR</code> or choose one or two .usprof files.
             </p>
@@ -169,21 +167,25 @@ export function LocalPage() {
       >
         {(bound) => (
           <>
-            <div class={styles.bar}>
-              <h1>{dashboard().title}</h1>
-              <span class={styles.space} />
-              <Show when={uploadable()}>
-                <Button onClick={showUpload}>Upload</Button>
-                <UploadDialog
-                  open={upload()}
-                  onClose={() => setUpload(false)}
-                  index={bound.inputs.length - 1}
-                  name={bound.inputs.at(-1)?.name ?? bound.name}
-                />
-              </Show>
-              <Editor dashboard={dashboard()} change={edit} source={bound} />
-              <Button onClick={() => download(dashboard())}>Export JSON</Button>
-            </div>
+            <PageHeader
+              parents={parents}
+              title={dashboard().title}
+              actions={
+                <>
+                  <Show when={uploadable()}>
+                    <Button onClick={showUpload}>Upload</Button>
+                    <UploadDialog
+                      open={upload()}
+                      onClose={() => setUpload(false)}
+                      index={bound.inputs.length - 1}
+                      name={bound.inputs.at(-1)?.name ?? bound.name}
+                    />
+                  </Show>
+                  <Editor dashboard={dashboard()} change={edit} source={bound} />
+                  <Button onClick={() => download(dashboard())}>Export JSON</Button>
+                </>
+              }
+            />
             <Board source={bound} dashboard={dashboard()} change={edit} />
           </>
         )}

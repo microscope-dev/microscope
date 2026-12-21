@@ -1,8 +1,8 @@
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
 import { expect, expectAccessible, signUp, skipServices, test, unique, VIEWPORTS } from "./support";
 
-const nav = (page: Page) => page.getByRole("navigation", { name: "Products" });
+const nav = (page: Page) => page.getByRole("navigation", { name: "Main" });
 
 test.describe("local mode", () => {
   test("home sends you to the debugger and cloud pages are hidden", async ({ page, local }) => {
@@ -13,7 +13,7 @@ test.describe("local mode", () => {
     await expect(nav(page).getByRole("link")).toHaveText(["Debugger", "Dashboards", "Visualizers"]);
     await expect(nav(page).getByRole("link", { name: "Debugger" })).toHaveAttribute(
       "aria-current",
-      "page",
+      "true",
     );
     await expect(page.getByRole("link", { name: "Sign in", exact: true })).toHaveCount(0);
 
@@ -23,10 +23,7 @@ test.describe("local mode", () => {
       await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
       await expect(page.locator("main")).not.toHaveClass(/workspace/u);
       await expect(page.getByRole("group", { name: "Workspace menus" })).toHaveCount(0);
-      await expect(page.getByRole("link", { name: "Dashboards" })).not.toHaveAttribute(
-        "aria-current",
-        "page",
-      );
+      await expect(nav(page).locator("[aria-current]")).toHaveCount(0);
       await expect(page.getByText(/cloud/iu)).toHaveCount(0);
     }
 
@@ -74,7 +71,7 @@ test.describe("local mode", () => {
     await expect(page.getByRole("heading", { name: "Start debugging" })).toBeVisible();
   });
 
-  test("workspaces own the menu slot only while they are open", async ({ page, local }) => {
+  test("a workspace shows its menus only while it is open", async ({ page, local }) => {
     await page.goto(`${local.origin}/app/debug/s/local`);
     const menus = page.getByRole("group", { name: "Workspace menus" });
     await expect(menus.getByRole("button")).toHaveText(["File", "View", "Debug"]);
@@ -113,45 +110,59 @@ test.describe("local mode", () => {
     await expect(page.getByRole("heading", { name: "Start debugging" })).toBeVisible();
   });
 
-  test("phones get a drawer, a page title, and 44px tap targets", async ({ page, local }) => {
+  test("phones get a sheet and 44px tap targets, and workspaces keep their menus", async ({
+    page,
+    local,
+  }) => {
     await page.setViewportSize(VIEWPORTS.phone);
     await page.goto(`${local.origin}/app/debug/s/local`);
-    await expect(nav(page)).toBeHidden();
+    await expect(nav(page)).toHaveCount(0);
+    const menus = page.getByRole("group", { name: "Workspace menus" });
+    await expect(menus.getByRole("button")).toHaveText(["File", "View", "Debug"]);
     const banner = page.getByRole("banner");
-    await expect(
-      banner.getByText("Debugger", { exact: true }).filter({ visible: true }),
-    ).toBeVisible();
+    await expect(banner).toBeVisible();
 
-    for (const control of await banner.locator("button, a").all()) {
-      if (await control.isVisible()) {
+    const atLeast44 = async (controls: Locator) => {
+      for (const control of await controls.all()) {
         const box = await control.boundingBox();
         expect(box?.height, await control.innerHTML()).toBeGreaterThanOrEqual(44);
         expect(box?.width, await control.innerHTML()).toBeGreaterThanOrEqual(44);
       }
-    }
+    };
+    await atLeast44(banner.locator("button, a"));
 
     await page.getByRole("button", { name: "Open navigation" }).click();
-    const drawer = page.getByRole("dialog", { name: "Navigation" });
-    await expect(drawer.getByRole("heading", { name: "Debug" })).toBeVisible();
-    await expect(drawer.getByRole("region", { name: "Settings" })).toBeVisible();
-    await expect(drawer.getByRole("link")).toHaveText(["Debugger", "Dashboards", "Visualizers"]);
-    await expect(
-      drawer.getByRole("button", { name: /^(Sign (in|up|out)|Account|Organizations)/u }),
-    ).toHaveCount(0);
+    const sheet = page.getByRole("dialog", { name: "Navigation" });
+    await expect(sheet.getByRole("link")).toHaveText(["Debugger", "Dashboards", "Visualizers"]);
+    await atLeast44(sheet.locator("nav a, [aria-haspopup]"));
     await expectAccessible(page);
+    await sheet.getByRole("button", { name: "Settings" }).click();
+    await expect(page.getByRole("menuitemradio", { name: "Density: Comfortable" })).toBeInViewport({
+      ratio: 1,
+    });
+    await page.keyboard.press("Escape");
+    await expect(sheet).toBeVisible();
 
-    // The drawer is taller than a phone, so its last item must be reachable by scrolling.
-    const last = drawer.getByRole("button", { name: "Density: Comfortable" });
-    await drawer.hover();
-    // Firefox caps how far one wheel event scrolls, so keep scrolling as a person would.
-    await expect(async () => {
-      await page.mouse.wheel(0, 600);
-      await expect(last).toBeInViewport({ ratio: 1, timeout: 200 });
-    }).toPass();
-
-    await drawer.getByRole("link", { name: "Dashboards" }).click();
+    await sheet.getByRole("link", { name: "Dashboards" }).click();
     await expect(page).toHaveURL(`${local.origin}/app/dashboards`);
-    await expect(drawer).toBeHidden();
+    await expect(sheet).toBeHidden();
+  });
+
+  test("the sidebar folds with its button or [ and stays folded across reloads", async ({
+    page,
+    local,
+  }) => {
+    await page.goto(`${local.origin}/app/debug/start`);
+    await page.getByRole("button", { name: "Collapse sidebar" }).click();
+    await page.reload();
+    const unfold = page.getByRole("button", { name: "Expand sidebar" });
+    await expect(unfold).toBeVisible();
+    await expectAccessible(page);
+    await nav(page).getByRole("link", { name: "Visualizers" }).click();
+    await expect(page).toHaveURL(`${local.origin}/app/visualizers`);
+    await expect(unfold).toBeVisible();
+    await page.keyboard.press("[");
+    await expect(page.getByRole("button", { name: "Collapse sidebar" })).toBeVisible();
   });
 
   test("appearance choices stick across reloads", async ({ page, local }) => {
@@ -174,7 +185,7 @@ test.describe("local mode", () => {
     await expect(root).toHaveAttribute("data-code-font", "fira");
     await expect(root).toHaveAttribute("data-mode", "dark");
     await expect(root).toHaveAttribute("data-density", "comfortable");
-    await expect(page.getByRole("banner")).toHaveCSS("height", "40px");
+    await expect(nav(page).getByRole("link").first()).toHaveCSS("height", "36px");
     await page.getByRole("button", { name: "Settings" }).click();
     await expect(page.getByRole("menuitemradio", { name: "Mode: Dark" })).toHaveAttribute(
       "aria-checked",
@@ -201,8 +212,7 @@ test.describe("cloud mode", () => {
 
     await page.goto(`${cloud.origin}/app/machines`);
     await expect(page.getByRole("heading", { name: "Machines" })).toBeVisible();
-    const trail = page.getByRole("navigation", { name: "Breadcrumb" });
-    await expect(trail).toHaveText("Machines");
+    await expect(nav(page).locator("[aria-current]")).toHaveText("Machines");
     await expect(page.getByRole("link", { name: "Projects", exact: true })).toHaveAttribute(
       "href",
       "/app/projects",
@@ -211,10 +221,10 @@ test.describe("cloud mode", () => {
     await page.goto(`${cloud.origin}/app/dashboards/live`);
     await expect(page.getByRole("button", { name: "More actions" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Save investigation" })).toBeVisible();
-    await expect(trail.locator('[aria-current="page"]')).toHaveText("Live fleet");
-    await trail.getByRole("link", { name: "Dashboards" }).click();
-    await expect(trail).toHaveText("Dashboards");
-    await expect(trail.getByRole("link")).toHaveCount(0);
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Live fleet");
+    await nav(page).getByRole("link", { name: "Dashboards" }).click();
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Dashboards");
+    await expect(page.getByRole("navigation", { name: "Breadcrumb" })).toHaveCount(0);
 
     await account.click();
     await page.getByRole("menuitem", { name: "Sign out" }).click();
@@ -238,7 +248,7 @@ test.describe("cloud mode", () => {
     const org = ((await made.json()) as { id: number }).id;
 
     await page.goto(`${cloud.origin}/app/dashboards`);
-    const live = page.getByRole("link", { name: "Explore the live fleet" });
+    const live = page.getByRole("link", { name: "Live fleet" });
     await expect(live).toHaveAttribute("href", "/app/dashboards/live");
     await page.getByLabel("Organization", { exact: true }).selectOption({ label: name });
     await expect(page).toHaveURL(`${cloud.origin}/app/dashboards?owner=${org}`);

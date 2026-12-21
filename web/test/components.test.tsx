@@ -205,10 +205,10 @@ describe("Dialog", () => {
   });
 });
 
-test("a tap inside a short drawer keeps it open; a tap on the backdrop closes it", async () => {
+test("a tap inside a short sheet keeps it open; a tap on the backdrop closes it", async () => {
   const [open, setOpen] = createSignal(true);
   render(() => (
-    <Dialog open={open()} onClose={() => setOpen(false)} title="Navigation" variant="drawer">
+    <Dialog open={open()} onClose={() => setOpen(false)} title="Navigation" variant="sheet">
       <p>Short</p>
     </Dialog>
   ));

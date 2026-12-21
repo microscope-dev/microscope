@@ -26,9 +26,8 @@ export async function makeOrg(page: Page, app: AuthApp, name: string): Promise<n
   return id;
 }
 
-/** An org's entry in the Organizations sidebar, which shows your role in it. */
-export const orgLink = (page: Page, name: string) =>
-  page.getByRole("navigation", { name: "Organizations" }).getByRole("link", { name });
+/** Your role in the open org, which its title carries. */
+export const roleBadge = (page: Page) => page.getByRole("main").getByTitle("Your role");
 
 export async function inviteByUi(page: Page, username: string, role: "Member" | "Owner") {
   const form = page.getByRole("region", { name: "Invitations" });

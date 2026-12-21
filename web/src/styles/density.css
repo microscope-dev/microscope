@@ -3,7 +3,6 @@
  * preference. Below 1024px everything switches to touch sizes so tap targets are at least 44px.
  */
 :root {
-  --topbar-h: 36px;
   --row-h: 24px;
   --control-h: 26px;
   --font-ui: calc(13px * var(--ui-scale, 1));
@@ -14,12 +13,11 @@
   --space-4: 16px;
   --space-6: 24px;
   --motion-fast: 120ms;
-  --page-max-w: 1120px;
-  --drawer-w: min(320px, 86vw);
+  --sidebar-w: 216px;
+  --form-max-w: 900px;
 }
 
 :root[data-density="comfortable"] {
-  --topbar-h: 40px;
   --row-h: 30px;
   --control-h: 32px;
   --font-ui: calc(14px * var(--ui-scale, 1));
@@ -29,7 +27,6 @@
 @media (width < 1024px) {
   :root,
   :root[data-density] {
-    --topbar-h: 44px;
     --row-h: 44px;
     --control-h: 44px;
     --font-ui: calc(15px * var(--ui-scale, 1));

@@ -1,9 +1,8 @@
 import { templates } from "../dashboards/templates";
-import { ownerFilter } from "../home/sections";
+import { ownerIn } from "../home/sections";
 import { dashboardAt, dashboardPage } from "../links";
 import { openCaptureCommand } from "../profiler/handoff";
 import type { Command } from "../ui/commands";
-import { decode, int } from "../url";
 
 const machine = (page: string) => (org: number) =>
   `/app/machines/${page}${org ? `?owner=${org}` : ""}`;
@@ -21,11 +20,7 @@ export function destinations(navigate: (href: string) => void, admin: boolean): 
     keywords,
     group,
     run: () => {
-      const { owner, org } = decode(
-        { ...ownerFilter, org: int(0) },
-        globalThis.location?.search ?? "",
-      );
-      navigate(href(Math.max(0, owner > 0 ? owner : org)));
+      navigate(href(Math.max(0, ownerIn(globalThis.location?.search ?? ""))));
     },
   });
   return [
@@ -73,7 +68,7 @@ export function destinations(navigate: (href: string) => void, admin: boolean): 
       "org.invitations",
       "Organization invitations",
       "join invites pending accept decline team",
-      () => "/app/orgs/invitations",
+      () => "/app/orgs",
     ),
     ...templates.map(([id, name, description]) =>
       link(

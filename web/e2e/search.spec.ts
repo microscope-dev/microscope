@@ -137,11 +137,11 @@ test("changing a search cancels the old lookup and a personal trace opens in Ser
   await expect(page.getByRole("option").filter({ hasText: trace })).toBeVisible();
   await box.press("Enter");
   await expect(page).toHaveURL(`${auth.origin}/app/dashboards/service-health?trace=${trace}`);
-  const breadcrumb = page.getByRole("navigation", { name: "Breadcrumb" });
-  await expect(breadcrumb).toContainText(`Trace ${trace.slice(0, 8)}`);
+  const title = page.getByRole("heading", { level: 1 });
+  await expect(title).toHaveText(`Trace ${trace.slice(0, 8)}`);
   await page.getByRole("button", { name: /Back to requests/u }).click();
   await expect(page).toHaveURL(`${auth.origin}/app/dashboards/service-health`);
-  await expect(breadcrumb).not.toContainText(`Trace ${trace.slice(0, 8)}`);
+  await expect(title).not.toHaveText(`Trace ${trace.slice(0, 8)}`);
 });
 
 test("search opens a machine across organizations, then runs a machine action", async ({

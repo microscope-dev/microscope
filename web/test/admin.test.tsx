@@ -1,11 +1,13 @@
 import { memoryHistory } from "@solidjs/router";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 
 import { App } from "../src/App";
 import { render } from "./render";
 
 const LOADS = { timeout: 5_000 };
+
+beforeEach(() => page.viewport(1440, 900));
 
 afterEach(() => {
   vi.restoreAllMocks();

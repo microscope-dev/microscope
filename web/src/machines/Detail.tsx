@@ -5,15 +5,17 @@ import { createSignal, For, onSettled, Show } from "solid-js";
 import { day } from "../account/api";
 import { isStatus } from "../auth/errors";
 import { FormError, useAction } from "../auth/forms";
-import { ALL, resourceOwner } from "../home/sections";
+import { SignedIn } from "../auth/SignedIn";
+import { ALL, resourceOwner, sections } from "../home/sections";
 import { dashboardAt } from "../links";
 import { fetchOrgs } from "../orgs/api";
 import { createLoad, type Loaded, shown } from "../profiler/async";
-import { usePageCommands } from "../shell/chrome";
+import { usePageCommands } from "../shell/pageCommands";
 import { Button } from "../ui/Button";
 import type { Command } from "../ui/commands";
 import { Dialog } from "../ui/Dialog";
 import { aria } from "../ui/focus";
+import { Page } from "../ui/PageFrame";
 import { EmptyState, ErrorState, LoadingState } from "../ui/States";
 import { copy } from "../ui/Toast";
 import {
@@ -26,7 +28,7 @@ import {
   type MachineEvent,
   revokeMachine,
 } from "./api";
-import { CapabilityBadges, Fact, MachinesFrame, StateBadge } from "./parts";
+import { CapabilityBadges, Fact, StateBadge } from "./parts";
 
 import styles from "./machines.module.css";
 
@@ -60,60 +62,93 @@ export function MachinePage(props: { id: number }) {
     const timer = setInterval(() => setTick((count) => count + 1), REFRESH_MS);
     return () => clearInterval(timer);
   });
+  const refresh = () => {
+    setTick((count) => count + 1);
+  };
   const load = createLoad(
     () => ({ id: props.id, tick: tick() }),
     (key) => fetchMachine(key.id),
   );
+  // A 404 means the machine is gone, whatever an earlier answer said.
+  const machine = () => (isStatus(failure(load())?.error, 404) ? null : shown(load()));
   const title = () => shown(load())?.hostname ?? "Machine";
   const teams = createLoad(() => props.id, fetchOrgs);
   const listOwner = () => {
-    const machine = shown(load());
+    const found = shown(load());
     const orgs = shown(teams());
-    return machine && orgs ? resourceOwner(machine.org_id, orgs) : ALL;
+    return found && orgs ? resourceOwner(found.org_id, orgs) : ALL;
   };
   return (
-    <MachinesFrame title={title()} listOwner={listOwner()}>
-      <Show
-        when={!isStatus(failure(load())?.error, 404) && shown(load())}
-        fallback={
-          <Show when={failure(load())} fallback={<LoadingState label="Loading the machine…" />}>
-            {(failed) => (
-              <Show
-                when={!isStatus(failed().error, 404)}
-                fallback={
-                  <EmptyState title="No such machine">
-                    It may belong to an organization you are not in.{" "}
-                    <a href="/app/machines">See your machines</a>.
-                  </EmptyState>
-                }
-              >
-                <ErrorState
-                  title="Could not load the machine"
-                  error={failed().error}
-                  onRetry={() => setTick((count) => count + 1)}
-                />
-              </Show>
-            )}
-          </Show>
-        }
-      >
-        {(detail) => (
-          <Machine
-            detail={detail()}
-            listOwner={listOwner()}
-            onChanged={() => setTick((count) => count + 1)}
-          />
-        )}
-      </Show>
-    </MachinesFrame>
+    <Page
+      parents={[{ label: "Machines", href: sections.Machines }]}
+      title={title()}
+      actions={
+        <Show when={machine()}>
+          {(detail) => <Actions detail={detail()} listOwner={listOwner()} onChanged={refresh} />}
+        </Show>
+      }
+    >
+      <SignedIn>
+        <Show
+          when={machine()}
+          fallback={
+            <Show when={failure(load())} fallback={<LoadingState label="Loading the machine…" />}>
+              {(failed) => (
+                <Show
+                  when={!isStatus(failed().error, 404)}
+                  fallback={
+                    <EmptyState title="No such machine">
+                      It may belong to an organization you are not in.{" "}
+                      <a href="/app/machines">See your machines</a>.
+                    </EmptyState>
+                  }
+                >
+                  <ErrorState
+                    title="Could not load the machine"
+                    error={failed().error}
+                    onRetry={refresh}
+                  />
+                </Show>
+              )}
+            </Show>
+          }
+        >
+          {(detail) => <Machine detail={detail()} listOwner={listOwner()} />}
+        </Show>
+      </SignedIn>
+    </Page>
   );
 }
 
-function Machine(props: { detail: Detail; listOwner: number; onChanged: () => void }) {
+const exploreHref = (detail: Detail, org: number) => dashboardAt({ org, machine: detail.id });
+
+/** How the machine is doing and what you can do about it, on the title's line. */
+function Actions(props: { detail: Detail; listOwner: number; onChanged: () => void }) {
   const owner = createLoad(
     () => props.detail.org_id,
     (org) => fetchOverview(org).then((overview) => overview.role === "owner"),
   );
+  return (
+    <>
+      <StateBadge state={props.detail.state} />
+      <span class={styles.muted}>
+        {props.detail.state === "revoked" && props.detail.revoked_at !== null
+          ? `Revoked ${ago(props.detail.revoked_at, Date.now())}`
+          : `Last seen ${ago(props.detail.last_seen_at, Date.now())}`}
+      </span>
+      <Show when={props.listOwner !== ALL}>
+        <a class={styles.actionLink} href={exploreHref(props.detail, props.listOwner)}>
+          Explore live data
+        </a>
+      </Show>
+      <Show when={props.detail.state !== "revoked" && shown(owner()) === true}>
+        <Revoke detail={props.detail} onRevoked={props.onChanged} />
+      </Show>
+    </>
+  );
+}
+
+function Machine(props: { detail: Detail; listOwner: number }) {
   const keysHref = (key: number) => {
     const query = props.listOwner > 0 ? `?owner=${props.listOwner}` : "";
     return `/app/machines/keys${query}#key-${key}`;
@@ -122,7 +157,6 @@ function Machine(props: { detail: Detail; listOwner: number; onChanged: () => vo
   const system = () => inventory().system;
   const otherTags = () => Object.entries(props.detail.tags).filter(([key]) => key !== ENVIRONMENT);
   const navigate = useNavigate();
-  const explore = () => dashboardAt({ org: props.listOwner, machine: props.detail.id });
   usePageCommands(() => {
     const { hostname, key } = props.detail;
     const commands: Command[] = [];
@@ -132,7 +166,7 @@ function Machine(props: { detail: Detail; listOwner: number; onChanged: () => vo
         title: "Explore live data",
         group: "Machine",
         keywords: `open dashboards live fleet this machine ${hostname}`,
-        run: () => navigate(explore()),
+        run: () => navigate(exploreHref(props.detail, props.listOwner)),
       });
       if (key)
         commands.push({
@@ -163,22 +197,6 @@ function Machine(props: { detail: Detail; listOwner: number; onChanged: () => vo
   });
   return (
     <>
-      <div class={styles.actions}>
-        <StateBadge state={props.detail.state} />
-        <span class={styles.muted}>
-          {props.detail.state === "revoked" && props.detail.revoked_at !== null
-            ? `Revoked ${ago(props.detail.revoked_at, Date.now())}`
-            : `Last seen ${ago(props.detail.last_seen_at, Date.now())}`}
-        </span>
-        <Show when={props.listOwner !== ALL}>
-          <a class={styles.actionLink} href={explore()}>
-            Explore live data
-          </a>
-        </Show>
-        <Show when={props.detail.state !== "revoked" && shown(owner()) === true}>
-          <Revoke detail={props.detail} onRevoked={props.onChanged} />
-        </Show>
-      </div>
       <Show when={props.detail.warnings.length > 0}>
         <ul class={styles.list} aria-label="Warnings">
           <For each={props.detail.warnings}>
@@ -190,7 +208,7 @@ function Machine(props: { detail: Detail; listOwner: number; onChanged: () => vo
           </For>
         </ul>
       </Show>
-      <div class={styles.grid}>
+      <div class={styles.cards}>
         <Section title="Host">
           <dl class={styles.facts}>
             <Fact label="Hostname" value={props.detail.hostname} />
@@ -265,41 +283,41 @@ function Machine(props: { detail: Detail; listOwner: number; onChanged: () => vo
             <Fact label="Agent ID" value={props.detail.id} />
           </dl>
         </Section>
-      </div>
-      <Section title="Network">
-        <dl class={styles.facts}>
-          <Fact label="Primary IP" value={props.detail.primary_ip} />
-          <Fact label="Egress IP" value={props.detail.egress_ip} />
-        </dl>
-        <Show
-          when={(inventory().network?.interfaces.length ?? 0) > 0}
-          fallback={<p class={styles.muted}>The agent reported no network interfaces.</p>}
-        >
-          <ul class={styles.list} aria-label="Network interfaces">
-            <For each={inventory().network?.interfaces ?? []}>
-              {(each) => (
-                <li class={styles.row}>
-                  <span class={styles.grow}>
-                    <span>
-                      <code>{each.name}</code>
+        <Section title="Network">
+          <dl class={styles.facts}>
+            <Fact label="Primary IP" value={props.detail.primary_ip} />
+            <Fact label="Egress IP" value={props.detail.egress_ip} />
+          </dl>
+          <Show
+            when={(inventory().network?.interfaces.length ?? 0) > 0}
+            fallback={<p class={styles.muted}>The agent reported no network interfaces.</p>}
+          >
+            <ul class={styles.list} aria-label="Network interfaces">
+              <For each={inventory().network?.interfaces ?? []}>
+                {(each) => (
+                  <li class={styles.row}>
+                    <span class={styles.grow}>
+                      <span>
+                        <code>{each.name}</code>
+                        <span class={styles.muted}>
+                          {" "}
+                          {[each.kind, each.state, each.mac].filter(Boolean).join(" · ")}
+                        </span>
+                      </span>
                       <span class={styles.muted}>
-                        {" "}
-                        {[each.kind, each.state, each.mac].filter(Boolean).join(" · ")}
+                        {(each.addresses ?? []).join(", ") || "No addresses"}
                       </span>
                     </span>
-                    <span class={styles.muted}>
-                      {(each.addresses ?? []).join(", ") || "No addresses"}
-                    </span>
-                  </span>
-                </li>
-              )}
-            </For>
-          </ul>
-        </Show>
-      </Section>
-      <Section title="Recent events">
-        <Events events={props.detail.events} />
-      </Section>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </Show>
+        </Section>
+        <Section title="Recent events">
+          <Events events={props.detail.events} />
+        </Section>
+      </div>
     </>
   );
 }

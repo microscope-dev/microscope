@@ -140,7 +140,7 @@ test("investigation breadcrumbs clear filters while Back restores them", async (
 
   const team = await orgByApi(page, auth, unique("Team "));
   await page.goto(detail);
-  await expect(trail.locator('[aria-current="page"]')).toHaveText(title);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(title);
   await parent.click();
   await expect(page).toHaveURL(list);
   const owner = page.getByRole("combobox", { name: "Organization" });
@@ -239,13 +239,13 @@ test("a dashboard saves, reopens from Home, edits, and deletes", async ({ page, 
   // A link from Recent has no org hint.
   await page.goto(`${auth.origin}/app/dashboards/${id}`);
   const trail = page.getByRole("navigation", { name: "Breadcrumb" });
-  await expect(trail.locator('[aria-current="page"]')).toHaveText(name);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(name);
   await trail.getByRole("link", { name: "Dashboards", exact: true }).click();
   await expect(page).toHaveURL(`${auth.origin}/app/dashboards`);
   await page.getByRole("list", { name: "Dashboards" }).getByRole("link", { name }).click();
   await expect(page).toHaveURL(`${auth.origin}/app/dashboards/${id}?org=${org}`);
   await page.reload();
-  await expect(trail.locator('[aria-current="page"]')).toHaveText(name);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(name);
   await changePanelTitle(page, "Cost by stack");
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect(page.getByText(`Saved ${name}`)).toBeVisible();
@@ -292,7 +292,7 @@ test("pinning an investigation shows its size and it can be reopened and unpinne
     await expect(badge).toHaveText(/^Pinned · [\d.]+ [KMG]?B$/u);
 
     const trail = page.getByRole("navigation", { name: "Breadcrumb" });
-    await expect(trail.locator('[aria-current="page"]')).toHaveText(name);
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(name);
     await trail.getByRole("link", { name: "Investigations", exact: true }).click();
     await expect(page).toHaveURL(`${auth.origin}/app/dashboards/sessions`);
     await page.getByRole("main").getByRole("link", { name }).click();

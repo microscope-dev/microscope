@@ -96,7 +96,6 @@ export const AUDIT_PAGES: readonly AuditPage[] = [
   { route: "/app/machines/keys", mode: "cloud", path: "/app/machines/keys?owner={org}" },
   { route: "/app/machines/:id", mode: "cloud", path: "/app/machines/{machine}", agent: true },
   { route: "/app/orgs", mode: "cloud", path: "/app/orgs" },
-  { route: "/app/orgs/invitations", mode: "cloud", path: "/app/orgs/invitations" },
   { route: "/app/orgs/:id", mode: "cloud", path: "/app/orgs/{org}" },
   ...ORG_SECTIONS.map((section) => ({
     route: `/app/orgs/:id/${section}`,

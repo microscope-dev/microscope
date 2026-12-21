@@ -12,7 +12,7 @@ products.
      id: "mock",
      label: "Mock",
      base: "/app/mock",
-     nav: "cloud", // or "everywhere" to show it under `microscope web` too
+     nav: { in: "cloud", icon: "Live" }, // or "everywhere" to show it under `microscope web` too
      cloudOnly: true, // or a pattern for just the pages that need services
      workspaces: [/^\/app\/mock\/explore$/u],
      routes: () => import("./routes"),
@@ -32,19 +32,20 @@ products.
    it at desktop, tablet, and phone in light and dark. `test/audit-pages.test.ts` fails until
    every route has an entry.
 
-The top bar, phone drawer, and Ctrl+K "Go to" come from `label` and `nav`.
+The sidebar and Ctrl+K "Go to" come from `label` and `nav`. Icons live in `home/SymbolIcon.tsx`.
 
 ## Workspaces
 
 Declare panes once with `definePanes({ product: mockProduct }, [...])` from `dock/Dock.tsx`,
 and pass that registry to `createDock` with a `context` the panes render with. A dock can only
 show panes from its registry, its presets may only use them, and its layout is stored under the
-product's id. Give the workspace its menus with `useWorkspaceChrome` from `shell/chrome.ts`;
-they show in the top bar, the drawer, and Ctrl+K.
+product's id. Put its menus in its toolbar with `WorkspaceMenus` from `shell/WorkspaceMenus.tsx`;
+Ctrl+K lists what is in them.
 
 ## Shared parts
 
-Use the charts in `charts/` and the page frame `AppPage`. Dashboards are ordinary pages, not dock
+Use the charts in `charts/` and the page frame `Page` from `ui/PageFrame.tsx`. It draws the title,
+the way back up, and tabs, and starts every page at the same edge. Pass `width="form"` for settings. Dashboards are ordinary pages, not dock
 workspaces. Use `links.ts` to open a live dashboard with `dashboardAt({ org, project, service,
 machine, environment })`. The org, project and machine are numeric IDs; service and environment
 are names. Omit the org for a personal fleet. Use `dashboardPage(id, org)` for a starter or saved
