@@ -1,0 +1,237 @@
+.requests {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.row,
+.controls,
+.metric {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.controls label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.controls input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.requests select {
+  padding: 4px 7px;
+  min-height: 29px;
+  font: inherit;
+  font-size: 12px;
+  color: inherit;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  max-width: 100%;
+}
+.controls select {
+  max-width: min(100%, 360px);
+  min-width: min(168px, 100%);
+}
+.push {
+  margin-left: auto;
+}
+.card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 12px;
+  font-size: 12px;
+}
+.row,
+.card small,
+.entry time {
+  color: var(--ink-muted);
+}
+.card small {
+  font-size: 11px;
+}
+.card h2 {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+.row button,
+.list > button {
+  color: var(--accent);
+  background: none;
+  border: none;
+  cursor: pointer;
+  font: inherit;
+  padding: 4px;
+}
+.row button:hover,
+.list > button:hover {
+  text-decoration: underline;
+}
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.metric {
+  align-items: flex-end;
+  justify-content: space-between;
+  padding: 9px 12px;
+  flex-wrap: nowrap;
+}
+.metric small {
+  font-size: 12px;
+}
+.metric b {
+  display: block;
+  font-weight: 500;
+  font-size: 19px;
+  white-space: nowrap;
+}
+.metric svg {
+  width: 48%;
+  height: 30px;
+  min-width: 0;
+}
+.blue,
+.entry i {
+  color: var(--accent);
+}
+.red {
+  color: var(--status-err);
+}
+.ok {
+  color: var(--status-ok);
+}
+.plot {
+  position: relative;
+  margin: 14px 5px 24px 55px;
+  touch-action: none;
+  user-select: none;
+}
+.plot > * {
+  position: absolute;
+  pointer-events: none;
+}
+.tick,
+.times {
+  width: 100%;
+  font: 10px var(--font-mono);
+  color: var(--chart-axis);
+}
+.tick {
+  border-top: 1px solid var(--chart-grid);
+}
+.tick span {
+  position: absolute;
+  right: calc(100% + 6px);
+  transform: translateY(-55%);
+  white-space: nowrap;
+}
+.times {
+  top: calc(100% + 5px);
+  display: flex;
+  justify-content: space-between;
+}
+.tip {
+  width: max-content;
+  max-width: min(100%, 255px);
+  padding: 7px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-elevated);
+}
+.tip div,
+.tip small,
+.entry span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.brush {
+  border: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+.list {
+  margin-top: 5px;
+  max-height: 170px;
+  overflow: auto;
+  overflow-anchor: none;
+}
+.entry {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 80px minmax(0, 1fr) 52px 74px 12px;
+  gap: 8px;
+  align-items: center;
+  text-align: left;
+  cursor: pointer;
+  background: none;
+  font: inherit;
+  color: inherit;
+  border: none;
+  border-bottom: 1px solid var(--border-subtle);
+  outline-offset: -2px;
+}
+.entry time {
+  font: 11px var(--font-mono);
+}
+.entry i,
+.entry strong {
+  text-align: right;
+  white-space: nowrap;
+}
+.entry[aria-current="true"],
+.entry:hover {
+  background: var(--bg-selected);
+}
+@container (max-width:520px) {
+  .controls select {
+    max-width: min(100%, 168px);
+  }
+  .card {
+    padding: 9px;
+  }
+  .metrics {
+    gap: 6px;
+  }
+  .metric {
+    padding: 7px;
+  }
+  .metric b {
+    font-size: clamp(14px, 5cqw, 17px);
+  }
+  .metric small {
+    font-size: 11px;
+  }
+  .metric svg {
+    display: none;
+  }
+  .entry {
+    grid-template-columns: 56px minmax(0, 1fr) 34px 62px 6px;
+    gap: 4px;
+    padding: 0;
+    font-size: 11px;
+  }
+  .entry time {
+    font-size: 10px;
+  }
+  .plot {
+    margin-left: 47px;
+  }
+  .tick,
+  .times {
+    font-size: 9px;
+  }
+  .row {
+    gap: 6px;
+  }
+}

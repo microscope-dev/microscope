@@ -9,17 +9,37 @@ export interface Focus {
   span?: { fromNs: string; toNs: string; service: string };
 }
 
-const selection = { fn: text(), trace: text() };
+const selection = { fn: text(), trace: text(), span: text() };
 const validTrace = (value: string) => /^[a-f\d]{32}$/iu.test(value) && !/^0+$/u.test(value);
 
+export function linkedTrace(search: string) {
+  const { trace } = decode(selection, search);
+  return validTrace(trace) ? trace.toLowerCase() : undefined;
+}
+
 export function linkedFocus(id: string, search: string): Focus {
-  const { fn, trace } = decode(selection, search);
+  const { fn } = decode(selection, search);
   if (id === "live" && fn.trim()) return { fn };
-  if (id === "service-health" && validTrace(trace)) return { trace: trace.toLowerCase() };
   return {};
 }
 
-export const withoutFocus = (search: string) => encode(selection, { fn: "", trace: "" }, search);
+export const withoutFocus = (search: string) =>
+  encode(selection, { fn: "", trace: "", span: "" }, search);
+
+export function waterfallTraces(data: Rows, fields: Record<string, string> = {}) {
+  const column = data.columns.findIndex(({ name }) =>
+    fields.trace ? name === fields.trace : name === "trace_id" || name === "trace",
+  );
+  if (column < 0) return;
+  const groups = new Map<string, Rows["rows"]>();
+  for (const row of data.rows) {
+    const key = String(row[column] ?? "");
+    const group = groups.get(key);
+    if (group) group.push(row);
+    else groups.set(key, [row]);
+  }
+  return groups.size > 1 ? groups : undefined;
+}
 
 function intersect(scope: Scope, fromNs: string, toNs: string) {
   return {

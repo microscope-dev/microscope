@@ -3,10 +3,12 @@ import { expect, test } from "vitest";
 import { ApiError } from "../src/api";
 import {
   linkedFocus,
+  linkedTrace,
   narrow,
   pick,
   profileScope,
   sqlFocus,
+  waterfallTraces,
   withoutFocus,
 } from "../src/dashboards/focus";
 import type { Panel, Rows } from "../src/dashboards/model";
@@ -31,16 +33,38 @@ test("live function links preserve the symbol and fleet filters when selecting a
   expect(linkedFocus("service-health", search)).toEqual({});
 });
 
-test("service health links narrow trace reads only for valid nonzero trace IDs", () => {
+test("trace links select detail without narrowing overview reads", () => {
   const trace = "0123456789abcdef0123456789abcdef";
   const search = `?service=store&trace=${trace.toUpperCase()}`;
-  const focus = linkedFocus("service-health", search);
-  expect(sqlFocus("SELECT * FROM spans", focus, { org: 0 })).toEqual({ trace });
-  expect(withoutFocus(search)).toBe("?service=store");
+  expect(linkedTrace(search)).toBe(trace);
+  expect(linkedFocus("service-health", search)).toEqual({});
+  expect(withoutFocus(`${search}&span=0123456789abcdef`)).toBe("?service=store");
   expect(linkedFocus("live", search)).toEqual({});
   for (const bad of [trace.slice(1), "0".repeat(32), "z".repeat(32)]) {
-    expect(linkedFocus("service-health", `?trace=${bad}`)).toEqual({});
+    expect(linkedTrace(`?trace=${bad}`)).toBeUndefined();
   }
+});
+
+test("mixed waterfalls group interleaved spans by the mapped trace column without reordering", () => {
+  const data: Rows = {
+    ...result,
+    columns: [
+      { name: "id", type: "string" },
+      { name: "trace_id", type: "string" },
+    ],
+    rows: [
+      ["a", "1"],
+      ["b", "1"],
+      ["a", "2"],
+    ],
+  };
+  const groups = waterfallTraces(data, { trace: "id" });
+  expect(groups?.get("a")).toEqual([
+    ["a", "1"],
+    ["a", "2"],
+  ]);
+  expect(waterfallTraces(data)?.get("1")).toEqual(data.rows.slice(0, 2));
+  expect(waterfallTraces({ ...data, rows: data.rows.slice(0, 2) })).toBeUndefined();
 });
 
 test("CPU overlap stays inside the board, bucket and service even for partial spans", () => {

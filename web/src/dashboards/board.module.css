@@ -90,6 +90,16 @@
   overflow: auto;
   padding: 10px 14px;
 }
+.card[data-explorer] {
+  border: 0;
+  background: transparent;
+}
+.card[data-explorer] > .content {
+  padding: 0;
+}
+.content select {
+  max-width: 100%;
+}
 .card [data-handle] {
   border: none;
   padding: 0;
@@ -187,6 +197,10 @@
 }
 .viewport {
   overflow: auto;
+}
+.content,
+.viewport,
+.page [data-chart-scroll] {
   scrollbar-width: thin;
   scrollbar-color: var(--ink-subtle) transparent;
 }

@@ -5,11 +5,21 @@ import { usePageCommands } from "../shell/chrome";
 import { Button } from "../ui/Button";
 import { Sandbox } from "../visualize/sandbox";
 import { Session } from "./editor";
-import { type Focus, narrow, pick, profileScope, sqlFocus } from "./focus";
-import { createLayout, rows, type Size } from "./layout";
-import { type Dashboard, type Frame, markOf, type Panel, panelHeight, type Result } from "./model";
+import { type Focus, narrow, pick, profileScope, sqlFocus, waterfallTraces } from "./focus";
+import { createLayout, rows as gridRows, type Size } from "./layout";
+import {
+  type Dashboard,
+  type Frame,
+  markOf,
+  type Panel,
+  panelHeight,
+  type Result,
+  type Rows,
+} from "./model";
 import { createProfiles, ProfileDetails } from "./profiles";
 import { type Answer, queryOf, refreshes } from "./refresh";
+import { requestSnapshot } from "./requests/overview";
+import { Requests } from "./requests/Requests";
 import { type Scope, sqlReader } from "./sql";
 import { createTimeCursor, Visualization } from "./Visualization";
 
@@ -35,7 +45,10 @@ export interface Source {
   captureId?: number;
 }
 
+type OpenTrace = (trace: string, span: string, data: Rows) => void;
+
 function Card(props: {
+  openTrace: OpenTrace | undefined;
   panel: Panel;
   layout: ReturnType<typeof createLayout>;
   edit: (() => void) | undefined;
@@ -48,9 +61,37 @@ function Card(props: {
   const [raw, toggle] = createSignal(false);
   const [preview, setPreview] = createSignal<Size>();
   const height = () => preview()?.height ?? panelHeight(props.panel.view);
-  const data = createMemo(() => {
+  const snapshot = createMemo(() => {
     const result = props.answer?.data;
     return result?.kind === "rows" ? narrow(result, props.focus) : result;
+  });
+  const [selectedTrace, selectTrace] = createSignal("");
+  const groups = createMemo(() => {
+    const result = snapshot();
+    const view = props.panel.view;
+    if (raw() || markOf(view) !== "waterfall" || result?.kind !== "rows") return;
+    return waterfallTraces(result, typeof view === "string" ? {} : view.fields);
+  });
+  const trace = () =>
+    groups()?.has(selectedTrace()) ? selectedTrace() : groups()?.keys().next().value;
+  const data = createMemo(() => {
+    const result = snapshot();
+    const rows = groups()?.get(trace() ?? "");
+    return rows && result?.kind === "rows" ? { ...result, rows } : result;
+  });
+  const isExplorer = () => {
+    const view = props.panel.view;
+    return (
+      props.openTrace &&
+      typeof view !== "string" &&
+      view.mark === "traces" &&
+      view.explorer === true
+    );
+  };
+  const explorer = createMemo(() => {
+    const result = data();
+    if (!isExplorer() || raw() || result?.kind !== "rows") return;
+    return requestSnapshot(result);
   });
   const count = () => {
     const result = data();
@@ -59,52 +100,75 @@ function Card(props: {
   return (
     <section
       class={styles.card}
+      data-explorer={explorer() && !props.edit ? "" : undefined}
       data-panel={props.panel.id}
       style={{
         "grid-column": `span ${preview()?.width ?? props.panel.width}`,
-        "--panel-rows": rows(height()),
+        "--panel-rows": gridRows(height()),
       }}
       aria-label={props.panel.title}
       aria-busy={props.answer?.loading ? "true" : "false"}
     >
       <div class={styles.content}>
-        <header>
-          <h2>
-            <Show when={props.edit} fallback={props.panel.title}>
-              <button
-                type="button"
-                data-handle="move"
-                aria-label={`Move panel: ${props.panel.title}`}
-                title="Drag or use arrow keys to move"
-                onPointerDown={(e) => props.layout.start(e, props.panel, "move", setPreview)}
-                onKeyDown={(e) => props.layout.key(e, props.panel, "move")}
-              >
-                {props.panel.title}
-              </button>
-            </Show>
-          </h2>
-          <Show when={data()}>
-            <small>
-              {count()} {props.panel.profile ? "frames" : "rows"}
-              {data()?.truncated ? " · truncated" : ""}
-            </small>
-            <Button variant="ghost" onClick={() => toggle((v) => !v)}>
-              {raw() ? "Chart" : "Data"}
-            </Button>
-          </Show>
-          <Show when={props.edit} keyed>
-            {(edit) => (
-              <Button
-                variant="ghost"
-                aria-label={`Edit panel: ${props.panel.title}`}
-                title="Edit panel"
-                onClick={edit}
-              >
-                •••
+        <Show when={!explorer() || props.edit || !count()}>
+          <header>
+            <h2>
+              <Show when={props.edit} fallback={props.panel.title}>
+                <button
+                  type="button"
+                  data-handle="move"
+                  aria-label={`Move panel: ${props.panel.title}`}
+                  title="Drag or use arrow keys to move"
+                  onPointerDown={(e) => props.layout.start(e, props.panel, "move", setPreview)}
+                  onKeyDown={(e) => props.layout.key(e, props.panel, "move")}
+                >
+                  {props.panel.title}
+                </button>
+              </Show>
+            </h2>
+            <Show when={data()}>
+              <small>
+                {count()} {props.panel.profile ? "frames" : "rows"}
+                {data()?.truncated ? " · truncated" : ""}
+              </small>
+              <Button variant="ghost" onClick={() => toggle((v) => !v)}>
+                {raw() ? "Chart" : "Data"}
               </Button>
-            )}
-          </Show>
-        </header>
+            </Show>
+            <Show when={props.edit} keyed>
+              {(edit) => (
+                <Button
+                  variant="ghost"
+                  aria-label={`Edit panel: ${props.panel.title}`}
+                  title="Edit panel"
+                  onClick={edit}
+                >
+                  •••
+                </Button>
+              )}
+            </Show>
+          </header>
+        </Show>
+        <Show when={groups()}>
+          {(options) => (
+            <label>
+              Trace{" "}
+              <select
+                aria-label="Waterfall trace"
+                value={trace()}
+                onChange={(e) => selectTrace(e.currentTarget.value)}
+              >
+                <For each={Array.from(options().keys())}>
+                  {(id) => (
+                    <option value={id}>
+                      {id || "Missing ID"} · {options().get(id)?.length} spans
+                    </option>
+                  )}
+                </For>
+              </select>
+            </label>
+          )}
+        </Show>
         <Show when={props.answer?.loading && !data()}>
           <small role="status">Reading…</small>
         </Show>
@@ -117,23 +181,37 @@ function Card(props: {
         <Show when={data()}>
           {(result) => (
             <Show when={count()} fallback={<p>No data in this selection.</p>}>
-              <Visualization
-                viewportHeight={height()}
-                sandbox={props.sandbox}
-                cursor={props.cursor}
-                data={result()}
-                view={raw() ? (props.panel.profile ? "tree" : "table") : props.panel.view}
-                select={(i, description) => props.choose(result(), i, description)}
-              />
+              <Show
+                when={explorer()}
+                fallback={
+                  <Visualization
+                    viewportHeight={height()}
+                    sandbox={props.sandbox}
+                    cursor={props.cursor}
+                    data={result()}
+                    view={raw() ? (props.panel.profile ? "tree" : "table") : props.panel.view}
+                    select={(i, description) => props.choose(result(), i, description)}
+                  />
+                }
+              >
+                {(rows) => (
+                  <Requests
+                    data={rows()}
+                    open={(id, span) => props.openTrace?.(id, span, rows())}
+                  />
+                )}
+              </Show>
             </Show>
           )}
         </Show>
-        <details>
-          <summary>
-            {markOf(props.panel.view)} · {props.panel.profile ? "CPU by time overlap" : "SQL"}
-          </summary>
-          <code>{props.panel.sql ?? "Sampled CPU, not attributed to a request"}</code>
-        </details>
+        <Show when={!isExplorer() || props.edit}>
+          <details>
+            <summary>
+              {markOf(props.panel.view)} · {props.panel.profile ? "CPU by time overlap" : "SQL"}
+            </summary>
+            <code>{props.panel.sql ?? "Sampled CPU, not attributed to a request"}</code>
+          </details>
+        </Show>
       </div>
       <Show when={props.edit}>
         <button
@@ -150,6 +228,7 @@ function Card(props: {
 }
 
 export function Board(props: {
+  openTrace?: OpenTrace;
   source: Source;
   dashboard: Dashboard;
   change: (board: Dashboard) => void;
@@ -251,6 +330,8 @@ export function Board(props: {
     if (!document.hidden && live()) refresh();
   };
   onSettled(() => {
+    if (props.openTrace && typeof history.state?.dashboardScroll === "number")
+      document.querySelector("main")?.scrollTo(0, history.state.dashboardScroll);
     window.addEventListener("popstate", back);
     document.addEventListener("visibilitychange", resume);
     const interval = setInterval(() => {
@@ -271,6 +352,17 @@ export function Board(props: {
   function choose(panel: Panel, data: Result, index: number, description: string) {
     const current = focus();
     const next = data.kind === "rows" ? pick(current, data, index, panel.sql ?? "") : current;
+    if (
+      props.openTrace &&
+      !props.editing &&
+      data.kind === "rows" &&
+      next.trace &&
+      next !== current &&
+      !next.span
+    ) {
+      props.openTrace(next.trace, "", data);
+      return;
+    }
     if (next !== current) {
       history.pushState({ ...history.state, binding, dashboardFocus: next }, "");
       reset(next);
@@ -339,6 +431,7 @@ export function Board(props: {
         <For each={props.dashboard.panels}>
           {(panel) => (
             <Card
+              openTrace={props.openTrace}
               layout={layout}
               panel={panel}
               edit={props.editing === false ? undefined : () => edit(panel)}

@@ -147,6 +147,7 @@ export function prepare(view: View, result: Result, width: number, offset: numbe
   let focus: string | undefined;
   for (const [key, value] of Object.entries(settings)) {
     if (["fields", "mark", "digest", "panelHeight"].includes(key)) continue;
+    if (id === "traces" && key === "explorer") continue;
     if (key === "focus" && isFlame(pkg.projection) && typeof value === "string") {
       focus = value;
       continue;

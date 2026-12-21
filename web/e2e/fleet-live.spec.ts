@@ -133,7 +133,7 @@ test("the service health starter applies the selected project to its SQL panels"
     environment: "prod",
   });
   expect(result.ok(), await result.text()).toBe(true);
-  await expect(page.getByRole("region", { name: "Requests per minute" })).toContainText(
+  await expect(page.getByRole("region", { name: "Request explorer" })).toContainText(
     "No data in this selection",
   );
   await page.getByRole("button", { name: "Last hour" }).click();

@@ -69,12 +69,13 @@ test("panel gestures preview, cancel and persist only on save", async ({ page, a
   const name = unique("Layout ");
   await saveDashboard(page, name);
   const edit = page.getByRole("button", { name: "Edit", exact: true });
-  const move = page.getByRole("button", { name: "Move panel: Requests per minute" });
-  const resize = page.getByRole("button", { name: "Resize panel: Requests per minute" });
-  const requests = page.getByRole("region", { name: "Requests per minute" });
-  const first = page.locator("[data-panel]").first();
+  const move = page.getByRole("button", { name: "Move panel: Recent failures" });
+  const resize = page.getByRole("button", { name: "Resize panel: Recent failures" });
+  const requests = page.getByRole("region", { name: "Recent failures" });
+  const first = page.locator("[data-panel]").nth(1);
   await expect(move).toHaveCount(0);
   await edit.click();
+  await resize.scrollIntoViewIfNeeded();
   const originalHeight = await requests.evaluate((el) => el.clientHeight);
   const corner = await resize.boundingBox();
   if (!corner) throw new Error("Missing resize handle");
@@ -88,23 +89,23 @@ test("panel gestures preview, cancel and persist only on save", async ({ page, a
     if (cancel)
       await expect.poll(() => requests.evaluate((el) => el.clientHeight)).toBe(originalHeight);
   }
-  await move.dragTo(page.getByRole("region", { name: "Errors per minute" }));
-  await expect(first).toHaveAttribute("aria-label", "Errors per minute");
+  await move.dragTo(page.getByRole("region", { name: "Recent logs" }));
+  await expect(first).toHaveAttribute("aria-label", "Recent logs");
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect(edit).toBeVisible();
   await page.reload();
-  await expect(first).toHaveAttribute("aria-label", "Errors per minute");
+  await expect(first).toHaveAttribute("aria-label", "Recent logs");
   await expect(resize).toHaveCount(0);
   await expect(requests).toHaveCSS("grid-column-start", "span 5");
   expect(await requests.evaluate((el) => el.clientHeight)).toBe(originalHeight + 48);
   await edit.click();
   await move.press("ArrowLeft");
-  await expect(first).toHaveAttribute("aria-label", "Requests per minute");
+  await expect(first).toHaveAttribute("aria-label", "Recent failures");
   await resize.press("ArrowRight");
   await expect(resize).toBeFocused();
   await expect(requests).toHaveCSS("grid-column-start", "span 6");
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(first).toHaveAttribute("aria-label", "Errors per minute");
+  await expect(first).toHaveAttribute("aria-label", "Recent logs");
   await expect(requests).toHaveCSS("grid-column-start", "span 5");
 });
 

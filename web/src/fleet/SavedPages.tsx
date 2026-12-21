@@ -1,27 +1,32 @@
 import { useLocation, useNavigate, useParams } from "@solidjs/router";
-import { createMemo, createSignal, Show } from "solid-js";
+import { createMemo, createSignal, lazy, onSettled, Show } from "solid-js";
 
 import { isRecord } from "../api";
 import { SignedIn } from "../auth/SignedIn";
 import { Board, type Source } from "../dashboards/Board";
 import capture from "../dashboards/capture.json";
-import { linkedFocus, withoutFocus } from "../dashboards/focus";
-import type { Dashboard } from "../dashboards/model";
-import { previousHour, type Scope } from "../dashboards/sql";
-import { starters } from "../dashboards/starters";
+import { linkedFocus, linkedTrace, withoutFocus } from "../dashboards/focus";
+import type { Dashboard, Rows } from "../dashboards/model";
+import { previousHour, type Scope, windowFor } from "../dashboards/sql";
+import { hostedHealth, starters } from "../dashboards/starters";
 import { parseDashboard } from "../dashboards/validate";
-import { ALL } from "../home/sections";
+import { ALL, sections } from "../home/sections";
 import { fetchOrgs, fetchProjects, type Project } from "../orgs/api";
 import { createLoad } from "../profiler/async";
 import { openCloud } from "../profiler/cloud";
+import { useBreadcrumbs } from "../shell/chrome";
 import { ErrorState, LoadingState } from "../ui/States";
 import { decode, encode, int, text, type TimeRange, timeRange } from "../url";
-import { fetchDashboard, fetchSession, type Session } from "./saved";
+import { fetchDashboard, fetchSession, type Session, sessionName } from "./saved";
 import { SavedControls } from "./SavedControls";
 import { ScopeFilters } from "./ScopeFilters";
 import { TimeControls } from "./TimeControls";
 
 import styles from "../dashboards/board.module.css";
+
+const TraceDetail = lazy(() => import("../dashboards/trace/TraceDetail"), {
+  export: "TraceDetail",
+});
 
 interface Opened {
   definition: Dashboard;
@@ -83,7 +88,11 @@ async function load(kind: Kind, id: string, orgId: number, signal: AbortSignal):
     scope = savedScope(session.orgId, session.projectId, session.scope);
     captureId = session.captureId;
   } else if (captureId || starters.has(id)) {
-    definition = await parseDashboard(JSON.stringify(captureId ? capture : starters.get(id)));
+    definition = await parseDashboard(
+      JSON.stringify(
+        captureId ? capture : id === "service-health" ? hostedHealth : starters.get(id),
+      ),
+    );
     if (id === "profile-comparison") scope.compare = previousHour;
   } else {
     const board = await fetchDashboard(id, orgId);
@@ -190,6 +199,58 @@ function Workspace(props: { opened: Opened; id: string }) {
     navigate(`${location.pathname}${withoutFocus(location.search)}${location.hash}`, {
       scroll: false,
     });
+  const detail = createMemo(() => initial.kind === "cloud" && linkedTrace(location.search));
+  function openTrace(trace: string, span: string, data: Rows) {
+    const search = encode(
+      { ...schema, trace: text(), span: text() },
+      {
+        trace,
+        span,
+        range: windowOf({ ...source().scope, ...data }),
+      },
+      location.search,
+    );
+    history.replaceState(
+      { ...history.state, dashboardScroll: document.querySelector("main")?.scrollTop },
+      "",
+    );
+    navigate(`${location.pathname}${search}`, { state: { fromDashboard: location.search } });
+  }
+  function Detail({ id }: { id: string }) {
+    const { span } = decode({ span: text() }, location.search);
+    const previous = isRecord(location.state) ? location.state.fromDashboard : undefined;
+    const fromBoard = typeof previous === "string";
+    const parent = location.pathname + (fromBoard ? previous : withoutFocus(location.search));
+    useBreadcrumbs(() => ({
+      parents: [
+        saved.session
+          ? { label: "Investigations", href: sections.Investigations }
+          : { label: "Dashboards", href: sections.Dashboards },
+        { label: saved.session ? sessionName(saved.session) : draft().title, href: parent },
+      ],
+      current: `Trace ${id.slice(0, 8)}`,
+    }));
+    onSettled(() => {
+      document.querySelector("main")?.scrollTo(0, 0);
+    });
+    const scope = source().scope;
+    return (
+      <TraceDetail
+        scope={{ ...scope, ...windowFor(scope) }}
+        trace={id}
+        span={span}
+        change={(selected) => {
+          const search = encode({ span: text() }, { span: selected }, location.search);
+          navigate(`${location.pathname}${search}`, {
+            replace: true,
+            scroll: false,
+            state: location.state,
+          });
+        }}
+        back={() => (fromBoard ? history.back() : clearFocus())}
+      />
+    );
+  }
   function apply(scope: Scope) {
     const search = encode(
       schema,
@@ -215,81 +276,92 @@ function Workspace(props: { opened: Opened; id: string }) {
           />
         }
       >
-        <div class={styles.bar} data-saved={saved.session ? "session" : undefined}>
-          <SavedControls
-            dashboard={draft()}
-            listOwner={props.opened.listOwner}
-            change={edit}
-            editing={editing()}
-            setEditing={setEditing}
-            source={source()}
-            live={props.id === "live"}
-            {...saved}
-          />
-        </div>
-        <Show when={!filters}>
-          <div class={styles.toolbar}>
-            <span>
-              {[
-                saved.session && definition.title,
-                initial.kind === "capture"
-                  ? initial.name
-                  : (projects.find((p) => p.id === initial.scope.project)?.name ??
-                    "All readable projects"),
-                initial.scope.service,
-                initial.scope.environment,
-                initial.scope.machine && `Machine ${initial.scope.machine}`,
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-            </span>
-            <Show when={initial.scope.fromNs && initial.scope.toNs}>
-              <span>
-                {[initial.scope.fromNs, initial.scope.toNs]
-                  .map((ns) =>
-                    new Date(Number(BigInt(ns ?? 0) / 1000000n))
-                      .toISOString()
-                      .replace("T", " ")
-                      .replace("Z", ""),
-                  )
-                  .join(" – ")}{" "}
-                UTC
-              </span>
-            </Show>
-          </div>
-        </Show>
-        <Show when={filters}>
-          <div class={styles.toolbar} role="group" aria-label="Dashboard controls">
-            <div class={styles.filters}>
-              <ScopeFilters
-                scope={source().scope}
-                projects={projects}
-                fixed={fixed}
-                owner={props.opened.listOwner}
-                change={apply}
-              />
-            </div>
-            <TimeControls
-              scope={source().scope}
-              change={apply}
-              live={playback.live()}
-              follow={follow}
-              refresh={() => refresh()}
-            />
-          </div>
-        </Show>
-        <Show when={board()} keyed>
-          {(bound) => (
-            <Board
-              source={bound.source}
-              dashboard={draft()}
-              change={edit}
-              editing={editing()}
-              playback={playback}
-              initialFocus={bound.focus}
-              clearFocus={clearFocus}
-            />
-          )}
+        <Show
+          when={detail()}
+          keyed
+          fallback={
+            <>
+              <div class={styles.bar} data-saved={saved.session ? "session" : undefined}>
+                <SavedControls
+                  dashboard={draft()}
+                  listOwner={props.opened.listOwner}
+                  change={edit}
+                  editing={editing()}
+                  setEditing={setEditing}
+                  source={source()}
+                  live={props.id === "live"}
+                  {...saved}
+                />
+              </div>
+              <Show when={!filters}>
+                <div class={styles.toolbar}>
+                  <span>
+                    {[
+                      saved.session && definition.title,
+                      initial.kind === "capture"
+                        ? initial.name
+                        : (projects.find((p) => p.id === initial.scope.project)?.name ??
+                          "All readable projects"),
+                      initial.scope.service,
+                      initial.scope.environment,
+                      initial.scope.machine && `Machine ${initial.scope.machine}`,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </span>
+                  <Show when={initial.scope.fromNs && initial.scope.toNs}>
+                    <span>
+                      {[initial.scope.fromNs, initial.scope.toNs]
+                        .map((ns) =>
+                          new Date(Number(BigInt(ns ?? 0) / 1000000n))
+                            .toISOString()
+                            .replace("T", " ")
+                            .replace("Z", ""),
+                        )
+                        .join(" – ")}{" "}
+                      UTC
+                    </span>
+                  </Show>
+                </div>
+              </Show>
+              <Show when={filters}>
+                <div class={styles.toolbar} role="group" aria-label="Dashboard controls">
+                  <div class={styles.filters}>
+                    <ScopeFilters
+                      scope={source().scope}
+                      projects={projects}
+                      fixed={fixed}
+                      owner={props.opened.listOwner}
+                      change={apply}
+                    />
+                  </div>
+                  <TimeControls
+                    scope={source().scope}
+                    change={apply}
+                    live={playback.live()}
+                    follow={follow}
+                    refresh={() => refresh()}
+                  />
+                </div>
+              </Show>
+              <Show when={board()} keyed>
+                {(bound) => (
+                  <Board
+                    openTrace={openTrace}
+                    source={bound.source}
+                    dashboard={draft()}
+                    change={edit}
+                    editing={editing()}
+                    playback={playback}
+                    initialFocus={bound.focus}
+                    clearFocus={clearFocus}
+                  />
+                )}
+              </Show>
+            </>
+          }
+        >
+          {(id) => <Detail id={id} />}
         </Show>
       </Show>
     </div>
