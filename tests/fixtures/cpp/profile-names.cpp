@@ -1,6 +1,3 @@
-
-
-
 #include <cstdlib>
 
 namespace names {

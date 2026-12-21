@@ -1,39 +1,8 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 'use strict';
 
 const fs = require('node:fs');
 const threads = require('node:worker_threads');
 const truth = require('./truth.js');
-
 
 const WARM = '/dev/random';
 
@@ -50,11 +19,6 @@ function line(fields) {
 function nativeId() {
   return Number(fs.readlinkSync('/proc/thread-self').split('/').pop());
 }
-
-
-
-
-
 
 function flags(path, fn) {
   if (path === WARM) {
@@ -124,7 +88,6 @@ function main() {
   }
   %CompileBaseline(sparkplugOpens);
   %OptimizeFunctionOnNextCall(turbofanOpens);
-
 
   ignitionOpens('/dev/null', [(p, c) => sparkplugOpens('/dev/zero',
     [(q, d) => turbofanOpens('/dev/full', d)])]); // MAIN

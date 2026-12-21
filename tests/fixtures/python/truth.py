@@ -1,36 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 import os
 import sys
 import sysconfig
@@ -43,11 +10,8 @@ import _thread
 _CO_OPTIMIZED = 0x1
 
 
-
 _DEPTH = 6
 _ITEMS = 64
-
-
 
 
 _HEAPTYPE = 1 << 9
@@ -70,26 +34,10 @@ def report(*fields):
 
 def _string(text):
 
-
-
     return repr(text)
 
 
 def canonical(value, _depth=0, _seen=None):
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
     seen = set() if _seen is None else _seen
     kind = type(value)
@@ -159,10 +107,6 @@ _OBJECTS = 512
 
 def array_text(value):
 
-
-
-
-
     numpy = sys.modules["numpy"]
     array = numpy.ndarray.view(value, numpy.ndarray)
     number = array.dtype.num
@@ -207,7 +151,6 @@ def _number_text(number):
 
 def _float32_text(number):
 
-
     numpy = sys.modules["numpy"]
     value = float(number)
     if value != value or value in (float("inf"), float("-inf")) or value == 0:
@@ -239,8 +182,6 @@ def _defined_in_c(kind):
 
 def _laid_out(kind):
 
-
-
     while not _defined_in_c(kind):
         kind = kind.__base__
     return kind
@@ -248,14 +189,12 @@ def _laid_out(kind):
 
 def _qualified(kind):
 
-
     if kind.__module__ == "builtins":
         return kind.__qualname__
     return "%s.%s" % (kind.__module__, kind.__qualname__)
 
 
 def _mangle(klass, name):
-
 
     owner = klass.__name__.lstrip("_")
     if name.startswith("__") and not name.endswith("__") and owner:
@@ -265,7 +204,6 @@ def _mangle(klass, name):
 
 def _dataclass_fields(kind):
 
-
     for klass in kind.__mro__:
         fields = type.__getattribute__(klass, "__dict__").get("__dataclass_fields__")
         if fields is not None:
@@ -274,12 +212,6 @@ def _dataclass_fields(kind):
 
 
 def attributes(value):
-
-
-
-
-
-
 
     try:
         found = list(object.__getattribute__(value, "__dict__").items())
@@ -317,12 +249,6 @@ def _codes(code):
 
 def code_table():
 
-
-
-
-
-
-
     for path in (sys.modules["__main__"].__file__, __file__):
         with open(path, encoding="utf-8") as source:
             compiled = compile(source.read(), path, "exec")
@@ -339,14 +265,6 @@ def _process():
 
 
 class Gate:
-
-
-
-
-
-
-
-
 
     def __init__(self, count):
         self._count = count
@@ -369,7 +287,6 @@ class Gate:
             while len(self._parked) < self._count:
                 self._condition.wait()
             workers = [ident for ident, _ in self._parked]
-
 
         deadline = time.monotonic() + 30
         while not all(_parked(frame) for ident, frame in sys._current_frames().items()
@@ -416,7 +333,6 @@ def _print_thread(native_id, name, role, frame):
 
 def evaluated(expressions, frame):
 
-
     results = []
     for text in expressions:
         try:
@@ -429,15 +345,11 @@ def evaluated(expressions, frame):
 
 def checkpoint(name, gate=None, abort=False, records=()):
 
-
-
-
     if gate is not None:
         gate.wait()
     printer = threading.current_thread()
     report("checkpoint", name)
     frames = sys._current_frames()
-
 
     _print_thread(printer.native_id, printer.name, "printer", sys._getframe(1))
     for thread in sorted(threading.enumerate(), key=lambda thread: thread.native_id or 0):

@@ -1,10 +1,3 @@
-
-
-
-
-
-
-
 #define _GNU_SOURCE
 #include <elf.h>
 #include <stdio.h>
@@ -13,11 +6,7 @@
 #include <sys/mman.h>
 #include <time.h>
 
-
 #define UNMAPPED ((void *)16)
-
-
-
 
 long vdso_depth = 42;
 struct timespec vdso_clock_value;
@@ -35,7 +24,6 @@ __attribute__((noinline)) long vdso_time(time_t *destination) {
     return now + depth;
 }
 
-
 static int vdso_mapping(unsigned long *start, unsigned long *end) {
     FILE *maps = fopen("/proc/self/maps", "r");
     if (maps == NULL) {
@@ -49,8 +37,6 @@ static int vdso_mapping(unsigned long *start, unsigned long *end) {
     fclose(maps);
     return found;
 }
-
-
 
 static unsigned long vdso_offset(const char *name) {
     const unsigned char *image = (const unsigned char *)getauxval(AT_SYSINFO_EHDR);
@@ -74,8 +60,6 @@ static unsigned long vdso_offset(const char *name) {
 
 typedef long (*getcpu_function)(unsigned *cpu, unsigned *node, void *cache);
 
-
-
 __attribute__((noinline)) long vdso_getcpu(unsigned long base, unsigned long offset) {
     unsigned cpu = 0;
     return ((getcpu_function)(base + offset))(&cpu, NULL, NULL);
@@ -88,8 +72,6 @@ __attribute__((noinline)) void vdso_moved(void *address) {
 __attribute__((noinline)) void vdso_unmapped(void) {
     __asm__ volatile("" : : : "memory");
 }
-
-
 
 static int move_vdso(void) {
     unsigned long start = 0;
@@ -121,8 +103,6 @@ static int move_vdso(void) {
 __attribute__((noinline)) void vdso_replaced(void *address) {
     __asm__ volatile("" : : "r"(address) : "memory");
 }
-
-
 
 static int replace_vdso(void) {
     unsigned long start = 0;

@@ -50,6 +50,5 @@ fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
     loop {}
 }
 
-
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_eh_personality() {}

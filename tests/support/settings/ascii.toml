@@ -1,8 +1,5 @@
-
-
 [ui]
 unicode = "never"
-
 
 [stop]
 elapsed = false

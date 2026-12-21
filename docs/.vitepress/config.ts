@@ -7,7 +7,6 @@ export default defineConfig({
   lastUpdated: true,
   ignoreDeadLinks: false,
 
-
   vite: { clearScreen: false },
   head: [
     ["meta", { name: "theme-color", content: "#3157c8" }],

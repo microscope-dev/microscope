@@ -1,6 +1,3 @@
-
-
-
 #![no_main]
 #![no_std]
 
@@ -34,23 +31,47 @@ static SLICE: [i32; 3] = [7, 8, 9];
 
 fn int(expression: &CStr, value: i64) {
     // SAFETY: the format takes a C string and a long long, as passed.
-    unsafe { printf(c"EXPECT\t%s\tint\t%lld\n".as_ptr(), expression.as_ptr(), value) };
+    unsafe {
+        printf(
+            c"EXPECT\t%s\tint\t%lld\n".as_ptr(),
+            expression.as_ptr(),
+            value,
+        )
+    };
 }
 
 fn unsigned(expression: &CStr, value: u64) {
     // SAFETY: the format takes a C string and an unsigned long long.
-    unsafe { printf(c"EXPECT\t%s\tint\t%llu\n".as_ptr(), expression.as_ptr(), value) };
+    unsafe {
+        printf(
+            c"EXPECT\t%s\tint\t%llu\n".as_ptr(),
+            expression.as_ptr(),
+            value,
+        )
+    };
 }
 
 fn boolean(expression: &CStr, value: bool) {
     let text = if value { c"true" } else { c"false" };
     // SAFETY: the format takes two C strings.
-    unsafe { printf(c"EXPECT\t%s\tbool\t%s\n".as_ptr(), expression.as_ptr(), text.as_ptr()) };
+    unsafe {
+        printf(
+            c"EXPECT\t%s\tbool\t%s\n".as_ptr(),
+            expression.as_ptr(),
+            text.as_ptr(),
+        )
+    };
 }
 
 fn float(expression: &CStr, value: f64) {
     // SAFETY: the format takes a C string and an unsigned long long.
-    unsafe { printf(c"EXPECT\t%s\tf64\t%#llx\n".as_ptr(), expression.as_ptr(), value.to_bits()) };
+    unsafe {
+        printf(
+            c"EXPECT\t%s\tf64\t%#llx\n".as_ptr(),
+            expression.as_ptr(),
+            value.to_bits(),
+        )
+    };
 }
 
 #[unsafe(no_mangle)]
@@ -65,7 +86,10 @@ pub extern "C" fn main() -> i32 {
         small: -100,
         byte: 250,
         wide: 18_000_000_000_000_000_000,
-        inner: Inner { s: -12, ll: 123_456_789_012 },
+        inner: Inner {
+            s: -12,
+            ll: 123_456_789_012,
+        },
         arr: [10, 20, 30, 40],
         grid: [[1, 2, 3], [4, 5, 6]],
         slice: &SLICE,
@@ -78,7 +102,10 @@ pub extern "C" fn main() -> i32 {
     unsigned(c"f.byte", f.byte.into());
     unsigned(c"f.wide", f.wide);
     int(c"f.byte + 10", i64::from(f.byte) + 10);
-    int(c"f.small * f.inner.s", i64::from(f.small) * i64::from(f.inner.s));
+    int(
+        c"f.small * f.inner.s",
+        i64::from(f.small) * i64::from(f.inner.s),
+    );
     int(c"f.inner.ll", f.inner.ll);
     int(c"f.arr[2]", f.arr[2].into());
     int(c"f.grid[1][2]", f.grid[1][2].into());

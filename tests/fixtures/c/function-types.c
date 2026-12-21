@@ -1,6 +1,3 @@
-
-
-
 #include <stddef.h>
 
 typedef int (*binary_op)(int, int);

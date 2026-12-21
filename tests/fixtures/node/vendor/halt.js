@@ -1,5 +1,3 @@
-
-
 'use strict';
 function halt() {
   debugger; // HALT

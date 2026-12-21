@@ -1,9 +1,3 @@
-
-
-
-
-
-
 import dataclasses
 import sys
 import threading
@@ -18,15 +12,11 @@ def trace(line):
         pass
 
 
-
-
 Line = dataclasses.make_dataclass("Line", ["end"], namespace={"__post_init__": trace})
 
 
 def draw(point):
     point.line = Line(0)
-
-
 
 
 Point = dataclasses.make_dataclass("Point", ["origin"], namespace={"__post_init__": draw})

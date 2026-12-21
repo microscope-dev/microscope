@@ -1,7 +1,3 @@
-
-
-
-
 #include <Python.h>
 
 #include <stddef.h>
@@ -30,17 +26,7 @@
 #endif
 #include "internal/pycore_frame.h"
 
-
-
-
-
-
-
-
 #if PY_VERSION_HEX >= 0x030e0000
-
-
-
 
 typedef enum {
     MICROSCOPE_STATE_PENDING,
@@ -153,7 +139,6 @@ static void fail(const char *what, unsigned long long value) {
     exit(1);
 }
 
-
 static void emit_field(const char *name, size_t value) {
     if (value >= UINT32_MAX) {
         fail(name, value);
@@ -170,8 +155,6 @@ static void emit_constant(const char *name, unsigned long long value) {
 
 #define FIELD(name, expr) emit_field(#name, (size_t)(expr))
 #define CONSTANT(name, expr) emit_constant(#name, (unsigned long long)(expr))
-
-
 
 static unsigned lone_bit_index(const PyASCIIObject *obj) {
     uint32_t word;
@@ -497,16 +480,12 @@ int main(int argc, char **argv) {
     CONSTANT(ManagedDictTagged, 0);
 #else
 
-
     CONSTANT(ManagedDictWords, 3);
     CONSTANT(ManagedDictTagged, 1);
 #endif
     CONSTANT(MemberObjectEx, Py_T_OBJECT_EX);
     CONSTANT(TypeImmutableBit, __builtin_ctzl(Py_TPFLAGS_IMMUTABLETYPE));
     CONSTANT(DequeBlockLength, MICROSCOPE_BLOCKLEN);
-
-
-
 
     CONSTANT(GeneratorCreated, (uint8_t)(int8_t)FRAME_CREATED);
     CONSTANT(GeneratorSuspended, (uint8_t)(int8_t)FRAME_SUSPENDED);
@@ -532,14 +511,12 @@ int main(int argc, char **argv) {
     CONSTANT(GeneratorCleared, (uint8_t)(int8_t)FRAME_CLEARED);
 #if PY_VERSION_HEX >= 0x030e0000
 
-
     _Static_assert(FRAME_CREATED != FRAME_SUSPENDED
                        && FRAME_SUSPENDED != FRAME_SUSPENDED_YIELD_FROM
                        && FRAME_SUSPENDED_YIELD_FROM != FRAME_EXECUTING
                        && FRAME_EXECUTING != FRAME_CLEARED,
                    "a coroutine's states differ");
 #endif
-
 
 #if PY_VERSION_HEX >= 0x030f0000
     CONSTANT(GeneratorAwaitedDepth, 2);

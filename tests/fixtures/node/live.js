@@ -1,40 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 'use strict';
 
 const childProcess = require('node:child_process');
@@ -45,7 +8,6 @@ const truth = require('./truth.js');
 const paths = threads.isMainThread ? process.argv.slice(2) : threads.workerData.paths;
 const [quiet, opened, addonPath, framelessPath, fastPath] = paths;
 const buffer = Buffer.alloc(1);
-
 
 const CHILD = 'const parent = process.ppid; ' +
   'setInterval(() => { if (process.ppid !== parent) process.exit(); }, 10);';
@@ -194,13 +156,7 @@ const states = {
   },
 };
 
-
-
-
-
-
 function release() {
-
 
   const children = [];
   for (const task of fs.readdirSync('/proc/self/task')) {

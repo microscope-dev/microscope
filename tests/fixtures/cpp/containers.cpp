@@ -1,9 +1,3 @@
-
-
-
-
-
-
 #include <any>
 #include <array>
 #include <atomic>
@@ -43,8 +37,6 @@ extern "C" __attribute__((noinline)) void barrier(void *fixture) {
     __asm__ volatile("" : : "r"(fixture) : "memory");
 }
 
-
-
 template <typename T> union Corrupt {
     T value;
     Corrupt() {}
@@ -54,7 +46,6 @@ template <typename T> union Corrupt {
 template <typename T> static void keep(T &value) {
     __asm__ volatile("" : : "r"(&value) : "memory");
 }
-
 
 struct Shape {
     virtual ~Shape() = default;
@@ -74,22 +65,16 @@ struct Tile : Named, Square {
     int row = 9;
 };
 
-
-
 struct Fragile {
     explicit Fragile(int) { throw 1; }
     Fragile(const Fragile &) {}
 };
-
-
 
 #ifdef _LIBCPP_VERSION
 constexpr std::size_t next_link = 1;
 #else
 constexpr std::size_t next_link = 0;
 #endif
-
-
 
 template <typename T> static auto &plain(T &value) {
 #ifdef _GLIBCXX_DEBUG
@@ -98,7 +83,6 @@ template <typename T> static auto &plain(T &value) {
     return value;
 #endif
 }
-
 
 template <typename T> static void **object_words(T &value) {
     return reinterpret_cast<void **>(&plain(value));
@@ -110,7 +94,6 @@ int main() {
     std::string long_text(300, 'y');              // VIEW: long_text => "{y*256}"... (300 bytes)
     std::string with_nul("a\0b", 3);             // VIEW: with_nul => "a\u{0}b"
     std::string_view view = "a view";             // VIEW: view => "a view"
-
 
     std::wstring wide = L"wide \u00e9";            // VIEW: wide => "wide é"
     std::wstring long_wide(300, L'w');            // VIEW: long_wide => "{w*256}"... (1200 bytes)
@@ -131,7 +114,6 @@ int main() {
     std::span<int> dynamic_span(ints);            // VIEW: dynamic_span => len=3 [1, 2, 3]
     std::span<int, 4> fixed_span(four);           // VIEW: fixed_span => len=4 [4, 5, 6, 7]
 
-
     int storage[16] = {10, 11, 12, 13};
     Corrupt<std::vector<int>> past_capacity;      // VIEW: past_capacity.value => problem: check
     int *past[3] = {storage, storage + 9, storage + 4};
@@ -145,7 +127,6 @@ int main() {
     char *bytes = reinterpret_cast<char *>(storage);
     char *ragged_ends[3] = {bytes, bytes + 6, bytes + 16};
     std::memcpy(static_cast<void *>(&plain(ragged.value)), ragged_ends, sizeof ragged_ends);
-
 
     std::map<int, int> ordered = {{3, 30}, {1, 10}, {2, 20}}; // VIEW: ordered => len=3 {1: 10, 2: 20, 3: 30}
     std::map<std::string, int> named = {{"two", 2}, {"one", 1}}; // VIEW: named => len=2 {"one": 1, "two": 2}
@@ -195,7 +176,6 @@ int main() {
     } catch (int) {
     }
 
-
     std::variant<int, std::string> bad_index = 1; // VIEW: bad_index => problem: the type has no type argument 5
     reinterpret_cast<unsigned char *>(&bad_index)[sizeof(std::string)] = 5;
     std::tuple<> no_elements;                     // VIEW: no_elements => ()
@@ -210,7 +190,6 @@ int main() {
     Tile tile;
     Shape *inner_shape = &tile;                   // VIEW: *inner_shape => Tile {tag: 2, id: 7, side: 3, row: 9}
     std::pair<int, std::string> pair{1, "one"};  // VIEW: pair => {first: 1, second: "one"}
-
 
     std::vector<bool> bits = {true, false, true}; // VIEW: bits => len=3 [true, false, true]
     std::vector<bool> many_bits(130, false);      // VIEW: many_bits => count: 130
@@ -267,14 +246,11 @@ int main() {
     reentered.lock();
     reentered.lock();
 
-
-
     std::list<int> looped = {7, 8, 9};            // VIEW: looped => problem: cycle at element 3
     void **first = static_cast<void **>(object_words(looped)[next_link]);
     void **second = static_cast<void **>(first[next_link]);
     void **third = static_cast<void **>(second[next_link]);
     third[next_link] = second;
-
 
     std::list<int> overcounted = {1, 2};          // VIEW: overcounted => problem: the view declares 4 elements and generates 2
 #if defined(_LIBCPP_VERSION) || _GLIBCXX_USE_CXX11_ABI

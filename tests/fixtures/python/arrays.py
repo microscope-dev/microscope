@@ -1,18 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 import os
 import sys
 
@@ -60,7 +45,6 @@ def values():
 
 
 def children(locals_):
-
 
     records = []
     for local, value in locals_.items():

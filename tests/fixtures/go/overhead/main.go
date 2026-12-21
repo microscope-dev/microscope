@@ -1,13 +1,8 @@
-
-
-
-
 package main
 
 import "os"
 
 const workers = 4
-
 
 var sink []byte
 

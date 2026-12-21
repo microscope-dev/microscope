@@ -232,9 +232,9 @@ fn a_stop_prints_the_sections_its_settings_name_and_context_prints_them_again() 
         ],
     );
     let stop = [
-        "stopped at breakpoint 1 (hit 1) in caller at tests/fixtures/c/hit-counts.c:20\n",
-        "    19 | __attribute__((noinline)) void caller(uint64_t call) {\n\
-         +=> 20 |     counted(call);\n",
+        "stopped at breakpoint 1 (hit 1) in caller at tests/fixtures/c/hit-counts.c:17\n",
+        "    16 | __attribute__((noinline)) void caller(uint64_t call) {\n\
+         +=> 17 |     counted(call);\n",
         "(uint64_t) call = 1\n",
         "1: (uint64_t) call = 0x1\n",
         "2: missing + 1: ",
@@ -246,14 +246,14 @@ fn a_stop_prints_the_sections_its_settings_name_and_context_prints_them_again() 
     ];
 
     let mut expected = vec![
-        "breakpoint 1 set at caller at tests/fixtures/c/hit-counts.c:20\n",
+        "breakpoint 1 set at caller at tests/fixtures/c/hit-counts.c:17\n",
         "display 1: /x call\n",
         "1: /x call\n2: missing + 1\n",
     ];
     expected.extend(stop);
     expected.extend([
         "removed 1 display\n",
-        "tests/fixtures/c/hit-counts.c:20\n    17 | }\n",
+        "tests/fixtures/c/hit-counts.c:17\n    14 | }\n",
         "(uint64_t) call = 1\n",
         "1: (uint64_t) call = 0x1\n",
         "\nrip ",
@@ -277,8 +277,8 @@ fn edit_opens_the_editor_at_the_selected_line() {
     assert_in_order(
         &stdout,
         &[
-            &format!("editing {source} at 11\n"),
-            &format!("editing {source} at 20\n"),
+            &format!("editing {source} at 9\n"),
+            &format!("editing {source} at 17\n"),
         ],
     );
 }
@@ -339,8 +339,8 @@ fn rbreak_breaks_at_matching_functions_and_misspelled_names_suggest_near_ones() 
     assert_in_order(
         &stdout,
         &[
-            "breakpoint 1 set at caller at tests/fixtures/c/hit-counts.c:20\n",
-            "breakpoint 2 set at counted at tests/fixtures/c/hit-counts.c:11\n",
+            "breakpoint 1 set at caller at tests/fixtures/c/hit-counts.c:17\n",
+            "breakpoint 2 set at counted at tests/fixtures/c/hit-counts.c:9\n",
             "stopped at breakpoint 1 (hit 1) in ",
         ],
     );
@@ -383,24 +383,24 @@ fn breakpoint_and_watchpoint_tables_show_each_ones_state_place_and_options() {
     assert_eq!(
         lines[..3],
         [
-            "Id  On  Hits  Where                                        Options",
-            &format!("1   +      0  counted at {path}:11  hits ==3  if call > 1"),
-            "2   -      0  shared, 2 locations                          log \"total {shared_total}\"",
+            "Id  On  Hits  Where                                       Options",
+            &format!("1   +      0  counted at {path}:9  hits ==3  if call > 1"),
+            "2   -      0  shared, 2 locations                         log \"total {shared_total}\"",
         ],
         "{tables}"
     );
 
     assert!(lines[3].starts_with("              |- 0x"), "{tables}");
     assert!(
-        lines[3].ends_with(&format!("  shared at {path}:16")),
+        lines[3].ends_with(&format!("  shared at {path}:13")),
         "{tables}"
     );
     assert!(lines[4].starts_with("              `- 0x"), "{tables}");
     assert_eq!(
         lines[5..7],
         [
-            format!("3   +      1  caller at {path}:20"),
-            format!("4   +      0  counted at {path}:11  temporary"),
+            format!("3   +      1  caller at {path}:17"),
+            format!("4   +      0  counted at {path}:9  temporary"),
         ],
         "{tables}"
     );
@@ -424,7 +424,7 @@ fn breakpoints_take_options_inline_and_lines_from_the_selected_frame() {
             "run",
             "break",
             "break +1",
-            "break 20",
+            "break 17",
             "break counted if",
             "break +x",
             "break 0",
@@ -443,9 +443,9 @@ fn breakpoints_take_options_inline_and_lines_from_the_selected_frame() {
             "breakpoint 1 set at ",
             ", stops at hits ==3 where call > 1\n",
             "stopped at breakpoint 1 (hit 3) in ",
-            "breakpoint 2 set at counted at tests/fixtures/c/hit-counts.c:11\n",
-            "breakpoint 3 set at counted at tests/fixtures/c/hit-counts.c:12\n",
-            "breakpoint 4 set at caller at tests/fixtures/c/hit-counts.c:20\n",
+            "breakpoint 2 set at counted at tests/fixtures/c/hit-counts.c:9\n",
+            "breakpoint 3 set at counted at tests/fixtures/c/hit-counts.c:10\n",
+            "breakpoint 4 set at caller at tests/fixtures/c/hit-counts.c:17\n",
             "deleted breakpoints 2, 3, 4\n",
             "deleted watchpoints 1, 2\n",
             "breakpoint 5 set at ",

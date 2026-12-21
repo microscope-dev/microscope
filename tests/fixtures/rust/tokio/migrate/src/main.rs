@@ -1,21 +1,7 @@
-
-
-
-
-
-
-
-
-
-
-
-
 use std::sync::mpsc as channel;
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::oneshot;
-
-
 
 async fn migrating(
     gate: oneshot::Receiver<()>,
@@ -49,7 +35,6 @@ fn main() {
         std::thread::yield_now();
     }
 
-
     let held_until = Arc::new(Mutex::new(held_until));
     let holder = loop {
         let (placed, on_task_thread) = channel::channel();
@@ -71,8 +56,6 @@ fn main() {
         }
         runtime.block_on(holder).expect("the holder ends");
     };
-
-
 
     while !truth::workers_parked(runtime.handle()) {
         std::thread::yield_now();

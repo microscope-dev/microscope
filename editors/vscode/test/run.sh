@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 
-
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -10,8 +9,6 @@ profile=$(mktemp -d)
 trap 'rm -rf "$profile"' EXIT
 
 mkdir "$profile/workspace"
-
-
 
 if [[ -z ${VSCODE_EXECUTABLE:-} ]]; then
     cli=$(readlink -f "$(command -v code)")
@@ -23,8 +20,6 @@ if [[ -z ${VSCODE_EXECUTABLE:-} ]]; then
     done
 fi
 
-
-
 names='printf "export %q=%q\n" MICROSCOPE_NODE "$MICROSCOPE_NODE" MICROSCOPE_CPYTHON "$MICROSCOPE_CPYTHON" \
     MICROSCOPE_TSX "$MICROSCOPE_TSX" MICROSCOPE_ESBUILD "$MICROSCOPE_ESBUILD" \
     MICROSCOPE_UAT_NSENTER "$(command -v nsenter)" MICROSCOPE_UAT_XVFB "$(command -v Xvfb)"'
@@ -33,10 +28,6 @@ if [[ ${MICROSCOPE_HERMETIC:-} == 1 ]]; then
 else
     eval "$("$root/scripts/dev.sh" --command bash -c "$names")"
 fi
-
-
-
-
 
 "$MICROSCOPE_UAT_XVFB" -displayfd 3 -nolisten tcp -screen 0 1920x1080x24 3>"$profile/display" 2>/dev/null &
 xvfb=$!

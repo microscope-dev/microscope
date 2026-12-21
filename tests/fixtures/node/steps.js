@@ -1,6 +1,3 @@
-
-
-
 'use strict';
 const { EventEmitter } = require('events');
 const path = require('path');
@@ -17,13 +14,11 @@ function calls(n) {
   return b;
 }
 
-
 function countdown(n) {
   if (n === 0) return 0; // COUNTDOWN
   const rest = countdown(n - 1);
   return rest + n;
 }
-
 
 function listener(value) {
   return value + 1; // LISTENER
@@ -37,13 +32,10 @@ function emits() {
   return joined;
 }
 
-
-
 function relays() {
   const relayed = relay(listener, 2); // RELAYS
   return relayed;
 }
-
 
 function maps() {
   const values = [1, 2].map((value) => value * 3); // MAPS

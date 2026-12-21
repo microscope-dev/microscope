@@ -1,18 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 'use strict';
 
 const threads = require('node:worker_threads');
@@ -72,8 +57,6 @@ async function betaFetch() {
   const value = await Promise.resolve(7);
   betaHandle(value);
 }
-
-
 
 function toDictionary(object) {
   for (let index = 0; index < 32; index++) {

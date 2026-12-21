@@ -1,8 +1,3 @@
-
-
-
-
-
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -18,8 +13,6 @@ struct Inner {
     long long ll;
 };
 }
-
-
 
 struct Base {
     int base_value;
@@ -72,8 +65,6 @@ struct Fixture : Base {
 #define EXPECT_TEXT(expression, native) \
     std::printf("EXPECT\t%s\ttext\t%s\n", expression, std::string(native).c_str())
 #define EXPECT_ERROR(expression, kind) std::printf("EXPECT\t%s\terror\t%s\n", expression, kind)
-
-
 
 struct Library {
     std::map<int, int> squares;

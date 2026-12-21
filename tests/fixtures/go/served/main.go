@@ -1,6 +1,3 @@
-
-
-
 package main
 
 import (
@@ -14,7 +11,6 @@ import (
 )
 
 var counted atomic.Int64
-
 
 func count(writer http.ResponseWriter, request *http.Request) {
 	total := counted.Add(1)

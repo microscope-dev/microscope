@@ -1,28 +1,9 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 use std::hint::black_box;
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::{Barrier, Mutex, Notify, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
-
 
 enum Wait {
     Channel(mpsc::Receiver<u32>),
@@ -102,11 +83,6 @@ async fn top(wait: Wait) -> u32 {
     got + u32::try_from(top_local % 3).unwrap_or(0)
 }
 
-
-
-
-
-
 #[cfg(feature = "wrapped")]
 mod wrap {
     use std::future::Future;
@@ -155,8 +131,6 @@ mod wrap {
     }
 }
 
-
-
 async fn run(handle: Option<tokio::runtime::Handle>) {
     let (sender, receiver) = mpsc::channel(1);
     let mutex = Arc::new(Mutex::new(3));
@@ -169,26 +143,30 @@ async fn run(handle: Option<tokio::runtime::Handle>) {
     let channel = tokio::spawn(top(Wait::Channel(receiver))); // SPAWN: channel
     let mut tasks = vec![
         tokio::spawn(wrap::boxed(top(Wait::Sleep))), // SPAWN: sleep
-        tokio::spawn(top(Wait::Lock(mutex))), // SPAWN: lock
-        tokio::spawn(top(Wait::Join(channel))), // SPAWN: join
+        tokio::spawn(top(Wait::Lock(mutex))),        // SPAWN: lock
+        tokio::spawn(top(Wait::Join(channel))),      // SPAWN: join
         tokio::spawn(wrap::scoped(top(Wait::Notified(notify.clone())))), // SPAWN: notify
         tokio::spawn(wrap::caught(top(Wait::Oneshot(oneshot_receiver)))), // SPAWN: oneshot
         tokio::spawn(top(Wait::Barrier(barrier.clone()))), // SPAWN: barrier
         tokio::spawn(top(Wait::Permit(semaphore.clone()))), // SPAWN: permit
     ];
 
-
-
     let (started_sender, started) = std::sync::mpsc::channel();
     let (release, released) = std::sync::mpsc::channel::<()>();
     let blocking = tokio::task::spawn_blocking(move || {
-        started_sender.send(truth::gettid()).expect("the program waits");
+        started_sender
+            .send(truth::gettid())
+            .expect("the program waits");
         released.recv().expect("the program releases the closure");
     });
     let blocking_thread = started.recv().expect("the closure starts");
     let queued = tokio::task::spawn_blocking(|| ()); // SPAWN: queued
 
-    while !truth::all_parked(8) || handle.as_ref().is_some_and(|handle| !truth::workers_parked(handle)) {
+    while !truth::all_parked(8)
+        || handle
+            .as_ref()
+            .is_some_and(|handle| !truth::workers_parked(handle))
+    {
         if handle.is_some() {
             std::thread::yield_now();
         } else {
@@ -206,7 +184,6 @@ async fn run(handle: Option<tokio::runtime::Handle>) {
         fresh
     });
     truth::checkpoint("parked", handle.as_ref());
-
 
     tasks.remove(0).abort();
     if let Some(fresh) = fresh {
@@ -245,7 +222,6 @@ fn main() {
             .build()
             .expect("a runtime");
         let handle = runtime.handle().clone();
-
 
         std::thread::scope(|scope| {
             scope.spawn(|| runtime.block_on(run(Some(handle))));

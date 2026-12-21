@@ -1,9 +1,3 @@
-
-
-
-
-
-
 #include <stdio.h>
 
 extern long Triple(long value);

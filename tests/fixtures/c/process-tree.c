@@ -1,15 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
 #define _GNU_SOURCE
 #include <limits.h>
 #include <signal.h>
@@ -43,7 +31,6 @@ __attribute__((noinline)) int child_work(int index) {
 __attribute__((noinline)) void children_started(int count) {
     (void)count;
 }
-
 
 static void target_path(char *path, size_t size) {
     static const char target[] = "exec-target";

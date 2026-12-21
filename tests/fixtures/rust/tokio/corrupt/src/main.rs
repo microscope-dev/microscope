@@ -1,22 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 use std::collections::BTreeMap;
 use std::future::pending;
 
@@ -24,13 +5,11 @@ use tokio::task::JoinHandle;
 
 const TASKS: usize = 32;
 
-
 const SHARDS: u64 = 8;
 const VTABLE: usize = 16;
 const OWNER: usize = 24;
 
 const CELL: usize = 1024;
-
 
 static NOT_A_VTABLE: [u64; 16] = [0; 16];
 
@@ -40,13 +19,11 @@ async fn parked() {
     pending::<()>().await; // AWAIT: parked
 }
 
-
 fn header(handle: &JoinHandle<()>) -> usize {
     assert_eq!(size_of::<JoinHandle<()>>(), size_of::<usize>());
     // SAFETY: a join handle is the pointer to its task's header.
     unsafe { std::mem::transmute_copy(handle) }
 }
-
 
 fn offset_of_link(from: usize, target: usize) -> usize {
     (OWNER + 8..CELL)
@@ -58,7 +35,6 @@ fn offset_of_link(from: usize, target: usize) -> usize {
         })
         .expect("a task links to its neighbor")
 }
-
 
 fn damage(header: usize, offset: usize, value: usize) {
     // SAFETY: the task is parked for good, and no thread reads the word
@@ -82,7 +58,10 @@ fn main() {
     for handle in &handles {
         let id = handle.id().to_string().parse::<u64>().expect("a number");
         truth::line(&[&"shard", &id, &(id % SHARDS)]);
-        shards.entry(id % SHARDS).or_default().insert(0, (id, header(handle)));
+        shards
+            .entry(id % SHARDS)
+            .or_default()
+            .insert(0, (id, header(handle)));
     }
     truth::checkpoint("intact", Some(runtime.handle()));
 

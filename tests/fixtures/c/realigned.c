@@ -1,7 +1,3 @@
-
-
-
-
 #include <stdint.h>
 
 __attribute__((noinline)) int leaf(volatile int *value, volatile int *more) {

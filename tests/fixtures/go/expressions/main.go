@@ -1,7 +1,3 @@
-
-
-
-
 package main
 
 import (
@@ -15,9 +11,6 @@ type inner struct {
 	s  int16
 	ll int64
 }
-
-
-
 
 type Base struct {
 	W      int
@@ -103,9 +96,6 @@ func main() {
 		queue:   make(chan int, 4),
 	}
 
-
-
-
 	for index := 1; index <= 40; index++ {
 		f.squares[index] = index * index
 	}
@@ -124,10 +114,8 @@ func main() {
 	expect("f.flag", "bool", f.flag)
 	expect("f.real * 2", "f64", fmt.Sprintf("%#x", math.Float64bits(f.real*2)))
 
-
 	expect("f.ptr != nil", "bool", f.ptr != nil)
 	expect("f.nothing == nil", "bool", f.nothing == nil)
-
 
 	expect("cap(f.arr)", "int", cap(f.arr))
 	expect("cap(f.slice)", "int", cap(f.slice))
@@ -136,7 +124,6 @@ func main() {
 	expect("cap(f.queue)", "int", cap(f.queue))
 	expect("len(f.queue)", "int", len(f.queue))
 
-
 	expect("f.node.W", "int", f.node.W)
 	expect("f.node.Q", "int", f.node.Q)
 	expect("f.node.M", "int", f.node.M)
@@ -144,7 +131,6 @@ func main() {
 	expect("f.node.Middle.W", "int", f.node.Middle.W)
 	expect("f.node.own + f.node.Base.shared", "int", f.node.own+f.node.Base.shared)
 	expect("f.node.shared", "error", "ambiguous-name")
-
 
 	expect("f.arr[1:3]", "range", rangeText(f.arr[1:3]))
 	expect("f.slice[1:]", "range", rangeText(f.slice[1:]))
@@ -160,7 +146,6 @@ func main() {
 	if 4 > len(f.slice) {
 		expect("f.slice[1:4]", "error", "bounds")
 	}
-
 
 	expect(`f.ages["bob"]`, "int", f.ages["bob"])
 	expect("f.ages[f.who]", "int", f.ages[f.who])
@@ -181,7 +166,6 @@ func main() {
 	runtime.KeepAlive(f)
 }
 
-
 func rangeText(elements []int32) string {
 	parts := make([]string, len(elements))
 	for index, element := range elements {
@@ -189,7 +173,6 @@ func rangeText(elements []int32) string {
 	}
 	return strings.Join(parts, ",")
 }
-
 
 func missing(m map[string]int, key string) string {
 	if _, held := m[key]; held {

@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
 
-
-
 set -euo pipefail
 
 if [[ "${MICROSCOPE_HERMETIC:-}" == 1 ]]; then

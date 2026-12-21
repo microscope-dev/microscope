@@ -4,9 +4,6 @@
 #include <stdatomic.h>
 #include <stdint.h>
 
-
-
-
 enum { WORKERS = 3, SIGNALS = 24, CALLS_PER_SIGNAL = 20 };
 
 static _Atomic uint64_t calls;
@@ -54,7 +51,6 @@ int main(void) {
         sched_yield();
     }
     for (int sent = 0; sent < SIGNALS; ++sent) {
-
 
         uint64_t target = (uint64_t)(sent + 1) * CALLS_PER_SIGNAL;
         while (atomic_load_explicit(&handled, memory_order_relaxed) != sent ||

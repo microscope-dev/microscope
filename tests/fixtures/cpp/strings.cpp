@@ -1,6 +1,3 @@
-
-
-
 #include <string>
 
 __attribute__((noinline)) int strings_target(const std::string &short_text,

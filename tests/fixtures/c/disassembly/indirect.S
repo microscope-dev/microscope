@@ -1,21 +1,11 @@
-
-
-
-
-
-
-
     .section .data.rel.ro, "aw"
     .p2align 3
-
 
     .globl disasm_slot
     .type disasm_slot, @object
 disasm_slot:
     .quad disasm_target_one
     .size disasm_slot, . - disasm_slot
-
-
 
     .globl disasm_methods
     .type disasm_methods, @object
@@ -24,14 +14,12 @@ disasm_methods:
     .quad disasm_target_two
     .size disasm_methods, . - disasm_methods
 
-
     .globl disasm_cases
     .type disasm_cases, @object
 disasm_cases:
     .quad disasm_case_zero
     .quad disasm_case_one
     .size disasm_cases, . - disasm_cases
-
 
     .section .tbss, "awT", @nobits
     .p2align 3
@@ -72,7 +60,6 @@ disasm_target_four:
     .cfi_endproc
     .size disasm_target_four, . - disasm_target_four
 
-
     .p2align 4
     .globl disasm_indirect
     .type disasm_indirect, @function
@@ -90,23 +77,19 @@ disasm_indirect:
     movl %edi, %r12d
     xorl %ebx, %ebx
 
-
 disasm_call_slot:
     call *disasm_slot(%rip)
     orl %eax, %ebx
-
 
     leaq disasm_methods(%rip), %rax
 disasm_call_method:
     call *8(%rax)
     orl %eax, %ebx
 
-
     leaq disasm_target_four(%rip), %rcx
 disasm_call_register:
     call *%rcx
     orl %eax, %ebx
-
 
     leaq disasm_target_two(%rip), %rax
     movq %rax, %fs:disasm_thread_slot@tpoff
@@ -115,13 +98,10 @@ disasm_call_thread:
     shll $3, %eax
     orl %eax, %ebx
 
-
-
     movq $-8, %rdi
 disasm_call_got:
     call *labs@GOTPCREL(%rip)
     orl %eax, %ebx
-
 
     leaq disasm_cases(%rip), %rdx
     movslq %r12d, %rax
@@ -144,8 +124,6 @@ disasm_return:
     ret
     .cfi_endproc
     .size disasm_indirect, . - disasm_indirect
-
-
 
     .p2align 4
     .globl disasm_indirect_forms

@@ -188,7 +188,7 @@ fn a_node_cores_event_loop_work_is_listed_as_threads() {
     assert!(
         timer["name"]
             .as_str()
-            .is_some_and(|name| name.ends_with("tests/fixtures/node/tasks.js:78 {type: Timeout}")),
+            .is_some_and(|name| name.ends_with("tests/fixtures/node/tasks.js:52 {type: Timeout}")),
         "{timer}"
     );
     let trace = dap.request("stackTrace", json!({"threadId": timer["id"], "levels": 16}));

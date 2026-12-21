@@ -1,6 +1,3 @@
-
-
-
 use std::hint::black_box;
 use std::sync::atomic::{AtomicU64, Ordering};
 

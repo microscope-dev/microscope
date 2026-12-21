@@ -1,7 +1,3 @@
-
-
-
-
 #include <stdint.h>
 
 typedef void (*symbols_callback_fn)(void);
@@ -42,8 +38,6 @@ __attribute__((noinline)) static void chain_alias(void) {
     asm_alias_a_weak(chain_resolver);
     symbols_sink += 1;
 }
-
-
 
 static int32_t nested_calls;
 

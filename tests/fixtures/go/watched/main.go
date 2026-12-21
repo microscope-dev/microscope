@@ -1,16 +1,8 @@
-
-
-
-
 package main
 
 import "sync"
 
-
 var sink int
-
-
-
 
 //go:noinline
 func deep(depth int) int {
@@ -21,9 +13,6 @@ func deep(depth int) int {
 	}
 	return deep(depth-1) + pad[depth%len(pad)]
 }
-
-
-
 
 //go:noinline
 func bump(counter *int, by int) {
@@ -39,8 +28,6 @@ func watched(rounds int) int {
 	}
 	return counter
 }
-
-
 
 //go:noinline
 func finished() {

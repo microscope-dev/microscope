@@ -1,6 +1,3 @@
-
-
-
 #include <stdint.h>
 #include <string.h>
 
@@ -9,7 +6,6 @@ volatile int64_t frames_sink;
 volatile int64_t frames_seed = 5;
 volatile int frames_crash;
 int64_t *volatile frames_poison;
-
 
 #ifdef __clang__
 #define FRAMES_OPAQUE __attribute__((noinline))
@@ -24,8 +20,6 @@ struct frames_pair {
 
 FRAMES_OPAQUE int64_t frames_leaf(int64_t token) {
     int64_t leaf_local = token * 10;
-
-
 
     __asm__ volatile(
         "mov $0x5ca1ab1e, %%rbx\n\t"
@@ -48,8 +42,6 @@ FRAMES_OPAQUE int64_t frames_leaf(int64_t token) {
     return leaf_local + 1;
 }
 
-
-
 FRAMES_OPAQUE int64_t frames_relay(int64_t value) {
     int64_t result = frames_leaf(value);
 
@@ -65,10 +57,7 @@ static inline __attribute__((always_inline)) int64_t frames_inlined(int64_t base
 
 FRAMES_OPAQUE int64_t frames_keep(int64_t seed) {
 
-
-
     int64_t kept = seed * 3 + 1;
-
 
     int64_t *kept_pointer = &kept;
     struct frames_pair pair = {.left = seed, .right = -seed};

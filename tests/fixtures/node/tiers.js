@@ -1,25 +1,6 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 'use strict';
 
 const truth = require('./truth.js');
-
 
 const OSR_ITERATIONS = 10_000_000;
 
@@ -108,7 +89,6 @@ if (%IsMaglevEnabled()) {
 }
 %OptimizeFunctionOnNextCall(deoptimized);
 %OptimizeFunctionOnNextCall(turbofan);
-
 
 chain[5] = {heavy: true, weight: 2};
 turbofan(true, chain);

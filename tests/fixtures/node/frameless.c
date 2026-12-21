@@ -1,16 +1,4 @@
-
-
-
-
-
-
-
-
-
-
-
 #include <node_api.h>
-
 
 static long frameless_open(const char *path) {
     long result;
@@ -27,7 +15,6 @@ static long frameless_open(const char *path) {
                      : "rcx", "r11", "memory");
     return result;
 }
-
 
 static void frameless_spin(unsigned long rounds) {
     __asm__ volatile("push %%rbp\n\t"

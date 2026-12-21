@@ -1,6 +1,3 @@
-
-
-
 #define _DEFAULT_SOURCE
 #include <limits.h>
 #include <pthread.h>

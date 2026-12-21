@@ -1,8 +1,3 @@
-
-
-
-
-
 package main
 
 import (
@@ -69,11 +64,6 @@ func record(path string) error {
 	}
 	return nil
 }
-
-
-
-
-
 
 func textStart(file *elf.File) (uint64, error) {
 	if symbols, err := file.Symbols(); err == nil {

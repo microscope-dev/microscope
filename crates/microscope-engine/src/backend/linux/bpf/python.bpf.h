@@ -4,31 +4,24 @@
 
 #include "records.h"
 
-
 #define PY_FRAMES 128
 
-
-
 #define PY_SEARCH 1024
-
 
 struct py_stack {
 	struct py_stack_record header;
 	struct py_frame frames[PY_FRAMES];
 };
 
-
 static __always_inline int py_word(u64 address, u64 *word)
 {
 	return bpf_probe_read_user(word, sizeof(*word), (const void *)address);
 }
 
-
 static __always_inline int py_int(u64 address, s32 *value)
 {
 	return bpf_probe_read_user(value, sizeof(*value), (const void *)address);
 }
-
 
 static __always_inline u8 py_gil(const struct py_layout *layout, u64 state)
 {
@@ -64,8 +57,6 @@ static __always_inline u8 py_gil(const struct py_layout *layout, u64 state)
 	return flag == 1 && holder == state ? PY_GIL_HELD : PY_GIL_RELEASED;
 }
 
-
-
 static __always_inline u64 py_bytecode(const struct py_layout *layout, u64 frame, u64 code)
 {
 	if (layout->frame_tlbc_index == PY_ABSENT)
@@ -87,12 +78,10 @@ static __always_inline u64 py_bytecode(const struct py_layout *layout, u64 frame
 	return bytecode;
 }
 
-
 static __always_inline u64 py_code(const struct py_layout *layout, u64 executable)
 {
 	if (!layout->stack_refs)
 		return executable;
-
 
 	// CPython 3.14+ stores tagged `_PyStackRef` values in `f_executable`: tag bits 0..=1
 	// encode deferred/owned heap pointers, while higher tags denote non-code immediates.
@@ -100,8 +89,6 @@ static __always_inline u64 py_code(const struct py_layout *layout, u64 executabl
 		return 0;
 	return executable & ~(u64)1;
 }
-
-
 
 static __always_inline u64 py_native(const struct py_layout *layout)
 {
@@ -111,20 +98,13 @@ static __always_inline u64 py_native(const struct py_layout *layout)
 	return ids.pid;
 }
 
-
-
-
-
 const volatile u32 loop_helper = 0;
-
-
 
 struct py_search {
 	u64 interp_next, interp_threads_head, thread_native_id, thread_next;
 	u64 native, interp, state, found, result;
 	u32 done;
 };
-
 
 static __always_inline long py_search_step(struct py_search *search)
 {
@@ -164,9 +144,6 @@ static long py_search_callback(u32 index, void *context)
 	return py_search_step(context);
 }
 
-
-
-
 __noinline u64 py_find(const struct py_layout *layout, u64 native)
 {
 	if (!layout || !native || !layout->runtime ||
@@ -194,9 +171,6 @@ __noinline u64 py_find(const struct py_layout *layout, u64 native)
 
 	return search.done ? search.result : 0;
 }
-
-
-
 
 static __always_inline u64 py_resolve_state(const struct py_layout *layout, u64 known)
 {
@@ -252,7 +226,6 @@ __noinline int py_walk(const struct py_layout *layout, struct py_stack *stack, u
 	u32 count = 0;
 	for (u32 i = 0; i < PY_FRAMES; i++) {
 
-
 		if (!frame) {
 			header->end = base && i ? PY_END_BEFORE_BASE : PY_END_COMPLETE;
 			break;
@@ -283,7 +256,6 @@ __noinline int py_walk(const struct py_layout *layout, struct py_stack *stack, u
 		out->first_line = 0;
 		out->offset = PY_NO_OFFSET;
 
-
 		if (owner != layout->owner_entry) {
 			u64 code = py_code(layout, executable);
 			if (!code || py_word(code + layout->code_qualname, &out->qualname) ||
@@ -294,7 +266,6 @@ __noinline int py_walk(const struct py_layout *layout, struct py_stack *stack, u
 			}
 
 			out->code = code;
-
 
 			if (layout->frame_function != PY_ABSENT)
 				py_word(frame + layout->frame_function, &out->function);
@@ -307,7 +278,6 @@ __noinline int py_walk(const struct py_layout *layout, struct py_stack *stack, u
 		count = i + 1;
 		frame = previous;
 	}
-
 
 	if (header->end == PY_END_BOUNDED && (!frame || (base && frame == base)))
 		header->end = !frame && base ? PY_END_BEFORE_BASE : PY_END_COMPLETE;

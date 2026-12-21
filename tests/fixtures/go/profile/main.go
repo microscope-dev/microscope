@@ -1,8 +1,3 @@
-
-
-
-
-
 package main
 
 import (
@@ -14,7 +9,6 @@ import (
 )
 
 const workers = 4
-
 
 var sink []byte
 

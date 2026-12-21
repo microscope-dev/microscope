@@ -1,13 +1,6 @@
-
-
-
-
-
 #![no_std]
 
 use microscope_views::kernel::{arguments, emit, load};
-
-
 
 const MAX_DEPTH: usize = 64;
 

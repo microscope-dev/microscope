@@ -1,9 +1,4 @@
-
-
-
-
     .text
-
 
     .p2align 4
     .globl asm_sized
@@ -19,7 +14,6 @@ asm_sized:
     .cfi_endproc
     .size asm_sized, . - asm_sized
 
-
     .p2align 4
     .globl asm_unsized
     .type asm_unsized, @function
@@ -33,15 +27,11 @@ asm_unsized:
     ret
     .cfi_endproc
 
-
-
     .p2align 4
     .globl asm_unsized_leaf
     .type asm_unsized_leaf, @function
 asm_unsized_leaf:
     ret
-
-
 
     .p2align 4
     .type asm_local_after_unsized, @function
@@ -50,8 +40,6 @@ asm_local_after_unsized:
     ret
     .cfi_endproc
     .size asm_local_after_unsized, . - asm_local_after_unsized
-
-
 
     .p2align 4
     .globl asm_nested_outer
@@ -76,8 +64,6 @@ asm_nested_inner:
     ret
     .cfi_endproc
     .size asm_nested_outer, . - asm_nested_outer
-
-
 
     .p2align 4
     .globl asm_alias_global
@@ -104,9 +90,6 @@ asm_alias_0_local:
     .size asm_alias_a_weak, . - asm_alias_a_weak
     .size asm_alias_0_local, . - asm_alias_0_local
 
-
-
-
     .p2align 4
     .globl asm_resolver_impl
     .type asm_resolver_impl, @function
@@ -126,7 +109,6 @@ asm_indirect:
     .size asm_resolver_impl, . - asm_resolver_impl
     .size asm_indirect, . - asm_indirect
 
-
     .p2align 4
     .globl asm_gap_entry
     .type asm_gap_entry, @function
@@ -141,7 +123,6 @@ asm_gap_entry:
     .cfi_endproc
     .size asm_gap_entry, . - asm_gap_entry
 
-
     .p2align 4
 .Lgap_body:
     .cfi_startproc
@@ -152,9 +133,6 @@ asm_gap_entry:
     .cfi_adjust_cfa_offset -8
     ret
     .cfi_endproc
-
-
-
 
     .p2align 4
     .globl asm_noreturn_caller
@@ -176,9 +154,6 @@ asm_after_noreturn:
     ret
     .cfi_endproc
     .size asm_after_noreturn, . - asm_after_noreturn
-
-
-
 
     .data
     .p2align 4

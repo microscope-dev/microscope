@@ -1,7 +1,5 @@
 'use strict';
 
-
-
 (() => {
   const env = process.env;
   const tracer = env.MICROSCOPE_TRACER;

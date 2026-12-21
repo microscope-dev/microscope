@@ -1,32 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 import ctypes
 import os
 import sys
@@ -44,8 +15,6 @@ _SUSPENDS = 0x20 | 0x80 | 0x200
 problem = None
 
 
-
-
 _CHECKED = os.environ.get('MICROSCOPE_SDK_CHECKS') == '1'
 
 
@@ -54,7 +23,6 @@ def _load():
     path = os.environ.get('MICROSCOPE_PROBES_LIBRARY') or os.path.join(
         os.path.dirname(os.path.abspath(__file__)), 'libmicroscope_probes.so')
     try:
-
 
         library = ctypes.PyDLL(path)
     except OSError as error:
@@ -115,7 +83,6 @@ _RUNTIME_SITES, _RUNTIME_SITE = 4096, 48
 
 def _site(kind, name, file, line):
 
-
     key = (kind, name, file, line)
     site = _sites.get(key)
     if site is not None or _library is None:
@@ -147,13 +114,10 @@ def listening():
 
 def found():
 
-
     return _library is not None and _library.microscope_probes_found()
 
 
 class zone:
-
-
 
     __slots__ = ('_site', '_state', '_began')
 
@@ -201,8 +165,6 @@ class zone:
 
 class label:
 
-
-
     __slots__ = ('_site', '_state', '_value', '_began')
 
     def __init__(self, name, value):
@@ -233,7 +195,6 @@ def plot(name, value):
 
 def message(name, text):
 
-
     site, state = _site(_MESSAGE, name, *_caller())
     if state is not None and state.value != 0:
         if callable(text):
@@ -251,7 +212,6 @@ def frame(name='frame'):
 
 def trigger(why):
 
-
     site, state = _site(_TRIGGER, why, *_caller())
     if state is not None and state.value != 0:
         _library.microscope_probes_event(site)
@@ -260,14 +220,10 @@ def trigger(why):
 _traced = None
 
 
-
 _TRACED_RING = 18
 
 
 def trace_calls(prefix):
-
-
-
 
     global _traced
     if not isinstance(prefix, str):
@@ -279,7 +235,6 @@ def trace_calls(prefix):
         return
     if _traced is None:
 
-
         _library.microscope_probes_reserve(_TRACED_RING)
         _traced = _Tracer(monitoring)
         _traced.prefixes = (prefix,)
@@ -289,20 +244,12 @@ def trace_calls(prefix):
 
 class _Tracer:
 
-
-
-
-
     def __init__(self, monitoring):
         self.monitoring = monitoring
         self.prefixes = ()
 
-
-
         self.sites = {}
         self.codes = []
-
-
 
         self.waiting = []
         self.ready = threading.Event()
@@ -327,7 +274,6 @@ class _Tracer:
         os.register_at_fork(after_in_child=self.watch)
 
     def callbacks(self):
-
 
         get, entry, waiting, states = self.sites.get, self.entry, self.waiting, self.states
         ready = self.ready.set
@@ -357,8 +303,6 @@ class _Tracer:
             ready()
             return disable
 
-
-
         def thrown(code, offset, exception):
             index, state = get(id(code)) or entry(code)
             if index >= 0 and states[state]:
@@ -382,7 +326,6 @@ class _Tracer:
 
     def entry(self, code):
 
-
         module = sys._getframe(2).f_globals.get('__name__')
         traced = isinstance(module, str) and module != __name__ and any(
             module == prefix or module.startswith(prefix + '.') for prefix in self.prefixes)
@@ -399,10 +342,6 @@ class _Tracer:
 
     def watch(self):
 
-
-
-
-
         waiting, states, ready = self.waiting, self.states, self.ready
         restart = self.monitoring.restart_events
         listening = _library.microscope_probes_listening
@@ -411,7 +350,6 @@ class _Tracer:
             _name_thread()
             while True:
                 if not waiting:
-
 
                     ready.wait()
                     ready.clear()
@@ -424,13 +362,10 @@ class _Tracer:
         threading.Thread(target=check, name=_THREAD_NAME, daemon=True).start()
 
 
-
-
 _THREAD_NAME = 'microscope-sdk'
 
 
 def _name_thread():
-
 
     try:
         ctypes.CDLL(None).prctl(15, _THREAD_NAME.encode(), 0, 0, 0)

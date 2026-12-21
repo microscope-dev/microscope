@@ -1,14 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
 with Ada.Characters.Latin_1;
 with Ada.Command_Line;
 with Ada.Strings.Fixed;
@@ -41,7 +30,6 @@ procedure Values is
 
    Tab : constant Character := Ada.Characters.Latin_1.HT;
 
-
    procedure Reached (Checkpoint : String) with No_Inline;
    procedure Reached (Checkpoint : String) is
    begin
@@ -65,7 +53,6 @@ procedure Values is
 
    function Decimal (Value : Long_Long_Integer) return String is
      (Ada.Strings.Fixed.Trim (Long_Long_Integer'Image (Value), Ada.Strings.Left));
-
 
    function Hexadecimal (Bits : Unsigned_64) return String is
       Digits_Of : constant String := "0123456789abcdef";
@@ -93,9 +80,6 @@ procedure Values is
       return Total;
    end Add;
 
-
-
-
    function Returns_Int (N : Integer) return Integer with No_Inline;
    function Returns_Int (N : Integer) return Integer is
       Value : constant Integer := N * (-11);
@@ -122,7 +106,6 @@ procedure Values is
       Reached ("returned-boolean");
       return Value;
    end Returns_Boolean;
-
 
    N : constant Integer := Ada.Command_Line.Argument_Count + 3;
 
@@ -177,8 +160,6 @@ procedure Values is
       Keep (Origin'Address); Keep (Line'Address); Keep (Numbers'Address);
       Keep (Shifted'Address); Keep (Table'Address); Keep (Shade'Address);
    end Records;
-
-
 
    procedure Bounded (Text : String; Items : Vector) with No_Inline;
    procedure Bounded (Text : String; Items : Vector) is

@@ -1,7 +1,3 @@
-
-
-
-
 const std = @import("std");
 
 noinline fn floatsTarget(half: f16, quad: f128) void {

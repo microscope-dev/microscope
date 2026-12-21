@@ -1,9 +1,5 @@
 // @ts-nocheck
 
-
-
-
-
 /* 
  * QR Code generator library (TypeScript)
  * 
@@ -29,67 +25,23 @@
 
 "use strict";
 
-
 export namespace qrcodegen {
 
 	type bit  = number;
 	type byte = number;
 	type int  = number;
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 	export class QrCode {
-
-
-
-
-
-
-
 
 		public static encodeText(text: string, ecl: QrCode.Ecc): QrCode {
 			const segs: Array<QrSegment> = qrcodegen.QrSegment.makeSegments(text);
 			return QrCode.encodeSegments(segs, ecl);
 		}
 
-
-
-
-
-
 		public static encodeBinary(data: Readonly<Array<byte>>, ecl: QrCode.Ecc): QrCode {
 			const seg: QrSegment = qrcodegen.QrSegment.makeBytes(data);
 			return QrCode.encodeSegments([seg], ecl);
 		}
-
-
-
-
-
-
-
-
-
-
-
-
 
 		public static encodeSegments(segs: Readonly<Array<QrSegment>>, ecl: QrCode.Ecc,
 				minVersion: int = 1, maxVersion: int = 40,
@@ -98,7 +50,6 @@ export namespace qrcodegen {
 			if (!(QrCode.MIN_VERSION <= minVersion && minVersion <= maxVersion && maxVersion <= QrCode.MAX_VERSION)
 					|| mask < -1 || mask > 7)
 				throw new RangeError("Invalid value");
-
 
 			let version: int;
 			let dataUsedBits: int;
@@ -113,12 +64,10 @@ export namespace qrcodegen {
 					throw new RangeError("Data too long");
 			}
 
-
 			for (const newEcl of [QrCode.Ecc.MEDIUM, QrCode.Ecc.QUARTILE, QrCode.Ecc.HIGH]) {
 				if (boostEcl && dataUsedBits <= QrCode.getNumDataCodewords(version, newEcl) * 8)
 					ecl = newEcl;
 			}
-
 
 			let bb: Array<bit> = []
 			for (const seg of segs) {
@@ -129,17 +78,14 @@ export namespace qrcodegen {
 			}
 			assert(bb.length == dataUsedBits);
 
-
 			const dataCapacityBits: int = QrCode.getNumDataCodewords(version, ecl) * 8;
 			assert(bb.length <= dataCapacityBits);
 			appendBits(0, Math.min(4, dataCapacityBits - bb.length), bb);
 			appendBits(0, (8 - bb.length % 8) % 8, bb);
 			assert(bb.length % 8 == 0);
 
-
 			for (let padByte = 0xEC; bb.length < dataCapacityBits; padByte ^= 0xEC ^ 0x11)
 				appendBits(padByte, 8, bb);
-
 
 			let dataCodewords: Array<byte> = [];
 			while (dataCodewords.length * 8 < bb.length)
@@ -147,41 +93,20 @@ export namespace qrcodegen {
 			bb.forEach((b: bit, i: int) =>
 				dataCodewords[i >>> 3] |= b << (7 - (i & 7)));
 
-
 			return new QrCode(version, ecl, dataCodewords, mask);
 		}
 
-
-
-
-
-
 		public readonly size: int;
-
-
-
 
 		public readonly mask: int;
 
-
-
 		private readonly modules   : Array<Array<boolean>> = [];
-
 
 		private readonly isFunction: Array<Array<boolean>> = [];
 
-
-
-
-
-
-
-
 		public constructor(
 
-
 				public readonly version: int,
-
 
 				public readonly errorCorrectionLevel: QrCode.Ecc,
 
@@ -189,13 +114,11 @@ export namespace qrcodegen {
 
 				msk: int) {
 
-
 			if (version < QrCode.MIN_VERSION || version > QrCode.MAX_VERSION)
 				throw new RangeError("Version value out of range");
 			if (msk < -1 || msk > 7)
 				throw new RangeError("Mask value out of range");
 			this.size = version * 4 + 17;
-
 
 			let row: Array<boolean> = [];
 			for (let i = 0; i < this.size; i++)
@@ -205,11 +128,9 @@ export namespace qrcodegen {
 				this.isFunction.push(row.slice());
 			}
 
-
 			this.drawFunctionPatterns();
 			const allCodewords: Array<byte> = this.addEccAndInterleave(dataCodewords);
 			this.drawCodewords(allCodewords);
-
 
 			if (msk == -1) {
 				let minPenalty: int = 1000000000;
@@ -232,19 +153,9 @@ export namespace qrcodegen {
 			this.isFunction = [];
 		}
 
-
-
-
-
-
-
 		public getModule(x: int, y: int): boolean {
 			return 0 <= x && x < this.size && 0 <= y && y < this.size && this.modules[y][x];
 		}
-
-
-
-
 
 		private drawFunctionPatterns(): void {
 
@@ -253,11 +164,9 @@ export namespace qrcodegen {
 				this.setFunctionModule(i, 6, i % 2 == 0);
 			}
 
-
 			this.drawFinderPattern(3, 3);
 			this.drawFinderPattern(this.size - 4, 3);
 			this.drawFinderPattern(3, this.size - 4);
-
 
 			const alignPatPos: Array<int> = this.getAlignmentPatternPositions();
 			const numAlign: int = alignPatPos.length;
@@ -269,13 +178,9 @@ export namespace qrcodegen {
 				}
 			}
 
-
 			this.drawFormatBits(0);
 			this.drawVersion();
 		}
-
-
-
 
 		private drawFormatBits(mask: int): void {
 
@@ -286,7 +191,6 @@ export namespace qrcodegen {
 			const bits = (data << 10 | rem) ^ 0x5412;
 			assert(bits >>> 15 == 0);
 
-
 			for (let i = 0; i <= 5; i++)
 				this.setFunctionModule(8, i, getBit(bits, i));
 			this.setFunctionModule(8, 7, getBit(bits, 6));
@@ -295,7 +199,6 @@ export namespace qrcodegen {
 			for (let i = 9; i < 15; i++)
 				this.setFunctionModule(14 - i, 8, getBit(bits, i));
 
-
 			for (let i = 0; i < 8; i++)
 				this.setFunctionModule(this.size - 1 - i, 8, getBit(bits, i));
 			for (let i = 8; i < 15; i++)
@@ -303,20 +206,15 @@ export namespace qrcodegen {
 			this.setFunctionModule(8, this.size - 8, true);
 		}
 
-
-
-
 		private drawVersion(): void {
 			if (this.version < 7)
 				return;
-
 
 			let rem: int = this.version;
 			for (let i = 0; i < 12; i++)
 				rem = (rem << 1) ^ ((rem >>> 11) * 0x1F25);
 			const bits: int = this.version << 12 | rem;
 			assert(bits >>> 18 == 0);
-
 
 			for (let i = 0; i < 18; i++) {
 				const color: boolean = getBit(bits, i);
@@ -326,9 +224,6 @@ export namespace qrcodegen {
 				this.setFunctionModule(b, a, color);
 			}
 		}
-
-
-
 
 		private drawFinderPattern(x: int, y: int): void {
 			for (let dy = -4; dy <= 4; dy++) {
@@ -342,9 +237,6 @@ export namespace qrcodegen {
 			}
 		}
 
-
-
-
 		private drawAlignmentPattern(x: int, y: int): void {
 			for (let dy = -2; dy <= 2; dy++) {
 				for (let dx = -2; dx <= 2; dx++)
@@ -352,18 +244,10 @@ export namespace qrcodegen {
 			}
 		}
 
-
-
-
 		private setFunctionModule(x: int, y: int, isDark: boolean): void {
 			this.modules[y][x] = isDark;
 			this.isFunction[y][x] = true;
 		}
-
-
-
-
-
 
 		private addEccAndInterleave(data: Readonly<Array<byte>>): Array<byte> {
 			const ver: int = this.version;
@@ -371,13 +255,11 @@ export namespace qrcodegen {
 			if (data.length != QrCode.getNumDataCodewords(ver, ecl))
 				throw new RangeError("Invalid argument");
 
-
 			const numBlocks: int = QrCode.NUM_ERROR_CORRECTION_BLOCKS[ecl.ordinal][ver];
 			const blockEccLen: int = QrCode.ECC_CODEWORDS_PER_BLOCK  [ecl.ordinal][ver];
 			const rawCodewords: int = Math.floor(QrCode.getNumRawDataModules(ver) / 8);
 			const numShortBlocks: int = numBlocks - rawCodewords % numBlocks;
 			const shortBlockLen: int = Math.floor(rawCodewords / numBlocks);
-
 
 			let blocks: Array<Array<byte>> = [];
 			const rsDiv: Array<byte> = QrCode.reedSolomonComputeDivisor(blockEccLen);
@@ -390,7 +272,6 @@ export namespace qrcodegen {
 				blocks.push(dat.concat(ecc));
 			}
 
-
 			let result: Array<byte> = [];
 			for (let i = 0; i < blocks[0].length; i++) {
 				blocks.forEach((block, j) => {
@@ -402,9 +283,6 @@ export namespace qrcodegen {
 			assert(result.length == rawCodewords);
 			return result;
 		}
-
-
-
 
 		private drawCodewords(data: Readonly<Array<byte>>): void {
 			if (data.length != Math.floor(QrCode.getNumRawDataModules(this.version) / 8))
@@ -424,18 +302,11 @@ export namespace qrcodegen {
 							i++;
 						}
 
-
 					}
 				}
 			}
 			assert(i == data.length * 8);
 		}
-
-
-
-
-
-
 
 		private applyMask(mask: int): void {
 			if (mask < 0 || mask > 7)
@@ -460,12 +331,8 @@ export namespace qrcodegen {
 			}
 		}
 
-
-
-
 		private getPenaltyScore(): int {
 			let result: int = 0;
-
 
 			for (let y = 0; y < this.size; y++) {
 				let runColor = false;
@@ -511,7 +378,6 @@ export namespace qrcodegen {
 				result += this.finderPenaltyTerminateAndCount(runColor, runY, runHistory) * QrCode.PENALTY_N3;
 			}
 
-
 			for (let y = 0; y < this.size - 1; y++) {
 				for (let x = 0; x < this.size - 1; x++) {
 					const color: boolean = this.modules[y][x];
@@ -521,7 +387,6 @@ export namespace qrcodegen {
 						result += QrCode.PENALTY_N2;
 				}
 			}
-
 
 			let dark: int = 0;
 			for (const row of this.modules)
@@ -535,12 +400,6 @@ export namespace qrcodegen {
 			return result;
 		}
 
-
-
-
-
-
-
 		private getAlignmentPatternPositions(): Array<int> {
 			if (this.version == 1)
 				return [];
@@ -553,10 +412,6 @@ export namespace qrcodegen {
 				return result;
 			}
 		}
-
-
-
-
 
 		private static getNumRawDataModules(ver: int): int {
 			if (ver < QrCode.MIN_VERSION || ver > QrCode.MAX_VERSION)
@@ -572,31 +427,20 @@ export namespace qrcodegen {
 			return result;
 		}
 
-
-
-
-
 		private static getNumDataCodewords(ver: int, ecl: QrCode.Ecc): int {
 			return Math.floor(QrCode.getNumRawDataModules(ver) / 8) -
 				QrCode.ECC_CODEWORDS_PER_BLOCK    [ecl.ordinal][ver] *
 				QrCode.NUM_ERROR_CORRECTION_BLOCKS[ecl.ordinal][ver];
 		}
 
-
-
-
 		private static reedSolomonComputeDivisor(degree: int): Array<byte> {
 			if (degree < 1 || degree > 255)
 				throw new RangeError("Degree out of range");
-
 
 			let result: Array<byte> = [];
 			for (let i = 0; i < degree - 1; i++)
 				result.push(0);
 			result.push(1);
-
-
-
 
 			let root = 1;
 			for (let i = 0; i < degree; i++) {
@@ -611,8 +455,6 @@ export namespace qrcodegen {
 			return result;
 		}
 
-
-
 		private static reedSolomonComputeRemainder(data: Readonly<Array<byte>>, divisor: Readonly<Array<byte>>): Array<byte> {
 			let result: Array<byte> = divisor.map(_ => 0);
 			for (const b of data) {
@@ -623,9 +465,6 @@ export namespace qrcodegen {
 			}
 			return result;
 		}
-
-
-
 
 		private static reedSolomonMultiply(x: byte, y: byte): byte {
 			if (x >>> 8 != 0 || y >>> 8 != 0)
@@ -640,9 +479,6 @@ export namespace qrcodegen {
 			return z as byte;
 		}
 
-
-
-
 		private finderPenaltyCountPatterns(runHistory: Readonly<Array<int>>): int {
 			const n: int = runHistory[1];
 			assert(n <= this.size * 3);
@@ -650,8 +486,6 @@ export namespace qrcodegen {
 			return (core && runHistory[0] >= n * 4 && runHistory[6] >= n ? 1 : 0)
 			     + (core && runHistory[6] >= n * 4 && runHistory[0] >= n ? 1 : 0);
 		}
-
-
 
 		private finderPenaltyTerminateAndCount(currentRunColor: boolean, currentRunLength: int, runHistory: Array<int>): int {
 			if (currentRunColor) {
@@ -663,8 +497,6 @@ export namespace qrcodegen {
 			return this.finderPenaltyCountPatterns(runHistory);
 		}
 
-
-
 		private finderPenaltyAddHistory(currentRunLength: int, runHistory: Array<int>): void {
 			if (runHistory[0] == 0)
 				currentRunLength += this.size;
@@ -672,14 +504,9 @@ export namespace qrcodegen {
 			runHistory.unshift(currentRunLength);
 		}
 
-
-
-
-
 		public static readonly MIN_VERSION: int =  1;
 
 		public static readonly MAX_VERSION: int = 40;
-
 
 		private static readonly PENALTY_N1: int =  3;
 		private static readonly PENALTY_N2: int =  3;
@@ -687,7 +514,6 @@ export namespace qrcodegen {
 		private static readonly PENALTY_N4: int = 10;
 
 		private static readonly ECC_CODEWORDS_PER_BLOCK: Array<Array<int>> = [
-
 
 			[-1,  7, 10, 15, 20, 26, 18, 20, 24, 30, 18, 20, 24, 26, 30, 22, 24, 28, 30, 28, 28, 28, 28, 30, 30, 26, 28, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30],
 			[-1, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26, 26, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28],
@@ -697,7 +523,6 @@ export namespace qrcodegen {
 
 		private static readonly NUM_ERROR_CORRECTION_BLOCKS: Array<Array<int>> = [
 
-
 			[-1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 4,  4,  4,  4,  4,  6,  6,  6,  6,  7,  8,  8,  9,  9, 10, 12, 12, 12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 24, 25],
 			[-1, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5,  5,  8,  9,  9, 10, 10, 11, 13, 14, 16, 17, 17, 18, 20, 21, 23, 25, 26, 28, 29, 31, 33, 35, 37, 38, 40, 43, 45, 47, 49],
 			[-1, 1, 1, 2, 2, 4, 4, 6, 6, 8, 8,  8, 10, 12, 16, 12, 17, 16, 18, 21, 20, 23, 23, 25, 27, 29, 34, 34, 35, 38, 40, 43, 45, 48, 51, 53, 56, 59, 62, 65, 68],
@@ -706,9 +531,6 @@ export namespace qrcodegen {
 
 	}
 
-
-
-
 	function appendBits(val: int, len: int, bb: Array<bit>): void {
 		if (len < 0 || len > 31 || val >>> len != 0)
 			throw new RangeError("Value out of range");
@@ -716,40 +538,16 @@ export namespace qrcodegen {
 			bb.push((val >>> i) & 1);
 	}
 
-
-
 	function getBit(x: int, i: int): boolean {
 		return ((x >>> i) & 1) != 0;
 	}
-
-
 
 	function assert(cond: boolean): void {
 		if (!cond)
 			throw new Error("Assertion error");
 	}
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 	export class QrSegment {
-
-
-
-
-
 
 		public static makeBytes(data: Readonly<Array<byte>>): QrSegment {
 			let bb: Array<bit> = []
@@ -757,8 +555,6 @@ export namespace qrcodegen {
 				appendBits(b, 8, bb);
 			return new QrSegment(QrSegment.Mode.BYTE, data.length, bb);
 		}
-
-
 
 		public static makeNumeric(digits: string): QrSegment {
 			if (!QrSegment.isNumeric(digits))
@@ -771,10 +567,6 @@ export namespace qrcodegen {
 			}
 			return new QrSegment(QrSegment.Mode.NUMERIC, digits.length, bb);
 		}
-
-
-
-
 
 		public static makeAlphanumeric(text: string): QrSegment {
 			if (!QrSegment.isAlphanumeric(text))
@@ -791,9 +583,6 @@ export namespace qrcodegen {
 			return new QrSegment(QrSegment.Mode.ALPHANUMERIC, text.length, bb);
 		}
 
-
-
-
 		public static makeSegments(text: string): Array<QrSegment> {
 
 			if (text == "")
@@ -805,9 +594,6 @@ export namespace qrcodegen {
 			else
 				return [QrSegment.makeBytes(QrSegment.toUtf8ByteArray(text))];
 		}
-
-
-
 
 		public static makeEci(assignVal: int): QrSegment {
 			let bb: Array<bit> = []
@@ -826,36 +612,19 @@ export namespace qrcodegen {
 			return new QrSegment(QrSegment.Mode.ECI, 0, bb);
 		}
 
-
-
-
 		public static isNumeric(text: string): boolean {
 			return QrSegment.NUMERIC_REGEX.test(text);
 		}
-
-
-
-
 
 		public static isAlphanumeric(text: string): boolean {
 			return QrSegment.ALPHANUMERIC_REGEX.test(text);
 		}
 
-
-
-
-
-
-
 		public constructor(
 
 				public readonly mode: QrSegment.Mode,
 
-
-
-
 				public readonly numChars: int,
-
 
 				private readonly bitData: Array<bit>) {
 
@@ -864,16 +633,9 @@ export namespace qrcodegen {
 			this.bitData = bitData.slice();
 		}
 
-
-
-
-
 		public getData(): Array<bit> {
 			return this.bitData.slice();
 		}
-
-
-
 
 		public static getTotalBits(segs: Readonly<Array<QrSegment>>, version: int): number {
 			let result: number = 0;
@@ -885,8 +647,6 @@ export namespace qrcodegen {
 			}
 			return result;
 		}
-
-
 
 		private static toUtf8ByteArray(str: string): Array<byte> {
 			str = encodeURI(str);
@@ -902,16 +662,9 @@ export namespace qrcodegen {
 			return result;
 		}
 
-
-
-
-
 		private static readonly NUMERIC_REGEX: RegExp = /^[0-9]*$/;
 
-
 		private static readonly ALPHANUMERIC_REGEX: RegExp = /^[A-Z0-9 $%*+.\/:-]*$/;
-
-
 
 		private static readonly ALPHANUMERIC_CHARSET: string = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:";
 
@@ -919,29 +672,16 @@ export namespace qrcodegen {
 
 }
 
-
-
-
-
 export namespace qrcodegen.QrCode {
 
 	type int = number;
 
-
-
-
-
 	export class Ecc {
-
-
 
 		public static readonly LOW      = new Ecc(0, 1);
 		public static readonly MEDIUM   = new Ecc(1, 0);
 		public static readonly QUARTILE = new Ecc(2, 3);
 		public static readonly HIGH     = new Ecc(3, 2);
-
-
-
 
 		private constructor(
 
@@ -952,21 +692,11 @@ export namespace qrcodegen.QrCode {
 	}
 }
 
-
-
-
-
 export namespace qrcodegen.QrSegment {
 
 	type int = number;
 
-
-
-
-
 	export class Mode {
-
-
 
 		public static readonly NUMERIC      = new Mode(0x1, [10, 12, 14]);
 		public static readonly ALPHANUMERIC = new Mode(0x2, [ 9, 11, 13]);
@@ -974,19 +704,11 @@ export namespace qrcodegen.QrSegment {
 		public static readonly KANJI        = new Mode(0x8, [ 8, 10, 12]);
 		public static readonly ECI          = new Mode(0x7, [ 0,  0,  0]);
 
-
-
-
 		private constructor(
 
 			public readonly modeBits: int,
 
 			private readonly numBitsCharCount: [int,int,int]) {}
-
-
-
-
-
 
 		public numCharCountBits(ver: int): int {
 			return this.numBitsCharCount[Math.floor((ver + 7) / 17)];

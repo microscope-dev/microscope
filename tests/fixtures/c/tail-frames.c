@@ -1,10 +1,4 @@
-
-
-
 #include <stdio.h>
-
-
-
 
 #if defined(__clang__)
 #define OPAQUE __attribute__((noinline))
@@ -24,7 +18,6 @@ OPAQUE int leaf(int value) {
     return sink + 1;
 }
 
-
 OPAQUE int middle(int value) {
     sink = value;
     return leaf(value * 2); // frames: middle
@@ -34,7 +27,6 @@ OPAQUE int top(int value) {
     sink = value;
     return middle(value + 1); // frames: top
 }
-
 
 OPAQUE int either(int value) {
     sink = value;

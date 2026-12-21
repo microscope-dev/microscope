@@ -1,7 +1,3 @@
-
-
-
-
 #define _GNU_SOURCE
 #include <errno.h>
 #include <sys/prctl.h>

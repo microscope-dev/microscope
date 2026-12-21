@@ -1,8 +1,3 @@
-
-
-
-
-
 use std::hint::black_box;
 
 const TASKS: u64 = 4;

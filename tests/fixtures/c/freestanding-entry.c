@@ -1,7 +1,3 @@
-
-
-
-
 #ifdef BARE_ENTRY
 #define ENTRY_CFI(directive) ""
 #else

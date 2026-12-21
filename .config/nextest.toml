@@ -1,9 +1,7 @@
 nextest-version = "0.9.150"
 
-
 [profile.default]
 slow-timeout = { period = "30s", terminate-after = 4 }
-
 
 # Fast, fixture-free `--lib` profile used by `just check` (works in `MICROSCOPE_SHELL=core`).
 # Excludes internal conformance/fixture tests that read `build/test-programs` or pinned
@@ -20,7 +18,6 @@ not (
   | (package(microscope-lang-node) & test(/^extract::(conformance|inspector|isolate_oracle|tests::(every_build|the_heaps))|^runtime::native_inspector::tests::string_view_layout/))
 )
 '''
-
 
 # macOS full crate suite used by `just test` / `just verify` on Darwin.
 # Runs all fixture-free unit/integration tests across workspace crates, all live macOS
@@ -52,39 +49,31 @@ filter = 'package(microscope-engine) & test(/^backend::macos::(sampler_tests::li
 threads-required = 'num-test-threads'
 priority = 100
 
-
 [[profile.default.overrides]]
 filter = '(binary(debugger) & test(/^(disassembly|symbols|frames)::/)) | binary(tokio)'
 priority = 50
 
-
 [profile.ci]
 fail-fast = false
-
 
 [profile.stress]
 fail-fast = false
 slow-timeout = { period = "60s", terminate-after = 5 }
 
-
 [profile.props]
 slow-timeout = { period = "60s", terminate-after = 15 }
-
 
 [profile.soak]
 slow-timeout = { period = "60s", terminate-after = 1440 }
 
-
 [test-groups]
 bpf-profiles = { max-threads = 1 }
-
 
 [[profile.default.overrides]]
 filter = '(binary(profiler) & test(/^profiler_kernel::/)) | (test(/(^|::)bpf::/) & (binary(node) | (binary(python) & test(/^profile::/))))'
 test-group = 'bpf-profiles'
 threads-required = 'num-test-threads'
 priority = 95
-
 
 [test-groups.perf-heavy-rings]
 max-threads = 1
@@ -104,7 +93,6 @@ filter = 'package(microscope-engine) & test(/^backend::macos::(sampler_tests::li
 threads-required = 'num-test-threads'
 priority = 100
 
-
 [test-groups.node-recordings]
 max-threads = 2
 
@@ -122,7 +110,6 @@ filter = 'binary(node) & test(/^(profile|syscalls|live)::|^debian::debian_live/)
 test-group = 'node-recordings'
 priority = 90
 
-
 [test-groups.bpf-recordings]
 max-threads = 1
 
@@ -130,7 +117,6 @@ max-threads = 1
 filter = '(binary(profiler) | binary(python) | binary(node)) & test(/^syscalls::bpf::/)'
 test-group = 'bpf-recordings'
 priority = 95
-
 
 [test-groups.python-snapshots]
 max-threads = 1

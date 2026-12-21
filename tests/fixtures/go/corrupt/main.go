@@ -1,9 +1,3 @@
-
-
-
-
-
-
 package main
 
 import (
@@ -19,7 +13,6 @@ import (
 	"sync/atomic"
 	"unsafe"
 )
-
 
 type layout struct {
 	allgs            uintptr
@@ -57,8 +50,6 @@ func offset(record *dwarf.StructType, path ...string) uintptr {
 	}
 	return total
 }
-
-
 
 func readLayout() layout {
 	path, err := os.Executable()
@@ -108,7 +99,6 @@ func readLayout() layout {
 	return found
 }
 
-
 func goid() uint64 {
 	buffer := make([]byte, 64)
 	header := strings.Fields(string(buffer[:runtime.Stack(buffer, false)]))
@@ -143,7 +133,6 @@ func main() {
 	victim := <-ids
 	<-ids
 	<-ids
-
 
 	allgs := *(*[]uintptr)(unsafe.Pointer(where.allgs))
 	var g uintptr

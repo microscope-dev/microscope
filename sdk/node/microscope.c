@@ -1,13 +1,3 @@
-
-
-
-
-
-
-
-
-
-
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <limits.h>
@@ -19,7 +9,6 @@
 #include <string.h>
 
 #include <node_api.h>
-
 
 #define ABI 2
 
@@ -40,10 +29,8 @@ static struct {
 	void (*message)(site_t, const char *, size_t);
 } library;
 
-
 static char problem[512];
 static pthread_once_t loaded = PTHREAD_ONCE_INIT;
-
 
 static void beside(const void *symbol, char *path, size_t size)
 {
@@ -105,7 +92,6 @@ static void load(void)
 	}
 }
 
-
 static site_t site_of(napi_env env, napi_value value)
 {
 	uint64_t address = 0;
@@ -114,8 +100,6 @@ static site_t site_of(napi_env env, napi_value value)
 		return NULL;
 	return (site_t)(uintptr_t)address;
 }
-
-
 
 static char *text_of(napi_env env, napi_value value, size_t *length)
 {
@@ -128,7 +112,6 @@ static char *text_of(napi_env env, napi_value value, size_t *length)
 	}
 	return text;
 }
-
 
 static size_t arguments(napi_env env, napi_callback_info info, napi_value *values, size_t wanted)
 {
@@ -164,7 +147,6 @@ static napi_value found(napi_env env, napi_callback_info info)
 	return boolean(env, library.found && library.found());
 }
 
-
 static napi_value define(napi_env env, napi_callback_info info)
 {
 	napi_value values[4];
@@ -186,7 +168,6 @@ static napi_value define(napi_env env, napi_callback_info info)
 	return result;
 }
 
-
 #define SITE_CALL(function, call)                                                     \
 	static napi_value function(napi_env env, napi_callback_info info)             \
 	{                                                                             \
@@ -201,7 +182,6 @@ SITE_CALL(zone_begin, return boolean(env, site && library.zone_begin && library.
 SITE_CALL(zone_end, if (site && library.zone_end) library.zone_end(site); return nothing(env))
 SITE_CALL(label_end, if (site && library.label_end) library.label_end(site); return nothing(env))
 SITE_CALL(event, if (site && library.event) library.event(site); return nothing(env))
-
 
 static napi_value label_begin(napi_env env, napi_callback_info info)
 {
@@ -218,7 +198,6 @@ static napi_value label_begin(napi_env env, napi_callback_info info)
 	return boolean(env, began);
 }
 
-
 static napi_value plot(napi_env env, napi_callback_info info)
 {
 	napi_value values[2];
@@ -231,7 +210,6 @@ static napi_value plot(napi_env env, napi_callback_info info)
 	}
 	return nothing(env);
 }
-
 
 static napi_value message(napi_env env, napi_callback_info info)
 {

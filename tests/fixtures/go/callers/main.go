@@ -1,7 +1,3 @@
-
-
-
-
 package main
 
 import (
@@ -11,9 +7,6 @@ import (
 
 var sink int
 
-
-
-
 func init() {
 	runtime.LockOSThread()
 }
@@ -22,9 +15,6 @@ func init() {
 func reached(name string) {
 	sink += len(name)
 }
-
-
-
 
 //go:noinline
 func checkpoint(name string) {
@@ -44,7 +34,6 @@ func checkpoint(name string) {
 type walker struct {
 	depth int
 }
-
 
 func relay(w *walker) {
 	checkpoint("descend")

@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
 
-
-
-
-
 set -euo pipefail
 
 db="target/advisory-dbs/advisory-db-3157b0e258782691"

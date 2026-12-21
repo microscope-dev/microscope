@@ -1,8 +1,5 @@
 #!/usr/bin/env bash
 
-
-
-
 set -euo pipefail
 
 if [[ -z "${MICROSCOPE_CPYTHON:-}" ]]; then

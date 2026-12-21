@@ -1,9 +1,3 @@
-
-
-
-
-
-
 import ctypes
 import json
 import os
@@ -11,7 +5,6 @@ import sys
 import threading
 import _thread
 import types
-
 
 
 sys.modules.setdefault('_microscope_bootstrap', types.SimpleNamespace(main=threading.get_ident()))
@@ -32,7 +25,6 @@ def line(marker):
 
 def program_frame():
 
-
     frame = sys._getframe(1)
     while id(frame.f_code) not in agent.INTERNAL:
         frame = frame.f_back
@@ -42,7 +34,6 @@ def program_frame():
 
 
 class Debugger:
-
 
     def __init__(self):
         self.reports = []
@@ -106,7 +97,6 @@ for mode in sys.argv[2].split(','):
     Loud.ran = False
 
     if mode == 'raised':
-
 
         debugger.configure(RAISED)
         try:

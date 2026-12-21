@@ -1,10 +1,4 @@
-
-
-
-
-
 package main
-
 
 var sink int
 
@@ -20,9 +14,6 @@ type square struct {
 func (s square) area() int { // STEP: area
 	return s.side * s.side
 }
-
-
-
 
 //go:noinline
 func fresh(seed int) int { // STEP: fresh

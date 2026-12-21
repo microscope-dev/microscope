@@ -48,7 +48,6 @@ __attribute__((noinline)) int tail_callee(int value) {
     return scratch[7];
 }
 
-
 __attribute__((noinline)) int tail_caller(int value) {
     volatile int mine = value;
     mine += 1;
@@ -96,7 +95,6 @@ int main(void) {
     }
     pthread_join(owner, NULL);
     after_owner_exit();
-
 
     return value == 13 + 303 + 14 + 9 ? 0 : 1;
 }

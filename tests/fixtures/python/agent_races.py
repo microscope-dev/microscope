@@ -1,8 +1,6 @@
-
 import sys
 import threading
 import types
-
 
 
 sys.modules.setdefault('_microscope_bootstrap', types.SimpleNamespace(main=threading.get_ident()))

@@ -1,8 +1,3 @@
-
-
-
-
-
 [workspace]
 resolver = "3"
 members = ["truth", "std-async", "panics", "workers", "server", "drivers", "steps", "cancel", "shapes", "values", "runtimes", "scale", "blocking", "migrate", "deadlock", "corrupt", "profile"]
@@ -26,16 +21,13 @@ debug = 2
 opt-level = 3
 debug = 2
 
-
 [profile.abort]
 inherits = "dev"
 panic = "abort"
 
-
 [profile.lines]
 inherits = "dev"
 debug = "line-tables-only"
-
 
 [profile.stripped]
 inherits = "dev"

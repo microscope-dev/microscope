@@ -208,7 +208,7 @@ async fn thin_pointers_and_references_dereference_across_the_language_matrix() {
         (
             "variables-rust-o0",
             "variables.rs",
-            67,
+            63,
             "shared",
             "raw_pointer",
             "null_pointer",
@@ -216,7 +216,7 @@ async fn thin_pointers_and_references_dereference_across_the_language_matrix() {
         (
             "variables-rust-o2",
             "variables.rs",
-            80,
+            76,
             "shared",
             "raw_pointer",
             "null_pointer",

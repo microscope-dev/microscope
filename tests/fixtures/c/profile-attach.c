@@ -1,8 +1,3 @@
-
-
-
-
-
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>

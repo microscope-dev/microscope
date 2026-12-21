@@ -381,7 +381,7 @@ fn a_drawing_brings_its_buffer_as_one_binary_frame() {
         "setBreakpoints",
         json!({
             "source": {"path": Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/c/life/life.c")},
-            "breakpoints": [{"line": 59}],
+            "breakpoints": [{"line": 55}],
         }),
     );
     page.ok("configurationDone", json!({}));
@@ -1168,7 +1168,7 @@ fn views_given_on_the_command_line_draw_and_reload_when_their_files_change() {
         "setBreakpoints",
         json!({
             "source": {"path": fixtures.join("life.c")},
-            "breakpoints": [{"line": 59}],
+            "breakpoints": [{"line": 55}],
         }),
     );
     page.ok("configurationDone", json!({}));

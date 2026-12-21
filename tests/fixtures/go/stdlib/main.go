@@ -1,8 +1,3 @@
-
-
-
-
-
 package main
 
 import (
@@ -28,7 +23,6 @@ import (
 func barrier(checkpoint int) {
 	runtime.KeepAlive(checkpoint)
 }
-
 
 type Point struct{ X, Y int }
 
@@ -68,17 +62,13 @@ var (
 	raw json.RawMessage
 )
 
-
 func view(expression, summary string) {
 	fmt.Printf("VIEW: %s => %s\n", expression, summary)
 }
 
-
 func quoted(text string) string {
 	return strconv.Quote(text)
 }
-
-
 
 func typeName(value any) string {
 	ty := reflect.TypeOf(value)
@@ -93,13 +83,9 @@ func typeName(value any) string {
 	return pointers + ty.PkgPath() + "." + ty.Name()
 }
 
-
-
 func errorText(err error) string {
 	return fmt.Sprintf("%s *%s", typeName(err), quoted(err.Error()))
 }
-
-
 
 func parked(reason string, count int) {
 	buffer := make([]byte, 1<<20)
@@ -111,8 +97,6 @@ func parked(reason string, count int) {
 		runtime.Gosched()
 	}
 }
-
-
 
 func monotonic(t time.Time) time.Duration {
 	text := t.String()
@@ -146,8 +130,6 @@ func main() {
 		view("main."+duration.name, duration.value.String())
 	}
 
-
-
 	epoch = time.Date(2009, 11, 10, 23, 0, 0, 500, time.UTC)
 	fixed = epoch.In(time.FixedZone("EST", -5*60*60))
 	local = time.Unix(epoch.Unix(), 0)
@@ -166,8 +148,6 @@ func main() {
 	view("main.unlocked", "unlocked")
 	view("main.locked", "locked")
 	view("main.contended", "{locked: true, waiters: 2, woken: false, starving: false}")
-
-
 
 	readLocked.RLock()
 	readLocked.RLock()
@@ -204,7 +184,6 @@ func main() {
 	view("main.value", fmt.Sprintf("%s %v", typeName(value.Load()), value.Load()))
 	view("main.emptyValue", "nil")
 
-
 	builder.WriteString("hello, ")
 	builder.WriteString("world")
 	buffer.WriteString("consumed unread")
@@ -215,8 +194,6 @@ func main() {
 	view("main.buffer", quoted(buffer.String()))
 	view("main.drained", quoted(drained.String()))
 	view("main.noBuffer", quoted(noBuffer.String()))
-
-
 
 	data = []byte("text\twith a tab")
 	lengthy = append([]byte("a"), bytes.Repeat([]byte("µ"), 200)...)
@@ -260,7 +237,6 @@ func main() {
 		quoted(pathError.Op), quoted(pathError.Path), typeName(pathError.Err), quoted(pathError.Err.Error())))
 	view("main.errno", quoted(errno.Error()))
 
-
 	busyGroup.Add(3)
 	go busyGroup.Wait()
 	parked("sync.WaitGroup.Wait", 1)
@@ -280,7 +256,6 @@ func main() {
 	view("main.numbers", fmt.Sprintf("len=%d [%s]", numbers.Len(), strings.Join(listed, ", ")))
 	view("main.noNumbers", "len=0 []")
 
-
 	small.SetInt64(12345)
 	negativeBig.SetInt64(-9876543210)
 	twoWords.Lsh(big.NewInt(3), 70)
@@ -296,8 +271,6 @@ func main() {
 	raw = json.RawMessage(`{"a":1}`)
 	view("main.raw", quoted(string(raw)))
 	barrier(1)
-
-
 
 	now = time.Now()
 	view("main.now", fmt.Sprintf("{wall: %s, location: %s, monotonic: %s}",

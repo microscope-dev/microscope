@@ -1,10 +1,8 @@
-
 import gc
 import sys
 import threading
 import types
 import weakref
-
 
 
 sys.modules.setdefault('_microscope_bootstrap', types.SimpleNamespace(main=threading.get_ident()))

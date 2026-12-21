@@ -1,25 +1,17 @@
-
-
-
-
 use std::hint::black_box;
 
 microscope_views::microscope_views_file!("tests/fixtures/rust/embedded-views/main.views");
-
 
 pub struct Tags {
     names: Vec<&'static str>,
 }
 
-
 pub struct Celsius(f64);
-
 
 pub struct Tree {
     root: Option<Box<Node>>,
     count: usize,
 }
-
 
 #[expect(dead_code, reason = "the kernel reads the links")]
 pub struct Node {
@@ -27,7 +19,6 @@ pub struct Node {
     child: Option<Box<Node>>,
     sibling: Option<Box<Node>>,
 }
-
 
 microscope_views::microscope_kernel!(
     "tree",

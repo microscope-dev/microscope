@@ -1,8 +1,3 @@
-
-
-
-
-
 'use strict';
 const { helper } = require('./functions_lib.js');
 

@@ -1,12 +1,3 @@
-
-
-
-
-
-
-
-
-
 module values;
 
 import std.stdio : stdout, writefln;
@@ -45,12 +36,10 @@ class Animal
 
 __gshared const(void)* sink;
 
-
 pragma(inline, false) void reached(string checkpoint)
 {
     sink = checkpoint.ptr;
 }
-
 
 pragma(inline, false) void keep(const(void)* value)
 {
@@ -86,8 +75,6 @@ pragma(inline, false) int add(int a, int b)
     keep(&sum);
     return sum;
 }
-
-
 
 pragma(inline, false) int returnsInt(int n)
 {
@@ -173,7 +160,6 @@ pragma(inline, false) void slices()
     reached("slices");
     keep(&ints); keep(&nothing); keep(&text); keep(&empty); keep(&wide);
 }
-
 
 pragma(inline, false) void loop()
 {

@@ -1,26 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 'use strict';
 
 const asyncHooks = require('node:async_hooks');
@@ -31,13 +8,10 @@ const net = require('node:net');
 const threads = require('node:worker_threads');
 const truth = require('./truth.js');
 
-
 const LISTED = new Set(['TCPSERVERWRAP', 'PIPEWRAP', 'PROCESSWRAP', 'MESSAGEPORT',
   'FSREQCALLBACK', 'Timeout']);
 
-
 const FUTEX = 202;
-
 
 const POOL_DEADLINE_MS = 30000;
 
@@ -79,7 +53,6 @@ if (!threads.isMainThread) {
   const interval = named('poll', () => setInterval(function poll() {}, 5000));
   const idle = named('idleTimer', () => setTimeout(function idleTimer() {}, 60000).unref()); // sleep-ok: parked
 
-
   named('configOpened', () => fs.open(fifo, 'r', function configOpened() {}));
   const child = named(null, () => childProcess.spawn(process.execPath,
     ['-e', 'process.stdin.resume()'], {stdio: ['pipe', 'ignore', 'ignore'], env: {}}));
@@ -91,8 +64,6 @@ if (!threads.isMainThread) {
 
   const refs = new Map([[+timeout, timeout.hasRef()], [+interval, interval.hasRef()],
     [+idle, idle.hasRef()]]);
-
-
 
   const busyPool = () => fs.readdirSync('/proc/self/task').filter((id) => {
     const name = fs.readFileSync(`/proc/self/task/${id}/comm`, 'utf8').trim();

@@ -2,7 +2,6 @@
 #ifndef MICROSCOPE_VIEWS_H
 #define MICROSCOPE_VIEWS_H
 
-
 #define MICROSCOPE_VIEWS_FILE(path)                                        \
     __asm__(".pushsection .debug_microscope_views,\"\",@progbits\n"        \
             ".byte 1, 1\n"                                                 \
@@ -11,8 +10,6 @@
             ".incbin \"" path "\"\n"                                       \
             "8:\n"                                                         \
             ".popsection\n")
-
-
 
 #define MICROSCOPE_KERNEL(name, source, module)                            \
     __asm__(".pushsection .debug_microscope_views,\"\",@progbits\n"        \
@@ -30,8 +27,6 @@
             ".incbin \"" module "\"\n"                                     \
             "8:\n"                                                         \
             ".popsection\n")
-
-
 
 #define MICROSCOPE_VISUALIZER(name, path)                                  \
     __asm__(".pushsection .debug_microscope_views,\"\",@progbits\n"        \

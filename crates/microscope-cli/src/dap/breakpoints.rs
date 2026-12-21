@@ -770,8 +770,6 @@ mod tests {
                                     wants.iter().map(|want| want.key.clone()).collect::<Vec<_>>()
                                 );
 
-
-
                                 let mut old = before.clone();
                                 for entry in &entries {
                                     let kept = old.iter().position(|old| old.want.key == entry.want.key);

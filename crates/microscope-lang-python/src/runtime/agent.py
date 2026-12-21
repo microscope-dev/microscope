@@ -1,29 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 import sys
 
 if sys.version_info < (3, 12):
@@ -88,7 +62,6 @@ FRAME, CALLER, THREAD, DONE = 0, 1, 2, 3
 SUSPENDS = 0x80 | 0x100 | 0x200
 
 
-
 assignment = None
 assigned = 0
 _kept = []
@@ -121,7 +94,6 @@ _bootstrap = None
 _main_ident = getattr(_thread, '_get_main_thread_ident', None)
 if _main_ident is None:
 
-
     _MAIN = getattr(sys.modules.get('_microscope_bootstrap'), 'main', None)
     if type(_MAIN) is not int:
         raise RuntimeError("microscope's agent needs its launch bootstrap on CPython 3.12")
@@ -142,7 +114,6 @@ def matches(probe, code):
 
 
 def same_file(path, filename):
-
 
     if filename == path:
         return True
@@ -193,7 +164,6 @@ def dispatch(event, code, location):
 
 def together(hits):
 
-
     assert all(hit[0] in (1, 2) for hit in hits), f"hit kinds {[hit[0] for hit in hits]}"
     numbers = [number for kind, number, _ in hits if kind == 1]
     others = [hit for hit in hits if hit[0] != 1]
@@ -226,7 +196,6 @@ def local_mask(code):
 
 
 def global_mask():
-
 
     assert stepping is None or step is not None, f"no step is configured, bound in {stepping[0]}"
     mask = events.PY_START | events.PY_RESUME | events.PY_THROW
@@ -271,7 +240,6 @@ def watch(phase, frame):
 
 def bind(frame):
 
-
     global stepping
     assert stepping is None, f"binding step {step[0]} while it is bound in phase {stepping[0]}"
     assert step[1] != BACK, f"binding step back {step[0]} to a frame"
@@ -288,7 +256,6 @@ def bind(frame):
 
 
 def waiting(frame, started, event=None):
-
 
     return assigning(frame) + step_waiting(frame, started, event)
 
@@ -374,7 +341,6 @@ def step_waiting(frame, started, event):
 
 def returned(frame, event):
 
-
     global stepping
     assert step[1] == BACK, f"step {step[0]} of kind {step[1]} ends as a step back"
     assert stepping is None, f"step back {step[0]} is already bound"
@@ -392,8 +358,6 @@ def returned(frame, event):
 
 
 def native(callable):
-
-
 
     kind = type(callable)
     if kind is _BUILTIN:
@@ -420,7 +384,6 @@ def finish():
 
 def leave(frame):
 
-
     assert stepping[0] in (FRAME, CALLER), f"step {step[0]} leaves a frame in phase {stepping[0]}"
     caller = frame.f_back
     if caller is None:
@@ -432,7 +395,6 @@ def leave(frame):
 
 def step_event(event, code, frame, arguments):
 
-
     global step
     phase, target = stepping
     assert phase != DONE, f"step {step[0]} takes an event after it ended"
@@ -440,7 +402,6 @@ def step_event(event, code, frame, arguments):
     if frame is target:
         if phase == FRAME:
             if event == 'CALL':
-
 
                 if kind == INTO and native(arguments[0]):
                     return [(5, step[0], id(arguments[0]))]
@@ -477,12 +438,9 @@ def discover(code):
     mask = local_mask(code)
     if mask:
 
-
         if monitoring.get_local_events(tool, code):
             monitoring.set_local_events(tool, code, 0)
         monitoring.set_local_events(tool, code, mask)
-
-
 
     def expired(reference):
         with lock:
@@ -495,8 +453,6 @@ def discover(code):
 def running_code():
 
     if FREE_THREADED:
-
-
 
         return [code for code in _objects() if type(code) is CODE
                 and any(probe[0] in LOCAL and matches(probe, code)
@@ -540,7 +496,6 @@ def integer(text):
 def request(payload):
     text = payload.decode('utf-8')
 
-
     depth, quoted, escaped = 0, False, False
     for byte in payload:
         if quoted:
@@ -562,7 +517,6 @@ def request(payload):
 
 
 def pending():
-
 
     assert _sequence is not None, "a command is read before a transport is loaded"
     wanted_generation = _sequence()
@@ -596,7 +550,6 @@ def pending():
 
 def emit(report, report_hook, report_owner, report_generation):
 
-
     changed = False
     while report is not None:
         assert len(report) in (3, 4), f"a report of kind {report[0]} has {len(report)} fields"
@@ -617,7 +570,6 @@ def emit(report, report_hook, report_owner, report_generation):
 
 def interrupted(wanted_generation):
 
-
     if getattr(_local, 'interruption', None) is None:
         notice = failed(wanted_generation, 6)
         _local.interruption = (notice, hook, _owner, wanted_generation)
@@ -635,7 +587,6 @@ def emit_interruption():
                 captured = _local.interruption
             else:
 
-
                 captured = ((3, number, 3), report_hook, report_owner, number)
         _local.interruption = None
     assert captured is None or len(captured) == 4, f"an interruption has {len(captured)} fields"
@@ -647,7 +598,6 @@ def would_report(event, code, location):
     if dispatch(event, code, location):
         return True
 
-
     return (event in ('PY_START', 'PY_RESUME', 'PY_THROW')
             and any(matches(probe, code) and probe[0] in LOCAL
                     and (not probe[4] or any(line == probe[4]
@@ -656,8 +606,6 @@ def would_report(event, code, location):
 
 
 def outermost(frame):
-
-
 
     global _bootstrap
     caller = frame.f_back
@@ -682,7 +630,6 @@ def outermost(frame):
 
 
 def main_module(frame, caller):
-
 
     if frame.f_code.co_name != '<module>' or _thread.get_ident() != _main_ident():
         return False
@@ -748,14 +695,12 @@ def origin(exc):
 
 def exception_event(event, frame, exc):
 
-
     assert event in ('RAISE', 'PY_UNWIND'), f"exception report at {event}"
     if not issubclass(type(exc), BaseException):
         return []
     if event == 'RAISE':
         if not raising & RAISED:
             return []
-
 
         entry = _traceback(exc)
         following = entry.tb_next if type(entry) is _TRACEBACK else None
@@ -814,7 +759,6 @@ def callback(event):
                             notices.extend(exception_event(event, sys._getframe(1), unused[0]))
                     except Exception:
 
-
                         notices = [failed(generation)]
                     except BaseException:
                         interrupted(generation)
@@ -830,7 +774,6 @@ def callback(event):
                 emitted.update(reported(notice))
                 if superseded:
 
-
                     with lock:
                         notices = [] if tool is None else together([
                             hit for hit in dispatch(event, code, location)
@@ -838,15 +781,12 @@ def callback(event):
                         report_hook, report_owner, report_generation = (
                             hook, _owner, generation)
 
-
-
             with lock:
                 notices = waiting(sys._getframe(1), started, event)
                 report_hook, report_owner, report_generation = hook, _owner, generation
             while notices:
                 notice = notices.pop(0)
                 if emit(notice, report_hook, report_owner, report_generation):
-
 
                     with lock:
                         notices = waiting(sys._getframe(1), started, event)
@@ -877,7 +817,6 @@ def transport(library):
     return native, report_hook, control, sequence
 
 
-
 def configure(library, wanted_generation, wanted_probes, replacement=None,
               wanted_step=None, wanted_exceptions=0, wanted_assignment=None):
     global _library, hook, generation, tool, probes, _owner, _control, _sequence, _configured_in
@@ -886,7 +825,6 @@ def configure(library, wanted_generation, wanted_probes, replacement=None,
         raise CommandError("invalid microscope generation")
     if library == _owner and wanted_generation <= generation:
         return None
-
 
     if (type(wanted_probes) not in (list, tuple)
             or any(type(probe) not in (list, tuple) for probe in wanted_probes)):
@@ -917,7 +855,6 @@ def configure(library, wanted_generation, wanted_probes, replacement=None,
     if library != _owner and replacement is None:
         raise RuntimeError("microscope transport owner changed during preparation")
 
-
     kept = (step, stepping, step_generation) if (
         wanted_step is not None and step is not None and step[0] == wanted_step[0]) else None
     clear()
@@ -946,7 +883,6 @@ def configure(library, wanted_generation, wanted_probes, replacement=None,
         for event in LOCAL + OTHER + STEPPING:
             monitoring.register_callback(tool, getattr(events, event), callback(event))
         monitoring.set_events(tool, global_mask())
-
 
         if any(probe[0] in LOCAL for probe in probes):
             for code in running_code():
@@ -1005,7 +941,6 @@ def apply(library, wanted_generation, wanted_probes, wanted_step=None, wanted_ex
             started = generation
             needs_transport = library != _owner
 
-
         replacement = transport(library) if needs_transport else None
         with lock:
             next_hook = hook if replacement is None else replacement[1]
@@ -1033,8 +968,6 @@ def apply(library, wanted_generation, wanted_probes, wanted_step=None, wanted_ex
 
 def forking():
 
-
-
     if getattr(_local, 'forking', False):
         return
     lock.acquire()
@@ -1049,7 +982,6 @@ def forked_parent():
 
 def forked():
 
-
     lock._at_fork_reinit()
     _local.forking = _local.busy = False
     if _configured_in == _getpid():
@@ -1061,7 +993,6 @@ def forked():
 
 
 _register_at_fork(before=forking, after_in_parent=forked_parent, after_in_child=forked)
-
 
 
 _pending = [value.__code__ for value in tuple(globals().values())

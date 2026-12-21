@@ -1,12 +1,3 @@
-
-
-
-
-
-
-
-
-
 #define _GNU_SOURCE
 #include <string.h>
 #include <sys/mman.h>
@@ -15,8 +6,6 @@
 
 static volatile long fiber_total;
 static volatile long canary[2] = {7, 7};
-
-
 
 __attribute__((noreturn)) static void exit_now(long status) {
     __asm__ volatile("syscall" : : "a"((long)SYS_exit_group), "D"(status) : "rcx", "r11", "memory");
@@ -36,7 +25,6 @@ __attribute__((noreturn)) static void start_fiber(void) {
     if (stack == MAP_FAILED) {
         exit_now(2);
     }
-
 
     munmap(stack + 2 * page, page);
     char *top = stack + 2 * page;

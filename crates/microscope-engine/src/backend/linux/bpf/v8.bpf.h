@@ -5,32 +5,25 @@
 
 #include "records.h"
 
-
 #define V8_FRAMES 64
 
-
 #define V8_STEPS 256
-
 
 struct v8_stack {
 	struct v8_stack_record header;
 	struct v8_frame frames[V8_FRAMES];
 };
 
-
 static __always_inline int v8_word(u64 address, u64 *word)
 {
 	return bpf_probe_read_user(word, sizeof(*word), (const void *)address);
 }
-
 
 static __always_inline int v8_object(const struct v8_layout *layout, u64 word)
 {
 	return (word & layout->heap_object_tag_mask) == layout->heap_object_tag &&
 	       word > layout->heap_object_tag;
 }
-
-
 
 static __always_inline s64 v8_type(const struct v8_layout *layout, u64 word)
 {
@@ -46,15 +39,12 @@ static __always_inline s64 v8_type(const struct v8_layout *layout, u64 word)
 	return type;
 }
 
-
-
 __noinline int v8_frame(const struct v8_layout *layout, u64 fp, u64 pc, u32 first,
 		       struct v8_frame *out)
 {
 	if (!layout || !out)
 		return 0;
 	u64 marker = 0, function = 0, shared = 0, script = 0;
-
 
 	if (v8_word(fp + (s64)layout->fp_marker, &marker) || !v8_object(layout, marker))
 		return 0;
@@ -90,9 +80,6 @@ __noinline int v8_frame(const struct v8_layout *layout, u64 fp, u64 pc, u32 firs
 	return 1;
 }
 
-
-
-
 __noinline int v8_walk(const struct v8_layout *layout, struct v8_stack *stack, u64 fp, u64 pc)
 {
 	if (!layout || !stack)
@@ -107,7 +94,6 @@ __noinline int v8_walk(const struct v8_layout *layout, struct v8_stack *stack, u
 			break;
 		}
 
-
 		u32 at = header->frames;
 		if (at >= V8_FRAMES)
 			break;
@@ -119,7 +105,6 @@ __noinline int v8_walk(const struct v8_layout *layout, struct v8_stack *stack, u
 			header->end = V8_END_UNREADABLE;
 			break;
 		}
-
 
 		if (caller && caller <= fp) {
 			header->end = V8_END_UNREADABLE;

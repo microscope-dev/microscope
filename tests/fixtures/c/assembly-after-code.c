@@ -1,7 +1,3 @@
-
-
-
-
 __attribute__((noinline)) int before(int value) {
     return value + 1;
 }

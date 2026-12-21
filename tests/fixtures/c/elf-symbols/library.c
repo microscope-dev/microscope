@@ -1,16 +1,12 @@
-
 #include <stdint.h>
 
 typedef void (*symbols_callback)(void);
-
-
 
 #if defined(__clang__)
 #define NO_CLONE __attribute__((noinline))
 #else
 #define NO_CLONE __attribute__((noipa))
 #endif
-
 
 NO_CLONE static int32_t lib_static_helper(symbols_callback callback, volatile int32_t *sink) {
     *sink += 1;

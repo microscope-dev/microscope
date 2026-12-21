@@ -1,6 +1,3 @@
-
-
-
 #include <stdio.h>
 
 long tls_general_get(void);

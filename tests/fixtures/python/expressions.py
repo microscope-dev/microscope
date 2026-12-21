@@ -1,22 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 import collections
 import dataclasses
 import enum
@@ -28,7 +9,6 @@ import truth  # noqa: E402
 
 
 class Key:
-
 
     def __init__(self, hash_):
         self.hash_ = hash_
@@ -48,7 +28,6 @@ class Point:
 
 class Slotted:
 
-
     __slots__ = ("b", "a", "unset")
 
     def __init__(self):
@@ -58,14 +37,12 @@ class Slotted:
 
 class Both(Slotted):
 
-
     def __init__(self):
         super().__init__()
         self.c = 3.5
 
 
 class Described:
-
 
     LIMIT = 10
 
@@ -82,7 +59,6 @@ class Described:
 
 class Fallback:
 
-
     def __init__(self):
         self.real = 1
 
@@ -92,13 +68,11 @@ class Fallback:
 
 class Custom:
 
-
     def __getattribute__(self, name):
         return 7
 
 
 class Many:
-
 
     def __init__(self):
         for index in range(40):
@@ -113,7 +87,6 @@ class Deleted:
 
 
 class Failure(ValueError):
-
 
     def __init__(self, code):
         super().__init__("bad")
@@ -130,7 +103,6 @@ class Items(list):
 
 
 class Counts(dict):
-
 
     def __missing__(self, key):
         return 0
@@ -150,7 +122,6 @@ class Color(enum.IntEnum):
 
 class Indexed:
 
-
     def __getitem__(self, key):
         return key
 
@@ -164,7 +135,6 @@ class Base:
 
 class Derived(Base):
 
-
     __slots__ = ("shadowed",)
 
 
@@ -174,14 +144,12 @@ Pair = collections.namedtuple("Pair", "left right")
 @dataclasses.dataclass(slots=True)
 class Slim:
 
-
     zed: int
     alpha: str
 
 
 @dataclasses.dataclass
 class Late:
-
 
     b: int
     a: int = dataclasses.field(init=False)
@@ -191,16 +159,11 @@ class Late:
         self.a = 2
 
 
-
-
-
 UNTOUCHED = {"fresh": ("x", "y")}
-
 
 
 EXPRESSIONS = sys.argv[1:]
 RESULTS = []
-
 
 
 LIMIT = 7
@@ -231,7 +194,6 @@ def values():
     squares = {1: 1, 2: 4, 3: 9, -1: 1, 2**40: 0, 0.5: 0.25}
     labels = {None: "none", True: "yes", (1, 2): "pair", b"k": "bytes"}
     doubtful = {Key(7): "seven", 1.5: "float", "s": "str"}
-
 
     grid = {(1, 2): "a", (1, (2, 3)): "b", ("ann", 3): "c", (): "d", (1,): "e", (1.5, None): "f"}
     cell = tuple([1, 2])

@@ -1,6 +1,3 @@
-
-
-
 'use strict';
 const net = require('net');
 const { Worker, isMainThread, workerData } = require('worker_threads');

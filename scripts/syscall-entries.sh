@@ -1,10 +1,5 @@
 #!/usr/bin/env bash
 
-
-
-
-
-
 set -euo pipefail
 
 tables="$1/arch/x86/entry/syscalls"

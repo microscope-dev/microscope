@@ -7,16 +7,10 @@
 #define MICROSCOPE_KERNEL_IMPORT(name) \
     __attribute__((import_module("microscope_kernel_v1"), import_name(name)))
 
-
 #define MICROSCOPE_KERNEL_EXPORT __attribute__((export_name("run")))
-
-
-
 
 MICROSCOPE_KERNEL_IMPORT("read")
 int32_t microscope_read(uint64_t address, void *buffer, int32_t length);
-
-
 
 MICROSCOPE_KERNEL_IMPORT("yield")
 int32_t microscope_yield(const uint64_t *words, int32_t count);

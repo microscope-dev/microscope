@@ -1,8 +1,3 @@
-
-
-
-
-
 use std::hint::black_box;
 
 microscope_views::microscope_views_file!("tests/fixtures/rust/chess/chess.views");
@@ -30,11 +25,8 @@ pub struct Piece {
     pub kind: Kind,
 }
 
-
-
 #[derive(Clone, Copy, Debug)]
 pub struct CastlingRights(pub u8);
-
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Square(pub u8);
@@ -46,7 +38,6 @@ pub struct Move {
 }
 
 pub struct Board {
-
     pub pieces: [u64; 6],
 
     pub colors: [u64; 2],
@@ -80,10 +71,34 @@ impl Board {
             fullmove: 1,
         };
         for file in 0..8 {
-            board.put(Square(file), Piece { color: Color::White, kind: BACK_RANK[usize::from(file)] });
-            board.put(Square(8 + file), Piece { color: Color::White, kind: Kind::Pawn });
-            board.put(Square(48 + file), Piece { color: Color::Black, kind: Kind::Pawn });
-            board.put(Square(56 + file), Piece { color: Color::Black, kind: BACK_RANK[usize::from(file)] });
+            board.put(
+                Square(file),
+                Piece {
+                    color: Color::White,
+                    kind: BACK_RANK[usize::from(file)],
+                },
+            );
+            board.put(
+                Square(8 + file),
+                Piece {
+                    color: Color::White,
+                    kind: Kind::Pawn,
+                },
+            );
+            board.put(
+                Square(48 + file),
+                Piece {
+                    color: Color::Black,
+                    kind: Kind::Pawn,
+                },
+            );
+            board.put(
+                Square(56 + file),
+                Piece {
+                    color: Color::Black,
+                    kind: BACK_RANK[usize::from(file)],
+                },
+            );
         }
         board
     }
@@ -103,7 +118,6 @@ impl Board {
         Some(piece)
     }
 
-
     pub fn make_move(&mut self, mv: Move) -> Option<Piece> {
         let piece = self.take(mv.from).expect("a piece moves");
         let captured = self.take(mv.to);
@@ -111,10 +125,18 @@ impl Board {
         self.en_passant = (piece.kind == Kind::Pawn && mv.to.0.abs_diff(mv.from.0) == 16)
             .then(|| Square((mv.from.0 + mv.to.0) / 2));
         if piece.kind == Kind::King {
-            self.castling.0 &= if piece.color == Color::White { 0b1100 } else { 0b0011 };
+            self.castling.0 &= if piece.color == Color::White {
+                0b1100
+            } else {
+                0b0011
+            };
 
             if mv.to.0.abs_diff(mv.from.0) == 2 {
-                let (from, to) = if mv.to.0 > mv.from.0 { (mv.to.0 + 1, mv.to.0 - 1) } else { (mv.to.0 - 2, mv.to.0 + 1) };
+                let (from, to) = if mv.to.0 > mv.from.0 {
+                    (mv.to.0 + 1, mv.to.0 - 1)
+                } else {
+                    (mv.to.0 - 2, mv.to.0 + 1)
+                };
                 let rook = self.take(Square(from)).expect("a rook castles");
                 self.put(Square(to), rook);
             }
@@ -130,7 +152,6 @@ impl Board {
     }
 }
 
-
 fn square(name: &str) -> Square {
     let bytes = name.as_bytes();
     Square((bytes[1] - b'1') * 8 + (bytes[0] - b'a'))
@@ -138,9 +159,14 @@ fn square(name: &str) -> Square {
 
 fn main() {
     let mut board = Board::start();
-    let game = ["e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6", "b5c6", "d7c6", "e1g1"];
+    let game = [
+        "e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6", "b5c6", "d7c6", "e1g1",
+    ];
     for text in game {
-        let mv = Move { from: square(&text[..2]), to: square(&text[2..]) };
+        let mv = Move {
+            from: square(&text[..2]),
+            to: square(&text[2..]),
+        };
         let captured = board.make_move(black_box(mv));
         println!("{text}{}", if captured.is_some() { " takes" } else { "" });
     }

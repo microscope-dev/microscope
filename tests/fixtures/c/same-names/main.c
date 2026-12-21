@@ -1,6 +1,3 @@
-
-
-
 int shared_entry(int value);
 
 __attribute__((noinline)) static int helper(int value) {

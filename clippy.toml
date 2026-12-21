@@ -1,7 +1,3 @@
-
-
-
-
 disallowed-methods = [
   { path = "std::collections::HashMap::drain", reason = "iteration order varies between runs" },
   { path = "std::collections::HashMap::into_keys", reason = "iteration order varies between runs" },
@@ -18,27 +14,17 @@ disallowed-methods = [
   { path = "std::collections::HashSet::symmetric_difference", reason = "iteration order varies between runs" },
   { path = "std::collections::HashSet::union", reason = "iteration order varies between runs" },
 
-
-
-
-
   { path = "tokio::task::JoinHandle::abort", reason = "cancels the task at any await; ask it to stop" },
   { path = "tokio::task::AbortHandle::abort", reason = "cancels the task at any await; ask it to stop" },
   { path = "tokio::task::JoinSet::abort_all", reason = "cancels the tasks at any await; ask them to stop" },
   { path = "tokio::task::JoinSet::shutdown", reason = "cancels the tasks at any await; ask them to stop" },
 
-
   { path = "tokio::signal::ctrl_c", reason = "misses a Ctrl-C between calls; hold one tokio::signal::unix::signal" },
 ]
-
-
-
-
 
 disallowed-types = [
   { path = "tokio::sync::Mutex", reason = "a cancelled holder releases it mid-change; see dev/architecture.md" },
   { path = "tokio::sync::RwLock", reason = "a cancelled holder releases it mid-change; see dev/architecture.md" },
 ]
-
 
 doc-valid-idents = ["CPython", ".."]

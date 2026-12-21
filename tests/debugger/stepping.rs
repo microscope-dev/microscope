@@ -1591,7 +1591,7 @@ async fn next_stops_on_lines_made_only_of_inlined_calls() {
         }
 
         let caller = |line| (Some("caller".to_owned()), Some(line));
-        assert_eq!(lines, [caller(20), caller(21), caller(22)], "{fixture}");
+        assert_eq!(lines, [caller(17), caller(18), caller(19)], "{fixture}");
 
         scenario.shutdown().await;
     }

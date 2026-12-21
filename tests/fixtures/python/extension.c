@@ -1,15 +1,5 @@
-
-
-
-
-
-
-
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
-
-
-
 
 static PyObject *inspect(PyObject *module, PyObject *const *args, Py_ssize_t count) {
     (void)module;
@@ -25,15 +15,10 @@ static PyObject *inspect(PyObject *module, PyObject *const *args, Py_ssize_t cou
     PyObject *missing = NULL;
     PyObject *result = PyObject_CallNoArgs(args[4]);
 
-
-
     __asm__ volatile("" : : "g"(point), "g"(numbers), "g"(mapping), "g"(nothing), "g"(missing)
                      : "memory");
     return result;
 }
-
-
-
 
 __attribute__((noinline)) static PyObject *reached(PyObject *module, PyObject *checkpoint) {
     (void)module;
@@ -53,8 +38,6 @@ static PyModuleDef_Slot slots[] = {
 #endif
     {0, NULL},
 };
-
-
 
 #ifndef MODULE
 #define MODULE microscope_extension

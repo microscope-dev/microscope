@@ -1,6 +1,3 @@
-
-
-
 #define _GNU_SOURCE
 
 #include <signal.h>
@@ -37,12 +34,7 @@ __attribute__((noinline)) long twice(long value) {
     return value * 2; // the returning line
 }
 
-
-
-
 __attribute__((noinline)) long twice_then_signal(long value) {
-
-
 
     value = twice(value); __asm__ volatile("syscall" : : "a"((long)SYS_tgkill), "D"((long)process), "S"((long)thread), "d"((long)SIGUSR2) : "rcx", "r11", "memory"); // the calling line
 

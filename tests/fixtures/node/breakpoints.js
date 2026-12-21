@@ -1,6 +1,3 @@
-
-
-
 'use strict';
 function area(width, height) {
   const product = width * height; // AREA_LINE

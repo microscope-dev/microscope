@@ -1,21 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 import os as _os
 import sys as _sys
 
@@ -46,7 +28,6 @@ def _microscope_bootstrap(wake, here):
 
     def own_channel():
 
-
         try:
             with open(os.path.join(here, 'pid'), 'rb') as file:
                 launched = int(file.read(32))
@@ -57,7 +38,6 @@ def _microscope_bootstrap(wake, here):
             return os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
         except OSError:
             return None
-
 
     module = type(sys)('_microscope_bootstrap')
     sys.modules['_microscope_bootstrap'] = module
@@ -112,7 +92,6 @@ def _microscope_bootstrap(wake, here):
             take(data)
 
     def forked():
-
 
         if state['channel'] is not None:
             os.close(state['channel'])

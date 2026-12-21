@@ -329,12 +329,12 @@ async fn a_future_prints_as_its_state() {
         for (marker, expected, children) in [
             (
                 "// STEP: leaf-after",
-                "suspended at main.rs:43 {id: 3, doubled: 6, label: \"leaf 3\"}",
+                "suspended at main.rs:38 {id: 3, doubled: 6, label: \"leaf 3\"}",
                 &["id", "doubled", "label", "[raw]"][..],
             ),
             (
                 "// STEP: middle-after",
-                "suspended at main.rs:51 {first: 14}",
+                "suspended at main.rs:46 {first: 14}",
                 &["first", "[raw]"],
             ),
         ] {

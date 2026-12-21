@@ -17,15 +17,11 @@ static void write_half(void) {
     }
 }
 
-
 static void *writer(void *argument) {
     (void)argument;
     write_half();
     return NULL;
 }
-
-
-
 
 int main(void) {
     char release;

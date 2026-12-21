@@ -10,7 +10,6 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
-
     advisory-db = {
       url = "github:rustsec/advisory-db";
       flake = false;
@@ -60,14 +59,11 @@
           hash = "sha256-TkCKuuEm2Ra2FkYnGT8sVPDjyhMS1pO4bbRfhiqyOLE=";
         };
 
-
         patches = builtins.filter
           (patch: !(targetPkgs.lib.hasInfix "go_no_vendor_checks" (toString patch)))
           previous.patches;
       });
       goStable = mkGoStable pkgs;
-
-
 
       libcxx = pkgs.llvmPackages.libcxx;
       clangLibcxx = pkgs.writeShellScriptBin "clang++-libc++" ''
@@ -76,11 +72,7 @@
           -L${libcxx}/lib -Wl,-rpath,${libcxx}/lib "$@"
       '';
 
-
-
-
       musl64 = pkgs.pkgsCross.musl64;
-
 
       pkgsStatic = pkgs.pkgsStatic;
       duckdbVersion = "1.5.5";
@@ -154,9 +146,6 @@
           "$@"
       '';
 
-
-
-
       ubuntuPackage = name: version: hash: pkgs.fetchurl {
         urls = [
           "https://launchpad.net/ubuntu/+archive/primary/+files/${name}_${version}_amd64.deb"
@@ -202,21 +191,12 @@
           }
         ]);
 
-
-
-
-
-
       cpythonNixpkgs = version: package: pkgs.linkFarm "cpython-${version}" [
         { name = "python"; path = "${package}/bin/python${version}"; }
         { name = "include"; path = "${package}/include/python${version}"; }
 
-
         { name = "debug"; path = "${package.debug}"; }
       ];
-
-
-
 
       cpythonNumpy = version: package: pkgs.linkFarm "cpython-${version}" [
         { name = "python"; path = "${package}/bin/python${version}"; }
@@ -224,10 +204,6 @@
         { name = "debug"; path = "${package.debug}"; }
         { name = "site"; path = "${package.pkgs.numpy}/${package.sitePackages}"; }
       ];
-
-
-
-
 
       fixDynstr = pkgs.writeText "fix-dynstr.py" ''
         import struct
@@ -261,10 +237,6 @@
             f.seek(0)
             f.write(data)
       '';
-
-
-
-
 
       # patchelf 0.19 lays a non-PIE binary out wrongly when one run moves both
       # its interpreter and its dynamic section: the loader finds .dynamic on a
@@ -301,12 +273,6 @@
         ln -s install/bin/${binary} $out/python
         ln -s install/include/${binary} $out/include
       '';
-
-
-
-
-
-
 
       cpythonDistribution = { version, debs }: pkgs.runCommand "cpython-distribution-${version}" {
         debs = map pkgs.fetchurl debs;
@@ -502,21 +468,11 @@
         { name = "debian-3.13"; path = cpythonDistribution { version = "3.13"; debs = debianDebs; }; }
       ];
 
-
-
-
-
-
-
       nodeNixpkgs = line: package: pkgs.linkFarm "node-nixpkgs-${line}" [
         { name = "node"; path = "${package}/bin/node"; }
         { name = "include"; path = "${package}/include/node"; }
         { name = "bin"; path = "${package}/bin"; }
       ];
-
-
-
-
 
       nodeOfficial = { version, hash }: pkgs.runCommand "node-official-${version}" {
         src = pkgs.fetchurl {
@@ -538,20 +494,6 @@
         ln -s release/bin/node $out/node
         ln -s release/include/node $out/include
       '';
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
       nodeDebian = { version, debs }: pkgs.runCommand "node-debian-${version}" {
         debs = map pkgs.fetchurl debs;
@@ -603,8 +545,6 @@
         ''} $out/enter --subst-var out
         chmod +x $out/enter
       '';
-
-
 
       debianNodeDebs = [
         {
@@ -876,16 +816,6 @@
         { name = "debian-24"; path = nodeDebian { version = "24"; debs = debianNodeDebs; }; }
       ];
 
-
-
-
-
-
-
-
-
-
-
       v8Torque = { version, hash }: pkgs.clangStdenv.mkDerivation {
         pname = "v8-torque";
         inherit version;
@@ -939,19 +869,13 @@
         { name = "12.4"; path = v8Torque { version = "22.23.4"; hash = "sha256-e5rcgtYS0KKoY9lsRt4iklUuJQzuUZVuu+AUbEKqyuk="; }; }
       ];
 
-
-
       gfortran = pkgs.writeShellScriptBin "gfortran" ''
         exec ${pkgs.gfortran15}/bin/gfortran "$@"
       '';
 
-
-
       ldc2 = pkgs.writeShellScriptBin "ldc2" ''
         exec ${pkgs.ldc}/bin/ldc2 "$@"
       '';
-
-
 
       gnatmake = pkgs.writeShellScriptBin "gnatmake" ''
         PATH=${pkgs.gnat15}/bin:$PATH exec gnatmake "$@"
@@ -1030,9 +954,6 @@
           "$out"/*
         remove-references-to -t "$src" -t "${pkgs.ldc.include}" "$out"/*
       '';
-
-
-
 
       tokioFixtureCrates = pkgs.symlinkJoin {
         name = "tokio-fixture-crates";
@@ -1175,32 +1096,22 @@
         MICROSCOPE_GALLERY_FIXTURES = "${galleryFixtures}";
         MICROSCOPE_ZIG_VERSION = zigVersion;
 
-
-
         GLIBC_STATIC_LIBRARIES = "${pkgs.glibc.static}/lib";
-
 
         GLIBC_LIBRARIES = "${pkgs.glibc}/lib";
 
-
         MICROSCOPE_UBUNTU_GLIBC = "${ubuntuGlibcs}";
-
 
         MICROSCOPE_CPYTHON = "${cpython}";
 
-
         MICROSCOPE_NODE = "${nodes}";
-
 
         MICROSCOPE_TSX = "${pkgs.tsx}/lib/tsx";
         MICROSCOPE_ESBUILD = "${pkgs.esbuild}/bin/esbuild";
 
-
         MICROSCOPE_V8_TORQUE = "${v8Torques}";
 
-
         MICROSCOPE_FIXTURE_CRATES = "${tokioFixtureCrates}";
-
 
         PLAYWRIGHT_BROWSERS_PATH = "${chromiumOnly}";
         PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
@@ -1217,9 +1128,6 @@
           </fontconfig>
         '';
 
-
-
-
         SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
         NIX_SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
         DUCKDB_LIB_DIR = "${duckdbGlibc.lib}/lib";
@@ -1228,22 +1136,14 @@
         MICROSCOPE_DUCKDB_STATIC_INCLUDE_DIR = "${duckdbStaticMusl.dev}/include";
         RUSTFLAGS = "-C link-arg=-fuse-ld=mold -C link-arg=-Wl,--dynamic-linker=${pkgs.glibc}/lib/ld-linux-x86-64.so.2 -C link-arg=-Wl,-rpath,${duckdbGlibc.lib}/lib";
 
-
-
-
-
         CC_x86_64_unknown_linux_musl = "${pkgsStatic.stdenv.cc}/bin/x86_64-unknown-linux-musl-gcc";
         AR_x86_64_unknown_linux_musl = "${pkgsStatic.stdenv.cc.bintools}/bin/x86_64-unknown-linux-musl-ar";
         CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER = "${pkgsStatic.stdenv.cc}/bin/x86_64-unknown-linux-musl-gcc";
         CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS = "-C target-feature=+crt-static -C link-self-contained=no -C link-arg=-fuse-ld=mold -L ${muslPicGccCc.lib}/x86_64-unknown-linux-musl/lib -L ${pkgsStatic.llvmPackages.libunwind}/lib";
         MICROSCOPE_MUSL_VERSION = pkgsStatic.musl.version;
 
-
-
-
         MICROSCOPE_BPF_CLANG = "${pkgs.llvmPackages.clang-unwrapped}/bin/clang";
         MICROSCOPE_BPF_INCLUDE = "${pkgs.libbpf}/include:${pkgs.linuxHeaders}/include";
-
 
         MICROSCOPE_SDK_CHECKS = "1";
 
@@ -1254,8 +1154,6 @@
           cargo-fuzz
           cargo-mutants
           cargo-nextest
-
-
 
           cargo-deny
           cargo-vet
@@ -1270,11 +1168,9 @@
           muslGcc
           muslClang
 
-
           patchelf
           gdb
           lldb
-
 
           dwz
 
@@ -1574,8 +1470,6 @@
         full = default;
         "compiler-matrix" = compilerMatrix;
 
-
-
         profile = default.overrideAttrs (previous: {
           nativeBuildInputs = previous.nativeBuildInputs ++ (with pkgs; [
             samply
@@ -1594,13 +1488,6 @@
         web = darwinWeb;
         full = darwinDefault;
       };
-
-
-
-
-
-
-
 
       nixosModules.microscope-bpf = { pkgs, ... }: {
         security.wrappers.microscope-bpf = {

@@ -1,10 +1,5 @@
 // @ts-check
 
-
-
-
-
-
 const GAP = 34;
 const LEVEL = 46;
 const RADIUS = 13;
@@ -14,7 +9,6 @@ microscope.draw(({ nodes, count, root }, { previous, paths, width }) => {
   if (count > nodes.length) throw new RangeError(`count is ${count}, past the ${nodes.length} nodes`);
   const order = [];
   const depth = new Map();
-
 
   const stack = [];
   let at = root;

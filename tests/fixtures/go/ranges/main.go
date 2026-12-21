@@ -1,17 +1,9 @@
-
-
-
-
-
-
 package main
 
 import (
 	"fmt"
 	"iter"
 )
-
-
 
 //go:noinline
 func Count(n int) iter.Seq[int] {
@@ -24,7 +16,6 @@ func Count(n int) iter.Seq[int] {
 	}
 }
 
-
 func Evens(n int) iter.Seq[int] {
 	return func(yield func(int) bool) {
 		for i := 0; i < n; i += 2 {
@@ -34,7 +25,6 @@ func Evens(n int) iter.Seq[int] {
 		}
 	}
 }
-
 
 var sink int
 

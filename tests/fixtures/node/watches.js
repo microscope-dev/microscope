@@ -1,13 +1,3 @@
-
-
-
-
-
-
-
-
-
-
 'use strict';
 
 function noop() {}
@@ -57,15 +47,12 @@ function hot(n) {
   return sum;
 }
 
-
-
 const first = counter(3);
 const second = counter(4);
 console.log(`COUNTER ${first}`);
 console.log(`COUNTER ${second}`);
 moved();
 celled();
-
 
 function spin(n) {
   const start = 7;

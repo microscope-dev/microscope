@@ -1,12 +1,3 @@
-
-
-
-
-
-
-
-
-
 package main
 
 import (
@@ -19,16 +10,12 @@ import (
 	"time"
 )
 
-
 var sink int
-
-
 
 //go:noinline
 func reached(name string) {
 	sink += len(name)
 }
-
 
 func truth(fields ...any) {
 	text := make([]string, len(fields))
@@ -38,13 +25,11 @@ func truth(fields ...any) {
 	fmt.Println("TRUTH\t" + strings.Join(text, "\t"))
 }
 
-
 type goroutine struct {
 	id     string
 	status string
 	frames []string
 }
-
 
 func dump() []goroutine {
 	buffer := make([]byte, 1<<20)
@@ -58,7 +43,6 @@ func dump() []goroutine {
 		status := strings.TrimSuffix(strings.TrimPrefix(rest, "["), "]")
 		status, _, _ = strings.Cut(status, ",")
 		current := goroutine{id: id, status: status}
-
 
 		for index := 1; index+1 < len(lines); index += 2 {
 			call := lines[index]
@@ -75,14 +59,12 @@ func dump() []goroutine {
 	return goroutines
 }
 
-
 func me() string {
 	buffer := make([]byte, 64)
 	header := string(buffer[:runtime.Stack(buffer, false)])
 	id, _, _ := strings.Cut(strings.TrimPrefix(header, "goroutine "), " ")
 	return id
 }
-
 
 func awaitStatuses(statuses ...string) {
 	for {
@@ -104,7 +86,6 @@ func awaitStatuses(statuses ...string) {
 	}
 }
 
-
 func checkpoint(name string) {
 	goroutines := dump()
 	truth("checkpoint", name)
@@ -118,7 +99,6 @@ func checkpoint(name string) {
 	}
 	reached(name)
 }
-
 
 func worker(jobs <-chan int, results chan<- int, group *sync.WaitGroup) {
 	defer group.Done()
@@ -138,7 +118,6 @@ func main() {
 		workers.Add(1)
 		go worker(jobs, results, &workers)
 	}
-
 
 	var lock sync.Mutex
 	lock.Lock()
@@ -179,8 +158,6 @@ func main() {
 		buffer := make([]byte, 1)
 		reader.Read(buffer)
 	}()
-
-
 
 	var raw [2]int
 	if err := syscall.Pipe(raw[:]); err != nil {

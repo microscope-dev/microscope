@@ -1,15 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
 use std::hint::black_box;
 use std::io::Write;
 use std::task::Poll;
@@ -77,7 +65,12 @@ fn r_u128(n: i32) -> u128 {
 #[inline(never)]
 fn r_f64(n: i32) -> f64 {
     let value = -2.75 * f64::from(n);
-    truth("returned-f64", "r_f64", "f64", format!("{:#x}", value.to_bits()));
+    truth(
+        "returned-f64",
+        "r_f64",
+        "f64",
+        format!("{:#x}", value.to_bits()),
+    );
     reach("returned-f64");
     reached("returned-f64");
     black_box(value)
@@ -86,7 +79,12 @@ fn r_f64(n: i32) -> f64 {
 #[inline(never)]
 fn r_f32(n: i32) -> f32 {
     let value = 0.5 * n as f32;
-    truth("returned-f32", "r_f32", "f32", format!("{:#x}", value.to_bits()));
+    truth(
+        "returned-f32",
+        "r_f32",
+        "f32",
+        format!("{:#x}", value.to_bits()),
+    );
     reach("returned-f32");
     reached("returned-f32");
     black_box(value)
@@ -103,7 +101,10 @@ fn r_level(n: i32) -> Level {
 
 #[inline(never)]
 fn r_pair(n: i32) -> Pair {
-    let value = Pair { first: n, second: -n };
+    let value = Pair {
+        first: n,
+        second: -n,
+    };
     truth("returned-pair", "r_pair.first", "int", value.first);
     reach("returned-pair");
     reached("returned-pair");
@@ -122,7 +123,12 @@ fn r_poll(n: i32) -> Poll<u32> {
 #[inline(never)]
 fn r_pending(n: i32) -> Poll<u32> {
     let value = if n > 0 { Poll::Pending } else { Poll::Ready(0) };
-    truth("returned-pending", "r_pending", "summary", format!("{value:?}"));
+    truth(
+        "returned-pending",
+        "r_pending",
+        "summary",
+        format!("{value:?}"),
+    );
     reach("returned-pending");
     reached("returned-pending");
     black_box(value)
@@ -131,7 +137,12 @@ fn r_pending(n: i32) -> Poll<u32> {
 #[inline(never)]
 fn r_option(n: i32) -> Option<u64> {
     let value = Some(u64::from(n.unsigned_abs()) + 41);
-    truth("returned-option", "r_option", "summary", format!("{value:?}"));
+    truth(
+        "returned-option",
+        "r_option",
+        "summary",
+        format!("{value:?}"),
+    );
     reach("returned-option");
     reached("returned-option");
     black_box(value)
@@ -140,8 +151,18 @@ fn r_option(n: i32) -> Option<u64> {
 #[inline(never)]
 fn r_floats(n: i32) -> (f32, f32) {
     let value = (n as f32 + 0.5, -(n as f32));
-    truth("returned-floats", "r_floats.__0", "f32", format!("{:#x}", value.0.to_bits()));
-    truth("returned-floats", "r_floats.__1", "f32", format!("{:#x}", value.1.to_bits()));
+    truth(
+        "returned-floats",
+        "r_floats.__0",
+        "f32",
+        format!("{:#x}", value.0.to_bits()),
+    );
+    truth(
+        "returned-floats",
+        "r_floats.__1",
+        "f32",
+        format!("{:#x}", value.1.to_bits()),
+    );
     reach("returned-floats");
     reached("returned-floats");
     black_box(value)
@@ -172,7 +193,6 @@ fn main() {
     let n = black_box(std::env::args().count() as i32);
     let mut total = i64::from(r_int(n)) + i64::from(r_bool(n));
     total += (r_u128(n) >> 100) as i64 + r_f64(n) as i64 + r_f32(n) as i64;
-
 
     let pair = r_pair(n);
     total += (r_level(n) == Level::High) as i64 + i64::from(pair.first + pair.second);

@@ -1,10 +1,8 @@
 typedef int base_alias;
 typedef base_alias alias_chain;
 
-
 char byte_bounded[256];
 long short_bounded[65536];
-
 
 typedef void opaque_handle;
 const void *const_void_pointer = byte_bounded;

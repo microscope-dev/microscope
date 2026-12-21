@@ -1,8 +1,3 @@
-
-
-
-
-
 local nvim_dap, root, record = arg[1], arg[2], arg[3]
 vim.opt.runtimepath:prepend(nvim_dap)
 local dap = require('dap')
@@ -29,7 +24,6 @@ for _, name in ipairs({ 'stopped', 'exited', 'terminated', 'process' }) do
     table.insert(seen, { event = name, body = body, session = session })
   end
 end
-
 
 local function event(name, predicate, session)
   local found, from
@@ -62,7 +56,6 @@ local function frame()
   end, 10), 'timed out waiting for the current frame')
   return current
 end
-
 
 local function request(command, arguments, session)
   local done, failure, response = false, nil, nil
@@ -138,10 +131,6 @@ event('terminated')
 local lines = table.concat(vim.api.nvim_buf_get_lines(terminal, 0, -1, false), '\n')
 expect(lines:find('argument 1: one', 1, true) ~= nil, 'the terminal shows the output: ' .. lines)
 
-
-
-
-
 dap.adapters.microscope = function(callback, config)
   local member = config.__microscopeMember
   if member then
@@ -180,8 +169,6 @@ for _, which in ipairs({ 'child', 'parent' }) do
   event('terminated', nil, session)
 end
 
-
-
 local node, npm = vim.fn.exepath('node'), vim.fn.exepath('npm')
 expect(node ~= '' and npm ~= '', 'node and npm are on PATH')
 
@@ -212,15 +199,11 @@ local server = app .. '/server.js'
 expect(top.source and top.source.path == server, 'stopped in server.js, not ' .. vim.inspect(top.source))
 expect(top.line == line_of(server, "console.log('listening'"), 'stopped at the breakpoint, not line ' .. top.line)
 
-
 dap.clear_breakpoints()
 dap.continue()
 expect(event('exited', nil, served).exitCode == 0, 'the app exited with 0')
 expect(event('exited', nil, npm_session).exitCode == 0, 'npm exited with 0')
 event('terminated', nil, npm_session)
-
-
-
 
 local test_body = "require('node:test')('runs', () => {\n  const answer = 42;\n  return answer;\n});\n"
 local tests = project({ ['package.json'] = '{"name": "tests", "version": "1.0.0"}', ['a.test.js'] = test_body, ['b.test.js'] = test_body })
@@ -238,9 +221,6 @@ for _ = 1, 2 do
   expect(runner and runner.config.name == 'nvim-node-test' and session.parent == runner,
     'a file\'s node stopped, not ' .. session.config.name)
 
-
-
-
   local trace = request('stackTrace', { threadId = body.threadId }, session)
   local top = vim.tbl_filter(function(each) return each.source ~= nil end, trace.stackFrames)[1] or {}
   local file = top.source and top.source.path or ''
@@ -254,8 +234,6 @@ dap.clear_breakpoints()
 
 expect(event('exited', nil, runner).exitCode == 0, 'the runner exited with 0')
 event('terminated', nil, runner)
-
-
 
 local watched = project({
   ['app.js'] = table.concat({
@@ -293,8 +271,6 @@ local stop, first = event('stopped', function(body) return body.reason == 'break
 local watcher = first.parent
 expect(watcher and watcher.config.name == 'nvim-node-watch', 'the app\'s session is the watcher\'s member\'s')
 request('continue', { threadId = stop.threadId }, first)
-
-
 
 local signals, restarted = 0, nil
 while restarted == nil do

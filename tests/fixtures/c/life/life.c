@@ -1,6 +1,3 @@
-
-
-
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,7 +10,6 @@ struct life {
     int generation;
     uint8_t cells[ROWS][COLUMNS];
 };
-
 
 static void seed(struct life *life) {
     memset(life, 0, sizeof *life);

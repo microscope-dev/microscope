@@ -1,6 +1,3 @@
-
-
-
 'use strict';
 function area(side) {
   const result = side * side; // AREA_LINE

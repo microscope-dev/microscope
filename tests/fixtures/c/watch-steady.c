@@ -7,11 +7,6 @@
 #include <stdint.h>
 #include <sys/prctl.h>
 
-
-
-
-
-
 enum { WORKERS = 3, SIGNALS = 12, STORES_PER_SIGNAL = 40 };
 
 volatile uint64_t steady = 7;
@@ -66,7 +61,6 @@ int main(void) {
     worker(NULL);
 #endif
     for (int sent = 0; sent < SIGNALS; ++sent) {
-
 
         uint64_t target = (uint64_t)(sent + 1) * STORES_PER_SIGNAL;
         while (atomic_load_explicit(&handled, memory_order_relaxed) != sent ||

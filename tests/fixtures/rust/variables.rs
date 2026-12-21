@@ -39,11 +39,7 @@ fn inspect_scalars(
 }
 
 #[inline(never)]
-fn inspect_pointers(
-    parameter: i32,
-    shared_parameter: &i32,
-    raw_parameter: *const i32,
-) -> bool {
+fn inspect_pointers(parameter: i32, shared_parameter: &i32, raw_parameter: *const i32) -> bool {
     let mut pointee = parameter + 2;
     let shared = &pointee;
     let raw_const = shared as *const i32;
@@ -112,7 +108,6 @@ pub extern "C" fn main() -> i32 {
 fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
     loop {}
 }
-
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_eh_personality() {}

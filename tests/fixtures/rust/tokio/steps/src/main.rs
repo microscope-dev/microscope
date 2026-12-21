@@ -1,16 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
 use std::hint::black_box;
 
 use tokio::sync::oneshot;
@@ -96,7 +83,6 @@ fn main() {
         };
         handles.push(handle);
     }
-
 
     let handle = runtime.handle().clone();
     let opener = std::thread::spawn(move || {

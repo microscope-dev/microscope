@@ -1,8 +1,3 @@
-
-
-
-
-
 package main
 
 import (
@@ -13,7 +8,6 @@ import (
 	"runtime/debug"
 	"sync"
 )
-
 
 var sink int
 
@@ -83,7 +77,6 @@ func main() {
 	case "custom-float":
 		raise(celsius(-40))
 	case "goroutine":
-
 
 		go func() {
 			raise("from a goroutine")

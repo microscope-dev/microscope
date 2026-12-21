@@ -1,5 +1,3 @@
-
-
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -62,7 +60,6 @@ __attribute__((noinline)) static void crash_abort(struct crash_record *record) {
 }
 
 int main(int argc, char **argv) {
-
 
     pthread_attr_t attributes;
     if (pthread_attr_init(&attributes) != 0 || pthread_attr_setguardsize(&attributes, 0) != 0) {

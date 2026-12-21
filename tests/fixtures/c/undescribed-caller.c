@@ -1,7 +1,3 @@
-
-
-
-
 __attribute__((noinline)) int callback(int value) {
     return value + 1; // CALLBACK
 }

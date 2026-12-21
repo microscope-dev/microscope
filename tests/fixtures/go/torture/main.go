@@ -1,9 +1,3 @@
-
-
-
-
-
-
 package main
 
 import (
@@ -20,11 +14,7 @@ const (
 	rounds  = 200
 )
 
-
 var sink []byte
-
-
-
 
 //go:noinline
 func deep(depth int) int {
@@ -35,8 +25,6 @@ func deep(depth int) int {
 	}
 	return deep(depth-1) + pad[depth%len(pad)]
 }
-
-
 
 //go:noinline
 func step(id, round int, total *int) {
@@ -56,7 +44,6 @@ func work(id int) int {
 	}
 	return total
 }
-
 
 func expected(id int) int {
 	total := 0

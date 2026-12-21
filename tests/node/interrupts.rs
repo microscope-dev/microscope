@@ -6,7 +6,7 @@ use crate::support::node;
 
 const FIXTURE: &str = "interrupts.js";
 
-const SPIN: std::ops::RangeInclusive<u32> = 8..=11;
+const SPIN: std::ops::RangeInclusive<u32> = 5..=8;
 
 fn shown(variables: &[microscope::Variable], name: &str) -> String {
     let Some(variable) = variables.iter().find(|variable| &*variable.name == name) else {
@@ -36,7 +36,7 @@ async fn interrupts_pause_running_javascript_where_it_runs() {
             .scenario
             .add_breakpoint_spec(microscope::BreakpointSpec::Source {
                 path: node::fixture(FIXTURE),
-                line: microscope::LineNumber::new(10).expect("the loop body"),
+                line: microscope::LineNumber::new(7).expect("the loop body"),
             })
             .await;
         session.feed();
@@ -77,7 +77,7 @@ async fn interrupts_pause_running_javascript_where_it_runs() {
 
 const STEP_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
-const AFTER_READ: u32 = 16;
+const AFTER_READ: u32 = 13;
 
 #[tokio::test]
 async fn a_step_from_a_native_stop_runs_to_the_next_statement() {

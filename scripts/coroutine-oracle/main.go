@@ -1,15 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
 package main
 
 import (
@@ -33,7 +21,6 @@ func main() {
 	}
 }
 
-
 type entry struct {
 	depth                                         int
 	offset, tag, name, typ, location, line, discr string
@@ -41,8 +28,6 @@ type entry struct {
 
 type reducer struct {
 	out *bufio.Writer
-
-
 
 	named   map[string]string
 	awaitee map[string]string
@@ -134,7 +119,6 @@ func readAttribute(field string) bool {
 	return false
 }
 
-
 func secondField(line string) string {
 	rest := strings.TrimLeft(line, " \t")
 	end := strings.IndexAny(rest, " \t")
@@ -143,7 +127,6 @@ func secondField(line string) string {
 	}
 	return strings.TrimLeft(rest[end:], " \t")
 }
-
 
 func header(line string) (entry, bool) {
 	if !strings.HasPrefix(line, " <") {
@@ -181,7 +164,6 @@ func header(line string) (entry, bool) {
 	return entry{depth: depth, offset: offset, tag: tag}, true
 }
 
-
 func attribute(line string) (string, bool) {
 	rest := strings.TrimLeft(line, " ")
 	if len(rest) == len(line) || !strings.HasPrefix(rest, "<") {
@@ -205,8 +187,6 @@ var (
 	referenced    = regexp.MustCompile(`<0x([0-9a-f]+)>`)
 )
 
-
-
 func value(line string) string {
 	if colon := strings.IndexByte(line, ':'); colon >= 0 && strings.HasPrefix(line[colon+1:], " ") {
 		line = line[colon+2:]
@@ -227,7 +207,6 @@ func reference(line string) string {
 	}
 	return ""
 }
-
 
 func (r *reducer) finish(e *entry, pass int) {
 	r.tags = setAt(r.tags, e.depth, e.tag)
@@ -270,7 +249,6 @@ func (r *reducer) finish(e *entry, pass int) {
 				}
 			}
 
-
 			record, ok := r.named[e.typ]
 			if !ok {
 				r.named[e.typ] = ""
@@ -280,8 +258,6 @@ func (r *reducer) finish(e *entry, pass int) {
 		}
 	}
 }
-
-
 
 func isCoroutineName(name string) bool {
 	for _, kind := range []string{"{async_fn_env#", "{async_block_env#", "{async_closure_env#"} {

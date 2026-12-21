@@ -1,6 +1,3 @@
-
-
-
 const std = @import("std");
 
 const Inner = struct {

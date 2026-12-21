@@ -1,10 +1,3 @@
-
-
-
-
-
-
-
 package main
 
 import (
@@ -17,11 +10,7 @@ import (
 	"unsafe"
 )
 
-
 var sink int
-
-
-
 
 //go:noinline
 func stats() {
@@ -29,9 +18,6 @@ func stats() {
 	runtime.ReadMemStats(&memory)
 	sink += int(memory.NumGC)
 }
-
-
-
 
 //go:noinline
 func interrupt() {
@@ -44,9 +30,6 @@ func interrupt() {
 	signal.Stop(received)
 }
 
-
-
-
 //go:noinline
 func fault() (recovered bool) {
 	defer func() {
@@ -56,8 +39,6 @@ func fault() (recovered bool) {
 	sink += *pointer // the fault
 	return false
 }
-
-
 
 //go:noinline
 func grow(depth int) int {
@@ -69,32 +50,22 @@ func grow(depth int) int {
 	return grow(depth-1) + pad[depth%64]
 }
 
-
-
 //go:noinline
 func below() uintptr {
 	local := 7
 	return uintptr(unsafe.Pointer(&local))
 }
 
-
-
 //go:noinline
 func hold(slot **int) {
 	sink += int(uintptr(unsafe.Pointer(*slot)))
 }
-
-
-
-
 
 //go:noinline
 func stale() {
 	pointer := (*int)(unsafe.Pointer(below()))
 	hold(&pointer)
 }
-
-
 
 func awaitParked(function, status string) {
 	buffer := make([]byte, 1<<16)

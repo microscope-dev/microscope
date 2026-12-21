@@ -1,6 +1,3 @@
-
-
-
 #include <stdio.h>
 #include <string.h>
 #include <sys/syscall.h>
@@ -25,8 +22,6 @@ __attribute__((noinline)) static int checked(int value) {
 __attribute__((noinline)) static int elsewhere(void) {
     return 7; // jump: elsewhere
 }
-
-
 
 __attribute__((noinline)) static int wait_in_pause(void) {
     puts("waiting");

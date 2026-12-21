@@ -1,8 +1,3 @@
-
-
-
-
-
 use std::collections::{BTreeMap, HashMap};
 use std::hint::black_box;
 
@@ -30,11 +25,13 @@ fn error(expression: &str, kind: &str) {
 }
 
 fn main() {
-    let grid: HashMap<(i32, i32), i32> = HashMap::from([((1, 2), 12), ((2, 3), 23), ((-1, 7), -17)]);
+    let grid: HashMap<(i32, i32), i32> =
+        HashMap::from([((1, 2), 12), ((2, 3), 23), ((-1, 7), -17)]);
     let names: BTreeMap<(String, u8), u32> =
         BTreeMap::from([(("ann".to_owned(), 3), 7), (("bob".to_owned(), 1), 9)]);
     let words: HashMap<(&str, i64), u64> = HashMap::from([(("x", 1), 100), (("y", 1), 200)]);
-    let nested: HashMap<(u8, (i64, bool)), i32> = HashMap::from([((1, (2, true)), 5), ((1, (2, false)), 6)]);
+    let nested: HashMap<(u8, (i64, bool)), i32> =
+        HashMap::from([((1, (2, true)), 5), ((1, (2, false)), 6)]);
     let triple: BTreeMap<(i8, u16, i64), i32> = BTreeMap::from([((1, 2, 3), 6), ((-1, 2, 3), 4)]);
     let single: HashMap<(i32,), i32> = HashMap::from([((4,), 40)]);
     let points: HashMap<Point, i32> = HashMap::from([(Point { x: 1, y: 2 }, 3)]);
@@ -72,5 +69,7 @@ fn main() {
     error("pairs[1, 2]", "type");
 
     barrier((&raw const grid).cast());
-    black_box((&grid, &names, &words, &nested, &triple, &single, &points, &pairs, &cell, &inner));
+    black_box((
+        &grid, &names, &words, &nested, &triple, &single, &points, &pairs, &cell, &inner,
+    ));
 }

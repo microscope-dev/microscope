@@ -1,8 +1,3 @@
-
-
-
-
-
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -35,8 +30,6 @@ struct node {
     int value;
     struct node *next;
 };
-
-
 
 struct tail {
     int count;

@@ -1,16 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
 'use strict';
 
 const truth = require('./truth.js');
@@ -32,8 +19,6 @@ class Point3 extends Point {
     this.z = z;
   }
 }
-
-
 
 function strings() {
   const head = 'concatenated-';
@@ -81,10 +66,8 @@ function objects() {
   const nullPrototype = Object.assign(Object.create(null), {bare: true});
   const symbolKeyed = {[Symbol('tag')]: 'symbol value', plain: 1};
 
-
   function Orphan() {}
   Orphan.prototype = Object.create(null);
-
 
   function Named() {}
   Named.prototype = Object.create(null);
@@ -230,27 +213,16 @@ function gallery(unread) {
     binary: binary(),
   };
 
-
-
-
   const captured = () => [values, unread];
   truth.checkpoint('gallery', {locals: paths('values', values)});
   truth.checkpoint('unread', {locals: {unread}});
   return captured;
 }
 
-
-
-
-
 function paths(root, values) {
   return Object.fromEntries(Object.entries(values).flatMap(([group, members]) =>
     Object.entries(members).map(([name, value]) => [`${root}.${group}.${name}`, value])));
 }
-
-
-
-
 
 class Widget {}
 
@@ -277,8 +249,6 @@ class Shape {
     return new Error('an instance method');
   }
 }
-
-
 
 function Registry() {}
 Registry.lookup = function lookup() {
@@ -339,8 +309,6 @@ function nodeError() {
   throw new Error('Buffer.alloc(-1) did not throw');
 }
 
-
-
 function inTurbofan() {
   return new Error('in Turbofan code');
 }
@@ -360,7 +328,6 @@ function inMaglev() {
 function inSparkplug() {
   return new Error('in Sparkplug code');
 }
-
 
 function tiered(natives, fn, force, tier) {
   natives.prepare(fn);
@@ -396,8 +363,6 @@ function tieredErrors() {
     sparkplug: tiered(natives, inSparkplug, natives.sparkplug, 'sparkplug'),
   };
 }
-
-
 
 async function unreadErrors(topLevel) {
   const widget = new Widget();

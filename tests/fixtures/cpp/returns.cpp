@@ -1,13 +1,3 @@
-
-
-
-
-
-
-
-
-
-
 #include <cstdio>
 
 volatile long sink;
@@ -39,8 +29,6 @@ struct Base {
 struct Derived : Base {
     int own;
 };
-
-
 
 struct Owner {
     int value;

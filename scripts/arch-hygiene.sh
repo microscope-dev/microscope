@@ -31,7 +31,6 @@ REQUIRED_DENY_LINTS = (
 
 errors: list[str] = []
 
-
 def is_ignored_test_or_gen(path: Path) -> bool:
     name = path.name
     rel = path.as_posix()
@@ -43,7 +42,6 @@ def is_ignored_test_or_gen(path: Path) -> bool:
     ):
         return True
     return "tests" in path.parts or "fake" in path.parts
-
 
 # ---------------------------------------------------------------------------
 # 1 & 2. File size cap (<= 1,500 LOC) and inherent `impl` sprawl cap (<= 6)
@@ -93,7 +91,6 @@ for (crate, top_mod, struct_name), files in sorted(impl_files.items()):
             f"(limit {MAX_IMPL_FILES}): {', '.join(sorted(files))}"
         )
 
-
 # ---------------------------------------------------------------------------
 # 3. Strict `not(test)` panic/unwrap deny lint on every workspace crate
 # ---------------------------------------------------------------------------
@@ -120,13 +117,11 @@ symbols_lib = Path("crates/microscope-symbols/src/lib.rs")
 if symbols_lib.exists() and "#![forbid(unsafe_code)]" not in symbols_lib.read_text(encoding="utf-8"):
     errors.append("unsafe-policy: crates/microscope-symbols/src/lib.rs must declare #![forbid(unsafe_code)]")
 
-
 # ---------------------------------------------------------------------------
 # 4. Crate-layer DAG rules (direct + transitive non-dev dependencies)
 # ---------------------------------------------------------------------------
 direct_deps: dict[str, set[str]] = {}
 workspace_crates: set[str] = set()
-
 
 def collect_deps(table: dict) -> set[str]:
     names: set[str] = set()
@@ -144,13 +139,11 @@ def collect_deps(table: dict) -> set[str]:
                     names.add(key)
     return names
 
-
 for manifest in sorted(Path("crates").glob("*/Cargo.toml")):
     data = tomllib.loads(manifest.read_text(encoding="utf-8"))
     pkg_name = data["package"]["name"]
     workspace_crates.add(pkg_name)
     direct_deps[pkg_name] = collect_deps(data)
-
 
 def transitive_deps(crate: str) -> set[str]:
     seen: set[str] = set()
@@ -163,7 +156,6 @@ def transitive_deps(crate: str) -> set[str]:
         if dep in direct_deps:
             stack.extend(direct_deps[dep])
     return seen
-
 
 # `microscope-primitives` may depend on zero workspace crates (only external + microscope-probes).
 prim_ws_deps = (direct_deps.get("microscope-primitives", set()) & workspace_crates) - {
@@ -211,12 +203,10 @@ for crate, forbidden in FORBIDDEN_EDGES.items():
         if bad in reachable:
             errors.append(f"crate-dag: {crate} must not depend on {bad}")
 
-
 # ---------------------------------------------------------------------------
 # 5. Intra-crate module boundaries
 # ---------------------------------------------------------------------------
 _CFG_TEST_ATTR_RE = re.compile(r"#\[cfg\((?:test|all\(\s*test\b[^)]*\))\)\]")
-
 
 def _skip_rust_item(text: str, pos: int) -> int:
     """Advances past one Rust item starting at `pos` (after `#[cfg(test)]`),
@@ -259,7 +249,6 @@ def _skip_rust_item(text: str, pos: int) -> int:
         i += 1
     return n
 
-
 def strip_cfg_test_tail(text: str) -> str:
     """Strips every `#[cfg(test)]` / `#[cfg(all(test, ...))]` item from `text`
     without truncating subsequent production items."""
@@ -273,7 +262,6 @@ def strip_cfg_test_tail(text: str) -> str:
         out.append(text[cursor : m.start()])
         cursor = _skip_rust_item(text, m.end())
     return "".join(out)
-
 
 linux_backend_dir = Path("crates/microscope-engine/src/backend/linux")
 if linux_backend_dir.exists():

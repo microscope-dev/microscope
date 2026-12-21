@@ -14,8 +14,6 @@ enum Fieldless {
     Positive = 7,
 }
 
-
-
 impl Fieldless {
     #[inline(never)]
     fn sign(self) -> i32 {
@@ -62,9 +60,8 @@ pub extern "C" fn main() -> i32 {
     core::hint::black_box(Payload::Unit);
     core::hint::black_box((Fieldless::Zero, Fieldless::Positive));
     i32::from(
-        !inspect_enum(
-            &value, &fieldless, &wide, &optional, &empty, &done, &failed,
-        ) || core::hint::black_box(fieldless).sign() != -1,
+        !inspect_enum(&value, &fieldless, &wide, &optional, &empty, &done, &failed)
+            || core::hint::black_box(fieldless).sign() != -1,
     )
 }
 

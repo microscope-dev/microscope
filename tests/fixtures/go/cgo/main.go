@@ -1,8 +1,3 @@
-
-
-
-
-
 package main
 
 /*
@@ -64,7 +59,6 @@ import (
 	"os"
 	"strconv"
 )
-
 
 var sink int64
 

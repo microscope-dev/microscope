@@ -1,8 +1,3 @@
-
-
-
-
-
 __attribute__((noinline)) void floats_target(void *values) {
     __asm__ volatile("" : : "r"(values) : "memory");
 }

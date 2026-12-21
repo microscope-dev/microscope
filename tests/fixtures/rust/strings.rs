@@ -5,7 +5,6 @@ extern crate alloc;
 
 use alloc::string::String;
 
-
 struct Malloc;
 
 unsafe extern "C" {
@@ -48,20 +47,13 @@ pub extern "C" fn main() -> i32 {
     for _ in 0..300 {
         long.push('z');
     }
-    i32::from(strings_target(
-        core::hint::black_box("héllo"),
-        &owned,
-        &empty,
-        &long,
-        'λ',
-    ) != 16)
+    i32::from(strings_target(core::hint::black_box("héllo"), &owned, &empty, &long, 'λ') != 16)
 }
 
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
     loop {}
 }
-
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_eh_personality() {}

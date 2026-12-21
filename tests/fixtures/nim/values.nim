@@ -1,13 +1,3 @@
-
-
-
-
-
-
-
-
-
-
 import std/strutils
 
 type
@@ -21,10 +11,8 @@ type
 
 var sink {.volatile.}: pointer
 
-
 proc reached(checkpoint: string) {.noinline.} =
   sink = unsafeAddr checkpoint
-
 
 proc keep(value: pointer) {.noinline.} =
   sink = value

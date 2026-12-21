@@ -1,10 +1,4 @@
-
-
-
-
-
     .text
-
 
     .p2align 4
     .globl disasm_marked_data
@@ -22,7 +16,6 @@ disasm_marked_resume:
     .cfi_endproc
     .size disasm_marked_resume, . - disasm_marked_resume
     .size disasm_marked_data, . - disasm_marked_data
-
 
     .p2align 4
     .globl disasm_hidden_data

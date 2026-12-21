@@ -1,7 +1,3 @@
-
-
-
-
 package main
 
 import (
@@ -10,7 +6,6 @@ import (
 	"runtime/pprof"
 	"strings"
 )
-
 
 func worker(jobs <-chan int) {
 	for range jobs {

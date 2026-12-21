@@ -11,9 +11,7 @@ truth.workspace = true
 
 [features]
 
-
 parking-lot = ["tokio/parking_lot"]
-
 
 tracing = ["tokio/tracing"]
 

@@ -1,10 +1,8 @@
-
 import json
 import os
 import sys
 import threading
 import types
-
 
 
 sys.modules.setdefault('_microscope_bootstrap', types.SimpleNamespace(main=threading.get_ident()))
@@ -15,7 +13,6 @@ library = os.path.abspath(sys.argv[3])
 original_transport = agent.transport
 
 def checked_transport(path):
-
 
     assert not agent.lock._is_owned(), 'transport loaded under agent lock'
     return original_transport(path)

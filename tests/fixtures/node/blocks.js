@@ -1,9 +1,3 @@
-
-
-
-
-
-
 'use strict';
 
 function noop() {}
@@ -19,9 +13,6 @@ function g() {
   console.log(`TOTAL ${total}`);
   return total;
 }
-
-
-
 
 function deep(n) {
   return n === 0 ? g() : deep(n - 1);

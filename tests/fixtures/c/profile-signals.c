@@ -1,7 +1,3 @@
-
-
-
-
 #define _POSIX_C_SOURCE 199309L
 #include <signal.h>
 #include <stdlib.h>

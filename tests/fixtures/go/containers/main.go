@@ -1,7 +1,3 @@
-
-
-
-
 package main
 
 import (
@@ -15,17 +11,13 @@ func barrier(fixture any) {
 	runtime.KeepAlive(fixture)
 }
 
-
 type Counts map[string]int
-
 
 type Point struct {
 	X, Y int
 }
 
-
 type Handle *Point
-
 
 type Pair struct {
 	Left, Right *Point
@@ -45,8 +37,6 @@ func main() {
 	for index := 0; index < 5000; index++ {
 		huge[index] = index
 	}
-
-
 
 	queue := make(chan int, 4) // VIEW: queue => len=3 [3, 4, 5]
 	for _, value := range []int{1, 2, 3} {
@@ -69,8 +59,6 @@ func main() {
 	var stringer fmt.Stringer = nil             // VIEW: stringer => nil
 	var failure error = errors.New("bad")       // VIEW: failure => *errors.errorString *"bad"
 	var direct any = Handle(&Point{X: 3, Y: 4}) // VIEW: direct => main.Handle *{X: 3, Y: 4}
-
-
 
 	pointer := &Point{X: 5, Y: 6} // VIEW: pointer => *{X: 5, Y: 6}
 	// VIEW: pointer => children: X = 5, Y = 6, [raw]

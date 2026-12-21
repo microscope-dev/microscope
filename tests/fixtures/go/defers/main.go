@@ -1,11 +1,4 @@
-
-
-
-
-
-
 package main
-
 
 var sink int
 
@@ -14,16 +7,12 @@ func cleanup(note int) { // DEFER: cleanup
 	sink += note // DEFER: cleanup body
 } // DEFER: cleanup end
 
-
-
 //go:noinline
 func direct() int {
 	defer cleanup(1)
 	sink++      // DEFER: direct body
 	return sink // DEFER: direct return
 } // DEFER: direct end
-
-
 
 //go:noinline
 func looped(count int) int {

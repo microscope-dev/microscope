@@ -1,5 +1,3 @@
-
-
 #include <stdio.h>
 
 __attribute__((noinline)) int target_work(int argc) {

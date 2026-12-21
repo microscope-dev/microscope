@@ -5,7 +5,6 @@
 
 enum { WORKERS = 2, ITERATIONS = 40, CHURN = 16 };
 
-
 volatile uint64_t locked_counter;
 
 volatile uint64_t racing_counter;

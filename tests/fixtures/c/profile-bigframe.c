@@ -11,8 +11,6 @@ __attribute__((noinline)) unsigned long leaf(unsigned long n) {
     return sum;
 }
 
-
-
 int main(int argc, char **argv) {
     volatile char frame[24 * 1024];
     memset((char *)frame, 1, sizeof frame);

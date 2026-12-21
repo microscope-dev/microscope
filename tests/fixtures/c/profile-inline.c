@@ -2,7 +2,6 @@
 
 volatile unsigned long sink;
 
-
 static inline __attribute__((always_inline)) unsigned long step(unsigned long sum,
                                                                 unsigned long i) {
     return sum * 31 + i * i;

@@ -1,6 +1,3 @@
-
-
-
 #include <stdio.h>
 
 int disasm_marked_data(void);

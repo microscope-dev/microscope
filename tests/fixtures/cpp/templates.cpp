@@ -1,13 +1,7 @@
-
-
-
 #include <array>
 #include <map>
 #include <string>
 #include <vector>
-
-
-
 
 #if __has_include(<debug/vector>)
 #include <debug/vector>

@@ -1,37 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 use std::io::Write as _;
 use std::time::{Duration, Instant};
 
@@ -89,11 +55,6 @@ fn main() {
     }
 }
 
-
-
-
-
-
 fn wait_for_release() {
     use std::io::Read as _;
     use std::os::fd::FromRawFd as _;
@@ -112,9 +73,6 @@ fn wait_for_release() {
         }
     }
 }
-
-
-
 
 fn wait_until_found() {
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -224,13 +182,13 @@ fn cost(count: u64) {
     }
     #[expect(clippy::cast_precision_loss, reason = "a mean")]
     let each = started.elapsed().as_secs_f64() * 1e9 / count as f64;
-    let state = if microscope_probes::listening() { "on" } else { "off" };
+    let state = if microscope_probes::listening() {
+        "on"
+    } else {
+        "off"
+    };
     println!("a zone {state}: {each:.2} ns");
 }
-
-
-
-
 
 fn rate() {
     let mut out = std::io::stdout();
@@ -276,8 +234,6 @@ fn defines() {
     }
 }
 
-
-
 fn records() {
     for name in std::io::stdin().lines() {
         let name = name.expect("a name");
@@ -289,8 +245,6 @@ fn records() {
     }
 }
 
-
-
 fn exiting() {
     println!("LISTENING");
     std::io::stdout().flush().expect("flush");
@@ -301,8 +255,6 @@ fn exiting() {
     println!("DONE");
     std::io::stdout().flush().expect("flush");
 }
-
-
 
 fn late(path: &str) {
     println!("PID {}", std::process::id());

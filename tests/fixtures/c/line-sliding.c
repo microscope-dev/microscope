@@ -1,5 +1,3 @@
-
-
 volatile int sliding_sink;
 
 __attribute__((noinline)) int first_function(int value) {

@@ -33,7 +33,7 @@ async function expectShapes(drawn: Locator, kinds: Record<string, number>): Prom
 
 test.describe("built-in visualizers", () => {
   test("the seven chart renderers draw one C struct", async ({ page }) => {
-    const app = await stopAt(page, "metrics", fixtureViews("c/metrics"), "metrics.c:119");
+    const app = await stopAt(page, "metrics", fixtureViews("c/metrics"), "metrics.c:109");
     try {
       const board = card(page, "m");
       const drawn = board.locator("[data-visualization=svg]");
@@ -74,7 +74,7 @@ test.describe("built-in visualizers", () => {
   });
 
   test("bar and donut charts draw Go maps and arrays", async ({ page }) => {
-    const app = await stopAt(page, "charts", fixtureViews("go/charts"), "main.go:44");
+    const app = await stopAt(page, "charts", fixtureViews("go/charts"), "main.go:38");
     try {
       await expect(visualization(page, "hits")).toHaveAttribute(
         "aria-label",
@@ -102,7 +102,7 @@ test.describe("built-in visualizers", () => {
   });
 
   test("flame graphs draw from parent links and from folded stacks", async ({ page }) => {
-    const app = await stopAt(page, "profile", fixtureViews("rust/profile"), "main.rs:70");
+    const app = await stopAt(page, "profile", fixtureViews("rust/profile"), "main.rs:67");
     try {
       for (const name of ["profile", "folded"]) {
         await expect(visualization(page, name)).toHaveAttribute(
@@ -164,7 +164,7 @@ async function centre(canvas: Locator): Promise<[number, number]> {
 }
 
 function openMesh(page: Page) {
-  return stopAt(page, "mesh", fixtureViews("cpp/mesh"), "mesh.cpp:139");
+  return stopAt(page, "mesh", fixtureViews("cpp/mesh"), "mesh.cpp:129");
 }
 
 test.describe("live drawings", () => {
@@ -269,7 +269,7 @@ test.describe("drawing any expression", () => {
     page,
     browser,
   }) => {
-    const app = await stopAt(page, "metrics", fixtureViews("c/metrics"), "metrics.c:119");
+    const app = await stopAt(page, "metrics", fixtureViews("c/metrics"), "metrics.c:109");
     try {
       const pane = drawings(page);
       await pane.getByRole("textbox", { name: "Expression to draw" }).fill("m.cpu");
@@ -311,7 +311,7 @@ test.describe("drawing any expression", () => {
   });
 
   test("a renderer that does not exist or does not fit says why", async ({ page }) => {
-    const app = await stopAt(page, "metrics", fixtureViews("c/metrics"), "metrics.c:119");
+    const app = await stopAt(page, "metrics", fixtureViews("c/metrics"), "metrics.c:109");
     try {
       const url = new URL(page.url());
       url.searchParams.set("draw", "m~nowhere,m.tick~mesh");
@@ -357,7 +357,7 @@ test.describe("drawing any expression", () => {
       server.onClose(() => ws.close());
     });
     const views = await viewsDir(info, {});
-    const app = await stopAt(page, "life", views, "life.c:59");
+    const app = await stopAt(page, "life", views, "life.c:55");
     try {
       const options = drawings(page).getByRole("combobox", { name: "Renderer" }).locator("option");
       await expect(options.first()).toBeAttached();
@@ -396,7 +396,7 @@ test.describe("drawing any expression", () => {
   });
 
   test("a drawing's inputs show as a table that exports as CSV", async ({ page }) => {
-    const app = await stopAt(page, "metrics", fixtureViews("c/metrics"), "metrics.c:119");
+    const app = await stopAt(page, "metrics", fixtureViews("c/metrics"), "metrics.c:109");
     try {
       const board = card(page, "m");
       await tab(board, "histogram").click();
@@ -461,7 +461,7 @@ test.describe("canvas visualizations", () => {
       }),
       "cells.js": CELLS,
     });
-    const app = await stopAt(page, "life", views, "life.c:59");
+    const app = await stopAt(page, "life", views, "life.c:55");
     try {
       const board = card(page, "life");
       const canvas = board.locator("canvas[data-visualization=canvas]");
@@ -497,7 +497,7 @@ test.describe("canvas visualizations", () => {
   });
 
   test("a built-in heatmap matches its golden", async ({ page }) => {
-    const app = await stopAt(page, "metrics", fixtureViews("c/metrics"), "metrics.c:119");
+    const app = await stopAt(page, "metrics", fixtureViews("c/metrics"), "metrics.c:109");
     try {
       const board = card(page, "m");
       await tab(board, "heatmap").click();

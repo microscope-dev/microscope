@@ -1,13 +1,3 @@
-
-
-
-
-
-
-
-
-
-
 #include <complex.h>
 #include <inttypes.h>
 #include <stdbool.h>
@@ -30,7 +20,6 @@ static void integer(const char *checkpoint, const char *path, long long value) {
     snprintf(text, sizeof text, "%lld", value);
     truth(checkpoint, path, "int", text);
 }
-
 
 #define reach(checkpoint)                                                                         \
     do {                                                                                           \
@@ -255,8 +244,6 @@ __attribute__((noinline)) struct vector r_vector(int n) {
     reach("returned-vector");
     return value;
 }
-
-
 
 __attribute__((noinline)) struct big r_big(int n) {
     struct big value = {n * 11L, n * 22L, n * 33L};

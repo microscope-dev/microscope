@@ -1,19 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 package main
 
 import (
@@ -70,9 +54,6 @@ type adder struct{ base int }
 
 func (a adder) add(value int) int { return a.base + value }
 
-
-
-
 //go:noinline
 func funcs(n int) int {
 	var none func(int) int
@@ -95,9 +76,6 @@ func funcs(n int) int {
 	runtime.KeepAlive(none)
 	return named(1) + closure(2) + method(3) + total
 }
-
-
-
 
 //go:noinline
 func escapes(start int) *int {
@@ -131,9 +109,6 @@ func unnamedResults(value int) (int, string) {
 	return value + 1, "go"
 }
 
-
-
-
 //go:noinline
 func visibility(n int) int {
 	truth("visibility-before", "later", "absent", "")
@@ -154,9 +129,6 @@ func each(values []int) iter.Seq[int] {
 	}
 }
 
-
-
-
 //go:noinline
 func temporaries(values []int) int {
 	total := 0
@@ -172,7 +144,6 @@ func temporaries(values []int) int {
 	return total
 }
 
-
 type Permission uint32
 
 const (
@@ -180,10 +151,6 @@ const (
 	Write
 	Execute
 )
-
-
-
-
 
 //go:noinline
 func constants() {
@@ -202,18 +169,13 @@ func constants() {
 	runtime.KeepAlive(stray)
 }
 
-
 type Point struct{ X, Y int }
-
 
 type Celsius float64
 
 type Other struct{ Name string }
 
 type number interface{ ~int | ~float64 }
-
-
-
 
 //go:noinline
 func scale[T number](checkpoint string, value T, factor T) T {
@@ -232,8 +194,6 @@ func scale[T number](checkpoint string, value T, factor T) T {
 	return product
 }
 
-
-
 //go:noinline
 func identity[T any](checkpoint string, value T) T {
 	truth(checkpoint, "value", "type", fmt.Sprintf("%T", value))
@@ -241,17 +201,10 @@ func identity[T any](checkpoint string, value T) T {
 	return value
 }
 
-
-
-
 //go:noinline
 func pieces(text string, numbers []int, boxed any, pair Point, ratio complex128) int {
 	return len(text) + len(numbers) + pair.X + len(fmt.Sprint(boxed)) + int(real(ratio))
 }
-
-
-
-
 
 //go:noinline
 func returning(n int) (count int, ok bool, ratio float64, wave complex128, text string, failure error, pair Point) {
@@ -269,10 +222,6 @@ func returning(n int) (count int, ok bool, ratio float64, wave complex128, text 
 	return
 }
 
-
-
-
-
 //go:noinline
 func returningOnStack(n int) (grid [3]int, label string, a, b, c, d, e, f, g, last int) {
 	grid, label = [3]int{n, n + 1, n + 2}, "stack"
@@ -287,9 +236,6 @@ func returningOnStack(n int) (grid [3]int, label string, a, b, c, d, e, f, g, la
 	return
 }
 
-
-
-
 //go:noinline
 func returningDeferred(n int) (total int) {
 	defer func() { total *= 10 }()
@@ -297,9 +243,6 @@ func returningDeferred(n int) (total int) {
 	reached("returned-deferred")
 	return n
 }
-
-
-
 
 //go:noinline
 func returningGeneric[T any](value T) T {

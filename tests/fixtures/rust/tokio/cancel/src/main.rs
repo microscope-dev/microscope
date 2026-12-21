@@ -1,20 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 use std::hint::black_box;
 use std::io::BufRead as _;
 use std::time::Duration;
@@ -38,7 +21,6 @@ async fn alone(gate: oneshot::Receiver<u64>) -> u64 {
 async fn selecting(gate: oneshot::Receiver<u64>, other: oneshot::Receiver<()>) -> u64 {
     let me = truth::start();
 
-
     let picked = tokio::select! {
         biased;
         got = waiting(me, gate) => got, // AWAIT: select
@@ -54,7 +36,6 @@ async fn timing(gate: oneshot::Receiver<u64>) -> u64 {
     truth::end(me); // STEP: timeout-after
     black_box(timed.unwrap_or(0))
 }
-
 
 fn parked() {
     while truth::parked_at("gate") != 1 {
@@ -114,7 +95,10 @@ fn main() {
             }
             truth::line(&[&"held"]);
             let mut input = String::new();
-            std::io::stdin().lock().read_line(&mut input).expect("a line");
+            std::io::stdin()
+                .lock()
+                .read_line(&mut input)
+                .expect("a line");
             if input.trim_end() == "exit" {
                 std::process::exit(3);
             }

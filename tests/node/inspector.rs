@@ -458,7 +458,7 @@ async fn a_refused_inspector_names_the_flag_that_allows_it() {
             .add_breakpoint_with(
                 BreakpointSpec::Source {
                     path: node::fixture("functions.js"),
-                    line: LineNumber::new(10).expect("a line"),
+                    line: LineNumber::new(5).expect("a line"),
                 },
                 BreakpointOptions {
                     pending: true,

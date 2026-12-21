@@ -1,13 +1,4 @@
-
-
-
-
-
-
 #include <node_api.h>
-
-
-
 
 static napi_value inspect(napi_env env, napi_callback_info info) {
     size_t count = 3; /* INSPECT_FIRST */
@@ -27,12 +18,9 @@ static napi_value inspect(napi_env env, napi_callback_info info) {
         return NULL;
     }
 
-
-
     __asm__ volatile("" : : "g"(object), "g"(text), "g"(opaque) : "memory");
     return result;
 }
-
 
 static napi_value add(napi_env env, napi_callback_info info) {
     size_t count = 2; /* ADD_FIRST */

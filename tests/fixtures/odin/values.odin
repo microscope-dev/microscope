@@ -1,12 +1,3 @@
-
-
-
-
-
-
-
-
-
 package values
 
 import "base:intrinsics"
@@ -38,7 +29,6 @@ Shape :: union {
 
 sink: rawptr
 
-
 reached :: #force_no_inline proc(checkpoint: string) {
 	intrinsics.volatile_store(&sink, raw_data(checkpoint))
 }
@@ -58,7 +48,6 @@ f32_truth :: proc(checkpoint, path: string, value: f32) {
 f64_truth :: proc(checkpoint, path: string, value: f64) {
 	fmt.printf("TRUTH\t%s\t%s\tf64\t%#x\n", checkpoint, path, transmute(u64)value)
 }
-
 
 keep :: #force_no_inline proc(value: rawptr) {
 	intrinsics.volatile_store(&sink, value)
@@ -148,8 +137,6 @@ unions :: #force_no_inline proc() {
 	reached("unions")
 	keep(&whole); keep(&real); keep(&named); keep(&none); keep(&some); keep(&missing)
 }
-
-
 
 returns_int :: #force_no_inline proc(n: int) -> int {
 	value := n * -11

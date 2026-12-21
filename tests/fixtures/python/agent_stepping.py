@@ -1,18 +1,9 @@
-
-
-
-
-
-
-
-
 import _thread
 import asyncio
 import json
 import sys
 import threading
 import types
-
 
 
 sys.modules.setdefault('_microscope_bootstrap', types.SimpleNamespace(main=threading.get_ident()))
@@ -33,7 +24,6 @@ def line(marker):
 
 def program_frame():
 
-
     frame = sys._getframe(1)
     while id(frame.f_code) not in agent.INTERNAL:
         frame = frame.f_back
@@ -51,8 +41,6 @@ def depth(frame):
 
 
 class Debugger:
-
-
 
     def __init__(self, probes, plan, thread=None):
         self.probes = probes
@@ -171,7 +159,6 @@ def straight():
 
 
 class Key:
-
 
     def __hash__(self):
         return 1  # KEY_HASH

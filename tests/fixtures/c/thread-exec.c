@@ -1,7 +1,3 @@
-
-
-
-
 #define _GNU_SOURCE
 #include <elf.h>
 #include <fcntl.h>
@@ -12,7 +8,6 @@
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
-
 
 static int leader_paused(void) {
     char text[512];
@@ -43,7 +38,6 @@ static int leader_paused(void) {
     return number == SYS_pause;
 }
 
-
 static int copy_true(void) {
     char buffer[65536];
     ssize_t length;
@@ -61,8 +55,6 @@ static int copy_true(void) {
     close(from);
     return length == 0 ? to : -1;
 }
-
-
 
 static int break_interpreter(int program) {
     Elf64_Ehdr header = {
@@ -104,8 +96,6 @@ static int break_interpreter(int program) {
     }
     return -1;
 }
-
-
 
 static void *replace_image(void *argument) {
     const char empty[] = "";

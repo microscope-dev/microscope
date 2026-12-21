@@ -1,13 +1,4 @@
-
-
-
-
-
-
-
-
 use std::sync::mpsc as channel;
-
 
 fn blocker(release: channel::Receiver<()>, started: channel::Sender<i32>) -> u64 {
     let me = truth::start();
@@ -17,7 +8,6 @@ fn blocker(release: channel::Receiver<()>, started: channel::Sender<i32>) -> u64
     truth::here(me); // BLOCKER: released
     me
 }
-
 
 fn queued() -> u64 {
     let me = truth::start(); // QUEUED: runs
@@ -34,7 +24,10 @@ fn main() {
     let (started, pool_thread) = channel::channel();
     let running = runtime.spawn_blocking(move || blocker(released, started));
     let pool_thread = pool_thread.recv().expect("the blocker starts");
-    let waiting = [runtime.spawn_blocking(queued), runtime.spawn_blocking(queued)];
+    let waiting = [
+        runtime.spawn_blocking(queued),
+        runtime.spawn_blocking(queued),
+    ];
     while !truth::thread_parked(pool_thread) {
         std::thread::yield_now();
     }
@@ -42,7 +35,6 @@ fn main() {
         truth::line(&[&"queued", &handle.id()]);
     }
     truth::line(&[&"pool", &pool_thread]);
-
 
     truth::checkpoint("blocking", None);
     release.send(()).expect("the blocker waits");

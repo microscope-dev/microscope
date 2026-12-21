@@ -1,7 +1,3 @@
-
-
-
-
 #include <stdlib.h>
 
 enum { DEPTH = 200 };

@@ -1,5 +1,3 @@
-
-
 #include <stddef.h>
 
 typedef void (*callback_fn)(void);

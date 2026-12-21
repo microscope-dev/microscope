@@ -1,9 +1,3 @@
-
-
-
-
-
-
 import os
 import sys
 import types
@@ -38,7 +32,6 @@ else:
     raise AssertionError('a zone spanned what a generator yields')
 
 
-
 microscope.frame('started')
 sys.stdin.readline()
 
@@ -50,7 +43,6 @@ for round in range(3):
 
 
 def module(name):
-
 
     made = types.ModuleType(name)
     exec(compile('def work():\n    return 1\n', f'<{name}>', 'exec'), made.__dict__)
@@ -65,7 +57,6 @@ other.work()  # Not traced, so off where it begins.
 traced.work()  # Traced, though its code equals the other's.
 microscope.trace_calls('elsewhere')
 other.work()  # Traced from now on.
-
 
 
 for number in range(4100):

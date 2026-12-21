@@ -1,40 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 'use strict';
 
 const fs = require('node:fs');
@@ -50,9 +13,7 @@ const stop = threads.isMainThread
 const addon = require(addonPath);
 const fast = require(fastPath);
 
-
 const BLOCK_MS = 10;
-
 
 const PHASE_MS = 400;
 const PHASES = 4;
@@ -64,10 +25,6 @@ const churned = new Set();
 let garbage = [];
 let phase = 0;
 
-
-
-
-
 function first(site) {
   const name = `${site} ${phase} ${tid}`;
   if (seen.has(name)) {
@@ -76,8 +33,6 @@ function first(site) {
   seen.add(name);
   return name;
 }
-
-
 
 function churn(i, site) {
   const name = `churn-${site} ${phase} ${tid}`;

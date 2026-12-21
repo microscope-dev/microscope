@@ -20,8 +20,6 @@ static void *worker(void *unused) {
     exit(worker_value);
 }
 
-
-
 int main(void) {
     pthread_t thread;
 

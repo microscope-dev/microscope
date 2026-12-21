@@ -1,16 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
 use std::sync::Arc;
 use std::sync::mpsc as channel;
 use std::time::Duration;
@@ -18,8 +5,6 @@ use std::time::Duration;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{Notify, oneshot};
 use tokio::task::LocalSet;
-
-
 
 async fn parked(runtime: &'static str, tag: &'static str, wait: impl Future<Output = ()>) {
     let me = truth::start();
@@ -29,11 +14,10 @@ async fn parked(runtime: &'static str, tag: &'static str, wait: impl Future<Outp
     truth::end(me);
 }
 
-
-async fn sleep() { // sleep-ok: parked
+// sleep-ok: parked
+async fn sleep() {
     tokio::time::sleep(Duration::from_secs(3600)).await; // sleep-ok: parked
 }
-
 
 fn current() -> Runtime {
     Builder::new_current_thread()
@@ -41,7 +25,6 @@ fn current() -> Runtime {
         .build()
         .expect("a runtime")
 }
-
 
 fn thread(name: &str, body: impl FnOnce() + Send + 'static) -> (i32, std::thread::JoinHandle<()>) {
     let (started, tid) = channel::channel();
@@ -56,9 +39,6 @@ fn thread(name: &str, body: impl FnOnce() + Send + 'static) -> (i32, std::thread
 }
 
 fn main() {
-
-
-
     let argument = std::env::args().nth(1);
     let clone = argument.as_deref() == Some("clone");
     let join = argument.as_deref() == Some("join");
@@ -74,10 +54,7 @@ fn main() {
         async move { notify.notified().await }
     }));
 
-
-
     let (spawned, all_spawned) = channel::channel::<()>();
-
 
     let (release_current, released) = oneshot::channel::<()>();
     let (sent, received) = oneshot::channel::<()>();
@@ -130,9 +107,6 @@ fn main() {
                     std::hint::black_box(());
                 }
 
-
-
-
                 let mut branch = std::pin::pin!(local.run_until(body));
                 current().block_on(async {
                     tokio::join!(biased; branch.as_mut(), async {
@@ -146,7 +120,6 @@ fn main() {
         }
     });
     all_spawned.recv().expect("the thread spawns");
-
 
     let (release_shared, shared_released) = oneshot::channel::<()>();
     let go = Arc::new(Notify::new());
@@ -176,7 +149,6 @@ fn main() {
     });
     all_spawned.recv().expect("the thread spawns");
 
-
     let (stop_plain, plain_stopped) = channel::channel::<()>();
     let (plain_tid, plain_thread) = thread("plain", move || {
         let _ = plain_stopped.recv();
@@ -195,7 +167,6 @@ fn main() {
     truth::line(&[&"thread", &"shared", &shared_tid]);
     truth::line(&[&"thread", &"plain", &plain_tid]);
     truth::checkpoint("parked", Some(multi.handle()));
-
 
     go.notify_one();
     gone.recv().expect("the set runs its task");

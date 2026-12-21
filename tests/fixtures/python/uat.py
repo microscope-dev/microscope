@@ -1,7 +1,3 @@
-
-
-
-
 def area(side):
     result = side * side  # AREA_LINE
     return result

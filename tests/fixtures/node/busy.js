@@ -1,27 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 'use strict';
 
 const crypto = require('node:crypto');
@@ -32,7 +8,6 @@ const truth = require('./truth.js');
 const argv = process.argv.slice(2);
 const seconds = Number(argv[argv.indexOf('--seconds') + 1]) || 3;
 const depth = argv.includes('--depth') ? Number(argv[argv.indexOf('--depth') + 1]) : 0;
-
 
 const ROUNDS = 200000;
 
@@ -47,11 +22,6 @@ function line(fields) {
 function nativeId() {
   return Number(fs.readlinkSync('/proc/thread-self').split('/').pop());
 }
-
-
-
-
-
 
 function report(print, name, tiers) {
   if (!print) {
@@ -78,7 +48,6 @@ function report(print, name, tiers) {
   });
   fs.writeSync(1, text);
 }
-
 
 let reporting = false;
 
@@ -119,7 +88,6 @@ function spinFor(spin, end) {
 }
 
 %NeverOptimizeFunction(spinFor);
-
 
 function nest(levels, fn) {
   return levels > 0 ? nest(levels - 1, fn) : fn();

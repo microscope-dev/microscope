@@ -1,12 +1,3 @@
-
-
-
-
-
-
-
-
-
 use std::future::Future;
 use std::hint::black_box;
 use std::os::fd::AsRawFd;
@@ -22,22 +13,17 @@ use tokio::runtime::Runtime;
 use tokio::sync::{Mutex, Notify, RwLock, Semaphore, broadcast, mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
-
 #[unsafe(no_mangle)]
 #[inline(never)]
 pub extern "C" fn barrier() {
     black_box(());
 }
 
-
 fn view(expression: &str, shows: impl std::fmt::Display) {
     println!("VIEW: {expression} => {shows}");
 }
 
-
 static STARTED: AtomicUsize = AtomicUsize::new(0);
-
-
 
 fn until_waiting(runtime: &Runtime, count: usize) {
     while STARTED.load(Ordering::SeqCst) < count || !truth::workers_parked(runtime.handle()) {
@@ -45,13 +31,11 @@ fn until_waiting(runtime: &Runtime, count: usize) {
     }
 }
 
-
 fn until_finished<T>(handle: &JoinHandle<T>) {
     while !handle.is_finished() {
         std::thread::yield_now();
     }
 }
-
 
 fn waiter<F: Future + Send + 'static>(runtime: &Runtime, future: F) -> JoinHandle<F::Output>
 where
@@ -63,16 +47,16 @@ where
     })
 }
 
-
 fn task<T>(handle: &JoinHandle<T>) -> String {
     format!("task {}", handle.id())
 }
 
-
-
 fn duration(nanoseconds: u128) -> String {
     const SECOND: u128 = 1_000_000_000;
-    let (hours, minutes) = (nanoseconds / (3600 * SECOND), nanoseconds / (60 * SECOND) % 60);
+    let (hours, minutes) = (
+        nanoseconds / (3600 * SECOND),
+        nanoseconds / (60 * SECOND) % 60,
+    );
     let seconds = nanoseconds % (60 * SECOND);
     let mut text = String::new();
     if hours > 0 {
@@ -91,8 +75,6 @@ fn duration(nanoseconds: u128) -> String {
     text.push('s');
     text
 }
-
-
 
 fn since_boot(instant: std::time::Instant) -> String {
     let text = format!("{instant:?}");
@@ -116,7 +98,6 @@ fn main() {
         .build()
         .expect("a runtime");
     let _entered = runtime.enter();
-
 
     let (release, released) = oneshot::channel::<u32>();
     let pending = runtime.spawn(async move { released.await.unwrap_or(0) });
@@ -142,11 +123,14 @@ fn main() {
     let failed = failure.id();
     let aborted = runtime.spawn(std::future::pending::<()>());
     aborted.abort();
-    let abort = runtime.block_on(aborted).expect_err("the task was cancelled");
-    let woken = runtime.spawn(std::future::poll_fn(|context| Poll::Ready(context.waker().clone())));
+    let abort = runtime
+        .block_on(aborted)
+        .expect_err("the task was cancelled");
+    let woken = runtime.spawn(std::future::poll_fn(|context| {
+        Poll::Ready(context.waker().clone())
+    }));
     let woken_id = woken.id();
     let waker = runtime.block_on(woken).expect("the task's waker");
-
 
     let unlocked = Mutex::new(1_u32);
     let held = Mutex::new(2_u32);
@@ -182,7 +166,6 @@ fn main() {
     let shut = Semaphore::new(3);
     shut.close();
 
-
     let quiet = Notify::new();
     let notified = quiet.notified();
     let stored = Notify::new();
@@ -193,7 +176,6 @@ fn main() {
         async move { awaited.notified().await }
     });
     until_waiting(&runtime, 5);
-
 
     let (bounded, mut bounded_receiver) = mpsc::channel::<u32>(4);
     bounded.try_send(10).expect("room");
@@ -233,7 +215,6 @@ fn main() {
         flood.send(value).expect("a receiver");
     }
 
-
     let instant = tokio::time::Instant::now();
     let sleep = tokio::time::sleep(Duration::from_secs(90)); // sleep-ok: parked
     let elapsed = tokio::time::sleep_until(early); // sleep-ok: parked
@@ -251,7 +232,6 @@ fn main() {
         tokio::time::sleep(Duration::from_secs(80)) // sleep-ok: parked
     };
 
-
     let mut set = JoinSet::new();
     let first = set.spawn(std::future::pending::<u32>()).id();
     let second = set.spawn(std::future::pending::<u32>()).id();
@@ -262,15 +242,12 @@ fn main() {
         std::thread::yield_now();
     }
 
-
-
     let listener = runtime
         .block_on(TcpListener::bind("127.0.0.1:0"))
         .expect("a port to listen on");
     let address = listener.local_addr().expect("the listening address");
-    let (client, accepted) = runtime.block_on(async {
-        tokio::join!(TcpStream::connect(address), listener.accept())
-    });
+    let (client, accepted) =
+        runtime.block_on(async { tokio::join!(TcpStream::connect(address), listener.accept()) });
     let mut client = client.expect("a connection");
     let (accepted, _) = accepted.expect("an accepted connection");
     let accepted_fd = accepted.as_raw_fd();
@@ -302,51 +279,80 @@ fn main() {
         let address = std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes())
             .expect("an abstract name");
         let listener = std::os::unix::net::UnixListener::bind_addr(&address).expect("a name");
-        listener.set_nonblocking(true).expect("a nonblocking listener");
+        listener
+            .set_nonblocking(true)
+            .expect("a nonblocking listener");
         UnixListener::from_std(listener).expect("a registered listener")
     };
 
     view("id", id);
     view("pending", format!("task {id} pending"));
     view("finished", 42);
-    view("finished", format!("children: task = {}, [raw]", finished.id()));
+    view(
+        "finished",
+        format!("children: task = {}, [raw]", finished.id()),
+    );
     view("panicked", format!("task {} panicked", panicked.id()));
-    view("cancelled", format!("task {} was cancelled", cancelled.id()));
+    view(
+        "cancelled",
+        format!("task {} was cancelled", cancelled.id()),
+    );
     view("taken", format!("task {}'s output taken", taken.id()));
     view("failure", format!("task {failed} panicked"));
     view("abort", format!("task {} was cancelled", abort.id()));
     view("waker", format!("task {woken_id}"));
 
     view("unlocked", 1);
-    view("unlocked", "children: locked = false, waiters = len=0 [], [raw]");
+    view(
+        "unlocked",
+        "children: locked = false, waiters = len=0 [], [raw]",
+    );
     view("held", "children: locked = true, waiters = len=0 [], [raw]");
     view("guard", 2);
     view("contended", 3);
     view(
         "contended",
-        format!("children: locked = true, waiters = len=1 [{}], strong = 2, weak = 0, [raw]", task(&locker)),
+        format!(
+            "children: locked = true, waiters = len=1 [{}], strong = 2, weak = 0, [raw]",
+            task(&locker)
+        ),
     );
     view("readers", "\"shared\"");
-    view("readers", "children: capacity = 6, readers = 1, writer = false, waiters = len=0 [], [raw]");
+    view(
+        "readers",
+        "children: capacity = 6, readers = 1, writer = false, waiters = len=0 [], [raw]",
+    );
     view("read_guard", "\"shared\"");
     view(
         "written",
-        format!("children: readers = 0, writer = true, waiters = len=1 [{}], strong = 2, weak = 0, [raw]", task(&reader)),
+        format!(
+            "children: readers = 0, writer = true, waiters = len=1 [{}], strong = 2, weak = 0, [raw]",
+            task(&reader)
+        ),
     );
     view("write_guard", 4);
     view(
         "shared",
-        format!("children: readers = 1, writer = false, waiters = len=1 [{}], strong = 2, weak = 0, [raw]", task(&writer)),
+        format!(
+            "children: readers = 1, writer = false, waiters = len=1 [{}], strong = 2, weak = 0, [raw]",
+            task(&writer)
+        ),
     );
     view("semaphore", 1);
     view("scarce", 0);
     view(
         "**scarce",
-        format!("children: closed = false, waiters = len=1 [{}], [raw]", task(&acquirer)),
+        format!(
+            "children: closed = false, waiters = len=1 [{}], [raw]",
+            task(&acquirer)
+        ),
     );
     view(
         "scarce",
-        format!("children: closed = false, waiters = len=1 [{}], strong = 2, weak = 0, [raw]", task(&acquirer)),
+        format!(
+            "children: closed = false, waiters = len=1 [{}], strong = 2, weak = 0, [raw]",
+            task(&acquirer)
+        ),
     );
     view("shut", "children: closed = true, waiters = len=0 [], [raw]");
 
@@ -357,11 +363,20 @@ fn main() {
 
     view("bounded", "len=2 [10, 20]");
     view("*bounded", "len=2 [10, 20]");
-    view("bounded_receiver", "children: [0] = 10, [1] = 20, capacity = 4, closed = false, senders = 1, [raw]");
+    view(
+        "bounded_receiver",
+        "children: [0] = 10, [1] = 20, capacity = 4, closed = false, senders = 1, [raw]",
+    );
     view("unbounded_receiver", "len=1 [\"one\"]");
     view("backlog", "count: 35");
-    view("closing", "children: [0] = 1, capacity = 2, closed = true, senders = 1, [raw]");
-    view("gone_receiver", "children: [0] = 3, capacity = 2, closed = true, senders = 0, [raw]");
+    view(
+        "closing",
+        "children: [0] = 1, capacity = 2, closed = true, senders = 1, [raw]",
+    );
+    view(
+        "gone_receiver",
+        "children: [0] = 3, capacity = 2, closed = true, senders = 0, [raw]",
+    );
     view("sent_receiver", 5);
     view("*sent_receiver", 5);
     view("empty", "empty");
@@ -370,24 +385,48 @@ fn main() {
     view("refused", "closed");
     view("received", "received");
     view("watched", 8);
-    view("*watched", "children: version = 0, closed = false, receivers = 1, [raw]");
-    view("watch_receiver", "children: version = 0, closed = false, receivers = 1, seen = true, [raw]");
-    view("orphan", "children: version = 0, closed = true, receivers = 1, seen = true, [raw]");
+    view(
+        "*watched",
+        "children: version = 0, closed = false, receivers = 1, [raw]",
+    );
+    view(
+        "watch_receiver",
+        "children: version = 0, closed = false, receivers = 1, seen = true, [raw]",
+    );
+    view(
+        "orphan",
+        "children: version = 0, closed = true, receivers = 1, seen = true, [raw]",
+    );
     view("broadcaster", "1 sent");
-    view("broadcaster", "children: receivers = 1, closed = false, capacity = 4, [raw]");
+    view(
+        "broadcaster",
+        "children: receivers = 1, closed = false, capacity = 4, [raw]",
+    );
     view("broadcast_receiver", "len=1 [9]");
     view("lagging", "len=4 [3, 4, 5, 6]");
-    view("lagging", "children: [0] = 3, [1] = 4, [2] = 5, [3] = 6, lagged = true, [raw]");
+    view(
+        "lagging",
+        "children: [0] = 3, [1] = 4, [2] = 5, [3] = 6, lagged = true, [raw]",
+    );
 
     view("instant", since_boot(instant.into_std()));
     view("sleep", "sleeping until +{duration 1m20s..1m40s}");
     view("elapsed", "elapsed");
     view("registered", "sleeping until +{duration 1m30s..1m50s}");
-    view("interval", "every 1m0s: sleeping until +{duration 50s..1m10s}");
+    view(
+        "interval",
+        "every 1m0s: sleeping until +{duration 50s..1m10s}",
+    );
     view("current_sleep", "sleeping until +{duration 1m10s..1m30s}");
 
-    view("set", format!("len=2 [task {second} pending, task {first} pending]"));
-    view("mixed", format!("len=2 [3, task {waiting} pending] (any order)"));
+    view(
+        "set",
+        format!("len=2 [task {second} pending, task {first} pending]"),
+    );
+    view(
+        "mixed",
+        format!("len=2 [3, task {waiting} pending] (any order)"),
+    );
 
     view("listener", format!("fd {}", listener.as_raw_fd()));
     view("client", format!("fd {client_fd}"));
@@ -400,7 +439,10 @@ fn main() {
     view("buffered", format!("fd {accepted_fd}"));
     view("buffered", "children: buffered = 6, [raw]");
     view("client_writer", format!("fd {client_fd}"));
-    view("read", format!("reading up to 16 bytes from fd {client_fd}"));
+    view(
+        "read",
+        format!("reading up to 16 bytes from fd {client_fd}"),
+    );
     view("write_all", format!("writing 5 bytes to fd {client_fd}"));
     view("udp", format!("fd {}", udp.as_raw_fd()));
     view("unix_peer", format!("fd {}", unix_peer.as_raw_fd()));
@@ -408,12 +450,13 @@ fn main() {
     view("unix_write", format!("fd {unix_left_fd}"));
     view("unix_borrowed_read", format!("fd {unix_right_fd}"));
     view("unix_borrowed_write", format!("fd {unix_right_fd}"));
-    view("read_exact", format!("reading 8 more bytes from fd {unix_fd}"));
+    view(
+        "read_exact",
+        format!("reading 8 more bytes from fd {unix_fd}"),
+    );
     view("unix_listener", format!("fd {}", unix_listener.as_raw_fd()));
     barrier();
     truth::dump_core_if_asked();
-
-
 
     release.send(11).expect("a receiver");
     until_finished(&pending);
@@ -424,26 +467,79 @@ fn main() {
     quiet.notify_one();
 
     view("pending", 11);
-    view("contended", "children: locked = false, waiters = len=0 [], strong = 1, weak = 0, [raw]");
+    view(
+        "contended",
+        "children: locked = false, waiters = len=0 [], strong = 1, weak = 0, [raw]",
+    );
     view("bounded", "len=1 [20]");
     view("watch_receiver", 9);
-    view("watch_receiver", "children: version = 1, closed = false, receivers = 1, seen = false, [raw]");
+    view(
+        "watch_receiver",
+        "children: version = 1, closed = false, receivers = 1, seen = false, [raw]",
+    );
     view("quiet", "notified");
     barrier();
 
-    black_box((&finished, &panicked, &cancelled, &taken, &failure, &abort, &waker));
+    black_box((
+        &finished, &panicked, &cancelled, &taken, &failure, &abort, &waker,
+    ));
     black_box((&unlocked, &held, &guard, &contended, &readers, &read_guard));
-    black_box((&written, &write_guard, &shared, &shared_guard, &semaphore, &permit));
+    black_box((
+        &written,
+        &write_guard,
+        &shared,
+        &shared_guard,
+        &semaphore,
+        &permit,
+    ));
     black_box((&scarce, &scarce_permit, &shut));
     black_box((&quiet, &notified, &stored, &awaited));
-    black_box((&bounded, &bounded_receiver, &unbounded, &unbounded_receiver, &backlog_receiver));
-    black_box((&closing, &closed_receiver, &gone_receiver, &sent_receiver, &empty));
-    black_box((&empty_receiver, &abandoned_receiver, &refused, &refusing, &received));
-    black_box((&watched, &watch_receiver, &orphan, &broadcaster, &broadcast_receiver));
-    black_box((&flood, &lagging, &instant, &sleep, &elapsed, &registered, &interval));
+    black_box((
+        &bounded,
+        &bounded_receiver,
+        &unbounded,
+        &unbounded_receiver,
+        &backlog_receiver,
+    ));
+    black_box((
+        &closing,
+        &closed_receiver,
+        &gone_receiver,
+        &sent_receiver,
+        &empty,
+    ));
+    black_box((
+        &empty_receiver,
+        &abandoned_receiver,
+        &refused,
+        &refusing,
+        &received,
+    ));
+    black_box((
+        &watched,
+        &watch_receiver,
+        &orphan,
+        &broadcaster,
+        &broadcast_receiver,
+    ));
+    black_box((
+        &flood,
+        &lagging,
+        &instant,
+        &sleep,
+        &elapsed,
+        &registered,
+        &interval,
+    ));
     black_box((&current_sleep, &set, &mixed));
     black_box((&listener, &lines, &buffered, &read, &write_all, &udp));
-    black_box((&unix_peer, &unix_read, &unix_write, &read_exact, &unix_listener));
+    black_box((
+        &unix_peer,
+        &unix_read,
+        &unix_write,
+        &read_exact,
+        &unix_listener,
+    ));
     black_box((&unix_borrowed_read, &unix_borrowed_write));
 
     drop(write_guard);

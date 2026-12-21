@@ -1,7 +1,3 @@
-
-
-
-
 import threading
 
 LIMIT = 3

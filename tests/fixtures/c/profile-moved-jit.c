@@ -1,9 +1,3 @@
-
-
-
-
-
-
 #define _GNU_SOURCE
 #include <stdint.h>
 #include <stdio.h>
@@ -23,7 +17,6 @@ int main(void) {
     struct rlimit cpu = {.rlim_cur = 60, .rlim_max = 60};
     setrlimit(RLIMIT_CPU, &cpu);
 
-
     unsigned char code[] = {
         0x55, 0x48, 0x89, 0xe5, 0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xd0, 0x5d, 0xc3,
     };
@@ -33,7 +26,6 @@ int main(void) {
     long page = sysconf(_SC_PAGESIZE);
     unsigned char *written = mmap(NULL, page, PROT_READ | PROT_WRITE | PROT_EXEC,
                                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-
 
     void *place = mmap(NULL, page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (written == MAP_FAILED || place == MAP_FAILED) {

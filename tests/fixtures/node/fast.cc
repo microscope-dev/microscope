@@ -1,12 +1,3 @@
-
-
-
-
-
-
-
-
-
 #include <node.h>
 #include <unistd.h>
 #include <v8-fast-api-calls.h>

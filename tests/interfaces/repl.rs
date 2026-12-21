@@ -271,8 +271,8 @@ fn an_interactive_session_keeps_its_breakpoints_for_the_next_one() {
     let mut session = kept_session(&project, scratch.path(), &[]);
     run(
         &mut session,
-        "break hit-counts.c:11 if call > 2 hits >=2",
-        "tests/fixtures/c/hit-counts.c:11, stops at hits >=2 where call > 2",
+        "break hit-counts.c:9 if call > 2 hits >=2",
+        "tests/fixtures/c/hit-counts.c:9, stops at hits >=2 where call > 2",
     );
     run(&mut session, "disable 1", "disabled breakpoint 1");
     run(
@@ -287,7 +287,7 @@ fn an_interactive_session_keeps_its_breakpoints_for_the_next_one() {
     let text = std::fs::read_to_string(&saved).expect("the breakpoints were saved");
     assert_eq!(
         text,
-        "version = 1\n\n[[breakpoint]]\nlocation = \"hit-counts.c:11\"\n\
+        "version = 1\n\n[[breakpoint]]\nlocation = \"hit-counts.c:9\"\n\
          condition = \"call > 2\"\nhits = \">=2\"\nenabled = false\n\
          line-text = \"    last_call = call;\"\n\n\
          [[display]]\nexpression = \"last_call\"\nformat = \"x\"\n",
@@ -309,7 +309,7 @@ fn an_interactive_session_keeps_its_breakpoints_for_the_next_one() {
     run(
         &mut session,
         "breakpoints",
-        "/tests/fixtures/c/hit-counts.c:11  hits >=2  if call > 2",
+        "/tests/fixtures/c/hit-counts.c:9  hits >=2  if call > 2",
     );
     quit(session);
 
@@ -322,7 +322,7 @@ fn an_interactive_session_keeps_its_breakpoints_for_the_next_one() {
     quit(kept_session(
         &project,
         scratch.path(),
-        &["hit-counts.c:11 changed since it was saved"],
+        &["hit-counts.c:9 changed since it was saved"],
     ));
 
     std::fs::write(&saved, "version = 1\n[[breakpoint]\n").expect("break the file");

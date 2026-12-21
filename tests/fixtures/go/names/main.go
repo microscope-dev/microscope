@@ -1,8 +1,3 @@
-
-
-
-
-
 package main
 
 import (
@@ -33,16 +28,12 @@ func (s *Stack[T]) Push(v T) { // names: Push begins
 	s.items = append(s.items, v) // names: Push ends
 }
 
-
-
 var hook func(int) int
 
 //go:noinline
 func apply(f func(int) int, x int) int {
 	return f(x)
 }
-
-
 
 //go:noinline
 func grow(seed int) int {

@@ -1,19 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 const microscope = @import("microscope_kernel");
 
 const Layout = struct {
@@ -25,8 +9,6 @@ const Layout = struct {
     edges: u64,
     capacity: u64,
 };
-
-
 
 const Frame = struct {
     node: u64,
@@ -74,7 +56,6 @@ export fn run(arguments: [*]const u64, count: i32) i32 {
     }
     return 0;
 }
-
 
 fn descend(layout: *const Layout, node: u64, height: u64, depth: *usize) error{ Overfull, NullEdge }!void {
     var current = node;

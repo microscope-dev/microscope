@@ -1,10 +1,3 @@
-
-
-
-
-
-
-
 use std::hint::black_box;
 use std::os::fd::AsRawFd;
 use std::sync::Arc;
@@ -13,16 +6,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
-
 #[inline(never)]
 fn answer(line: &str, served: u64) -> String {
     format!("{line} {served}\n") // SERVED: answer
 }
 
-
 async fn serve(stream: TcpStream, served: Arc<AtomicU64>) {
-
-
     stream.set_nodelay(true).ok();
     let connection = stream.as_raw_fd();
     let (reader, mut writer) = stream.into_split();
@@ -43,7 +32,6 @@ async fn serve(stream: TcpStream, served: Arc<AtomicU64>) {
     }
 }
 
-
 async fn listen(listener: TcpListener) {
     let served = Arc::new(AtomicU64::new(0));
     loop {
@@ -61,5 +49,7 @@ async fn main() {
         .expect("a port to listen on");
     let address = listener.local_addr().expect("the listening address");
     println!("READY {address}");
-    tokio::spawn(listen(listener)).await.expect("the listener runs");
+    tokio::spawn(listen(listener))
+        .await
+        .expect("the listener runs");
 }

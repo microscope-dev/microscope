@@ -1,15 +1,4 @@
-
-
-
 // JSON: { "breakpoints": [{ "line": 3, "condition": "n == 2" }, ...],
-
-
-
-
-
-
-
-
 
 'use strict';
 const { spawn } = require('child_process');
@@ -72,7 +61,6 @@ function connect(url) {
   };
 }
 
-
 function primitive(object) {
   switch (object.type) {
     case 'undefined':
@@ -129,9 +117,6 @@ async function paused({ reason, callFrames, data }) {
     return;
   }
   const [top] = callFrames;
-
-
-
 
   const url = scripts.get(top.location.scriptId) ?? '';
   const skipped = (url.startsWith('node:') && !enter) || skip.some((part) => url.includes(part));

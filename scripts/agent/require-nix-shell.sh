@@ -1,16 +1,5 @@
 #!/usr/bin/env bash
 
-
-
-
-
-
-
-
-
-
-
-
 set -euo pipefail
 
 if [[ "${MICROSCOPE_HERMETIC:-}" == 1 ]]; then
@@ -24,11 +13,7 @@ fi
 
 host_tools=(cargo rustc rustup rustfmt clippy-driver cc c++ gcc g++ clang clang++ make)
 
-
-
-
 unquoted=$(sed -z -E -e 's/"[^"]*"//g' -e "s/'[^']*'//g" <<<"$command" | tr -d '\0')
-
 
 segments=$(sed -e 's/&&/\n/g' -e 's/||/\n/g' -e 's/[;|()]/\n/g' <<<"$unquoted")
 

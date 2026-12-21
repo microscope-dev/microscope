@@ -408,8 +408,6 @@ mod tests {
                 prop_assert_eq!(capture.span().1, next.span().0);
             }
 
-
-
             for (watermark, capture) in &run.saves {
                 let (from, to) = capture.span();
                 prop_assert!(from < to, "segment {:?} saved by {}", (from, to), watermark);
@@ -420,9 +418,6 @@ mod tests {
                     prop_assert!(i64::try_from(end).expect("small") <= *before, "{} after {}", end, before);
                 }
             }
-
-
-
 
             let mut on_time = run.samples.clone();
             on_time.sort_unstable();
@@ -514,7 +509,6 @@ mod tests {
                     prop_assert!(within(time) && run.late.contains(time), "kept {}", time);
                 }
                 prop_assert_eq!(capture.account(AccountKind::Counted as u32), end - start);
-
 
                 let off: u64 = capture.off_cpu.duration.iter().copied().sum();
                 let expected: u64 = run

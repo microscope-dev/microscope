@@ -8,9 +8,9 @@ use crate::session::{MATRIX, NodeSession};
 use crate::support::node;
 
 const FIXTURE: &str = "workers.js";
-const CRUNCH: u32 = 9;
-const AFTER: u32 = 10;
-const THROWN: u32 = 15;
+const CRUNCH: u32 = 5;
+const AFTER: u32 = 6;
+const THROWN: u32 = 11;
 
 fn at_crunch() -> (BreakpointSpec, BreakpointOptions) {
     (

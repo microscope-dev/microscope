@@ -11,7 +11,6 @@ enum Flags {
     FLAG_WRITE = 2U,
 };
 
-
 enum Sequence {
     SEQUENCE_FIRST,
     SEQUENCE_SECOND,

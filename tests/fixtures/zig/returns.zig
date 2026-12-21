@@ -1,14 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
 const std = @import("std");
 
 var sink: usize = 0;
@@ -69,9 +58,6 @@ noinline fn r_level(n: i32) Level {
     reached("returned-level");
     return value;
 }
-
-
-
 
 noinline fn r_pair(n: i32) Pair {
     const value = Pair{ .first = n, .second = -n };

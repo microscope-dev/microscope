@@ -1,6 +1,3 @@
-
-
-
 #![no_main]
 #![no_std]
 #![feature(f16, f128)]

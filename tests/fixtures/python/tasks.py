@@ -1,25 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 import asyncio
 import os
 import sys
@@ -110,8 +88,6 @@ def report(tasks, names, running):
 
 
 def other_loop(started, done, loops):
-
-
 
     async def own():
         loops.append(asyncio.get_running_loop())

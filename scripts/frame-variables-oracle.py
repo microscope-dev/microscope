@@ -1,25 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 import os
 
 import gdb
@@ -31,7 +9,6 @@ SCALAR_CODES = {
     gdb.TYPE_CODE_BOOL,
     gdb.TYPE_CODE_CHAR,
 }
-
 
 
 C_SOURCES = (".c", ".cc", ".cpp", ".cxx", ".h", ".hpp")

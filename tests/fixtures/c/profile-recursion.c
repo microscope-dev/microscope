@@ -1,6 +1,3 @@
-
-
-
 #include <stdlib.h>
 volatile unsigned long sink;
 __attribute__((noinline)) void work(void) { for (int i = 0; i < 20000; i++) sink += i; }

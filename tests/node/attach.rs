@@ -7,7 +7,7 @@ use crate::session::MATRIX;
 use crate::support::{ExternalProcess, Scenario, ScratchDir, node};
 
 const FIXTURE: &str = "attach.js";
-const SERVED: u32 = 10;
+const SERVED: u32 = 7;
 
 pub async fn attach_lies(entry: &str) -> Vec<String> {
     attach_with_inspector(entry, false).await

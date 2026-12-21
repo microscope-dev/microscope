@@ -1,28 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 'use strict';
 
 const path = require('node:path');
@@ -45,9 +20,6 @@ function load() {
 
 const native = load();
 
-
-
-
 const checked = process.env.MICROSCOPE_SDK_CHECKS === '1';
 
 function assert(condition, message) {
@@ -56,10 +28,8 @@ function assert(condition, message) {
   }
 }
 
-
 const problem = native.problem ?? null;
 const usable = problem === null;
-
 
 const sites = new Map();
 
@@ -77,7 +47,6 @@ function site(kind, name, [file, line]) {
   }
   return found;
 }
-
 
 function caller() {
   const prepare = Error.prepareStackTrace;
@@ -97,8 +66,6 @@ function caller() {
   const call = calls[1];
   return call ? [call.getFileName() ?? '', call.getLineNumber() ?? 0] : ['', 0];
 }
-
-
 
 function suspends(fn) {
   const kind = Object.prototype.toString.call(fn);
@@ -127,12 +94,10 @@ function zoned(at, fn, self, args) {
   }
 }
 
-
 function zone(name, fn) {
   refuse(fn);
   return zoned(site(ZONE, name, caller()), fn, undefined, []);
 }
-
 
 function wrap(name, fn) {
   refuse(fn);
@@ -144,8 +109,6 @@ function wrap(name, fn) {
     return zoned(at, fn, this, args);
   };
 }
-
-
 
 function label(name, value, fn) {
   refuse(fn);
@@ -160,15 +123,12 @@ function label(name, value, fn) {
   }
 }
 
-
 function plot(name, value) {
   const at = site(PLOT, name, caller());
   if (at !== 0n) {
     native.plot(at, Number(value));
   }
 }
-
-
 
 function message(name, text) {
   const at = site(MESSAGE, name, caller());
@@ -177,15 +137,12 @@ function message(name, text) {
   }
 }
 
-
 function frame(name = 'frame') {
   const at = site(FRAME, name, caller());
   if (at !== 0n) {
     native.event(at);
   }
 }
-
-
 
 function trigger(why) {
   const at = site(TRIGGER, why, caller());
@@ -194,12 +151,9 @@ function trigger(why) {
   }
 }
 
-
 function listening() {
   return usable && native.listening();
 }
-
-
 
 function found() {
   return usable && native.found();

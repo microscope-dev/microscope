@@ -1,9 +1,3 @@
-
-
-
-
-
-
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -51,8 +45,6 @@ constexpr int kRings = 48;
 constexpr int kSides = 40;
 constexpr float kPi = 3.14159265f;
 
-
-
 void shape_torus(engine::Mesh &mesh, int tick) {
     mesh.vertices.resize(kRings * kSides);
     for (int ring = 0; ring < kRings; ring++) {
@@ -91,7 +83,6 @@ void shape_torus(engine::Mesh &mesh, int tick) {
     }
 }
 
-
 engine::Mesh square() {
     engine::Mesh mesh;
     const float corners[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
@@ -115,7 +106,6 @@ void pose(engine::Skeleton &skeleton, int tick) {
 }
 
 std::size_t submitted = 0;
-
 
 void submit(const engine::Mesh &mesh, const engine::Mesh &flown, const engine::Mesh &stray,
             const engine::Skeleton &skeleton, int tick) {

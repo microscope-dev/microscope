@@ -1,4 +1,3 @@
-
 import sys
 import threading
 
@@ -18,7 +17,6 @@ def load(generation, probes):
 
 if sys.version_info < (3, 13):
 
-
     try:
         load(1, ())
     except RuntimeError as error:
@@ -30,7 +28,6 @@ if sys.version_info < (3, 13):
     sys.modules["_microscope_bootstrap"].main = threading.get_ident()
 
 if "t" in sys.abiflags and sys.version_info < (3, 14):
-
 
     try:
         load(1, ())
@@ -58,8 +55,6 @@ if "--failed-bootstrap" in sys.argv:
 
 
 def bootstrap_race():
-
-
 
     entered = threading.Event()
     second = threading.Event()
@@ -205,7 +200,6 @@ load(8, (probe,))
 assert agent.tool is not None
 
 
-
 records.clear()
 real_dispatch = agent.dispatch
 agent.dispatch = lambda *args: 1 / 0
@@ -230,7 +224,6 @@ records.clear()
 target()
 assert records == [(1, 42, 0)], records
 load(11, ())
-
 
 
 def event_target(fail=False):
@@ -260,7 +253,6 @@ except LookupError:
     pass
 assert {number for kind, number, arg in records} == set(range(100, 108)), records
 load(13, ())
-
 
 
 entered = threading.Event()
@@ -301,7 +293,6 @@ agent.hook = record
 load(16, ())
 
 
-
 import gc
 import weakref
 load(17, (probe,))
@@ -325,7 +316,6 @@ finally:
     if was_enabled:
         gc.enable()
 load(18, ())
-
 
 
 standalone = open(sys.argv[3]).read()

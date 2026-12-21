@@ -1,6 +1,3 @@
-
-
-
 interface Entry {
   readonly amount: number;
 }

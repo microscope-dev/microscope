@@ -1,5 +1,3 @@
-
-
 package main
 
 import (
@@ -9,7 +7,6 @@ import (
 	"sync/atomic"
 	"syscall"
 )
-
 
 const preemptions = 8
 

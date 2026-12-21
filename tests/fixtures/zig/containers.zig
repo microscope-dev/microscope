@@ -1,9 +1,3 @@
-
-
-
-
-
-
 const std = @import("std");
 
 noinline fn barrier(fixture: *const anyopaque) void {
@@ -67,7 +61,6 @@ pub fn main() !void {
     past_capacity.items = @constCast(storage[0..4]);
     past_capacity.capacity = 2;
 
-
     var text: std.ArrayList(u8) = .empty; // VIEW: text => "hello"
     defer text.deinit(allocator);
     try text.appendSlice(allocator, "hello");
@@ -116,8 +109,6 @@ pub fn main() !void {
     var written: std.Io.Writer.Allocating = .init(allocator); // VIEW: written => "out"
     defer written.deinit();
     try written.writer.writeAll("out");
-
-
 
     var some: ?u32 = 5; // VIEW: some => 5
     var none: ?u32 = null; // VIEW: none => null

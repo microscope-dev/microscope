@@ -1,10 +1,3 @@
-
-
-
-
-
-
-
 #define _GNU_SOURCE
 
 #include <pthread.h>
@@ -28,8 +21,6 @@ struct tls_addresses {
 _Thread_local volatile int32_t main_tls = 100;
 _Thread_local volatile int64_t main_zero_tls;
 extern _Thread_local volatile int32_t library_tls;
-
-
 
 struct tls_addresses tls_addresses[THREADS];
 
@@ -74,7 +65,6 @@ int main(int argc, char **argv) {
     aborting = argc > 1 && strcmp(argv[1], "abort") == 0;
     pthread_t early;
     pthread_t late;
-
 
     pthread_attr_t unguarded;
     if (pthread_attr_init(&unguarded) != 0 || pthread_attr_setguardsize(&unguarded, 0) != 0 ||

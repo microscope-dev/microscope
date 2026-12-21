@@ -1,8 +1,3 @@
-
-
-
-
-
 package main
 
 import (
@@ -12,9 +7,7 @@ import (
 	"sync"
 )
 
-
 var sink int
-
 
 func me() int {
 	buffer := make([]byte, 64)
@@ -27,9 +20,6 @@ func me() int {
 	return number
 }
 
-
-
-
 //go:noinline
 func deep(depth int) int {
 	var pad [512]int
@@ -39,8 +29,6 @@ func deep(depth int) int {
 	}
 	return deep(depth-1) + pad[depth%len(pad)] // recurse
 }
-
-
 
 //go:noinline
 func work(rounds int) int {

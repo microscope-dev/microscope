@@ -5,7 +5,6 @@ type record struct {
 	label string
 }
 
-
 var crashTarget *int32
 
 //go:noinline

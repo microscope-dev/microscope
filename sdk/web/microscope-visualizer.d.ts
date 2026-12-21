@@ -1,10 +1,3 @@
-
-
-
-
-
-
-
 declare namespace microscope {
 
   type Value =
@@ -26,18 +19,15 @@ declare namespace microscope {
     | Float64Array
     | { [member: string]: Value };
 
-
   interface Enumerator {
     name: string | null;
     value: number | bigint;
   }
 
-
   interface Variant {
     variant: string;
     value?: Value;
   }
-
 
   type Inputs = Record<string, any>;
 
@@ -64,17 +54,13 @@ declare namespace microscope {
 
     previous: I | null;
 
-
-
     paths: { readonly [K in keyof I]: string | null };
 
     width: number;
     theme: "light" | "dark";
   }
 
-
   type Color = string;
-
 
   interface Style {
     fill?: Color;
@@ -84,10 +70,7 @@ declare namespace microscope {
 
     dash?: number[];
 
-
     title?: string;
-
-
 
     select?: string;
   }
@@ -158,7 +141,6 @@ declare namespace microscope {
     smooth?: boolean;
   }
 
-
   interface Shape {
     readonly type: string;
   }
@@ -172,7 +154,6 @@ declare namespace microscope {
     bands?: { top: number; end: number; spans: [number, number, number][] }[];
     timeAxis?: { fromNs: string; toNs: string };
   }
-
 
   interface Theme {
     ink: string;
@@ -189,21 +170,17 @@ declare namespace microscope {
     series: readonly string[];
   }
 
-
   type Visualizer<I = Inputs> = (input: I, context: Context<I>) => Visualization | Promise<Visualization>;
   function draw<I = Inputs>(render: Visualizer<I>): void;
-
 
   interface LiveContext<I = Inputs> {
     previous: I | null;
     paths: { readonly [K in keyof I]: string | null };
 
-
     width: number;
     height: number;
     theme: "light" | "dark";
   }
-
 
   interface Pointer {
     readonly type: "down" | "move" | "up" | "wheel" | "leave";
@@ -221,7 +198,6 @@ declare namespace microscope {
     readonly alt: boolean;
   }
 
-
   interface Key {
 
     readonly key: string;
@@ -229,8 +205,6 @@ declare namespace microscope {
     readonly ctrl: boolean;
     readonly alt: boolean;
   }
-
-
 
   interface Live<I = Inputs> {
     frame?(time: number): void | Promise<void>;
@@ -242,8 +216,6 @@ declare namespace microscope {
     resize?(width: number, height: number): void | Promise<void>;
   }
 
-
-
   function live<I = Inputs>(
     start: (
       canvas: OffscreenCanvas,
@@ -251,9 +223,6 @@ declare namespace microscope {
       context: LiveContext<I>,
     ) => Live<I> | undefined | Promise<Live<I> | undefined>,
   ): void;
-
-
-
 
   function redraw(): void;
 
@@ -277,7 +246,6 @@ declare namespace microscope {
   function text(text: Text): Shape;
   function group(group: Group): Shape;
   function image(image: Pixels | Canvas): Shape;
-
 
   const theme: Theme;
 

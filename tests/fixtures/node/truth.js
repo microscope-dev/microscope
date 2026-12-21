@@ -1,84 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 'use strict';
 
 const fs = require('node:fs');
@@ -86,12 +5,9 @@ const util = require('node:util');
 const threads = require('node:worker_threads');
 const url = require('node:url');
 
-
 const PARK_DEADLINE_MS = 30000;
 
-
 const FUTEX = 202;
-
 
 const PARKED = 0;
 const RELEASED = 1;
@@ -106,34 +22,21 @@ function line(fields) {
   return ['TRUTH', ...fields.map(escape)].join('\t') + '\n';
 }
 
-
-
 function write(text) {
   fs.writeSync(1, text);
 }
-
 
 function report(...fields) {
   write(line(fields));
 }
 
-
 function nativeId() {
   return Number(fs.readlinkSync('/proc/thread-self').split('/').pop());
 }
 
-
-
-
-
-
 function callSites(above) {
   return allSites(above).filter((site) => !site.isAsync());
 }
-
-
-
-
 
 function allSites(above) {
   const prepare = Error.prepareStackTrace;
@@ -150,15 +53,10 @@ function allSites(above) {
   }
 }
 
-
-
-
 const STATUS_BITS = {
   old: {executing: 11, turbofan: 12, ignition: 16, sparkplug: 17, maglev: 19},
   new: {executing: 10, turbofan: 11, ignition: 15, sparkplug: 16, maglev: 18},
 };
-
-
 
 const natives = (() => {
   let status;
@@ -174,11 +72,6 @@ const natives = (() => {
   const major = Number(process.versions.v8.split('.')[0]);
   return {status, neverOptimize, bits: major >= 14 ? STATUS_BITS.new : STATUS_BITS.old};
 })();
-
-
-
-
-
 
 function tierOf(fn) {
   if (natives === null) {
@@ -197,14 +90,7 @@ function tierOf(fn) {
   throw new Error(`no tier in ${fn.name}'s optimization status ${status.toString(2)}`);
 }
 
-
-
 const recorded = new Map();
-
-
-
-
-
 
 function tier(fn) {
   if (natives === null) {
@@ -215,7 +101,6 @@ function tier(fn) {
   return now;
 }
 
-
 function tierAt(height, name) {
   const record = recorded.get(height);
   if (record === undefined || record.fn.name !== name) {
@@ -224,7 +109,6 @@ function tierAt(height, name) {
   const now = tierOf(record.fn);
   return record.entered === now ? now : `${record.entered}>${now}`;
 }
-
 
 function describe(role, name, above, locals) {
   const id = nativeId();
@@ -257,13 +141,7 @@ function describe(role, name, above, locals) {
   return {id, text: lines.join('')};
 }
 
-
-
 const workers = [];
-
-
-
-
 
 function spawn(file, name, options = {}) {
   if (!threads.isMainThread) {
@@ -281,10 +159,6 @@ function spawn(file, name, options = {}) {
   return worker;
 }
 
-
-
-
-
 function park(locals) {
   const truth = threads.workerData?.truth;
   if (threads.isMainThread || truth === undefined) {
@@ -295,10 +169,6 @@ function park(locals) {
   Atomics.notify(truth.words, PARKED);
   while (Atomics.load(truth.words, RELEASED) === 0) Atomics.wait(truth.words, RELEASED, 0);
 }
-
-
-
-
 
 function parkedWorkers() {
   const deadline = Date.now() + PARK_DEADLINE_MS;
@@ -312,7 +182,6 @@ function parkedWorkers() {
     return worker.parked;
   });
 
-
   for (const {id} of reports) {
     while (!fs.readFileSync(`/proc/self/task/${id}/syscall`, 'utf8').startsWith(`${FUTEX} `)) {
       if (Date.now() > deadline) {
@@ -322,11 +191,6 @@ function parkedWorkers() {
   }
   return reports.sort((a, b) => a.id - b.id);
 }
-
-
-
-
-
 
 function checkpoint(name, {locals} = {}) {
   if (!threads.isMainThread) {
@@ -342,7 +206,6 @@ function checkpoint(name, {locals} = {}) {
   waitForLine();
 }
 
-
 function waitForLine() {
   const buffer = Buffer.alloc(1);
   for (;;) {
@@ -356,14 +219,9 @@ function waitForLine() {
   }
 }
 
-
-
-
-
 function blocking(name) {
   write(line(['checkpoint', name]) + describe('blocked', name, blocking).text);
 }
-
 
 function release() {
   for (const worker of workers) {
@@ -377,7 +235,6 @@ if (natives !== null) {
   for (const fn of [tier, tierOf, callSites, allSites, blocking, natives.status]) {
     natives.neverOptimize(fn);
   }
-
 
   const calibration = function calibration() {
     return tierOf(calibration);

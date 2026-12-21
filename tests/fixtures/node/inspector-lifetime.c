@@ -11,7 +11,6 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static void* tracked[16384];
 static size_t outstanding;
@@ -91,8 +90,6 @@ static void* collect_listing(void* argument) {
     assert(close(report) == 0);
     return NULL;
 }
-
-
 
 int listen(int socket, int backlog) {
     int result = (int)syscall(SYS_listen, socket, backlog);

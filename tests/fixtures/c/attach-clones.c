@@ -5,10 +5,6 @@
 #include <stdlib.h>
 #include <sys/prctl.h>
 
-
-
-
-
 enum { LIVE_WORKERS = 128 };
 
 struct worker {

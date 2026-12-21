@@ -1,7 +1,3 @@
-
-
-
-
 package main
 
 import (
@@ -13,7 +9,6 @@ import (
 )
 
 const receivers = 3
-
 
 var sink int
 

@@ -1,17 +1,9 @@
-
-
-
-
-
-
-
 'use strict';
 
 const util = require('node:util');
 const truth = require('./truth.js');
 
 let tally = 1;
-
 
 const readers = [];
 
@@ -31,8 +23,6 @@ function outer(seed) {
     const other = {b: 2};
     {
       let blocked = 3;
-
-
 
       noop(); // ASSIGN
       const shown = {param, local, fixed, big, maybe, gone, blocked, captured, tally};

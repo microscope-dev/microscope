@@ -10,10 +10,6 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-
-
-
-
 #ifndef STOLEN_SLOTS
 #error "STOLEN_SLOTS must be defined"
 #endif

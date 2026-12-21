@@ -1,12 +1,3 @@
-
-
-
-
-
-
-
-
-
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -106,13 +97,11 @@ __attribute__((noinline)) static long split_record(struct pair pair) {
     return result + pair.first + pair.second;
 }
 
-
 __attribute__((noinline)) static int tail_target(int value) {
     observe(value);
     locations_stop();
     return locations_base;
 }
-
 
 __attribute__((noinline)) static int relay(int value) {
     observe(value);
@@ -120,8 +109,6 @@ __attribute__((noinline)) static int relay(int value) {
 }
 
 static int pong(int count);
-
-
 
 __attribute__((noinline)) static int ping(int count) {
     observe(count);
@@ -137,22 +124,17 @@ __attribute__((noinline)) static int pong(int count) {
     return ping(count - 1);
 }
 
-
 __attribute__((noinline)) static int forwarded(int value) {
     observe(value);
     locations_stop();
     return locations_base + 1;
 }
 
-
 __attribute__((noinline)) static int forwarding(int value) {
     return forwarded(value) + 1;
 }
 
-
 static int (*volatile locations_forwarding)(int) = forwarding;
-
-
 
 __attribute__((noinline)) int locations_interposed(int value, void (*stop)(void)) {
     return locations_interposed_target(value + 100, stop);

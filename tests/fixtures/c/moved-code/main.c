@@ -1,5 +1,3 @@
-
-
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <string.h>
@@ -7,7 +5,6 @@
 #include <unistd.h>
 
 int moved_answer(int value);
-
 
 static int code_mapping(unsigned long *start, unsigned long *end) {
     FILE *maps = fopen("/proc/self/maps", "r");

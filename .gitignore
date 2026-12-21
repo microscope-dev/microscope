@@ -5,8 +5,6 @@
 /sdk/rust-probes/target/
 __pycache__/
 
-
-
 !/.claude/
 /.claude/*
 !/.claude/settings.json

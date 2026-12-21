@@ -1,8 +1,5 @@
 #!/usr/bin/env bash
 
-
-
-
 set -euo pipefail
 
 if [[ -z "${MICROSCOPE_CPYTHON:-}" ]]; then
@@ -19,7 +16,6 @@ if [[ ${#dirs[@]} -eq 0 ]]; then
     echo "no interpreter directories under $MICROSCOPE_CPYTHON" >&2
     exit 1
 fi
-
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT

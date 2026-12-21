@@ -1,5 +1,3 @@
-
-
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -49,7 +47,6 @@ static void *thread_main(void *argument) {
 
 static void family(void) {
 
-
     sigset_t blocked;
     sigemptyset(&blocked);
     sigaddset(&blocked, SIGCHLD);
@@ -65,8 +62,6 @@ static void family(void) {
     pthread_create(&thread, NULL, thread_main, NULL);
     pthread_join(thread, NULL);
 }
-
-
 
 static void churn(int count) {
     sigset_t blocked;
@@ -183,20 +178,16 @@ static int group_exits(const char *mode, int workers, int rounds) {
 
 static void block(void) {
 
-
     syscall(SYS_write, 1, "ready\n", 6);
     char byte;
     while (read(0, &byte, 1) > 0) {
     }
 }
 
-
-
 static int wake[2];
 static int sleeper_tid;
 static int begun;
 static int first_cpu, second_cpu;
-
 
 static __attribute__((noinline)) void wait_here(void) {
     char byte;
@@ -224,8 +215,6 @@ static void *sleeper(void *unused) {
     }
     return NULL;
 }
-
-
 
 static void cpu_relax(void) {
 #if defined(__x86_64__) || defined(__i386__)
@@ -327,12 +316,8 @@ static void migrate(int rounds) {
     }
 }
 
-
-
-
 #define SKIP_ENTRY 0x5ca1ab1eL
 #define SKIP_EXIT 0x5ca1ab1fL
-
 
 #define INTERLEAVE 0x5ca1ab20L
 
@@ -342,9 +327,6 @@ static void *skipped_thread(void *unused) {
     syscall(SYS_getpgid, 0L, SKIP_EXIT);
     return NULL;
 }
-
-
-
 
 static void skipped(void) {
     syscall(SYS_getpgid, 0L, SKIP_ENTRY);
@@ -357,14 +339,10 @@ static void skipped(void) {
     syscall(SYS_getpgid, 0L, 0L);
 }
 
-
-
 static void interleaved(void) {
     syscall(SYS_getpgid, 0L, INTERLEAVE);
     syscall(SYS_getpgid, 0L, 0L);
 }
-
-
 
 static void spin(void) {
     if (fcntl(0, F_SETFL, O_NONBLOCK) != 0) {
@@ -399,7 +377,6 @@ static void signals(void) {
 
 static void compat(void) {
 
-
     long result;
     __asm__ volatile("int $0x80" : "=a"(result) : "a"(20) : "memory");
     if (result != getpid()) {
@@ -409,7 +386,6 @@ static void compat(void) {
 }
 
 static void dumps(void) {
-
 
     int pipes[2];
     if (pipe(pipes) != 0) {
@@ -439,7 +415,6 @@ static long since(const struct timespec *start) {
     return (now.tv_sec - start->tv_sec) * 1000000000L + now.tv_nsec - start->tv_nsec;
 }
 
-
 static __attribute__((noinline)) void burn(void) {
     struct timespec start;
     clock_gettime(CLOCK_MONOTONIC, &start);
@@ -451,7 +426,6 @@ static __attribute__((noinline)) void burn(void) {
     }
 }
 
-
 static unsigned char pool[4 << 20];
 static __attribute__((noinline)) void draw(void) {
     if (syscall(SYS_getrandom, pool, sizeof pool, 0) != (long)sizeof pool) {
@@ -459,13 +433,10 @@ static __attribute__((noinline)) void draw(void) {
     }
 }
 
-
 static __attribute__((noinline)) void rest(void) {
     struct timespec two = {0, 2000000};
     nanosleep(&two, NULL); // sleep-ok: workload
 }
-
-
 
 static void work(void) {
     for (int round = 0; round < 25; round++) {

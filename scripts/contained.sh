@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
 
-
-
-
-
 set -euo pipefail
 
 [[ $# -gt 0 ]] || { echo "usage: contained.sh COMMAND [ARGUMENT...]" >&2; exit 2; }

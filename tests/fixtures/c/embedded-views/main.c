@@ -1,7 +1,3 @@
-
-
-
-
 #include "microscope_views.h"
 
 MICROSCOPE_VIEWS_FILE("tests/fixtures/c/embedded-views/main.views");

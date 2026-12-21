@@ -424,7 +424,6 @@ impl<'a> Parser<'a> {
                 Ok(Statement::Show(self.shape(0)?))
             }
 
-
             "if" | "match" => Ok(Statement::Show(self.shape(0)?)),
             "hide" => {
                 self.position += keyword.len();

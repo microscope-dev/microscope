@@ -1,6 +1,3 @@
-
-
-
 package main
 
 import (
@@ -8,12 +5,9 @@ import (
 	"os"
 )
 
-
 type Hits map[string]int
 
-
 type Bytes map[string]int64
-
 
 type Hours [24]int
 

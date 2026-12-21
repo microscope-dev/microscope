@@ -1,7 +1,3 @@
-
-
-
-
 package main
 
 import (
@@ -13,12 +9,10 @@ import (
 	"os"
 )
 
-
 func greet(writer http.ResponseWriter, request *http.Request) {
 	name := request.URL.Query().Get("name")
 	fmt.Fprintf(writer, "hello, %s", name) // SERVER: greet
 }
-
 
 func broken(writer http.ResponseWriter, request *http.Request) {
 	var counts map[string]int

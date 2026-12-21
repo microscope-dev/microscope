@@ -1,23 +1,7 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 use std::hint::black_box;
 use std::sync::mpsc;
 
 use tokio::sync::oneshot;
-
 
 const ME: u64 = 0;
 
@@ -36,9 +20,6 @@ async fn driven(release: oneshot::Receiver<u32>) -> u32 {
     let got = waiting(release).await; // AWAIT: driven
     got + u32::try_from(driven_local).unwrap_or(0)
 }
-
-
-
 
 fn checkpoint(driver: i32, release: oneshot::Sender<u32>) {
     while truth::parked_at("waiting") != 1 || !truth::thread_parked(driver) {

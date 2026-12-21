@@ -1,5 +1,3 @@
-
-
 #include <stdio.h>
 #include <string.h>
 
@@ -22,8 +20,6 @@ volatile int ticks;
 __attribute__((noinline)) void tick(void) {
     ticks++;
 }
-
-
 
 __attribute__((noinline)) int fact(int n) {
     return n <= 1 ? 1 : n * fact(n - 1) + twice(n); // targets: fact

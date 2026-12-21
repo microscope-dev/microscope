@@ -1,8 +1,3 @@
-
-
-
-
-
 'use strict';
 
 const EventEmitter = require('node:events');
@@ -46,7 +41,6 @@ function views() {
     Object.entries(values).map(([name, value]) => [`values.${name}`, value]));
   locals['values.emitter._events'] = emitter._events;
   locals['values.derived._events'] = derived._events;
-
 
   const captured = () => values;
   truth.checkpoint('views', {locals});

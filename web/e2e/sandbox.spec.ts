@@ -68,7 +68,7 @@ async function probe(
         .replaceAll("UDP_PORT", String(ports.udp))
         .replaceAll("MODE", mode),
     });
-    const app = await stopAt(page, "life", views, "life.c:59", { open: false });
+    const app = await stopAt(page, "life", views, "life.c:55", { open: false });
     try {
       // Set before the renderer runs, so anything it did to them would show.
       await page.evaluate(() => {
@@ -108,7 +108,7 @@ test.describe("hostile renderers", () => {
       "modules.views": lifeViews({ modules: "        generation = generation" }),
       "modules.js": `microscope.draw(() => import("./other.js"));`,
     });
-    const app = await stopAt(page, "life", views, "life.c:59");
+    const app = await stopAt(page, "life", views, "life.c:55");
     try {
       await expect(card(page, "life").getByRole("alert")).toContainText("SES_IMPORT_REJECTED");
     } finally {
@@ -147,14 +147,14 @@ test.describe("hostile renderers", () => {
       "spin.views": lifeViews({ spin: "        generation = generation" }),
       "spin.js": "microscope.draw(() => { for (;;) {} });\n",
     });
-    const app = await stopAt(page, "life", views, "life.c:59", { open: false });
+    const app = await stopAt(page, "life", views, "life.c:55", { open: false });
     try {
       const board = card(page, "life");
       const started = Date.now();
       await openDrawings(page);
       await expect(board.getByText("Drawing…")).toBeVisible();
       await page.getByRole("tab", { name: "Breakpoints" }).first().click();
-      await expect(page.getByRole("list", { name: "Breakpoints" })).toContainText("life.c:59");
+      await expect(page.getByRole("list", { name: "Breakpoints" })).toContainText("life.c:55");
       await page.getByRole("tab", { name: "Drawings" }).first().click();
       await expect(board.getByRole("alert")).toHaveText(
         "The renderer took longer than 2 s, so microscope stopped it.",

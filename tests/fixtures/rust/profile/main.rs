@@ -1,7 +1,3 @@
-
-
-
-
 use std::hint::black_box;
 
 struct Node {
@@ -13,7 +9,6 @@ struct Node {
 struct Profile {
     nodes: Vec<Node>,
 }
-
 
 struct Folded(Vec<(String, u64)>);
 
@@ -48,7 +43,9 @@ fn sample(profile: &mut Profile, folded: &mut Folded, pass: u64) {
         }
         stack.reverse();
         if profile.nodes[index].samples > 0 {
-            folded.0.push((stack.join(";"), profile.nodes[index].samples));
+            folded
+                .0
+                .push((stack.join(";"), profile.nodes[index].samples));
         }
     }
 }

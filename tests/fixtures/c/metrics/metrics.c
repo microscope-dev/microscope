@@ -1,10 +1,3 @@
-
-
-
-
-
-
-
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -16,7 +9,6 @@
 #define WINDOW 24
 #define FB_COLUMNS 64
 #define FB_ROWS 40
-
 
 struct samples {
     double *data;
@@ -36,8 +28,6 @@ struct metrics {
     uint8_t framebuffer[FB_ROWS][FB_COLUMNS];
     uint64_t flags;
 };
-
-
 
 static double spread(size_t n) {
     double x = (double)n * 0.6180339887498949;

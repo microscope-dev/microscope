@@ -1,12 +1,3 @@
-
-
-
-
-
-
-
-
-
 #include <errno.h>
 #include <linux/audit.h>
 #include <linux/filter.h>
@@ -26,7 +17,6 @@ int main(int argc, char **argv) {
         fprintf(stderr, "usage: %s PROGRAM [ARGUMENT...]\n", argv[0]);
         return 2;
     }
-
 
     struct sock_filter filter[] = {
         BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),

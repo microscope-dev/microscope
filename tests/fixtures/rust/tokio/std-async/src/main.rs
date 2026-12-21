@@ -1,15 +1,9 @@
-
-
-
-
 use std::collections::VecDeque;
 use std::future::Future;
 use std::hint::black_box;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
-
-
 
 struct Yield {
     pending: u32,
@@ -19,7 +13,8 @@ impl Future for Yield {
     type Output = u32;
 
     fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<u32> {
-        if self.pending == 0 { // STEP: yield-poll
+        if self.pending == 0 {
+            // STEP: yield-poll
             Poll::Ready(7)
         } else {
             self.pending -= 1;
@@ -61,9 +56,7 @@ async fn walk(id: u32) -> u32 {
     total + id
 }
 
-
 type Task = Pin<Box<dyn Future<Output = ()>>>;
-
 
 struct Noop;
 

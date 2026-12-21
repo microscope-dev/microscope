@@ -1,23 +1,16 @@
-
-
-
 #include <stddef.h>
 
 #include "microscope_views.h"
 
 MICROSCOPE_VIEWS_FILE("tests/fixtures/c/tutorial/tutorial.views");
 
-
-
 MICROSCOPE_KERNEL("tree", "tests/fixtures/c/tutorial/tree.c", "tutorial-tree.wasm");
-
 
 typedef struct {
     int *data;
     size_t n;
     size_t cap;
 } intvec;
-
 
 enum kind { VAL_INT, VAL_STR, VAL_NIL };
 
@@ -32,7 +25,6 @@ typedef struct {
     } u;
 } value;
 
-
 struct list_head {
     struct list_head *next, *prev;
 };
@@ -46,7 +38,6 @@ struct run_queue {
     struct list_head tasks;
     size_t nr;
 };
-
 
 typedef struct node {
     int value;

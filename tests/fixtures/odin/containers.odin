@@ -1,7 +1,3 @@
-
-
-
-
 package containers
 
 import "base:intrinsics"
@@ -15,11 +11,9 @@ barrier :: #force_no_inline proc(fixture: rawptr) {
 	intrinsics.volatile_store(&sink, fixture)
 }
 
-
 Big :: struct {
 	words: [9]u64,
 }
-
 
 Triple :: struct {
 	a, b, c: u64,
@@ -53,7 +47,6 @@ main :: proc() {
 	for i in 0 ..< 3 {
 		bigs[Big{words = {0 = u64(i)}}] = u8(i)
 	}
-
 
 	ring: queue.Queue(int) // VIEW: ring => len=3 [7, 8, 9]
 	queue.init(&ring, 4)

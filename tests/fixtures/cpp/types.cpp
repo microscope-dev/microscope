@@ -43,15 +43,12 @@ int main() {
     return inspect_types(value, &value, &value, &value, &recursive, &mutual) != 42;
 }
 
-
-
 struct counted {
     static int instances;
     int value;
 };
 int counted::instances = 1;
 counted counted_global{2};
-
 
 template <typename... Types>
 struct packed_types {

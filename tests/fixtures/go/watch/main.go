@@ -33,7 +33,6 @@ func main() {
 		group.Add(1)
 		go func() {
 
-
 			runtime.LockOSThread()
 			for range increments {
 				atomic.AddInt64(&watchedCounter, 1)

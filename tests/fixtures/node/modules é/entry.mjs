@@ -1,13 +1,5 @@
-
-
-
-
-
-
 import truth from '../truth.js';
 import {total} from './helper.mts';
-
-
 
 const label = 'modules';
 

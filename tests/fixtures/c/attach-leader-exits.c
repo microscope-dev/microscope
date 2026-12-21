@@ -19,8 +19,6 @@ static void *worker(void *unused) {
     exit(7);
 }
 
-
-
 int main(void) {
     pthread_t thread;
     char byte;

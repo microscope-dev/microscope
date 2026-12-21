@@ -93,7 +93,6 @@ struct upid {
 	struct pid_namespace *ns;
 } __kernel_preserve;
 
-
 struct pid {
 	unsigned int level;
 	struct upid numbers[1];

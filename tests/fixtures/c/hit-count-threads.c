@@ -3,9 +3,6 @@
 #include <stdatomic.h>
 #include <stdint.h>
 
-
-
-
 enum { WORKERS = 4, CALLS = 100 };
 
 static _Atomic uint64_t total;

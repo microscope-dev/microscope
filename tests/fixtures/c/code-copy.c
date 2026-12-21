@@ -1,7 +1,3 @@
-
-
-
-
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <stdint.h>
@@ -21,8 +17,6 @@ __attribute__((noinline)) int copy_callback(int value) {
     }
     return value + 1;
 }
-
-
 
 __attribute__((noinline, aligned(4096))) int copied_twice(int (*callback)(int), int value) {
     return callback(value) * 2;

@@ -1,7 +1,3 @@
-
-
-
-
 module containers;
 
 import std.array : Appender, appender;
@@ -13,7 +9,6 @@ struct Triple
 {
     ulong a, b, c;
 }
-
 
 pragma(inline, false) void barrier(const(void)*[] fixtures...)
 {

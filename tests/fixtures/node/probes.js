@@ -1,10 +1,3 @@
-
-
-
-
-
-
-
 'use strict';
 
 const fs = require('node:fs');
@@ -37,8 +30,6 @@ for (const suspending of [async () => {}, function* numbers() {}]) {
   }
 }
 
-
-
 microscope.frame('started');
 fs.readSync(0, Buffer.alloc(1));
 
@@ -52,8 +43,6 @@ for (let round = 0; round < 3; round++) {
 
 const worker = new threads.Worker(__filename);
 worker.once('message', () => {
-
-
 
   for (let number = 0; number < 4100; number++) {
     microscope.wrap(`request ${number}`, () => {});

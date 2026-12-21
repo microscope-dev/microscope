@@ -1,7 +1,3 @@
-
-
-
-
 const std = @import("std");
 
 const Cell = struct { i32, i32 };
@@ -33,7 +29,6 @@ pub fn main() !void {
     var triple = std.AutoHashMap(struct { i8, u16, i64 }, i32).init(allocator);
     try triple.put(.{ 1, 2, 3 }, 6);
     try triple.put(.{ -1, 2, 3 }, 4);
-
 
     var ages = std.AutoHashMap(i32, i32).init(allocator);
     try ages.put(1, 10);

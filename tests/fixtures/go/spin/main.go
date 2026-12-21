@@ -1,10 +1,3 @@
-
-
-
-
-
-
-
 package main
 
 import (
@@ -12,10 +5,7 @@ import (
 	"runtime"
 )
 
-
 var sink int
-
-
 
 //go:noinline
 func spin(rounds int) int {

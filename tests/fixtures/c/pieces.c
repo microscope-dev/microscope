@@ -1,12 +1,3 @@
-
-
-
-
-
-
-
-
-
 #include <complex.h>
 #include <inttypes.h>
 #include <stdio.h>
@@ -35,8 +26,6 @@ static uint64_t bits64(double value) {
     memcpy(&bits, &value, sizeof bits);
     return bits;
 }
-
-
 
 __attribute__((noinline)) static long split(struct pair pair, long bias) {
     struct pair local = pair;

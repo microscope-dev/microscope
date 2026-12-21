@@ -1,5 +1,3 @@
-
-
 'use strict';
 const { halt } = require('./vendor/halt');
 

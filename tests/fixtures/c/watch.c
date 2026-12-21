@@ -8,9 +8,6 @@
 #include <time.h>
 #include <unistd.h>
 
-
-
-
 struct __attribute__((packed, aligned(8))) packed_record {
     uint8_t lead;
     volatile uint32_t field;
@@ -64,7 +61,6 @@ __attribute__((noinline)) void size_stores(void) {
     watch_oversized.bytes[32] = 1;
 }
 
-
 __attribute__((noinline)) void paired_store(void) {
     __asm__ volatile("pcmpeqb %%xmm0, %%xmm0\n\t"
                      "movdqu %%xmm0, (%0)"
@@ -72,7 +68,6 @@ __attribute__((noinline)) void paired_store(void) {
                      : "r"(&watch_pair)
                      : "xmm0", "memory");
 }
-
 
 __attribute__((noinline)) void failed_exchange(void) {
     uint64_t expected = ~watch_u64;
@@ -82,7 +77,6 @@ __attribute__((noinline)) void failed_exchange(void) {
                      : "memory", "cc");
     watch_sink = (int64_t)expected;
 }
-
 
 __attribute__((noinline)) void repeated_store(void) {
     void *destination = (void *)&watch_wide;
@@ -105,8 +99,6 @@ __attribute__((noinline)) void retarget_pointer(void) {
     *watch_pointer = 2;
     pointee_first = 3;
 }
-
-
 
 __attribute__((noinline)) void kernel_write(void) {
     int pipes[2];
@@ -145,13 +137,9 @@ __attribute__((noinline)) void handler_write(void) {
     }
 }
 
-
-
 __attribute__((noinline)) void await_signal(void) {
     watch_sink = 1;
 }
-
-
 
 __attribute__((noinline)) void fork_write(void) {
     pid_t child = fork();
@@ -166,7 +154,6 @@ __attribute__((noinline)) void fork_write(void) {
     }
     watch_i32 = 4321;
 }
-
 
 __attribute__((noinline)) void vdso_write(void) {
     if (clock_gettime(CLOCK_MONOTONIC_COARSE, &watch_time) != 0) {
@@ -206,8 +193,6 @@ __attribute__((noinline)) void steady_store(void) {
     watch_steady = 7;
 }
 
-
-
 __attribute__((noinline)) void steady_stores(void) {
     watch_steady = 7;
     steady_store();
@@ -222,9 +207,6 @@ __attribute__((noinline)) void steady_change(void) {
     watch_steady = 8;
     watch_steady = 8;
 }
-
-
-
 
 __attribute__((noinline)) void kernel_then_same_store(void) {
     int pipes[2];

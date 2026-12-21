@@ -1,13 +1,3 @@
-
-
-
-
-
-
-
-
-
-
 module values
   use, intrinsic :: iso_fortran_env, only: output_unit, int8, int16, int32, int64, real32, real64
   use, intrinsic :: iso_c_binding, only: c_intptr_t, c_loc
@@ -30,13 +20,11 @@ module values
 
 contains
 
-
   subroutine reached(checkpoint)
 
     character(*), intent(in) :: checkpoint
     sink = sink + len(checkpoint)
   end subroutine
-
 
   subroutine keep(value)
 
@@ -57,7 +45,6 @@ contains
     write (buffer, '(I0)') value
     text = trim(buffer)
   end function
-
 
   function hexadecimal(bits) result(text)
     integer(int64), intent(in) :: bits
@@ -164,7 +151,6 @@ contains
     call keep(heap)
   end subroutine
 
-
   subroutine descriptors()
 
     integer(int32), allocatable, target :: table(:, :)
@@ -194,7 +180,6 @@ contains
     if (associated(loose)) call keep(loose)
   end subroutine
 
-
   subroutine section(part)
 
     integer(int32), intent(inout), target :: part(:)
@@ -220,8 +205,6 @@ contains
     call reached('strings')
     call keep(word); call keep(grown)
   end subroutine
-
-
 
   function returns_int(n) result(value)
 

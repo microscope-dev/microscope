@@ -1,23 +1,5 @@
 #!/usr/bin/env bash
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 set -euo pipefail
 
 [[ $# -ge 1 && $# -le 2 ]] || { echo "usage: debian-node-debs.sh TIMESTAMP [SUITE]" >&2; exit 2; }
@@ -32,7 +14,6 @@ if [[ -z "$index" ]]; then
     trap 'rm -f "$index"' EXIT
     curl -fsSL "$snapshot/dists/$suite/main/binary-amd64/Packages.xz" | xz -dc >"$index"
 fi
-
 
 closure="$(gawk -v RS= -v FS='\n' -v roots="$roots" '
     {

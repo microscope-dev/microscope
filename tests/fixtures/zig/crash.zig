@@ -5,7 +5,6 @@ const Record = struct {
     scale: f64,
 };
 
-
 var crash_target: usize = 8;
 
 noinline fn crashNow(record: *const Record, depth: i32) void {

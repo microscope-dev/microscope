@@ -1,5 +1,3 @@
-
-
 namespace shapes {
 struct Widget {
     int size;

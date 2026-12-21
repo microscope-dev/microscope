@@ -5,8 +5,6 @@
 
 #include "microscope_kernel.h"
 
-
-
 #define MAX_DEPTH 64
 
 MICROSCOPE_KERNEL_EXPORT int32_t run(const uint64_t *arguments, int32_t count) {

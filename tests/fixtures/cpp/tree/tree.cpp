@@ -1,7 +1,3 @@
-
-
-
-
 #include <cstdio>
 #include <map>
 #include <string>

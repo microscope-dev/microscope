@@ -1,5 +1,3 @@
-
-
 #include <pthread.h>
 
 enum { THREADS = 400 };

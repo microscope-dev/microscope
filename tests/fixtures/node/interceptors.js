@@ -1,7 +1,3 @@
-
-
-
-
 'use strict';
 
 const truth = require('./truth.js');

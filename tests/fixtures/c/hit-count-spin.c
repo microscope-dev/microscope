@@ -5,8 +5,6 @@
 #include <stdint.h>
 #include <sys/prctl.h>
 
-
-
 enum { WORKERS = 3 };
 
 _Atomic uint64_t spins;

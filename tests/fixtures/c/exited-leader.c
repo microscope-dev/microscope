@@ -11,8 +11,6 @@ static void *worker(void *unused) {
     return NULL;
 }
 
-
-
 int main(int argc, char **argv) {
     (void)argv;
     pthread_t thread;
