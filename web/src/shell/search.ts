@@ -103,7 +103,7 @@ function destination(item: Hit) {
   const kind = item.kind;
   switch (kind) {
     case "organization":
-      return item.personal ? "/app/projects/personal/settings" : `/app/orgs/${item.id}`;
+      return item.personal ? "/app/account/workspace" : `/app/orgs/${item.id}`;
     case "machine":
     case "session":
     case "dashboard":

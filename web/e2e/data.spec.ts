@@ -474,7 +474,39 @@ test("symbols: a project deleted under the page is dropped from the picker", asy
   await expect(page.getByRole("list", { name: "Upload tokens" })).toContainText(projectName);
 });
 
-test("personal workspace has projects master-detail and personal settings", async ({
+test("Projects uses Home filters, opens details explicitly and defaults creation to the selected team", async ({
+  page,
+  auth,
+}) => {
+  const { org, project, projectName } = await orgWithProject(page, auth);
+  await page.goto(`${auth.origin}/app?owner=${org}`);
+  const home = page.getByRole("navigation", { name: "Home sections" });
+  await home.getByRole("link", { name: "Projects" }).click();
+  await expect(page).toHaveURL(`${auth.origin}/app/projects?owner=${org}`);
+  const list = page.getByRole("list", { name: "Projects" });
+  await expect(list.getByRole("link", { name: new RegExp(projectName, "u") })).toHaveAttribute(
+    "href",
+    `/app/projects/${project}`,
+  );
+  const search = page.getByPlaceholder("Filter projects…");
+  await search.fill("does-not-match");
+  await expect(page.getByText(/No matches/u)).toBeVisible();
+  await search.fill(projectName);
+  await expect(list.getByRole("link")).toHaveCount(1);
+  await page.getByRole("button", { name: "+ New project" }).click();
+  const dialog = page.getByRole("dialog", { name: "New project" });
+  await expect(dialog.getByLabel("Owner")).toHaveValue(String(org));
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await list.getByRole("link").click();
+  await expect(page.getByRole("heading", { level: 1, name: projectName })).toBeVisible();
+  await expect(home).toHaveCount(0);
+  await page.goBack();
+  await expect(search).toHaveValue(projectName);
+  await page.getByLabel("Organization", { exact: true }).selectOption("0");
+  await expect(page.getByText(projectName)).toHaveCount(0);
+});
+
+test("personal projects return to Home and workspace policies live under Account", async ({
   page,
   auth,
 }) => {
@@ -500,7 +532,13 @@ test("personal workspace has projects master-detail and personal settings", asyn
   ).toContainText(pattern);
   await trail.getByRole("link", { name: "payments" }).click();
   await expect(trail.locator('[aria-current="page"]')).toHaveText("Overview");
-  await page.goto(`${auth.origin}/app/projects/personal/settings`);
+  await trail.getByRole("link", { name: "Projects" }).click();
+  await expect(page).toHaveURL(`${auth.origin}/app/projects`);
+  await expect(page.getByRole("list", { name: "Projects" })).toContainText("payments");
+  await page.goto(`${auth.origin}/app/account`);
+  await page.getByRole("link", { name: "Personal workspace" }).click();
+  await expect(page).toHaveURL(`${auth.origin}/app/account/workspace`);
+  await expect(trail.getByRole("link")).toHaveText(["Account"]);
   await page.getByRole("tab", { name: "Storage" }).click();
   await expect(page.getByLabel("Investigations (days)")).toBeVisible();
 });

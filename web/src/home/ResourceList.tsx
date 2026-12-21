@@ -12,6 +12,7 @@ import {
 } from "../fleet/saved";
 import { capturePage, sessionPage } from "../links";
 import { ago } from "../machines/api";
+import { fetchProjects, PERMISSION_LABEL } from "../orgs/api";
 import { fetchCaptures, fetchVisits, type Owner } from "./api";
 import type { Section } from "./sections";
 import { type IconName, SymbolIcon } from "./SymbolIcon";
@@ -31,6 +32,11 @@ interface Row {
 
 const columns = {
   Recent: [null, "Opened", ""],
+  Projects: [
+    "Access",
+    null,
+    "No projects here yet. Projects group services and their recording policies, routing rules and debug symbols.",
+  ],
   Dashboards: [
     "Access",
     "Updated",
@@ -56,7 +62,10 @@ function retention(item: Session) {
   return `Expires ${new Date(item.expiresAt * 1000).toLocaleDateString()}`;
 }
 
-async function ownedRows(section: Exclude<List, "Recent">, owner: Owner): Promise<Row[]> {
+async function ownedRows(
+  section: Exclude<List, "Recent" | "Projects">,
+  owner: Owner,
+): Promise<Row[]> {
   const org = owner.org ?? 0;
   switch (section) {
     case "Dashboards":
@@ -98,8 +107,19 @@ async function ownedRows(section: Exclude<List, "Recent">, owner: Owner): Promis
 }
 
 async function rows(section: List, owners: readonly Owner[]): Promise<Row[]> {
+  const ids = new Set(owners.map((each) => each.org));
+  if (section === "Projects") {
+    return (await fetchProjects())
+      .filter((item) => !item.is_unassigned && ids.has(item.org?.id ?? null))
+      .map((item) => ({
+        name: item.name,
+        href: `/app/projects/${item.id}`,
+        owner: item.org?.name ?? "Personal",
+        detail: PERMISSION_LABEL[item.permission],
+        time: null,
+      }));
+  }
   if (section === "Recent") {
-    const ids = new Set(owners.map((each) => each.org));
     return (await fetchVisits()).visits
       .filter((item) => ids.has(item.personal ? null : item.org))
       .map((item) => ({
@@ -150,14 +170,16 @@ export function ResourceList(props: {
                     )
                   }
                 >
-                  <div class={[styles.table, section === "Recent" && styles.recent]}>
+                  <div class={[styles.table, (!detail || !time) && styles.threeColumns]}>
                     <div class={styles.labels} aria-hidden="true">
                       <span>Name</span>
                       <Show when={detail}>
                         <span>{detail}</span>
                       </Show>
                       <span>Organization</span>
-                      <span>{time}</span>
+                      <Show when={time}>
+                        <span>{time}</span>
+                      </Show>
                     </div>
                     <ul aria-label={section === "Captures" ? "Uploaded captures" : section}>
                       <For each={matches()}>
@@ -177,7 +199,9 @@ export function ResourceList(props: {
                                 <span>{item.detail}</span>
                               </Show>
                               <span>{item.owner}</span>
-                              <span>{item.time === null ? "" : ago(item.time, Date.now())}</span>
+                              <Show when={time}>
+                                <span>{item.time === null ? "" : ago(item.time, Date.now())}</span>
+                              </Show>
                             </a>
                           </li>
                         )}

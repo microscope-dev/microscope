@@ -117,6 +117,7 @@ const aliases = {
   Investigations: "sessions pinned saved views incidents",
   Captures: "profiles recordings uploads usprof",
   Machines: "hosts servers computers agents fleet nodes",
+  Projects: "services collection routing symbols",
 };
 
 /** The chrome around every /app page: top bar, drawer, Ctrl+K palette, and toasts. */

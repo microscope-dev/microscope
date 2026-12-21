@@ -1,3 +1,11 @@
+.project {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  max-width: var(--page-max-w);
+  margin: 0 auto;
+}
+
 .primaryLink,
 .secondaryLink {
   display: inline-flex;

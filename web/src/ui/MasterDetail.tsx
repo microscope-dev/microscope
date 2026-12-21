@@ -37,39 +37,14 @@ export function MasterDetail(props: {
   );
 }
 
-/** A labelled group of sidebar links, with an optional control beside the label. */
-export function NavGroup(props: { label?: string; action?: JSX.Element; children: JSX.Element }) {
+export function NavGroup(props: { label?: string; children: JSX.Element }) {
   return (
     <div class={styles.navGroup}>
-      <Show when={props.label !== undefined || props.action !== undefined}>
-        <div class={styles.navGroupHeader}>
-          <span class={styles.navGroupLabel}>{props.label}</span>
-          {props.action}
-        </div>
+      <Show when={props.label}>
+        <div class={styles.navGroupLabel}>{props.label}</div>
       </Show>
       {props.children}
     </div>
-  );
-}
-
-/** A small icon link beside a group's label, such as the group's settings. */
-export function NavGroupAction(props: {
-  href: string;
-  label: string;
-  title: string;
-  current: boolean;
-  children: JSX.Element;
-}) {
-  return (
-    <a
-      href={props.href}
-      class={styles.groupAction}
-      aria-label={props.label}
-      title={props.title}
-      aria-current={props.current ? "page" : undefined}
-    >
-      {props.children}
-    </a>
   );
 }
 

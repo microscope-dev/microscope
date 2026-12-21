@@ -5,7 +5,6 @@ export const projectsProduct: Product = {
   id: "projects",
   label: "Projects",
   base: "/app/projects",
-  nav: "cloud",
   cloudOnly: true,
   routes: () => import("./routes"),
   // Any of a project's pages counts as visiting the project.

@@ -67,7 +67,7 @@ export function destinations(navigate: (href: string) => void, admin: boolean): 
       "personal.settings",
       "Personal workspace settings",
       "privacy storage retention data policies",
-      () => "/app/projects/personal/settings",
+      () => "/app/account/workspace",
     ),
     link(
       "org.invitations",

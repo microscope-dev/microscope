@@ -124,6 +124,15 @@ test("projects: create, reserved name error, and grant team access", async ({
     await other.page.reload();
     await expect(projectRows(other.page)).toHaveCount(1);
     await expect(projectRows(other.page)).toContainText("Your access: Read");
+
+    await other.page.goto(`${auth.origin}/app/projects?owner=${org}`);
+    await expect(projectRows(other.page)).toHaveCount(1);
+    await expect(projectRows(other.page).getByRole("link")).toHaveAttribute(
+      "href",
+      `/app/projects/${project}`,
+    );
+    await expect(projectRows(other.page)).toContainText("Read");
+    await expect(other.page.getByRole("button", { name: "+ New project" })).toHaveCount(0);
   } finally {
     await other.close();
   }

@@ -111,7 +111,6 @@ export function ProjectSettings() {
   const remove = useAction(async () => {
     await deleteProject(ctx.project().id);
     setDeleting(false);
-    await ctx.reload();
     void navigate("/app/projects", { replace: true });
   });
 

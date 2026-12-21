@@ -72,7 +72,7 @@ describe("areas", () => {
 
   test("the cloud groups resource lists under Home and the local library stays independent", () => {
     const labels = (mode: "local" | "cloud") => products.nav(mode).map((each) => each.label);
-    expect(labels("cloud")).toEqual(["Home", "Projects"]);
+    expect(labels("cloud")).toEqual(["Home"]);
     expect(labels("local")).toEqual(["Debugger", "Dashboards"]);
   });
 });

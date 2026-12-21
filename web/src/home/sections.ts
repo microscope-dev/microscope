@@ -6,6 +6,7 @@ export const sections = {
   Investigations: "/app/dashboards/sessions",
   Captures: "/app/dashboards/captures",
   Machines: "/app/machines",
+  Projects: "/app/projects",
 } as const;
 export type Section = keyof typeof sections;
 export const sectionNames = Object.keys(sections) as Section[];

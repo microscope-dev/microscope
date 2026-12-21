@@ -6,9 +6,12 @@ export interface Owner {
   name: string;
 }
 
-export async function fetchOwners(): Promise<Owner[]> {
+export async function fetchOwners() {
   const orgs = await fetchOrgs();
-  return [{ org: null, name: "Personal" }, ...orgs.map(({ id, name }) => ({ org: id, name }))];
+  return [
+    { org: null, name: "Personal", canCreateProject: true },
+    ...orgs.map(({ id, name, role }) => ({ org: id, name, canCreateProject: role === "owner" })),
+  ];
 }
 
 const capture = record({

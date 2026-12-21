@@ -28,6 +28,7 @@ export interface AuditPage {
 export const REDIRECTS: readonly { route: string; mode: AuditMode; lands: string }[] = [
   { route: "/", mode: "local", lands: "/app/debug/start" },
   { route: "/", mode: "cloud", lands: "/app" },
+  { route: "/app/projects/personal/settings", mode: "cloud", lands: "/app/account/workspace" },
   { route: "/app", mode: "local", lands: "/app/debug/start" },
   { route: "/app/debug", mode: "local", lands: "/app/debug/start" },
 ];
@@ -105,12 +106,8 @@ export const AUDIT_PAGES: readonly AuditPage[] = [
   })),
   { route: "/app/account", mode: "cloud", path: "/app/account" },
   { route: "/app/account/security", mode: "cloud", path: "/app/account/security" },
+  { route: "/app/account/workspace", mode: "cloud", path: "/app/account/workspace" },
   { route: "/app/projects", mode: "cloud", path: "/app/projects" },
-  {
-    route: "/app/projects/personal/settings",
-    mode: "cloud",
-    path: "/app/projects/personal/settings",
-  },
   { route: "/app/projects/:id", mode: "cloud", path: "/app/projects/{project}" },
   {
     route: "/app/projects/:id/collection",

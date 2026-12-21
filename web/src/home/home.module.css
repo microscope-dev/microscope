@@ -76,15 +76,15 @@
   font-size: 0.92em;
   text-decoration: none;
 }
-.recent .labels,
-.recent .row {
+.threeColumns .labels,
+.threeColumns .row {
   grid-template-columns: minmax(0, 3.1fr) minmax(0, 1fr) minmax(0, 1fr);
 }
-.recent .row span:first-child {
+.threeColumns .row span:first-child {
   display: flex;
   align-items: center;
 }
-.recent .icon {
+.threeColumns .icon {
   flex-shrink: 0;
 }
 .labels {

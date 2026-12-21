@@ -5,6 +5,7 @@ import { Loaded, useLoad } from "../account/Frame";
 import { SignedIn } from "../auth/SignedIn";
 import { Dropzone, templates } from "../dashboards/LocalLibrary";
 import { dashboardAt, dashboardPage } from "../links";
+import { NewProject } from "../projects/NewProject";
 import { useBreadcrumbs } from "../shell/chrome";
 import { Button } from "../ui/Button";
 import { DetailHeader, MasterDetail, NavGroup, NavLink } from "../ui/MasterDetail";
@@ -57,6 +58,13 @@ function Library() {
       case "Investigations":
       case "Captures":
         return null;
+      case "Projects":
+        return (
+          <NewProject
+            owners={load.loaded()?.data.filter((each) => each.canCreateProject) ?? []}
+            selected={owner()}
+          />
+        );
       case "Dashboards":
         return (
           <a class={styles.primary} href={dashboardPage("blank", org())}>
@@ -84,10 +92,6 @@ function Library() {
           <NavGroup>{nav("Recent")}</NavGroup>
           <NavGroup>
             <For each={sectionNames.slice(1)}>{nav}</For>
-            <NavLink href="/app/projects" current={false}>
-              <SymbolIcon name="Projects" />
-              Projects
-            </NavLink>
           </NavGroup>
           <NavGroup>
             <NavLink href={dashboardAt({ org: org() })} current={false}>
