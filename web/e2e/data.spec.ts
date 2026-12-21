@@ -522,10 +522,24 @@ test("Overview groups rename and confirmed deletion in Settings", async ({ page,
   const remove = settings.getByRole("button", { name: "Delete project" });
   await remove.click();
   const dialog = page.getByRole("dialog", { name: "Delete project?" });
-  await expect(dialog).toContainText("Renamed project");
+  const confirmation = dialog.getByLabel("Type Renamed project to confirm");
+  const confirm = dialog.getByRole("button", { name: "Delete", exact: true });
+  await expect(confirmation).toBeFocused();
+  await expect(confirm).toBeDisabled();
+  for (const wrong of [projectName, "Renamed", "renamed project", "Renamed project "]) {
+    await confirmation.fill(wrong);
+    await expect(confirm).toBeDisabled();
+  }
+  await confirmation.press("Enter");
+  await expect(dialog).toBeVisible();
+  await confirmation.fill("Renamed project");
+  await expect(confirm).toBeEnabled();
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await remove.click();
-  await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(confirmation).toHaveValue("");
+  await expect(confirm).toBeDisabled();
+  await confirmation.fill("Renamed project");
+  await confirm.click();
   await expect(page).toHaveURL(`${auth.origin}/app/projects`);
   await page.goto(`${auth.origin}/app/projects/${project}`);
   await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
