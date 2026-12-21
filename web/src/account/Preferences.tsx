@@ -5,11 +5,7 @@ import {
   DENSITIES,
   type Density,
   density,
-  PROFILER_UNITS,
-  type ProfilerUnits,
-  profilerUnits,
   setDensity,
-  setProfilerUnits,
   setTheme,
   type Theme,
   theme,
@@ -30,12 +26,6 @@ const THEME_LABELS: Record<Theme, string> = {
 const DENSITY_LABELS: Record<Density, string> = {
   compact: "Compact",
   comfortable: "Comfortable",
-};
-
-const UNIT_LABELS: Record<ProfilerUnits, string> = {
-  percent: "Percent of total",
-  samples: "Sample counts",
-  time: "CPU time",
 };
 
 type PrefKey = keyof UserPreferences;
@@ -107,7 +97,6 @@ export function PreferenceSections() {
         const prefs = await fetchPreferences();
         setTheme(prefs.theme);
         setDensity(prefs.density);
-        setProfilerUnits(prefs.profilerUnits);
       } catch {
         // Local cache remains active if the initial fetch fails.
       }
@@ -138,7 +127,6 @@ export function PreferenceSections() {
         if (mine === seq) {
           setTheme(confirmed.theme);
           setDensity(confirmed.density);
-          setProfilerUnits(confirmed.profilerUnits);
           markSaved(key);
         }
       } catch (failure: unknown) {
@@ -167,13 +155,6 @@ export function PreferenceSections() {
           value={density()}
           saved={savedKey() === "density"}
           onChange={(next) => persist("density", next, density(), setDensity)}
-        />
-        <PrefSelect
-          label="Show weights as"
-          options={PROFILER_UNITS.map((value) => ({ value, label: UNIT_LABELS[value] }))}
-          value={profilerUnits()}
-          saved={savedKey() === "profilerUnits"}
-          onChange={(next) => persist("profilerUnits", next, profilerUnits(), setProfilerUnits)}
         />
       </dl>
       <FormError error={error()} />

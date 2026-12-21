@@ -135,9 +135,7 @@ function signedInAs(logout: number) {
       return Promise.resolve(Response.json({ has_password: true, identities: [], passkeys: [] }));
     }
     if (url.endsWith("/api/users/me/preferences") && signedIn) {
-      return Promise.resolve(
-        Response.json({ theme: "system", density: "compact", profiler_units: "percent" }),
-      );
+      return Promise.resolve(Response.json({ theme: "system", density: "compact" }));
     }
     if (url.endsWith("/api/orgs") && signedIn) {
       return Promise.resolve(Response.json([]));

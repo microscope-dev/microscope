@@ -1,12 +1,5 @@
 import { getJson, isRecord, sendJson } from "../api";
-import {
-  DENSITIES,
-  type Density,
-  PROFILER_UNITS,
-  type ProfilerUnits,
-  THEMES,
-  type Theme,
-} from "../prefs";
+import { DENSITIES, type Density, THEMES, type Theme } from "../prefs";
 
 /** A passkey on the account. Times are Unix seconds. */
 export interface Passkey {
@@ -59,7 +52,6 @@ export interface BrowserSession {
 export interface UserPreferences {
   theme: Theme;
   density: Density;
-  profilerUnits: ProfilerUnits;
 }
 
 const shapeError = (what: string) => new Error(`${what} answered with an unexpected shape`);
@@ -223,18 +215,12 @@ const oneOf = <T extends string>(allowed: readonly T[], value: unknown): value i
 
 export function parsePreferences(body: unknown): UserPreferences {
   const what = "GET /api/users/me/preferences";
-  if (
-    !isRecord(body) ||
-    !oneOf(THEMES, body.theme) ||
-    !oneOf(DENSITIES, body.density) ||
-    !oneOf(PROFILER_UNITS, body.profiler_units)
-  ) {
+  if (!isRecord(body) || !oneOf(THEMES, body.theme) || !oneOf(DENSITIES, body.density)) {
     throw shapeError(what);
   }
   return {
     theme: body.theme,
     density: body.density,
-    profilerUnits: body.profiler_units,
   };
 }
 
@@ -249,9 +235,6 @@ export async function savePreferences(patch: Partial<UserPreferences>): Promise<
   }
   if (patch.density !== undefined) {
     wire.density = patch.density;
-  }
-  if (patch.profilerUnits !== undefined) {
-    wire.profiler_units = patch.profilerUnits;
   }
   return parsePreferences(await sendJson("PATCH", "/api/users/me/preferences", wire));
 }
