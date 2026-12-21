@@ -1300,6 +1300,33 @@
           xvfb
         ];
       };
+      # The CLI as a Nix package for Linux, built like darwinMicroscope with the dev shell's toolchain, so
+      # `nix run github:microscope-dev/microscope` and NixOS configurations can use it. glibc and the shared
+      # libduckdb, unlike `just build-static`; no web UI, as in darwinMicroscope (build.rs embeds an empty table).
+      linuxRustPlatform = pkgs.makeRustPlatform {
+        cargo = rust;
+        rustc = rust;
+      };
+      linuxMicroscope = linuxRustPlatform.buildRustPackage {
+        pname = "microscope";
+        version = "0.1.0";
+        src = pkgs.lib.cleanSource self;
+        cargoLock = {
+          lockFile = ./Cargo.lock;
+          allowBuiltinFetchGit = true;
+        };
+        cargoBuildFlags = [ "--bin" "microscope" ];
+        doCheck = false;
+        NIX_HARDENING_ENABLE = "";
+        DUCKDB_LIB_DIR = "${duckdbGlibc.lib}/lib";
+        DUCKDB_INCLUDE_DIR = "${duckdbGlibc.dev}/include";
+        MICROSCOPE_BPF_CLANG = "${pkgs.llvmPackages.clang-unwrapped}/bin/clang";
+        MICROSCOPE_BPF_INCLUDE = "${pkgs.libbpf}/include:${pkgs.linuxHeaders}/include";
+        nativeBuildInputs = [ pkgs.pkg-config ];
+        # nixpkgs' cargo setup links zstd-sys and aws-lc-sys against system libraries.
+        buildInputs = [ duckdbGlibc pkgs.zstd pkgs.aws-lc ];
+        meta.mainProgram = "microscope";
+      };
       darwinSystem = "aarch64-darwin";
       darwinPkgs = import nixpkgs {
         system = darwinSystem;
@@ -1423,6 +1450,8 @@
       });
     in {
       packages.${system} = {
+        default = linuxMicroscope;
+        microscope = linuxMicroscope;
         bench-corpus = benchCorpus;
         gallery-fixtures = galleryFixtures;
         libduckdb-glibc = duckdbGlibc;
