@@ -1199,6 +1199,37 @@ fn a_stack_copied_short_by_the_kernel_or_the_reader_says_which_rather_than_exhau
 }
 
 #[test]
+fn a_sample_the_kernel_copied_no_stack_for_is_not_called_shortened() {
+    let recorded = recorded_stacks();
+    let mut records = Vec::new();
+    let mut at = 0;
+    while let Some(Ok((record, length))) = decode::next(&recorded[at..]) {
+        let start = records.len();
+        records.extend_from_slice(&recorded[at..at + length]);
+        if let decode::Record::Sample(sample) = record
+            && sample.stack_asked > 0
+        {
+            // A copy of no bytes is a size of zero, with neither bytes nor a count after it.
+            let stack = start + sample.stack.as_ptr().addr() - recorded[at..].as_ptr().addr();
+            let asked = usize::try_from(sample.stack_asked).unwrap();
+            records.drain(stack..stack + asked + 8);
+            records[stack - 8..stack].fill(0);
+            let length = u16::try_from(records.len() - start).unwrap();
+            records[start + 6..start + 8].copy_from_slice(&length.to_le_bytes());
+        }
+        at += length;
+    }
+
+    let mut processor = Processor::new(DebugFileSearch::default(), 64);
+    processor.copies_stacks_of(16 * 1024);
+    processor.ingest(&records, None);
+    let capture = processor.finish();
+    let truncated = |why: Truncation| capture.account(AccountKind::Truncated as u32 + why as u32);
+    assert!(truncated(Truncation::NoStack) > 0);
+    assert_eq!(truncated(Truncation::StackShortened), 0);
+}
+
+#[test]
 fn a_sample_allocates_nothing_once_its_stack_was_seen() {
     const ROUNDS: usize = 4;
     let records = recorded_stacks();

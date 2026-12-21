@@ -204,7 +204,11 @@ pub(super) const fn classify_stack_end(
 ) -> StackEnd {
     match end {
         StackEnd::Truncated(Truncation::StackCopyExhausted, module) => {
-            let reason = if sample.stack_asked < stack_bytes {
+            // The kernel copies nothing where the registers are not the thread's own: a
+            // precise sample tags a user instruction, but can interrupt the kernel after it.
+            let reason = if sample.stack_asked == 0 && stack_bytes > 0 {
+                Truncation::NoStack
+            } else if sample.stack_asked < stack_bytes {
                 Truncation::StackShortened
             } else if (sample.stack.len() as u64) < sample.stack_asked {
                 Truncation::Unreadable
