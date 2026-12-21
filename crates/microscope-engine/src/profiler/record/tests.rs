@@ -1229,6 +1229,89 @@ fn a_sample_the_kernel_copied_no_stack_for_is_not_called_shortened() {
     assert_eq!(truncated(Truncation::StackShortened), 0);
 }
 
+/// AMD IBS names the instruction it tagged, beside registers from when it
+/// interrupted: at worst in the kernel, on the first instructions of a system call.
+#[test]
+fn a_precise_sample_that_interrupts_a_system_calls_entry_unwinds_from_the_call() {
+    const EXACT_IP: u16 = 1 << 14;
+    const CX: usize = 2;
+    const IP: usize = 8;
+    const FLAGS: usize = 9;
+    const R11: usize = 13;
+
+    // Inside `descend`, whose frame is far larger than the interrupted leaf's.
+    let descend = {
+        use object::{Object as _, ObjectSymbol as _};
+        let data = std::fs::read(test_program("profile-stacks-gcc-o2-nofp")).unwrap();
+        let file = object::File::parse(data.as_slice()).unwrap();
+        let symbol = file
+            .symbols()
+            .find(|symbol| symbol.name() == Ok("descend"))
+            .expect("descend");
+        symbol.address() + symbol.size() / 2
+    };
+
+    let recorded = recorded_stacks();
+    let tagged = |entered: bool| {
+        let mut records = recorded.clone();
+        let (mut at, mut precise) = (0, None);
+        while let Some(Ok((record, length))) = decode::next(&recorded[at..]) {
+            if let decode::Record::Mmap(mapped) = record
+                && mapped.path.ends_with(b"profile-stacks-gcc-o2-nofp")
+            {
+                // The linker gives this fixture's code its file offsets as addresses.
+                precise = Some(mapped.start - mapped.file_offset + descend);
+            } else if let decode::Record::Sample(sample) = record
+                && let Some(precise) = precise
+                && sample.stack_asked > 0
+            {
+                let registers = sample.registers.iter().collect::<Vec<_>>();
+                let stack = sample.stack.as_ptr().addr() - recorded.as_ptr().addr();
+                let first = stack - 8 - 8 * registers.len();
+                let mut set = |at: usize, value: u64| {
+                    records[at..at + 8].copy_from_slice(&value.to_le_bytes());
+                };
+
+                set(first + 8 * IP, precise);
+                if entered {
+                    set(first + 8 * CX, registers[IP]);
+                    set(first + 8 * R11, registers[FLAGS]);
+                    set(first + 8 * FLAGS, registers[FLAGS] & !(1 << 9));
+                    let chain = sample.user_chain().count();
+                    for link in 0..chain {
+                        set(first - 8 - 8 * (link + 1), precise);
+                    }
+                }
+                let misc = u16::from_le_bytes([records[at + 4], records[at + 5]]) | EXACT_IP;
+                records[at + 4..at + 6].copy_from_slice(&misc.to_le_bytes());
+            }
+            at += length;
+        }
+
+        let mut processor = Processor::new(DebugFileSearch::default(), 64);
+        processor.copies_stacks_of(16 * 1024);
+        processor.ingest(&records, None);
+        super::super::Profile::from_capture(processor.finish()).stacks()
+    };
+
+    let (skidded, entered) = (tagged(false), tagged(true));
+    assert!(skidded.len() > 50, "{} samples", skidded.len());
+    assert!(
+        skidded
+            .iter()
+            .any(|stack| stack.functions.starts_with(&["descend".to_owned()])
+                && stack.functions.iter().any(|name| name == "main")
+                && stack.ending == super::super::StackEnding::Complete)
+    );
+    for (skidded, entered) in skidded.iter().zip(&entered) {
+        assert_eq!(
+            (&entered.functions, &entered.ending),
+            (&skidded.functions, &skidded.ending)
+        );
+    }
+    assert_eq!(skidded.len(), entered.len());
+}
+
 #[test]
 fn a_sample_allocates_nothing_once_its_stack_was_seen() {
     const ROUNDS: usize = 4;

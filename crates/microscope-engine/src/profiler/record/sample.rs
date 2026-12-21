@@ -146,6 +146,29 @@ fn reconcile_precise_leaf(
     None
 }
 
+/// Where a thread made the system call whose first or last kernel instructions
+/// a precise sample interrupted, still on the user's stack.
+///
+/// AMD IBS tags a user instruction, but can interrupt the thread after it entered
+/// the kernel, which the disabled interrupts show: user code cannot disable them.
+/// `syscall` leaves `RSP` alone, `RIP` in `RCX`, and the flags in `R11`. The kernel
+/// has yet to save them, so the call chain is from an earlier entry.
+fn syscall_address(registers: &[(crate::unwind::DwarfRegister, u64)]) -> Option<u64> {
+    const INTERRUPTS: u64 = 1 << 9;
+    const KERNEL: u64 = 1 << 63;
+    const R11: crate::unwind::DwarfRegister = crate::unwind::DwarfRegister::new(11);
+
+    let register = |number| {
+        registers
+            .iter()
+            .find_map(|&(register, value)| (register == number).then_some(value))
+    };
+    let entered = register(decode::DWARF_FLAGS)? & INTERRUPTS == 0
+        && register(R11)? & INTERRUPTS != 0
+        && register(crate::unwind::STACK_POINTER)? & KERNEL == 0;
+    register(crate::unwind::x86_64::RCX).filter(|address| entered && address & KERNEL == 0)
+}
+
 pub(super) fn unwind_with_modules(
     modules: &Arc<ModuleIndex>,
     rules: &mut FrameRules,
@@ -158,6 +181,12 @@ pub(super) fn unwind_with_modules(
     let target = modules.target_for_sample(registers, chain);
     let pc_reg = crate::unwind::program_counter(target.architecture);
 
+    let syscall = sample
+        .exact_ip
+        .then(|| syscall_address(registers))
+        .flatten();
+    let chain = if syscall.is_some() { &[] } else { chain };
+
     // For precise samples (PEBS / AMD IBS / Arm SPE), the kernel writes the precise IP
     // into `REGS_USER` while `SP`/`FP`/stack copy and `PERF_SAMPLE_CALLCHAIN`
     // reflect the interrupt state. When they differ, unwind CFI from the
@@ -168,7 +197,7 @@ pub(super) fn unwind_with_modules(
         .then(|| {
             let pc_idx = registers.iter().position(|&(reg, _)| reg == pc_reg)?;
             let precise_ip = registers.get(pc_idx)?.1;
-            let intr_ip = *chain.first()?;
+            let intr_ip = syscall.or_else(|| chain.first().copied())?;
             (precise_ip != intr_ip).then_some((pc_idx, precise_ip, intr_ip))
         })
         .flatten();
