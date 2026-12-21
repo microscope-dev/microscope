@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="80 80 864 864" color="#1e293b">
+  <title>Microscope</title>
+  <!-- The top bar draws #mark with <use>, so the ink follows the page's text color. -->
+  <g id="mark" fill="currentColor">
+    <circle cx="512" cy="512" r="394.3" fill="none" stroke="currentColor" stroke-width="48.4" />
+    <path d="M384 275 467 227 483 254 471 261 495 303 519 289 607 442 500 504 484 477 491 473V411L436 380 430 384 412 351 435 338 411 296 399 302Z" />
+    <path d="M610 460 616 513 608 518 616 533 574 557 566 542 557 547 514 516Z" />
+    <path d="M380 460V473L438 505 394 549V657L457 719H540L574 678H491V640H733V678H685L605 771C616 802 637 827 672 846L680 860A394 394 0 0 1 344 860L353 846C387 827 408 802 419 771L325 678V518Z" />
+    <path fill="#0ea5e9" d="M436 404 471 423V461L436 481 401 461V423Z" />
+  </g>
+</svg>

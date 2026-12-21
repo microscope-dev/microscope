@@ -112,9 +112,9 @@ export function TopBar(props: TopBarProps) {
       </button>
 
       <a href="/app" class={styles.brand}>
-        <span class={styles.mark} aria-hidden="true">
-          µ
-        </span>
+        <svg class={styles.mark} viewBox="80 80 864 864" aria-hidden="true">
+          <use href={`${import.meta.env.BASE_URL}logo.svg#mark`} />
+        </svg>
         <span class={styles.wideText}>Microscope</span>
       </a>
 

@@ -30,14 +30,9 @@
 }
 
 .mark {
-  display: inline-grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  border-radius: var(--radius-sm);
-  background: var(--accent);
-  color: var(--accent-fg);
-  font-size: 13px;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
 }
 
 .nav,
