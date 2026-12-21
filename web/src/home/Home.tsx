@@ -1,4 +1,5 @@
 import { useLocation, useNavigate } from "@solidjs/router";
+import type { JSX } from "@solidjs/web";
 import { createMemo, For, lazy, Show } from "solid-js";
 
 import { Loaded, useLoad } from "../account/Frame";
@@ -31,27 +32,53 @@ export function HomePage() {
   );
 }
 
+export function HomeFrame(props: { section: Section; children: JSX.Element }) {
+  const [query] = useQuery(ownerFilter);
+  const nav = (name: Section) => (
+    <NavLink href={sectionHref(name, query().owner)} current={props.section === name}>
+      <SymbolIcon name={name} />
+      {name}
+    </NavLink>
+  );
+  return (
+    <MasterDetail
+      navLabel="Home sections"
+      nav={
+        <>
+          <NavGroup>{nav("Recent")}</NavGroup>
+          <NavGroup>
+            <For each={sectionNames.slice(1)}>{nav}</For>
+          </NavGroup>
+          <NavGroup>
+            <NavLink href={dashboardAt({ org: Math.max(0, query().owner) })} current={false}>
+              <SymbolIcon name="Live" />
+              Explore the live fleet
+            </NavLink>
+          </NavGroup>
+        </>
+      }
+    >
+      {props.children}
+    </MasterDetail>
+  );
+}
+
 function Library() {
   const location = useLocation();
   const navigate = useNavigate();
   const section = createMemo(
     () =>
-      sectionNames.find((name) => sections[name] === location.pathname.replace(/\/$/u, "")) ??
-      "Recent",
+      sectionNames.find(
+        (name): name is Exclude<Section, "Visualizers"> =>
+          name !== "Visualizers" && sections[name] === location.pathname.replace(/\/$/u, ""),
+      ) ?? "Recent",
   );
   useBreadcrumbs(() => ({ current: section() }));
   const [query, setQuery] = useQuery(querySchema);
   const owner = createMemo(() => query().owner);
   const load = useLoad(fetchOwners);
-  const href = (name: Section) => sectionHref(name, owner());
   const org = () => Math.max(0, owner());
   const machineQuery = () => (org() ? `?owner=${org()}` : "");
-  const nav = (name: Section) => (
-    <NavLink href={href(name)} current={section() === name}>
-      <SymbolIcon name={name} />
-      {name}
-    </NavLink>
-  );
   const actions = () => {
     switch (section()) {
       case "Recent":
@@ -85,23 +112,7 @@ function Library() {
     }
   };
   return (
-    <MasterDetail
-      navLabel="Home sections"
-      nav={
-        <>
-          <NavGroup>{nav("Recent")}</NavGroup>
-          <NavGroup>
-            <For each={sectionNames.slice(1)}>{nav}</For>
-          </NavGroup>
-          <NavGroup>
-            <NavLink href={dashboardAt({ org: org() })} current={false}>
-              <SymbolIcon name="Live" />
-              Explore the live fleet
-            </NavLink>
-          </NavGroup>
-        </>
-      }
-    >
+    <HomeFrame section={section()}>
       <DetailHeader title={section()} actions={actions()} />
       <Loaded load={load} what="organizations">
         {(all) => {
@@ -154,12 +165,12 @@ function Library() {
           );
         }}
       </Loaded>
-    </MasterDetail>
+    </HomeFrame>
   );
 }
 
 function Contents(props: {
-  section: Section;
+  section: Exclude<Section, "Visualizers">;
   owners: readonly Owner[];
   search: string;
   org: number;

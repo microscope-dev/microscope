@@ -114,6 +114,7 @@ const isPaletteKey = (event: KeyboardEvent) =>
 const aliases = {
   Recent: "home history visited",
   Dashboards: "boards charts panels templates",
+  Visualizers: "gallery charts renderers examples",
   Investigations: "sessions pinned saved views incidents",
   Captures: "profiles recordings uploads usprof",
   Machines: "hosts servers computers agents fleet nodes",

@@ -289,7 +289,7 @@ export function PanelForm(props: {
           <Show when={plan()}>
             <pre class={styles.plan}>{plan()}</pre>
           </Show>
-          <Show when={rows()}>{(result) => <Sample data={result()} />}</Show>
+          <Show when={rows()}>{(result) => <Sample data={result()} limit={20} />}</Show>
         </section>
         <section class={styles.side} aria-label="Preview and chart">
           <div class={styles.preview}>

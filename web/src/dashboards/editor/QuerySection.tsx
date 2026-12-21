@@ -117,7 +117,7 @@ export function Query(props: {
   );
 }
 
-export function Sample(props: { data: Rows }) {
+export function Sample(props: { data: Rows; limit?: number }) {
   const cell = (i: number, value: Cell) => {
     const column = props.data.columns[i];
     return column ? cellText(column, value) : String(value);
@@ -126,7 +126,8 @@ export function Sample(props: { data: Rows }) {
     <div class={styles.sample}>
       <table>
         <caption>
-          First {Math.min(props.data.rows.length, 20)} of {props.data.rows.length} rows
+          {props.limit && props.data.rows.length > props.limit ? `First ${props.limit} of ` : ""}
+          {props.data.rows.length} rows
           {props.data.truncated ? " · truncated" : ""}
         </caption>
         <thead>
@@ -142,7 +143,7 @@ export function Sample(props: { data: Rows }) {
           </tr>
         </thead>
         <tbody>
-          <For each={props.data.rows.slice(0, 20)}>
+          <For each={props.data.rows.slice(0, props.limit)}>
             {(row) => (
               <tr>
                 <For each={row}>{(value, i) => <td>{cell(i(), value)}</td>}</For>

@@ -53,7 +53,7 @@ const columns = {
     "No uploaded captures. Upload one with microscope upload trace.usprof.",
   ],
 } as const;
-type List = Exclude<Section, "Machines">;
+type List = keyof typeof columns;
 
 function retention(item: Session) {
   if (item.pinStatus === "pinned") return `Pinned · ${bytes(item.pinnedBytes)}`;
@@ -136,7 +136,7 @@ async function rows(section: List, owners: readonly Owner[]): Promise<Row[]> {
 }
 
 export function ResourceList(props: {
-  section: Section;
+  section: Exclude<Section, "Visualizers">;
   owners: readonly Owner[];
   search: string;
   children: JSX.Element;

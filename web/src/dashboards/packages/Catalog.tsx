@@ -1,6 +1,7 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 
 import { ApiError, getJson, isRecord } from "../../api";
+import { sections } from "../../home/sections";
 import { Button } from "../../ui/Button";
 import { bundled, marks, type PluginFile, refresh } from "./index";
 
@@ -50,8 +51,6 @@ export function Catalog(props: { local?: boolean }) {
     .showDirectoryPicker;
   const [dir, watch] = createSignal<Directory>();
   const [error, fail] = createSignal("");
-  const [example, choose] = createSignal("latency");
-  const source = () => bundled.get(example())?.source ?? "";
   async function selectDirectory() {
     try {
       watch(await picker?.call(window));
@@ -87,7 +86,7 @@ export function Catalog(props: { local?: boolean }) {
   return (
     <details class={styles.card}>
       <summary>
-        Visualizers · {marks().length - bundled.size} custom{error() && " · error"}
+        Custom visualizers · {marks().length - bundled.size} loaded{error() && " · error"}
       </summary>
       <p>
         Save a JavaScript file in the watched directory. Select its ID under Edit panel → View.
@@ -110,24 +109,9 @@ export function Catalog(props: { local?: boolean }) {
       <Show when={error()}>
         <pre role="alert">{error()}</pre>
       </Show>
-      <div class={styles.bar}>
-        <label>
-          Built-in example{" "}
-          <select value={example()} onChange={(e) => choose(e.currentTarget.value)}>
-            <For each={[...bundled.keys()]}>{(id) => <option value={id}>{id}</option>}</For>
-          </select>
-        </label>
-        <a
-          href={`data:text/javascript;charset=utf-8,${encodeURIComponent(source())}`}
-          download={`${example()}.js`}
-        >
-          Download {example()}.js
-        </a>
-      </div>
-      <details>
-        <summary>View source</summary>
-        <pre style={{ "white-space": "pre-wrap" }}>{source()}</pre>
-      </details>
+      <a href={sections.Visualizers} target="_blank" rel="noopener">
+        Browse built-in examples and source ↗
+      </a>
     </details>
   );
 }

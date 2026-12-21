@@ -46,6 +46,8 @@ export const AUDIT_PAGES: readonly AuditPage[] = [
     ready: "Stopped",
   },
   { route: "/app/dashboards", mode: "local", path: "/app/dashboards" },
+  { route: "/app/visualizers", mode: "local", path: "/app/visualizers" },
+  { route: "/app/visualizers/:id", mode: "local", path: "/app/visualizers/flame" },
   {
     route: "/app/dashboards/local",
     mode: "local",
@@ -56,6 +58,8 @@ export const AUDIT_PAGES: readonly AuditPage[] = [
 
   // Cloud, signed in as an org owner with a machine, a capture, a dashboard, and a session.
   { route: "/app", mode: "cloud", path: "/app" },
+  { route: "/app/visualizers", mode: "cloud", path: "/app/visualizers" },
+  { route: "/app/visualizers/:id", mode: "cloud", path: "/app/visualizers/latency" },
   { route: "/app/dashboards", mode: "cloud", path: "/app/dashboards?owner={org}" },
   { route: "/app/dashboards/sessions", mode: "cloud", path: "/app/dashboards/sessions" },
   { route: "/app/dashboards/captures", mode: "cloud", path: "/app/dashboards/captures" },

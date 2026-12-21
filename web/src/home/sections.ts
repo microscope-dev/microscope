@@ -3,6 +3,7 @@ import { encode, int } from "../url";
 export const sections = {
   Recent: "/app",
   Dashboards: "/app/dashboards",
+  Visualizers: "/app/visualizers",
   Investigations: "/app/dashboards/sessions",
   Captures: "/app/dashboards/captures",
   Machines: "/app/machines",
