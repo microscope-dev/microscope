@@ -333,7 +333,7 @@ describe("LocalWsTransport", () => {
     expect(sockets).toHaveLength(4);
     expect(transport.state()).toEqual({
       kind: "closed",
-      reason: "microscope web stopped. Start it again, then reload this page.",
+      reason: "Microscope stopped. Start it again, then reload this page.",
     });
     vi.runAllTimers();
     expect(sockets).toHaveLength(4);

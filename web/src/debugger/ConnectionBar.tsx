@@ -58,7 +58,7 @@ export function ConnectionBar(props: { connection: Connection }) {
           )}
         </Match>
         <Match when>
-          <output class={styles.text}>Connecting to microscope…</output>
+          <output class={styles.text}>Connecting to Microscope…</output>
         </Match>
       </Switch>
     </div>

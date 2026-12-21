@@ -170,7 +170,7 @@ export function StartPage() {
   const start = async (command: "launch" | "attach", body: Record<string, unknown>) => {
     const transport = connection.transport();
     if (!transport) {
-      setError("Not connected to microscope web yet.");
+      setError("Not connected to Microscope yet.");
       return;
     }
     setBusy(true);
@@ -233,8 +233,8 @@ export function StartPage() {
         when={role === "control"}
         fallback={
           <p class={styles.empty}>
-            Only the link that controls the session can start a program. Open the link microscope
-            web printed.
+            Only the link that controls the session can start a program. Open the link Microscope
+            printed.
           </p>
         }
       >
@@ -280,7 +280,7 @@ export function StartPage() {
                   class={styles.input}
                   value={cwd()}
                   onInput={(event) => setCwd(event.currentTarget.value)}
-                  placeholder="Where microscope web started"
+                  placeholder="Where Microscope started"
                   spellcheck={false}
                 />
               </label>

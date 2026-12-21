@@ -103,10 +103,7 @@ async fn read(
     body: Bytes,
 ) -> Response {
     if !app.can_read_dashboard(&method, &headers) {
-        return error(
-            StatusCode::FORBIDDEN,
-            "open the link microscope web printed",
-        );
+        return error(StatusCode::FORBIDDEN, "open the link Microscope printed");
     }
     let request = if method == Method::POST {
         let Ok(req) = serde_json::from_slice::<Request>(&body) else {

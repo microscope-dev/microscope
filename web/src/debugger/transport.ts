@@ -116,7 +116,7 @@ export class LocalWsTransport implements DebuggerTransport {
       initialDelayMs: 250,
       maxDelayMs: 5_000,
       maxAttempts: 8,
-      gaveUp: "microscope web stopped. Start it again, then reload this page.",
+      gaveUp: "Microscope stopped. Start it again, then reload this page.",
       ...options,
     };
     this.#open();
@@ -144,7 +144,7 @@ export class LocalWsTransport implements DebuggerTransport {
     const socket = this.#socket;
     if (this.#state.kind !== "open" || socket === null || socket.readyState !== OPEN) {
       return Promise.reject(
-        new DebuggerError("disconnected", `cannot send ${command}: not connected to microscope`),
+        new DebuggerError("disconnected", `cannot send ${command}: not connected to Microscope`),
       );
     }
     if (options.signal?.aborted) {
@@ -188,7 +188,7 @@ export class LocalWsTransport implements DebuggerTransport {
     const socket = this.#socket;
     this.#socket = null;
     socket?.close(1000, "closed by the page");
-    this.#failAll("closed", "the connection to microscope was closed");
+    this.#failAll("closed", "the connection to Microscope was closed");
     this.#setState({ kind: "closed", reason: "closed" });
   }
 
@@ -222,7 +222,7 @@ export class LocalWsTransport implements DebuggerTransport {
   #lost(why: string): void {
     this.#socket = null;
     this.#presence = null;
-    this.#failAll("disconnected", "the connection to microscope was lost");
+    this.#failAll("disconnected", "the connection to Microscope was lost");
     const over = this.#options.ended?.(why) ?? null;
     if (over !== null) {
       this.#setState({ kind: "closed", reason: over });
@@ -276,7 +276,7 @@ export class LocalWsTransport implements DebuggerTransport {
     } catch (error) {
       this.#emit("microscope/notice", {
         level: "error",
-        message: `microscope sent a message this page cannot read: ${String(error)}`,
+        message: `Microscope sent a message this page cannot read: ${String(error)}`,
       });
       return;
     }

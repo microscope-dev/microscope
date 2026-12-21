@@ -106,7 +106,7 @@ export function CliLogin() {
             <Field
               label="Code from your terminal"
               name="code"
-              hint="microscope auth login prints it under the link."
+              hint="Your terminal shows it under the link."
               // Room for the spaces a copy from a terminal brings along.
               maxLength={16}
               autofocus

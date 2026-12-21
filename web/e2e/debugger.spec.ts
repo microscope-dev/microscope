@@ -17,7 +17,7 @@ test.describe("microscope web", () => {
 
   test("a page with no link cannot reach the session", async ({ page, local }) => {
     await page.goto(`${local.origin}/app/debug/s/local`);
-    await expect(page.getByRole("alert")).toContainText("Open the link microscope web printed");
+    await expect(page.getByRole("alert")).toContainText("Open the link Microscope printed");
   });
 
   test("a viewer joins a launched program, and both see who is here", async ({ page, browser }) => {

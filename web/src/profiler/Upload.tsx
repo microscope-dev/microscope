@@ -56,7 +56,7 @@ export function UploadDialog(props: {
       }
       setState({ kind: "done", uploaded: (await response.json()) as Uploaded });
     } catch {
-      setState({ kind: "failed", message: "microscope web is not running" });
+      setState({ kind: "failed", message: "Microscope is not running" });
     }
   };
 

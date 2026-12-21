@@ -392,10 +392,7 @@ async fn socket(
         .origins
         .allows(text(&headers, header::HOST), text(&headers, header::ORIGIN));
     let Some(role) = app.role(&headers).filter(|_| own_page) else {
-        return plain(
-            StatusCode::FORBIDDEN,
-            "open the link microscope web printed",
-        );
+        return plain(StatusCode::FORBIDDEN, "open the link Microscope printed");
     };
 
     upgrade
@@ -436,7 +433,7 @@ async fn serve_page(app: Arc<App>, role: Role, mut socket: WebSocket) {
                         let reply = json!({
                             "type": "event",
                             "event": "microscope/notice",
-                            "body": {"level": "error", "message": format!("microscope ignored a malformed message: {error}")},
+                            "body": {"level": "error", "message": format!("Microscope ignored a malformed message: {error}")},
                         });
                         if socket.send(Message::Text(reply.to_string().into())).await.is_err() {
                             break;
@@ -466,10 +463,7 @@ async fn watch_views(views: ViewsDir, mut seen: crate::views::Fingerprint, hub: 
 
 async fn visualizers(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     if !app.can_read_dashboard(&Method::GET, &headers) {
-        return plain(
-            StatusCode::FORBIDDEN,
-            "open the link microscope web printed",
-        );
+        return plain(StatusCode::FORBIDDEN, "open the link Microscope printed");
     }
     let Ok(sources) = tokio::task::spawn_blocking(move || app.views.visualizers()).await else {
         return plain(
@@ -523,14 +517,11 @@ async fn capture(
     RoutePath(index): RoutePath<usize>,
 ) -> Response {
     if app.role(&headers).is_none() {
-        return plain(
-            StatusCode::FORBIDDEN,
-            "open the link microscope web printed",
-        );
+        return plain(StatusCode::FORBIDDEN, "open the link Microscope printed");
     }
 
     let Target::Captures(paths) = &app.target else {
-        return plain(StatusCode::NOT_FOUND, "microscope web serves no captures");
+        return plain(StatusCode::NOT_FOUND, "Microscope is not serving captures");
     };
     let Some(path) = paths.get(index) else {
         return plain(StatusCode::NOT_FOUND, "no capture has that number");
@@ -568,12 +559,12 @@ async fn upload(
     if app.role(&headers) != Some(Role::Control) || !own_page {
         return plain(
             StatusCode::FORBIDDEN,
-            "only the link that controls microscope web can upload captures",
+            "only the link that controls Microscope can upload captures",
         );
     }
 
     let Target::Captures(paths) = &app.target else {
-        return plain(StatusCode::NOT_FOUND, "microscope web serves no captures");
+        return plain(StatusCode::NOT_FOUND, "Microscope is not serving captures");
     };
     let Some(path) = paths.get(index).cloned() else {
         return plain(StatusCode::NOT_FOUND, "no capture has that number");
@@ -616,10 +607,7 @@ async fn source(
     RoutePath(path): RoutePath<String>,
 ) -> Response {
     let Some(role) = app.role(&headers) else {
-        return plain(
-            StatusCode::FORBIDDEN,
-            "open the link microscope web printed",
-        );
+        return plain(StatusCode::FORBIDDEN, "open the link Microscope printed");
     };
 
     let path = resolve_source_path(&path, &app.root);
@@ -638,7 +626,7 @@ async fn source(
     {
         return plain(
             StatusCode::FORBIDDEN,
-            "a viewer reads only the sources under the directory microscope web serves",
+            "a viewer reads only the sources under the directory Microscope serves",
         );
     }
     let Ok(real) = real else {
@@ -742,7 +730,7 @@ async fn page(State(app): State<Arc<App>>, headers: HeaderMap, uri: Uri) -> Resp
         let Some(granted) = app.tokens.role(token) else {
             return plain(
                 StatusCode::FORBIDDEN,
-                "this link's token is wrong, or from an earlier run of microscope web",
+                "this link's token is wrong, or from an earlier run of Microscope",
             );
         };
 

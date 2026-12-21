@@ -7,9 +7,7 @@
 export type ReadSource = (path: string) => Promise<string[]>;
 
 export const NO_SOURCES: ReadSource = () =>
-  Promise.reject(
-    new Error("Source files show only in microscope web, which reads them from its machine"),
-  );
+  Promise.reject(new Error("Source files show only when Microscope runs on your machine"));
 
 /** Reads through microscope web's /api/source, once a path. */
 export function localSources(): ReadSource {
@@ -36,7 +34,7 @@ async function fetchSource(path: string): Promise<string[]> {
   try {
     response = await fetch(url, { credentials: "same-origin" });
   } catch {
-    throw new Error("microscope web is not running, so source files cannot be read");
+    throw new Error("Microscope is not running, so source files cannot be read");
   }
   if (response.status === 404) {
     throw new Error(`${path} does not exist on this machine`);

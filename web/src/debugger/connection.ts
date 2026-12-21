@@ -102,7 +102,7 @@ export function useLocalConnection(role: "control" | "view" | null): Connection 
     if (role === null) {
       setState({
         kind: "closed",
-        reason: "This page has no access to the session. Open the link microscope web printed.",
+        reason: "This page has no access to the session. Open the link Microscope printed.",
       });
       return;
     }

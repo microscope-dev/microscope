@@ -157,7 +157,7 @@ test.describe("hostile renderers", () => {
       await expect(page.getByRole("list", { name: "Breakpoints" })).toContainText("life.c:55");
       await page.getByRole("tab", { name: "Drawings" }).first().click();
       await expect(board.getByRole("alert")).toHaveText(
-        "The renderer took longer than 2 s, so microscope stopped it.",
+        "The renderer took longer than 2 s, so Microscope stopped it.",
       );
       const took = Date.now() - started;
       expect(took).toBeGreaterThan(1_500);

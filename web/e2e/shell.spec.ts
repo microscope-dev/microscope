@@ -7,6 +7,7 @@ const nav = (page: Page) => page.getByRole("navigation", { name: "Main" });
 test.describe("local mode", () => {
   test("home sends you to the debugger and cloud pages are hidden", async ({ page, local }) => {
     await page.goto(`${local.origin}/app`);
+    await expect(page).toHaveTitle("Microscope");
     await expect(page).toHaveURL(`${local.origin}/app/debug/start`);
     await expect(page.getByRole("heading", { name: "Start debugging" })).toBeVisible();
 

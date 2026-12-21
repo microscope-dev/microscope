@@ -92,7 +92,7 @@ const RESIZED = 8;
 export function outcomeProblem(outcome: Outcome): string | null {
   switch (outcome.kind) {
     case "timeout":
-      return `The renderer took longer than ${DRAW_TIMEOUT / 1_000} s, so microscope stopped it.`;
+      return `The renderer took longer than ${DRAW_TIMEOUT / 1_000} s, so Microscope stopped it.`;
     case "failed":
       return failureText(outcome.failure);
     case "visualization":

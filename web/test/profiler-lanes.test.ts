@@ -238,7 +238,7 @@ describe("reading sources from microscope web", () => {
     vi.stubGlobal("fetch", () => Promise.resolve(answer(200, "<!doctype html>", "text/html")));
     await expect(localSources()("/x.rs")).rejects.toThrow("does not serve source files");
     vi.stubGlobal("fetch", () => Promise.reject(new TypeError("offline")));
-    await expect(localSources()("/x.rs")).rejects.toThrow("microscope web is not running");
+    await expect(localSources()("/x.rs")).rejects.toThrow("Microscope is not running");
     await expect(localSources()("x.rs")).rejects.toThrow("not an absolute path");
   });
 });

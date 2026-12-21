@@ -76,7 +76,7 @@ test.describe("failure modes", () => {
     gone = true;
     await local.stop();
     await expect(page.getByText(/Connection lost\. Reconnecting/u)).toBeVisible();
-    const gaveUp = page.getByText("microscope web stopped. Start it again, then reload this page.");
+    const gaveUp = page.getByText("Microscope stopped. Start it again, then reload this page.");
     await expect
       .poll(
         async () => {
