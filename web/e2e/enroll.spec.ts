@@ -51,8 +51,11 @@ test("add a machine: make a key, run the command, see it connect, revoke the key
 
     // Revoke the key; the already-enrolled machine keeps running.
     await page.getByRole("link", { name: "Enrollment keys" }).click();
-    await expect(page).toHaveURL(`${auth.origin}/app/machines/keys`);
-    await page.getByLabel("Owner").selectOption({ value: String(org) });
+    await expect(page).toHaveURL(`${auth.origin}/app/machines/keys?owner=${org}`);
+    await expect(page.getByLabel("Owner")).toHaveValue(String(org));
+    await expect(
+      page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Machines" }),
+    ).toHaveAttribute("href", `/app/machines?owner=${org}`);
     const row = page.getByRole("listitem", { name: keyName });
     await expect(row).toContainText("staging, team=payments");
     await expect(row).toContainText("1 use, 1 online of 1 enrolled");

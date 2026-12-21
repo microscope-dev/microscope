@@ -4,7 +4,9 @@ import { createSignal, For, onSettled, Show } from "solid-js";
 import { day } from "../account/api";
 import { isStatus } from "../auth/errors";
 import { FormError, useAction } from "../auth/forms";
+import { ALL, resourceOwner } from "../home/sections";
 import { dashboardAt } from "../links";
+import { fetchOrgs } from "../orgs/api";
 import { createLoad, type Loaded, shown } from "../profiler/async";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
@@ -20,7 +22,7 @@ import {
   type MachineEvent,
   revokeMachine,
 } from "./api";
-import { CapabilityBadges, Fact, MachinesFrame, StateBadge, useOrgs } from "./parts";
+import { CapabilityBadges, Fact, MachinesFrame, StateBadge } from "./parts";
 
 import styles from "./machines.module.css";
 
@@ -59,8 +61,14 @@ export function MachinePage(props: { id: number }) {
     (key) => fetchMachine(key.id),
   );
   const title = () => shown(load())?.hostname ?? "Machine";
+  const teams = createLoad(() => props.id, fetchOrgs);
+  const listOwner = () => {
+    const machine = shown(load());
+    const orgs = shown(teams());
+    return machine && orgs ? resourceOwner(machine.org_id, orgs) : ALL;
+  };
   return (
-    <MachinesFrame title={title()}>
+    <MachinesFrame title={title()} listOwner={listOwner()}>
       <Show
         when={!isStatus(failure(load())?.error, 404) && shown(load())}
         fallback={
@@ -85,22 +93,25 @@ export function MachinePage(props: { id: number }) {
           </Show>
         }
       >
-        {(detail) => <Machine detail={detail()} onChanged={() => setTick((count) => count + 1)} />}
+        {(detail) => (
+          <Machine
+            detail={detail()}
+            listOwner={listOwner()}
+            onChanged={() => setTick((count) => count + 1)}
+          />
+        )}
       </Show>
     </MachinesFrame>
   );
 }
 
-function Machine(props: { detail: Detail; onChanged: () => void }) {
+function Machine(props: { detail: Detail; listOwner: number; onChanged: () => void }) {
   const owner = createLoad(
     () => props.detail.org_id,
     (org) => fetchOverview(org).then((overview) => overview.role === "owner"),
   );
-  const orgs = useOrgs();
-  // Personal machines' org is not in the list, and their keys page takes no owner.
   const keysHref = (key: number) => {
-    const org = props.detail.org_id;
-    const query = orgs()?.some((each) => each.id === org) === true ? `?owner=${org}` : "";
+    const query = props.listOwner > 0 ? `?owner=${props.listOwner}` : "";
     return `/app/machines/keys${query}#key-${key}`;
   };
   const inventory = (): Inventory => props.detail.inventory;
@@ -115,12 +126,14 @@ function Machine(props: { detail: Detail; onChanged: () => void }) {
             ? `Revoked ${ago(props.detail.revoked_at, Date.now())}`
             : `Last seen ${ago(props.detail.last_seen_at, Date.now())}`}
         </span>
-        <a
-          class={styles.actionLink}
-          href={dashboardAt({ org: props.detail.org_id, machine: props.detail.id })}
-        >
-          Open in Dashboards
-        </a>
+        <Show when={props.listOwner !== ALL}>
+          <a
+            class={styles.actionLink}
+            href={dashboardAt({ org: props.listOwner, machine: props.detail.id })}
+          >
+            Open in Dashboards
+          </a>
+        </Show>
         <Show when={props.detail.state !== "revoked" && shown(owner()) === true}>
           <Revoke detail={props.detail} onRevoked={props.onChanged} />
         </Show>
@@ -199,7 +212,11 @@ function Machine(props: { detail: Detail; onChanged: () => void }) {
             <dt>Key</dt>
             <dd>
               <Show when={props.detail.key} fallback="—">
-                {(key) => <a href={keysHref(key().id)}>{key().name}</a>}
+                {(key) => (
+                  <Show when={props.listOwner !== ALL} fallback={key().name}>
+                    <a href={keysHref(key().id)}>{key().name}</a>
+                  </Show>
+                )}
               </Show>
             </dd>
             <Fact label="Fingerprint" value={props.detail.fingerprint} />

@@ -6,7 +6,7 @@ import { FormError, useAction } from "../auth/forms";
 import type { Source } from "../dashboards/Board";
 import type { Dashboard } from "../dashboards/model";
 import { bytes } from "../data/parts";
-import { ALL, sectionHref } from "../home/sections";
+import { sectionHref } from "../home/sections";
 import { sessionPage } from "../links";
 import { fetchOrgs, fetchProjects } from "../orgs/api";
 import { createLoad, type Loaded } from "../profiler/async";
@@ -86,6 +86,7 @@ function NameField(props: { label: string; value: string; onInput: (value: strin
 function NewDashboard(props: {
   open: boolean;
   onClose: () => void;
+  listOwner: number;
   source: Source;
   dashboard: Dashboard;
 }) {
@@ -123,7 +124,7 @@ function NewDashboard(props: {
     });
     toast({ message: `Saved ${name().trim()}`, tone: "ok" });
     props.onClose();
-    navigate(dashboardHref(made, scope.org));
+    navigate(dashboardHref(made, props.listOwner));
   });
   return (
     <Dialog open={props.open} onClose={props.onClose} title="Save as a dashboard">
@@ -280,6 +281,7 @@ function PinDialog(props: {
 
 export function SavedControls(props: {
   live: boolean;
+  listOwner: number;
   dashboard: Dashboard;
   change: (board: Dashboard) => void;
   source: Source;
@@ -298,7 +300,7 @@ export function SavedControls(props: {
     const investigation = session();
     const source = props.source;
     const trail = (label: "Investigations" | "Captures" | "Dashboards", current: string) => ({
-      parents: [{ label, href: sectionHref(label, source.scope.org || ALL) }],
+      parents: [{ label, href: sectionHref(label, props.listOwner) }],
       current,
     });
     if (investigation) return trail("Investigations", sessionName(investigation));
@@ -345,7 +347,7 @@ export function SavedControls(props: {
   const remove = useAction(async () => {
     if (!props.id) return;
     await deleteDashboard(props.id);
-    navigate(`/app/dashboards${props.source.scope.org ? `?owner=${props.source.scope.org}` : ""}`);
+    navigate(sectionHref("Dashboards", props.listOwner));
   });
   const unpin = useAction(async () => {
     const current = session();
@@ -379,6 +381,7 @@ export function SavedControls(props: {
       <NewDashboard
         open={dialog() === "new"}
         onClose={close}
+        listOwner={props.listOwner}
         source={props.source}
         dashboard={props.dashboard}
       />

@@ -12,7 +12,7 @@ async function saveDashboard(page: Page, name: string): Promise<string> {
   const dialog = page.getByRole("dialog", { name: "Save as a dashboard" });
   await dialog.getByLabel("Name").fill(name);
   await dialog.getByRole("button", { name: "Save dashboard" }).click();
-  await expect(page).toHaveURL(/\/app\/dashboards\/\d+\?org=\d+$/u);
+  await expect(page).toHaveURL(/\/app\/dashboards\/\d+(?:\?org=\d+)?$/u);
   await expect(page.locator("h1")).toContainText(name);
   return /dashboards\/(\d+)/u.exec(page.url())?.[1] ?? "";
 }
@@ -38,6 +38,82 @@ async function changePanelTitle(page: Page, title: string) {
   await editor.getByRole("button", { name: "Apply" }).click();
   await editor.getByRole("button", { name: "Save", exact: true }).click();
 }
+
+test("personal investigation deep links return to Personal, even after joining a team", async ({
+  page,
+  auth,
+}) => {
+  await signedIn(page, auth);
+  await page.goto(`${auth.origin}/app/dashboards/live`);
+  await saveSession(page);
+  await expect(page).toHaveURL(/\/sessions\/\d+$/u);
+  const detail = page.url();
+  const title = `Investigation ${detail.split("/").at(-1)}`;
+  const trail = page.getByRole("navigation", { name: "Breadcrumb" });
+  const parent = trail.getByRole("link", { name: "Investigations" });
+  const list = `${auth.origin}/app/dashboards/sessions?owner=0`;
+  await parent.click();
+  await expect(page).toHaveURL(list);
+  await expect(page.getByRole("link", { name: title })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Organization" })).toHaveCount(0);
+
+  const team = await orgByApi(page, auth, unique("Team "));
+  await page.goto(detail);
+  await expect(trail.locator('[aria-current="page"]')).toHaveText(title);
+  await parent.click();
+  await expect(page).toHaveURL(list);
+  const owner = page.getByRole("combobox", { name: "Organization" });
+  await expect(owner).toHaveValue("0");
+  await owner.selectOption(String(team));
+  await expect(page.getByText(/No investigations yet/u)).toBeVisible();
+  await page.goBack();
+  await expect(owner).toHaveValue("0");
+  await page.getByRole("link", { name: title }).click();
+  await expect(page).toHaveURL(detail);
+  await page.goBack();
+  await expect(page).toHaveURL(list);
+  await page.goForward();
+  await expect(parent).toHaveAttribute("href", "/app/dashboards/sessions?owner=0");
+  await page.goto(`${auth.origin}/app/dashboards/sessions?owner=999999999`);
+  await expect(page.getByText("You are not in this organization")).toBeVisible();
+  await expect(page.getByRole("link", { name: title })).toHaveCount(0);
+  await page.goto(`${auth.origin}/app/dashboards/live?org=999999999`);
+  await expect(page.getByText("This organization is unavailable.")).toBeVisible();
+});
+
+test("personal dashboard breadcrumbs and deletion use the same owner as Home", async ({
+  page,
+  auth,
+}) => {
+  await signedIn(page, auth);
+  await orgByApi(page, auth, unique("Team "));
+  await page.goto(`${auth.origin}/app/dashboards/live`);
+  const name = unique("Personal ");
+  const id = await saveDashboard(page, name);
+  await expect(page).toHaveURL(`${auth.origin}/app/dashboards/${id}`);
+  await page.reload();
+  await page
+    .getByRole("navigation", { name: "Breadcrumb" })
+    .getByRole("link", { name: "Dashboards" })
+    .click();
+  const list = `${auth.origin}/app/dashboards?owner=0`;
+  await expect(page).toHaveURL(list);
+  await expect(page.getByRole("combobox", { name: "Organization" })).toHaveValue("0");
+  await page.getByRole("list", { name: "Dashboards" }).getByRole("link", { name }).click();
+  await expect(page).toHaveURL(`${auth.origin}/app/dashboards/${id}`);
+  const copy = await saveDashboard(page, unique("Copy "));
+  expect(copy).not.toBe(id);
+  await expect(page).toHaveURL(`${auth.origin}/app/dashboards/${copy}`);
+  await page.getByRole("button", { name: "Delete…" }).click();
+  await page
+    .getByRole("dialog", { name: "Delete dashboard" })
+    .getByRole("button", { name: "Delete dashboard" })
+    .click();
+  await expect(page).toHaveURL(list);
+  await expect(page.getByRole("list", { name: "Dashboards" }).getByRole("link")).toHaveText([
+    new RegExp(name, "u"),
+  ]);
+});
 
 test("two tabs can compare conflicting dashboard edits before reloading", async ({
   page,
@@ -72,7 +148,10 @@ test("a dashboard saves, reopens from Home, edits, and deletes", async ({ page, 
 
   const name = unique("Checkout ");
   const id = await saveDashboard(page, name);
+  await expect(page).toHaveURL(`${auth.origin}/app/dashboards/${id}?org=${org}`);
 
+  // A link from Recent has no org hint. The dashboard's own team must win.
+  await page.goto(`${auth.origin}/app/dashboards/${id}`);
   const trail = page.getByRole("navigation", { name: "Breadcrumb" });
   await expect(trail.locator('[aria-current="page"]')).toHaveText(name);
   await trail.getByRole("link", { name: "Dashboards", exact: true }).click();

@@ -33,6 +33,25 @@ async function snapshot(page: Page) {
 test.describe("cloud captures", () => {
   test.skip(skipServices, "MICROSCOPE_E2E_SKIP_SERVICES=1 skips the tests that run services");
 
+  test("an uploaded capture's investigation returns to Personal", async ({ page, cloud }) => {
+    await signUp(page, cloud.origin);
+    await createProject(page, cloud.origin);
+    await uploadCapture(page, cloud.origin, HEAD);
+    const list = `${cloud.origin}/app/dashboards/sessions`;
+    await page.goto(list);
+    const row = page.getByRole("list", { name: "Investigations" }).getByRole("link");
+    await row.click();
+    await expect(page.getByRole("heading", { name: "shop-head.usprof" })).toBeVisible();
+    const detail = page.url();
+    await page
+      .getByRole("navigation", { name: "Breadcrumb" })
+      .getByRole("link", { name: "Investigations" })
+      .click();
+    await expect(page).toHaveURL(`${list}?owner=0`);
+    await row.click();
+    await expect(page).toHaveURL(detail);
+  });
+
   test("open in the browser and on services alike", async ({ page, cloud }) => {
     await signUp(page, cloud.origin);
     await createProject(page, cloud.origin);

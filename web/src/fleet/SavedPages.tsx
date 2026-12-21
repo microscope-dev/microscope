@@ -12,6 +12,7 @@ import { download } from "../dashboards/Page";
 import { previousHour, type Scope } from "../dashboards/sql";
 import { starters } from "../dashboards/starters";
 import { parseDashboard } from "../dashboards/validate";
+import { ALL, resourceOwner } from "../home/sections";
 import { dashboardFilters } from "../links";
 import { fetchOrgs, fetchProjects, type Project } from "../orgs/api";
 import { createLoad } from "../profiler/async";
@@ -27,6 +28,7 @@ import styles from "../dashboards/board.module.css";
 interface Opened {
   definition: Dashboard;
   source: Source;
+  listOwner: number;
   projects: Project[];
   saved: { id?: string; revision?: string; session?: Session };
   fixed: boolean;
@@ -105,7 +107,10 @@ async function load(kind: Kind, id: string, search: string, signal: AbortSignal)
   }
   if (captureId) {
     if (kind === "capture" && query.owner) scope.org = query.owner;
-    const opened = await openCloud(String(captureId), false, signal);
+    const [opened, teams] = await Promise.all([
+      openCloud(String(captureId), false, signal),
+      saved.session ? fetchOrgs() : null,
+    ]);
     const data =
       opened.where === "browser"
         ? { name: opened.input.name, inputs: [opened.input] }
@@ -113,6 +118,7 @@ async function load(kind: Kind, id: string, search: string, signal: AbortSignal)
     return {
       definition,
       source: { kind: "capture", scope, captureId, ...data },
+      listOwner: teams ? resourceOwner(scope.org, teams) : query.owner || ALL,
       projects: [],
       saved,
       fixed: true,
@@ -137,7 +143,14 @@ async function load(kind: Kind, id: string, search: string, signal: AbortSignal)
   if (scope.project && !projects.some((p) => p.id === scope.project))
     throw new Error("This project is unavailable.");
   const name = org?.name ?? "Personal";
-  return { definition, source: { name, scope, inputs: [], kind: "cloud" }, projects, saved, fixed };
+  return {
+    definition,
+    source: { name, scope, inputs: [], kind: "cloud" },
+    listOwner: org?.id ?? 0,
+    projects,
+    saved,
+    fixed,
+  };
 }
 
 function Workspace(props: { opened: Opened; live: boolean }) {
@@ -174,6 +187,7 @@ function Workspace(props: { opened: Opened; live: boolean }) {
         <Button onClick={() => download(draft())}>Export JSON</Button>
         <SavedControls
           dashboard={draft()}
+          listOwner={props.opened.listOwner}
           change={edit}
           source={source()}
           live={props.live}

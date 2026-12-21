@@ -3,7 +3,7 @@ import { hostname } from "node:os";
 import type { Page } from "@playwright/test";
 
 import { expect, signedIn, test } from "./accounts";
-import { fleetOfOne } from "./agents";
+import { fleetOfOne, keyByApi, oneMachine, runAgent } from "./agents";
 import { skipServices, unique } from "./support";
 
 test.skip(skipServices, "MICROSCOPE_E2E_SKIP_SERVICES=1 skips the tests that run services");
@@ -50,8 +50,36 @@ test("the fleet: a real agent shows online with its tags, and filters live in th
     await expect(page.getByRole("button", { name: "Remove filter cluster=lab-1" })).toBeVisible();
     await expect(mine).toBeVisible();
 
+    await mine.getByRole("link", { name: host }).click();
+    const parent = page
+      .getByRole("navigation", { name: "Breadcrumb" })
+      .getByRole("link", { name: "Machines" });
+    await expect(parent).toHaveAttribute("href", `/app/machines?owner=${org}`);
+    await parent.click();
+    await expect(page).toHaveURL(listUrl);
+    await expect(mine).toBeVisible();
     await search(page).fill(unique("nothing-"));
     await expect(page.getByText("No machines match")).toBeVisible();
+  } finally {
+    await agent.stop();
+  }
+});
+
+test("a personal machine opens its own live fleet without a team ID", async ({ page, auth }) => {
+  await signedIn(page, auth);
+  const key = await keyByApi(page, auth, null);
+  const agent = await runAgent(key.enroll);
+  try {
+    const machine = await oneMachine(page, auth, null, agent);
+    await page.goto(`${auth.origin}/app/machines/${machine.id}`);
+    const trail = page.getByRole("navigation", { name: "Breadcrumb" });
+    await expect(trail.getByRole("link", { name: "Machines" })).toHaveAttribute(
+      "href",
+      "/app/machines?owner=0",
+    );
+    await page.getByRole("link", { name: "Open in Dashboards" }).click();
+    await expect(page).toHaveURL(`${auth.origin}/app/dashboards/live?machine=${machine.id}`);
+    await expect(trail.locator('[aria-current="page"]')).toHaveText("Live fleet");
   } finally {
     await agent.stop();
   }

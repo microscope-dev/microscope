@@ -76,10 +76,15 @@ test.describe("dashboard library", () => {
       "[data-dropzone]",
     );
     await expect(page).toHaveURL(`${cloud.origin}/app/dashboards/local`);
-    await expect(page.getByText("shop-base.usprof → shop-head.usprof")).toBeVisible();
+    const comparison = "shop-base.usprof → shop-head.usprof";
+    const trail = page.getByRole("navigation", { name: "Breadcrumb" });
+    await expect(trail.locator('[aria-current="page"]')).toHaveText(comparison);
+    await expect(page.getByRole("main").getByText(comparison)).toBeVisible();
     await expect(
       page.getByRole("region", { name: "Change by stack" }).getByRole("listbox"),
     ).toBeVisible();
     expect(uploads).toStrictEqual([]);
+    await trail.getByRole("link", { name: "Captures" }).click();
+    await expect(page).toHaveURL(`${cloud.origin}/app/dashboards/captures`);
   });
 });

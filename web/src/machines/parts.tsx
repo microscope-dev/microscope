@@ -27,15 +27,11 @@ const PAGES = [
 ] as const;
 
 /** Every Machines page: a title, links between the pages, and a guard for signed-out visitors. */
-export function MachinesFrame(props: { title: string; children: JSX.Element }) {
+export function MachinesFrame(props: { title: string; listOwner?: number; children: JSX.Element }) {
   const location = useLocation();
+  const owner = () => props.listOwner ?? decode(ownerFilter, location.search).owner;
   useBreadcrumbs(() => ({
-    parents: [
-      {
-        label: "Machines",
-        href: sectionHref("Machines", decode(ownerFilter, location.search).owner),
-      },
-    ],
+    parents: [{ label: "Machines", href: sectionHref("Machines", owner()) }],
     current: props.title,
   }));
   return (
@@ -45,7 +41,7 @@ export function MachinesFrame(props: { title: string; children: JSX.Element }) {
         <For each={PAGES}>
           {(page) => (
             <a
-              href={page.href}
+              href={page.href + (owner() > 0 ? `?owner=${owner()}` : "")}
               class={styles.tab}
               aria-current={location.pathname === page.href ? "page" : undefined}
             >
