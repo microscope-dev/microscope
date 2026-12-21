@@ -11,7 +11,6 @@ import styles from "./account.module.css";
 const PAGES = [
   { href: "/app/account", label: "General" },
   { href: "/app/account/security", label: "Security" },
-  { href: "/app/account/sessions", label: "Sessions" },
 ] as const;
 
 /**

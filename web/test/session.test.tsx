@@ -131,6 +131,9 @@ function signedInAs(logout: number) {
     if (url.endsWith("/api/users/me/sessions") && signedIn) {
       return Promise.resolve(Response.json([]));
     }
+    if (url.endsWith("/api/users/me/identities") && signedIn) {
+      return Promise.resolve(Response.json({ has_password: true, identities: [], passkeys: [] }));
+    }
     if (url.endsWith("/api/users/me/preferences") && signedIn) {
       return Promise.resolve(
         Response.json({ theme: "system", density: "compact", profiler_units: "percent" }),
@@ -168,7 +171,7 @@ test("signing out everywhere lands on sign in without asking to come back", asyn
   await expect
     .element(page.getByRole("region", { name: "Profile" }).getByText("ada@example.com"), LOADS)
     .toBeVisible();
-  await userEvent.click(page.getByRole("link", { name: "Sessions" }));
+  await userEvent.click(page.getByRole("link", { name: "Security" }));
   await userEvent.click(page.getByRole("button", { name: "Sign out everywhere" }));
   const dialog = page.getByRole("dialog", { name: "Sign out everywhere?" });
   await userEvent.click(dialog.getByRole("button", { name: "Sign out everywhere" }));

@@ -5,7 +5,6 @@ import { AccountFrame } from "./Frame";
 
 const General = lazy(() => import("./Overview"), { export: "Overview" });
 const Security = lazy(() => import("./Security"), { export: "Security" });
-const Sessions = lazy(() => import("./Sessions"), { export: "Sessions" });
 
 export const routes: readonly RouteDefinition[] = [
   {
@@ -14,7 +13,6 @@ export const routes: readonly RouteDefinition[] = [
     children: [
       { path: "/", component: General },
       { path: "/security", component: Security },
-      { path: "/sessions", component: Sessions },
     ],
   },
 ];

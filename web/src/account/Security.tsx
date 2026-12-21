@@ -9,6 +9,7 @@ import { EmptyState } from "../ui/States";
 import { day, fetchMethods, fetchTotpEnabled, type Methods, removePasskey, waysIn } from "./api";
 import { Loaded, Section, useLoad } from "./Frame";
 import { LAST_WAY, SignInMethods } from "./Identities";
+import { Sessions } from "./Sessions";
 import { TotpSection } from "./Totp";
 import { asVerified, VerifyDialog } from "./Verify";
 
@@ -89,6 +90,7 @@ function SecurityBody() {
           )}
         </Loaded>
       </Section>
+      <Sessions />
       <Show when={features.passkeys && passkeysSupported()}>
         <Section title="Passkeys">
           <Loaded load={methods} what="your passkeys">
@@ -115,7 +117,10 @@ function Totp() {
   );
 }
 
-/** /app/account/security: ways to sign in, passkeys, and two-factor authentication. */
+/**
+ * /app/account/security: ways to sign in, active sessions and CLI tokens, passkeys, and
+ * two-factor authentication.
+ */
 export function Security() {
   return <SecurityBody />;
 }

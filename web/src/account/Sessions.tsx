@@ -151,7 +151,8 @@ function TokenList(props: { tokens: () => CliToken[]; onChanged: () => Promise<v
   );
 }
 
-function SessionsBody() {
+/** Active browser sessions and signed-in CLI terminals, shown on the Security page. */
+export function Sessions() {
   const session = useSession();
   const navigate = useNavigate();
   const [asking, setAsking] = createSignal(false);
@@ -203,9 +204,4 @@ function SessionsBody() {
       </Dialog>
     </>
   );
-}
-
-/** /app/account/sessions: active browser sessions and signed-in CLI terminals. */
-export function Sessions() {
-  return <SessionsBody />;
 }

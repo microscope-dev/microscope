@@ -103,7 +103,6 @@ export const AUDIT_PAGES: readonly AuditPage[] = [
   })),
   { route: "/app/account", mode: "cloud", path: "/app/account" },
   { route: "/app/account/security", mode: "cloud", path: "/app/account/security" },
-  { route: "/app/account/sessions", mode: "cloud", path: "/app/account/sessions" },
   { route: "/app/projects", mode: "cloud", path: "/app/projects" },
   {
     route: "/app/projects/personal/settings",

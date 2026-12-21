@@ -109,7 +109,7 @@ test("microscope auth login is approved in the browser, then revoked from accoun
     const { token } = JSON.parse(await readFile(file, "utf8")) as { token: string };
     expect(await cliWhoami(auth, token)).toBe(200);
 
-    await page.goto(`${auth.origin}/app/account/sessions`);
+    await page.goto(`${auth.origin}/app/account/security`);
     const rows = page.getByRole("list", { name: "CLI tokens" }).getByRole("listitem");
     await expect(rows).toHaveCount(1);
     await rows.getByRole("button", { name: /^Revoke/u }).click();
@@ -145,7 +145,7 @@ test("account preferences persist and sign out everywhere ends the session", asy
   await page.reload();
   await expect(theme).toHaveValue("dark");
 
-  await page.goto(`${auth.origin}/app/account/sessions`);
+  await page.goto(`${auth.origin}/app/account/security`);
   await page.getByRole("button", { name: "Sign out everywhere" }).click();
   await page
     .getByRole("dialog", { name: "Sign out everywhere?" })
