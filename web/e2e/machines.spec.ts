@@ -83,7 +83,7 @@ test("a personal machine opens its own live fleet without a team ID", async ({ p
       "href",
       "/app/machines",
     );
-    await page.getByRole("link", { name: "Open in Dashboards" }).click();
+    await page.getByRole("link", { name: "Explore live data" }).click();
     await expect(page).toHaveURL(`${auth.origin}/app/dashboards/live?machine=${machine.id}`);
     await expect(trail.locator('[aria-current="page"]')).toHaveText("Live fleet");
   } finally {

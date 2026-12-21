@@ -506,6 +506,31 @@ test("Projects uses Home filters, opens details explicitly and defaults creation
   await expect(page.getByText(projectName)).toHaveCount(0);
 });
 
+test("Overview groups rename and confirmed deletion in Settings", async ({ page, auth }) => {
+  const { project, projectName } = await orgWithProject(page, auth);
+  await page.goto(`${auth.origin}/app/projects/${project}`);
+  const tabs = page.getByRole("navigation", { name: "Project sections" });
+  await expect(tabs.getByRole("link")).toHaveText(["Overview", "Collection", "Symbols"]);
+  const explore = page.getByRole("link", { name: "Explore live data" });
+  await expect(explore).toHaveAttribute("href", new RegExp(`[?&]project=${project}(&|$)`, "u"));
+  const settings = page.getByRole("region", { name: "Settings", exact: true });
+  const name = settings.getByLabel("Project name");
+  await expect(name).toHaveValue(projectName);
+  await name.fill("Renamed project");
+  await settings.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Renamed project");
+  const remove = settings.getByRole("button", { name: "Delete project" });
+  await remove.click();
+  const dialog = page.getByRole("dialog", { name: "Delete project?" });
+  await expect(dialog).toContainText("Renamed project");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await remove.click();
+  await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(page).toHaveURL(`${auth.origin}/app/projects`);
+  await page.goto(`${auth.origin}/app/projects/${project}`);
+  await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+});
+
 test("personal projects return to Home and workspace policies live under Account", async ({
   page,
   auth,

@@ -20,6 +20,7 @@ import { Section } from "../ui/Section";
 import { Select } from "../ui/Select";
 import { EmptyState } from "../ui/States";
 import { useProject } from "./ProjectDetail";
+import { ProjectSettings } from "./ProjectSettings";
 
 import pageStyles from "../ui/page.module.css";
 import styles from "./projects.module.css";
@@ -82,6 +83,18 @@ function QuickRuleForm(props: { onAdded: () => Promise<void> }) {
 
 /** /app/projects/:id — live overview or guided setup when no services are reporting yet. */
 export function ProjectOverview() {
+  const ctx = useProject();
+  return (
+    <>
+      <OverviewData />
+      <Show when={ctx.project().permission === "admin" && ctx.project().id} keyed>
+        {(id) => <ProjectSettings projectId={id} />}
+      </Show>
+    </>
+  );
+}
+
+function OverviewData() {
   const ctx = useProject();
   const load = useLoad(async () => {
     const owner = untrack(ctx.owner);

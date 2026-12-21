@@ -75,15 +75,14 @@ function ProjectPage(props: { children?: JSX.Element }) {
               tab(base(), "Overview"),
               tab(`${base()}/collection`, "Collection"),
               tab(`${base()}/symbols`, "Symbols"),
-              tab(`${base()}/settings`, "Settings"),
             ];
             const explore = () => dashboardAt({ org: orgId(), project: proj().id });
             usePageCommands(() => [
               {
                 id: "project.explore",
-                title: "Explore this project",
+                title: "Explore live data",
                 group: "Project",
-                keywords: `open dashboards live fleet ${proj().name}`,
+                keywords: `open dashboards live fleet this project ${proj().name}`,
                 run: () => navigate(explore()),
               },
               ...tabCommands("Project", tabs(), navigate),
@@ -109,7 +108,7 @@ function ProjectPage(props: { children?: JSX.Element }) {
                   title={proj().name}
                   actions={
                     <a href={explore()} class={styles.primaryLink}>
-                      Open in Dashboards
+                      Explore live data
                     </a>
                   }
                 />

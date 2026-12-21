@@ -93,90 +93,73 @@ function TeamAccessSection(props: { orgId: number; projectId: number }) {
   );
 }
 
-/** /app/projects/:id/settings — rename, team access (for orgs), and delete. */
-export function ProjectSettings() {
+export function ProjectSettings(props: { projectId: number }) {
   const ctx = useProject();
   const navigate = useNavigate();
   const [deleting, setDeleting] = createSignal(false);
   const saved = useSavedFlash();
-  const isAdmin = () => ctx.project().permission === "admin";
 
   const rename = useAction(async (name: string) => {
     saved.clear();
-    await renameProject(ctx.project().id, name);
+    await renameProject(props.projectId, name);
     await ctx.reload();
     saved.flash(true);
   });
 
   const remove = useAction(async () => {
-    await deleteProject(ctx.project().id);
+    await deleteProject(props.projectId);
     setDeleting(false);
     void navigate("/app/projects", { replace: true });
   });
 
   return (
     <>
-      <Section title="General">
-        <Show
-          when={isAdmin()}
-          fallback={
-            <p class={styles.muted}>
-              Project name: <strong>{ctx.project().name}</strong> (your access:{" "}
-              {PERMISSION_LABEL[ctx.project().permission]}).
-            </p>
-          }
+      <Show when={ctx.project().org}>
+        {(org) => <TeamAccessSection orgId={org().id} projectId={props.projectId} />}
+      </Show>
+      <Section title="Settings">
+        <form
+          class={styles.formStack}
+          onSubmit={(event) => {
+            const value = formValues(event);
+            void rename.start(value("name"));
+          }}
         >
-          <form
-            class={styles.formStack}
-            onSubmit={(event) => {
-              const value = formValues(event);
-              void rename.start(value("name"));
-            }}
-          >
-            <div class={styles.inline}>
-              <Field
-                label="Project name"
-                name="name"
-                value={untrack(() => ctx.project().name)}
-                maxLength={64}
-              />
-              <Button type="submit" variant="primary" aria-disabled={aria(rename.busy())}>
-                Save
-              </Button>
-              <SavedBadge show={saved.saved() !== null} />
-            </div>
-            <FormError error={rename.error()} />
-          </form>
-        </Show>
-      </Section>
-
-      <Show when={isAdmin() && ctx.project().org}>
-        {(org) => <TeamAccessSection orgId={org().id} projectId={ctx.project().id} />}
-      </Show>
-
-      <Show when={isAdmin()}>
-        <Section title="Danger zone">
-          <p class={styles.muted}>
-            Deleting <strong>{ctx.project().name}</strong> removes the project and its routing rules
-            and upload tokens.
-          </p>
-          <div class={styles.formActions}>
-            <Button variant="danger" onClick={() => setDeleting(true)}>
-              Delete project
+          <div class={styles.inline}>
+            <Field
+              label="Project name"
+              name="name"
+              value={untrack(() => ctx.project().name)}
+              maxLength={64}
+            />
+            <Button type="submit" variant="primary" aria-disabled={aria(rename.busy())}>
+              Save
             </Button>
+            <SavedBadge show={saved.saved() !== null} />
           </div>
-          <ConfirmDialog
-            open={deleting()}
-            title="Delete project?"
-            body={`Delete "${ctx.project().name}"? This cannot be undone.`}
-            confirmLabel="Delete"
-            busy={remove.busy()}
-            error={remove.error()}
-            onConfirm={() => void remove.start()}
-            onClose={() => setDeleting(false)}
-          />
-        </Section>
-      </Show>
+          <FormError error={rename.error()} />
+        </form>
+        <div class={styles.row}>
+          <span class={styles.grow}>
+            <span class={styles.muted}>
+              Deleting this project also removes its routing rules and upload tokens.
+            </span>
+          </span>
+          <Button variant="danger" onClick={() => setDeleting(true)}>
+            Delete project
+          </Button>
+        </div>
+        <ConfirmDialog
+          open={deleting()}
+          title="Delete project?"
+          body={`Delete "${ctx.project().name}"? This cannot be undone.`}
+          confirmLabel="Delete"
+          busy={remove.busy()}
+          error={remove.error()}
+          onConfirm={() => void remove.start()}
+          onClose={() => setDeleting(false)}
+        />
+      </Section>
     </>
   );
 }

@@ -129,9 +129,9 @@ function Machine(props: { detail: Detail; listOwner: number; onChanged: () => vo
     if (props.listOwner !== ALL) {
       commands.push({
         id: "machine.explore",
-        title: "Explore this machine",
+        title: "Explore live data",
         group: "Machine",
-        keywords: `open dashboards live fleet ${hostname}`,
+        keywords: `open dashboards live fleet this machine ${hostname}`,
         run: () => navigate(explore()),
       });
       if (key)
@@ -172,7 +172,7 @@ function Machine(props: { detail: Detail; listOwner: number; onChanged: () => vo
         </span>
         <Show when={props.listOwner !== ALL}>
           <a class={styles.actionLink} href={explore()}>
-            Open in Dashboards
+            Explore live data
           </a>
         </Show>
         <Show when={props.detail.state !== "revoked" && shown(owner()) === true}>

@@ -113,6 +113,7 @@ test("projects: create, reserved name error, and grant team access", async ({
     await expect(other.page.getByText("No projects you can see")).toBeVisible();
 
     await page.goto(`${auth.origin}/app/projects/${project}/settings`);
+    await expect(page).toHaveURL(`${auth.origin}/app/projects/${project}`);
     const access = page.getByLabel(`Access for ${team.name}`);
     await access.selectOption("read");
     await expect
@@ -133,6 +134,10 @@ test("projects: create, reserved name error, and grant team access", async ({
     );
     await expect(projectRows(other.page)).toContainText("Read");
     await expect(other.page.getByRole("button", { name: "+ New project" })).toHaveCount(0);
+    await projectRows(other.page).getByRole("link").click();
+    await expect(other.page.getByRole("navigation", { name: "Project sections" })).toBeVisible();
+    await expect(other.page.getByRole("region", { name: "Settings" })).toHaveCount(0);
+    await expect(other.page.getByRole("region", { name: "Team access" })).toHaveCount(0);
   } finally {
     await other.close();
   }

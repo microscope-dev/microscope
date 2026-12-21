@@ -37,7 +37,7 @@ test("a machine shows its host, tags, opens in Dashboards, and can be revoked", 
     const keyLink = fact(page, "Enrollment", "Key").getByRole("link");
     await expect(keyLink).toHaveAttribute("href", `/app/machines/keys?owner=${org}#key-${key.id}`);
 
-    await page.getByRole("link", { name: "Open in Dashboards" }).click();
+    await page.getByRole("link", { name: "Explore live data" }).click();
     await expect(page).toHaveURL(/\/app\/dashboards\/live\?/u);
     const params = new URL(page.url()).searchParams;
     expect(params.get("machine")).toBe(String(machine.id));

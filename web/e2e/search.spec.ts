@@ -166,7 +166,7 @@ test("search opens a machine across organizations, then runs a machine action", 
     await expectAccessible(page);
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(`${auth.origin}/app/machines/${machine.id}`);
-    await expect(page.getByRole("link", { name: "Open in Dashboards" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Explore live data" })).toBeVisible();
     await page.keyboard.press("Meta+k");
     await box.fill(">copy hostname");
     await expect(option.first()).toContainText(/Copy hostname/iu);
