@@ -27,6 +27,7 @@ import {
   type Shown,
   useDrawQueue,
 } from "./drawController";
+import { keepInView } from "./keepInView";
 import { LiveDrawing, type LiveJob } from "./LiveDrawing";
 
 import panes from "../panes.module.css";
@@ -200,10 +201,9 @@ export function DrawingCard(props: { card: Card; context: CardContext }) {
       setVisible(entries.some((entry) => entry.isIntersecting));
     });
     observer.observe(element);
-    if (context.revealed(untrack(() => props.card.key))) {
-      element.scrollIntoView({ block: "nearest" });
-    }
+    const release = context.revealed(untrack(() => props.card.key)) ? keepInView(element) : null;
     return () => {
+      release?.();
       observer.disconnect();
       releaseSandbox(id);
     };
