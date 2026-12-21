@@ -30,18 +30,14 @@ export function cellText(column: Column, value: Cell | undefined) {
   return `${iso.slice(0, -1)}${tail}Z`;
 }
 
-export function describe(data: Result, index: number) {
-  if (data.kind === "tree") {
-    const frame = data.frames[index];
-    return frame
-      ? `${frame.name} · self ${frame.self} · inclusive ${frame.inclusive} ${data.unit}`
-      : "";
-  }
+function describe(data: Extract<Result, { kind: "rows" }>, index: number) {
   return (
     data.rows[index]
       ?.map((value, i) => {
         const column = data.columns[i];
-        return `${column?.name}: ${column ? cellText(column, value) : value}`;
+        const unit = column?.unit ?? (column?.type === "duration" ? "ns" : "");
+        const suffix = unit && value !== null && column?.type !== "timestamp" ? ` ${unit}` : "";
+        return `${column?.name}: ${column ? cellText(column, value) : value}${suffix}`;
       })
       .join(" · ") ?? ""
   );
@@ -147,7 +143,7 @@ export function Visualization(props: {
   data: Result;
   view: View;
   viewportHeight?: number;
-  select: (index: number) => void;
+  select: (index: number, description: string) => void;
 }) {
   const viewportHeight = () => props.viewportHeight ?? defaultPanelHeight;
   const [width, resize] = createSignal(0);
@@ -218,7 +214,16 @@ export function Visualization(props: {
         slice.input.height = Math.max(pixels, Math.min(slice.input.height, slice.height - y));
         const key = (i: number) =>
           data.kind === "tree" ? data.frames[i]?.key : JSON.stringify(data.rows[i]);
-        const label = (i: number) => describe(data, slice.indices[i] ?? -1);
+        const label = (i: number) => {
+          if (data.kind === "rows") return describe(data, slice.indices[i] ?? -1);
+          // Function rows aggregate multiple stacks. Their source index only identifies one of them.
+          const frame = "profile" in slice.input && slice.input.rows[i];
+          if (!frame) return "";
+          const cost = `${frame.name} · self ${frame.self} · inclusive ${frame.inclusive} ${data.unit}`;
+          if (!("baseline" in frame) || frame.baseline === undefined) return cost;
+          const delta = frame.inclusive - frame.baseline;
+          return `${cost} · baseline ${frame.baseline} · change ${delta > 0 ? "+" : ""}${delta} ${data.unit}`;
+        };
         const drawn = await drawRows(props.sandbox, slice.code, slice.input, w, {
           signal,
           scroll: { viewport: container, signal },
@@ -250,7 +255,7 @@ export function Visualization(props: {
               container.scrollTo(0, 0);
             }
             announce("");
-            props.select(index);
+            props.select(index, label(i));
           },
         });
         if (!drawn || signal.aborted) return;

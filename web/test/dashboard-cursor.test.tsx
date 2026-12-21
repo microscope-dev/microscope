@@ -129,7 +129,7 @@ test.for([
     expect(tip?.textContent).toContain(tree ? "frame 499 ·" : `event ${last} ·`);
     expect(tip?.getBoundingClientRect().bottom).toBeLessThanOrEqual(box.bottom);
     plot()?.dispatchEvent(new MouseEvent("click", point));
-    expect(select).toHaveBeenCalledWith(last);
+    expect(select).toHaveBeenCalledWith(last, tip?.textContent);
     if (flame) await expect.poll(() => viewport.scrollTop).toBe(0);
     else expect(viewport.scrollTop).toBe(viewport.scrollHeight - viewport.clientHeight);
   },
@@ -200,7 +200,10 @@ test("keyboard navigation and synchronized readouts follow the visible window", 
   expect(document.activeElement).toBe(charts()[1]);
   press("ArrowDown");
   press("Enter");
-  expect(select).toHaveBeenCalledWith(111);
+  expect(select).toHaveBeenCalledWith(
+    111,
+    expect.stringContaining("duration: 4 ns · label: span 111"),
+  );
 });
 
 test("a bundled chart sends exact epoch boundaries through the worker", async () => {

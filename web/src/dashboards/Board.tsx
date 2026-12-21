@@ -11,7 +11,7 @@ import { type Dashboard, type Frame, markOf, type Panel, panelHeight, type Resul
 import { createProfiles, ProfileDetails } from "./profiles";
 import { type Answer, queryOf, refreshes } from "./refresh";
 import { type Scope, sqlReader } from "./sql";
-import { createTimeCursor, describe, Visualization } from "./Visualization";
+import { createTimeCursor, Visualization } from "./Visualization";
 
 import styles from "./board.module.css";
 
@@ -43,7 +43,7 @@ function Card(props: {
   focus: Focus;
   sandbox: Sandbox;
   cursor: ReturnType<typeof createTimeCursor>;
-  choose: (data: Result, index: number) => void;
+  choose: (data: Result, index: number, description: string) => void;
 }) {
   const [raw, toggle] = createSignal(false);
   const [preview, setPreview] = createSignal<Size>();
@@ -122,7 +122,7 @@ function Card(props: {
                 cursor={props.cursor}
                 data={result()}
                 view={raw() ? (props.panel.profile ? "tree" : "table") : props.panel.view}
-                select={(i) => props.choose(result(), i)}
+                select={(i, description) => props.choose(result(), i, description)}
               />
             </Show>
           )}
@@ -267,14 +267,14 @@ export function Board(props: {
     sql.dispose();
     sandbox.dispose();
   });
-  function choose(panel: Panel, data: Result, index: number) {
+  function choose(panel: Panel, data: Result, index: number, description: string) {
     const current = focus();
     const next = data.kind === "rows" ? pick(current, data, index, panel.sql ?? "") : current;
     if (next !== current) {
       history.pushState({ ...history.state, binding, dashboardFocus: next }, "");
       reset(next);
     }
-    inspect(describe(data, index));
+    inspect(description);
     showFrame(data.kind === "tree" ? data.frames[index] : undefined);
   }
   return (
@@ -349,7 +349,7 @@ export function Board(props: {
               focus={focus()}
               sandbox={sandbox}
               cursor={cursor}
-              choose={(data, index) => choose(panel, data, index)}
+              choose={(data, index, description) => choose(panel, data, index, description)}
             />
           )}
         </For>

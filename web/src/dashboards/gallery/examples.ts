@@ -68,7 +68,7 @@ export function example(id: Projection, spike: boolean): Result {
   const checkout = spike ? 428 : 147;
   switch (id) {
     case "stat":
-      return data("value:int", [[total]]);
+      return data("requests:int", [[total]]);
     case "line":
       return data(
         "t:timestamp value:int",
@@ -105,7 +105,7 @@ export function example(id: Projection, spike: boolean): Result {
         );
       if (id === "ranked")
         return data(
-          "label value:float:ms",
+          "label p95_ms:float:ms",
           routes.map(({ name, ms }) => [name, ms]),
         );
       return data(
@@ -130,8 +130,8 @@ export function example(id: Projection, spike: boolean): Result {
         }
       }
       return id === "heatmap"
-        ? data("t:timestamp bucket:int:ms count:int", rows)
-        : data("bucket:int:ms count:int", [...counts]);
+        ? data("t:timestamp bucket_ms:int:ms count:int", rows)
+        : data("bucket_ms:int:ms count:int", [...counts]);
     }
     case "logs":
       return data("ts:timestamp severity body service trace_id", [
@@ -190,8 +190,8 @@ export function example(id: Projection, spike: boolean): Result {
       ];
       return id === "timeline"
         ? data(
-            "ts:timestamp duration:duration label",
-            spans.map((s) => s.slice(0, 3)),
+            "ts:timestamp duration:duration label service status",
+            spans.map((s) => s.slice(0, 5)),
           )
         : data(
             "ts:timestamp duration:duration name service status trace_id span_id parent_id",

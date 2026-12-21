@@ -4,13 +4,13 @@ import type { Projection } from "../packages/project";
 export const guides: Record<Projection, { about: string; icon: string; sql?: string }> = {
   table: {
     icon: "M2 3h12v10H2zM2 6.5h12M2 9.75h12M6 3v10",
-    about: "Shows every column as returned.",
+    about: "Shows rows in query order. Hover or focus a row to read every column.",
     sql: "SELECT name, count(*) AS requests, quantile(0.99, duration) AS p99 FROM spans GROUP BY name ORDER BY p99 DESC LIMIT 20",
   },
   stat: {
     icon: "M3 11a5 5 0 0 1 10 0M8 11l2.5-3.5",
     about: "Shows one number. Aggregate to a single row.",
-    sql: "SELECT count(*) AS value FROM spans WHERE kind = 'server'",
+    sql: "SELECT count(*) AS requests FROM spans WHERE kind = 'server'",
   },
   line: {
     icon: "M2 12l3-4 3 2 3-6 3 3",
@@ -30,22 +30,22 @@ export const guides: Record<Projection, { about: string; icon: string; sql?: str
   ranked: {
     icon: "M3 4h10M3 8h7M3 12h4",
     about: "Ranks labels by value, largest first.",
-    sql: "SELECT name AS label, quantile(0.95, duration) / 1000000 AS value FROM spans WHERE kind = 'server' GROUP BY label ORDER BY value DESC",
+    sql: "SELECT name AS label, quantile(0.95, duration) / 1000000 AS p95_ms FROM spans WHERE kind = 'server' GROUP BY label ORDER BY p95_ms DESC",
   },
   breakdown: {
     icon: "M2 6h12v4H2zM7 6v4M11 6v4",
-    about: "Splits a total across labels.",
+    about: "Shows each label’s share of the returned total. Use Ranked for negative values.",
     sql: "SELECT name AS label, count(*) AS value FROM spans WHERE kind = 'server' GROUP BY label ORDER BY value DESC",
   },
   histogram: {
     icon: "M2 13V9h3V5h3v3h3v5H2",
     about: "Counts rows per numeric bucket.",
-    sql: "SELECT floor(duration / 10000000) * 10 AS bucket, count(*) AS count FROM spans WHERE kind = 'server' GROUP BY floor(duration / 10000000) * 10 ORDER BY bucket",
+    sql: "SELECT floor(duration / 10000000) * 10 AS bucket_ms, count(*) AS count FROM spans WHERE kind = 'server' GROUP BY floor(duration / 10000000) * 10 ORDER BY bucket_ms",
   },
   heatmap: {
     icon: "M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z",
     about: "Counts rows per time bucket and numeric bucket.",
-    sql: "SELECT time_bucket(ts, '1 minute') AS t, floor(duration / 10000000) * 10 AS bucket, count(*) AS count FROM spans WHERE kind = 'server' GROUP BY t, floor(duration / 10000000) * 10 ORDER BY t",
+    sql: "SELECT time_bucket(ts, '1 minute') AS t, floor(duration / 10000000) * 10 AS bucket_ms, count(*) AS count FROM spans WHERE kind = 'server' GROUP BY t, floor(duration / 10000000) * 10 ORDER BY t",
   },
   logs: {
     icon: "M2 4h12M2 7h12M2 10h12M2 13h8",
@@ -60,7 +60,7 @@ export const guides: Record<Projection, { about: string; icon: string; sql?: str
   timeline: {
     icon: "M2 4h5M6 8h7M3 12h6",
     about: "Places each row on a time axis by start and duration.",
-    sql: "SELECT ts, duration, name AS label FROM spans ORDER BY ts DESC LIMIT 200",
+    sql: "SELECT ts, duration, name AS label, service, status FROM spans ORDER BY ts DESC LIMIT 200",
   },
   waterfall: {
     icon: "M2 3h10M4 6h7M6 9h4M8 12h5",

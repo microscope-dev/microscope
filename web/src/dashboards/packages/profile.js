@@ -1,0 +1,191 @@
+// microscope: {"id":"team/flame@1","projection":"flame","options":{}}
+const fit = (name, space) => {
+  const n = Math.min(1024, Math.floor(space / 7));
+  if (n < 2) return "";
+  if (name.length <= n) return name;
+  if (n < 10) return `${name.slice(0, n - 1)}…`;
+  const tail = Math.floor(n / 2);
+  return `${name.slice(0, n - tail - 1)}…${name.slice(-tail)}`;
+};
+
+const percent = (part, whole) => {
+  if (!whole) return "—";
+  const p = (part / whole) * 100;
+  if (p > 0 && p < 0.1) return "<0.1%";
+  if (p > 99.9 && p < 100) return ">99.9%";
+  return `${Number(p.toFixed(1))}%`;
+};
+
+// A frame keeps its color across zoom levels and changes in sibling order.
+const seriesIndex = (name, count) => {
+  let hash = 0;
+  for (const c of name) hash = Math.imul(hash, 31) + c.codePointAt(0);
+  return ((hash ^ (hash >>> 16)) >>> 0) % count;
+};
+
+globalThis.microscope.draw((input, { width }) => {
+  const { projection, rows, height, step, top, units, profile } = input;
+  const { ink, ink2 = ink, accent, series, good, bad, line = ink2 } = globalThis.microscope.theme;
+  const diff = projection === "differential";
+  const compare = projection === "comparison";
+  const ns = units.value === "ns" || units.value === "nanoseconds";
+  const unit = ns ? "ms" : units.value;
+  const value = (n) => String(ns ? n / 1e6 : n);
+  const signed = (n) => `${n > 0 ? "+" : ""}${value(n)}`;
+  const color = (delta) => (delta > 0 ? bad : delta < 0 ? good : ink2);
+  const shapes = [];
+  const bands = [];
+  const rect = (x, y, w, h, fill, opacity = 1) => {
+    if (w > 0) shapes.push({ type: "rect", x, y, width: w, height: h, fill, opacity });
+  };
+  const text = (x, y, label, anchor = "start", fill = ink) => {
+    if (label)
+      shapes.push({
+        type: "text",
+        x,
+        y: y + step / 2,
+        text: label,
+        size: 11,
+        family: "mono",
+        anchor,
+        baseline: "middle",
+        fill,
+      });
+  };
+  const hit = (y, left, right, index) => {
+    const start = Math.max(0, y);
+    if (bands.at(-1)?.top !== start)
+      bands.push({ top: start, end: Math.min(y + step, height), spans: [] });
+    bands.at(-1).spans.push([left, right, index]);
+  };
+  const total = profile.current;
+  let caption = `${value(total)} ${unit}`;
+  if (rows.length === 0) {
+    caption = "No data";
+    text(6, (height - step) / 2, caption, "start", ink2);
+  } else if (projection === "flame" || diff) {
+    caption = diff
+      ? `Inclusive Δ · ${value(profile.baseline)} → ${caption}`
+      : `Inclusive · ${caption}`;
+    const columns = Math.ceil(width);
+    const lines = Math.ceil(Math.min(height, rows.at(-1).y + step));
+    // Fill whole runs of pixels instead of shipping thousands of tiny shapes.
+    const raster =
+      rows.length > 1000 && columns * lines <= 16 * 1024 * 1024
+        ? new Uint32Array(columns * lines)
+        : null;
+    const paints = new Map();
+    if (raster)
+      shapes.push({
+        type: "image",
+        x: 0,
+        y: 0,
+        width: columns,
+        height: lines,
+        columns,
+        rows: lines,
+        pixels: new Uint8ClampedArray(raster.buffer),
+        smooth: false,
+      });
+    for (const [i, { x, y, end, name, inclusive, baseline, self }] of rows.entries()) {
+      const delta = diff ? inclusive - baseline : 0;
+      const fill = diff ? color(delta) : (series[seriesIndex(name, series.length)] ?? accent);
+      const opacity = diff
+        ? delta
+          ? 0.22 + (0.23 * Math.abs(delta)) / Math.max(inclusive, baseline)
+          : 0.12
+        : 0.36;
+      const w = end - x;
+      const right = w >= 3 ? end - 1 : end;
+      if (raster) {
+        const alpha = Math.round(opacity * 255);
+        const key = `${fill}:${alpha}`;
+        let paint = paints.get(key);
+        if (paint === undefined) {
+          const rgb = Number.parseInt(fill.slice(1), 16);
+          const bytes = new Uint8Array([rgb >>> 16, rgb >>> 8, rgb, alpha]);
+          paint = new Uint32Array(bytes.buffer)[0];
+          paints.set(key, paint);
+        }
+        const bottom = Math.min(lines, Math.round(y + step - 1));
+        for (let j = Math.max(0, Math.round(y)); j < bottom; j++)
+          raster.fill(paint, j * columns + x, j * columns + right);
+      } else rect(x, y, right - x, step - 1, fill, opacity);
+      hit(y, x, end, i);
+      if (w < 25) continue;
+      let detail = "";
+      if (w >= 72) {
+        const cost = diff ? signed(delta) : percent(inclusive, total);
+        const full = diff
+          ? `${value(baseline)} → ${value(inclusive)}  ${cost}`
+          : `${value(self)} self  ${value(inclusive)} incl  ${cost}`;
+        const room = Math.floor((w - 19) / 7);
+        if (room >= full.length + Math.min(12, name.length)) detail = full;
+        else if (room >= cost.length + Math.min(5, name.length)) detail = cost;
+      }
+      text(x + 5, y, fit(name, w - 11 - (detail ? 8 + detail.length * 7 : 0)));
+      text(end - 6, y, detail, "end");
+    }
+  } else {
+    const tree = projection === "tree";
+    const measure = (n) => (width >= 400 ? `${value(n)} ${percent(n, total)}` : value(n));
+    const pairs = rows.map(({ self, inclusive, baseline }) =>
+      compare
+        ? [`${value(baseline)} → ${value(inclusive)}`, signed(inclusive - baseline)]
+        : [`${measure(self)} self`, `${measure(inclusive)} incl`],
+    );
+    const col = (index) => Math.max(...pairs.map((pair) => pair[index].length)) * 7 + 12;
+    const first = col(0);
+    const last = col(1);
+    const both = width >= first + last + (tree ? 78 : 62);
+    const primary = tree || compare ? 1 : 0;
+    const single = primary ? last : first;
+    const reserve = both ? first + last : single + 44 <= width ? single : 0;
+    const plot = width - reserve;
+    const radius = compare && plot >= 150 ? Math.min(80, Math.floor(plot / 5)) : 0;
+    const names = plot - radius * 2;
+    caption = compare
+      ? `Inclusive Δ · ${value(profile.baseline)} → ${caption}`
+      : `Self / inclusive · ${caption}`;
+    for (const [i, r] of rows.entries()) {
+      const y = top + i * step;
+      const delta = compare ? r.inclusive - r.baseline : 0;
+      let x = 5;
+      if (compare) {
+        const span = radius || names / 2;
+        const center = plot - span;
+        const length = (span * delta) / (input.peakDelta || 1);
+        rect(
+          center + Math.min(0, length),
+          y + 5,
+          Math.abs(length),
+          step - 10,
+          color(delta),
+          radius ? 0.8 : 0.2,
+        );
+        rect(center, y, 1, step, ink2, radius ? 0.5 : 0.16);
+      } else {
+        rect(0, y + 1, plot * (r.inclusive / (total || 1)), step - 2, accent, 0.09);
+        rect(0, y + 1, plot * (r.self / (total || 1)), step - 2, accent, 0.22);
+        if (tree && r.depth) {
+          x += Math.min(r.depth * 12, Math.floor(names / 3));
+          rect(x - 9, y, 1, step / 2, ink2, 0.65);
+          rect(x - 9, y + step / 2, 6, 1, ink2, 0.65);
+        }
+      }
+      rect(plot, y + step - 1, reserve, 1, line, 0.6);
+      text(x, y, fit(r.name, names - x - 4));
+      if (both) text(width - last - 5, y, pairs[i][0], "end", compare || tree ? ink2 : ink);
+      if (reserve)
+        text(
+          width - 5,
+          y,
+          pairs[i][both ? 1 : primary],
+          "end",
+          compare ? color(delta) : both && !tree ? ink2 : ink,
+        );
+      hit(y, 0, width, i);
+    }
+  }
+  return { type: "visualization", width, height, caption, shapes, bands };
+});

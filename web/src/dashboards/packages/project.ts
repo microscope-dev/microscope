@@ -15,8 +15,8 @@ export const roles = {
   histogram: ["bucket", "count"],
   heatmap: ["time", "bucket", "count"],
   logs: ["time", "severity", "message", "service?", "trace?"],
-  traces: ["time", "trace", "duration"],
-  timeline: ["time", "duration", "label"],
+  traces: ["time", "trace", "duration", "service?", "label?"],
+  timeline: ["time", "duration", "label", "service?", "status?"],
   waterfall: ["time", "duration", "label", "span?", "parent?", "trace?", "service?", "status?"],
   flame: null,
   differential: null,
@@ -53,7 +53,7 @@ const aliases: Record<string, string[]> = {
   span: ["span_id"],
   parent: ["parent_id", "parent_span_id"],
   trace: ["trace_id"],
-  bucket: ["upper", "bound", "le"],
+  bucket: ["upper", "bound", "le", "bucket_ms"],
   count: ["n"],
 };
 const numeric = new Set([
@@ -135,7 +135,7 @@ function bind(
       column.unit ??
       (column.type === "duration" || column.type === "timestamp" || column.name.endsWith("_ns")
         ? "ns"
-        : column.name === "ms"
+        : column.name === "ms" || column.name.endsWith("_ms")
           ? "ms"
           : "");
   }
@@ -167,6 +167,15 @@ function difference(value: Cell | undefined, origin: Cell | undefined) {
 
 const lines = new WeakMap<Rows, ReturnType<typeof series>>();
 
+function spacing(xs: Float64Array) {
+  let stride = Infinity;
+  for (let i = 1; i < xs.length; i++) {
+    const gap = Number(xs[i]) - Number(xs[i - 1]);
+    if (gap > 0) stride = Math.min(stride, gap);
+  }
+  return stride === Infinity ? 1 : stride;
+}
+
 function series({ rows }: Rows, time: number, value: number) {
   const origin = rows[0]?.[time];
   const xs = new Float64Array(rows.length);
@@ -178,15 +187,17 @@ function series({ rows }: Rows, time: number, value: number) {
     xs[i] = x;
     ys[i] = row[value] === null ? Number.NaN : number(row[value], "value");
   }
-  if (sorted) return { time, value, xs, ys };
+  if (sorted) return { time, value, xs, ys, stride: spacing(xs) };
   const order = rows.map((_, i) => i);
   order.sort((a, b) => Number(xs[a]) - Number(xs[b]));
   const min = xs[order[0] ?? 0] ?? 0;
+  const ordered = Float64Array.from(order, (i) => Number(xs[i]) - min);
   return {
     time,
     value,
     order,
-    xs: Float64Array.from(order, (i) => Number(xs[i]) - min),
+    xs: ordered,
+    stride: spacing(ordered),
     ys: Float64Array.from(order, (i) => Number(ys[i])),
   };
 }
@@ -209,6 +220,9 @@ function nest(rows: Row[]) {
     }
   }
   const order: number[] = [];
+  const byStart = (a: number, b: number) => Number(rows[a]?.x) - Number(rows[b]?.x);
+  for (const siblings of children.values()) siblings.sort(byStart);
+  roots.sort(byStart);
   const stack = roots.toReversed().map((i) => ({ i, depth: 0 }));
   while (stack.length > 0) {
     const item = stack.pop();
@@ -241,6 +255,19 @@ function windowRows(result: Rows, indices: number[], bindings: Map<string, numbe
   });
 }
 
+// Use one duration scale even when the longest trace scrolls out of view.
+const peaks = new WeakMap<Rows, Map<number, number>>();
+function tracePeak(result: Rows, column: number) {
+  const cache = peaks.get(result) ?? new Map<number, number>();
+  const cached = cache.get(column);
+  if (cached !== undefined) return cached;
+  let peak = 0;
+  for (const row of result.rows) peak = Math.max(peak, number(row[column] ?? 0, "duration"));
+  cache.set(column, peak);
+  peaks.set(result, cache);
+  return peak;
+}
+
 export function project(
   mark: Projection,
   fields: Record<string, string>,
@@ -260,16 +287,18 @@ export function project(
   const { bindings, units } = bind(mark, requested, fields, result.columns);
   const step = rowHeight;
   const scroll = scrollStep(mark) !== 0;
-  const total = scroll ? result.rows.length * step : height;
-  const first = scroll ? Math.floor(offset / step) : 0;
-  const end = scroll ? Math.ceil((offset + height) / step) : result.rows.length;
-  const top = scroll ? first * step - offset : 0;
-  const columns = mark === "table" ? result.columns.map((c) => c.name) : [];
+  const header = mark === "table" && result.rows.length > 0 ? step : 0;
+  const total = scroll ? header + result.rows.length * step : height;
+  const first = scroll ? Math.max(0, Math.floor((offset - header) / step)) : 0;
+  const end = scroll ? Math.ceil((offset + height - header) / step) : result.rows.length;
+  const top = scroll ? header + first * step - offset : 0;
   if (["logs", "table", "traces"].includes(mark)) {
     const indices = result.rows.slice(first, end).map((_, i) => first + i);
     if (mark === "table") {
       const rows = indices.map((i) => ({ cells: result.rows[i] }));
-      return { indices, rows, columns, units, top, step, total };
+      const columns = result.columns.map((c) => c.name);
+      const types = result.columns.map((c) => c.type);
+      return { indices, rows, columns, types, units, top, step, total };
     }
     const rows = windowRows(result, indices, bindings);
     if (mark === "logs") {
@@ -279,17 +308,33 @@ export function project(
         delete row.trace;
       }
     }
+    const duration = bindings.get("duration");
     return {
       indices,
       rows,
-      columns,
       units,
       top,
       step,
       total,
+      peak: duration === undefined ? undefined : tracePeak(result, duration),
     };
   }
-  if (mark === "stat" && result.rows.length > 1) throw new Error("stat: aggregate to one row");
+  if (mark === "stat") {
+    if (result.rows.length > 1) throw new Error("stat: aggregate to one row");
+    const column = bindings.get("value");
+    if (column === undefined) throw new Error("Missing stat field");
+    const indices = result.rows.length > 0 ? [0] : [];
+    return {
+      indices,
+      rows: windowRows(result, indices, bindings),
+      units,
+      top,
+      step,
+      total,
+      exact: result.rows[0]?.[column] ?? null,
+      valueLabel: result.columns[column]?.name,
+    };
+  }
   if (mark === "line") {
     const time = bindings.get("time");
     const value = bindings.get("value");
@@ -308,9 +353,9 @@ export function project(
     const indices = Array.from(kept, (i) => order?.[i] ?? i);
     const rows = windowRows(result, indices, bindings);
     for (const [i, row] of rows.entries()) row.x = xs[kept[i] ?? 0] ?? 0;
-    return { indices, rows, units, top, step, total, extent };
+    return { indices, rows, units, top, step, total, extent, stride: line.stride };
   }
-  const { order, rows, extent } = layout(mark, result, bindings, units, scroll);
+  const { order, rows, extent, summary } = layout(mark, result, bindings, units, scroll);
   const indices = scroll ? order.slice(first, end) : order;
   if (indices.length > 32000)
     throw new Error(`${mark}: too many marks; narrow the range or group the query`);
@@ -322,11 +367,16 @@ export function project(
     const { time, duration, label, x, depth, orphan, service, status } = row;
     return { time, duration, label, x, depth, orphan, service, status };
   });
-  return { indices, rows: visible, units, top, step, total, extent };
+  return { indices, rows: visible, units, top, step, total, extent, first, ...summary };
 }
 
 // A snapshot can back several panels with different column mappings.
-type Layout = { order: number[]; rows: Row[]; extent: number };
+type Layout = {
+  order: number[];
+  rows: Row[];
+  extent: number;
+  summary: { minimum: number; maximum: number; sum: number } | undefined;
+};
 const layouts = new WeakMap<Rows, Map<string, Layout>>();
 
 function layout(
@@ -343,6 +393,7 @@ function layout(
   let indices = result.rows.map((_, i) => i);
   const rows = windowRows(result, indices, bindings);
   let extent = 0;
+  let summary: Layout["summary"];
   if (bindings.has("time")) {
     const origin = rows[0]?.time;
     let min = 0;
@@ -357,17 +408,31 @@ function layout(
     if (scroll && units.duration && units.time && units.duration !== units.time)
       throw new Error(`${mark}: duration and time need matching units`);
     if (mark === "waterfall" && bindings.has("span")) indices = nest(rows);
-    if (!scroll) {
+    if (!scroll || mark === "timeline") {
       indices.sort((a, b) => Number(rows[a]?.x) - Number(rows[b]?.x));
     }
   } else if (scroll) {
     indices.sort(
       (a, b) => Number(rows[b]?.value ?? -Infinity) - Number(rows[a]?.value ?? -Infinity),
     );
-    for (const row of rows) extent = Math.max(extent, Math.abs(Number(row.value)));
+    let minimum = 0;
+    let maximum = 0;
+    let sum = 0;
+    for (const row of rows) {
+      const value = Number(row.value);
+      if (mark === "breakdown" && value < 0)
+        throw new Error(
+          "breakdown: shares require non-negative values; use Ranked for signed values",
+        );
+      minimum = Math.min(minimum, value);
+      maximum = Math.max(maximum, value);
+      sum += value;
+    }
+    extent = Math.max(-minimum, maximum);
+    summary = { minimum, maximum, sum };
   } else if (mark === "histogram")
     indices.sort((a, b) => Number(rows[a]?.bucket) - Number(rows[b]?.bucket));
-  const resultLayout = { order: indices, rows, extent };
+  const resultLayout = { order: indices, rows, extent, summary };
   cache.set(key, resultLayout);
   layouts.set(result, cache);
   return resultLayout;

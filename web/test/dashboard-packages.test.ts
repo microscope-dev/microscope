@@ -42,7 +42,7 @@ test("table plugins receive typed cells in column order for the visible window",
     [0, true, "one", []],
     [false, null, 2, ["x", "y"]],
   ]);
-  const { input } = prepare("table", result, 300, 24, 24);
+  const { input } = prepare("table", result, 300, 48, 24);
   expect(input.rows).toEqual([{ cells: [false, null, 2, ["x", "y"]] }]);
 });
 
@@ -183,9 +183,10 @@ test("projections bind aliases exactly and never forward irrelevant values", () 
 
 test("scroll windows include partial rows and clip hit tests", () => {
   for (const mark of ["table", "logs"]) {
-    const frame = draw(mark, logs, 200, 2404, 48);
+    const header = mark === "table" ? 24 : 0;
+    const frame = draw(mark, logs, 200, 2404 + header, 48);
     expect(frame.indices).toEqual([100, 101, 102]);
-    expect(frame.height).toBe(24000);
+    expect(frame.height).toBe(24000 + header);
     expect(frame.visualization.bands?.map((b) => [b.top, b.end])).toEqual([
       [0, 20],
       [20, 44],
@@ -216,6 +217,37 @@ test("line envelopes retain single spikes, gaps, and original row references", (
     [0, 100, 0],
     [200, 300, 2],
   ]);
+});
+
+test("latency uses real bucket positions, leaves gaps and counts only strict breaches", () => {
+  const input = data("ts:timestamp p95_ms:float", [
+    [15, 201],
+    [10, 200],
+    [11, null],
+    [12, 0],
+  ]);
+  const { visualization, indices } = draw("latency", input, 600, 0, 216);
+  expect(indices).toEqual([1, 2, 3, 0]);
+  expect(visualization.caption).toBe("1 over 200 ms");
+  expect(visualization.timeAxis).toEqual({ fromNs: "10", toNs: "16" });
+  expect(visualization.bands?.[0]?.spans).toEqual([
+    [0, 100, 0],
+    [200, 300, 2],
+    [500, 600, 3],
+  ]);
+  expect(visualization.shapes.filter((s) => s.fill === "red")).toHaveLength(1);
+});
+
+test("trace duration bars keep the same scale across windows", () => {
+  const result = data("ts:timestamp trace_id duration:duration", [
+    [0, "a", 100],
+    [1, "b", 25],
+  ]);
+  const frame = draw("traces", result, 500, 24, 24);
+  expect(frame.visualization.caption).toContain("Max 100 ns");
+  expect(frame.visualization.shapes).toContainEqual(
+    expect.objectContaining({ width: 22.5, fill: "blue" }),
+  );
 });
 
 test("waterfalls nest out-of-order children and preserve nanosecond overlap", () => {
@@ -289,18 +321,48 @@ test("formats UTC, milliseconds and trace labels without exposing full IDs", () 
     0,
     216,
   );
-  expect(chart.visualization.shapes).toContainEqual(expect.objectContaining({ text: "00:01" }));
+  expect(chart.visualization.shapes).toContainEqual(expect.objectContaining({ text: "00:01:00" }));
   expect(chart.visualization.shapes).toContainEqual(expect.objectContaining({ text: "200 ms" }));
   const requests = data("ts:timestamp duration:duration name service status", [
     [0, "200000000", "charge", "checkout", "error"],
     [240e6, 100e6, "charge retry", "checkout", "ok"],
   ]);
   const waterfall = draw("waterfall", requests, 700);
-  expect(waterfall.visualization.shapes).toContainEqual(
-    expect.objectContaining({ text: "ERROR · checkout · charge  200 ms", fill: "red" }),
+  expect(waterfall.visualization.shapes).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ text: "ERROR · checkout · charge", fill: "red" }),
+      expect.objectContaining({ text: "200 ms" }),
+      expect.objectContaining({ text: "checkout · charge retry", fill: "green" }),
+      expect.objectContaining({ text: "100 ms" }),
+    ]),
   );
-  expect(waterfall.visualization.shapes).toContainEqual(
-    expect.objectContaining({ text: "checkout · charge retry  100 ms", fill: "green" }),
+});
+
+test("stat retains exact mapped integers and table headers never select data", () => {
+  const result = data("n:int requests:u64", [[1, "18446744073709551615"]]);
+  const stat = draw({ mark: "stat", fields: { value: "requests" } }, result);
+  expect(stat.visualization.caption).toBe("requests: 18446744073709551615");
+  expect(draw("table", result).visualization.bands).toEqual([
+    { top: 24, end: 48, spans: [[0, 300, 0]] },
+  ]);
+});
+
+test("ranked includes losses and shares keep the full denominator when scrolled", () => {
+  const signed = data("name n:int", [
+    ["loss", -2],
+    ["gain", 6],
+  ]);
+  expect(draw("ranked", signed, 400, 24, 24).input).toMatchObject({ minimum: -2, maximum: 6 });
+  expect(() => draw("breakdown", signed)).toThrow(/non-negative/u);
+  const groups = data("name n:int", [
+    ["a", 6],
+    ["b", 2],
+    ["c", 0],
+    ["d", null],
+  ]);
+  const { visualization } = draw("breakdown", groups, 400, 24, 72);
+  expect(visualization.shapes).toEqual(
+    expect.arrayContaining(["25%", "0%", "—"].map((text) => expect.objectContaining({ text }))),
   );
 });
 

@@ -15,12 +15,21 @@ interface FunctionCost {
   name: string;
   self: number;
   inclusive: number;
+  baseline: number;
 }
 const rankings = new WeakMap<Tree, FunctionCost[]>();
+const comparisons = new WeakMap<Tree, FunctionCost[]>();
 
-function functions(tree: Tree) {
-  const cached = rankings.get(tree);
+function functions(tree: Tree, compare: boolean) {
+  const cache = compare ? comparisons : rankings;
+  const cached = cache.get(tree);
   if (cached) return cached;
+  const change = (f: FunctionCost) => Math.abs(f.inclusive - f.baseline);
+  const score = (index: number) => {
+    const f = tree.frames[index];
+    if (!f) return 0;
+    return compare ? Math.abs(f.inclusive - (f.baseline ?? 0)) : f.self;
+  };
   const grouped = new Map<string, FunctionCost>();
   const active = new Set<string>();
   const path: (string | null)[] = [];
@@ -33,20 +42,29 @@ function functions(tree: Tree) {
     const parent = frame.parent === null ? undefined : tree.frames[frame.parent]?.key;
     const key =
       parent && frame.key.startsWith(`${parent}[`) ? frame.key.slice(parent.length) : frame.key;
-    const cost = grouped.get(key) ?? { index, name: frame.name, self: 0, inclusive: 0 };
+    const cost = grouped.get(key) ?? {
+      index,
+      name: frame.name,
+      self: 0,
+      inclusive: 0,
+      baseline: 0,
+    };
     cost.self += frame.self;
-    if (frame.self > (tree.frames[cost.index]?.self ?? 0)) cost.index = index;
+    if ((!compare || !active.has(key)) && score(index) > score(cost.index)) cost.index = index;
     // A recursive call's inclusive cost is already charged to the outer call.
     if (active.has(key)) path.push(null);
     else {
       cost.inclusive += frame.inclusive;
+      cost.baseline += frame.baseline ?? 0;
       active.add(key);
       path.push(key);
     }
     grouped.set(key, cost);
   }
-  const sorted = [...grouped.values()].toSorted((a, b) => b.self - a.self);
-  rankings.set(tree, sorted);
+  const sorted = [...grouped.values()].toSorted((a, b) =>
+    compare ? change(b) - change(a) : b.self - a.self,
+  );
+  cache.set(tree, sorted);
   return sorted;
 }
 
@@ -87,7 +105,7 @@ function layout(tree: Tree, diff: boolean): Layout {
 
 export const levelHeight = 22;
 export const maxFrames = 48000;
-const checkedBaselines = new WeakSet<Tree>();
+const totals = new WeakMap<Tree, { current: number; baseline: number | null }>();
 
 export function treeSlice(
   mark: string,
@@ -98,11 +116,20 @@ export function treeSlice(
   focus?: string,
 ) {
   const { frames } = tree;
-  if ((mark === "comparison" || mark === "differential") && !checkedBaselines.has(tree)) {
-    if (frames.some((f) => f.baseline === undefined))
-      throw new Error(`${mark}: requires a baseline profile`);
-    checkedBaselines.add(tree);
+  let profile = totals.get(tree);
+  if (!profile) {
+    profile = { current: 0, baseline: 0 };
+    for (const frame of frames) {
+      if (frame.baseline === undefined) profile.baseline = null;
+      if (frame.parent !== null) continue;
+      profile.current += frame.inclusive;
+      if (profile.baseline !== null) profile.baseline += frame.baseline ?? 0;
+    }
+    totals.set(tree, profile);
   }
+  const compare = mark === "comparison";
+  if ((compare || mark === "differential") && profile.baseline === null)
+    throw new Error(`${mark}: requires a baseline profile`);
   const units = { value: tree.unit };
   const step = levelHeight;
   const first = Math.floor(offset / step);
@@ -119,12 +146,17 @@ export function treeSlice(
       baseline: f.baseline,
     };
   }
-  if (mark === "functions") {
-    const costs = functions(tree);
+  if (mark === "functions" || compare) {
+    const costs = functions(tree, compare);
     const visible = costs.slice(first, last);
+    const peak = costs[0];
     return {
       indices: visible.map((c) => c.index),
-      rows: visible.map(({ name, self, inclusive }) => ({ name, self, inclusive })),
+      rows: visible.map(({ name, self, inclusive, baseline }) =>
+        compare ? { name, self, inclusive, baseline } : { name, self, inclusive },
+      ),
+      peakDelta: compare && peak ? Math.abs(peak.inclusive - peak.baseline) : 0,
+      profile,
       units,
       top,
       step,
@@ -136,6 +168,7 @@ export function treeSlice(
     return {
       indices,
       rows: indices.map((i) => row(i)),
+      profile,
       units,
       top,
       step,
@@ -162,5 +195,5 @@ export function treeSlice(
       rows.push({ ...row(i), x, end, y: (depth - base) * step - offset });
     }
   }
-  return { indices, rows, units, top, step, total: (levels.length - base) * step };
+  return { indices, rows, profile, units, top, step, total: (levels.length - base) * step };
 }

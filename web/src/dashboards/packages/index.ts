@@ -3,9 +3,12 @@ import { createSignal, untrack } from "solid-js";
 import { isRecord } from "../../api";
 import type { RendererCode } from "../../visualize/sandbox";
 import { markOf, type Result, type View } from "../model";
-import draw from "./draw.js?raw";
+import events from "./events.js?raw";
 import budget from "./latency-budget.js?raw";
+import profile from "./profile.js?raw";
 import { isFlame, project, roles, type Projection } from "./project";
+import series from "./series.js?raw";
+import summary from "./summary.js?raw";
 
 export type Option = number | boolean | string;
 export interface Plugin {
@@ -62,14 +65,33 @@ export function parsePlugin(source: string): Plugin {
 
 // Keep the short IDs in existing dashboards. Downloaded copies already have distinct IDs.
 export const bundled = new Map<string, Plugin>();
-for (const projection of Object.keys(roles)) {
+const sources: Record<Projection, string> = {
+  line: series,
+  bars: series,
+  histogram: series,
+  heatmap: series,
+  latency: budget,
+  logs: events,
+  traces: events,
+  timeline: events,
+  waterfall: events,
+  flame: profile,
+  differential: profile,
+  tree: profile,
+  functions: profile,
+  comparison: profile,
+  stat: summary,
+  table: summary,
+  ranked: summary,
+  breakdown: summary,
+};
+for (const projection of Object.keys(roles) as Projection[]) {
+  const draw = sources[projection];
   const manifest = { id: `team/${projection}@1`, projection, options: {} };
   const source =
     projection === "latency"
       ? budget
-      : projection === "line"
-        ? draw
-        : `// microscope: ${JSON.stringify(manifest)}${draw.slice(draw.indexOf("\n"))}`;
+      : `// microscope: ${JSON.stringify(manifest)}${draw.slice(draw.indexOf("\n"))}`;
   bundled.set(projection, parsePlugin(source));
 }
 
@@ -150,6 +172,7 @@ export function prepare(view: View, result: Result, width: number, offset: numbe
   const { fromNs, toNs, resolution, truncated } = result;
   const input = {
     ...slice,
+    rowCount: result.kind === "rows" ? result.rows.length : result.frames.length,
     height,
     projection: pkg.projection,
     options,
