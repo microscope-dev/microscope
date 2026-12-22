@@ -227,7 +227,7 @@ fn check_kernel_sample(
 
 /// A sample of the kernel, whose own registers, chain and stack are all different
 /// from what BPF recorded.
-fn sample_record_of_the_kernel() -> Vec<u8> {
+fn sample_record_of_the_kernel(time: u64) -> Vec<u8> {
     let mut rest = Vec::new();
     for word in [1000_u64, 2, (-512_i64).cast_unsigned(), 0x0040_1000, 2] {
         rest.extend_from_slice(&word.to_le_bytes());
@@ -235,7 +235,7 @@ fn sample_record_of_the_kernel() -> Vec<u8> {
     for word in std::iter::repeat_n(0xbad_u64, 18).chain([0]) {
         rest.extend_from_slice(&word.to_le_bytes());
     }
-    let mut sample = with_instruction(perf_record(1, 10_000, &rest), 0x0040_1000);
+    let mut sample = with_instruction(perf_record(1, time, &rest), 0x0040_1000);
     sample[4..6].copy_from_slice(&1_u16.to_le_bytes());
     sample
 }
@@ -244,7 +244,7 @@ fn moment_of(
     registers: Option<[u64; 17]>,
     copied: &[u8],
 ) -> (Vec<(crate::unwind::DwarfRegister, u64)>, Vec<u64>, Vec<u8>) {
-    let record = sample_record_of_the_kernel();
+    let record = sample_record_of_the_kernel(10_000);
     let Some(Ok((decode::Record::Sample(sample), _))) = decode::next_of(&record, &[]) else {
         panic!("a sample");
     };
@@ -286,21 +286,26 @@ fn registers_the_kernel_had_yet_to_save_are_unknown_and_so_is_the_chain() {
     assert_eq!((read, chain), (vec![], vec![]));
 }
 
-/// The sample an moment record came before can be lost, and the next one on the
-/// thread then finds it.
+/// A lost sample leaves its record behind, and a virtual machine can be paused between
+/// a record and its sample, whichever of the two the kernel times first.
 #[test]
-fn a_sample_does_not_take_the_registers_of_a_lost_one() {
-    let of = (Tid::new(8), 0);
-    let waiting = |time, index| Waiting {
-        of,
-        time,
-        index,
-        moment: true,
-    };
-    for (gap, expected) in [(0, Some(4)), (50_000, Some(4)), (1_000_001, None)] {
-        let mut unpaired = vec![waiting(10_000, 4)];
-        let pair = reorder::take_pair(&mut unpaired, of, 10_000 + gap);
-        assert_eq!(pair.moment, expected, "{gap} ns");
-        assert!(unpaired.is_empty());
+fn a_sample_takes_the_last_record_before_it_however_far_apart_their_times() {
+    const READ: (u64, u32) = (0, 0);
+    const WRITE: (u64, u32) = (1, 0);
+
+    for sampled in [30_000_000, 30_050_000, 35_300_000, 19_000_000] {
+        let mut processor = Processor::new(DebugFileSearch::default(), 64);
+        processor.set_kernel_stacks(true);
+        processor.interpret(vec![42]);
+        let mut records = moment_record(10_000_000, READ, Some(USER_REGISTERS), &[]);
+        records.extend(moment_record(30_000_000, WRITE, Some(USER_REGISTERS), &[]));
+        records.extend(sample_record_of_the_kernel(sampled));
+        processor.ingest(&records, None);
+
+        let capture = processor.finish();
+        let frames: Vec<_> = capture.stack_frames(capture.samples.stack[0]).collect();
+        let leaf = capture.frame_lines(frames[0]).function[0];
+        let name = capture.string(capture.functions.name[leaf as usize]);
+        assert_eq!(name, "[kernel: write]", "sampled at {sampled}");
     }
 }

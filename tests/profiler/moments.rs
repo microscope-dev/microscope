@@ -297,7 +297,17 @@ mod bpf {
             ended.count() as u64
         };
         let (shortened, lost) = (profile.shortened_stacks(), profile.lost_samples());
-        assert_eq!(ended("no stack"), 0, "{shortened} shortened, {lost} lost");
+        // One that interrupts the kernel before it saves the registers has no frames at all.
+        // One kept without what BPF recorded still has its instruction.
+        let stacks = profile.stacks();
+        let bare = stacks.iter().find(|stack| {
+            !stack.functions.is_empty()
+                && matches!(&stack.ending, StackEnding::Truncated(why) if why == "no stack")
+        });
+        assert!(
+            bare.is_none(),
+            "{bare:?}, {shortened} shortened, {lost} lost"
+        );
         assert!(
             shortened > 0 && lost > 0,
             "{shortened} shortened, {lost} lost"

@@ -235,7 +235,7 @@ impl Processor {
                 }
                 decode::Record::Sample(sample) => {
                     let key = (sample.tid, sample.cpu);
-                    let pair = take_pair(&mut unpaired, key, time);
+                    let pair = take_pair(&mut unpaired, key);
                     paired_outputs.extend(pair.runtime.map(|(_, output)| output));
                     if pair.records().next().is_some() {
                         pairs.insert(index, pair);
@@ -673,21 +673,21 @@ fn output_bytes<'a>(record: &'a [u8], outputs: &[u64]) -> Option<&'a [u8]> {
     }
 }
 
-/// Takes what BPF recorded just before the sample of `time` on the same thread and CPU.
-pub(super) fn take_pair(unpaired: &mut Unpaired, of: (Tid, u32), time: u64) -> Pair<usize> {
-    /// BPF's record comes this long before its sample at most. One from further back is
-    /// of a sample that was lost, whose registers and stack this one does not have.
-    const SAME_SAMPLE: u64 = 1_000_000;
-
+/// Takes what BPF recorded just before a sample on this thread and CPU.
+///
+/// It is the sample's own: `supersede` drops what BPF recorded for a lost one, and BPF
+/// drops a sample whose record has no room. Their times do not say, as a virtual machine
+/// can be paused for any time between the two.
+fn take_pair(unpaired: &mut Unpaired, of: (Tid, u32)) -> Pair<usize> {
     let mut pair = Pair::default();
     unpaired.retain(|waiting| {
         if waiting.of != of {
             return true;
         }
-        if !waiting.moment {
-            pair.runtime = Some(((of.0, of.1, waiting.time), waiting.index));
-        } else if waiting.time.abs_diff(time) <= SAME_SAMPLE {
+        if waiting.moment {
             pair.moment = Some(waiting.index);
+        } else {
+            pair.runtime = Some(((of.0, of.1, waiting.time), waiting.index));
         }
         false
     });
