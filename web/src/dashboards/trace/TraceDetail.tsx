@@ -8,7 +8,7 @@ import { EmptyState, ErrorState, LoadingState } from "../../ui/States";
 import { copy } from "../../ui/Toast";
 import { duration } from "../requests/span";
 import { type Scope, sqlReader } from "../sql";
-import { createPanelWidth, Divider } from "./Divider";
+import { type Column, createColumn, Divider } from "./Divider";
 import { failed, type Filters, foldedRuns, match, matchLogs, NO_FILTERS, rowsOf } from "./filter";
 import { LogList } from "./Logs";
 import {
@@ -29,6 +29,14 @@ import { Toolbar, type View } from "./Toolbar";
 import { type Mark, Waterfall } from "./Waterfall";
 
 import styles from "./trace.module.css";
+
+const PANEL: Column = {
+  key: "microscope-trace-panel",
+  side: "right",
+  usual: () => 370,
+  least: 300,
+  beside: 420,
+};
 
 const count = (n: number, thing: string) =>
   `${n.toLocaleString("en-US")} ${thing}${n === 1 ? "" : "s"}`;
@@ -141,7 +149,7 @@ function TraceView(props: {
   usePageKeys("Trace", [{ key: "e", title: "Next error", run: nextError }]);
 
   let main: HTMLDivElement | undefined;
-  const panel = createPanelWidth(() => main);
+  const panel = createColumn(PANEL, () => main);
 
   const matchingLogs = createMemo(() => matchLogs(trace, logs(), filters()));
   const { root } = trace;
@@ -234,7 +242,7 @@ function TraceView(props: {
             )}
           </Show>
         </Show>
-        <Divider panel={panel} />
+        <Divider label="Resize details" class={styles.beforePanel} column={panel} />
         <SpanPanel
           id={id}
           trace={trace}

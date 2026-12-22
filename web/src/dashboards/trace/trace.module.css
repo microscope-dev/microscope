@@ -1,5 +1,4 @@
 .trace {
-  --name: clamp(220px, 42%, 460px);
   --beside: 84px;
   display: grid;
   grid-template-rows: auto auto minmax(0, 1fr);
@@ -203,12 +202,10 @@ button.option[aria-pressed="true"] {
   border: 1px solid var(--border-subtle);
 }
 
-/* Mostly over the panel, clear of the scrollbar beside it. */
 .divider {
   position: absolute;
   z-index: 3;
   top: 0;
-  right: calc(var(--panel) - 6px);
   bottom: 0;
   width: 7px;
   cursor: col-resize;
@@ -222,7 +219,18 @@ button.option[aria-pressed="true"] {
   opacity: 0.6;
 }
 
+/* Mostly over the panel, clear of the scrollbar beside it. */
+.beforePanel {
+  right: calc(var(--panel) - 6px);
+}
+
+/* Mostly over the names, clear of the bars, which a drag zooms. */
+.afterNames {
+  left: calc(var(--name) - 6px);
+}
+
 .waterfall {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -314,6 +322,7 @@ button.option[aria-pressed="true"] {
   overflow: auto;
   outline-offset: -2px;
   scrollbar-gutter: stable;
+  scrollbar-width: thin;
 }
 
 .scroller:empty {
@@ -645,7 +654,7 @@ button.log[aria-pressed="true"] {
     display: block;
   }
 
-  .divider {
+  .beforePanel {
     display: none;
   }
 

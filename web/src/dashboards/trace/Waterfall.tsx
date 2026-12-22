@@ -14,6 +14,7 @@ import { createTimeSelection } from "../../time/drag";
 import { aria, uniqueId } from "../../ui/focus";
 import { useFormFactor } from "../../ui/viewport";
 import { duration } from "../requests/span";
+import { type Column, createColumn, Divider } from "./Divider";
 import type { Match, Row } from "./filter";
 import type { Line, Segment, Span, Trace } from "./model";
 import { ticks, type Window } from "./ruler";
@@ -34,6 +35,14 @@ const DEEPEST = 14;
 const TICK = 60;
 /** The shortest window to zoom into, in nanoseconds. */
 const SHORTEST = 100;
+
+const NAMES: Column = {
+  key: "microscope-trace-names",
+  side: "left",
+  usual: (total) => Math.max(220, Math.min(460, total * 0.42)),
+  least: 180,
+  beside: 240,
+};
 
 export interface WaterfallProps {
   trace: Trace;
@@ -72,6 +81,8 @@ export function Waterfall(props: WaterfallProps) {
   const [height, setHeight] = createSignal(0);
   const [timeWidth, setTimeWidth] = createSignal(0);
   const [zoom, setZoom] = createSignal<Window | null>(null);
+  let waterfall: HTMLElement | undefined;
+  const names = createColumn(NAMES, () => waterfall);
   let scroller: HTMLDivElement | undefined;
   let times: HTMLDivElement | undefined;
 
@@ -303,7 +314,14 @@ export function Waterfall(props: WaterfallProps) {
   }
 
   return (
-    <section class={styles.waterfall} aria-label="Waterfall">
+    <section
+      ref={(element) => {
+        waterfall = element;
+      }}
+      class={styles.waterfall}
+      style={{ "--name": factor() === "phone" ? undefined : `${names.width()}px` }}
+      aria-label="Waterfall"
+    >
       <div class={styles.top}>
         <div class={styles.columns}>
           <div class={styles.name}>
@@ -372,6 +390,9 @@ export function Waterfall(props: WaterfallProps) {
           <For each={shown()}>{(row) => <Entry row={row} />}</For>
         </div>
       </div>
+      <Show when={factor() !== "phone"}>
+        <Divider label="Resize names" class={styles.afterNames} column={names} />
+      </Show>
       <Show when={props.rows.length === 0}>
         <div class={styles.none}>No matching spans</div>
       </Show>

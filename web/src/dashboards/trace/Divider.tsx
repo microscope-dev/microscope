@@ -2,27 +2,25 @@ import { createSignal, onSettled } from "solid-js";
 
 import styles from "./trace.module.css";
 
-// Kept in this browser rather than the account, since it depends on the screen.
-const KEY = "microscope-trace-panel";
-const USUAL = 370;
-/** The least room for the panel, and for what is beside it, in pixels. */
-const PANEL = 300;
-const BESIDE = 420;
-
-function cached(): number {
-  try {
-    return Number(localStorage.getItem(KEY)) || USUAL;
-  } catch {
-    // Storage can be disabled; the panel starts at its usual width.
-    return USUAL;
-  }
+/** A column whose width a `Divider` changes. All sizes are in pixels. */
+export interface Column {
+  /** Where to keep the width: this browser, not the account, since it depends on the screen. */
+  key: string;
+  /** The side of the area the column is on. */
+  side: "left" | "right";
+  /** Its width until someone chooses one, given the area's. */
+  usual: (total: number) => number;
+  /** The least room for the column, and for what is beside it. */
+  least: number;
+  beside: number;
 }
 
-/** The width of the panel at the right of `area`, which a `Divider` changes. */
-export function createPanelWidth(area: () => HTMLElement | undefined) {
-  const [wanted, setWanted] = createSignal(cached());
+export function createColumn(column: Column, area: () => HTMLElement | undefined) {
+  const { key, side, usual, least, beside } = column;
+  const [wanted, setWanted] = createSignal<number | null>(cached(key));
   const [total, setTotal] = createSignal(0);
-  const fit = (width: number) => Math.max(PANEL, Math.min(total() - BESIDE, width));
+  const fit = (width: number) => Math.max(least, Math.min(total() - beside, width));
+  const width = () => fit(wanted() ?? usual(total()));
 
   onSettled(() => {
     const element = area();
@@ -33,59 +31,79 @@ export function createPanelWidth(area: () => HTMLElement | undefined) {
   });
 
   return {
-    /** In pixels. A smaller window narrows the panel without forgetting the width chosen. */
-    width: () => fit(wanted()),
-    /** How much of the area is left of the panel, in percent. */
-    beside: () => (total() > 0 ? Math.round(100 - (100 * fit(wanted())) / total()) : 0),
-    set: (width: number) => setWanted(fit(width)),
-    reset: () => setWanted(USUAL),
-    save(width: number) {
+    side,
+    /** A smaller window narrows the column without forgetting the width chosen. */
+    width,
+    /** Where the divider is, in percent from the left. */
+    at() {
+      const share = total() > 0 ? (100 * width()) / total() : 0;
+      return Math.round(side === "left" ? share : 100 - share);
+    },
+    set: (next: number) => setWanted(fit(next)),
+    save(next: number | null) {
+      setWanted(next);
       try {
-        localStorage.setItem(KEY, String(Math.round(width)));
+        if (next === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, String(Math.round(next)));
       } catch {
         // Storage can be disabled; the width lasts for this page only.
       }
     },
+    fit,
   };
 }
 
-export function Divider(props: { panel: ReturnType<typeof createPanelWidth> }) {
-  const { panel } = props;
+function cached(key: string): number | null {
+  try {
+    return Number(localStorage.getItem(key)) || null;
+  } catch {
+    // Storage can be disabled; the column starts at its usual width.
+    return null;
+  }
+}
+
+export function Divider(props: {
+  label: string;
+  class: string | undefined;
+  column: ReturnType<typeof createColumn>;
+}) {
+  const { column } = props;
+  const wider = column.side === "left" ? 1 : -1;
   let drag: { from: number; width: number } | null = null;
 
   function release() {
     if (!drag) return;
     drag = null;
-    panel.save(panel.width());
+    column.save(column.width());
   }
   function press(event: KeyboardEvent) {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     event.preventDefault();
-    const step = event.shiftKey ? 100 : 20;
-    panel.save(panel.set(panel.width() + (event.key === "ArrowLeft" ? step : -step)));
+    const step = (event.key === "ArrowRight" ? wider : -wider) * (event.shiftKey ? 100 : 20);
+    column.save(column.fit(column.width() + step));
   }
   return (
     <div
       role="separator"
       tabindex="0"
-      aria-label="Resize details"
+      aria-label={props.label}
       aria-orientation="vertical"
       aria-valuemin={0}
       aria-valuemax={100}
-      aria-valuenow={panel.beside()}
-      class={styles.divider}
+      aria-valuenow={column.at()}
+      class={[styles.divider, props.class]}
       onPointerDown={(event) => {
         if (event.button !== 0) return;
         event.preventDefault();
         event.currentTarget.setPointerCapture(event.pointerId);
-        drag = { from: event.clientX, width: panel.width() };
+        drag = { from: event.clientX, width: column.width() };
       }}
       onPointerMove={(event) => {
-        if (drag) panel.set(drag.width + drag.from - event.clientX);
+        if (drag) column.set(drag.width + wider * (event.clientX - drag.from));
       }}
       onPointerUp={release}
       onPointerCancel={release}
-      onDblClick={() => panel.save(panel.reset())}
+      onDblClick={() => column.save(null)}
       onKeyDown={press}
     />
   );

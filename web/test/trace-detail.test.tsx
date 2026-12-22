@@ -403,6 +403,62 @@ test("the divider resizes the details with the mouse and keys, and remembers", a
   await expectAccessible();
 });
 
+test("the span names can be widened, and start at a share of the room", async () => {
+  const key = "microscope-trace-names";
+  localStorage.removeItem(key);
+  cleanups.push(() => localStorage.removeItem(key));
+  const divider = page.getByRole("separator", { name: "Resize names" });
+  const waterfall = page.getByRole("region", { name: "Waterfall" });
+  const box = (find: { element(): Element }) => find.element().getBoundingClientRect();
+  const width = () =>
+    Math.round(
+      row(/check card/u)
+        .element()
+        .firstElementChild?.getBoundingClientRect().width ?? 0,
+    );
+  const { container } = open();
+  await expect.element(row(/check card/u)).toBeVisible();
+  const usual = Math.round(box(waterfall).width * 0.42);
+  await expect.poll(() => Math.abs(width() - usual)).toBeLessThan(2);
+
+  await userEvent.dragAndDrop(divider, waterfall, {
+    sourcePosition: { x: 3, y: 200 },
+    targetPosition: { x: box(divider).left - box(waterfall).left + 3 + 80, y: 200 },
+  });
+  await expect.poll(() => Math.abs(width() - usual - 80)).toBeLessThan(4);
+  // The ruler and the bars moved together, and the drag did not zoom.
+  const ruler = document.querySelector('[class*="ruler"]')?.getBoundingClientRect();
+  const bars = row(/check card/u)
+    .element()
+    .lastElementChild?.getBoundingClientRect();
+  expect(ruler?.left).toBe(bars?.left);
+  expect(ruler?.right).toBe(bars?.right);
+  expect(document.body.textContent).not.toContain("Reset zoom");
+
+  const dragged = width();
+  (divider.element() as HTMLElement).focus();
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.poll(width).toBe(dragged + 20);
+  container.remove();
+  open();
+  await expect.element(row(/check card/u)).toBeVisible();
+  await expect.poll(width).toBe(dragged + 20);
+
+  (divider.element() as HTMLElement).focus();
+  await userEvent.keyboard("{Shift>}{ArrowLeft>9/}{/Shift}");
+  await expect.poll(width).toBe(180);
+  await userEvent.keyboard("{Shift>}{ArrowRight>20/}{/Shift}");
+  await expect.poll(() => Math.round(box(waterfall).width) - width()).toBe(240);
+
+  await divider.dblClick();
+  await expect.poll(() => Math.abs(width() - usual)).toBeLessThan(2);
+  expect(localStorage.getItem(key)).toBeNull();
+  await expectAccessible();
+
+  await page.viewport(390, 844);
+  await expect.element(divider).not.toBeInTheDocument();
+});
+
 test("missing spans, missing traces and failed logs say so", async () => {
   const { container } = open([{ id: "a", parent: "gone", at: 0, for: 5 }], new Error("no"));
   await expect.element(page.getByText("Incomplete trace")).toBeVisible();
