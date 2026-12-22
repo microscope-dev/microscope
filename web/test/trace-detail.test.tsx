@@ -351,6 +351,58 @@ test("a span without a process asks for its service, and says when nothing ran",
   expect(query).toHaveBeenCalledTimes(1);
 });
 
+test("the divider resizes the details with the mouse and keys, and remembers", async () => {
+  localStorage.removeItem("microscope-trace-panel");
+  cleanups.push(() => localStorage.removeItem("microscope-trace-panel"));
+  const divider = page.getByRole("separator", { name: "Resize details" });
+  const width = () => Math.round(panel().element().getBoundingClientRect().width);
+  const { container } = open();
+  await expect.poll(width).toBe(370);
+  const from = Number(divider.element().getAttribute("aria-valuenow"));
+
+  const edge = panel().element().getBoundingClientRect().left;
+  const waterfall = page.getByRole("region", { name: "Waterfall" });
+  const { left } = waterfall.element().getBoundingClientRect();
+  await userEvent.dragAndDrop(divider, waterfall, {
+    sourcePosition: { x: 3, y: 200 },
+    targetPosition: { x: edge - left - 100, y: 200 },
+  });
+  await expect.poll(() => Math.abs(width() - 470)).toBeLessThan(4);
+  expect(Number(divider.element().getAttribute("aria-valuenow"))).toBeLessThan(from);
+
+  const dragged = width();
+  (divider.element() as HTMLElement).focus();
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.poll(width).toBe(dragged - 20);
+  container.remove();
+  open();
+  await expect.poll(width).toBe(dragged - 20);
+
+  // Neither side can be squeezed out, in this window or a smaller one.
+  (divider.element() as HTMLElement).focus();
+  await userEvent.keyboard("{Shift>}{ArrowRight>9/}{/Shift}");
+  await expect.poll(width).toBe(300);
+  await userEvent.keyboard("{Shift>}{ArrowLeft>20/}{/Shift}");
+  const beside = () => Math.round(waterfall.element().getBoundingClientRect().width);
+  await expect.poll(beside).toBe(420);
+  const widest = width();
+  const times = [...document.querySelectorAll('[class*="ruler"] span')].map((each) =>
+    each.getBoundingClientRect(),
+  );
+  expect(times.length).toBeGreaterThan(1);
+  for (const [i, time] of times.slice(1).entries()) {
+    expect(time.left).toBeGreaterThan((times[i]?.right ?? Infinity) + 4);
+  }
+  await page.viewport(1000, 800);
+  await expect.poll(beside).toBe(420);
+  await page.viewport(1280, 800);
+  await expect.poll(width).toBe(widest);
+
+  await divider.dblClick();
+  await expect.poll(width).toBe(370);
+  await expectAccessible();
+});
+
 test("missing spans, missing traces and failed logs say so", async () => {
   const { container } = open([{ id: "a", parent: "gone", at: 0, for: 5 }], new Error("no"));
   await expect.element(page.getByText("Incomplete trace")).toBeVisible();

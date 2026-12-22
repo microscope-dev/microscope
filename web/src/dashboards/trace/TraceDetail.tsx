@@ -8,6 +8,7 @@ import { EmptyState, ErrorState, LoadingState } from "../../ui/States";
 import { copy } from "../../ui/Toast";
 import { duration } from "../requests/span";
 import { type Scope, sqlReader } from "../sql";
+import { createPanelWidth, Divider } from "./Divider";
 import { failed, type Filters, foldedRuns, match, matchLogs, NO_FILTERS, rowsOf } from "./filter";
 import { LogList } from "./Logs";
 import {
@@ -139,6 +140,9 @@ function TraceView(props: {
   }
   usePageKeys("Trace", [{ key: "e", title: "Next error", run: nextError }]);
 
+  let main: HTMLDivElement | undefined;
+  const panel = createPanelWidth(() => main);
+
   const matchingLogs = createMemo(() => matchLogs(trace, logs(), filters()));
   const { root } = trace;
   return (
@@ -179,7 +183,13 @@ function TraceView(props: {
         setFilters={filter}
         matching={found()?.spans.size ?? trace.spans.length}
       />
-      <div class={styles.main}>
+      <div
+        ref={(element) => {
+          main = element;
+        }}
+        class={styles.main}
+        style={{ "--panel": `${panel.width()}px` }}
+      >
         <Show
           when={view() === "logs"}
           fallback={
@@ -224,6 +234,7 @@ function TraceView(props: {
             )}
           </Show>
         </Show>
+        <Divider panel={panel} />
         <SpanPanel
           id={id}
           trace={trace}

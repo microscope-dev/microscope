@@ -196,10 +196,30 @@ button.option[aria-pressed="true"] {
 }
 
 .main {
+  position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(300px, 370px);
+  grid-template-columns: minmax(0, 1fr) var(--panel);
   min-height: 0;
   border: 1px solid var(--border-subtle);
+}
+
+/* Mostly over the panel, clear of the scrollbar beside it. */
+.divider {
+  position: absolute;
+  z-index: 3;
+  top: 0;
+  right: calc(var(--panel) - 6px);
+  bottom: 0;
+  width: 7px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.divider:hover,
+.divider:focus-visible {
+  background: var(--accent);
+  outline: none;
+  opacity: 0.6;
 }
 
 .waterfall {
@@ -371,6 +391,7 @@ button.option[aria-pressed="true"] {
 
 .row small {
   flex: 0 9 auto;
+  min-width: 5ch;
   overflow: hidden;
   color: var(--ink-muted);
   text-overflow: ellipsis;
@@ -518,7 +539,7 @@ button.log[aria-pressed="true"] {
 
 .panel dl div {
   display: grid;
-  grid-template-columns: minmax(0, 9fr) minmax(0, 11fr);
+  grid-template-columns: min(45%, 220px) minmax(0, 1fr);
 }
 
 .panel dl div + div {
@@ -622,6 +643,10 @@ button.log[aria-pressed="true"] {
 
   .main {
     display: block;
+  }
+
+  .divider {
+    display: none;
   }
 
   .scroller,

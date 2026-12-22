@@ -30,6 +30,8 @@ export interface Mark {
 const SPARE = 8;
 /** Deeper rows stay at this indent, or their names would have no room. */
 const DEEPEST = 14;
+/** The least room for each time on the ruler, in pixels. */
+const TICK = 60;
 /** The shortest window to zoom into, in nanoseconds. */
 const SHORTEST = 100;
 
@@ -68,14 +70,18 @@ export function Waterfall(props: WaterfallProps) {
   const rowHeight = () => (factor() === "phone" ? 34 : 28);
   const [top, setTop] = createSignal(0);
   const [height, setHeight] = createSignal(0);
+  const [timeWidth, setTimeWidth] = createSignal(0);
   const [zoom, setZoom] = createSignal<Window | null>(null);
   let scroller: HTMLDivElement | undefined;
+  let times: HTMLDivElement | undefined;
 
   const view = createMemo<Window>(() => zoom() ?? { from: 0, to: props.trace.end || 1 });
   const percent = (at: number) => (100 * (at - view().from)) / (view().to - view().from);
   const visible = ({ start, end }: { start: number; end: number }) =>
     end >= view().from && start <= view().to;
-  const marked = createMemo(() => ticks(view(), factor() === "phone" ? 3 : 6));
+  const marked = createMemo(() =>
+    ticks(view(), Math.max(2, Math.min(6, Math.floor(timeWidth() / TICK)))),
+  );
 
   const first = createMemo(() => Math.max(0, Math.floor(top() / rowHeight()) - SPARE));
   const shown = createMemo(() =>
@@ -88,9 +94,13 @@ export function Waterfall(props: WaterfallProps) {
   };
 
   onSettled(() => {
-    if (!scroller) return;
-    const observer = new ResizeObserver(() => setHeight(scroller?.clientHeight ?? 0));
+    if (!scroller || !times) return;
+    const observer = new ResizeObserver(() => {
+      setHeight(scroller?.clientHeight ?? 0);
+      setTimeWidth(times?.clientWidth ?? 0);
+    });
     observer.observe(scroller);
+    observer.observe(times);
     return () => observer.disconnect();
   });
   createEffect(
@@ -339,7 +349,12 @@ export function Waterfall(props: WaterfallProps) {
         >
           <div class={[styles.columns, styles.lines]} aria-hidden="true">
             <span />
-            <div class={styles.time}>
+            <div
+              ref={(element) => {
+                times = element;
+              }}
+              class={styles.time}
+            >
               <div class={styles.clip}>
                 <For each={marked()} keyed={({ at }) => at}>
                   {(tick) => <i style={{ left: `${percent(tick().at)}%` }} />}
