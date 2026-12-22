@@ -31,7 +31,7 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::{
-        Arc, OnceLock, RwLock,
+        Arc, Mutex, OnceLock, PoisonError, RwLock,
         atomic::{AtomicBool, Ordering},
     },
     thread,
@@ -551,6 +551,7 @@ impl TelemetryRuntime {
         let pod_ips: PodIpMap = Arc::new(RwLock::new(std::collections::BTreeMap::new()));
         let dynamic_scrapes: DynamicScrapeTargets = Arc::new(RwLock::new(Vec::new()));
         let (tx, mut rx) = mpsc::channel::<TelemetryEvent>(cfg.channel_capacity());
+        let requests: otlp::RequestSender = Arc::new(Mutex::new(tx.clone()));
         let (stop_tx, stop_rx) = watch::channel(false);
         let stop_flag = Arc::new(AtomicBool::new(false));
 
@@ -565,7 +566,7 @@ impl TelemetryRuntime {
         if cfg.otlp_grpc.enabled {
             match rt.block_on(otlp::spawn_otlp_grpc(
                 cfg.otlp_grpc.bind,
-                tx.clone(),
+                Arc::clone(&requests),
                 Arc::clone(&stats),
                 stop_rx.clone(),
             )) {
@@ -585,7 +586,7 @@ impl TelemetryRuntime {
             match rt.block_on(otlp::spawn_otlp_http(
                 cfg.otlp_http.bind,
                 cfg.prometheus.remote_write_enabled,
-                tx.clone(),
+                Arc::clone(&requests),
                 Arc::clone(&stats),
                 stop_rx.clone(),
             )) {
@@ -708,6 +709,16 @@ impl TelemetryRuntime {
                     }
 
                     if last_cut.elapsed() >= chunk_interval {
+                        // Finish the requests already queued, so that no cut splits one.
+                        let queued = {
+                            let _requests = requests.lock().unwrap_or_else(PoisonError::into_inner);
+                            rx.len()
+                        };
+                        for _ in 0..queued {
+                            let Ok(ev) = rx.try_recv() else { break };
+                            normalizer.ingest(ev);
+                        }
+
                         for batch in normalizer.cut_batches(unix_now_ns()) {
                             if sink.emit(batch).is_err() {
                                 stats_norm.record_drop("normalizer", "sink_error", 1);
@@ -964,7 +975,7 @@ impl Drop for TelemetryRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Condvar, Mutex};
+    use std::sync::Condvar;
 
     struct VecSink(Arc<(Mutex<Vec<normalizer::NormalizedBatch>>, Condvar)>);
     impl TelemetrySink for VecSink {
@@ -1073,6 +1084,55 @@ mod tests {
                     .any(|r| r.body == "trailing line")
             );
         }
+    }
+
+    /// Looks up a process for longer than a chunk lasts.
+    struct SlowResolver;
+    impl PidIdentityResolver for SlowResolver {
+        fn resolve_pid(&self, _pid: u32) -> Option<normalizer::ObservedPidContext> {
+            thread::sleep(Duration::from_millis(60)); // sleep-ok: workload
+            None
+        }
+    }
+
+    #[test]
+    fn a_chunk_deadline_inside_a_request_does_not_split_it() {
+        let mut cfg = TelemetryConfig::disabled();
+        cfg.otlp_http.enabled = true;
+        cfg.otlp_http.bind = "127.0.0.1:0".parse().unwrap();
+        cfg.chunk_ms = 50;
+
+        let out = Arc::new((Mutex::new(Vec::new()), Condvar::new()));
+        let rt = TelemetryRuntime::start(
+            &cfg,
+            NormalizerConfig::default(),
+            Sanitizer::new(
+                &microscope_data::sanitize::Builtin::DEFAULT,
+                Vec::new(),
+                microscope_data::sanitize::HashKey::new(b"test-key"),
+            ),
+            Some(Arc::new(SlowResolver)),
+            false,
+            Box::new(VecSink(Arc::clone(&out))),
+        )
+        .unwrap();
+
+        let body = r#"{"resourceLogs":[{"resource":{"attributes":[{"key":"process.pid","value":{"intValue":"1"}}]},"scopeLogs":[{"logRecords":[{"body":{"stringValue":"a"}},{"body":{"stringValue":"b"}},{"body":{"stringValue":"c"}}]}]}]}"#;
+        ureq::post(&format!("http://{}/v1/logs", rt.bound.otlp_http.unwrap()))
+            .header("Content-Type", "application/json")
+            .send(body)
+            .unwrap();
+        rt.stop();
+
+        let batches: Vec<usize> = out
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|b| b.logs.as_ref())
+            .map(|c| c.records.len())
+            .collect();
+        assert_eq!(batches, [3]);
     }
 
     #[test]

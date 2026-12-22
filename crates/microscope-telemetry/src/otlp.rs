@@ -2,7 +2,12 @@
 //!
 //! Supports gzip/zstd compression, partial-success reporting, and `503`/`UNAVAILABLE` backpressure.
 
-use std::{collections::BTreeMap, io::Read as _, net::SocketAddr, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    io::Read as _,
+    net::SocketAddr,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use axum::{
     Router,
@@ -394,6 +399,9 @@ const fn bytes_to_span_id(b: &[u8]) -> u64 {
 // Backpressure push helper
 // ---------------------------------------------------------------------------
 
+/// Locked while a request is queued, so whoever holds the lock sees only whole requests.
+pub type RequestSender = Arc<Mutex<mpsc::Sender<TelemetryEvent>>>;
+
 struct PushOutcome {
     accepted: usize,
     rejected: usize,
@@ -402,9 +410,10 @@ struct PushOutcome {
 fn try_push_events(
     source: &str,
     events: Vec<TelemetryEvent>,
-    tx: &mpsc::Sender<TelemetryEvent>,
+    tx: &RequestSender,
     stats: &TelemetryStats,
 ) -> PushOutcome {
+    let tx = tx.lock().unwrap_or_else(PoisonError::into_inner);
     let mut accepted = 0_usize;
     let mut rejected = 0_usize;
     for ev in events {
@@ -414,6 +423,8 @@ fn try_push_events(
             rejected += 1;
         }
     }
+    drop(tx);
+
     if rejected > 0 {
         stats.record_drop(source, "queue_full", rejected as u64);
     }
@@ -426,7 +437,7 @@ fn try_push_events(
 
 #[derive(Clone)]
 struct OtlpGrpcSvc {
-    tx: mpsc::Sender<TelemetryEvent>,
+    tx: RequestSender,
     stats: Arc<TelemetryStats>,
 }
 
@@ -499,7 +510,7 @@ impl MetricsService for OtlpGrpcSvc {
 /// Starts the OTLP gRPC server on `bind_addr` and returns its bound `SocketAddr`.
 pub async fn spawn_otlp_grpc(
     bind_addr: SocketAddr,
-    tx: mpsc::Sender<TelemetryEvent>,
+    tx: RequestSender,
     stats: Arc<TelemetryStats>,
     mut stop: watch::Receiver<bool>,
 ) -> anyhow::Result<SocketAddr> {
@@ -544,7 +555,7 @@ pub async fn spawn_otlp_grpc(
 
 #[derive(Clone)]
 struct OtlpHttpState {
-    tx: mpsc::Sender<TelemetryEvent>,
+    tx: RequestSender,
     stats: Arc<TelemetryStats>,
     enable_remote_write: bool,
 }
@@ -826,7 +837,7 @@ async fn http_remote_write(State(st): State<OtlpHttpState>, body: Bytes) -> Resp
 pub async fn spawn_otlp_http(
     bind_addr: SocketAddr,
     enable_remote_write: bool,
-    tx: mpsc::Sender<TelemetryEvent>,
+    tx: RequestSender,
     stats: Arc<TelemetryStats>,
     mut stop: watch::Receiver<bool>,
 ) -> anyhow::Result<SocketAddr> {
@@ -944,7 +955,7 @@ mod tests {
             let addr = spawn_otlp_http(
                 "127.0.0.1:0".parse().unwrap(),
                 true,
-                tx,
+                Arc::new(Mutex::new(tx)),
                 Arc::clone(&stats),
                 stop_rx,
             )
