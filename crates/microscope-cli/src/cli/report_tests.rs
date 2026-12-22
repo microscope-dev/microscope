@@ -176,6 +176,18 @@ fn report_focus_leaf_has_two_callers_and_no_callees() {
         "{text}"
     );
     assert!(!text.contains("unrelated"), "{text}");
+
+    // Only a lone caller may be a wrapper that hides the ones worth seeing.
+    let hint = "--tree --invert";
+    assert!(!text.contains(hint), "{text}");
+    options.focus = Some("a");
+    let text = render(&profile, None, &options);
+    assert!(text.contains(hint), "{text}");
+    let text = render(&profile, Some(&profile), &options);
+    assert!(!text.contains(hint), "{text}");
+    options.focus = Some("main");
+    let text = render(&profile, None, &options);
+    assert!(!text.contains(hint), "{text}");
 }
 
 #[test]

@@ -439,7 +439,7 @@ pub struct ReportArgs {
     #[arg(long, help_heading = "View")]
     pub(super) tree: bool,
 
-    /// Show this exact function's callers and callees; --tree shows its
+    /// Show this function's callers and callees; --tree shows its
     /// subtree. With --syscalls, only the calls whose stack passes through it.
     #[arg(long, value_name = "SYMBOL", help_heading = "View")]
     pub(super) focus: Option<String>,

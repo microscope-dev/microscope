@@ -692,6 +692,12 @@ fn write_butterfly(
         unit,
         out,
     )?;
+    if base.is_none() && focused.callers.rows.len() == 1 {
+        writeln!(
+            out,
+            "  (its only caller; add --tree --invert to see the callers above it)"
+        )?;
+    }
     writeln!(out, "Callees (outermost occurrence):")?;
     relations(
         (keys, &focused.callees),
