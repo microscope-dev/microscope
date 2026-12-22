@@ -17,7 +17,7 @@ flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 lz4_flex = { version = "0.12", default-features = false }
 microscope-cloud-wire = { path = "../microscope-cloud-wire" }
 microscope-data = { path = "../microscope-data" }
-nix = { version = "0.31", features = ["feature", "fs", "net", "process", "socket", "time"] }
+nix = { version = "0.31", features = ["feature", "fs", "net", "process", "socket", "time", "uio"] }
 notify = { version = "8.2", default-features = false }
 opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic", "logs", "metrics", "trace"] }
 prost = "0.14"
