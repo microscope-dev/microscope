@@ -628,13 +628,18 @@ web-e2e *ARGS: web-build
         cd web && ./node_modules/.bin/playwright test "$@"
     fi
 
-[private]
+# Docs site: build (default) or dev (local server with hot reload).
+[group('focused')]
 [script]
-docs:
+docs CMD="build" *ARGS:
+    case "$1" in
+        build|dev) ;;
+        *) echo "usage: just docs [build|dev] [ARGS...]" >&2; exit 2 ;;
+    esac
     if [[ ! -f docs/node_modules/.modules.yaml || docs/pnpm-lock.yaml -nt docs/node_modules/.modules.yaml ]]; then
         (cd docs && pnpm install --frozen-lockfile --silent)
     fi
-    cd docs && ./node_modules/.bin/vitepress build .
+    cd docs && exec ./node_modules/.bin/vitepress "$1" . "${@:2}"
 
 [private]
 [script]
