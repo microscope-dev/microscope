@@ -38,6 +38,7 @@ pub mod sys {
 
     pub const TYPE_HARDWARE: u32 = 0;
     pub const TYPE_SOFTWARE: u32 = 1;
+    pub const TYPE_RAW: u32 = 4;
     pub const COUNT_HW_CPU_CYCLES: u64 = 0;
     pub const COUNT_HW_INSTRUCTIONS: u64 = 1;
     pub const COUNT_HW_CACHE_REFERENCES: u64 = 2;

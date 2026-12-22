@@ -292,6 +292,15 @@ fn record_args_sampled_events_selects_cycles_for_topdown_and_preserves_explicit_
     assert_eq!(cycles_topdown.sampled_events(), vec![ProfileEvent::Cycles]);
     assert!(cycles_topdown.has_explicit_sampled_event());
 
+    let raw = parse(&["microscope", "--event", "r0224,cycles", "--", "true"]);
+    assert_eq!(
+        raw.sampled_events(),
+        vec![ProfileEvent::Raw(0x224), ProfileEvent::Cycles]
+    );
+    let wrong = Wrapper::try_parse_from(["microscope", "--event", "rxyz", "--", "true"]);
+    let error = wrong.err().expect("no such event").to_string();
+    assert!(error.contains("major-faults, topdown, or rNNNN"), "{error}");
+
     let plain = parse(&["microscope", "--", "true"]);
     assert!(plain.sampled_events().is_empty());
     assert!(!plain.has_explicit_sampled_event());

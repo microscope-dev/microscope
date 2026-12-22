@@ -188,6 +188,9 @@ pub enum ProfileEvent {
     PageFaults,
     MinorFaults,
     MajorFaults,
+
+    /// The processor's own number for an event, written `rNNNN` as in perf.
+    Raw(u64),
 }
 
 impl ProfileEvent {
@@ -202,12 +205,13 @@ impl ProfileEvent {
             Self::PageFaults => "page faults",
             Self::MinorFaults => "minor faults",
             Self::MajorFaults => "major faults",
+            Self::Raw(_) => "events",
         }
     }
 
     #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
+    pub fn name(self) -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed(match self {
             Self::CpuClock => "cpu-clock",
             Self::Cycles => "cycles",
             Self::Instructions => "instructions",
@@ -216,7 +220,8 @@ impl ProfileEvent {
             Self::PageFaults => "page-faults",
             Self::MinorFaults => "minor-faults",
             Self::MajorFaults => "major-faults",
-        }
+            Self::Raw(config) => return format!("r{config:04x}").into(),
+        })
     }
 
     #[must_use]
@@ -230,7 +235,11 @@ impl ProfileEvent {
             "page-faults" => Some(Self::PageFaults),
             "minor-faults" => Some(Self::MinorFaults),
             "major-faults" => Some(Self::MajorFaults),
-            _ => None,
+            _ => name
+                .strip_prefix('r')
+                .filter(|hex| hex.len() <= 16 && hex.bytes().all(|digit| digit.is_ascii_hexdigit()))
+                .and_then(|hex| u64::from_str_radix(hex, 16).ok())
+                .map(Self::Raw),
         }
     }
 

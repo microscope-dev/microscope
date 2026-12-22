@@ -60,6 +60,26 @@ pub(super) enum EventArg {
     MinorFaults,
     MajorFaults,
     Topdown,
+    #[value(skip)]
+    Raw(u64),
+}
+
+/// Reads an event by its name, or in perf's `rNNNN` form.
+fn event(text: &str) -> Result<EventArg, String> {
+    use clap::ValueEnum as _;
+    use microscope_engine::profiler::ProfileEvent;
+
+    if let Some(ProfileEvent::Raw(config)) = ProfileEvent::from_name(text) {
+        return Ok(EventArg::Raw(config));
+    }
+    EventArg::from_str(text, false).map_err(|_| {
+        let names: Vec<String> = EventArg::value_variants()
+            .iter()
+            .filter_map(EventArg::to_possible_value)
+            .map(|value| value.get_name().to_owned())
+            .collect();
+        format!("expected {}, or rNNNN", names.join(", "))
+    })
 }
 
 impl EventArg {
@@ -75,6 +95,7 @@ impl EventArg {
             Self::PageFaults => ProfileEvent::PageFaults,
             Self::MinorFaults => ProfileEvent::MinorFaults,
             Self::MajorFaults => ProfileEvent::MajorFaults,
+            Self::Raw(config) => ProfileEvent::Raw(config),
             Self::Topdown => return None,
         })
     }
@@ -267,17 +288,17 @@ pub struct RecordArgs {
     pub(super) rate: Option<u32>,
 
     /// Sample these events: cpu-clock, cycles, instructions, branch-misses,
-    /// cache-misses, page-faults, minor-faults, major-faults, or topdown
-    /// (counts top-down L1/L2 pipeline slots on AMD Zen 4/5 and Intel ICL+
-    /// alongside the default). By default, CPU recordings sample hardware cycles
+    /// cache-misses, page-faults, minor-faults, major-faults, topdown (counts
+    /// top-down L1/L2 pipeline slots on AMD Zen 4/5 and Intel ICL+ alongside
+    /// the default), or rNNNN, the processor's own number for an event in
+    /// hexadecimal, as in perf. By default, CPU recordings sample hardware cycles
     /// on Intel (using PEBS when available), and cpu-clock on AMD or when
     /// hardware counters are unavailable. On AMD they also sample cycles with
     /// IBS, only to weigh the instructions --disassemble shows. May be
     /// repeated or separated by commas.
     #[arg(
         long,
-        value_enum,
-        hide_possible_values = true,
+        value_parser = event,
         value_name = "EVENT",
         value_delimiter = ',',
         conflicts_with = "function",

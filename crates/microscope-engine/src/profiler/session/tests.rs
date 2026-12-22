@@ -407,6 +407,27 @@ fn opportunistic_cycles_falls_back_to_cpu_clock_on_permission_or_missing_pmu() {
 }
 
 #[test]
+fn raw_events_read_like_perfs_and_keep_their_names() {
+    use super::super::ProfileEvent;
+
+    for (text, config, name) in [
+        ("r0224", 0x224, "r0224"),
+        ("r00c3", 0xc3, "r00c3"),
+        ("rC3", 0xc3, "r00c3"),
+        ("rffffffffffffffff", u64::MAX, "rffffffffffffffff"),
+    ] {
+        let event = ProfileEvent::from_name(text);
+        assert_eq!(event, Some(ProfileEvent::Raw(config)), "{text}");
+        assert_eq!(ProfileEvent::Raw(config).name(), name);
+        assert_eq!(ProfileEvent::from_name(name), event);
+    }
+
+    for wrong in ["r", "rxyz", "r+224", "r 224", "0224", "r00000000000000224"] {
+        assert_eq!(ProfileEvent::from_name(wrong), None, "{wrong}");
+    }
+}
+
+#[test]
 fn only_a_rate_the_kernel_would_refuse_is_lowered_to_its_limit() {
     use super::super::{ProfileEvent, RecordNote, RecordOptions, SampleSource};
 

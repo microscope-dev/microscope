@@ -78,17 +78,17 @@ fn register_perf_events(
 
     let mut names = vec![
         match &options.source {
-            SampleSource::Clock { .. } => "cpu-clock",
+            SampleSource::Clock { .. } => "cpu-clock".into(),
             SampleSource::Event { event, .. } => event.name(),
-            SampleSource::Function { .. } => "function",
+            SampleSource::Function { .. } => "function".into(),
         }
-        .to_owned(),
+        .into_owned(),
     ];
     names.extend(
         options
             .extra_events
             .iter()
-            .map(|event| event.name().to_owned()),
+            .map(|event| event.name().into_owned()),
     );
     let mut precisions = events.precisions().to_vec();
     debug_assert_eq!(names.len(), precisions.len(), "each event has a precision");
@@ -112,12 +112,20 @@ fn register_perf_events(
     }
 
     record_precisions(processor.builder(), &precisions);
-    if names.len() > 1 {
+    // The unit alone does not tell raw events apart.
+    let raw = matches!(
+        options.source,
+        SampleSource::Event {
+            event: super::ProfileEvent::Raw(_),
+            ..
+        }
+    );
+    if raw || names.len() > 1 {
         processor.builder().setting("events", &names.join(","));
     }
     if options.helper_cycles {
         let cycles = super::ProfileEvent::Cycles.name();
-        processor.builder().setting(super::HELPER_EVENTS, cycles);
+        processor.builder().setting(super::HELPER_EVENTS, &cycles);
     }
 }
 
@@ -1250,6 +1258,7 @@ fn perf_event_source(
             perf::sys::TYPE_SOFTWARE,
             perf::sys::COUNT_SW_PAGE_FAULTS_MAJ,
         ),
+        ProfileEvent::Raw(config) => (perf::sys::TYPE_RAW, config),
     };
     let (sample_period, freq) = match event_period {
         Some(p) => (p.max(1), false),
