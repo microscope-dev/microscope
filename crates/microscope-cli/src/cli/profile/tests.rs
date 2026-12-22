@@ -470,3 +470,55 @@ fn a_report_starts_with_how_its_samples_were_taken() {
     );
     assert_eq!(header(&both[..1], None), "app: 2 samples, 1.500 s\n");
 }
+
+#[test]
+fn a_report_ends_with_what_the_recording_cost() {
+    use clap::Parser as _;
+    use microscope_data::capture::CaptureBuilder;
+    use microscope_data::capture::records::{AccountKind, NONE};
+    use microscope_data::model::{Pid, Tid};
+    use microscope_engine::profiler::Profile;
+
+    #[derive(clap::Parser)]
+    struct Wrapper {
+        #[command(flatten)]
+        args: super::ReportArgs,
+    }
+
+    let after_the_table = |cost: u64, blocked: u64, sdk: u64| {
+        let mut builder = CaptureBuilder::new();
+        builder.setting("off-CPU", "on");
+        builder.count(AccountKind::RecorderCpu as u32, cost);
+        for (tid, name, off) in [(1, "app", blocked), (2, "microscope-sdk", sdk)] {
+            let thread = builder.thread(Pid::new(1), Tid::new(tid), 0);
+            builder.thread_name(thread, name);
+            builder.sample(thread, 100, 1_000, NONE, NONE);
+            builder.off_cpu(thread, 200, off, false, 0);
+        }
+        let mut bytes = Vec::new();
+        microscope_data::capture::file::write(&builder.finish(), &mut bytes).unwrap();
+        let profile = Profile::from_bytes(&bytes).unwrap().profile;
+
+        let args = Wrapper::try_parse_from(["microscope", "a.usprof"])
+            .unwrap()
+            .args;
+        let mut out = Vec::new();
+        super::render::ordinary_report(&profile, &args, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let (before, table) = text.split_once("    own   total  function\n").unwrap();
+        assert!(!before.contains("CPU"), "{text}");
+        table.to_owned()
+    };
+
+    assert_eq!(after_the_table(0, 999_999, 0), "");
+    assert_eq!(
+        after_the_table(2_000_000, 1_000_000, 400_000_000),
+        "\n\
+         Recording took 0.002 s of microscope's CPU time including processing after exit, \
+         0.000 s of it reading debug information.\n\
+         1 thread was off its CPU for 0.001 s: 0.001 s blocked, 0.000 s preempted; \
+         longest: app 1, 0.001 s.\n\
+         microscope's SDK thread was off its CPU for 0.400 s more, \
+         waiting to restart traced calls.\n"
+    );
+}

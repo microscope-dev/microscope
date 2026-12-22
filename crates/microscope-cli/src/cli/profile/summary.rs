@@ -509,11 +509,9 @@ pub(super) fn summary(
         writeln!(out, "Note: {fallback}.")?;
     }
     pmu_summary(profile, unit, false, out)?;
-    cost(profile, out)?;
     syscall_overhead_note(profile, out)?;
     snapshots(profile, out)?;
 
-    off_cpu(profile, out)?;
     instrumentation(profile, limit, out)
 }
 
@@ -834,20 +832,22 @@ pub(super) fn off_cpu(profile: &Profile, out: &mut impl std::io::Write) -> Resul
         })
         .unwrap_or_default();
 
-    writeln!(
-        out,
-        "{} {} for {}{}: {} blocked, {} preempted{longest}.",
-        plural(counted, "thread"),
-        if counted == 1 {
-            "was off its CPU"
-        } else {
-            "were off their CPUs"
-        },
-        seconds(blocked + preempted),
-        if counted == 1 { "" } else { " between them" },
-        seconds(blocked),
-        seconds(preempted)
-    )?;
+    if blocked + preempted >= 1_000_000 {
+        writeln!(
+            out,
+            "{} {} for {}{}: {} blocked, {} preempted{longest}.",
+            plural(counted, "thread"),
+            if counted == 1 {
+                "was off its CPU"
+            } else {
+                "were off their CPUs"
+            },
+            seconds(blocked + preempted),
+            if counted == 1 { "" } else { " between them" },
+            seconds(blocked),
+            seconds(preempted)
+        )?;
+    }
     let lost = profile.off_cpu_lost();
     if lost > 0 {
         writeln!(

@@ -5,7 +5,9 @@ use super::super::format::plural;
 use super::super::terminal::ColorChoice;
 use super::args::ReportArgs;
 use super::record::symbolize_here;
-use super::summary::{display_program, pmu_diff_summary, resolve_report_event, summary};
+use super::summary::{
+    cost, display_program, off_cpu, pmu_diff_summary, resolve_report_event, summary,
+};
 use super::{calls, json, report};
 
 pub fn run_report(args: &ReportArgs, color: Option<ColorChoice>) -> std::process::ExitCode {
@@ -622,7 +624,16 @@ pub(super) fn ordinary_report(
         }
     }
 
-    truncations(profile, out)
+    truncations(profile, out)?;
+
+    let mut bookkeeping = Vec::new();
+    cost(profile, &mut bookkeeping)?;
+    off_cpu(profile, &mut bookkeeping)?;
+    if !bookkeeping.is_empty() {
+        writeln!(out)?;
+        out.write_all(&bookkeeping)?;
+    }
+    Ok(())
 }
 
 const fn look(view: StackView) -> microscope_engine::profiler::Look {

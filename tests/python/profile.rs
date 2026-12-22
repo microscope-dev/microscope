@@ -675,24 +675,22 @@ while time.monotonic() < end:
             .and_then(|seconds| seconds.parse::<f64>().ok())
             .unwrap_or_else(|| panic!("no {prefix:?} in {report}"))
     };
-    let off_cpu_line = report
+    // Under a millisecond, the report has no such line.
+    let blocked = report
         .lines()
         .find(|line| {
             !line.starts_with("microscope's")
                 && (line.contains(" were off their CPUs for ")
                     || line.contains(" was off its CPU for "))
         })
-        .unwrap_or_else(|| panic!("no time off the CPU in {report}"));
-    assert!(
-        off_cpu_line.starts_with("0 threads ") || off_cpu_line.starts_with("1 thread "),
-        "{report}"
-    );
-    let blocked = off_cpu_line
-        .split(": ")
-        .nth(1)
-        .and_then(|rest| rest.split(' ').next())
-        .and_then(|seconds| seconds.parse::<f64>().ok())
-        .unwrap_or_else(|| panic!("no blocked time in {report}"));
+        .map_or(0.0, |line| {
+            assert!(line.starts_with("1 thread "), "{report}");
+            line.split(": ")
+                .nth(1)
+                .and_then(|rest| rest.split(' ').next())
+                .and_then(|seconds| seconds.parse::<f64>().ok())
+                .unwrap_or_else(|| panic!("no blocked time in {report}"))
+        });
     let report_ms = (blocked * 1_000.0).round();
     let profile_ms = f64::from(u32::try_from(program_blocked / 1_000_000).expect("milliseconds"));
     assert!((report_ms - profile_ms).abs() <= 2.0, "{report}");
