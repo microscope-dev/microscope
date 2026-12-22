@@ -15,7 +15,7 @@ import { decodeRows, previousHour, type Scope, sqlRequest, windowFor } from "../
 
 export { ProfileDetails } from "./ProfileDetails";
 
-export type ProfileScope = Scope & { host?: string; fn?: string };
+export type ProfileScope = Scope & { host?: string; pid?: number; fn?: string };
 
 interface Analysis {
   tree: CallTree;
@@ -42,7 +42,7 @@ async function hosted(
   scope: ProfileScope,
   signal: AbortSignal,
 ): Promise<Analysis> {
-  const { org, project, service, environment, machine, host, fn } = scope;
+  const { org, project, service, environment, machine, host, pid, fn } = scope;
   const range = windowFor(scope);
   const toNs = range.toNs ?? `${Date.now()}000000`;
   const end = timestamp(toNs);
@@ -56,6 +56,7 @@ async function hosted(
   if (environment) filters.push({ dimension: "deployment.environment", value: environment });
   if (machine !== undefined) filters.push({ dimension: "host.id", value: String(machine) });
   if (host) filters.push({ dimension: "host.name", value: host });
+  if (pid !== undefined) filters.push({ dimension: "process.pid", value: String(pid) });
   const request = {
     ...(org === 0 ? {} : { org_id: org }),
     project_ids: project === undefined ? [] : [project],

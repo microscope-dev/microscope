@@ -6,7 +6,7 @@ const LOGS = 2000;
 const NO_PARENT = "0".repeat(16);
 const MS = 1e6;
 
-export const spansSql = `SELECT ts, duration, name, service, host, status, span_id, parent_id, kind,
+export const spansSql = `SELECT ts, duration, name, service, host, pid, status, span_id, parent_id, kind,
   status_message, attrs, resource, events
   FROM spans ORDER BY ts, span_id LIMIT ${SPANS + 1}`;
 
@@ -29,6 +29,8 @@ export interface Span {
   service: string;
   /** The machine it ran on. */
   host: string;
+  /** The process ID it reported, or 0. In a container that may be the container's own number. */
+  pid: number;
   kind: string;
   message: string;
   http: string;
@@ -119,8 +121,8 @@ const string = (value: Cell | undefined) => String(value ?? "");
 const attributes = (value: Cell | undefined) => (value ?? {}) as Attributes;
 
 function readSpan(row: Rows["rows"][number], epoch: bigint): Span {
-  const [ts, elapsed, name, service, host, status, id, parent, kind, message] = row;
-  const attrs = attributes(row[10]);
+  const [ts, elapsed, name, service, host, pid, status, id, parent, kind, message] = row;
+  const attrs = attributes(row[11]);
   const http = attrs["http.response.status_code"] ?? attrs["http.status_code"] ?? "";
   const start = Number(BigInt(string(ts)) - epoch);
   const length = Number(elapsed);
@@ -131,6 +133,7 @@ function readSpan(row: Rows["rows"][number], epoch: bigint): Span {
     name: string(name) || "Unnamed span",
     service: string(service) || "Unknown service",
     host: string(host),
+    pid: Number(pid),
     kind: string(kind),
     message: string(message),
     http,
@@ -140,8 +143,8 @@ function readSpan(row: Rows["rows"][number], epoch: bigint): Span {
     duration: length,
     critical: 0,
     attrs,
-    resource: attributes(row[11]),
-    events: ((row[12] ?? []) as SpanEvent[]).map((event) => ({
+    resource: attributes(row[12]),
+    events: ((row[13] ?? []) as SpanEvent[]).map((event) => ({
       at: Number(BigInt(event.ts) - epoch),
       name: event.name,
       attrs: event.attrs,

@@ -13,6 +13,7 @@ export interface Recorded {
   name?: string;
   service?: string;
   host?: string;
+  pid?: number;
   kind?: string;
   status?: string;
   message?: string;
@@ -37,6 +38,7 @@ export function spanRows(spans: readonly Recorded[], truncated = false): Rows {
         span.name ?? span.id,
         span.service ?? "api",
         span.host ?? "",
+        span.pid ?? 0,
         span.status ?? "unset",
         span.id,
         span.parent ?? NO_PARENT,
@@ -142,6 +144,7 @@ export const CHECKOUT: readonly Recorded[] = [
     for: 50,
     name: "POST /charge",
     service: "payments",
+    pid: 77,
     host: "box-1",
     kind: "server",
     status: "error",

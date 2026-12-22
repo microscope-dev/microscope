@@ -3,7 +3,7 @@ import { page, userEvent } from "vitest/browser";
 
 import { TraceDetail } from "../src/dashboards/trace/TraceDetail";
 import { FleetClient } from "../src/fleet/client";
-import { EMPTY_TREE } from "../src/profiler/model";
+import { type CallTree, EMPTY_TREE } from "../src/profiler/model";
 import { expectAccessible, render } from "./render";
 import {
   CHECKOUT,
@@ -270,35 +270,85 @@ test("a long trace draws only the rows on screen, starting at the linked span", 
   await expect.element(row(/^step 0\b/u)).toBeInViewport();
 });
 
-test("the CPU tab reads the span's own service on its own machine", async () => {
-  const cpu = vi.spyOn(FleetClient.prototype, "query").mockResolvedValue({
-    tree: EMPTY_TREE,
-    samples: 0,
-    gaps: [],
-    locked: false,
-    coarse: false,
-    truncated: false,
-    unit: "nanoseconds",
-    newestDataNs: null,
+/** Answers CPU queries with 40 ms in `charge`, for those the filters let through. */
+function sampled(matches: (filters: Record<string, string>, wide: boolean) => boolean) {
+  const tree: CallTree = {
+    ...EMPTY_TREE,
+    count: 1,
+    own: Float64Array.of(40 * MS),
+    total: Float64Array.of(40 * MS),
+    key: Uint32Array.of(0),
+    depth: Uint32Array.of(0),
+    keys: [{ name: "charge", kind: "function", module: null, file: "/srv/pay.py", line: 7 }],
+    weight: 40 * MS,
+  };
+  const query = vi.spyOn(FleetClient.prototype, "query").mockImplementation((_name, request) => {
+    const { filters, time_range: range } = (request as { scope: Sampled }).scope;
+    const named = Object.fromEntries(filters.map((each) => [each.dimension, each.value]));
+    const found = matches(named, range.start_time === EPOCH);
+    return Promise.resolve({
+      tree: found ? tree : EMPTY_TREE,
+      samples: found ? 1 : 0,
+      gaps: [],
+      locked: false,
+      coarse: false,
+      truncated: false,
+      unit: "nanoseconds",
+      newestDataNs: null,
+    } as never);
   });
-  cleanups.push(() => cpu.mockRestore());
+  cleanups.push(() => query.mockRestore());
+  return query;
+}
+interface Sampled {
+  filters: { dimension: string; value: string }[];
+  time_range: { start_time: bigint; end_time: bigint };
+}
+
+async function openCpu(name: RegExp) {
   open(CHECKOUT, CHECKOUT_LOGS, {
     scope: { org: 1, project: 2, service: "shop", environment: "prod", ...WINDOW },
   });
-  await row(/POST \/charge/u).click();
+  await row(name).click();
   await panel().getByRole("tab", { name: "CPU" }).click();
-  await expect.element(page.getByText("No CPU samples")).toBeVisible();
-  expect(cpu.mock.calls[0]?.[1]).toMatchObject({
+}
+
+test("the CPU tab reads the span's own process", async () => {
+  const query = sampled((filters) => filters["process.pid"] === "77");
+  await openCpu(/POST \/charge/u);
+  await expect.element(page.getByText("40 ms in this process during this span")).toBeVisible();
+  expect(query).toHaveBeenCalledTimes(1);
+  expect(query.mock.calls[0]?.[1]).toMatchObject({
     scope: {
       org_id: 1,
       project_ids: [2],
       filters: [
         { dimension: "service.name", value: "payments" },
         { dimension: "host.name", value: "box-1" },
+        { dimension: "process.pid", value: "77" },
       ],
       time_range: { start_time: EPOCH + BigInt(44 * MS), end_time: EPOCH + BigInt(94 * MS) },
     },
   });
+});
+
+test("the CPU tab falls back to the service on its machine when no sample knows the process", async () => {
+  sampled((filters) => !("process.pid" in filters));
+  await openCpu(/POST \/charge/u);
+  await expect.element(page.getByText("40 ms in payments on box-1 during this span")).toBeVisible();
+});
+
+test("an idle process is not shown another one's CPU", async () => {
+  sampled((filters, wide) => !("process.pid" in filters) || wide);
+  await openCpu(/POST \/charge/u);
+  await expect.element(page.getByText("No CPU samples")).toBeVisible();
+});
+
+test("a span without a process asks for its service, and says when nothing ran", async () => {
+  const query = sampled(() => false);
+  await openCpu(/resize/u);
+  await expect.element(page.getByText("No CPU samples")).toBeVisible();
+  expect(query).toHaveBeenCalledTimes(1);
 });
 
 test("missing spans, missing traces and failed logs say so", async () => {

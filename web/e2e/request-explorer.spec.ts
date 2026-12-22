@@ -29,6 +29,7 @@ test("dragging over requests zooms the page, and Back undoes each step", async (
             "GET /orders",
             "shop",
             "box-1",
+            0,
             "error",
             span,
             "0000000000000000",
@@ -44,6 +45,7 @@ test("dragging over requests zooms the page, and Back undoes each step", async (
             "read inventory",
             "db",
             "box-1",
+            0,
             "ok",
             "3".repeat(16),
             span,
@@ -78,7 +80,7 @@ test("dragging over requests zooms the page, and Back undoes each step", async (
           ],
         ];
     const names = trace_id
-      ? "ts duration name service host status span_id parent_id kind status_message attrs resource events"
+      ? "ts duration name service host pid status span_id parent_id kind status_message attrs resource events"
       : "ts duration trace_id span_id service name status http_code";
     const columns = names
       .split(" ")
