@@ -22,6 +22,7 @@ mod runtime_tests;
 pub(crate) mod sampler;
 #[cfg(test)]
 mod sampler_tests;
+mod stopped_memory;
 pub(crate) mod sys;
 #[cfg(test)]
 mod sys_tests;

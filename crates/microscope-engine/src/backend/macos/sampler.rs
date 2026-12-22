@@ -2,6 +2,7 @@
 //! profiler (`SamplerSession`), emitting standard `perf_decode` binary
 //! records into [`Blocks`] so 100% of `profiler/record::Processor` is reused.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
@@ -24,6 +25,7 @@ use crate::target::perf_types::{Blocks, Counts};
 use super::ProcessAccessTable;
 use super::dyld::{DyldHeaderKey, read_dyld_header_key, read_dyld_snapshot};
 use super::posix;
+use super::stopped_memory::StoppedMemory;
 use super::sys::{self, ReceiveRight, SendOnceRight, SendRight};
 use super::task::MacosTask;
 use super::tid_map::DarwinTidMap;
@@ -76,6 +78,7 @@ struct SampledProcess {
     emitted_anon_exec: BTreeSet<(u64, u64)>,
     threads: BTreeMap<u64, ThreadState>,
     comm_emitted: bool,
+    memory: RefCell<StoppedMemory>,
 }
 
 /// Reusable per-thread capture scratch inside the brief `task_suspend2` window.
@@ -400,6 +403,7 @@ fn run_sampler(
                 emitted_anon_exec: BTreeSet::new(),
                 threads: BTreeMap::new(),
                 comm_emitted: false,
+                memory: RefCell::default(),
             },
         );
     }
@@ -447,6 +451,7 @@ fn run_sampler(
                         emitted_anon_exec: BTreeSet::new(),
                         threads: BTreeMap::new(),
                         comm_emitted: false,
+                        memory: RefCell::default(),
                     };
                     emit_comm_and_mmaps(&mut proc, &mut out, t, true);
                     shared.push_block(out);
@@ -593,6 +598,7 @@ fn drain_child_handoffs(
             emitted_anon_exec: BTreeSet::new(),
             threads: BTreeMap::new(),
             comm_emitted: false,
+            memory: RefCell::default(),
         };
         emit_comm_and_mmaps(&mut proc, &mut out, t, true);
         shared.push_block(out);
@@ -885,6 +891,7 @@ fn sample_process(
             return;
         };
         taken_ns = sys::monotonic_ns();
+        proc.memory.borrow_mut().forget();
 
         for slot in scratch.iter_mut().take(live_count) {
             let Some(port) = ports.get(slot.port_idx) else {
@@ -955,8 +962,13 @@ fn sample_process(
             } else if copied == 0 && known_end != 0 {
                 slot.discovered_stack_end = Some(0);
             }
-            let read = |address: u64, into: &mut [u8]| {
+            let stack = slot.stack.get(..slot.stack_len).unwrap_or_default();
+            let fetch = |address: u64, into: &mut [u8]| {
                 sys::mach_vm_read(task_port, address, into).is_ok_and(|n| n == into.len())
+            };
+            let read = |address: u64, into: &mut [u8]| {
+                let mut memory = proc.memory.borrow_mut();
+                memory.read((slot.sp, stack), address, into, &fetch)
             };
             if let Some(ref layout) = py_layout {
                 let known_state = prev.map_or(0, |p| p.py_state);
