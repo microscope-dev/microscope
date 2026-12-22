@@ -512,50 +512,56 @@ button.log[aria-pressed="true"] {
 }
 
 .panel dl {
-  margin: 0;
-  padding: var(--space-2) 0;
+  margin: var(--space-2) var(--space-4) var(--space-3);
+  border: 1px solid var(--border-subtle);
 }
 
 .panel dl div {
   display: grid;
   grid-template-columns: minmax(0, 9fr) minmax(0, 11fr);
-  gap: 2px var(--space-3);
-  padding: 5px var(--space-4);
+}
+
+.panel dl div + div {
+  border-top: 1px solid var(--border-subtle);
 }
 
 .panel dl .long {
   grid-template-columns: minmax(0, 1fr);
 }
 
-.panel dl div:hover {
-  background: var(--bg-hover);
+.panel dt,
+.panel dd {
+  padding: 5px var(--space-2);
+  overflow-wrap: anywhere;
 }
 
 .panel dt {
-  color: var(--ink-muted);
-  overflow-wrap: anywhere;
+  background: var(--bg-hover);
+  color: var(--ink-subtle);
+  font-size: 0.93em;
 }
 
 .panel dd {
-  display: flex;
-  gap: var(--space-2);
+  position: relative;
   margin: 0;
+  background: var(--bg-surface);
   font-family: var(--font-mono);
   font-size: 0.93em;
-  overflow-wrap: anywhere;
+  font-weight: 600;
   white-space: pre-wrap;
 }
 
-.panel dd span {
-  flex: 1;
-  min-width: 0;
+.panel .long dd {
+  font-weight: 400;
 }
 
 .panel dd button {
-  align-self: start;
-  padding: 0;
+  position: absolute;
+  top: 0;
+  right: 0;
+  padding: 5px var(--space-2);
   border: 0;
-  background: none;
+  background: var(--bg-surface);
   color: var(--ink-muted);
   cursor: pointer;
   opacity: 0;
@@ -566,7 +572,12 @@ button.log[aria-pressed="true"] {
   opacity: 1;
 }
 
+/* Nothing hovers on a touch screen, so the button stays, beside the value. */
 @media (hover: none) {
+  .panel dd {
+    padding-right: 52px;
+  }
+
   .panel dd button {
     opacity: 1;
   }

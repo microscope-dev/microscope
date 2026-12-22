@@ -15,8 +15,8 @@ import styles from "./trace.module.css";
 
 type Field = readonly [name: string, value: string];
 
-/** Longer values take a line of their own. */
-const SHORT = 22;
+/** Longer values, such as stack traces and queries, go below their names. */
+const SHORT = 80;
 
 function Fields(props: { values: readonly Field[] }) {
   return (
