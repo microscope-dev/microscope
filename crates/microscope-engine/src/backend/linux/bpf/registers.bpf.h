@@ -2,7 +2,9 @@
 // the interrupt landed.
 //
 // An NMI can land while the kernel is still saving them. Each register is then read from
-// where it is: `pt_regs` once it is saved, and the processor until then.
+// where it is: `pt_regs` once it is saved, and the processor until then. An interrupt saves
+// them on the CPU's entry stack first, and the task's `pt_regs` are of an earlier entry
+// until the kernel has copied them there.
 #pragma once
 
 #include <bpf/bpf_core_read.h>
@@ -29,7 +31,16 @@ struct pt_regs___saved {
 
 #define SAVED_WORDS (sizeof(struct pt_regs___saved) / 8)
 #define SAVED_IP 16
+#define SAVED_CS 17
 #define SAVED_SP 19
+
+#define PAGE 4096
+#define USER_CS 0x33
+#define USER32_CS 0x23
+// What the processor pushes for an interrupt: `ss`, `sp`, `flags`, `cs` and `ip`.
+#define INTERRUPT_FRAME 40
+// The 512 GiB that hold every CPU's entry area.
+#define ENTRY_AREA (0xfffffe0000000000ULL >> 39)
 
 enum interrupted {
 	// In its own code.
@@ -75,13 +86,34 @@ struct user_regs {
 			user->dwarf[dwarf_number] = user->saved[word];                \
 	} while (0)
 
+// Reads the registers an interrupt of the thread's own code is saving on the entry stack.
+// Returns where they are, or zero if this is not in such an interrupt.
+static __always_inline u64 entry_regs(struct user_regs *user, u64 sp)
+{
+	u64 top = ((sp - 1) | (PAGE - 1)) + 1;
+	if (sp >> 39 != ENTRY_AREA || top - sp < INTERRUPT_FRAME)
+		return 0;
+	u64 at = top - sizeof(user->saved);
+	if (bpf_probe_read_kernel(user->saved, sizeof(user->saved), (const void *)at) ||
+	    (user->saved[SAVED_CS] != USER_CS && user->saved[SAVED_CS] != USER32_CS))
+		return 0;
+	return at;
+}
+
 static __always_inline void interrupted_regs(struct bpf_perf_event_data *ctx,
 					     struct user_regs *user)
 {
 	u64 sp = ctx->regs.rsp, flags = ctx->regs.eflags;
 	LIVE_REGS(user->dwarf, &ctx->regs);
 	struct pt_regs___saved *regs = (void *)bpf_task_pt_regs(bpf_get_current_task_btf());
-	int saved = regs && !bpf_probe_read_kernel(user->saved, sizeof(user->saved), regs);
+	// The verifier allows no arithmetic on a kernel pointer, but forgets it is one here.
+	*(volatile u64 *)&user->saved_at = (u64)regs;
+	u64 saved_at = entry_regs(user, sp);
+	int saved = saved_at != 0;
+	if (!saved) {
+		saved_at = *(volatile u64 *)&user->saved_at;
+		saved = regs && !bpf_probe_read_kernel(user->saved, sizeof(user->saved), regs);
+	}
 	user->where = INTERRUPTED_USER;
 	if (!(sp & KERNEL_ADDRESS)) {
 		// User code cannot disable interrupts, so this is the first or last few
@@ -106,9 +138,7 @@ static __always_inline void interrupted_regs(struct bpf_perf_event_data *ctx,
 	}
 
 	// How much of the end of `pt_regs` is not pushed yet, or is popped already.
-	// The verifier allows no arithmetic on a kernel pointer, but forgets it is one here.
-	*(volatile u64 *)&user->saved_at = (u64)regs;
-	u64 depth = sp - *(volatile u64 *)&user->saved_at, unsaved = 0;
+	u64 depth = sp - saved_at, unsaved = 0;
 	if (depth && depth <= sizeof(user->saved))
 		unsaved = depth;
 	user->dwarf[USER_IP] = ctx->regs.rcx;
