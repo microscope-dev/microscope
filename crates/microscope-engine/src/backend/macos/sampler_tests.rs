@@ -252,6 +252,100 @@ int main(void) {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A thread that sleeps in the same function each time has a stack of the call it is in,
+/// not of the one it slept in before.
+#[test]
+fn live_macos_profiler_a_thread_that_slept_again_has_its_newest_stack() {
+    let dir = temp_dir("naps");
+    let bin = compile_c(
+        &dir,
+        "naps",
+        r#"
+#include <stdint.h>
+#include <stdio.h>
+#include <time.h>
+#include <unistd.h>
+
+enum { NAPS = 150 };
+static uint64_t began[NAPS];
+
+static uint64_t now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+__attribute__((noinline)) static void nap(void) {
+    usleep(4000); // sleep-ok: workload
+    __asm__ volatile("");
+}
+
+__attribute__((noinline)) static void even_nap(int i) {
+    began[i] = now_ns();
+    nap();
+    __asm__ volatile("nop");
+}
+
+__attribute__((noinline)) static void odd_nap(int i) {
+    began[i] = now_ns();
+    nap();
+    __asm__ volatile("nop; nop");
+}
+
+int main(void) {
+    for (int i = 0; i < NAPS; i++) {
+        if (i % 2) {
+            odd_nap(i);
+        } else {
+            even_nap(i);
+        }
+    }
+    for (int i = 0; i < NAPS; i++) {
+        printf("%llu\n", (unsigned long long)began[i]);
+    }
+    return 0;
+}
+"#,
+        &[],
+    );
+
+    let out_file = dir.join("began.txt");
+    let mut command = Command::new(&bin);
+    command.stdout(fs::File::create(&out_file).expect("create stdout capture"));
+    let recording = record(command, &default_clock_options(999)).expect("record the naps");
+    assert!(recording.status.success());
+
+    let began: Vec<i64> = fs::read_to_string(&out_file)
+        .expect("read when each nap began")
+        .lines()
+        .map(|line| line.parse().expect("a time"))
+        .collect();
+
+    let (mut right, mut wrong) = (0, Vec::new());
+    for stack in recording.profile.stacks() {
+        let has = |name: &str| stack.functions.iter().any(|function| function == name);
+        let naps = began.partition_point(|&at| at <= stack.time);
+        if naps == 0 || !has("nap") {
+            continue;
+        }
+
+        let odd = (naps - 1) % 2 == 1;
+        if has("odd_nap") == odd && has("even_nap") != odd {
+            right += 1;
+        } else {
+            wrong.push((naps - 1, stack.functions));
+        }
+    }
+    assert!(right + wrong.len() >= 50, "{right} right, {wrong:?}");
+    assert!(
+        wrong.is_empty(),
+        "{right} right, {} wrong: {wrong:?}",
+        wrong.len()
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// 3) 8-thread 1000 Hz overhead (< 8% target) & p99 `task_suspend2..task_resume2`
 ///    duration (< 180 us gate).
 #[test]

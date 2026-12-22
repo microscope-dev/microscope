@@ -60,12 +60,7 @@ struct ThreadState {
     capture_tid: u32,
     prev_cpu_us: u64,
     was_running: bool,
-    last_pc: u64,
-    last_lr: u64,
-    last_fp: u64,
-    last_sp: u64,
     stack_end: u64,
-    cached_stack: Vec<u8>,
     py_state: u64,
     name_emitted: bool,
 }
@@ -88,11 +83,14 @@ struct ScratchThread {
     darwin_tid: u64,
     tsd_base: u64,
     captured: bool,
+
+    /// Whether the thread was running when it was first seen, before it was suspended.
+    first_running: bool,
+    cpu_us: u64,
     regs: [u64; AARCH64_DWARF_REGISTERS.len()],
     sp: u64,
     stack_len: usize,
     stack: Vec<u8>,
-    reused_stack: bool,
     discovered_stack_end: Option<u64>,
     interpreted_record: Vec<u8>,
     resolved_py_state: u64,
@@ -792,11 +790,12 @@ fn sample_process(
                 darwin_tid: 0,
                 tsd_base: 0,
                 captured: false,
+                first_running: false,
+                cpu_us: 0,
                 regs: [0; AARCH64_DWARF_REGISTERS.len()],
                 sp: 0,
                 stack_len: 0,
                 stack: vec![0_u8; config.stack_bytes],
-                reused_stack: false,
                 discovered_stack_end: None,
                 interpreted_record: Vec::new(),
                 resolved_py_state: 0,
@@ -809,26 +808,40 @@ fn sample_process(
         slot.darwin_tid = darwin_tid;
         slot.tsd_base = thread_handle & !7;
         slot.captured = false;
+        slot.first_running = !proc.threads.contains_key(&darwin_tid)
+            && sys::thread_basic_info(port).is_ok_and(|info| info.run_state == TH_STATE_RUNNING);
         slot.interpreted_record.clear();
         slot.resolved_py_state = 0;
         slot.discovered_stack_end = None;
         live_count += 1;
     }
 
+    // Each sample's time is of the moment it describes.
+    let mut taken_ns = tick_ns;
     let suspend_start = Instant::now();
     let _ = proc.task.with_port(|task_port| {
         let Ok(_suspend) = sys::suspend_task(task_port) else {
             return;
         };
+        taken_ns = sys::monotonic_ns();
 
         for slot in scratch.iter_mut().take(live_count) {
             let Some(port) = ports.get(slot.port_idx) else {
                 continue;
             };
+            let Ok(basic) = sys::thread_basic_info(port) else {
+                continue;
+            };
+            slot.cpu_us = basic.user_time_us.saturating_add(basic.system_time_us);
+            let prev = proc.threads.get(&slot.darwin_tid);
+            if prev.is_some_and(|p| p.prev_cpu_us == slot.cpu_us) {
+                // It has not run since the last tick, so there is nothing to sample.
+                slot.captured = true;
+                continue;
+            }
             let Ok(arm) = sys::thread_get_state64(port) else {
                 continue;
             };
-            let prev = proc.threads.get(&slot.darwin_tid);
             for i in 0..29 {
                 if let (Some(dst), Some(&src)) = (slot.regs.get_mut(i), arm.x.get(i)) {
                     *dst = src;
@@ -849,74 +862,55 @@ fn sample_process(
             slot.sp = arm.sp;
             slot.captured = true;
 
-            // Reuse prior cached stack bytes only for unchanged blocked threads
-            // whose `(pc, lr, fp, sp)` registers have not moved.
-            let can_reuse = prev.is_some_and(|p| {
-                !p.was_running
-                    && p.last_pc == arm.pc
-                    && p.last_lr == arm.lr
-                    && p.last_fp == arm.fp
-                    && p.last_sp == arm.sp
-                    && !p.cached_stack.is_empty()
-            });
-            if can_reuse {
-                slot.stack_len = 0;
-                slot.reused_stack = true;
-            } else {
-                if slot.stack.len() != config.stack_bytes {
-                    slot.stack.resize(config.stack_bytes, 0);
-                }
-                let known_end = prev.map_or(0, |p| p.stack_end);
-                // On Darwin arm64, `pthread_create` places `pthread_t` (`tsd_base`)
-                // immediately above the top of the thread's stack, so clamping stack
-                // reads at `tsd_base` avoids copying ~16 KiB past the stack top and
-                // prevents guard-page read fallbacks from tick 1.
-                let effective_end = if known_end > arm.sp && known_end - arm.sp <= 2 * 1024 * 1024 {
-                    known_end
-                } else if slot.tsd_base > arm.sp && slot.tsd_base - arm.sp <= 2 * 1024 * 1024 {
-                    slot.discovered_stack_end = Some(slot.tsd_base);
-                    slot.tsd_base
-                } else {
-                    0
-                };
-                let max_len = if effective_end > arm.sp {
-                    let rem = usize::try_from(effective_end - arm.sp).unwrap_or(config.stack_bytes);
-                    config.stack_bytes.min(rem)
-                } else {
-                    config.stack_bytes
-                };
-                let limit = max_len.min(slot.stack.len());
-                let copied = slot.stack.get_mut(..limit).map_or(0, |dst| {
-                    MacosTask::read_stack_from_port(task_port, arm.sp, dst)
-                });
-                slot.stack_len = copied;
-                slot.reused_stack = false;
-                if copied > 0 && copied < max_len {
-                    slot.discovered_stack_end = Some(arm.sp.saturating_add(copied as u64));
-                } else if copied == 0 && known_end != 0 {
-                    slot.discovered_stack_end = Some(0);
-                }
+            if slot.stack.len() != config.stack_bytes {
+                slot.stack.resize(config.stack_bytes, 0);
             }
+            let known_end = prev.map_or(0, |p| p.stack_end);
+            // On Darwin arm64, `pthread_create` places `pthread_t` (`tsd_base`)
+            // immediately above the top of the thread's stack, so clamping stack
+            // reads at `tsd_base` avoids copying ~16 KiB past the stack top and
+            // prevents guard-page read fallbacks from tick 1.
+            let effective_end = if known_end > arm.sp && known_end - arm.sp <= 2 * 1024 * 1024 {
+                known_end
+            } else if slot.tsd_base > arm.sp && slot.tsd_base - arm.sp <= 2 * 1024 * 1024 {
+                slot.discovered_stack_end = Some(slot.tsd_base);
+                slot.tsd_base
+            } else {
+                0
+            };
+            let max_len = if effective_end > arm.sp {
+                let rem = usize::try_from(effective_end - arm.sp).unwrap_or(config.stack_bytes);
+                config.stack_bytes.min(rem)
+            } else {
+                config.stack_bytes
+            };
+            let limit = max_len.min(slot.stack.len());
+            let copied = slot.stack.get_mut(..limit).map_or(0, |dst| {
+                MacosTask::read_stack_from_port(task_port, arm.sp, dst)
+            });
+            slot.stack_len = copied;
+            if copied > 0 && copied < max_len {
+                slot.discovered_stack_end = Some(arm.sp.saturating_add(copied as u64));
+            } else if copied == 0 && known_end != 0 {
+                slot.discovered_stack_end = Some(0);
+            }
+            let read = |address: u64, into: &mut [u8]| {
+                sys::mach_vm_read(task_port, address, into).is_ok_and(|n| n == into.len())
+            };
             if let Some(ref layout) = py_layout {
                 let known_state = prev.map_or(0, |p| p.py_state);
                 let capture_tid = prev.map_or(proc.pid, |p| p.capture_tid);
-                let read_fn = |addr: u64, dst: &mut [u8]| {
-                    sys::mach_vm_read(task_port, addr, dst).is_ok_and(|n| n == dst.len())
-                };
                 slot.resolved_py_state = interpreted_walk::walk_python(
                     layout,
                     capture_tid,
                     proc.pid,
                     slot.darwin_tid,
                     known_state,
-                    &read_fn,
+                    &read,
                     &mut slot.interpreted_record,
                 );
             } else if let Some(ref layout) = v8_layout {
                 let capture_tid = prev.map_or(proc.pid, |p| p.capture_tid);
-                let read_fn = |addr: u64, dst: &mut [u8]| {
-                    sys::mach_vm_read(task_port, addr, dst).is_ok_and(|n| n == dst.len())
-                };
                 interpreted_walk::walk_v8(
                     layout,
                     interpreted_walk::V8WalkThread {
@@ -926,7 +920,7 @@ fn sample_process(
                         pc: arm.pc,
                         tsd_base: slot.tsd_base,
                     },
-                    &read_fn,
+                    &read,
                     &mut slot.interpreted_record,
                 );
             }
@@ -950,24 +944,21 @@ fn sample_process(
         let Some(port) = ports.get(item.port_idx) else {
             continue;
         };
-        let Ok(basic) = sys::thread_basic_info(port) else {
-            continue;
-        };
         let darwin_tid = item.darwin_tid;
-        let cpu_us = basic.user_time_us.saturating_add(basic.system_time_us);
+        let cpu_us = item.cpu_us;
         seen_tids.insert(darwin_tid);
         let is_leader = idx == 0 && proc.threads.is_empty();
         let capture_tid = shared.tid_map.map(proc.pid, darwin_tid, is_leader).get();
+        let first_sample = !proc.threads.contains_key(&darwin_tid);
         let entry = proc
             .threads
             .entry(darwin_tid)
             .or_insert_with(|| ThreadState {
                 capture_tid,
                 prev_cpu_us: cpu_us,
-                was_running: basic.run_state == TH_STATE_RUNNING,
+                was_running: item.first_running,
                 ..ThreadState::default()
             });
-        let first_sample = entry.last_sp == 0;
         if !entry.name_emitted {
             if let Some(name) = sys::thread_extended_name(port)
                 && !name.is_empty()
@@ -979,7 +970,7 @@ fn sample_process(
                     entry.capture_tid,
                     name.as_bytes(),
                     false,
-                    tick_ns,
+                    taken_ns,
                 );
             }
             entry.name_emitted = true;
@@ -987,7 +978,7 @@ fn sample_process(
 
         let cpu_delta_us = cpu_us.saturating_sub(entry.prev_cpu_us);
         entry.prev_cpu_us = cpu_us;
-        let on_cpu = cpu_delta_us > 0 || (first_sample && basic.run_state == TH_STATE_RUNNING);
+        let on_cpu = cpu_delta_us > 0 || item.first_running;
 
         if item.resolved_py_state != 0 {
             entry.py_state = item.resolved_py_state;
@@ -995,19 +986,6 @@ fn sample_process(
         if let Some(new_end) = item.discovered_stack_end {
             entry.stack_end = new_end;
         }
-        if !item.reused_stack {
-            entry.last_pc = item.regs.get(32).copied().unwrap_or(0);
-            entry.last_lr = item.regs.get(30).copied().unwrap_or(0);
-            entry.last_fp = item.regs.get(29).copied().unwrap_or(0);
-            entry.last_sp = item.sp;
-            if !on_cpu {
-                entry.cached_stack.clear();
-                if let Some(bytes) = item.stack.get(..item.stack_len) {
-                    entry.cached_stack.extend_from_slice(bytes);
-                }
-            }
-        }
-
         if config.switches {
             if !on_cpu && (first_sample || entry.was_running) {
                 encode_switch(
@@ -1017,7 +995,7 @@ fn sample_process(
                     entry.capture_tid,
                     true,
                     false,
-                    tick_ns,
+                    taken_ns,
                 );
             } else if on_cpu && !entry.was_running {
                 encode_switch(
@@ -1027,7 +1005,7 @@ fn sample_process(
                     entry.capture_tid,
                     false,
                     false,
-                    tick_ns,
+                    taken_ns,
                 );
             }
         }
@@ -1039,11 +1017,7 @@ fn sample_process(
             } else {
                 wall_dt_ns
             };
-            let stack_slice = if item.reused_stack {
-                entry.cached_stack.as_slice()
-            } else {
-                item.stack.get(..item.stack_len).unwrap_or_default()
-            };
+            let stack_slice = item.stack.get(..item.stack_len).unwrap_or_default();
             if !item.interpreted_record.is_empty() {
                 // Ensure `RawRecord.tid` (offset 8..12) matches `entry.capture_tid`.
                 let mut payload = item.interpreted_record.clone();
@@ -1055,7 +1029,7 @@ fn sample_process(
                     INTERPRETED_EVENT_ID,
                     proc.pid,
                     entry.capture_tid,
-                    tick_ns,
+                    taken_ns,
                     0,
                     &payload,
                 );
@@ -1065,7 +1039,7 @@ fn sample_process(
                 CLOCK_EVENT_ID,
                 proc.pid,
                 entry.capture_tid,
-                tick_ns,
+                taken_ns,
                 0,
                 period_ns,
                 &item.regs,
@@ -1083,6 +1057,6 @@ fn sample_process(
         .collect();
     for (darwin_tid, capture_tid) in gone {
         proc.threads.remove(&darwin_tid);
-        encode_exit(out, CLOCK_EVENT_ID, proc.pid, capture_tid, tick_ns);
+        encode_exit(out, CLOCK_EVENT_ID, proc.pid, capture_tid, taken_ns);
     }
 }
