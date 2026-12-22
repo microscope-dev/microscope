@@ -14,14 +14,14 @@ export function Segmented<T extends string>(props: {
 }) {
   return (
     <div role="group" aria-label={props.label} class={[styles.group, props.class]}>
-      <For each={props.options}>
+      <For each={props.options} keyed={(option) => option.value}>
         {(option) => (
           <button
             type="button"
-            aria-pressed={aria(option.value === props.value)}
-            onClick={() => props.onChange(option.value)}
+            aria-pressed={aria(option().value === props.value)}
+            onClick={() => props.onChange(option().value)}
           >
-            {option.label}
+            {option().label}
           </button>
         )}
       </For>

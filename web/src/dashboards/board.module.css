@@ -4,6 +4,15 @@
   gap: var(--space-3);
   min-width: 0;
 }
+/* A trace fills the screen and scrolls inside. */
+.fill {
+  height: 100%;
+}
+@media (width < 900px) {
+  .fill {
+    height: auto;
+  }
+}
 .page input::file-selector-button {
   min-height: var(--control-h);
 }

@@ -139,7 +139,7 @@ test("changing a search cancels the old lookup and a personal trace opens in Ser
   await expect(page).toHaveURL(`${auth.origin}/app/dashboards/service-health?trace=${trace}`);
   const title = page.getByRole("heading", { level: 1 });
   await expect(title).toHaveText(`Trace ${trace.slice(0, 8)}`);
-  await page.getByRole("button", { name: /Back to requests/u }).click();
+  await page.getByRole("link", { name: "Service health" }).click();
   await expect(page).toHaveURL(`${auth.origin}/app/dashboards/service-health`);
   await expect(title).not.toHaveText(`Trace ${trace.slice(0, 8)}`);
 });

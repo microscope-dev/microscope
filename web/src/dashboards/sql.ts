@@ -5,7 +5,7 @@ import { fleetBody } from "../fleet/body";
 import { bounds, DEFAULT_RANGE } from "../time/range";
 import { zone } from "../time/zone";
 import type { TimeRange } from "../url";
-import type { Cell, Rows } from "./model";
+import type { Attributes, Cell, Rows, SpanEvent } from "./model";
 
 export interface Scope {
   org: number;
@@ -35,13 +35,24 @@ function parse(text: string): unknown {
   });
 }
 
+const attributes = (value: unknown): value is Attributes =>
+  isRecord(value) && Object.values(value).every((item) => typeof item === "string");
+
+const spanEvent = (value: unknown): value is SpanEvent =>
+  isRecord(value) &&
+  (typeof value.ts === "string" || typeof value.ts === "number") &&
+  typeof value.name === "string" &&
+  attributes(value.attrs);
+
 function cell(value: unknown): value is Cell {
   return (
     value === null ||
     typeof value === "boolean" ||
     typeof value === "string" ||
     typeof value === "number" ||
-    (Array.isArray(value) && value.every((item) => typeof item === "string"))
+    (Array.isArray(value)
+      ? value.every((item) => typeof item === "string") || value.every((item) => spanEvent(item))
+      : attributes(value))
   );
 }
 

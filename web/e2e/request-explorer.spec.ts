@@ -28,24 +28,30 @@ test("dragging over requests zooms the page, and Back undoes each step", async (
             350000000,
             "GET /orders",
             "shop",
+            "box-1",
             "error",
             span,
             "0000000000000000",
             "server",
             "timeout",
-            "503",
+            { "http.response.status_code": "503" },
+            { "service.name": "shop" },
+            [{ ts, name: "exception", attrs: { "exception.type": "Timeout" } }],
           ],
           [
             String(BigInt(ts) + 1n),
             10000000,
             "read inventory",
             "db",
+            "box-1",
             "ok",
             "3".repeat(16),
             span,
             "client",
             "",
-            null,
+            { "db.system": "postgresql" },
+            {},
+            [],
           ],
         ]
       : [
@@ -72,13 +78,13 @@ test("dragging over requests zooms the page, and Back undoes each step", async (
           ],
         ];
     const names = trace_id
-      ? "ts duration name service status span_id parent_id kind status_message http_code"
+      ? "ts duration name service host status span_id parent_id kind status_message attrs resource events"
       : "ts duration trace_id span_id service name status http_code";
     const columns = names
       .split(" ")
       .map((name, i) => ({ name, type: ["timestamp", "duration"][i] ?? "string" }));
     const window = { from_ns: String(from), to_ns: String(to) };
-    const inside = rows.filter(([at]) => BigInt(at ?? 0) >= from && BigInt(at ?? 0) <= to);
+    const inside = rows.filter(([at]) => BigInt(String(at)) >= from && BigInt(String(at)) <= to);
     const records = [
       { type: "meta", schema_version: 1, columns, window },
       ...inside.map((values) => ({ type: "row", values })),
@@ -119,18 +125,21 @@ test("dragging over requests zooms the page, and Back undoes each step", async (
   await chart.hover({ position });
   await expect(page.getByRole("tooltip")).toContainText("503");
   await chart.click({ position });
-  await expect(page.getByText("Request waterfall")).toBeVisible();
-  expect(reads).toEqual([trace]);
-  expect(new URL(page.url()).searchParams.get("span")).toBe(span);
-  await page.getByRole("button", { name: /read inventory/u }).click();
-  await expect(page).toHaveURL(/span=3333333333333333/u);
-  await page.reload();
-  await expect(page.getByRole("button", { name: /read inventory/u })).toHaveAttribute(
-    "aria-pressed",
+  const row = page.getByRole("treeitem", { name: /read inventory/u });
+  await expect(page.getByRole("treeitem", { name: /GET \/orders/u })).toHaveAttribute(
+    "aria-selected",
     "true",
   );
+  await expect(page.getByRole("region", { name: "exception" })).toContainText("Timeout");
+  expect(reads).toEqual([trace]);
+  expect(new URL(page.url()).searchParams.get("span")).toBe(span);
+  await row.click();
+  await expect(page).toHaveURL(/span=3333333333333333/u);
+  await page.reload();
+  await expect(row).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("region", { name: "Selection" })).toContainText("postgresql");
   await expect(page.getByText("HTTP 503").first()).toBeVisible();
-  await page.getByRole("button", { name: /Back to requests/u }).click();
+  await page.getByRole("link", { name: "Service health" }).click();
   await expect(page).toHaveURL(zoomed);
   await expect(page.getByLabel("Endpoint", { exact: true })).toHaveValue("GET /orders");
   await expect(page.getByLabel("Sort requests")).toHaveValue("Newest");

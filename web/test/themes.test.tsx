@@ -149,6 +149,32 @@ describe("the theme library", () => {
     }
   });
 
+  test.for(LOOKS)(
+    "$id tells services apart from each other and errors in $mode",
+    ({ id, mode }) => {
+      const read = reader(id, mode);
+      const colors = [0, 1, 2, 3, 4, 5, 6].map((n) => ({
+        name: `--service-${n}`,
+        color: read(`--service-${n}`),
+      }));
+      const [error, ink] = [read("--status-err"), read("--service-ink")];
+      for (const [i, { name, color }] of colors.entries()) {
+        for (const other of colors.slice(i + 1)) {
+          expect(distance(color, other.color), `${name} and ${other.name}`).toBeGreaterThan(0.1);
+        }
+        for (const ground of ["--bg-canvas", "--bg-surface"]) {
+          expect(contrast(color, read(ground)), `${name} on ${ground}`).toBeGreaterThan(3);
+        }
+        expect(contrast(ink, color), `text on ${name}`).toBeGreaterThan(4.5);
+        expect(distance(color, error), `${name} and errors`).toBeGreaterThan(0.1);
+        for (const matrix of [DEUTAN, PROTAN]) {
+          const seen = distance(seenBy(matrix, color), seenBy(matrix, error));
+          expect(seen, `${name} and errors to the color blind`).toBeGreaterThan(0.045);
+        }
+      }
+    },
+  );
+
   test("the list and the stylesheet name the same themes and fonts", () => {
     const css = [...document.styleSheets]
       .flatMap((sheet) => Array.from(sheet.cssRules, (rule) => rule.cssText))

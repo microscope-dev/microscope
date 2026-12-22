@@ -1,5 +1,5 @@
 import { decimate } from "../../charts/decimate";
-import type { Cell, Column, Result, Rows } from "../model";
+import { type Cell, type Column, flatCell, type Result, type Rows } from "../model";
 import { levelHeight, maxFrames, treeSlice } from "./tree";
 
 export const rowHeight = 24;
@@ -244,7 +244,7 @@ function windowRows(result: Rows, indices: number[], bindings: Map<string, numbe
     const values = result.rows[i] ?? [];
     const row: Row = {};
     for (const [role, column] of bindings) {
-      const value = values[column] ?? null;
+      const value = flatCell(values[column] ?? null);
       row[role] =
         value !== null && ["value", "duration", "bucket", "count"].includes(role)
           ? number(value, role)

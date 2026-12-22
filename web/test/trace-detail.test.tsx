@@ -1,95 +1,276 @@
-import { expect, test, vi } from "vitest";
-import { page } from "vitest/browser";
+import { beforeEach, expect, test, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
 
 import { TraceDetail } from "../src/dashboards/trace/TraceDetail";
-import { waterfall } from "../src/dashboards/trace/waterfall";
 import { FleetClient } from "../src/fleet/client";
 import { EMPTY_TREE } from "../src/profiler/model";
-import { render } from "./render";
+import { expectAccessible, render } from "./render";
+import {
+  CHECKOUT,
+  CHECKOUT_LOGS,
+  EPOCH,
+  type Logged,
+  logRows,
+  MS,
+  type Recorded,
+  spanRows,
+} from "./trace-fixture";
 
-const trace = "1234567890abcdef1234567890abcdef";
-const root = "1111111111111111";
-const child = "2222222222222222";
-const zero = "0000000000000000";
-const epoch = 1797880696109878782n;
+const ID = "1234567890abcdef1234567890abcdef";
+const WINDOW = { fromNs: String(EPOCH), toNs: String(EPOCH + BigInt(200 * MS)) };
 
-test("cycles and missing parents keep every row and preserve nanosecond offsets", () => {
-  const result = waterfall({
-    kind: "rows",
-    truncated: false,
-    columns: [],
-    rows: [
-      [String(epoch), 3, "child", "db", "unset", child, root],
-      [String(epoch + 1n), 4, "orphan", "api", "unset", root, "missing"],
-      [String(epoch + 2n), 0, "cycle", "db", "error", "a", "b"],
-      [String(epoch + 3n), 0, "cycle", "db", "unset", "b", "a"],
-    ],
-  });
-  expect(result?.incomplete).toBe(true);
-  expect(result?.duration).toBe(5n);
-  expect(result?.spans.map((s) => [s.id, s.depth])).toEqual([
-    [root, 0],
-    [child, 1],
-    ["a", 0],
-    ["b", 1],
-  ]);
-});
-
-test("jump to error reads only that span's logs across services in the original trace window", async ({
-  onTestFinished,
-}) => {
-  const scope = {
-    org: 1,
-    project: 2,
-    environment: "dev",
-    service: "api",
-    fromNs: String(epoch),
-    toNs: String(epoch + 5000n),
-  };
-  const requests: string[] = [];
-  const request = vi.spyOn(globalThis, "fetch").mockImplementation((_url, init) => {
+/** Shows a trace as the server would send it. Returns the queries it was asked. */
+function open(
+  spans: readonly Recorded[] = CHECKOUT,
+  logs: readonly Logged[] | Error = CHECKOUT_LOGS,
+  props: Partial<Parameters<typeof TraceDetail>[0]> = {},
+) {
+  const requests: { sql: string; body: string }[] = [];
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation((_url, init) => {
     const body = String(init?.body);
-    requests.push(body);
-    const rows = body.includes("FROM logs")
-      ? [[String(epoch + 25n), "error", "pool exhausted"]]
-      : [
-          [String(epoch), 500, "checkout", "api", "unset", root, zero, "server", "", "200"],
-          [
-            String(epoch + 20n),
-            50,
-            "select stock",
-            "db",
-            "error",
-            child,
-            root,
-            "client",
-            "timeout",
-            null,
-          ],
-        ];
-    const columns = rows[0]?.map((_, i) => ({ name: String(i), type: "string" }));
+    const { sql } = JSON.parse(body) as { sql: string };
+    requests.push({ sql, body });
+    const isLogs = sql.includes("FROM logs");
+    if (isLogs && logs instanceof Error) {
+      return Promise.resolve(new Response(logs.message, { status: 400 }));
+    }
+    const { rows } = isLogs && !(logs instanceof Error) ? logRows(logs) : spanRows(spans);
+    const columns = rows[0]?.map((_, i) => ({ name: String(i), type: "string" })) ?? [];
     const lines = [
       { type: "meta", schema_version: 1, columns },
       ...rows.map((values) => ({ type: "row", values })),
     ];
     return Promise.resolve(new Response(lines.map((line) => JSON.stringify(line)).join("\n")));
   });
-  onTestFinished(() => {
-    request.mockRestore();
+  cleanups.push(() => fetch.mockRestore());
+  const change = vi.fn<(id: string) => void>();
+  const container = render(() => (
+    <div style={{ height: "700px", display: "flex", "flex-direction": "column" }}>
+      <TraceDetail scope={{ org: 1, ...WINDOW }} trace={ID} change={change} {...props} />
+    </div>
+  ));
+  return { requests, change, container };
+}
+
+const cleanups: (() => void)[] = [];
+beforeEach(async () => {
+  await page.viewport(1280, 800);
+  return () => {
+    for (const cleanup of cleanups.splice(0)) cleanup();
+  };
+});
+
+const row = (name: string | RegExp) => page.getByRole("treeitem", { name });
+const panel = () => page.getByRole("region", { name: "Selection" });
+const selected = () =>
+  document.querySelector('[role="treeitem"][aria-selected="true"]')?.textContent;
+const listed = () =>
+  [...document.querySelectorAll('[role="treeitem"]')].map((each) => [
+    each.getAttribute("aria-level"),
+    each.querySelector("span[title]")?.getAttribute("title"),
+  ]);
+const field = (name: string) =>
+  [...document.querySelectorAll("dt")].find((dt) => dt.textContent === name)?.nextElementSibling
+    ?.firstElementChild?.textContent;
+
+test("a trace opens on its first error, with what the span carries", async () => {
+  const { container } = open();
+  await expect.element(row(/check card/u)).toHaveAttribute("aria-selected", "true");
+  await expect.element(page.getByRole("heading", { name: "POST /checkout" })).toBeVisible();
+  expect(container.textContent).toContain("100 msHTTP 5021 error13 spans4 services");
+  await expect.element(panel().getByText("issuer timed out")).toBeVisible();
+  await expect
+    .element(panel().getByRole("region", { name: "exception" }))
+    .toMatchTextContent(/exception at \+91 ms.*TimeoutError.*File "pay.py", line 7/su);
+  expect(listed()).toEqual([
+    ["1", "POST /checkout"],
+    ["2", "POST /reserve"],
+    ["3", "SELECT stock"],
+    ["2", "POST payments"],
+    ["3", "POST /charge"],
+    ["4", "check card"],
+    ["2", "resize"],
+  ]);
+  await expectAccessible();
+});
+
+test("the service and environment filters of the page do not leave holes in a trace", async () => {
+  const { requests } = open(CHECKOUT, CHECKOUT_LOGS, {
+    scope: { org: 1, project: 2, service: "shop", environment: "prod", ...WINDOW },
   });
-  render(() => <TraceDetail scope={scope} trace={trace} span={root} back={() => {}} />);
-  await expect.element(page.getByText(root)).toBeVisible();
-  await page.getByRole("button", { name: "Jump to first error" }).click();
-  await expect.element(page.getByText("pool exhausted", { exact: false })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Logs 3" })).toBeVisible();
   expect(requests).toHaveLength(2);
-  for (const body of requests) {
-    expect(body).toContain(`"trace_id":"${trace}"`);
-    expect(body).toContain(`"from_ns":${epoch}`);
+  for (const { body } of requests) {
+    expect(body).toContain(`"trace_id":"${ID}"`);
+    expect(body).toContain(`"from_ns":${EPOCH}`);
+    expect(body).toContain('"project":2');
     expect(body).not.toContain('"service":');
     expect(body).not.toContain('"environment":');
   }
-  expect(requests[1]).toContain(`span_id = '${child}'`);
+});
 
+test("a call and its answer read as one row", async () => {
+  const { change } = open();
+  await row(/POST \/reserve/u).click();
+  expect(change).toHaveBeenLastCalledWith("stock");
+  await expect.element(panel()).toMatchTextContent(/stockcalled by shop30 ms at \+2 ms/u);
+  expect(field("cart.id")).toBe("c-19");
+  expect(field("Time in stock")).toBe("29 ms");
+  expect(field("Time outside it")).toBe("1 ms");
+  expect(field("server.address")).toBe("stock:80");
+  expect(field("service.version")).toBe("2.1");
+  expect([field("Span"), field("Caller"), field("Parent"), field("Trace")]).toEqual([
+    "stock",
+    "call-stock",
+    "root",
+    ID,
+  ]);
+  await row(/POST payments/u).click();
+  await expect.element(panel().getByText("9 ms before payments started")).toBeVisible();
+});
+
+test("a repeated call is one row that opens, and lists what differs", async () => {
+  open();
+  await row(/SELECT stock/u).click();
+  await expect.element(panel()).toMatchTextContent(/SELECT stock ×6stock18 ms one after another/u);
+  await panel().getByRole("button", { name: /sku-3/u }).click();
+  await expect.poll(() => listed().length).toBe(13);
+  expect(field("item.sku")).toBe("sku-3");
+});
+
+test("the keyboard walks, folds and opens rows, and E goes to the next error", async () => {
+  const second: Recorded = { id: "late", parent: "root", at: 96, for: 1, status: "error" };
+  open([...CHECKOUT, second]);
+  await row(/check card/u).click();
+  await userEvent.keyboard("{ArrowUp}");
+  await expect.poll(selected).toContain("POST /charge");
+  await userEvent.keyboard("{ArrowLeft}");
+  await expect.element(row(/POST \/charge/u)).toHaveAttribute("aria-expanded", "false");
+  expect(listed()).toHaveLength(7);
+  await userEvent.keyboard("{ArrowLeft}");
+  await expect.poll(selected).toContain("POST payments");
+  await userEvent.keyboard("{Home}");
+  await expect.poll(selected).toContain("POST /checkout");
+  await userEvent.keyboard("{End}");
+  await expect.poll(selected).toContain("late");
+  const tree = document.querySelector('[role="tree"]');
+  const active = tree?.getAttribute("aria-activedescendant") ?? "";
+  expect(document.querySelector(`#${CSS.escape(active)}`)?.textContent).toContain("late");
+  await userEvent.keyboard("e");
+  await expect.poll(selected).toContain("check card");
+  await userEvent.keyboard("e");
+  await expect.poll(selected).toContain("late");
+});
+
+test("the service menu filters rows, logs and the count", async () => {
+  open();
+  await page.getByRole("button", { name: "Service All" }).click();
+  const menu = page.getByRole("dialog", { name: "Filter by service" });
+  await expect
+    .element(menu.getByRole("button", { name: "payments" }))
+    .toMatchTextContent(/payments2150%/u);
+  await menu.getByRole("searchbox").fill("sto");
+  await expect.element(menu.getByRole("button", { name: "payments" })).not.toBeInTheDocument();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(page.getByRole("button", { name: "Service stock" })).toBeVisible();
+  await menu.getByRole("searchbox").fill("");
+  await menu.getByRole("button", { name: "images" }).click();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("button", { name: "Service 2 selected" })).toBeVisible();
+  await expect.element(page.getByText("8 of 13")).toBeVisible();
+  expect(listed().map(([, name]) => name)).toEqual([
+    "POST /checkout",
+    "POST /reserve",
+    "SELECT stock",
+    "resize",
+  ]);
+  await expect.poll(selected).toContain("POST /reserve");
+  await page.getByRole("button", { name: "Logs 1" }).click();
+  await expect.element(page.getByText("reserved 6 items")).toBeVisible();
+  await page.getByRole("button", { name: "Clear" }).click();
+  await expect.element(page.getByRole("button", { name: "Logs 3" })).toBeVisible();
+  await expect.element(page.getByText("shutting down")).toBeVisible();
+});
+
+test("search and the checkboxes narrow the rows, and going to a hidden span clears them", async () => {
+  open();
+  const search = page.getByRole("searchbox", { name: "Find a span or value" });
+  await search.fill("sku-4");
+  await expect.poll(selected).toContain("SELECT stock");
+  expect(field("item.sku")).toBe("sku-4");
+  await expect.element(page.getByText("1 of 13")).toBeVisible();
+  await search.fill("nothing like it");
+  await expect.element(page.getByText("No matching spans")).toBeVisible();
+  await search.fill("");
+  await page.getByRole("checkbox", { name: "Critical path only" }).click();
+  await expect.element(row(/resize/u)).not.toBeInTheDocument();
+  await page.getByRole("checkbox", { name: "Critical path only" }).click();
+  await page.getByRole("checkbox", { name: "Errors only" }).click();
+  await expect.element(page.getByText("4 of 13")).toBeVisible();
+  await page.getByTitle("POST /reserve, stock, 500 µs").first().click();
+  await expect.poll(selected).toContain("POST /reserve");
+  await expect.element(page.getByRole("checkbox", { name: "Errors only" })).not.toBeChecked();
+});
+
+test("logs open the span that wrote them, and show what they carry", async () => {
+  open();
+  await page.getByRole("button", { name: "Logs 3" }).click();
+  const list = page.getByRole("region", { name: "Logs" });
+  await expect.element(list.getByRole("button", { name: /shutting down/u })).toBeDisabled();
+  await list.getByRole("button", { name: /reserved 6 items/u }).click();
+  await expect.element(panel().getByRole("heading", { name: "POST /reserve" })).toBeVisible();
+  await list.getByRole("button", { name: /issuer did not answer/u }).click();
+  await panel().getByRole("tab", { name: "Logs 1" }).click();
+  await expect
+    .element(panel())
+    .toMatchTextContent(/\+90 msERRORissuer did not answerissuer.id iss-7/u);
+});
+
+test("dragging across the timeline zooms in, and a double click zooms out", async () => {
+  open();
+  await expect.element(page.getByText("80 ms", { exact: true })).toBeVisible();
+  const bar = row(/check card/u).element().lastElementChild as HTMLElement;
+  const { left, top, width } = bar.getBoundingClientRect();
+  const point = (at: number, type: string) =>
+    bar.dispatchEvent(
+      new PointerEvent(type, {
+        bubbles: true,
+        isPrimary: true,
+        pointerId: 1,
+        button: 0,
+        clientX: left + at * width,
+        clientY: top + 4,
+      }),
+    );
+  vi.spyOn(bar, "setPointerCapture").mockImplementation(() => {});
+  point(0.4, "pointerdown");
+  point(0.45, "pointermove");
+  point(0.5, "pointermove");
+  point(0.5, "pointerup");
+  await expect.element(page.getByText("46 ms", { exact: true })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Reset zoom" })).toBeVisible();
+  bar.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+  await expect.element(page.getByText("80 ms", { exact: true })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Reset zoom" })).not.toBeInTheDocument();
+});
+
+test("a long trace draws only the rows on screen, starting at the linked span", async () => {
+  const many = Array.from({ length: 3000 }, (_, i) => ({
+    id: `s${i}`,
+    ...(i ? { parent: "s0" } : {}),
+    at: i,
+    for: i ? 1 : 3000,
+    name: `step ${i}`,
+  }));
+  open(many, [], { span: "s2000" });
+  await expect.element(row(/step 2000/u)).toBeInViewport();
+  expect(document.querySelectorAll('[role="treeitem"]').length).toBeLessThan(60);
+  await userEvent.click(row(/step 2000/u));
+  await userEvent.keyboard("{Home}");
+  await expect.element(row(/^step 0\b/u)).toBeInViewport();
+});
+
+test("the CPU tab reads the span's own service on its own machine", async () => {
   const cpu = vi.spyOn(FleetClient.prototype, "query").mockResolvedValue({
     tree: EMPTY_TREE,
     samples: 0,
@@ -100,17 +281,44 @@ test("jump to error reads only that span's logs across services in the original 
     unit: "nanoseconds",
     newestDataNs: null,
   });
-  onTestFinished(() => {
-    cpu.mockRestore();
+  cleanups.push(() => cpu.mockRestore());
+  open(CHECKOUT, CHECKOUT_LOGS, {
+    scope: { org: 1, project: 2, service: "shop", environment: "prod", ...WINDOW },
   });
-  await page.getByRole("button", { name: "Nearby CPU" }).click();
-  await expect.element(page.getByText("No CPU samples in this window.")).toBeVisible();
+  await row(/POST \/charge/u).click();
+  await panel().getByRole("tab", { name: "CPU" }).click();
+  await expect.element(page.getByText("No CPU samples")).toBeVisible();
   expect(cpu.mock.calls[0]?.[1]).toMatchObject({
     scope: {
       org_id: 1,
       project_ids: [2],
-      filters: [{ dimension: "service.name", value: "db" }],
-      time_range: { start_time: epoch + 20n, end_time: epoch + 70n },
+      filters: [
+        { dimension: "service.name", value: "payments" },
+        { dimension: "host.name", value: "box-1" },
+      ],
+      time_range: { start_time: EPOCH + BigInt(44 * MS), end_time: EPOCH + BigInt(94 * MS) },
     },
   });
+});
+
+test("missing spans, missing traces and failed logs say so", async () => {
+  const { container } = open([{ id: "a", parent: "gone", at: 0, for: 5 }], new Error("no"));
+  await expect.element(page.getByText("Incomplete trace")).toBeVisible();
+  await page.getByRole("button", { name: "Logs", exact: true }).click();
+  await expect.element(page.getByText("Cannot load logs")).toBeVisible();
+  container.remove();
+  open([]);
+  await expect
+    .element(page.getByText("No spans for this trace in the selected window"))
+    .toBeVisible();
+});
+
+test("a phone stacks the panel under the rows without scrolling sideways", async () => {
+  await page.viewport(390, 844);
+  open();
+  await expect.element(row(/check card/u)).toBeVisible();
+  const tree = document.querySelector('[role="tree"]')?.getBoundingClientRect();
+  const side = panel().element().getBoundingClientRect();
+  expect(side.top).toBeGreaterThanOrEqual(tree?.bottom ?? Infinity);
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
 });

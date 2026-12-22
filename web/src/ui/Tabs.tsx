@@ -66,19 +66,19 @@ export function Tabs(props: TabsProps) {
         class={styles.list}
         onKeyDown={move}
       >
-        <For each={props.tabs}>
+        <For each={props.tabs} keyed={(tab) => tab.id}>
           {(tab) => (
             <button
               type="button"
               role="tab"
-              id={`${id}-tab-${tab.id}`}
-              aria-selected={aria(tab.id === props.selected)}
+              id={`${id}-tab-${tab().id}`}
+              aria-selected={aria(tab().id === props.selected)}
               aria-controls={`${id}-panel`}
-              tabindex={tab.id === props.selected ? 0 : -1}
+              tabindex={tab().id === props.selected ? 0 : -1}
               class={styles.tab}
-              onClick={() => props.onSelect(tab.id)}
+              onClick={() => props.onSelect(tab().id)}
             >
-              {tab.label}
+              {tab().label}
             </button>
           )}
         </For>

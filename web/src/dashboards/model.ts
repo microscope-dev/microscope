@@ -31,7 +31,22 @@ export function withPanelHeight(view: View, height: number): View {
   return Object.keys(settings).length === 1 ? settings.mark : settings;
 }
 
-export type Cell = string | number | boolean | null | string[];
+/** What a span or log carries, such as `http.route`. */
+export type Attributes = Record<string, string>;
+export interface SpanEvent {
+  ts: string | number;
+  name: string;
+  attrs: Attributes;
+}
+export type Cell = string | number | boolean | null | string[] | Attributes | SpanEvent[];
+
+/** A cell as plain text or a number. Maps and events become JSON. */
+export function flatCell(value: Cell): string | number | boolean | null | string[] {
+  if (value === null || typeof value !== "object") return value;
+  const texts = Array.isArray(value) ? value.filter((item) => typeof item === "string") : [];
+  return Array.isArray(value) && texts.length === value.length ? texts : JSON.stringify(value);
+}
+
 export interface Column {
   name: string;
   type: string;

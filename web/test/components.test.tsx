@@ -282,6 +282,23 @@ describe("CommandPalette", () => {
 });
 
 describe("Tabs", () => {
+  test("a tab whose label changes keeps focus", () => {
+    const [count, setCount] = createSignal(0);
+    render(() => (
+      <Tabs
+        label="Views"
+        tabs={[{ id: "logs", label: `Logs ${count()}` }]}
+        selected="logs"
+        onSelect={() => {}}
+      >
+        <p />
+      </Tabs>
+    ));
+    document.querySelector<HTMLElement>('[role="tab"]')?.focus();
+    act(() => setCount(3));
+    expect(focused()?.textContent).toBe("Logs 3");
+  });
+
   test("arrows, Home, and End select tabs with one tab stop", async () => {
     const [selected, setSelected] = createSignal("flame");
     render(() => (

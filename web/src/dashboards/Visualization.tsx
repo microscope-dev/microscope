@@ -11,6 +11,7 @@ import {
   type Cell,
   type Column,
   defaultPanelHeight,
+  flatCell,
   markOf,
   type Result,
   type View,
@@ -24,7 +25,7 @@ import styles from "./board.module.css";
 export function cellText(column: Column, value: Cell | undefined) {
   return column.type === "timestamp" && /^\d{1,20}$/u.test(String(value))
     ? exact(BigInt(String(value)))
-    : String(value ?? "missing");
+    : String(flatCell(value ?? "missing"));
 }
 
 function describe(data: Extract<Result, { kind: "rows" }>, index: number) {

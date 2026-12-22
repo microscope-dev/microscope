@@ -104,6 +104,16 @@
   --diff-regress-3: var(--t-error);
   --diff-neutral: var(--bg-hover);
 
+  /* Tells the services of a trace apart. Theme-independent, and clear of every theme's errors. */
+  --service-0: light-dark(oklch(0.54 0.03 260), oklch(0.58 0.012 180));
+  --service-1: light-dark(oklch(0.55 0.13 250), oklch(0.8 0.13 220));
+  --service-2: light-dark(oklch(0.46 0.09 150), oklch(0.86 0.13 100));
+  --service-3: light-dark(oklch(0.56 0.13 320), oklch(0.68 0.13 320));
+  --service-4: light-dark(oklch(0.36 0.13 260), oklch(0.88 0.13 170));
+  --service-5: light-dark(oklch(0.36 0.09 350), oklch(0.7 0.13 260));
+  --service-6: light-dark(oklch(0.46 0.09 290), oklch(0.86 0.07 290));
+  --service-ink: light-dark(#fff, #0b0d10);
+
   --syntax-keyword: light-dark(
     oklch(0.42 var(--t-chroma) var(--t-hue-2)),
     oklch(0.82 var(--t-chroma) var(--t-hue-2))

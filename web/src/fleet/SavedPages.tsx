@@ -1,5 +1,5 @@
 import { useLocation, useNavigate, useParams } from "@solidjs/router";
-import { createMemo, createSignal, lazy, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, lazy, onSettled, Show, untrack } from "solid-js";
 
 import { isRecord } from "../api";
 import { SignedIn } from "../auth/SignedIn";
@@ -215,14 +215,16 @@ function Workspace(props: { opened: Opened; id: string }) {
     navigate(`${location.pathname}${search}`, { state: { fromDashboard: location.search } });
   }
   function Detail({ id }: { id: string }) {
-    const { span } = decode({ span: text() }, location.search);
-    const previous = isRecord(location.state) ? location.state.fromDashboard : undefined;
+    // What the page was opened with. Choosing another span only changes the address.
+    const { search, state } = untrack(() => ({ search: location.search, state: location.state }));
+    const { span } = decode({ span: text() }, search);
+    const previous = isRecord(state) ? state.fromDashboard : undefined;
     const fromBoard = typeof previous === "string";
-    const parent = location.pathname + (fromBoard ? previous : withoutFocus(location.search));
+    const parent = untrack(() => location.pathname) + (fromBoard ? previous : withoutFocus(search));
     onSettled(() => {
       document.querySelector("main")?.scrollTo(0, 0);
     });
-    const scope = source().scope;
+    const { scope } = untrack(source);
     return (
       <>
         <PageHeader
@@ -230,7 +232,17 @@ function Workspace(props: { opened: Opened; id: string }) {
             saved.session
               ? { label: "Investigations", href: sections.Investigations }
               : { label: "Dashboards", href: sections.Dashboards },
-            { label: saved.session ? sessionName(saved.session) : draft().title, href: parent },
+            {
+              label: saved.session ? sessionName(saved.session) : draft().title,
+              href: parent,
+              // Going back keeps the request filters and scroll position of that entry.
+              onFollow: fromBoard
+                ? (event) => {
+                    event.preventDefault();
+                    history.back();
+                  }
+                : undefined,
+            },
           ]}
           title={`Trace ${id.slice(0, 8)}`}
         />
@@ -239,14 +251,13 @@ function Workspace(props: { opened: Opened; id: string }) {
           trace={id}
           span={span}
           change={(selected) => {
-            const search = encode({ span: text() }, { span: selected }, location.search);
-            navigate(`${location.pathname}${search}`, {
+            const next = encode({ span: text() }, { span: selected }, location.search);
+            navigate(`${location.pathname}${next}`, {
               replace: true,
               scroll: false,
               state: location.state,
             });
           }}
-          back={() => (fromBoard ? history.back() : clearFocus())}
         />
       </>
     );
@@ -305,7 +316,7 @@ function Workspace(props: { opened: Opened; id: string }) {
   );
   return (
     <EditorTime value={time}>
-      <div class={styles.page}>
+      <div class={[styles.page, Boolean(detail()) && styles.fill]}>
         <Show
           when={available()}
           fallback={

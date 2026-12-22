@@ -3,9 +3,19 @@ import { For, Show } from "solid-js";
 
 import styles from "./PageFrame.module.css";
 
+interface Parent {
+  label: string;
+  href: string;
+  /** Runs before the link is followed, unless it opens elsewhere. It can prevent that. */
+  onFollow?: ((event: MouseEvent) => void) | undefined;
+}
+
+const opensElsewhere = (event: MouseEvent) =>
+  event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
+
 export interface PageHeaderProps {
   /** The pages this one sits under, outermost first. */
-  parents?: readonly { label: string; href: string }[] | undefined;
+  parents?: readonly Parent[] | undefined;
   title: string;
   badge?: string | undefined;
   /** Says what the badge means, on hover. */
@@ -24,7 +34,14 @@ export function PageHeader(props: PageHeaderProps) {
             <For each={props.parents}>
               {(parent) => (
                 <span>
-                  <a href={parent.href} title={parent.label} aria-current="false">
+                  <a
+                    href={parent.href}
+                    title={parent.label}
+                    aria-current="false"
+                    onClick={(event) => {
+                      if (!opensElsewhere(event)) parent.onFollow?.(event);
+                    }}
+                  >
                     {parent.label}
                   </a>
                 </span>
