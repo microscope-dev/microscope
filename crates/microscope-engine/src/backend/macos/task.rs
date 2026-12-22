@@ -718,6 +718,12 @@ impl MacosTask {
             .map_err(|e| Error::internal(format!("mach_vm_region_recurse failed: {e}")))
     }
 
+    #[must_use]
+    pub fn vm_region_at(&self, address: u64) -> Option<VmRegionInfo> {
+        self.with_port(|task| sys::mach_vm_region_at(task, address))
+            .ok()?
+    }
+
     pub fn is_executable(&self, address: u64) -> Result<bool> {
         let regions = self.vm_regions()?;
         Ok(regions.iter().any(|r| {

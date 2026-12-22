@@ -13,7 +13,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use crate::profiler::{RecordOptions, SampleSource, StackView, Stopping, record};
+use crate::profiler::{RecordOptions, SampleSource, SampledStack, StackView, Stopping, record};
 use crate::{BreakpointSpec, Debugger, LaunchOptions, LineNumber, StopReason};
 
 static SEQ: AtomicU64 = AtomicU64::new(1);
@@ -551,6 +551,25 @@ if (process.argv[2] === "debug") {
         assert!(
             top.iter().any(|f| f.name.contains("jsOuterDriver")),
             "expected jsOuterDriver in Node.js profile; top={top:?}"
+        );
+
+        // The driver does almost nothing but call the other.
+        let stacks = recording.profile.stacks();
+        let has = |stack: &&SampledStack, name: &str| {
+            stack
+                .functions
+                .iter()
+                .any(|function| function.contains(name))
+        };
+        let driven = stacks.iter().filter(|stack| has(stack, "jsOuterDriver"));
+        let hot = driven
+            .clone()
+            .filter(|stack| has(stack, "jsHotLeaf"))
+            .count();
+        let driven = driven.count();
+        assert!(
+            hot * 100 >= driven * 90,
+            "{hot} of {driven} samples name jsHotLeaf"
         );
     }
 

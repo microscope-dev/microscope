@@ -184,6 +184,23 @@ fn mach_vm_regions_enumerates_self_task_without_spinning() {
 }
 
 #[test]
+fn mach_vm_region_at_finds_what_the_full_list_has() {
+    let task = sys::self_task_send_right();
+    let listed = sys::mach_vm_regions(&task).expect("mach_vm_regions");
+    let address = (mach_vm_region_at_finds_what_the_full_list_has as *const ()) as u64;
+
+    let found = sys::mach_vm_region_at(&task, address).expect("the region of this function");
+    assert!(
+        listed
+            .iter()
+            .any(|region| (region.address, region.size, region.protection)
+                == (found.address, found.size, found.protection)),
+        "{found:?}"
+    );
+    assert!(sys::mach_vm_region_at(&task, 0).is_none());
+}
+
+#[test]
 fn pipes_are_cloexec_and_wait4_exit_status_decodes_codes_and_signals() {
     use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 

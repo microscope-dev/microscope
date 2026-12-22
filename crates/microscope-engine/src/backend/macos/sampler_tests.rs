@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::profiler::{Profile, RecordOptions, SampleSource, StackView, record};
+use crate::target::perf_decode;
 
 use super::perf::{EventOptions, LaunchOptions, Source, launch};
 
@@ -342,6 +343,110 @@ int main(void) {
         "{right} right, {} wrong: {wrong:?}",
         wrong.len()
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Code written while the program runs belongs to a module from its first sample. At this
+/// rate the next scan of all regions is over 2 s away.
+#[test]
+fn live_macos_profiler_new_code_is_known_at_its_first_sample() {
+    let dir = temp_dir("newcode");
+    let bin = compile_c(
+        &dir,
+        "newcode",
+        r"
+#include <libkern/OSCacheControl.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/mman.h>
+
+static volatile uint64_t sink;
+
+__attribute__((noinline)) static void before(void) {
+    for (uint64_t i = 0; i < 300000000ULL; i++) {
+        sink += i;
+    }
+}
+
+int main(void) {
+    before();
+
+    /* 1: subs x0, x0, #1; b.ne 1b; ret */
+    const uint32_t code[] = {0xf1000400, 0x54ffffe1, 0xd65f03c0};
+    void *page = mmap(NULL, 16384, PROT_READ | PROT_WRITE | PROT_EXEC,
+                      MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
+    if (page == MAP_FAILED) {
+        return 1;
+    }
+    pthread_jit_write_protect_np(0);
+    memcpy(page, code, sizeof(code));
+    pthread_jit_write_protect_np(1);
+    sys_icache_invalidate(page, sizeof(code));
+
+    ((void (*)(uint64_t))page)(1500000000ULL);
+    return 0;
+}
+",
+        &[],
+    );
+
+    let options = EventOptions {
+        source: Source::Clock {
+            period: Duration::from_millis(10),
+        },
+        extra_sources: Vec::new(),
+        stack_bytes: 16 * 1024,
+        kernel: false,
+        ring_pages: 64,
+        switches: false,
+    };
+    let launched = launch(
+        Command::new(&bin),
+        &options,
+        &LaunchOptions::default(),
+        |_, _| Ok(()),
+    )
+    .expect("launch new code");
+    launched.gate.open().expect("open launch gate");
+
+    let mut bytes = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !launched.exit.is_finished() {
+        launched.events.drain(&mut bytes);
+        assert!(Instant::now() < deadline, "the new code timed out");
+        std::thread::sleep(Duration::from_millis(5)); // sleep-ok: poll
+    }
+    launched.events.drain(&mut bytes);
+    let status = launched.exit.join().expect("join exit").expect("status");
+    assert!(status.success());
+
+    let (mut images, mut generated, mut unowned) = (0, 0, Vec::new());
+    let mut mapped: Vec<(std::ops::Range<u64>, bool)> = Vec::new();
+    let mut rest = bytes.as_slice();
+    while let Some(next) = perf_decode::next(rest) {
+        let (record, length) = next.expect("a record");
+        rest = &rest[length..];
+        match record {
+            perf_decode::Record::Mmap(mmap) => {
+                let range = mmap.start..mmap.start + mmap.length;
+                mapped.push((range, mmap.path == b"//anon"));
+            }
+            perf_decode::Record::Sample(sample) => {
+                let pc = sample.registers.iter().nth(32).expect("a program counter");
+                match mapped.iter().find(|(range, _)| range.contains(&pc)) {
+                    Some((_, true)) => generated += 1,
+                    Some((_, false)) => images += 1,
+                    None => unowned.push(pc),
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(images >= 5, "{images} samples outside the new code");
+    assert!(generated >= 20, "{generated} samples in the new code");
+    assert!(unowned.is_empty(), "{generated} known, not {unowned:x?}");
 
     let _ = fs::remove_dir_all(&dir);
 }

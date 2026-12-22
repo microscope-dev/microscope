@@ -13,7 +13,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::process_atlas::interpreted_walk;
-use crate::process_atlas::sampler_wire::{RawGoLayout, RawPyLayout, RawV8Layout};
+use crate::process_atlas::sampler_wire::{RawGoLayout, RawPyLayout, RawV8Layout, decode_v8};
 use crate::target::perf_decode::AARCH64_DWARF_REGISTERS;
 use crate::target::perf_encode::{
     encode_comm, encode_exit, encode_fork, encode_lost_samples, encode_mmap2, encode_output,
@@ -27,6 +27,7 @@ use super::posix;
 use super::sys::{self, ReceiveRight, SendOnceRight, SendRight};
 use super::task::MacosTask;
 use super::tid_map::DarwinTidMap;
+use super::types::{VM_PROT_EXECUTE, VmRegionInfo};
 use super::wire::{DecodedMessage, PreloadHandoff, decode_message, encode_preload_go_ahead};
 
 /// Darwin `TH_STATE_RUNNING` from `<mach/thread_info.h>`.
@@ -671,38 +672,98 @@ fn emit_comm_and_mmaps(
     // classifies generated JIT code identically to Linux `perf` `//anon` maps.
     // Walking the full Mach VM map acquires the kernel VM lock and takes ~1 ms
     // per call, so only scan on initial attach, when dyld images change, or at
-    // a low cadence for JIT discovery.
+    // a low cadence. `emit_code_just_seen` covers what is sampled in between.
     if (scan_anon || dyld_changed)
         && let Ok(regions) = proc.task.vm_regions()
     {
-        for r in regions {
-            if r.size == 0 || (r.protection & super::types::VM_PROT_EXECUTE) == 0 {
-                continue;
-            }
-            let r_end = r.address.saturating_add(r.size);
-            if proc
-                .emitted_image_ranges
+        for region in regions {
+            emit_generated_code(proc, &region, out, time_ns);
+        }
+    }
+}
+
+/// Emits an executable region that belongs to no image, once.
+fn emit_generated_code(
+    proc: &mut SampledProcess,
+    region: &VmRegionInfo,
+    out: &mut Vec<u8>,
+    time_ns: u64,
+) {
+    let end = region.address.saturating_add(region.size);
+    if region.size == 0
+        || (region.protection & VM_PROT_EXECUTE) == 0
+        || proc
+            .emitted_image_ranges
+            .iter()
+            .any(|&(s, e)| region.address < e && s < end)
+        || !proc.emitted_anon_exec.insert((region.address, region.size))
+    {
+        return;
+    }
+    encode_mmap2(
+        out,
+        CLOCK_EVENT_ID,
+        proc.pid,
+        proc.pid,
+        region.address,
+        region.size,
+        0,
+        0,
+        true,
+        b"//anon",
+        time_ns,
+    );
+}
+
+/// Emits the mappings that this tick's samples ran in and that no scan has seen yet, such
+/// as code just compiled. Without them those frames would have no owner and no name.
+fn emit_code_just_seen(
+    proc: &mut SampledProcess,
+    threads: &[ScratchThread],
+    out: &mut Vec<u8>,
+    time_ns: u64,
+) {
+    let known = |proc: &SampledProcess, address: u64| {
+        let holds = |start: u64, end: u64| start <= address && address < end;
+        proc.emitted_image_ranges.iter().any(|&(s, e)| holds(s, e))
+            || proc
+                .emitted_anon_exec
                 .iter()
-                .any(|&(s, e)| r.address < e && s < r_end)
-            {
-                continue;
-            }
-            if !proc.emitted_anon_exec.insert((r.address, r.size)) {
-                continue;
-            }
-            encode_mmap2(
-                out,
-                CLOCK_EVENT_ID,
-                proc.pid,
-                proc.pid,
-                r.address,
-                r.size,
-                0,
-                0,
-                true,
-                b"//anon",
-                time_ns,
-            );
+                .any(|&(start, size)| holds(start, start.saturating_add(size)))
+    };
+
+    let mut unknown = BTreeSet::new();
+    for thread in threads {
+        let idle = proc
+            .threads
+            .get(&thread.darwin_tid)
+            .is_some_and(|before| before.prev_cpu_us == thread.cpu_us);
+        if !thread.captured || idle {
+            continue;
+        }
+        let javascript = decode_v8(&thread.interpreted_record).ok();
+        let frames = javascript.iter().flat_map(|stack| stack.frames);
+        unknown.extend(
+            thread
+                .regs
+                .get(32)
+                .copied()
+                .into_iter()
+                .chain(frames.map(|frame| frame.pc))
+                .filter(|&address| !known(proc, address)),
+        );
+    }
+    if unknown.is_empty() {
+        return;
+    }
+
+    // A library loaded since the last look is not generated code.
+    emit_comm_and_mmaps(proc, out, time_ns, false);
+    for address in unknown {
+        if !known(proc, address)
+            && let Some(region) = proc.task.vm_region_at(address)
+        {
+            emit_generated_code(proc, &region, out, time_ns);
         }
     }
 }
@@ -933,6 +994,13 @@ fn sample_process(
     {
         samples.push(suspend_ns);
     }
+
+    emit_code_just_seen(
+        proc,
+        scratch.get(..live_count).unwrap_or_default(),
+        out,
+        tick_ns,
+    );
 
     // Outside the suspend window: query thread CPU usage, emit Switch/Comm/Sample/Exit,
     // and drop `ports` (`mach_port_deallocate`) while the target is running.

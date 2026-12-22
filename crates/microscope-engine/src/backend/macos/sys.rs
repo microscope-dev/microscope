@@ -997,7 +997,39 @@ pub fn mach_vm_cache_flush(task: &SendRight, address: u64, size: u64) -> Result<
 
 pub fn mach_vm_regions(task: &SendRight) -> Result<Vec<VmRegionInfo>, KernError> {
     let mut regions = Vec::new();
-    let (mut address, mut depth, mut info) = (0_u64, 1_u32, [0_i32; 12]);
+    let (mut address, mut depth) = (0_u64, 1_u32);
+    loop {
+        let region = match next_vm_region(task, address, &mut depth) {
+            Ok(region) => region,
+            Err(KernError(kr)) if regions.is_empty() && kr == KERN_INVALID_TASK => {
+                return Err(KernError(kr));
+            }
+            Err(_) => return Ok(regions),
+        };
+        let next = region.address.checked_add(region.size);
+        let from = region.address;
+        regions.push(region);
+        let Some(next) = next.filter(|&next| next > from) else {
+            return Ok(regions);
+        };
+        address = next;
+    }
+}
+
+/// The region that holds `address`. Far cheaper than listing them all.
+pub fn mach_vm_region_at(task: &SendRight, address: u64) -> Option<VmRegionInfo> {
+    next_vm_region(task, address, &mut 1)
+        .ok()
+        .filter(|region| region.address <= address && address - region.address < region.size)
+}
+
+/// The first region that ends after `address`, looking inside submaps.
+fn next_vm_region(
+    task: &SendRight,
+    mut address: u64,
+    depth: &mut u32,
+) -> Result<VmRegionInfo, KernError> {
+    let mut info = [0_i32; 12];
     loop {
         let (mut size, mut count) = (0_u64, VM_REGION_SUBMAP_SHORT_INFO_COUNT_64);
         // SAFETY: `info` matches `vm_region_submap_short_info_data_64_t` (48 bytes).
@@ -1006,32 +1038,24 @@ pub fn mach_vm_regions(task: &SendRight) -> Result<Vec<VmRegionInfo>, KernError>
                 task.as_raw(),
                 &raw mut address,
                 &raw mut size,
-                &raw mut depth,
+                &raw mut *depth,
                 info.as_mut_ptr(),
                 &raw mut count,
             )
         };
         if kr != KERN_SUCCESS {
-            return if regions.is_empty() && kr == KERN_INVALID_TASK {
-                Err(KernError(kr))
-            } else {
-                Ok(regions)
-            };
+            return Err(KernError(kr));
         }
-        if info[8] != 0 && depth < 16 {
-            depth = depth.saturating_add(1);
+        if info[8] != 0 && *depth < 16 {
+            *depth = depth.saturating_add(1);
             continue;
         }
-        regions.push(VmRegionInfo {
+        return Ok(VmRegionInfo {
             address,
             size,
             protection: info[0],
             max_protection: info[1],
         });
-        let Some(next) = address.checked_add(size).filter(|&n| n > address) else {
-            return Ok(regions);
-        };
-        address = next;
     }
 }
 
