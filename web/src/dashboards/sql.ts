@@ -1,11 +1,20 @@
+import { untrack } from "solid-js";
+
 import { ApiError, failure, isRecord, reportUnauthorized } from "../api";
 import { fleetBody } from "../fleet/body";
+import { bounds, DEFAULT_RANGE } from "../time/range";
+import { zone } from "../time/zone";
+import type { TimeRange } from "../url";
 import type { Cell, Rows } from "./model";
 
 export interface Scope {
   org: number;
   compare?: { kind: "previous_version" | "rest_of_group" } | { kind: "shift"; offset_secs: number };
   seconds?: number;
+  /** From midnight until now, instead of a number of seconds. */
+  today?: boolean;
+  /** When someone paused a range that ends now, in epoch milliseconds. */
+  pausedMs?: number;
   runStartNs?: string;
   project?: number;
   machine?: number;
@@ -114,10 +123,22 @@ export async function sqlRequest(
   return response.text();
 }
 
+/** The time a scope covers, the last hour unless it says. */
+export function rangeOf({ fromNs, toNs, seconds, today }: Scope): TimeRange {
+  if (fromNs && toNs)
+    return {
+      kind: "absolute",
+      startMs: Number(BigInt(fromNs) / 1_000_000n),
+      endMs: Number(BigInt(toNs) / 1_000_000n),
+    };
+  if (today) return { kind: "today" };
+  return seconds ? { kind: "relative", seconds } : DEFAULT_RANGE;
+}
+
 export function windowFor(scope: Scope) {
-  if (!scope.seconds || scope.fromNs !== undefined) return scope;
-  const end = BigInt(Date.now()) * 1_000_000n;
-  return { fromNs: String(end - BigInt(scope.seconds) * 1_000_000_000n), toNs: String(end) };
+  if ((!scope.seconds && !scope.today) || scope.fromNs !== undefined) return scope;
+  const { from, to } = bounds(rangeOf(scope), scope.pausedMs ?? Date.now(), untrack(zone));
+  return { fromNs: `${from}000000`, toNs: `${to}000000` };
 }
 
 export const previousHour = { kind: "shift", offset_secs: 3600 } as const;

@@ -60,6 +60,8 @@
   let drawer = null;
   let starter = null;
   let theme = freeze({});
+  let utc = true;
+  const zones = new Intl.DateTimeFormat("en-US", { timeZoneName: "short" });
 
   function shape(type) {
     return (properties) => ({ ...properties, type });
@@ -253,6 +255,17 @@
     get theme() {
       return theme;
     },
+    zone(ns) {
+      const parts = utc ? [] : zones.formatToParts(Number(ns / 1_000_000n));
+      return parts.find((part) => part.type === "timeZoneName")?.value ?? "UTC";
+    },
+    wall(ns) {
+      if (utc) {
+        return ns;
+      }
+      const behind = new Date(Number(ns / 1_000_000n)).getTimezoneOffset();
+      return ns - BigInt(Math.round(behind * 60_000)) * 1_000_000n;
+    },
     same,
     color: freeze({ scale }),
   });
@@ -285,7 +298,8 @@
 
   function given(context) {
     theme = freeze({ ...context.palette, series: freeze([...context.palette.series]) });
-    const { palette: _, ...rest } = context;
+    ({ utc } = context);
+    const { palette: _, utc: __, ...rest } = context;
     return freeze(rest);
   }
 

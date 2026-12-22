@@ -5,7 +5,6 @@
 import { isRecord } from "../api";
 import { bool, type Check, type Checked, list, nullable, num, record, str } from "../orgs/shape";
 import { type CallTree, formatWeight, type ProfileKey } from "../profiler/model";
-import type { TimeRange } from "../url";
 import type { Column, Columnar } from "./columns";
 
 export type QueryKind = "flame" | "over_time" | "by_machine" | "breakdown" | "dimensions";
@@ -474,17 +473,4 @@ export function poolMax(values: ArrayLike<number>, columns: number): Float64Arra
     }
   }
   return out;
-}
-
-/**
- * The scope's window in epoch milliseconds. A relative one ends when services answered, or
- * now until it has.
- */
-export function windowOf(range: TimeRange, answeredNs: number | null): { x0: number; x1: number } {
-  if (range.kind === "absolute") {
-    return { x0: range.startMs, x1: range.endMs };
-  }
-  const end = answeredNs === null ? Date.now() : answeredNs / NS_PER_MS;
-  // Services reads at least one minute, even for shorter relative ranges.
-  return { x0: end - Math.max(range.seconds, 60) * 1000, x1: end };
 }

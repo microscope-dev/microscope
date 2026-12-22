@@ -1,5 +1,5 @@
 import { useNavigate } from "@solidjs/router";
-import { createEffect, createSignal, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, onSettled, Show } from "solid-js";
 
 import { getJson, isRecord } from "../api";
 import { sections } from "../home/sections";
@@ -7,6 +7,9 @@ import { openCaptureCommand, takeHandedOff } from "../profiler/handoff";
 import { UploadDialog } from "../profiler/Upload";
 import { useRuntime } from "../runtime";
 import { usePageCommands } from "../shell/pageCommands";
+import type { WindowNs } from "../time/drag";
+import { FixedRange } from "../time/FixedRange";
+import { LiveButton } from "../time/LiveButton";
 import { Button } from "../ui/Button";
 import { PageHeader } from "../ui/PageFrame";
 import { Board, download, type Source } from "./Board";
@@ -15,6 +18,7 @@ import { Editor } from "./editor";
 import type { Dashboard } from "./model";
 import comparison from "./profile-comparison.json";
 import health from "./service-health.json";
+import { rangeOf } from "./sql";
 import { starters } from "./starters";
 import { parseDashboard } from "./validate";
 
@@ -42,6 +46,47 @@ function runSource(run: Record<string, unknown>): Source {
     name: `${run.active ? "Active" : "Recorded"} · ${run.run_id}`,
     inputs: run.capture && !run.active ? [capture("profile.usprof", 0)] : [],
   };
+}
+
+/** A board for data on this machine, with the time it shows. */
+function Recording(props: {
+  source: Source;
+  dashboard: Dashboard;
+  change: (board: Dashboard) => void;
+}) {
+  const [paused, pause] = createSignal<number | null>(null);
+  const [zoomed, zoom] = createSignal<WindowNs | null>(null);
+  const source = createMemo((): Source => {
+    const window = zoomed();
+    if (!window) return props.source;
+    const scope = { ...props.source.scope, fromNs: String(window.from), toNs: String(window.to) };
+    return { ...props.source, scope };
+  });
+  const toggle = () => pause(paused() === null ? Date.now() : null);
+  return (
+    <>
+      <div class={styles.bar}>
+        <strong>{props.source.name}</strong>
+        <span class={styles.space} />
+        <FixedRange
+          range={zoomed() && rangeOf(source().scope)}
+          zoomed={zoomed() !== null}
+          reset={() => zoom(null)}
+        />
+        <Show when={props.source.active && !zoomed()}>
+          <LiveButton paused={paused()} toggle={toggle} />
+        </Show>
+      </div>
+      <Board
+        source={source()}
+        dashboard={props.dashboard}
+        change={props.change}
+        every={props.source.active && !zoomed() && paused() === null ? 5000 : null}
+        zoom={zoom}
+        zoomOut={() => zoom(null)}
+      />
+    </>
+  );
 }
 
 export function LocalPage() {
@@ -186,7 +231,7 @@ export function LocalPage() {
                 </>
               }
             />
-            <Board source={bound} dashboard={dashboard()} change={edit} />
+            <Recording source={bound} dashboard={dashboard()} change={edit} />
           </>
         )}
       </Show>

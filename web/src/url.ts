@@ -50,9 +50,10 @@ export function flag(): Codec<boolean> {
   };
 }
 
-/** A time window: either relative to now, such as 15m, or absolute epoch milliseconds. */
+/** A time window: the last 15m, today so far, or absolute epoch milliseconds. */
 export type TimeRange =
   | { kind: "relative"; seconds: number }
+  | { kind: "today" }
   | { kind: "absolute"; startMs: number; endMs: number };
 
 const UNITS = [
@@ -66,6 +67,9 @@ export function timeRange(fallback: TimeRange): Codec<TimeRange> {
   return {
     fallback,
     parse: (raw) => {
+      if (raw === "today") {
+        return { kind: "today" };
+      }
       const relative = /^(\d{1,9})([smhd])$/u.exec(raw);
       if (relative) {
         const unit = UNITS.find(([name]) => name === relative[2]);
@@ -84,14 +88,23 @@ export function timeRange(fallback: TimeRange): Codec<TimeRange> {
       if (value.kind === "absolute") {
         return `${value.startMs}-${value.endMs}`;
       }
+      if (value.kind === "today") {
+        return value.kind;
+      }
       // The largest unit that divides evenly keeps URLs short: 3600 seconds is 1h.
       const [name, size] = UNITS.find(([, each]) => value.seconds % each === 0) ?? ["s", 1];
       return `${value.seconds / size}${name}`;
     },
-    equal: (a, b) =>
-      a.kind === "relative"
-        ? b.kind === "relative" && a.seconds === b.seconds
-        : b.kind === "absolute" && a.startMs === b.startMs && a.endMs === b.endMs,
+    equal: (a, b) => {
+      switch (a.kind) {
+        case "relative":
+          return b.kind === a.kind && a.seconds === b.seconds;
+        case "today":
+          return b.kind === a.kind;
+        case "absolute":
+          return b.kind === a.kind && a.startMs === b.startMs && a.endMs === b.endMs;
+      }
+    },
   };
 }
 

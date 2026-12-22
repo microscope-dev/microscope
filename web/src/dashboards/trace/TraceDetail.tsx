@@ -3,6 +3,7 @@ import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 
 import { errorMessage } from "../../auth/errors";
 import { createLoad, shown } from "../../profiler/async";
+import { stamp, zoneName } from "../../time/zone";
 import { Sandbox } from "../../visualize/sandbox";
 import { profileScope } from "../focus";
 import { createProfiles } from "../profiles";
@@ -123,9 +124,8 @@ function Waterfall(props: {
       </div>
       <div class={styles.row}>
         <span class={styles.muted}>
-          {new Date(Number(start / 1000000n)).toISOString().slice(0, 23).replace("T", " ")} UTC ·{" "}
-          {spans.length} {spans.length === 1 ? "span" : "spans"} · {services}{" "}
-          {services === 1 ? "service" : "services"}
+          {stamp(start)} {zoneName(start)} · {spans.length} {spans.length === 1 ? "span" : "spans"}{" "}
+          · {services} {services === 1 ? "service" : "services"}
         </span>
         <Show when={error}>
           <button type="button" class={styles.link} onClick={jump}>

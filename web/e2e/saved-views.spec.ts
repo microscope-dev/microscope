@@ -113,7 +113,7 @@ test("changing the time window keeps preset edits until Cancel", async ({ page, 
   await signedIn(page, auth);
   await page.goto(`${auth.origin}/app/dashboards/live`);
   await changePanelTitle(page, "Working draft");
-  await page.getByRole("button", { name: "Previous window" }).click();
+  await page.getByRole("button", { name: "Earlier" }).click();
   await expect(page).toHaveURL(/range=\d+-\d+/u);
   await expect(page.getByRole("region", { name: "Working draft" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Save as copy" })).toBeVisible();
@@ -271,7 +271,6 @@ test("pinning an investigation shows its size and it can be reopened and unpinne
   const fleet = await recordingFleet(page, auth);
   try {
     await openLive(page, auth, fleet.org);
-    await page.getByRole("button", { name: "Live", exact: true }).click();
     await expect(page.getByRole("listbox").first()).toBeVisible({ timeout: 30000 });
     await saveSession(page);
     await expect(page).toHaveURL(/\/app\/dashboards\/sessions\/\d+$/u);

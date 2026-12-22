@@ -2,18 +2,20 @@
 const nanos = (unit) => unit === "ns" || unit === "nanoseconds";
 const format = (n, suffix) => `${Number(n.toPrecision(4))} ${suffix}`.trim();
 
+/** Nanoseconds since the epoch, or null for a value that is no time a clock can show. */
+function epoch(value, unit) {
+  const ns = Number(value) * (nanos(unit) ? 1 : 1e6);
+  if (value === null || !(Math.abs(ns) <= 8.64e21)) return null;
+  // Rounding an epoch to a double can carry the last nanosecond into the next ms.
+  return nanos(unit) && /^-?\d{1,20}$/u.test(value) ? BigInt(value) : BigInt(Math.floor(ns));
+}
+
 function clock(value, unit, digits) {
-  if (value === null) return "—";
-  let ms = Number(value);
-  if (nanos(unit)) {
-    // Rounding an epoch to a double can carry the last nanosecond into the next ms.
-    if (/^-?\d{1,20}$/u.test(value)) {
-      const ns = BigInt(value);
-      ms = Number((ns < 0n ? ns - 999999n : ns) / 1000000n);
-    } else ms = Math.floor(ms / 1e6);
-  }
-  const date = new Date(ms);
-  return Number.isFinite(date.getTime()) ? date.toISOString().slice(11, 11 + digits) : "—";
+  const ns = epoch(value, unit);
+  if (ns === null) return "—";
+  const local = globalThis.microscope.wall(ns);
+  const ms = Number((local < 0n ? local - 999999n : local) / 1000000n);
+  return new Date(ms).toISOString().slice(11, 11 + digits);
 }
 
 function duration(value, unit) {
@@ -85,7 +87,8 @@ globalThis.microscope.draw((input, { width }) => {
   const meter = traces && width >= 350 ? Math.min(136, width * 0.18) : 0;
   const peak = input.peak;
   if (logs || traces) {
-    if (digits) plot.caption += " · UTC";
+    const first = digits && rows.length > 0 ? epoch(rows[0].time, units.time) : null;
+    if (first !== null) plot.caption += ` · ${globalThis.microscope.zone(first)}`;
     if (meter && peak) plot.caption += ` · Max ${duration(peak, units.duration)}`;
   } else {
     plot.caption += ` · ${duration(extent, units.duration)} elapsed`;

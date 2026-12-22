@@ -1,7 +1,18 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onCleanup,
+  onSettled,
+  Show,
+  untrack,
+} from "solid-js";
 
 import type { Capture, Input } from "../profiler/source";
 import { usePageCommands } from "../shell/pageCommands";
+import { createTimeSelection, type TimeSelection, type WindowNs } from "../time/drag";
+import { utc } from "../time/zone";
 import { Button } from "../ui/Button";
 import { Sandbox } from "../visualize/sandbox";
 import { Session } from "./editor";
@@ -56,6 +67,9 @@ function Card(props: {
   focus: Focus;
   sandbox: Sandbox;
   cursor: ReturnType<typeof createTimeCursor>;
+  selection: TimeSelection;
+  zoom: (window: WindowNs) => void;
+  retry: () => void;
   choose: (data: Result, index: number, description: string) => void;
 }) {
   const [raw, toggle] = createSignal(false);
@@ -108,6 +122,7 @@ function Card(props: {
       }}
       aria-label={props.panel.title}
       aria-busy={props.answer?.loading ? "true" : "false"}
+      data-stale={props.answer?.stale ? "" : undefined}
     >
       <div class={styles.content}>
         <Show when={!explorer() || props.edit || !count()}>
@@ -175,12 +190,15 @@ function Card(props: {
         <Show when={props.answer?.error}>
           <p role="alert">
             {data() ? "Stale · " : ""}
-            {props.answer?.error}
+            {props.answer?.error} <Button onClick={() => props.retry()}>Retry</Button>
           </p>
         </Show>
         <Show when={data()}>
           {(result) => (
-            <Show when={count()} fallback={<p>No data in this selection.</p>}>
+            <Show
+              when={count()}
+              fallback={<p>{props.answer?.stale ? "Reading…" : "No data in this selection."}</p>}
+            >
               <Show
                 when={explorer()}
                 fallback={
@@ -188,6 +206,7 @@ function Card(props: {
                     viewportHeight={height()}
                     sandbox={props.sandbox}
                     cursor={props.cursor}
+                    selection={props.selection}
                     data={result()}
                     view={raw() ? (props.panel.profile ? "tree" : "table") : props.panel.view}
                     select={(i, description) => props.choose(result(), i, description)}
@@ -197,6 +216,8 @@ function Card(props: {
                 {(rows) => (
                   <Requests
                     data={rows()}
+                    selection={props.selection}
+                    zoom={props.zoom}
                     open={(id, span) => props.openTrace?.(id, span, rows())}
                   />
                 )}
@@ -229,31 +250,55 @@ function Card(props: {
 
 export function Board(props: {
   openTrace?: OpenTrace;
+  /** Only the time in its scope can change while the board is mounted. */
   source: Source;
   dashboard: Dashboard;
   change: (board: Dashboard) => void;
+  /** Milliseconds between reads of live data, or null when it is not followed. */
+  every: number | null;
+  zoom: (window: WindowNs) => void;
+  zoomOut: () => void;
   initialFocus?: Focus;
   clearFocus?: () => void;
-  playback?: { live: () => boolean; bindRefresh: (refresh: () => void) => void };
   editing?: boolean;
 }) {
-  const { source } = props;
+  const source = untrack(() => props.source);
+  const scope = () => props.source.scope;
   const layout = createLayout(() => props.dashboard, props.change);
   const [editing, edit] = createSignal<Panel>();
   const sandbox = new Sandbox("/visualizer-frame");
   const cursor = createTimeCursor();
+  // Redrawing a chart would end a drag over it, so answers wait for the drag.
+  let held: Map<string, Answer> | undefined;
+  const selection = createTimeSelection({
+    select: (window) => props.zoom(window),
+    widen: () => props.zoomOut(),
+    settle: () => {
+      if (held) publish(held);
+      held = undefined;
+    },
+  });
   const profiles = createProfiles();
   const sql = sqlReader();
   const [answers, publish] = createSignal(new Map<string, Answer>());
-  const initial = props.initialFocus ?? {};
-  const [focus, setFocus] = createSignal<Focus>(initial);
-  const [selection, inspect] = createSignal("");
+  const initial = untrack(() => props.initialFocus) ?? {};
+  // Identifies the time shown. It leaves out when a live range was paused, which moves nothing.
+  const time = createMemo(() => {
+    const { fromNs, toNs, seconds, today } = scope();
+    return JSON.stringify([fromNs, toNs, seconds, today && utc()]);
+  });
+  // A selection belongs to the time it was made in, and going back to that time restores it.
+  const [narrowed, setNarrowed] = createSignal<{ focus: Focus; time: string } | null>(null);
+  const focus = createMemo(() => {
+    const current = narrowed();
+    return current?.time === time() ? current.focus : initial;
+  });
+  const [picked, inspect] = createSignal("");
   const [frame, showFrame] = createSignal<Frame>();
-  const [localLive, follow] = createSignal(source.active ?? false);
-  const live = props.playback?.live ?? localLive;
   let opening: Promise<void> | undefined;
   const reads = refreshes(
     async (query, signal) => {
+      const [bound, selected] = untrack(() => [scope(), focus()] as const);
       if (query.profile) {
         if (source.server) {
           opening ??= Promise.resolve(profiles.openServer(source.server));
@@ -264,27 +309,31 @@ export function Board(props: {
           opening ??= profiles.open(source.inputs);
           await opening;
         }
-        return profiles.read(profileScope(source.scope, focus()), signal);
+        return profiles.read(profileScope(bound, selected), signal);
       }
       if (source.kind === "capture")
         throw new Error("SQL requires a telemetry run or a hosted project");
-      const scope = { ...source.scope, ...sqlFocus(query.sql, focus(), source.scope) };
-      return sql.read(source.kind === "run", scope, query.sql, signal);
+      const narrowest = { ...bound, ...sqlFocus(query.sql, selected, bound) };
+      return sql.read(source.kind === "run", narrowest, query.sql, signal);
     },
     (next) => {
       if (![...next.values()].some((answer) => answer.data)) {
         inspect("");
         showFrame();
       }
-      publish(next);
+      if (selection.dragging()) held = next;
+      else publish(next);
     },
   );
   const readable = () =>
     source.active
       ? props.dashboard.panels.filter((panel) => !panel.profile)
       : props.dashboard.panels;
-  const refresh = () => reads.update(readable(), true);
-  props.playback?.bindRefresh(refresh);
+  let readAt = Date.now();
+  const refresh = () => {
+    readAt = Date.now();
+    reads.update(readable(), true);
+  };
   usePageCommands(() => [
     {
       id: "dashboard.refresh",
@@ -302,46 +351,66 @@ export function Board(props: {
     },
   ]);
   let previous: Focus = {};
+  let shown: string | undefined;
   createEffect(
-    () => [readable(), focus()] as const,
-    ([panels, next]) => {
+    () => [readable(), focus(), time(), scope()] as const,
+    ([panels, next, window, bound]) => {
+      const moved = shown !== undefined && shown !== window;
+      shown = window;
+      if (moved) {
+        previous = next;
+        readAt = Date.now();
+        inspect("");
+        showFrame();
+        reads.update(panels, "window");
+        return;
+      }
       const bucketChanged =
         previous.bucket?.fromNs !== next.bucket?.fromNs ||
         previous.bucket?.toNs !== next.bucket?.toNs;
       reads.update(panels, (query) =>
         query.profile
           ? bucketChanged || previous.span !== next.span || previous.fn !== next.fn
-          : JSON.stringify(sqlFocus(query.sql, previous, source.scope)) !==
-            JSON.stringify(sqlFocus(query.sql, next, source.scope)),
+          : JSON.stringify(sqlFocus(query.sql, previous, bound)) !==
+            JSON.stringify(sqlFocus(query.sql, next, bound)),
       );
       previous = next;
     },
   );
-  function reset(next: Focus) {
-    setFocus(next);
+  function reset(next: { focus: Focus; time: string } | null) {
+    setNarrowed(next);
     inspect("");
     showFrame();
   }
   const binding = crypto.getRandomValues(new Uint32Array(4)).join("-");
   const back = (event: PopStateEvent) => {
-    reset(event.state?.binding === binding ? event.state.dashboardFocus : initial);
+    reset(event.state?.binding === binding ? event.state.dashboardFocus : null);
   };
-  const resume = () => {
-    if (!document.hidden && live()) refresh();
+  const follow = () => {
+    const loading = [...untrack(answers).values()].some((answer) => answer.loading);
+    if (!document.hidden && !loading && !selection.dragging()) refresh();
   };
+  createEffect(
+    () => props.every,
+    (every) => {
+      if (every === null) return;
+      const resume = () => {
+        if (Date.now() - readAt >= every) follow();
+      };
+      resume();
+      const timer = setInterval(follow, every);
+      document.addEventListener("visibilitychange", resume);
+      return () => {
+        clearInterval(timer);
+        document.removeEventListener("visibilitychange", resume);
+      };
+    },
+  );
   onSettled(() => {
     if (props.openTrace && typeof history.state?.dashboardScroll === "number")
       document.querySelector("main")?.scrollTo(0, history.state.dashboardScroll);
     window.addEventListener("popstate", back);
-    document.addEventListener("visibilitychange", resume);
-    const interval = setInterval(() => {
-      if (![...answers().values()].some((a) => a.loading)) resume();
-    }, 5000);
-    return () => {
-      window.removeEventListener("popstate", back);
-      document.removeEventListener("visibilitychange", resume);
-      clearInterval(interval);
-    };
+    return () => window.removeEventListener("popstate", back);
   });
   onCleanup(() => {
     reads.clear();
@@ -364,32 +433,17 @@ export function Board(props: {
       return;
     }
     if (next !== current) {
-      history.pushState({ ...history.state, binding, dashboardFocus: next }, "");
-      reset(next);
+      const focused = { focus: next, time: time() };
+      history.pushState({ ...history.state, binding, dashboardFocus: focused }, "");
+      reset(focused);
     }
     inspect(description);
     showFrame(data.kind === "tree" ? data.frames[index] : undefined);
   }
   return (
     <>
-      <Show when={!props.playback || focus() !== initial || initial.fn || initial.trace}>
+      <Show when={focus() !== initial || initial.fn || initial.trace}>
         <div class={styles.bar}>
-          <Show when={!props.playback}>
-            <strong>{source.name}</strong>
-            <Show when={source.scope.machine}>Machine {source.scope.machine}</Show>
-            <Show when={source.scope.fromNs && source.scope.toNs}>
-              <small>
-                {[source.scope.fromNs, source.scope.toNs]
-                  .map((ns) =>
-                    new Date(Number(BigInt(ns ?? 0) / 1000000n))
-                      .toISOString()
-                      .replace("T", " ")
-                      .replace(".000Z", "Z"),
-                  )
-                  .join(" → ")}
-              </small>
-            </Show>
-          </Show>
           <Show when={focus().bucket}>
             <span>Selected bucket</span>
           </Show>
@@ -408,24 +462,10 @@ export function Board(props: {
           <Show when={initial.fn || initial.trace}>
             <Button onClick={props.clearFocus}>Clear {initial.fn ? "function" : "trace"}</Button>
           </Show>
-          <Show when={!props.playback}>
-            <span class={styles.space} />
-            <Show when={source.kind !== "capture"}>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={live()}
-                  onChange={(e) => follow(e.currentTarget.checked)}
-                />{" "}
-                Live · 5s
-              </label>
-            </Show>
-            <Button onClick={refresh}>Refresh</Button>
-          </Show>
         </div>
       </Show>
-      <Show when={selection()}>
-        <output class={styles.selection}>{selection()}</output>
+      <Show when={picked()}>
+        <output class={styles.selection}>{picked()}</output>
       </Show>
       <div class={styles.grid} data-panel-grid="">
         <For each={props.dashboard.panels}>
@@ -443,6 +483,9 @@ export function Board(props: {
               focus={focus()}
               sandbox={sandbox}
               cursor={cursor}
+              selection={selection}
+              zoom={props.zoom}
+              retry={refresh}
               choose={(data, index, description) => choose(panel, data, index, description)}
             />
           )}
@@ -452,7 +495,7 @@ export function Board(props: {
         {(panel) => (
           <Session
             dashboard={props.dashboard}
-            source={source}
+            source={props.source}
             change={props.change}
             initialPanel={panel}
             close={() => edit()}

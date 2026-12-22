@@ -1,13 +1,15 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 
+import type { TimeSelection, WindowNs } from "../../time/drag";
+import { clock, zoneName } from "../../time/zone";
 import type { Rows } from "../model";
-import { clock, type Filters, matching, metrics, type RequestRow, requests } from "./overview";
+import { type Filters, matching, metrics, type RequestRow, requests } from "./overview";
 import { Scatter } from "./Scatter";
 import { duration } from "./span";
 
 import styles from "./requests.module.css";
 
-const defaults: Filters = { endpoint: "", errors: false, brush: null };
+const defaults: Filters = { endpoint: "", errors: false };
 const rowHeight = 34;
 
 function Metric(props: {
@@ -40,7 +42,12 @@ function Metric(props: {
   );
 }
 
-export function Requests(props: { data: Rows; open: (trace: string, span: string) => void }) {
+export function Requests(props: {
+  data: Rows;
+  open: (trace: string, span: string) => void;
+  selection: TimeSelection;
+  zoom: (window: WindowNs) => void;
+}) {
   const data = createMemo(() => requests(props.data));
   const saved = history.state?.requests;
   const [filters, setFilters] = createSignal<Filters>({ ...defaults, ...saved?.filters });
@@ -49,8 +56,7 @@ export function Requests(props: { data: Rows; open: (trace: string, span: string
   const [offset, setOffset] = createSignal<number>(saved?.offset ?? 0);
   const [focus, highlight] = createSignal<RequestRow>();
   const visible = createMemo(() => matching(data().rows, filters()));
-  const window = () => filters().brush ?? data().window;
-  const totals = createMemo(() => metrics(visible(), window()));
+  const totals = createMemo(() => metrics(visible(), data().window));
   const sorted = createMemo(() =>
     sort() === "Slowest"
       ? visible().toSorted((a, b) => b.duration - a.duration)
@@ -104,7 +110,7 @@ export function Requests(props: { data: Rows; open: (trace: string, span: string
         <select
           aria-label="Endpoint"
           value={filters().endpoint}
-          onChange={(e) => update({ endpoint: e.currentTarget.value, brush: null })}
+          onChange={(e) => update({ endpoint: e.currentTarget.value })}
         >
           <option value="">All endpoints</option>
           <For each={data().endpoints}>
@@ -119,7 +125,7 @@ export function Requests(props: { data: Rows; open: (trace: string, span: string
           <input
             type="checkbox"
             checked={filters().errors}
-            onChange={(e) => update({ errors: e.currentTarget.checked, brush: null })}
+            onChange={(e) => update({ errors: e.currentTarget.checked })}
           />{" "}
           Errors only
         </label>
@@ -153,10 +159,10 @@ export function Requests(props: { data: Rows; open: (trace: string, span: string
       <Scatter
         rows={visible()}
         log={log()}
-        window={window()}
-        brush={filters().brush}
+        window={data().window}
         chosen={chosen()}
-        select={(brush) => update({ brush })}
+        selection={props.selection}
+        zoom={props.zoom}
         open={open}
       />
       <section class={styles.card}>
@@ -198,7 +204,7 @@ export function Requests(props: { data: Rows; open: (trace: string, span: string
                   data-request={row.span}
                   aria-current={chosen() === row ? "true" : undefined}
                   style={{ height: `${rowHeight}px` }}
-                  title={`${row.name} · ${row.service} · ${clock(row.ts, 12)} UTC`}
+                  title={`${row.name} · ${row.service} · ${clock(row.ts, 12)} ${zoneName(row.ts)}`}
                   onFocus={() => highlight(row)}
                   onBlur={() => highlight()}
                   onPointerEnter={() => highlight(row)}

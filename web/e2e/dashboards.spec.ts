@@ -237,6 +237,15 @@ test("a recorded checkout stays offline from bucket to trace to stack and JSON e
       await expect(latency.getByRole("listbox")).toHaveAccessibleName("1 over 200 ms");
       await writeFile(file, budget.replace("} over ", "} above "));
       await expect(latency.getByRole("listbox")).toHaveAccessibleName("1 above 200 ms");
+      const box = await latency.getByRole("listbox").boundingBox();
+      if (!box) throw new Error("Missing latency chart");
+      await page.mouse.move(box.x + 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width / 3, box.y + box.height / 2, { steps: 5 });
+      await page.mouse.up();
+      await expect(latency).toContainText("1 rows");
+      await page.getByRole("button", { name: "Reset zoom" }).click();
+      await expect(latency).toContainText("3 rows");
       const download = page.waitForEvent("download");
       await page.getByRole("button", { name: "Export JSON" }).click();
       const exported = await readFile(await (await download).path(), "utf8");

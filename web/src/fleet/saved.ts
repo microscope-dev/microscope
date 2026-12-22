@@ -1,6 +1,6 @@
 import { ApiError, failure, isRecord, reportUnauthorized, sendJson } from "../api";
 import type { Dashboard } from "../dashboards/model";
-import type { Scope } from "../dashboards/sql";
+import { rangeOf, type Scope, windowFor } from "../dashboards/sql";
 import { parseDashboard } from "../dashboards/validate";
 import { dashboardPage } from "../links";
 import { fetchOrgs } from "../orgs/api";
@@ -149,21 +149,22 @@ export async function fetchDashboard(id: string, org: number) {
 }
 
 function bindings(scope: Scope, freeze: boolean) {
-  const { service, environment, machine, project, fromNs, toNs } = scope;
+  const { service, environment, machine, project } = scope;
   const filters = [];
   if (service) filters.push({ dimension: "service.name", value: service });
   if (environment) filters.push({ dimension: "deployment.environment", value: environment });
   if (machine !== undefined) filters.push({ dimension: "host.id", value: String(machine) });
-  const end = toNs === undefined ? BigInt(Date.now()) * 1_000_000n : BigInt(toNs);
-  const seconds = scope.seconds ?? 3600;
-  const start = fromNs === undefined ? end - BigInt(seconds) * 1_000_000_000n : BigInt(fromNs);
+  const range = rangeOf(scope);
+  // Services keeps no range that starts at midnight, and none under a minute.
+  const seconds = range.kind === "relative" ? Math.max(60, range.seconds) : 86_400;
+  const { fromNs = 0, toNs = 0 } = windowFor({ ...scope, seconds: scope.seconds ?? 3600 });
   return {
     filters,
     compare: scope.compare,
     project_ids: project === undefined ? [] : [project],
     time_range:
-      freeze || fromNs !== undefined || toNs !== undefined
-        ? { kind: "absolute", start_time: start, end_time: end }
+      freeze || range.kind === "absolute"
+        ? { kind: "absolute", start_time: BigInt(fromNs), end_time: BigInt(toNs) }
         : { kind: "relative", duration_secs: seconds },
   };
 }

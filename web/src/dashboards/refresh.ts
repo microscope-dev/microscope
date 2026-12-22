@@ -5,7 +5,15 @@ export interface Answer {
   data?: Result;
   error?: string;
   loading: boolean;
+  /** Set while the data is for another time than the one asked for. */
+  stale?: boolean;
 }
+
+/**
+ * Which queries to read again: all of them, all of them for a new window, or the ones a check
+ * picks. Data for the old window stays until the new arrives. A picked query starts empty.
+ */
+export type Refresh = boolean | "window" | ((query: Query) => boolean);
 
 interface Read {
   controller: AbortController;
@@ -47,7 +55,7 @@ export function refreshes(
     }
     if (reads.get(key) === read) notify();
   }
-  function update(panels: Panel[], refresh: boolean | ((query: Query) => boolean) = false) {
+  function update(panels: Panel[], refresh: Refresh = false) {
     const queries = new Map(
       panels.map((panel) => queryOf(panel)).map((query) => [JSON.stringify(query), query]),
     );
@@ -60,11 +68,15 @@ export function refreshes(
     for (const [key, query] of queries) {
       const old = reads.get(key);
       const changed = typeof refresh === "function" && refresh(query);
-      if (old && refresh !== true && !changed) continue;
+      if (old && refresh !== true && refresh !== "window" && !changed) continue;
       old?.controller.abort();
       const read = {
         controller: new AbortController(),
-        answer: { ...(changed ? {} : old?.answer), loading: true },
+        answer: {
+          ...(changed ? {} : old?.answer),
+          loading: true,
+          ...(refresh === "window" && old?.answer.data ? { stale: true } : {}),
+        },
       };
       reads.set(key, read);
       void start(key, query, read);

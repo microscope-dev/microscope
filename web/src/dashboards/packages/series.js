@@ -47,7 +47,8 @@ function spacing(values) {
   return gap === Infinity ? 1 : gap;
 }
 
-function clock(ns, interval) {
+function clock(instant, interval) {
+  const ns = globalThis.microscope.wall(instant);
   const fraction = ((ns % 1000000000n) + 1000000000n) % 1000000000n;
   const iso = new Date(Number((ns - fraction) / 1000000n)).toISOString();
   if (interval >= 86400e9) return iso.slice(0, 10);
@@ -145,12 +146,12 @@ globalThis.microscope.draw((input, { width }) => {
   const count = (n) => format(n, units.count);
   const bucketLabel = (n) => format(n, units.bucket, binSize);
   const metric = (n) => format(n, units.value, high - low);
-  const utc = axes && !histogram ? " · UTC" : "";
+  const zone = axes && !histogram ? ` · ${globalThis.microscope.zone(origin)}` : "";
   if (heat || histogram) {
-    plot.caption = `${total} total · Peak ${max} at ${bucketLabel(rows[peak].bucket)}${utc}`;
+    plot.caption = `${total} total · Peak ${max} at ${bucketLabel(rows[peak].bucket)}${zone}`;
   } else {
     const last = values.at(-1);
-    plot.caption = `Latest ${last === null ? "—" : metric(last)} · Min ${metric(min)} · Max ${metric(max)}${utc}`;
+    plot.caption = `Latest ${last === null ? "—" : metric(last)} · Min ${metric(min)} · Max ${metric(max)}${zone}`;
   }
 
   const labels = [];
@@ -180,9 +181,17 @@ globalThis.microscope.draw((input, { width }) => {
       ].find((s) => s * 1e9 >= target && target >= 1e9);
       const ns = interval ? interval * 1e9 : Math.max(1, Math.ceil(step(target)));
       const period = BigInt(ns);
-      const offset = Number((period - (origin % period)) % period);
-      for (let delta = offset; delta <= span; delta += ns) {
-        tick((delta / span) * width, clock(origin + BigInt(Math.round(delta)), ns));
+      // Whole hours and days start on the clock people read, not on the one in UTC.
+      const start = globalThis.microscope.wall(origin);
+      const offset = Number((period - (start % period)) % period);
+      // Ticks over an hour apart move when the clocks change, to stay on the same time of day.
+      const hour = 3600e9;
+      for (let passed = offset; passed <= span + (ns > hour ? hour : 0); passed += ns) {
+        const at = origin + BigInt(Math.round(passed));
+        const change =
+          ns > hour ? Number(globalThis.microscope.wall(at) - at - (start - origin)) : 0;
+        const delta = passed - change;
+        if (delta <= span) tick((delta / span) * width, clock(at - BigInt(change), ns));
       }
     }
 

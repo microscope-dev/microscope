@@ -1,0 +1,332 @@
+.controls,
+.group {
+  display: flex;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.controls {
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.group > button {
+  padding: 0 var(--space-1);
+}
+
+.group > button:first-child {
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+}
+
+.group > button:last-child {
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+
+.group > button.trigger {
+  gap: var(--space-2);
+  padding: 0 var(--space-2);
+  border-inline: 0;
+  border-radius: 0;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.trigger span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.trigger svg {
+  flex: none;
+}
+
+.trigger small {
+  color: var(--ink-muted);
+  font: var(--font-code) var(--font-mono);
+}
+
+.controls .live {
+  gap: var(--space-2);
+}
+
+.live i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ink-subtle);
+}
+
+.live[aria-pressed="true"] {
+  border-color: var(--status-ok);
+  color: var(--status-ok);
+}
+
+.live[aria-pressed="true"] i {
+  background: currentColor;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .live[aria-pressed="true"] i {
+    animation: pulse 2s ease-in-out infinite;
+  }
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.controls .panel {
+  width: 640px;
+  padding: 0;
+}
+
+.choices {
+  --cell: max(28px, var(--row-h));
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 230px;
+  /* Drawn once here, so every control inside lines up. */
+  line-height: 1.3;
+}
+
+.choices input {
+  min-width: 0;
+  color: inherit;
+}
+
+.top {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding-right: var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.top input {
+  flex: 1;
+  text-overflow: ellipsis;
+  height: calc(var(--control-h) + 16px);
+  padding: 0 var(--space-3);
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: max(15px, var(--font-ui));
+}
+
+.top input:focus-visible {
+  outline: none;
+}
+
+.top input::placeholder {
+  color: var(--ink-subtle);
+  opacity: 1;
+}
+
+.zones {
+  display: flex;
+}
+
+.zones button {
+  min-height: var(--control-h);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+  background: var(--bg-surface);
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.zones button + button {
+  border-left: 0;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+
+.zones button[aria-pressed="true"] {
+  border-color: var(--action);
+  background: var(--action);
+  color: var(--action-fg);
+  font-weight: 600;
+}
+
+.calendar {
+  padding: var(--space-3);
+}
+
+.calendar form {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  align-items: end;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+.calendar label {
+  display: grid;
+  gap: 2px;
+  color: var(--ink-muted);
+}
+
+.calendar label input {
+  width: 100%;
+  height: var(--control-h);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  font: var(--font-code) var(--font-mono);
+}
+
+.month {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.month button,
+.days button {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.month button {
+  width: var(--cell);
+  height: var(--cell);
+}
+
+.days {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  grid-template-rows: 22px repeat(6, var(--cell));
+  text-align: center;
+}
+
+.days > span {
+  color: var(--ink-muted);
+}
+
+.month button:hover:not(:disabled),
+.days button:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.month button:disabled,
+.days button:disabled {
+  color: var(--ink-subtle);
+  opacity: 0.6;
+  cursor: default;
+}
+
+.days button[aria-current="date"] {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.days button[data-within] {
+  background: var(--bg-selected);
+}
+
+.days button[aria-pressed="true"] {
+  background: var(--action);
+  color: var(--action-fg);
+  font-weight: 600;
+}
+
+/* Ten even rows, however many there are, so typing never changes the panel's height. */
+.list {
+  display: grid;
+  grid-template-rows: repeat(10, minmax(0, 1fr));
+  padding: var(--space-1) 0;
+  border-left: 1px solid var(--border-subtle);
+}
+
+.list > * {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0 var(--space-3);
+}
+
+.list p {
+  color: var(--ink-muted);
+}
+
+.list [role="option"] {
+  cursor: pointer;
+}
+
+.list [role="option"]:hover {
+  background: var(--bg-hover);
+}
+
+.list [aria-selected="true"] {
+  background: var(--bg-selected);
+}
+
+.list [data-current] {
+  font-weight: 600;
+}
+
+.list span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.list kbd {
+  margin-left: auto;
+  color: var(--ink-muted);
+  font: var(--font-code) var(--font-mono);
+}
+
+@media (width < 640px) {
+  .controls,
+  .group {
+    width: 100%;
+  }
+
+  .group {
+    flex: 1;
+  }
+
+  .group > button.trigger {
+    flex: 1;
+    justify-content: center;
+  }
+
+  .choices {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .calendar form {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .calendar form button {
+    grid-column: 1 / -1;
+  }
+
+  .list {
+    order: 1;
+    grid-template-rows: repeat(5, var(--control-h));
+    grid-auto-columns: minmax(0, 1fr);
+    grid-auto-flow: column;
+    border-bottom: 1px solid var(--border-subtle);
+    border-left: 0;
+  }
+
+  .calendar {
+    order: 2;
+  }
+}

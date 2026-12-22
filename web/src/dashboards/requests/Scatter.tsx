@@ -1,15 +1,8 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 
-import {
-  type Brush,
-  clock,
-  fraction,
-  instant,
-  type RequestRow,
-  scale,
-  spike,
-  type WindowNs,
-} from "./overview";
+import type { TimeSelection, WindowNs } from "../../time/drag";
+import { clock, zoneName } from "../../time/zone";
+import { fraction, instant, type RequestRow, scale, spike } from "./overview";
 import { duration } from "./span";
 
 import styles from "./requests.module.css";
@@ -23,9 +16,9 @@ export function Scatter(props: {
   rows: RequestRow[];
   log: boolean;
   window: WindowNs;
-  brush: Brush | null;
   chosen: RequestRow | undefined;
-  select: (brush: Brush | null) => void;
+  selection: TimeSelection;
+  zoom: (window: WindowNs) => void;
   open: (row: RequestRow) => void;
 }) {
   let plot: HTMLDivElement | undefined;
@@ -35,7 +28,16 @@ export function Scatter(props: {
     if (!plot) return;
     const observer = new ResizeObserver(() => resize(plot?.clientWidth ?? 0));
     observer.observe(plot);
-    return () => observer.disconnect();
+    const controller = new AbortController();
+    props.selection.attach(plot, () => props.window, controller.signal);
+    plot.addEventListener("click", (event) => {
+      const hit = nearest(event);
+      if (hit) props.open(hit.row);
+    });
+    return () => {
+      observer.disconnect();
+      controller.abort();
+    };
   });
   const axis = createMemo(() => scale(props.rows, props.log));
   const points = createMemo(() =>
@@ -66,15 +68,10 @@ export function Scatter(props: {
     return Array.from({ length: n + 1 }, (_, i) => clock(instant(i / n, props.window), digits));
   });
   const [hover, show] = createSignal<Point & { row: RequestRow }>();
-  const [drag, move] = createSignal<{ start: Point; end: Point }>();
-  function pointer(event: PointerEvent): Point {
-    const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    return {
-      x: Math.max(0, Math.min(width(), event.clientX - box.left)),
-      y: Math.max(0, Math.min(height(), event.clientY - box.top)),
-    };
-  }
-  function nearest({ x, y }: Point) {
+  function nearest(event: MouseEvent) {
+    const box = plot?.getBoundingClientRect();
+    const x = event.clientX - (box?.left ?? 0);
+    const y = event.clientY - (box?.top ?? 0);
     let best = 12 ** 2,
       found;
     for (const point of points()) {
@@ -85,31 +82,6 @@ export function Scatter(props: {
       }
     }
     return found;
-  }
-  function finish(event: PointerEvent) {
-    const start = drag()?.start;
-    if (!start || !event.isPrimary || !width()) return;
-    move();
-    const { x, y } = pointer(event);
-    if (Math.abs(x - start.x) < 8) {
-      const hit = nearest({ x, y });
-      if (hit) props.open(hit.row);
-      return;
-    }
-    const from = instant(Math.min(x, start.x) / width(), props.window);
-    const to = instant(Math.max(x, start.x) / width(), props.window);
-    const timeOnly = Math.abs(y - start.y) < 8;
-    const low = timeOnly ? 0 : Math.floor(axis().value(Math.max(y, start.y) / height()));
-    const high = timeOnly
-      ? Number.MAX_VALUE
-      : Math.ceil(axis().value(Math.min(y, start.y) / height()));
-    if (to > from)
-      props.select({
-        from,
-        to,
-        low: Math.max(props.brush?.low ?? 0, low),
-        high: Math.min(props.brush?.high ?? Number.MAX_VALUE, high),
-      });
   }
   return (
     <section class={styles.card}>
@@ -128,24 +100,8 @@ export function Scatter(props: {
         }}
         role="img"
         aria-label="Request durations. Use the matching requests below for keyboard navigation."
-        onPointerDown={(e) => {
-          if (!e.isPrimary || e.button !== 0) return;
-          e.currentTarget.setPointerCapture(e.pointerId);
-          show();
-          const start = pointer(e);
-          move({ start, end: start });
-        }}
-        onPointerMove={(e) => {
-          if (!e.isPrimary) return;
-          const start = drag()?.start;
-          const end = pointer(e);
-          if (start) move({ start, end });
-          else show(nearest(end));
-        }}
+        onPointerMove={(e) => show(e.buttons ? undefined : nearest(e))}
         onPointerLeave={() => show()}
-        onPointerCancel={() => move()}
-        onLostPointerCapture={() => move()}
-        onPointerUp={finish}
       >
         <For each={[0, 0.25, 0.5, 0.75, 1]}>
           {(y) => (
@@ -193,52 +149,19 @@ export function Scatter(props: {
                 {p().row.name} · {duration(p().row.duration)}
               </div>
               <small>
-                {clock(p().row.ts, 12)} UTC · {p().row.status} · {p().row.service}
+                {clock(p().row.ts, 12)} {zoneName(p().row.ts)} · {p().row.status} ·{" "}
+                {p().row.service}
               </small>
             </div>
           )}
         </Show>
-        <Show when={drag()}>
-          {(d) => (
-            <div
-              class={styles.brush}
-              style={{
-                left: `${Math.min(d().start.x, d().end.x)}px`,
-                top: `${Math.min(d().start.y, d().end.y)}px`,
-                width: `${Math.abs(d().start.x - d().end.x)}px`,
-                height: `${Math.abs(d().start.y - d().end.y)}px`,
-              }}
-            />
-          )}
-        </Show>
       </div>
       <div class={styles.row}>
-        <Show
-          when={props.brush}
-          fallback={
-            <>
-              <span>UTC · Drag to zoom or click a dot.</span>
-              <Show when={props.rows.length}>
-                <button type="button" onClick={() => props.select(spike(props.rows, props.window))}>
-                  Zoom to spike
-                </button>
-              </Show>
-            </>
-          }
-        >
-          {(b) => (
-            <>
-              <span>
-                {clock(b().from)}–{clock(b().to)} UTC
-                {b().high === Number.MAX_VALUE
-                  ? ""
-                  : ` · ${duration(b().low)} to ${duration(b().high)}`}
-              </span>
-              <button type="button" onClick={() => props.select(null)}>
-                Clear selection
-              </button>
-            </>
-          )}
+        <span>{zoneName(props.window.from)}</span>
+        <Show when={props.rows.length}>
+          <button type="button" onClick={() => props.zoom(spike(props.rows, props.window))}>
+            Zoom to spike
+          </button>
         </Show>
       </div>
     </section>

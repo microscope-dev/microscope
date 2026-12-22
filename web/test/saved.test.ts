@@ -127,3 +127,36 @@ test("investigations freeze both windows and keep exact nanoseconds and an indep
   expect(session.layout).toEqual(file);
   expect(session.scope.time_range).toMatchObject({ start_time: fromNs, end_time: toNs });
 });
+
+test.each([
+  ["today", { today: true }, { kind: "relative", duration_secs: 86_400 }],
+  ["less than a minute", { seconds: 30 }, { kind: "relative", duration_secs: 60 }],
+  ["no time", {}, { kind: "relative", duration_secs: 3600 }],
+  [
+    "a paused range",
+    { seconds: 60, pausedMs: 1_800_000_000_000 },
+    { kind: "relative", duration_secs: 60 },
+  ],
+])("a dashboard saved while showing %s opens on a range services keeps", async (_, time, kept) => {
+  let saved: unknown;
+  vi.stubGlobal("fetch", (input: string) => {
+    saved = JSON.parse(new URL(input, "https://example.com").searchParams.get("scope") ?? "");
+    return Promise.resolve(
+      new Response(null, { status: 201, headers: { Location: "/api/dashboards/7", ETag: '"1"' } }),
+    );
+  });
+  await createDashboard({ org: 2, ...time }, null, file);
+  expect(saved).toMatchObject({ time_range: kept });
+});
+
+test("an investigation of a paused range ends where it was paused", async () => {
+  const pausedMs = 1_800_000_000_000;
+  let body = "";
+  vi.stubGlobal("fetch", (_input: string, init?: RequestInit) => {
+    body = String(init?.body);
+    return Promise.resolve(new Response("{}", { status: 400 }));
+  });
+  await expect(createSession({ org: 2, seconds: 60, pausedMs }, file)).rejects.toThrow();
+  expect(body).toContain(`"start_time":${pausedMs - 60_000}000000`);
+  expect(body).toContain(`"end_time":${pausedMs}000000`);
+});

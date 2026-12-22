@@ -58,8 +58,16 @@ For hit testing, return `bands: [{top, end, spans: [[left, right, rowIndex]]}]`.
 Keep bands and spans sorted and non-overlapping. Indices refer to the supplied
 rows. For a linear time axis, include `timeAxis: {fromNs, toNs}` with increasing
 decimal strings at the left and right edges. The host maps the pointer to that
-instant on other charts without calling `draw` again. See the
-[latency example](../web/src/dashboards/packages/latency-budget.js).
+instant on other charts without calling `draw` again, and lets people drag to
+zoom. See the [latency example](../web/src/dashboards/packages/latency-budget.js).
+
+People choose between local time and UTC. `microscope.wall(ns)` shifts an epoch
+time so that formatting it as UTC reads as their clock, and
+`microscope.zone(ns)` names the zone then, such as `EST` or `EDT`:
+
+```js
+const clock = new Date(Number(microscope.wall(ns) / 1_000_000n)).toISOString().slice(11, 19);
+```
 
 ## Isolation
 

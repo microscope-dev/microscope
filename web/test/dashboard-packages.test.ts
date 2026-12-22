@@ -71,14 +71,25 @@ const spans = data("ts:timestamp duration:duration name span_id parent_id trace_
   ["1800000000000000003", "2", "orphan", "o", "absent", "t"],
 ]);
 
+const utc = { zone: () => "UTC", wall: (ns: bigint) => ns };
+
 // Execute only the scripts shipped with the test build. Clone across realms like postMessage.
-function draw(view: View, result: Result, width = 300, offset = 0, height = 90) {
+function draw(
+  view: View,
+  result: Result,
+  width = 300,
+  offset = 0,
+  height = 90,
+  { zone, wall } = utc,
+) {
   const frame = prepare(view, result, width, offset, height);
   let visualization: unknown;
   const theme = { ink: "black", bad: "red", good: "green", accent: "blue", series: ["orange"] };
   runInNewContext(frame.code.source, {
     microscope: {
       theme,
+      zone,
+      wall,
       draw(fn: (input: unknown, context: { width: number }) => unknown) {
         visualization = fn(frame.input, { width });
       },
@@ -298,6 +309,44 @@ test("functions merge matching identities across callers, not names or recursive
     { name: "f", self: 2, inclusive: 7 },
   ]);
   expect(frame.height).toBe(44);
+});
+
+test("charts read time on the chosen zone's clock", () => {
+  const kolkata = { zone: () => "IST", wall: (ns: bigint) => ns + 19_800_000_000_000n };
+  const texts = (view: View, result: Result) =>
+    draw(view, result, 600, 0, 216, kolkata).visualization.shapes.flatMap((shape) =>
+      shape.type === "text" ? [shape.text] : [],
+    );
+  const captions = (view: View, result: Result) =>
+    draw(view, result, 600, 0, 216, kolkata).visualization.caption;
+  const log = data("ts:timestamp body severity", [["1001999999", "timeout", "warn"]]);
+  expect(texts("logs", log)).toContain("05:30:01.001");
+  expect(captions("logs", log)).toContain("IST");
+  const hours = data("ts:timestamp n:int", [
+    [0, 1],
+    [6 * 3600e9, 2],
+  ]);
+  // Ticks stay on whole hours there, not half past.
+  const ticks = texts("line", hours).filter((text) => / \d\d:\d\d$/u.test(text));
+  expect(ticks.length).toBeGreaterThan(1);
+  expect(ticks.every((text) => text.endsWith(":00"))).toBe(true);
+  expect(captions("line", hours)).toContain("IST");
+});
+
+test("daily ticks stay at midnight when the clocks change", () => {
+  const hour = 3_600_000_000_000n;
+  const day = 24n * hour;
+  // Clocks go back an hour halfway through the third day.
+  const wall = (ns: bigint) => ns - (ns < 2n * day + 12n * hour ? 4n : 5n) * hour;
+  const week = data(
+    "ts:timestamp n:int",
+    Array.from({ length: 6 }, (_, i) => [String(4n * hour + BigInt(i) * day), i]),
+  );
+  const { shapes } = draw("line", week, 700, 0, 216, { zone: () => "EST", wall }).visualization;
+  const ticks = shapes.flatMap((shape) =>
+    shape.type === "text" && shape.text.startsWith("1970-") ? [shape.text] : [],
+  );
+  expect(ticks).toEqual([1, 2, 3, 4, 5, 6].map((date) => `1970-01-0${date}`));
 });
 
 test("formats UTC, milliseconds and trace labels without exposing full IDs", () => {

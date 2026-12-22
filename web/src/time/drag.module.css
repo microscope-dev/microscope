@@ -1,0 +1,12 @@
+.shade {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-inline: 1px solid var(--accent);
+  background: color-mix(in oklab, transparent, var(--accent) 22%);
+  pointer-events: none;
+}
+
+.shade[hidden] {
+  display: none;
+}

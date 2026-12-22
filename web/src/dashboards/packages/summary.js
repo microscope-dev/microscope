@@ -36,7 +36,9 @@ globalThis.microscope.draw((input, { width }) => {
   const format = (value, unit = units.value) => {
     if (value === null) return "—";
     if (unit === "timestamp" && /^-?\d{1,20}$/u.test(value))
-      return new Date(Number(BigInt(value) / 1000000n)).toISOString().slice(11, 19) + "Z";
+      return new Date(Number(globalThis.microscope.wall(BigInt(value)) / 1000000n))
+        .toISOString()
+        .slice(11, 19);
     if (unit === "ns" || unit === "nanoseconds") {
       const scale =
         Math.abs(value) >= 1e9

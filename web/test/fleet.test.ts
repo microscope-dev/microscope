@@ -15,7 +15,6 @@ import {
   highest,
   poolMax,
   type QueryKind,
-  windowOf,
 } from "../src/fleet/model";
 import type { FromWorker } from "../src/fleet/protocol";
 import { SseParser } from "../src/fleet/sse";
@@ -382,25 +381,6 @@ describe("over time", () => {
         },
       ),
     );
-  });
-
-  test("the axis spans the chosen window, ending when services answered", () => {
-    const answered = 1_800_000_000_000 * 1e6;
-    expect(windowOf({ kind: "relative", seconds: 900 }, answered)).toStrictEqual({
-      x0: 1_800_000_000_000 - 900_000,
-      x1: 1_800_000_000_000,
-    });
-    expect(windowOf({ kind: "relative", seconds: 3_600 }, answered).x0).toBe(
-      1_800_000_000_000 - 3_600_000,
-    );
-    // Services' shortest window is a minute.
-    expect(windowOf({ kind: "relative", seconds: 10 }, answered).x0).toBe(
-      1_800_000_000_000 - 60_000,
-    );
-    expect(windowOf({ kind: "absolute", startMs: 5, endMs: 9 }, null)).toStrictEqual({
-      x0: 5,
-      x1: 9,
-    });
   });
 
   test("fractions of a core do not round to nothing", () => {

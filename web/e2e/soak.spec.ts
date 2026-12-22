@@ -5,7 +5,7 @@ import type { Page } from "@playwright/test";
 import { expect, signedIn, test } from "./accounts";
 import { cdpFor, expectFlat, usage, watchErrors, watchWasm } from "./health";
 import { orgByApi } from "./orgs";
-import { capture, localApp, root, skipServices, unique } from "./support";
+import { capture, localApp, refreshDashboard, root, skipServices, unique } from "./support";
 
 const fixture = (name: string) => path.join(root, "build", "test-programs", name);
 
@@ -122,13 +122,14 @@ test.describe("soak", () => {
       const errors = await watchErrors(page);
       await watchWasm(page);
       await page.goto(`${auth.origin}/app/dashboards/live?org=${org}`);
-      const refresh = page.getByRole("button", { name: "Refresh" });
+      // Only the reads counted here.
+      await page.getByRole("button", { name: "Live", exact: true }).click();
       const cycle = async (count: number) => {
         for (let i = 0; i < count; i++) {
           const answer = page
             .context()
             .waitForEvent("response", (r) => r.url().endsWith("/api/query/flame"));
-          await refresh.click();
+          await refreshDashboard(page);
           expect((await answer).ok()).toBe(true);
           await expect(page.locator('[data-panel][aria-busy="true"]')).toHaveCount(0);
         }

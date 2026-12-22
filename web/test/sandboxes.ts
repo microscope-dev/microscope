@@ -33,6 +33,7 @@ export const context: DrawContext = {
   width: 400,
   theme: "light",
   palette,
+  utc: true,
 };
 
 export const liveContext: LiveContext = { ...context, width: 40, height: 20 };

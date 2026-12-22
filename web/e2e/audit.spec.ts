@@ -71,7 +71,6 @@ async function stopped(app: LocalApp, page: Page) {
 /** Saves the live dashboard once it shows data, then starts an investigation from it. */
 async function savedViews(page: Page, app: AuthApp, org: number) {
   await page.goto(`${app.origin}/app/dashboards/live?org=${org}`);
-  await page.getByRole("button", { name: "Live", exact: true }).click();
   await expect(page.getByRole("listbox").first()).toBeVisible({ timeout: 30000 });
   await page.getByRole("button", { name: "More actions" }).click();
   await page.getByRole("menuitem", { name: "Duplicate dashboard" }).click();

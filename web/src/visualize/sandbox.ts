@@ -1,5 +1,8 @@
+import { untrack } from "solid-js";
+
 import ses from "../../node_modules/ses/dist/ses.umd.min.js?raw";
 import { rgbOf } from "../charts/rgb";
+import { utc } from "../time/zone";
 import { assert } from "./assert";
 import { closeImages } from "./visualization";
 
@@ -37,6 +40,8 @@ export interface DrawContext {
   width: number;
   theme: "light" | "dark";
   palette: Palette;
+  /** Whether to show times in UTC, instead of the zone the browser and its workers are in. */
+  utc: boolean;
 }
 
 export interface LiveContext extends DrawContext {
@@ -674,7 +679,8 @@ export function contextFor(
   width: number,
 ): DrawContext {
   const theme = currentTheme();
-  return { previous, paths, width, theme, palette: palette() };
+  // Whoever draws decides when a change of zone draws again.
+  return { previous, paths, width, theme, palette: palette(), utc: untrack(utc) };
 }
 
 export function currentTheme(): "light" | "dark" {

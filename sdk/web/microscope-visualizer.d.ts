@@ -249,6 +249,9 @@ declare namespace microscope {
 
   const theme: Theme;
 
+  function zone(ns: bigint): string;
+  function wall(ns: bigint): bigint;
+
   function same(a: unknown, b: unknown): boolean;
   const color: {
 

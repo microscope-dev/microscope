@@ -4,6 +4,7 @@ import { expect, test, vi } from "vitest";
 import type { Rows, Tree } from "../src/dashboards/model";
 import { bundled, prepare, refresh } from "../src/dashboards/packages";
 import { createTimeCursor, Visualization } from "../src/dashboards/Visualization";
+import { setUtc } from "../src/time/zone";
 import { validate } from "../src/visualize/visualization";
 import { render } from "./render";
 import { context, framed } from "./sandboxes";
@@ -270,6 +271,7 @@ test("hover at the edges keeps the tooltip inside the chart without adding scrol
 });
 
 test("pointer movement synchronizes timestamps, not percentages, without drawing or selecting", async () => {
+  setUtc(true);
   const sandbox = framed();
   const cursor = createTimeCursor();
   const select = vi.fn();

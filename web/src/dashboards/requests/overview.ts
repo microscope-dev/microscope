@@ -1,3 +1,4 @@
+import type { WindowNs } from "../../time/drag";
 import type { Rows } from "../model";
 import { httpCode, outcome } from "./span";
 
@@ -29,20 +30,9 @@ export interface RequestRow {
   outcome: "error" | "success" | "other";
 }
 
-export interface WindowNs {
-  from: bigint;
-  to: bigint;
-}
-
-export interface Brush extends WindowNs {
-  low: number;
-  high: number;
-}
-
 export interface Filters {
   endpoint: string;
   errors: boolean;
-  brush: Brush | null;
 }
 
 export function requests(data: Rows) {
@@ -73,16 +63,9 @@ export function requests(data: Rows) {
   };
 }
 
-export function matching(rows: RequestRow[], { endpoint, errors, brush }: Filters) {
+export function matching(rows: RequestRow[], { endpoint, errors }: Filters) {
   return rows.filter(
-    (r) =>
-      (!endpoint || r.name === endpoint) &&
-      (!errors || r.outcome === "error") &&
-      (!brush ||
-        (r.ts >= brush.from &&
-          r.ts <= brush.to &&
-          r.duration >= brush.low &&
-          r.duration <= brush.high)),
+    (r) => (!endpoint || r.name === endpoint) && (!errors || r.outcome === "error"),
   );
 }
 
@@ -94,12 +77,13 @@ export function instant(f: number, { from, to }: WindowNs) {
   return f === 1 ? to : from + BigInt(Math.round(f * Number(to - from)));
 }
 
-export function spike(rows: RequestRow[], { from, to }: WindowNs): Brush {
+/** A fifth of the window, around its slowest request. */
+export function spike(rows: RequestRow[], { from, to }: WindowNs): WindowNs {
   const peak = rows.reduce((a, b) => (a.duration >= b.duration ? a : b));
   const width = (to - from + 4n) / 5n;
   const start = peak.ts - width / 2n;
   const left = start < from ? from : start + width > to ? to - width : start;
-  return { from: left, to: left + width, low: 0, high: Number.MAX_VALUE };
+  return { from: left, to: left + width };
 }
 
 function stats(rows: RequestRow[]) {
@@ -115,10 +99,6 @@ export function metrics(rows: RequestRow[], window: WindowNs) {
   const bins = Array.from({ length: 15 }, (): RequestRow[] => []);
   for (const row of rows) bins[Math.min(14, Math.floor(fraction(row.ts, window) * 15))]?.push(row);
   return { ...stats(rows), bins: bins.map((bin) => stats(bin)) };
-}
-
-export function clock(ts: bigint, digits = 8) {
-  return new Date(Number(ts / 1000000n)).toISOString().slice(11, 11 + digits);
 }
 
 export function scale(rows: RequestRow[], log: boolean) {

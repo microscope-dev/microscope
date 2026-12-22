@@ -1,6 +1,8 @@
 import { createEffect, createMemo, createSignal, onSettled, Show } from "solid-js";
 
 import { themeVersion } from "../charts/theme";
+import type { TimeSelection } from "../time/drag";
+import { exact, utc } from "../time/zone";
 import { Button } from "../ui/Button";
 import { drawRows } from "../visualize/draw";
 import type { Sandbox } from "../visualize/sandbox";
@@ -20,14 +22,9 @@ import styles from "./board.module.css";
 
 /** A cell as text, with nanosecond timestamps in ISO 8601 at full precision. */
 export function cellText(column: Column, value: Cell | undefined) {
-  if (column.type !== "timestamp" || !/^\d{1,20}$/u.test(String(value)))
-    return String(value ?? "missing");
-  const ns = BigInt(String(value));
-  const iso = new Date(Number(ns / 1000000n)).toISOString();
-  const tail = String(ns % 1000000n)
-    .padStart(6, "0")
-    .replace(/0+$/u, "");
-  return `${iso.slice(0, -1)}${tail}Z`;
+  return column.type === "timestamp" && /^\d{1,20}$/u.test(String(value))
+    ? exact(BigInt(String(value)))
+    : String(value ?? "missing");
 }
 
 function describe(data: Extract<Result, { kind: "rows" }>, index: number) {
@@ -140,6 +137,7 @@ export function createTimeCursor() {
 export function Visualization(props: {
   sandbox: Sandbox;
   cursor?: ReturnType<typeof createTimeCursor>;
+  selection?: TimeSelection;
   data: Result;
   view: View;
   viewportHeight?: number;
@@ -198,6 +196,7 @@ export function Visualization(props: {
         renderer(),
         block(),
         viewportHeight(),
+        utc(),
       ] as const,
     ([data, view, w, y, , , focus, visualizer, size, pixels]) => {
       const target = mount;
@@ -261,6 +260,11 @@ export function Visualization(props: {
         if (!drawn || signal.aborted) return;
         const { element: holder, plot } = drawn;
         props.cursor?.(holder, plot, label, signal, container, y, pixels);
+        const axis = plot.timeAxis;
+        if (axis) {
+          const shown = { from: BigInt(axis.fromNs), to: BigInt(axis.toNs) };
+          props.selection?.attach(holder, () => shown, signal);
+        }
         const focused = element.contains(document.activeElement);
         element.style.top = `${y}px`;
         element.replaceChildren(holder);

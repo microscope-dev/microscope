@@ -308,6 +308,13 @@ export function unique(prefix: string): string {
   return `${prefix}${randomBytes(5).toString("hex")}`;
 }
 
+/** Reads every panel again, from the command palette. */
+export async function refreshDashboard(page: Page): Promise<void> {
+  await page.keyboard.press("Control+k");
+  await page.getByRole("combobox", { name: "Search commands" }).fill("Refresh dashboard");
+  await page.keyboard.press("Enter");
+}
+
 /** Signs up a fresh account in the page's browser context, so its session cookie is set. */
 export async function signUp(page: Page, origin: string): Promise<string> {
   const username = unique("e2e_");

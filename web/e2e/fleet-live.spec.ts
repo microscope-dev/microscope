@@ -1,7 +1,7 @@
 import { expect, signedIn, test } from "./accounts";
 import { recordingFleet } from "./fleet";
 import { orgByApi, projectByApi } from "./orgs";
-import { skipServices, unique } from "./support";
+import { refreshDashboard, skipServices, unique } from "./support";
 
 test.skip(skipServices, "MICROSCOPE_E2E_SKIP_SERVICES=1 skips the tests that run services");
 
@@ -22,17 +22,19 @@ test("a live dashboard recovers from a failed read, drills into CPU, and filters
           ? route.fulfill({ status: 500, json: { error: "temporarily unavailable" } })
           : route.continue(),
       );
-    await page.goto(`${auth.origin}/app/dashboards/live?org=${fleet.org}`);
+    await page.goto(`${auth.origin}/app/dashboards/live?org=${fleet.org}&range=5m`);
     const functions = page.getByRole("region", { name: "Self CPU" });
     await expect(functions.getByRole("alert")).toBeVisible();
 
     fail = false;
-    const live = page.getByRole("button", { name: /^Live/u });
-    await live.click();
+    await functions.getByRole("button", { name: "Retry" }).click();
     const box = functions.getByRole("listbox");
     await expect(box).toBeVisible({ timeout: 30000 });
-    await live.click();
     await expect(functions.getByRole("alert")).toHaveCount(0);
+    // Pausing leaves only the reads this test asks for.
+    await page.getByRole("button", { name: "Live", exact: true }).click();
+    await expect(page.getByRole("button", { name: /^Paused/u })).toBeVisible();
+    await expect(functions).toHaveAttribute("aria-busy", "false");
 
     const geometry = () =>
       box.evaluate((chart) => {
@@ -58,7 +60,7 @@ test("a live dashboard recovers from a failed read, drills into CPU, and filters
       { times: 1 },
     );
     try {
-      await page.getByRole("button", { name: "Refresh", exact: true }).click();
+      await refreshDashboard(page);
       await expect(functions).toHaveAttribute("aria-busy", "true");
       expect(await geometry()).toEqual(before);
     } finally {
@@ -137,15 +139,15 @@ test("the service health starter applies the selected project to its SQL panels"
     "No data in this selection",
   );
   await page.getByRole("button", { name: "Last hour" }).click();
-  await page.getByRole("menuitemradio", { name: "Last 15 min" }).click();
+  await page.getByRole("option", { name: "Last 15 min" }).click();
   await expect(page).toHaveURL(/range=15m/u);
   await page.reload();
   await expect(page.getByRole("button", { name: "Service shop" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Environment prod" })).toBeVisible();
-  await page.getByRole("button", { name: "Previous window" }).click();
+  await page.getByRole("button", { name: "Earlier" }).click();
   await expect(page).toHaveURL(/range=\d+-\d+/u);
   await page.goBack();
   await expect(page.getByRole("button", { name: "Last 15 min" })).toBeVisible();
   await page.goForward();
-  await expect(page.getByRole("button", { name: /UTC/u })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Go live" })).toBeVisible();
 });

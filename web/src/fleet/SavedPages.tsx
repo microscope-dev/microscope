@@ -7,20 +7,24 @@ import { Board, type Source } from "../dashboards/Board";
 import capture from "../dashboards/capture.json";
 import { linkedFocus, linkedTrace, withoutFocus } from "../dashboards/focus";
 import type { Dashboard, Rows } from "../dashboards/model";
-import { previousHour, type Scope, windowFor } from "../dashboards/sql";
+import { previousHour, rangeOf, type Scope, windowFor } from "../dashboards/sql";
 import { hostedHealth, starters } from "../dashboards/starters";
 import { parseDashboard } from "../dashboards/validate";
 import { ALL, sections } from "../home/sections";
 import { fetchOrgs, fetchProjects, type Project } from "../orgs/api";
 import { createLoad } from "../profiler/async";
 import { openCloud } from "../profiler/cloud";
+import type { WindowNs } from "../time/drag";
+import { FixedRange } from "../time/FixedRange";
+import { cadence, rangeAround, widen } from "../time/range";
+import { TimePicker } from "../time/TimePicker";
+import { zone } from "../time/zone";
 import { PageHeader } from "../ui/PageFrame";
 import { ErrorState, LoadingState } from "../ui/States";
 import { decode, encode, int, text, type TimeRange, timeRange } from "../url";
 import { fetchDashboard, fetchSession, type Session, sessionName } from "./saved";
 import { SavedControls } from "./SavedControls";
 import { ScopeFilters } from "./ScopeFilters";
-import { TimeControls } from "./TimeControls";
 
 import styles from "../dashboards/board.module.css";
 
@@ -136,43 +140,39 @@ async function load(kind: Kind, id: string, orgId: number, signal: AbortSignal):
   };
 }
 
-function windowOf(scope: Scope): TimeRange {
-  return scope.fromNs && scope.toNs
-    ? {
-        kind: "absolute",
-        startMs: Number(BigInt(scope.fromNs) / 1000000n),
-        endMs: Number(BigInt(scope.toNs) / 1000000n),
-      }
-    : { kind: "relative", seconds: scope.seconds ?? 3600 };
-}
-
 function Workspace(props: { opened: Opened; id: string }) {
   const { definition, source: initial, projects, saved, fixed } = props.opened;
   const [draft, edit] = createSignal(definition);
   const [editing, setEditing] = createSignal(false);
-  const [following, follow] = createSignal(false);
-  const filters = initial.kind === "cloud" && !saved.session;
+  const [paused, pause] = createSignal<number | null>(null);
+  const cloud = initial.kind === "cloud";
+  const filters = cloud && !saved.session;
   const base = initial.scope;
   const schema = {
     project: int(base.project ?? 0),
     machine: int(base.machine ?? 0),
     service: text(base.service),
     environment: text(base.environment),
-    range: timeRange(windowOf(base)),
+    range: timeRange(rangeOf(base)),
   };
   const location = useLocation();
   const navigate = useNavigate();
   const source = createMemo((): Source => {
-    if (!filters) return initial;
+    if (!cloud) return initial;
     const { project, machine, service, environment, range } = decode(schema, location.search);
     const scope: Scope = { org: base.org };
     if (base.compare) scope.compare = base.compare;
     if (fixed && base.project) scope.project = base.project;
-    else if (project) scope.project = project;
-    if (machine) scope.machine = machine;
-    if (service) scope.service = service;
-    if (environment) scope.environment = environment;
+    else if (project && filters) scope.project = project;
+    // An investigation is fixed apart from the time to zoom in on.
+    const from = filters ? { machine, service, environment } : base;
+    if (from.machine) scope.machine = from.machine;
+    if (from.service) scope.service = from.service;
+    if (from.environment) scope.environment = from.environment;
+    const pausedMs = paused();
+    if (pausedMs !== null) scope.pausedMs = pausedMs;
     if (range.kind === "relative") scope.seconds = range.seconds;
+    else if (range.kind === "today") scope.today = true;
     else if (schema.range.equal(range, schema.range.fallback) && base.fromNs && base.toNs) {
       scope.fromNs = base.fromNs;
       scope.toNs = base.toNs;
@@ -184,17 +184,14 @@ function Workspace(props: { opened: Opened; id: string }) {
   });
   const available = () =>
     !filters || !source().scope.project || projects.some((p) => p.id === source().scope.project);
-  const playback = {
-    live: () => following() && !source().scope.fromNs,
-    bindRefresh: (fn: () => void) => {
-      refresh = fn;
-    },
-  };
-  let refresh: () => void;
-  const board = createMemo(() => ({
-    source: source(),
-    focus: linkedFocus(props.id, location.search),
-  }));
+  const range = () => rangeOf(source().scope);
+  const zoomed = () => !schema.range.equal(range(), schema.range.fallback);
+  // The board stays mounted while only the time changes, so charts update in place.
+  const board = createMemo(() => {
+    const { project, machine, service, environment } = source().scope;
+    const focus = linkedFocus(props.id, location.search);
+    return JSON.stringify([project, machine, service, environment, focus]);
+  });
   const clearFocus = () =>
     navigate(`${location.pathname}${withoutFocus(location.search)}${location.hash}`, {
       scroll: false,
@@ -206,7 +203,7 @@ function Workspace(props: { opened: Opened; id: string }) {
       {
         trace,
         span,
-        range: windowOf({ ...source().scope, ...data }),
+        range: rangeOf({ ...source().scope, ...data }),
       },
       location.search,
     );
@@ -265,19 +262,40 @@ function Workspace(props: { opened: Opened; id: string }) {
   ]
     .filter(Boolean)
     .join(" · ");
+  function open(search: string) {
+    // The request filters live in this history entry. They still apply to the next one.
+    navigate(`${location.pathname}${search}${location.hash}`, {
+      scroll: false,
+      state: { requests: history.state?.requests },
+    });
+  }
   function apply(scope: Scope) {
-    const search = encode(
-      schema,
-      {
-        project: scope.project ?? 0,
-        machine: scope.machine ?? 0,
-        service: scope.service ?? "",
-        environment: scope.environment ?? "",
-        range: windowOf(scope),
-      },
-      withoutFocus(location.search),
+    open(
+      encode(
+        schema,
+        {
+          project: scope.project ?? 0,
+          machine: scope.machine ?? 0,
+          service: scope.service ?? "",
+          environment: scope.environment ?? "",
+          range: rangeOf(scope),
+        },
+        withoutFocus(location.search),
+      ),
     );
-    navigate(`${location.pathname}${search}${location.hash}`, { scroll: false });
+  }
+  function show(next: TimeRange) {
+    pause(null);
+    open(encode({ range: schema.range }, { range: next }, location.search));
+  }
+  const zoom = (window: WindowNs) => show(rangeAround(window));
+  function zoomOut() {
+    const next = filters
+      ? widen(range(), paused() ?? Date.now(), zone())
+      : zoomed()
+        ? schema.range.fallback
+        : null;
+    if (next) show(next);
   }
   return (
     <div class={styles.page}>
@@ -307,21 +325,17 @@ function Workspace(props: { opened: Opened; id: string }) {
                   {...saved}
                 />
               </div>
-              <Show when={!filters && (about || initial.scope.fromNs)}>
+              <Show when={!filters && (about || cloud)}>
                 <div class={styles.toolbar}>
                   <span>{about}</span>
-                  <Show when={initial.scope.fromNs && initial.scope.toNs}>
-                    <span>
-                      {[initial.scope.fromNs, initial.scope.toNs]
-                        .map((ns) =>
-                          new Date(Number(BigInt(ns ?? 0) / 1000000n))
-                            .toISOString()
-                            .replace("T", " ")
-                            .replace("Z", ""),
-                        )
-                        .join(" – ")}{" "}
-                      UTC
-                    </span>
+                  <Show when={cloud}>
+                    <div class={styles.bar}>
+                      <FixedRange
+                        range={range()}
+                        zoomed={zoomed()}
+                        reset={() => show(schema.range.fallback)}
+                      />
+                    </div>
                   </Show>
                 </div>
               </Show>
@@ -336,28 +350,22 @@ function Workspace(props: { opened: Opened; id: string }) {
                       change={apply}
                     />
                   </div>
-                  <TimeControls
-                    scope={source().scope}
-                    change={apply}
-                    live={playback.live()}
-                    follow={follow}
-                    refresh={() => refresh()}
-                  />
+                  <TimePicker range={range()} change={show} paused={paused()} pause={pause} />
                 </div>
               </Show>
               <Show when={board()} keyed>
-                {(bound) => (
-                  <Board
-                    openTrace={openTrace}
-                    source={bound.source}
-                    dashboard={draft()}
-                    change={edit}
-                    editing={editing()}
-                    playback={playback}
-                    initialFocus={bound.focus}
-                    clearFocus={clearFocus}
-                  />
-                )}
+                <Board
+                  openTrace={openTrace}
+                  source={source()}
+                  dashboard={draft()}
+                  change={edit}
+                  editing={editing()}
+                  every={paused() === null ? cadence(range(), Date.now(), zone()) : null}
+                  zoom={zoom}
+                  zoomOut={zoomOut}
+                  initialFocus={linkedFocus(props.id, location.search)}
+                  clearFocus={clearFocus}
+                />
               </Show>
             </>
           }

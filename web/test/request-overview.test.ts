@@ -11,7 +11,7 @@ import {
 } from "../src/dashboards/requests/overview";
 
 const origin = 1700000000000000000n;
-const defaults = { errors: false, endpoint: "", brush: null };
+const defaults = { errors: false, endpoint: "" };
 const { rows, window: range } = requests({
   kind: "rows",
   columns: [],
@@ -51,13 +51,9 @@ it("inverts log and linear axes, including zero", () => {
   }
 });
 
-it("brushes both axes without rounding epoch timestamps to doubles", () => {
-  const brush = spike(matching(rows, defaults), range);
-  expect(brush).toMatchObject({ from: origin + 2n, to: origin + 4n });
+it("finds the slowest request without rounding epoch timestamps to doubles", () => {
+  expect(spike(matching(rows, defaults), range)).toEqual({ from: origin + 2n, to: origin + 4n });
   expect(instant(fraction(origin + 1n, range), range)).toBe(origin + 1n);
-  expect(matching(rows, { ...defaults, brush: { ...brush, low: 31, high: 60 } })).toEqual([
-    rows[2],
-  ]);
 });
 
 it("uses nearest-rank p95, not the slowest request", () => {

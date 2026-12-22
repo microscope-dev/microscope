@@ -4,10 +4,7 @@ import { skipServices, unique } from "./support";
 
 test.skip(skipServices, "Hosted request exploration needs services");
 
-test("a brushed request opens one trace and Back restores the selection", async ({
-  page,
-  auth,
-}) => {
+test("dragging over requests zooms the page, and Back undoes each step", async ({ page, auth }) => {
   await signedIn(page, auth);
   const org = await orgByApi(page, auth, unique("Requests "));
   const project = await projectByApi(page, auth, org, "orders");
@@ -18,6 +15,10 @@ test("a brushed request opens one trace and Back restores the selection", async 
   const reads: string[] = [];
   await page.route("**/api/query/sql", async (route) => {
     const { sql, trace_id } = route.request().postDataJSON();
+    // Parsed as text, since a double would round nanoseconds.
+    const bound = (name: string) =>
+      BigInt(new RegExp(`"${name}":(\\d+)`, "u").exec(route.request().postData() ?? "")?.[1] ?? 0);
+    const [from, to] = [bound("from_ns"), bound("to_ns")];
     if (!sql.includes("FROM spans")) return route.continue();
     if (trace_id) reads.push(trace_id);
     const rows = trace_id
@@ -76,13 +77,11 @@ test("a brushed request opens one trace and Back restores the selection", async 
     const columns = names
       .split(" ")
       .map((name, i) => ({ name, type: ["timestamp", "duration"][i] ?? "string" }));
-    const window = {
-      from_ns: String(BigInt(start) * 1000000n),
-      to_ns: String(BigInt(start + 10000) * 1000000n),
-    };
+    const window = { from_ns: String(from), to_ns: String(to) };
+    const inside = rows.filter(([at]) => BigInt(at ?? 0) >= from && BigInt(at ?? 0) <= to);
     const records = [
       { type: "meta", schema_version: 1, columns, window },
-      ...rows.map((values) => ({ type: "row", values })),
+      ...inside.map((values) => ({ type: "row", values })),
     ];
     await route.fulfill({ body: records.map((record) => JSON.stringify(record)).join("\n") });
   });
@@ -111,6 +110,11 @@ test("a brushed request opens one trace and Back restores the selection", async 
   await page.mouse.move(box.x + box.width * 0.7, box.y + box.height * 0.6);
   await page.mouse.up();
   await expect(page.locator("[data-request]")).toHaveCount(1);
+  const zoomed = page.url();
+  const [from = 0, to = 0] =
+    new URL(zoomed).searchParams.get("range")?.split("-").map(Number) ?? [];
+  expect(Math.abs(from - start - 3000)).toBeLessThan(50);
+  expect(Math.abs(to - start - 7000)).toBeLessThan(50);
   const position = { x: box.width / 2, y: box.height / 8 };
   await chart.hover({ position });
   await expect(page.getByRole("tooltip")).toContainText("503");
@@ -127,11 +131,21 @@ test("a brushed request opens one trace and Back restores the selection", async 
   );
   await expect(page.getByText("HTTP 503").first()).toBeVisible();
   await page.getByRole("button", { name: /Back to requests/u }).click();
-  await expect(page).toHaveURL(url);
+  await expect(page).toHaveURL(zoomed);
   await expect(page.getByLabel("Endpoint", { exact: true })).toHaveValue("GET /orders");
   await expect(page.getByLabel("Sort requests")).toHaveValue("Newest");
   await expect(log).not.toBeChecked();
   await expect(page.locator("[data-request]")).toHaveCount(1);
-  await page.getByText("Clear selection").click();
+  await page.keyboard.press("z");
   await expect(page.locator("[data-request]")).toHaveCount(2);
+  await expect(page).not.toHaveURL(zoomed);
+  await page.goBack();
+  await expect(page).toHaveURL(zoomed);
+  await expect(page.locator("[data-request]")).toHaveCount(1);
+  await page.goBack();
+  await expect(page).toHaveURL(url);
+  await expect(page.locator("[data-request]")).toHaveCount(2);
+  await expect(page.getByLabel("Endpoint", { exact: true })).toHaveValue("GET /orders");
+  await page.getByRole("button", { name: "Zoom to spike" }).click();
+  await expect(page.locator("[data-request]")).toHaveCount(1);
 });

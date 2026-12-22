@@ -197,6 +197,9 @@
   scrollbar-width: thin;
   scrollbar-color: var(--ink-subtle) transparent;
 }
+.card[data-stale] .content {
+  opacity: 0.55;
+}
 .viewport > div {
   position: relative;
 }

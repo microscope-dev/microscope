@@ -53,6 +53,11 @@ board, `sessionPage(id)` for an investigation and `capturePage(id)` for an uploa
 
 `test/product.test.tsx` plugs a mock product into the real app and is a working example.
 
+## Show times
+
+`time/` holds the time picker, its parser, and the choice of local time or UTC. Format times with
+`clock`, `stamp` or `exact` from `time/zone.ts` so they follow that choice.
+
 ## Iterate on dashboards
 
 Run `just up` in the sibling `services` checkout, then `just checkout-example` in `microscope`.

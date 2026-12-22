@@ -32,6 +32,7 @@ const anyText = fc.string({
 });
 
 const anyRange: fc.Arbitrary<TimeRange> = fc.oneof(
+  fc.constant<TimeRange>({ kind: "today" }),
   fc
     .integer({ min: 1, max: 999_999_999 })
     .map((seconds): TimeRange => ({ kind: "relative", seconds })),
@@ -75,6 +76,7 @@ describe("URL query codecs", () => {
     expect(encode(SCHEMA, { range: { kind: "relative", seconds: 900 } })).toBe("?range=15m");
     expect(encode(SCHEMA, { range: { kind: "relative", seconds: 90 } })).toBe("?range=90s");
     expect(encode(SCHEMA, { range: { kind: "relative", seconds: 172_800 } })).toBe("?range=2d");
+    expect(encode(SCHEMA, { range: { kind: "today" } })).toBe("?range=today");
   });
 
   test("keeps parameters another part of the page owns", () => {

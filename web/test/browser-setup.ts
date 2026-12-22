@@ -7,6 +7,7 @@ import { afterEach, beforeAll, beforeEach, expect } from "vitest";
 
 import { parsePrefs, setPrefs } from "../src/prefs";
 import { setFolded } from "../src/shell/fold";
+import { setUtc } from "../src/time/zone";
 import { clearToasts } from "../src/ui/Toast";
 import { cleanup } from "./render";
 
@@ -42,6 +43,7 @@ beforeEach(() => {
   solidWarnings.length = 0;
   setPrefs(parsePrefs(null));
   setFolded(false);
+  setUtc(false);
   localStorage.clear();
 });
 

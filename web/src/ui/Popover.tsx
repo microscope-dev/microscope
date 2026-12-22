@@ -12,7 +12,14 @@ export interface PopoverProps {
   /** Names the panel for assistive technology. */
   title: string;
   placement?: Placement;
-  triggerClass?: string;
+  /** What to place the panel under, when not the button. */
+  anchor?: () => HTMLElement | undefined;
+  triggerClass?: string | undefined;
+  panelClass?: string | undefined;
+  /** Receives the panel, for opening and closing it from elsewhere. */
+  panel?: (panel: HTMLElement) => void;
+  /** Runs before the panel opens and after it closes. */
+  onToggle?: (open: boolean) => void;
   children: JSX.Element;
 }
 
@@ -23,9 +30,11 @@ export function Popover(props: PopoverProps) {
   let trigger: HTMLButtonElement | undefined;
 
   const bindPanel = (panel: HTMLDivElement) => {
+    props.panel?.(panel);
     panel.addEventListener("beforetoggle", (event) => {
       if ((event as ToggleEvent).newState === "open" && trigger) {
-        place(panel, trigger, props.placement ?? "bottom-start");
+        place(panel, props.anchor?.() ?? trigger, props.placement ?? "bottom-start");
+        props.onToggle?.(true);
       }
     });
     panel.addEventListener("toggle", (event) => {
@@ -33,6 +42,8 @@ export function Popover(props: PopoverProps) {
       setOpen(opened);
       if (opened) {
         (focusables(panel)[0] ?? panel).focus();
+      } else {
+        props.onToggle?.(false);
       }
     });
     panel.addEventListener("keydown", (event) => {
@@ -66,7 +77,7 @@ export function Popover(props: PopoverProps) {
         role="dialog"
         aria-label={props.title}
         tabindex="-1"
-        class={styles.panel}
+        class={[styles.panel, props.panelClass]}
       >
         {props.children}
       </div>

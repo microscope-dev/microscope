@@ -112,8 +112,6 @@
 .plot {
   position: relative;
   margin: 14px 5px 24px 55px;
-  touch-action: none;
-  user-select: none;
 }
 .plot > * {
   position: absolute;
@@ -155,10 +153,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.brush {
-  border: 1px solid var(--accent);
-  background: color-mix(in srgb, var(--accent) 20%, transparent);
 }
 .list {
   margin-top: 5px;

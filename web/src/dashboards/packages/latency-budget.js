@@ -69,10 +69,10 @@ globalThis.microscope.draw(({ rows, options: { above }, height, units, extent },
     text(1, 10, `Budget ${above} ms`);
     text(width - 1, 10, `Peak ${Number(peak.toPrecision(5))} ms`, "end");
     const clock = (ns) =>
-      new Date(Number(ns / 1000000n))
+      new Date(Number(globalThis.microscope.wall(ns) / 1000000n))
         .toISOString()
         .slice(duration * scale >= 86400e9 ? 0 : 11, duration * scale < 1e9 ? 23 : 19);
-    text(1, height - 10, `${clock(from)} UTC`);
+    text(1, height - 10, `${clock(from)} ${globalThis.microscope.zone(from)}`);
     text(width - 1, height - 10, clock(to), "end");
   }
   plot.caption = `${breaches} over ${above} ms`;

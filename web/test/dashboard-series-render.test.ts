@@ -24,6 +24,8 @@ function draw(mark: Projection, names: string[], rows: Rows["rows"], height = 21
   let result: unknown;
   runInNewContext(source, {
     microscope: {
+      zone: () => "UTC",
+      wall: (ns: bigint) => ns,
       theme: { ink: "black", accent: "blue", changed: "orange" },
       draw(fn: (data: unknown, context: { width: number }) => unknown) {
         result = fn({ ...input, projection: mark, height }, { width });
