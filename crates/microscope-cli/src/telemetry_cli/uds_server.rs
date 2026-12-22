@@ -132,6 +132,11 @@ pub fn value_to_json(v: &Value) -> serde_json::Value {
                 .map(|s| serde_json::Value::String(s.clone()))
                 .collect(),
         ),
+        Value::Map(map) => serde_json::json!(map),
+        Value::Events(events) => events
+            .iter()
+            .map(|e| serde_json::json!({ "ts": e.ts_ns, "name": e.name, "attrs": e.attrs }))
+            .collect(),
     }
 }
 

@@ -79,9 +79,16 @@ pub enum ColumnType {
     Map,
     Distribution,
     StringList,
+    Events,
 }
 
 impl ColumnType {
+    /// Whether a value holds other values. A query can only select these as they are.
+    #[must_use]
+    pub const fn is_nested(self) -> bool {
+        matches!(self, Self::Map | Self::Events)
+    }
+
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -102,6 +109,7 @@ impl ColumnType {
             Self::Map => "map<string,string>",
             Self::Distribution => "distribution",
             Self::StringList => "array<string>",
+            Self::Events => "array<event>",
         }
     }
 
@@ -665,6 +673,12 @@ define_table_columns!(
             ty: ColumnType::Map,
             raw_only: true,
             description: "Span attributes map",
+        },
+        ColumnSpec {
+            name: "events",
+            ty: ColumnType::Events,
+            raw_only: true,
+            description: "Events recorded during the span, each with ts, name and attrs",
         },
         ColumnSpec {
             name: "resource",

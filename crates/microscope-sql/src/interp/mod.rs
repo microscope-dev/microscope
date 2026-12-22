@@ -46,6 +46,14 @@ pub struct LogRow {
     pub resource: BTreeMap<String, String>,
 }
 
+/// Something that happened during a span, such as an exception.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct SpanEvent {
+    pub ts_ns: i64,
+    pub name: String,
+    pub attrs: BTreeMap<String, String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpanRow {
     pub id: Identity,
@@ -61,6 +69,7 @@ pub struct SpanRow {
     pub pid: i64,
     pub tid: i64,
     pub attrs: BTreeMap<String, String>,
+    pub events: Vec<SpanEvent>,
     pub resource: BTreeMap<String, String>,
 }
 
@@ -139,6 +148,8 @@ pub enum Value {
     Duration(i64),
     Severity(u8),
     StringList(Vec<String>),
+    Map(BTreeMap<String, String>),
+    Events(Vec<SpanEvent>),
 }
 
 impl Value {
@@ -197,6 +208,8 @@ impl Value {
             Self::Severity(n) => ValueKey::Severity(Severity::from_number(*n)),
             Self::String(s) => ValueKey::String(s.clone()),
             Self::StringList(v) => ValueKey::StringList(v.clone()),
+            Self::Map(v) => ValueKey::Map(v.clone()),
+            Self::Events(v) => ValueKey::Events(v.clone()),
         }
     }
 
@@ -228,6 +241,8 @@ pub enum ValueKey {
     Severity(Severity),
     String(String),
     StringList(Vec<String>),
+    Map(BTreeMap<String, String>),
+    Events(Vec<SpanEvent>),
 }
 
 impl Ord for ValueKey {
@@ -246,6 +261,8 @@ impl Ord for ValueKey {
             (Self::Severity(a), Self::Severity(b)) => a.cmp(b),
             (Self::String(a), Self::String(b)) => a.cmp(b),
             (Self::StringList(a), Self::StringList(b)) => a.cmp(b),
+            (Self::Map(a), Self::Map(b)) => a.cmp(b),
+            (Self::Events(a), Self::Events(b)) => a.cmp(b),
             (a, b) => a.tag().cmp(&b.tag()),
         }
     }
@@ -260,7 +277,7 @@ impl PartialOrd for ValueKey {
 impl ValueKey {
     const fn tag(&self) -> u8 {
         match self {
-            Self::Null => 9,
+            Self::Null => 11,
             Self::Bool(_) => 1,
             Self::Int(_) => 2,
             Self::Float(_) => 3,
@@ -269,6 +286,8 @@ impl ValueKey {
             Self::Severity(_) => 6,
             Self::String(_) => 7,
             Self::StringList(_) => 8,
+            Self::Map(_) => 9,
+            Self::Events(_) => 10,
         }
     }
 }
@@ -372,6 +391,8 @@ impl RowRef<'_> {
                 "span_id" => Value::String(format_span_id(r.span_id)),
                 "pid" => Value::Int(r.pid),
                 "tid" => Value::Int(r.tid),
+                "attrs" => Value::Map(r.attrs.clone()),
+                "resource" => Value::Map(r.resource.clone()),
                 _ => return Err(EvalError::new(format!("unknown column '{name}' on logs"))),
             }),
             Self::Span(r) => Ok(match lower.as_str() {
@@ -402,6 +423,9 @@ impl RowRef<'_> {
                 "parent_id" => Value::String(format_span_id(r.parent_id)),
                 "pid" => Value::Int(r.pid),
                 "tid" => Value::Int(r.tid),
+                "attrs" => Value::Map(r.attrs.clone()),
+                "events" => Value::Events(r.events.clone()),
+                "resource" => Value::Map(r.resource.clone()),
                 _ => return Err(EvalError::new(format!("unknown column '{name}' on spans"))),
             }),
             Self::Metric(r) => Ok(match lower.as_str() {
@@ -419,6 +443,7 @@ impl RowRef<'_> {
                 "kind" => Value::String(r.kind.clone()),
                 "unit" => Value::String(r.unit.clone()),
                 "value" => Value::Float(r.value),
+                "labels" => Value::Map(r.labels.clone()),
                 _ => {
                     return Err(EvalError::new(format!(
                         "unknown column '{name}' on metrics"
@@ -440,6 +465,7 @@ impl RowRef<'_> {
                 "unit" => Value::String(r.unit.clone()),
                 "count" => Value::Int(r.count),
                 "sum" => Value::Float(r.sum),
+                "labels" => Value::Map(r.labels.clone()),
                 "value" => {
                     return Err(EvalError::new(
                         "histogram 'value' column is only valid inside quantile(q, value)",
@@ -466,6 +492,7 @@ impl RowRef<'_> {
                 "unit" => Value::String(r.unit.clone()),
                 "first_seen" => Value::Timestamp(r.first_seen_ns),
                 "last_seen" => Value::Timestamp(r.last_seen_ns),
+                "labels" => Value::Map(r.labels.clone()),
                 _ => return Err(EvalError::new(format!("unknown column '{name}' on series"))),
             }),
             Self::Attribute(r) => Ok(match lower.as_str() {

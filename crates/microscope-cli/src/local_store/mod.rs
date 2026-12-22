@@ -11,10 +11,11 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use duckdb::{AccessMode, Config, Connection, params_from_iter, types::ValueRef};
-use microscope_data::object::MetricSeriesRecord;
+use microscope_data::object::{MetricSeriesRecord, SpanEventRecord};
 use microscope_sql::{
     ColumnType, DUCKDB_SCHEMA_SQL, Dataset, DuckParam, EvalContext, HistogramRow, Identity, Plan,
-    QueryResult, Severity, SpanKind, SpanStatus, Value, duckdb as sql_duckdb, eval_query,
+    QueryResult, Severity, SpanEvent, SpanKind, SpanStatus, Value, duckdb as sql_duckdb,
+    eval_query,
 };
 use microscope_telemetry::normalizer::NormalizedBatch;
 
@@ -163,6 +164,16 @@ impl LocalStore {
                     Ok(serde_json::to_string(map)?)
                 }
             }
+            fn events_to_json(events: &[SpanEventRecord]) -> Result<String> {
+                if events.is_empty() {
+                    return Ok("[]".to_owned());
+                }
+                let events: Vec<_> = events
+                    .iter()
+                    .map(|e| serde_json::json!({ "ts_ns": e.ts_ns, "name": e.name, "attrs": e.attrs }))
+                    .collect();
+                Ok(serde_json::to_string(&events)?)
+            }
 
             if let Some(logs) = &batch.logs
                 && !logs.records.is_empty()
@@ -254,14 +265,14 @@ impl LocalStore {
             if let Some(traces) = &batch.traces
                 && !traces.spans.is_empty()
             {
-                const SPAN_TPL: &str = "(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,CAST(?::JSON AS MAP(VARCHAR,VARCHAR)),CAST(?::JSON AS MAP(VARCHAR,VARCHAR)))";
+                const SPAN_TPL: &str = "(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,CAST(?::JSON AS MAP(VARCHAR,VARCHAR)),CAST(?::JSON AS STRUCT(ts_ns BIGINT, name VARCHAR, attrs MAP(VARCHAR,VARCHAR))[]),CAST(?::JSON AS MAP(VARCHAR,VARCHAR)))";
                 let full_sql = (traces.spans.len() >= BATCH_CHUNK)
                     .then(|| build_multi_insert("spans", SPAN_TPL, BATCH_CHUNK));
                 let mut full_stmt = match &full_sql {
                     Some(sql) => Some(self.conn.prepare(sql)?),
                     None => None,
                 };
-                let mut params: Vec<duckdb::types::Value> = Vec::with_capacity(BATCH_CHUNK * 22);
+                let mut params: Vec<duckdb::types::Value> = Vec::with_capacity(BATCH_CHUNK * 23);
                 for chunk in traces.spans.chunks(BATCH_CHUNK) {
                     params.clear();
                     for r in chunk {
@@ -299,6 +310,7 @@ impl LocalStore {
                         params.push(duckdb::types::Value::UInt(r.pid));
                         params.push(duckdb::types::Value::UInt(r.tid));
                         params.push(duckdb::types::Value::Text(map_to_json(&r.attrs)?));
+                        params.push(duckdb::types::Value::Text(events_to_json(&r.events)?));
                         params.push(duckdb::types::Value::Text(map_to_json(&r.resource)?));
                         record_attrs(
                             &mut attr_acc,
@@ -714,7 +726,7 @@ impl LocalStore {
         let mut duck_rows = stmt.query(params_from_iter(params))?;
         let mut ds = Dataset::default();
         while let Some(row) = duck_rows.next()? {
-            let labels = duck_map_to_btree(row.get_ref(11)?)?;
+            let labels = duck_map(row.get_ref(11)?.to_owned())?;
             let bounds = duck_f64_vec(row.get_ref(16)?)?;
             let counts_increase = duck_u64_vec(row.get_ref(17)?)?;
             let negative_counts_increase = duck_u64_vec(row.get_ref(21)?)?;
@@ -894,6 +906,8 @@ fn from_duck_value(raw: ValueRef<'_>, ty: ColumnType) -> Result<Value> {
             Ok(Value::String(SpanStatus::from_u8(n).as_str().to_owned()))
         }
         ColumnType::StringList => Ok(Value::StringList(duck_str_vec(raw)?)),
+        ColumnType::Map => Ok(Value::Map(duck_map(raw.to_owned())?)),
+        ColumnType::Events => Ok(Value::Events(duck_events(raw)?)),
         _ => match raw {
             ValueRef::Text(bytes) => Ok(Value::String(
                 std::str::from_utf8(bytes)
@@ -946,9 +960,9 @@ fn duck_u64_vec(raw: ValueRef<'_>) -> Result<Vec<u64>> {
     }
 }
 
-fn duck_map_to_btree(raw: ValueRef<'_>) -> Result<BTreeMap<String, String>> {
+fn duck_map(raw: duckdb::types::Value) -> Result<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
-    match raw.to_owned() {
+    match raw {
         duckdb::types::Value::Map(map) => {
             for (k, v) in map.iter() {
                 if let (duckdb::types::Value::Text(ks), duckdb::types::Value::Text(vs)) = (k, v) {
@@ -959,6 +973,36 @@ fn duck_map_to_btree(raw: ValueRef<'_>) -> Result<BTreeMap<String, String>> {
         }
         other => bail!("expected map, got {other:?}"),
     }
+}
+
+fn duck_events(raw: ValueRef<'_>) -> Result<Vec<SpanEvent>> {
+    use duckdb::types::Value as Duck;
+
+    let Duck::List(items) = raw.to_owned() else {
+        bail!("expected a list of events, got {raw:?}");
+    };
+    items
+        .into_iter()
+        .map(|item| {
+            let Duck::Struct(fields) = item else {
+                bail!("expected an event, got {item:?}");
+            };
+            let field = |name: &str| {
+                fields
+                    .get(&name.to_owned())
+                    .cloned()
+                    .with_context(|| format!("event has no {name}"))
+            };
+            let (Duck::BigInt(ts_ns), Duck::Text(name)) = (field("ts_ns")?, field("name")?) else {
+                bail!("malformed event: {fields:?}");
+            };
+            Ok(SpanEvent {
+                ts_ns,
+                name,
+                attrs: duck_map(field("attrs")?)?,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ use crate::check::check;
 use crate::duckdb;
 use crate::interp::{
     AttributeRow, Dataset, EvalContext, HistogramRow, Identity, LogRow, MetricRow, SeriesRow,
-    SpanRow, TimeWindow, Value, eval_query,
+    SpanEvent, SpanRow, TimeWindow, Value, eval_query,
 };
 use crate::parser::parse;
 use crate::plan::{PhysicalTable, PlanOptions, plan};
@@ -150,6 +150,7 @@ fn catalog_dataset() -> Dataset {
             pid: 100,
             tid: 101,
             attrs: BTreeMap::new(),
+            events: Vec::new(),
             resource: BTreeMap::from([("k8s.pod.name".to_owned(), "checkout-0".to_owned())]),
         });
     }
@@ -167,6 +168,11 @@ fn catalog_dataset() -> Dataset {
         pid: 100,
         tid: 101,
         attrs: BTreeMap::from([("server.address".to_owned(), "postgres.shop.svc".to_owned())]),
+        events: vec![SpanEvent {
+            ts_ns: NOW_NS - 9 * Interval::SECOND,
+            name: "exception".to_owned(),
+            attrs: BTreeMap::from([("exception.type".to_owned(), "TimeoutError".to_owned())]),
+        }],
         resource: BTreeMap::from([("k8s.pod.name".to_owned(), "checkout-0".to_owned())]),
     });
 
@@ -592,6 +598,54 @@ fn diagnostics_hints_and_safety_guards() {
     // Depth > 64
     let deep = format!("SELECT {}1{} FROM logs", "(".repeat(70), ")".repeat(70));
     assert!(parse(&deep).is_err());
+}
+
+#[test]
+fn nested_columns_can_only_be_selected_whole() {
+    let checks = |sql: &str| check(parse(sql).unwrap());
+    for sql in [
+        "SELECT attrs, resource, events FROM spans",
+        "SELECT attrs AS a, ts FROM logs ORDER BY ts",
+        "SELECT labels FROM metrics",
+        "SELECT attrs['a'], count(*) FROM spans GROUP BY attrs['a']",
+    ] {
+        assert!(checks(sql).is_ok(), "{sql}");
+    }
+    for sql in [
+        "SELECT DISTINCT attrs FROM spans",
+        "SELECT attrs, count(*) FROM spans GROUP BY 1",
+        "SELECT count(*) FROM spans GROUP BY attrs",
+        "SELECT attrs AS a FROM spans ORDER BY a",
+        "SELECT attrs FROM spans ORDER BY attrs",
+        "SELECT attrs FROM spans ORDER BY 1",
+        "SELECT ts FROM spans WHERE events IS NULL",
+        "SELECT CAST(events AS STRING) FROM spans",
+        "SELECT coalesce(attrs, 'x') FROM spans",
+        "SELECT max(events) FROM spans",
+        "SELECT events, count(*) FROM spans",
+    ] {
+        let err = checks(sql).unwrap_err();
+        assert!(err.message.contains("selected as they are"), "{sql}: {err}");
+    }
+
+    let ds = catalog_dataset();
+    let res = eval_query(
+        &parse("SELECT attrs, events FROM spans WHERE name = 'SELECT orders'").unwrap(),
+        &ds,
+        EvalContext {
+            now_ns: NOW_NS,
+            window: None,
+        },
+    )
+    .unwrap();
+    let span = ds.spans.last().unwrap();
+    assert_eq!(
+        res.rows,
+        [[
+            Value::Map(span.attrs.clone()),
+            Value::Events(span.events.clone())
+        ]]
+    );
 }
 
 #[test]

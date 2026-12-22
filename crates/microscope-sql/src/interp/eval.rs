@@ -838,6 +838,9 @@ fn apply_cast(v: Value, target: TypeName) -> Result<Value, EvalError> {
             Value::Duration(d) => Interval::format_human(d),
             Value::Severity(n) => Severity::from_number(n).as_str().to_owned(),
             Value::StringList(list) => list.join(","),
+            Value::Map(_) | Value::Events(_) => {
+                return Err(EvalError::new("cannot cast value to STRING"));
+            }
             Value::Null => String::new(),
         })),
         TypeName::Bool => match v {

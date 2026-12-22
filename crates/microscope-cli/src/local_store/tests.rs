@@ -1,11 +1,11 @@
 use super::*;
 use microscope_data::object::{
-    LogRecord, LogsChunk, MetricHistogramRecord, MetricPointRecord, MetricsChunk, SpanRecord,
-    TelemetryMeta, TracesChunk,
+    LogRecord, LogsChunk, MetricHistogramRecord, MetricPointRecord, MetricsChunk, SpanEventRecord,
+    SpanRecord, TelemetryMeta, TracesChunk,
 };
 use microscope_sql::{
     AttrScope, AttributeRow, CATALOG_QUERIES, Interval, LogRow, MetricRow, PlanOptions, SeriesRow,
-    SignalKind, SpanRow, check, parse, plan, quantile::EXPLICIT_HISTOGRAM_SCALE,
+    SignalKind, SpanEvent, SpanRow, check, parse, plan, quantile::EXPLICIT_HISTOGRAM_SCALE,
 };
 
 const NOW_NS: i64 = 1_796_990_400_000_000_000;
@@ -196,7 +196,24 @@ fn sample_batch() -> NormalizedBatch {
         scope: String::new(),
         resource: res_checkout,
         attrs: BTreeMap::from([("server.address".to_owned(), "postgres.shop.svc".to_owned())]),
-        events: Vec::new(),
+        events: vec![
+            SpanEventRecord {
+                ts_ns: NOW_NS - 9 * Interval::SECOND,
+                name: "exception".to_owned(),
+                attrs: BTreeMap::from([
+                    ("exception.type".to_owned(), "TimeoutError".to_owned()),
+                    (
+                        "exception.stacktrace".to_owned(),
+                        "File \"db.py\", line 3\n\tit's {late}, \\ 雪".to_owned(),
+                    ),
+                ]),
+            },
+            SpanEventRecord {
+                ts_ns: NOW_NS - 8 * Interval::SECOND,
+                name: "retry".to_owned(),
+                attrs: BTreeMap::new(),
+            },
+        ],
         links: Vec::new(),
     });
 
@@ -504,6 +521,15 @@ fn dataset_from_batch(batch: &NormalizedBatch) -> Dataset {
                 pid: i64::from(r.pid),
                 tid: i64::from(r.tid),
                 attrs: r.attrs.clone(),
+                events: r
+                    .events
+                    .iter()
+                    .map(|e| SpanEvent {
+                        ts_ns: e.ts_ns,
+                        name: e.name.clone(),
+                        attrs: e.attrs.clone(),
+                    })
+                    .collect(),
                 resource: r.resource.clone(),
             });
         }
@@ -760,6 +786,37 @@ fn run_differential_batch(seed: u64, count: usize) {
 #[test]
 fn duckdb_matches_interpreter_on_generated_queries() {
     run_differential_batch(0x2026_1211, 200);
+}
+
+#[test]
+fn nested_columns_come_back_whole() {
+    let (store, ds) = seeded_store();
+    let run = |sql: &str| {
+        let plan = plan(
+            check(parse(sql).unwrap()).unwrap(),
+            PlanOptions {
+                now_ns: NOW_NS,
+                window: None,
+                enforce_raw_retention: false,
+            },
+        )
+        .unwrap();
+        store.execute_plan(&plan).unwrap().rows
+    };
+    let span = ds.spans.iter().find(|s| s.span_id == 9001).unwrap();
+    assert_eq!(span.events.len(), 2);
+    assert_eq!(
+        run("SELECT attrs, events, resource FROM spans WHERE span_id = '0000000000002329'"),
+        [[
+            Value::Map(span.attrs.clone()),
+            Value::Events(span.events.clone()),
+            Value::Map(span.resource.clone()),
+        ]]
+    );
+    assert_eq!(
+        run("SELECT events FROM spans WHERE span_id = '0000000000000001'"),
+        [[Value::Events(Vec::new())]]
+    );
 }
 
 #[test]

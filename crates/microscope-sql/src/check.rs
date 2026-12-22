@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{
-    BinaryOp, Expr, ExprKind, GroupItem, Interval, Literal, OrderExpr, Query, TableName, TypeName,
-    UnaryOp,
+    BinaryOp, Expr, ExprKind, GroupItem, Interval, Literal, OrderExpr, Query, Span, TableName,
+    TypeName, UnaryOp,
 };
 use crate::catalog::{
     AttrScope, ColumnType, FUNCTIONS, MetricKind, Severity, SignalKind, SpanKind, SpanStatus,
@@ -42,6 +42,7 @@ pub fn check(query: Query) -> Result<CheckedQuery, SqlError> {
         uses_histogram_value: false,
         uses_search: false,
         has_explicit_ts: false,
+        whole_column: false,
         aliases: BTreeMap::new(),
         alias_types: BTreeMap::new(),
     };
@@ -61,22 +62,22 @@ pub fn check(query: Query) -> Result<CheckedQuery, SqlError> {
     // Check SELECT list and collect aliases.
     let mut out_cols = Vec::with_capacity(query.select.len());
     let mut has_agg = false;
+    let mut nested = None;
     for (idx, item) in query.select.iter().enumerate() {
         if expr_contains_aggregate(&item.expr) {
             has_agg = true;
         }
+        checker.whole_column = matches!(item.expr.kind, ExprKind::Column(_));
         let ty = checker.check_expr(&item.expr, true, false)?;
+        checker.whole_column = false;
         if ty == ColumnType::Distribution {
             return Err(SqlError::new(
                 Some(item.span),
                 "histogram column 'value' can only be used inside quantile(q, value)",
             ));
         }
-        if ty == ColumnType::Map {
-            return Err(SqlError::new(
-                Some(item.span),
-                "map columns cannot be selected directly; index a key like attrs['user.id']",
-            ));
+        if ty.is_nested() {
+            nested = nested.or(Some((item.span, ty)));
         }
         let col_name = item
             .alias
@@ -144,6 +145,11 @@ pub fn check(query: Query) -> Result<CheckedQuery, SqlError> {
     }
 
     let is_aggregate = has_agg || !query.group_by.is_empty();
+    if let Some((span, ty)) = nested
+        && (is_aggregate || query.distinct)
+    {
+        return Err(nested_misuse(span, ty));
+    }
 
     // Check ORDER BY.
     for item in &query.order_by {
@@ -158,6 +164,11 @@ pub fn check(query: Query) -> Result<CheckedQuery, SqlError> {
                             query.select.len()
                         ),
                     ));
+                }
+                if let Some(ty) = out_cols.get(idx).map(|col| col.ty)
+                    && ty.is_nested()
+                {
+                    return Err(nested_misuse(item.span, ty));
                 }
             }
             OrderExpr::Expr(expr) => {
@@ -188,6 +199,21 @@ pub fn check(query: Query) -> Result<CheckedQuery, SqlError> {
     })
 }
 
+fn nested_misuse(span: Span, ty: ColumnType) -> SqlError {
+    let hint = if ty == ColumnType::Map {
+        "; index a key like attrs['user.id']"
+    } else {
+        ""
+    };
+    SqlError::new(
+        Some(span),
+        format!(
+            "{} columns can only be selected as they are, without grouping{hint}",
+            ty.as_str()
+        ),
+    )
+}
+
 struct Checker {
     table: TableName,
     referenced_columns: BTreeSet<String>,
@@ -197,6 +223,8 @@ struct Checker {
     uses_histogram_value: bool,
     uses_search: bool,
     has_explicit_ts: bool,
+    /// Set while checking a SELECT item that is just a column.
+    whole_column: bool,
     aliases: BTreeMap<String, Expr>,
     alias_types: BTreeMap<String, ColumnType>,
 }
@@ -220,6 +248,9 @@ impl Checker {
             ExprKind::Column(name) => {
                 let lower = name.to_ascii_lowercase();
                 if let Some(col) = spec.column(&lower) {
+                    if col.ty.is_nested() && !self.whole_column {
+                        return Err(nested_misuse(expr.span, col.ty));
+                    }
                     self.referenced_columns.insert(col.name.to_owned());
                     if col.raw_only {
                         self.uses_raw_only = true;
@@ -227,6 +258,9 @@ impl Checker {
                     return Ok(col.ty);
                 }
                 if allow_alias && let Some(&ty) = self.alias_types.get(&lower) {
+                    if ty.is_nested() {
+                        return Err(nested_misuse(expr.span, ty));
+                    }
                     return Ok(ty);
                 }
                 let cols = spec.column_names();

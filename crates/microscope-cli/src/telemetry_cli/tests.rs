@@ -9,6 +9,7 @@ use microscope_data::object::{
     LogRecord, LogsChunk, MetricPointRecord, MetricSeriesRecord, MetricsChunk, SpanRecord,
     TracesChunk, compute_series_hash,
 };
+use microscope_sql::{SpanEvent, Value};
 use microscope_telemetry::normalizer::{NormalizedBatch, unix_now_ns};
 use tokio::sync::broadcast;
 
@@ -16,7 +17,7 @@ use super::{
     FollowStreamEvent, QueryTarget, execute_query, explain_query, find_latest_run, follow_query,
     format_rfc3339_ns, parse_byte_size, parse_compound_duration_ns, parse_rfc3339_ns,
     run_local::{find_listening_tcp_ports, parse_proc_net_tcp_listen},
-    uds_server::UdsServerHandle,
+    uds_server::{UdsServerHandle, value_to_json},
 };
 use crate::local_store::{LocalStore, prune_old_runs};
 
@@ -104,6 +105,30 @@ fn retention_prunes_oldest_finished_runs_and_preserves_active() {
     assert_eq!(find_latest_run(&root), Some(run_active));
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn nested_values_become_json_objects() {
+    let event = SpanEvent {
+        ts_ns: 1_796_990_400_000_000_001,
+        name: "exception".to_owned(),
+        attrs: BTreeMap::from([("exception.type".to_owned(), "Timeout".to_owned())]),
+    };
+    assert_eq!(
+        value_to_json(&Value::Events(vec![event])),
+        serde_json::json!([{
+            "ts": 1_796_990_400_000_000_001_i64,
+            "name": "exception",
+            "attrs": { "exception.type": "Timeout" },
+        }])
+    );
+    assert_eq!(
+        value_to_json(&Value::Map(BTreeMap::from([(
+            "a".to_owned(),
+            "1".to_owned()
+        )]))),
+        serde_json::json!({ "a": "1" })
+    );
 }
 
 #[tokio::test]

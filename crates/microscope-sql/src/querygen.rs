@@ -238,7 +238,8 @@ fn gen_spans_query(rng: &mut Rng, index: usize) -> GeneratedQuery {
         0 => {
             let lim = 1 + rng.range(15);
             format!(
-                "SELECT ts, trace_id, span_id, service, name, kind, status, duration \
+                "SELECT ts, trace_id, span_id, service, name, kind, status, duration, \
+                 attrs, events, resource \
                  FROM spans{where_sql} ORDER BY duration DESC, ts ASC, span_id ASC LIMIT {lim}"
             )
         }

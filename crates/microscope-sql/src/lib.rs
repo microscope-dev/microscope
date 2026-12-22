@@ -59,7 +59,7 @@ pub use duckdb::{DUCKDB_SCHEMA_SQL, DuckParam, DuckQuery};
 pub use error::SqlError;
 pub use interp::{
     AttributeRow, ColumnMeta, Dataset, EvalContext, EvalError, HistogramRow, Identity, LogRow,
-    MetricRow, QueryResult, SeriesRow, SpanRow, TimeWindow, Value, eval_query,
+    MetricRow, QueryResult, SeriesRow, SpanEvent, SpanRow, TimeWindow, Value, eval_query,
 };
 pub use parser::parse;
 pub use plan::{PhysicalTable, Plan, PlanOptions, plan};
