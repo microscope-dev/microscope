@@ -86,14 +86,14 @@ impl LifecycleBpf {
             .program_mut("on_sched_process_exec")
             .context("missing on_sched_process_exec")?
             .try_into()?;
-        exec_prog.load("sched_process_exec", &btf)?;
+        super::uninterrupted(|| exec_prog.load("sched_process_exec", &btf))?;
         exec_prog.attach()?;
 
         let exit_prog: &mut BtfTracePoint = ebpf
             .program_mut("on_sched_process_exit")
             .context("missing on_sched_process_exit")?
             .try_into()?;
-        exit_prog.load("sched_process_exit", &btf)?;
+        super::uninterrupted(|| exit_prog.load("sched_process_exit", &btf))?;
         exit_prog.attach()?;
 
         // Prefer tp_btf/oom_mark_victim; fall back to kprobe/oom_kill_process.
@@ -101,13 +101,14 @@ impl LifecycleBpf {
             .program_mut("on_oom_mark_victim")
             .and_then(|p| TryInto::<&mut BtfTracePoint>::try_into(p).ok())
             .is_some_and(|prog| {
-                prog.load("oom_mark_victim", &btf).is_ok() && prog.attach().is_ok()
+                super::uninterrupted(|| prog.load("oom_mark_victim", &btf)).is_ok()
+                    && prog.attach().is_ok()
             });
 
         if !oom_attached
             && let Some(p) = ebpf.program_mut("on_oom_kill_process_kprobe")
             && let Ok(kp) = TryInto::<&mut KProbe>::try_into(p)
-            && kp.load().is_ok()
+            && super::uninterrupted(|| kp.load()).is_ok()
         {
             let _ = kp.attach("oom_kill_process", 0);
         }

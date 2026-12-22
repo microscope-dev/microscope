@@ -10,6 +10,8 @@ use aya::maps::{
 use aya::programs::{BtfTracePoint, FEntry, FExit, Iter, KProbe, RawTracePoint};
 use aya::{Btf, Ebpf, EbpfLoader};
 use aya_obj::btf::BtfKind;
+
+use crate::backend::linux::bpf::uninterrupted;
 use zerocopy::{FromBytes as _, IntoBytes as _};
 
 use super::super::super::bpf::sampler::{self, GoLayouts, PythonLayouts, V8Layouts};
@@ -903,7 +905,7 @@ fn attach(
             .ok_or_else(|| missing("walk_stack"))?
             .try_into()
             .map_err(load_error)?;
-        walk.load().map_err(load_error)?;
+        uninterrupted(|| walk.load()).map_err(load_error)?;
         let fd = walk.fd().map_err(load_error)?;
         tail_calls.set(TAIL_WALK_STACK, fd, 0).map_err(load_error)?;
     }
@@ -914,7 +916,7 @@ fn attach(
             .ok_or_else(|| missing("exit_finish"))?
             .try_into()
             .map_err(load_error)?;
-        finish.load().map_err(load_error)?;
+        uninterrupted(|| finish.load()).map_err(load_error)?;
         let fd = finish.fd().map_err(load_error)?;
         tail_calls
             .set(TAIL_EXIT_FINISH, fd, 0)
@@ -945,8 +947,7 @@ fn attach(
             .ok_or_else(|| missing(name))?
             .try_into()
             .map_err(load_error)?;
-        program
-            .load(tracepoint, btf)
+        uninterrupted(|| program.load(tracepoint, btf))
             .map_err(|error| load_error_in(&format!("loading tp_btf/{tracepoint}"), error))?;
         program
             .attach()
@@ -984,7 +985,7 @@ fn attach(
         .ok_or_else(|| missing("process_end"))?
         .try_into()
         .map_err(load_error)?;
-    end.load("do_notify_parent", btf)
+    uninterrupted(|| end.load("do_notify_parent", btf))
         .map_err(|error| load_error_in("loading fentry/do_notify_parent", error))?;
     end.attach()
         .map_err(|error| load_error_in("attaching fentry/do_notify_parent", error))?;
@@ -999,8 +1000,7 @@ fn attach(
             .ok_or_else(|| missing(&enter))?
             .try_into()
             .map_err(load_error)?;
-        program
-            .load(function, btf)
+        uninterrupted(|| program.load(function, btf))
             .map_err(|error| load_error_in(&format!("loading fentry/{function}"), error))?;
         program
             .attach()
@@ -1011,8 +1011,7 @@ fn attach(
             .ok_or_else(|| missing(&exit))?
             .try_into()
             .map_err(load_error)?;
-        program
-            .load(function, btf)
+        uninterrupted(|| program.load(function, btf))
             .map_err(|error| load_error_in(&format!("loading fexit/{function}"), error))?;
         program
             .attach()
@@ -1024,8 +1023,7 @@ fn attach(
         .ok_or_else(|| missing("in_flight"))?
         .try_into()
         .map_err(load_error)?;
-    iterator
-        .load("task", btf)
+    uninterrupted(|| iterator.load("task", btf))
         .map_err(|error| load_error_in("loading iter/task", error))?;
 
     Ok(tail_calls)

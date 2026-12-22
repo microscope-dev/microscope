@@ -8,6 +8,27 @@ pub fn loop_helper() -> u32 {
     u32::from(KernelVersion::current().is_ok_and(|version| version >= KernelVersion::new(5, 17, 0)))
 }
 
+/// Loads a program again if a signal interrupted the kernel verifying it, which it
+/// reports as `EAGAIN`.
+pub fn uninterrupted<E: std::error::Error + 'static>(
+    mut load: impl FnMut() -> Result<(), E>,
+) -> Result<(), E> {
+    const ATTEMPTS: usize = 5;
+    let interrupted = |error: &E| {
+        let source = std::error::Error::source(error);
+        let system = source.and_then(|source| source.downcast_ref::<std::io::Error>());
+        system.is_some_and(|error| error.kind() == std::io::ErrorKind::WouldBlock)
+    };
+
+    for _ in 1..ATTEMPTS {
+        match load() {
+            Err(error) if interrupted(&error) => {}
+            done => return done,
+        }
+    }
+    load()
+}
+
 #[cfg(test)]
 pub fn btf_structs(object: &[u8]) -> std::collections::BTreeMap<String, (u32, Vec<(String, u32)>)> {
     use object::{Object as _, ObjectSection as _};
@@ -459,5 +480,28 @@ mod tests {
             msg.contains("count") && msg.contains("Linux < 6.13"),
             "unexpected panic message: {msg}"
         );
+    }
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("loading failed")]
+    struct Failed(#[source] std::io::Error);
+
+    #[test]
+    fn a_load_is_repeated_only_while_signals_interrupt_it() {
+        let loads = |errors: &[i32]| {
+            let mut tried = 0;
+            let loaded = super::uninterrupted(|| {
+                tried += 1;
+                errors.get(tried - 1).map_or(Ok(()), |&error| {
+                    Err(Failed(std::io::Error::from_raw_os_error(error)))
+                })
+            });
+            (loaded.is_ok(), tried)
+        };
+        let (again, invalid) = (nix::libc::EAGAIN, nix::libc::EINVAL);
+        assert_eq!(loads(&[]), (true, 1));
+        assert_eq!(loads(&[again, again]), (true, 3));
+        assert_eq!(loads(&[again, invalid]), (false, 2));
+        assert_eq!(loads(&[again; 9]), (false, 5));
     }
 }

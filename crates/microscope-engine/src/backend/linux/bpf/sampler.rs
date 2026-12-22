@@ -186,7 +186,7 @@ fn loaded_program(ebpf: &mut Ebpf) -> Result<&mut PerfEvent, SamplerError> {
         .ok_or_else(|| load_error("the object has no python_sample program"))?
         .try_into()
         .map_err(load_error)?;
-    program.load().map_err(load_error)?;
+    super::uninterrupted(|| program.load()).map_err(load_error)?;
     Ok(program)
 }
 
@@ -205,7 +205,7 @@ pub fn verified_thin_instructions() -> Result<u64, SamplerError> {
         .ok_or_else(|| load_error("the object has no thin_sample program"))?
         .try_into()
         .map_err(load_error)?;
-    program.load().map_err(load_error)?;
+    super::uninterrupted(|| program.load()).map_err(load_error)?;
     let fd = program.fd().map_err(load_error)?;
     super::super::syscalls::bpf::fdinfo(fd.as_fd(), "verified_insns:")
         .ok_or_else(|| load_error("the kernel reports no verified_insns"))
@@ -280,7 +280,7 @@ impl Thin {
             .ok_or_else(|| load_error("the object has no thin_sample program"))?
             .try_into()
             .map_err(load_error)?;
-        program.load().map_err(load_error)?;
+        super::uninterrupted(|| program.load()).map_err(load_error)?;
         events
             .run_program(program.fd().map_err(load_error)?.as_fd())
             .map_err(SamplerError::Attach)?;
