@@ -460,6 +460,37 @@ describe("your code", () => {
     expect(at(null)).toBe(false);
   });
 
+  it("goes by the name when a build has no files", () => {
+    const named = (name: string, file: string | null = null) =>
+      isOwn({ name, kind: "function", file, module: "/srv/shop", line: null });
+    for (const name of [
+      "shop::cart::total",
+      "<shop::Cart as core::fmt::Debug>::fmt",
+      "main",
+      "http_api::serve",
+      "stdlib_wrapper::run",
+      "some_unknown_crate::go",
+    ]) {
+      expect(named(name), name).toBe(true);
+    }
+    for (const name of [
+      "std::panicking::catch_unwind::<shop::Cart>",
+      "<alloc::vec::Vec<shop::Cart> as core::ops::drop::Drop>::drop",
+      "<std::sys::thread::unix::Thread>::new::thread_start",
+      "<&mut tokio::runtime::Handle>::spawn",
+      "<dyn core::any::Any>::is",
+      "futures_util::stream::poll",
+      "<[shop::Cart]>::sort",
+      "<str>::trim",
+      "<u64 as core::fmt::Display>::fmt",
+      "__rust_try",
+      "start_thread",
+    ]) {
+      expect(named(name), name).toBe(false);
+    }
+    expect(named("std::looks_like_a_library", "/srv/shop/main.cpp")).toBe(true);
+  });
+
   const frame = (name: string, parent: number | null, self: number) => ({
     key: name,
     name,

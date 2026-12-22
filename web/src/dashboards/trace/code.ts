@@ -25,11 +25,31 @@ const LIBRARY_FILE = new RegExp(
 const LIBRARY_MODULE =
   /\.so(\.|$)|\.dylib$|\.dll$|^\[|\/(python|node|ruby|perl|php|java|bun|deno)[\d.]*$/u;
 
+/**
+ * Functions of the Rust and C++ standard libraries, of common Rust crates, and of thread startup.
+ * Only for builds that name functions without their files, where the name is all there is.
+ */
+const LIBRARY_NAME = new RegExp(
+  [
+    // `<alloc::vec::Vec<T> as Trait>::f` belongs to alloc, whatever T is.
+    String.raw`^[<&*(]*((dyn|impl|mut|const) )*(${[
+      "std|core|alloc|proc_macro|__rustc|__gnu_cxx",
+      "(tokio|futures|hyper|tracing|opentelemetry|serde|sqlx|crossbeam|rayon|regex)(_[a-z_]+)?",
+      "axum(_core|_extra)?|tower(_http|_layer|_service)?|http(_body|_body_util|arse)?|h2|mio",
+      "reqwest|rustls|tonic|prost|bytes|hashbrown|parking_lot(_core)?|memchr|smallvec",
+    ].join("|")})::`,
+    // Methods of slices and primitive types.
+    String.raw`^<(\[|&?(str|char|bool|[iuf](8|16|32|64|128|size))\b)`,
+    "^(_start|start_thread|clone3?|__libc_start.*|__rust_.*)$",
+  ].join("|"),
+  "u",
+);
+
 /** Whether a frame looks like the application's own code, going by where it comes from. */
-export function isOwn({ kind, file, module }: ProfileKey): boolean {
+export function isOwn({ name, kind, file, module }: ProfileKey): boolean {
   if (kind !== "function") return false;
   if (module && LIBRARY_MODULE.test(module)) return false;
-  return file ? !LIBRARY_FILE.test(file) : Boolean(module);
+  return file ? !LIBRARY_FILE.test(file) : Boolean(module) && !LIBRARY_NAME.test(name);
 }
 
 interface Node {
