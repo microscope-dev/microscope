@@ -309,7 +309,9 @@ export function TraceDetail(props: {
   onCleanup(reader.dispose);
   const scope = createMemo(() => {
     const request = { ...props.scope, trace: props.trace };
+    // A trace crosses services and environments, so a filter on either would leave holes in it.
     delete request.service;
+    delete request.environment;
     return request;
   });
   return (

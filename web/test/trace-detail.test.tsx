@@ -86,6 +86,7 @@ test("jump to error reads only that span's logs across services in the original 
     expect(body).toContain(`"trace_id":"${trace}"`);
     expect(body).toContain(`"from_ns":${epoch}`);
     expect(body).not.toContain('"service":');
+    expect(body).not.toContain('"environment":');
   }
   expect(requests[1]).toContain(`span_id = '${child}'`);
 
@@ -108,10 +109,7 @@ test("jump to error reads only that span's logs across services in the original 
     scope: {
       org_id: 1,
       project_ids: [2],
-      filters: [
-        { dimension: "service.name", value: "db" },
-        { dimension: "deployment.environment", value: "dev" },
-      ],
+      filters: [{ dimension: "service.name", value: "db" }],
       time_range: { start_time: epoch + 20n, end_time: epoch + 70n },
     },
   });
