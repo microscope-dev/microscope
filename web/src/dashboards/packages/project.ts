@@ -73,7 +73,13 @@ export interface Fit {
   optional: boolean;
   /** The matched column. A role binds to it when there is no problem. */
   column?: number;
-  problem?: "missing" | "ambiguous" | "numeric" | "timestamp";
+  problem?: "missing" | "ambiguous" | "numeric" | "timestamp" | "ms";
+}
+
+function unitOf({ name, type, unit }: Column) {
+  if (unit !== undefined) return unit;
+  if (type === "duration" || type === "timestamp" || name.endsWith("_ns")) return "ns";
+  return name === "ms" || name.endsWith("_ms") ? "ms" : "";
 }
 
 /** Match each role of a mark to one result column, the way drawing it will. */
@@ -106,6 +112,8 @@ export function fit(mark: Projection, fields: Record<string, string>, columns: C
       return { role, optional, column: i, problem: "numeric" };
     if (role === "time" && column.type !== "timestamp" && !numeric.has(column.type))
       return { role, optional, column: i, problem: "timestamp" };
+    if (mark === "latency" && role === "value" && unitOf(column) !== "ms")
+      return { role, optional, column: i, problem: "ms" };
     bound.push(i);
     return { role, optional, column: i };
   });
@@ -128,18 +136,12 @@ function bind(
     if (problem === "numeric")
       throw new Error(`${mark}: ${column?.name} must be numeric for ${role}`);
     if (problem === "timestamp") throw new Error(`${mark}: ${column?.name} must be a timestamp`);
+    if (problem === "ms") throw new Error(`${mark}: ${role} must be in ms`);
     if (problem) throw new Error(`${mark}: ${problem} ${fields[role] ?? role}; map fields.${role}`);
     if (!column || i === undefined) continue;
     bindings.set(role, i);
-    units[role] =
-      column.unit ??
-      (column.type === "duration" || column.type === "timestamp" || column.name.endsWith("_ns")
-        ? "ns"
-        : column.name === "ms" || column.name.endsWith("_ms")
-          ? "ms"
-          : "");
+    units[role] = unitOf(column);
   }
-  if (mark === "latency" && units.value !== "ms") throw new Error(`${mark}: value must be in ms`);
   return { bindings, units };
 }
 

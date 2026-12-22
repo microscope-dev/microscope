@@ -11,6 +11,7 @@ import {
   withPanelHeight,
 } from "../src/dashboards/model";
 import { marks, parsePlugin, prepare } from "../src/dashboards/packages";
+import { fit } from "../src/dashboards/packages/project";
 import { validate } from "../src/visualize/visualization";
 
 function data(schema: string, rows: Rows["rows"]): Rows {
@@ -247,6 +248,16 @@ test("latency uses real bucket positions, leaves gaps and counts only strict bre
     [500, 600, 3],
   ]);
   expect(visualization.shapes.filter((s) => s.fill === "red")).toHaveLength(1);
+});
+
+test("a latency column that is not in ms is reported before drawing", () => {
+  const problem = (name: string) =>
+    fit("latency", {}, data(`t:timestamp ${name}:float`, []).columns)[1]?.problem;
+  expect(problem("value")).toBe("ms");
+  expect(problem("p95_ms")).toBeUndefined();
+  expect(() =>
+    prepare("latency", data("t:timestamp value:float", [["1", 2]]), 400, 0, 200),
+  ).toThrow("latency: value must be in ms");
 });
 
 test("trace duration bars keep the same scale across windows", () => {

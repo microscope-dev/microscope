@@ -176,6 +176,11 @@ export function verdict(check: Fit, columns: Column[] | undefined, mapped?: stri
     return { ok: false, text: `${column?.name} is ${column?.type}; ${role} needs a number` };
   if (check.problem === "timestamp")
     return { ok: false, text: `${column?.name} is ${column?.type}; time needs a timestamp` };
+  if (check.problem === "ms")
+    return {
+      ok: false,
+      text: `${column?.name} is not in ms. Return quantile(0.95, duration) / 1000000 AS ms`,
+    };
   if (!column) return { ok: undefined, text: "Not in this query" };
   return { ok: true, text: `${column.name} · ${column.type}` };
 }
