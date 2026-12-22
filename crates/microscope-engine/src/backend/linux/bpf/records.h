@@ -22,6 +22,7 @@ enum record_kind {
 	RECORD_V8_STACK = 10,
 	RECORD_HANDOFF = 11,
 	RECORD_GO_STACK = 12,
+	RECORD_MOMENT = 13,
 };
 
 enum makes {
@@ -70,6 +71,7 @@ enum abi {
 	ABI_64 = 0,
 	ABI_32 = 1,
 	ABI_X32 = 2,
+	ABI_UNKNOWN = 3,
 };
 
 enum copy_kind {
@@ -449,12 +451,6 @@ enum go_tls_place {
 	GO_TLS_SLOT = 2,
 };
 
-enum go_end {
-	GO_END_COMPLETE = 0,
-	GO_END_BOUNDED = 1,
-	GO_END_UNREADABLE = 2,
-};
-
 struct go_layout {
 	u32 g_m;
 	u32 g_stack_lo;
@@ -462,19 +458,50 @@ struct go_layout {
 	u32 sched_sp;
 	u32 sched_pc;
 	u32 sched_bp;
+	// Zero if a goroutine saves no link register.
+	u32 sched_lr;
 	u32 m_g0;
-	u32 m_gsignal;
 	u32 m_curg;
+	u32 m_vdso_sp;
 	u32 tls_place;
+	u32 pad;
 	s64 tls_offset;
 	u64 tls_slot;
 };
 
 struct go_stack_record {
 	struct record header;
+	u64 g;
+	u64 g0;
+	u64 g0_lo;
+	u64 g0_hi;
+	u64 g0_sp;
+	u64 vdso_sp;
+	// The goroutine this thread runs, or zeros while it runs none.
+	u64 curg;
+	u64 lo;
+	u64 hi;
+	u64 sched_sp;
 	u64 sched_pc;
-	u64 sp_ret;
-	u32 frames;
-	u8 end;
-	u8 pad[3];
+	u64 sched_bp;
+	u64 sched_lr;
+	// The part of its stack that follows the record.
+	u64 copied_from;
+	u32 copied;
+	// Zero if some of this could not be read.
+	u32 read;
+};
+
+// Where a sample found its thread: its own registers and stack, and the system call it was
+// in. perf reports these wrong or not at all where the sample interrupted the kernel.
+struct moment_record {
+	struct record header;
+	u64 syscall;
+	u32 abi;
+	// Zero if the kernel had yet to save them.
+	u32 known;
+	u64 regs[17];
+	// How much of the stack was wanted, and how much follows this.
+	u32 asked;
+	u32 copied;
 };

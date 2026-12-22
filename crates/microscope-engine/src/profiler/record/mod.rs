@@ -7,6 +7,7 @@ mod enrich;
 mod held;
 mod image_store;
 mod modules;
+mod moment;
 mod off_cpu;
 mod reorder;
 mod sample;
@@ -38,9 +39,10 @@ use crate::{ImageAddress, LoadedModule, ModuleImageId};
 use sample::unwind_with_modules;
 pub use state::Sites;
 use state::{
-    CaptureSink, DebugLoading, Image, Loads, Mapped, PendingSource, ProbeTracker, ProcessState,
-    ProfilerModules, ProfilerStats, ReorderBuffer, SampleScratch, TaskCorrelator, UnwindEngine,
-    image_of, image_of_mut, is_dynamic_linker, is_jsc_binary, record_at,
+    CaptureSink, DebugLoading, Image, InstructionStreams, Loads, Mapped, Pair, PendingSource,
+    ProbeTracker, ProcessState, ProfilerModules, ProfilerStats, ReorderBuffer, SampleScratch,
+    TaskCorrelator, UnwindEngine, image_of, image_of_mut, is_dynamic_linker, is_jsc_binary,
+    record_at,
 };
 
 fn modules_in(process: &ProcessState, images: &[Image]) -> Vec<(LoadedModule, DebugInfo)> {
@@ -198,7 +200,16 @@ fn v8_builtins_span(image: &crate::ModuleImage) -> Option<(ImageAddress, ImageAd
     (start <= end).then_some((start, end))
 }
 
-type Unpaired = Vec<((Tid, u32), u64, usize)>;
+/// Records of BPF's whose samples have not been read yet.
+type Unpaired = Vec<Waiting>;
+
+#[derive(Debug, Clone, Copy)]
+struct Waiting {
+    of: (Tid, u32),
+    time: u64,
+    index: usize,
+    moment: bool,
+}
 
 type NamedFrame = (u32, Option<Arc<str>>);
 
@@ -237,7 +248,7 @@ impl Processor {
                 root_exec_awaiting_mmap: false,
                 event_by_id: HashMap::default(),
                 raw_ids: Vec::new(),
-                ibs_stalls_event: None,
+                instructions: InstructionStreams::default(),
             },
             modules: ProfilerModules {
                 access_table: crate::process_atlas::ProcessAccessTable::default(),
@@ -281,6 +292,7 @@ impl Processor {
                 parallel_modules: Vec::new(),
                 parallel_results: Vec::new(),
                 stack_bytes: 0,
+                registers_at: perf::RegistersAt::default(),
             },
             tasks: TaskCorrelator {
                 tasks_of: None,
@@ -294,8 +306,8 @@ impl Processor {
                 triggered: false,
                 interpreted: None,
                 label_period_ns: None,
-                paired: None,
-                paired_bytes: Vec::new(),
+                paired: Pair::default(),
+                spare_bytes: Vec::new(),
             },
             stats: ProfilerStats {
                 ingesting: std::time::Duration::ZERO,
@@ -322,12 +334,17 @@ impl Processor {
         self.sink.raw_ids.extend_from_slice(ids);
     }
 
-    pub const fn set_ibs_stalls_event(&mut self, event: u32) {
-        self.sink.ibs_stalls_event = Some(event);
+    /// Keeps the instructions `event` tags as the samples of `stream`.
+    pub fn set_tagged_stream(&mut self, event: u32, stream: u32) {
+        self.sink.instructions.tagged.insert(event, stream);
     }
 
-    pub const fn has_ibs_stalls_event(&self) -> bool {
-        self.sink.ibs_stalls_event.is_some()
+    pub const fn set_ibs_stalls_stream(&mut self, stream: u32) {
+        self.sink.instructions.stalls = Some(stream);
+    }
+
+    pub const fn set_registers_at(&mut self, at: perf::RegistersAt) {
+        self.unwind.registers_at = at;
     }
 
     pub const fn copies_stacks_of(&mut self, bytes: u32) {

@@ -14,8 +14,8 @@ use super::super::probes::{self, Stacks};
 use super::cuts::Cut;
 use super::held::{Batches, RecordAt};
 use super::modules::{Mappings, ModuleIndex};
+use super::moment::Stack;
 use crate::capture::records::Truncation;
-use crate::profiler::perf_decode as decode;
 use crate::profiler::perf_types as perf;
 
 use crate::capture::CaptureBuilder;
@@ -191,7 +191,6 @@ pub(super) const LOCATED_KEPT: usize = 4;
 pub(super) struct PreUnwound {
     pub(super) frames: Vec<SampledFrame>,
     pub(super) end: StackEnd,
-    pub(super) leaf_unwind_address: Option<crate::VirtualAddress>,
     pub(super) modules: Arc<ModuleIndex>,
 }
 
@@ -199,18 +198,18 @@ pub(super) const PARALLEL_UNWIND_THRESHOLD: usize = 16;
 
 pub(super) const fn classify_stack_end(
     end: StackEnd,
-    sample: &decode::Sample<'_>,
+    stack: Stack<'_>,
     stack_bytes: u64,
 ) -> StackEnd {
     match end {
         StackEnd::Truncated(Truncation::StackCopyExhausted, module) => {
             // The kernel copies nothing where the registers are not the thread's own: a
             // precise sample tags a user instruction, but can interrupt the kernel after it.
-            let reason = if sample.stack_asked == 0 && stack_bytes > 0 {
+            let reason = if stack.asked == 0 && stack_bytes > 0 {
                 Truncation::NoStack
-            } else if sample.stack_asked < stack_bytes {
+            } else if stack.asked < stack_bytes {
                 Truncation::StackShortened
-            } else if (sample.stack.len() as u64) < sample.stack_asked {
+            } else if (stack.bytes.len() as u64) < stack.asked {
                 Truncation::Unreadable
             } else {
                 Truncation::StackCopyExhausted
@@ -231,7 +230,31 @@ pub(super) enum Loads {
     AfterProbes,
 }
 
-pub(super) type Pairs = HashMap<usize, (interpreted::RecordKey, usize)>;
+/// What BPF recorded for one sample.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Pair<At> {
+    /// The runtime's own stacks.
+    pub(super) runtime: Option<(interpreted::RecordKey, At)>,
+
+    /// The thread's registers and stack, where the sample found it.
+    pub(super) moment: Option<At>,
+}
+
+impl<At> Pair<At> {
+    pub(super) fn map<To>(self, to: impl Fn(At) -> To) -> Pair<To> {
+        Pair {
+            runtime: self.runtime.map(|(key, at)| (key, to(at))),
+            moment: self.moment.map(to),
+        }
+    }
+
+    pub(super) fn records(self) -> impl Iterator<Item = At> {
+        let runtime = self.runtime.map(|(_, at)| at);
+        runtime.into_iter().chain(self.moment)
+    }
+}
+
+pub(super) type Pairs = HashMap<usize, Pair<usize>>;
 
 pub(super) type Ordered<'a> = (&'a [(u64, usize)], &'a [RecordAt], &'a Pairs);
 
@@ -242,6 +265,15 @@ pub(super) struct Share {
     pub(super) until: u64,
     pub(super) raised: u64,
     pub(super) kept: u64,
+}
+
+/// The events that hold the instructions precise events tagged, apart from where the
+/// thread was when each interrupted it.
+#[derive(Debug, Default)]
+pub(super) struct InstructionStreams {
+    /// By the event that tagged them.
+    pub(super) tagged: HashMap<u32, u32>,
+    pub(super) stalls: Option<u32>,
 }
 
 /// Capture builder, sliding window cuts, off-CPU tracking, PMU event map, and PID filters.
@@ -260,7 +292,7 @@ pub(super) struct CaptureSink {
     pub(super) root_exec_awaiting_mmap: bool,
     pub(super) event_by_id: HashMap<u64, u32>,
     pub(super) raw_ids: Vec<u64>,
-    pub(super) ibs_stalls_event: Option<u32>,
+    pub(super) instructions: InstructionStreams,
 }
 
 /// Per-process mappings, deduplicated ELF/JIT/vDSO images, and deferred debug loading.
@@ -310,6 +342,7 @@ pub(super) struct UnwindEngine {
     pub(super) parallel_modules: Vec<(Pid, Arc<ModuleIndex>)>,
     pub(super) parallel_results: Vec<Option<PreUnwound>>,
     pub(super) stack_bytes: u64,
+    pub(super) registers_at: perf::RegistersAt,
 }
 
 /// Async task snapshot correlation state.
@@ -327,8 +360,10 @@ pub(super) struct ProbeTracker {
     pub(super) triggered: bool,
     pub(super) interpreted: Option<Interpreted>,
     pub(super) label_period_ns: Option<u64>,
-    pub(super) paired: Option<(interpreted::RecordKey, Vec<u8>)>,
-    pub(super) paired_bytes: Vec<u8>,
+    pub(super) paired: Pair<Vec<u8>>,
+
+    /// Buffers of earlier pairs, to use again.
+    pub(super) spare_bytes: Vec<Vec<u8>>,
 }
 
 /// CPU time accounting and record counters for profiler self-diagnostics.

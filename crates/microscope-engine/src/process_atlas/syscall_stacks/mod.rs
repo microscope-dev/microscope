@@ -787,10 +787,6 @@ impl Stacks {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "reconciles mapping generations, truncated stacks, interpreted Python/Node/Go frames, and shared-cache symbols"
-    )]
     pub fn finish_sampled(
         &mut self,
         process: Pid,
@@ -807,24 +803,6 @@ impl Stacks {
         }
         if self.uncover(process, &frames, end, sample.chain) {
             (frames, end) = self.unwind_copy(process, sample);
-        }
-        if let Some(bytes) = python
-            && sampler::is_go(bytes)
-            && let Some(mapped) = self.processes.get(&process)
-        {
-            let modules: Vec<UnwindModule<'_>> = mapped
-                .iter()
-                .filter_map(|mapped| {
-                    let info = mapped.image.info.as_deref()?;
-                    Some(UnwindModule {
-                        loaded: mapped.loaded,
-                        image: &info.image,
-                        unwind: info.unwind.as_ref(),
-                    })
-                })
-                .collect();
-            end =
-                sampler::stitch_go_stack(modules.as_slice(), &mut frames, end, bytes, MOST_FRAMES);
         }
         let runtime = self.interpreter(process);
         let mut stack = stack(&frames, end);

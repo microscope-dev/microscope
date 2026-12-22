@@ -81,6 +81,29 @@ impl std::str::FromStr for SamplingPrecision {
     }
 }
 
+impl SamplingPrecision {
+    /// Whether samples name the instruction that raised the event, wherever the
+    /// thread was once it was interrupted.
+    #[must_use]
+    pub const fn tags(self) -> bool {
+        matches!(
+            self,
+            Self::AmdIbs | Self::PreciseIp(PreciseLevel::Two | PreciseLevel::Three)
+        )
+    }
+}
+
+/// Which moment the registers of a precise sample are from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RegistersAt {
+    /// When the thread was interrupted: AMD IBS, and Intel PEBS before Ice Lake.
+    #[default]
+    Interrupt,
+
+    /// When the instruction ran, which later PEBS records with it.
+    Instruction,
+}
+
 /// Maximum CPU index supported in `CpuList` (matches Linux `CPU_SETSIZE`).
 pub const MAX_CPU_INDEX: u32 = 1024;
 

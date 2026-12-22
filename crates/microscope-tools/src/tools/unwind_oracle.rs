@@ -408,6 +408,7 @@ pub fn run(options: &Options) -> Result<String> {
                         registers: &live_registers,
                         stack: copied.get(..*bytes).unwrap_or(copied),
                         chain: &chain,
+                        others: None,
                     },
                     LIMIT,
                 );
@@ -638,6 +639,7 @@ pub fn run(options: &Options) -> Result<String> {
                                 registers: &sample.registers,
                                 stack: sample.stack.get(..*bytes).unwrap_or(&sample.stack),
                                 chain: &sample.chain,
+                                others: None,
                             },
                             LIMIT,
                         );

@@ -7,9 +7,9 @@
 use foldhash::HashMap;
 
 use super::{
-    DwarfRegister, FRAME_POINTER, FramePointerRule, MemoryReader, Modules, PROGRAM_COUNTER,
-    RegisterFile, STACK_POINTER, UnwindModule, frame_pointer, interrupted_registers_for,
-    program_counter, stack_pointer, strip_code_address,
+    Crossing, DwarfRegister, FRAME_POINTER, FramePointerRule, MemoryReader, Modules,
+    PROGRAM_COUNTER, RegisterFile, STACK_POINTER, UnwindModule, frame_pointer,
+    interrupted_registers_for, program_counter, stack_pointer, strip_code_address,
 };
 
 use microscope_core::{
@@ -25,6 +25,25 @@ pub struct SampledState<'a> {
     pub stack: &'a [u8],
 
     pub chain: &'a [u64],
+
+    /// What the sample holds of the thread's other stacks.
+    pub others: Option<&'a dyn OtherStacks>,
+}
+
+/// The stacks a runtime keeps beside the one its thread was sampled on.
+pub trait OtherStacks: std::fmt::Debug {
+    fn read_u64(&self, address: VirtualAddress) -> Option<u64>;
+
+    /// Finds the caller of a function that switches stacks, or `None` if the sample
+    /// does not say. `stack` reads what the sample copied of any of them.
+    fn cross(
+        &self,
+        image: &crate::ModuleImage,
+        function: ImageAddress,
+        registers: &RegisterFile,
+        after_call: bool,
+        stack: &mut dyn MemoryReader,
+    ) -> Option<Crossing>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,13 +98,21 @@ impl FrameRules {
 struct StackCopy<'a> {
     start: Option<u64>,
     bytes: &'a [u8],
+    others: Option<&'a dyn OtherStacks>,
+}
+
+impl StackCopy<'_> {
+    fn read(&self, address: VirtualAddress) -> Option<u64> {
+        let offset = usize::try_from(address.get().checked_sub(self.start?)?).ok()?;
+        let word = self.bytes.get(offset..offset.checked_add(8)?)?;
+        Some(u64::from_le_bytes(word.try_into().ok()?))
+    }
 }
 
 impl MemoryReader for StackCopy<'_> {
     fn read_u64(&mut self, address: VirtualAddress) -> Option<u64> {
-        let offset = usize::try_from(address.get().checked_sub(self.start?)?).ok()?;
-        let word = self.bytes.get(offset..offset.checked_add(8)?)?;
-        Some(u64::from_le_bytes(word.try_into().ok()?))
+        self.read(address)
+            .or_else(|| self.others?.read_u64(address))
     }
 }
 
@@ -139,6 +166,7 @@ fn sampled_frames<M: Modules + ?Sized>(
     let mut memory = StackCopy {
         start: registers.get(stack_pointer(arch)),
         bytes: sample.stack,
+        others: sample.others,
     };
 
     let walked = walk_cfi(
@@ -148,6 +176,7 @@ fn sampled_frames<M: Modules + ?Sized>(
         instruction,
         registers,
         &mut memory,
+        sample.others,
         limit,
         frames,
     );
@@ -214,6 +243,7 @@ pub fn unwind_memory<M: Modules + ?Sized>(
         instruction,
         registers,
         memory,
+        None,
         limit,
         &mut frames,
     );
@@ -255,6 +285,7 @@ fn walk_cfi<M: Modules + ?Sized>(
     instruction: u64,
     mut registers: RegisterFile,
     memory: &mut dyn MemoryReader,
+    others: Option<&dyn OtherStacks>,
     limit: usize,
     frames: &mut Vec<SampledFrame>,
 ) -> Walked {
@@ -263,6 +294,7 @@ fn walk_cfi<M: Modules + ?Sized>(
     let (pc_reg, fp_reg) = (program_counter(arch), frame_pointer(arch));
     let mut address = VirtualAddress::new(strip_code_address(target, instruction));
     let mut previous_cfa = None;
+    let mut after_call = false;
     let end = loop {
         let found = modules.module_at(address);
         let index = found.map(|(index, _)| index);
@@ -292,7 +324,35 @@ fn walk_cfi<M: Modules + ?Sized>(
                     .unwind
                     .stack_pointer_exact(image_address)
             });
-        if switches {
+        let crossing =
+            found
+                .filter(|_| switches)
+                .zip(others)
+                .and_then(|((index, function), others)| {
+                    let module = modules.module(index);
+                    others.cross(module.image, function, &registers, after_call, memory)
+                });
+        let known = crossing.is_some();
+        match crossing {
+            None | Some(Crossing::Stay) => {}
+            Some(Crossing::Resume(caller)) => {
+                registers = caller;
+                previous_cfa = None;
+            }
+            Some(ref crossed @ (Crossing::Continue(ref caller) | Crossing::Begin(ref caller))) => {
+                after_call = matches!(crossed, Crossing::Continue(_));
+                let Some(instruction) = caller.get(pc_reg) else {
+                    break StackEnd::Truncated(Truncation::StackSwitch, index);
+                };
+                let instruction = strip_code_address(target, instruction);
+                address = VirtualAddress::new(instruction.wrapping_sub(u64::from(after_call)));
+                registers = caller.clone();
+                previous_cfa = None;
+                continue;
+            }
+            Some(Crossing::Outermost) => return Walked::certain(StackEnd::Complete),
+        }
+        if switches && !known {
             if arch == Architecture::X86_64
                 && let Some((cfa, next)) =
                     unwind_cgo_alignment_shim(modules, found, &mut registers, memory)
@@ -305,6 +365,7 @@ fn walk_cfi<M: Modules + ?Sized>(
                 }
                 previous_cfa = Some(cfa);
                 address = next;
+                after_call = true;
                 continue;
             }
             break StackEnd::Truncated(Truncation::StackSwitch, index);
@@ -320,6 +381,7 @@ fn walk_cfi<M: Modules + ?Sized>(
             };
             address = instruction;
             registers = interrupted;
+            after_call = false;
             continue;
         }
 
@@ -365,14 +427,12 @@ fn walk_cfi<M: Modules + ?Sized>(
             };
             address = instruction;
             registers = interrupted;
+            after_call = false;
             continue;
         }
 
-        address = if step.signal_frame {
-            VirtualAddress::new(caller)
-        } else {
-            VirtualAddress::new(caller.wrapping_sub(1))
-        };
+        after_call = !step.signal_frame;
+        address = VirtualAddress::new(caller.wrapping_sub(u64::from(after_call)));
 
         registers = step.registers;
     };
@@ -402,7 +462,7 @@ fn unwind_cgo_alignment_shim<M: Modules + ?Sized>(
             // Only unwind via `%rbp` when `asmcgocall` is still on its caller's
             // stack (pre-switch prologue, post-switch epilogue, or already on `g0`).
             // Once switched onto `g0` for a goroutine call, `%rbp` points to the
-            // goroutine's heap stack far from `%rsp`, leaving it for BPF stitching.
+            // goroutine's heap stack far from `%rsp`, which only the runtime's state finds.
             let sp = registers.get(STACK_POINTER)?;
             if fp < sp || fp.wrapping_sub(sp) > 64 {
                 return None;
@@ -755,6 +815,7 @@ mod tests {
                 registers,
                 stack: &stack,
                 chain,
+                others: None,
             },
             16,
         );
@@ -1236,6 +1297,7 @@ mod tests {
                 registers: &regs,
                 stack: &[],
                 chain: &[],
+                others: None,
             },
             16,
         );

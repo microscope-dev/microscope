@@ -29,6 +29,11 @@ enum Program {
         interpreter: &'static str,
         script: &'static str,
     },
+
+    Node {
+        runtime: &'static str,
+        script: &'static str,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -39,7 +44,7 @@ pub struct Workload {
     measure: Measure,
 }
 
-pub const WORKLOADS: [Workload; 5] = [
+pub const WORKLOADS: [Workload; 6] = [
     Workload {
         name: "c",
         program: Program::Built("overhead"),
@@ -69,6 +74,15 @@ pub const WORKLOADS: [Workload; 5] = [
         program: Program::Python {
             interpreter: "3.14",
             script: "overhead.py",
+        },
+        arguments: &[],
+        measure: Measure::Lines,
+    },
+    Workload {
+        name: "node",
+        program: Program::Node {
+            runtime: "24",
+            script: "overhead.js",
         },
         arguments: &[],
         measure: Measure::Lines,
@@ -299,9 +313,12 @@ fn cpu_list(path: &str) -> Vec<usize> {
     cpus
 }
 
-fn run(workload: &Workload, setup: &str, options: &Options, placement: &Placement) -> Result<Run> {
-    let (reader, writer) = std::io::pipe()?;
-    let mut command = match workload.program {
+fn fixtures() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures")
+}
+
+fn command(program: Program, options: &Options) -> Result<Command> {
+    Ok(match program {
         Program::Built(program) => Command::new(options.programs.join(program)),
         Program::Python {
             interpreter,
@@ -310,16 +327,24 @@ fn run(workload: &Workload, setup: &str, options: &Options, placement: &Placemen
             let root = std::env::var_os("MICROSCOPE_CPYTHON")
                 .context("MICROSCOPE_CPYTHON names the interpreters; run in the dev shell")?;
             let mut command = Command::new(PathBuf::from(root).join(interpreter).join("python"));
-            command.args(["-I", "-B"]).arg(
-                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../..")
-                    .join("tests/fixtures/python")
-                    .join(script),
-            );
+            command
+                .args(["-I", "-B"])
+                .arg(fixtures().join("python").join(script));
             command
         }
-    };
+        Program::Node { runtime, script } => {
+            let root = std::env::var_os("MICROSCOPE_NODE")
+                .context("MICROSCOPE_NODE names the Node builds; run in the dev shell")?;
+            let mut command = Command::new(PathBuf::from(root).join(runtime).join("node"));
+            command.arg(fixtures().join("node").join(script));
+            command
+        }
+    })
+}
 
+fn run(workload: &Workload, setup: &str, options: &Options, placement: &Placement) -> Result<Run> {
+    let (reader, writer) = std::io::pipe()?;
+    let mut command = command(workload.program, options)?;
     let recorded = recorded_with(workload, setup);
     command
         .args(workload.arguments)

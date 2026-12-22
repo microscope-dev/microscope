@@ -56,7 +56,9 @@ fn render(current: &Profile, base: Option<&Profile>, options: &report::Options<'
     reason = "covers hottest-first ordering, min-percent/limit filtering, and cold-run collapsing"
 )]
 fn disassembly_sorts_hottest_first_filters_blocks_and_collapses_cold_runs() {
-    use microscope_engine::profiler::{CodeBlock, Disassembly, InstructionCost};
+    use microscope_engine::profiler::{
+        CodeBlock, Disassembly, InstructionCost, InstructionWeights,
+    };
     use microscope_engine::{InstructionToken, InstructionTokenKind};
 
     let tok = |text: &str| {
@@ -104,7 +106,7 @@ fn disassembly_sorts_hottest_first_filters_blocks_and_collapses_cold_runs() {
         unplaced: Vec::new(),
         unlined: None,
         inlined_into: None,
-        stall_weighted: false,
+        weights: InstructionWeights::Sampled,
     };
 
     // Default min_percent=1.0: hottest block first, <1% block hidden with footer,
@@ -208,7 +210,7 @@ fn disassembly_sorts_hottest_first_filters_blocks_and_collapses_cold_runs() {
         unplaced: Vec::new(),
         unlined: None,
         inlined_into: None,
-        stall_weighted: false,
+        weights: InstructionWeights::Sampled,
     };
     let mut no_collapse = Vec::new();
     report::write_disassembly(
@@ -253,7 +255,9 @@ fn disassembly_sorts_hottest_first_filters_blocks_and_collapses_cold_runs() {
 #[test]
 fn write_disassembly_ranks_inlined_blocks_by_target_symbol_weight() {
     use microscope_engine::disassembly::{InstructionToken, InstructionTokenKind};
-    use microscope_engine::profiler::{CodeBlock, CodeLine, Disassembly, InstructionCost};
+    use microscope_engine::profiler::{
+        CodeBlock, CodeLine, Disassembly, InstructionCost, InstructionWeights,
+    };
 
     let insn = |address: u64, own: u64, func: &str| InstructionCost {
         address,
@@ -301,7 +305,7 @@ fn write_disassembly_ranks_inlined_blocks_by_target_symbol_weight() {
         unplaced: Vec::new(),
         unlined: None,
         inlined_into: Some("account_event, create_transfer".to_owned()),
-        stall_weighted: false,
+        weights: InstructionWeights::Sampled,
     };
 
     let mut out = Vec::new();

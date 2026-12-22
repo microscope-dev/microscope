@@ -264,8 +264,8 @@ pub struct StackLayout {
     pub sched_bp: u64,
     pub sched_lr: Option<u64>,
     pub m_g0: u64,
-    pub m_gsignal: u64,
     pub m_curg: u64,
+    pub m_vdso_sp: u64,
 }
 
 pub fn stack_layout(image: &dyn RuntimeImage) -> Option<Result<StackLayout, Missing>> {
@@ -291,8 +291,8 @@ pub fn stack_layout(image: &dyn RuntimeImage) -> Option<Result<StackLayout, Miss
             sched_bp: g(&["sched", "bp"])?,
             sched_lr: g(&["sched", "lr"]).ok(),
             m_g0: threads.m_g0,
-            m_gsignal: threads.m_gsignal,
             m_curg: threads.m_curg,
+            m_vdso_sp: threads.m_vdso_sp,
         })
     })())
 }

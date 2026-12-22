@@ -5,241 +5,43 @@ use super::super::tasks::InterpretedWait;
 use super::modules::ModuleIndex;
 use crate::capture::builder::LineInput;
 use crate::capture::records::{AccountKind, FrameKind, NONE, Truncation, role_number};
+use crate::process_atlas::sampler_wire;
 use crate::profiler::perf_decode as decode;
 
 use crate::CodeRole;
 use crate::capture::CaptureBuilder;
 use crate::model::Pid;
+use crate::unwind::Modules as _;
 use crate::unwind::sample::{FrameRules, SampledFrame, SampledState, StackEnd, unwind_sample_into};
 
+use super::moment;
 use super::state::{Mapped, PreUnwound, Share, classify_stack_end};
 use super::{NamedFrame, Processor, code_at, find_interpreter, image_of};
-
-fn is_v8_builtin(name: &str) -> bool {
-    name.starts_with("Builtins_")
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct AddressMeta {
-    module: Option<usize>,
-    symbol: Option<crate::SymbolId>,
-    name: Option<std::sync::Arc<str>>,
-    role: crate::CodeRole,
-}
-
-fn address_meta(modules: &ModuleIndex, address: u64) -> AddressMeta {
-    use crate::unwind::Modules as _;
-    let Some((module_index, image_address)) =
-        modules.module_at(crate::VirtualAddress::new(address))
-    else {
-        return AddressMeta {
-            module: None,
-            symbol: None,
-            name: None,
-            role: crate::CodeRole::Ordinary,
-        };
-    };
-    let um = modules.module(module_index);
-    let role = um.image.code_role(image_address);
-    let (symbol, name) = match um.image.symbolize(image_address) {
-        Some(loc) => (Some(loc.symbol), Some(loc.name)),
-        None => (None, None),
-    };
-    AddressMeta {
-        module: Some(module_index),
-        symbol,
-        name,
-        role,
-    }
-}
-
-fn same_activation(precise: &AddressMeta, frame_index: usize, frame: &AddressMeta) -> bool {
-    if precise.module.is_some()
-        && precise.module == frame.module
-        && precise.symbol.is_some()
-        && precise.symbol == frame.symbol
-    {
-        return true;
-    }
-    if precise.role == crate::CodeRole::Interpreter
-        && frame.role == crate::CodeRole::Interpreter
-        && precise.module == frame.module
-    {
-        return true;
-    }
-    if frame_index != 0 {
-        return false;
-    }
-    // At the leaf frame, V8 builtins tail-jump to each other within one JS
-    // frame, and anonymous JIT pages carry no ELF symbols.
-    match (precise.module, frame.module) {
-        (Some(mod_a), Some(mod_b)) if mod_a == mod_b => {
-            match (precise.name.as_deref(), frame.name.as_deref()) {
-                (Some(a), Some(b)) => is_v8_builtin(a) && is_v8_builtin(b),
-                (None, None) => true,
-                _ => false,
-            }
-        }
-        (None, None) => true,
-        _ => false,
-    }
-}
-
-fn reconcile_precise_leaf(
-    frames: &mut Vec<SampledFrame>,
-    limit: usize,
-    precise_va: crate::VirtualAddress,
-    mut describe: impl FnMut(u64) -> AddressMeta,
-) -> Option<crate::VirtualAddress> {
-    let precise = describe(precise_va.get());
-
-    // If `precise_va` belongs to the leaf or one of its callers in the unwound
-    // stack — or to a sibling tail-calling interpreter / V8 builtin at the
-    // leaf — trim any post-tag callees instead of prepending a duplicate frame.
-    let caller_idx = frames.iter().enumerate().position(|(idx, frame)| {
-        let frame_meta = describe(frame.address.get());
-        same_activation(&precise, idx, &frame_meta)
-    });
-
-    if let Some(caller_idx) = caller_idx {
-        if caller_idx > 0 {
-            frames.drain(..caller_idx);
-        }
-        if let Some(leaf) = frames.first_mut() {
-            let unwind_addr = leaf.address;
-            leaf.address = precise_va;
-            leaf.module = precise.module;
-            leaf.role = precise.role;
-            return Some(unwind_addr);
-        }
-        return None;
-    }
-
-    if limit == 0 {
-        return None;
-    }
-
-    // Do not synthesize a `frame_pointer: None` leaf across a V8 builtin or
-    // anonymous JIT transition: BPF V8 frame placement matches `frames` by
-    // `(address, frame_pointer)` against the interrupt-time stack.
-    let leaf_is_jit_or_builtin = frames.first().is_some_and(|leaf| {
-        let leaf_meta = describe(leaf.address.get());
-        leaf_meta.module.is_none() || leaf_meta.name.as_deref().is_some_and(is_v8_builtin)
-    });
-    let precise_is_jit_or_builtin =
-        precise.module.is_none() || precise.name.as_deref().is_some_and(is_v8_builtin);
-    if leaf_is_jit_or_builtin || precise_is_jit_or_builtin {
-        return frames.first().map(|_| precise_va);
-    }
-
-    frames.insert(
-        0,
-        SampledFrame {
-            address: precise_va,
-            module: precise.module,
-            role: precise.role,
-            frame_pointer: None,
-            cfa: None,
-        },
-    );
-    frames.truncate(limit);
-    None
-}
-
-/// Where a thread made the system call whose first or last kernel instructions
-/// a precise sample interrupted, still on the user's stack.
-///
-/// AMD IBS tags a user instruction, but can interrupt the thread after it entered
-/// the kernel, which the disabled interrupts show: user code cannot disable them.
-/// `syscall` leaves `RSP` alone, `RIP` in `RCX`, and the flags in `R11`. The kernel
-/// has yet to save them, so the call chain is from an earlier entry.
-fn syscall_address(registers: &[(crate::unwind::DwarfRegister, u64)]) -> Option<u64> {
-    const INTERRUPTS: u64 = 1 << 9;
-    const KERNEL: u64 = 1 << 63;
-    const R11: crate::unwind::DwarfRegister = crate::unwind::DwarfRegister::new(11);
-
-    let register = |number| {
-        registers
-            .iter()
-            .find_map(|&(register, value)| (register == number).then_some(value))
-    };
-    let entered = register(decode::DWARF_FLAGS)? & INTERRUPTS == 0
-        && register(R11)? & INTERRUPTS != 0
-        && register(crate::unwind::STACK_POINTER)? & KERNEL == 0;
-    register(crate::unwind::x86_64::RCX).filter(|address| entered && address & KERNEL == 0)
-}
 
 pub(super) fn unwind_with_modules(
     modules: &Arc<ModuleIndex>,
     rules: &mut FrameRules,
-    registers: &mut [(crate::unwind::DwarfRegister, u64)],
-    chain: &[u64],
-    sample: &decode::Sample<'_>,
+    sampled: SampledState<'_>,
+    asked: u64,
     (limit, stack_bytes): (usize, u64),
     frames: &mut Vec<SampledFrame>,
-) -> (StackEnd, Option<crate::VirtualAddress>) {
-    let target = modules.target_for_sample(registers, chain);
-    let pc_reg = crate::unwind::program_counter(target.architecture);
-
-    let syscall = sample
-        .exact_ip
-        .then(|| syscall_address(registers))
-        .flatten();
-    let chain = if syscall.is_some() { &[] } else { chain };
-
-    // For precise samples (PEBS / AMD IBS / Arm SPE), the kernel writes the precise IP
-    // into `REGS_USER` while `SP`/`FP`/stack copy and `PERF_SAMPLE_CALLCHAIN`
-    // reflect the interrupt state. When they differ, unwind CFI from the
-    // consistent interrupt IP (`chain[0]`) and attribute the leaf to the
-    // precise IP so prologue/epilogue/ret skew cannot corrupt caller stacks.
-    let pc_entry = sample
-        .exact_ip
-        .then(|| {
-            let pc_idx = registers.iter().position(|&(reg, _)| reg == pc_reg)?;
-            let precise_ip = registers.get(pc_idx)?.1;
-            let intr_ip = syscall.or_else(|| chain.first().copied())?;
-            (precise_ip != intr_ip).then_some((pc_idx, precise_ip, intr_ip))
-        })
-        .flatten();
-
-    if let Some((pc_idx, _, intr_ip)) = pc_entry
-        && let Some(slot) = registers.get_mut(pc_idx)
-    {
-        slot.1 = intr_ip;
-    }
-
-    let state = SampledState {
-        registers,
-        stack: sample.stack,
-        chain,
+) -> StackEnd {
+    let target = modules.target_for_sample(sampled.registers, sampled.chain);
+    let end = unwind_sample_into(&**modules, target, rules, sampled, limit, frames);
+    let stack = moment::Stack {
+        bytes: sampled.stack,
+        asked,
     };
-    let end = unwind_sample_into(&**modules, target, rules, state, limit, frames);
-    let leaf_unwind_address = if let Some((pc_idx, precise_ip, _intr_ip)) = pc_entry {
-        if let Some(slot) = registers.get_mut(pc_idx) {
-            slot.1 = precise_ip;
-        }
-        reconcile_precise_leaf(
-            frames,
-            limit,
-            crate::VirtualAddress::new(precise_ip),
-            |addr| address_meta(modules, addr),
-        )
-    } else {
-        None
-    };
-
-    (
-        classify_stack_end(end, sample, stack_bytes),
-        leaf_unwind_address,
-    )
+    classify_stack_end(end, stack, stack_bytes)
 }
 
 impl Processor {
     pub(super) fn unwind(
         &mut self,
         sample: &decode::Sample<'_>,
+        (stack, go): (moment::Stack<'_>, Option<&sampler_wire::GoStack<'_>>),
         frames: &mut Vec<SampledFrame>,
-    ) -> (StackEnd, Option<crate::VirtualAddress>, Arc<ModuleIndex>) {
+    ) -> (StackEnd, Arc<ModuleIndex>) {
         let modules = self
             .modules
             .processes
@@ -247,24 +49,29 @@ impl Processor {
             .or_default()
             .mapped
             .index(&self.modules.images);
-        let (end, leaf_unwind_address) = unwind_with_modules(
+        let end = unwind_with_modules(
             &modules,
             &mut self.unwind.rules,
-            &mut self.unwind.registers,
-            &self.unwind.chain,
-            sample,
+            SampledState {
+                registers: &self.unwind.registers,
+                stack: stack.bytes,
+                chain: &self.unwind.chain,
+                others: go.map(|go| go as _),
+            },
+            stack.asked,
             (self.unwind.limit, self.unwind.stack_bytes),
             frames,
         );
-        (end, leaf_unwind_address, modules)
+        (end, modules)
     }
 
-    pub(super) fn kernel_leaf(&mut self, sample: &decode::Sample<'_>) -> Option<u32> {
+    pub(super) fn kernel_leaf(
+        &mut self,
+        sample: &decode::Sample<'_>,
+        moment: Option<&sampler_wire::Moment<'_>>,
+    ) -> Option<u32> {
         (self.unwind.kernel_stacks && sample.kernel).then(|| {
-            let call =
-                self.probes.paired.as_ref().and_then(|(_, bytes)| {
-                    crate::process_atlas::sampler_wire::kernel_syscall(bytes)
-                });
+            let call = moment.and_then(|moment| moment.syscall);
             let function = self.unwind.kernel_leaves.entry(call).or_insert_with(|| {
                 call.map_or_else(
                     || "[kernel: unknown]".to_owned(),
@@ -309,23 +116,26 @@ impl Processor {
         if sample.exact_ip {
             self.stats.exact_ip_samples = self.stats.exact_ip_samples.saturating_add(1);
         }
-        let kernel = self.kernel_leaf(sample);
+        let bpf = std::mem::take(&mut self.probes.paired);
+        let moment = bpf
+            .moment
+            .as_deref()
+            .and_then(|bytes| sampler_wire::decode_moment(bytes).ok());
+        let go = sampler_wire::go_stacks(bpf.runtime.as_ref().map(|(_, bytes)| bytes.as_slice()));
+        let kernel = self.kernel_leaf(sample, moment.as_ref());
         let time = sample.time.cast_signed();
         let thread = self.thread(sample.pid, sample.tid, time);
         let state = self.modules.processes.entry(sample.pid).or_default();
         if !std::mem::replace(&mut state.command_read, true) {
             self.read_command(sample.pid, time);
         }
-        self.unwind.registers.clear();
-        let dwarf_regs: &[crate::unwind::DwarfRegister] =
-            if sample.registers.len() == decode::AARCH64_DWARF_REGISTERS.len() {
-                decode::AARCH64_DWARF_REGISTERS.as_slice()
-            } else {
-                decode::DWARF_REGISTERS.as_slice()
-            };
-        self.unwind
-            .registers
-            .extend(dwarf_regs.iter().copied().zip(sample.registers.iter()));
+        let stack = moment::read(
+            sample,
+            moment.as_ref(),
+            self.unwind.registers_at,
+            (&mut self.unwind.registers, &mut self.unwind.chain),
+        );
+        let stacks = (stack, go.as_ref());
 
         if let Some((address, branch)) = self.sink.repeats {
             let register = |number| {
@@ -342,14 +152,12 @@ impl Processor {
             }
         }
 
-        self.unwind.chain.clear();
-        self.unwind.chain.extend(sample.user_chain());
         self.sink
             .builder
-            .count(AccountKind::StackBytes as u32, sample.stack.len() as u64);
+            .count(AccountKind::StackBytes as u32, stack.bytes.len() as u64);
 
         let mut scratch = std::mem::take(&mut self.unwind.scratch);
-        let (mut end, mut leaf_unwind_address, mut modules) = match preunwound {
+        let (mut end, mut modules) = match preunwound {
             Some(pre) => {
                 let current = self
                     .modules
@@ -360,24 +168,15 @@ impl Processor {
                     .index(&self.modules.images);
                 if Arc::ptr_eq(&current, &pre.modules) {
                     scratch.frames = pre.frames;
-                    (pre.end, pre.leaf_unwind_address, pre.modules)
+                    (pre.end, pre.modules)
                 } else {
-                    self.unwind(sample, &mut scratch.frames)
+                    self.unwind(sample, stacks, &mut scratch.frames)
                 }
             }
-            None => self.unwind(sample, &mut scratch.frames),
+            None => self.unwind(sample, stacks, &mut scratch.frames),
         };
         if self.refresh_perf_map(sample, &scratch.frames, &mut scratch.addresses) {
-            (end, leaf_unwind_address, modules) = self.unwind(sample, &mut scratch.frames);
-        }
-        if let Some((_, bytes)) = &self.probes.paired {
-            end = crate::process_atlas::sampler_wire::stitch_go_stack(
-                modules.as_ref(),
-                &mut scratch.frames,
-                end,
-                bytes,
-                self.unwind.limit,
-            );
+            (end, modules) = self.unwind(sample, stacks, &mut scratch.frames);
         }
         let (frames, owners) = (&scratch.frames, modules.owners());
 
@@ -386,7 +185,10 @@ impl Processor {
         }
 
         self.native_frames(frames, owners, (&mut scratch.named, &mut scratch.keys));
-        let (interpreted, running) = self.sampled_interpreted(sample, thread, frames);
+        let (interpreted, running) =
+            self.sampled_interpreted(sample, bpf.runtime.as_ref(), thread, frames);
+        self.probes.paired = bpf;
+        self.recycle_paired();
         self.activations(sample.pid, &scratch.named, &mut scratch.native);
         let native = &scratch.native;
 
@@ -414,12 +216,7 @@ impl Processor {
             });
         let cut = interpreted::v8_cut(&interpreted, runs_v8);
         let marker = if let Sampled::Placed { frames: placed, .. } = interpreted {
-            self.splice_placed(
-                native,
-                (frames, &scratch.keys),
-                leaf_unwind_address,
-                &placed,
-            );
+            self.splice_placed(native, (frames, &scratch.keys), &placed);
             cut
         } else {
             self.splice_interpreted(native, interpreted).or(cut)
@@ -460,13 +257,55 @@ impl Processor {
         self.sink
             .builder
             .sample_with_event(thread, time, sample.period, stack, NONE, event);
-        if let (Some(stall_event), Some(stalls)) =
-            (self.sink.ibs_stalls_event, sample.ibs_stall_cycles)
-            && stalls > 0
+        self.tagged(sample, (thread, time, event), &modules);
+    }
+
+    /// Records the instruction a precise event tagged, whose callers nothing recorded.
+    fn tagged(
+        &mut self,
+        sample: &decode::Sample<'_>,
+        (thread, time, event): (u32, i64, u32),
+        modules: &ModuleIndex,
+    ) {
+        let Some(address) = sample.tagged() else {
+            return;
+        };
+        let streams = &self.sink.instructions;
+        let weights = [
+            (streams.tagged.get(&event).copied(), Some(sample.period)),
+            (
+                streams.stalls,
+                sample.ibs_stall_cycles.filter(|&stalls| stalls > 0),
+            ),
+        ];
+        if !weights
+            .iter()
+            .any(|(stream, weight)| stream.is_some() && weight.is_some())
         {
-            self.sink
-                .builder
-                .sample_with_event(thread, time, stalls, stack, NONE, stall_event);
+            return;
+        }
+
+        let address = crate::VirtualAddress::new(address);
+        let found = modules.module_at(address);
+        let instruction = SampledFrame {
+            address,
+            module: found.map(|(module, _)| module),
+            role: found.map_or(CodeRole::Ordinary, |(module, address)| {
+                modules.module(module).image.code_role(address)
+            }),
+            frame_pointer: None,
+            cfa: None,
+        };
+        let (frame, _) = self.native_frame(&instruction, modules.owners());
+        let callers = self.sink.builder.truncation(Truncation::NoStack, NONE);
+        let stack = self.sink.builder.stack(&[frame, callers]);
+
+        for (stream, weight) in weights {
+            if let (Some(stream), Some(weight)) = (stream, weight) {
+                self.sink
+                    .builder
+                    .sample_with_event(thread, time, weight, stack, NONE, stream);
+            }
         }
     }
 
@@ -527,10 +366,10 @@ impl Processor {
     pub(super) fn sampled_interpreted(
         &mut self,
         sample: &decode::Sample<'_>,
+        paired: Option<&(interpreted::RecordKey, Vec<u8>)>,
         thread: u32,
         frames: &[crate::unwind::sample::SampledFrame],
     ) -> (Sampled, Option<u64>) {
-        let paired = self.probes.paired.take();
         let Some(interpreted) = &mut self.probes.interpreted else {
             return (Sampled::None, None);
         };
@@ -540,9 +379,8 @@ impl Processor {
         }
 
         let stack = paired
-            .as_ref()
-            .filter(|(_, bytes)| !crate::process_atlas::sampler_wire::is_v8(bytes))
-            .and_then(|(_, bytes)| crate::process_atlas::sampler_wire::decode(bytes).ok());
+            .filter(|(_, bytes)| !sampler_wire::is_v8(bytes))
+            .and_then(|(_, bytes)| sampler_wire::decode(bytes).ok());
         let time = sample.time.cast_signed();
         let label_period = self.probes.label_period_ns.unwrap_or(sample.period);
         if let Some(stack) = &stack {
@@ -554,9 +392,8 @@ impl Processor {
             );
         }
         let javascript = paired
-            .as_ref()
-            .filter(|(_, bytes)| crate::process_atlas::sampler_wire::is_v8(bytes))
-            .and_then(|(_, bytes)| crate::process_atlas::sampler_wire::decode_v8(bytes).ok());
+            .filter(|(_, bytes)| sampler_wire::is_v8(bytes))
+            .and_then(|(_, bytes)| sampler_wire::decode_v8(bytes).ok());
         if let Some(javascript) = javascript {
             interpreted.isolate(
                 &mut self.sink.builder,
@@ -570,20 +407,17 @@ impl Processor {
         let code = |address| code_at(processes, images, sample.pid, address);
         let sampled = interpreted.paired(
             sample.pid,
-            paired.as_ref().map(|(key, bytes)| (*key, bytes.as_slice())),
+            paired.map(|(key, bytes)| (*key, bytes.as_slice())),
             &code,
             frames,
         );
         let running = stack.and_then(|stack| stack.running_task);
-        self.probes.paired = paired;
-        self.recycle_paired();
         (sampled, running)
     }
 
     pub(super) fn recycle_paired(&mut self) {
-        if let Some((_, bytes)) = self.probes.paired.take() {
-            self.probes.paired_bytes = bytes;
-        }
+        let paired = std::mem::take(&mut self.probes.paired);
+        self.probes.spare_bytes.extend(paired.records());
     }
 
     pub(super) fn activations(
@@ -614,38 +448,14 @@ impl Processor {
         native.clear();
         keys.clear();
         for frame in frames {
-            let owner = frame
-                .module
-                .and_then(|module| owners.get(module).copied())
-                .filter(|owner| self.names(owner, frame.address.get()));
-            let key = owner.map_or_else(
-                || (NONE, frame.address.get()),
-                |owner| {
-                    (
-                        image_of(&self.modules.images, owner.image).module,
-                        owner.loaded.load_bias.wrapping_unload(frame.address).get(),
-                    )
-                },
-            );
-            let generated = frame
-                .module
-                .and_then(|module| owners.get(module))
-                .is_some_and(|owner| image_of(&self.modules.images, owner.image).generated);
-            let role = if generated {
-                role_number(CodeRole::Interpreter)
-            } else if owner.is_some() {
-                role_number(frame.role)
-            } else {
-                0
-            };
-            let id = self
-                .sink
-                .builder
-                .frame(FrameKind::Native, key.0, key.1, role);
+            let (id, key) = self.native_frame(frame, owners);
             keys.push(key);
 
-            let name = owner
+            let name = frame
+                .module
+                .and_then(|module| owners.get(module))
                 .filter(|_| frame.role == CodeRole::Interpreter)
+                .filter(|owner| self.names(owner, frame.address.get()))
                 .and_then(|owner| {
                     let info = image_of(&self.modules.images, owner.image).info.as_ref()?;
                     let address = owner.loaded.load_bias.wrapping_unload(frame.address);
@@ -653,6 +463,35 @@ impl Processor {
                 });
             native.push((id, name));
         }
+    }
+
+    /// A native frame's number, with the module and address that identify it.
+    fn native_frame(&mut self, frame: &SampledFrame, owners: &[Mapped]) -> (u32, (u32, u64)) {
+        let owner = frame.module.and_then(|module| owners.get(module).copied());
+        let generated =
+            owner.is_some_and(|owner| image_of(&self.modules.images, owner.image).generated);
+        let named = owner.filter(|owner| self.names(owner, frame.address.get()));
+        let key = named.map_or_else(
+            || (NONE, frame.address.get()),
+            |owner| {
+                (
+                    image_of(&self.modules.images, owner.image).module,
+                    owner.loaded.load_bias.wrapping_unload(frame.address).get(),
+                )
+            },
+        );
+        let role = if generated {
+            role_number(CodeRole::Interpreter)
+        } else if named.is_some() {
+            role_number(frame.role)
+        } else {
+            0
+        };
+        let id = self
+            .sink
+            .builder
+            .frame(FrameKind::Native, key.0, key.1, role);
+        (id, key)
     }
 
     pub(super) fn splice_interpreted(
@@ -706,28 +545,12 @@ impl Processor {
         &mut self,
         native: &[(u32, bool)],
         (frames, keys): (&[crate::unwind::sample::SampledFrame], &[(u32, u64)]),
-        leaf_unwind_address: Option<crate::VirtualAddress>,
         placed: &[interpreted::PlacedFrame],
     ) {
         self.unwind.frames.clear();
         let natives: Vec<_> = frames
             .iter()
-            .enumerate()
-            .map(|(index, frame)| {
-                let alt = (index == 0).then_some(leaf_unwind_address).flatten();
-                let address = if let Some(alt) = alt
-                    && placed.first().is_some_and(|first| {
-                        first.address == alt
-                            && frame
-                                .frame_pointer
-                                .is_none_or(|fp| fp == first.frame_pointer)
-                    }) {
-                    alt
-                } else {
-                    frame.address
-                };
-                (address, frame.frame_pointer)
-            })
+            .map(|frame| (frame.address, frame.frame_pointer))
             .collect();
         let walked: Vec<_> = placed
             .iter()
@@ -772,187 +595,5 @@ impl Processor {
         if let Some(outer) = before.last() {
             self.unwind.frames.extend_from_slice(outer);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{SymbolId, VirtualAddress};
-
-    fn frame(address: u64, module: Option<usize>, role: CodeRole, fp: Option<u64>) -> SampledFrame {
-        SampledFrame {
-            address: VirtualAddress::new(address),
-            module,
-            role,
-            frame_pointer: fp,
-            cfa: None,
-        }
-    }
-
-    fn meta(
-        module: Option<usize>,
-        sym: Option<u32>,
-        name: Option<&str>,
-        role: CodeRole,
-    ) -> AddressMeta {
-        AddressMeta {
-            module,
-            symbol: sym.map(SymbolId::new),
-            name: name.map(Into::into),
-            role,
-        }
-    }
-
-    #[test]
-    fn reconcile_precise_leaf_trims_post_tag_callees_on_call_skid() {
-        let mut frames = vec![
-            frame(0x2004, Some(0), CodeRole::Ordinary, Some(0x7000)),
-            frame(0x1010, Some(0), CodeRole::Interpreter, Some(0x7020)),
-            frame(0x3008, Some(0), CodeRole::Ordinary, Some(0x7040)),
-        ];
-        let alt =
-            reconcile_precise_leaf(
-                &mut frames,
-                16,
-                VirtualAddress::new(0x1008),
-                |addr| match addr {
-                    0x1000..=0x1fff => meta(
-                        Some(0),
-                        Some(1),
-                        Some("_PyEval_EvalFrameDefault"),
-                        CodeRole::Interpreter,
-                    ),
-                    0x2000..=0x2fff => meta(
-                        Some(0),
-                        Some(2),
-                        Some("_PyLong_FromMedium"),
-                        CodeRole::Ordinary,
-                    ),
-                    _ => meta(Some(0), Some(3), Some("thread_run"), CodeRole::Ordinary),
-                },
-            );
-        assert_eq!(alt, Some(VirtualAddress::new(0x1010)));
-        assert_eq!(frames.len(), 2);
-        assert_eq!(frames[0].address, VirtualAddress::new(0x1008));
-        assert_eq!(frames[0].role, CodeRole::Interpreter);
-        assert_eq!(frames[1].address, VirtualAddress::new(0x3008));
-    }
-
-    #[test]
-    fn reconcile_precise_leaf_merges_tail_calling_interpreter_handlers() {
-        let mut frames = vec![
-            frame(0x2004, Some(0), CodeRole::Interpreter, Some(0x7000)),
-            frame(0x3008, Some(0), CodeRole::Ordinary, Some(0x7020)),
-        ];
-        let alt =
-            reconcile_precise_leaf(
-                &mut frames,
-                16,
-                VirtualAddress::new(0x1008),
-                |addr| match addr {
-                    0x1000..=0x1fff => meta(
-                        Some(0),
-                        Some(1),
-                        Some("_TAIL_CALL_LOAD_FAST"),
-                        CodeRole::Interpreter,
-                    ),
-                    0x2000..=0x2fff => meta(
-                        Some(0),
-                        Some(2),
-                        Some("_TAIL_CALL_BINARY_OP"),
-                        CodeRole::Interpreter,
-                    ),
-                    _ => meta(Some(0), Some(3), Some("main"), CodeRole::Ordinary),
-                },
-            );
-        assert_eq!(alt, Some(VirtualAddress::new(0x2004)));
-        assert_eq!(frames.len(), 2);
-        assert_eq!(frames[0].address, VirtualAddress::new(0x1008));
-        assert_eq!(frames[0].role, CodeRole::Interpreter);
-    }
-
-    #[test]
-    fn reconcile_precise_leaf_handles_v8_builtins_and_jit_without_synthetic_frames() {
-        // Sibling V8 builtins at leaf update in place and keep frame_pointer + precise role.
-        let mut frames = vec![
-            frame(0x2004, Some(0), CodeRole::Interpreter, Some(0x7000)),
-            frame(0x3008, Some(0), CodeRole::Interpreter, Some(0x7020)),
-        ];
-        let alt =
-            reconcile_precise_leaf(
-                &mut frames,
-                16,
-                VirtualAddress::new(0x1008),
-                |addr| match addr {
-                    0x1000..=0x1fff => meta(
-                        Some(0),
-                        Some(1),
-                        Some("Builtins_IncHandler"),
-                        CodeRole::Ordinary,
-                    ),
-                    0x2000..=0x2fff => meta(
-                        Some(0),
-                        Some(2),
-                        Some("Builtins_InterpreterEntryTrampoline"),
-                        CodeRole::Interpreter,
-                    ),
-                    _ => meta(
-                        Some(0),
-                        Some(3),
-                        Some("Builtins_JSEntry"),
-                        CodeRole::Ordinary,
-                    ),
-                },
-            );
-        assert_eq!(alt, Some(VirtualAddress::new(0x2004)));
-        assert_eq!(frames.len(), 2);
-        assert_eq!(frames[0].address, VirtualAddress::new(0x1008));
-        assert_eq!(frames[0].role, CodeRole::Ordinary);
-        assert_eq!(frames[0].frame_pointer, Some(0x7000));
-
-        // Transition between V8 builtin and anonymous JIT preserves interrupt-time leaf and
-        // returns precise_va as the alternate leaf IP for V8 frame placement.
-        let mut jit_frames = vec![
-            frame(0x2004, Some(0), CodeRole::Ordinary, Some(0x7000)),
-            frame(0x3008, Some(0), CodeRole::Interpreter, Some(0x7020)),
-        ];
-        let jit_alt =
-            reconcile_precise_leaf(&mut jit_frames, 16, VirtualAddress::new(0x9000), |addr| {
-                match addr {
-                    0x2000..=0x2fff => meta(
-                        Some(0),
-                        Some(2),
-                        Some("Builtins_Multiply_Baseline"),
-                        CodeRole::Ordinary,
-                    ),
-                    0x3000..=0x3fff => meta(
-                        Some(0),
-                        Some(3),
-                        Some("Builtins_InterpreterEntryTrampoline"),
-                        CodeRole::Interpreter,
-                    ),
-                    _ => meta(None, None, None, CodeRole::Ordinary),
-                }
-            });
-        assert_eq!(jit_alt, Some(VirtualAddress::new(0x9000)));
-        assert_eq!(jit_frames.len(), 2);
-        assert_eq!(jit_frames[0].address, VirtualAddress::new(0x2004));
-
-        // Ordinary native return-skid still prepends the returned callee leaf.
-        let mut native = vec![frame(0x2004, Some(0), CodeRole::Ordinary, Some(0x7000))];
-        let native_alt = reconcile_precise_leaf(
-            &mut native,
-            16,
-            VirtualAddress::new(0x1008),
-            |addr| match addr {
-                0x1000..=0x1fff => meta(Some(0), Some(1), Some("leaf_helper"), CodeRole::Ordinary),
-                _ => meta(Some(0), Some(2), Some("caller_fn"), CodeRole::Ordinary),
-            },
-        );
-        assert_eq!(native_alt, None);
-        assert_eq!(native.len(), 2);
-        assert_eq!(native[0].address, VirtualAddress::new(0x1008));
-        assert_eq!(native[1].address, VirtualAddress::new(0x2004));
     }
 }

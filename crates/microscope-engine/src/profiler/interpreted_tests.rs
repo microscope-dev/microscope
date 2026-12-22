@@ -305,57 +305,6 @@ fn a_javascript_frame_has_a_line_only_where_it_called_another() {
     );
 }
 
-/// A precise sample's instruction can be in a handler while its frame pointer is
-/// already that of C++ the handler called, whose slots hold a stale `JSFunction`.
-#[test]
-fn a_precise_instruction_in_v8_does_not_vouch_for_a_cpp_frame() {
-    let phantom = sampler::RawV8Frame {
-        fp: 0x1_8000,
-        ..walked(0x1000, 0xb0, true)
-    };
-    let real = walked(0x2001, 0xb0, false);
-    assert_eq!(
-        settled(
-            &[phantom, real],
-            &[
-                (0x9000, 0x1_8000),
-                (0x8800, 0x1_9000),
-                (0x2000, 0x2001 << 4)
-            ]
-        ),
-        ["0xb0 None Some(\"busy.js\")"]
-    );
-}
-
-/// A precise sample stands at the instruction it tagged, so the native stack loses
-/// what that called before the interrupt. The JavaScript frames must lose it too.
-#[test]
-fn javascript_called_after_a_precise_instruction_is_not_part_of_its_stack() {
-    let frames = [
-        walked(0x1000, 0xa0, true),
-        walked(0x1801, 0xa8, false),
-        walked(0x2001, 0xb0, false),
-        walked(0x3001, 0xc0, false),
-    ];
-    assert_eq!(
-        settled(&frames, &[(0x2000, 0x2001 << 4), (0x3000, 0x3001 << 4)]),
-        ["0xb0 None Some(\"busy.js\")", "0xc0 Some(68) None"]
-    );
-
-    // C++ built without frame pointers can leave anything in the leaf's.
-    assert_eq!(
-        settled(
-            &frames[1..],
-            &[
-                (0x9000, 0x7fff_0000),
-                (0x2000, 0x2001 << 4),
-                (0x3000, 0x3001 << 4)
-            ]
-        ),
-        ["0xb0 None Some(\"busy.js\")", "0xc0 Some(68) None"]
-    );
-}
-
 #[test]
 fn missing_javascript_frames_cut_a_stack_that_runs_v8() {
     use crate::capture::records::Truncation;

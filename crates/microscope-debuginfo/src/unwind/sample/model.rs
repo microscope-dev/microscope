@@ -550,6 +550,7 @@ fn sample(stack: &Stack, truth: &Truth) -> (Vec<SampledFrame>, StackEnd) {
             registers: &registers,
             stack: &bytes,
             chain: &chain,
+            others: None,
         },
     )
 }
@@ -677,6 +678,7 @@ fn zero_return_address(frame_pointer: u64) -> (Vec<u64>, StackEnd) {
             ],
             stack: &bytes,
             chain: &[rip],
+            others: None,
         },
     );
 

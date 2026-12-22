@@ -129,6 +129,8 @@ pub mod flag {
 }
 
 pub mod sample {
+    pub const IP: u64 = 1 << 0;
+
     pub const TID: u64 = 1 << 1;
 
     pub const TIME: u64 = 1 << 2;

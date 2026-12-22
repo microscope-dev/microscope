@@ -73,14 +73,16 @@ pub fn encode_sample_aarch64(
     stack: &[u8],
 ) {
     // Clamp stack so the total record size fits inside perf's u16 length field (max 65528 bytes).
-    // Header(8) + id(8) + pid/tid(8) + time(8) + cpu/res(8) + period(8) + nr(8)
-    // + abi(8) + regs(33*8=264) + stack_size(8) + dyn_size(8) = 344 bytes overhead.
+    // Header(8) + id(8) + ip(8) + pid/tid(8) + time(8) + cpu/res(8) + period(8) + nr(8)
+    // + abi(8) + regs(33*8=264) + stack_size(8) + dyn_size(8) = 352 bytes overhead.
     const MAX_STACK: usize = 65_120;
     let used = stack.len().min(MAX_STACK);
     let padded_stack = (used + 7) & !7;
 
     let start = push_header(out, RECORD_SAMPLE, MISC_USER);
+    let [.., instruction] = registers;
     out.extend_from_slice(&identifier.to_le_bytes());
+    out.extend_from_slice(&instruction.to_le_bytes());
     out.extend_from_slice(&pid.to_le_bytes());
     out.extend_from_slice(&tid.to_le_bytes());
     out.extend_from_slice(&time.to_le_bytes());
@@ -335,6 +337,7 @@ mod tests {
                     assert_eq!(s.tid, Tid::new(100));
                     assert_eq!(s.period, 1_000_000);
                     assert_eq!(s.registers.len(), 33);
+                    assert_eq!(Some(&s.instruction), regs.last());
                     let decoded_regs: Vec<u64> = s.registers.iter().collect();
                     assert_eq!(decoded_regs, regs);
                     assert_eq!(s.stack, &stack);

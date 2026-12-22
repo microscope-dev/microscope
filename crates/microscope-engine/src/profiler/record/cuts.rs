@@ -228,7 +228,7 @@ mod tests {
 
     fn sample(time: u64) -> Vec<u8> {
         let thread = 7 | (u64::from(SAMPLED) << 32);
-        record(9, 0, &[1, thread, time, 3, 1_000, 0, 0, 0])
+        record(9, 0, &[1, 0, thread, time, 3, 1_000, 0, 0, 0])
     }
 
     fn switch(time: u64, out: bool) -> Vec<u8> {

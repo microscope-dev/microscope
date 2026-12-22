@@ -6,14 +6,16 @@ use foldhash::HashMap;
 use super::super::interpreted::{self};
 use super::held::{Batches, RecordAt};
 use crate::capture::records::AccountKind;
+use crate::process_atlas::sampler_wire;
 use crate::profiler::perf_decode as decode;
 use crate::profiler::perf_types as perf;
 
 use crate::model::{Pid, Tid};
-use crate::unwind::sample::FrameRules;
+use crate::unwind::sample::{FrameRules, SampledState};
 
-use super::state::{Loads, Ordered, PARALLEL_UNWIND_THRESHOLD, Pairs, PreUnwound};
-use super::{Processor, Unpaired, code_at, record_at, span_with, unwind_with_modules};
+use super::moment;
+use super::state::{Loads, Ordered, PARALLEL_UNWIND_THRESHOLD, Pair, Pairs, PreUnwound};
+use super::{Processor, Unpaired, Waiting, code_at, record_at, span_with, unwind_with_modules};
 
 impl Processor {
     pub fn ingest(&mut self, batch: &[u8], watermark: Option<u64>) {
@@ -138,11 +140,20 @@ impl Processor {
             .interpreted
             .as_ref()
             .is_some_and(|interpreted| interpreted.has_runtime(pid));
-        self.output_drained(unpaired, pid, key, data);
-        if !had_runtime {
-            deferred_outputs.push((pid, key, index));
+        let moment = sampler_wire::is_moment(data);
+        self.supersede(unpaired, key, moment);
+        if !moment {
+            self.output_drained(pid, key, data);
+            if !had_runtime {
+                deferred_outputs.push((pid, key, index));
+            }
         }
-        unpaired.push(((key.0, key.1), key.2, index));
+        unpaired.push(Waiting {
+            of: (key.0, key.1),
+            time: key.2,
+            index,
+            moment,
+        });
     }
 
     pub(super) fn process_blocks(
@@ -224,10 +235,10 @@ impl Processor {
                 }
                 decode::Record::Sample(sample) => {
                     let key = (sample.tid, sample.cpu);
-                    if let Some(at) = unpaired.iter().position(|(of, ..)| *of == key) {
-                        let (_, time, pair) = unpaired.swap_remove(at);
-                        paired_outputs.insert(pair);
-                        pairs.insert(index, ((key.0, key.1, time), pair));
+                    let pair = take_pair(&mut unpaired, key, time);
+                    paired_outputs.extend(pair.runtime.map(|(_, output)| output));
+                    if pair.records().next().is_some() {
+                        pairs.insert(index, pair);
                     }
                 }
                 decode::Record::Mmap(mmap) => {
@@ -305,8 +316,8 @@ impl Processor {
         // Cross-CPU first batch: an `Output` on CPU 0 can precede the executable's `Mmap`
         // on CPU > 0 within the same drain; retry once all `mapped_early` records have run.
         for &(pid, key, index) in deferred_outputs {
-            let still_live =
-                paired_outputs.contains(&index) || unpaired.iter().any(|&(_, _, at)| at == index);
+            let still_live = paired_outputs.contains(&index)
+                || unpaired.iter().any(|waiting| waiting.index == index);
             if !still_live {
                 continue;
             }
@@ -335,9 +346,9 @@ impl Processor {
         let mut pos = 0;
         while let Some(&(time, index)) = order.get(pos) {
             let at = record(index);
-            let pair = pairs.get(&index).map(|&(key, pair)| (key, record(pair)));
+            let pair = pairs.get(&index).copied().unwrap_or_default().map(record);
             if stopped.is_some() || watermark.is_some_and(|watermark| time > watermark) {
-                self.reorder.held.extend(pair.map(|(_, pair)| pair));
+                self.reorder.held.extend(pair.records());
                 self.reorder.held.push(at);
                 pos += 1;
                 continue;
@@ -353,22 +364,21 @@ impl Processor {
                 && let Some(run) = order.get(pos..run_end)
             {
                 let mut preunwound = std::mem::take(&mut self.unwind.parallel_results);
-                self.unwind_sample_run(run, records, batches, outputs, &mut preunwound);
+                self.unwind_sample_run((run, records, pairs), batches, outputs, &mut preunwound);
                 for (&(sample_time, sample_index), pre) in run.iter().zip(preunwound.iter_mut()) {
                     let pre = pre.take();
                     let sample_at = record(sample_index);
                     let sample_pair = pairs
                         .get(&sample_index)
-                        .map(|&(key, pair)| (key, record(pair)));
+                        .copied()
+                        .unwrap_or_default()
+                        .map(record);
                     if stopped.is_some() {
-                        self.reorder.held.extend(sample_pair.map(|(_, pair)| pair));
+                        self.reorder.held.extend(sample_pair.records());
                         self.reorder.held.push(sample_at);
                         continue;
                     }
-                    self.probes.paired = sample_pair.and_then(|(key, pair)| {
-                        let data = self.output_data(batches.record(pair), outputs)?;
-                        Some((key, data))
-                    });
+                    self.pair(sample_pair, batches, outputs);
                     if let Some(Ok((decode::Record::Sample(sample), _))) = decode::next_with_options(
                         batches.record(sample_at),
                         outputs,
@@ -378,7 +388,7 @@ impl Processor {
                         self.process_sample_record(sample, pre);
                     }
                     if self.reorder.stopped.is_some() {
-                        self.reorder.held.extend(sample_pair.map(|(_, pair)| pair));
+                        self.reorder.held.extend(sample_pair.records());
                         self.reorder.held.push(sample_at);
                         stopped = Some(sample_time);
                     }
@@ -388,10 +398,7 @@ impl Processor {
                 continue;
             }
 
-            self.probes.paired = pair.and_then(|(key, pair)| {
-                let data = self.output_data(batches.record(pair), outputs)?;
-                Some((key, data))
-            });
+            self.pair(pair, batches, outputs);
 
             if let Some(Ok((record, _))) = decode::next_with_options(
                 batches.record(at),
@@ -403,7 +410,7 @@ impl Processor {
             }
 
             if self.reorder.stopped.is_some() {
-                self.reorder.held.extend(pair.map(|(_, pair)| pair));
+                self.reorder.held.extend(pair.records());
                 self.reorder.held.push(at);
                 stopped = Some(time);
             }
@@ -448,8 +455,7 @@ impl Processor {
     #[allow(clippy::too_many_lines)]
     pub(super) fn unwind_sample_run(
         &mut self,
-        run: &[(u64, usize)],
-        records: &[RecordAt],
+        (run, records, pairs): Ordered<'_>,
         batches: &Batches,
         outputs: &[u64],
         out: &mut Vec<Option<PreUnwound>>,
@@ -491,6 +497,7 @@ impl Processor {
         let fixed_period = self.sink.fixed_period;
         let limit = self.unwind.limit;
         let stack_bytes = self.unwind.stack_bytes;
+        let registers_at = self.unwind.registers_at;
         let exact_pids = self.sink.exact_pids.as_ref();
 
         let unwind_one = |scratch: &mut (
@@ -513,30 +520,30 @@ impl Processor {
             }
             let modules = Arc::clone(&pid_modules.iter().find(|(pid, _)| *pid == sample.pid)?.1);
             let (registers, chain, rules) = scratch;
-            registers.clear();
-            let dwarf_regs: &[crate::unwind::DwarfRegister] =
-                if sample.registers.len() == decode::AARCH64_DWARF_REGISTERS.len() {
-                    decode::AARCH64_DWARF_REGISTERS.as_slice()
-                } else {
-                    decode::DWARF_REGISTERS.as_slice()
-                };
-            registers.extend(dwarf_regs.iter().copied().zip(sample.registers.iter()));
-            chain.clear();
-            chain.extend(sample.user_chain());
+            let pair = pairs.get(&index).copied().unwrap_or_default();
+            let bytes = |index| output_bytes(batches.record(record_at(records, index)), outputs);
+            let moment = pair.moment.and_then(bytes);
+            let moment = moment.and_then(|bytes| sampler_wire::decode_moment(bytes).ok());
+            let runtime = pair.runtime.and_then(|(_, index)| bytes(index));
+            let go = sampler_wire::go_stacks(runtime);
+            let stack = moment::read(&sample, moment.as_ref(), registers_at, (registers, chain));
             let mut frames = Vec::new();
-            let (end, leaf_unwind_address) = unwind_with_modules(
+            let end = unwind_with_modules(
                 &modules,
                 rules,
-                registers,
-                chain,
-                &sample,
+                SampledState {
+                    registers,
+                    stack: stack.bytes,
+                    chain,
+                    others: go.as_ref().map(|go| go as _),
+                },
+                stack.asked,
                 (limit, stack_bytes),
                 &mut frames,
             );
             Some(PreUnwound {
                 frames,
                 end,
-                leaf_unwind_address,
                 modules,
             })
         };
@@ -587,9 +594,25 @@ impl Processor {
         self.sample_inner(&sample, preunwound);
     }
 
-    pub(super) fn output_drained(
+    /// Drops the record that waits for a sample on the same thread and CPU, as each
+    /// comes just before its own.
+    fn supersede(
         &mut self,
         unpaired: &mut Unpaired,
+        (tid, cpu, _): interpreted::RecordKey,
+        moment: bool,
+    ) {
+        let same = |waiting: &Waiting| waiting.of == (tid, cpu) && waiting.moment == moment;
+        if let Some(index) = unpaired.iter().position(same) {
+            let superseded = unpaired.remove(index);
+            if let Some(interpreted) = self.probes.interpreted.as_mut().filter(|_| !moment) {
+                interpreted.dropped((tid, cpu, superseded.time));
+            }
+        }
+    }
+
+    pub(super) fn output_drained(
+        &mut self,
         pid: Pid,
         (tid, cpu, time): (Tid, u32, u64),
         data: &[u8],
@@ -598,24 +621,23 @@ impl Processor {
         let Some(interpreted) = self.probes.interpreted.as_mut() else {
             return;
         };
-        if let Some(index) = unpaired.iter().position(|(of, ..)| *of == (tid, cpu)) {
-            let (_, superseded, _) = unpaired.remove(index);
-            interpreted.dropped((tid, cpu, superseded));
-        }
-
         let code = |address| code_at(processes, images, pid, address);
         interpreted.drained(pid, (tid, cpu, time), data, &code);
     }
 
-    pub(super) fn output_data(&mut self, bytes: &[u8], outputs: &[u64]) -> Option<Vec<u8>> {
-        let Some(Ok((decode::Record::Output { data, .. }, _))) = decode::next_of(bytes, outputs)
-        else {
-            return None;
+    /// Copies out what BPF recorded for the next sample to be processed.
+    fn pair(&mut self, pair: Pair<RecordAt>, batches: &Batches, outputs: &[u64]) {
+        self.recycle_paired();
+        let mut copy = |at| {
+            let data = output_bytes(batches.record(at), outputs)?;
+            let mut kept = self.probes.spare_bytes.pop().unwrap_or_default();
+            kept.clear();
+            kept.extend_from_slice(data);
+            Some(kept)
         };
-        let mut kept = std::mem::take(&mut self.probes.paired_bytes);
-        kept.clear();
-        kept.extend_from_slice(data);
-        Some(kept)
+        let runtime = pair.runtime.and_then(|(key, at)| Some((key, copy(at)?)));
+        let moment = pair.moment.and_then(&mut copy);
+        self.probes.paired = Pair { runtime, moment };
     }
 
     pub(super) fn hold_unpaired(
@@ -624,14 +646,50 @@ impl Processor {
         records: &[RecordAt],
         watermark: Option<u64>,
     ) {
-        for ((tid, cpu), time, index) in unpaired {
+        for Waiting {
+            of: (tid, cpu),
+            time,
+            index,
+            moment,
+        } in unpaired
+        {
             if watermark.is_some_and(|watermark| {
                 time.saturating_add(interpreted::PAIRING_SLACK) > watermark
             }) {
                 self.reorder.held.push(record_at(records, index));
-            } else if let Some(interpreted) = &mut self.probes.interpreted {
+            } else if let Some(interpreted) = &mut self.probes.interpreted
+                && !moment
+            {
                 interpreted.dropped((tid, cpu, time));
             }
         }
     }
+}
+
+fn output_bytes<'a>(record: &'a [u8], outputs: &[u64]) -> Option<&'a [u8]> {
+    match decode::next_of(record, outputs) {
+        Some(Ok((decode::Record::Output { data, .. }, _))) => Some(data),
+        _ => None,
+    }
+}
+
+/// Takes what BPF recorded just before the sample of `time` on the same thread and CPU.
+pub(super) fn take_pair(unpaired: &mut Unpaired, of: (Tid, u32), time: u64) -> Pair<usize> {
+    /// BPF's record comes this long before its sample at most. One from further back is
+    /// of a sample that was lost, whose registers and stack this one does not have.
+    const SAME_SAMPLE: u64 = 1_000_000;
+
+    let mut pair = Pair::default();
+    unpaired.retain(|waiting| {
+        if waiting.of != of {
+            return true;
+        }
+        if !waiting.moment {
+            pair.runtime = Some(((of.0, of.1, waiting.time), waiting.index));
+        } else if waiting.time.abs_diff(time) <= SAME_SAMPLE {
+            pair.moment = Some(waiting.index);
+        }
+        false
+    });
+    pair
 }

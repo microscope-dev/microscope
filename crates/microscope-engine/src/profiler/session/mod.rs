@@ -19,7 +19,7 @@ use super::{
 };
 
 use super::syscall_trace::{SyscallEngine, SyscallLevel, SyscallTrace, Traced};
-use crate::backend::bpf::sampler::{Sampler, SamplerError, Thin};
+use crate::backend::bpf::sampler::{Loaded, Sampled, Sampler, SamplerError, Thin};
 use crate::backend::perf;
 use crate::capture::records::AccountKind;
 use crate::model::Pid;
@@ -73,15 +73,53 @@ fn register_perf_events(
 ) {
     processor.register_event_ids(events.event_ids());
     processor.register_raw_ids(events.raw_ids());
-    record_precisions(processor.builder(), events.precisions());
-    if !events.raw_ids().is_empty() {
-        let stall_index = u32::try_from(1 + options.extra_events.len()).unwrap_or(u32::MAX);
-        processor.set_ibs_stalls_event(stall_index);
-        processor.builder().setting(
-            &format!("precision {stall_index}"),
-            perf::SamplingPrecision::AmdIbs.as_setting(),
-        );
+    let at = perf::registers_at();
+    processor.set_registers_at(at);
+
+    let mut names = vec![
+        match &options.source {
+            SampleSource::Clock { .. } => "cpu-clock",
+            SampleSource::Event { event, .. } => event.name(),
+            SampleSource::Function { .. } => "function",
+        }
+        .to_owned(),
+    ];
+    names.extend(
+        options
+            .extra_events
+            .iter()
+            .map(|event| event.name().to_owned()),
+    );
+    let mut precisions = events.precisions().to_vec();
+    debug_assert_eq!(names.len(), precisions.len(), "each event has a precision");
+
+    // A sample's own first frame is the instruction where the registers come with it.
+    if at == perf::RegistersAt::Interrupt {
+        for (event, precision) in (0_u32..).zip(events.precisions()) {
+            let Some(name) = names.get(event as usize).filter(|_| precision.tags()) else {
+                continue;
+            };
+            let name = format!("{}{name}", super::TAGGED_EVENT);
+            processor.set_tagged_stream(event, stream(&names));
+            names.push(name);
+            precisions.push(*precision);
+        }
     }
+    if !events.raw_ids().is_empty() {
+        processor.set_ibs_stalls_stream(stream(&names));
+        names.push(super::IBS_STALLS_EVENT.to_owned());
+        precisions.push(perf::SamplingPrecision::AmdIbs);
+    }
+
+    record_precisions(processor.builder(), &precisions);
+    if names.len() > 1 {
+        processor.builder().setting("events", &names.join(","));
+    }
+}
+
+/// The number the next of `names` gets.
+fn stream(names: &[String]) -> u32 {
+    u32::try_from(names.len()).unwrap_or(u32::MAX)
 }
 
 fn record_precisions(
@@ -230,12 +268,17 @@ pub fn record_watched_with_pid(
     let mut processor = processor(&options, breakpoint, !watched);
     let _jitdump_dir = ready(&mut command, &options, &mut processor);
     let (stack_bytes, stack_copy) = stack_copy(&mut processor, &program, None, options.stack);
-    let events = build_event_options(source, &options, stack_bytes, &mut processor);
+    let mut unwalked = None;
+    let mut loaded = Walker::load(&options, stack_bytes, &mut unwalked)?;
+    let stacks = (
+        stack_bytes,
+        loaded.as_ref().is_some_and(Loaded::copies_stacks),
+    );
+    let events = build_event_options(source, &options, stacks, &mut processor);
     let launch = launch_options(&options, breakpoint.is_some());
 
     let mut syscalls = None;
     let mut walker = None;
-    let mut unwalked = None;
     let mut thin = None;
     let mut refused = None;
     let mut pmu = perf::PmuCounters::default();
@@ -247,18 +290,21 @@ pub fn record_watched_with_pid(
         pmu = perf::PmuCounters::open_opportunistic(pid, true, exclude_kernel, topdown);
         let initial_go_layout = which(&program)
             .and_then(|path| std::fs::canonicalize(path).ok())
-            .and_then(|path| processor.program_go_layout(&path));
-        match Walker::beside(events, &mut processor, &options, &mut unwalked) {
-            Ok(attached) => {
-                walker = attached.map(|mut attached| {
+            .and_then(|path| {
+                let bias = perf::held_program_bias(pid, events);
+                processor.program_go_layout(&path, bias)
+            });
+        if let Some(loaded) = loaded.take() {
+            match Walker::attach(loaded, events, &mut processor) {
+                Ok(mut attached) => {
                     attached.lay_out_before(&mut processor, pid, &program, initial_go_layout);
-                    attached
-                });
-            }
-            Err(error) => {
-                let why = error.to_string();
-                refused = Some(error);
-                return Err(why);
+                    walker = Some(attached);
+                }
+                Err(error) => {
+                    let why = error.to_string();
+                    refused = Some(error);
+                    return Err(why);
+                }
             }
         }
 
@@ -306,7 +352,7 @@ pub fn record_watched_with_pid(
         &program,
         pid,
         events.pages(),
-        stack_bytes,
+        stacks,
         stack_copy,
     );
 
@@ -373,7 +419,7 @@ pub fn record_watched_with_pid(
 fn build_event_options(
     source: perf::Source,
     options: &RecordOptions,
-    stack_bytes: u32,
+    (stack_bytes, bpf_stacks): (u32, bool),
     processor: &mut record::Processor,
 ) -> perf::EventOptions {
     if let perf::Source::Breakpoint { period, .. } = source
@@ -385,6 +431,7 @@ fn build_event_options(
         source,
         extra_sources: extra_perf_sources(options),
         stack_bytes,
+        bpf_stacks,
         kernel: options.kernel_stacks,
         ring_pages: options.ring_pages,
         switches: options.off_cpu,
@@ -542,7 +589,13 @@ fn run_attached(
             (stack_bytes, desc)
         }
     };
-    let events_cfg = build_event_options(source, &options, stack_bytes, &mut processor);
+    let mut unwalked = None;
+    let loaded = Walker::load(&options, stack_bytes, &mut unwalked)?;
+    let stacks = (
+        stack_bytes,
+        loaded.as_ref().is_some_and(Loaded::copies_stacks),
+    );
+    let events_cfg = build_event_options(source, &options, stacks, &mut processor);
     let held = should_hold_attached_events_for(crate::backend::HOST_OS, &options);
 
     let mut attached = match mode {
@@ -567,8 +620,9 @@ fn run_attached(
     let pmu = matches!(mode, AttachMode::Single).then(|| {
         perf::PmuCounters::open_for_process(lead_pid, !options.kernel_stacks, options.topdown)
     });
-    let mut unwalked = None;
-    let mut walker = Walker::beside(attached.events(), &mut processor, &options, &mut unwalked)?;
+    let mut walker = loaded
+        .map(|loaded| Walker::attach(loaded, attached.events(), &mut processor))
+        .transpose()?;
     if let Some(why) = unwalked {
         options.walk = Walk::Unable(why);
     }
@@ -614,7 +668,7 @@ fn run_attached(
         &name,
         lead_pid,
         pages,
-        stack_bytes,
+        stacks,
         stack_copy_desc,
     );
     if let Some(walker) = &mut walker {
@@ -723,18 +777,23 @@ impl From<SamplerError> for RecordError {
 }
 
 impl Walker {
-    fn beside(
-        events: &perf::Events,
-        processor: &mut record::Processor,
+    /// Loads the program before the events are opened, as perf copies the stacks if the
+    /// kernel refuses it.
+    fn load(
         options: &RecordOptions,
+        stack_bytes: u32,
         unwalked: &mut Option<String>,
-    ) -> Result<Option<Self>, SamplerError> {
+    ) -> Result<Option<Loaded>, SamplerError> {
         if !options.kernel_stacks && !options.walk.tried() {
             return Ok(None);
         }
 
-        match Self::attach(events, processor, options.kernel_stacks) {
-            Ok(walker) => Ok(Some(walker)),
+        let _span = crate::span!("record bpf load");
+        match Sampler::load(Sampled {
+            kernel: options.kernel_stacks,
+            stack_bytes,
+        }) {
+            Ok(loaded) => Ok(Some(loaded)),
             Err(error) if !options.kernel_stacks && options.walk == Walk::IfAble => {
                 *unwalked = Some(error.to_string());
                 Ok(None)
@@ -744,12 +803,11 @@ impl Walker {
     }
 
     fn attach(
+        loaded: Loaded,
         events: &perf::Events,
         processor: &mut record::Processor,
-        kernel: bool,
     ) -> Result<Self, SamplerError> {
-        let _span = crate::span!("record bpf load");
-        let (sampler, outputs) = Sampler::load(events, kernel)?;
+        let (sampler, outputs) = Sampler::attach(loaded, events)?;
         processor.interpret(outputs);
         Ok(Self {
             sampler,
@@ -946,38 +1004,16 @@ fn processor(
     processor
 }
 
-fn record_event_names(
-    builder: &mut crate::capture::CaptureBuilder,
-    options: &RecordOptions,
-    has_ibs_stalls: bool,
-) {
-    if options.extra_events.is_empty() && !has_ibs_stalls {
-        return;
-    }
-    let primary = match &options.source {
-        SampleSource::Clock { .. } => "cpu-clock",
-        SampleSource::Event { event, .. } => event.name(),
-        SampleSource::Function { .. } => "function",
-    };
-    let mut names = vec![primary];
-    names.extend(options.extra_events.iter().map(|ev| ev.name()));
-    if has_ibs_stalls {
-        names.push(super::IBS_STALLS_EVENT);
-    }
-    builder.setting("events", &names.join(","));
-}
-
 fn settings(
     processor: &mut record::Processor,
     options: &RecordOptions,
     program: &Path,
     pid: u32,
     ring_pages: usize,
-    stack_bytes: u32,
+    (stack_bytes, bpf_stacks): (u32, bool),
     stack_copy: String,
 ) {
     processor.copies_stacks_of(stack_bytes);
-    let has_ibs_stalls = processor.has_ibs_stalls_event();
     let builder = processor.builder();
     if let SampleSource::Function { .. } = options.source {
         builder.setting("function stacks", "sampled");
@@ -986,7 +1022,6 @@ fn settings(
     for (key, value) in options.syscalls.settings() {
         builder.setting(key, &value);
     }
-    record_event_names(builder, options, has_ibs_stalls);
     if let (Some(budget), SampleSource::Clock { .. }) = (options.budget, &options.source)
         && let Some(why) = Thin::unavailable()
     {
@@ -1031,6 +1066,7 @@ fn settings(
         ("weight", options.source.unit().to_owned()),
         ("stack bytes", stack_bytes.to_string()),
         ("stack copy", stack_copy),
+        ("stack reader", stack_reader(options, bpf_stacks)),
         ("off-CPU", if options.off_cpu { "on" } else { "off" }.into()),
         (
             "window",
@@ -1080,6 +1116,14 @@ pub fn affordable_rate(budget: Budget) -> Option<u32> {
     Thin::unavailable()?;
     let cpus = perf::online_cpus().map_or(1, |cpus| cpus.len());
     Some(super::budget::unfiltered_rate(budget, cpus))
+}
+
+fn stack_reader(options: &RecordOptions, bpf: bool) -> String {
+    match &options.walk {
+        _ if bpf => "BPF".into(),
+        Walk::Unable(why) => format!("the sampler, not BPF: {why}"),
+        _ => "the sampler".into(),
+    }
 }
 
 fn interpreted_frames(options: &RecordOptions, program: &Path) -> String {

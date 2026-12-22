@@ -89,7 +89,11 @@ pub(super) fn source_attr(
             | flag::WATERMARK,
         read_format: sys::FORMAT_LOST,
         sample_regs_user: decode::REGISTERS,
-        sample_stack_user: options.stack_bytes,
+        sample_stack_user: if options.bpf_stacks {
+            0
+        } else {
+            options.stack_bytes
+        },
         clockid: libc::CLOCK_MONOTONIC,
         sample_max_stack: crate::unwind::sample::CHAIN_LIMIT,
         ..sys::Attr::default()
@@ -381,6 +385,7 @@ pub fn probe_hardware_cycles(
         },
         extra_sources: Vec::new(),
         stack_bytes: 512,
+        bpf_stacks: false,
         kernel,
         ring_pages: 4,
         switches: false,
@@ -696,6 +701,12 @@ pub fn attach_many(
         events,
         wake: ProcessWatch(wake),
     })
+}
+
+/// Where a launched program that has yet to run is loaded: nowhere, as it is held before
+/// its `execve`.
+pub const fn held_program_bias(_pid: u32, _events: &Events) -> Option<crate::LoadBias> {
+    None
 }
 
 pub fn program_bias(pid: u32) -> Option<crate::LoadBias> {

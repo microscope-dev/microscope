@@ -292,6 +292,25 @@ pub struct FrameContext {
     pub signal_frame: bool,
 }
 
+/// Where a function that switches stacks has its caller.
+#[derive(Debug, Clone)]
+pub enum Crossing {
+    /// On the stack the thread is on.
+    Stay,
+
+    /// On another stack, where the same function has these registers.
+    Resume(RegisterFile),
+
+    /// On another stack, at the call these registers return from.
+    Continue(RegisterFile),
+
+    /// On another stack, about to run the instruction these registers are at.
+    Begin(RegisterFile),
+
+    /// Nowhere: the function has no caller.
+    Outermost,
+}
+
 const DENSE_REGISTERS: usize = 64;
 
 /// Registers `0..64` live in a dense inline array guarded by the `known` bitmask

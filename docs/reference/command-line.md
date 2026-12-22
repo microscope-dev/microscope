@@ -374,7 +374,7 @@ microscope report [OPTIONS] <FILE>
 - `--base <FILE>`: Compare absolute costs against this profile.
 - `--tree`: Show the call tree instead of the most expensive functions.
 - `--focus <SYMBOL>`: Show this exact function's callers and callees; --tree shows its subtree. With --syscalls, only the calls whose stack passes through it.
-- `--disassemble <SYMBOL>`: Show profile-annotated disassembly for SYMBOL, in the syntax of [disassembly] syntax.
+- `--disassemble <SYMBOL>`: Show profile-annotated disassembly for SYMBOL, in the syntax of [disassembly] syntax. Where the processor tags the instructions it samples, they divide SYMBOL's time by how long each stalled (AMD IBS), or with `--event cycles` by how often each was tagged.
 - `--base-symbol <SYMBOL>`: Symbol name to disassemble in the --base profile when a function was renamed or changed template/namespace between before and after.
 - `--waits`: Show where snapshots found tasks and threads, each weighted by the time it stands for, rather than the CPU samples.
 - `--syscalls`: Print the system calls the recording kept, in the order they returned.

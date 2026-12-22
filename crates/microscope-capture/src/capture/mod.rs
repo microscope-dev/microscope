@@ -119,6 +119,19 @@ impl Capture {
         self.samples.slice(span_range(range.start, range.count))
     }
 
+    /// The samples of the event the recording is of, without those of others beside it.
+    pub fn main_samples(&self) -> impl Iterator<Item = Sample> + '_ {
+        self.samples
+            .iter()
+            .enumerate()
+            .filter(|&(index, _)| {
+                self.sample_events
+                    .get(index)
+                    .is_none_or(|&event| event == 0)
+            })
+            .map(|(_, sample)| sample)
+    }
+
     #[must_use]
     pub fn thread_sample_events(&self, range: ThreadRange) -> &[u32] {
         if self.sample_events.is_empty() {

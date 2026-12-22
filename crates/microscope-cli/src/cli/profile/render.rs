@@ -386,7 +386,7 @@ pub(super) fn ordinary_report(
 
     let visible_events: Vec<&microscope_engine::profiler::RecordedEventInfo> = recorded_events
         .iter()
-        .filter(|ev| ev.name != microscope_engine::profiler::IBS_STALLS_EVENT)
+        .filter(|ev| !ev.of_instructions())
         .collect();
     if visible_events.len() > 1 {
         let listed: Vec<String> = visible_events
@@ -911,26 +911,6 @@ pub(super) fn precision_for_event(
         .and_then(microscope_engine::profiler::SamplingPrecision::parse_setting)
 }
 
-pub(super) fn ibs_stall_event_for(
-    profile: &Profile,
-    args: &ReportArgs,
-    source: Source,
-    precision: Option<microscope_engine::profiler::SamplingPrecision>,
-) -> Option<u32> {
-    if args.event.is_some()
-        || source != Source::Samples
-        || precision != Some(microscope_engine::profiler::SamplingPrecision::AmdIbs)
-    {
-        return None;
-    }
-    profile
-        .recorded_events()
-        .into_iter()
-        .find(|ev| ev.name == microscope_engine::profiler::IBS_STALLS_EVENT)
-        .map(|ev| ev.index)
-        .filter(|&idx| profile.event_totals(idx).1 > 0)
-}
-
 /// The syntax [disassembly] syntax names, over the settings files a
 /// session here reads.
 fn configured_syntax(args: &ReportArgs) -> Result<microscope_engine::AssemblySyntax> {
@@ -981,10 +961,7 @@ fn disassemble_report(
     let base_precision = base
         .as_ref()
         .and_then(|b| precision_for_event(b, source, base_event));
-    let current_stall_event = ibs_stall_event_for(profile, args, source, precision);
-    let base_stall_event = base
-        .as_ref()
-        .and_then(|b| ibs_stall_event_for(b, args, source, base_precision));
+    let stalls = args.event.is_none();
     let syntax = configured_syntax(args)?;
     let query = microscope_engine::profiler::Query {
         source,
@@ -994,7 +971,7 @@ fn disassemble_report(
         ..microscope_engine::profiler::Query::default()
     };
     let mut current = profile
-        .disassemble_with_stalls(&query, symbol, syntax, current_stall_event)
+        .disassemble_weighted(&query, symbol, syntax, stalls)
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     scale.scale_disassembly(&mut current);
     let base_sym = args.base_symbol.as_deref().unwrap_or(symbol);
@@ -1006,7 +983,7 @@ fn disassemble_report(
                 event: base_event,
                 ..query.clone()
             };
-            base.disassemble_with_stalls(&base_query, base_sym, syntax, base_stall_event)
+            base.disassemble_weighted(&base_query, base_sym, syntax, stalls)
                 .map_err(|error| anyhow::anyhow!("disassembling --base profile: {error}"))
         })
         .transpose()?;
@@ -1029,14 +1006,6 @@ fn disassemble_report(
             precision,
             base_precision,
             exact_ip_samples: profile.setting("exact ip samples"),
-            stall_weighted: current.stall_weighted
-                || scale.unit == microscope_engine::profiler::IBS_STALLS_UNIT,
-            base_stall_weighted: base_code.as_ref().is_some_and(|code| {
-                code.stall_weighted
-                    || base_scale
-                        .as_ref()
-                        .is_some_and(|s| s.unit == microscope_engine::profiler::IBS_STALLS_UNIT)
-            }),
             limit: Some(args.limit),
             min_percent: args.min_percent,
         },
@@ -1109,7 +1078,7 @@ fn other_shared_events_hint(
         .map(|e| e.name.as_str());
     let other_shared: Vec<&str> = current_events
         .iter()
-        .filter(|ev| ev.name != microscope_engine::profiler::IBS_STALLS_EVENT)
+        .filter(|ev| !ev.of_instructions())
         .filter(|ev| Some(ev.name.as_str()) != active_name)
         .filter(|ev| base_events.iter().any(|b| b.name == ev.name))
         .map(|ev| ev.name.as_str())

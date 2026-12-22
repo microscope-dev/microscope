@@ -4,6 +4,7 @@
 //! All struct offsets and status constants are resolved from DWARF at bind
 //! time rather than hardcoded per Go release.
 
+mod crossing;
 mod exceptions;
 mod layout;
 mod types;
@@ -12,6 +13,7 @@ use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
+pub use crossing::{GoThread, Goroutine, SystemStack, cross as cross_go_stacks};
 use layout::{GStatus, Goroutines, Labels, Layout, Missing, Threads};
 pub use layout::{StackLayout as GoStackLayout, stack_layout as go_stack_layout};
 
@@ -733,16 +735,6 @@ impl super::StackSwitchingRuntime for GoRuntime {
             .transpose()
     }
 
-    /// Follows Go stack switches (`systemstack`, `morestack`, `mcall`, `gogo`,
-    /// `cgo`, and `vDSO` calls) back onto the caller's stack during unwinding.
-    ///
-    /// Returns [`Crossing::Stay`] when the unwinder is already on the target
-    /// side of the transition, and [`Crossing::Outermost`] at `runtime.clone`'s
-    /// child stack boundary or when no user goroutine (`curg`) is bound.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "handles all Go runtime stack-switch crossings in one dispatch table"
-    )]
     fn cross(
         &self,
         stop: &dyn RuntimeStop,
@@ -750,238 +742,89 @@ impl super::StackSwitchingRuntime for GoRuntime {
         frame: &RegisterFile,
         after_call: bool,
     ) -> Result<Crossing, Arc<str>> {
-        let regs = GoArchRegs::for_arch(self.image.target().architecture);
+        let architecture = self.image.target().architecture;
         let pc = frame
-            .get(regs.pc)
+            .get(GoArchRegs::for_arch(architecture).pc)
             .ok_or("the frame's instruction is unknown")?;
         let name = self
             .image
             .function_name(stop.load_bias().wrapping_unload(VirtualAddress::new(pc)));
-        let register = |number: DwarfRegister, name: &str| {
-            frame
-                .get(number)
-                .ok_or_else(|| Arc::<str>::from(format!("the frame's {name} is unknown")))
+        let thread = StoppedThread {
+            runtime: self,
+            stop,
+            thread,
         };
+        crossing::cross(architecture, name.as_deref(), frame, after_call, &thread)
+    }
+}
 
-        let switch = match name.as_deref() {
-            Some("runtime.systemstack") => Switch::Returns,
-            Some("runtime.asmcgocall") => {
-                return self.cross_cgo_call(stop, thread, frame, after_call);
-            }
-            Some("runtime.cgocallback") => return self.cross_callback(stop, thread, frame),
-            Some("runtime.morestack" | "runtime.mcall") => Switch::Abandons,
-            // Go's vDSO wrappers switch to `g0` and stash the goroutine's `RSP`
-            // in `R12` while setting `m.vdsoSP` non-zero.
-            Some("runtime.nanotime1" | "runtime.vgetrandom1") => {
-                let (saved_reg, saved_name) = regs.vdso_saved_sp;
-                let saved_sp = register(saved_reg, saved_name)?;
-                let gs = self
-                    .thread_gs(stop, thread)?
-                    .ok_or("the thread runs no goroutine")?;
-                let vdso_sp = word(
-                    stop,
-                    VirtualAddress::new(gs.m.wrapping_add(self.threads()?.m_vdso_sp)),
-                )
-                .ok_or("the thread's m is unreadable")?;
+/// A thread at a debugger stop, read as each part of it is asked for.
+struct StoppedThread<'a> {
+    runtime: &'a GoRuntime,
+    stop: &'a dyn RuntimeStop,
+    thread: ThreadId,
+}
 
-                if vdso_sp == 0 || !self.stack(stop, gs.g)?.contains(&saved_sp) {
-                    return Ok(Crossing::Stay);
-                }
+impl StoppedThread<'_> {
+    fn gs(&self) -> Result<ThreadGs, Arc<str>> {
+        self.runtime
+            .thread_gs(self.stop, self.thread)?
+            .ok_or_else(|| "the thread runs no goroutine".into())
+    }
+}
 
-                let mut registers = frame.clone();
-                registers.set(regs.sp, saved_sp);
-                return Ok(Crossing::Resume(registers));
-            }
+impl GoThread for StoppedThread<'_> {
+    fn read(&self, address: u64) -> Option<u64> {
+        word(self.stop, VirtualAddress::new(address))
+    }
 
-            Some("runtime.clone") => {
-                let (stk_reg, stk_name) = regs.clone_stack_arg;
-                return Ok(
-                    if register(regs.sp, regs.sp_name)? == register(stk_reg, stk_name)? {
-                        Crossing::Outermost
-                    } else {
-                        Crossing::Stay
-                    },
-                );
-            }
-            Some("gogo") => Switch::Resumes,
-            name => {
-                return Err(format!(
-                    "{} switches stacks in a way the debugger does not follow",
-                    name.unwrap_or("the function")
-                )
-                .into());
-            }
-        };
-
-        let layout = self.goroutines()?;
-        let gs = self
-            .thread_gs(stop, thread)?
-            .ok_or("the thread runs no goroutine")?;
-
-        let on_system = self
-            .stack(stop, gs.g0)?
-            .contains(&register(regs.sp, regs.sp_name)?);
-
-        match switch {
-            Switch::Resumes if on_system => return Ok(Crossing::Stay),
-            Switch::Resumes => return Err("the thread is switching to a goroutine".into()),
-            Switch::Returns | Switch::Abandons if !on_system => return Ok(Crossing::Stay),
-            Switch::Returns | Switch::Abandons => {}
-        }
-
-        if gs.curg == 0 {
-            return Ok(Crossing::Outermost);
-        }
-
-        self.listed(stop, gs.curg)?;
-        let read = |offset: u64| {
-            word(stop, VirtualAddress::new(gs.curg.wrapping_add(offset))).ok_or_else(|| {
-                Arc::<str>::from(format!("the goroutine at {:#x} is unreadable", gs.curg))
-            })
-        };
-
-        if read(layout.m)? != gs.m {
-            return Err("the thread's goroutine is running on another thread".into());
-        }
-
-        let (saved_pc, sp, bp) = (
-            read(layout.sched_pc)?,
-            read(layout.sched_sp)?,
-            read(layout.sched_bp)?,
-        );
-        if sp == 0 {
-            return Err("the thread's goroutine saved no registers when it switched".into());
-        }
-
-        let mut registers = RegisterFile::new([(regs.sp, sp)]);
-        if bp != 0 {
-            registers.set(regs.fp, bp);
-        }
-        if let (Some(lr_reg), Some(lr_off)) = (regs.lr, layout.sched_lr)
-            && let Ok(lr) = read(lr_off)
-            && lr != 0
-        {
-            registers.set(lr_reg, lr);
-        }
-
-        Ok(match switch {
-            Switch::Returns => {
-                registers.set(regs.pc, pc);
-                Crossing::Resume(registers)
-            }
-            Switch::Abandons | Switch::Resumes if saved_pc == 0 => {
-                return Err("the thread's goroutine saved no instruction".into());
-            }
-            Switch::Abandons | Switch::Resumes => {
-                registers.set(regs.pc, saved_pc);
-                Crossing::Continue(registers)
-            }
+    fn system(&self) -> Result<SystemStack, Arc<str>> {
+        let g0 = self.gs()?.g0;
+        Ok(SystemStack {
+            stack: self.runtime.stack(self.stop, g0)?,
+            sp: self
+                .read(g0.wrapping_add(self.runtime.goroutines()?.sched_sp))
+                .ok_or("the system stack's saved stack pointer is unreadable")?,
         })
     }
-}
 
-impl GoRuntime {
-    /// Crosses from `g0` back to the calling goroutine stack inside
-    /// `runtime.asmcgocall`.
-    ///
-    /// Go stores the goroutine's saved `RSP` as an offset from `stack.hi` (not
-    /// a raw address) so it remains valid if `copystack` relocates the stack.
-    fn cross_cgo_call(
-        &self,
-        stop: &dyn RuntimeStop,
-        thread: ThreadId,
-        frame: &RegisterFile,
-        after_call: bool,
-    ) -> Result<Crossing, Arc<str>> {
-        let regs = GoArchRegs::for_arch(self.image.target().architecture);
-        let sp = frame.get(regs.sp).ok_or("the frame's sp is unknown")?;
-        let gs = self
-            .thread_gs(stop, thread)?
-            .ok_or("the thread runs no goroutine")?;
-        if !self.stack(stop, gs.g0)?.contains(&sp) {
-            return Ok(Crossing::Stay);
+    fn goroutine(&self) -> Result<Option<Goroutine>, Arc<str>> {
+        let layout = self.runtime.goroutines()?;
+        let gs = self.gs()?;
+        let g = gs.curg;
+        if g == 0 {
+            return Ok(None);
         }
 
-        if !after_call {
-            return Err("asmcgocall is between a goroutine's stack and the system stack".into());
+        self.runtime.listed(self.stop, g)?;
+        let read = |offset: u64| {
+            self.read(g.wrapping_add(offset))
+                .ok_or_else(|| Arc::<str>::from(format!("the goroutine at {g:#x} is unreadable")))
+        };
+        if read(layout.m)? != gs.m {
+            return Ok(None);
         }
 
-        let read = |address: u64, what: &str| {
-            word(stop, VirtualAddress::new(address))
-                .ok_or_else(|| Arc::<str>::from(format!("asmcgocall's {what} is unreadable")))
-        };
-
-        let (g_off, saved_off) = match self.image.target().architecture {
-            Architecture::X86_64 => (8, 0),
-            Architecture::Aarch64 => (0, 8),
-        };
-        let g = read(sp.wrapping_add(g_off), "goroutine")?;
-        let saved = read(sp.wrapping_add(saved_off), "saved stack pointer")?;
-        let caller = if g == 0 {
-            saved
-        } else {
-            self.listed(stop, g)?;
-            let stack = self.stack(stop, g)?;
-            stack
-                .end
-                .checked_sub(saved)
-                .filter(|caller| stack.contains(caller))
-                .ok_or_else(|| {
-                    format!("asmcgocall's goroutine {g:#x} was {saved:#x} deep in no stack it has")
-                })?
-        };
-
-        let mut registers = frame.clone();
-        registers.set(regs.sp, caller);
-        Ok(Crossing::Resume(registers))
+        Ok(Some(Goroutine {
+            g,
+            stack: self.runtime.stack(self.stop, g)?,
+            sp: read(layout.sched_sp)?,
+            pc: read(layout.sched_pc)?,
+            bp: read(layout.sched_bp)?,
+            lr: layout.sched_lr.map(read).transpose()?,
+        }))
     }
 
-    fn cross_callback(
-        &self,
-        stop: &dyn RuntimeStop,
-        thread: ThreadId,
-        frame: &RegisterFile,
-    ) -> Result<Crossing, Arc<str>> {
-        let regs = GoArchRegs::for_arch(self.image.target().architecture);
-        let sp = frame.get(regs.sp).ok_or("the frame's sp is unknown")?;
-        let gs = self
-            .thread_gs(stop, thread)?
-            .ok_or("the thread runs no goroutine")?;
-        let system = self.stack(stop, gs.g0)?;
-        if system.contains(&sp) {
-            return Ok(Crossing::Stay);
-        }
-
-        let layout = self.goroutines()?;
-        let saved = word(
-            stop,
-            VirtualAddress::new(gs.g0.wrapping_add(layout.sched_sp)),
-        )
-        .ok_or("the system stack's saved stack pointer is unreadable")?;
-        if !system.contains(&saved) {
-            return Err(
-                format!("cgocallback's frame at {saved:#x} is not on the system stack").into(),
-            );
-        }
-
-        let mut registers = frame.clone();
-        registers.set(regs.sp, saved);
-        Ok(Crossing::Resume(registers))
+    fn stack_of(&self, g: u64) -> Result<std::ops::Range<u64>, Arc<str>> {
+        self.runtime.listed(self.stop, g)?;
+        self.runtime.stack(self.stop, g)
     }
-}
 
-/// How a Go runtime assembly trampoline transitions between stacks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Switch {
-    /// Returns to the caller on the original stack (`runtime.systemstack`).
-    Returns,
-
-    /// Never returns to the system stack; resumes the goroutine at `g.sched`
-    /// (`runtime.morestack`, `runtime.mcall`).
-    Abandons,
-
-    /// Switches from `g0` into a goroutine (`gogo`).
-    Resumes,
+    fn vdso_sp(&self) -> Result<u64, Arc<str>> {
+        let m = self.gs()?.m;
+        self.read(m.wrapping_add(self.runtime.threads()?.m_vdso_sp))
+            .ok_or_else(|| "the thread's m is unreadable".into())
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

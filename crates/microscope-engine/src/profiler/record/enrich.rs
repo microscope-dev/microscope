@@ -13,7 +13,7 @@ use crate::profiler::perf_types as perf;
 
 use crate::debug_info::DebugInfo;
 use crate::model::{Pid, Tid};
-use crate::{ImageAddress, LoadedModule};
+use crate::{ImageAddress, LoadBias, LoadedModule};
 
 use super::state::{DeferredImage, LOCATED_KEPT, Located, Mapped, Sites};
 use super::{Processor, READ_DRAINS, READ_SLACK, image_of, line_input, modules_in, symbolize};
@@ -123,11 +123,13 @@ impl Processor {
     pub fn program_go_layout(
         &mut self,
         path: &std::path::Path,
+        bias: Option<LoadBias>,
     ) -> Option<crate::process_atlas::sampler_wire::RawGoLayout> {
         use std::os::unix::fs::MetadataExt;
         let inode = std::fs::metadata(path).ok()?.ino();
         let image = self.image(path.to_owned(), path, Some(inode), false);
-        interpreted::go_layout_before(image_of(&self.modules.images, image).info.as_ref()?)
+        let info = image_of(&self.modules.images, image).info.as_ref()?;
+        interpreted::go_layout_before(info, bias)
     }
 
     pub(super) fn note_task(

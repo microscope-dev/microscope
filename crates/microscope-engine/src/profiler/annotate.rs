@@ -73,10 +73,21 @@ pub struct Disassembly {
 
     pub inlined_into: Option<String>,
 
-    /// True when per-instruction self weights were redistributed using AMD IBS
-    /// tag-to-complete stall latency (`ibs-stalls`) scaled to the function's
-    /// true cycle count.
-    pub stall_weighted: bool,
+    pub weights: InstructionWeights,
+}
+
+/// What a function's own weight is divided among its instructions by.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum InstructionWeights {
+    /// The instructions its samples name.
+    #[default]
+    Sampled,
+
+    /// How long each instruction AMD IBS tagged took to complete.
+    Stalls,
+
+    /// Where the thread was interrupted, as a precise event tagged none of them.
+    Interrupted,
 }
 
 impl Disassembly {
@@ -168,19 +179,21 @@ impl Profile {
         name: &str,
         syntax: AssemblySyntax,
     ) -> Result<Disassembly, String> {
-        self.disassemble_with_stalls(query, name, syntax, None)
+        self.disassemble_weighted(query, name, syntax, false)
     }
 
+    /// `stalls` divides the function's weight by the stalls IBS measured, if it did,
+    /// rather than by the samples that tagged each instruction.
     #[expect(
         clippy::too_many_lines,
-        reason = "resolves functions, aggregates primary and optional IBS stall weights, decodes instructions, and places source lines"
+        reason = "resolves functions, aggregates primary and tagged instruction weights, decodes instructions, and places source lines"
     )]
-    pub fn disassemble_with_stalls(
+    pub fn disassemble_weighted(
         &self,
         query: &Query,
         name: &str,
         syntax: AssemblySyntax,
-        stall_event: Option<u32>,
+        stalls: bool,
     ) -> Result<Disassembly, String> {
         let keys = self.keys(Granularity::Address);
         let capture = &self.capture;
@@ -252,14 +265,13 @@ impl Profile {
             return Err(format!("{name}'s samples ran code outside every module"));
         }
 
-        let stall_weighted = stall_event.is_some_and(|stall_idx| {
-            let stall_query = Query {
-                event: Some(stall_idx),
+        let mut apply = |event: u32| {
+            let costs = keys.functions(&Query {
+                event: Some(event),
                 ..selection(query)
-            };
-            let stall_costs = keys.functions(&stall_query);
-            let mut stall_by_addr: BTreeMap<u64, u64> = BTreeMap::new();
-            for cost in stall_costs.rows {
+            });
+            let mut by_address: BTreeMap<u64, u64> = BTreeMap::new();
+            for cost in costs.rows {
                 let KeyKind::Address { frame } = keys.kind(cost.key) else {
                     continue;
                 };
@@ -273,11 +285,20 @@ impl Profile {
                     continue;
                 }
                 if cost.own > 0 {
-                    *stall_by_addr.entry(frame.address).or_default() += cost.own;
+                    *by_address.entry(frame.address).or_default() += cost.own;
                 }
             }
-            apply_stall_weights(&mut addresses, &stall_by_addr)
-        });
+            divide_own_weights(&mut addresses, &by_address)
+        };
+        let events = self.instruction_events(query);
+        let weights =
+            if (stalls || events.stalls == query.event) && events.stalls.is_some_and(&mut apply) {
+                InstructionWeights::Stalls
+            } else if events.tagged.is_none_or(&mut apply) {
+                InstructionWeights::Sampled
+            } else {
+                InstructionWeights::Interrupted
+            };
 
         let record = capture.modules.get(module as usize).ok_or_else(|| {
             format!("{name}'s samples name module {module}, which the profile lacks")
@@ -318,7 +339,7 @@ impl Profile {
         };
         code.weight = costs.weight;
         code.inlined_into = inlined_into;
-        code.stall_weighted = stall_weighted;
+        code.weights = weights;
         code.unlined = unlined;
         if code.inlined_into.is_some() {
             let target_names: std::collections::BTreeSet<&str> = resolved_functions
@@ -328,6 +349,26 @@ impl Profile {
             filter_and_sort_inlined_blocks(&mut code.blocks, &target_names);
         }
         Ok(code)
+    }
+
+    fn instruction_events(&self, query: &Query) -> InstructionEvents {
+        if query.source != super::Source::Samples {
+            return InstructionEvents::default();
+        }
+        let recorded = self.recorded_events();
+        let named = |name: &str| recorded.iter().find(|event| event.name == name);
+        let index = query.event.unwrap_or(0);
+        let tagged = recorded
+            .iter()
+            .find(|event| event.index == index)
+            .and_then(|event| named(&format!("{}{}", super::TAGGED_EVENT, event.name)))
+            .map(|event| event.index);
+
+        // They are of the first event, or are what was asked for.
+        let stalls = named(super::IBS_STALLS_EVENT)
+            .map(|event| event.index)
+            .filter(|stalls| index == 0 || index == *stalls);
+        InstructionEvents { tagged, stalls }
     }
 
     fn resolve_disassembly_functions(
@@ -376,31 +417,38 @@ impl Profile {
     }
 }
 
-/// Redistributes per-address self (`own`) weights according to `stall_by_addr`
+/// The events that hold one event's tagged instructions.
+#[derive(Default)]
+struct InstructionEvents {
+    tagged: Option<u32>,
+    stalls: Option<u32>,
+}
+
+/// Redistributes per-address self (`own`) weights according to `by_address`
 /// while preserving the exact total self weight of the disassembled function
 /// (via largest-remainder apportionment) and keeping callee (`total - own`)
 /// weights intact.
-fn apply_stall_weights(
+fn divide_own_weights(
     addresses: &mut BTreeMap<u64, (u64, u64)>,
-    stall_by_addr: &BTreeMap<u64, u64>,
+    by_address: &BTreeMap<u64, u64>,
 ) -> bool {
     let primary_own_sum: u64 = addresses
         .values()
         .fold(0u64, |acc, &(own, _)| acc.saturating_add(own));
-    let stall_sum: u128 = stall_by_addr.values().map(|&w| u128::from(w)).sum();
-    if primary_own_sum == 0 || stall_sum == 0 {
+    let sum: u128 = by_address.values().map(|&w| u128::from(w)).sum();
+    if primary_own_sum == 0 || sum == 0 {
         return false;
     }
 
     let primary_sum = u128::from(primary_own_sum);
     let mut scaled: BTreeMap<u64, u64> = BTreeMap::new();
-    let mut remainders: Vec<(u128, u64)> = Vec::with_capacity(stall_by_addr.len());
+    let mut remainders: Vec<(u128, u64)> = Vec::with_capacity(by_address.len());
     let mut allocated: u64 = 0;
 
-    for (&addr, &stall) in stall_by_addr {
-        let num = u128::from(stall).saturating_mul(primary_sum);
-        let floor = u64::try_from(num / stall_sum).unwrap_or(u64::MAX);
-        let rem = num % stall_sum;
+    for (&addr, &weight) in by_address {
+        let num = u128::from(weight).saturating_mul(primary_sum);
+        let floor = u64::try_from(num / sum).unwrap_or(u64::MAX);
+        let rem = num % sum;
         scaled.insert(addr, floor);
         remainders.push((rem, addr));
         allocated = allocated.saturating_add(floor);
@@ -693,7 +741,7 @@ fn decode<'data, R: object::ReadRef<'data>>(
             .collect(),
         unlined: None,
         inlined_into: None,
-        stall_weighted: false,
+        weights: InstructionWeights::Sampled,
     })
 }
 
@@ -957,7 +1005,7 @@ mod tests {
             unplaced: Vec::new(),
             unlined: None,
             inlined_into: None,
-            stall_weighted: false,
+            weights: InstructionWeights::Sampled,
         };
 
         assert_eq!(
@@ -986,7 +1034,7 @@ mod tests {
         // IBS tag-to-complete stalls concentrate 99.9% on mov, 0 on nops, tiny on call.
         let stalls = BTreeMap::from([(0x1000, 999_000), (0x1006, 1_000)]);
 
-        assert!(apply_stall_weights(&mut addresses, &stalls));
+        assert!(divide_own_weights(&mut addresses, &stalls));
         let sum_own: u64 = addresses.values().map(|&(own, _)| own).sum();
         assert_eq!(sum_own, 1100, "function self cycles must be conserved");
         assert_eq!(addresses[&0x1000], (1099, 1099));
@@ -1000,7 +1048,7 @@ mod tests {
 
         // Empty stalls leaves primary weights untouched.
         let mut unchanged = BTreeMap::from([(0x2000, (50, 50))]);
-        assert!(!apply_stall_weights(&mut unchanged, &BTreeMap::new()));
+        assert!(!divide_own_weights(&mut unchanged, &BTreeMap::new()));
         assert_eq!(unchanged[&0x2000], (50, 50));
     }
 

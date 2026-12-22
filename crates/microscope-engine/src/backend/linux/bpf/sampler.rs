@@ -11,15 +11,16 @@ use aya::{Ebpf, EbpfLoader};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 use super::super::perf;
+use crate::process_atlas::sampler_wire::RawMomentRecord;
 #[cfg(test)]
 use crate::process_atlas::sampler_wire::{
-    ABSENT, RECORD_GO_STACK, RECORD_PY_STACK, RECORD_V8_STACK, RawGoStackRecord, RawKernelSample,
+    ABSENT, RECORD_GO_STACK, RECORD_MOMENT, RECORD_PY_STACK, RECORD_V8_STACK, RawGoStackRecord,
     RawPyStackRecord, RawRecord, RawV8StackRecord, V8_ISOLATE_OFFSET, V8_ISOLATE_SLOT,
 };
 pub use crate::process_atlas::sampler_wire::{
-    Gil, GoEnd, GoStack, Malformed, NO_OFFSET, PyStack, RawGoLayout, RawPyFrame, RawPyLayout,
-    RawV8Frame, RawV8Layout, StackEnd, V8End, V8Isolate, V8Stack, decode, decode_go, decode_v8,
-    go_layout, is_go, is_v8, kernel_syscall, layout, process_layout, v8_layout,
+    Gil, GoStack, Malformed, Moment, NO_OFFSET, PyStack, RawGoLayout, RawPyFrame, RawPyLayout,
+    RawV8Frame, RawV8Layout, StackEnd, V8End, V8Isolate, V8Stack, decode, decode_go, decode_moment,
+    decode_v8, go_layout, is_go, is_v8, layout, process_layout, v8_layout,
 };
 
 static OBJECT: &[u8] = aya::include_bytes_aligned!(concat!(env!("OUT_DIR"), "/sampler.bpf.o"));
@@ -55,13 +56,13 @@ pub enum SamplerError {
     #[error("{0}")]
     Unavailable(String),
 
-    #[error("loading the BPF program for Python stacks failed: {0}")]
+    #[error("loading the BPF sampling program failed: {0}")]
     Load(String),
 
     #[error(transparent)]
     Events(#[from] perf::OpenError),
 
-    #[error("attaching the BPF program for Python stacks to the perf events failed: {0}")]
+    #[error("attaching the BPF sampling program to the perf events failed: {0}")]
     Attach(#[source] std::io::Error),
 }
 
@@ -170,28 +171,47 @@ impl GoLayouts {
     }
 }
 
-fn object(kernel: bool) -> Result<Ebpf, SamplerError> {
+/// A record of perf's holds less than 64 KB, and a stack is not all of it.
+const MOST_STACK_BYTES: u32 = 63 << 10;
+
+/// What to record of each sample.
+#[derive(Debug, Clone, Copy)]
+pub struct Sampled {
+    pub kernel: bool,
+    pub stack_bytes: u32,
+}
+
+fn object(stack_bytes: u32) -> Result<Ebpf, SamplerError> {
     let cpus = aya::util::nr_cpus().map_err(|(_, error)| load_error(error))?;
+    let at_instruction = perf::registers_at() == perf::RegistersAt::Instruction;
+    let cpus = u32::try_from(cpus).unwrap_or(u32::MAX);
     EbpfLoader::new()
-        .override_global("KERNEL_SAMPLES", &u32::from(kernel), true)
+        .override_global("STACK_LIMIT", &stack_bytes.min(MOST_STACK_BYTES), true)
+        .override_global("SHORT_STACK", &perf::SHORT_STACK_BYTES, true)
+        .override_global("REGISTERS_AT_INSTRUCTION", &u32::from(at_instruction), true)
+        .map_max_entries("MOMENTS", cpus)
+        .map_max_entries("GO_SCRATCH", cpus)
         .override_global("loop_helper", &super::loop_helper(), true)
-        .map_max_entries("OUTPUT", u32::try_from(cpus).unwrap_or(u32::MAX))
+        .map_max_entries("OUTPUT", cpus)
         .load(OBJECT)
         .map_err(load_error)
 }
 
-fn loaded_program(ebpf: &mut Ebpf) -> Result<&mut PerfEvent, SamplerError> {
-    let program: &mut PerfEvent = ebpf
-        .program_mut("python_sample")
+fn sampler_program(ebpf: &mut Ebpf) -> Result<&mut PerfEvent, SamplerError> {
+    ebpf.program_mut("python_sample")
         .ok_or_else(|| load_error("the object has no python_sample program"))?
         .try_into()
-        .map_err(load_error)?;
+        .map_err(load_error)
+}
+
+fn loaded_program(ebpf: &mut Ebpf) -> Result<&mut PerfEvent, SamplerError> {
+    let program = sampler_program(ebpf)?;
     super::uninterrupted(|| program.load()).map_err(load_error)?;
     Ok(program)
 }
 
-pub fn verified_instructions(kernel: bool) -> Result<u64, SamplerError> {
-    let mut ebpf = object(kernel)?;
+pub fn verified_instructions(stack_bytes: u32) -> Result<u64, SamplerError> {
+    let mut ebpf = object(stack_bytes)?;
     let program = loaded_program(&mut ebpf)?;
     let fd = program.fd().map_err(load_error)?;
     super::super::syscalls::bpf::fdinfo(fd.as_fd(), "verified_insns:")
@@ -199,7 +219,7 @@ pub fn verified_instructions(kernel: bool) -> Result<u64, SamplerError> {
 }
 
 pub fn verified_thin_instructions() -> Result<u64, SamplerError> {
-    let mut ebpf = object(false)?;
+    let mut ebpf = object(0)?;
     let program: &mut PerfEvent = ebpf
         .program_mut("thin_sample")
         .ok_or_else(|| load_error("the object has no thin_sample program"))?
@@ -274,7 +294,7 @@ impl Thin {
             return Err(SamplerError::Unavailable(why));
         }
 
-        let mut ebpf = object(false)?;
+        let mut ebpf = object(0)?;
         let program: &mut PerfEvent = ebpf
             .program_mut("thin_sample")
             .ok_or_else(|| load_error("the object has no thin_sample program"))?
@@ -379,13 +399,77 @@ impl std::fmt::Debug for Sampler {
     }
 }
 
+/// Writes a moment that asked for more than `keep` bytes of stack as if it had asked for
+/// that. Returns whether `bytes` is one.
+pub fn shorten_moment(bytes: &[u8], keep: usize, out: &mut Vec<u8>) -> bool {
+    let Ok((mut record, _)) = RawMomentRecord::read_from_prefix(bytes) else {
+        return false;
+    };
+    let (Ok(moment), Ok(asked)) = (decode_moment(bytes), u32::try_from(keep)) else {
+        return false;
+    };
+    if record.asked <= asked {
+        return false;
+    }
+
+    let stack = moment.stack.get(..keep).unwrap_or(moment.stack);
+    record.asked = asked;
+    record.header.size -= record.copied;
+    record.copied = record.copied.min(asked);
+    record.header.size += record.copied;
+    out.extend_from_slice(record.as_bytes());
+    out.extend_from_slice(stack);
+    true
+}
+
+/// What had no room in the ring.
+pub struct Unsent(PerCpuArray<MapData, u64>);
+
+impl std::fmt::Debug for Unsent {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_tuple("Unsent")
+            .field(&self.counts())
+            .finish()
+    }
+}
+
+impl Unsent {
+    /// How many samples lost most of their stack, and how many were lost whole.
+    #[must_use]
+    pub fn counts(&self) -> (u64, u64) {
+        let sum = |which| {
+            let counts = self.0.get(&which, 0);
+            counts.map_or(0, |counts| counts.iter().copied().sum())
+        };
+        (sum(0), sum(1))
+    }
+}
+
+/// A sampler the kernel has accepted, to run on events not opened yet.
+pub struct Loaded(Ebpf);
+
+impl Loaded {
+    /// Whether perf need not copy the stacks as well.
+    #[must_use]
+    pub const fn copies_stacks(&self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for Loaded {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Loaded").finish_non_exhaustive()
+    }
+}
+
 impl Sampler {
-    pub fn load(events: &perf::Events, kernel: bool) -> Result<(Self, Vec<u64>), SamplerError> {
+    pub fn load(sampled: Sampled) -> Result<Loaded, SamplerError> {
         check_namespace()?;
         let probe = super::super::syscalls::bpf::Probe::read();
         if let Some(missing) = probe.lacks_privileges() {
             let setcap = super::super::syscalls::bpf::setcap_command();
-            if kernel {
+            if sampled.kernel {
                 return Err(SamplerError::Unavailable(format!(
                     "--kernel-stacks needs CAP_BPF and CAP_PERFMON, and this process {missing}.\n  \
                      Grant capabilities once:\n    \
@@ -403,7 +487,15 @@ impl Sampler {
             )));
         }
 
-        let mut ebpf = object(kernel)?;
+        let mut ebpf = object(sampled.stack_bytes)?;
+        loaded_program(&mut ebpf)?;
+        Ok(Loaded(ebpf))
+    }
+
+    pub fn attach(
+        Loaded(mut ebpf): Loaded,
+        events: &perf::Events,
+    ) -> Result<(Self, Vec<u64>), SamplerError> {
         let outputs = events.outputs()?;
 
         {
@@ -417,7 +509,7 @@ impl Sampler {
             }
         }
 
-        let program = loaded_program(&mut ebpf)?;
+        let program = sampler_program(&mut ebpf)?;
         events
             .run_program(program.fd().map_err(load_error)?.as_fd())
             .map_err(SamplerError::Attach)?;
@@ -432,7 +524,9 @@ impl Sampler {
         let go_layouts = GoLayouts(HashMap::try_from(take("GO_LAYOUTS")?).map_err(load_error)?);
         let threads = HashMap::try_from(take("THREADS")?).map_err(load_error)?;
         let lost = PerCpuArray::try_from(take("LOST")?).map_err(load_error)?;
+        let unsent = PerCpuArray::try_from(take("UNSENT")?).map_err(load_error)?;
         let thin = Some(ThinMaps::take(&mut ebpf)?);
+        events.count_unsent(Unsent(unsent));
         let ids = outputs.iter().map(|output| output.id).collect();
         record!("python sampler: attached, {} outputs", outputs.len());
 

@@ -47,6 +47,7 @@ pub const INTERPRETED_EVENT_ID: u64 = 2;
 pub struct ProcessWalkerState {
     pub python: Option<RawPyLayout>,
     pub v8: Option<RawV8Layout>,
+    pub go: Option<RawGoLayout>,
 }
 
 /// Configuration for a macOS [`SamplerSession`].
@@ -173,11 +174,12 @@ impl SamplerShared {
         }
     }
 
-    #[expect(
-        clippy::unused_self,
-        reason = "matches the Linux BPF sampler handle method signature"
-    )]
-    pub fn set_go_layout(&self, _pid: u32, _layout: RawGoLayout) {}
+    pub fn set_go_layout(&self, pid: u32, layout: RawGoLayout) {
+        if let Ok(mut map) = self.interpreted.lock() {
+            map.entry(pid).or_default().go = Some(layout);
+            self.has_interpreted.store(true, Ordering::Release);
+        }
+    }
 
     pub fn forget_walker(&self, pid: u32) {
         if let Ok(mut map) = self.interpreted.lock() {
@@ -205,6 +207,16 @@ impl SamplerShared {
             .lock()
             .ok()
             .and_then(|map| map.get(&pid).and_then(|s| s.v8))
+    }
+
+    fn go_layout_for(&self, pid: u32) -> Option<RawGoLayout> {
+        if !self.has_interpreted.load(Ordering::Acquire) {
+            return None;
+        }
+        self.interpreted
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&pid).and_then(|s| s.go))
     }
 
     pub fn set_running(&self, on: bool) {
@@ -826,6 +838,7 @@ fn sample_process(
 ) {
     let py_layout = shared.py_layout_for(proc.pid);
     let v8_layout = shared.v8_layout_for(proc.pid);
+    let go_layout = shared.go_layout_for(proc.pid);
 
     // Refresh dyld mappings on first tick and every 10th tick (~100 Hz) so the
     // hot path does not burn Mach traps re-checking `dyld_all_image_infos` at 1 kHz.
@@ -993,6 +1006,19 @@ fn sample_process(
                         pc: arm.pc,
                         tsd_base: slot.tsd_base,
                     },
+                    &read,
+                    &mut slot.interpreted_record,
+                );
+            } else if let Some(ref layout) = go_layout {
+                interpreted_walk::read_go_stacks(
+                    layout,
+                    interpreted_walk::GoThreadAt {
+                        capture_tid: prev.map_or(proc.pid, |p| p.capture_tid),
+                        pid: proc.pid,
+                        sp: arm.sp,
+                        tsd_base: slot.tsd_base,
+                    },
+                    config.stack_bytes,
                     &read,
                     &mut slot.interpreted_record,
                 );

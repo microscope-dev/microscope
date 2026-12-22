@@ -10,6 +10,8 @@ use crate::capture::records::{FrameKind, NONE};
 use crate::process_atlas::uncover;
 use crate::{CodeRole, LoadBias, ModuleId};
 
+mod moments;
+
 #[test]
 fn command_is_read_from_argv_at_a_comm_or_fork_before_any_sample() {
     let pid = Pid::new(std::process::id());
@@ -158,8 +160,18 @@ fn command_is_refreshed_at_the_first_sample_only() {
 
     let mut bytes = 9_u32.to_le_bytes().to_vec();
     bytes.extend_from_slice(&0_u16.to_le_bytes());
-    bytes.extend_from_slice(&72_u16.to_le_bytes());
-    for word in [0, u64::from(pid.get()) * 0x1_0000_0001, time, 0, 1, 0, 0, 0] {
+    bytes.extend_from_slice(&80_u16.to_le_bytes());
+    for word in [
+        0,
+        0,
+        u64::from(pid.get()) * 0x1_0000_0001,
+        time,
+        0,
+        1,
+        0,
+        0,
+        0,
+    ] {
         bytes.extend_from_slice(&word.to_le_bytes());
     }
     processor.process(decode::next(&bytes).unwrap().unwrap().0);
@@ -772,6 +784,7 @@ fn sample_record(pid: u32, address: u64, time: u64) -> Vec<u8> {
     let mut body = Vec::new();
     for word in [
         1,
+        address,
         u64::from(pid) | (u64::from(pid) << 32),
         time,
         3,
@@ -1053,6 +1066,7 @@ fn recorded(fixture: &str, arguments: &[&str], source: perf::Source) -> Vec<u8> 
         source,
         extra_sources: Vec::new(),
         stack_bytes: 16 * 1024,
+        bpf_stacks: false,
         kernel: false,
         ring_pages: 256,
         switches: false,
@@ -1229,89 +1243,6 @@ fn a_sample_the_kernel_copied_no_stack_for_is_not_called_shortened() {
     assert_eq!(truncated(Truncation::StackShortened), 0);
 }
 
-/// AMD IBS names the instruction it tagged, beside registers from when it
-/// interrupted: at worst in the kernel, on the first instructions of a system call.
-#[test]
-fn a_precise_sample_that_interrupts_a_system_calls_entry_unwinds_from_the_call() {
-    const EXACT_IP: u16 = 1 << 14;
-    const CX: usize = 2;
-    const IP: usize = 8;
-    const FLAGS: usize = 9;
-    const R11: usize = 13;
-
-    // Inside `descend`, whose frame is far larger than the interrupted leaf's.
-    let descend = {
-        use object::{Object as _, ObjectSymbol as _};
-        let data = std::fs::read(test_program("profile-stacks-gcc-o2-nofp")).unwrap();
-        let file = object::File::parse(data.as_slice()).unwrap();
-        let symbol = file
-            .symbols()
-            .find(|symbol| symbol.name() == Ok("descend"))
-            .expect("descend");
-        symbol.address() + symbol.size() / 2
-    };
-
-    let recorded = recorded_stacks();
-    let tagged = |entered: bool| {
-        let mut records = recorded.clone();
-        let (mut at, mut precise) = (0, None);
-        while let Some(Ok((record, length))) = decode::next(&recorded[at..]) {
-            if let decode::Record::Mmap(mapped) = record
-                && mapped.path.ends_with(b"profile-stacks-gcc-o2-nofp")
-            {
-                // The linker gives this fixture's code its file offsets as addresses.
-                precise = Some(mapped.start - mapped.file_offset + descend);
-            } else if let decode::Record::Sample(sample) = record
-                && let Some(precise) = precise
-                && sample.stack_asked > 0
-            {
-                let registers = sample.registers.iter().collect::<Vec<_>>();
-                let stack = sample.stack.as_ptr().addr() - recorded.as_ptr().addr();
-                let first = stack - 8 - 8 * registers.len();
-                let mut set = |at: usize, value: u64| {
-                    records[at..at + 8].copy_from_slice(&value.to_le_bytes());
-                };
-
-                set(first + 8 * IP, precise);
-                if entered {
-                    set(first + 8 * CX, registers[IP]);
-                    set(first + 8 * R11, registers[FLAGS]);
-                    set(first + 8 * FLAGS, registers[FLAGS] & !(1 << 9));
-                    let chain = sample.user_chain().count();
-                    for link in 0..chain {
-                        set(first - 8 - 8 * (link + 1), precise);
-                    }
-                }
-                let misc = u16::from_le_bytes([records[at + 4], records[at + 5]]) | EXACT_IP;
-                records[at + 4..at + 6].copy_from_slice(&misc.to_le_bytes());
-            }
-            at += length;
-        }
-
-        let mut processor = Processor::new(DebugFileSearch::default(), 64);
-        processor.copies_stacks_of(16 * 1024);
-        processor.ingest(&records, None);
-        super::super::Profile::from_capture(processor.finish()).stacks()
-    };
-
-    let (skidded, entered) = (tagged(false), tagged(true));
-    assert!(skidded.len() > 50, "{} samples", skidded.len());
-    assert!(
-        skidded
-            .iter()
-            .any(|stack| stack.functions.starts_with(&["descend".to_owned()])
-                && stack.functions.iter().any(|name| name == "main")
-                && stack.ending == super::super::StackEnding::Complete)
-    );
-    for (skidded, entered) in skidded.iter().zip(&entered) {
-        assert_eq!(
-            (&entered.functions, &entered.ending),
-            (&skidded.functions, &skidded.ending)
-        );
-    }
-    assert_eq!(skidded.len(), entered.len());
-}
-
 #[test]
 fn a_sample_allocates_nothing_once_its_stack_was_seen() {
     const ROUNDS: usize = 4;
@@ -1365,6 +1296,14 @@ fn perf_record(identifier: u64, time: u64, rest: &[u8]) -> Vec<u8> {
     record
 }
 
+/// Adds a sample's instruction, which an output event's record lacks.
+fn with_instruction(mut record: Vec<u8>, instruction: u64) -> Vec<u8> {
+    record.splice(16..16, instruction.to_le_bytes());
+    let length = u16::try_from(record.len()).expect("small");
+    record[6..8].copy_from_slice(&length.to_le_bytes());
+    record
+}
+
 fn bare_sample(time: u64) -> Vec<u8> {
     let mut rest = Vec::new();
 
@@ -1372,7 +1311,7 @@ fn bare_sample(time: u64) -> Vec<u8> {
         rest.extend_from_slice(&word.to_le_bytes());
     }
 
-    perf_record(1, time, &rest)
+    with_instruction(perf_record(1, time, &rest), 0)
 }
 
 fn frames_record(time: u64, holds: bool, task: u64) -> Vec<u8> {
@@ -1394,94 +1333,6 @@ fn frames_record(time: u64, holds: bool, task: u64) -> Vec<u8> {
     rest.extend_from_slice(&stack);
     rest.extend_from_slice(&[0; 4]);
     perf_record(42, time, &rest)
-}
-
-#[test]
-fn kernel_samples_keep_the_user_stack_and_a_sample_time_syscall_leaf() {
-    for (enabled, kernel, metadata, expected) in [
-        (true, true, Some((0, 0)), Some("[kernel: read]")),
-        (true, true, Some((1, 0)), Some("[kernel: write]")),
-        (true, true, Some((u64::MAX, 0)), Some("[kernel: unknown]")),
-        (true, true, Some((0, 3)), Some("[kernel: unknown]")),
-        (true, true, None, Some("[kernel: unknown]")),
-        (true, false, Some((0, 0)), None),
-        (false, true, Some((0, 0)), None),
-        (false, true, None, None),
-    ] {
-        check_kernel_sample(enabled, kernel, metadata, expected);
-    }
-}
-
-fn check_kernel_sample(
-    enabled: bool,
-    kernel: bool,
-    metadata: Option<(u64, u32)>,
-    expected: Option<&str>,
-) {
-    let mut processor = Processor::new(DebugFileSearch::default(), 64);
-    processor.set_kernel_stacks(enabled);
-    processor.interpret(vec![42]);
-    let mut output = frames_record(10_500, false, 0);
-    if let Some((syscall, abi)) = metadata {
-        let at = output.len() - 4;
-        let mut trailer = syscall.to_le_bytes().to_vec();
-        trailer.extend_from_slice(&abi.to_le_bytes());
-        trailer.extend_from_slice(&0_u32.to_le_bytes());
-        output.splice(at..at, trailer);
-        let size = u16::try_from(output.len()).unwrap();
-        output[6..8].copy_from_slice(&size.to_le_bytes());
-        output[40..44].copy_from_slice(&60_u32.to_le_bytes());
-    }
-
-    let mut rest = Vec::new();
-    for word in [
-        1000_u64,
-        2,
-        (-128_i64).cast_unsigned(),
-        0xffff_ffff_8100_0000,
-        2,
-    ] {
-        rest.extend_from_slice(&word.to_le_bytes());
-    }
-    let mut registers = [0_u64; 18];
-    registers[7] = 0x7000_0000;
-    registers[8] = 0x0040_1000;
-    for word in registers.into_iter().chain([0]) {
-        rest.extend_from_slice(&word.to_le_bytes());
-    }
-    let mut sample = perf_record(1, 10_000, &rest);
-    sample[4..6].copy_from_slice(&(if kernel { 1_u16 } else { 2 }).to_le_bytes());
-    output.extend(sample);
-    processor.ingest(&output, Some(9_000));
-    processor.ingest(&[], None);
-    let capture = processor.finish();
-    let frames: Vec<_> = capture.stack_frames(capture.samples.stack[0]).collect();
-    if let Some(expected) = expected {
-        let leaf = capture.frame_lines(frames[0]);
-        assert_eq!(
-            capture.frames.kind[frames[0] as usize],
-            FrameKind::Kernel as u8
-        );
-        assert_eq!(
-            capture.string(capture.functions.name[leaf.function[0] as usize]),
-            expected
-        );
-    } else {
-        assert!(
-            frames
-                .iter()
-                .all(|frame| capture.frames.kind[*frame as usize] != FrameKind::Kernel as u8)
-        );
-    }
-    assert!(frames.iter().any(|frame| {
-        let frame = capture.frames.row(*frame as usize);
-        frame.kind == FrameKind::Native as u8 && frame.address == 0x0040_1000
-    }));
-    assert!(
-        !frames
-            .iter()
-            .any(|frame| capture.frames.address[*frame as usize] == 0xffff_ffff_8100_0000)
-    );
 }
 
 fn gil_spans(capture: &Capture) -> Vec<(i64, i64)> {
@@ -1856,7 +1707,10 @@ fn label_period_ns_sizes_gil_zones_independently_of_hardware_sample_period() {
         sample_rest.extend_from_slice(&word.to_le_bytes());
     }
     let mut batch = frames_record(100_000_000, true, 0);
-    batch.extend(perf_record(1, 100_000_000, &sample_rest));
+    batch.extend(with_instruction(
+        perf_record(1, 100_000_000, &sample_rest),
+        0,
+    ));
     processor.ingest(&batch, None);
 
     let capture = processor.finish();

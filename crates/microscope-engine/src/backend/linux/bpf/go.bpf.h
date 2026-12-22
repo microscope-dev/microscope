@@ -1,17 +1,18 @@
-// In-kernel Go goroutine frame-pointer walker shared by `sampler.bpf.c` and
-// `syscalls.bpf.c`. Runs only when a Go thread has switched onto its system or
-// signal stack (`g0` or `gsignal`), capturing the calling goroutine (`curg`)
-// stack so offline unwinding can cross `runtime.asmcgocall`, `systemstack`,
-// `mcall`, and `morestack`.
+// Reads which stacks a Go thread runs on, shared by `sampler.bpf.c` and `syscalls.bpf.c`.
+//
+// Go moves between a goroutine's stack and the thread's own (`g0`) to run its scheduler,
+// allocator, and C. When the thread is off its goroutine's stack, this copies that stack
+// too, so the unwinder can go on to it.
 #pragma once
 
+#include "copy_stack.bpf.h"
 #include "records.h"
 
-#define GO_FRAMES 64
+#define GO_VDSO_FRAME 128
 
 struct go_stack {
 	struct go_stack_record header;
-	u64 pcs[GO_FRAMES];
+	struct stack_bytes stack;
 };
 
 struct thread_struct___go {
@@ -27,106 +28,72 @@ static __always_inline int go_word(u64 address, u64 *word)
 	return bpf_probe_read_user(word, sizeof(*word), (const void *)address);
 }
 
-static __always_inline u64 go_tls_g(const struct go_layout *layout)
+static __always_inline int go_tls_g(const struct go_layout *layout, u64 *g)
 {
 	if (layout->tls_place != GO_TLS_OFFSET && layout->tls_place != GO_TLS_SLOT)
-		return 0;
+		return -1;
 	struct task_struct___go *task = (void *)bpf_get_current_task_btf();
 	u64 fsbase = 0;
 	if (bpf_core_read(&fsbase, sizeof(fsbase), &task->thread.fsbase) || !fsbase)
-		return 0;
+		return -1;
 	s64 offset = layout->tls_offset;
 	if (layout->tls_place == GO_TLS_SLOT &&
 	    bpf_probe_read_user(&offset, sizeof(offset), (const void *)layout->tls_slot))
-		return 0;
-	u64 g = 0;
-	if (go_word(fsbase + offset, &g))
-		return 0;
-	return g;
+		return -1;
+	return go_word(fsbase + offset, g);
 }
 
-__noinline int go_walk(const struct go_layout *layout, struct go_stack *stack)
+// Fills the record's fields after its header. `sp` is the thread's stack pointer.
+static __noinline int go_stacks(const struct go_layout *layout, struct go_stack *out, u64 sp,
+				u32 limit)
 {
-	if (!layout || !stack)
+	if (!layout || !out)
 		return 0;
-
-	u64 g = go_tls_g(layout);
-	if (!g)
-		return 0;
+	struct go_stack_record *go = &out->header;
+	__builtin_memset((u8 *)go + sizeof(go->header), 0, sizeof(*go) - sizeof(go->header));
 
 	u64 m = 0;
-	if (go_word(g + layout->g_m, &m) || !m)
+	if (go_tls_g(layout, &go->g))
 		return 0;
-
-	u64 g0 = 0, gsignal = 0, curg = 0;
-	if (go_word(m + layout->m_g0, &g0) ||
-	    go_word(m + layout->m_gsignal, &gsignal) ||
-	    go_word(m + layout->m_curg, &curg))
+	if (!go->g) {
+		go->read = 1;
 		return 0;
-
-	if (g != g0 && g != gsignal)
-		return 0;
-	u64 curg_m = 0, lo = 0, hi = 0;
-	u64 sched_sp = 0, sched_pc = 0, sched_bp = 0;
-	if (!curg || curg == g || go_word(curg + layout->g_m, &curg_m) || curg_m != m) {
-		// On g0/gsignal with no bound goroutine (e.g. after dropg() inside
-		// runtime.mcall -> park_m -> schedule, or mid-handoff in runtime.execute):
-		// emit an empty complete record so userspace does not report a false
-		// StackSwitch truncation.
-		struct go_stack_record *header = &stack->header;
-		header->sched_pc = 0;
-		header->sp_ret = 0;
-		header->frames = 0;
-		header->end = GO_END_COMPLETE;
-		return 1;
 	}
-	if (go_word(curg + layout->g_stack_lo, &lo) ||
-	    go_word(curg + layout->g_stack_hi, &hi) || lo >= hi)
-		return 0;
-	if (go_word(curg + layout->sched_sp, &sched_sp) ||
-	    go_word(curg + layout->sched_pc, &sched_pc) ||
-	    go_word(curg + layout->sched_bp, &sched_bp))
-		return 0;
-	if (sched_sp < lo || sched_sp >= hi)
+	if (go_word(go->g + layout->g_m, &m) || !m || go_word(m + layout->m_g0, &go->g0) ||
+	    go_word(m + layout->m_curg, &go->curg) ||
+	    go_word(go->g0 + layout->g_stack_lo, &go->g0_lo) ||
+	    go_word(go->g0 + layout->g_stack_hi, &go->g0_hi) ||
+	    go_word(go->g0 + layout->sched_sp, &go->g0_sp) ||
+	    go_word(m + layout->m_vdso_sp, &go->vdso_sp))
 		return 0;
 
-	u64 sp_ret = 0;
-	if (sched_sp != sched_bp)
-		go_word(sched_sp, &sp_ret);
-
-	struct go_stack_record *header = &stack->header;
-	header->sched_pc = sched_pc;
-	header->sp_ret = sp_ret;
-	header->frames = 0;
-	header->end = GO_END_BOUNDED;
-
-	u64 fp = sched_bp;
-	for (u32 i = 0; i < GO_FRAMES; i++) {
-		if (!fp) {
-			header->end = GO_END_COMPLETE;
-			break;
-		}
-		if (fp < lo || fp + 16 > hi) {
-			header->end = GO_END_UNREADABLE;
-			break;
-		}
-		u64 next_fp = 0, ret_pc = 0;
-		if (go_word(fp, &next_fp) || go_word(fp + 8, &ret_pc)) {
-			header->end = GO_END_UNREADABLE;
-			break;
-		}
-		if (!ret_pc) {
-			header->end = GO_END_COMPLETE;
-			break;
-		}
-		stack->pcs[i] = ret_pc;
-		header->frames = i + 1;
-		if (next_fp && next_fp <= fp) {
-			header->end = GO_END_UNREADABLE;
-			break;
-		}
-		fp = next_fp;
+	// No goroutine is this thread's while the scheduler picks one, or hands one over.
+	u64 curg = go->curg, curg_m = 0;
+	if (curg && go_word(curg + layout->g_m, &curg_m))
+		return 0;
+	if (!curg || curg_m != m) {
+		go->curg = 0;
+		go->read = 1;
+		return 0;
 	}
+	if (go_word(curg + layout->g_stack_lo, &go->lo) ||
+	    go_word(curg + layout->g_stack_hi, &go->hi) ||
+	    go_word(curg + layout->sched_sp, &go->sched_sp) ||
+	    go_word(curg + layout->sched_pc, &go->sched_pc) ||
+	    go_word(curg + layout->sched_bp, &go->sched_bp))
+		return 0;
+	go->read = 1;
 
-	return 1;
+	if (sp >= go->lo && sp < go->hi)
+		return 0;
+	// Go calls the vDSO on the thread's stack without saving the goroutine's registers.
+	// It keeps the stack pointer of the caller, and its own frame is just below.
+	u64 from = go->sched_sp;
+	if (go->vdso_sp >= go->lo && go->vdso_sp < go->hi)
+		from = go->vdso_sp - go->lo > GO_VDSO_FRAME ? go->vdso_sp - GO_VDSO_FRAME : go->lo;
+	if (from < go->lo || from >= go->hi)
+		return 0;
+	go->copied_from = from;
+	go->copied = copy_stack(&out->stack, from, go->hi, limit);
+	return 0;
 }

@@ -283,6 +283,7 @@ impl SyscallBreakerHandler {
             registers: &registers,
             stack: stack_buf.get(..copied).unwrap_or_default(),
             chain: &[],
+            others: None,
         };
         let mut guard = stacks
             .lock()

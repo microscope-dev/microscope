@@ -134,7 +134,7 @@ pub fn inspect(capture: &Capture) -> Inspection {
         })
         .collect();
 
-    let mut stacks: Vec<u32> = capture.samples.iter().map(|sample| sample.stack).collect();
+    let mut stacks: Vec<u32> = capture.main_samples().map(|sample| sample.stack).collect();
     stacks.sort_unstable();
     stacks.dedup();
 
@@ -181,7 +181,7 @@ pub fn depths(capture: &Capture) -> Vec<u64> {
     }
 
     let mut counts = Vec::new();
-    for sample in &capture.samples {
+    for sample in capture.main_samples() {
         let frames = depth.get(sample.stack as usize).copied().unwrap_or(0);
         if counts.len() <= frames {
             counts.resize(frames + 1, 0);
@@ -215,7 +215,7 @@ pub fn over_time(capture: &Capture) -> Vec<u64> {
     let width = i128::from(end.max(last)) - i128::from(start) + 1;
 
     let mut bins = vec![0; TIME_BINS];
-    for sample in samples {
+    for sample in capture.main_samples() {
         let offset = i128::from(sample.time) - i128::from(start);
         let bin = usize::try_from(offset * TIME_BINS as i128 / width).unwrap_or(0);
         if let Some(count) = bins.get_mut(bin.min(TIME_BINS - 1)) {

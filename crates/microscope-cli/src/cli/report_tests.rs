@@ -658,7 +658,9 @@ fn report_focus_with_lines_handles_reshapes_on_function_names() {
 
 #[test]
 fn report_disassembly_renders_costs_source_lines_targets_and_inlined_filter() {
-    use microscope_engine::profiler::{CodeBlock, CodeLine, Disassembly, InstructionCost};
+    use microscope_engine::profiler::{
+        CodeBlock, CodeLine, Disassembly, InstructionCost, InstructionWeights,
+    };
     use microscope_engine::{InstructionToken, InstructionTokenKind};
 
     let tok = |text: &str| {
@@ -719,7 +721,7 @@ fn report_disassembly_renders_costs_source_lines_targets_and_inlined_filter() {
         unplaced: Vec::new(),
         unlined: None,
         inlined_into: Some("outer".to_owned()),
-        stall_weighted: false,
+        weights: InstructionWeights::Sampled,
     };
 
     let mut out = Vec::new();
@@ -757,7 +759,9 @@ fn report_disassembly_renders_costs_source_lines_targets_and_inlined_filter() {
 
 #[test]
 fn report_disassembly_base_matches_by_offset_and_splits_changed_code() {
-    use microscope_engine::profiler::{CodeBlock, CodeLine, Disassembly, InstructionCost};
+    use microscope_engine::profiler::{
+        CodeBlock, CodeLine, Disassembly, InstructionCost, InstructionWeights,
+    };
     use microscope_engine::{InstructionToken, InstructionTokenKind};
 
     let tok = |text: &str| {
@@ -802,7 +806,7 @@ fn report_disassembly_base_matches_by_offset_and_splits_changed_code() {
         unplaced: Vec::new(),
         unlined: None,
         inlined_into: Some("outer".to_owned()),
-        stall_weighted: false,
+        weights: InstructionWeights::Sampled,
     };
 
     // Identical code shifted to a different VA joins by symbol-relative offset.
@@ -1432,7 +1436,8 @@ fn rewrite_symbol_pairs_renamed_kernels_in_diff() {
 )]
 fn disassembly_reports_precision_and_pairs_renamed_base_symbol() {
     use microscope_engine::profiler::{
-        CodeBlock, Disassembly, InstructionCost, PreciseLevel, SamplingPrecision,
+        CodeBlock, Disassembly, InstructionCost, InstructionWeights, PreciseLevel,
+        SamplingPrecision,
     };
     use microscope_engine::{InstructionToken, InstructionTokenKind};
 
@@ -1480,7 +1485,7 @@ fn disassembly_reports_precision_and_pairs_renamed_base_symbol() {
         unplaced: Vec::new(),
         unlined: None,
         inlined_into: None,
-        stall_weighted: false,
+        weights: InstructionWeights::Sampled,
     };
     let after = Disassembly {
         module: "/bin/after".to_owned(),
@@ -1492,7 +1497,7 @@ fn disassembly_reports_precision_and_pairs_renamed_base_symbol() {
         unplaced: Vec::new(),
         unlined: None,
         inlined_into: None,
-        stall_weighted: false,
+        weights: InstructionWeights::Sampled,
     };
 
     // Imprecise header warning + multi-block renamed symbol pairing via --base-symbol.
@@ -1571,8 +1576,6 @@ fn disassembly_reports_precision_and_pairs_renamed_base_symbol() {
             precision: Some(SamplingPrecision::AmdIbs),
             base_precision: None,
             exact_ip_samples: Some("95/100"),
-            stall_weighted: false,
-            base_stall_weighted: false,
             ..report::DisassemblyOptions::default()
         },
         &mut precise_out,
@@ -1590,10 +1593,14 @@ fn disassembly_reports_precision_and_pairs_renamed_base_symbol() {
         "{precise_text}"
     );
 
+    let stalled = Disassembly {
+        weights: InstructionWeights::Stalls,
+        ..after.clone()
+    };
     let mut stall_out = Vec::new();
     report::write_disassembly(
         "N_AVX3_DL::chase",
-        &after,
+        &stalled,
         None,
         "cycles",
         report::DisassemblyOptions {
@@ -1601,8 +1608,6 @@ fn disassembly_reports_precision_and_pairs_renamed_base_symbol() {
             precision: Some(SamplingPrecision::AmdIbs),
             base_precision: None,
             exact_ip_samples: Some("95/100"),
-            stall_weighted: true,
-            base_stall_weighted: false,
             ..report::DisassemblyOptions::default()
         },
         &mut stall_out,

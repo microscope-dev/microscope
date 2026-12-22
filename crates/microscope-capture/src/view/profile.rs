@@ -447,10 +447,7 @@ fn tasks(capture: &Capture) -> Vec<ProfileTask> {
         return Vec::new();
     }
     let mut weights = vec![(0_u64, 0_u64); capture.tasks.len()];
-    for (idx, sample) in capture.samples.iter().enumerate() {
-        if capture.sample_events.get(idx).copied().unwrap_or(0) != 0 {
-            continue;
-        }
+    for sample in capture.main_samples() {
         if let Some(weight) = weights.get_mut(sample.task as usize) {
             weight.0 += sample.weight;
         }

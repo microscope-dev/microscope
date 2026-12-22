@@ -3,6 +3,7 @@ use crate::model::{Pid, Tid};
 use crate::unwind::DwarfRegister;
 
 pub mod sample {
+    pub const IP: u64 = 1 << 0;
     pub const TID: u64 = 1 << 1;
     pub const TIME: u64 = 1 << 2;
     pub const CALLCHAIN: u64 = 1 << 5;
@@ -15,6 +16,7 @@ pub mod sample {
 }
 
 pub const SAMPLE_TYPE: u64 = sample::IDENTIFIER
+    | sample::IP
     | sample::TID
     | sample::TIME
     | sample::CPU
@@ -114,10 +116,14 @@ pub struct Sample<'a> {
     pub cpu: u32,
     pub period: u64,
     pub kernel: bool,
+
+    /// Whether `instruction` is the one that raised the event, not the one it interrupted.
     pub exact_ip: bool,
+    pub instruction: u64,
 
     pub chain: Words<'a>,
 
+    /// For an exact sample, usually from when it interrupted the thread, after `instruction`.
     pub registers: Words<'a>,
 
     pub stack: &'a [u8],
@@ -129,6 +135,12 @@ pub struct Sample<'a> {
 }
 
 impl Sample<'_> {
+    /// The user instruction a precise event tagged.
+    #[must_use]
+    pub fn tagged(&self) -> Option<u64> {
+        (self.exact_ip && !self.kernel).then_some(self.instruction)
+    }
+
     /// Yields only userspace return addresses from `PERF_SAMPLE_CALLCHAIN`, switching mode at
     /// kernel context-marker sentinels (`>= CONTEXT_MAX`).
     pub fn user_chain(&self) -> impl Iterator<Item = u64> + '_ {
@@ -457,6 +469,7 @@ fn decode_sample(
 ) -> Result<Sample<'_>, Malformed> {
     let mut fields = Fields { bytes: body };
     let identifier = fields.u64()?;
+    let instruction = fields.u64()?;
     let (pid, tid) = fields.pair()?;
     let time = fields.u64()?;
     let (cpu, _) = fields.pair()?;
@@ -499,6 +512,7 @@ fn decode_sample(
         period,
         kernel,
         exact_ip,
+        instruction,
         chain,
         registers,
         stack,
@@ -507,15 +521,27 @@ fn decode_sample(
     })
 }
 
-/// Rewrites `PERF_SAMPLE_STACK_USER` payloads down to `keep` bytes under backpressure while
-/// keeping record framing valid and passing all other records through verbatim.
-pub fn shorten_stacks(
-    bytes: &[u8],
-    sampling: &[u64],
-    raw_ids: &[u64],
-    keep: usize,
-    out: &mut Vec<u8>,
-) -> u64 {
+/// Which records to shorten the stacks of, and how.
+#[derive(Debug, Clone, Copy)]
+pub struct Shorten<'a> {
+    pub sampling: &'a [u64],
+    pub raw_ids: &'a [u64],
+
+    /// Events that carry what BPF wrote, and what shortens that if it holds a stack.
+    pub outputs: &'a [u64],
+    pub output: fn(&[u8], usize, &mut Vec<u8>) -> bool,
+    pub keep: usize,
+}
+
+/// Rewrites stack copies down to `keep` bytes under backpressure while keeping record
+/// framing valid and passing all other records through verbatim.
+pub fn shorten_stacks(bytes: &[u8], shorten: &Shorten<'_>, out: &mut Vec<u8>) -> u64 {
+    let &Shorten {
+        sampling,
+        raw_ids,
+        keep,
+        ..
+    } = shorten;
     debug_assert!(
         keep > 0 && keep.is_multiple_of(8),
         "shortening stacks to {keep} bytes, not a positive multiple of 8"
@@ -555,6 +581,8 @@ pub fn shorten_stacks(
             out.extend_from_slice(&used.min(keep as u64).to_le_bytes());
             out.extend_from_slice(after_stack);
             shortened += 1;
+        } else if kind == RECORD_SAMPLE && short_output(record, shorten, out) {
+            shortened += 1;
         } else {
             out.extend_from_slice(record);
         }
@@ -562,6 +590,47 @@ pub fn shorten_stacks(
 
     out.extend_from_slice(rest);
     shortened
+}
+
+fn short_output(record: &[u8], shorten: &Shorten<'_>, out: &mut Vec<u8>) -> bool {
+    /// The header, identifier, thread, time and CPU.
+    const FIELDS: usize = 8 * 5;
+
+    let written = field(record, 8)
+        .map(u64::from_le_bytes)
+        .is_ok_and(|identifier| shorten.outputs.contains(&identifier));
+    let Some((fields, Ok(Record::Output { data, .. }))) = written
+        .then(|| Some((record.get(..FIELDS)?, decode_output(record.get(8..)?))))
+        .flatten()
+    else {
+        return false;
+    };
+
+    let start = out.len();
+    out.extend_from_slice(fields);
+    out.extend_from_slice(&[0; 4]);
+    if !(shorten.output)(data, shorten.keep, out) {
+        out.truncate(start);
+        return false;
+    }
+
+    // perf counts the padding to a whole word as part of what was written.
+    out.resize(start + (out.len() - start).next_multiple_of(8), 0);
+    let length = out.len() - start;
+    if length > record.len() {
+        out.truncate(start);
+        return false;
+    }
+    let mut set = |at: usize, bytes: &[u8]| {
+        if let Some(field) = out.get_mut(start + at..start + at + bytes.len()) {
+            field.copy_from_slice(bytes);
+        }
+    };
+    if let (Ok(length), Ok(size)) = (u16::try_from(length), u32::try_from(length - FIELDS - 4)) {
+        set(6, &length.to_le_bytes());
+        set(FIELDS, &size.to_le_bytes());
+    }
+    true
 }
 
 fn short_sample(
@@ -576,7 +645,7 @@ fn short_sample(
         return None;
     }
 
-    let chain: usize = 8 + 8 * 5;
+    let chain: usize = 8 + 8 * 6;
     let words = |count: u64| usize::try_from(count).ok()?.checked_mul(8);
     let mut next = (chain + 8).checked_add(words(word(chain)?)?)?;
     if raw_ids.contains(&identifier) {
@@ -623,6 +692,21 @@ pub fn fuzz(data: &[u8]) {
         let _ = record.time();
         offset += length;
     }
+
+    let shorten = Shorten {
+        sampling: &[1],
+        raw_ids: &[2],
+        outputs: &[7],
+        output: |data, keep, out| {
+            let kept = data.get(..keep);
+            out.extend_from_slice(kept.unwrap_or_default());
+            kept.is_some()
+        },
+        keep: 16,
+    };
+    let mut out = Vec::new();
+    shorten_stacks(data, &shorten, &mut out);
+    debug_assert!(out.len() <= data.len(), "shortening grew what it was given");
 }
 
 #[cfg(test)]
@@ -655,7 +739,18 @@ mod tests {
         );
     }
 
+    const INSTRUCTION: u64 = 0x0040_1230;
+
+    /// Unlike an output event's record, a sample's has an instruction after its identifier.
     fn sample_record(identifier: u64, rest: &[u8]) -> Vec<u8> {
+        let mut record = output_record(identifier, rest);
+        record.splice(16..16, INSTRUCTION.to_le_bytes());
+        let length = u16::try_from(record.len()).expect("small");
+        record[6..8].copy_from_slice(&length.to_le_bytes());
+        record
+    }
+
+    fn output_record(identifier: u64, rest: &[u8]) -> Vec<u8> {
         let mut body = Vec::new();
         body.extend_from_slice(&identifier.to_le_bytes());
         body.extend_from_slice(&7_u32.to_le_bytes());
@@ -676,7 +771,7 @@ mod tests {
     fn an_output_events_records_are_told_from_samples_by_their_identifier() {
         let mut raw = 4_u32.to_le_bytes().to_vec();
         raw.extend_from_slice(b"abcd");
-        let record = sample_record(42, &raw);
+        let record = output_record(42, &raw);
         let Some(Ok((
             Record::Output {
                 pid,
@@ -703,7 +798,7 @@ mod tests {
         let mut overrun = 9_u32.to_le_bytes().to_vec();
         overrun.extend_from_slice(b"abcd");
         assert_eq!(
-            next_of(&sample_record(42, &overrun), &[42]),
+            next_of(&output_record(42, &overrun), &[42]),
             Some(Err(Malformed))
         );
     }
@@ -715,7 +810,7 @@ mod tests {
         Sample {
             identifier: u64,
             misc: u16,
-            fields: [u64; 4],
+            fields: [u64; 5],
             chain: Vec<u64>,
             registers: Option<Vec<u64>>,
             stack: Vec<u8>,
@@ -802,8 +897,19 @@ mod tests {
 
     const SAMPLING: u64 = 1;
 
+    fn only_samples<'a>(sampling: &'a [u64], raw_ids: &'a [u64], keep: usize) -> Shorten<'a> {
+        Shorten {
+            sampling,
+            raw_ids,
+            outputs: &[],
+            output: |_, _, _| false,
+            keep,
+        }
+    }
+
     #[test]
     fn a_sample_with_an_impossible_length_is_left_as_it_is() {
+        let shorten = only_samples(&[7], &[], 8);
         let absurd = u64::MAX - 7;
         for body in [
             [0, absurd, 0, 0, 0],
@@ -813,9 +919,57 @@ mod tests {
             let body: Vec<u8> = body.iter().flat_map(|word| word.to_le_bytes()).collect();
             let record = sample_record(7, &body);
             let mut out = Vec::new();
-            assert_eq!(shorten_stacks(&record, &[7], &[], 8, &mut out), 0);
+            assert_eq!(shorten_stacks(&record, &shorten, &mut out), 0);
             assert_eq!(out, record);
         }
+    }
+
+    #[test]
+    fn what_bpf_wrote_is_shortened_and_framed_again() {
+        let shorten = Shorten {
+            outputs: &[42],
+            output: |data, keep, out| {
+                let long = data.len() > keep;
+                if long {
+                    out.extend_from_slice(&data[..keep]);
+                }
+                long
+            },
+            ..only_samples(&[7], &[], 8)
+        };
+        let raw = |data: &[u8]| {
+            let mut raw = u32::try_from(data.len()).unwrap().to_le_bytes().to_vec();
+            raw.extend_from_slice(data);
+            raw
+        };
+        let long = output_record(42, &raw(b"abcdefghijklmnopqrst"));
+        let stream = [
+            long.clone(),
+            output_record(42, &raw(b"abcd")),
+            output_record(41, &raw(b"abcdefghijklmnopqrst")),
+        ];
+
+        let mut out = Vec::new();
+        assert_eq!(shorten_stacks(&stream.concat(), &shorten, &mut out), 1);
+        let Some(Ok((Record::Output { data, time, .. }, length))) = next_of(&out, &[42]) else {
+            panic!("an output record");
+        };
+        assert_eq!((&data[..8], time), (b"abcdefgh".as_slice(), 1000));
+        assert!(length < long.len() && length.is_multiple_of(8), "{length}");
+        assert_eq!(out[length..], stream[1..].concat());
+
+        // perf pads every record to whole words. Padding one that is not must not grow it.
+        let grows = Shorten {
+            output: |data, _, out| {
+                out.extend_from_slice(data);
+                true
+            },
+            ..shorten
+        };
+        let unpadded = output_record(42, &raw(b"abcde"));
+        let mut out = Vec::new();
+        assert_eq!(shorten_stacks(&unpadded, &grows, &mut out), 0);
+        assert_eq!(out, unpadded);
     }
 
     fn record() -> impl Strategy<Value = Model> {
@@ -829,7 +983,7 @@ mod tests {
         let sample = (
             prop_oneof![3 => Just(SAMPLING), 1 => Just(2_u64)],
             prop_oneof![Just(0_u16), Just(MISC_KERNEL)],
-            any::<[u64; 4]>(),
+            any::<[u64; 5]>(),
             prop::collection::vec(any::<u64>(), 0..3),
             prop::option::of(prop::collection::vec(any::<u64>(), 18)),
             stack,
@@ -874,7 +1028,7 @@ mod tests {
             let bytes = &stream[..cut];
 
             let mut out = Vec::new();
-            let shortened = shorten_stacks(bytes, &[SAMPLING], &[], keep, &mut out);
+            let shortened = shorten_stacks(bytes, &only_samples(&[SAMPLING], &[], keep), &mut out);
 
             let mut expected = Vec::new();
             let mut count = 0;
@@ -933,6 +1087,7 @@ mod tests {
         };
         assert_eq!(len, exact_record.len());
         assert!(sample.exact_ip);
+        assert_eq!(sample.tagged(), Some(INSTRUCTION));
         assert_eq!(sample.ibs_stall_cycles, Some(4000));
         assert_eq!(sample.stack.len(), 32);
 
@@ -944,10 +1099,15 @@ mod tests {
             panic!("inexact ibs sample");
         };
         assert_eq!(inexact.ibs_stall_cycles, None);
+        assert_eq!(inexact.tagged(), None);
 
         // shorten_stacks keeps RAW intact while trimming STACK_USER from 32 to 8 bytes.
         let mut shortened_bytes = Vec::new();
-        let count = shorten_stacks(&exact_record, &[99], &[99], 8, &mut shortened_bytes);
+        let count = shorten_stacks(
+            &exact_record,
+            &only_samples(&[99], &[99], 8),
+            &mut shortened_bytes,
+        );
         assert_eq!(count, 1);
         let Some(Ok((Record::Sample(short), short_len))) =
             next_with_options(&shortened_bytes, &[], &[99], None)

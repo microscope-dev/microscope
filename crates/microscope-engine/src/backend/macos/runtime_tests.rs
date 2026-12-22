@@ -13,7 +13,9 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use crate::profiler::{RecordOptions, SampleSource, SampledStack, StackView, Stopping, record};
+use crate::profiler::{
+    RecordOptions, SampleSource, SampledStack, StackEnding, StackView, Stopping, record,
+};
 use crate::{BreakpointSpec, Debugger, LaunchOptions, LineNumber, StopReason};
 
 static SEQ: AtomicU64 = AtomicU64::new(1);
@@ -330,6 +332,114 @@ func main() {
             "expected main.burnWorker in Go profile; top={top:?}"
         );
     }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The runtime works on a thread's system stack, and calls the system's libraries there.
+/// The profiler follows each such stack to the goroutine it works for.
+#[test]
+fn live_macos_go_profile_stacks_reach_their_goroutines() {
+    let dir = temp_dir("go-stacks");
+    let bin = dir.join("go_stacks");
+    fs::write(dir.join("go.mod"), "module gostacks\n\ngo 1.24\n").expect("write go.mod");
+    fs::write(
+        dir.join("main.go"),
+        r#"package main
+
+import (
+	"runtime"
+	"sync"
+	"time"
+)
+
+//go:noinline
+func traces(pcs []uintptr) int {
+	return runtime.Callers(0, pcs)
+}
+
+//go:noinline
+func yields() {
+	runtime.Gosched()
+}
+
+func main() {
+	end := time.Now().Add(1200 * time.Millisecond)
+	var group sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		group.Add(2)
+		go func() {
+			defer group.Done()
+			pcs := make([]uintptr, 32)
+			for time.Now().Before(end) {
+				for i := 0; i < 100; i++ {
+					traces(pcs)
+				}
+			}
+		}()
+		go func() {
+			defer group.Done()
+			for time.Now().Before(end) {
+				yields()
+			}
+		}()
+	}
+	group.Wait()
+}
+"#,
+    )
+    .expect("write main.go");
+    let build = Command::new("go")
+        .current_dir(&dir)
+        .args(["build", "-o"])
+        .arg(&bin)
+        .arg("main.go")
+        .status()
+        .expect("run go build");
+    assert!(build.success(), "go build failed");
+
+    let options = RecordOptions {
+        source: SampleSource::Clock { rate: 999 },
+        fallback_to_clock: false,
+        ..RecordOptions::default()
+    };
+    let recording = record(Command::new(&bin), &options).expect("record Go binary");
+    assert!(recording.status.success());
+
+    let stacks = recording.profile.stacks();
+    let (mut traced, mut waited, mut cut) = (0, 0, 0);
+    for stack in &stacks {
+        let has = |name: &str| stack.functions.iter().any(|function| function == name);
+        cut += usize::from(
+            matches!(&stack.ending, StackEnding::Truncated(why) if why.contains("stack switch")),
+        );
+        for pair in stack.functions.windows(2) {
+            let once = ["main.main", "runtime.mcall", "runtime.asmcgocall"];
+            assert!(
+                pair[0] != pair[1] || !once.contains(&pair[0].as_str()),
+                "{stack:?}"
+            );
+        }
+
+        if has("runtime.callers.func1") {
+            // The runtime traces its own start too.
+            assert_eq!(stack.ending, StackEnding::Complete, "{stack:?}");
+            traced += usize::from(has("main.traces") && has("runtime.goexit"));
+        }
+        if has("__psynch_cvwait") {
+            waited += 1;
+            assert!(has("_pthread_cond_wait"), "{stack:?}");
+        }
+    }
+
+    // The system's libraries say only roughly where a frame is as a function returns.
+    assert!(cut * 100 <= stacks.len(), "{cut} of {} cut", stacks.len());
+    assert!(traced > 200, "{traced} of {} samples", stacks.len());
+    assert!(waited > 0, "no sample of a thread that waits");
+    eprintln!(
+        "{traced} traced, {waited} waited and {cut} cut of {}",
+        stacks.len()
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

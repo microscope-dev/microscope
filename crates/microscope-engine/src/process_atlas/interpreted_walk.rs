@@ -1,5 +1,5 @@
 //! OS-neutral zero-unsafe userspace stack walker for interpreted runtimes
-//! (CPython, and extensible to V8/Go) producing exact `sampler_wire` binary
+//! (CPython, V8, and Go) producing exact `sampler_wire` binary
 //! records consumed by `profiler/record::Processor` and `profiler/interpreted.rs`.
 //!
 //! Used by non-eBPF sampling backends (macOS Mach suspend-and-copy, and future
@@ -8,10 +8,11 @@
 
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
-use zerocopy::IntoBytes as _;
+use zerocopy::{FromZeros as _, IntoBytes as _};
 
 use super::sampler_wire::{
-    ABSENT, NO_OFFSET, RECORD_PY_STACK, RECORD_V8_STACK, RawPyFrame, RawPyLayout, RawPyStackRecord,
+    ABSENT, GO_TLS_OFFSET, GO_TLS_SLOT, NO_OFFSET, RECORD_GO_STACK, RECORD_PY_STACK,
+    RECORD_V8_STACK, RawGoLayout, RawGoStackRecord, RawPyFrame, RawPyLayout, RawPyStackRecord,
     RawRecord, RawV8Frame, RawV8Layout, RawV8StackRecord, V8_ISOLATE_MACHO_TLV, V8_ISOLATE_OFFSET,
     V8_ISOLATE_SLOT,
 };
@@ -627,3 +628,207 @@ pub fn walk_v8(
     out.extend_from_slice(header.as_bytes());
     out.extend_from_slice(frames.as_bytes());
 }
+
+/// Per-thread inputs for [`read_go_stacks`].
+#[derive(Debug, Clone, Copy)]
+pub struct GoThreadAt {
+    pub capture_tid: u32,
+    pub pid: u32,
+    pub sp: u64,
+    pub tsd_base: u64,
+}
+
+/// Records which stacks a Go thread runs on, and copies up to `limit` bytes of its
+/// goroutine's if the thread is off it. Mirrors `go_stacks` in `go.bpf.h`.
+pub fn read_go_stacks(
+    layout: &RawGoLayout,
+    thread: GoThreadAt,
+    limit: usize,
+    read: &dyn Fn(u64, &mut [u8]) -> bool,
+    out: &mut Vec<u8>,
+) {
+    let mut record = RawGoStackRecord::new_zeroed();
+    record.header.kind = RECORD_GO_STACK;
+    record.header.tid = thread.capture_tid;
+    record.header.tgid = thread.pid;
+    record.read = u32::from(read_go_record(layout, thread, read, &mut record).is_some());
+
+    let header = size_of::<RawGoStackRecord>();
+    out.clear();
+    out.resize(header, 0);
+    let on_goroutine = (record.lo..record.hi).contains(&thread.sp);
+    if record.read != 0 && record.curg != 0 && !on_goroutine {
+        copy_goroutine(&mut record, limit, read, out);
+    }
+    record.header.size = u32::try_from(out.len()).unwrap_or(0);
+    if let Some(slot) = out.get_mut(..header) {
+        slot.copy_from_slice(record.as_bytes());
+    }
+}
+
+/// Reads the words at `offsets` from `base`, which are of one struct, in one read if they
+/// are close: the thread is stopped meanwhile.
+fn read_fields<const N: usize>(
+    read: &dyn Fn(u64, &mut [u8]) -> bool,
+    base: u64,
+    offsets: [u32; N],
+) -> Option<[u64; N]> {
+    let mut near = [0_u8; 1024];
+    let first = offsets.iter().copied().min()?;
+    let last = usize::try_from(offsets.iter().copied().max()? - first).ok()?;
+    let mut words = [0; N];
+    if let Some(bytes) = near.get_mut(..last + 8) {
+        if !read(base.wrapping_add(u64::from(first)), bytes) {
+            return None;
+        }
+        for (word, offset) in words.iter_mut().zip(offsets) {
+            let at = usize::try_from(offset - first).ok()?;
+            *word = u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?);
+        }
+    } else {
+        for (word, offset) in words.iter_mut().zip(offsets) {
+            *word = read_u64(read, base.wrapping_add(u64::from(offset)))?;
+        }
+    }
+    Some(words)
+}
+
+/// What is read of a `g`.
+#[derive(Clone, Copy)]
+struct GoFields {
+    m: u64,
+    stack: (u64, u64),
+    sched_sp: u64,
+    sched_pc: u64,
+    sched_bp: u64,
+    sched_lr: u64,
+}
+
+fn read_g(layout: &RawGoLayout, g: u64, read: &dyn Fn(u64, &mut [u8]) -> bool) -> Option<GoFields> {
+    // Zero stands for a register the architecture lacks.
+    let lr_at = if layout.sched_lr == 0 {
+        layout.sched_sp
+    } else {
+        layout.sched_lr
+    };
+    let [m, stack_lo, stack_hi, sp, pc, bp, lr] = read_fields(
+        read,
+        g,
+        [
+            layout.g_m,
+            layout.g_stack_lo,
+            layout.g_stack_hi,
+            layout.sched_sp,
+            layout.sched_pc,
+            layout.sched_bp,
+            lr_at,
+        ],
+    )?;
+    Some(GoFields {
+        m,
+        stack: (stack_lo, stack_hi),
+        sched_sp: sp,
+        sched_pc: pc,
+        sched_bp: bp,
+        sched_lr: if layout.sched_lr == 0 { 0 } else { lr },
+    })
+}
+
+fn read_go_record(
+    layout: &RawGoLayout,
+    thread: GoThreadAt,
+    read: &dyn Fn(u64, &mut [u8]) -> bool,
+    go: &mut RawGoStackRecord,
+) -> Option<()> {
+    let offset = match layout.tls_place {
+        GO_TLS_OFFSET => layout.tls_offset,
+        GO_TLS_SLOT => read_u64(read, layout.tls_slot)?.cast_signed(),
+        _ => return None,
+    };
+    go.g = read_u64(read, thread.tsd_base.wrapping_add_signed(offset))?;
+    if go.g == 0 {
+        return Some(());
+    }
+
+    let current = read_g(layout, go.g, read)?;
+    let known = |g: u64| {
+        if g == go.g {
+            Some(current)
+        } else {
+            read_g(layout, g, read)
+        }
+    };
+    let m = Some(current.m).filter(|&m| m != 0)?;
+    let [g0, curg, vdso_sp] = read_fields(read, m, [layout.m_g0, layout.m_curg, layout.m_vdso_sp])?;
+    let system = known(g0)?;
+    go.g0 = g0;
+    (go.g0_lo, go.g0_hi) = system.stack;
+    go.g0_sp = system.sched_sp;
+    go.vdso_sp = vdso_sp;
+
+    // No goroutine is this thread's while the scheduler picks one, or hands one over.
+    if curg == 0 {
+        return Some(());
+    }
+    let goroutine = known(curg)?;
+    if goroutine.m != m {
+        return Some(());
+    }
+    (go.lo, go.hi) = goroutine.stack;
+    go.sched_sp = goroutine.sched_sp;
+    go.sched_pc = goroutine.sched_pc;
+    go.sched_bp = goroutine.sched_bp;
+    go.sched_lr = goroutine.sched_lr;
+    go.curg = curg;
+    Some(())
+}
+
+fn copy_goroutine(
+    go: &mut RawGoStackRecord,
+    limit: usize,
+    read: &dyn Fn(u64, &mut [u8]) -> bool,
+    out: &mut Vec<u8>,
+) {
+    /// A function that calls the vDSO has its own frame this far below the stack
+    /// pointer it keeps, which is its caller's.
+    const VDSO_FRAME: u64 = 128;
+    const PAGE: u64 = 4096;
+
+    let stack = go.lo..go.hi;
+    let from = if stack.contains(&go.vdso_sp) {
+        go.vdso_sp.saturating_sub(VDSO_FRAME).max(go.lo)
+    } else {
+        go.sched_sp
+    };
+    if !stack.contains(&from) {
+        return;
+    }
+
+    go.copied_from = from;
+    let end = go.hi.min(from.saturating_add(limit as u64));
+    let start = out.len();
+    let whole = usize::try_from(end - from).unwrap_or(0);
+    out.resize(start + whole, 0);
+    if out.get_mut(start..).is_some_and(|stack| read(from, stack)) {
+        go.copied = u32::try_from(whole).unwrap_or(0);
+        return;
+    }
+
+    out.truncate(start);
+    let mut at = from;
+    while at < end {
+        let next = (at - at % PAGE + PAGE).min(end);
+        let (start, size) = (out.len(), usize::try_from(next - at).unwrap_or(0));
+        out.resize(start + size, 0);
+        if !out.get_mut(start..).is_some_and(|page| read(at, page)) {
+            out.truncate(start);
+            break;
+        }
+        at = next;
+    }
+    go.copied = u32::try_from(at - from).unwrap_or(0);
+}
+
+#[cfg(test)]
+#[path = "interpreted_walk_tests.rs"]
+mod tests;

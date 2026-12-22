@@ -114,25 +114,6 @@ pub enum TaskContext {
     Ended(Arc<str>),
 }
 
-/// Directive returned by [`super::StackSwitchingRuntime::cross`] when the unwinder reaches a
-/// runtime stack-switching frame.
-#[derive(Debug, Clone)]
-pub enum Crossing {
-    /// Keep unwinding normally on the current stack.
-    Stay,
-
-    /// Switch to the returned registers and re-unwind the same frame on the
-    /// target stack (used when a call returns across stacks).
-    Resume(RegisterFile),
-
-    /// Switch directly to the returned registers as the next caller frame
-    /// (used when a runtime trampoline abandons the current stack).
-    Continue(RegisterFile),
-
-    /// Stop unwinding; this frame is the bottom of the stack.
-    Outermost,
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RuntimeSignals {
     pub deferrable: &'static [i32],

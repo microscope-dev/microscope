@@ -9,12 +9,13 @@ use microscope_lang_python::{Constant, Field, PythonLayout};
 pub(crate) const RECORD_PY_STACK: u32 = 9;
 pub(crate) const RECORD_V8_STACK: u32 = 10;
 pub(crate) const RECORD_GO_STACK: u32 = 12;
+pub(crate) const RECORD_MOMENT: u32 = 13;
 pub(crate) const ABSENT: u32 = u32::MAX;
 
 pub const NO_OFFSET: i32 = i32::MIN;
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub(crate) struct RawRecord {
     pub(crate) kind: u32,
     pub(crate) size: u32,
@@ -24,41 +25,83 @@ pub(crate) struct RawRecord {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
-pub(crate) struct RawKernelSample {
+pub(crate) struct RawMomentRecord {
+    pub(crate) header: RawRecord,
     pub(crate) syscall: u64,
     pub(crate) abi: u32,
-    pub(crate) reserved: u32,
+    pub(crate) known: u32,
+    pub(crate) regs: [u64; 17],
+    pub(crate) asked: u32,
+    pub(crate) copied: u32,
+}
+
+/// Where a sample found its thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Moment<'a> {
+    pub syscall: Option<crate::syscalls::SyscallId>,
+
+    /// The thread's own registers in DWARF order, or `None` if the kernel had yet to
+    /// save them.
+    pub registers: Option<[u64; 17]>,
+
+    pub stack: &'a [u8],
+
+    /// How much of the stack was wanted.
+    pub asked: u32,
 }
 
 #[must_use]
-pub fn kernel_syscall(bytes: &[u8]) -> Option<crate::syscalls::SyscallId> {
-    use crate::syscalls::{Abi, SyscallId};
-    let (header, _) = RawRecord::ref_from_prefix(bytes).ok()?;
-    match header.kind {
-        RECORD_PY_STACK => {
-            decode(bytes).ok()?;
-        }
-        RECORD_V8_STACK => {
-            decode_v8(bytes).ok()?;
-        }
-        RECORD_GO_STACK => {
-            decode_go(bytes).ok()?;
-        }
-        _ => return None,
+pub fn is_moment(bytes: &[u8]) -> bool {
+    kind(bytes) == Some(RECORD_MOMENT)
+}
+
+/// perf leaves a record's bytes at any alignment.
+fn kind(bytes: &[u8]) -> Option<u32> {
+    RawRecord::read_from_prefix(bytes)
+        .ok()
+        .map(|(record, _)| record.kind)
+}
+
+fn copied<'a>(
+    bytes: &'a [u8],
+    header: &RawRecord,
+    (record, copied): (usize, u32),
+) -> Result<&'a [u8], Malformed> {
+    let copied = usize::try_from(copied).map_err(|_| Malformed)?;
+    let end = record.checked_add(copied).ok_or(Malformed)?;
+    if usize::try_from(header.size).ok() != Some(end) {
+        return Err(Malformed);
     }
-    let size = usize::try_from(header.size).ok()?;
-    let (record, _) = RawKernelSample::ref_from_prefix(bytes.get(size..)?).ok()?;
-    let mut number = u32::try_from(record.syscall).ok()?;
+    bytes.get(record..end).ok_or(Malformed)
+}
+
+pub fn decode_moment(bytes: &[u8]) -> Result<Moment<'_>, Malformed> {
+    use crate::syscalls::{Abi, SyscallId};
+
+    let (record, _) = RawMomentRecord::read_from_prefix(bytes).map_err(|_| Malformed)?;
+    if record.header.kind != RECORD_MOMENT {
+        return Err(Malformed);
+    }
+    let size = size_of::<RawMomentRecord>();
+    let stack = copied(bytes, &record.header, (size, record.copied))?;
+
     let abi = match record.abi {
-        0 => Abi::X86_64,
-        1 => Abi::X86_32,
-        2 => {
-            number &= !(1 << 30);
-            Abi::X32
-        }
-        _ => return None,
+        0 => Some(Abi::X86_64),
+        1 => Some(Abi::X86_32),
+        2 => Some(Abi::X32),
+        3 => None,
+        _ => return Err(Malformed),
     };
-    (record.reserved == 0).then_some(SyscallId::new(abi, number))
+    let syscall = abi.zip(u32::try_from(record.syscall).ok());
+    Ok(Moment {
+        syscall: syscall.map(|(abi, number)| {
+            let marked = if abi == Abi::X32 { 1 << 30 } else { 0 };
+            SyscallId::new(abi, number & !marked)
+        }),
+        registers: (record.known != 0).then_some(record.regs),
+        stack,
+        asked: record.asked,
+    })
 }
 
 #[repr(C)]
@@ -340,74 +383,158 @@ pub struct RawGoLayout {
     pub(crate) sched_sp: u32,
     pub(crate) sched_pc: u32,
     pub(crate) sched_bp: u32,
+    pub(crate) sched_lr: u32,
     pub(crate) m_g0: u32,
-    pub(crate) m_gsignal: u32,
     pub(crate) m_curg: u32,
+    pub(crate) m_vdso_sp: u32,
     pub(crate) tls_place: u32,
+    pub(crate) pad: u32,
     pub(crate) tls_offset: i64,
     pub(crate) tls_slot: u64,
 }
 
 const GO_TLS_UNPLACED: u32 = 0;
-const GO_TLS_OFFSET: u32 = 1;
-const GO_TLS_SLOT: u32 = 2;
+pub(crate) const GO_TLS_OFFSET: u32 = 1;
+pub(crate) const GO_TLS_SLOT: u32 = 2;
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub(crate) struct RawGoStackRecord {
     pub(crate) header: RawRecord,
+    pub(crate) g: u64,
+    pub(crate) g0: u64,
+    pub(crate) g0_lo: u64,
+    pub(crate) g0_hi: u64,
+    pub(crate) g0_sp: u64,
+    pub(crate) vdso_sp: u64,
+    pub(crate) curg: u64,
+    pub(crate) lo: u64,
+    pub(crate) hi: u64,
+    pub(crate) sched_sp: u64,
     pub(crate) sched_pc: u64,
-    pub(crate) sp_ret: u64,
-    pub(crate) frames: u32,
-    pub(crate) end: u8,
-    pub(crate) pad: [u8; 3],
+    pub(crate) sched_bp: u64,
+    pub(crate) sched_lr: u64,
+    pub(crate) copied_from: u64,
+    pub(crate) copied: u32,
+    pub(crate) read: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GoEnd {
-    Complete,
-    Bounded,
-    Unreadable,
-}
-
+/// The stacks a Go thread had when it was sampled, with what was copied of the
+/// goroutine's if the thread was off it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GoStack<'a> {
-    pub sched_pc: u64,
-    pub sp_ret: u64,
-    pub end: GoEnd,
-    pub pcs: &'a [u64],
+    record: RawGoStackRecord,
+    stack: &'a [u8],
 }
 
 #[must_use]
 pub fn is_go(bytes: &[u8]) -> bool {
-    RawRecord::ref_from_prefix(bytes).is_ok_and(|(record, _)| record.kind == RECORD_GO_STACK)
+    kind(bytes) == Some(RECORD_GO_STACK)
 }
 
 pub fn decode_go(bytes: &[u8]) -> Result<GoStack<'_>, Malformed> {
-    let (record, rest) = RawGoStackRecord::ref_from_prefix(bytes).map_err(|_| Malformed)?;
-    let size = usize::try_from(record.header.size).map_err(|_| Malformed)?;
-    if record.header.kind != RECORD_GO_STACK || size > bytes.len() {
+    let (record, _) = RawGoStackRecord::read_from_prefix(bytes).map_err(|_| Malformed)?;
+    if record.header.kind != RECORD_GO_STACK {
         return Err(Malformed);
     }
-    let count = usize::try_from(record.frames).map_err(|_| Malformed)?;
-    let pcs_bytes = count
-        .checked_mul(size_of::<u64>())
-        .filter(|bytes| size_of::<RawGoStackRecord>() + bytes == size)
-        .ok_or(Malformed)?;
-    let pcs =
-        <[u64]>::ref_from_bytes(rest.get(..pcs_bytes).ok_or(Malformed)?).map_err(|_| Malformed)?;
-    let end = match record.end {
-        0 => GoEnd::Complete,
-        1 => GoEnd::Bounded,
-        2 => GoEnd::Unreadable,
-        _ => return Err(Malformed),
-    };
-    Ok(GoStack {
-        sched_pc: record.sched_pc,
-        sp_ret: record.sp_ret,
-        end,
-        pcs,
-    })
+    let size = size_of::<RawGoStackRecord>();
+    let stack = copied(bytes, &record.header, (size, record.copied))?;
+    Ok(GoStack { record, stack })
+}
+
+/// The stacks `bytes` holds, unless they are of another runtime or could not be read.
+#[must_use]
+pub fn go_stacks(bytes: Option<&[u8]>) -> Option<GoStack<'_>> {
+    bytes
+        .and_then(|bytes| decode_go(bytes).ok())
+        .filter(|stacks| stacks.record.read != 0)
+}
+
+impl GoStack<'_> {
+    fn copied(&self, address: u64) -> Option<u64> {
+        let offset = usize::try_from(address.checked_sub(self.record.copied_from)?).ok()?;
+        let word = self.stack.get(offset..offset.checked_add(8)?)?;
+        Some(u64::from_le_bytes(word.try_into().ok()?))
+    }
+}
+
+impl crate::unwind::sample::OtherStacks for GoStack<'_> {
+    fn read_u64(&self, address: crate::VirtualAddress) -> Option<u64> {
+        self.copied(address.get())
+    }
+
+    fn cross(
+        &self,
+        image: &crate::ModuleImage,
+        function: crate::ImageAddress,
+        registers: &crate::unwind::RegisterFile,
+        after_call: bool,
+        stack: &mut dyn crate::unwind::MemoryReader,
+    ) -> Option<crate::unwind::Crossing> {
+        let thread = SampledGoThread {
+            go: self,
+            stack: stack.into(),
+        };
+        let name = image.symbolize(function).map(|location| location.name);
+        crate::runtime_model::cross_go_stacks(
+            image.target().architecture,
+            name.as_deref(),
+            registers,
+            after_call,
+            &thread,
+        )
+        .ok()
+    }
+}
+
+struct SampledGoThread<'go, 'stack> {
+    go: &'go GoStack<'go>,
+    stack: std::cell::RefCell<&'stack mut (dyn crate::unwind::MemoryReader + 'stack)>,
+}
+
+impl crate::runtime_model::GoThread for SampledGoThread<'_, '_> {
+    fn read(&self, address: u64) -> Option<u64> {
+        let address = crate::VirtualAddress::new(address);
+        self.stack.borrow_mut().read_u64(address)
+    }
+
+    fn system(&self) -> Result<crate::runtime_model::SystemStack, std::sync::Arc<str>> {
+        let record = &self.go.record;
+        if record.g == 0 {
+            return Err("the thread runs no goroutine".into());
+        }
+        Ok(crate::runtime_model::SystemStack {
+            stack: record.g0_lo..record.g0_hi,
+            sp: record.g0_sp,
+        })
+    }
+
+    fn goroutine(&self) -> Result<Option<crate::runtime_model::Goroutine>, std::sync::Arc<str>> {
+        let record = &self.go.record;
+        Ok(
+            (record.curg != 0).then_some(crate::runtime_model::Goroutine {
+                g: record.curg,
+                stack: record.lo..record.hi,
+                sp: record.sched_sp,
+                pc: record.sched_pc,
+                bp: record.sched_bp,
+                lr: Some(record.sched_lr).filter(|&lr| lr != 0),
+            }),
+        )
+    }
+
+    fn stack_of(&self, g: u64) -> Result<std::ops::Range<u64>, std::sync::Arc<str>> {
+        let record = &self.go.record;
+        if g == record.curg {
+            Ok(record.lo..record.hi)
+        } else {
+            Err("the sample has another goroutine's stack".into())
+        }
+    }
+
+    fn vdso_sp(&self) -> Result<u64, std::sync::Arc<str>> {
+        Ok(self.go.record.vdso_sp)
+    }
 }
 
 pub fn go_layout(
@@ -433,108 +560,15 @@ pub fn go_layout(
         sched_sp: offset(layout.sched_sp)?,
         sched_pc: offset(layout.sched_pc)?,
         sched_bp: offset(layout.sched_bp)?,
+        sched_lr: offset(layout.sched_lr.unwrap_or(0))?,
         m_g0: offset(layout.m_g0)?,
-        m_gsignal: offset(layout.m_gsignal)?,
         m_curg: offset(layout.m_curg)?,
+        m_vdso_sp: offset(layout.m_vdso_sp)?,
         tls_place,
+        pad: 0,
         tls_offset,
         tls_slot,
     })
-}
-
-pub(crate) fn stitch_go_stack<M: crate::unwind::Modules + ?Sized>(
-    modules: &M,
-    frames: &mut Vec<crate::unwind::sample::SampledFrame>,
-    end: crate::unwind::sample::StackEnd,
-    bytes: &[u8],
-    limit: usize,
-) -> crate::unwind::sample::StackEnd {
-    use crate::capture::records::Truncation;
-    use crate::unwind::sample::{SampledFrame, StackEnd};
-    use crate::{CodeRole, VirtualAddress};
-
-    if !matches!(end, StackEnd::Truncated(Truncation::StackSwitch, _)) || !is_go(bytes) {
-        return end;
-    }
-    let Ok(go) = decode_go(bytes) else {
-        return end;
-    };
-    let Some(last) = frames.last() else {
-        return end;
-    };
-    let Some((module_index, image_address)) = modules.module_at(last.address) else {
-        return end;
-    };
-    let Some(location) = modules.module(module_index).image.symbolize(image_address) else {
-        return end;
-    };
-
-    let name = location
-        .name
-        .strip_suffix(".abi0")
-        .unwrap_or(&location.name);
-    let lead: [u64; 2] = match name {
-        "runtime.asmcgocall" | "runtime.systemstack" => [go.sp_ret, 0],
-        "runtime.mcall" | "gogo" | "runtime.gogo" => [go.sched_pc, 0],
-        "runtime.morestack" | "runtime.morestack_noctxt" => [go.sched_pc, go.sp_ret],
-        _ => return end,
-    };
-
-    let mut appended = 0_usize;
-    let mut last_module = last.module;
-    for pc in lead
-        .into_iter()
-        .chain(go.pcs.iter().copied())
-        .filter(|&pc| pc != 0)
-    {
-        if frames.len() >= limit {
-            return StackEnd::Truncated(Truncation::DepthLimit, None);
-        }
-        let address = VirtualAddress::new(pc.wrapping_sub(1));
-        let found = modules.module_at(address);
-        let module = found.map(|(index, _)| index);
-        let role = found.map_or(CodeRole::Ordinary, |(index, at)| {
-            modules.module(index).image.code_role(at)
-        });
-        frames.push(SampledFrame {
-            address,
-            module,
-            role,
-            frame_pointer: None,
-            cfa: None,
-        });
-        appended += 1;
-        last_module = module;
-        if role == CodeRole::Outermost {
-            return StackEnd::Complete;
-        }
-    }
-
-    if appended == 0 {
-        return if matches!(
-            name,
-            "runtime.asmcgocall"
-                | "runtime.mcall"
-                | "runtime.systemstack"
-                | "gogo"
-                | "runtime.gogo"
-                | "runtime.morestack"
-                | "runtime.morestack_noctxt"
-        ) && go.end == GoEnd::Complete
-            && go.sched_pc == 0
-            && go.sp_ret == 0
-        {
-            StackEnd::Complete
-        } else {
-            end
-        };
-    }
-
-    match go.end {
-        GoEnd::Complete => StackEnd::Complete,
-        GoEnd::Bounded => StackEnd::Truncated(Truncation::DepthLimit, None),
-        GoEnd::Unreadable => StackEnd::Truncated(Truncation::ChainEnded, last_module),
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -566,7 +600,7 @@ pub struct PyStack<'a> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("the BPF engine wrote a malformed record of Python frames")]
+#[error("the BPF engine wrote a malformed record")]
 pub struct Malformed;
 
 pub fn decode(bytes: &[u8]) -> Result<PyStack<'_>, Malformed> {

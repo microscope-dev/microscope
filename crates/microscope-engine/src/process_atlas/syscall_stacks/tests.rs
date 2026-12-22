@@ -105,6 +105,7 @@ fn stacks_unwound_through_modules_since_read_again_are_unwound_again() {
         registers: &registers,
         stack: &[],
         chain: &[],
+        others: None,
     };
     let mut rules = FrameRules::default();
     let first = stacks.unwinding(process, None);

@@ -1,4 +1,5 @@
 use super::*;
+use crate::process_atlas::sampler_wire::{go_stacks, is_moment};
 
 #[test]
 fn a_share_becomes_the_threshold_a_random_u32_must_fall_below() {
@@ -9,22 +10,30 @@ fn a_share_becomes_the_threshold_a_random_u32_must_fall_below() {
     assert_eq!(threshold(1e-12), 1);
 }
 
-#[test]
-fn kernel_syscalls_use_the_captured_number_and_abi_or_remain_unknown() {
-    use crate::syscalls::{Abi, SyscallId};
-    let bytes = |syscall, abi| {
-        let mut bytes = record(&[], 3, 0);
-        bytes.truncate(40);
-        bytes.extend_from_slice(
-            RawKernelSample {
-                syscall,
-                abi,
-                reserved: 0,
-            }
-            .as_bytes(),
-        );
-        bytes
+fn moment_record(syscall: u64, abi: u32, known: u32, stack: &[u8]) -> Vec<u8> {
+    let size = size_of::<RawMomentRecord>() + stack.len();
+    let header = RawMomentRecord {
+        header: RawRecord {
+            kind: RECORD_MOMENT,
+            size: u32::try_from(size).expect("small"),
+            tid: 12,
+            tgid: 10,
+        },
+        syscall,
+        abi,
+        known,
+        regs: std::array::from_fn(|register| register as u64),
+        asked: 4096,
+        copied: u32::try_from(stack.len()).expect("small"),
     };
+    let mut bytes = header.as_bytes().to_vec();
+    bytes.extend_from_slice(stack);
+    bytes
+}
+
+#[test]
+fn an_interrupted_system_call_is_named_by_its_number_and_abi_or_unknown() {
+    use crate::syscalls::{Abi, SyscallId};
     for (number, abi, expected) in [
         (0, 0, Some(SyscallId::new(Abi::X86_64, 0))),
         (3, 1, Some(SyscallId::new(Abi::X86_32, 3))),
@@ -32,90 +41,121 @@ fn kernel_syscalls_use_the_captured_number_and_abi_or_remain_unknown() {
         (u64::MAX, 0, None),
         (0, 3, None),
     ] {
-        let data = bytes(number, abi);
-        assert_eq!(kernel_syscall(&data), expected);
-        assert!(decode(&data).is_ok(), "trailer changed the Python record");
-        if let Some(call) = expected {
-            assert_eq!(call.name(), Some("read"));
-        }
+        let record = moment_record(number, abi, 1, &[]);
+        let call = decode_moment(&record).expect("a record").syscall;
+        assert_eq!(call, expected);
+        assert!(call.is_none_or(|call| call.name() == Some("read")));
     }
-    assert_eq!(kernel_syscall(&record(&[], 3, 0)), None);
-    assert_eq!(kernel_syscall(&bytes(0, 0)[..55]), None);
-    let mut data = bytes(0, 0);
-    data[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
-    assert_eq!(kernel_syscall(&data), None);
-    let mut javascript = v8_record(0, 0);
-    javascript.extend_from_slice(
-        RawKernelSample {
-            syscall: 0,
-            abi: 0,
-            reserved: 0,
-        }
-        .as_bytes(),
-    );
     assert_eq!(
-        kernel_syscall(&javascript).and_then(SyscallId::name),
-        Some("read")
+        decode_moment(&moment_record(0, 4, 1, &[])).err(),
+        Some(Malformed)
     );
-    assert!(
-        decode_v8(&javascript).is_ok(),
-        "trailer changed the V8 record"
-    );
-    let mut go = go_record(&[0x1000, 0x2000], 0);
-    go.extend_from_slice(
-        RawKernelSample {
-            syscall: 0,
-            abi: 0,
-            reserved: 0,
-        }
-        .as_bytes(),
-    );
-    assert_eq!(kernel_syscall(&go).and_then(SyscallId::name), Some("read"));
-    assert!(decode_go(&go).is_ok(), "trailer changed the Go record");
 }
 
-fn go_record(pcs: &[u64], end: u8) -> Vec<u8> {
-    let size = size_of::<RawGoStackRecord>() + size_of_val(pcs);
-    let header = RawGoStackRecord {
+#[test]
+fn an_moment_record_holds_registers_and_a_stack_or_says_it_has_none() {
+    let record = moment_record(0, 0, 1, &[7; 24]);
+    assert!(is_moment(&record) && !is_go(&record) && !is_v8(&record));
+
+    // perf leaves the record after a four-byte size, so at no alignment of its own.
+    let shifted = [&[0; 4], record.as_slice(), &[0; 4]].concat();
+    for bytes in [record.as_slice(), &shifted[4..]] {
+        let read = decode_moment(bytes).expect("a record");
+        assert_eq!(read.stack, [7; 24]);
+        assert_eq!(read.registers.map(|registers| registers[16]), Some(16));
+    }
+
+    let unsaved = moment_record(0, 0, 0, &[]);
+    let read = decode_moment(&unsaved).expect("a record");
+    assert_eq!((read.registers, read.stack.len()), (None, 0));
+
+    assert_eq!(
+        decode_moment(&record[..record.len() - 1]).err(),
+        Some(Malformed)
+    );
+    let mut lying = record;
+    lying[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(decode_moment(&lying).err(), Some(Malformed));
+}
+
+#[test]
+fn shortening_a_moment_keeps_the_top_of_its_stack_and_says_how_much_was_wanted() {
+    let stack: Vec<u8> = (0..64).collect();
+    let record = moment_record(0, 0, 1, &stack);
+    let whole = decode_moment(&record).expect("a record");
+    let mut out = vec![9];
+    assert!(shorten_moment(&record, 16, &mut out));
+    let short = decode_moment(&out[1..]).expect("a record");
+    assert_eq!((short.stack, short.asked), (&stack[..16], 16));
+    assert_eq!(short.registers, whole.registers);
+
+    // One that asked for no more is left alone, as is another kind of record.
+    let shortened = out.split_off(1);
+    for other in [shortened, go_record(&[]).as_bytes().to_vec(), vec![1, 2]] {
+        assert!(!shorten_moment(&other, 16, &mut out));
+    }
+    assert_eq!(out, [9]);
+}
+
+const GOROUTINE: std::ops::Range<u64> = 0xc000_0000..0xc000_1000;
+
+fn go_record(stack: &[u64]) -> RawGoStackRecord {
+    let size = size_of::<RawGoStackRecord>() + size_of_val(stack);
+    RawGoStackRecord {
         header: RawRecord {
             kind: RECORD_GO_STACK,
             size: u32::try_from(size).expect("small"),
             tid: 12,
             tgid: 10,
         },
+        g: 0x10,
+        g0: 0x10,
+        g0_lo: 0x7000_0000,
+        g0_hi: 0x7000_8000,
+        g0_sp: 0x7000_7f00,
+        vdso_sp: 0,
+        curg: 0x20,
+        lo: GOROUTINE.start,
+        hi: GOROUTINE.end,
+        sched_sp: GOROUTINE.end - size_of_val(stack) as u64,
         sched_pc: 0x0040_1000,
-        sp_ret: 0x0040_2000,
-        frames: u32::try_from(pcs.len()).expect("few"),
-        end,
-        pad: [0; 3],
-    };
-    let mut bytes = header.as_bytes().to_vec();
-    bytes.extend_from_slice(pcs.as_bytes());
-    bytes
+        sched_bp: 0,
+        sched_lr: 0,
+        copied_from: GOROUTINE.end - size_of_val(stack) as u64,
+        copied: u32::try_from(size_of_val(stack)).expect("small"),
+        read: 1,
+    }
 }
 
 #[test]
-fn go_records_decode_their_frames_and_reject_disagreement() {
-    let pcs = [0x0040_3000_u64, 0x0040_4000];
-    let bytes = go_record(&pcs, 0);
-    let stack = decode_go(&bytes).expect("valid Go record");
-    assert_eq!(stack.sched_pc, 0x0040_1000);
-    assert_eq!(stack.sp_ret, 0x0040_2000);
-    assert_eq!(stack.end, GoEnd::Complete);
-    assert_eq!(stack.pcs, &pcs);
+fn a_go_record_reads_only_the_part_of_the_goroutines_stack_it_copied() {
+    use crate::unwind::sample::OtherStacks as _;
 
-    let empty = go_record(&[], 2);
-    let stack = decode_go(&empty).expect("empty Go record");
-    assert_eq!((stack.end, stack.pcs.len()), (GoEnd::Unreadable, 0));
+    let stack = [0x0040_3000_u64, 0x0040_4000];
+    let record = go_record(&stack);
+    let mut bytes = record.as_bytes().to_vec();
+    bytes.extend_from_slice(stack.as_bytes());
+    let go = go_stacks(Some(&bytes)).expect("a record");
+    let read = |address| go.read_u64(crate::VirtualAddress::new(address));
+    assert_eq!(read(GOROUTINE.end - 16), Some(stack[0]));
+    assert_eq!(read(GOROUTINE.end - 8), Some(stack[1]));
+    for outside in [
+        0,
+        GOROUTINE.end - 24,
+        GOROUTINE.end - 4,
+        GOROUTINE.end,
+        u64::MAX,
+    ] {
+        assert_eq!(read(outside), None, "{outside:#x}");
+    }
 
-    assert_eq!(decode_go(&go_record(&pcs, 3)).err(), Some(Malformed));
+    let unread = RawGoStackRecord { read: 0, ..record };
+    let mut other = unread.as_bytes().to_vec();
+    other.extend_from_slice(stack.as_bytes());
+    assert!(decode_go(&other).is_ok() && go_stacks(Some(&other)).is_none());
     assert_eq!(decode_go(&bytes[..bytes.len() - 4]).err(), Some(Malformed));
-    let mut lying = bytes.clone();
-    lying[32..36].copy_from_slice(&3_u32.to_le_bytes());
-    assert_eq!(decode_go(&lying).err(), Some(Malformed));
-    let mut other = bytes;
-    other[0..4].copy_from_slice(&RECORD_PY_STACK.to_le_bytes());
-    assert_eq!(decode_go(&other).err(), Some(Malformed));
+    bytes[0..4].copy_from_slice(&RECORD_PY_STACK.to_le_bytes());
+    assert_eq!(decode_go(&bytes).err(), Some(Malformed));
 }
 
 #[test]
@@ -138,9 +178,9 @@ fn records_h_and_the_sampler_agree_field_for_field() {
         OBJECT,
         (RawRecord, "record", [kind, size, tid, tgid]),
         (
-            RawKernelSample,
-            "kernel_sample_record",
-            [syscall, abi, reserved]
+            RawMomentRecord,
+            "moment_record",
+            [header, syscall, abi, known, regs, asked, copied]
         ),
         (
             RawPyLayout,
@@ -249,14 +289,32 @@ fn records_h_and_the_sampler_agree_field_for_field() {
             RawGoLayout,
             "go_layout",
             [
-                g_m, g_stack_lo, g_stack_hi, sched_sp, sched_pc, sched_bp, m_g0, m_gsignal, m_curg,
-                tls_place, tls_offset, tls_slot,
+                g_m, g_stack_lo, g_stack_hi, sched_sp, sched_pc, sched_bp, sched_lr, m_g0, m_curg,
+                m_vdso_sp, tls_place, pad, tls_offset, tls_slot,
             ]
         ),
         (
             RawGoStackRecord,
             "go_stack_record",
-            [header, sched_pc, sp_ret, frames, end, pad]
+            [
+                header,
+                g,
+                g0,
+                g0_lo,
+                g0_hi,
+                g0_sp,
+                vdso_sp,
+                curg,
+                lo,
+                hi,
+                sched_sp,
+                sched_pc,
+                sched_bp,
+                sched_lr,
+                copied_from,
+                copied,
+                read
+            ]
         ),
         (
             RawShareConfig,

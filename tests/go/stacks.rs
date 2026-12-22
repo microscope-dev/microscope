@@ -1,7 +1,7 @@
 use microscope::{
     Backtrace, BreakpointSpec, CodeRole, Evaluation, ExecutionContext, Expression, FrameKind,
-    InferiorState, ScalarValue, StackFrameId, StackSegment, StopContext, StopId, StopReason,
-    ThreadActivity, ThreadId, ThreadState, UnwindTermination, VariableState,
+    InferiorState, ScalarValue, StackFrameId, StackSegment, StepKind, StopContext, StopId,
+    StopReason, ThreadActivity, ThreadId, ThreadState, UnwindTermination, VariableState,
     VariableUnavailableReason, VariableValue, VirtualAddress,
 };
 
@@ -316,6 +316,84 @@ async fn a_thread_given_to_another_goroutine_ends_where_the_last_switched() {
         assert_eq!(trace.termination, UnwindTermination::Complete, "{context}");
         scenario.shutdown().await;
     }
+}
+
+/// A sample can land on any instruction, and the profiler unwinds by the same rules.
+#[tokio::test]
+async fn every_instruction_of_a_function_that_switches_stacks_unwinds() {
+    for fixture in BUILDS {
+        for function in [
+            "runtime.mcall",
+            "runtime.morestack",
+            "runtime.systemstack",
+            "gogo",
+        ] {
+            check_every_instruction(fixture, function).await;
+        }
+    }
+}
+
+async fn check_every_instruction(fixture: &str, function: &str) {
+    const MOST: usize = 100;
+
+    let on_task = |segments: &[(StackSegment, Vec<String>)]| {
+        segments
+            .last()
+            .is_some_and(|(segment, _)| *segment == StackSegment::Task)
+    };
+    let enters = function == "gogo";
+    let (mut scenario, first) = stop_in(fixture, function, |found| enters || on_task(found)).await;
+    // Another thread may have stopped at the breakpoint too.
+    scenario
+        .operation("select", scenario.handle().select_context(first.context))
+        .await;
+    let callers = |trace: &Backtrace| {
+        let (_, names) = segments(trace).pop().expect("a segment");
+        names
+            .into_iter()
+            .skip_while(|name| name == function)
+            .collect::<Vec<_>>()
+    };
+    let before = callers(&first);
+
+    let (mut inside, mut switched) = (0, 0);
+    for _ in 0..MOST {
+        let trace = scenario
+            .operation("backtrace", scenario.handle().backtrace())
+            .await;
+        let found = segments(&trace);
+        let context = format!("{fixture}, {function}, instruction {inside}: {trace:#?}");
+        let innermost = found.first().and_then(|(_, names)| names.first());
+        if innermost.map(String::as_str) != Some(function) {
+            break;
+        }
+
+        assert_eq!(trace.termination, UnwindTermination::Complete, "{context}");
+        if enters && on_task(&found) {
+            switched += 1;
+            let (_, names) = found.last().expect("a segment");
+            let outermost = names.last().map(String::as_str);
+            assert_eq!(outermost, Some("runtime.goexit"), "{context}");
+        } else {
+            assert_eq!(callers(&trace), before, "{context}");
+        }
+        inside += 1;
+
+        let reason = scenario.step_alone_to_stop(StepKind::Instruction).await;
+        assert!(
+            matches!(
+                reason,
+                StopReason::Step { .. } | StopReason::Breakpoint { .. }
+            ),
+            "{context}: {reason:?}"
+        );
+    }
+    assert!(
+        inside >= 5,
+        "{fixture}: {inside} instructions of {function}"
+    );
+    assert_eq!(enters, switched > 0, "{fixture}: {function}");
+    scenario.shutdown().await;
 }
 
 #[tokio::test]

@@ -900,7 +900,9 @@ impl RoleCallerProvider<'_, '_> {
                     }
 
                     // Stop once unwinding crosses out of a dispatched task back into the scheduler.
-                    Some(Ok(Crossing::Resume(_) | Crossing::Continue(_))) if self.dispatched => {
+                    Some(Ok(Crossing::Resume(_) | Crossing::Continue(_) | Crossing::Begin(_)))
+                        if self.dispatched =>
+                    {
                         CallerResult::Finished(UnwindTermination::Complete)
                     }
                     Some(Ok(Crossing::Resume(registers))) => {
@@ -910,7 +912,10 @@ impl RoleCallerProvider<'_, '_> {
                         self.dispatched = false;
                         self.dwarf.caller(current)
                     }
-                    Some(Ok(Crossing::Continue(registers))) => {
+                    Some(Ok(
+                        ref crossed @ (Crossing::Continue(ref registers)
+                        | Crossing::Begin(ref registers)),
+                    )) => {
                         let pc_reg =
                             program_counter(self.dwarf.memory.ptrace.target().architecture);
                         let Some(instruction) = registers.get(pc_reg) else {
@@ -918,7 +923,7 @@ impl RoleCallerProvider<'_, '_> {
                         };
 
                         self.dwarf.first = false;
-                        self.dwarf.registers = registers;
+                        self.dwarf.registers = registers.clone();
                         self.dwarf.stack_start = None;
                         self.carried = None;
                         self.dispatched = false;
@@ -926,7 +931,8 @@ impl RoleCallerProvider<'_, '_> {
                         CallerResult::Caller(FrameContext {
                             instruction: VirtualAddress::new(instruction),
                             cfa: None,
-                            signal_frame: false,
+                            // It has yet to run the instruction, as if interrupted there.
+                            signal_frame: matches!(crossed, Crossing::Begin(_)),
                         })
                     }
                 }

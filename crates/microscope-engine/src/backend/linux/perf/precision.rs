@@ -7,7 +7,7 @@
 
 use nix::libc;
 
-pub use crate::target::perf_types::{PreciseLevel, SamplingPrecision};
+pub use crate::target::perf_types::{PreciseLevel, RegistersAt, SamplingPrecision};
 
 use super::sys;
 
@@ -53,6 +53,46 @@ pub fn detect_ibs_op() -> Option<IbsOpConfig> {
         .ok()
         .and_then(|text| parse_format_bit(&text));
     Some(IbsOpConfig { pmu_type, swfilt })
+}
+
+/// Which moment this processor's precise samples have their registers from.
+#[must_use]
+pub fn registers_at() -> RegistersAt {
+    // Only Intel's driver names itself.
+    ["cpu", "cpu_core"]
+        .iter()
+        .find_map(|pmu| {
+            std::fs::read_to_string(format!("/sys/bus/event_source/devices/{pmu}/caps/pmu_name"))
+                .ok()
+        })
+        .map_or(RegistersAt::Interrupt, |name| registers_of(name.trim()))
+}
+
+/// Adaptive PEBS, from Ice Lake and Tremont on, records registers with the
+/// instruction. No later processor will lack it, so the list of those that do is whole.
+fn registers_of(pmu: &str) -> RegistersAt {
+    const WITHOUT: [&str; 15] = [
+        "core",
+        "core2",
+        "nehalem",
+        "westmere",
+        "sandybridge",
+        "ivybridge",
+        "haswell",
+        "broadwell",
+        "skylake",
+        "bonnell",
+        "silvermont",
+        "goldmont",
+        "goldmont_plus",
+        "knights-landing",
+        "",
+    ];
+    if WITHOUT.contains(&pmu) {
+        RegistersAt::Interrupt
+    } else {
+        RegistersAt::Instruction
+    }
 }
 
 /// Returns true when a `perf_event_open` error indicates an unsupported or busy
@@ -227,6 +267,16 @@ mod tests {
         assert_eq!(parse_format_bit("config2:64"), None);
         assert_eq!(parse_format_bit("other:0"), None);
         assert_eq!(parse_format_bit(""), None);
+    }
+
+    #[test]
+    fn intels_registers_come_with_the_instruction_from_ice_lake_on() {
+        for pmu in ["skylake", "haswell", "goldmont_plus"] {
+            assert_eq!(registers_of(pmu), RegistersAt::Interrupt, "{pmu}");
+        }
+        for pmu in ["icelake", "sapphire_rapids", "alderlake_hybrid", "Tremont"] {
+            assert_eq!(registers_of(pmu), RegistersAt::Instruction, "{pmu}");
+        }
     }
 
     #[test]

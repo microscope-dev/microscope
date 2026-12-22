@@ -133,6 +133,7 @@ impl Profile {
                 let unit = if name == IBS_STALLS_EVENT {
                     IBS_STALLS_UNIT.to_owned()
                 } else {
+                    let name = name.strip_prefix(super::TAGGED_EVENT).unwrap_or(name);
                     ProfileEvent::from_name(name).map_or_else(
                         || {
                             if idx == 0 {
@@ -502,6 +503,13 @@ impl Profile {
             .account(crate::capture::records::AccountKind::ShortenedStacks as u32)
     }
 
+    /// How many samples lack what BPF read of their Python, JavaScript or Go stacks.
+    #[must_use]
+    pub fn runtime_stacks_lost(&self) -> u64 {
+        self.capture
+            .account(crate::capture::records::AccountKind::InterpretedLost as u32)
+    }
+
     #[must_use]
     pub fn off_cpu_lost(&self) -> u64 {
         self.capture
@@ -695,6 +703,7 @@ impl Profile {
         intervals
     }
 
+    /// The stack of each sample of the event the recording is of.
     #[must_use]
     pub fn stacks(&self) -> Vec<SampledStack> {
         let capture = &self.capture;
@@ -702,7 +711,11 @@ impl Profile {
 
         for range in &capture.sample_ranges {
             let (pid, tid) = ids_of(capture, range.thread);
-            for sample in capture.thread_samples(range) {
+            let events = capture.thread_sample_events(range);
+            for (index, sample) in capture.thread_samples(range).iter().enumerate() {
+                if events.get(index).is_some_and(|&event| event != 0) {
+                    continue;
+                }
                 let (functions, ending) = self.names(sample.stack);
                 let task = capture.tasks.number.get(sample.task as usize).copied();
                 stacks.push(SampledStack {
@@ -747,7 +760,7 @@ impl Profile {
         let capture = &self.capture;
         let mut weights = vec![(0_u64, 0_u64); capture.tasks.len()];
 
-        for sample in &capture.samples {
+        for sample in capture.main_samples() {
             if let Some(weight) = weights.get_mut(sample.task as usize) {
                 weight.0 += sample.weight;
             }

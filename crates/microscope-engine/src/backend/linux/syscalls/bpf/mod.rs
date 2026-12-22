@@ -20,6 +20,7 @@ use super::Sink;
 use super::pairs::{Pairs, Taken};
 use super::ptrace::{Finished, TraceOptions, monotonic, seed_descriptors};
 use super::rings::Merge;
+use crate::process_atlas::sampler_wire::go_stacks;
 use crate::syscalls::{CallStack, Loss, Pid, ProcessEnd, SyscallEvent, Tid, TraceEvent};
 use crate::unwind::sample::SampledState;
 
@@ -448,6 +449,7 @@ const MAPPINGS: perf::EventOptions = perf::EventOptions {
     extra_sources: Vec::new(),
     kernel: false,
     stack_bytes: 0,
+    bpf_stacks: false,
     ring_pages: 16,
     switches: false,
 };
@@ -498,7 +500,7 @@ struct Reader<'a> {
 struct Pending {
     event: TraceEvent,
 
-    waiting: Option<(u64, Option<Vec<u8>>)>,
+    waiting: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -512,7 +514,7 @@ enum Until {
 
 enum Unwound {
     Now(Option<CallStack>),
-    Later(u64, Option<Vec<u8>>),
+    Later(u64),
 }
 
 const TICK_MS: u16 = 100;
@@ -1098,15 +1100,18 @@ impl Reader<'_> {
         let mut stacks = stacks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let runtime = python;
         let Some(unwinder) = &self.unwinder else {
+            let go = go_stacks(runtime.as_deref());
             return Unwound::Now(Some(stacks.unwind_sampled(
                 sampled.process,
                 SampledState {
                     registers: &sampled.registers,
                     stack: &sampled.copy,
                     chain: &sampled.chain,
+                    others: go.as_ref().map(|go| go as _),
                 },
-                python.as_deref(),
+                runtime.as_deref(),
             )));
         };
 
@@ -1118,9 +1123,10 @@ impl Reader<'_> {
             id,
             unwinding,
             sampled,
+            runtime,
         };
         if unwinder.send(job) {
-            Unwound::Later(id, python)
+            Unwound::Later(id)
         } else {
             self.unwinder = None;
             Unwound::Now(Some(lost_stack()))
@@ -1144,9 +1150,9 @@ impl Reader<'_> {
                 set_stack(&mut event, stack);
                 self.emit(event);
             }
-            Unwound::Later(id, python) => self.pending.push_back(Pending {
+            Unwound::Later(id) => self.pending.push_back(Pending {
                 event,
-                waiting: Some((id, python)),
+                waiting: Some(id),
             }),
         }
     }
@@ -1191,7 +1197,7 @@ impl Reader<'_> {
             let Some(Pending { mut event, waiting }) = self.pending.pop_front() else {
                 return;
             };
-            if let Some((id, python)) = waiting
+            if let Some(id) = waiting
                 && let Some(done) = self.arrived.pop_front()
                 && let Some(stacks) = &self.stacks
             {
@@ -1203,15 +1209,17 @@ impl Reader<'_> {
                 let mut stacks = stacks
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let go = go_stacks(done.runtime.as_deref());
                 let stack = stacks.finish_sampled(
                     done.sampled.process,
                     SampledState {
                         registers: &done.sampled.registers,
                         stack: &done.sampled.copy,
                         chain: &done.sampled.chain,
+                        others: go.as_ref().map(|go| go as _),
                     },
                     (&done.unwinding, unwound),
-                    python.as_deref(),
+                    done.runtime.as_deref(),
                 );
                 drop(stacks);
                 set_stack(&mut event, Some(stack));

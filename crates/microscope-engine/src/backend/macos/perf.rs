@@ -17,7 +17,7 @@ use std::time::Duration;
 pub use crate::target::perf_decode as decode;
 pub use crate::target::perf_types::{
     Blocks, Counts, CpuList, MapError, Mapped, PmuCounts, PreciseLevel, ProcessIdentity,
-    SamplingPrecision, TopDown, is_anonymous, is_vdso,
+    RegistersAt, SamplingPrecision, TopDown, is_anonymous, is_vdso,
 };
 
 use super::posix;
@@ -25,6 +25,12 @@ use super::sampler::{CLOCK_EVENT_ID, SamplerConfig, SamplerSession, SamplerShare
 use super::sys::{self as mac_sys, ReceiveRight, RusageCounters};
 use super::task::{MacosTask, PreloadSpawn};
 use super::{ProcessAccessTable, ProcessHandle, debug_modules};
+
+/// The sampler suspends a thread and reads it, so all of a sample is of one moment.
+#[must_use]
+pub const fn registers_at() -> RegistersAt {
+    RegistersAt::Interrupt
+}
 
 pub mod sys {
     use std::os::fd::BorrowedFd;
@@ -225,6 +231,7 @@ pub struct EventOptions {
     pub source: Source,
     pub extra_sources: Vec<Source>,
     pub stack_bytes: u32,
+    pub bpf_stacks: bool,
     pub kernel: bool,
     pub ring_pages: usize,
     pub switches: bool,
@@ -873,6 +880,12 @@ pub fn descendants_except(root: u32, skip: &BTreeSet<u32>) -> Vec<u32> {
         }
     }
     out
+}
+
+/// Where a launched program that has yet to run is loaded.
+#[must_use]
+pub fn held_program_bias(pid: u32, events: &Events) -> Option<crate::LoadBias> {
+    events.access_table().access(pid).program_bias()
 }
 
 #[must_use]

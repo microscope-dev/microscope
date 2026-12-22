@@ -27,6 +27,7 @@ fn a_full_queue_pauses_a_clocks_sampling_but_never_a_breakpoints() {
             source,
             extra_sources: Vec::new(),
             stack_bytes: 512,
+            bpf_stacks: false,
             kernel: false,
             ring_pages: 1,
             switches: false,
@@ -187,6 +188,7 @@ fn a_full_ring_counts_the_samples_it_lost_apart_from_other_records() {
         },
         extra_sources: Vec::new(),
         stack_bytes: 512,
+        bpf_stacks: false,
         kernel: false,
         ring_pages: 1,
         switches: true,
@@ -248,10 +250,10 @@ fn a_reader_that_falls_behind_shortens_stacks_instead_of_pausing_sampling() {
         while let Some(Ok((record, length))) = decode::next(rest) {
             rest = &rest[length..];
             if let decode::Record::Sample(sample) = record {
-                if sample.stack_asked > SHORT_STACK_BYTES as u64 {
+                if sample.stack_asked > u64::from(SHORT_STACK_BYTES) {
                     long += 1;
                 } else {
-                    assert_eq!(sample.stack_asked, SHORT_STACK_BYTES as u64);
+                    assert_eq!(sample.stack_asked, u64::from(SHORT_STACK_BYTES));
                     assert!(
                         sample.user_chain().next().is_some(),
                         "a sample lost its chain"
@@ -334,6 +336,7 @@ fn spin_with_deep_copies() -> (
         },
         extra_sources: Vec::new(),
         stack_bytes: 65528,
+        bpf_stacks: false,
         kernel: false,
         ring_pages: 128,
         switches: false,
@@ -359,6 +362,7 @@ fn the_reader_does_not_spin_on_the_rings_of_an_exited_program() {
         },
         extra_sources: Vec::new(),
         stack_bytes: 512,
+        bpf_stacks: false,
         kernel: false,
         ring_pages: 16,
         switches: false,
@@ -391,6 +395,7 @@ fn a_program_paused_from_sampling_still_records_the_processes_it_starts() {
         },
         extra_sources: Vec::new(),
         stack_bytes: 512,
+        bpf_stacks: false,
         kernel: false,
         ring_pages: 16,
         switches: false,
@@ -499,6 +504,7 @@ fn affinity_cpus_limits_rings_to_allowed_cpus() {
             },
             extra_sources: Vec::new(),
             stack_bytes: 512,
+            bpf_stacks: false,
             kernel: false,
             ring_pages: 1024,
             switches: false,
@@ -528,6 +534,7 @@ fn a_target_pinned_with_cpu_gets_full_rings_only_on_its_cpus() {
         },
         extra_sources: Vec::new(),
         stack_bytes: 512,
+        bpf_stacks: false,
         kernel: false,
         ring_pages: 128,
         switches: false,
@@ -646,6 +653,7 @@ fn user_only_sampling_excludes_the_kernel_on_every_event_including_sideband() {
                 source,
                 extra_sources: Vec::new(),
                 stack_bytes: 512,
+                bpf_stacks: false,
                 kernel,
                 ring_pages: 4,
                 switches: true,

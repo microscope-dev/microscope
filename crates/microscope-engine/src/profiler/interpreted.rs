@@ -846,9 +846,12 @@ pub(super) fn v8_layout_before(info: &DebugInfo) -> Option<sampler::RawV8Layout>
     }
 }
 
-pub(super) fn go_layout_before(info: &DebugInfo) -> Option<sampler::RawGoLayout> {
+pub(super) fn go_layout_before(
+    info: &DebugInfo,
+    bias: Option<LoadBias>,
+) -> Option<sampler::RawGoLayout> {
     let layout = runtime_model::go_stack_layout(info.image.as_ref())?.ok()?;
-    sampler::go_layout(&layout, None).ok()
+    sampler::go_layout(&layout, bias).ok()
 }
 
 fn owner_with(
@@ -983,39 +986,6 @@ fn drain_v8(
     })
 }
 
-/// Whether the native stack rules out a frame the walk read.
-///
-/// A precise sample's instruction and frame pointer can be from different moments.
-/// The native stack starts at the instruction, and the walk at the frame pointer,
-/// which may since have moved on to C++ or to JavaScript called after it.
-fn contradicted(
-    frame: &DrainedFrame,
-    owner: &dyn Fn(u64) -> Option<Owner>,
-    natives: &[crate::unwind::sample::SampledFrame],
-) -> bool {
-    let mut sharing = natives
-        .iter()
-        .filter(|native| native.frame_pointer == Some(frame.frame_pointer))
-        .peekable();
-
-    if sharing.peek().is_none() {
-        let leaf = natives.first().and_then(|leaf| leaf.frame_pointer);
-        return leaf.is_some_and(|leaf| frame.frame_pointer < leaf);
-    }
-
-    !frame.after_call && sharing.all(|native| owner(native.address.get()).is_none())
-}
-
-/// A frame read as one that called another, once what it called is gone.
-fn innermost(mut functions: Vec<crate::RecordedFrame>) -> Vec<crate::RecordedFrame> {
-    for function in &mut functions {
-        if let Some(place) = function.place.take() {
-            function.declared_in = function.first_line.map(|_| place.path);
-        }
-    }
-    functions
-}
-
 impl DrainedV8 {
     fn settle(
         self,
@@ -1025,9 +995,6 @@ impl DrainedV8 {
         let mut called = false;
         let mut frames = Vec::with_capacity(self.frames.len());
         for frame in self.frames {
-            if contradicted(&frame, owner, natives) {
-                continue;
-            }
             let (resolved_owner, address) = match frame.owner {
                 Owner::Unknown => match owner(frame.address.get()) {
                     Some(known @ (Owner::Generated | Owner::Builtins)) => {
@@ -1064,7 +1031,7 @@ impl DrainedV8 {
                 None | Some(Owner::Unknown) => continue,
                 Some(Owner::Generated) => frame.compiled,
                 Some(Owner::Builtins) if frame.after_call && called => frame.called,
-                Some(Owner::Builtins) => frame.innermost.or_else(|| frame.called.map(innermost)),
+                Some(Owner::Builtins) => frame.innermost,
             };
             debug_assert!(functions.is_some(), "a frame not read as it settled");
             let Some(functions) = functions else {

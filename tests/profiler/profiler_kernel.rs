@@ -65,6 +65,19 @@ struct Paranoid2Run {
     perf_denied: usize,
 }
 
+const ATTR_FLAG_EXCLUDE_KERNEL: u64 = 1 << 5;
+
+/// Whether `kernel.perf_event_paranoid = 2` refuses this event without `CAP_PERFMON`.
+const fn paranoid_2_forbids(kind: u32, flags: u64, pid: i32) -> bool {
+    const PERF_TYPE_TRACEPOINT: u32 = 2;
+    const ATTR_FLAG_NAMESPACES: u64 = 1 << 28;
+
+    kind == PERF_TYPE_TRACEPOINT
+        || (flags & ATTR_FLAG_EXCLUDE_KERNEL) == 0
+        || (flags & ATTR_FLAG_NAMESPACES) != 0
+        || pid == -1
+}
+
 fn check_perf_event_open_paranoid_2(
     tid: nix::unistd::Pid,
     regs: &mut nix::libc::user_regs_struct,
@@ -74,10 +87,6 @@ fn check_perf_event_open_paranoid_2(
     use nix::sys::ptrace;
     use nix::sys::uio::{RemoteIoVec, process_vm_readv};
     use std::io::IoSliceMut;
-
-    const PERF_TYPE_TRACEPOINT: u32 = 2;
-    const ATTR_FLAG_EXCLUDE_KERNEL: u64 = 1 << 5;
-    const ATTR_FLAG_NAMESPACES: u64 = 1 << 28;
 
     if regs.orig_rax != libc::SYS_perf_event_open.cast_unsigned() {
         return None;
@@ -99,11 +108,7 @@ fn check_perf_event_open_paranoid_2(
     ]);
     #[expect(clippy::cast_possible_truncation)]
     let target_pid = regs.rsi.cast_signed() as i32;
-    let forbidden = kind == PERF_TYPE_TRACEPOINT
-        || (flags & ATTR_FLAG_EXCLUDE_KERNEL) == 0
-        || (flags & ATTR_FLAG_NAMESPACES) != 0
-        || target_pid == -1;
-    if !forbidden {
+    if !paranoid_2_forbids(kind, flags, target_pid) {
         return None;
     }
 
@@ -230,6 +235,10 @@ fn run_microscope_under_paranoid_2(
 fn unprivileged_recording_succeeds_under_perf_event_paranoid_2() {
     use std::ffi::OsStr;
 
+    // No recording below is denied anything, so check that something would be.
+    assert!(paranoid_2_forbids(0, 0, 7));
+    assert!(!paranoid_2_forbids(0, ATTR_FLAG_EXCLUDE_KERNEL, 7));
+
     let scratch = ScratchDir::new("profiler-paranoid-2");
     let fixture = Scenario::fixture("profile-stacks-gcc-o0");
 
@@ -308,7 +317,7 @@ fn unprivileged_recording_succeeds_under_perf_event_paranoid_2() {
     assert_eq!(attached.perf_denied, 0);
     assert!(attached_out.exists());
 
-    // 3. `--kernel-stacks` is genuinely rejected under paranoid=2 even on a host with paranoid=-1.
+    // 3. `--kernel-stacks` is refused before it opens anything or runs the program.
     let denied_out = scratch.path().join("kernel-denied.usprof");
     let denied = run_microscope_under_paranoid_2(
         scratch.path(),
@@ -322,7 +331,7 @@ fn unprivileged_recording_succeeds_under_perf_event_paranoid_2() {
         ],
     );
     assert_ne!(denied.exit_code, 0);
-    assert!(denied.perf_denied >= 1);
+    assert_eq!(denied.perf_opens, 0);
     assert!(
         denied.stderr.contains("CAP_PERFMON") || denied.stderr.contains("perf_event_paranoid"),
         "expected remediation message, got:\n{}",

@@ -57,11 +57,17 @@ pub const NO_KEY: u32 = NONE;
 /// (`IbsTagToRetCtr - IbsCompToRetCtr`).
 pub const IBS_STALLS_EVENT: &str = "ibs-stalls";
 
+/// Begins the name of the event that holds the instructions a precise event tagged.
+/// The event's own samples are of where the thread was when it was interrupted.
+pub const TAGGED_EVENT: &str = "tagged-";
+
 /// Display unit for [`IBS_STALLS_EVENT`].
 pub const IBS_STALLS_UNIT: &str = "stall cycles";
 pub use crate::capture::records::MarkerKind;
 pub use crate::unwind::sample::CHAIN_LIMIT;
-pub use annotate::{CodeBlock, CodeLine, Disassembly, InstructionCost, LineCost, LineCosts};
+pub use annotate::{
+    CodeBlock, CodeLine, Disassembly, InstructionCost, InstructionWeights, LineCost, LineCosts,
+};
 pub use collector::ProbeSelection;
 pub use session::{
     Attachment, RecordNote, Recording, Save, Watch, affordable_rate, record, record_attached,
@@ -630,6 +636,14 @@ pub struct RecordedEventInfo {
     pub index: u32,
     pub name: String,
     pub unit: String,
+}
+
+impl RecordedEventInfo {
+    /// Whether this holds another event's tagged instructions, which have no callers.
+    #[must_use]
+    pub fn of_instructions(&self) -> bool {
+        self.name == IBS_STALLS_EVENT || self.name.starts_with(TAGGED_EVENT)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

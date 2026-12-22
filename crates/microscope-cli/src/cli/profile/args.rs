@@ -425,6 +425,9 @@ pub struct ReportArgs {
 
     /// Show profile-annotated disassembly for SYMBOL, in the syntax of
     /// [disassembly] syntax.
+    ///
+    /// Where the processor tags the instructions it samples, they divide SYMBOL's time by
+    /// how long each stalled (AMD IBS), or with `--event cycles` by how often each was tagged.
     #[arg(
         long,
         value_name = "SYMBOL",

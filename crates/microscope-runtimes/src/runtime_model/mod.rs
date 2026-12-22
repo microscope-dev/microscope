@@ -22,7 +22,8 @@ pub use types::*;
 
 pub mod futures;
 mod go;
-pub use go::{GoStackLayout, go_stack_layout};
+pub use go::{GoStackLayout, GoThread, Goroutine, SystemStack, cross_go_stacks, go_stack_layout};
+pub use microscope_debuginfo::unwind::Crossing;
 mod records;
 pub mod rust;
 

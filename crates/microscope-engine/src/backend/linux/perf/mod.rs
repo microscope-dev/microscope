@@ -5,10 +5,10 @@ mod precision;
 pub mod sys;
 
 pub use crate::target::perf_types::{
-    Blocks, Counts, CpuList, Mapped, PmuCounts, PreciseLevel, SamplingPrecision, TopDown,
-    is_anonymous, is_vdso,
+    Blocks, Counts, CpuList, Mapped, PmuCounts, PreciseLevel, RegistersAt, SamplingPrecision,
+    TopDown, is_anonymous, is_vdso,
 };
-pub use precision::is_hardware_fallback_error;
+pub use precision::{is_hardware_fallback_error, registers_at};
 
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::Mutex;
@@ -27,7 +27,7 @@ use target::read_maps_bytes_in;
 pub use target::{
     Attached, AttachedMany, Killer, LaunchError, LaunchGate, LaunchOptions, Launched, ProcessWatch,
     affinity_cpus, attach, attach_many, code_keepers, copy_of, descendants, descendants_except,
-    identify, launch, mapping_at, mappings, mappings_at, online_cpus, own_vdso,
+    held_program_bias, identify, launch, mapping_at, mappings, mappings_at, online_cpus, own_vdso,
     probe_hardware_cycles, program_bias, read_memory, read_memory_each, stored_code,
     stored_code_of, tsc_anchor, tsc_is_the_clock, write_memory,
 };
@@ -46,6 +46,9 @@ pub struct EventOptions {
     pub extra_sources: Vec<Source>,
 
     pub stack_bytes: u32,
+
+    /// Whether a BPF program copies the stacks, so that perf need not.
+    pub bpf_stacks: bool,
 
     pub kernel: bool,
 
@@ -138,6 +141,11 @@ pub struct Events {
 
     raw_ids: Vec<u64>,
 
+    /// The events that carry what BPF writes.
+    output_ids: std::sync::OnceLock<Vec<u64>>,
+
+    unsent: std::sync::OnceLock<super::bpf::sampler::Unsent>,
+
     precisions: Vec<SamplingPrecision>,
 
     sideband: Vec<OwnedFd>,
@@ -149,7 +157,7 @@ pub struct Events {
 
 const QUEUE_BYTES: usize = 64 * 1024 * 1024;
 
-const SHORT_STACK_BYTES: usize = 512;
+pub const SHORT_STACK_BYTES: u32 = 512;
 
 const BLOCK_BYTES: usize = 4 * 1024 * 1024;
 
@@ -404,6 +412,8 @@ impl Events {
             extra_samplers,
             event_ids,
             raw_ids,
+            output_ids: std::sync::OnceLock::new(),
+            unsent: std::sync::OnceLock::new(),
             precisions,
             sideband,
             gate: Mutex::default(),
@@ -594,6 +604,8 @@ impl Events {
                                 extra_samplers,
                                 event_ids,
                                 raw_ids,
+                                output_ids: std::sync::OnceLock::new(),
+                                unsent: std::sync::OnceLock::new(),
                                 precisions,
                                 sideband,
                                 gate: Mutex::default(),
@@ -727,7 +739,8 @@ impl Events {
             ..sys::Attr::default()
         };
 
-        self.rings
+        let outputs: Vec<Output> = self
+            .rings
             .iter()
             .zip(&self.cpus)
             .map(|(ring, &cpu)| {
@@ -739,7 +752,19 @@ impl Events {
 
                 Ok(Output { cpu, fd, id })
             })
-            .collect()
+            .collect::<Result<_, OpenError>>()?;
+        let ids = outputs.iter().map(|output| output.id).collect();
+        debug_assert!(
+            self.output_ids.get().is_none(),
+            "one program writes to a ring"
+        );
+        self.output_ids.get_or_init(|| ids);
+        Ok(outputs)
+    }
+
+    /// Counts what BPF had no room to write as lost or shortened.
+    pub fn count_unsent(&self, unsent: super::bpf::sampler::Unsent) {
+        self.unsent.get_or_init(|| unsent);
     }
 
     #[must_use]
@@ -849,13 +874,14 @@ impl Events {
                             ring.drain(&mut drained);
                             let into = queue.room(drained.len(), block);
                             let before = into.len();
-                            let shortened = decode::shorten_stacks(
-                                &drained,
-                                &sampling,
-                                &self.raw_ids,
-                                SHORT_STACK_BYTES,
-                                into,
-                            );
+                            let shorten = decode::Shorten {
+                                sampling: &sampling,
+                                raw_ids: &self.raw_ids,
+                                outputs: self.output_ids.get().map_or(&[], Vec::as_slice),
+                                output: super::bpf::sampler::shorten_moment,
+                                keep: SHORT_STACK_BYTES as usize,
+                            };
+                            let shortened = decode::shorten_stacks(&drained, &shorten, into);
                             queue.bytes += into.len() - before;
                             self.shortened.fetch_add(shortened, Ordering::Relaxed);
                         }
@@ -999,12 +1025,15 @@ impl Events {
             (lost + extra_lost, sideband)
         };
 
+        let unsent = self.unsent.get().map(super::bpf::sampler::Unsent::counts);
+        let (unsent_stacks, unsent_samples) = unsent.unwrap_or_default();
+
         Counts {
             counted,
-            lost_samples,
+            lost_samples: lost_samples + unsent_samples,
             lost_records,
             untrusted: self.untrusted(),
-            shortened: self.shortened.load(Ordering::Relaxed),
+            shortened: self.shortened.load(Ordering::Relaxed) + unsent_stacks,
         }
     }
 

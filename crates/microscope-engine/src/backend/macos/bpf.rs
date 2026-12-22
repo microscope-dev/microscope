@@ -40,10 +40,17 @@ pub mod lifecycle {
 pub mod sampler {
     use super::super::perf;
     pub use crate::process_atlas::sampler_wire::{
-        Gil, GoEnd, GoStack, Malformed, NO_OFFSET, PyStack, RawGoLayout, RawPyFrame, RawPyLayout,
-        RawV8Frame, RawV8Layout, StackEnd, V8End, V8Isolate, V8Stack, decode, decode_go, decode_v8,
-        go_layout, is_go, is_v8, kernel_syscall, layout, process_layout, v8_layout,
+        Gil, GoStack, Malformed, NO_OFFSET, PyStack, RawGoLayout, RawPyFrame, RawPyLayout,
+        RawV8Frame, RawV8Layout, StackEnd, V8End, V8Isolate, V8Stack, decode, decode_go,
+        decode_moment, decode_v8, go_layout, go_stacks, is_go, is_moment, is_v8, layout,
+        process_layout, v8_layout,
     };
+
+    #[derive(Debug, Clone, Copy)]
+    pub struct Sampled {
+        pub kernel: bool,
+        pub stack_bytes: u32,
+    }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
     pub struct Epoch(u32);
@@ -70,11 +77,11 @@ pub mod sampler {
     pub enum SamplerError {
         #[error("{0}")]
         Unavailable(String),
-        #[error("loading the BPF program for Python stacks failed: {0}")]
+        #[error("loading the BPF sampling program failed: {0}")]
         Load(String),
         #[error(transparent)]
         Events(#[from] perf::OpenError),
-        #[error("attaching the BPF program for Python stacks to the perf events failed: {0}")]
+        #[error("attaching the BPF sampling program to the perf events failed: {0}")]
         Attach(#[source] std::io::Error),
     }
 
@@ -120,13 +127,31 @@ pub mod sampler {
         shared: std::sync::Arc<super::super::sampler::SamplerShared>,
     }
 
+    #[derive(Debug)]
+    pub struct Loaded;
+
+    impl Loaded {
+        /// The samples themselves hold the native stacks here.
+        #[must_use]
+        pub const fn copies_stacks(&self) -> bool {
+            false
+        }
+    }
+
     impl Sampler {
-        pub fn load(events: &perf::Events, kernel: bool) -> Result<(Self, Vec<u64>), SamplerError> {
-            if kernel {
+        pub fn load(sampled: Sampled) -> Result<Loaded, SamplerError> {
+            if sampled.kernel {
                 return Err(SamplerError::Unavailable(
                     "kernel stack walking requires Linux eBPF".to_owned(),
                 ));
             }
+            Ok(Loaded)
+        }
+
+        pub fn attach(
+            _loaded: Loaded,
+            events: &perf::Events,
+        ) -> Result<(Self, Vec<u64>), SamplerError> {
             Ok((
                 Self {
                     shared: events.shared(),

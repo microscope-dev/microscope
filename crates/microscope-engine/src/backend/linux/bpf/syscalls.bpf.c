@@ -9,6 +9,9 @@
 //   - Per-CPU `BUFFER` and `STACK_HANDOFF` pools use atomic slot claims so same-CPU preemption
 //     cannot corrupt in-flight scratch or tail-call state.
 //   - No return-stack probes (`kretprobe` / `fprobe` exit) are ever used.
+// Go stacks are copied no deeper than native ones are here.
+#define STACK_COPY 8192
+
 #include <linux/bpf.h>
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_core_read.h>
@@ -725,7 +728,7 @@ int walk_stack(struct bpf_raw_tracepoint_args *ctx)
 	int allow_alloc = h->caller != CALLER_SIGNAL;
 	u32 interpreted = send_python(which, h->tid, h->tgid, h->wake_mark, allow_alloc) |
 			  send_v8(which, h->tid, h->tgid, regs, h->wake_mark) |
-			  send_go(which, h->tid, h->tgid, h->wake_mark);
+			  send_go(which, h->tid, h->tgid, regs, h->wake_mark);
 	int unsent = send_native_stack_with(ctx, which, h->tid, h->tgid, regs, h->flags,
 					    h->entered, interpreted, h->wake_mark);
 	if (h->caller == CALLER_ENTER) {

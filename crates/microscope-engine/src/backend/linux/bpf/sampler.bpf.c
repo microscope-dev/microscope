@@ -1,5 +1,5 @@
-// Perf-event BPF programs for in-kernel CPython/V8 stack walking (`python_sample`) and
-// standalone sample thinning (`thin_sample`).
+// Perf-event BPF programs that add to each sample what perf cannot read (`python_sample`),
+// and that keep a share of samples (`thin_sample`).
 #include <linux/bpf.h>
 #include <linux/bpf_perf_event.h>
 #include <bpf/bpf_helpers.h>
@@ -7,30 +7,36 @@
 
 #include "go.bpf.h"
 #include "python.bpf.h"
+#include "registers.bpf.h"
 #include "v8.bpf.h"
 
-const volatile u32 KERNEL_SAMPLES = 0;
+#define ENOSPC 28
 
-struct kernel_sample_record {
-	u64 syscall;
-	u32 abi;
-	u32 reserved;
+// How much of each stack to copy.
+const volatile u32 STACK_LIMIT = STACK_COPY;
+
+// How much of one to copy when the ring has no room for more.
+const volatile u32 SHORT_STACK = 512;
+
+struct moment_sample {
+	struct moment_record header;
+	struct stack_bytes stack;
 };
 
-struct sampled_python {
-	struct py_stack stack;
-	struct kernel_sample_record kernel;
-};
+// Too large for a per-CPU map. One program runs on a CPU at a time.
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, u32);
+	__type(value, struct moment_sample);
+} MOMENTS SEC(".maps");
 
-struct sampled_v8 {
-	struct v8_stack stack;
-	struct kernel_sample_record kernel;
-};
-
-struct sampled_go {
-	struct go_stack stack;
-	struct kernel_sample_record kernel;
-};
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, u32);
+	__type(value, struct user_regs);
+} REGISTERS SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
@@ -57,7 +63,7 @@ struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
 	__uint(max_entries, 1);
 	__type(key, u32);
-	__type(value, struct sampled_v8);
+	__type(value, struct v8_stack);
 } V8_SCRATCH SEC(".maps");
 
 struct {
@@ -68,10 +74,10 @@ struct {
 } GO_LAYOUTS SEC(".maps");
 
 struct {
-	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+	__uint(type, BPF_MAP_TYPE_ARRAY);
 	__uint(max_entries, 1);
 	__type(key, u32);
-	__type(value, struct sampled_go);
+	__type(value, struct go_stack);
 } GO_SCRATCH SEC(".maps");
 
 struct {
@@ -85,7 +91,7 @@ struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
 	__uint(max_entries, 1);
 	__type(key, u32);
-	__type(value, struct sampled_python);
+	__type(value, struct py_stack);
 } SCRATCH SEC(".maps");
 
 struct {
@@ -94,6 +100,16 @@ struct {
 	__type(key, u32);
 	__type(value, u64);
 } LOST SEC(".maps");
+
+#define UNSENT_STACK 0
+#define UNSENT_SAMPLE 1
+
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+	__uint(max_entries, 2);
+	__type(key, u32);
+	__type(value, u64);
+} UNSENT SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
@@ -158,9 +174,7 @@ static __always_inline void lost_record(void)
 }
 
 struct pt_regs___sample {
-	unsigned long bp;
 	unsigned long orig_ax;
-	unsigned long ip;
 } __attribute__((preserve_access_index));
 
 struct thread_info___sample {
@@ -171,39 +185,75 @@ struct task_struct___sample {
 	struct thread_info___sample thread_info;
 } __attribute__((preserve_access_index));
 
-static __always_inline struct kernel_sample_record kernel_record(struct bpf_perf_event_data *ctx)
+static __always_inline void read_syscall(struct moment_record *record)
 {
-	struct kernel_sample_record record = { .syscall = ~0ULL, .abi = 3 };
-	// Only attribute a syscall when the sample interrupted kernel mode (`cs & 3 == 0`).
-	if (ctx->regs.cs & 3)
-		return record;
+	record->syscall = ~0ULL;
+	record->abi = ABI_UNKNOWN;
 	struct task_struct___sample *task = (void *)bpf_get_current_task_btf();
 	struct pt_regs___sample *regs = (void *)bpf_task_pt_regs((void *)task);
 	u32 status = 0;
-	if (!regs || bpf_core_read(&record.syscall, sizeof(record.syscall), &regs->orig_ax) ||
+	if (!regs || bpf_core_read(&record->syscall, sizeof(record->syscall), &regs->orig_ax) ||
 	    !bpf_core_field_exists(task->thread_info.status) ||
 	    bpf_core_read(&status, sizeof(status), &task->thread_info.status))
-		return record;
+		return;
 
-	record.abi = (status & 2) ? ABI_32 : (record.syscall & (1U << 30)) ? ABI_X32 : ABI_64;
-	return record;
+	record->abi = (status & 2) ? ABI_32 : (record->syscall & (1U << 30)) ? ABI_X32 : ABI_64;
 }
 
-static __always_inline int send_sample(struct bpf_perf_event_data *ctx, void *data,
-				      u64 size, u64 capacity)
+static __always_inline void send_runtime(struct bpf_perf_event_data *ctx, void *data, u64 size)
 {
-	if (KERNEL_SAMPLES) {
-		if (size > capacity - sizeof(struct kernel_sample_record))
-			return 0;
-		struct kernel_sample_record record = kernel_record(ctx);
-		__builtin_memcpy((u8 *)data + size, &record, sizeof(record));
-		size += sizeof(record);
-	}
-	if (bpf_perf_event_output(ctx, &OUTPUT, BPF_F_CURRENT_CPU, data, size)) {
+	if (bpf_perf_event_output(ctx, &OUTPUT, BPF_F_CURRENT_CPU, data, size))
 		lost_record();
-		return KERNEL_SAMPLES ? 0 : 1;
+}
+
+static __always_inline void count_unsent(u32 which)
+{
+	u64 *count = bpf_map_lookup_elem(&UNSENT, &which);
+	if (count)
+		__sync_fetch_and_add(count, 1);
+}
+
+// Returns whether to keep the sample: one is no use without its registers and stack.
+static __always_inline int send_moment(struct bpf_perf_event_data *ctx,
+				       const struct user_regs *user, u32 tgid, u32 tid)
+{
+	u32 cpu = bpf_get_smp_processor_id();
+	struct moment_sample *sample = bpf_map_lookup_elem(&MOMENTS, &cpu);
+	if (!sample)
+		return 1;
+	struct moment_record *record = &sample->header;
+	record->header.kind = RECORD_MOMENT;
+	record->header.tid = tid;
+	record->header.tgid = tgid;
+	record->known = user->where != INTERRUPTED_ENTERING;
+	record->asked = STACK_LIMIT;
+	record->copied = 0;
+	__builtin_memcpy(record->regs, user->dwarf, sizeof(record->regs));
+	read_syscall(record);
+	if (record->known)
+		record->copied = copy_stack(&sample->stack, user->dwarf[USER_SP], KERNEL_ADDRESS,
+					    STACK_LIMIT);
+
+	u64 size = sizeof(*record) + record->copied;
+	record->header.size = size;
+	if (size > sizeof(*record) + STACK_COPY ||
+	    bpf_perf_event_output(ctx, &OUTPUT, BPF_F_CURRENT_CPU, sample, size) != -ENOSPC)
+		return 1;
+
+	// The reader is behind. It shortens stacks to this size too.
+	if (record->copied > SHORT_STACK) {
+		record->copied = SHORT_STACK;
+		record->asked = SHORT_STACK;
+		size = sizeof(*record) + SHORT_STACK;
+		record->header.size = size;
+		if (size <= sizeof(*record) + STACK_COPY &&
+		    !bpf_perf_event_output(ctx, &OUTPUT, BPF_F_CURRENT_CPU, sample, size)) {
+			count_unsent(UNSENT_STACK);
+			return 1;
+		}
 	}
-	return 1;
+	count_unsent(UNSENT_SAMPLE);
+	return 0;
 }
 
 struct thread_struct___v8 {
@@ -237,14 +287,13 @@ static __always_inline void v8_isolate(const struct v8_layout *layout,
 	header->isolate_read = V8_ISOLATE_READ;
 }
 
-static __always_inline int v8_sample(struct bpf_perf_event_data *ctx, struct v8_layout *layout,
-				     u32 tgid, u32 tid)
+static __always_inline void v8_sample(struct bpf_perf_event_data *ctx, struct v8_layout *layout,
+				      const struct user_regs *user, u32 tgid, u32 tid)
 {
 	u32 zero = 0;
-	struct sampled_v8 *storage = bpf_map_lookup_elem(&V8_SCRATCH, &zero);
-	if (!storage)
-		return 1;
-	struct v8_stack *stack = &storage->stack;
+	struct v8_stack *stack = bpf_map_lookup_elem(&V8_SCRATCH, &zero);
+	if (!stack)
+		return;
 	struct v8_stack_record *header = &stack->header;
 	header->header.kind = RECORD_V8_STACK;
 	header->header.tid = tid;
@@ -252,61 +301,69 @@ static __always_inline int v8_sample(struct bpf_perf_event_data *ctx, struct v8_
 	header->pad[0] = header->pad[1] = 0;
 	v8_isolate(layout, header);
 
-	// If the perf sample fired in kernel mode, read the task's saved userspace `bp`/`ip`
-	// via CO-RE rather than copying a full `struct pt_regs` onto the BPF stack.
-	u64 rbp = ctx->regs.rbp;
-	u64 rip = ctx->regs.rip;
-	if (!(ctx->regs.cs & 3)) {
-		struct pt_regs___sample *user =
-			(void *)bpf_task_pt_regs(bpf_get_current_task_btf());
-		if (!user || bpf_core_read(&rbp, sizeof(rbp), &user->bp) ||
-		    bpf_core_read(&rip, sizeof(rip), &user->ip)) {
-			rbp = 0;
-			rip = 0;
-		}
+	if (user->where == INTERRUPTED_ENTERING) {
+		header->frames = 0;
+		header->end = V8_END_UNREADABLE;
+	} else {
+		v8_walk(layout, stack, user->dwarf[USER_BP], user->dwarf[USER_IP]);
 	}
-	v8_walk(layout, stack, rbp, rip);
 
 	u32 frames = header->frames;
 	if (frames > V8_FRAMES)
 		frames = V8_FRAMES;
 	u64 size = sizeof(struct v8_stack_record) + (u64)frames * sizeof(struct v8_frame);
 	header->header.size = size;
-	if (size > sizeof(struct v8_stack))
-		return 1;
-	return send_sample(ctx, storage, size, sizeof(*storage));
+	if (size <= sizeof(struct v8_stack))
+		send_runtime(ctx, stack, size);
 }
 
-static __always_inline int go_sample(struct bpf_perf_event_data *ctx, struct go_layout *layout,
-				     u32 tgid, u32 tid)
+static __always_inline void go_sample(struct bpf_perf_event_data *ctx, struct go_layout *layout,
+				      const struct user_regs *user, u32 tgid, u32 tid)
 {
-	u32 zero = 0;
-	struct sampled_go *storage = bpf_map_lookup_elem(&GO_SCRATCH, &zero);
-	if (!storage)
-		return 1;
-	struct go_stack *stack = &storage->stack;
+	u32 cpu = bpf_get_smp_processor_id();
+	struct go_stack *stack = bpf_map_lookup_elem(&GO_SCRATCH, &cpu);
+	if (!stack || user->where == INTERRUPTED_ENTERING)
+		return;
 	struct go_stack_record *header = &stack->header;
 	header->header.kind = RECORD_GO_STACK;
 	header->header.tid = tid;
 	header->header.tgid = tgid;
-	header->sched_pc = 0;
-	header->sp_ret = 0;
-	header->frames = 0;
-	header->end = GO_END_COMPLETE;
-	header->pad[0] = header->pad[1] = header->pad[2] = 0;
+	go_stacks(layout, stack, user->dwarf[USER_SP], STACK_LIMIT);
 
-	int walked = go_walk(layout, stack);
-	if (!walked && (!KERNEL_SAMPLES || (ctx->regs.cs & 3)))
-		return 1;
+	u64 size = sizeof(*header) + header->copied;
+	header->header.size = size;
+	if (size <= sizeof(*header) + STACK_COPY)
+		send_runtime(ctx, stack, size);
+}
+
+static __always_inline void py_sample(struct bpf_perf_event_data *ctx, struct py_layout *layout,
+				      u32 tgid, u32 tid)
+{
+	u32 zero = 0;
+	struct py_stack *stack = bpf_map_lookup_elem(&SCRATCH, &zero);
+	if (!stack)
+		return;
+	struct py_stack_record *header = &stack->header;
+	header->header.kind = RECORD_PY_STACK;
+	header->header.tid = tid;
+	header->header.tgid = tgid;
+	header->state = 0;
+	header->running_task = 0;
+	header->frames = 0;
+	header->gil = PY_GIL_UNKNOWN;
+	header->pad = 0;
+
+	struct py_thread *thread = bpf_map_lookup_elem(&THREADS, &tid);
+	u64 state = py_resolve_state(layout, thread ? thread->state : 0);
+	py_walk(layout, stack, state);
 
 	u32 frames = header->frames;
-	if (frames > GO_FRAMES)
-		frames = GO_FRAMES;
-	u64 size = sizeof(struct go_stack_record) + (u64)frames * sizeof(u64);
+	if (frames > PY_FRAMES)
+		frames = PY_FRAMES;
+	u64 size = sizeof(struct py_stack_record) + (u64)frames * sizeof(struct py_frame);
 	header->header.size = size;
-	if (size > sizeof(struct go_stack))
-		return 1;
-	return send_sample(ctx, storage, size, sizeof(*storage));
+	if (size <= sizeof(struct py_stack))
+		send_runtime(ctx, stack, size);
 }
 
 SEC("perf_event")
@@ -318,51 +375,30 @@ int python_sample(struct bpf_perf_event_data *ctx)
 	u64 ids = bpf_get_current_pid_tgid();
 	u32 tgid = ids >> 32, tid = (u32)ids;
 
-	struct v8_layout *v8 = bpf_map_lookup_elem(&V8_LAYOUTS, &tgid);
-	if (v8)
-		return v8_sample(ctx, v8, tgid, tid);
-
-	struct go_layout *go = bpf_map_lookup_elem(&GO_LAYOUTS, &tgid);
-	if (go)
-		return go_sample(ctx, go, tgid, tid);
-
-	struct py_layout *layout = bpf_map_lookup_elem(&LAYOUTS, &tgid);
-	// Skip auxiliary perf ring output on native processes unless a kernel-mode sample needs
-	// its `kernel_sample_record` trailer for `--kernel-stacks` syscall attribution.
-	if (!layout && (!KERNEL_SAMPLES || (ctx->regs.cs & 3)))
-		return 1;
-
 	u32 zero = 0;
-	struct sampled_python *storage = bpf_map_lookup_elem(&SCRATCH, &zero);
-	if (!storage)
+	struct user_regs *user = bpf_map_lookup_elem(&REGISTERS, &zero);
+	if (!user)
 		return 1;
-	struct py_stack *stack = &storage->stack;
-	struct py_stack_record *header = &stack->header;
-	header->header.kind = RECORD_PY_STACK;
-	header->header.tid = tid;
-	header->header.tgid = tgid;
-	header->state = 0;
-	header->running_task = 0;
-	header->frames = 0;
-	header->gil = PY_GIL_UNKNOWN;
-	header->pad = 0;
+	interrupted_regs(ctx, user);
+	if (!send_moment(ctx, user, tgid, tid))
+		return 0;
 
-	if (!layout) {
-		header->end = PY_END_NO_LAYOUT;
-	} else {
-		struct py_thread *thread = bpf_map_lookup_elem(&THREADS, &tid);
-		u64 state = py_resolve_state(layout, thread ? thread->state : 0);
-		py_walk(layout, stack, state);
+	struct v8_layout *v8 = bpf_map_lookup_elem(&V8_LAYOUTS, &tgid);
+	if (v8) {
+		v8_sample(ctx, v8, user, tgid, tid);
+		return 1;
 	}
 
-	u32 frames = header->frames;
-	if (frames > PY_FRAMES)
-		frames = PY_FRAMES;
-	u64 size = sizeof(struct py_stack_record) + (u64)frames * sizeof(struct py_frame);
-	header->header.size = size;
-	if (size > sizeof(struct py_stack))
+	struct go_layout *go = bpf_map_lookup_elem(&GO_LAYOUTS, &tgid);
+	if (go) {
+		go_sample(ctx, go, user, tgid, tid);
 		return 1;
-	return send_sample(ctx, storage, size, sizeof(*storage));
+	}
+
+	struct py_layout *layout = bpf_map_lookup_elem(&LAYOUTS, &tgid);
+	if (layout)
+		py_sample(ctx, layout, tgid, tid);
+	return 1;
 }
 
 char LICENSE[] SEC("license") = "GPL";

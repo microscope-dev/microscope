@@ -18,11 +18,7 @@ pub fn measure(filter: &str) -> Result<BTreeMap<String, u64>> {
     );
     verified.insert(
         "python_sample".to_owned(),
-        sampler::verified_instructions(false)?,
-    );
-    verified.insert(
-        "python_sample with kernel samples".to_owned(),
-        sampler::verified_instructions(true)?,
+        sampler::verified_instructions(32 << 10)?,
     );
     Ok(verified)
 }

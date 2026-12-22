@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 use std::io::Write;
 
 use anyhow::{Result, ensure};
-use microscope_engine::profiler::{CodeBlock, Disassembly, InstructionCost};
+use microscope_engine::profiler::{
+    CodeBlock, Disassembly, InstructionCost, InstructionWeights, SamplingPrecision,
+};
 
 use super::{grouped, percent, relative, total, weight};
 
@@ -143,24 +145,27 @@ fn visible_instruction_mask(sampled: &[bool], collapse_cold: bool) -> Vec<bool> 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DisassemblyOptions<'a> {
     pub base_symbol: Option<&'a str>,
-    pub precision: Option<microscope_engine::profiler::SamplingPrecision>,
-    pub base_precision: Option<microscope_engine::profiler::SamplingPrecision>,
+    pub precision: Option<SamplingPrecision>,
+    pub base_precision: Option<SamplingPrecision>,
     pub exact_ip_samples: Option<&'a str>,
-    pub stall_weighted: bool,
-    pub base_stall_weighted: bool,
     pub limit: Option<usize>,
     pub min_percent: f64,
 }
 
 fn precision_label(
-    precision: Option<microscope_engine::profiler::SamplingPrecision>,
+    precision: Option<SamplingPrecision>,
     exact_ip_samples: Option<&str>,
-    stall_weighted: bool,
+    weights: InstructionWeights,
 ) -> Option<String> {
-    use microscope_engine::profiler::{PreciseLevel, SamplingPrecision};
+    use microscope_engine::profiler::PreciseLevel;
+    if weights == InstructionWeights::Interrupted {
+        return Some(
+            "imprecise (none of the instructions sampled precisely are this function's)".to_owned(),
+        );
+    }
     let text = match precision {
         Some(SamplingPrecision::Exact) => return None,
-        Some(SamplingPrecision::AmdIbs) if stall_weighted => exact_ip_samples.map_or_else(
+        Some(SamplingPrecision::AmdIbs) if weights == InstructionWeights::Stalls => exact_ip_samples.map_or_else(
             || {
                 "precise (amd-ibs; stall-weighted via tag-to-complete latency; pass --event cycles for dispatch counts)"
                     .to_owned()
@@ -205,13 +210,8 @@ fn precision_label(
     Some(text)
 }
 
-fn precision_short_name(
-    precision: Option<microscope_engine::profiler::SamplingPrecision>,
-) -> &'static str {
-    precision.map_or(
-        "unknown",
-        microscope_engine::profiler::SamplingPrecision::as_setting,
-    )
+fn precision_short_name(precision: Option<SamplingPrecision>) -> &'static str {
+    precision.map_or("unknown", SamplingPrecision::as_setting)
 }
 
 fn displayed_instruction_count(name: &str, inlined: bool, blocks: &[CodeBlock]) -> usize {
@@ -287,31 +287,32 @@ pub fn write_disassembly(
     if unit != "executions" {
         let attribution_changed = base.is_some()
             && (options.base_precision != options.precision
-                || options.base_stall_weighted != options.stall_weighted);
+                || base.is_some_and(|base| base.weights != current.weights));
         if attribution_changed {
-            let short = |prec, weighted| {
-                let name = precision_short_name(prec);
-                if weighted {
-                    format!("{name} stall-weighted")
-                } else {
-                    name.to_owned()
+            let short = |precision, weights| {
+                let name = precision_short_name(precision);
+                match weights {
+                    InstructionWeights::Sampled => name.to_owned(),
+                    InstructionWeights::Stalls => format!("{name} stall-weighted"),
+                    InstructionWeights::Interrupted => {
+                        SamplingPrecision::Imprecise.as_setting().to_owned()
+                    }
                 }
             };
+            let base_weights = base.map_or(current.weights, |base| base.weights);
             writeln!(
                 out,
                 "Sampling precision: {} \u{2192} {}",
-                short(options.base_precision, options.base_stall_weighted),
-                short(options.precision, options.stall_weighted),
+                short(options.base_precision, base_weights),
+                short(options.precision, current.weights),
             )?;
             writeln!(
                 out,
                 "Warning: sampling precision changed between base and target; per-instruction deltas may reflect skid differences"
             )?;
-        } else if let Some(label) = precision_label(
-            options.precision,
-            options.exact_ip_samples,
-            options.stall_weighted,
-        ) {
+        } else if let Some(label) =
+            precision_label(options.precision, options.exact_ip_samples, current.weights)
+        {
             writeln!(out, "Sampling precision: {label}")?;
         }
     }
