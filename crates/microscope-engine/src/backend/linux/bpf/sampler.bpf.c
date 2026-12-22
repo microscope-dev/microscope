@@ -280,8 +280,10 @@ static __always_inline void v8_isolate(const struct v8_layout *layout,
 	if (bpf_core_read(&fsbase, sizeof(fsbase), &task->thread.fsbase) || !fsbase)
 		return;
 	s64 offset = layout->isolate_offset;
+	// The slot is zero until the dynamic linker fills it.
 	if (layout->isolate_place == V8_ISOLATE_SLOT &&
-	    bpf_probe_read_user(&offset, sizeof(offset), (const void *)layout->isolate_slot))
+	    (bpf_probe_read_user(&offset, sizeof(offset), (const void *)layout->isolate_slot) ||
+	     !offset))
 		return;
 	u64 isolate = 0;
 	if (bpf_probe_read_user(&isolate, sizeof(isolate), (const void *)(fsbase + offset)))

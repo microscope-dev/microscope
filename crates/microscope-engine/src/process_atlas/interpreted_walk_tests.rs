@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::super::sampler_wire::{decode_go, go_stacks};
+use super::super::sampler_wire::{V8Isolate, decode_go, decode_v8, go_stacks};
 use super::*;
 use crate::VirtualAddress;
 use crate::unwind::sample::OtherStacks as _;
@@ -177,4 +177,44 @@ fn a_go_thread_without_a_goroutine_says_so_and_an_unreadable_one_says_nothing() 
     unreadable.remove(&(CURG + 32));
     let record = recorded(&unreadable, ON_SYSTEM, 1 << 16);
     assert!(decode_go(&record).is_ok() && go_stacks(Some(&record)).is_none());
+}
+
+/// At offset zero is the thread's control block, which starts with its own address.
+#[test]
+fn a_v8_thread_has_no_isolate_until_the_linker_fills_its_slot() {
+    const SLOT: u64 = 0x100;
+    const VARIABLE: i64 = -0x40;
+    const ISOLATE: u64 = 0x7000_1000;
+
+    let isolate = |slot: i64| {
+        let layout = RawV8Layout {
+            isolate_place: V8_ISOLATE_SLOT,
+            isolate_slot: SLOT,
+            ..RawV8Layout::new_zeroed()
+        };
+        let words = BTreeMap::from([
+            (SLOT, slot.cast_unsigned()),
+            (TSD, TSD),
+            (TSD.wrapping_add_signed(VARIABLE), ISOLATE),
+        ]);
+        let read = |address: u64, out: &mut [u8]| {
+            words.get(&address).is_some_and(|value| {
+                out.copy_from_slice(&value.to_le_bytes()[..out.len()]);
+                true
+            })
+        };
+        let thread = V8WalkThread {
+            capture_tid: 8,
+            pid: 7,
+            fp: 0,
+            pc: 0,
+            tsd_base: TSD,
+        };
+        let mut out = Vec::new();
+        walk_v8(&layout, thread, &read, &mut out);
+        decode_v8(&out).expect("a record").isolate
+    };
+
+    assert_eq!(isolate(0), V8Isolate::Unreadable);
+    assert_eq!(isolate(VARIABLE), V8Isolate::Read(ISOLATE));
 }

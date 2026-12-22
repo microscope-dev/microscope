@@ -465,7 +465,8 @@ fn v8_resolve_isolate(
                 return (V8_ISOLATE_UNREADABLE, 0);
             }
             let offset = if layout.isolate_place == V8_ISOLATE_SLOT {
-                let Some(raw) = read_u64(read, layout.isolate_slot) else {
+                // The slot is zero until the dynamic linker fills it.
+                let Some(raw) = read_u64(read, layout.isolate_slot).filter(|&raw| raw != 0) else {
                     return (V8_ISOLATE_UNREADABLE, 0);
                 };
                 raw.cast_signed()
