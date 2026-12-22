@@ -36,7 +36,7 @@ pub(crate) use host::process_exe_link;
 pub use host::{
     ProcessAccessTable, ProcessHandle, WakeSignal, current_thread_id,
     debugger_entitlement_remediation, descendant_pids, hardware_cycles_error_detail,
-    host_cpu_model, jit_fallback_jitdump_paths, jit_identify, jit_read_jitdump,
+    host_cpu_model, in_system_cache, jit_fallback_jitdump_paths, jit_identify, jit_read_jitdump,
     jit_read_map_with_identity, list_attachable_processes, listening_tcp_ports,
     live_process_threads, load_system_cached_module, loopback_listeners, monotonic_ns,
     open_in_sysroot, open_regular_path, open_sysroot, os_product_version, own_vdso,

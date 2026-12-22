@@ -231,8 +231,9 @@ impl Processor {
             image
         } else {
             let _span = crate::span!("record image", "{}", file.display());
-            let source = crate::debug_info::elf_file::open_checked(file)
-                .ok()
+            let source = (!crate::backend::in_system_cache(file))
+                .then(|| crate::debug_info::elf_file::open_checked(file).ok())
+                .flatten()
                 .map(|(opened, len)| PendingSource::File(opened, len));
             let image = self.register_image(&key.0, source);
             self.modules.image_index.insert(key, image);

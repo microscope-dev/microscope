@@ -208,13 +208,18 @@ impl Stacks {
         }
 
         let id = self.next_image_id();
-        let image = crate::image::backing::read_input(file)
-            .ok()
-            .map(|(data, _)| {
+        let image = crate::backend::load_system_cached_module(file, id)
+            .map(|info| Image {
+                info: Some(Arc::new(info)),
+                identity: None,
+                deferred: None,
+            })
+            .or_else(|| {
+                let (data, _) = crate::image::backing::read_input(file).ok()?;
                 let loaded =
                     crate::debug_info::load_profile_module_bytes(file, &data, id, &self.search)
                         .ok();
-                Image {
+                Some(Image {
                     deferred: loaded
                         .as_ref()
                         .is_some_and(|(_, deferred)| *deferred)
@@ -226,14 +231,6 @@ impl Stacks {
                         }),
                     info: loaded.map(|(info, _)| Arc::new(info)),
                     identity: Some(Arc::new(Identity::of(&data))),
-                }
-            })
-            .or_else(|| {
-                let info = crate::backend::load_system_cached_module(file, id)?;
-                Some(Image {
-                    info: Some(Arc::new(info)),
-                    identity: None,
-                    deferred: None,
                 })
             })
             .unwrap_or_default();

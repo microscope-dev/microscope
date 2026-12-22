@@ -124,6 +124,11 @@ pub const fn debugger_entitlement_remediation() -> Option<String> {
 }
 
 #[must_use]
+pub const fn in_system_cache(_path: &Path) -> bool {
+    false
+}
+
+#[must_use]
 pub const fn load_system_cached_module(
     _path: &Path,
     _id: crate::ModuleImageId,

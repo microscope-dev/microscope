@@ -48,6 +48,7 @@ use crate::debug_info::DebugInfo;
 use crate::group::following as group_following;
 use crate::{Error, ModuleImage, NameMatch, NamedProcess, ProcessId, Result};
 
+pub use debug_modules::in_system_cache;
 pub(crate) use host::process_exe_link;
 pub use host::{
     ProcessAccessTable, ProcessHandle, current_thread_id, descendant_pids,

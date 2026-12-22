@@ -316,10 +316,14 @@ impl<'a, P: TargetRead> StopMachine<'a, '_, P> {
                 .loaded
                 .image_address(crate::VirtualAddress::new(address))
                 .ok()?;
-            module
-                .image
-                .contains_address(image)
-                .then_some((module, image))
+            // A library in macOS's shared cache keeps its data away from its code.
+            let holds = module.image.contains_address(image)
+                || module
+                    .image
+                    .sections()
+                    .iter()
+                    .any(|section| section.range.contains(image));
+            holds.then_some((module, image))
         })
     }
 

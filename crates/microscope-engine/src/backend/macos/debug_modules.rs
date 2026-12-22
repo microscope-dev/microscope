@@ -27,9 +27,26 @@ pub fn system_shared_cache() -> Option<&'static Arc<SharedCache>> {
         .as_ref()
 }
 
-/// Computes the file's static `__TEXT` segment `vmaddr` (typically `0x1_0000_0000`
-/// for arm64 executables, `0` for dylibs).
+/// Whether dyld loads the library at `path` from its shared cache.
+///
+/// It does so even where a file is on disk too, as for `libsystem_kernel`. That file is
+/// laid out differently, and can hold another build of the library.
+#[must_use]
+pub fn in_system_cache(path: &Path) -> bool {
+    cached_text_vmaddr(path).is_some()
+}
+
+fn cached_text_vmaddr(path: &Path) -> Option<u64> {
+    system_shared_cache()?.image_text_address(path.to_str()?)
+}
+
+/// The static `vmaddr` of an image's `__TEXT` segment (typically `0x1_0000_0000` for
+/// arm64 executables, and `0` for dylibs outside the shared cache).
 pub fn static_text_vmaddr(path: &Path) -> Option<u64> {
+    if let Some(address) = cached_text_vmaddr(path) {
+        return Some(address);
+    }
+
     let file = fs::File::open(path).ok()?;
     let cache = object::ReadCache::new(file);
     let obj = crate::debug_info::macho::parse_native_read_ref(&cache).ok()?;
@@ -104,19 +121,14 @@ pub fn identify_macho_module(
     mapping: &ModuleMapping,
     shared_cache_slide: u64,
 ) -> (PathBuf, LoadBias) {
-    let bias = if mapping.path.is_file() {
-        let base = static_text_vmaddr(&mapping.path).unwrap_or(0);
-        LoadBias::new(mapping.start.wrapping_sub(base))
-    } else if shared_cache_slide != 0 {
-        LoadBias::new(shared_cache_slide)
-    } else {
-        LoadBias::default()
-    };
+    let bias = static_text_vmaddr(&mapping.path)
+        .map_or(shared_cache_slide, |base| mapping.start.wrapping_sub(base));
+    let bias = LoadBias::new(bias);
     (mapping.path.clone(), bias)
 }
 
-/// Loads Mach-O debuginfo for each requested `(path, image_id)` pair, falling
-/// back to the system `dyld_shared_cache` for system dylibs not present on disk.
+/// Loads Mach-O debuginfo for each requested `(path, image_id)` pair, from the system
+/// `dyld_shared_cache` for the libraries it holds.
 pub fn load_macho_modules(
     modules: &[(PathBuf, ModuleImageId)],
     search: &DebugFileSearch,
@@ -124,14 +136,11 @@ pub fn load_macho_modules(
     modules
         .iter()
         .map(|(path, id)| {
+            if let Some(info) = super::host::load_system_cached_module(path, *id) {
+                return Ok(info);
+            }
             if path.is_file() {
                 return crate::debug_info::load_module(path, *id, search);
-            }
-            if let Some(cache) = system_shared_cache()
-                && let Some(path_str) = path.to_str()
-                && let Ok(info) = cache.load_image(path_str, *id)
-            {
-                return Ok(info);
             }
             Err(Error::internal(format!(
                 "Mach-O module {} not found on disk or in system dyld shared cache",

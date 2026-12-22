@@ -5,13 +5,13 @@
 //! sections, and unwind tables, and seals each requested dylib directly into the
 //! standard `USCOPEIM` `ImageCache`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use object::read::macho::DyldCache;
-use object::{Endianness, Object, ObjectSection};
+use object::{Endianness, Object, ObjectSection, ObjectSegment};
 
 use crate::debug_info::DebugInfo;
 use crate::image::backing::AlignedBytes;
@@ -40,6 +40,18 @@ pub struct SharedCache {
     base_path: PathBuf,
     primary: AlignedBytes,
     subcaches: Vec<AlignedBytes>,
+
+    /// The images by their install paths, as there are thousands.
+    images: HashMap<Box<str>, CachedImage>,
+}
+
+struct CachedImage {
+    index: usize,
+
+    /// Its unslid `__TEXT` address.
+    address: u64,
+
+    text_size: OnceLock<u64>,
 }
 
 impl std::fmt::Debug for SharedCache {
@@ -73,13 +85,26 @@ impl SharedCache {
 
         // Validate that the primary + subcaches parse cleanly.
         let sub_slices: Vec<&[u8]> = subcaches.iter().map(AlignedBytes::as_bytes).collect();
-        let _ = DyldCache::<Endianness>::parse(primary.as_bytes(), &sub_slices)
+        let cache = DyldCache::<Endianness>::parse(primary.as_bytes(), &sub_slices)
             .map_err(|error| cache_err(format!("malformed dyld shared cache: {error}")))?;
+        let images = cache
+            .images()
+            .enumerate()
+            .filter_map(|(index, image)| {
+                let found = CachedImage {
+                    index,
+                    address: image.info().address.get(cache.endianness()),
+                    text_size: OnceLock::new(),
+                };
+                Some((image.path().ok()?.into(), found))
+            })
+            .collect();
 
         Ok(Self {
             base_path: path.to_path_buf(),
             primary,
             subcaches,
+            images,
         })
     }
 
@@ -113,32 +138,20 @@ impl SharedCache {
     /// if present.
     #[must_use]
     pub fn image_text_address(&self, image_path: &str) -> Option<u64> {
-        let cache = self.parse().ok()?;
-        let image = cache
-            .images()
-            .find(|img| img.path().ok() == Some(image_path))?;
-        Some(image.info().address.get(cache.endianness()))
+        self.images.get(image_path).map(|image| image.address)
     }
 
     /// Returns the unslid `__TEXT` `(vmaddr, vmsize)` of `image_path` in the
     /// shared cache, if present.
     #[must_use]
     pub fn image_text_range(&self, image_path: &str) -> Option<(u64, u64)> {
-        use object::ObjectSegment as _;
-        let cache = self.parse().ok()?;
-        let image = cache
-            .images()
-            .find(|img| img.path().ok() == Some(image_path))?;
-        let base = image.info().address.get(cache.endianness());
-        let Ok(obj) = image.parse_object() else {
-            return Some((base, 0x1000));
-        };
-        for seg in obj.segments() {
-            if seg.name().ok().flatten() == Some("__TEXT") && seg.size() > 0 {
-                return Some((seg.address(), seg.size()));
-            }
-        }
-        Some((base, 0x1000))
+        let image = self.images.get(image_path)?;
+        let size = *image.text_size.get_or_init(|| {
+            self.with_image_object(image_path, text_range)
+                .flatten()
+                .map_or(0x1000, |range| range.end.get() - range.start.get())
+        });
+        Some((image.address, size))
     }
 
     /// Returns `(text_segment_vmaddr, Vec<(section_vmaddr, section_bytes)>)` for
@@ -147,9 +160,7 @@ impl SharedCache {
     pub fn image_text_sections(&self, image_path: &str) -> Option<SharedCacheText> {
         use object::{Object as _, ObjectSection as _, ObjectSegment as _};
         let cache = self.parse().ok()?;
-        let image = cache
-            .images()
-            .find(|img| img.path().ok() == Some(image_path))?;
+        let image = cache.images().nth(self.images.get(image_path)?.index)?;
         let obj = image.parse_object().ok()?;
         let text_vmaddr = obj
             .segments()
@@ -176,9 +187,7 @@ impl SharedCache {
         f: impl FnOnce(&object::File<'_>) -> T,
     ) -> Option<T> {
         let cache = self.parse().ok()?;
-        let image = cache
-            .images()
-            .find(|img| img.path().ok() == Some(image_path))?;
+        let image = cache.images().nth(self.images.get(image_path)?.index)?;
         let obj = image.parse_object().ok()?;
         Some(f(&obj))
     }
@@ -186,9 +195,10 @@ impl SharedCache {
     /// Loads one dylib image from the shared cache and seals it into `USCOPEIM`.
     pub fn load_image(&self, image_path: &str, id: ModuleImageId) -> Result<DebugInfo> {
         let cache = self.parse()?;
-        let image = cache
-            .images()
-            .find(|img| img.path().ok() == Some(image_path))
+        let image = self
+            .images
+            .get(image_path)
+            .and_then(|image| cache.images().nth(image.index))
             .ok_or_else(|| {
                 cache_err(format!(
                     "image {image_path} was not found in {}",
@@ -233,9 +243,25 @@ fn map_file(path: &Path) -> Result<AlignedBytes> {
     })
 }
 
+/// Where a cached library's code is. The cache moves a library's segments apart and puts
+/// others between them, so a range of them all would hold those libraries' code too.
+fn text_range(object: &object::File<'_>) -> Option<AddressRange<ImageAddress>> {
+    let text = object
+        .segments()
+        .find(|segment| segment.name().ok().flatten() == Some("__TEXT"))?;
+    let end = text.address().checked_add(text.size())?;
+    (text.address() < end).then_some(AddressRange {
+        start: ImageAddress::new(text.address()),
+        end: ImageAddress::new(end),
+    })
+}
+
 fn seal_dyld_image(path: &Path, object: &object::File<'_>, id: ModuleImageId) -> Result<DebugInfo> {
     let target = super::dwarf::target_description(object).map_err(Error::debug_info)?;
-    let address_range = super::dwarf::image_address_range(object).map_err(Error::debug_info)?;
+    let address_range = match text_range(object) {
+        Some(range) => range,
+        None => super::dwarf::image_address_range(object).map_err(Error::debug_info)?,
+    };
     let binding = Binding {
         path: Arc::new(path.to_path_buf()),
         debug_path: None,
@@ -246,7 +272,7 @@ fn seal_dyld_image(path: &Path, object: &object::File<'_>, id: ModuleImageId) ->
     let cache_key = cache.map(|_| {
         let uuid = super::macho::object_build_id(object).unwrap_or_default();
         let path_bytes = path.as_os_str().as_encoded_bytes();
-        crate::cache::Key::of(&[b"dyld-shared-cache-v1", &uuid, path_bytes])
+        crate::cache::Key::of(&[b"dyld-shared-cache-v2", &uuid, path_bytes])
     });
 
     if let (Some(cache), Some(key)) = (cache, cache_key)
@@ -468,6 +494,92 @@ mod tests {
         fuzz_dyld_cache(&[]);
         fuzz_dyld_cache(b"dyld_v1   arm64e\0");
         fuzz_dyld_cache(&[0_u8; 512]);
+    }
+
+    fn macho_with(segments: &[(&str, u64, u64)]) -> Vec<u8> {
+        use object::macho;
+
+        let commands = segments.len() * 72;
+        let mut data = Vec::new();
+        for word in [
+            macho::MH_MAGIC_64,
+            macho::CPU_TYPE_ARM64,
+            0,
+            macho::MH_DYLIB,
+            u32::try_from(segments.len()).unwrap(),
+            u32::try_from(commands).unwrap(),
+            0,
+            0,
+        ] {
+            data.extend_from_slice(&word.to_le_bytes());
+        }
+        for &(name, address, size) in segments {
+            data.extend_from_slice(&macho::LC_SEGMENT_64.to_le_bytes());
+            data.extend_from_slice(&72_u32.to_le_bytes());
+            let mut padded = [0_u8; 16];
+            padded[..name.len()].copy_from_slice(name.as_bytes());
+            data.extend_from_slice(&padded);
+            for word in [address, size, 0, 0] {
+                data.extend_from_slice(&word.to_le_bytes());
+            }
+            data.extend_from_slice(&[0; 16]);
+        }
+        data
+    }
+
+    #[test]
+    fn a_cached_librarys_range_is_its_code_and_not_what_lies_between_its_segments() {
+        let data = macho_with(&[
+            ("__TEXT", 0x1_805c_0000, 0xb_4f28),
+            ("__DATA", 0x1_e43f_2da0, 0x7758),
+            ("__LINKEDIT", 0x2_d60f_c000, 0x63a1_4000),
+        ]);
+        let object = object::File::parse(data.as_slice()).expect("a Mach-O file");
+        let range = text_range(&object).expect("its code");
+        assert_eq!(
+            (range.start.get(), range.end.get()),
+            (0x1_805c_0000, 0x1_8067_4f28)
+        );
+
+        let data = macho_with(&[("__DATA", 0x1000, 0x1000)]);
+        let object = object::File::parse(data.as_slice()).expect("a Mach-O file");
+        assert_eq!(text_range(&object), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn system_libraries_beside_each_other_do_not_overlap() {
+        let Some(cache) = SharedCache::open_system() else {
+            return;
+        };
+
+        let mut ranges: Vec<_> = [
+            "libcorecrypto",
+            "libsystem_malloc",
+            "libsystem_kernel",
+            "libsystem_pthread",
+            "libsystem_platform",
+        ]
+        .into_iter()
+        .zip(1..)
+        .map(|(name, id)| {
+            let path = format!("/usr/lib/system/{name}.dylib");
+            let info = cache
+                .load_image(&path, ModuleImageId::new(id))
+                .expect("a system library");
+            let range = info.image.address_range();
+            let size = range.end.get() - range.start.get();
+            assert_eq!(
+                cache.image_text_range(&path),
+                Some((range.start.get(), size))
+            );
+            (range.start, range.end, name)
+        })
+        .collect();
+        ranges.sort_unstable();
+        for pair in ranges.windows(2) {
+            assert!(pair[0].1 <= pair[1].0, "{pair:x?} overlap");
+        }
     }
 
     #[cfg(target_os = "macos")]

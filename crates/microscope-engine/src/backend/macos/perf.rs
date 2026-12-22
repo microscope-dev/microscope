@@ -927,18 +927,9 @@ pub fn identify(mmap: &decode::Mmap<'_>) -> Option<(PathBuf, crate::LoadBias)> {
         return None;
     }
     let path = PathBuf::from(std::ffi::OsStr::from_bytes(mmap.path));
-    if path.is_file() {
-        let base = debug_modules::static_text_vmaddr(&path).unwrap_or(0);
-        return Some((path, crate::LoadBias::new(mmap.start.wrapping_sub(base))));
-    }
-    // Shared-cache system dylib: compute slide against the host shared cache image base.
-    if let Some(cache) = debug_modules::system_shared_cache()
-        && let Some(path_str) = path.to_str()
-        && let Some(base) = cache.image_text_address(path_str)
-    {
-        return Some((path, crate::LoadBias::new(mmap.start.wrapping_sub(base))));
-    }
-    Some((path, crate::LoadBias::default()))
+    let bias = debug_modules::static_text_vmaddr(&path)
+        .map(|base| crate::LoadBias::new(mmap.start.wrapping_sub(base)));
+    Some((path, bias.unwrap_or_default()))
 }
 
 pub fn copy_of<K: Copy>(

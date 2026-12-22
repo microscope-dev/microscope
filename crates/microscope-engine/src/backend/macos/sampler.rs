@@ -711,6 +711,12 @@ fn emit_comm_and_mmaps(
 
 pub(super) fn macho_image_span(path: &std::path::Path) -> Option<u64> {
     use object::{Object as _, ObjectSegment as _};
+
+    if let Some(cache) = super::debug_modules::system_shared_cache()
+        && let Some((_, size)) = path.to_str().and_then(|path| cache.image_text_range(path))
+    {
+        return Some(size);
+    }
     if let Ok(file) = fs::File::open(path) {
         let cache = object::ReadCache::new(file);
         if let Ok(obj) = crate::debug_info::macho::parse_native_read_ref(&cache) {
@@ -737,9 +743,7 @@ pub(super) fn macho_image_span(path: &std::path::Path) -> Option<u64> {
             }
         }
     }
-    let cache = super::debug_modules::system_shared_cache()?;
-    let path_str = path.to_str()?;
-    cache.image_text_range(path_str).map(|(_, size)| size)
+    None
 }
 
 #[expect(
