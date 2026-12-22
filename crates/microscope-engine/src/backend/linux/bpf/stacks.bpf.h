@@ -282,6 +282,8 @@ static __always_inline int send_go(u32 which, u32 tid, u32 tgid, const struct pt
 	go_stacks(layout, stack, BPF_CORE_READ(regs, sp), STACK_COPY);
 	u64 size = sizeof(*header) + header->copied;
 	header->header.size = size;
+	// As in `send_moment` of `sampler.bpf.c`, the verifier has to see `size` itself checked.
+	asm volatile("" : "+r"(size));
 	if (size > sizeof(*header) + STACK_COPY)
 		return 0;
 	return !output(stack, size, wake_mark);

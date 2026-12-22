@@ -236,6 +236,9 @@ static __always_inline int send_moment(struct bpf_perf_event_data *ctx,
 
 	u64 size = sizeof(*record) + record->copied;
 	record->header.size = size;
+	// Without this, clang checks `copied` in place of `size`, and the verifiers of Linux 6.1
+	// and 6.6 do not see that it bounds both.
+	asm volatile("" : "+r"(size));
 	if (size > sizeof(*record) + STACK_COPY ||
 	    bpf_perf_event_output(ctx, &OUTPUT, BPF_F_CURRENT_CPU, sample, size) != -ENOSPC)
 		return 1;
@@ -332,6 +335,8 @@ static __always_inline void go_sample(struct bpf_perf_event_data *ctx, struct go
 
 	u64 size = sizeof(*header) + header->copied;
 	header->header.size = size;
+	// As in `send_moment`, the verifier has to see `size` itself checked.
+	asm volatile("" : "+r"(size));
 	if (size <= sizeof(*header) + STACK_COPY)
 		send_runtime(ctx, stack, size);
 }

@@ -3053,7 +3053,9 @@ mod bpf {
             "sys_enter" | "exit_finish" => Some(55_000),
             "enter_" | "exit_" => Some(160_000),
             "sys_exit" | "terminal_enter" => Some(8_000),
-            "walk_stack" | "python_sample" => Some(100_000),
+            "walk_stack" => Some(100_000),
+            // Linux 6.1 and 6.6 walk about 15% more of it than later kernels do.
+            "python_sample" => Some(110_000),
             "thin_sample" => Some(200),
             "signal_deliver" => Some(1_000),
             "process_end" | "process_exec" | "process_exit" | "process_fork" | "in_flight" => {

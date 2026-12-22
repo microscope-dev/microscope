@@ -31,6 +31,9 @@ static __noinline u32 copy_stack(struct stack_bytes *out, u64 at, u64 end, u32 l
 			size = end - at;
 		if (size > limit - copied)
 			size = limit - copied;
+		// clang knows `size` is in bounds and drops the check, but the verifiers of
+		// Linux 6.1 and 6.6 do not follow why.
+		asm volatile("" : "+r"(size));
 		if (!size || size > STACK_PIECE)
 			break;
 		if (bpf_probe_read_user(out->bytes + (copied & (STACK_COPY - 1)), size,
