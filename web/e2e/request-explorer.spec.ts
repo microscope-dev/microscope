@@ -88,7 +88,7 @@ test("dragging over requests zooms the page, and Back undoes each step", async (
   const url = `${auth.origin}/app/dashboards/service-health?org=${org}&project=${project}&range=${start}-${start + 10000}`;
   await page.goto(url);
   await expect(page.getByText("3 matching requests")).toBeVisible();
-  const query = page.getByText("traces · SQL");
+  const query = page.getByText("traces, SQL");
   await expect(query).toBeHidden();
   await page.getByRole("button", { name: "Edit", exact: true }).click();
   await query.click();

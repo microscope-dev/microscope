@@ -114,7 +114,7 @@ function CaptureDetails(props: {
             <For each={capture().summary.threads}>
               {(row) => (
                 <option value={row.row}>
-                  {row.name} · PID {row.pid} · TID {row.tid} · {row.samples} samples
+                  {row.name} (PID {row.pid}, TID {row.tid}, {row.samples} samples)
                 </option>
               )}
             </For>
@@ -284,11 +284,10 @@ export function ProfileDetails(props: { profiles: Profiles; frame: Frame }) {
               <For each={stack.toReversed()}>{(item) => <li>{item.name}</li>}</For>
             </ol>
             <p>
-              Self {formatWeight(frame.self, result.unit)} · Inclusive{" "}
+              Self {formatWeight(frame.self, result.unit)}, inclusive{" "}
               {formatWeight(frame.inclusive, result.unit)}
               <Show when={frame.baseline !== undefined}>
-                {" "}
-                · Baseline {formatWeight(frame.baseline ?? 0, result.unit)}
+                , baseline {formatWeight(frame.baseline ?? 0, result.unit)}
               </Show>
             </p>
             <p>

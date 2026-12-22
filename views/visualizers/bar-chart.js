@@ -269,7 +269,7 @@ microscope.draw((input, { previous, width, paths }) => {
     const negative = bars.filter((item) => item.value < 0).length;
     if (negative > 0) parts.push(`${negative} negative`);
     const odd = bars.filter((item) => !Number.isFinite(item.value)).length;
-    if (odd > 0) parts.push(`${odd} NaN or ±∞, drawn as nothing`);
+    if (odd > 0) parts.push(`${odd} NaN or ±∞ (drawn as nothing)`);
     parts.push(
       order === "value"
         ? keyed
@@ -283,7 +283,7 @@ microscope.draw((input, { previous, width, paths }) => {
       parts.push(`top ${MOST} + Other (${other.count} more, total ${other.total})`);
     if (cut > 0) parts.push(`the first ${MOST_IN_ORDER}; ${cut} more in the Table`);
     if (before.size > 0) parts.push("| = the stop before");
-    return parts.join(" · ");
+    return parts.join(", ");
   }
 });
 

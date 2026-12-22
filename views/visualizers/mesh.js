@@ -365,8 +365,8 @@ function read(input) {
   const counted =
     primitive === "points"
       ? `${grouped(shapes)} points`
-      : `${grouped(count)} vertices · ${grouped(shapes)} ${primitive}`;
-  const problem = problems.length > 0 ? problems.join(" · ") : null;
+      : `${grouped(count)} vertices, ${grouped(shapes)} ${primitive}`;
+  const problem = problems.length > 0 ? problems.join("; ") : null;
   return {
     count,
     positions,
@@ -377,7 +377,7 @@ function read(input) {
     primitive,
     model,
     problem,
-    caption: problem === null ? counted : `${counted} · not drawn: ${problem}`,
+    caption: problem === null ? counted : `${counted}, not drawn: ${problem}`,
   };
 }
 

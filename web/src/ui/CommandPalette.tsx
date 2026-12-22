@@ -82,7 +82,7 @@ export function CommandPalette(props: CommandPaletteProps) {
       const catalog = search.catalog();
       if (catalog.kind === "ready")
         add(
-          "SQL catalog · select to copy",
+          "SQL catalog, select to copy",
           catalog
             .value(value.slice(4))
             .slice(0, 24)
@@ -315,7 +315,7 @@ export function CommandPalette(props: CommandPaletteProps) {
                 </Show>
                 <span
                   class={styles.title}
-                  title={[command.title, command.detail].filter(Boolean).join(" · ")}
+                  title={[command.title, command.detail].filter(Boolean).join(", ")}
                 >
                   <Highlight
                     title={command.title}

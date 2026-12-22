@@ -315,7 +315,7 @@ microscope.draw((input, { previous, width, paths }) => {
     const mean = meanOf(series[0].values);
     if (mean !== null) caption.push(`mean ${short(mean)}`);
   }
-  if (nans > 0) caption.push(`${nans} NaN, left as gaps`);
+  if (nans > 0) caption.push(`${nans} NaN (left as gaps)`);
   if (infinities > 0) caption.push(`${infinities} ±∞, arrows at the edge`);
   if (nonPositive > 0) caption.push(`${nonPositive} ≤ 0 left out of the log scale`);
   if (decimated) caption.push(`${short(count / columns)} values a column: min/max band`);
@@ -329,7 +329,7 @@ microscope.draw((input, { previous, width, paths }) => {
     width: W,
     height: HEIGHT,
     shapes,
-    caption: caption.join(" · "),
+    caption: caption.join(", "),
   });
 });
 

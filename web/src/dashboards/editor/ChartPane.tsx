@@ -68,7 +68,7 @@ function Chart(props: {
     const result = props.preview.result();
     if (result?.kind !== "rows" || result.rows.length > 0) return "";
     const { service, environment } = props.source.scope;
-    const from = [service, environment].filter(Boolean).join(" · ");
+    const from = [service, environment].filter(Boolean).join(", ");
     return `No rows${from ? ` for ${from}` : ""} in this time range`;
   };
   return (

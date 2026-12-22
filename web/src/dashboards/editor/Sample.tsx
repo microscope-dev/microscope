@@ -20,7 +20,7 @@ export function Sample(props: { data: Rows; limit?: number }) {
       <caption class={props.limit !== undefined && !cut() ? "visually-hidden" : undefined}>
         {cut() ? `First ${props.limit} of ` : ""}
         {props.data.rows.length} rows
-        {props.data.truncated ? " · truncated" : ""}
+        {props.data.truncated ? ", truncated" : ""}
       </caption>
       <thead>
         <tr>

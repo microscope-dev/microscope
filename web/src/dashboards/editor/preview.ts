@@ -93,7 +93,7 @@ export function createPreview(
       setAnswer({ ...request, result });
       if (result.kind === "rows")
         notify(
-          `${result.rows.length} rows in ${Math.round(performance.now() - started)} ms${result.truncated ? " · truncated" : ""}`,
+          `${result.rows.length} rows in ${Math.round(performance.now() - started)} ms${result.truncated ? ", truncated" : ""}`,
         );
       arrived(result);
     });

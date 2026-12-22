@@ -266,7 +266,7 @@ test("trace duration bars keep the same scale across windows", () => {
     [1, "b", 25],
   ]);
   const frame = draw("traces", result, 500, 24, 24);
-  expect(frame.visualization.caption).toContain("Max 100 ns");
+  expect(frame.visualization.caption).toContain("max 100 ns");
   expect(frame.visualization.shapes).toContainEqual(
     expect.objectContaining({ width: 22.5, fill: "blue" }),
   );
@@ -390,9 +390,9 @@ test("formats UTC, milliseconds and trace labels without exposing full IDs", () 
   const waterfall = draw("waterfall", requests, 700);
   expect(waterfall.visualization.shapes).toEqual(
     expect.arrayContaining([
-      expect.objectContaining({ text: "ERROR · checkout · charge", fill: "red" }),
+      expect.objectContaining({ text: "ERROR checkout: charge", fill: "red" }),
       expect.objectContaining({ text: "200 ms" }),
-      expect.objectContaining({ text: "checkout · charge retry", fill: "green" }),
+      expect.objectContaining({ text: "checkout: charge retry", fill: "green" }),
       expect.objectContaining({ text: "100 ms" }),
     ]),
   );

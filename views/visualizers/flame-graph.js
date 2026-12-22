@@ -52,7 +52,7 @@ microscope.draw((input, { previous, width, paths }) => {
         fill: tint(name, theme),
         stroke: moved ? theme.ink : undefined,
         strokeWidth: moved ? 1.5 : undefined,
-        title: `${name}\nself ${tree.self[node]} · total ${total} · ${Number(share.toPrecision(3))}% of all${moved ? `\nwas ${was} at the stop before` : ""}`,
+        title: `${name}\nself ${tree.self[node]}, total ${total}, ${Number(share.toPrecision(3))}% of all${moved ? `\nwas ${was} at the stop before` : ""}`,
         select: tree.select(node),
       }),
     );
@@ -82,14 +82,14 @@ microscope.draw((input, { previous, width, paths }) => {
     `${whole} in all`,
     "width = total",
   ];
-  if (hidden > 0) caption.push(`${hidden} frames under 1 px, counted not drawn`);
-  if (cut > 0) caption.push(`${cut} frames deeper than ${MOST_DEPTH}, not drawn`);
+  if (hidden > 0) caption.push(`${hidden} frames under 1 px (counted, not drawn)`);
+  if (cut > 0) caption.push(`${cut} frames deeper than ${MOST_DEPTH} (not drawn)`);
   if (before.size > 0) caption.push(`${changed} outlined: total changed since the stop before`);
   return microscope.visualization({
     width: W,
     height: 8 + (deepest + 1) * ROW,
     shapes,
-    caption: caption.join(" · "),
+    caption: caption.join(", "),
   });
 });
 

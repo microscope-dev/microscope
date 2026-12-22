@@ -244,12 +244,12 @@ function InviteCodesBody() {
                               {item.createdBy ? ` by ${item.createdBy}` : ""}
                               {item.usedAt === null
                                 ? ""
-                                : ` · Used by ${item.usedBy ?? "deleted user"}${
+                                : `, used by ${item.usedBy ?? "deleted user"}${
                                     item.usedByEmail ? ` (${item.usedByEmail})` : ""
                                   } on ${formatUnixDay(item.usedAt)}`}
                               {item.revokedAt === null
                                 ? ""
-                                : ` · Revoked on ${formatUnixDay(item.revokedAt)}`}
+                                : `, revoked on ${formatUnixDay(item.revokedAt)}`}
                             </span>
                           </span>
                           <Show when={available}>

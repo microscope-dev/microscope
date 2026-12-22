@@ -49,7 +49,6 @@ export function ConnectionBar(props: { connection: Connection }) {
           {(open) => (
             <output class={styles.text}>
               <span>{STATUS[props.connection.status()]}</span>
-              <span aria-hidden="true">·</span>
               <span>{pages() === 1 ? "Only you" : `${pages()} people watching`}</span>
               <Show when={open().hello.role === "view"}>
                 <span class={styles.badge}>View only</span>

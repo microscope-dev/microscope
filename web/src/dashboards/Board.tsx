@@ -144,7 +144,7 @@ function Card(props: {
             <Show when={data()}>
               <small>
                 {count()} {props.panel.profile ? "frames" : "rows"}
-                {data()?.truncated ? " · truncated" : ""}
+                {data()?.truncated ? ", truncated" : ""}
               </small>
               <Button variant="ghost" onClick={() => toggle((v) => !v)}>
                 {raw() ? "Chart" : "Data"}
@@ -176,7 +176,7 @@ function Card(props: {
                 <For each={Array.from(options().keys())}>
                   {(id) => (
                     <option value={id}>
-                      {id || "Missing ID"} · {options().get(id)?.length} spans
+                      {id || "Missing ID"} ({options().get(id)?.length} spans)
                     </option>
                   )}
                 </For>
@@ -189,7 +189,7 @@ function Card(props: {
         </Show>
         <Show when={props.answer?.error}>
           <p role="alert">
-            {data() ? "Stale · " : ""}
+            {data() ? "Stale: " : ""}
             {props.answer?.error} <Button onClick={() => props.retry()}>Retry</Button>
           </p>
         </Show>
@@ -228,7 +228,7 @@ function Card(props: {
         <Show when={!isExplorer() || props.edit}>
           <details>
             <summary>
-              {markOf(props.panel.view)} · {props.panel.profile ? "CPU by time overlap" : "SQL"}
+              {markOf(props.panel.view)}, {props.panel.profile ? "CPU by time overlap" : "SQL"}
             </summary>
             <code>{props.panel.sql ?? "Sampled CPU, not attributed to a request"}</code>
           </details>
@@ -454,7 +454,7 @@ export function Board(props: {
             <code>Trace {focus().trace}</code>
           </Show>
           <Show when={focus().span}>
-            <span>CPU near {focus().span?.service} · time overlap only</span>
+            <span>CPU near {focus().span?.service} (time overlap only)</span>
           </Show>
           <Show when={focus() !== initial}>
             <Button onClick={() => history.back()}>Back</Button>

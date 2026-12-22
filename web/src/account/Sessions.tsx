@@ -55,7 +55,7 @@ function sessionDetail(each: BrowserSession): string {
     each.current ? "active now" : `last active ${day(each.lastSeenAt * 1000)}`,
     `expires ${day(each.expiresAt * 1000)}`,
   ];
-  return parts.join(" · ");
+  return parts.join(", ");
 }
 
 function BrowserSessionList(props: {

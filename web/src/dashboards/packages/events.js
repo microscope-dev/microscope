@@ -88,10 +88,10 @@ globalThis.microscope.draw((input, { width }) => {
   const peak = input.peak;
   if (logs || traces) {
     const first = digits && rows.length > 0 ? epoch(rows[0].time, units.time) : null;
-    if (first !== null) plot.caption += ` · ${globalThis.microscope.zone(first)}`;
-    if (meter && peak) plot.caption += ` · Max ${duration(peak, units.duration)}`;
+    if (first !== null) plot.caption += `, ${globalThis.microscope.zone(first)}`;
+    if (meter && peak) plot.caption += `, max ${duration(peak, units.duration)}`;
   } else {
-    plot.caption += ` · ${duration(extent, units.duration)} elapsed`;
+    plot.caption += `, ${duration(extent, units.duration)} elapsed`;
     if (extent > 0) plot.timeAxis = timeAxis(rows[0], extent, units.time);
     const ticks = width >= 480 ? 4 : 2;
     for (let i = 1; i < ticks; i++) rect((width * i) / ticks, 0, 1, height, line);
@@ -175,8 +175,8 @@ globalThis.microscope.draw((input, { width }) => {
         rect(indent - 2, y, 1, 10, ink2, 0.65);
         rect(indent - 2, y + 10, 6, 1, ink2, 0.65);
       }
-      const state = failed ? "ERROR · " : row.orphan ? "Missing parent · " : "";
-      const prefix = row.service && width >= 300 ? `${row.service} · ` : "";
+      const state = failed ? "ERROR " : row.orphan ? "Missing parent " : "";
+      const prefix = row.service && width >= 300 ? `${row.service}: ` : "";
       const cost = duration(row.duration, units.duration);
       const reserve = width >= 150 ? cost.length * 7 + 14 : 0;
       const x = 6 + indent;

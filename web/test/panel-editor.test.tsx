@@ -166,7 +166,7 @@ test("the preview says when nothing matched, and for whom", async () => {
   const { bind } = setup(saved);
   bind({ ...cloud, scope: { org: 1, service: "checkout", environment: "dev" } });
   (await read(1)).answer("t:timestamp value:int");
-  await expect.element(pick("No rows for checkout · dev in this time range")).toBeVisible();
+  await expect.element(pick("No rows for checkout, dev in this time range")).toBeVisible();
 });
 
 test("charts that cannot draw the query are marked and say why", async () => {

@@ -56,7 +56,7 @@ test.each([true, false])("charts tell the time as the page does, with UTC %s", a
     const outcome = await framed().draw("logs", code, input, { ...context, width: 600, utc });
     if (outcome.kind !== "visualization") throw new Error(JSON.stringify(outcome));
     const { caption, shapes } = validate(outcome.visualization, 1);
-    expect(caption).toBe(`1 log · ${zoneName(ns)}`);
+    expect(caption).toBe(`1 log, ${zoneName(ns)}`);
     expect(shapes).toContainEqual(expect.objectContaining({ text: clock(ns, 12) }));
   }
 });

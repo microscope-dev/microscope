@@ -147,10 +147,10 @@ const DAY = 86_400;
 /** Whether an investigation holds its data, and until when. */
 function standing(session: Session, nowMs: number): string {
   if (session.pinStatus === "pinned") {
-    return `Pinned · ${bytes(session.pinnedBytes)}`;
+    return `Pinned, ${bytes(session.pinnedBytes)}`;
   }
   if (session.keptAt !== null || session.expiresAt === null) {
-    return "Kept · data follows retention";
+    return "Kept, data follows retention";
   }
   const days = Math.max(0, Math.round((session.expiresAt - nowMs / 1000) / DAY));
   return days <= 1 ? "Expires within a day" : `Expires in ${days} days`;
@@ -208,7 +208,7 @@ function Sessions(props: { owner: Owner; storage: Storage; onChanged: () => Prom
                     <span class={styles.grow}>
                       <a href={sessionPage(each.id)}>{sessionName(each)}</a>
                       <span class={styles.muted}>
-                        {standing(each, Date.now())} · by {each.ownerUsername}
+                        {standing(each, Date.now())}, by {each.ownerUsername}
                       </span>
                     </span>
                     <Show

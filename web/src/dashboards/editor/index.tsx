@@ -124,7 +124,7 @@ export function Session(
         <Show when={!panel()}>
           <small>
             {props.source.name}
-            {dirty() ? " · Unsaved edits" : ""}
+            {dirty() ? ", unsaved edits" : ""}
           </small>
         </Show>
         <fieldset class={[styles.frame, panel() && styles.fill]} disabled={busy()}>
@@ -197,7 +197,7 @@ export function Session(
                     {item.title}
                     <br />
                     <small>
-                      {markOf(item.view)} · {item.width}/12
+                      {markOf(item.view)}, {item.width}/12
                     </small>
                   </span>
                   <Button onClick={() => edit(item)}>Edit panel</Button>

@@ -65,8 +65,8 @@ globalThis.microscope.draw((input, { width }) => {
     text(6, (height - step) / 2, caption, "start", ink2);
   } else if (projection === "flame" || diff) {
     caption = diff
-      ? `Inclusive Δ · ${value(profile.baseline)} → ${caption}`
-      : `Inclusive · ${caption}`;
+      ? `Inclusive Δ: ${value(profile.baseline)} → ${caption}`
+      : `Inclusive: ${caption}`;
     const columns = Math.ceil(width);
     const lines = Math.ceil(Math.min(height, rows.at(-1).y + step));
     // Fill whole runs of pixels instead of shipping thousands of tiny shapes.
@@ -145,8 +145,8 @@ globalThis.microscope.draw((input, { width }) => {
     const radius = compare && plot >= 150 ? Math.min(80, Math.floor(plot / 5)) : 0;
     const names = plot - radius * 2;
     caption = compare
-      ? `Inclusive Δ · ${value(profile.baseline)} → ${caption}`
-      : `Self / inclusive · ${caption}`;
+      ? `Inclusive Δ: ${value(profile.baseline)} → ${caption}`
+      : `Self / inclusive: ${caption}`;
     for (const [i, r] of rows.entries()) {
       const y = top + i * step;
       const delta = compare ? r.inclusive - r.baseline : 0;

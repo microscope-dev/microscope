@@ -262,7 +262,7 @@ function Workspace(props: { opened: Opened; id: string }) {
     initial.scope.machine && `Machine ${initial.scope.machine}`,
   ]
     .filter(Boolean)
-    .join(" · ");
+    .join(", ");
   function open(search: string) {
     // The request filters live in this history entry. They still apply to the next one.
     navigate(`${location.pathname}${search}${location.hash}`, {

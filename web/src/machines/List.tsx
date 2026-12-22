@@ -409,7 +409,7 @@ function Cards(props: {
                   whereText(machine),
                 ]
                   .filter((each) => each !== undefined && each !== null && each !== "")
-                  .join(" · ")}
+                  .join(", ")}
               </span>
               <CapabilityBadges capabilities={machine.capabilities ?? undefined} />
             </span>

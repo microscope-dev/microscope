@@ -212,7 +212,7 @@ microscope.draw((input, { previous, width, paths }) => {
     width: W,
     height: HEIGHT,
     shapes,
-    caption: caption.join(" · "),
+    caption: caption.join(", "),
   });
 
   function pointsOf(from) {

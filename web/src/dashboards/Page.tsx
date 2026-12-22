@@ -43,7 +43,7 @@ function runSource(run: Record<string, unknown>): Source {
       org: 0,
       ...(typeof run.started_at_ns === "string" ? { runStartNs: run.started_at_ns } : {}),
     },
-    name: `${run.active ? "Active" : "Recorded"} · ${run.run_id}`,
+    name: `${run.active ? "Active" : "Recorded"} run ${run.run_id}`,
     inputs: run.capture && !run.active ? [capture("profile.usprof", 0)] : [],
   };
 }

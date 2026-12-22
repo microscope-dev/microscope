@@ -105,7 +105,7 @@ test("super admin can create, view, and revoke invite codes", async () => {
 
   await expect.element(page.getByRole("heading", { name: "Super Admin" }), LOADS).toBeVisible();
   await expect.element(page.getByText("ABCD-EFGH-JKLM"), LOADS).toBeVisible();
-  await expect.element(page.getByText(/Used by alice \(alice@example\.com\)/u)).toBeVisible();
+  await expect.element(page.getByText(/used by alice \(alice@example\.com\)/u)).toBeVisible();
 
   await userEvent.fill(page.getByLabelText("Note (optional)"), "For Bob");
   await userEvent.click(page.getByRole("button", { name: "Create invite code" }));

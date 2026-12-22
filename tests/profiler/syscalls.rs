@@ -400,7 +400,7 @@ fn a_rust_programs_call_is_placed_past_the_standard_library() {
     for (fixture, site) in [
         (
             "syscalls-rust-o0",
-            "syscalls::open_settings · syscalls.rs:5",
+            "syscalls::open_settings at syscalls.rs:5",
         ),
         ("syscalls-rust-release", "syscalls::open_settings"),
     ] {
@@ -554,7 +554,7 @@ fn the_summary_ranks_call_sites_by_time() {
     );
 
     let site = |line: u32| {
-        let name = format!("files · syscalls.c:{line}");
+        let name = format!("files at syscalls.c:{line}");
         rows.iter()
             .find(|row| row.0 == name)
             .map_or_else(|| panic!("no row {name}\n{all}"), |row| (row.2, row.3))
@@ -878,7 +878,7 @@ fn a_recordings_calls_print_live_and_in_its_report_alike() {
         Regex::new(r"most time:  [^\n]*(clock_)?nanosleep ([3-9]\d|\d{3,})\.\d{3} ms in 1 call")
             .expect("regex");
     assert!(busiest.is_match(&brief), "{brief}");
-    assert!(brief.contains("slow · syscall-exceptions.c:13"), "{brief}");
+    assert!(brief.contains("slow at syscall-exceptions.c:13"), "{brief}");
 
     let live = ["--syscalls", "calls", "--print-syscalls"];
     let (code, said) = record(directory.path(), &live, &fixture, &["3", "2", "1"]);
@@ -2256,7 +2256,7 @@ mod bpf {
             kept.get(&(
                 name.to_owned(),
                 why,
-                format!("{why} · syscall-exceptions.c:{line}"),
+                format!("{why} at syscall-exceptions.c:{line}"),
             ))
         };
         assert_eq!(site("close", "failed", 9), Some(&5), "{kept:#?}");

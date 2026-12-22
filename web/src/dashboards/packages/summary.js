@@ -108,7 +108,7 @@ globalThis.microscope.draw((input, { width }) => {
       }
       hit(y, step, i);
     }
-    plot.caption = `${rowCount} rows · ${columns.length} columns${extra ? ` · ${extra} more on hover` : ""}`;
+    plot.caption = `${rowCount} rows, ${columns.length} columns${extra ? `, ${extra} more on hover` : ""}`;
   } else {
     const { minimum, maximum, sum } = input;
     const share = projection === "breakdown";
@@ -150,8 +150,8 @@ globalThis.microscope.draw((input, { width }) => {
       hit(y, step, i);
     }
     plot.caption = share
-      ? `${format(sum, units.value)} total · ${rowCount} groups`
-      : `${rowCount} groups · Highest first`;
+      ? `${format(sum, units.value)} total, ${rowCount} groups`
+      : `${rowCount} groups, highest first`;
   }
   plot.caption = plot.caption.slice(0, 512);
   return plot;

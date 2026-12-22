@@ -148,7 +148,7 @@ fn a_python_programs_calls_name_the_python_lines_that_made_them() {
             })
             .filter(|&stack| {
                 profile.syscall_site(stack)
-                    == Some(format!("opens · syscalls.py:{}", line("OPENS")))
+                    == Some(format!("opens at syscalls.py:{}", line("OPENS")))
             })
             .map(|stack| profile.syscall_stack(stack).0)
             .collect();

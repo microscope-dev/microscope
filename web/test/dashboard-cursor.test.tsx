@@ -127,7 +127,7 @@ test.for([
     plot()?.dispatchEvent(new MouseEvent("mousemove", point));
     const tip = viewport.querySelector('[role="tooltip"]');
     const last = tree ? 499 : ranked ? 0 : 9999;
-    expect(tip?.textContent).toContain(tree ? "frame 499 ·" : `event ${last} ·`);
+    expect(tip?.textContent).toContain(tree ? "frame 499," : `event ${last},`);
     expect(tip?.getBoundingClientRect().bottom).toBeLessThanOrEqual(box.bottom);
     plot()?.dispatchEvent(new MouseEvent("click", point));
     expect(select).toHaveBeenCalledWith(last, tip?.textContent);
@@ -203,7 +203,7 @@ test("keyboard navigation and synchronized readouts follow the visible window", 
   press("Enter");
   expect(select).toHaveBeenCalledWith(
     111,
-    expect.stringContaining("duration: 4 ns · label: span 111"),
+    expect.stringContaining("duration: 4 ns, label: span 111"),
   );
 });
 
@@ -313,7 +313,7 @@ test("pointer movement synchronizes timestamps, not percentages, without drawing
   expect(lines[1]?.style.left).toBe("25%");
   const peer = root.querySelectorAll(`.${styles.readout}`)[1];
   expect(peer).toBeVisible();
-  expect(peer).toHaveTextContent("ts: 2025-11-24T16:00:00.100000003Z · value: 15");
+  expect(peer).toHaveTextContent("ts: 2025-11-24T16:00:00.100000003Z, value: 15");
   source.dispatchEvent(new PointerEvent("pointerleave"));
   expect(peer).not.toBeVisible();
   expect(lines[0]).not.toBeVisible();

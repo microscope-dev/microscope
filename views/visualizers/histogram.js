@@ -191,7 +191,7 @@ microscope.draw((input, { previous, width }) => {
         width: Math.max(0.5, x1 - x0 - 1),
         height: Math.max(0, bottom - toY(count)),
         fill: theme.series[0],
-        title: `[${exact(edges[k])}, ${exact(edges[k + 1])}${k === counts.length - 1 ? "]" : ")"}: ${count} · ${short(share)}% up to here`,
+        title: `[${exact(edges[k])}, ${exact(edges[k + 1])}${k === counts.length - 1 ? "]" : ")"}: ${count}, ${short(share)}% up to here`,
       }),
     );
   });
@@ -243,7 +243,7 @@ microscope.draw((input, { previous, width }) => {
     );
   }
 
-  if (odd > 0) caption.push(`${odd} NaN or ±∞, not counted`);
+  if (odd > 0) caption.push(`${odd} NaN or ±∞ (not counted)`);
   if (input.values !== undefined && input.counts === undefined)
     caption.push("quantiles: linear (type 7)");
   if (input.counts !== undefined) caption.push("quantiles interpolate within bins");
@@ -253,7 +253,7 @@ microscope.draw((input, { previous, width }) => {
     width: W,
     height: HEIGHT,
     shapes,
-    caption: caption.join(" · "),
+    caption: caption.join(", "),
   });
 });
 

@@ -125,7 +125,7 @@ microscope.draw((input, { previous, width, paths }) => {
     width: W,
     height: 6 + lines * blockHeight,
     shapes,
-    caption: caption.join(" · "),
+    caption: caption.join(", "),
   });
 });
 

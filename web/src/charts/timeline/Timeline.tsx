@@ -148,7 +148,7 @@ export function Timeline(props: TimelineProps) {
     const step = Math.min(1000, timeStep(view.x1 - view.x0, 8));
     return {
       name: lane.names[lane.name[hit.span] ?? 0] ?? "",
-      detail: `${lane.label} · ${formatTime(start, step)} · ${formatDuration(end - start)}`,
+      detail: `${lane.label}, ${formatTime(start, step)}, ${formatDuration(end - start)}`,
     };
   });
 

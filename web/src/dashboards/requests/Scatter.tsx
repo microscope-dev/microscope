@@ -146,11 +146,10 @@ export function Scatter(props: {
               }}
             >
               <div>
-                {p().row.name} · {duration(p().row.duration)}
+                {p().row.name}, {duration(p().row.duration)}
               </div>
               <small>
-                {clock(p().row.ts, 12)} {zoneName(p().row.ts)} · {p().row.status} ·{" "}
-                {p().row.service}
+                {clock(p().row.ts, 12)} {zoneName(p().row.ts)}, {p().row.status}, {p().row.service}
               </small>
             </div>
           )}

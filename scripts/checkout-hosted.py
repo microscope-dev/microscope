@@ -213,7 +213,7 @@ def main():
         while True:
             with backend(listen, f"http://{args.serve}") as server:
                 ready(server, listen)
-                print(f"http://{args.serve}/app/ · PID {os.getpid()} · HUP to reload services", flush=True)
+                print(f"http://{args.serve}/app/ (PID {os.getpid()}), HUP to reload services", flush=True)
                 while not reload.wait(1):
                     if vite.poll() is not None or server.poll() is not None:
                         raise RuntimeError("Vite or services exited")

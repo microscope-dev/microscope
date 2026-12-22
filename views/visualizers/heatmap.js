@@ -328,12 +328,12 @@ microscope.draw((input, { previous, width, paths, theme: mode }) => {
 
   const caption = [
     `${rows} × ${columns} cells`,
-    scale === "diverging" ? "diverging around 0" : log ? "sequential, log" : "sequential",
+    scale === "diverging" ? "diverging around 0" : log ? "sequential (log)" : "sequential",
     `min ${label(lo)}`,
     `max ${label(hi)}`,
   ];
-  if (nans > 0) caption.push(`${nans} NaN, hatched`);
-  if (infinite > 0) caption.push(`${infinite} ±∞, at the ramp's ends`);
+  if (nans > 0) caption.push(`${nans} NaN (hatched)`);
+  if (infinite > 0) caption.push(`${infinite} ±∞ (at the ramp's ends)`);
   if (imaged && (Math.floor(gridWidth) < columns || Math.floor(gridHeight) < rows))
     caption.push("each pixel the largest of its cells");
   if (changed !== null)
@@ -346,7 +346,7 @@ microscope.draw((input, { previous, width, paths, theme: mode }) => {
     width: W,
     height: Math.ceil(ly + 30),
     shapes,
-    caption: caption.join(" · "),
+    caption: caption.join(", "),
   });
 });
 

@@ -560,7 +560,7 @@ mod properties {
         }
 
         /// `a % b` has `b`'s sign, is smaller than `b`, and differs from
-        /// `a` by a multiple of `b`: `a == floor(a / b) · b + r`.
+        /// `a` by a multiple of `b`: `a == floor(a / b) * b + r`.
         #[test]
         fn python_remainders_take_the_divisors_sign(left in exact(), right in nonzero()) {
             let result = binary(BinaryOp::Rem, &py_exact(left), &py_exact(right)).expect("a remainder");

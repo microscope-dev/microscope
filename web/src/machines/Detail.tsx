@@ -301,7 +301,7 @@ function Machine(props: { detail: Detail; listOwner: number }) {
                         <code>{each.name}</code>
                         <span class={styles.muted}>
                           {" "}
-                          {[each.kind, each.state, each.mac].filter(Boolean).join(" · ")}
+                          {[each.kind, each.state, each.mac].filter(Boolean).join(", ")}
                         </span>
                       </span>
                       <span class={styles.muted}>

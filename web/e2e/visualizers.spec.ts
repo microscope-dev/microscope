@@ -41,15 +41,15 @@ test.describe("built-in visualizers", () => {
       const expected: [string, RegExp, Record<string, number>][] = [
         [
           "line-plot",
-          /^n=600 · min 10\.0253 at \[233\] · max 251 at \[361\]/u,
+          /^n=600, min 10\.0253 at \[233\], max 251 at \[361\]/u,
           { polyline: 2, polygon: 2 },
         ],
-        ["histogram", /^n=5000 · 29 bins/u, { rect: 29 }],
-        ["box-plot", /^4 groups · quartiles/u, { rect: 4, circle: 28 }],
-        ["scatter-plot", /^n=700 · x 1 to 150\.822/u, { circle: 700 }],
-        ["heatmap", /^8 × 24 cells · diverging around 0/u, { rect: 193 }],
+        ["histogram", /^n=5000, 29 bins/u, { rect: 29 }],
+        ["box-plot", /^4 groups, quartiles/u, { rect: 4, circle: 28 }],
+        ["scatter-plot", /^n=700, x 1 to 150\.822/u, { circle: 700 }],
+        ["heatmap", /^8 × 24 cells, diverging around 0/u, { rect: 193 }],
         ["bitmap", /^64 × 40 gray8/u, { canvas: 1 }],
-        ["bits", /^1 × 64-bit .* 0x102$/u, { rect: 64 }],
+        ["bits", /^1 × 64-bit, .* 0x102$/u, { rect: 64 }],
       ];
       for (const [name, caption, kinds] of expected) {
         await tab(board, name).click();
@@ -78,16 +78,16 @@ test.describe("built-in visualizers", () => {
     try {
       await expect(visualization(page, "hits")).toHaveAttribute(
         "aria-label",
-        /^56 entries · total 2150 · max 600 at \/api\/search/u,
+        /^56 entries, total 2150, max 600 at \/api\/search/u,
       );
       await expect(visualization(page, "bytes")).toHaveAttribute(
         "aria-label",
-        /^10 slices · total 385000/u,
+        /^10 slices, total 385000/u,
       );
       await expect(card(page, "bytes")).toContainText("donut-chart");
       await expect(visualization(page, "hours")).toHaveAttribute(
         "aria-label",
-        /^24 entries · total \d+/u,
+        /^24 entries, total \d+/u,
       );
       await expectShapes(visualization(page, "hits"), { rect: 41 });
       await expectShapes(visualization(page, "bytes"), { path: 8 });
@@ -107,7 +107,7 @@ test.describe("built-in visualizers", () => {
       for (const name of ["profile", "folded"]) {
         await expect(visualization(page, name)).toHaveAttribute(
           "aria-label",
-          "12 frames · 105 in all · width = total",
+          "12 frames, 105 in all, width = total",
         );
         await expectShapes(visualization(page, name), { rect: 12 });
       }
@@ -186,7 +186,7 @@ test.describe("live drawings", () => {
         await expect(board.getByRole("button", { name: "Restart" })).toBeVisible();
         return;
       }
-      await expect(board.getByText("1,920 vertices · 3,840 triangles")).toBeVisible();
+      await expect(board.getByText("1,920 vertices, 3,840 triangles")).toBeVisible();
       await expect(canvas).toHaveAttribute("data-stop", /\d+/u);
       const stop = Number(await canvas.getAttribute("data-stop"));
       const first = await sample(canvas);
@@ -247,7 +247,7 @@ test.describe("live drawings", () => {
       // Cards above may grow as they draw or fail and push this one away, even mid-hover.
       await expect(async () => {
         await board.scrollIntoViewIfNeeded();
-        await expect(board.getByText("7 bones · zoom 1.00")).toBeVisible({ timeout: 1_000 });
+        await expect(board.getByText("7 bones, zoom 1.00")).toBeVisible({ timeout: 1_000 });
         await expect(canvas).toHaveAttribute("data-stop", /\d+/u, { timeout: 1_000 });
         const [x, y] = await centre(canvas);
         await page.mouse.move(x, y);
@@ -257,7 +257,7 @@ test.describe("live drawings", () => {
       await page.mouse.up();
       await expect(board.getByRole("region", { name: "Part skeleton.bones[0]" })).toBeVisible();
       await page.mouse.wheel(0, 400);
-      await expect(board.getByText("7 bones · zoom 0.67")).toBeVisible();
+      await expect(board.getByText("7 bones, zoom 0.67")).toBeVisible();
     } finally {
       await app.stop();
     }
@@ -282,7 +282,7 @@ test.describe("drawing any expression", () => {
       await expect(pinned).toBeInViewport();
       await expect(pinned.locator("[data-visualization=svg]")).toHaveAttribute(
         "aria-label",
-        /^n=600 /u,
+        /^n=600, /u,
       );
 
       // A link someone shares opens the same drawing, also for a viewer.
@@ -295,7 +295,7 @@ test.describe("drawing any expression", () => {
       await card(viewer, "m.cpu as line-plot").scrollIntoViewIfNeeded();
       await expect(
         card(viewer, "m.cpu as line-plot").locator("[data-visualization=svg]"),
-      ).toHaveAttribute("aria-label", /^n=600 /u);
+      ).toHaveAttribute("aria-label", /^n=600, /u);
       await other.close();
 
       await page.reload();

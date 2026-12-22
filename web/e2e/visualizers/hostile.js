@@ -118,7 +118,7 @@ if (mode === "live") {
         new Uint8Array(4),
       );
     }
-    microscope.caption([kind, ...(await outcomes()), "probes done"].join(" · "));
+    microscope.caption([kind, ...(await outcomes()), "probes done"].join(", "));
     return { frame() {} };
   });
 } else {

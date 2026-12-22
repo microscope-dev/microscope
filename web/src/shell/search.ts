@@ -177,7 +177,7 @@ async function catalogIndex() {
     entry("Table", table.name, table.columns.map((c) => c.name).join(", "));
   for (const table of tables)
     for (const col of table.columns)
-      entry("Field", `${table.name}.${col.name}`, `${col.type} · ${col.description}`, col.name);
+      entry("Field", `${table.name}.${col.name}`, `${col.type}: ${col.description}`, col.name);
   for (const fn of functions) entry("Function", fn.name, fn.signature);
   for (const example of examples) entry("Example", example.title, example.sql, example.sql);
   return commandIndex(entries);

@@ -61,7 +61,7 @@ test.describe("debugger source and breakpoints", () => {
       await button(page, "Start").click();
       await expect(pcLine(page)).toContainText("return microscope_value;");
       await expect(stack(page).getByRole("button").first()).toContainText(
-        "breakpoint_target · basic.c:6",
+        "breakpoint_target at basic.c:6",
       );
       await expect(page.getByRole("list", { name: "Breakpoints" })).toContainText("hit 1×");
       await expect(page).toHaveURL(/[?&]line=6(&|$)/u);
@@ -114,7 +114,7 @@ test.describe("debugger source and breakpoints", () => {
 
       // Line 6 runs first, but its condition is false; line 11's is true.
       await button(page, "Start").click();
-      await expect(stack(page).getByRole("button").first()).toContainText("main · basic.c:11");
+      await expect(stack(page).getByRole("button").first()).toContainText("main at basic.c:11");
       await button(page, "Continue").click();
       await expect(status(page)).toContainText("Program ended");
     } finally {
@@ -132,7 +132,7 @@ test.describe("debugger source and breakpoints", () => {
       await expect(page.getByRole("list", { name: "Breakpoints" })).toContainText("main()");
 
       await button(page, "Start").click();
-      await expect(stack(page).getByRole("button").first()).toContainText("main · basic.c:10");
+      await expect(stack(page).getByRole("button").first()).toContainText("main at basic.c:10");
 
       await page.getByRole("tab", { name: "Disassembly" }).click();
       const current = page
@@ -161,7 +161,7 @@ test.describe("debugger source and breakpoints", () => {
       await page.getByRole("textbox", { name: "Function to break in" }).fill("main");
       await page.getByRole("textbox", { name: "Function to break in" }).press("Enter");
       await button(page, "Start").click();
-      await expect(stack(page).getByRole("button").first()).toContainText("main · basic.c:10");
+      await expect(stack(page).getByRole("button").first()).toContainText("main at basic.c:10");
 
       await page.getByRole("tab", { name: "Disassembly" }).click();
       const listing = page.getByRole("list", { name: "Instructions" });
@@ -240,7 +240,7 @@ test.describe("debugger source and breakpoints", () => {
       // Shift+F11 steps out of the call, back to the line in main.
       await stack(page).getByRole("button").first().click();
       await page.keyboard.press("Shift+F11");
-      await expect(stack(page).getByRole("button").first()).toContainText("main · basic.c:10");
+      await expect(stack(page).getByRole("button").first()).toContainText("main at basic.c:10");
     } finally {
       await app.stop();
     }

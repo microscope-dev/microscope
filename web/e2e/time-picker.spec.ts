@@ -106,14 +106,14 @@ test("a typed range is read by every panel in local time, and UTC is one click a
       { from, to },
     ]);
   const requests = page.getByRole("region", { name: "Requests", exact: true });
-  await expect(requests).toContainText(/ · E[SD]T/u);
+  await expect(requests).toContainText(/, E[SD]T/u);
 
   await button(page, /^Yesterday/u).click();
   await button(page, "UTC").click();
   await page.keyboard.press("Escape");
-  await expect(requests).toContainText(" · UTC");
+  await expect(requests).toContainText(", UTC");
   await page.reload();
-  await expect(requests).toContainText(" · UTC");
+  await expect(requests).toContainText(", UTC");
   await expect(button(page, /1h UTC$/u)).toBeVisible();
 });
 

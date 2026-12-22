@@ -5,6 +5,8 @@
 #   3. Every workspace crate carries the `not(test)` panic/unwrap deny lint.
 #   4. Workspace crate DAG layering rules (direct + transitive via Cargo.toml).
 #   5. Intra-crate layering boundaries (backend/linux, present, dap).
+#   6. OS neutrality, backend isolation, and host-tool policy.
+#   7. No middle dots as separators in text people read.
 
 set -euo pipefail
 
@@ -426,6 +428,21 @@ for path in sorted(prod_files):
             errors.append(
                 f"host-tool-policy: {path} invokes unallowlisted host binary `{tool}`"
             )
+
+# ---------------------------------------------------------------------------
+# 7. Middle dots as separators. A doubled dot stands for an unreadable byte.
+# ---------------------------------------------------------------------------
+dot_pat = re.compile("(?<!\u00b7)\u00b7(?!\u00b7)|&middot;|\\\\u00b7", re.I)
+web_files = [
+    p
+    for root in ("web/src", "views")
+    for p in Path(root).rglob("*")
+    if p.suffix in {".ts", ".tsx", ".js", ".css", ".views"}
+]
+for path in sorted(prod_files + web_files):
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if dot_pat.search(line):
+            errors.append(f"separator: {path}:{number} uses a middle dot; use a comma or spacing")
 
 if errors:
     for err in errors:

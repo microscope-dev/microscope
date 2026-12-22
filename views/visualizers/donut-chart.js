@@ -57,7 +57,7 @@ microscope.draw((input, { previous, width, paths }) => {
     const change = was === undefined ? "" : `\n${points(share - was)} since the stop before`;
     const isOther = "other" in slice;
     const fill = isOther ? theme.ink3 : theme.series[names.indexOf(slice.label)];
-    const title = `${slice.label}: ${slice.text} · ${percent(share)}${change}`;
+    const title = `${slice.label}: ${slice.text} (${percent(share)})${change}`;
     if (sorted.length === 1) {
       shapes.push(
         microscope.path({ d: ring(cx, cy, outer, inner), fill, title, select: slice.select }),
@@ -109,7 +109,7 @@ microscope.draw((input, { previous, width, paths }) => {
         microscope.text({
           x,
           y: item.y + 11,
-          text: `${item.slice.text} · ${percent(item.share)}`,
+          text: `${item.slice.text} (${percent(item.share)})`,
           size: 11,
           family: "mono",
           anchor,
@@ -153,7 +153,7 @@ microscope.draw((input, { previous, width, paths }) => {
     width: W,
     height: HEIGHT,
     shapes,
-    caption: caption.join(" · "),
+    caption: caption.join(", "),
   });
 });
 

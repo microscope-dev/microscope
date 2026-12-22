@@ -31,7 +31,7 @@ microscope.live((canvas, input) => {
   }
 
   function caption() {
-    microscope.caption(`${bones.length} bones · zoom ${zoom.toFixed(2)}`);
+    microscope.caption(`${bones.length} bones, zoom ${zoom.toFixed(2)}`);
   }
   caption();
 

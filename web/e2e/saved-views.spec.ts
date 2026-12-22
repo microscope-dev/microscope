@@ -288,7 +288,7 @@ test("pinning an investigation shows its size and it can be reopened and unpinne
     await dialog.getByLabel("Name").fill(name);
     await dialog.getByRole("button", { name: /^Pin investigation \(/u }).click();
     const badge = page.locator("[data-saved=session] [data-pinned]");
-    await expect(badge).toHaveText(/^Pinned · [\d.]+ [KMG]?B$/u);
+    await expect(badge).toHaveText(/^Pinned, [\d.]+ [KMG]?B$/u);
 
     const trail = page.getByRole("navigation", { name: "Breadcrumb" });
     await expect(page.getByRole("heading", { level: 1 })).toHaveText(name);

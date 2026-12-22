@@ -146,12 +146,12 @@ globalThis.microscope.draw((input, { width }) => {
   const count = (n) => format(n, units.count);
   const bucketLabel = (n) => format(n, units.bucket, binSize);
   const metric = (n) => format(n, units.value, high - low);
-  const zone = axes && !histogram ? ` · ${globalThis.microscope.zone(origin)}` : "";
+  const zone = axes && !histogram ? `, ${globalThis.microscope.zone(origin)}` : "";
   if (heat || histogram) {
-    plot.caption = `${total} total · Peak ${max} at ${bucketLabel(rows[peak].bucket)}${zone}`;
+    plot.caption = `${total} total, peak ${max} at ${bucketLabel(rows[peak].bucket)}${zone}`;
   } else {
     const last = values.at(-1);
-    plot.caption = `Latest ${last === null ? "—" : metric(last)} · Min ${metric(min)} · Max ${metric(max)}${zone}`;
+    plot.caption = `Latest ${last === null ? "—" : metric(last)}, min ${metric(min)}, max ${metric(max)}${zone}`;
   }
 
   const labels = [];

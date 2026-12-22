@@ -4,7 +4,7 @@
   "panels": [
     {
       "id": "latency",
-      "title": "Mean latency · ms",
+      "title": "Mean latency (ms)",
       "width": 5,
       "sql": "SELECT time_bucket(ts, '1 minute') AS t, avg(value) AS ms FROM metrics WHERE name = 'checkout.latency_ms' GROUP BY t ORDER BY t",
       "view": { "mark": "line", "fields": { "time": "t", "value": "ms" } }

@@ -468,7 +468,7 @@ pub fn syscall_site(capture: &Capture, row: u32) -> Option<String> {
         return caller_of_c_library(capture, row);
     };
     let file = module_basename(place.file);
-    Some(format!("{} · {file}:{}", place.function, place.line))
+    Some(format!("{} at {file}:{}", place.function, place.line))
 }
 
 #[must_use]

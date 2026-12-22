@@ -133,7 +133,7 @@ function Gallery() {
   return (
     <Page
       title="Visualizers"
-      badge={`${ids.length} built-in${count() ? ` · ${count()} custom` : ""}`}
+      badge={`${ids.length} built-in${count() ? `, ${count()} custom` : ""}`}
       actions={
         <>
           <Scenario />

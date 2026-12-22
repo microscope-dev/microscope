@@ -238,7 +238,7 @@ microscope.draw((input, { previous, width, paths }) => {
   if (groups.some((group) => group.stats.n !== null))
     caption.push("quartiles: linear (type 7)", "whiskers: 1.5 × IQR");
   caption.push(
-    `${outliers} ${outliers === 1 ? "outlier" : "outliers"}${hidden > 0 ? `, ${hidden} counted but not drawn` : ""}`,
+    `${outliers} ${outliers === 1 ? "outlier" : "outliers"}${hidden > 0 ? ` (${hidden} counted but not drawn)` : ""}`,
   );
   const odd = groups.reduce((total, group) => total + group.stats.odd, 0);
   if (odd > 0) caption.push(`${odd} NaN or ±∞ left out`);
@@ -247,7 +247,7 @@ microscope.draw((input, { previous, width, paths }) => {
     width: W,
     height: HEIGHT,
     shapes,
-    caption: caption.join(" · "),
+    caption: caption.join(", "),
   });
 });
 

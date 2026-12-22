@@ -605,7 +605,7 @@ export function SavedControls(props: {
                     }
                   >
                     <span class={styles.badge} data-pinned>
-                      Pinned · {bytes(shown().pinnedBytes)}
+                      Pinned, {bytes(shown().pinnedBytes)}
                     </span>
                     <Show when={canPin()}>
                       <Button disabled={unpin.busy()} onClick={() => void unpin.start()}>

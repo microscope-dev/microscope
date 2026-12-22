@@ -57,7 +57,7 @@ function Nearby(props: { scope: Scope; span: Span; start: bigint }) {
       fallback="No service or sample window for this span."
     >
       <div class={styles.muted}>
-        {span.service} · +{duration(span.start - start)} to +
+        {span.service}, +{duration(span.start - start)} to +
         {duration(span.start + span.duration - start)}. Samples overlap this span in time and may
         include other requests.
       </div>
@@ -124,8 +124,8 @@ function Waterfall(props: {
       </div>
       <div class={styles.row}>
         <span class={styles.muted}>
-          {stamp(start)} {zoneName(start)} · {spans.length} {spans.length === 1 ? "span" : "spans"}{" "}
-          · {services} {services === 1 ? "service" : "services"}
+          {stamp(start)} {zoneName(start)}, {spans.length} {spans.length === 1 ? "span" : "spans"},{" "}
+          {services} {services === 1 ? "service" : "services"}
         </span>
         <Show when={error}>
           <button type="button" class={styles.link} onClick={jump}>
@@ -171,7 +171,7 @@ function Waterfall(props: {
                 class={styles.span}
                 aria-pressed={selected() === span ? "true" : "false"}
                 onClick={() => inspect(span)}
-                title={`${span.service} · ${span.name} · +${duration(span.start - start)}`}
+                title={`${span.service}, ${span.name}, +${duration(span.start - start)}`}
               >
                 <span
                   class={styles.name}

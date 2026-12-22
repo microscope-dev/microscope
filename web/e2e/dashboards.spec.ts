@@ -188,7 +188,7 @@ test("a recorded checkout stays offline from bucket to trace to stack and JSON e
         }
       });
       await page.goto(app.control);
-      const latency = panel(page, "Mean latency · ms");
+      const latency = panel(page, "Mean latency (ms)");
       const logs = panel(page, "Recent logs");
       const spans = panel(page, "Request waterfall");
       const cpu = panel(page, "Nearby CPU");
@@ -199,7 +199,7 @@ test("a recorded checkout stays offline from bucket to trace to stack and JSON e
       await page.getByRole("button", { name: "Edit", exact: true }).click();
       const editor = page.getByRole("dialog", { name: "Edit dashboard" });
       await editor
-        .getByRole("group", { name: "Mean latency · ms" })
+        .getByRole("group", { name: "Mean latency (ms)" })
         .getByRole("button", { name: "Edit panel" })
         .click();
       // Opening the panel previews its saved query.
@@ -227,7 +227,7 @@ test("a recorded checkout stays offline from bucket to trace to stack and JSON e
       await select(logs.getByRole("listbox"), /trace_id: 0123456789abcdef/u);
       await expect(logs).toContainText("2 rows");
       await select(spans.getByRole("listbox"), /name: POST \/checkout/u);
-      await expect(page.getByText("CPU near checkout · time overlap only")).toBeVisible();
+      await expect(page.getByText("CPU near checkout (time overlap only)")).toBeVisible();
       await cpu.getByRole("listbox").press("Enter");
       await expect(panel(page, "Profile details")).toContainText("Inclusive");
       await page.getByRole("button", { name: "Back", exact: true }).click();

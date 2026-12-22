@@ -132,9 +132,9 @@ test.describe("hostile renderers", () => {
   }) => {
     await probe(page, "live", async (drawn) => {
       await drawn.scrollIntoViewIfNeeded();
-      const caption = drawn.getByText(/ · probes done$/u);
+      const caption = drawn.getByText(/, probes done$/u);
       await expect(caption).toBeVisible();
-      const [kind, ...found] = (await caption.textContent())?.split(" · ") ?? [];
+      const [kind, ...found] = (await caption.textContent())?.split(", ") ?? [];
       expect(kind).toBe(browserName === "firefox" ? "2d" : "webgl2");
       return found.slice(0, -1);
     });

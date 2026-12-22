@@ -204,7 +204,7 @@ export function Requests(props: {
                   data-request={row.span}
                   aria-current={chosen() === row ? "true" : undefined}
                   style={{ height: `${rowHeight}px` }}
-                  title={`${row.name} · ${row.service} · ${clock(row.ts, 12)} ${zoneName(row.ts)}`}
+                  title={`${row.name}, ${row.service}, ${clock(row.ts, 12)} ${zoneName(row.ts)}`}
                   onFocus={() => highlight(row)}
                   onBlur={() => highlight()}
                   onPointerEnter={() => highlight(row)}

@@ -274,10 +274,10 @@ export function parseThreads(body: unknown): Thread[] {
     }));
 }
 
-/** Where a frame is, as people read it: `parse_json · batch.rs:142`. */
+/** Where a frame is, as people read it: `parse_json at batch.rs:142`. */
 export function frameWhere(frame: Frame): string {
   const file = frame.source?.name ?? frame.source?.path?.split("/").at(-1);
-  return file && frame.line > 0 ? `${frame.name} · ${file}:${frame.line}` : frame.name;
+  return file && frame.line > 0 ? `${frame.name} at ${file}:${frame.line}` : frame.name;
 }
 
 export const sourceKey = (source: Source) => source.path ?? source.name ?? "";

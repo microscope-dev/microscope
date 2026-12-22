@@ -56,7 +56,7 @@ const columns = {
 type List = keyof typeof columns;
 
 function retention(item: Session) {
-  if (item.pinStatus === "pinned") return `Pinned · ${bytes(item.pinnedBytes)}`;
+  if (item.pinStatus === "pinned") return `Pinned, ${bytes(item.pinnedBytes)}`;
   if (item.pinStatus === "cap_exceeded") return "Pin limit reached";
   if (item.expiresAt === null) return "Kept";
   return `Expires ${new Date(item.expiresAt * 1000).toLocaleDateString()}`;
@@ -86,7 +86,7 @@ async function ownedRows(
         owner: owner.name,
         time: item.createdAt,
         detail: bytes(item.byteLen),
-        note: [item.projectName, item.uploadedBy].filter(Boolean).join(" · "),
+        note: [item.projectName, item.uploadedBy].filter(Boolean).join(", "),
       }));
     case "Investigations":
       return (await fetchSessions(org)).sessions.map((item) => ({
@@ -101,7 +101,7 @@ async function ownedRows(
           item.locked ? "Locked" : "",
         ]
           .filter(Boolean)
-          .join(" · "),
+          .join(", "),
       }));
   }
 }

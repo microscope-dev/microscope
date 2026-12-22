@@ -36,7 +36,7 @@ function describe(data: Extract<Result, { kind: "rows" }>, index: number) {
         const suffix = unit && value !== null && column?.type !== "timestamp" ? ` ${unit}` : "";
         return `${column?.name}: ${column ? cellText(column, value) : value}${suffix}`;
       })
-      .join(" · ") ?? ""
+      .join(", ") ?? ""
   );
 }
 
@@ -218,10 +218,10 @@ export function Visualization(props: {
           // Function rows aggregate multiple stacks. Their source index only identifies one of them.
           const frame = "profile" in slice.input && slice.input.rows[i];
           if (!frame) return "";
-          const cost = `${frame.name} · self ${frame.self} · inclusive ${frame.inclusive} ${data.unit}`;
+          const cost = `${frame.name}, self ${frame.self}, inclusive ${frame.inclusive} ${data.unit}`;
           if (!("baseline" in frame) || frame.baseline === undefined) return cost;
           const delta = frame.inclusive - frame.baseline;
-          return `${cost} · baseline ${frame.baseline} · change ${delta > 0 ? "+" : ""}${delta} ${data.unit}`;
+          return `${cost}, baseline ${frame.baseline}, change ${delta > 0 ? "+" : ""}${delta} ${data.unit}`;
         };
         const drawn = await drawRows(props.sandbox, slice.code, slice.input, w, {
           signal,
