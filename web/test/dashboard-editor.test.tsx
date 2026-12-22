@@ -26,6 +26,7 @@ const chart = (name: string) => page.getByText(name, { exact: true });
 afterEach(() => {
   refresh([]);
   vi.restoreAllMocks();
+  return page.viewport(1280, 800);
 });
 
 test("custom controls save typed settings and role mappings without embedding code", async () => {
@@ -219,6 +220,18 @@ test("Format SQL preserves literals and comments and undoes in one step", async 
   await button("Format SQL").click();
   await userEvent.keyboard(undo);
   expect(text()).toBe(original);
+});
+
+test("the query keeps its height in a short window", async () => {
+  await page.viewport(390, 640);
+  render(() => <Editor dashboard={board} source={cloud} change={vi.fn()} />);
+  await button("Edit").click();
+  await button("Edit panel").first().click();
+  await page.getByText("Tables & examples").click();
+  const sql = page.getByLabelText("SQL", { exact: true });
+  await expect.element(sql).toBeVisible();
+  const box = sql.element().closest(".cm-editor")?.parentElement?.parentElement;
+  expect(box?.clientHeight).toBeGreaterThanOrEqual(sql.element().clientHeight);
 });
 
 test("typing over a multi-line selection leaves no trailing line", async () => {

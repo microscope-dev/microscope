@@ -100,6 +100,7 @@
   background: var(--bg-sunken);
 }
 .sql {
+  flex: none;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   overflow: hidden;
