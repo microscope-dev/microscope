@@ -1,36 +1,55 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import { createEffect, createSignal, Show, untrack, useContext } from "solid-js";
 
-import { ApiError, getJson, isRecord } from "../../api";
 import { Button } from "../../ui/Button";
-import { uniqueId } from "../../ui/focus";
-import { Sandbox } from "../../visualize/sandbox";
+import { Segmented } from "../../ui/Segmented";
 import type { Source } from "../Board";
-import { markOf, type Panel, panelHeight, type Result, withPanelHeight } from "../model";
-import { marks, plugin, type Option, validOption } from "../packages";
-import { fit, project, roles } from "../packages/project";
-import { createProfiles } from "../profiles";
-import { sqlReader, sqlRequest } from "../sql";
-import { Visualization } from "../Visualization";
-import { command } from "./draft";
-import { guides } from "./guide";
-import { defaultSql, fields, Icon, label, Query, Sample, verdict } from "./QuerySection";
+import { markOf, type Panel, panelHeight, type View, withPanelHeight } from "../model";
+import { plugin, validOption } from "../packages";
+import { ChartPane } from "./ChartPane";
+import { best, problems, sameQuery } from "./charts";
+import { createPreview } from "./preview";
+import { QueryPane } from "./QueryPane";
+import { EditorTime } from "./time";
 
 import styles from "./editor.module.css";
 
-export { type Catalog, defaultSql } from "./QuerySection";
+export const defaultSql = "SELECT ts, severity, body FROM logs ORDER BY ts DESC LIMIT 50";
+
+function invalidOption(view: View) {
+  if (typeof view === "string") return "";
+  for (const [key, fallback] of Object.entries(plugin(view.mark)?.options ?? {}))
+    if (Object.hasOwn(view, key) && !validOption(view[key], fallback))
+      return `${key}: expected a ${typeof fallback === "number" ? "positive number" : typeof fallback}`;
+  return "";
+}
+
+/** Record the source used for this edit, without pinning future redraws to it. */
+async function withDigest(view: View): Promise<View> {
+  const item = plugin(markOf(view));
+  if (!item || typeof view === "string" || !view.mark.includes("/")) return view;
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(item.source));
+  const hex = Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0"));
+  return { ...view, digest: `sha256:${hex.join("")}` };
+}
 
 export function PanelForm(props: {
   initial: Panel;
+  /** The panel is not on the dashboard yet. */
+  fresh: boolean;
   source: Source;
   dirty: (changed: boolean) => void;
   apply: (panel: Panel) => void;
   cancel: () => void;
 }) {
   const initial = props.initial;
+  const time = useContext(EditorTime);
   const [title, setTitle] = createSignal(initial.title);
   const [profile, setProfile] = createSignal(!!initial.profile);
   const [sql, setSql] = createSignal(initial.sql ?? defaultSql);
   const [view, setView] = createSignal(initial.view);
+  const [invalid, refuse] = createSignal("");
+  // On a phone, the query and the chart settings take turns below the chart.
+  const [pane, setPane] = createSignal<"query" | "chart">("query");
   createEffect(
     () =>
       title() !== initial.title ||
@@ -41,455 +60,101 @@ export function PanelForm(props: {
       props.dirty(changed);
     },
   );
-  const mark = () => markOf(view());
-  const [data, show] = createSignal<Result | null>(null);
-  const [plan, explain] = createSignal("");
-  const [error, fail] = createSignal("");
-  const [invalid, refuse] = createSignal("");
-  const [status, notify] = createSignal("");
-  const [busy, setBusy] = createSignal(false);
-  const sandbox = new Sandbox("/visualizer-frame");
-  const profiles = createProfiles();
-  const chart = uniqueId("chart");
-  let active: AbortController | undefined;
-  function stop() {
-    active?.abort();
-    profiles.dispose();
-    setBusy(false);
-  }
-  function reset() {
-    stop();
-    show(null);
-    explain("");
-    fail("");
-    notify("");
-  }
-  // Preview the saved query on open; afterwards any change clears results that no longer match.
-  let opened = false;
-  createEffect(
-    () => [props.source, sql(), profile()] as const,
-    ([source, , cpu]) => {
-      if (opened) return reset();
-      opened = true;
-      if (cpu ? !source.active : source.kind !== "capture") untrack(() => void run("preview"));
+  // Until someone picks a chart, a new query gets one that can draw it.
+  const fresh = untrack(() => props.fresh);
+  let follow = fresh;
+  const preview = createPreview(
+    () => props.source,
+    profile,
+    sql,
+    (result) => {
+      if (!follow || result.kind !== "rows") return;
+      if (problems(untrack(view), result).length > 0) setView(best(result));
     },
   );
-  onCleanup(() => {
-    active?.abort();
-    profiles.dispose();
-    sandbox.dispose();
-  });
-  async function run(action: "preview" | "explain" | "copy") {
-    reset();
-    active = new AbortController();
-    const { signal } = active;
-    const source = props.source;
-    const local = source.kind === "run";
-    const query = sql();
-    const started = performance.now();
-    setBusy(true);
-    try {
-      if (profile()) {
-        if (source.server) profiles.openServer(source.server);
-        else if (source.inputs.length === 0 && source.kind !== "cloud")
-          throw new Error("No CPU capture for this run");
-        else await profiles.open(source.inputs);
-        const result = await profiles.read(source.scope, signal);
-        if (!signal.aborted) show(result);
-      } else if (source.kind === "capture")
-        throw new Error("SQL requires a telemetry run or hosted project.");
-      else if (action === "copy") {
-        const meta = local ? await getJson("/api/run", { signal }) : null;
-        const id = isRecord(meta) && typeof meta.run_id === "string" ? meta.run_id : undefined;
-        signal.throwIfAborted();
-        await navigator.clipboard.writeText(command(query, source, id));
-        if (!signal.aborted) notify(local && !id ? "Copied for latest run" : "Copied CLI command");
-      } else if (action === "explain") {
-        const text = await sqlRequest(local, source.scope, query, signal, true);
-        if (!signal.aborted) explain(text);
-      } else {
-        const reader = sqlReader();
-        signal.addEventListener("abort", reader.dispose, { once: true });
-        try {
-          const rows = await reader.read(local, source.scope, query, signal);
-          if (signal.aborted) return;
-          show(rows);
-          notify(`${rows.rows.length} rows in ${Math.round(performance.now() - started)} ms`);
-        } finally {
-          reader.dispose();
-        }
-      }
-    } catch (reason) {
-      if (!signal.aborted)
-        fail(reason instanceof ApiError ? (reason.detail ?? reason.message) : String(reason));
-    } finally {
-      if (!signal.aborted) setBusy(false);
-    }
+  function type(text: string) {
+    if (!sameQuery(text, untrack(sql))) preview.edited();
+    setSql(text);
   }
-  function preview() {
-    if (!busy()) void run("preview");
-  }
-  const selected = createMemo(() => plugin(mark()));
-  const projection = () => selected()?.projection;
-  const guide = () => {
-    const p = projection();
-    return p ? guides[p] : undefined;
-  };
-  // The editor lays out long queries over several lines, so compare words.
-  const usingExample = () =>
-    guide()?.sql?.split(/\s+/u).join(" ") === sql().split(/\s+/u).join(" ");
-  const options = createMemo(() => Object.entries(selected()?.options ?? {}));
-  const choices = createMemo(() =>
-    marks().filter((id) => {
-      const item = plugin(id);
-      return item && (roles[item.projection] === null) === profile();
-    }),
-  );
-  const rows = () => {
-    const result = data();
-    return result?.kind === "rows" ? result : undefined;
-  };
-  const compatible = createMemo(() => {
-    const result = rows();
-    if (!result) return [];
-    return choices().filter((id) => {
-      try {
-        const item = plugin(id);
-        if (!item) return false;
-        // Two rows are enough to catch a single-row chart like stat without drawing everything.
-        project(item.projection, {}, { ...result, rows: result.rows.slice(0, 2) }, 400, 0, 200);
-        return true;
-      } catch {
-        return false;
-      }
-    });
-  });
-  const checks = createMemo(() => {
-    const p = projection();
-    const result = rows();
-    return p && result ? fit(p, fields(view()), result.columns) : undefined;
-  });
-  const broken = () => checks()?.some((check) => check.problem) ?? false;
-  function select(id: string) {
-    const item = plugin(id);
-    if (!item) return;
-    const allowed = roles[item.projection] ?? [];
-    const mappings = Object.entries(fields(view())).filter(
-      ([name]) => allowed.includes(name) || allowed.includes(`${name}?`),
-    );
-    setView(
-      mappings.length > 0
-        ? { mark: id, fields: Object.fromEntries(mappings) }
-        : id.includes("/")
-          ? { mark: id }
-          : id,
-    );
-  }
-  function configure(key: string, value: Option) {
-    const current = view();
-    setView({ ...(typeof current === "string" ? { mark: current } : current), [key]: value });
-  }
-  function mapField(name: string, value: string) {
-    const current = view();
-    const next = { ...fields(current) };
-    if (value) next[name] = value;
-    else delete next[name];
-    setView({ ...(typeof current === "string" ? { mark: current } : current), fields: next });
+  function use(example: string) {
+    follow = true;
+    setSql(example);
+    void preview.run(example);
   }
   async function apply() {
-    refuse("");
-    const current = view();
-    for (const [key, fallback] of options()) {
-      if (typeof current === "string" || !Object.hasOwn(current, key)) continue;
-      if (!validOption(current[key], fallback)) {
-        refuse(
-          `${key}: expected a ${typeof fallback === "number" ? "positive number" : typeof fallback}`,
-        );
-        return;
-      }
+    const problem = invalidOption(view());
+    refuse(problem);
+    if (problem) {
+      setPane("chart");
+      return;
     }
-    const base = { id: initial.id, title: title(), width: initial.width, view: current };
-    const item = selected();
-    if (item && typeof current !== "string" && current.mark.includes("/")) {
-      // Record the source used for this edit, without pinning future redraws to it.
-      const bytes = new TextEncoder().encode(item.source);
-      const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-      const hex = Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join("");
-      base.view = { ...current, digest: `sha256:${hex}` };
-    }
-    base.view = withPanelHeight(base.view, panelHeight(initial.view));
+    const chosen = withPanelHeight(await withDigest(view()), panelHeight(initial.view));
+    const base = { id: initial.id, title: title(), width: initial.width, view: chosen };
     props.apply(profile() ? { ...base, profile: "cpu" } : { ...base, sql: sql() });
   }
-  const actions = (
-    <>
-      <Show when={!busy()} fallback={<Button onClick={stop}>Stop</Button>}>
-        <Show when={!profile()}>
-          <Button variant="ghost" onClick={() => run("explain")}>
-            Explain
-          </Button>
-          <Button
-            variant="ghost"
-            disabled={props.source.scope.machine !== undefined}
-            onClick={() => run("copy")}
-          >
-            Copy CLI
-          </Button>
-        </Show>
-        <Button variant="primary" onClick={preview}>
-          Run
-        </Button>
-      </Show>
-    </>
-  );
   return (
-    <div class={styles.form}>
+    <div class={styles.form} data-pane={profile() ? "chart" : pane()}>
       <div class={styles.head}>
-        <label class={styles.grow}>
-          Panel title <input value={title()} onInput={(e) => setTitle(e.currentTarget.value)} />
-        </label>
-        <label>
-          Query
-          <select
+        <input
+          aria-label="Panel title"
+          placeholder="Panel title"
+          value={title()}
+          onFocus={(event) => {
+            if (fresh && title() === initial.title) event.currentTarget.select();
+          }}
+          onInput={(event) => setTitle(event.currentTarget.value)}
+        />
+        <div class={styles.reads}>
+          <Segmented
+            label="Data"
             value={profile() ? "cpu" : "sql"}
-            onChange={(e) => {
-              const cpu = e.currentTarget.value === "cpu";
+            options={[
+              { value: "sql", label: "SQL" },
+              { value: "cpu", label: "CPU profile" },
+            ]}
+            onChange={(kind) => {
+              if ((kind === "cpu") === profile()) return;
+              const cpu = kind === "cpu";
               setProfile(cpu);
-              setView(cpu ? "flame" : "table");
+              setView(cpu === !!initial.profile ? initial.view : cpu ? "flame" : "table");
+              follow = true;
             }}
-          >
-            <option value="sql">SQL</option>
-            <option value="cpu">CPU profile</option>
-          </select>
-        </label>
+          />
+          {time?.()}
+        </div>
+        <div class={styles.ends}>
+          <Button onClick={props.cancel}>Cancel</Button>
+          <Button variant="primary" onClick={apply}>
+            Apply
+          </Button>
+        </div>
       </div>
-      <div class={styles.panes}>
-        <section class={styles.pane} aria-label="Query and results">
-          <Show
-            when={!profile()}
-            fallback={
-              <div class={styles.sql}>
-                <div class={styles.bar}>
-                  <strong>CPU profile</strong>
-                  <small class={styles.grow}>
-                    Sampled CPU by time overlap, not request attribution.
-                  </small>
-                  {actions}
-                </div>
-              </div>
-            }
-          >
-            <Query source={props.source} value={sql()} choose={setSql} run={preview}>
-              {actions}
-            </Query>
-          </Show>
-          <small role="status">{busy() ? "Reading…" : status()}</small>
-          <Show when={error()}>
-            <p role="alert">{error()}</p>
-          </Show>
-          <Show when={plan()}>
-            <pre class={styles.plan}>{plan()}</pre>
-          </Show>
-          <Show when={rows()}>{(result) => <Sample data={result()} limit={20} />}</Show>
-        </section>
-        <section class={styles.side} aria-label="Preview and chart">
-          <div class={styles.preview}>
-            <strong>{title() || "Untitled panel"}</strong>
-            <Show
-              when={data()}
-              keyed
-              fallback={
-                <p class={styles.empty}>
-                  {busy()
-                    ? "Reading…"
-                    : error()
-                      ? "Fix the query error to preview the chart."
-                      : "Run the query to preview the chart."}
-                </p>
-              }
-            >
-              {(result) => (
-                <Show
-                  when={!broken()}
-                  fallback={
-                    <div class={styles.empty}>
-                      <strong>{label(mark())} can’t draw this query yet</strong>
-                      <For each={checks()?.filter((check) => check.problem)}>
-                        {(check) => (
-                          <small class={styles.bad}>
-                            {check.role}:{" "}
-                            {
-                              verdict(
-                                check,
-                                result.kind === "rows" ? result.columns : undefined,
-                                fields(view())[check.role],
-                              ).text
-                            }
-                          </small>
-                        )}
-                      </For>
-                      <div class={styles.bar}>
-                        <Show when={!profile() && guide()?.sql}>
-                          {(example) => (
-                            <Button variant="primary" onClick={() => setSql(example())}>
-                              Use example query
-                            </Button>
-                          )}
-                        </Show>
-                        <For each={compatible()}>
-                          {(id) => <Button onClick={() => select(id)}>Show as {label(id)}</Button>}
-                        </For>
-                      </div>
-                    </div>
-                  }
-                >
-                  <Visualization data={result} sandbox={sandbox} view={view()} select={() => {}} />
-                  <Show when={result.kind === "tree"}>
-                    <small>{result.kind === "tree" ? result.frames.length : 0} frames</small>
-                  </Show>
-                </Show>
-              )}
-            </Show>
-          </div>
-          <fieldset class={styles.charts}>
-            <legend>Chart</legend>
-            <Show when={!choices().includes(mark())}>
-              <label class={styles.chart}>
-                <input class="visually-hidden" type="radio" name={chart} checked />
-                <Icon projection={projection()} />
-                <span>{mark()} (saved)</span>
-              </label>
-            </Show>
-            <For each={choices()}>
-              {(id) => {
-                const kind = () => plugin(id)?.projection;
-                return (
-                  <label
-                    class={styles.chart}
-                    title={(() => {
-                      const p = kind();
-                      return p ? guides[p].about : undefined;
-                    })()}
-                  >
-                    <input
-                      class="visually-hidden"
-                      type="radio"
-                      name={chart}
-                      checked={mark() === id}
-                      onChange={() => select(id)}
-                    />
-                    <Icon projection={kind()} />
-                    <span>{label(id)}</span>
-                    <Show when={compatible().includes(id)}>
-                      <small class={styles.fits}>fits</small>
-                    </Show>
-                  </label>
-                );
-              }}
-            </For>
-          </fieldset>
-          <p class={styles.about}>
-            {guide()?.about}{" "}
-            <Show when={!broken() && !profile() && guide()?.sql !== undefined && !usingExample()}>
-              <Button onClick={() => setSql(guide()?.sql ?? sql())}>Use example query</Button>
-            </Show>
-          </p>
-          <Show when={(roles[projection() ?? "table"] ?? []).length > 0}>
-            <div class={styles.columns} role="group" aria-label="Columns">
-              <strong>Columns</strong>
-              <For each={roles[projection() ?? "table"]}>
-                {(spec, index) => {
-                  const name = spec.replace(/\?$/u, "");
-                  const list = uniqueId("columns");
-                  const mapped = () => fields(view())[name];
-                  const result = () =>
-                    verdict(
-                      checks()?.[index()] ?? { role: name, optional: spec !== name },
-                      rows()?.columns,
-                      mapped(),
-                    );
-                  return (
-                    <div class={styles.check}>
-                      <label>
-                        {name}
-                        <input
-                          list={list}
-                          placeholder="Auto"
-                          value={mapped() ?? ""}
-                          onInput={(e) => mapField(name, e.currentTarget.value)}
-                        />
-                      </label>
-                      <datalist id={list}>
-                        <For each={rows()?.columns}>
-                          {(column) => <option value={column.name}>{column.type}</option>}
-                        </For>
-                      </datalist>
-                      <small
-                        class={[
-                          result().ok === true && styles.ok,
-                          result().ok === false && styles.bad,
-                        ]}
-                      >
-                        {result().ok === true ? "✓ " : result().ok === false ? "✗ " : ""}
-                        {result().text}
-                        {spec === name ? "" : " · optional"}
-                      </small>
-                    </div>
-                  );
-                }}
-              </For>
-            </div>
-          </Show>
-          <Show when={options().length > 0}>
-            <div class={styles.columns} role="group" aria-label="Options">
-              <strong>Options</strong>
-              <For each={options()}>
-                {([key, fallback]) => {
-                  const value = () => {
-                    const current = view();
-                    return typeof current === "string" ? fallback : (current[key] ?? fallback);
-                  };
-                  return (
-                    <div class={styles.check}>
-                      <label>
-                        {key}
-                        {typeof fallback === "boolean" ? (
-                          <input
-                            type="checkbox"
-                            checked={value() === true}
-                            onChange={(e) => configure(key, e.currentTarget.checked)}
-                          />
-                        ) : typeof fallback === "number" ? (
-                          <input
-                            type="number"
-                            step="any"
-                            value={String(value())}
-                            onInput={(e) => configure(key, e.currentTarget.valueAsNumber)}
-                          />
-                        ) : (
-                          <input
-                            value={String(value())}
-                            onInput={(e) => configure(key, e.currentTarget.value)}
-                          />
-                        )}
-                      </label>
-                    </div>
-                  );
-                }}
-              </For>
-            </div>
-          </Show>
-        </section>
-      </div>
-      <div class={styles.foot}>
-        <small class={styles.grow}>Ctrl/⌘+Enter runs · Esc closes</small>
-        <Show when={invalid()}>
-          <span role="alert">{invalid()}</span>
-        </Show>
-        <Button onClick={props.cancel}>Cancel</Button>
-        <Button variant="primary" onClick={apply}>
-          Apply
-        </Button>
-      </div>
+      <Show when={!profile()}>
+        <Segmented
+          class={styles.switch}
+          label="Editing"
+          value={pane()}
+          options={[
+            { value: "query", label: "Query" },
+            { value: "chart", label: "Chart" },
+          ]}
+          onChange={setPane}
+        />
+        <QueryPane source={props.source} sql={sql()} change={type} use={use} preview={preview} />
+      </Show>
+      <ChartPane
+        source={props.source}
+        view={view()}
+        profile={profile()}
+        change={(next) => {
+          follow = false;
+          refuse("");
+          setView(next);
+        }}
+        use={use}
+        invalid={invalid()}
+        preview={preview}
+      />
     </div>
   );
 }

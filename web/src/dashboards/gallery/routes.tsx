@@ -15,7 +15,7 @@ import { encode, int, oneOf, text } from "../../url";
 import { useQuery } from "../../useQuery";
 import { Sandbox } from "../../visualize/sandbox";
 import { guides } from "../editor/guide";
-import { Sample } from "../editor/QuerySection";
+import { Sample } from "../editor/Sample";
 import type { Result, Rows } from "../model";
 import { bundled, customPlugins, plugin, type Plugin } from "../packages";
 import type { Projection } from "../packages/project";

@@ -15,6 +15,8 @@ export interface TabsProps {
   tabs: readonly Tab[];
   selected: string;
   onSelect: (id: string) => void;
+  /** Take the height of the parent, and scroll the panel. */
+  fill?: boolean;
   /** Renders the selected tab's panel. */
   children: JSX.Element;
 }
@@ -53,7 +55,7 @@ export function Tabs(props: TabsProps) {
   };
 
   return (
-    <div class={styles.tabs}>
+    <div class={[styles.tabs, props.fill && styles.fill]}>
       <div
         ref={(element) => {
           list = element;

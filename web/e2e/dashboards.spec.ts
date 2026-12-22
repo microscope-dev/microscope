@@ -141,7 +141,8 @@ test("Control+Enter runs the panel's SQL without inserting a newline", async ({ 
       await page.keyboard.press("ControlOrMeta+a");
       const query = "SELECT ts, severity, body FROM logs ORDER BY ts DESC LIMIT 2";
       await page.keyboard.type(query);
-      await expect(rows).toHaveCount(0);
+      // The last answer stays, dimmed, until the new query runs.
+      await expect(rows).toHaveCount(4);
       const lines = sql.locator(".cm-line");
       const typed = await lines.allTextContents();
       expect(typed[0]).toBe(query);
@@ -203,13 +204,15 @@ test("a recorded checkout stays offline from bucket to trace to stack and JSON e
         .click();
       // Opening the panel previews its saved query.
       await expect(editor.getByRole("table").locator("tbody tr")).toHaveCount(3);
-      await editor.getByRole("button", { name: "Explain" }).click();
+      await editor.getByRole("button", { name: "More" }).click();
+      await editor.getByRole("menuitem", { name: "Explain" }).click();
       await expect(
         editor
           .locator("pre")
           .filter({ hasText: /metrics/iu })
           .first(),
       ).toBeVisible();
+      await editor.getByRole("tab", { name: "Results" }).click();
       await editor.getByRole("button", { name: "Run", exact: true }).click();
       await expect(editor.getByRole("table").locator("tbody tr")).toHaveCount(3);
       await editor.getByLabel("Panel title").fill("Checkout latency");

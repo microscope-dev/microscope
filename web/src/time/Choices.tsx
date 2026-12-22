@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 
 import { Button } from "../ui/Button";
 import { aria, uniqueId } from "../ui/focus";
+import { Segmented } from "../ui/Segmented";
 import { type TimeRange, timeRange } from "../url";
 import { Calendar } from "./Calendar";
 import { choices, type Parsed, parseSpan, parseTime } from "./parse";
@@ -135,22 +136,18 @@ export function Choices(props: { range: TimeRange; apply: (range: TimeRange) => 
           }}
           onKeyDown={type}
         />
-        <div role="group" aria-label="Time zone" class={styles.zones}>
-          <For each={[false, true]}>
-            {(universal) => (
-              <button
-                type="button"
-                aria-pressed={aria(utc() === universal)}
-                onClick={() => {
-                  setUtc(universal);
-                  reset();
-                }}
-              >
-                {universal ? "UTC" : `Local (${localName(now)})`}
-              </button>
-            )}
-          </For>
-        </div>
+        <Segmented
+          label="Time zone"
+          value={utc() ? "utc" : "local"}
+          options={[
+            { value: "local", label: `Local (${localName(now)})` },
+            { value: "utc", label: "UTC" },
+          ]}
+          onChange={(name) => {
+            setUtc(name === "utc");
+            reset();
+          }}
+        />
       </div>
       <div class={styles.calendar}>
         <form onSubmit={submit}>

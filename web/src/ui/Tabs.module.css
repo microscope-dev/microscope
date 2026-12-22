@@ -45,3 +45,23 @@
 .panel:focus-visible {
   outline-offset: 2px;
 }
+
+.fill {
+  min-height: 0;
+}
+
+.fill .list {
+  flex: none;
+  padding: 0 var(--space-2);
+}
+
+.fill .panel {
+  flex: 1;
+  min-height: 0;
+  padding: 0;
+  overflow: auto;
+}
+
+.fill .panel:focus-visible {
+  outline-offset: -2px;
+}

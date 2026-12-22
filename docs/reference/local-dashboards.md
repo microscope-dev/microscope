@@ -33,7 +33,7 @@ before aggregation. Optional `from_ns` and `to_ns` are inclusive decimal Unix na
 Omit both for the whole recorded history through now, as with `microscope sql --run DIR`. Samples
 can predate recorder startup. Use explicit bounds for rates over a particular interval.
 
-The panel editor's **Copy CLI** keeps the time window and filters. For example,
+In the panel editor, **⋯ → Copy CLI command** keeps the time window and filters. For example,
 `microscope sql --run DIR --service=checkout --environment=staging -- 'SELECT count(*) FROM spans'`
 counts only staging checkout spans. For hosted data, replace `--run DIR` with `--project NAME`.
 

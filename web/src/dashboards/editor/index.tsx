@@ -117,18 +117,22 @@ export function Session(
               : "Add panel"
             : "Edit dashboard"
         }
+        hideTitle={panel() !== null}
         variant="wide"
         onClose={close}
       >
-        <small>
-          {props.source.name}
-          {dirty() ? " · Unsaved edits" : ""}
-        </small>
+        <Show when={!panel()}>
+          <small>
+            {props.source.name}
+            {dirty() ? " · Unsaved edits" : ""}
+          </small>
+        </Show>
         <fieldset class={[styles.frame, panel() && styles.fill]} disabled={busy()}>
           <Show when={panel()} keyed>
             {(initial) => (
               <PanelForm
                 initial={initial}
+                fresh={!draft().panels.includes(initial)}
                 source={props.source}
                 dirty={setPanelDirty}
                 cancel={props.initialPanel ? props.close : cancel}

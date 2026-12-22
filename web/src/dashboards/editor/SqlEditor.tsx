@@ -5,13 +5,9 @@ import { HighlightStyle, syntaxHighlighting, syntaxTree } from "@codemirror/lang
 import { ChangeSet, Compartment, Text } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
-import type { JSX } from "@solidjs/web";
 import { createEffect, onCleanup, untrack } from "solid-js";
 
-import { Button } from "../../ui/Button";
-import type { Catalog } from "./PanelForm";
-
-import styles from "./editor.module.css";
+import type { Catalog } from "../validate";
 
 const highlight = syntaxHighlighting(
   HighlightStyle.define([
@@ -24,15 +20,15 @@ const highlight = syntaxHighlighting(
 );
 
 const theme = EditorView.theme({
-  "&": { background: "var(--bg-surface)" },
-  "&.cm-focused": { outline: "2px solid var(--focus-ring)" },
+  "&": { background: "var(--bg-surface)", height: "100%" },
+  "&.cm-focused": { outline: "2px solid var(--focus-ring)", outlineOffset: "-2px" },
   ".cm-scroller": {
     fontFamily: "var(--font-mono)",
     fontSize: "var(--font-code)",
     overflow: "auto",
-    maxHeight: "360px",
   },
-  ".cm-content": { minHeight: "160px", caretColor: "var(--ink-primary)" },
+  ".cm-content": { padding: "var(--space-3) 0", caretColor: "var(--ink-primary)" },
+  ".cm-line": { padding: "0 var(--space-4)" },
   ".cm-tooltip": {
     background: "var(--bg-elevated)",
     color: "var(--ink-primary)",
@@ -142,13 +138,18 @@ function sqlSupport(catalog: Catalog | null) {
   return [language, language.data.of({ autocomplete: complete })];
 }
 
+export interface SqlControl {
+  format: () => void;
+  /** Puts text where the cursor is. */
+  insert: (text: string) => void;
+}
+
 export function SqlEditor(props: {
   value: string;
   change: (value: string) => void;
   run: () => void;
   catalog: Catalog | null;
-  /** Buttons for the bar above the editor, after Format SQL. */
-  children: JSX.Element;
+  control: (control: SqlControl) => void;
 }) {
   const schema = new Compartment();
   const editor = new EditorView({
@@ -196,26 +197,16 @@ export function SqlEditor(props: {
     },
   );
   onCleanup(() => editor.destroy());
-  function format() {
-    const changes = formatting(editor.state.doc.toString());
-    if (!changes.empty) editor.dispatch({ changes, annotations: isolateHistory.of("full") });
-    editor.focus();
-  }
-  return (
-    <div class={styles.sql}>
-      <div class={styles.bar}>
-        <strong>SQL</strong>
-        <small class={styles.grow}>Ctrl/⌘+Enter runs · Ctrl+Space suggests</small>
-        <Button variant="ghost" onClick={format}>
-          Format SQL
-        </Button>
-        {props.children}
-      </div>
-      <div
-        ref={(element) => {
-          element.append(editor.dom);
-        }}
-      />
-    </div>
-  );
+  untrack(() => props.control)({
+    format: () => {
+      const changes = formatting(editor.state.doc.toString());
+      if (!changes.empty) editor.dispatch({ changes, annotations: isolateHistory.of("full") });
+      editor.focus();
+    },
+    insert: (text) => {
+      editor.dispatch(editor.state.replaceSelection(text), { scrollIntoView: true });
+      editor.focus();
+    },
+  });
+  return editor.dom;
 }

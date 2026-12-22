@@ -38,6 +38,22 @@
   height: 100%;
 }
 
+/* With its title hidden, the content draws its own header from edge to edge. */
+.wide .body:has(> .header:global(.visually-hidden)) {
+  padding: 0;
+  gap: 0;
+}
+
+@media (width <= 820px) {
+  .wide {
+    width: 100vw;
+    max-width: none;
+    height: 100dvh;
+    margin: 0;
+    border: 0;
+  }
+}
+
 .sheet {
   width: min(320px, 86vw);
   max-width: none;

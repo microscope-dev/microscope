@@ -1,5 +1,5 @@
 import { createSignal } from "solid-js";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 
 import type { Source } from "../src/dashboards/Board";
@@ -23,10 +23,29 @@ const selectAll = `{${mod}>}a{/${mod}}`;
 const undo = `{${mod}>}z{/${mod}}`;
 // The radio itself is visually hidden; people click its tile.
 const chart = (name: string) => page.getByText(name, { exact: true });
+beforeEach(() => page.viewport(1280, 800));
+/** Answers every query with these columns, written `name:type`, and rows. */
+function answer(columns: string, rows: unknown[][]) {
+  const fetch = window.fetch;
+  const meta = {
+    type: "meta",
+    schema_version: 1,
+    columns: columns.split(" ").map((each) => {
+      const [name, type] = each.split(":");
+      return { name, type };
+    }),
+  };
+  const lines = [meta, ...rows.map((values) => ({ type: "row", values }))];
+  const text = lines.map((line) => JSON.stringify(line)).join("\n");
+  return vi
+    .spyOn(window, "fetch")
+    .mockImplementation((url, init) =>
+      url === "/api/query/sql" ? Promise.resolve(new Response(text)) : fetch(url, init),
+    );
+}
 afterEach(() => {
   refresh([]);
   vi.restoreAllMocks();
-  return page.viewport(1280, 800);
 });
 
 test("custom controls save typed settings and role mappings without embedding code", async () => {
@@ -37,12 +56,13 @@ test("custom controls save typed settings and role mappings without embedding co
     projection: "line",
     options: { scale: 1, grid: true, legend: "CPU" },
   };
+  answer("ts:timestamp seen:timestamp value:int", [[1, 2, 3]]);
   refresh([{ name: "trend", source: `// microscope: ${JSON.stringify(manifest)}` }]);
   render(() => <Editor dashboard={board} source={cloud} change={change} />);
   await button("Edit").click();
   await button("Edit panel").first().click();
   await chart(mark).click();
-  await page.getByLabelText("time", { exact: true }).fill("ts");
+  await page.getByRole("combobox", { name: "Time" }).selectOptions("ts");
   await page.getByLabelText("scale").fill("0");
   await button("Apply").click();
   await expect.element(page.getByText("scale: expected a positive number")).toBeVisible();
@@ -105,7 +125,7 @@ test("switching to a CPU query keeps the panel dimensions", async () => {
   render(() => <Editor dashboard={dashboard} source={cloud} change={change} layout />);
   await button("Manage panels").click();
   await button("Edit panel").click();
-  await page.getByRole("combobox", { name: "Query" }).selectOptions("cpu");
+  await button("CPU profile").click();
   await button("Apply").click();
   await button("Apply layout").click();
   expect(change).toHaveBeenCalledWith({
@@ -132,7 +152,8 @@ test("source changes cancel a slow plan and preserve the query", async () => {
   await button("Edit panel").first().click();
   // Opening previews the saved query, which this fetch holds open.
   await button("Stop").click();
-  await button("Explain").click();
+  await button("More").click();
+  await page.getByRole("menuitem", { name: "Explain" }).click();
   await expect.element(button("Stop")).toBeVisible();
   act(() => bind({ ...cloud, name: "Offline", kind: "capture" }));
   expect(signal?.aborted).toBe(true);
@@ -140,7 +161,7 @@ test("source changes cancel a slow plan and preserve the query", async () => {
   await button("Run").click();
   await expect
     .poll(() => document.body.textContent)
-    .toContain("SQL requires a telemetry run or hosted project.");
+    .toContain("SQL requires a telemetry run or a hosted project");
   await expect
     .element(page.getByLabelText("SQL", { exact: true }))
     .toHaveTextContent("SELECT * FROM logs");
@@ -167,36 +188,31 @@ test("hosted uses the WASM catalog and switches to the run schema without changi
   const root = render(() => <Editor dashboard={board} source={source()} change={vi.fn()} />);
   await button("Edit").click();
   await button("Edit panel").first().click();
-  const titles = () => Array.from(root.querySelectorAll("aside summary"), (el) => el.textContent);
-  await expect.poll(titles).toHaveLength(26);
-  expect(titles().slice(0, 6)).toEqual([
-    "logs",
-    "spans",
-    "metrics",
-    "histograms",
-    "series",
-    "attributes",
-  ]);
+  const tab = (name: string) => page.getByRole("tab", { name });
+  const names = () =>
+    Array.from(root.querySelectorAll("nav[aria-label=Tables] button"), (el) => el.textContent);
+  await tab("Tables").click();
+  await expect
+    .poll(names)
+    .toEqual(["logs", "spans", "metrics", "histograms", "series", "attributes"]);
   expect(local).not.toHaveBeenCalled();
   expect(root.textContent).toContain("timestamp (ns)");
-  expect(root.textContent).toContain("duration (ns)");
+  await button("metrics").click();
   expect(root.textContent).toContain("float (see unit column)");
-  const example = page.getByText("What errors did checkout log in the last 15 minutes?");
-  await expect.element(example).not.toBeVisible();
-  await page.getByText("Tables & examples").click();
-  await example.click();
-  await button("Use SQL").click();
+  await tab("Examples").click();
+  await page.getByRole("button", { name: /^What errors did checkout log/u }).click();
   const sql = page.getByLabelText("SQL", { exact: true });
   await expect
     .poll(() => (sql.element() as HTMLElement).innerText)
     .toContain("FROM logs\nWHERE service = 'checkout'");
   const selected = sql.element().textContent;
   act(() => bind({ ...cloud, kind: "run" }));
-  await expect.poll(titles).toEqual(["spans", "Local spans"]);
+  await tab("Tables").click();
+  await expect.poll(names).toEqual(["spans"]);
   expect(sql.element().textContent).toBe(selected);
-  expect(root.textContent).toContain("duration (ns) Local span duration");
-  await page.getByText("Local spans").click();
-  await button("Use SQL").click();
+  expect(root.textContent).toContain("duration (ns)Local span duration");
+  await tab("Examples").click();
+  await page.getByRole("button", { name: /^Local spans/u }).click();
   await expect.element(sql).toHaveTextContent("SELECT duration FROM spans");
   await sql.click();
   await userEvent.keyboard(`${selectAll}SELECT dur`);
@@ -204,7 +220,7 @@ test("hosted uses the WASM catalog and switches to the run schema without changi
   await expect.element(sql).toHaveTextContent("SELECT duration");
 });
 
-test("Format SQL preserves literals and comments and undoes in one step", async () => {
+test("Format preserves literals and comments and undoes in one step", async () => {
   render(() => <Editor dashboard={board} source={cloud} change={vi.fn()} />);
   await button("Edit").click();
   await button("Edit panel").first().click();
@@ -215,9 +231,9 @@ test("Format SQL preserves literals and comments and undoes in one step", async 
     `${selectAll}SELECT ts,body  FROM logs -- FROM{Enter}WHERE body = 'a  FROM b' LIMIT 5`,
   );
   const original = text();
-  await button("Format SQL").click();
+  await button("Format").click();
   expect(text()).toBe("SELECT ts, body\nFROM logs -- FROM\nWHERE body = 'a  FROM b'\nLIMIT 5");
-  await button("Format SQL").click();
+  await button("Format").click();
   await userEvent.keyboard(undo);
   expect(text()).toBe(original);
 });
@@ -227,11 +243,11 @@ test("the query keeps its height in a short window", async () => {
   render(() => <Editor dashboard={board} source={cloud} change={vi.fn()} />);
   await button("Edit").click();
   await button("Edit panel").first().click();
-  await page.getByText("Tables & examples").click();
+  await page.getByRole("tab", { name: "Tables" }).click();
   const sql = page.getByLabelText("SQL", { exact: true });
   await expect.element(sql).toBeVisible();
-  const box = sql.element().closest(".cm-editor")?.parentElement?.parentElement;
-  expect(box?.clientHeight).toBeGreaterThanOrEqual(sql.element().clientHeight);
+  const box = sql.element().closest(".cm-editor")?.parentElement;
+  expect(box?.clientHeight).toBeGreaterThanOrEqual(100);
 });
 
 test("typing over a multi-line selection leaves no trailing line", async () => {
@@ -253,7 +269,9 @@ test("FROM offers only tables and WHERE offers the selected table's columns", as
   await button("Edit panel").first().click();
   const sql = page.getByLabelText("SQL", { exact: true });
   await sql.click();
-  await expect.poll(() => root.querySelectorAll("aside summary").length).toBeGreaterThan(0);
+  await page.getByRole("tab", { name: "Tables" }).click();
+  await expect.element(button("logs")).toBeVisible();
+  await sql.click();
   await userEvent.keyboard(`${selectAll}SELECT * FROM `);
   const options = () =>
     Array.from(
@@ -270,39 +288,4 @@ test("FROM offers only tables and WHERE offers the selected table's columns", as
   await userEvent.keyboard(" WHERE ");
   await expect.poll(options).toContainEqual(expect.stringMatching(/^severity/u));
   expect(options()).not.toContainEqual(expect.stringMatching(/^duration/u));
-});
-
-test("a missing column leaves raw rows available to repair the view", async () => {
-  const fetch = window.fetch;
-  vi.spyOn(window, "fetch").mockImplementation((url, init) => {
-    if (url === "/api/run/schema")
-      return Promise.resolve(Response.json({ tables: [], examples: [] }));
-    if (url === "/api/run/query")
-      return Promise.resolve(
-        Response.json({
-          columns: [
-            { name: "ts", type: "timestamp" },
-            { name: "ms", type: "float" },
-          ],
-          rows: [[1, 253]],
-        }),
-      );
-    return fetch(url, init);
-  });
-  render(() => <Editor dashboard={board} source={{ ...cloud, kind: "run" }} change={vi.fn()} />);
-  await button("Edit").click();
-  await button("Edit panel").first().click();
-  const sql = page.getByLabelText("SQL", { exact: true });
-  await sql.click();
-  await userEvent.keyboard("{Control>}{Enter}{/Control}");
-  await expect.element(sql).toHaveTextContent("SELECT * FROM logs");
-  await expect.element(page.getByRole("cell", { name: "253" })).toBeVisible();
-  await expect.element(page.getByText("Logs can’t draw this query yet")).toBeVisible();
-  expect(document.body.textContent).toContain("severity: No column fits");
-  await expect.element(page.getByText("✓ ts · timestamp")).toBeVisible();
-  await button("Show as Line").click();
-  await expect.element(page.getByRole("radio", { name: /^Line/u })).toBeChecked();
-  await chart("Table").click();
-  await expect.poll(() => document.body.textContent).not.toContain("No column fits");
-  await expect.element(page.getByRole("cell", { name: "253" })).toBeVisible();
 });

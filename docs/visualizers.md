@@ -8,8 +8,8 @@ The [JavaScript declarations](../sdk/web/microscope-visualizer.d.ts) describe th
 ## Dashboards
 
 Save this as `.microscope/views/threshold.js`. The first line is a JSON header.
-In **Edit panel → View**, pick `team/threshold@1` and map `time` and `value`
-to the columns of your query. Change `limit` in the editor or edit the script
+In the panel editor, pick `team/threshold@1` and choose the columns for **Time** and
+**Value**. Change `limit` in the editor or edit the script
 on disk. The dashboard checks for edits every 1.5 seconds.
 
 ```js
@@ -49,7 +49,7 @@ selection. The host maps them back to the original records.
 - `line`, `bars` and `latency` provide sorted `time`, relative `x` and nullable
   `value`. `line` samples to the viewport. `latency` expects milliseconds.
 - `stat`, `ranked`, `breakdown`, `histogram`, `heatmap`, `logs`, `traces`,
-  `timeline` and `waterfall` use the roles shown in the editor. A `?` means optional.
+  `timeline` and `waterfall` use the roles listed under the chart in the panel editor. A `?` means optional.
 - `flame`, `differential`, `tree`, `functions` and `comparison` take profile trees.
   See [the projections](../web/src/dashboards/packages/project.ts) and
   [profile layout](../web/src/dashboards/packages/tree.ts) for exact row fields.

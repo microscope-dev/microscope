@@ -77,7 +77,7 @@
   }
 }
 
-.controls .panel {
+.group .panel {
   width: 640px;
   padding: 0;
 }
@@ -122,34 +122,6 @@
 .top input::placeholder {
   color: var(--ink-subtle);
   opacity: 1;
-}
-
-.zones {
-  display: flex;
-}
-
-.zones button {
-  min-height: var(--control-h);
-  padding: 0 var(--space-2);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
-  background: var(--bg-surface);
-  color: inherit;
-  font: inherit;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.zones button + button {
-  border-left: 0;
-  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
-}
-
-.zones button[aria-pressed="true"] {
-  border-color: var(--action);
-  background: var(--action);
-  color: var(--action-fg);
-  font-weight: 600;
 }
 
 .calendar {

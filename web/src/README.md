@@ -58,6 +58,9 @@ board, `sessionPage(id)` for an investigation and `capturePage(id)` for an uploa
 `time/` holds the time picker, its parser, and the choice of local time or UTC. Format times with
 `clock`, `stamp` or `exact` from `time/zone.ts` so they follow that choice.
 
+Wrap a page in `EditorTime` from `dashboards/editor/time.ts` to show its time range in the panel
+editor. The editor runs its query again when the page's time changes.
+
 ## Iterate on dashboards
 
 Run `just up` in the sibling `services` checkout, then `just checkout-example` in `microscope`.

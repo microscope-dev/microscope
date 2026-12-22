@@ -5,6 +5,7 @@ import { isRecord } from "../api";
 import { SignedIn } from "../auth/SignedIn";
 import { Board, type Source } from "../dashboards/Board";
 import capture from "../dashboards/capture.json";
+import { EditorTime } from "../dashboards/editor/time";
 import { linkedFocus, linkedTrace, withoutFocus } from "../dashboards/focus";
 import type { Dashboard, Rows } from "../dashboards/model";
 import { previousHour, rangeOf, type Scope, windowFor } from "../dashboards/sql";
@@ -17,7 +18,7 @@ import { openCloud } from "../profiler/cloud";
 import type { WindowNs } from "../time/drag";
 import { FixedRange } from "../time/FixedRange";
 import { cadence, rangeAround, widen } from "../time/range";
-import { TimePicker } from "../time/TimePicker";
+import { RangePicker, TimePicker } from "../time/TimePicker";
 import { zone } from "../time/zone";
 import { PageHeader } from "../ui/PageFrame";
 import { ErrorState, LoadingState } from "../ui/States";
@@ -297,83 +298,90 @@ function Workspace(props: { opened: Opened; id: string }) {
         : null;
     if (next) show(next);
   }
+  const time = () => (
+    <Show when={filters}>
+      <RangePicker range={range()} change={show} paused={paused()} />
+    </Show>
+  );
   return (
-    <div class={styles.page}>
-      <Show
-        when={available()}
-        fallback={
-          <ErrorState
-            title="Cannot open dashboard"
-            error={new Error("This project is unavailable.")}
-          />
-        }
-      >
+    <EditorTime value={time}>
+      <div class={styles.page}>
         <Show
-          when={detail()}
-          keyed
+          when={available()}
           fallback={
-            <>
-              <div data-saved={saved.session ? "session" : undefined}>
-                <SavedControls
-                  dashboard={draft()}
-                  listOwner={props.opened.listOwner}
-                  change={edit}
-                  editing={editing()}
-                  setEditing={setEditing}
-                  source={source()}
-                  live={props.id === "live"}
-                  {...saved}
-                />
-              </div>
-              <Show when={!filters && (about || cloud)}>
-                <div class={styles.toolbar}>
-                  <span>{about}</span>
-                  <Show when={cloud}>
-                    <div class={styles.bar}>
-                      <FixedRange
-                        range={range()}
-                        zoomed={zoomed()}
-                        reset={() => show(schema.range.fallback)}
-                      />
-                    </div>
-                  </Show>
-                </div>
-              </Show>
-              <Show when={filters}>
-                <div class={styles.toolbar} role="group" aria-label="Dashboard controls">
-                  <div class={styles.filters}>
-                    <ScopeFilters
-                      scope={source().scope}
-                      projects={projects}
-                      fixed={fixed}
-                      owner={props.opened.listOwner}
-                      change={apply}
-                    />
-                  </div>
-                  <TimePicker range={range()} change={show} paused={paused()} pause={pause} />
-                </div>
-              </Show>
-              <Show when={board()} keyed>
-                <Board
-                  openTrace={openTrace}
-                  source={source()}
-                  dashboard={draft()}
-                  change={edit}
-                  editing={editing()}
-                  every={paused() === null ? cadence(range(), Date.now(), zone()) : null}
-                  zoom={zoom}
-                  zoomOut={zoomOut}
-                  initialFocus={linkedFocus(props.id, location.search)}
-                  clearFocus={clearFocus}
-                />
-              </Show>
-            </>
+            <ErrorState
+              title="Cannot open dashboard"
+              error={new Error("This project is unavailable.")}
+            />
           }
         >
-          {(id) => <Detail id={id} />}
+          <Show
+            when={detail()}
+            keyed
+            fallback={
+              <>
+                <div data-saved={saved.session ? "session" : undefined}>
+                  <SavedControls
+                    dashboard={draft()}
+                    listOwner={props.opened.listOwner}
+                    change={edit}
+                    editing={editing()}
+                    setEditing={setEditing}
+                    source={source()}
+                    live={props.id === "live"}
+                    {...saved}
+                  />
+                </div>
+                <Show when={!filters && (about || cloud)}>
+                  <div class={styles.toolbar}>
+                    <span>{about}</span>
+                    <Show when={cloud}>
+                      <div class={styles.bar}>
+                        <FixedRange
+                          range={range()}
+                          zoomed={zoomed()}
+                          reset={() => show(schema.range.fallback)}
+                        />
+                      </div>
+                    </Show>
+                  </div>
+                </Show>
+                <Show when={filters}>
+                  <div class={styles.toolbar} role="group" aria-label="Dashboard controls">
+                    <div class={styles.filters}>
+                      <ScopeFilters
+                        scope={source().scope}
+                        projects={projects}
+                        fixed={fixed}
+                        owner={props.opened.listOwner}
+                        change={apply}
+                      />
+                    </div>
+                    <TimePicker range={range()} change={show} paused={paused()} pause={pause} />
+                  </div>
+                </Show>
+                <Show when={board()} keyed>
+                  <Board
+                    openTrace={openTrace}
+                    source={source()}
+                    dashboard={draft()}
+                    change={edit}
+                    editing={editing()}
+                    every={paused() === null ? cadence(range(), Date.now(), zone()) : null}
+                    zoom={zoom}
+                    zoomOut={zoomOut}
+                    initialFocus={linkedFocus(props.id, location.search)}
+                    clearFocus={clearFocus}
+                  />
+                </Show>
+              </>
+            }
+          >
+            {(id) => <Detail id={id} />}
+          </Show>
         </Show>
-      </Show>
-    </div>
+      </div>
+    </EditorTime>
   );
 }
 

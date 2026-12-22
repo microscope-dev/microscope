@@ -1,0 +1,124 @@
+.tables {
+  display: grid;
+  grid-template-columns: minmax(112px, 150px) minmax(0, 1fr);
+  height: 100%;
+}
+
+.tables button,
+.examples button {
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tables button:hover,
+.examples button:hover {
+  background: var(--bg-hover);
+}
+
+.tables button:focus-visible,
+.examples button:focus-visible,
+.columns input:focus-visible {
+  outline-offset: -2px;
+}
+
+.tables nav {
+  overflow: auto;
+  padding: var(--space-1) 0;
+  border-right: 1px solid var(--border-subtle);
+}
+
+.tables nav button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: var(--row-h);
+  padding: 0 var(--space-3) 0 var(--space-4);
+  font: var(--font-code) var(--font-mono);
+}
+
+.tables nav button[aria-current="true"] {
+  background: var(--bg-selected);
+}
+
+.tables nav small,
+.columns h3,
+.column span,
+.examples code {
+  color: var(--ink-muted);
+}
+
+.columns {
+  overflow: auto;
+}
+
+.columns input {
+  position: sticky;
+  top: 0;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: calc(var(--control-h) + 4px);
+  padding: 0 var(--space-4);
+  border: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: inherit;
+  font: inherit;
+}
+
+.columns h3 {
+  margin: var(--space-2) 0 0;
+  padding: var(--space-2) var(--space-4) var(--space-1);
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--font-code);
+  font-weight: 400;
+}
+
+.columns .column {
+  display: grid;
+  grid-template-columns: minmax(100px, 150px) minmax(90px, 160px) minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: var(--row-h);
+  padding: var(--space-1) var(--space-4);
+}
+
+.column code,
+.examples code {
+  font: var(--font-code) var(--font-mono);
+}
+
+.column code + code {
+  color: var(--syntax-type);
+}
+
+.examples button {
+  display: block;
+  width: 100%;
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.examples code {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (width <= 820px) {
+  .columns .column {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+
+  .column span {
+    display: none;
+  }
+}

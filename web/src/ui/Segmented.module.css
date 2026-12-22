@@ -1,0 +1,31 @@
+.group {
+  display: flex;
+}
+
+.group button {
+  min-height: var(--control-h);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.group button + button {
+  border-left: 0;
+}
+
+.group button:first-child {
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+}
+
+.group button:last-child {
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+
+.group button[aria-pressed="true"] {
+  background: var(--bg-selected);
+  font-weight: 600;
+}

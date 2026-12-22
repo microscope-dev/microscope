@@ -1,7 +1,10 @@
 import type { Projection } from "../packages/project";
 
-/** What each chart draws, its icon path on a 16 unit grid, and a query whose columns fit it. */
-export const guides: Record<Projection, { about: string; icon: string; sql?: string }> = {
+/** What each chart draws, its icon path on a 16 unit grid, a query that fits it, and option names. */
+export const guides: Record<
+  Projection,
+  { about: string; icon: string; sql?: string; options?: Record<string, string> }
+> = {
   table: {
     icon: "M2 3h12v10H2zM2 6.5h12M2 9.75h12M6 3v10",
     about: "Shows rows in query order. Hover or focus a row to read every column.",
@@ -26,6 +29,7 @@ export const guides: Record<Projection, { about: string; icon: string; sql?: str
     icon: "M2 12l3-5 3 3 3-6 3 4M2 5h12",
     about: "Draws latency over time against a budget. Name the value column ms.",
     sql: "SELECT time_bucket(ts, '1 minute') AS t, quantile(0.95, duration) / 1000000 AS ms FROM spans WHERE kind = 'server' GROUP BY t ORDER BY t",
+    options: { above: "Budget (ms)" },
   },
   ranked: {
     icon: "M3 4h10M3 8h7M3 12h4",

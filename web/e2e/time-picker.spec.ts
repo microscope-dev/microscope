@@ -185,3 +185,62 @@ test("an investigation keeps its time and can be zoomed into", async ({ page, au
   await expect(page).toHaveURL(/\/sessions\/\d+$/u);
   await expect(page.getByText("Wed Jul 1 12:00 – 13:00 EDT")).toBeVisible();
 });
+
+test("the panel editor shows and changes the dashboard's time", async ({ page, auth }) => {
+  const windows = await open(page, auth);
+  await button(page, "Edit").click();
+  await button(page, "+ Add panel").click();
+  const editor = page.getByRole("dialog", { name: "Add panel" });
+  const preview = editor.getByRole("region", { name: "Chart" }).getByRole("listbox");
+  // The first answer has no log lines, so the new panel draws what it does have.
+  await expect(editor.getByRole("radio", { name: "Line", exact: true })).toBeChecked();
+  await expect(preview).toBeVisible();
+  await expect(editor.getByRole("button", { name: /^(Live|Paused)/u })).toHaveCount(0);
+
+  const asked = windows.length;
+  await editor.getByRole("button", { name: /Last hour/u }).click();
+  const choices = page.getByRole("dialog", { name: "Choose a time range" });
+  await expect(choices.getByRole("combobox")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(choices).toBeHidden();
+  await expect(editor).toBeVisible();
+
+  await editor.getByRole("button", { name: /Last hour/u }).click();
+  await page.keyboard.type("15m");
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/range=15m/u);
+  await expect(editor.getByRole("status")).toContainText(/^1[56] rows/u);
+  // Both charts on the dashboard and the preview.
+  await expect.poll(() => windows.length).toBe(asked + 3);
+  for (const { from, to } of windows.slice(asked)) expect(to - from).toBe(15 * MINUTE);
+
+  await editor.getByLabel("Panel title").fill("Traffic lately");
+  await editor.getByRole("tab", { name: "Tables" }).click();
+  await expect(editor.getByRole("button", { name: /^severity/u })).toBeVisible();
+  await expectAccessible(page);
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await page.keyboard.press("Escape");
+  await expect(editor).toBeVisible();
+  await button(page, "Apply").click();
+  await expect(editor).toHaveCount(0);
+  await expect(plot(page, "Traffic lately")).toBeVisible();
+  await expect(page).toHaveURL(/range=15m/u);
+});
+
+test("the panel editor fits a phone", async ({ page, auth }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page, auth);
+  await button(page, "Edit").click();
+  await button(page, "+ Add panel").click();
+  const editor = page.getByRole("dialog", { name: "Add panel" });
+  const sql = editor.getByLabel("SQL", { exact: true });
+  await expect(sql).toBeInViewport({ ratio: 1 });
+  await editor.getByRole("tab", { name: "Tables" }).click();
+  await expect(sql).toBeInViewport({ ratio: 1 });
+  await expect(editor.getByRole("button", { name: /^severity/u })).toBeInViewport();
+  await editor.getByRole("button", { name: "Chart", exact: true }).click();
+  await expect(editor.getByRole("combobox", { name: "Time" })).toBeInViewport();
+  await expect(editor.getByRole("region", { name: "Chart" }).getByRole("listbox")).toBeInViewport();
+  expect(await editor.evaluate((dialog) => dialog.scrollWidth)).toBe(390);
+  await expectAccessible(page);
+});
