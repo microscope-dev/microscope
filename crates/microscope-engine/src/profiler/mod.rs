@@ -148,7 +148,7 @@ impl Preset {
             (crate::TargetOs::Macos, Self::Development) | (_, Self::Maximum) => {
                 StackCopy::Bytes(MAX_RATE_STACK_COPY)
             }
-            (_, Self::Development) => StackCopy::Bytes(DEEP_STACK_COPY),
+            (_, Self::Development) => StackCopy::Bytes(DEV_STACK_COPY),
         }
     }
 
@@ -167,6 +167,10 @@ pub const SMALL_STACK_COPY: u32 = 512;
 pub const DEEP_STACK_COPY: u32 = 32 * 1024;
 
 pub const MAX_RATE_STACK_COPY: u32 = 16 * 1024;
+
+/// Two samples with this much stack still fit a 128 KiB ring. Copying more needs a larger
+/// one, which a second recording at the same time cannot get on a machine with 32 CPUs.
+pub const DEV_STACK_COPY: u32 = 62 * 1024;
 
 /// Maximum 8-byte-aligned `u16` user-stack copy size accepted by `perf_event_open`.
 pub const MOST_STACK_COPY: u32 = 65528;

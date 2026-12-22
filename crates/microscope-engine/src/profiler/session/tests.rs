@@ -407,6 +407,29 @@ fn opportunistic_cycles_falls_back_to_cpu_clock_on_permission_or_missing_pmu() {
 }
 
 #[test]
+fn the_dev_preset_copies_more_stack_only_on_linux() {
+    use super::super::{DEV_STACK_COPY, MAX_RATE_STACK_COPY, Preset, StackCopy};
+    use crate::TargetOs::{Linux, Macos};
+
+    for (preset, os, expected) in [
+        (Preset::Development, Linux, StackCopy::Bytes(DEV_STACK_COPY)),
+        (
+            Preset::Development,
+            Macos,
+            StackCopy::Bytes(MAX_RATE_STACK_COPY),
+        ),
+        (Preset::Production, Linux, StackCopy::Auto),
+        (
+            Preset::Maximum,
+            Linux,
+            StackCopy::Bytes(MAX_RATE_STACK_COPY),
+        ),
+    ] {
+        assert_eq!(preset.stack_copy_for(os), expected, "{preset:?} on {os:?}");
+    }
+}
+
+#[test]
 fn raw_events_read_like_perfs_and_keep_their_names() {
     use super::super::ProfileEvent;
 

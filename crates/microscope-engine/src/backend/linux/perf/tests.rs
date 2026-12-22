@@ -526,6 +526,13 @@ fn affinity_cpus_limits_rings_to_allowed_cpus() {
 }
 
 #[test]
+fn the_dev_presets_stack_copy_leaves_room_for_a_second_recording() {
+    use crate::profiler::{DEEP_STACK_COPY, DEV_STACK_COPY};
+
+    assert_eq!(min_pages(DEV_STACK_COPY), min_pages(DEEP_STACK_COPY));
+}
+
+#[test]
 fn a_target_pinned_with_cpu_gets_full_rings_only_on_its_cpus() {
     let online = online_cpus().expect("online CPUs");
     let options = EventOptions {
