@@ -674,3 +674,21 @@ fn user_only_sampling_excludes_the_kernel_on_every_event_including_sideband() {
         }
     }
 }
+
+#[test]
+fn an_event_opens_at_the_kernels_limit_if_asked_for_a_higher_frequency() {
+    let attr = |flags| sys::Attr {
+        size: sys::ATTR_SIZE,
+        kind: sys::TYPE_SOFTWARE,
+        config: sys::COUNT_SW_CPU_CLOCK,
+        sample_period: 1 << 40,
+        flags: sys::flag::DISABLED | sys::flag::EXCLUDE_KERNEL | flags,
+        ..sys::Attr::default()
+    };
+    sys::open(&attr(sys::flag::FREQ), 0, -1).expect("a lower frequency");
+
+    let mut invalid = attr(sys::flag::FREQ);
+    invalid.sample_type = 1 << 63;
+    let error = sys::open(&invalid, 0, -1).expect_err("an unknown sample type");
+    assert_eq!(error.raw_os_error(), Some(libc::EINVAL));
+}

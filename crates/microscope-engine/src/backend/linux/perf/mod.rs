@@ -9,6 +9,7 @@ pub use crate::target::perf_types::{
     TopDown, is_anonymous, is_vdso,
 };
 pub use precision::{is_hardware_fallback_error, registers_at};
+pub use sys::max_sample_rate;
 
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::Mutex;

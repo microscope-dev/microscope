@@ -906,6 +906,11 @@ pub fn probe_hardware_cycles(_kernel: bool, _cpu: Option<u32>) -> io::Result<Sam
 }
 
 #[must_use]
+pub const fn max_sample_rate() -> Option<u32> {
+    None
+}
+
+#[must_use]
 pub const fn is_hardware_fallback_error(_error: &io::Error) -> bool {
     false
 }

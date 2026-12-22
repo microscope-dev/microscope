@@ -21,6 +21,8 @@ pub enum RecordNote {
     SyscallsBreakpoints,
     /// Opportunistic hardware `cycles` fell back to software `cpu-clock`.
     CyclesFallback { why: String },
+    /// The kernel allows fewer samples a second than were asked for.
+    RateLimited { asked: u32, limit: u32 },
 }
 
 impl RecordNote {
@@ -70,6 +72,10 @@ impl std::fmt::Display for RecordNote {
                 "system calls are traced via stub breakpoints (~12-14 us per traced call; use --syscall-filter to leave untraced calls at zero overhead; SIGKILL of microscope will terminate the target)"
             ),
             Self::CyclesFallback { why } => f.write_str(why),
+            Self::RateLimited { asked, limit } => write!(
+                f,
+                "sampling at {limit} Hz, not {asked}: the kernel now allows no more (kernel.perf_event_max_sample_rate)"
+            ),
         }
     }
 }
@@ -138,8 +144,28 @@ impl RecordOptions {
         }) {
             notes.push(note);
         }
+        notes.extend(self.limit_rate(crate::backend::perf::max_sample_rate()));
 
         Ok(notes)
+    }
+
+    /// Lowers the rate of an event the kernel counts to `limit`. A clock has none.
+    pub(super) fn limit_rate(&mut self, limit: Option<u32>) -> Option<RecordNote> {
+        let SampleSource::Event {
+            event,
+            period: None,
+            rate,
+        } = &mut self.source
+        else {
+            return None;
+        };
+        if *event == ProfileEvent::CpuClock || event.is_fault() {
+            return None;
+        }
+
+        let limit = limit.filter(|limit| limit < rate)?;
+        let asked = std::mem::replace(rate, limit);
+        Some(RecordNote::RateLimited { asked, limit })
     }
 
     fn resolve_macos(

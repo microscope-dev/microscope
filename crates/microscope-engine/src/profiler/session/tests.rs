@@ -392,6 +392,46 @@ fn opportunistic_cycles_falls_back_to_cpu_clock_on_permission_or_missing_pmu() {
 }
 
 #[test]
+fn only_a_rate_the_kernel_would_refuse_is_lowered_to_its_limit() {
+    use super::super::{ProfileEvent, RecordNote, RecordOptions, SampleSource};
+
+    let event = |event, period, rate| SampleSource::Event {
+        event,
+        period,
+        rate,
+    };
+    let cycles = |rate| event(ProfileEvent::Cycles, None, rate);
+    let limited = |source: SampleSource, limit| {
+        let mut options = RecordOptions {
+            source,
+            ..RecordOptions::default()
+        };
+        let note = options.limit_rate(limit);
+        (options.source, note)
+    };
+
+    let note = RecordNote::RateLimited {
+        asked: 4999,
+        limit: 2000,
+    };
+    assert_eq!(
+        limited(cycles(4999), Some(2000)),
+        (cycles(2000), Some(note))
+    );
+
+    for (source, limit) in [
+        (cycles(2000), Some(2000)),
+        (cycles(4999), None),
+        (event(ProfileEvent::Cycles, Some(4999), 4999), Some(2000)),
+        (event(ProfileEvent::PageFaults, None, 4999), Some(2000)),
+        (event(ProfileEvent::CpuClock, None, 4999), Some(2000)),
+        (SampleSource::Clock { rate: 4999 }, Some(2000)),
+    ] {
+        assert_eq!(limited(source.clone(), limit), (source, None));
+    }
+}
+
+#[test]
 fn syscalls_unavailable_note_prints_setcap_only_when_privileges_missing() {
     let missing_caps = super::RecordNote::SyscallsUnavailable {
         why: "this process has neither CAP_BPF nor CAP_PERFMON".into(),

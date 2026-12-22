@@ -203,9 +203,32 @@ pub fn open(attr: &Attr, pid: i32, cpu: i32) -> std::io::Result<OwnedFd> {
     open_in_group(attr, pid, cpu, -1)
 }
 
+/// Opens an event. The kernel refuses a frequency above its limit, which it lowers whenever
+/// samples take it too long, so one that no longer fits is lowered too.
 pub fn open_in_group(attr: &Attr, pid: i32, cpu: i32, group_fd: i32) -> std::io::Result<OwnedFd> {
     let mut attr = *attr;
+    loop {
+        let error = match open_as_asked(attr, pid, cpu, group_fd) {
+            Err(error) if error.raw_os_error() == Some(libc::EINVAL) => error,
+            opened => return opened,
+        };
 
+        match max_sample_rate().map(u64::from) {
+            Some(limit) if attr.flags & flag::FREQ != 0 && attr.sample_period > limit => {
+                attr.sample_period = limit;
+            }
+            _ => return Err(error),
+        }
+    }
+}
+
+/// The most samples a second the kernel now allows an event to ask for.
+pub fn max_sample_rate() -> Option<u32> {
+    let limit = std::fs::read_to_string("/proc/sys/kernel/perf_event_max_sample_rate").ok()?;
+    limit.trim().parse().ok().filter(|&limit| limit > 0)
+}
+
+fn open_as_asked(mut attr: Attr, pid: i32, cpu: i32, group_fd: i32) -> std::io::Result<OwnedFd> {
     // SAFETY: `attr` is a valid, initialized perf_event_attr of the size
     // it declares, which the call may write and which outlives it. The
     // integers are passed as the `long`s the variadic call reads.
