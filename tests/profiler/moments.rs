@@ -10,7 +10,11 @@ use crate::support::{self, Scenario, ScratchDir};
 /// The rounds of each sibling's loop, whose share of all rounds is its share of the time.
 const SIBLINGS: [u64; 8] = [20, 40, 60, 80, 100, 120, 140, 240];
 
-fn recorded(launcher: Option<&std::ffi::OsStr>, options: &[&str], program: &[&str]) -> Profile {
+fn recorded(
+    launcher: Option<&std::ffi::OsStr>,
+    options: &[&str],
+    (fixture, arguments): (&str, &[&str]),
+) -> Profile {
     let scratch = ScratchDir::new("profile-moments");
     let path = scratch.path().join("moments.usprof");
     let microscope = support::microscope_bin();
@@ -28,8 +32,8 @@ fn recorded(launcher: Option<&std::ffi::OsStr>, options: &[&str], program: &[&st
         .arg("-o")
         .arg(&path)
         .arg("--")
-        .arg(Scenario::fixture("profile-moments"))
-        .args(program)
+        .arg(Scenario::fixture(fixture))
+        .args(arguments)
         .stdin(Stdio::null())
         .output()
         .expect("run microscope record");
@@ -96,9 +100,27 @@ fn check_siblings(profile: &Profile) {
 
 #[test]
 fn functions_called_in_turn_are_never_shown_calling_each_other() {
-    let profile = recorded(None, &["--rate", "4999"], &["siblings", "2000000"]);
+    let program = ("profile-moments", &["siblings", "2000000"][..]);
+    let profile = recorded(None, &["--rate", "4999"], program);
     check_siblings(&profile);
     check_instructions(&profile);
+}
+
+/// Without the load, the program takes half the time.
+#[test]
+fn a_slow_load_owns_the_time_the_processor_waits_for_it() {
+    let program = ("profile-slow-load", &["with", "4000000"][..]);
+    let profile = recorded(None, &["--rate", "4999"], program);
+    let stacks = profile.stacks();
+    let weight = |in_load: bool| -> u64 {
+        stacks
+            .iter()
+            .filter(|stack| !in_load || stack.functions.first().is_some_and(|f| f == "slow_load"))
+            .map(|stack| stack.weight)
+            .sum()
+    };
+    let share = weight(true) * 100 / weight(false);
+    assert!(share >= 35, "slow_load has {share}% of the time");
 }
 
 /// A function's instructions share exactly its own time, whichever event names them.
@@ -159,7 +181,7 @@ mod bpf {
         check_siblings(&recorded(
             Some(&launcher()),
             &["--rate", "4999"],
-            &["siblings", "2000000"],
+            ("profile-moments", &["siblings", "2000000"]),
         ));
     }
 
@@ -172,7 +194,11 @@ mod bpf {
             &["--rate", "4999"][..],
             &["--rate", "4999", "--kernel-stacks"],
         ] {
-            let profile = recorded(Some(&launcher()), options, &["paths", "16000000"]);
+            let profile = recorded(
+                Some(&launcher()),
+                options,
+                ("profile-moments", &["paths", "16000000"]),
+            );
             let stacks = profile.stacks();
             let (mut alpha, mut beta) = (0, 0);
             for stack in &stacks {
@@ -211,7 +237,11 @@ mod bpf {
     #[test]
     #[ignore = "needs CAP_BPF and CAP_PERFMON; run with just test-bpf"]
     fn a_stack_deeper_than_its_copy_keeps_its_outermost_callers() {
-        let profile = recorded(Some(&launcher()), &["--rate", "999"], &["deep", "1000000"]);
+        let profile = recorded(
+            Some(&launcher()),
+            &["--rate", "999"],
+            ("profile-moments", &["deep", "1000000"]),
+        );
         let stacks = profile.stacks();
         let deep: Vec<_> = stacks
             .iter()

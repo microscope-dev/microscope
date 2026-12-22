@@ -113,9 +113,15 @@ impl Processor {
         preunwound: Option<PreUnwound>,
     ) {
         self.stats.samples_recorded = self.stats.samples_recorded.saturating_add(1);
-        if sample.exact_ip {
-            self.stats.exact_ip_samples = self.stats.exact_ip_samples.saturating_add(1);
-        }
+        let event = self
+            .sink
+            .event_by_id
+            .get(&sample.identifier)
+            .copied()
+            .unwrap_or(0);
+        let (exact, all) = self.stats.exact_ips.entry(event).or_default();
+        *exact += u64::from(sample.exact_ip);
+        *all += 1;
         let bpf = std::mem::take(&mut self.probes.paired);
         let moment = bpf
             .moment
@@ -248,12 +254,6 @@ impl Processor {
         }
 
         let stack = self.sink.builder.stack(&self.unwind.frames);
-        let event = self
-            .sink
-            .event_by_id
-            .get(&sample.identifier)
-            .copied()
-            .unwrap_or(0);
         self.sink
             .builder
             .sample_with_event(thread, time, sample.period, stack, NONE, event);

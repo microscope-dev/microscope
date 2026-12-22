@@ -1597,29 +1597,32 @@ fn disassembly_reports_precision_and_pairs_renamed_base_symbol() {
         weights: InstructionWeights::Stalls,
         ..after.clone()
     };
-    let mut stall_out = Vec::new();
-    report::write_disassembly(
-        "N_AVX3_DL::chase",
-        &stalled,
-        None,
-        "cycles",
-        report::DisassemblyOptions {
-            base_symbol: None,
-            precision: Some(SamplingPrecision::AmdIbs),
-            base_precision: None,
-            exact_ip_samples: Some("95/100"),
-            ..report::DisassemblyOptions::default()
-        },
-        &mut stall_out,
-    )
-    .expect("write stall-weighted disassembly");
-    let stall_text = String::from_utf8(stall_out).expect("utf8");
-    assert!(
-        stall_text.contains(
-            "Sampling precision: precise (amd-ibs; stall-weighted via tag-to-complete latency; exact-IP samples: 95/100; pass --event cycles for dispatch counts)"
-        ),
-        "{stall_text}"
-    );
+    for (precision, unit) in [
+        (SamplingPrecision::AmdIbs, "cycles"),
+        (SamplingPrecision::SoftwareClock, "nanoseconds"),
+    ] {
+        let mut stall_out = Vec::new();
+        report::write_disassembly(
+            "N_AVX3_DL::chase",
+            &stalled,
+            None,
+            unit,
+            report::DisassemblyOptions {
+                precision: Some(precision),
+                exact_ip_samples: Some("95/100"),
+                ..report::DisassemblyOptions::default()
+            },
+            &mut stall_out,
+        )
+        .expect("write stall-weighted disassembly");
+        let stall_text = String::from_utf8(stall_out).expect("utf8");
+        assert!(
+            stall_text.contains(
+                "Sampling precision: precise (amd-ibs; stall-weighted via tag-to-complete latency; exact-IP samples: 95/100; pass --event cycles for dispatch counts)"
+            ),
+            "{stall_text}"
+        );
+    }
 
     // Software clock and unknown precision wording.
     let mut sw_out = Vec::new();

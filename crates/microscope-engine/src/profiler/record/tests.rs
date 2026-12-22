@@ -1479,6 +1479,24 @@ fn samples_add_up_to_the_cpu_time_the_events_counted() {
 }
 
 #[test]
+fn a_clock_beside_a_precise_event_does_not_count_as_inexact() {
+    const EXACT_IP: u16 = 1 << 14;
+    let precise = |identifier: u64, time, misc: u16| {
+        let mut record = bare_sample(time);
+        record[4..6].copy_from_slice(&misc.to_le_bytes());
+        record[8..16].copy_from_slice(&identifier.to_le_bytes());
+        record
+    };
+
+    let mut processor = Processor::new(DebugFileSearch::default(), 64);
+    processor.register_event_ids(&[(2, 1)]);
+    for (time, identifier, misc) in [(10, 1, 0), (20, 1, 0), (30, 2, EXACT_IP), (40, 2, 0)] {
+        processor.ingest(&precise(identifier, time, misc), None);
+    }
+    assert_eq!(processor.finish().setting("exact ip samples"), Some("1/2"));
+}
+
+#[test]
 fn parallel_sample_run_matches_sequential_ingestion() {
     const COUNT: u64 = 40;
     let mut batched = Processor::new(DebugFileSearch::default(), 64);

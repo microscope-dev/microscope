@@ -115,6 +115,10 @@ fn register_perf_events(
     if names.len() > 1 {
         processor.builder().setting("events", &names.join(","));
     }
+    if options.helper_cycles {
+        let cycles = super::ProfileEvent::Cycles.name();
+        processor.builder().setting(super::HELPER_EVENTS, cycles);
+    }
 }
 
 /// The number the next of `names` gets.

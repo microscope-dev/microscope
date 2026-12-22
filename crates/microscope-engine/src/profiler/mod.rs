@@ -61,6 +61,9 @@ pub const IBS_STALLS_EVENT: &str = "ibs-stalls";
 /// The event's own samples are of where the thread was when it was interrupted.
 pub const TAGGED_EVENT: &str = "tagged-";
 
+/// The setting that names the event recorded as [`RecordOptions::helper_cycles`].
+pub(crate) const HELPER_EVENTS: &str = "helper events";
+
 /// Display unit for [`IBS_STALLS_EVENT`].
 pub const IBS_STALLS_UNIT: &str = "stall cycles";
 pub use crate::capture::records::MarkerKind;
@@ -382,9 +385,14 @@ pub struct RecordOptions {
     /// Frontend Bound, Backend Bound) on AMD Zen 4/5 and Intel ICL+ CPUs.
     pub topdown: bool,
 
-    /// When true and `source` is `ProfileEvent::Cycles`, fall back cleanly to
-    /// `SampleSource::Clock` if hardware `cycles` cannot be opened.
+    /// When true and `source` is `ProfileEvent::Cycles`, sample
+    /// `SampleSource::Clock` instead if hardware `cycles` cannot be opened, or
+    /// if AMD IBS samples them: it interrupts long after a slow instruction.
     pub fallback_to_clock: bool,
+
+    /// `extra_events` has `cycles` only to weigh the instructions within a
+    /// function, so reports leave it out unless asked.
+    pub helper_cycles: bool,
 
     /// Recorded reason when opportunistic hardware `cycles` fell back to
     /// software `cpu-clock`.
@@ -420,6 +428,7 @@ impl RecordOptions {
             extra_events: Vec::new(),
             topdown: false,
             fallback_to_clock: false,
+            helper_cycles: false,
             cycles_fallback_reason: None,
         }
     }
@@ -636,14 +645,10 @@ pub struct RecordedEventInfo {
     pub index: u32,
     pub name: String,
     pub unit: String,
-}
 
-impl RecordedEventInfo {
-    /// Whether this holds another event's tagged instructions, which have no callers.
-    #[must_use]
-    pub fn of_instructions(&self) -> bool {
-        self.name == IBS_STALLS_EVENT || self.name.starts_with(TAGGED_EVENT)
-    }
+    /// Whether this only places another event's weight within functions, so
+    /// reports leave it out unless asked.
+    pub helper: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

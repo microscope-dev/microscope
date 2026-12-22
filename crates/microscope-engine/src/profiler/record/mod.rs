@@ -318,7 +318,7 @@ impl Processor {
                 pool_began,
                 thread_changes: 0,
                 samples_recorded: 0,
-                exact_ip_samples: 0,
+                exact_ips: BTreeMap::new(),
                 processed: 0,
             },
         }
@@ -766,15 +766,7 @@ impl Processor {
         self.close(&mut builder, end);
         self.start(&mut builder);
         self.scale(&mut builder);
-        if self.stats.exact_ip_samples > 0 {
-            builder.setting(
-                "exact ip samples",
-                &format!(
-                    "{}/{}",
-                    self.stats.exact_ip_samples, self.stats.samples_recorded
-                ),
-            );
-        }
+        self.exact_ips(&mut builder);
         self.trimmed(builder.finish(), end)
     }
 
@@ -791,16 +783,21 @@ impl Processor {
         self.close(&mut builder, end);
         self.start(&mut builder);
         self.scale(&mut builder);
-        if self.stats.exact_ip_samples > 0 {
-            builder.setting(
-                "exact ip samples",
-                &format!(
-                    "{}/{}",
-                    self.stats.exact_ip_samples, self.stats.samples_recorded
-                ),
-            );
-        }
+        self.exact_ips(&mut builder);
         self.trimmed(builder.finish(), end)
+    }
+
+    /// Counts only the events that can be exact: a clock beside them never is.
+    fn exact_ips(&self, builder: &mut CaptureBuilder) {
+        let precise = self
+            .stats
+            .exact_ips
+            .values()
+            .filter(|(exact, _)| *exact > 0);
+        let (exact, all) = precise.fold((0, 0), |sum, of| (sum.0 + of.0, sum.1 + of.1));
+        if exact > 0 {
+            builder.setting("exact ip samples", &format!("{exact}/{all}"));
+        }
     }
 
     fn trimmed(&self, capture: Capture, end: u64) -> Capture {

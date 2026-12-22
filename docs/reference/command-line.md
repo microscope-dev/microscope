@@ -314,7 +314,7 @@ microscope record [OPTIONS] [-- <PROGRAM>...]
   - `dev`: 999 samples a second with a deep stack copy, off-CPU on, and syscall counts.
   - `max`: 9999 samples a second, off-CPU on, and full syscall capture.
 - `--rate <HZ>`: Samples a second of each thread's CPU time, over the preset's.
-- `--event <EVENT>`: Sample these events: cpu-clock, cycles, instructions, branch-misses, cache-misses, page-faults, minor-faults, major-faults, or topdown (counts top-down L1/L2 pipeline slots on AMD Zen 4/5 and Intel ICL+ alongside hardware cycles). By default, CPU recordings sample hardware cycles (using AMD IBS / Intel PEBS when available) and fall back to cpu-clock when hardware counters are unavailable; pass --event cpu-clock for explicit software-timer sampling. May be repeated or separated by commas.
+- `--event <EVENT>`: Sample these events: cpu-clock, cycles, instructions, branch-misses, cache-misses, page-faults, minor-faults, major-faults, or topdown (counts top-down L1/L2 pipeline slots on AMD Zen 4/5 and Intel ICL+ alongside the default). By default, CPU recordings sample hardware cycles on Intel (using PEBS when available), and cpu-clock on AMD or when hardware counters are unavailable. On AMD they also sample cycles with IBS, only to weigh the instructions --disassemble shows. May be repeated or separated by commas.
 - `--function <SYMBOL>`: Count calls of SYMBOL and sample their stacks, instead of CPU time.
 - `--period <N>`: Sample every N occurrences of --event, or capture a stack every N calls of --function, still counting every call.
 - `--kernel-stacks`: Include kernel CPU time in samples, naming the system call on its calling user stack. Requires `CAP_PERFMON` and `CAP_BPF` (or `CAP_SYS_ADMIN`).

@@ -376,6 +376,7 @@ pub(super) struct ProfilerStats {
     pub(super) pool_began: std::time::Duration,
     pub(super) thread_changes: u64,
     pub(super) samples_recorded: u64,
-    pub(super) exact_ip_samples: u64,
+    /// By event, how many samples have their exact instruction, and of how many.
+    pub(super) exact_ips: BTreeMap<u32, (u64, u64)>,
     pub(super) processed: u64,
 }

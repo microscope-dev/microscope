@@ -165,7 +165,7 @@ fn precision_label(
     }
     let text = match precision {
         Some(SamplingPrecision::Exact) => return None,
-        Some(SamplingPrecision::AmdIbs) if weights == InstructionWeights::Stalls => exact_ip_samples.map_or_else(
+        _ if weights == InstructionWeights::Stalls => exact_ip_samples.map_or_else(
             || {
                 "precise (amd-ibs; stall-weighted via tag-to-complete latency; pass --event cycles for dispatch counts)"
                     .to_owned()

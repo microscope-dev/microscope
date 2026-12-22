@@ -378,3 +378,50 @@ fn pmu_summary_and_diff_render_topdown_l2_and_omit_when_absent() {
     let l1_text = String::from_utf8(l1_out).expect("utf8");
     assert!(!l1_text.contains("Memory"), "{l1_text}");
 }
+
+#[test]
+fn a_report_shows_a_helper_event_only_when_asked() {
+    use clap::Parser as _;
+    use microscope_data::capture::CaptureBuilder;
+    use microscope_data::capture::records::NONE;
+    use microscope_data::model::{Pid, Tid};
+    use microscope_engine::profiler::Profile;
+
+    #[derive(clap::Parser)]
+    struct Wrapper {
+        #[command(flatten)]
+        args: super::ReportArgs,
+    }
+
+    let report = |helper: bool, options: &[&str]| {
+        let mut builder = CaptureBuilder::new();
+        builder.setting("events", "cpu-clock,cycles");
+        if helper {
+            builder.setting("helper events", "cycles");
+        }
+        let thread = builder.thread(Pid::new(1), Tid::new(1), 0);
+        for event in [0, 1] {
+            builder.sample_with_event(thread, 100, 1_000, NONE, NONE, event);
+        }
+        let mut bytes = Vec::new();
+        microscope_data::capture::file::write(&builder.finish(), &mut bytes).unwrap();
+        let profile = Profile::from_bytes(&bytes).unwrap().profile;
+
+        let args = Wrapper::try_parse_from([&["microscope", "a.usprof"], options].concat())
+            .unwrap()
+            .args;
+        let mut out = Vec::new();
+        super::render::ordinary_report(&profile, &args, &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+
+    let both = report(false, &[]);
+    assert!(both.contains("Recorded events: "), "{both}");
+    assert!(both.contains("Event: cycles"), "{both}");
+
+    let one = report(true, &[]);
+    assert!(!one.contains("cycles"), "{one}");
+
+    let asked = report(true, &["--event", "cycles"]);
+    assert!(asked.contains("1,000 cycles"), "{asked}");
+}

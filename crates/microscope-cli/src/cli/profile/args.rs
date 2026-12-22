@@ -269,11 +269,11 @@ pub struct RecordArgs {
     /// Sample these events: cpu-clock, cycles, instructions, branch-misses,
     /// cache-misses, page-faults, minor-faults, major-faults, or topdown
     /// (counts top-down L1/L2 pipeline slots on AMD Zen 4/5 and Intel ICL+
-    /// alongside hardware cycles). By default, CPU recordings sample hardware
-    /// cycles (using AMD IBS / Intel PEBS when available) and fall back to
-    /// cpu-clock when hardware counters are unavailable; pass --event
-    /// cpu-clock for explicit software-timer sampling. May be repeated or
-    /// separated by commas.
+    /// alongside the default). By default, CPU recordings sample hardware cycles
+    /// on Intel (using PEBS when available), and cpu-clock on AMD or when
+    /// hardware counters are unavailable. On AMD they also sample cycles with
+    /// IBS, only to weigh the instructions --disassemble shows. May be
+    /// repeated or separated by commas.
     #[arg(
         long,
         value_enum,

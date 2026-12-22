@@ -303,7 +303,7 @@ fn a_live_read_that_ends_after_the_next_was_due_says_so() {
 #[cfg(target_os = "linux")]
 #[test]
 fn opportunistic_cycles_falls_back_to_cpu_clock_on_permission_or_missing_pmu() {
-    use super::super::{ProfileEvent, RecordNote, RecordOptions, SampleSource};
+    use super::super::{PreciseLevel, ProfileEvent, RecordNote, RecordOptions, SampleSource};
     use super::perf::SamplingPrecision;
 
     for errno in [
@@ -339,30 +339,45 @@ fn opportunistic_cycles_falls_back_to_cpu_clock_on_permission_or_missing_pmu() {
         );
     }
 
-    // Succeeding probe keeps hardware cycles with no fallback reason.
-    let mut ok_opts = RecordOptions {
-        source: SampleSource::Event {
-            event: ProfileEvent::Cycles,
-            period: None,
-            rate: 999,
-        },
-        fallback_to_clock: true,
-        ..RecordOptions::default()
+    // A probe that opens keeps hardware cycles, unless they are IBS's.
+    let opened = |precision, period| {
+        let mut opts = RecordOptions {
+            source: SampleSource::Event {
+                event: ProfileEvent::Cycles,
+                period,
+                rate: 999,
+            },
+            fallback_to_clock: true,
+            ..RecordOptions::default()
+        };
+        let note = opts.resolve_cycles_fallback_with(|_| Ok(precision));
+        assert_eq!((note, &opts.cycles_fallback_reason), (None, &None));
+        assert!(!opts.fallback_to_clock);
+        (opts.source, opts.extra_events, opts.helper_cycles)
     };
-    assert!(
-        ok_opts
-            .resolve_cycles_fallback_with(|_| Ok(SamplingPrecision::AmdIbs))
-            .is_none()
+    let cycles = |period| SampleSource::Event {
+        event: ProfileEvent::Cycles,
+        period,
+        rate: 999,
+    };
+    let (ibs, pebs) = (
+        SamplingPrecision::AmdIbs,
+        SamplingPrecision::PreciseIp(PreciseLevel::Three),
     );
+    assert_eq!(opened(pebs, None), (cycles(None), vec![], false));
     assert_eq!(
-        ok_opts.source,
-        SampleSource::Event {
-            event: ProfileEvent::Cycles,
-            period: None,
-            rate: 999,
-        }
+        opened(ibs, None),
+        (
+            SampleSource::Clock { rate: 999 },
+            vec![ProfileEvent::Cycles],
+            true
+        )
     );
-    assert!(ok_opts.cycles_fallback_reason.is_none());
+    // A clock has no cycles to count a period of.
+    assert_eq!(
+        opened(ibs, Some(100_000)),
+        (cycles(Some(100_000)), vec![], false)
+    );
 
     // Explicit cycles (fallback_to_clock = false) does not fall back.
     let mut explicit = RecordOptions {

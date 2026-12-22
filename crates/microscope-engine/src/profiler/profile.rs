@@ -149,6 +149,9 @@ impl Profile {
                     index: u32::try_from(idx).unwrap_or(u32::MAX),
                     name: name.to_owned(),
                     unit,
+                    helper: name == IBS_STALLS_EVENT
+                        || name.starts_with(super::TAGGED_EVENT)
+                        || self.setting(super::HELPER_EVENTS) == Some(name),
                 }
             })
             .collect()

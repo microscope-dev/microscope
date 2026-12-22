@@ -384,10 +384,8 @@ pub(super) fn ordinary_report(
         selected_event,
     )?;
 
-    let visible_events: Vec<&microscope_engine::profiler::RecordedEventInfo> = recorded_events
-        .iter()
-        .filter(|ev| !ev.of_instructions())
-        .collect();
+    let visible_events: Vec<&microscope_engine::profiler::RecordedEventInfo> =
+        recorded_events.iter().filter(|ev| !ev.helper).collect();
     if visible_events.len() > 1 {
         let listed: Vec<String> = visible_events
             .iter()
@@ -1078,7 +1076,7 @@ fn other_shared_events_hint(
         .map(|e| e.name.as_str());
     let other_shared: Vec<&str> = current_events
         .iter()
-        .filter(|ev| !ev.of_instructions())
+        .filter(|ev| !ev.helper)
         .filter(|ev| Some(ev.name.as_str()) != active_name)
         .filter(|ev| base_events.iter().any(|b| b.name == ev.name))
         .map(|ev| ev.name.as_str())

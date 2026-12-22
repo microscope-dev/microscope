@@ -1,6 +1,7 @@
 //! Recording option resolution and platform capability checks.
 
 use crate::target::capability::PlatformCapabilities;
+use crate::target::perf_types::SamplingPrecision;
 
 use super::super::syscall_trace::SyscallLevel;
 use super::super::{ProfileEvent, RecordError, RecordOptions, SampleSource, Stopping, Walk};
@@ -242,15 +243,15 @@ impl RecordOptions {
 
     pub(crate) fn resolve_cycles_fallback_with<F>(&mut self, probe: F) -> Option<RecordNote>
     where
-        F: FnOnce(bool) -> std::io::Result<crate::target::perf_types::SamplingPrecision>,
+        F: FnOnce(bool) -> std::io::Result<SamplingPrecision>,
     {
         if !self.fallback_to_clock {
             return None;
         }
         let SampleSource::Event {
             event: ProfileEvent::Cycles,
+            period,
             rate,
-            ..
         } = self.source
         else {
             return None;
@@ -265,6 +266,13 @@ impl RecordOptions {
                 self.fallback_to_clock = false;
                 self.cycles_fallback_reason = Some(why.clone());
                 Some(RecordNote::CyclesFallback { why })
+            }
+            Ok(SamplingPrecision::AmdIbs) if period.is_none() => {
+                self.source = SampleSource::Clock { rate };
+                self.extra_events.push(ProfileEvent::Cycles);
+                self.helper_cycles = true;
+                self.fallback_to_clock = false;
+                None
             }
             Ok(_) | Err(_) => {
                 self.fallback_to_clock = false;

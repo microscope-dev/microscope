@@ -1219,6 +1219,7 @@ def build_all() -> None:
                 ("gcc", "profile-offcpu.c", "profile-offcpu", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie", "-pthread")),
                 ("gcc", "profile-switches.c", "profile-switches", ("-O1", "-g", "-fno-omit-frame-pointer", "-pthread")),
                 ("gcc", "profile-moments.c", "profile-moments", ("-O2", "-g3", "-fno-omit-frame-pointer", "-fno-optimize-sibling-calls", "-fPIE", "-pie")),
+                ("gcc", "profile-slow-load.c", "profile-slow-load", ("-O2", "-g3", "-fno-omit-frame-pointer", "-fno-optimize-sibling-calls", "-fPIE", "-pie")),
                 ("gcc", "profile-recursion.c", "profile-recursion", ("-O1", "-g", "-fno-omit-frame-pointer", "-fno-optimize-sibling-calls")),
                 ("gcc", "overhead.c", "overhead", ("-O2", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie", "-pthread")),
                 ("gcc", "step-over-libc.c", "step-over-libc", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
