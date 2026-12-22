@@ -1,7 +1,7 @@
 use crate::support;
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -651,13 +651,17 @@ fn a_bad_config_fails_at_start_with_a_reason() {
 mod bpf {
     use super::*;
 
-    fn tracer_threads(pid: u32) -> usize {
-        std::fs::read_dir(format!("/proc/{pid}/task")).map_or(0, |tasks| {
-            tasks
-                .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok())
-                .filter(|name| name.trim_end() == "microscope-reco")
-                .count()
-        })
+    fn tracer_threads(pid: u32) -> BTreeSet<String> {
+        std::fs::read_dir(format!("/proc/{pid}/task"))
+            .into_iter()
+            .flatten()
+            .filter_map(|task| {
+                let task = task.ok()?;
+                let name = std::fs::read_to_string(task.path().join("comm")).ok()?;
+                (name.trim_end() == "microscope-reco")
+                    .then(|| task.file_name().to_string_lossy().into_owned())
+            })
+            .collect()
     }
 
     #[test]
@@ -721,10 +725,15 @@ mod bpf {
                 .count()
         };
 
+        // A thread has its parent's name until it sets its own, so only one still
+        // named as a trace at the next poll is a trace.
         let mut most = 0;
+        let mut before = BTreeSet::new();
         let deadline = Instant::now() + Duration::from_secs(60);
         while panics() < 4 && Instant::now() < deadline {
-            most = most.max(tracer_threads(agent.id()));
+            let now = tracer_threads(agent.id());
+            most = most.max(now.intersection(&before).count());
+            before = now;
             std::thread::sleep(Duration::from_millis(50)); // sleep-ok: poll
         }
         let _ = kill(
@@ -738,7 +747,7 @@ mod bpf {
         let stderr = stderr.lock().unwrap().clone();
 
         let panics = stderr.matches("a panic injected by").count();
-        assert!(!stderr.contains("syscall BPF unavailable"), "{stderr}");
+        assert!(!stderr.contains("samples only"), "{stderr}");
         assert!(
             panics >= 4,
             "{panics} sessions panicked, with {most} system call traces at once: {stderr}"
