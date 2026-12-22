@@ -1717,7 +1717,7 @@ mod bpf {
         assert_eq!(calls(&bpf), calls(&ptrace));
 
         let (lines, _) = succeeds(&bpf, &["report", "trace.usprof"]);
-        assert!(lines.contains(" samples, "), "{lines}");
+        assert!(lines.contains(" samples ("), "{lines}");
         assert!(lines.contains(" system calls, "), "{lines}");
     }
     fn record_load(

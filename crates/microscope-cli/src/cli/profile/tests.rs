@@ -434,3 +434,39 @@ fn a_report_shows_a_helper_event_only_when_asked() {
     let asked = report(true, &["--event", "cycles"]);
     assert!(asked.contains("1,000 cycles"), "{asked}");
 }
+
+#[test]
+fn a_report_starts_with_how_its_samples_were_taken() {
+    use microscope_engine::profiler::Profile;
+
+    let header = |settings: &[(&str, &str)], event| {
+        let profile = Profile::of_stacks("nanoseconds", &[]).with_settings(settings);
+        let mut out = Vec::new();
+        let (samples, total) = (2, 1_500_000_000);
+        super::summary::write_summary_header(
+            &profile,
+            samples,
+            total,
+            event,
+            "nanoseconds",
+            &mut out,
+        )
+        .unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    let both = [
+        ("program", "app"),
+        ("precision", "software-clock"),
+        ("precision 1", "amd-ibs"),
+    ];
+
+    assert_eq!(
+        header(&both, None),
+        "app: 2 samples (software-clock), 1.500 s\n"
+    );
+    assert_eq!(
+        header(&both, Some(1)),
+        "app: 2 samples (amd-ibs), 1.500 s\n"
+    );
+    assert_eq!(header(&both[..1], None), "app: 2 samples, 1.500 s\n");
+}

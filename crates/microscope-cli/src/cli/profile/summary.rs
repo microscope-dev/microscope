@@ -1,9 +1,10 @@
 use anyhow::Result;
-use microscope_engine::profiler::{MarkerKind, Profile};
+use microscope_engine::profiler::{MarkerKind, Profile, Source};
 
 use super::super::format::plural;
 use super::args::MetricArg;
 use super::record::{behind, should_show_ring_warning};
+use super::render::precision_for_event;
 use super::report;
 
 const FEWEST_JUDGED_SAMPLES: u64 = 50;
@@ -430,9 +431,12 @@ pub(super) fn write_summary_header(
             weight(total)
         )?;
     } else {
+        let method = precision_for_event(profile, Source::Samples, selected_event)
+            .map(|precision| format!(" ({})", precision.as_setting()))
+            .unwrap_or_default();
         writeln!(
             out,
-            "{program}: {sample_count} samples, {}{runs_suffix}",
+            "{program}: {sample_count} samples{method}, {}{runs_suffix}",
             weight(total)
         )?;
     }
