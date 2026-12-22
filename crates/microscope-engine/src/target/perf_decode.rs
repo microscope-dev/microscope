@@ -577,7 +577,8 @@ fn short_sample(
     }
 
     let chain: usize = 8 + 8 * 5;
-    let mut next = chain.checked_add(8 + 8 * usize::try_from(word(chain)?).ok()?)?;
+    let words = |count: u64| usize::try_from(count).ok()?.checked_mul(8);
+    let mut next = (chain + 8).checked_add(words(word(chain)?)?)?;
     if raw_ids.contains(&identifier) {
         let raw_size = u32::from_le_bytes(field(record, next).ok()?);
         next = next
@@ -585,10 +586,10 @@ fn short_sample(
             .checked_add(usize::try_from(raw_size).ok()?)?;
     }
     let abi = next;
-    let registers = 8 * usize::try_from(register_word_count(word(abi)?)).ok()?;
+    let registers = words(register_word_count(word(abi)?))?;
     let stack = abi + 8 + registers;
     let size = usize::try_from(word(stack)?).ok()?;
-    let end = stack.checked_add(8 + size + 8)?;
+    let end = stack.checked_add(size)?.checked_add(16)?;
     (size > keep && end <= record.len()).then_some((stack, end))
 }
 
@@ -800,6 +801,22 @@ mod tests {
     }
 
     const SAMPLING: u64 = 1;
+
+    #[test]
+    fn a_sample_with_an_impossible_length_is_left_as_it_is() {
+        let absurd = u64::MAX - 7;
+        for body in [
+            [0, absurd, 0, 0, 0],
+            [0, 0, 0, absurd, 0],
+            [0, 0, 0, u64::MAX, 0],
+        ] {
+            let body: Vec<u8> = body.iter().flat_map(|word| word.to_le_bytes()).collect();
+            let record = sample_record(7, &body);
+            let mut out = Vec::new();
+            assert_eq!(shorten_stacks(&record, &[7], &[], 8, &mut out), 0);
+            assert_eq!(out, record);
+        }
+    }
 
     fn record() -> impl Strategy<Value = Model> {
         let stack = (0..=8_usize).prop_flat_map(|words| {
