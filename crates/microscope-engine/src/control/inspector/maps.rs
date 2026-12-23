@@ -1,4 +1,5 @@
 use std::cell::OnceCell;
+use std::collections::BTreeSet;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -158,6 +159,24 @@ pub(super) fn sentinel_pattern<'a>(mut breakpoints: impl Iterator<Item = &'a Pat
     }
 }
 
+pub(super) fn leaving_out(pattern: String, urls: &BTreeSet<Arc<str>>) -> String {
+    if urls.is_empty() {
+        return pattern;
+    }
+    let mut left_out = String::new();
+    for url in urls {
+        for character in url.chars() {
+            if character.is_ascii_punctuation() {
+                left_out.push('\\');
+            }
+            left_out.push(character);
+        }
+        left_out.push('|');
+    }
+    left_out.pop();
+    format!("(?!(?:{left_out})$){pattern}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -271,5 +290,10 @@ mod tests {
         assert!(plain.contains("node_modules"));
         let inside = sentinel_pattern([Path::new("/srv/node_modules/lib/x.ts")].into_iter());
         assert!(!inside.contains("node_modules"));
+        let urls = BTreeSet::from(["/a.js".into(), "/b.js".into()]);
+        assert_eq!(
+            leaving_out("^/".into(), &urls),
+            r"(?!(?:\/a\.js|\/b\.js)$)^/"
+        );
     }
 }

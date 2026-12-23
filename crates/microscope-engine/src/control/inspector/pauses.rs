@@ -262,6 +262,11 @@ pub(super) fn inspector_paused<P: LiveTraceOps>(
     }
     Ok(())
 }
+
+/// Moving the sentinel makes V8 set it again in every script, so it moves once for this many
+/// pauses inside functions.
+pub(super) const FUNCTION_PAUSES: usize = 100;
+
 fn sentinel_pause<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
     runtime: RuntimeId,
@@ -295,6 +300,23 @@ fn sentinel_pause<P: LiveTraceOps>(
         return None;
     }
     let placed_here = placed_at(isolate, location);
+    // In a script that begins with a function, the sentinel is inside it and pauses every call.
+    let in_function = params
+        .pointer("/callFrames/0/functionName")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|name| !name.is_empty());
+    if in_function
+        && let Some(url) = location["scriptId"]
+            .as_str()
+            .and_then(|id| isolate.scripts.get(id))
+    {
+        isolate.function_pauses.push(Arc::clone(url));
+        if isolate.function_pauses.len() >= FUNCTION_PAUSES {
+            isolate.unwatched.extend(isolate.function_pauses.drain(..));
+            super::arming::sync_inspector(ctrl, runtime);
+        }
+    }
+    let isolate = isolate_mut(ctrl, runtime, session)?;
     if hits.is_empty()
         && placed_here.is_empty()
         && isolate.pause != PauseRequest::Sent

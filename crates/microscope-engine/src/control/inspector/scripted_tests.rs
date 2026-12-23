@@ -650,6 +650,37 @@ fn a_pause_at_an_unknown_breakpoint_resumes_unseen() {
     }
 }
 
+#[test]
+fn a_sentinel_that_keeps_pausing_inside_a_function_leaves_its_script_out() {
+    let mut scripted = Scripted::connected(1);
+    scripted.sent();
+    scripted.arm_line("app.scripted", 3, "app");
+    let isolate = &scripted.record().status.isolates()[&Session::main()];
+    let sentinel = isolate.sentinel.as_ref().expect("a sentinel");
+    let sentinel = sentinel.placement.id.clone().expect("V8's name for it");
+    let script = json!({"scriptId": "7", "url": "file:///srv/hot.mjs"});
+    scripted.inspector.event(&[], cdp::SCRIPT_PARSED, script);
+    scripted.pump_event(cdp::SCRIPT_PARSED);
+
+    let mut call = paused("other", &[&sentinel], 1);
+    call["callFrames"][0]["functionName"] = "work".into();
+    for _ in 0..super::pauses::FUNCTION_PAUSES {
+        scripted.inspector.event(&[], cdp::PAUSED, call.clone());
+        scripted.pump_event(cdp::PAUSED);
+    }
+
+    let mut sent = scripted.sent();
+    let moved = sent.split_off(super::pauses::FUNCTION_PAUSES - 1);
+    assert!(sent.iter().all(|request| request.method == cdp::RESUME));
+    assert_eq!(
+        moved.iter().map(Request::named).collect::<Vec<_>>(),
+        [cdp::REMOVE_BREAKPOINT, cdp::SET_BREAKPOINT, cdp::RESUME]
+    );
+    assert_eq!(moved[0].params["breakpointId"], *sentinel);
+    let pattern = moved[1].params["urlRegex"].as_str().expect("a pattern");
+    assert!(pattern.contains(r"\/srv\/hot\.mjs"), "{pattern}");
+}
+
 fn interrupt_unanswered(scripted: &mut Scripted) {
     scripted.harness.start_continue();
     scripted.actions();

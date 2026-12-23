@@ -461,6 +461,7 @@ fn sync_sentinel(target: &Target<'_>, isolate: &mut Isolate, desired: &BTreeMap<
             .is_some()
             .then(|| maps::sentinel_pattern(lines))
     };
+    let pattern = pattern.map(|pattern| maps::leaving_out(pattern, &isolate.unwatched));
     if isolate.sentinel.as_ref().map(|sentinel| &sentinel.pattern) == pattern.as_ref() {
         return;
     }
