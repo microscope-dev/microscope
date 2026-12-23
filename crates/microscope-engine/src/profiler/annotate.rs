@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use object::{Object as _, ObjectSection as _, ObjectSymbol as _, SymbolKind};
@@ -6,8 +6,9 @@ use object::{Object as _, ObjectSection as _, ObjectSymbol as _, SymbolKind};
 use super::{Granularity, KeyKind, Profile, Query};
 use crate::capture::records::{FrameKind, NONE};
 use crate::disassembly::{
-    AssemblySyntax, InstructionReferenceKind, InstructionToken, RawDecode, decoder_for,
+    AssemblySyntax, ControlFlow, InstructionReferenceKind, InstructionToken, RawDecode, decoder_for,
 };
+use crate::target::perf_types::SamplingPrecision;
 use crate::{ImageAddress, MAX_FUNCTION_INSTRUCTIONS, TargetDescription};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +89,9 @@ pub enum InstructionWeights {
 
     /// Where the thread was interrupted, as a precise event tagged none of them.
     Interrupted,
+
+    /// The instruction before the one a timer interrupted.
+    Previous,
 }
 
 impl Disassembly {
@@ -291,14 +295,16 @@ impl Profile {
             divide_own_weights(&mut addresses, &by_address)
         };
         let events = self.instruction_events(query);
-        let weights =
-            if (stalls || events.stalls == query.event) && events.stalls.is_some_and(&mut apply) {
-                InstructionWeights::Stalls
-            } else if events.tagged.is_none_or(&mut apply) {
-                InstructionWeights::Sampled
-            } else {
-                InstructionWeights::Interrupted
-            };
+        let weights = if self.by_timer(query) {
+            InstructionWeights::Previous
+        } else if (stalls || events.stalls == query.event) && events.stalls.is_some_and(&mut apply)
+        {
+            InstructionWeights::Stalls
+        } else if events.tagged.is_none_or(&mut apply) {
+            InstructionWeights::Sampled
+        } else {
+            InstructionWeights::Interrupted
+        };
 
         let record = capture.modules.get(module as usize).ok_or_else(|| {
             format!("{name}'s samples name module {module}, which the profile lacks")
@@ -306,7 +312,7 @@ impl Profile {
         let path = capture.string(record.path).to_owned();
         let (mut code, unlined) = if record.digest == [0; 16] {
             if let Some(decoded) = crate::backend::with_system_cached_object(&path, |file| {
-                decode(file, path.clone(), addresses.clone(), syntax)
+                decode(file, path.clone(), addresses.clone(), syntax, weights)
             }) {
                 (
                     decoded?,
@@ -332,14 +338,13 @@ impl Profile {
                 let cache = crate::debug_info::elf_file::read_cache(&opened, len);
                 let file = crate::debug_info::macho::parse_native_read_ref(&cache)
                     .map_err(|error| format!("{path} cannot be parsed: {error}"))?;
-                decode(&file, path.clone(), addresses, syntax)?
+                decode(&file, path.clone(), addresses, syntax, weights)?
             };
             let unlined = place_lines_file(&path, &opened, len, digest, &mut decoded).err();
             (decoded, unlined)
         };
         code.weight = costs.weight;
         code.inlined_into = inlined_into;
-        code.weights = weights;
         code.unlined = unlined;
         if code.inlined_into.is_some() {
             let target_names: std::collections::BTreeSet<&str> = resolved_functions
@@ -349,6 +354,16 @@ impl Profile {
             filter_and_sort_inlined_blocks(&mut code.blocks, &target_names);
         }
         Ok(code)
+    }
+
+    /// Whether a software timer took the samples.
+    fn by_timer(&self, query: &Query) -> bool {
+        let precision = match query.event {
+            None | Some(0) => self.setting("precision"),
+            Some(event) => self.setting(&format!("precision {event}")),
+        };
+        query.source == super::Source::Samples
+            && precision == Some(SamplingPrecision::SoftwareClock.as_setting())
     }
 
     fn instruction_events(&self, query: &Query) -> InstructionEvents {
@@ -579,6 +594,36 @@ fn target_for_object<'data, R: object::ReadRef<'data>>(
     }
 }
 
+/// Moves each instruction's own weight to the one before it, as a timer interrupts once the
+/// instruction the processor waited for is done, and so names the next one.
+///
+/// The weight stays where another instruction may have led there: after a call or a jump, and
+/// at a jump's target. It also stays on a `rep` instruction, which is interrupted midway.
+fn move_weight_back(
+    instructions: &mut [InstructionCost],
+    flows: &[ControlFlow],
+    targets: &BTreeSet<u64>,
+) {
+    for (index, flow) in flows.iter().enumerate() {
+        let Some([previous, here]) = instructions.get_mut(index..index + 2) else {
+            break;
+        };
+        let leads_here = matches!(flow, ControlFlow::Sequential | ControlFlow::ConditionalJump);
+        let repeats = here
+            .tokens
+            .first()
+            .is_some_and(|token| token.text.starts_with("rep"));
+        if !leads_here || repeats || targets.contains(&here.address) {
+            continue;
+        }
+
+        let own = std::mem::take(&mut here.own);
+        here.total -= own;
+        previous.own += own;
+        previous.total += own;
+    }
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "performs targeted symbol matching, instruction decoding, weight aggregation, and branch-target symbol resolution"
@@ -588,7 +633,15 @@ fn decode<'data, R: object::ReadRef<'data>>(
     module: String,
     mut addresses: BTreeMap<u64, (u64, u64)>,
     syntax: AssemblySyntax,
+    weights: InstructionWeights,
 ) -> Result<Disassembly, String> {
+    let weights = match weights {
+        // Only measured on x86-64.
+        InstructionWeights::Previous if file.architecture() != object::Architecture::X86_64 => {
+            InstructionWeights::Sampled
+        }
+        weights => weights,
+    };
     let all_spans = collect_text_symbol_spans(file);
     let mut matched_symbols: Vec<&TextSymbolSpan<'data>> = all_spans
         .iter()
@@ -604,6 +657,7 @@ fn decode<'data, R: object::ReadRef<'data>>(
     let mut decoder =
         decoder_for(target_for_object(file), syntax).map_err(|error| error.to_string())?;
     let mut blocks = Vec::new();
+    let mut flows = Vec::new();
     let mut pending_targets: Vec<(usize, usize, u64)> = Vec::new();
 
     for span in &matched_symbols {
@@ -625,6 +679,7 @@ fn decode<'data, R: object::ReadRef<'data>>(
         };
 
         let mut offset = 0;
+        let mut block_flows = Vec::new();
 
         while offset < code.len() {
             if block.instructions.len() == MAX_FUNCTION_INSTRUCTIONS {
@@ -639,6 +694,7 @@ fn decode<'data, R: object::ReadRef<'data>>(
                 length,
                 tokens,
                 references,
+                flow,
                 ..
             } = decoder.decode(address, code.get(offset..).unwrap_or_default(), None)
             else {
@@ -671,10 +727,19 @@ fn decode<'data, R: object::ReadRef<'data>>(
                 own,
                 total,
             });
+            block_flows.push(flow);
             offset += length;
         }
 
         blocks.push(block);
+        flows.push(block_flows);
+    }
+
+    if weights == InstructionWeights::Previous {
+        let targets = pending_targets.iter().map(|&(.., target)| target).collect();
+        for (block, flows) in blocks.iter_mut().zip(&flows) {
+            move_weight_back(&mut block.instructions, flows, &targets);
+        }
     }
 
     if !pending_targets.is_empty() {
@@ -741,7 +806,7 @@ fn decode<'data, R: object::ReadRef<'data>>(
             .collect(),
         unlined: None,
         inlined_into: None,
-        weights: InstructionWeights::Sampled,
+        weights,
     })
 }
 
@@ -1021,6 +1086,46 @@ mod tests {
     }
 
     #[test]
+    fn a_timers_weight_moves_back_only_to_an_instruction_that_led_there() {
+        use ControlFlow::{Call, ConditionalJump, Return, Sequential};
+
+        // The text, the weight sampled there, the weight of its callees, the own weight shown.
+        let code = [
+            ("mov", Sequential, 1, 0, 1 + 2),
+            ("call", Call, 2, 100, 0),
+            ("add", Sequential, 4, 0, 4),
+            ("rep stosb", Sequential, 8, 0, 8 + 16),
+            ("cmp", Sequential, 16, 0, 32),
+            ("jne", ConditionalJump, 32, 0, 64),
+            ("inc", Sequential, 64, 0, 0),
+            ("ret", Return, 128, 0, 128),
+        ];
+        let target = code.len() as u64 - 1;
+
+        let flows = code.map(|(_, flow, ..)| flow);
+        let mut instructions: Vec<InstructionCost> = (0..)
+            .zip(code)
+            .map(|(address, (text, _, own, callees, _))| InstructionCost {
+                address,
+                tokens: vec![InstructionToken {
+                    kind: crate::disassembly::InstructionTokenKind::Mnemonic,
+                    text: text.into(),
+                }],
+                target: None,
+                own,
+                total: own + callees,
+                lines: Vec::new(),
+            })
+            .collect();
+        super::move_weight_back(&mut instructions, &flows, &[target].into());
+
+        for (instruction, (text, _, _, callees, own)) in instructions.iter().zip(code) {
+            let shown = (instruction.own, instruction.total);
+            assert_eq!(shown, (own, own + callees), "{text}");
+        }
+    }
+
+    #[test]
     fn stall_weighting_preserves_total_own_cycles_and_callee_weights() {
         // Simulate AMD IBS on a cache-miss load + 4 nops + call instruction:
         // Primary dispatch counts are spread across mov (200) and nops (800),
@@ -1081,8 +1186,14 @@ mod tests {
             (*mid_addr, (50, 100)),
             (*high_addr, (200, 500)),
         ]);
-        let decoded = decode(&file, path.to_owned(), addresses, AssemblySyntax::default())
-            .expect("decode blocks");
+        let decoded = decode(
+            &file,
+            path.to_owned(),
+            addresses,
+            AssemblySyntax::default(),
+            InstructionWeights::Sampled,
+        )
+        .expect("decode blocks");
 
         let ordered_names: Vec<&str> = decoded.blocks.iter().map(|b| b.symbol.as_str()).collect();
         let norm =

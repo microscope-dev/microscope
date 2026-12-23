@@ -167,6 +167,10 @@ fn precision_label(
     }
     let text = match precision {
         Some(SamplingPrecision::Exact) => return None,
+        _ if weights == InstructionWeights::Previous => {
+            "software timer (each sample counts for the instruction before the interrupted one, which the processor waited for)"
+                .to_owned()
+        }
         _ if weights == InstructionWeights::Stalls => exact_ip_samples.map_or_else(
             || {
                 "precise (amd-ibs; stall-weighted via tag-to-complete latency; pass --event cycles for dispatch counts)"
@@ -294,7 +298,7 @@ pub fn write_disassembly(
             let short = |precision, weights| {
                 let name = precision_short_name(precision);
                 match weights {
-                    InstructionWeights::Sampled => name.to_owned(),
+                    InstructionWeights::Sampled | InstructionWeights::Previous => name.to_owned(),
                     InstructionWeights::Stalls => format!("{name} stall-weighted"),
                     InstructionWeights::Interrupted => {
                         SamplingPrecision::Imprecise.as_setting().to_owned()

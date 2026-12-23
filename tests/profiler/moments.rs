@@ -121,6 +121,22 @@ fn a_slow_load_owns_the_time_the_processor_waits_for_it() {
     };
     let share = weight(true) * 100 / weight(false);
     assert!(share >= 35, "slow_load has {share}% of the time");
+
+    if !cfg!(target_arch = "x86_64") {
+        return;
+    }
+    let code = profile
+        .disassemble_weighted(
+            &Query::default(),
+            "slow_load",
+            AssemblySyntax::default(),
+            true,
+        )
+        .expect("disassemble the function");
+    let instructions = code.blocks.iter().flat_map(|block| &block.instructions);
+    let hottest = instructions.max_by_key(|instruction| instruction.own);
+    let hottest = hottest.expect("an instruction").text();
+    assert!(hottest.contains("mov eax"), "not the load: {hottest}");
 }
 
 /// A function's instructions share exactly its own time, whichever event names them.
@@ -152,10 +168,10 @@ fn check_instructions(profile: &Profile) {
                 stalls,
             )
             .expect("disassemble the function");
-        let expected = if measured {
-            expected
-        } else {
-            InstructionWeights::Sampled
+        let expected = match profile.setting("precision") {
+            Some("software-clock") if cfg!(target_arch = "x86_64") => InstructionWeights::Previous,
+            _ if measured => expected,
+            _ => InstructionWeights::Sampled,
         };
         assert_eq!(code.weights, expected, "{events:?}");
         let shared: u64 = code
