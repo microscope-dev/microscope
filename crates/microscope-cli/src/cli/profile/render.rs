@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use microscope_engine::profiler::{CommandIdentity, MOST_STACK_COPY, Profile, Source, StackView};
+use microscope_engine::profiler::{CommandIdentity, DEV_STACK_COPY, Profile, Source, StackView};
 
 use super::super::format::plural;
 use super::super::terminal::ColorChoice;
@@ -681,7 +681,7 @@ fn truncations(profile: &Profile, out: &mut impl std::io::Write) -> Result<()> {
     Ok(())
 }
 
-/// What to do about stacks the copy cut short: copy more while perf allows it,
+/// What to do about stacks the copy cut short: copy more while that gains much,
 /// otherwise only frame pointers reach deeper.
 pub(super) fn stack_copy_hint(exhausted: u64, copied: u32) -> Option<String> {
     if exhausted == 0 {
@@ -691,10 +691,10 @@ pub(super) fn stack_copy_hint(exhausted: u64, copied: u32) -> Option<String> {
         "{} ran out of copied stack ({copied} bytes)",
         plural(exhausted, "stack")
     );
-    Some(if copied < MOST_STACK_COPY {
+    Some(if copied < DEV_STACK_COPY {
         format!(
             "{ran_out}; record with --set record.stack-bytes={} (or build with frame pointers, e.g. -C force-frame-pointers=yes / -fno-omit-frame-pointer) to see their outermost frames.",
-            copied.saturating_mul(2).min(MOST_STACK_COPY)
+            copied.saturating_mul(2).min(DEV_STACK_COPY)
         )
     } else {
         format!(

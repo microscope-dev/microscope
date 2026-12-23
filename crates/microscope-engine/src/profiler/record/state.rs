@@ -207,7 +207,7 @@ pub(super) const fn classify_stack_end(
             // precise sample tags a user instruction, but can interrupt the kernel after it.
             let reason = if stack.asked == 0 && stack_bytes > 0 {
                 Truncation::NoStack
-            } else if stack.asked < stack_bytes {
+            } else if stack.asked == perf::SHORT_STACK_BYTES as u64 && stack.asked < stack_bytes {
                 Truncation::StackShortened
             } else if (stack.bytes.len() as u64) < stack.asked {
                 Truncation::Unreadable

@@ -27,7 +27,7 @@ fn durations_read_in_each_unit_and_bare_numbers_are_seconds() {
 
 #[test]
 fn exhausted_stack_copies_suggest_copying_more_until_perf_cannot() {
-    use microscope_engine::profiler::MOST_STACK_COPY;
+    use microscope_engine::profiler::{DEV_STACK_COPY, MOST_STACK_COPY};
     let frame_pointers = "-C force-frame-pointers=yes / -fno-omit-frame-pointer";
 
     assert_eq!(super::stack_copy_hint(0, 512), None);
@@ -41,24 +41,23 @@ fn exhausted_stack_copies_suggest_copying_more_until_perf_cannot() {
     );
     assert!(small.contains(frame_pointers), "{small}");
 
-    let capped = super::stack_copy_hint(3, MOST_STACK_COPY - 1).unwrap();
-    assert!(
-        capped.contains(&format!("record.stack-bytes={MOST_STACK_COPY} ")),
-        "{capped}"
-    );
+    let capped = super::stack_copy_hint(3, 32_768).unwrap();
+    assert!(capped.contains("record.stack-bytes=63488 "), "{capped}");
 
-    let most = super::stack_copy_hint(2, MOST_STACK_COPY).unwrap();
-    assert!(
-        most.starts_with(&format!(
-            "2 stacks ran out of copied stack ({MOST_STACK_COPY} bytes), the most perf copies; "
-        )),
-        "{most}"
-    );
-    assert!(
-        !most.contains("stack-bytes"),
-        "nothing larger to suggest: {most}"
-    );
-    assert!(most.contains(frame_pointers), "{most}");
+    for copied in [DEV_STACK_COPY, MOST_STACK_COPY] {
+        let most = super::stack_copy_hint(2, copied).unwrap();
+        assert!(
+            most.starts_with(&format!(
+                "2 stacks ran out of copied stack ({copied} bytes), the most perf copies; "
+            )),
+            "{most}"
+        );
+        assert!(
+            !most.contains("stack-bytes"),
+            "nothing larger worth suggesting: {most}"
+        );
+        assert!(most.contains(frame_pointers), "{most}");
+    }
 }
 
 #[test]

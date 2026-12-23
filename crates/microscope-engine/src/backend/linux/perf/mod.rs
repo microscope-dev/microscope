@@ -5,8 +5,8 @@ mod precision;
 pub mod sys;
 
 pub use crate::target::perf_types::{
-    Blocks, Counts, CpuList, Mapped, PmuCounts, PreciseLevel, RegistersAt, SamplingPrecision,
-    TopDown, is_anonymous, is_vdso,
+    Blocks, Counts, CpuList, Mapped, PmuCounts, PreciseLevel, RegistersAt, SHORT_STACK_BYTES,
+    SamplingPrecision, TopDown, is_anonymous, is_vdso,
 };
 pub use precision::{is_hardware_fallback_error, registers_at};
 pub use sys::max_sample_rate;
@@ -167,8 +167,6 @@ pub struct Events {
 }
 
 const QUEUE_BYTES: usize = 64 * 1024 * 1024;
-
-pub const SHORT_STACK_BYTES: u32 = 512;
 
 const BLOCK_BYTES: usize = 4 * 1024 * 1024;
 

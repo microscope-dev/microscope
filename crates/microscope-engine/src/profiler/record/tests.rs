@@ -1184,7 +1184,7 @@ fn a_stack_in_code_with_no_symbol_or_unwind_information_goes_on_to_its_callers()
 }
 
 #[test]
-fn a_stack_copied_short_by_the_kernel_or_the_reader_says_which_rather_than_exhausted() {
+fn a_stack_the_kernel_could_not_read_whole_is_not_called_exhausted() {
     let mut records = recorded_stacks();
     let mut at = 0;
     while let Some(Ok((record, length))) = decode::next(&records[at..]) {
@@ -1198,19 +1198,44 @@ fn a_stack_copied_short_by_the_kernel_or_the_reader_says_which_rather_than_exhau
         at += length;
     }
 
-    for (configured, cause) in [
-        (16 * 1024, Truncation::Unreadable),
-        (32 * 1024, Truncation::StackShortened),
-    ] {
-        let mut processor = Processor::new(DebugFileSearch::default(), 64);
-        processor.copies_stacks_of(configured);
-        processor.ingest(&records, None);
-        let capture = processor.finish();
-        let truncated =
-            |why: Truncation| capture.account(AccountKind::Truncated as u32 + why as u32);
-        assert!(truncated(cause) > 0, "{cause:?}");
-        assert_eq!(truncated(Truncation::StackCopyExhausted), 0, "{cause:?}");
-    }
+    let mut processor = Processor::new(DebugFileSearch::default(), 64);
+    processor.copies_stacks_of(16 * 1024);
+    processor.ingest(&records, None);
+    let capture = processor.finish();
+    let truncated = |why: Truncation| capture.account(AccountKind::Truncated as u32 + why as u32);
+    assert!(truncated(Truncation::Unreadable) > 0);
+    assert_eq!(truncated(Truncation::StackCopyExhausted), 0);
+}
+
+#[test]
+fn only_a_copy_the_reader_cut_is_called_shortened() {
+    use crate::unwind::sample::StackEnd;
+
+    let bytes = vec![0; 65_528];
+    let ended = |asked: usize, copied: usize, configured: u64| {
+        let stack = super::moment::Stack {
+            bytes: &bytes[..copied],
+            asked: asked as u64,
+        };
+        let end = StackEnd::Truncated(Truncation::StackCopyExhausted, None);
+        match super::state::classify_stack_end(end, stack, configured) {
+            StackEnd::Truncated(reason, _) => reason,
+            StackEnd::Complete => panic!("a cut stack is not complete"),
+        }
+    };
+
+    assert_eq!(ended(512, 512, 65_528), Truncation::StackShortened);
+    // The kernel trims a copy to what fits in a record.
+    assert_eq!(
+        ended(65_000, 65_000, 65_528),
+        Truncation::StackCopyExhausted
+    );
+    assert_eq!(ended(65_000, 64, 65_528), Truncation::Unreadable);
+    assert_eq!(
+        ended(65_528, 65_528, 65_528),
+        Truncation::StackCopyExhausted
+    );
+    assert_eq!(ended(512, 512, 512), Truncation::StackCopyExhausted);
 }
 
 #[test]

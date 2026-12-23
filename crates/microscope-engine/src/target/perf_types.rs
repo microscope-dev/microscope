@@ -1,6 +1,9 @@
 //! OS-neutral profiler configuration and precision types shared across
 //! Linux (`perf_event_open`) and macOS (`task_suspend2`) samplers.
 
+/// How much of a stack copy a reader that fell behind keeps.
+pub const SHORT_STACK_BYTES: u32 = 512;
+
 /// Hardware `perf_event_attr.precise_ip` level (`1..=3`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PreciseLevel {
