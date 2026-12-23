@@ -304,12 +304,25 @@ fn a_reader_far_behind_pauses_sampling_instead_of_losing_samples() {
 
 #[test]
 fn an_event_that_always_has_a_counter_runs_as_long_as_the_program() {
-    let (events, exit, gate, spinning) = spin_with_deep_copies();
+    let options = EventOptions {
+        source: Source::Clock {
+            period: Duration::from_millis(20),
+        },
+        extra_sources: Vec::new(),
+        stack_bytes: 512,
+        bpf_stacks: false,
+        kernel: false,
+        ring_pages: 1,
+        switches: false,
+    };
+    let count = "i=0; while [ $i -lt 50000 ]; do i=$((i + 1)); done";
+    let mut command = Command::new("sh");
+    command.args(["-c", &format!("({count}) & ({count}) & {count}; wait")]);
+    let Launched {
+        events, exit, gate, ..
+    } = launch(command, &options, &LaunchOptions::default(), |_, _| Ok(()))
+        .expect("launch the program");
     gate.open().expect("open the gate");
-    until("the program runs", || {
-        events.counts().program_ran > 50_000_000
-    });
-    drop(spinning);
     let status = exit
         .join()
         .expect("the launch thread ends")
@@ -320,6 +333,7 @@ fn an_event_that_always_has_a_counter_runs_as_long_as_the_program() {
     let [ran] = counts.events_ran[..] else {
         panic!("one event: {counts:?}");
     };
+    assert!(counts.program_ran > 10_000_000, "{counts:?}");
     assert!(
         ran.abs_diff(counts.program_ran) < counts.program_ran / 50,
         "{counts:?}"
