@@ -291,6 +291,12 @@ impl Profile {
         self.capture.setting(key)
     }
 
+    /// The percentage of the run `event` was sampled for, if the CPU had too few counters.
+    #[must_use]
+    pub fn sampled_share(&self, event: u32) -> Option<&str> {
+        self.setting(&super::sampled_share(event))
+    }
+
     #[must_use]
     pub fn settings(&self) -> Vec<(&str, &str)> {
         let capture = &self.capture;

@@ -90,6 +90,12 @@ fn sampling_is_on_while_nothing_holds_it_off() {
             (170, false),
         ]
     );
+    assert!(gate.paused);
+
+    let mut gate = Gate::default();
+    gate.hold(Ended, true, 10);
+    gate.hold(Behind, true, 20);
+    assert!(!gate.paused, "only read late");
 }
 
 fn mapping_end() -> u64 {
@@ -294,6 +300,33 @@ fn a_reader_far_behind_pauses_sampling_instead_of_losing_samples() {
         "{spans:?}, though the program exited at {exited} and the test ended at {end}"
     );
     assert_eq!(events.behind(Some(end)), []);
+}
+
+#[test]
+fn an_event_that_always_has_a_counter_runs_as_long_as_the_program() {
+    let (events, exit, gate, spinning) = spin_with_deep_copies();
+    gate.open().expect("open the gate");
+    until("the program runs", || {
+        events.counts().program_ran > 50_000_000
+    });
+    drop(spinning);
+    let status = exit
+        .join()
+        .expect("the launch thread ends")
+        .expect("the program exits");
+    assert!(status.success(), "{status}");
+
+    let counts = events.counts();
+    let [ran] = counts.events_ran[..] else {
+        panic!("one event: {counts:?}");
+    };
+    assert!(
+        ran.abs_diff(counts.program_ran) < counts.program_ran / 50,
+        "{counts:?}"
+    );
+
+    events.hold(Hold::Snapshot, true);
+    assert_eq!(events.counts().program_ran, 0, "sampling was paused");
 }
 
 #[test]

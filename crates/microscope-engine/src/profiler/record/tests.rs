@@ -1504,6 +1504,55 @@ fn samples_add_up_to_the_cpu_time_the_events_counted() {
 }
 
 #[test]
+fn an_event_without_a_counter_for_part_of_the_run_is_scaled_to_all_of_it() {
+    const FIRST: u32 = 0;
+    const SECOND: u32 = 1;
+    const TAGGED_BY_FIRST: u32 = 2;
+
+    let recorded = |program_ran, events_ran: [u64; 2]| {
+        let mut processor = Processor::new(DebugFileSearch::default(), 64);
+        processor.set_tagged_stream(FIRST, TAGGED_BY_FIRST);
+        let builder = processor.builder();
+        let thread = builder.thread(Pid::new(7), Tid::new(7), 0);
+        for event in [FIRST, SECOND, TAGGED_BY_FIRST] {
+            builder.sample_with_event(thread, 100, 70, NONE, NONE, event);
+        }
+        processor.observe(
+            1_000,
+            perf::Counts {
+                program_ran,
+                events_ran: events_ran.to_vec(),
+                ..perf::Counts::default()
+            },
+        );
+
+        let once = processor.snapshot().samples.weight;
+        let capture = processor.finish();
+        assert_eq!(capture.samples.weight, once);
+        let shares = [FIRST, SECOND].map(|event| {
+            capture
+                .setting(&super::super::sampled_share(event))
+                .map(str::to_owned)
+        });
+        (once, shares)
+    };
+
+    let share = |percent: &str| Some(percent.to_owned());
+    assert_eq!(
+        recorded(1_000, [700, 1_000]),
+        (vec![100, 70, 100], [share("70"), None])
+    );
+    assert_eq!(
+        recorded(1_000, [700, 500]),
+        (vec![100, 140, 100], [share("70"), share("50")])
+    );
+
+    let untouched = (vec![70, 70, 70], [None, None]);
+    assert_eq!(recorded(1_000, [950, 0]), untouched);
+    assert_eq!(recorded(0, [700, 500]), untouched, "paused");
+}
+
+#[test]
 fn a_clock_beside_a_precise_event_does_not_count_as_inexact() {
     const EXACT_IP: u16 = 1 << 14;
     let precise = |identifier: u64, time, misc: u16| {

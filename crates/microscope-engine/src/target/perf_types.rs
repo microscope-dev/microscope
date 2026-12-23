@@ -232,13 +232,18 @@ pub struct PmuCounts {
 }
 
 /// Loss and volume counters reported by a sampling session.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Counts {
     pub counted: u64,
     pub lost_samples: u64,
     pub lost_records: u64,
     pub untrusted: u64,
     pub shortened: u64,
+
+    /// How long the program ran while it was sampled, or 0 if that was paused.
+    pub program_ran: u64,
+    /// How long each event had a counter in that time.
+    pub events_ran: Vec<u64>,
 }
 
 /// Executable memory mapping of a profiled process.

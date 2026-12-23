@@ -316,6 +316,7 @@ impl SamplerShared {
             lost_records: 0,
             untrusted: 0,
             shortened: 0,
+            ..Counts::default()
         }
     }
 

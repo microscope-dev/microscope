@@ -87,7 +87,7 @@ pub(super) fn source_attr(
             | flag::EXCLUDE_CALLCHAIN_KERNEL
             | flag::USE_CLOCKID
             | flag::WATERMARK,
-        read_format: sys::FORMAT_LOST,
+        read_format: sys::COUNTS_FORMAT,
         sample_regs_user: decode::REGISTERS,
         sample_stack_user: if options.bpf_stacks {
             0
@@ -163,7 +163,7 @@ pub(super) fn sideband_attr(
             | flag::SAMPLE_ID_ALL
             | flag::USE_CLOCKID
             | sideband_flags(options.switches),
-        read_format: sys::FORMAT_LOST,
+        read_format: sys::COUNTS_FORMAT,
         clockid: libc::CLOCK_MONOTONIC,
         ..sys::Attr::default()
     })

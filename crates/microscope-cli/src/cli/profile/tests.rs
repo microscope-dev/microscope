@@ -424,6 +424,48 @@ fn a_report_starts_with_how_its_samples_were_taken() {
 }
 
 #[test]
+fn a_report_says_how_much_of_the_run_an_event_without_a_counter_missed() {
+    use microscope_data::capture::CaptureBuilder;
+    use microscope_data::capture::records::NONE;
+    use microscope_data::model::{Pid, Tid};
+    use microscope_engine::profiler::Profile;
+
+    let mut builder = CaptureBuilder::new();
+    for (key, value) in [
+        ("weight", "instructions"),
+        ("events", "instructions,cycles,branch-misses,cache-misses"),
+        ("sampled share", "70"),
+        ("sampled share 2", "57"),
+        ("sampled share 3", "16"),
+    ] {
+        builder.setting(key, value);
+    }
+    let thread = builder.thread(Pid::new(1), Tid::new(1), 0);
+    for event in [0, 1, 2] {
+        builder.sample_with_event(thread, 100, 1_000, NONE, NONE, event);
+    }
+    let mut bytes = Vec::new();
+    microscope_data::capture::file::write(&builder.finish(), &mut bytes).unwrap();
+    let profile = Profile::from_bytes(&bytes).unwrap().profile;
+
+    let notes = [None, Some(1), Some(2), Some(3)].map(|event| {
+        let mut out = Vec::new();
+        super::summary::summary(&profile, event, 10, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        text.lines()
+            .find(|line| line.starts_with("Sampled "))
+            .map(str::to_owned)
+    });
+
+    let note = |percent| {
+        Some(format!(
+            "Sampled {percent}% of the run: not enough CPU counters. Totals are scaled up."
+        ))
+    };
+    assert_eq!(notes, [note(70), None, note(57), None]);
+}
+
+#[test]
 fn a_report_ends_with_what_the_recording_cost() {
     use clap::Parser as _;
     use microscope_data::capture::CaptureBuilder;

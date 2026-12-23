@@ -504,6 +504,14 @@ pub(super) fn summary(
 
     wrapper_exec_hint(profile, selected_event, total, unit, out)?;
     coverage(profile, sample_count, unit, lost, out)?;
+    if sample_count > 0
+        && let Some(percent) = profile.sampled_share(selected_event.unwrap_or(0))
+    {
+        writeln!(
+            out,
+            "Sampled {percent}% of the run: not enough CPU counters. Totals are scaled up."
+        )?;
+    }
     if let Some(fallback) = profile.setting(microscope_engine::profiler::pmu_keys::CYCLES_FALLBACK)
     {
         writeln!(out, "Note: {fallback}.")?;

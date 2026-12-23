@@ -153,6 +153,9 @@ pub struct Events {
 
     gate: Mutex<Gate>,
 
+    /// How long the program ran before sampling started, in nanoseconds.
+    ran_before: AtomicU64,
+
     _lease: lease::Lease,
 }
 
@@ -246,6 +249,9 @@ struct Gate {
 
     behind: Option<u64>,
     spans: Vec<(u64, u64)>,
+
+    /// Whether sampling was ever off before it ended.
+    paused: bool,
 }
 
 impl Gate {
@@ -258,6 +264,7 @@ impl Gate {
 
         let was = self.held == 0;
         self.held ^= 1 << who as u8;
+        self.paused |= was && who != Hold::Ended;
         if who == Hold::Behind {
             if held {
                 self.behind = Some(now);
@@ -416,6 +423,7 @@ impl Events {
             precisions,
             sideband,
             gate: Mutex::default(),
+            ran_before: AtomicU64::new(0),
             _lease: lease,
         })
     }
@@ -608,6 +616,7 @@ impl Events {
                                 precisions,
                                 sideband,
                                 gate: Mutex::default(),
+                                ran_before: AtomicU64::new(0),
                                 _lease: lease,
                             });
                         }
@@ -1009,15 +1018,35 @@ impl Events {
     }
 
     pub fn counts(&self) -> Counts {
-        let sum = |fds: &mut dyn Iterator<Item = &OwnedFd>| {
-            fds.filter_map(|fd| sys::counts(fd).ok())
-                .fold((0, 0), |(count, lost), (more, also)| {
-                    (count + more, lost + also)
-                })
+        let mut events_ran = vec![0; self.precisions.len()];
+        let mut sum = |fds: &mut dyn Iterator<Item = (&OwnedFd, u32)>| {
+            let (mut counted, mut lost) = (0, 0);
+            for (fd, event) in fds {
+                if let Ok(read) = sys::counts(fd) {
+                    counted += read.count;
+                    lost += read.lost;
+                    if let Some(ran) = events_ran.get_mut(event as usize) {
+                        *ran += read.ran;
+                    }
+                }
+            }
+            (counted, lost)
         };
-        let (counted, lost) = sum(&mut self.rings.iter().map(sys::Ring::fd).chain(&self.followers));
-        let (_, extra_lost) = sum(&mut self.extra_samplers.iter());
-        let (_, sideband) = sum(&mut self.sideband.iter());
+        let own = self.rings.iter().map(sys::Ring::fd).chain(&self.followers);
+        let (counted, lost) = sum(&mut own.map(|fd| (fd, 0)));
+        let extra = self.extra_samplers.iter().zip(&self.event_ids);
+        let (_, extra_lost) = sum(&mut extra.map(|(fd, &(_, event))| (fd, event)));
+        let (sideband, ran) = self.sideband_counts();
+        let paused = self
+            .gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .paused;
+        let program_ran = if paused {
+            0
+        } else {
+            ran.saturating_sub(self.ran_before.load(Ordering::Relaxed))
+        };
         let (lost_samples, lost_records) = if self.sideband.is_empty() {
             (extra_lost, lost)
         } else {
@@ -1033,7 +1062,19 @@ impl Events {
             lost_records,
             untrusted: self.untrusted(),
             shortened: self.shortened.load(Ordering::Relaxed) + unsent_stacks,
+            program_ran,
+            events_ran,
         }
+    }
+
+    /// The records lost, and how long the program ran: these events need no counter of the CPU.
+    fn sideband_counts(&self) -> (u64, u64) {
+        self.sideband
+            .iter()
+            .filter_map(|fd| sys::counts(fd).ok())
+            .fold((0, 0), |(lost, ran), read| {
+                (lost + read.lost, ran + read.ran)
+            })
     }
 
     pub fn start(&self) {
@@ -1045,6 +1086,8 @@ impl Events {
             !gate.holds(Hold::Ended),
             "events started after they stopped"
         );
+        self.ran_before
+            .store(self.sideband_counts().1, Ordering::Relaxed);
         self.enable_sampling(gate.held == 0);
         drop(gate);
         for fd in &self.sideband {

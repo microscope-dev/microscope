@@ -438,6 +438,19 @@ impl CaptureRecorder {
         }
     }
 
+    /// Multiplies the weight of `event`'s samples by `of / kept`.
+    pub fn scale_event(&mut self, event: u32, (of, kept): (u64, u64)) {
+        for (sample, _) in self
+            .samples
+            .iter_mut()
+            .flatten()
+            .filter(|(_, own)| *own == event)
+        {
+            let weight = u128::from(sample.weight) * u128::from(of) / u128::from(kept);
+            sample.weight = u64::try_from(weight).unwrap_or(u64::MAX);
+        }
+    }
+
     pub fn fit_samples(&mut self, total: u64) -> Option<u64> {
         let timed = self
             .settings

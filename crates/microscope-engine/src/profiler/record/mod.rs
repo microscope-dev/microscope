@@ -247,6 +247,8 @@ impl Processor {
                 root_pid: None,
                 root_exec_awaiting_mmap: false,
                 event_by_id: HashMap::default(),
+                program_ran: 0,
+                events_ran: Vec::new(),
                 raw_ids: Vec::new(),
                 instructions: InstructionStreams::default(),
             },
@@ -478,7 +480,11 @@ impl Processor {
             lost_records,
             untrusted,
             shortened,
+            program_ran,
+            events_ran,
         } = counts;
+        self.sink.program_ran = program_ran;
+        self.sink.events_ran = events_ran;
         for (kind, total) in [
             (AccountKind::Counted, counted),
             (AccountKind::LostSamples, lost_samples),

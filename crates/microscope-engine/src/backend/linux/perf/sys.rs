@@ -164,39 +164,29 @@ const BPF_MAP_UPDATE_ELEM: libc::c_long = 2;
 pub const FORMAT_TOTAL_TIME_ENABLED: u64 = 1 << 0;
 pub const FORMAT_TOTAL_TIME_RUNNING: u64 = 1 << 1;
 pub const FORMAT_LOST: u64 = 1 << 4;
+pub const COUNTS_FORMAT: u64 = FORMAT_TOTAL_TIME_RUNNING | FORMAT_LOST;
 
-pub fn counts(fd: &OwnedFd) -> std::io::Result<(u64, u64)> {
-    let mut bytes = [0_u8; 16];
-    let read = rustix::io::read(fd, &mut bytes[..])?;
-    if read != bytes.len() {
+/// What an event opened with [`COUNTS_FORMAT`] reads as.
+#[derive(Debug, Clone, Copy)]
+pub struct EventCounts {
+    pub count: u64,
+    /// How long it had a counter, in nanoseconds.
+    pub ran: u64,
+    pub lost: u64,
+}
+
+pub fn counts(fd: &OwnedFd) -> std::io::Result<EventCounts> {
+    let mut words = [[0_u8; 8]; 3];
+    let read = rustix::io::read(fd, words.as_flattened_mut())?;
+    if read != words.as_flattened().len() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::UnexpectedEof,
-            format!("a perf event's counts read {read} of 16 bytes"),
+            format!("a perf event's counts read {read} of 24 bytes"),
         ));
     }
 
-    let [
-        c0,
-        c1,
-        c2,
-        c3,
-        c4,
-        c5,
-        c6,
-        c7,
-        l0,
-        l1,
-        l2,
-        l3,
-        l4,
-        l5,
-        l6,
-        l7,
-    ] = bytes;
-    Ok((
-        u64::from_ne_bytes([c0, c1, c2, c3, c4, c5, c6, c7]),
-        u64::from_ne_bytes([l0, l1, l2, l3, l4, l5, l6, l7]),
-    ))
+    let [count, ran, lost] = words.map(u64::from_ne_bytes);
+    Ok(EventCounts { count, ran, lost })
 }
 
 pub fn open(attr: &Attr, pid: i32, cpu: i32) -> std::io::Result<OwnedFd> {

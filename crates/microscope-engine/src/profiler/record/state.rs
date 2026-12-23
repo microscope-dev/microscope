@@ -291,6 +291,8 @@ pub(super) struct CaptureSink {
     pub(super) root_pid: Option<Pid>,
     pub(super) root_exec_awaiting_mmap: bool,
     pub(super) event_by_id: HashMap<u64, u32>,
+    pub(super) program_ran: u64,
+    pub(super) events_ran: Vec<u64>,
     pub(super) raw_ids: Vec<u64>,
     pub(super) instructions: InstructionStreams,
 }

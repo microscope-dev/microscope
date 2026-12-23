@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use super::super::interpreted::{self, Sampled};
+use super::super::sampled_share;
 use super::super::tasks::InterpretedWait;
 use super::modules::ModuleIndex;
 use crate::capture::builder::LineInput;
@@ -356,6 +357,21 @@ impl Processor {
                 .filter(|share| share.from <= time)
                 .map(|share| (share.raised, share.kept))
         });
+
+        for (event, &ran) in (0..).zip(&self.sink.events_ran) {
+            let program_ran = self.sink.program_ran;
+            let whole = ran >= program_ran / 100 * 95;
+            if whole || ran == 0 {
+                continue;
+            }
+
+            let tagged = self.sink.instructions.tagged.get(&event).copied();
+            for stream in std::iter::once(event).chain(tagged) {
+                builder.scale_event(stream, (program_ran, ran));
+            }
+            let percent = ran * 100 / program_ran;
+            builder.setting(&sampled_share(event), &percent.to_string());
+        }
 
         let counted = builder.account(AccountKind::Counted as u32);
         if let Some(sampled) = builder.fit_samples(counted) {

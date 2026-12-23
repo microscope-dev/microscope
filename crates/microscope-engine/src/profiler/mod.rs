@@ -61,6 +61,15 @@ pub const IBS_STALLS_EVENT: &str = "ibs-stalls";
 /// The event's own samples are of where the thread was when it was interrupted.
 pub const TAGGED_EVENT: &str = "tagged-";
 
+/// The setting with the percentage of the run an event was sampled for, where the CPU
+/// had too few counters for all of it.
+pub(crate) fn sampled_share(event: u32) -> String {
+    match event {
+        0 => "sampled share".to_owned(),
+        event => format!("sampled share {event}"),
+    }
+}
+
 /// Display unit for [`IBS_STALLS_EVENT`].
 pub const IBS_STALLS_UNIT: &str = "stall cycles";
 pub use crate::capture::records::MarkerKind;
