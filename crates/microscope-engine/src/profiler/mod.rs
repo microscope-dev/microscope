@@ -64,6 +64,10 @@ pub const TAGGED_EVENT: &str = "tagged-";
 /// The setting that names the event recorded as [`RecordOptions::helper_cycles`].
 pub(crate) const HELPER_EVENTS: &str = "helper events";
 
+/// The setting with how many nanoseconds into the recording the helper was switched off,
+/// so that the reader could keep up.
+pub(crate) const HELPER_STOPPED: &str = "helper stopped ns";
+
 /// Display unit for [`IBS_STALLS_EVENT`].
 pub const IBS_STALLS_UNIT: &str = "stall cycles";
 pub use crate::capture::records::MarkerKind;

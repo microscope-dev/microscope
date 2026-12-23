@@ -244,9 +244,11 @@ impl Processor {
         if let Some((reason, module)) = truncation {
             let frame = self.sink.builder.truncation(reason, module);
             self.unwind.frames.push(frame);
-            self.sink
-                .builder
-                .count(AccountKind::Truncated as u32 + reason as u32, 1);
+            if self.sink.helper_event != Some(event) {
+                self.sink
+                    .builder
+                    .count(AccountKind::Truncated as u32 + reason as u32, 1);
+            }
         }
 
         if let Some(leaf) = kernel {

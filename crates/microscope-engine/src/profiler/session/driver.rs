@@ -7,7 +7,7 @@ use super::super::collector::{Collector, ProbeSelection};
 use super::super::ladder::{HOLD, Ladder, Move, Period};
 use super::super::record::{self};
 use super::super::tasks::{self, Live, Reads, Snapshot, Snapshotter};
-use super::super::{Cuts, Profile, RecordError, RecordOptions, SampleSource};
+use super::super::{Cuts, HELPER_STOPPED, Profile, RecordError, RecordOptions, SampleSource};
 
 use super::super::syscall_trace::SyscallTrace;
 use crate::backend::bpf::sampler::{Epoch, Shared, Thin};
@@ -99,6 +99,7 @@ pub(super) fn drive(
 
     let mut published = std::time::Instant::now();
     let begun = std::time::Instant::now();
+    let origin = monotonic();
     let mut drained_at = begun;
     let mut publish = watch.every.min(Duration::from_millis(250));
     let mut stopping = false;
@@ -186,6 +187,10 @@ pub(super) fn drive(
         record!("record: drained {drained} bytes, finished {finished}");
         for (start, end) in events.behind(None) {
             processor.gap(start, end, GapReason::Behind);
+        }
+        if let Some(at) = events.helper_stopped() {
+            let after = at.saturating_sub(origin).to_string();
+            processor.builder().setting(HELPER_STOPPED, &after);
         }
         processor.collection_cpu(events.reader_cpu());
         if let Some(walker) = &mut walker {

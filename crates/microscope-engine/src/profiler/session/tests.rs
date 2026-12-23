@@ -62,6 +62,7 @@ impl Caller {
         let options = super::perf::EventOptions {
             source,
             extra_sources: Vec::new(),
+            helper_extra: false,
             stack_bytes: 32768,
             bpf_stacks: false,
             kernel: false,
@@ -176,6 +177,7 @@ fn collection_at_a_low_rate_stops_at_once() {
             period: Duration::from_millis(20),
         },
         extra_sources: Vec::new(),
+        helper_extra: false,
         stack_bytes: 1024,
         bpf_stacks: false,
         kernel: false,
@@ -404,6 +406,28 @@ fn opportunistic_cycles_falls_back_to_cpu_clock_on_permission_or_missing_pmu() {
             rate: 999,
         }
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_cycles_event_the_user_asked_for_is_no_helper() {
+    use super::super::{ProfileEvent, RecordOptions, SampleSource};
+
+    for helper_cycles in [false, true] {
+        let options = RecordOptions {
+            source: SampleSource::Clock { rate: 999 },
+            extra_events: vec![ProfileEvent::Cycles],
+            helper_cycles,
+            ..RecordOptions::default()
+        };
+        let mut processor = super::processor(&options, None, false);
+        let clock = super::perf::Source::Clock {
+            period: Duration::from_millis(1),
+        };
+        let events = super::build_event_options(clock, &options, (512, false), &mut processor);
+        assert_eq!(events.extra_sources.len(), 1);
+        assert_eq!(events.helper_extra, helper_cycles);
+    }
 }
 
 #[test]

@@ -293,6 +293,13 @@ impl Profile {
         self.capture.setting(key)
     }
 
+    /// How long into the recording its helper event was switched off to keep up, if it was.
+    #[must_use]
+    pub fn helper_stopped(&self) -> Option<std::time::Duration> {
+        let after = self.setting(super::HELPER_STOPPED)?;
+        after.parse().ok().map(std::time::Duration::from_nanos)
+    }
+
     #[must_use]
     pub fn settings(&self) -> Vec<(&str, &str)> {
         let capture = &self.capture;

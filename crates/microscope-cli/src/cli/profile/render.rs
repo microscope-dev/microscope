@@ -1015,6 +1015,9 @@ fn disassemble_report(
             precision,
             base_precision,
             exact_ip_samples: profile.setting("exact ip samples"),
+            helper_stopped: profile
+                .helper_stopped()
+                .filter(|_| stalls || event != Some(0)),
             limit: Some(args.limit),
             min_percent: args.min_percent,
         },

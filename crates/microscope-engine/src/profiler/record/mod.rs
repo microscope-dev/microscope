@@ -247,6 +247,7 @@ impl Processor {
                 root_pid: None,
                 root_exec_awaiting_mmap: false,
                 event_by_id: HashMap::default(),
+                helper_event: None,
                 raw_ids: Vec::new(),
                 instructions: InstructionStreams::default(),
             },
@@ -341,6 +342,11 @@ impl Processor {
 
     pub const fn set_ibs_stalls_stream(&mut self, stream: u32) {
         self.sink.instructions.stalls = Some(stream);
+    }
+
+    /// Leaves the stacks of `event`'s samples, which have none, out of the count of cut ones.
+    pub const fn set_helper_event(&mut self, event: u32) {
+        self.sink.helper_event = Some(event);
     }
 
     pub const fn set_registers_at(&mut self, at: perf::RegistersAt) {
