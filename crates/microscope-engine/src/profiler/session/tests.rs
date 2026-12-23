@@ -62,7 +62,6 @@ impl Caller {
         let options = super::perf::EventOptions {
             source,
             extra_sources: Vec::new(),
-            helper_extra: false,
             stack_bytes: 32768,
             bpf_stacks: false,
             kernel: false,
@@ -177,7 +176,6 @@ fn collection_at_a_low_rate_stops_at_once() {
             period: Duration::from_millis(20),
         },
         extra_sources: Vec::new(),
-        helper_extra: false,
         stack_bytes: 1024,
         bpf_stacks: false,
         kernel: false,
@@ -355,7 +353,7 @@ fn opportunistic_cycles_falls_back_to_cpu_clock_on_permission_or_missing_pmu() {
         let note = opts.resolve_cycles_fallback_with(|_| Ok(precision));
         assert_eq!((note, &opts.cycles_fallback_reason), (None, &None));
         assert!(!opts.fallback_to_clock);
-        (opts.source, opts.extra_events, opts.helper_cycles)
+        (opts.source, opts.extra_events)
     };
     let cycles = |period| SampleSource::Event {
         event: ProfileEvent::Cycles,
@@ -366,20 +364,13 @@ fn opportunistic_cycles_falls_back_to_cpu_clock_on_permission_or_missing_pmu() {
         SamplingPrecision::AmdIbs,
         SamplingPrecision::PreciseIp(PreciseLevel::Three),
     );
-    assert_eq!(opened(pebs, None), (cycles(None), vec![], false));
+    assert_eq!(opened(pebs, None), (cycles(None), vec![]));
     assert_eq!(
         opened(ibs, None),
-        (
-            SampleSource::Clock { rate: 999 },
-            vec![ProfileEvent::Cycles],
-            true
-        )
+        (SampleSource::Clock { rate: 999 }, vec![])
     );
     // A clock has no cycles to count a period of.
-    assert_eq!(
-        opened(ibs, Some(100_000)),
-        (cycles(Some(100_000)), vec![], false)
-    );
+    assert_eq!(opened(ibs, Some(100_000)), (cycles(Some(100_000)), vec![]));
 
     // Explicit cycles (fallback_to_clock = false) does not fall back.
     let mut explicit = RecordOptions {
@@ -406,28 +397,6 @@ fn opportunistic_cycles_falls_back_to_cpu_clock_on_permission_or_missing_pmu() {
             rate: 999,
         }
     );
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn a_cycles_event_the_user_asked_for_is_no_helper() {
-    use super::super::{ProfileEvent, RecordOptions, SampleSource};
-
-    for helper_cycles in [false, true] {
-        let options = RecordOptions {
-            source: SampleSource::Clock { rate: 999 },
-            extra_events: vec![ProfileEvent::Cycles],
-            helper_cycles,
-            ..RecordOptions::default()
-        };
-        let mut processor = super::processor(&options, None, false);
-        let clock = super::perf::Source::Clock {
-            period: Duration::from_millis(1),
-        };
-        let events = super::build_event_options(clock, &options, (512, false), &mut processor);
-        assert_eq!(events.extra_sources.len(), 1);
-        assert_eq!(events.helper_extra, helper_cycles);
-    }
 }
 
 #[test]

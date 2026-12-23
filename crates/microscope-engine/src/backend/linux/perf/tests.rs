@@ -22,15 +22,10 @@ fn a_full_queue_pauses_a_clocks_sampling_but_never_a_breakpoints() {
 
     assert_eq!(Pass::of(LIMIT, LIMIT, true, false), drain(true, false));
 
-    // The helper goes first, long before stacks are shortened.
-    assert!(!Pass::drops_helper(16, LIMIT));
-    assert!(Pass::drops_helper(17, LIMIT));
-
     let queued = |source| {
         let options = EventOptions {
             source,
             extra_sources: Vec::new(),
-            helper_extra: false,
             stack_bytes: 512,
             bpf_stacks: false,
             kernel: false,
@@ -192,7 +187,6 @@ fn a_full_ring_counts_the_samples_it_lost_apart_from_other_records() {
             period: Duration::from_nanos(PERIOD_NS),
         },
         extra_sources: Vec::new(),
-        helper_extra: false,
         stack_bytes: 512,
         bpf_stacks: false,
         kernel: false,
@@ -231,7 +225,7 @@ fn a_full_ring_counts_the_samples_it_lost_apart_from_other_records() {
 
 #[test]
 fn a_reader_that_falls_behind_shortens_stacks_instead_of_pausing_sampling() {
-    let (events, exit, gate, spinning) = spin_with_deep_copies(Vec::new());
+    let (events, exit, gate, spinning) = spin_with_deep_copies();
     let status = events
         .read_while(|| {
             gate.open().expect("open the gate");
@@ -279,7 +273,7 @@ fn a_reader_that_falls_behind_shortens_stacks_instead_of_pausing_sampling() {
 
 #[test]
 fn a_reader_far_behind_pauses_sampling_instead_of_losing_samples() {
-    let (mut events, exit, gate, spinning) = spin_with_deep_copies(Vec::new());
+    let (mut events, exit, gate, spinning) = spin_with_deep_copies();
     events.queue_bytes = 4 * 1024 * 1024;
     let (status, exited) = events.read_while(|| {
         gate.open().expect("open the gate");
@@ -303,69 +297,8 @@ fn a_reader_far_behind_pauses_sampling_instead_of_losing_samples() {
 }
 
 #[test]
-fn a_helper_stops_for_good_before_any_stack_is_shortened() {
-    let period = Duration::from_millis(1);
-    let (mut events, exit, gate, spinning) = spin_with_deep_copies(vec![Source::Clock { period }]);
-    events.queue_bytes = 16 * 1024 * 1024;
-    let ran = |fds: &mut dyn Iterator<Item = &OwnedFd>| -> u64 {
-        fds.map(|fd| sys::counts(fd).expect("counts").0).sum()
-    };
-    let clock = || ran(&mut events.rings.iter().map(sys::Ring::fd));
-    let helper = || ran(&mut events.extra_samplers.iter());
-
-    let status = events.read_while(|| {
-        gate.open().expect("open the gate");
-        until("the helper stops", || events.helper_stopped().is_some());
-        assert_eq!(events.counts().shortened, 0);
-
-        events.drain_blocks(&mut Blocks::default());
-        events.hold(Hold::Snapshot, true);
-        events.hold(Hold::Snapshot, false);
-        let (stopped, before) = (helper(), clock());
-        assert!(stopped > 0, "the helper never ran");
-        until("the clock runs on", || clock() > before + 1_000_000);
-        assert_eq!(helper(), stopped);
-
-        drop(spinning);
-        exit.join()
-    });
-    let status = status
-        .expect("the launch thread ends")
-        .expect("the program exits");
-    assert!(status.success(), "{status}");
-}
-
-#[test]
-fn only_a_helper_goes_without_stacks() {
-    let clock = Source::Clock {
-        period: Duration::from_millis(1),
-    };
-    let cycles = Source::Event {
-        kind: sys::TYPE_HARDWARE,
-        config: sys::COUNT_HW_CPU_CYCLES,
-        period: 1000,
-        freq: true,
-    };
-    for (helper_extra, extra_stack) in [(false, 512), (true, 0)] {
-        let options = EventOptions {
-            source: clock,
-            extra_sources: vec![cycles],
-            helper_extra,
-            stack_bytes: 512,
-            bpf_stacks: false,
-            kernel: false,
-            ring_pages: 4,
-            switches: false,
-        };
-        assert_eq!(attr(&options, 0, true).sample_stack_user, 512);
-        let extra = extra_attr(cycles, &options, 0, true);
-        assert_eq!(extra.sample_stack_user, extra_stack);
-    }
-}
-
-#[test]
 fn a_waiting_processor_wakes_when_the_reader_queues_samples() {
-    let (events, exit, gate, spinning) = spin_with_deep_copies(Vec::new());
+    let (events, exit, gate, spinning) = spin_with_deep_copies();
     let never = sys::handoff().expect("an eventfd");
     let (waited, queued, status) = events.read_while(|| {
         gate.open().expect("open the gate");
@@ -391,9 +324,7 @@ fn until(what: &str, done: impl Fn() -> bool) {
     }
 }
 
-fn spin_with_deep_copies(
-    helpers: Vec<Source>,
-) -> (
+fn spin_with_deep_copies() -> (
     Events,
     JoinHandle<std::io::Result<ExitStatus>>,
     LaunchGate,
@@ -403,8 +334,7 @@ fn spin_with_deep_copies(
         source: Source::Clock {
             period: Duration::from_millis(1),
         },
-        helper_extra: !helpers.is_empty(),
-        extra_sources: helpers,
+        extra_sources: Vec::new(),
         stack_bytes: 65528,
         bpf_stacks: false,
         kernel: false,
@@ -431,7 +361,6 @@ fn the_reader_does_not_spin_on_the_rings_of_an_exited_program() {
             period: Duration::from_millis(20),
         },
         extra_sources: Vec::new(),
-        helper_extra: false,
         stack_bytes: 512,
         bpf_stacks: false,
         kernel: false,
@@ -465,7 +394,6 @@ fn a_program_paused_from_sampling_still_records_the_processes_it_starts() {
             period: Duration::from_millis(1),
         },
         extra_sources: Vec::new(),
-        helper_extra: false,
         stack_bytes: 512,
         bpf_stacks: false,
         kernel: false,
@@ -575,7 +503,6 @@ fn affinity_cpus_limits_rings_to_allowed_cpus() {
                 period: Duration::from_millis(1),
             },
             extra_sources: Vec::new(),
-            helper_extra: false,
             stack_bytes: 512,
             bpf_stacks: false,
             kernel: false,
@@ -613,7 +540,6 @@ fn a_target_pinned_with_cpu_gets_full_rings_only_on_its_cpus() {
             period: Duration::from_millis(1),
         },
         extra_sources: Vec::new(),
-        helper_extra: false,
         stack_bytes: 512,
         bpf_stacks: false,
         kernel: false,
@@ -733,7 +659,6 @@ fn user_only_sampling_excludes_the_kernel_on_every_event_including_sideband() {
             let options = EventOptions {
                 source,
                 extra_sources: Vec::new(),
-                helper_extra: false,
                 stack_bytes: 512,
                 bpf_stacks: false,
                 kernel,

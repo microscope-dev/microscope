@@ -269,8 +269,6 @@ impl RecordOptions {
             }
             Ok(SamplingPrecision::AmdIbs) if period.is_none() => {
                 self.source = SampleSource::Clock { rate };
-                self.extra_events.push(ProfileEvent::Cycles);
-                self.helper_cycles = true;
                 self.fallback_to_clock = false;
                 None
             }

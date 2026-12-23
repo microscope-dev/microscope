@@ -293,9 +293,8 @@ pub struct RecordArgs {
     /// the default), or rNNNN, the processor's own number for an event in
     /// hexadecimal, as in perf. By default, CPU recordings sample hardware cycles
     /// on Intel (using PEBS when available), and cpu-clock on AMD or when
-    /// hardware counters are unavailable. On AMD they also sample cycles with
-    /// IBS, only to weigh the instructions --disassemble shows. May be
-    /// repeated or separated by commas.
+    /// hardware counters are unavailable. May be repeated or separated by
+    /// commas.
     #[arg(
         long,
         value_parser = event,

@@ -65,19 +65,6 @@ pub(super) fn attr(options: &EventOptions, start: u64, follow_descendants: bool)
     source_attr(options.source, options, start, follow_descendants)
 }
 
-pub(super) fn extra_attr(
-    source: Source,
-    options: &EventOptions,
-    start: u64,
-    follow_descendants: bool,
-) -> sys::Attr {
-    let mut attr = source_attr(source, options, start, follow_descendants);
-    if options.helper_extra {
-        attr.sample_stack_user = 0;
-    }
-    attr
-}
-
 pub(super) fn source_attr(
     source: Source,
     options: &EventOptions,
@@ -397,7 +384,6 @@ pub fn probe_hardware_cycles(
             freq: true,
         },
         extra_sources: Vec::new(),
-        helper_extra: false,
         stack_bytes: 512,
         bpf_stacks: false,
         kernel,

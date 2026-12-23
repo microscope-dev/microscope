@@ -123,12 +123,6 @@ fn register_perf_events(
     if raw || names.len() > 1 {
         processor.builder().setting("events", &names.join(","));
     }
-    if options.helper_cycles {
-        let cycles = super::ProfileEvent::Cycles.name();
-        processor.builder().setting(super::HELPER_EVENTS, &cycles);
-        debug_assert_eq!(options.extra_events, [super::ProfileEvent::Cycles]);
-        processor.set_helper_event(1);
-    }
 }
 
 /// The number the next of `names` gets.
@@ -444,7 +438,6 @@ fn build_event_options(
     perf::EventOptions {
         source,
         extra_sources: extra_perf_sources(options),
-        helper_extra: options.helper_cycles,
         stack_bytes,
         bpf_stacks,
         kernel: options.kernel_stacks,

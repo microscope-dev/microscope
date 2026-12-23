@@ -61,13 +61,6 @@ pub const IBS_STALLS_EVENT: &str = "ibs-stalls";
 /// The event's own samples are of where the thread was when it was interrupted.
 pub const TAGGED_EVENT: &str = "tagged-";
 
-/// The setting that names the event recorded as [`RecordOptions::helper_cycles`].
-pub(crate) const HELPER_EVENTS: &str = "helper events";
-
-/// The setting with how many nanoseconds into the recording the helper was switched off,
-/// so that the reader could keep up.
-pub(crate) const HELPER_STOPPED: &str = "helper stopped ns";
-
 /// Display unit for [`IBS_STALLS_EVENT`].
 pub const IBS_STALLS_UNIT: &str = "stall cycles";
 pub use crate::capture::records::MarkerKind;
@@ -407,10 +400,6 @@ pub struct RecordOptions {
     /// if AMD IBS samples them: it interrupts long after a slow instruction.
     pub fallback_to_clock: bool,
 
-    /// `extra_events` has `cycles` only to weigh the instructions within a
-    /// function, so reports leave it out unless asked.
-    pub helper_cycles: bool,
-
     /// Recorded reason when opportunistic hardware `cycles` fell back to
     /// software `cpu-clock`.
     pub cycles_fallback_reason: Option<String>,
@@ -445,7 +434,6 @@ impl RecordOptions {
             extra_events: Vec::new(),
             topdown: false,
             fallback_to_clock: false,
-            helper_cycles: false,
             cycles_fallback_reason: None,
         }
     }

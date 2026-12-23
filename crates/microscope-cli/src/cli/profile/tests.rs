@@ -388,56 +388,6 @@ fn pmu_summary_and_diff_render_topdown_l2_and_omit_when_absent() {
 }
 
 #[test]
-fn a_report_shows_a_helper_event_only_when_asked() {
-    use clap::Parser as _;
-    use microscope_data::capture::CaptureBuilder;
-    use microscope_data::capture::records::NONE;
-    use microscope_data::model::{Pid, Tid};
-    use microscope_engine::profiler::Profile;
-
-    #[derive(clap::Parser)]
-    struct Wrapper {
-        #[command(flatten)]
-        args: super::ReportArgs,
-    }
-
-    let report = |helper: bool, options: &[&str]| {
-        let mut builder = CaptureBuilder::new();
-        builder.setting("events", "cpu-clock,cycles");
-        if helper {
-            builder.setting("helper events", "cycles");
-        }
-        let thread = builder.thread(Pid::new(1), Tid::new(1), 0);
-        for event in [0, 1] {
-            builder.sample_with_event(thread, 100, 1_000, NONE, NONE, event);
-        }
-        let mut bytes = Vec::new();
-        microscope_data::capture::file::write(&builder.finish(), &mut bytes).unwrap();
-        let profile = Profile::from_bytes(&bytes).unwrap().profile;
-
-        let args = Wrapper::try_parse_from([&["microscope", "a.usprof"], options].concat())
-            .unwrap()
-            .args;
-        let mut out = Vec::new();
-        super::render::ordinary_report(&profile, &args, &mut out).unwrap();
-        String::from_utf8(out).unwrap()
-    };
-
-    let both = report(false, &[]);
-    assert!(both.contains("Recorded events: "), "{both}");
-    assert!(both.contains("Event: cycles"), "{both}");
-
-    let one = report(true, &[]);
-    assert!(!one.contains("cycles"), "{one}");
-
-    let asked = report(true, &["--event", "cycles"]);
-    assert!(asked.contains("1,000 cycles"), "{asked}");
-    assert!(asked.contains("only own time is comparable"), "{asked}");
-    let recorded = report(false, &["--event", "cycles"]);
-    assert!(!recorded.contains("comparable"), "{recorded}");
-}
-
-#[test]
 fn a_report_starts_with_how_its_samples_were_taken() {
     use microscope_engine::profiler::Profile;
 
@@ -575,10 +525,8 @@ fn compared(
     reported.map(|()| String::from_utf8(out).unwrap())
 }
 
-const CLOCK_AND_HELPER: &[(&str, &str)] = &[
-    ("events", "cpu-clock,cycles,tagged-cycles,ibs-stalls"),
-    ("helper events", "cycles"),
-];
+const CLOCK_AND_CYCLES: &[(&str, &str)] =
+    &[("events", "cpu-clock,cycles,tagged-cycles,ibs-stalls")];
 
 #[test]
 fn a_comparison_of_different_units_names_an_event_that_both_recorded() {
@@ -599,7 +547,7 @@ fn a_comparison_of_different_units_names_an_event_that_both_recorded() {
         ("units-disassemble", &["--disassemble", "main"]),
     ] {
         let error = |before| {
-            compared(name, [CLOCK_AND_HELPER, before], options)
+            compared(name, [CLOCK_AND_CYCLES, before], options)
                 .unwrap_err()
                 .to_string()
         };
@@ -617,41 +565,9 @@ fn a_comparison_of_different_units_names_an_event_that_both_recorded() {
 
     let followed = compared(
         "units-hint",
-        [CLOCK_AND_HELPER, lone],
+        [CLOCK_AND_CYCLES, lone],
         &["--event", "cycles"],
     );
     let followed = followed.unwrap();
     assert!(followed.contains(" cycles → "), "{followed}");
-}
-
-#[test]
-fn a_comparison_by_a_helper_event_says_what_is_comparable() {
-    let old: &[_] = &[("weight", "cycles"), ("events", "cycles,tagged-cycles")];
-    let stopped = &[CLOCK_AND_HELPER, &[("helper stopped ns", "44000000")]].concat();
-    let own_time = "cycles was sampled only to weigh instructions, so only own time is comparable";
-    let cut = "cycles sampling stopped after 44 ms";
-
-    for options in [&["--event", "cycles"][..], &["--event", "cycles", "--json"]] {
-        let name = format!("helper-{}", options.len());
-        let report = |sides| compared(&name, sides, options).unwrap();
-
-        let whole = report([CLOCK_AND_HELPER, old]);
-        assert_eq!(whole.matches(own_time).count(), 1, "{whole}");
-        assert!(!whole.contains("stopped"), "{whole}");
-
-        let both = report([CLOCK_AND_HELPER, stopped]);
-        assert_eq!(both.matches(own_time).count(), 1, "{both}");
-        assert!(
-            both.contains(&format!("{cut} in the --base profile because")),
-            "{both}"
-        );
-        let after = report([stopped, old]);
-        assert!(after.contains(&format!("{cut} because")), "{after}");
-
-        let asked_for = report([old, old]);
-        assert!(!asked_for.contains(own_time), "{asked_for}");
-    }
-
-    let by_clock = compared("helper-clock", [stopped, CLOCK_AND_HELPER], &[]).unwrap();
-    assert!(!by_clock.contains("cycles"), "{by_clock}");
 }

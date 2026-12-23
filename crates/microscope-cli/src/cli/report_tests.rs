@@ -1622,8 +1622,6 @@ fn disassembly_reports_precision_and_pairs_renamed_base_symbol() {
             report::DisassemblyOptions {
                 precision: Some(precision),
                 exact_ip_samples: Some("95/100"),
-                helper_stopped: (unit == "nanoseconds")
-                    .then(|| std::time::Duration::from_micros(48_900)),
                 ..report::DisassemblyOptions::default()
             },
             &mut stall_out,
@@ -1634,12 +1632,6 @@ fn disassembly_reports_precision_and_pairs_renamed_base_symbol() {
             stall_text.contains(
                 "Sampling precision: precise (amd-ibs; stall-weighted via tag-to-complete latency; exact-IP samples: 95/100; pass --event cycles for dispatch counts)"
             ),
-            "{stall_text}"
-        );
-        let stopped = "Note: cycles sampling stopped after 48 ms because the machine was busy; instruction weights are less exact\n";
-        assert_eq!(
-            stall_text.contains(stopped),
-            unit == "nanoseconds",
             "{stall_text}"
         );
     }

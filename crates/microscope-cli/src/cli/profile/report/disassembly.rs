@@ -148,8 +148,6 @@ pub struct DisassemblyOptions<'a> {
     pub precision: Option<SamplingPrecision>,
     pub base_precision: Option<SamplingPrecision>,
     pub exact_ip_samples: Option<&'a str>,
-    /// When the event that weighs the instructions was switched off.
-    pub helper_stopped: Option<std::time::Duration>,
     pub limit: Option<usize>,
     pub min_percent: f64,
 }
@@ -321,14 +319,6 @@ pub fn write_disassembly(
         {
             writeln!(out, "Sampling precision: {label}")?;
         }
-    }
-    if let Some(after) = options.helper_stopped {
-        writeln!(
-            out,
-            "Note: cycles sampling stopped after {} ms because the machine was busy; \
-             instruction weights are less exact",
-            after.as_millis()
-        )?;
     }
     if let Some(note) = &current.unlined {
         writeln!(out, "Note: {note}")?;

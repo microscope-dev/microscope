@@ -149,9 +149,7 @@ impl Profile {
                     index: u32::try_from(idx).unwrap_or(u32::MAX),
                     name: name.to_owned(),
                     unit,
-                    helper: name == IBS_STALLS_EVENT
-                        || name.starts_with(super::TAGGED_EVENT)
-                        || self.setting(super::HELPER_EVENTS) == Some(name),
+                    helper: name == IBS_STALLS_EVENT || name.starts_with(super::TAGGED_EVENT),
                 }
             })
             .collect()
@@ -291,13 +289,6 @@ impl Profile {
     #[must_use]
     pub fn setting(&self, key: &str) -> Option<&str> {
         self.capture.setting(key)
-    }
-
-    /// How long into the recording its helper event was switched off to keep up, if it was.
-    #[must_use]
-    pub fn helper_stopped(&self) -> Option<std::time::Duration> {
-        let after = self.setting(super::HELPER_STOPPED)?;
-        after.parse().ok().map(std::time::Duration::from_nanos)
     }
 
     #[must_use]

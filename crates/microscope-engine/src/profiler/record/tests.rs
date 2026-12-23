@@ -1065,7 +1065,6 @@ fn recorded(fixture: &str, arguments: &[&str], source: perf::Source) -> Vec<u8> 
     let options = perf::EventOptions {
         source,
         extra_sources: Vec::new(),
-        helper_extra: false,
         stack_bytes: 16 * 1024,
         bpf_stacks: false,
         kernel: false,
@@ -1502,26 +1501,6 @@ fn samples_add_up_to_the_cpu_time_the_events_counted() {
     let capture = recorded(Some("executions")).finish();
     assert_eq!(weights(&capture), [30, 70, 100]);
     assert_eq!(capture.account(AccountKind::SampledCpu as u32), 0);
-}
-
-#[test]
-fn a_helper_events_samples_do_not_count_as_cut_stacks() {
-    let mut other = bare_sample(20);
-    other[8..16].copy_from_slice(&2_u64.to_le_bytes());
-
-    for (helper, cut) in [(None, 2), (Some(1), 1)] {
-        let mut processor = Processor::new(DebugFileSearch::default(), 64);
-        processor.copies_stacks_of(512);
-        processor.register_event_ids(&[(2, 1)]);
-        if let Some(event) = helper {
-            processor.set_helper_event(event);
-        }
-        for record in [&bare_sample(10), &other] {
-            processor.ingest(record, None);
-        }
-        let counts = truncation_counts(&processor.finish());
-        assert_eq!(counts.iter().map(|(_, count)| count).sum::<u64>(), cut);
-    }
 }
 
 #[test]

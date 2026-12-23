@@ -228,11 +228,9 @@ pub enum Source {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(clippy::struct_excessive_bools, reason = "each is an option")]
 pub struct EventOptions {
     pub source: Source,
     pub extra_sources: Vec<Source>,
-    pub helper_extra: bool,
     pub stack_bytes: u32,
     pub bpf_stacks: bool,
     pub kernel: bool,
@@ -531,11 +529,6 @@ impl Events {
         let result = work();
         self.shared.stop();
         result
-    }
-
-    #[must_use]
-    pub const fn helper_stopped(&self) -> Option<u64> {
-        None
     }
 
     #[must_use]

@@ -34,22 +34,17 @@ pub use target::{
 };
 use target::{
     Leased, OpenedRings, READER_TICK, StopReader, affinity_cpus_many, attr, collection_buffer,
-    extra_attr, into_rings, into_rings_with_precision, open_rings_with_precision,
-    raise_descriptor_limit, reader_wait, sideband_attr, threads,
+    into_rings, into_rings_with_precision, open_rings_with_precision, raise_descriptor_limit,
+    reader_wait, sideband_attr, source_attr, threads,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(clippy::struct_excessive_bools, reason = "each is an option")]
 pub struct EventOptions {
     pub source: Source,
 
     /// Optional additional sampling sources multiplexed into the same per-CPU
     /// rings (indexed 1, 2, ... in recorded `sample_events`).
     pub extra_sources: Vec<Source>,
-
-    /// Whether the extra sources only place weight within functions, so that they
-    /// need no stacks and are the first to go when the reader falls behind.
-    pub helper_extra: bool,
 
     pub stack_bytes: u32,
 
@@ -142,11 +137,6 @@ pub struct Events {
     followers: Vec<OwnedFd>,
 
     extra_samplers: Vec<OwnedFd>,
-
-    helper_extra: bool,
-
-    /// When the reader switched the helper off, for good.
-    helper_stopped: std::sync::OnceLock<u64>,
 
     event_ids: Vec<(u64, u32)>,
 
@@ -314,11 +304,6 @@ impl Pass {
             shorten: shortens && queued >= limit / 4 * 3,
         }
     }
-
-    /// Whether to do without the helper, well before any stack is shortened.
-    const fn drops_helper(queued: usize, limit: usize) -> bool {
-        queued > limit / 4
-    }
 }
 
 pub const OUTPUT_SAMPLE_TYPE: u64 = sys::sample::IDENTIFIER
@@ -391,7 +376,7 @@ impl Events {
         let mut extra_samplers = Vec::new();
         let mut event_ids = Vec::new();
         for (idx, &extra) in options.extra_sources.iter().enumerate() {
-            let extra_base = extra_attr(extra, options, start, true);
+            let extra_base = source_attr(extra, options, start, true);
             let (_, extra_precision, fds) =
                 into_rings_with_precision(extra_base, pid, &cpus, &rings)?;
             precisions.push(extra_precision);
@@ -424,8 +409,6 @@ impl Events {
             cpus,
             followers: Vec::new(),
             extra_samplers,
-            helper_extra: options.helper_extra,
-            helper_stopped: std::sync::OnceLock::new(),
             event_ids,
             raw_ids,
             output_ids: std::sync::OnceLock::new(),
@@ -499,7 +482,7 @@ impl Events {
             .map(|(idx, &extra)| {
                 (
                     u32::try_from(idx + 1).unwrap_or(u32::MAX),
-                    extra_attr(extra, options, start, follow_descendants),
+                    source_attr(extra, options, start, follow_descendants),
                 )
             })
             .collect();
@@ -618,8 +601,6 @@ impl Events {
                                 cpus: cpus.to_vec(),
                                 followers: Vec::new(),
                                 extra_samplers,
-                                helper_extra: options.helper_extra,
-                                helper_stopped: std::sync::OnceLock::new(),
                                 event_ids,
                                 raw_ids,
                                 output_ids: std::sync::OnceLock::new(),
@@ -884,9 +865,6 @@ impl Events {
                         std::thread::sleep(self.reader_wait);
                         continue;
                     };
-                    if self.helper_extra && Pass::drops_helper(queue.bytes, self.queue_bytes) {
-                        self.stop_helper();
-                    }
                     self.fall_behind(now_behind);
                     let before = queue.bytes;
                     if shorten {
@@ -955,27 +933,6 @@ impl Events {
         } else {
             record!("perf: the reader caught up");
         }
-    }
-
-    fn stop_helper(&self) {
-        // Held so that nothing switches sampling on meanwhile.
-        let gate = self
-            .gate
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.helper_stopped.set(sys::monotonic()).is_ok() {
-            for fd in &self.extra_samplers {
-                let _ = sys::enable(fd, false);
-            }
-            record!("perf: the reader is behind, the helper event is off");
-        }
-        drop(gate);
-    }
-
-    /// When the reader switched the helper event off to keep up, if it did.
-    #[must_use]
-    pub fn helper_stopped(&self) -> Option<u64> {
-        self.helper_stopped.get().copied()
     }
 
     pub fn behind(&self, until: Option<u64>) -> Vec<(u64, u64)> {
@@ -1124,16 +1081,12 @@ impl Events {
     }
 
     fn enable_sampling(&self, on: bool) {
-        let extra = match self.helper_stopped() {
-            Some(_) => &[],
-            None => self.extra_samplers.as_slice(),
-        };
         for fd in self
             .rings
             .iter()
             .map(sys::Ring::fd)
             .chain(&self.followers)
-            .chain(extra)
+            .chain(&self.extra_samplers)
         {
             let _ = sys::enable(fd, on);
         }
