@@ -558,7 +558,12 @@ fn a_comparison_of_different_units_names_an_event_that_both_recorded() {
         assert_eq!(error(lone), format!("{differ} cycles{hint}"), "{name}");
         assert_eq!(
             error(none_shared),
-            format!("{differ} instructions"),
+            format!("{differ} instructions; record again with --event instructions"),
+            "{name}"
+        );
+        assert_eq!(
+            compared(name, [&[], old], options).unwrap_err().to_string(),
+            format!("{differ} cycles; record again with --event cycles"),
             "{name}"
         );
     }

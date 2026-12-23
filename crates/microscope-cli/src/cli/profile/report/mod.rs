@@ -9,8 +9,8 @@ use microscope_engine::profiler::symbol_norm::{
 };
 use microscope_engine::profiler::{
     CallTree, Cost, Costs, DiffTree, Disassembly, Granularity, IBS_STALLS_EVENT, Keys, Look,
-    MetricScale as CoreMetricScale, NO_KEY, Profile, Query, Side, Source, TAGGED_EVENT, Transform,
-    diff_costs, diff_trees,
+    MetricScale as CoreMetricScale, NO_KEY, Profile, ProfileEvent, Query, Side, Source,
+    TAGGED_EVENT, Transform, diff_costs, diff_trees,
 };
 
 #[derive(Debug, Clone)]
@@ -202,9 +202,14 @@ pub fn ensure_same_unit(
     let hint = event_names(current)
         .into_iter()
         .find(|name| before.contains(name))
-        .map_or_else(String::new, |name| {
-            format!("; both recorded {name}: add --event {name}")
-        });
+        .map_or_else(
+            || {
+                ProfileEvent::from_name(&base_scale.unit).map_or_else(String::new, |event| {
+                    format!("; record again with --event {}", event.name())
+                })
+            },
+            |name| format!("; both recorded {name}: add --event {name}"),
+        );
     bail!(
         "cannot compare profiles with different units: after is {}, before is {}{hint}",
         scale.unit,
