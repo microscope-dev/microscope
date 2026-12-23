@@ -8,7 +8,7 @@
 use std::{
     collections::BTreeSet,
     ffi::OsString,
-    io::{BufRead as _, BufReader, BufWriter, Write as _},
+    io::{BufRead as _, BufReader, BufWriter, Read, Write},
     net::SocketAddr,
     os::unix::fs::OpenOptionsExt as _,
     path::{Path, PathBuf},
@@ -330,6 +330,18 @@ fn run_and_record_child(
     Ok(recording.status)
 }
 
+/// Copies everything it reads to the writer at once, so a prompt shows before its line ends.
+struct Tee<R, W>(R, W);
+
+impl<R: Read, W: Write> Read for Tee<R, W> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.0.read(buf)?;
+        let _ = self.1.write_all(buf.get(..n).unwrap_or_default());
+        let _ = self.1.flush();
+        Ok(n)
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 async fn run_local_inner(
     args: &RunArgs,
@@ -558,20 +570,17 @@ async fn run_local_inner(
                 thread::Builder::new()
                     .name("microscope-child-stdout".to_owned())
                     .spawn(move || {
-                        let mut reader = BufReader::new(out_rx);
-                        let mut line = String::new();
+                        let mut reader = BufReader::new(Tee(out_rx, std::io::stdout()));
+                        let mut line = Vec::new();
                         loop {
                             line.clear();
-                            match reader.read_line(&mut line) {
+                            match reader.read_until(b'\n', &mut line) {
                                 Ok(0) | Err(_) => break,
                                 Ok(_) => {
-                                    let mut out = std::io::stdout().lock();
-                                    let _ = out.write_all(line.as_bytes());
-                                    let _ = out.flush();
-                                    drop(out);
                                     if capture {
-                                        let trimmed =
-                                            line.trim_end_matches(['\r', '\n']).to_owned();
+                                        let trimmed = String::from_utf8_lossy(&line)
+                                            .trim_end_matches(['\r', '\n'])
+                                            .to_owned();
                                         if !trimmed.is_empty() {
                                             let log = line_to_raw_log(
                                                 unix_now_ns(),
@@ -597,20 +606,17 @@ async fn run_local_inner(
                 thread::Builder::new()
                     .name("microscope-child-stderr".to_owned())
                     .spawn(move || {
-                        let mut reader = BufReader::new(err_rx);
-                        let mut line = String::new();
+                        let mut reader = BufReader::new(Tee(err_rx, std::io::stderr()));
+                        let mut line = Vec::new();
                         loop {
                             line.clear();
-                            match reader.read_line(&mut line) {
+                            match reader.read_until(b'\n', &mut line) {
                                 Ok(0) | Err(_) => break,
                                 Ok(_) => {
-                                    let mut err = std::io::stderr().lock();
-                                    let _ = err.write_all(line.as_bytes());
-                                    let _ = err.flush();
-                                    drop(err);
                                     if capture {
-                                        let trimmed =
-                                            line.trim_end_matches(['\r', '\n']).to_owned();
+                                        let trimmed = String::from_utf8_lossy(&line)
+                                            .trim_end_matches(['\r', '\n'])
+                                            .to_owned();
                                         if !trimmed.is_empty() {
                                             let log = line_to_raw_log(
                                                 unix_now_ns(),

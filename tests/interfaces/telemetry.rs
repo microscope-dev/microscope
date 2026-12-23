@@ -333,6 +333,62 @@ fn live_query_over_query_sock_while_microscope_run_is_running() {
 }
 
 #[test]
+fn run_passes_output_through_unchanged_and_at_once() {
+    use std::io::Read as _;
+
+    let scratch = unique_temp_dir("run-bytes");
+    let run_dir = scratch.join("run").display().to_string();
+    let input = scratch.join("input");
+    let bytes = b"before\ncaf\xe9\nafter\r\nno newline \xff";
+    std::fs::write(&input, bytes).unwrap();
+
+    let mut run = Command::new(microscope_bin())
+        .args(["run", "--collect", "output", "-o", &run_dir, "--"])
+        .args(["sh", "-c", r#"cat "$0" && cat "$0" >&2 && timeout 5 cat"#])
+        .arg(&input)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    // The program still waits on stdin, so its last line has no end yet.
+    let mut stdout = vec![0; bytes.len()];
+    run.stdout
+        .as_mut()
+        .unwrap()
+        .read_exact(&mut stdout)
+        .unwrap();
+    assert_eq!(stdout, bytes);
+
+    let run = run.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(0), "stderr: {stderr}");
+    assert!(
+        run.stderr.windows(bytes.len()).any(|part| part == bytes),
+        "stderr: {stderr}"
+    );
+
+    let logs = Command::new(microscope_bin())
+        .args(["sql", "--run", &run_dir, "--format", "json"])
+        .arg("SELECT body, count(*) AS n FROM logs GROUP BY body ORDER BY body")
+        .output()
+        .unwrap();
+    let logs: Value = serde_json::from_slice(&logs.stdout).unwrap();
+    assert_eq!(
+        logs["rows"],
+        serde_json::json!([
+            {"body": "after", "n": 2},
+            {"body": "before", "n": 2},
+            {"body": "caf\u{fffd}", "n": 2},
+            {"body": "no newline \u{fffd}", "n": 2},
+        ])
+    );
+
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+#[test]
 fn schema_exits_cleanly_on_broken_pipe() {
     use std::io::Read as _;
 
