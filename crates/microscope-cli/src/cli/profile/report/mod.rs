@@ -2,15 +2,15 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::Write;
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 pub use microscope_engine::profiler::Metric;
 use microscope_engine::profiler::symbol_norm::{
     PairedDiffCost, PairedMatch, grouped_display_name, pair_normalized_diffs, paired_display_name,
 };
 use microscope_engine::profiler::{
-    CallTree, Cost, Costs, DiffTree, Disassembly, Granularity, Keys, Look,
-    MetricScale as CoreMetricScale, NO_KEY, Profile, Query, Side, Source, Transform, diff_costs,
-    diff_trees,
+    CallTree, Cost, Costs, DiffTree, Disassembly, Granularity, IBS_STALLS_EVENT, Keys, Look,
+    MetricScale as CoreMetricScale, NO_KEY, Profile, Query, Side, Source, TAGGED_EVENT, Transform,
+    diff_costs, diff_trees,
 };
 
 #[derive(Debug, Clone)]
@@ -189,6 +189,43 @@ pub fn transforms(
     Ok(transforms)
 }
 
+/// Fails when the two sides count in different units, naming an event that both recorded.
+pub fn ensure_same_unit(
+    (current, scale): (&Profile, &MetricScale<'_>),
+    (base, base_scale): (&Profile, &MetricScale<'_>),
+) -> Result<()> {
+    if scale.unit == base_scale.unit {
+        return Ok(());
+    }
+
+    let before = event_names(base);
+    let hint = event_names(current)
+        .into_iter()
+        .find(|name| before.contains(name))
+        .map_or_else(String::new, |name| {
+            format!("; both recorded {name}: add --event {name}")
+        });
+    bail!(
+        "cannot compare profiles with different units: after is {}, before is {}{hint}",
+        scale.unit,
+        base_scale.unit
+    )
+}
+
+/// The events a profile sampled, without the streams derived from them.
+fn event_names(profile: &Profile) -> Vec<String> {
+    let events = profile.recorded_events();
+    if events.is_empty() {
+        // A recording of one event keeps only its unit, which --event also takes.
+        return vec![unit(profile, Source::Samples).to_owned()];
+    }
+    events
+        .into_iter()
+        .map(|event| event.name)
+        .filter(|name| !name.starts_with(TAGGED_EVENT) && name != IBS_STALLS_EVENT)
+        .collect()
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "resolves metrics, transforms, and renders flat or tree comparison"
@@ -211,13 +248,8 @@ pub fn write(
                 .context("resolving --metric for --base profile")
         })
         .transpose()?;
-    if let Some(base_scale) = &base_scale {
-        ensure!(
-            scale.unit == base_scale.unit,
-            "cannot compare profiles with different units: after is {}, before is {}",
-            scale.unit,
-            base_scale.unit
-        );
+    if let (Some(base), Some(base_scale)) = (base, &base_scale) {
+        ensure_same_unit((current, &scale), (base, base_scale))?;
     }
     let unit = scale.unit.as_ref();
     if let Some(name) = options.focus {

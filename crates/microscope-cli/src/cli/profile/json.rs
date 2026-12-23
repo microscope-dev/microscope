@@ -11,7 +11,7 @@ use microscope_engine::profiler::{
 };
 use serde::Serialize;
 
-use super::report::{MetricScale, effective_clock_ghz};
+use super::report::{MetricScale, effective_clock_ghz, ensure_same_unit};
 
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -784,7 +784,7 @@ pub fn write_report(
     let diff = base
         .map(|(base_profile, base_program, base_keys, base_query)| {
             build_diff(
-                (keys, &scaled_costs, &scale, &meta, &hw),
+                (profile, keys, &scaled_costs, &scale, &meta, &hw),
                 (base_profile, base_program, base_keys, base_query),
                 source,
                 options,
@@ -806,7 +806,8 @@ pub fn write_report(
 }
 
 fn build_diff(
-    (keys, scaled_costs, scale, meta, hw): (
+    (profile, keys, scaled_costs, scale, meta, hw): (
+        &Profile,
         &Keys<'_>,
         &Costs,
         &MetricScale<'_>,
@@ -819,12 +820,7 @@ fn build_diff(
 ) -> Result<JsonDiff> {
     let base_scale =
         MetricScale::resolve_for_event(base_profile, source, options.metric, options.base_event)?;
-    anyhow::ensure!(
-        scale.unit == base_scale.unit,
-        "cannot compare profiles with different units: after is {}, before is {}",
-        scale.unit,
-        base_scale.unit
-    );
+    ensure_same_unit((profile, scale), (base_profile, &base_scale))?;
     let base_raw = base_keys.functions(base_query);
     let base_untransformed = if base_query.transforms.is_empty() {
         base_raw.weight

@@ -432,6 +432,9 @@ fn a_report_shows_a_helper_event_only_when_asked() {
 
     let asked = report(true, &["--event", "cycles"]);
     assert!(asked.contains("1,000 cycles"), "{asked}");
+    assert!(asked.contains("only own time is comparable"), "{asked}");
+    let recorded = report(false, &["--event", "cycles"]);
+    assert!(!recorded.contains("comparable"), "{recorded}");
 }
 
 #[test]
@@ -520,4 +523,135 @@ fn a_report_ends_with_what_the_recording_cost() {
          microscope's SDK thread was off its CPU for 0.400 s more, \
          waiting to restart traced calls.\n"
     );
+}
+
+/// Writes a profile with one sample of each event listed in `events`, and reports it
+/// against another, both with the settings given.
+fn compared(
+    name: &str,
+    [after, before]: [&[(&str, &str)]; 2],
+    options: &[&str],
+) -> anyhow::Result<String> {
+    use clap::Parser as _;
+    use microscope_data::capture::CaptureBuilder;
+    use microscope_data::capture::records::NONE;
+    use microscope_data::model::{Pid, Tid};
+
+    #[derive(clap::Parser)]
+    struct Wrapper {
+        #[command(flatten)]
+        args: super::ReportArgs,
+    }
+
+    let dir = std::env::temp_dir().join(format!("microscope-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let files = [("after", after), ("before", before)].map(|(side, settings)| {
+        let mut builder = CaptureBuilder::new();
+        for (key, value) in settings {
+            builder.setting(key, value);
+        }
+        let events = settings.iter().find(|(key, _)| *key == "events");
+        let thread = builder.thread(Pid::new(1), Tid::new(1), 0);
+        for event in 0..events.map_or(1, |(_, names)| names.split(',').count()) {
+            let event = u32::try_from(event).unwrap();
+            builder.sample_with_event(thread, 100, 1_000, NONE, NONE, event);
+        }
+
+        let file = dir.join(side);
+        let mut bytes = Vec::new();
+        microscope_data::capture::file::write(&builder.finish(), &mut bytes).unwrap();
+        std::fs::write(&file, bytes).unwrap();
+        file.to_str().unwrap().to_owned()
+    });
+
+    let given = ["microscope", &files[0], "--base", &files[1]];
+    let args = Wrapper::try_parse_from([&given, options].concat())
+        .unwrap()
+        .args;
+    let mut out = Vec::new();
+    let color = crate::cli::terminal::ColorChoice::Never;
+    let reported = super::report(&args, color, &mut out);
+    std::fs::remove_dir_all(&dir).unwrap();
+    reported.map(|()| String::from_utf8(out).unwrap())
+}
+
+const CLOCK_AND_HELPER: &[(&str, &str)] = &[
+    ("events", "cpu-clock,cycles,tagged-cycles,ibs-stalls"),
+    ("helper events", "cycles"),
+];
+
+#[test]
+fn a_comparison_of_different_units_names_an_event_that_both_recorded() {
+    let old: &[_] = &[
+        ("weight", "cycles"),
+        ("events", "cycles,tagged-cycles,ibs-stalls"),
+    ];
+    let lone: &[_] = &[("weight", "cycles")];
+    let none_shared: &[_] = &[
+        ("weight", "instructions"),
+        ("events", "instructions,tagged-cycles,ibs-stalls"),
+    ];
+
+    for (name, options) in [
+        ("units", &[][..]),
+        ("units-tree", &["--tree"]),
+        ("units-json", &["--json"]),
+        ("units-disassemble", &["--disassemble", "main"]),
+    ] {
+        let error = |before| {
+            compared(name, [CLOCK_AND_HELPER, before], options)
+                .unwrap_err()
+                .to_string()
+        };
+        let differ =
+            "cannot compare profiles with different units: after is nanoseconds, before is";
+        let hint = "; both recorded cycles: add --event cycles";
+        assert_eq!(error(old), format!("{differ} cycles{hint}"), "{name}");
+        assert_eq!(error(lone), format!("{differ} cycles{hint}"), "{name}");
+        assert_eq!(
+            error(none_shared),
+            format!("{differ} instructions"),
+            "{name}"
+        );
+    }
+
+    let followed = compared(
+        "units-hint",
+        [CLOCK_AND_HELPER, lone],
+        &["--event", "cycles"],
+    );
+    let followed = followed.unwrap();
+    assert!(followed.contains(" cycles → "), "{followed}");
+}
+
+#[test]
+fn a_comparison_by_a_helper_event_says_what_is_comparable() {
+    let old: &[_] = &[("weight", "cycles"), ("events", "cycles,tagged-cycles")];
+    let stopped = &[CLOCK_AND_HELPER, &[("helper stopped ns", "44000000")]].concat();
+    let own_time = "cycles was sampled only to weigh instructions, so only own time is comparable";
+    let cut = "cycles sampling stopped after 44 ms";
+
+    for options in [&["--event", "cycles"][..], &["--event", "cycles", "--json"]] {
+        let name = format!("helper-{}", options.len());
+        let report = |sides| compared(&name, sides, options).unwrap();
+
+        let whole = report([CLOCK_AND_HELPER, old]);
+        assert_eq!(whole.matches(own_time).count(), 1, "{whole}");
+        assert!(!whole.contains("stopped"), "{whole}");
+
+        let both = report([CLOCK_AND_HELPER, stopped]);
+        assert_eq!(both.matches(own_time).count(), 1, "{both}");
+        assert!(
+            both.contains(&format!("{cut} in the --base profile because")),
+            "{both}"
+        );
+        let after = report([stopped, old]);
+        assert!(after.contains(&format!("{cut} because")), "{after}");
+
+        let asked_for = report([old, old]);
+        assert!(!asked_for.contains(own_time), "{asked_for}");
+    }
+
+    let by_clock = compared("helper-clock", [stopped, CLOCK_AND_HELPER], &[]).unwrap();
+    assert!(!by_clock.contains("cycles"), "{by_clock}");
 }

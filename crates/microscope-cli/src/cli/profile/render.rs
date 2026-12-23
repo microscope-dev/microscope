@@ -237,6 +237,12 @@ fn json_report(
         .map(|base| resolve_report_event(base, args.event.as_deref(), true))
         .transpose()?
         .flatten();
+    if !args.waits {
+        notes.extend(helper_notes(
+            (profile, event),
+            base.as_ref().map(|base| (base, base_event)),
+        ));
+    }
     let granularity = args.granularity();
     let view = look(args.look.view());
     let keys = profile.keys(granularity);
@@ -404,6 +410,11 @@ pub(super) fn ordinary_report(
             "Recorded events: {} — showing {active_name} (use --event <NAME> to select another).",
             listed.join(", ")
         )?;
+    }
+    if !args.waits {
+        for note in helper_notes((profile, selected_event), None) {
+            writeln!(out, "Note: {note}")?;
+        }
     }
 
     processes(profile, args.limit, out)?;
@@ -958,13 +969,8 @@ fn disassemble_report(
                 .context("resolving --metric for --base profile")
         })
         .transpose()?;
-    if let Some(base_scale) = &base_scale {
-        anyhow::ensure!(
-            scale.unit == base_scale.unit,
-            "cannot compare profiles with different units: after is {}, before is {}",
-            scale.unit,
-            base_scale.unit
-        );
+    if let (Some(base), Some(base_scale)) = (&base, &base_scale) {
+        report::ensure_same_unit((profile, &scale), (base, base_scale))?;
     }
     let precision = precision_for_event(profile, source, event);
     let base_precision = base
@@ -1044,6 +1050,14 @@ fn selected_report(
             other_shared_events_hint(profile, base, event, out)?;
         }
     }
+    if !args.waits {
+        for note in helper_notes(
+            (profile, event),
+            base.as_ref().map(|base| (base, base_event)),
+        ) {
+            writeln!(out, "Note: {note}")?;
+        }
+    }
     report::write(
         profile,
         base.as_ref(),
@@ -1075,6 +1089,38 @@ fn selected_report(
         },
         out,
     )
+}
+
+/// What a selected helper event cannot say: it has no callers, and may have ended early.
+fn helper_notes(
+    current: (&Profile, Option<u32>),
+    base: Option<(&Profile, Option<u32>)>,
+) -> Vec<String> {
+    let mut notes = Vec::new();
+    for (side, selected) in [("", Some(current)), (" in the --base profile", base)] {
+        let Some((name, stopped)) = selected.and_then(|(profile, event)| {
+            let recorded = profile.recorded_events().into_iter();
+            let helper = recorded
+                .filter(|recorded| recorded.helper)
+                .find(|recorded| Some(recorded.index) == event)?;
+            Some((helper.name, profile.helper_stopped()))
+        }) else {
+            continue;
+        };
+
+        if notes.is_empty() {
+            notes.push(format!(
+                "{name} was sampled only to weigh instructions, so only own time is comparable"
+            ));
+        }
+        if let Some(after) = stopped {
+            notes.push(format!(
+                "{name} sampling stopped after {} ms{side} because the machine was busy, so compare shares, not amounts",
+                after.as_millis()
+            ));
+        }
+    }
+    notes
 }
 
 fn other_shared_events_hint(
