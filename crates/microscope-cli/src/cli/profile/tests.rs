@@ -466,6 +466,36 @@ fn a_report_says_how_much_of_the_run_an_event_without_a_counter_missed() {
 }
 
 #[test]
+fn a_report_says_how_much_of_the_cpu_time_was_sampled() {
+    use microscope_data::capture::CaptureBuilder;
+    use microscope_data::capture::records::{AccountKind, NONE};
+    use microscope_data::model::{Pid, Tid};
+    use microscope_engine::profiler::Profile;
+
+    let note = |samples: u32| {
+        let mut builder = CaptureBuilder::new();
+        let thread = builder.thread(Pid::new(1), Tid::new(1), 0);
+        for time in 0..samples {
+            builder.sample(thread, time.into(), 100_000, NONE, NONE);
+        }
+        builder.count(AccountKind::Counted as u32, 100_000_000);
+        let mut bytes = Vec::new();
+        microscope_data::capture::file::write(&builder.finish(), &mut bytes).unwrap();
+        let profile = Profile::from_bytes(&bytes).unwrap().profile;
+
+        let mut out = Vec::new();
+        super::summary::coverage(&profile, samples.into(), "nanoseconds", 0, &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+
+    assert_eq!(
+        note(970),
+        "Sampled 97% of 0.100 s CPU time. Totals are scaled up.\n"
+    );
+    assert_eq!(note(996), "", "that rounds to all of it");
+}
+
+#[test]
 fn a_report_ends_with_what_the_recording_cost() {
     use clap::Parser as _;
     use microscope_data::capture::CaptureBuilder;

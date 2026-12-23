@@ -60,11 +60,10 @@ pub(super) fn coverage(
                 plural(sample_count, "sample")
             )?;
         }
-    } else if unit == "nanoseconds" && counted > total {
+    } else if unit == "nanoseconds" && total < counted / 1000 * 995 {
         writeln!(
             out,
-            "The samples reached {:.0}% of the {} of CPU time the program ran{}; totals are \
-             scaled to it, and each function's share comes from the samples.",
+            "Sampled {:.0}% of {} CPU time{}. Totals are scaled up.",
             total as f64 * 100.0 / counted as f64,
             seconds(counted),
             if paused { " while sampling was on" } else { "" }
