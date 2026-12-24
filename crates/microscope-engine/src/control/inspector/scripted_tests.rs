@@ -366,7 +366,17 @@ impl Scripted {
     }
 
     fn arm_line(&mut self, path: &str, line: u64, id: &str) -> Breakpoint {
-        let breakpoint = self.add_line(path, line, crate::BreakpointOptions::default());
+        self.arm_line_with(path, line, id, crate::BreakpointOptions::default())
+    }
+
+    fn arm_line_with(
+        &mut self,
+        path: &str,
+        line: u64,
+        id: &str,
+        options: crate::BreakpointOptions,
+    ) -> Breakpoint {
+        let breakpoint = self.add_line(path, line, options);
         for request in self.sent() {
             if request.method != cdp::SET_BREAKPOINT {
                 continue;
@@ -617,6 +627,49 @@ fn an_interrupt_answered_by_a_breakpoint_stop_ends_with_it() {
         Vec::<String>::new(),
         "the interrupt ended with the stop that answered it"
     );
+}
+
+#[test]
+fn callers_are_listed_only_for_a_hit_that_stops() {
+    let mut scripted = Scripted::connected(1);
+    scripted.sent();
+    let second = crate::BreakpointOptions {
+        hit_condition: Some("==2".parse().expect("a hit condition")),
+        ..Default::default()
+    };
+    let managed = scripted.arm_line_with("app.scripted", 3, "app", second);
+    scripted.harness.start_continue();
+
+    let mut pause = paused("other", &["app"], 2);
+    for (frame, scope) in ["inner", "outer"].into_iter().enumerate() {
+        pause["callFrames"][frame]["scopeChain"] =
+            json!([{"type": "local", "object": {"objectId": scope}}]);
+    }
+    let hit = |scripted: &mut Scripted| {
+        scripted.inspector.event(&[], cdp::PAUSED, pause.clone());
+        scripted.pump_event(cdp::PAUSED);
+        let listing = scripted.sent();
+        assert_eq!(listing.len(), 1);
+        assert_eq!(listing[0].params["objectId"], "inner");
+        scripted.inspector.reply(&listing[0], json!({"result": []}));
+        scripted.pump_reply();
+        scripted.harness.settle_requested_stops();
+    };
+
+    hit(&mut scripted);
+    assert_eq!(scripted.sent_names(), [cdp::RESUME]);
+
+    hit(&mut scripted);
+    let listing = scripted.sent();
+    assert_eq!(listing.len(), 1);
+    assert_eq!(listing[0].params["objectId"], "outer");
+    assert_eq!(scripted.stops(), []);
+
+    scripted.inspector.reply(&listing[0], json!({"result": []}));
+    scripted.pump_reply();
+    scripted.harness.settle_requested_stops();
+    let main = super::super::debug_thread_id(scripted.main());
+    assert_eq!(scripted.stops(), [(main, managed_hit(&managed, 2))]);
 }
 
 #[test]

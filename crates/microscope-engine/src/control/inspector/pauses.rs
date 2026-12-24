@@ -33,6 +33,9 @@ pub(super) struct Paused {
 
     pub(super) listing: BTreeMap<RequestId, (usize, usize)>,
 
+    /// How many frames, from the innermost, V8 was asked to list the variables of.
+    listed: usize,
+
     exception: Option<Thrown>,
 
     answers: Answers,
@@ -61,6 +64,14 @@ impl Paused {
     pub(super) fn depth_holding(&self, thread: crate::ThreadId) -> Option<usize> {
         (self.judged && self.thread.map(debug_thread_id) == Some(thread))
             .then_some(self.frames.len())
+    }
+
+    fn list(&mut self, connection: &Connection, session: &Session, frames: usize) {
+        let asked = self.listed;
+        self.listed = frames.min(self.frames.len());
+        for (index, frame) in self.frames.iter_mut().enumerate().take(frames).skip(asked) {
+            frame.list(connection, session, index, &mut self.listing);
+        }
     }
 }
 
@@ -107,6 +118,70 @@ pub(super) struct PausedFrame {
 }
 
 impl PausedFrame {
+    fn new(scripts: &BTreeMap<Arc<str>, Arc<str>>, frame: &serde_json::Value) -> Self {
+        Self {
+            reported: frame.clone(),
+            path: frame
+                .pointer("/location/scriptId")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|id| scripts.get(id))
+                .map(|url| Arc::from(inspector_protocol::script_path(url).as_ref())),
+            line: frame
+                .pointer("/location/lineNumber")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(u64::MAX),
+            column: frame
+                .pointer("/location/columnNumber")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(u64::MAX),
+            scopes: vec![None; listed_scopes(scope_chain(frame)).len()],
+            given: Vec::new(),
+        }
+    }
+
+    fn list(
+        &mut self,
+        connection: &Connection,
+        session: &Session,
+        index: usize,
+        listing: &mut BTreeMap<RequestId, (usize, usize)>,
+    ) {
+        let chain = scope_chain(&self.reported);
+        let listed = listed_scopes(chain);
+        debug_assert_eq!(listed.len(), self.scopes.len(), "frame {index}'s scopes");
+        for ((position, slot), scope) in self
+            .scopes
+            .iter_mut()
+            .enumerate()
+            .zip(listed.into_iter().filter_map(|index| chain.get(index)))
+        {
+            let sent = scope
+                .pointer("/object/objectId")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| Arc::<str>::from("V8 gave the scope no object"))
+                .and_then(|object| {
+                    connection
+                        .send(
+                            session,
+                            inspector_protocol::GET_PROPERTIES,
+                            serde_json::json!({
+                                "objectId": object,
+                                "ownProperties": true,
+                                "accessorPropertiesOnly": false,
+                                "generatePreview": false,
+                            }),
+                        )
+                        .map_err(|error| Arc::from(error.to_string()))
+                });
+            match sent {
+                Ok(request) => {
+                    listing.insert(request, (index, position));
+                }
+                Err(reason) => *slot = Some(Err(reason)),
+            }
+        }
+    }
+
     pub(super) fn assigned(
         &mut self,
         scope: usize,
@@ -118,11 +193,7 @@ impl PausedFrame {
             .retain(|(at, given, ..)| (*at, &**given) != (scope, name));
         self.given
             .push((scope, name.into(), argument.clone(), value.clone()));
-        let chain = self
-            .reported
-            .get("scopeChain")
-            .and_then(serde_json::Value::as_array)
-            .map_or(&[][..], Vec::as_slice);
+        let chain = scope_chain(&self.reported);
         let Some(position) = listed_scopes(chain)
             .iter()
             .position(|&index| index == scope)
@@ -137,11 +208,7 @@ impl PausedFrame {
     }
 
     fn locals(&self) -> crate::runtime_model::ReportedLocals {
-        let chain = self
-            .reported
-            .get("scopeChain")
-            .and_then(serde_json::Value::as_array)
-            .map_or(&[][..], Vec::as_slice);
+        let chain = scope_chain(&self.reported);
         let mut locals = Vec::new();
         for (scope, index) in self.scopes.iter().zip(listed_scopes(chain)) {
             let block = chain
@@ -220,25 +287,19 @@ pub(super) fn inspector_paused<P: LiveTraceOps>(
     let Some((link, isolate)) = inspector.status.connected_isolate(session) else {
         return Ok(());
     };
-    let mut listing = BTreeMap::new();
     let frames = params["callFrames"]
         .as_array()
         .into_iter()
         .flatten()
-        .enumerate()
-        .map(|(index, frame)| {
-            list_frame(
-                &link.connection,
-                session,
-                &isolate.scripts,
-                frame,
-                index,
-                &mut listing,
-            )
-        })
-        .collect();
-    let listed = listing.is_empty();
-    isolate.paused = Some(Paused {
+        .map(|frame| PausedFrame::new(&isolate.scripts, frame))
+        .collect::<Vec<_>>();
+    // A breakpoint's condition needs only the innermost frame, and often does not stop.
+    let needed = if interrupted || (hits.is_empty() && placed_here.is_empty()) {
+        frames.len()
+    } else {
+        1
+    };
+    let mut paused = Paused {
         hits,
         placed_here,
         thread: None,
@@ -247,7 +308,8 @@ pub(super) fn inspector_paused<P: LiveTraceOps>(
         published: false,
         frames,
         bound: BTreeMap::new(),
-        listing,
+        listing: BTreeMap::new(),
+        listed: 0,
         exception: Thrown::of(params),
         answers: if interrupted {
             Answers::Interrupt
@@ -256,7 +318,10 @@ pub(super) fn inspector_paused<P: LiveTraceOps>(
         } else {
             Answers::Nothing
         },
-    });
+    };
+    paused.list(&link.connection, session, needed);
+    let listed = paused.listing.is_empty();
+    isolate.paused = Some(paused);
     if listed {
         judge_inspector_pause(ctrl)?;
     }
@@ -458,6 +523,9 @@ fn judge_pause<P: LiveTraceOps>(ctrl: &mut Controller<P>, key: &PauseKey) {
         record!("V8's pause stops for none of microscope's breakpoints or steps");
         return;
     };
+    if list_callers(ctrl, key) {
+        return;
+    }
     let Some(inferior) = ctrl.session.inferior_mut() else {
         return;
     };
@@ -475,6 +543,27 @@ fn judge_pause<P: LiveTraceOps>(ctrl: &mut Controller<P>, key: &PauseKey) {
             barrier.pause();
         }
     }
+}
+/// Asks V8 for the variables of the frames it has not listed. The pause is then judged again.
+fn list_callers<P: LiveTraceOps>(ctrl: &mut Controller<P>, (runtime, session): &PauseKey) -> bool {
+    let Some((link, isolate)) = ctrl
+        .session
+        .inferior_mut()
+        .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(runtime))
+        .and_then(|inspector| inspector.status.connected_isolate(session))
+    else {
+        return false;
+    };
+    let Some(paused) = isolate.paused.as_mut() else {
+        return false;
+    };
+    paused.list(&link.connection, session, paused.frames.len());
+    if paused.listing.is_empty() {
+        return false;
+    }
+    paused.judged = false;
+    paused.thread = None;
+    true
 }
 fn pause_reason<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
@@ -933,6 +1022,12 @@ fn continue_through(
     }
 }
 
+fn scope_chain(frame: &serde_json::Value) -> &[serde_json::Value] {
+    frame["scopeChain"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+}
+
 fn listed_scopes(chain: &[serde_json::Value]) -> Vec<usize> {
     let local = chain
         .iter()
@@ -946,66 +1041,4 @@ fn listed_scopes(chain: &[serde_json::Value]) -> Vec<usize> {
         .filter(|(_, scope)| scope["type"] == "block")
         .map(|(index, _)| index);
     (local..chain.len().min(local + 1)).chain(blocks).collect()
-}
-
-fn list_frame(
-    connection: &Connection,
-    session: &Session,
-    scripts: &BTreeMap<Arc<str>, Arc<str>>,
-    frame: &serde_json::Value,
-    index: usize,
-    listing: &mut BTreeMap<RequestId, (usize, usize)>,
-) -> PausedFrame {
-    let chain = frame["scopeChain"]
-        .as_array()
-        .map_or(&[][..], Vec::as_slice);
-    let mut scopes = Vec::new();
-    for scope in listed_scopes(chain)
-        .into_iter()
-        .filter_map(|index| chain.get(index))
-    {
-        let sent = scope
-            .pointer("/object/objectId")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| Arc::<str>::from("V8 gave the scope no object"))
-            .and_then(|object| {
-                connection
-                    .send(
-                        session,
-                        inspector_protocol::GET_PROPERTIES,
-                        serde_json::json!({
-                            "objectId": object,
-                            "ownProperties": true,
-                            "accessorPropertiesOnly": false,
-                            "generatePreview": false,
-                        }),
-                    )
-                    .map_err(|error| Arc::from(error.to_string()))
-            });
-        match sent {
-            Ok(request) => {
-                listing.insert(request, (index, scopes.len()));
-                scopes.push(None);
-            }
-            Err(reason) => scopes.push(Some(Err(reason))),
-        }
-    }
-    PausedFrame {
-        reported: frame.clone(),
-        path: frame
-            .pointer("/location/scriptId")
-            .and_then(serde_json::Value::as_str)
-            .and_then(|id| scripts.get(id))
-            .map(|url| Arc::from(inspector_protocol::script_path(url).as_ref())),
-        line: frame
-            .pointer("/location/lineNumber")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(u64::MAX),
-        column: frame
-            .pointer("/location/columnNumber")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(u64::MAX),
-        scopes,
-        given: Vec::new(),
-    }
 }
