@@ -531,22 +531,44 @@ fn parse_bool_flag(raw: &str) -> Option<bool> {
     }
 }
 
+fn is_user_manager_unit(unit: &str) -> bool {
+    unit.strip_prefix("user@")
+        .is_some_and(|rest| rest.ends_with(".service"))
+}
+
 #[must_use]
 pub fn parse_cgroup(cgroup: &str) -> (Option<String>, Option<String>) {
-    let mut unit = None;
+    let mut unit: Option<String> = None;
+    let mut fallback_unit: Option<String> = None;
     let mut container_id = None;
     for line in cgroup.lines() {
         let path = line.rsplit(':').next().unwrap_or("");
+        let mut line_unit: Option<&str> = None;
+        let mut line_fallback: Option<&str> = None;
         for segment in path.split('/').filter(|s| !s.is_empty()) {
-            if unit.is_none() && segment.ends_with(".service") {
-                unit = Some(segment.to_owned());
+            if segment.ends_with(".service") {
+                if is_user_manager_unit(segment) {
+                    line_fallback = Some(segment);
+                } else {
+                    line_unit = Some(segment);
+                }
             }
             if container_id.is_none() {
                 container_id = extract_container_id(segment);
             }
         }
+        if unit.is_none()
+            && let Some(found) = line_unit
+        {
+            unit = Some(found.to_owned());
+        }
+        if fallback_unit.is_none()
+            && let Some(found) = line_fallback
+        {
+            fallback_unit = Some(found.to_owned());
+        }
     }
-    (unit, container_id)
+    (unit.or(fallback_unit), container_id)
 }
 
 fn extract_container_id(segment: &str) -> Option<String> {
@@ -1018,5 +1040,84 @@ mod tests {
             "K8s projected symlink must work while escaping symlink must be rejected"
         );
         assert_eq!(scan.selected[0].project.as_deref(), Some("checkout"));
+    }
+
+    #[test]
+    fn parse_cgroup_prefers_last_non_user_manager_service_unit() {
+        // cgroup v2 user service nested under user@1000.service
+        let (unit, cid) = parse_cgroup(
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/orders-unit.service\n",
+        );
+        assert_eq!(unit.as_deref(), Some("orders-unit.service"));
+        assert_eq!(cid, None);
+
+        // cgroup v2 user service directly under user@1000.service
+        let (unit, _) =
+            parse_cgroup("0::/user.slice/user-1000.slice/user@1000.service/orders-unit.service\n");
+        assert_eq!(unit.as_deref(), Some("orders-unit.service"));
+
+        // cgroup v2 user manager itself falls back to user@1000.service
+        let (unit, _) =
+            parse_cgroup("0::/user.slice/user-1000.slice/user@1000.service/init.scope\n");
+        assert_eq!(unit.as_deref(), Some("user@1000.service"));
+
+        // cgroup v2 system service
+        let (unit, _) =
+            parse_cgroup("0::/system.slice/system-postgresql.slice/postgresql@16.service\n");
+        assert_eq!(unit.as_deref(), Some("postgresql@16.service"));
+
+        // cgroup v1: earlier controller stops at user@1000.service, later name=systemd has real unit
+        let v1_late = "\
+11:cpu,cpuacct:/user.slice/user-1000.slice/user@1000.service
+10:memory:/user.slice/user-1000.slice/user@1000.service
+1:name=systemd:/user.slice/user-1000.slice/user@1000.service/app.slice/orders-unit.service
+";
+        let (unit, _) = parse_cgroup(v1_late);
+        assert_eq!(unit.as_deref(), Some("orders-unit.service"));
+
+        // cgroup v1: earlier controller has real unit, later controller stops at user@1000.service
+        let v1_early = "\
+12:memory:/user.slice/user-1000.slice/user@1000.service/orders-unit.service
+2:cpu:/user.slice/user-1000.slice/user@1000.service
+";
+        let (unit, _) = parse_cgroup(v1_early);
+        assert_eq!(unit.as_deref(), Some("orders-unit.service"));
+    }
+
+    #[test]
+    fn unit_rule_matches_systemd_user_service() {
+        let scratch = Scratch::new();
+        let root_path = scratch.path();
+        write_proc(
+            root_path,
+            501,
+            "node",
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/orders-unit.service\n",
+            &[],
+        );
+
+        let root = Root::at(root_path);
+        let opts = ScanOptions {
+            runtime_dirs: Vec::new(),
+            pod_annotations_dir: None,
+            self_pid: 99999,
+        };
+        let rules = vec![SelectionRule {
+            kind: RuleKind::Unit,
+            pattern: "orders-unit*".into(),
+            action: RuleAction::Record,
+            project: Some("orders".into()),
+            service: None,
+            signals: SignalSet::ALL,
+        }];
+        let mut cache = BuildIdCache::default();
+        let scan = scan_selected_processes(&root, &opts, &rules, &[], false, &mut cache);
+        assert_eq!(scan.selected.len(), 1);
+        assert_eq!(scan.selected[0].pid, 501);
+        assert_eq!(
+            scan.selected[0].meta.systemd_unit.as_deref(),
+            Some("orders-unit.service")
+        );
+        assert_eq!(scan.selected[0].project.as_deref(), Some("orders"));
     }
 }

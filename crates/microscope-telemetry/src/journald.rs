@@ -267,6 +267,28 @@ fn decode_data_object(
     Some(String::from_utf8_lossy(&raw).into_owned())
 }
 
+fn is_user_manager_unit(unit: &str) -> bool {
+    unit.strip_prefix("user@")
+        .is_some_and(|rest| rest.ends_with(".service"))
+}
+
+fn resolve_systemd_unit(fields: &BTreeMap<String, String>) -> Option<&str> {
+    let sys_unit = fields
+        .get("_SYSTEMD_UNIT")
+        .map(String::as_str)
+        .filter(|s| !s.is_empty());
+    let user_unit = fields
+        .get("_SYSTEMD_USER_UNIT")
+        .map(String::as_str)
+        .filter(|s| !s.is_empty());
+    match (sys_unit, user_unit) {
+        (Some(sys), Some(user)) if is_user_manager_unit(sys) => Some(user),
+        (Some(sys), _) => Some(sys),
+        (None, Some(user)) => Some(user),
+        (None, None) => None,
+    }
+}
+
 /// Converts a decoded `JournalEntry` into a `TelemetryEvent::Log` (extracting
 /// `systemd-coredump` crash events automatically).
 #[must_use]
@@ -283,11 +305,16 @@ pub fn journal_entry_to_event(
         .and_then(|s| s.parse::<u8>().ok())
         .unwrap_or(6);
     let (severity, severity_text) = syslog_priority_to_otel(prio);
-    let unit = entry
-        .fields
-        .get("_SYSTEMD_UNIT")
-        .or_else(|| entry.fields.get("SYSLOG_IDENTIFIER"))
-        .cloned()
+    let systemd_unit = resolve_systemd_unit(&entry.fields);
+    let unit = systemd_unit
+        .or_else(|| {
+            entry
+                .fields
+                .get("SYSLOG_IDENTIFIER")
+                .map(String::as_str)
+                .filter(|s| !s.is_empty())
+        })
+        .map(str::to_owned)
         .unwrap_or_default();
     let pid = entry
         .fields
@@ -330,10 +357,8 @@ pub fn journal_entry_to_event(
         .unwrap_or_default();
     let sender = RawSenderContext {
         project: default_project.map(str::to_owned),
-        resource: entry
-            .fields
-            .get("_SYSTEMD_UNIT")
-            .map(|name| ("systemd.unit".to_owned(), name.clone()))
+        resource: systemd_unit
+            .map(|name| ("systemd.unit".to_owned(), name.to_owned()))
             .into_iter()
             .collect(),
         service: if unit.is_empty() {
@@ -687,5 +712,111 @@ pub(super) mod tests {
         let mut reloaded = JournalCursor::load(&cpath);
         let again = read_journal_bytes(&journal, &mut reloaded, Some(&stats));
         assert!(again.is_empty());
+    }
+
+    #[test]
+    fn journal_entry_prefers_systemd_user_unit_for_user_services() {
+        let entry_with = |kvs: &[(&str, &str)]| JournalEntry {
+            realtime_usec: 1_700_000_000_000_000,
+            seqnum: 1,
+            fields: kvs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+        };
+        let extract_log = |ev: TelemetryEvent| match ev {
+            TelemetryEvent::Log(l) => l,
+            _ => panic!("expected log"),
+        };
+
+        // user@1000.service + _SYSTEMD_USER_UNIT -> prefers _SYSTEMD_USER_UNIT
+        let user_svc = extract_log(journal_entry_to_event(
+            &entry_with(&[
+                ("_SYSTEMD_UNIT", "user@1000.service"),
+                ("_SYSTEMD_USER_UNIT", "orders-unit.service"),
+                ("MESSAGE", "listening"),
+            ]),
+            None,
+        ));
+        assert_eq!(user_svc.sender.service, "orders-unit.service");
+        assert_eq!(
+            user_svc.attrs.get("systemd.unit").map(String::as_str),
+            Some("orders-unit.service")
+        );
+        assert_eq!(
+            user_svc
+                .sender
+                .resource
+                .get("systemd.unit")
+                .map(String::as_str),
+            Some("orders-unit.service")
+        );
+
+        // _SYSTEMD_UNIT absent + _SYSTEMD_USER_UNIT present -> uses _SYSTEMD_USER_UNIT
+        let user_only = extract_log(journal_entry_to_event(
+            &entry_with(&[
+                ("_SYSTEMD_USER_UNIT", "orders-unit.service"),
+                ("MESSAGE", "started"),
+            ]),
+            None,
+        ));
+        assert_eq!(user_only.sender.service, "orders-unit.service");
+        assert_eq!(
+            user_only
+                .sender
+                .resource
+                .get("systemd.unit")
+                .map(String::as_str),
+            Some("orders-unit.service")
+        );
+
+        // System service keeps _SYSTEMD_UNIT
+        let sys_svc = extract_log(journal_entry_to_event(
+            &entry_with(&[
+                ("_SYSTEMD_UNIT", "nginx.service"),
+                ("_SYSTEMD_USER_UNIT", "ignored.service"),
+                ("MESSAGE", "ready"),
+            ]),
+            None,
+        ));
+        assert_eq!(sys_svc.sender.service, "nginx.service");
+        assert_eq!(
+            sys_svc
+                .sender
+                .resource
+                .get("systemd.unit")
+                .map(String::as_str),
+            Some("nginx.service")
+        );
+
+        // user@1000.service without _SYSTEMD_USER_UNIT falls back to user@1000.service
+        let user_mgr = extract_log(journal_entry_to_event(
+            &entry_with(&[
+                ("_SYSTEMD_UNIT", "user@1000.service"),
+                ("MESSAGE", "reloaded"),
+            ]),
+            None,
+        ));
+        assert_eq!(user_mgr.sender.service, "user@1000.service");
+        assert_eq!(
+            user_mgr
+                .sender
+                .resource
+                .get("systemd.unit")
+                .map(String::as_str),
+            Some("user@1000.service")
+        );
+
+        // Neither unit field set falls back to SYSLOG_IDENTIFIER without polluting resource
+        let syslog_only = extract_log(journal_entry_to_event(
+            &entry_with(&[("SYSLOG_IDENTIFIER", "my-daemon"), ("MESSAGE", "hi")]),
+            None,
+        ));
+        assert_eq!(syslog_only.sender.service, "my-daemon");
+        assert_eq!(
+            syslog_only.attrs.get("systemd.unit").map(String::as_str),
+            Some("my-daemon")
+        );
+        assert!(!syslog_only.sender.resource.contains_key("systemd.unit"));
     }
 }
