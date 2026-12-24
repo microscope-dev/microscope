@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use microscope::timings::{Options, Recording};
 use microscope::{BreakpointOptions, BreakpointSpec, ExitStatus, LineNumber, StepKind, StopReason};
 
 use crate::maps::where_stopped;
@@ -223,4 +224,68 @@ async fn steps_come_back_from_a_load_of_mapped_scripts() {
         session.shutdown().await;
     }
     assert!(lies.is_empty(), "{}", lies.join("\n"));
+}
+
+/// Counts what microscope asks V8 for, which is the same on a slow computer. A pause needs a request
+/// to end it, so this also counts the pauses.
+async fn a_load_asks_nothing_of_v8_for_each_file(entry: &str) {
+    const FILES: u64 = 300;
+    // The requests for each file with a breakpoint on a line, and with one in a function.
+    const COSTS: [(&str, u64, u64); 3] = [
+        ("functions", 0, 0),
+        // V8 has to stop for microscope to read each source map.
+        ("mapped", 1, 0),
+        // The text of a module is searched once V8 has compiled it.
+        ("modules", 0, 1),
+    ];
+
+    let mut lies = Vec::new();
+    for (kind, line, function) in COSTS {
+        for (waits, most) in [
+            (at("never-loaded.ts".into(), 1), line),
+            (in_function("neverLoaded"), function),
+        ] {
+            let scratch = ScratchDir::new("node-loads");
+            let directory = scratch.path().display().to_string();
+            let arguments = [&*directory, &FILES.to_string(), kind];
+            let pending = NodeSession::unlaunched_with(entry, "many.cjs", &arguments);
+
+            let recording = Recording::start(Options::default()).expect("count requests");
+            let (session, reason, _events) = pending.run_to_stop(vec![waits.clone()]).await;
+            let output = session.output();
+            session.shutdown().await;
+            let counted = recording.finish().expect("the counts").counters;
+
+            // Setting the breakpoint up takes far fewer requests than there are files.
+            let requests = counted.get("v8_requests").copied().unwrap_or_default();
+            if requests == 0
+                || requests / FILES > most
+                || reason != StopReason::Exited(ExitStatus::Code(0))
+                || !output.contains("loaded in ")
+            {
+                lies.push(format!(
+                    "{kind}, {:?}: {requests} requests for {FILES} files, not {most} for each; {reason:?}; output:\n{output}",
+                    waits.0
+                ));
+            }
+        }
+    }
+    assert!(lies.is_empty(), "node {entry}: {}", lies.join("\n"));
+}
+
+// These run at the same time, each in its own process.
+
+#[tokio::test]
+async fn a_load_asks_nothing_of_v8_for_each_file_in_node_26() {
+    a_load_asks_nothing_of_v8_for_each_file("26").await;
+}
+
+#[tokio::test]
+async fn a_load_asks_nothing_of_v8_for_each_file_in_node_24() {
+    a_load_asks_nothing_of_v8_for_each_file("24").await;
+}
+
+#[tokio::test]
+async fn a_load_asks_nothing_of_v8_for_each_file_in_node_22() {
+    a_load_asks_nothing_of_v8_for_each_file("22").await;
 }

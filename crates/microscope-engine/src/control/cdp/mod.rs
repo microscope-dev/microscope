@@ -226,6 +226,7 @@ impl Connection {
             }
         }
 
+        crate::count!("v8_requests", 1);
         self.shared.wake();
         Ok(RequestId(id))
     }
