@@ -895,13 +895,46 @@ impl TelemetryRuntime {
             handle.thread().unpark();
         }
         if let Some(rt) = self.runtime.take() {
-            // The last StatsD window lives in the listener until it handles stop.
-            if let Some(task) = self.udp_task.take()
-                && rt.block_on(task).is_err()
-            {
-                self.stats.record_drop("statsd", "listener_failed", 1);
+            let udp_task = self.udp_task.take();
+            if tokio::runtime::Handle::try_current().is_ok() {
+                // Blocking on or dropping a Tokio runtime from inside another
+                // Tokio runtime panics. Tear it down on a plain OS thread so
+                // pending StatsD flushes still complete; if thread creation
+                // fails, `shutdown_background` avoids panicking in async context.
+                let (tx, rx) = std::sync::mpsc::sync_channel::<(
+                    tokio::runtime::Runtime,
+                    Option<tokio::task::JoinHandle<()>>,
+                )>(1);
+                let stats = Arc::clone(&self.stats);
+                match thread::Builder::new()
+                    .name("microscope-telemetry-stop".to_owned())
+                    .spawn(move || {
+                        if let Ok((rt, udp_task)) = rx.recv() {
+                            if let Some(task) = udp_task
+                                && rt.block_on(task).is_err()
+                            {
+                                stats.record_drop("statsd", "listener_failed", 1);
+                            }
+                            rt.shutdown_timeout(Duration::from_secs(2));
+                        }
+                    }) {
+                    Ok(handle) => {
+                        let _ = tx.send((rt, udp_task));
+                        let _ = handle.join();
+                    }
+                    Err(_) => {
+                        rt.shutdown_background();
+                    }
+                }
+            } else {
+                // The last StatsD window lives in the listener until it handles stop.
+                if let Some(task) = udp_task
+                    && rt.block_on(task).is_err()
+                {
+                    self.stats.record_drop("statsd", "listener_failed", 1);
+                }
+                rt.shutdown_timeout(Duration::from_secs(2));
             }
-            rt.shutdown_timeout(Duration::from_secs(2));
         }
         for handle in sources {
             let _ = handle.join();
@@ -1206,5 +1239,56 @@ mod tests {
         }
         drop(guard);
         rt.stop();
+    }
+
+    #[test]
+    fn dropping_runtime_inside_tokio_async_context_does_not_panic() {
+        let mut cfg = TelemetryConfig::disabled();
+        cfg.otlp_http.enabled = true;
+        cfg.otlp_http.bind = SocketAddr::from(([127, 0, 0, 1], 0));
+        cfg.statsd.enabled = true;
+        cfg.statsd.bind = SocketAddr::from(([127, 0, 0, 1], 0));
+        cfg.statsd.flush_secs = 1;
+        cfg.chunk_ms = 50;
+
+        for flavor in ["current_thread", "multi_thread"] {
+            let outer = if flavor == "current_thread" {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+            } else {
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .build()
+                    .unwrap()
+            };
+
+            let cfg_clone = cfg.clone();
+            outer.block_on(async move {
+                let out = Arc::new((Mutex::new(Vec::new()), Condvar::new()));
+                let rt = tokio::task::spawn_blocking(move || {
+                    TelemetryRuntime::start(
+                        &cfg_clone,
+                        NormalizerConfig::default(),
+                        Sanitizer::new(
+                            &microscope_data::sanitize::Builtin::DEFAULT,
+                            Vec::new(),
+                            microscope_data::sanitize::HashKey::new(b"test-key"),
+                        ),
+                        None,
+                        false,
+                        Box::new(VecSink(out)),
+                    )
+                    .unwrap()
+                })
+                .await
+                .unwrap();
+
+                // Drop directly inside an async Tokio runtime context; must not panic.
+                drop(rt);
+            });
+        }
     }
 }

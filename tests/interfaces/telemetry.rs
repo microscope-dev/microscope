@@ -425,3 +425,58 @@ fn schema_exits_cleanly_on_broken_pipe() {
         );
     }
 }
+
+#[test]
+fn run_missing_or_non_executable_program_exits_127_without_panicking() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let scratch = unique_temp_dir("run-missing");
+    let non_exec = scratch.join("not-executable.sh");
+    std::fs::write(&non_exec, "#!/bin/sh\necho should-not-run\n").unwrap();
+    std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let missing_prog = "nosuchprog_microscope_bug30_missing";
+    let non_exec_str = non_exec.display().to_string();
+
+    let cases: &[(&str, &[&str], &str)] = &[
+        ("missing-default", &[], missing_prog),
+        ("missing-logs", &["--collect", "logs"], missing_prog),
+        ("nonexec-default", &[], &non_exec_str),
+        ("nonexec-logs", &["--collect", "logs"], &non_exec_str),
+    ];
+
+    for (name, extra_args, program) in cases {
+        let run_dir = scratch.join(name);
+        let output = Command::new(microscope_bin())
+            .arg("run")
+            .args(*extra_args)
+            .args(["-o", &run_dir.display().to_string(), "--", program])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap_or_else(|e| panic!("failed to invoke microscope run for {name}: {e}"));
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            output.status.code(),
+            Some(127),
+            "case={name}: expected exit 127, got {:?}, stderr:\n{stderr}",
+            output.status.code()
+        );
+        assert!(
+            stderr.contains(program),
+            "case={name}: expected stderr to name '{program}', got:\n{stderr}"
+        );
+        assert!(
+            !stderr.contains("panicked")
+                && !stderr.contains("Cannot start a runtime from within a runtime")
+                && !stderr.contains("Cannot drop a runtime"),
+            "case={name}: unexpected panic in stderr:\n{stderr}"
+        );
+        assert!(
+            !run_dir.join("query.sock").exists(),
+            "case={name}: query.sock leaked after launch error"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&scratch);
+}

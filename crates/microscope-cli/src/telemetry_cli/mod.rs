@@ -48,6 +48,8 @@ pub const EXIT_ERR: u8 = 1;
 pub const EXIT_USAGE: u8 = 2;
 /// Exit code when query succeeded with 0 rows.
 pub const EXIT_EMPTY: u8 = 3;
+/// Exit code when a target program cannot be launched (missing or not executable).
+pub const EXIT_NOT_FOUND: u8 = 127;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum OutputFormat {

@@ -24,8 +24,10 @@ use std::{
 use anyhow::{Context as _, Result, bail};
 use clap::Args;
 use microscope_data::sanitize::{Builtin, HashKey, Sanitizer};
+use microscope_engine::backend::perf::LaunchError;
 use microscope_engine::profiler::{
-    Preset, ProbeSelection, RecordOptions, SyscallLevel, Watch, record_watched_with_pid,
+    Preset, ProbeSelection, RecordError, RecordOptions, SyscallLevel, Watch,
+    record_watched_with_pid,
 };
 use microscope_telemetry::{
     TelemetryConfig, TelemetryRuntime,
@@ -44,8 +46,8 @@ use tokio::sync::broadcast;
 use crate::local_store::{LocalStore, prune_old_runs};
 
 use super::{
-    EXIT_ERR, EXIT_OK, EXIT_USAGE, format_rfc3339_ns, parse_byte_size, runs_root_dir,
-    uds_server::UdsServerHandle,
+    EXIT_ERR, EXIT_NOT_FOUND, EXIT_OK, EXIT_USAGE, format_rfc3339_ns, parse_byte_size,
+    runs_root_dir, uds_server::UdsServerHandle,
 };
 
 const RUN_EXAMPLES: &str = "\
@@ -206,6 +208,26 @@ impl TelemetrySink for LocalDuckDbSink {
     }
 }
 
+enum RunLocalError {
+    Launch {
+        program: String,
+        source: std::io::Error,
+    },
+    Other(anyhow::Error),
+}
+
+impl From<anyhow::Error> for RunLocalError {
+    fn from(err: anyhow::Error) -> Self {
+        Self::Other(err)
+    }
+}
+
+impl From<std::io::Error> for RunLocalError {
+    fn from(err: std::io::Error) -> Self {
+        Self::Other(err.into())
+    }
+}
+
 /// Entrypoint for `microscope run`.
 pub async fn run_local(args: &RunArgs) -> ExitCode {
     let collect = match CollectSet::parse(&args.collect) {
@@ -225,7 +247,11 @@ pub async fn run_local(args: &RunArgs) -> ExitCode {
 
     match run_local_inner(args, collect, retain_bytes).await {
         Ok(code) => code,
-        Err(e) => {
+        Err(RunLocalError::Launch { program, source }) => {
+            eprintln!("error: failed to launch '{program}': {source}");
+            ExitCode::from(EXIT_NOT_FOUND)
+        }
+        Err(RunLocalError::Other(e)) => {
             eprintln!("error: {e:#}");
             ExitCode::from(EXIT_ERR)
         }
@@ -298,11 +324,17 @@ fn build_telemetry_config(
     cfg
 }
 
+#[derive(Debug)]
+enum RecordChildError {
+    Launch(std::io::Error),
+    Other(anyhow::Error),
+}
+
 fn run_and_record_child(
     cmd: Command,
     path: &Path,
     on_launched: impl FnOnce(u32),
-) -> Result<std::process::ExitStatus> {
+) -> std::result::Result<std::process::ExitStatus, RecordChildError> {
     let mut options = RecordOptions::preset(Preset::Development);
     options.off_cpu = false;
     options.syscalls.level = SyscallLevel::Off;
@@ -315,9 +347,17 @@ fn run_and_record_child(
     };
 
     // Perf timestamps are monotonic; trace spans use Unix nanoseconds.
-    let mono_ns = clock_gettime(ClockId::CLOCK_MONOTONIC)?.num_nanoseconds();
+    let mono_ns = clock_gettime(ClockId::CLOCK_MONOTONIC)
+        .map_err(|err| RecordChildError::Other(err.into()))?
+        .num_nanoseconds();
     let offset_ns = unix_now_ns().saturating_sub(mono_ns);
-    let recording = record_watched_with_pid(cmd, &options, &mut watch, on_launched)?;
+    let recording = match record_watched_with_pid(cmd, &options, &mut watch, on_launched) {
+        Ok(recording) => recording,
+        Err(RecordError::Launch(LaunchError::Spawn(source)) | RecordError::Start(source)) => {
+            return Err(RecordChildError::Launch(source));
+        }
+        Err(err) => return Err(RecordChildError::Other(err.into())),
+    };
     let mut capture = recording.profile.into_capture();
     microscope_data::object::shift_capture_times(&mut capture, offset_ns);
 
@@ -325,8 +365,10 @@ fn run_and_record_child(
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(path)?;
-    microscope_data::capture::file::write(&capture, BufWriter::new(file))?;
+        .open(path)
+        .map_err(|err| RecordChildError::Other(err.into()))?;
+    microscope_data::capture::file::write(&capture, BufWriter::new(file))
+        .map_err(|err| RecordChildError::Other(err.into()))?;
     Ok(recording.status)
 }
 
@@ -347,7 +389,7 @@ async fn run_local_inner(
     args: &RunArgs,
     collect: CollectSet,
     retain_bytes: u64,
-) -> Result<ExitCode> {
+) -> std::result::Result<ExitCode, RunLocalError> {
     let started_ns = unix_now_ns();
     let run_id = generate_run_id(started_ns);
     let runs_root = runs_root_dir().ok();
@@ -435,7 +477,9 @@ async fn run_local_inner(
             .map(|p| p.display().to_string()),
     };
     let meta_path = run_dir.join("meta.json");
-    let _ = std::fs::write(&meta_path, serde_json::to_vec_pretty(&meta)?);
+    if let Ok(bytes) = serde_json::to_vec_pretty(&meta) {
+        let _ = std::fs::write(&meta_path, bytes);
+    }
 
     // A run outside the runs directory is found by its path, not its id.
     let query = args.output.as_ref().map_or_else(
@@ -447,257 +491,25 @@ async fn run_local_inner(
         run_dir.display()
     );
 
-    let stop_bg = Arc::new(AtomicBool::new(false));
+    let child_result = run_target_or_wait(args, collect, &run_dir, &rt).await;
 
-    let child_exit: Option<i32> = if let Some(program) = args.command.first() {
-        let service_name = Path::new(program)
-            .file_name()
-            .map_or_else(|| "app".to_owned(), |n| n.to_string_lossy().into_owned());
-
-        // Automatic OTel / StatsD / DogStatsD env wiring (only if not already set).
-        let mut auto_env: Vec<(&str, String)> = Vec::new();
-        if let Some(addr) = rt.bound.otlp_http {
-            auto_env.push(("OTEL_EXPORTER_OTLP_ENDPOINT", format!("http://{addr}")));
-            auto_env.push(("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf".to_owned()));
-        }
-        auto_env.push(("OTEL_SERVICE_NAME", service_name.clone()));
-        auto_env.push(("OTEL_METRIC_EXPORT_INTERVAL", "2000".to_owned()));
-        auto_env.push(("OTEL_BSP_SCHEDULE_DELAY", "1000".to_owned()));
-        auto_env.push(("OTEL_BLRP_SCHEDULE_DELAY", "1000".to_owned()));
-        auto_env.push(("OTEL_TRACES_SAMPLER", "always_on".to_owned()));
-        if let Some(addr) = rt.bound.statsd_udp {
-            auto_env.push(("STATSD_HOST", "127.0.0.1".to_owned()));
-            auto_env.push(("STATSD_PORT", addr.port().to_string()));
-            auto_env.push(("DD_AGENT_HOST", "127.0.0.1".to_owned()));
-            auto_env.push(("DD_DOGSTATSD_PORT", addr.port().to_string()));
-        }
-        if let Some(sock) = &rt.bound.statsd_uds {
-            auto_env.push(("DD_DOGSTATSD_SOCKET", sock.display().to_string()));
-        }
-
-        let build_cmd = |out_tx: std::io::PipeWriter, err_tx: std::io::PipeWriter| {
-            let mut cmd = Command::new(program);
-            if let Some(rest) = args.command.get(1..) {
-                cmd.args(rest);
-            }
-            cmd.stdout(Stdio::from(out_tx)).stderr(Stdio::from(err_tx));
-            for (k, v) in &auto_env {
-                if std::env::var_os(k).is_none() {
-                    cmd.env(k, v);
-                }
-            }
-            microscope_engine::backend::clear_ambient_caps_on_exec(&mut cmd);
-            cmd
-        };
-
-        let (mut out_rx, out_tx) = std::io::pipe()?;
-        let (mut err_rx, err_tx) = std::io::pipe()?;
-        let profile_path = run_dir.join("profile.usprof");
-
-        let (child_pid, mut wait_task): (
-            u32,
-            tokio::task::JoinHandle<std::io::Result<std::process::ExitStatus>>,
-        ) = if collect.profile {
-            let cmd = build_cmd(out_tx, err_tx);
-            let (pid_tx, pid_rx) = std::sync::mpsc::sync_channel::<Result<u32, String>>(1);
-            let profile_out = profile_path.clone();
-            let handle = tokio::task::spawn_blocking(move || {
-                let mut sent = false;
-                match run_and_record_child(cmd, &profile_out, |pid| {
-                    sent = true;
-                    let _ = pid_tx.send(Ok(pid));
-                }) {
-                    Ok(status) => Ok(status),
-                    Err(err) => {
-                        if sent {
-                            eprintln!(
-                                "warning: could not record {}: {err:#}",
-                                profile_out.display()
-                            );
-                        } else {
-                            let _ = pid_tx.send(Err(format!("{err:#}")));
-                        }
-                        Err(std::io::Error::other(err.to_string()))
-                    }
-                }
-            });
-            match pid_rx.recv() {
-                Ok(Ok(pid)) => (pid, handle),
-                Ok(Err(err_msg)) => {
-                    let _ = handle.await;
-                    eprintln!(
-                        "warning: could not record {}: {err_msg}",
-                        profile_path.display()
-                    );
-                    let (next_out_rx, next_out_tx) = std::io::pipe()?;
-                    let (next_err_rx, next_err_tx) = std::io::pipe()?;
-                    out_rx = next_out_rx;
-                    err_rx = next_err_rx;
-                    let mut fallback =
-                        build_cmd(next_out_tx, next_err_tx)
-                            .spawn()
-                            .with_context(|| {
-                                format!("failed to launch '{}'", program.to_string_lossy())
-                            })?;
-                    let pid = fallback.id();
-                    let fb_handle = tokio::task::spawn_blocking(move || fallback.wait());
-                    (pid, fb_handle)
-                }
-                Err(_) => bail!("profiler launch channel closed unexpectedly"),
-            }
-        } else {
-            let mut child = build_cmd(out_tx, err_tx)
-                .spawn()
-                .with_context(|| format!("failed to launch '{}'", program.to_string_lossy()))?;
-            let pid = child.id();
-            let handle = tokio::task::spawn_blocking(move || child.wait());
-            (pid, handle)
-        };
-
-        let base_sender = RawSenderContext {
-            project: Some("local".to_owned()),
-            service: service_name.clone(),
-            process: service_name.clone(),
-            pid: Some(child_pid),
-            kernel_verified_pid: true,
-            ..RawSenderContext::default()
-        };
-
-        let out_handle = {
-            let tx = rt.sender();
-            let sender = base_sender.clone();
-            let capture = collect.output;
-            Some(
-                thread::Builder::new()
-                    .name("microscope-child-stdout".to_owned())
-                    .spawn(move || {
-                        let mut reader = BufReader::new(Tee(out_rx, std::io::stdout()));
-                        let mut line = Vec::new();
-                        loop {
-                            line.clear();
-                            match reader.read_until(b'\n', &mut line) {
-                                Ok(0) | Err(_) => break,
-                                Ok(_) => {
-                                    if capture {
-                                        let trimmed = String::from_utf8_lossy(&line)
-                                            .trim_end_matches(['\r', '\n'])
-                                            .to_owned();
-                                        if !trimmed.is_empty() {
-                                            let log = line_to_raw_log(
-                                                unix_now_ns(),
-                                                "stdout",
-                                                trimmed,
-                                                &sender,
-                                            );
-                                            let _ = tx.blocking_send(TelemetryEvent::Log(log));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }),
-            )
-        };
-
-        let err_handle = {
-            let tx = rt.sender();
-            let sender = base_sender.clone();
-            let capture = collect.output;
-            Some(
-                thread::Builder::new()
-                    .name("microscope-child-stderr".to_owned())
-                    .spawn(move || {
-                        let mut reader = BufReader::new(Tee(err_rx, std::io::stderr()));
-                        let mut line = Vec::new();
-                        loop {
-                            line.clear();
-                            match reader.read_until(b'\n', &mut line) {
-                                Ok(0) | Err(_) => break,
-                                Ok(_) => {
-                                    if capture {
-                                        let trimmed = String::from_utf8_lossy(&line)
-                                            .trim_end_matches(['\r', '\n'])
-                                            .to_owned();
-                                        if !trimmed.is_empty() {
-                                            let log = line_to_raw_log(
-                                                unix_now_ns(),
-                                                "stderr",
-                                                trimmed,
-                                                &sender,
-                                            );
-                                            let _ = tx.blocking_send(TelemetryEvent::Log(log));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }),
-            )
-        };
-
-        // Background LISTEN port auto-discovery for Prometheus /metrics.
-        let stop_disc = Arc::clone(&stop_bg);
-        let disc_thread = if collect.metrics {
-            let dyn_targets = Arc::clone(&rt.dynamic_scrapes);
-            let svc_c = service_name.clone();
-            Some(
-                thread::Builder::new()
-                    .name("microscope-prom-discover".to_owned())
-                    .spawn(move || {
-                        discover_and_probe_loop(child_pid, &svc_c, &dyn_targets, &stop_disc);
-                    })?,
-            )
-        } else {
-            None
-        };
-
-        // Wait for child exit OR Ctrl-C / SIGTERM (forwarding signal to child).
-        let status = tokio::select! {
-            res = &mut wait_task => {
-                res.context("child wait task panicked")??
-            }
-            () = wait_termination_signal() => {
-                if let Ok(pid_i32) = i32::try_from(child_pid) {
-                    let _ = nix::sys::signal::kill(
-                        nix::unistd::Pid::from_raw(pid_i32),
-                        nix::sys::signal::Signal::SIGTERM,
-                    );
-                }
-                wait_task
-                    .await
-                    .context("child wait task panicked")??
-            }
-        };
-
-        stop_bg.store(true, Ordering::Relaxed);
-        if let Some(Ok(h)) = out_handle {
-            let _ = h.join();
-        }
-        if let Some(Ok(h)) = err_handle {
-            let _ = h.join();
-        }
-        if let Some(h) = disc_thread {
-            let _ = h.join();
-        }
-
-        // Wait briefly for any trailing OTLP/StatsD packets flushed on child exit.
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        status.code()
-    } else {
-        wait_termination_signal().await;
-        stop_bg.store(true, Ordering::Relaxed);
-        None
-    };
-
-    // Stop runtime first so final chunks flush to DuckDB, then stop UDS server.
-    tokio::task::spawn_blocking(move || rt.stop()).await?;
+    // Always stop runtime on a blocking thread first so final chunks flush to
+    // DuckDB and never drop the nested Tokio runtime inside async context,
+    // then stop the UDS server so `query.sock` is removed cleanly.
+    let stop_result = tokio::task::spawn_blocking(move || rt.stop()).await;
     uds_server.stop().await;
+
+    let child_exit = child_result?;
+    stop_result.map_err(anyhow::Error::from)?;
 
     let ended_ns = unix_now_ns();
     meta.ended_at = Some(format_rfc3339_ns(ended_ns));
     meta.ended_at_ns = Some(ended_ns);
     meta.exit_code = child_exit;
-    let _ = std::fs::write(&meta_path, serde_json::to_vec_pretty(&meta)?);
+    let _ = std::fs::write(
+        &meta_path,
+        serde_json::to_vec_pretty(&meta).map_err(anyhow::Error::from)?,
+    );
 
     if let Some(root) = runs_root {
         let _ = prune_old_runs(&root, retain_bytes, Some(&run_dir));
@@ -705,6 +517,286 @@ async fn run_local_inner(
 
     let code = child_exit.map_or(EXIT_OK, |c| u8::try_from(c.clamp(0, 255)).unwrap_or(1));
     Ok(ExitCode::from(code))
+}
+
+#[allow(clippy::too_many_lines)]
+async fn run_target_or_wait(
+    args: &RunArgs,
+    collect: CollectSet,
+    run_dir: &Path,
+    rt: &TelemetryRuntime,
+) -> std::result::Result<Option<i32>, RunLocalError> {
+    let stop_bg = Arc::new(AtomicBool::new(false));
+
+    let Some(program) = args.command.first() else {
+        wait_termination_signal().await;
+        stop_bg.store(true, Ordering::Relaxed);
+        return Ok(None);
+    };
+
+    let service_name = Path::new(program)
+        .file_name()
+        .map_or_else(|| "app".to_owned(), |n| n.to_string_lossy().into_owned());
+
+    // Automatic OTel / StatsD / DogStatsD env wiring (only if not already set).
+    let mut auto_env: Vec<(&str, String)> = Vec::new();
+    if let Some(addr) = rt.bound.otlp_http {
+        auto_env.push(("OTEL_EXPORTER_OTLP_ENDPOINT", format!("http://{addr}")));
+        auto_env.push(("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf".to_owned()));
+    }
+    auto_env.push(("OTEL_SERVICE_NAME", service_name.clone()));
+    auto_env.push(("OTEL_METRIC_EXPORT_INTERVAL", "2000".to_owned()));
+    auto_env.push(("OTEL_BSP_SCHEDULE_DELAY", "1000".to_owned()));
+    auto_env.push(("OTEL_BLRP_SCHEDULE_DELAY", "1000".to_owned()));
+    auto_env.push(("OTEL_TRACES_SAMPLER", "always_on".to_owned()));
+    if let Some(addr) = rt.bound.statsd_udp {
+        auto_env.push(("STATSD_HOST", "127.0.0.1".to_owned()));
+        auto_env.push(("STATSD_PORT", addr.port().to_string()));
+        auto_env.push(("DD_AGENT_HOST", "127.0.0.1".to_owned()));
+        auto_env.push(("DD_DOGSTATSD_PORT", addr.port().to_string()));
+    }
+    if let Some(sock) = &rt.bound.statsd_uds {
+        auto_env.push(("DD_DOGSTATSD_SOCKET", sock.display().to_string()));
+    }
+
+    let build_cmd = |out_tx: std::io::PipeWriter, err_tx: std::io::PipeWriter| {
+        let mut cmd = Command::new(program);
+        if let Some(rest) = args.command.get(1..) {
+            cmd.args(rest);
+        }
+        cmd.stdout(Stdio::from(out_tx)).stderr(Stdio::from(err_tx));
+        for (k, v) in &auto_env {
+            if std::env::var_os(k).is_none() {
+                cmd.env(k, v);
+            }
+        }
+        microscope_engine::backend::clear_ambient_caps_on_exec(&mut cmd);
+        cmd
+    };
+
+    let launch_err = |source: std::io::Error| RunLocalError::Launch {
+        program: program.to_string_lossy().into_owned(),
+        source,
+    };
+
+    let (mut out_rx, out_tx) = std::io::pipe()?;
+    let (mut err_rx, err_tx) = std::io::pipe()?;
+    let profile_path = run_dir.join("profile.usprof");
+
+    let (child_pid, mut wait_task): (
+        u32,
+        tokio::task::JoinHandle<std::result::Result<std::process::ExitStatus, RunLocalError>>,
+    ) = if collect.profile {
+        enum RecordLaunchError {
+            Launch(std::io::Error),
+            Profiler(String),
+        }
+
+        let cmd = build_cmd(out_tx, err_tx);
+        let (pid_tx, pid_rx) =
+            std::sync::mpsc::sync_channel::<std::result::Result<u32, RecordLaunchError>>(1);
+        let profile_out = profile_path.clone();
+        let program_name = program.to_string_lossy().into_owned();
+        let handle = tokio::task::spawn_blocking(move || {
+            let mut sent = false;
+            match run_and_record_child(cmd, &profile_out, |pid| {
+                sent = true;
+                let _ = pid_tx.send(Ok(pid));
+            }) {
+                Ok(status) => Ok(status),
+                Err(RecordChildError::Launch(source)) => {
+                    if !sent {
+                        let _ = pid_tx.send(Err(RecordLaunchError::Launch(source)));
+                        return Err(RunLocalError::Other(anyhow::anyhow!(
+                            "program launch failed"
+                        )));
+                    }
+                    Err(RunLocalError::Launch {
+                        program: program_name,
+                        source,
+                    })
+                }
+                Err(RecordChildError::Other(err)) => {
+                    if sent {
+                        eprintln!(
+                            "warning: could not record {}: {err:#}",
+                            profile_out.display()
+                        );
+                    } else {
+                        let _ = pid_tx.send(Err(RecordLaunchError::Profiler(format!("{err:#}"))));
+                    }
+                    Err(RunLocalError::Other(err))
+                }
+            }
+        });
+        match pid_rx.recv() {
+            Ok(Ok(pid)) => (pid, handle),
+            Ok(Err(RecordLaunchError::Launch(source))) => {
+                let _ = handle.await;
+                return Err(launch_err(source));
+            }
+            Ok(Err(RecordLaunchError::Profiler(err_msg))) => {
+                let _ = handle.await;
+                let (next_out_rx, next_out_tx) = std::io::pipe()?;
+                let (next_err_rx, next_err_tx) = std::io::pipe()?;
+                out_rx = next_out_rx;
+                err_rx = next_err_rx;
+                let mut fallback = build_cmd(next_out_tx, next_err_tx)
+                    .spawn()
+                    .map_err(launch_err)?;
+                eprintln!(
+                    "warning: could not record {}: {err_msg}",
+                    profile_path.display()
+                );
+                let pid = fallback.id();
+                let fb_handle =
+                    tokio::task::spawn_blocking(move || fallback.wait().map_err(Into::into));
+                (pid, fb_handle)
+            }
+            Err(_) => {
+                return Err(RunLocalError::Other(anyhow::anyhow!(
+                    "profiler launch channel closed unexpectedly"
+                )));
+            }
+        }
+    } else {
+        let mut child = build_cmd(out_tx, err_tx).spawn().map_err(launch_err)?;
+        let pid = child.id();
+        let handle = tokio::task::spawn_blocking(move || child.wait().map_err(Into::into));
+        (pid, handle)
+    };
+
+    let base_sender = RawSenderContext {
+        project: Some("local".to_owned()),
+        service: service_name.clone(),
+        process: service_name.clone(),
+        pid: Some(child_pid),
+        kernel_verified_pid: true,
+        ..RawSenderContext::default()
+    };
+
+    let out_handle = {
+        let tx = rt.sender();
+        let sender = base_sender.clone();
+        let capture = collect.output;
+        Some(
+            thread::Builder::new()
+                .name("microscope-child-stdout".to_owned())
+                .spawn(move || {
+                    let mut reader = BufReader::new(Tee(out_rx, std::io::stdout()));
+                    let mut line = Vec::new();
+                    loop {
+                        line.clear();
+                        match reader.read_until(b'\n', &mut line) {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {
+                                if capture {
+                                    let trimmed = String::from_utf8_lossy(&line)
+                                        .trim_end_matches(['\r', '\n'])
+                                        .to_owned();
+                                    if !trimmed.is_empty() {
+                                        let log = line_to_raw_log(
+                                            unix_now_ns(),
+                                            "stdout",
+                                            trimmed,
+                                            &sender,
+                                        );
+                                        let _ = tx.blocking_send(TelemetryEvent::Log(log));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }),
+        )
+    };
+
+    let err_handle = {
+        let tx = rt.sender();
+        let sender = base_sender.clone();
+        let capture = collect.output;
+        Some(
+            thread::Builder::new()
+                .name("microscope-child-stderr".to_owned())
+                .spawn(move || {
+                    let mut reader = BufReader::new(Tee(err_rx, std::io::stderr()));
+                    let mut line = Vec::new();
+                    loop {
+                        line.clear();
+                        match reader.read_until(b'\n', &mut line) {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {
+                                if capture {
+                                    let trimmed = String::from_utf8_lossy(&line)
+                                        .trim_end_matches(['\r', '\n'])
+                                        .to_owned();
+                                    if !trimmed.is_empty() {
+                                        let log = line_to_raw_log(
+                                            unix_now_ns(),
+                                            "stderr",
+                                            trimmed,
+                                            &sender,
+                                        );
+                                        let _ = tx.blocking_send(TelemetryEvent::Log(log));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }),
+        )
+    };
+
+    // Background LISTEN port auto-discovery for Prometheus /metrics.
+    let stop_disc = Arc::clone(&stop_bg);
+    let disc_thread = if collect.metrics {
+        let dyn_targets = Arc::clone(&rt.dynamic_scrapes);
+        let svc_c = service_name.clone();
+        Some(
+            thread::Builder::new()
+                .name("microscope-prom-discover".to_owned())
+                .spawn(move || {
+                    discover_and_probe_loop(child_pid, &svc_c, &dyn_targets, &stop_disc);
+                })?,
+        )
+    } else {
+        None
+    };
+
+    // Wait for child exit OR Ctrl-C / SIGTERM (forwarding signal to child).
+    let wait_result = tokio::select! {
+        res = &mut wait_task => {
+            res.context("child wait task panicked")?
+        }
+        () = wait_termination_signal() => {
+            if let Ok(pid_i32) = i32::try_from(child_pid) {
+                let _ = nix::sys::signal::kill(
+                    nix::unistd::Pid::from_raw(pid_i32),
+                    nix::sys::signal::Signal::SIGTERM,
+                );
+            }
+            wait_task
+                .await
+                .context("child wait task panicked")?
+        }
+    };
+
+    stop_bg.store(true, Ordering::Relaxed);
+    if let Some(Ok(h)) = out_handle {
+        let _ = h.join();
+    }
+    if let Some(Ok(h)) = err_handle {
+        let _ = h.join();
+    }
+    if let Some(h) = disc_thread {
+        let _ = h.join();
+    }
+
+    let status = wait_result?;
+
+    // Wait briefly for any trailing OTLP/StatsD packets flushed on child exit.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    Ok(status.code())
 }
 
 async fn wait_termination_signal() {
