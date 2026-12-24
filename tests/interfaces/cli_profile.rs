@@ -689,3 +689,52 @@ fn record_writes_a_profile_that_report_summarizes() {
     ]));
     assert!(other.contains(renamed), "{other}");
 }
+
+#[test]
+fn record_saves_profile_on_sigterm() {
+    use std::io::BufRead as _;
+
+    let scratch = support::ScratchDir::new("cli-record-sigterm");
+    let profile_path = scratch.path().join("term.usprof");
+    let spinner = fixture("build/test-programs/profile-vdso");
+    let script = format!("'{}' 15000000; echo ready; exec cat", spinner.display());
+
+    let mut child = microscope_command()
+        .args(["record", "--syscalls", "off", "--event", "cpu-clock", "-o"])
+        .arg(&profile_path)
+        .args(["--", "sh", "-c", &script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn microscope record");
+
+    let mut stdout = std::io::BufReader::new(child.stdout.take().expect("piped stdout"));
+    let mut ready = String::new();
+    stdout
+        .read_line(&mut ready)
+        .expect("read readiness line from target");
+    assert_eq!(ready.trim(), "ready", "unexpected stdout: {ready:?}");
+
+    let pid = i32::try_from(child.id()).expect("valid pid");
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(pid),
+        nix::sys::signal::Signal::SIGTERM,
+    )
+    .expect("send SIGTERM to microscope");
+
+    let output = child.wait_with_output().expect("wait for microscope");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("recorded "),
+        "expected recording summary on stderr: {stderr}"
+    );
+
+    let read = microscope::profiler::Profile::read(&profile_path)
+        .expect("SIGTERM should leave a readable .usprof profile");
+    assert!(!read.truncated, "profile should not be truncated");
+    assert!(
+        read.profile.samples() > 0,
+        "expected non-empty profile after SIGTERM: {stderr}"
+    );
+}

@@ -335,6 +335,7 @@ fn record(args: &RecordArgs, color: ColorChoice) -> Result<i32> {
 
     handle_signals(
         (attached.is_some() || repeated).then(|| Arc::clone(&stop)),
+        Arc::clone(&stop),
         Arc::clone(&trigger),
     )?;
 
@@ -752,7 +753,8 @@ fn numbered(path: &std::path::Path, number: u32) -> PathBuf {
 }
 
 pub(super) fn handle_signals(
-    stop: Option<Arc<AtomicBool>>,
+    interrupt_stop: Option<Arc<AtomicBool>>,
+    terminate_stop: Arc<AtomicBool>,
     trigger: Arc<AtomicBool>,
 ) -> Result<()> {
     use tokio::signal::unix::{SignalKind, signal};
@@ -765,13 +767,14 @@ pub(super) fn handle_signals(
                 let signals = runtime.block_on(async {
                     Ok::<_, std::io::Error>((
                         signal(SignalKind::interrupt())?,
+                        signal(SignalKind::terminate())?,
                         signal(SignalKind::user_defined2())?,
                     ))
                 })?;
                 Ok((runtime, signals))
             });
 
-        let (runtime, (mut interrupts, mut triggers)) = match handled {
+        let (runtime, (mut interrupts, mut terminates, mut triggers)) = match handled {
             Ok(handled) => handled,
             Err(error) => {
                 let _ = installed.send(Err(error));
@@ -785,9 +788,12 @@ pub(super) fn handle_signals(
             loop {
                 tokio::select! {
                     Some(()) = interrupts.recv() => {
-                        if let Some(stop) = &stop {
+                        if let Some(stop) = &interrupt_stop {
                             stop.store(true, Ordering::Relaxed);
                         }
+                    }
+                    Some(()) = terminates.recv() => {
+                        terminate_stop.store(true, Ordering::Relaxed);
                     }
                     Some(()) = triggers.recv() => trigger.store(true, Ordering::Relaxed),
                     else => break,
