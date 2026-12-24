@@ -574,7 +574,23 @@ fn macos_record_options_resolution_matches_platform_contract() {
         "unexpected error: {err}"
     );
 
-    // 3. Explicit --syscalls calls + --snapshots works without --allow-stopping.
+    // 3. --function is refused by name, not for what it would need of the launch.
+    let mut function_opts = RecordOptions {
+        source: SampleSource::Function {
+            symbol: "main".into(),
+        },
+        ..RecordOptions::preset(Preset::Development)
+    };
+    let err = function_opts
+        .resolve_for(&macos)
+        .expect_err("--function rejected on macOS")
+        .to_string();
+    assert!(
+        err.starts_with("--function is not supported on macOS"),
+        "unexpected error: {err}"
+    );
+
+    // 4. Explicit --syscalls calls + --snapshots works without --allow-stopping.
     let mut calls_opts = RecordOptions::preset(Preset::Development);
     calls_opts.syscalls.level = SyscallLevel::Calls;
     calls_opts.syscalls.asked = true;
@@ -589,7 +605,7 @@ fn macos_record_options_resolution_matches_platform_contract() {
     );
     assert!(notes.contains(&super::RecordNote::SyscallsBreakpoints));
 
-    // 4. --preset prod allows 99 Hz sampling, rejects explicit --syscalls.
+    // 5. --preset prod allows 99 Hz sampling, rejects explicit --syscalls.
     assert_eq!(Preset::Production.rate_for(crate::TargetOs::Macos), 99);
     let mut prod_opts = RecordOptions::preset(Preset::Production);
     prod_opts.syscalls.level = SyscallLevel::Off;

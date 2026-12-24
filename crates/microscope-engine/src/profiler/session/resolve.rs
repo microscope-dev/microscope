@@ -183,6 +183,12 @@ impl RecordOptions {
             ));
         }
 
+        if matches!(self.source, SampleSource::Function { .. })
+            && let Some(reason) = caps.function_entry_sampling.unsupported_reason()
+        {
+            return Err(RecordError::Unsupported(reason.to_owned()));
+        }
+
         if self.budget.is_some()
             && self.syscalls.level != SyscallLevel::Off
             && !caps.prod_preset_allows_syscalls

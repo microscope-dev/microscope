@@ -137,7 +137,7 @@ impl PlatformCapabilities {
                     "debugger syscall catchpoints are not supported on macOS: use `microscope syscalls` or `microscope record --syscalls calls` instead",
                 ),
                 function_entry_sampling: Support::No(
-                    "function-entry hardware breakpoint sampling (`--event function:...`) is not supported on macOS: requires Linux perf_event_open",
+                    "--function is not supported on macOS: counting a function's calls requires Linux perf_event_open",
                 ),
                 cpu_profiling: Support::Yes,
                 hardware_pmu_cycles: Support::No(
