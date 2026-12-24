@@ -738,3 +738,39 @@ fn record_saves_profile_on_sigterm() {
         "expected non-empty profile after SIGTERM: {stderr}"
     );
 }
+
+#[test]
+fn record_attach_by_name_ignores_its_own_timeout_launcher() {
+    let scratch = support::ScratchDir::new("cli-record-attach-wrapper");
+    let profile_path = scratch.path().join("missing.usprof");
+    let output = Command::new("timeout")
+        .args(["9"])
+        .arg(support::microscope_bin())
+        .env("MICROSCOPE_CONFIG", "")
+        .args([
+            "record",
+            "-p",
+            "nosuchprog_bug33_absent",
+            "--duration",
+            "1s",
+            "-o",
+        ])
+        .arg(&profile_path)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run microscope record under timeout");
+    assert!(
+        !output.status.success(),
+        "expected non-zero exit when no target matches: {output:?}"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("nosuchprog_bug33_absent"),
+        "expected missing-process error naming the target: {stderr}"
+    );
+    assert!(
+        !profile_path.exists(),
+        "should not have recorded launcher into {}",
+        profile_path.display()
+    );
+}
