@@ -168,6 +168,9 @@ fn push_selected_dimensions(
     if sel.service_explicit {
         push("service.name", &sel.service);
     }
+    if let Some(version) = &sel.meta.env_service_version {
+        push("service.version", version);
+    }
     push("process.executable.name", &sel.program);
     push("microscope.selection", &sel.matched_by);
     if let Some(path) = &sel.meta.exe_path {

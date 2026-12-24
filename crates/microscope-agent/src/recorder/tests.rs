@@ -400,6 +400,80 @@ fn derived_service_names_never_bypass_sanitizer() {
 }
 
 #[test]
+fn build_selected_chunk_data_emits_service_version_dimension() {
+    let with_version = SelectedProcess {
+        pid: 310,
+        program: "node".into(),
+        project: Some("shop".into()),
+        service: "orders-api".into(),
+        service_explicit: true,
+        matched_by: "env: MICROSCOPE_PROJECT".into(),
+        meta: ProcessMetadata {
+            pid: 310,
+            comm: "node".into(),
+            env_service: Some("orders-api".into()),
+            env_service_version: Some("2.4.0+rc1".into()),
+            ..ProcessMetadata::default()
+        },
+    };
+    let raw = build_selected_chunk_data(
+        microscope_data::capture::Capture::default(),
+        1,
+        1,
+        Some("shop"),
+        &[&with_version],
+        Preset::Production,
+        TimeUnit::Ms,
+        "host",
+        &BTreeMap::new(),
+        1_000,
+        0,
+    );
+    assert!(
+        raw.dimensions
+            .iter()
+            .any(|d| d.name == "service.name" && d.value == "orders-api")
+    );
+    assert!(
+        raw.dimensions
+            .iter()
+            .any(|d| d.name == "service.version" && d.value == "2.4.0+rc1")
+    );
+
+    let san = Sanitizer::new(&Builtin::DEFAULT, Vec::new(), HashKey::new(b"k"));
+    let clean = sanitize_chunk(raw, TimeUnit::Ms, &san);
+    assert!(
+        clean
+            .data()
+            .dimensions
+            .iter()
+            .any(|d| d.name == "service.version" && d.value == "2.4.0+rc1")
+    );
+
+    let mut without_version = with_version;
+    without_version.meta.env_service_version = None;
+    let raw_no_ver = build_selected_chunk_data(
+        microscope_data::capture::Capture::default(),
+        1,
+        2,
+        Some("shop"),
+        &[&without_version],
+        Preset::Production,
+        TimeUnit::Ms,
+        "host",
+        &BTreeMap::new(),
+        1_000,
+        0,
+    );
+    assert!(
+        !raw_no_ver
+            .dimensions
+            .iter()
+            .any(|d| d.name == "service.version")
+    );
+}
+
+#[test]
 fn spool_eviction_of_fresh_chunk_fails_pending_flush() {
     let scratch = Scratch::new();
     let policy = Sanitizer::new(&Builtin::DEFAULT, Vec::new(), HashKey::new(b"test-key"));

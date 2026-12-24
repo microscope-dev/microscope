@@ -154,6 +154,7 @@ pub fn classify_selection(
         let explicit_service = meta
             .pod_service
             .clone()
+            .or_else(|| meta.env_service.clone())
             .or_else(|| meta.container_name.clone());
         let service_explicit = explicit_service.is_some();
         let service = explicit_service.unwrap_or_else(|| program.clone());
@@ -286,34 +287,8 @@ pub fn scan_selected_processes(
     // setproctitle after fork, hiding MICROSCOPE_* env vars on children. Inherit selection
     // from a selected ancestor that runs the same executable.
     for mut meta in unmatched {
-        let Some(exe_path) = meta.exe_path.as_deref() else {
-            continue;
-        };
-        let mut cursor = meta.ppid;
-        let mut ancestor: Option<usize> = None;
-        for _ in 0..8 {
-            let Some(parent) = cursor else {
-                break;
-            };
-            if parent == 0 || parent == meta.pid {
-                break;
-            }
-            if result.excluded_pids.contains(&parent) {
-                break;
-            }
-            if let Some(&idx) = selected_by_pid.get(&parent) {
-                if result
-                    .selected
-                    .get(idx)
-                    .is_some_and(|sel| sel.meta.exe_path.as_deref() == Some(exe_path))
-                {
-                    ancestor = Some(idx);
-                }
-                break;
-            }
-            cursor = parents.get(&parent).copied();
-        }
-        let Some(parent_sel) = ancestor.and_then(|idx| result.selected.get(idx)) else {
+        let Some(parent_sel) = find_selected_ancestor(&meta, &parents, &selected_by_pid, &result)
+        else {
             continue;
         };
         let pid = meta.pid;
@@ -323,6 +298,10 @@ pub fn scan_selected_processes(
         }
         let exe_link = root.path(&format!("/proc/{pid}/exe"));
         meta.build_id = build_ids.get_or_read(&exe_link);
+        if meta.env_service_version.is_none() {
+            meta.env_service_version
+                .clone_from(&parent_sel.meta.env_service_version);
+        }
         let inherited = SelectedProcess {
             pid,
             program,
@@ -336,6 +315,30 @@ pub fn scan_selected_processes(
         result.selected.push(inherited);
     }
     result
+}
+
+fn find_selected_ancestor<'a>(
+    meta: &ProcessMetadata,
+    parents: &BTreeMap<u32, u32>,
+    selected_by_pid: &BTreeMap<u32, usize>,
+    result: &'a ScanResult,
+) -> Option<&'a SelectedProcess> {
+    let exe_path = meta.exe_path.as_deref()?;
+    let mut cursor = meta.ppid;
+    for _ in 0..8 {
+        let parent = cursor?;
+        if parent == 0 || parent == meta.pid || result.excluded_pids.contains(&parent) {
+            return None;
+        }
+        if let Some(&idx) = selected_by_pid.get(&parent) {
+            return result
+                .selected
+                .get(idx)
+                .filter(|sel| sel.meta.exe_path.as_deref() == Some(exe_path));
+        }
+        cursor = parents.get(&parent).copied();
+    }
+    None
 }
 
 #[derive(Clone, Default)]
@@ -394,7 +397,7 @@ fn read_process_metadata(
 
     let build_id = None;
 
-    let (env_record, env_project, env_service) = read_allowed_env(&pdir.join("environ"));
+    let env = read_allowed_env(&pdir.join("environ"));
 
     let cgroup_text = fs::read_to_string(pdir.join("cgroup")).unwrap_or_default();
     let (systemd_unit, container_id) = parse_cgroup(&cgroup_text);
@@ -433,9 +436,10 @@ fn read_process_metadata(
         pod_record: cmeta.pod_record,
         pod_project: cmeta.pod_project,
         pod_service: cmeta.pod_service,
-        env_record,
-        env_project,
-        env_service,
+        env_record: env.record,
+        env_project: env.project,
+        env_service: env.service,
+        env_service_version: env.service_version,
     };
     if let Some(st) = starttime {
         cache.procs.insert(
@@ -493,13 +497,89 @@ fn parse_stat(stat: &str) -> Option<(String, Option<u32>, Option<u64>)> {
     Some((comm, ppid, starttime))
 }
 
-fn read_allowed_env(path: &Path) -> (Option<bool>, Option<String>, Option<String>) {
+#[derive(Default)]
+struct AllowedEnv {
+    record: Option<bool>,
+    project: Option<String>,
+    service: Option<String>,
+    service_version: Option<String>,
+}
+
+fn sanitize_env_value(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if !trimmed.is_empty() && trimmed.len() <= 128 && !trimmed.chars().any(char::is_control) {
+        Some(trimmed.to_owned())
+    } else {
+        None
+    }
+}
+
+const fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode(raw: &str) -> String {
+    if !raw.contains('%') {
+        return raw.to_owned();
+    }
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while let Some(&b) = bytes.get(i) {
+        if b == b'%'
+            && let (Some(&hi), Some(&lo)) = (bytes.get(i + 1), bytes.get(i + 2))
+            && let (Some(h), Some(l)) = (hex_nibble(hi), hex_nibble(lo))
+        {
+            out.push((h << 4) | l);
+            i += 3;
+        } else {
+            out.push(b);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| raw.to_owned())
+}
+
+fn parse_otel_resource_attributes(raw: &str) -> (Option<String>, Option<String>) {
+    let mut service = None;
+    let mut version = None;
+    for pair in raw.split(',') {
+        let Some((key, val)) = pair.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if key != "service.name" && key != "service.version" {
+            continue;
+        }
+        let decoded = percent_decode(val.trim());
+        let Some(clean) = sanitize_env_value(&decoded) else {
+            continue;
+        };
+        if key == "service.name" {
+            service = Some(clean);
+        } else {
+            version = Some(clean);
+        }
+    }
+    (service, version)
+}
+
+fn read_allowed_env(path: &Path) -> AllowedEnv {
     let Ok(bytes) = fs::read(path) else {
-        return (None, None, None);
+        return AllowedEnv::default();
     };
     let mut record = None;
     let mut project = None;
-    let mut service = None;
+    let mut microscope_service = None;
+    let mut otel_service = None;
+    let mut otel_attr_service = None;
+    let mut microscope_version = None;
+    let mut otel_attr_version = None;
     for entry in bytes.split(|&b| b == 0) {
         let Ok(text) = std::str::from_utf8(entry) else {
             continue;
@@ -507,20 +587,29 @@ fn read_allowed_env(path: &Path) -> (Option<bool>, Option<String>, Option<String
         if let Some(val) = text.strip_prefix("MICROSCOPE_RECORD=") {
             record = parse_bool_flag(val);
         } else if let Some(val) = text.strip_prefix("MICROSCOPE_PROJECT=") {
-            let trimmed = val.trim();
-            if !trimmed.is_empty() && trimmed.len() <= 128 && !trimmed.chars().any(char::is_control)
-            {
-                project = Some(trimmed.to_owned());
-            }
+            project = sanitize_env_value(val);
         } else if let Some(val) = text.strip_prefix("MICROSCOPE_SERVICE=") {
-            let trimmed = val.trim();
-            if !trimmed.is_empty() && trimmed.len() <= 128 && !trimmed.chars().any(char::is_control)
-            {
-                service = Some(trimmed.to_owned());
+            microscope_service = sanitize_env_value(val);
+        } else if let Some(val) = text.strip_prefix("MICROSCOPE_VERSION=") {
+            microscope_version = sanitize_env_value(val);
+        } else if let Some(val) = text.strip_prefix("OTEL_SERVICE_NAME=") {
+            otel_service = sanitize_env_value(val);
+        } else if let Some(val) = text.strip_prefix("OTEL_RESOURCE_ATTRIBUTES=") {
+            let (attr_svc, attr_ver) = parse_otel_resource_attributes(val);
+            if attr_svc.is_some() {
+                otel_attr_service = attr_svc;
+            }
+            if attr_ver.is_some() {
+                otel_attr_version = attr_ver;
             }
         }
     }
-    (record, project, service)
+    AllowedEnv {
+        record,
+        project,
+        service: microscope_service.or(otel_service).or(otel_attr_service),
+        service_version: microscope_version.or(otel_attr_version),
+    }
 }
 
 fn parse_bool_flag(raw: &str) -> Option<bool> {

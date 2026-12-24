@@ -469,3 +469,119 @@ fn docker_config_v2_json_reads_labels_and_falls_back_to_config_json() {
     );
     assert_eq!(scan.selected[1].project.as_deref(), Some("legacy"));
 }
+
+#[test]
+fn otel_resource_attributes_parsing_edge_cases() {
+    let cases = [
+        (
+            " , deployment.environment=prod , service.version = 1.2.3%2Bbuild.4 , bogus , service.name = orders%20api ",
+            (Some("orders api".into()), Some("1.2.3+build.4".into())),
+        ),
+        (
+            "service.version=v1%ZZ,service.name=a%",
+            (Some("a%".into()), Some("v1%ZZ".into())),
+        ),
+        ("service.version=bad%0Aline,service.name=   ", (None, None)),
+        (
+            "service.version=1.0,service.version=2.0,service.version=",
+            (None, Some("2.0".into())),
+        ),
+        (
+            "service.version=sha=abc123",
+            (None, Some("sha=abc123".into())),
+        ),
+        ("", (None, None)),
+    ];
+    for (input, expected) in cases {
+        assert_eq!(parse_otel_resource_attributes(input), expected, "{input}");
+    }
+}
+
+#[test]
+fn otel_service_name_and_version_precedence() {
+    let scratch = Scratch::new();
+    let root_path = scratch.path();
+    // MICROSCOPE_SERVICE beats OTEL_SERVICE_NAME even when listed earlier;
+    // MICROSCOPE_VERSION beats OTEL_RESOURCE_ATTRIBUTES service.version.
+    write_proc(
+        root_path,
+        701,
+        "node",
+        "0::/\n",
+        &[
+            ("MICROSCOPE_PROJECT", "shop"),
+            ("MICROSCOPE_SERVICE", "explicit-svc"),
+            ("MICROSCOPE_VERSION", "9.9.9"),
+            ("OTEL_SERVICE_NAME", "otel-svc"),
+            ("OTEL_RESOURCE_ATTRIBUTES", "service.version=1.0.0"),
+        ],
+    );
+    // Blank MICROSCOPE_SERVICE falls back to OTEL_SERVICE_NAME (which beats OTEL_RESOURCE_ATTRIBUTES service.name);
+    // service.version is decoded from OTEL_RESOURCE_ATTRIBUTES.
+    write_proc(
+        root_path,
+        702,
+        "node",
+        "0::/\n",
+        &[
+            ("MICROSCOPE_PROJECT", "shop"),
+            ("MICROSCOPE_SERVICE", "   "),
+            ("OTEL_SERVICE_NAME", "orders-api"),
+            (
+                "OTEL_RESOURCE_ATTRIBUTES",
+                "service.name=attr-svc,service.version=2.4.0%2Brc1",
+            ),
+        ],
+    );
+    // Falls back to OTEL_RESOURCE_ATTRIBUTES service.name when both MICROSCOPE_SERVICE and OTEL_SERVICE_NAME are unset.
+    write_proc(
+        root_path,
+        703,
+        "node",
+        "0::/\n",
+        &[
+            ("MICROSCOPE_PROJECT", "shop"),
+            ("OTEL_RESOURCE_ATTRIBUTES", "service.name=attr-only-svc"),
+        ],
+    );
+    // OTEL_* alone must not opt in an unselected process.
+    write_proc(
+        root_path,
+        704,
+        "node",
+        "0::/\n",
+        &[
+            ("OTEL_SERVICE_NAME", "unselected"),
+            ("OTEL_RESOURCE_ATTRIBUTES", "service.version=0.1"),
+        ],
+    );
+
+    let root = Root::at(root_path);
+    let opts = ScanOptions {
+        runtime_dirs: Vec::new(),
+        pod_annotations_dir: None,
+        self_pid: 99999,
+    };
+    let mut cache = BuildIdCache::default();
+    let scan = scan_selected_processes(&root, &opts, &[], &[], false, &mut cache);
+    let summary: Vec<_> = scan
+        .selected
+        .iter()
+        .map(|s| {
+            (
+                s.pid,
+                s.service.as_str(),
+                s.service_explicit,
+                s.meta.env_service_version.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (701, "explicit-svc", true, Some("9.9.9")),
+            (702, "orders-api", true, Some("2.4.0+rc1")),
+            (703, "attr-only-svc", true, None),
+        ]
+    );
+}

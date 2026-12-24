@@ -120,6 +120,7 @@ pub struct ProcessMetadata {
     pub env_record: Option<bool>,
     pub env_project: Option<String>,
     pub env_service: Option<String>,
+    pub env_service_version: Option<String>,
 }
 
 impl ProcessMetadata {
