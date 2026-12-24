@@ -19,7 +19,7 @@ use crate::inspect::allocate_stop_id;
 use crate::inspect::memory::MemoryAccessError;
 use crate::protocol::{LaunchOptions, StopId};
 use crate::target::errno::TargetErrno;
-use crate::target::events::{EVENT_STOP, SI_TKILL, SignalMetadata, SyscallInfo, WaitEvent};
+use crate::target::events::{EVENT_STOP, SignalMetadata, SyscallInfo, WaitEvent};
 use crate::target::signals::Signal;
 use crate::target::tls::{self, TlsModule};
 use crate::target::traits::{
@@ -116,6 +116,7 @@ impl MacosDebugBackend {
             suspend: None,
             sibling_guards: BTreeMap::new(),
             threads: thread_map,
+            unreported_threads: Vec::new(),
             held: BTreeMap::new(),
             stopped: BTreeSet::from([main_tid]),
             starting_threads: BTreeSet::new(),
@@ -215,6 +216,7 @@ impl MacosDebugBackend {
             suspend: None,
             sibling_guards: BTreeMap::new(),
             threads: thread_map,
+            unreported_threads: Vec::new(),
             held: BTreeMap::new(),
             stopped: BTreeSet::new(),
             starting_threads: BTreeSet::new(),
@@ -419,22 +421,8 @@ impl ControlOps for MacosDebugBackend {
 
     fn interrupt(&self, thread: ThreadId) -> Result<bool> {
         self.with_state_mut(|st| {
-            if st.suspend.is_none() {
-                st.suspend = st.task.suspend().ok();
-            }
-            st.stopped.insert(thread);
-            st.siginfo.insert(
-                thread,
-                SignalMetadata {
-                    code: SI_TKILL,
-                    sender: Some(i32::try_from(std::process::id()).unwrap_or(0)),
-                    fault_address: None,
-                },
-            );
-            if let Some(ref tx) = st.messages {
-                let _ = tx.send(WaitEvent::PtraceEvent(thread, Signal::SIGTRAP, EVENT_STOP));
-            }
-            Ok(true)
+            let stop = WaitEvent::PtraceEvent(thread, Signal::SIGTRAP, EVENT_STOP);
+            Ok(st.request_thread_stop(thread, stop))
         })
     }
 
@@ -722,25 +710,12 @@ impl ControlOps for MacosDebugBackend {
 
     fn request_stop(&self, _process: ProcessId, thread: ThreadId) -> Result<()> {
         self.with_state_mut(|st| {
-            if !st.threads.contains_key(&thread) {
-                return Err(backend_error(TargetError::System(TargetErrno::ESRCH)));
+            let stop = WaitEvent::Stopped(thread, Signal::MACOS_SIGSTOP);
+            if st.request_thread_stop(thread, stop) {
+                Ok(())
+            } else {
+                Err(backend_error(TargetError::System(TargetErrno::ESRCH)))
             }
-            if st.suspend.is_none() {
-                st.suspend = st.task.suspend().ok();
-            }
-            st.stopped.insert(thread);
-            st.siginfo.insert(
-                thread,
-                SignalMetadata {
-                    code: SI_TKILL,
-                    sender: Some(i32::try_from(std::process::id()).unwrap_or(0)),
-                    fault_address: None,
-                },
-            );
-            if let Some(ref tx) = st.messages {
-                let _ = tx.send(WaitEvent::Stopped(thread, Signal::MACOS_SIGSTOP));
-            }
-            Ok(())
         })
     }
 
@@ -971,6 +946,7 @@ impl ProcessDiscovery for MacosDebugBackend {
                 suspend: None,
                 sibling_guards: BTreeMap::new(),
                 threads: thread_map,
+                unreported_threads: Vec::new(),
                 held: BTreeMap::new(),
                 stopped: BTreeSet::new(),
                 starting_threads: BTreeSet::new(),

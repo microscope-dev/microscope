@@ -455,6 +455,107 @@ int main(void) {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Starts two threads, then ends them, each when the test creates a file.
+const STARTS_THREADS: &str = r#"
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <unistd.h>
+static atomic_int starting = 2;
+static void wait_for(const char *name) {
+    for (int i = 0; access(name, F_OK) != 0; i++) {
+        if (i == 20000) _exit(9);
+        usleep(1000); // sleep-ok: workload
+    }
+}
+static void create(const char *name) { close(open(name, O_CREAT | O_WRONLY, 0600)); }
+static void *worker(void *arg) {
+    if (atomic_fetch_sub(&starting, 1) == 1) create("started");
+    wait_for("end");
+    return arg;
+}
+int main(int argc, char **argv) {
+    pthread_t threads[2];
+    if (chdir(argv[1]) != 0) return 1;
+    wait_for("start");
+    for (int i = 0; i < 2; i++) pthread_create(&threads[i], NULL, worker, NULL);
+    for (int i = 0; i < 2; i++) pthread_join(threads[i], NULL);
+    create("ended");
+    wait_for("exit");
+    return 7;
+}
+"#;
+
+async fn pause_after_threads_start_and_end(bin: &Path, files: &Path, attached: bool) {
+    let create = |name: &str| fs::write(files.join(name), "").expect("create a file");
+    let (debugger, child) = if attached {
+        let child = Command::new(bin).arg(files).spawn().expect("spawn");
+        let pid = crate::ProcessId::new(u64::from(child.id()));
+        (Debugger::attach(pid).await.expect("attach"), Some(child))
+    } else {
+        (Debugger::new(bin).expect("open"), None)
+    };
+    let handle = debugger.handle();
+    let options = crate::LaunchOptions {
+        arguments: vec![files.into()],
+        ..crate::LaunchOptions::default()
+    };
+    let mut run = tokio::spawn({
+        let handle = handle.clone();
+        async move {
+            if attached {
+                handle.resume().await
+            } else {
+                handle.run_with(options).await
+            }
+        }
+    });
+
+    for (ask, answer, threads) in [("start", "started", 3), ("end", "ended", 1)] {
+        create(ask);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !files.join(answer).exists() {
+            assert!(Instant::now() < deadline, "the program never {answer} them");
+            tokio::time::sleep(Duration::from_millis(1)).await; // sleep-ok: poll
+        }
+        handle.pause().await.expect("pause");
+        assert_eq!(run.await.expect("join").expect("run"), StopReason::Pause);
+
+        let snapshot = handle.snapshot().await.expect("snapshot");
+        assert_eq!(
+            snapshot.threads.len(),
+            threads,
+            "attached {attached}, {answer}: {snapshot:?}"
+        );
+        let handle = handle.clone();
+        run = tokio::spawn(async move { handle.resume().await });
+    }
+
+    create("exit");
+    let exit = run.await.expect("join").expect("run to the end");
+    assert_eq!(exit, StopReason::Exited(ExitStatus::Code(7)));
+    debugger.shutdown().await.expect("shutdown");
+    if let Some(mut child) = child {
+        let _ = child.wait();
+    }
+}
+
+/// A pause raises no Mach exception, so only the pause itself can notice these threads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_macos_pause_lists_threads_that_started_and_ended_since_the_last_stop() {
+    let dir = temp_dir("pause-threads");
+    let bin = compile_c(&dir, "starts_threads", STARTS_THREADS, &[]);
+    sign_get_task_allow(&bin);
+    for (name, attached) in [("launched", false), ("attached", true)] {
+        let files = dir.join(name);
+        fs::create_dir(&files).expect("create the directory for the program's files");
+        let check = pause_after_threads_start_and_end(&bin, &files, attached);
+        (tokio::time::timeout(Duration::from_secs(20), check).await)
+            .unwrap_or_else(|_| panic!("the {name} program hung"));
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn live_macos_debugger_dlopen_pending_breakpoint_via_dyld_notifier() {
     let dir = temp_dir("dlopen");

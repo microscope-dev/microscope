@@ -127,6 +127,8 @@ pub(super) struct ProcessState {
     pub(super) sibling_guards: BTreeMap<ThreadId, ThreadSuspendGuard>,
     /// Known live threads: `ThreadId` -> `(SendRight, tsd_base, name)`.
     pub(super) threads: BTreeMap<ThreadId, (SendRight, u64, Option<String>)>,
+    /// Threads that a stop found but has not reported yet.
+    pub(super) unreported_threads: Vec<ThreadId>,
     /// Held Mach exceptions waiting for `continue_execution`/`step`/`detach`.
     pub(super) held: BTreeMap<ThreadId, HeldStop>,
     /// Threads currently considered stopped by `Controller`.
@@ -206,6 +208,54 @@ impl ProcessState {
             self.forwarding_hw_fault.remove(tid);
         }
         (added, removed)
+    }
+
+    /// Stops `thread` and reports it as `stop`. Returns false if the thread has exited.
+    ///
+    /// Darwin does not say when a thread starts or exits, so the first request of a stop looks.
+    /// It reports each new thread as a clone of `thread`, and its stop last, because
+    /// `Controller` ends the stop as soon as every thread it knows of has stopped.
+    pub(super) fn request_thread_stop(&mut self, thread: ThreadId, stop: WaitEvent) -> bool {
+        let mut events = Vec::new();
+        if self.suspend.is_none() {
+            self.suspend = self.task.suspend().ok();
+            let (added, removed) = self.refresh_threads_locked();
+            self.unreported_threads.extend(added);
+            events.extend(removed.into_iter().map(|gone| WaitEvent::Exited(gone, 0)));
+        }
+
+        let live = self.threads.contains_key(&thread);
+        if live {
+            let new_threads = std::mem::take(&mut self.unreported_threads);
+            for new in &new_threads {
+                self.event_messages
+                    .entry(thread)
+                    .or_default()
+                    .push_back(new.get().cast_signed());
+                events.push(WaitEvent::PtraceEvent(thread, Signal::SIGTRAP, EVENT_CLONE));
+            }
+            self.siginfo.insert(
+                thread,
+                SignalMetadata {
+                    code: SI_TKILL,
+                    sender: Some(i32::try_from(std::process::id()).unwrap_or(0)),
+                    fault_address: None,
+                },
+            );
+            events.push(stop);
+            for &new in &new_threads {
+                events.push(WaitEvent::Stopped(new, Signal::MACOS_SIGSTOP));
+            }
+            self.stopped.insert(thread);
+            self.stopped.extend(new_threads);
+        }
+
+        if let Some(messages) = &self.messages {
+            for event in events {
+                let _ = messages.send(event);
+            }
+        }
+        live
     }
 
     pub(super) fn thread_port(&self, tid: ThreadId) -> Result<&SendRight> {

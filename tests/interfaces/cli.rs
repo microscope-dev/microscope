@@ -853,6 +853,52 @@ fn ctrl_c_pauses_a_running_inferior_before_accepting_more_commands() {
     );
 }
 
+/// macOS does not report the thread that a worker starts, so this also runs there.
+#[test]
+fn a_breakpoint_in_a_node_worker_stops_on_the_worker_thread_each_time() {
+    let stdout = batch(
+        &["node", "--", "tests/fixtures/node/worker/main.js"],
+        &[
+            "break w.js:3",
+            "run",
+            "threads",
+            "print n",
+            "continue",
+            "print n",
+            "delete 1",
+            "continue",
+        ],
+    );
+    let stop = |hit: u32| {
+        let start = format!("stopped at breakpoint 1 (hit {hit}) in ");
+        let line = (stdout.lines())
+            .find(|line| line.starts_with(&start) && line.contains("/worker/w.js:3:3 "))
+            .unwrap_or_else(|| panic!("no stop for hit {hit}:\n{stdout}"));
+        let (_, thread) = line.split_once("[thread ").expect("the thread that hit");
+        thread.split(' ').next().expect("a thread ID").to_owned()
+    };
+
+    let worker = stop(1);
+    assert_eq!(worker, stop(2), "{stdout}");
+    let listed = (stdout.lines()).find(|line| line.starts_with(&format!("* {worker} ")));
+    assert!(
+        listed.is_some_and(|line| !line.contains("MainThread")),
+        "`threads` does not mark the worker's thread {worker}:\n{stdout}"
+    );
+
+    let after_stops = [
+        "(number) n = 0",
+        "(number) n = 1",
+        "worker done",
+        "exited with status 0",
+    ];
+    let mut rest = stdout.as_str();
+    for expected in after_stops {
+        (_, rest) = (rest.split_once(expected))
+            .unwrap_or_else(|| panic!("no {expected:?} in its place:\n{stdout}"));
+    }
+}
+
 #[test]
 fn a_program_named_alone_is_found_on_path() {
     let interpreters = std::path::PathBuf::from(
