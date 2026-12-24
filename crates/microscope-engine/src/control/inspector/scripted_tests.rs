@@ -651,7 +651,7 @@ fn a_pause_at_an_unknown_breakpoint_resumes_unseen() {
 }
 
 #[test]
-fn a_sentinel_that_keeps_pausing_inside_a_function_leaves_its_script_out() {
+fn a_sentinel_that_keeps_pausing_in_a_script_leaves_it_out() {
     let mut scripted = Scripted::connected(1);
     scripted.sent();
     scripted.arm_line("app.scripted", 3, "app");
@@ -662,15 +662,14 @@ fn a_sentinel_that_keeps_pausing_inside_a_function_leaves_its_script_out() {
     scripted.inspector.event(&[], cdp::SCRIPT_PARSED, script);
     scripted.pump_event(cdp::SCRIPT_PARSED);
 
-    let mut call = paused("other", &[&sentinel], 1);
-    call["callFrames"][0]["functionName"] = "work".into();
-    for _ in 0..super::pauses::FUNCTION_PAUSES {
-        scripted.inspector.event(&[], cdp::PAUSED, call.clone());
+    let pause = paused("other", &[&sentinel], 1);
+    for _ in 0..=super::pauses::REPEATED_PAUSES {
+        scripted.inspector.event(&[], cdp::PAUSED, pause.clone());
         scripted.pump_event(cdp::PAUSED);
     }
 
     let mut sent = scripted.sent();
-    let moved = sent.split_off(super::pauses::FUNCTION_PAUSES - 1);
+    let moved = sent.split_off(super::pauses::REPEATED_PAUSES);
     assert!(sent.iter().all(|request| request.method == cdp::RESUME));
     assert_eq!(
         moved.iter().map(Request::named).collect::<Vec<_>>(),

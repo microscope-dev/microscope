@@ -185,10 +185,13 @@ struct Isolate {
 
     sentinel: Option<Sentinel>,
 
-    /// The script of each recent sentinel pause that was inside a function.
-    function_pauses: Vec<Arc<str>>,
+    /// Scripts the sentinel has paused in. Only the first pause in each is of use.
+    entered: BTreeSet<Arc<str>>,
 
-    /// URLs of scripts the sentinel leaves out, because it pauses inside a function there.
+    /// The URL of the script of each recent pause that was not its first.
+    repeats: Vec<Arc<str>>,
+
+    /// URLs of scripts the sentinel leaves out, because it pauses there again and again.
     unwatched: BTreeSet<Arc<str>>,
 
     deferred: Option<serde_json::Value>,
