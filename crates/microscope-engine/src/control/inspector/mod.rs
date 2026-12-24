@@ -195,6 +195,10 @@ struct Inspector {
 
     status: Status,
 
+    /// Disarms the native `GetTargetIds` trap once connected so `SIGKILL` on the debugger
+    /// cannot leave a live breakpoint instruction in Node's teardown path.
+    hook_disarmed: bool,
+
     desired: Vec<ManagedArm>,
 
     step: Option<steps::Stepping>,
@@ -427,6 +431,15 @@ pub(super) fn sync_inspector_hooks<P: LiveTraceOps>(ctrl: &mut Controller<P>) ->
         crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
             .into_iter()
             .filter_map(|bound| {
+                if inferior
+                    .runtimes
+                    .inspectors
+                    .records
+                    .get(&bound.id)
+                    .is_some_and(|inspector| inspector.hook_disarmed)
+                {
+                    return None;
+                }
                 let entry = bound
                     .module
                     .virtual_address(bound.model.native_inspector()?.inspector_hook()?);
@@ -930,6 +943,7 @@ fn inspector_connected<P: LiveTraceOps>(ctrl: &mut Controller<P>, runtime: Runti
     let Some(link) = inspector.status.connected() else {
         return;
     };
+    inspector.hook_disarmed = true;
     let main = Session::main();
     let _ = send(
         &link.connection,
@@ -959,6 +973,29 @@ fn inspector_connected<P: LiveTraceOps>(ctrl: &mut Controller<P>, runtime: Runti
         );
     }
     super::breakpoints::publish_breakpoints_changed(ctrl);
+    let has_entry = ctrl.session.inferior().is_some_and(|inferior| {
+        inferior
+            .runtimes
+            .inspectors
+            .entries
+            .values()
+            .any(|&id| id == runtime)
+    });
+    if has_entry {
+        let running = ctrl
+            .session
+            .inferior()
+            .is_some_and(|inferior| inferior.run.stop().is_none())
+            && !ctrl.session.starting();
+        if !running {
+            let _ = sync_inspector_hooks(ctrl);
+        } else if ctrl.shutdown.is_none()
+            && super::internal_stops::queue_internal_edit(ctrl, super::Edit::RefreshModules).is_ok()
+            && let Err(error) = super::run_control::finish_barrier_if_ready(ctrl)
+        {
+            super::lifecycle::fail_inferior(ctrl, error);
+        }
+    }
 }
 fn release_isolate<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,

@@ -394,6 +394,9 @@ fn outcome(name: &str, event: &str) -> Option<String> {
     if name == "launched" && !event.starts_with("listing") {
         return None;
     }
+    if matches!(name, "connected" | "closed by node") && event.starts_with("listing") {
+        return None;
+    }
     let mut node = phase(name);
     let said = match event {
         "add" => node.add(4),
@@ -468,8 +471,6 @@ const EXPECTED: &[&str] = &[
     "connecting / stale close: - -> (b1 Node's inspector is not connected) messages [] requests [] published [] native []",
     "connected / add: ok -> (b1 waiting for Node's inspector to set the breakpoint; b2 waiting for Node's inspector to set the breakpoint) messages [] requests [Debugger.setBreakpointByUrl] published [BreakpointsChanged] native []",
     "connected / open: - -> (b1 waiting for Node's inspector to set the breakpoint) messages [] requests [] published [] native []",
-    "connected / listing, no sockets: - -> (b1 waiting for Node's inspector to set the breakpoint) messages [] requests [] published [] native [continue 5000 None, continue 5001 None, set_registers 5000 rip=0x50, set_registers 5000 rip=0x0, interrupt 5001]",
-    "connected / listing, one listener: - -> (b1 waiting for Node's inspector to set the breakpoint) messages [] requests [] published [] native [continue 5000 None, continue 5001 None, set_registers 5000 rip=0x50, set_registers 5000 rip=0x0, interrupt 5001]",
     "connected / node closes: - -> (b1 the inspector connection closed: the inspector closed the connection) messages [reply, reply, reply, reply, reply, reply, reply, reply, reply, reply, reply, reply, reply, reply, closed: the inspector closed the connection] requests [] published [BreakpointsChanged, BreakpointsChanged] native []",
     "connected / stale close: - -> (b1 waiting for Node's inspector to set the breakpoint) messages [] requests [] published [] native []",
     "refused / add: ok -> (b1 the inspector connection closed: cannot connect to 127.0.0.1:PORT: Connection refused (os error ERRNO); b2 the inspector connection closed: cannot connect to 127.0.0.1:PORT: Connection refused (os error ERRNO)) messages [] requests [] published [BreakpointsChanged] native []",
@@ -479,7 +480,47 @@ const EXPECTED: &[&str] = &[
     "refused / stale close: - -> (b1 the inspector connection closed: cannot connect to 127.0.0.1:PORT: Connection refused (os error ERRNO)) messages [] requests [] published [] native []",
     "closed by node / add: ok -> (b1 the inspector connection closed: the inspector closed the connection; b2 the inspector connection closed: the inspector closed the connection) messages [] requests [] published [BreakpointsChanged] native []",
     "closed by node / open: - -> (b1 the inspector connection closed: the inspector closed the connection) messages [] requests [] published [] native []",
-    "closed by node / listing, no sockets: - -> (b1 the inspector connection closed: the inspector closed the connection) messages [] requests [] published [] native [continue 5000 None, continue 5001 None, set_registers 5000 rip=0x50, set_registers 5000 rip=0x0, interrupt 5001]",
-    "closed by node / listing, one listener: - -> (b1 the inspector connection closed: the inspector closed the connection) messages [] requests [] published [] native [continue 5000 None, continue 5001 None, set_registers 5000 rip=0x50, set_registers 5000 rip=0x0, interrupt 5001]",
     "closed by node / stale close: - -> (b1 the inspector connection closed: the inspector closed the connection) messages [] requests [] published [] native []",
 ];
+
+#[test]
+fn connecting_disarms_the_inspector_hook() {
+    let hook = crate::VirtualAddress::new(HOOK);
+    let unopened = phase("unopened");
+    let inferior = unopened
+        .harness
+        .controller
+        .session
+        .inferior()
+        .expect("inferior");
+    assert!(inferior.traps.breakpoints.contains_key(&hook));
+    assert!(inferior.runtimes.inspectors.planted().contains(&hook));
+
+    let connected = phase("connected");
+    let inferior = connected
+        .harness
+        .controller
+        .session
+        .inferior()
+        .expect("inferior");
+    assert!(
+        !inferior.traps.breakpoints.contains_key(&hook),
+        "GetTargetIds trap must be removed once connected"
+    );
+    assert!(
+        !inferior.runtimes.inspectors.planted().contains(&hook),
+        "GetTargetIds entry must not remain tracked once connected"
+    );
+
+    let closed = phase("closed by node");
+    let inferior = closed
+        .harness
+        .controller
+        .session
+        .inferior()
+        .expect("inferior");
+    assert!(
+        !inferior.traps.breakpoints.contains_key(&hook),
+        "GetTargetIds trap must stay disarmed after disconnect"
+    );
+}

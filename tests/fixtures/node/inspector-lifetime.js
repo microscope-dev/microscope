@@ -19,7 +19,7 @@ async function main() {
   const before = counters.outstanding();
   for (let i = 0; i < 64; i++) {
     const targets = await listing();
-    if (targets.length) throw new Error('inspector UUID disclosed');
+    if (!Array.isArray(targets)) throw new Error('expected JSON array from /json/list');
   }
   console.log(`COPIES ${counters.outstanding() - before}`);
 }
