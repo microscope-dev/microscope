@@ -50,6 +50,7 @@
 }
 
 .mark {
+  --logo-lens: light-dark(#96321f, #e58a68);
   width: 24px;
   height: 24px;
   flex-shrink: 0;
@@ -58,6 +59,12 @@
 
 .mark + .label {
   margin-inline-start: 4px;
+}
+
+.wordmark {
+  display: block;
+  width: 107px;
+  height: 14px;
 }
 
 .brand:hover,

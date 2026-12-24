@@ -31,6 +31,8 @@ export interface Palette {
   good: string;
   bad: string;
   series: string[];
+  /** From few to many, for heatmaps. */
+  heat: string[];
 }
 
 export interface DrawContext {
@@ -721,6 +723,7 @@ export function palette(): Palette {
     good: read("--status-ok"),
     bad: read("--status-err"),
     series: Array.from({ length: 8 }, (_, at) => read(`--chart-series-${at + 1}`)),
+    heat: Array.from({ length: 7 }, (_, at) => read(`--chart-heat-${at}`)),
   };
   probe.remove();
   return found;

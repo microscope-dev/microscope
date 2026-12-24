@@ -85,7 +85,14 @@ function draw(
 ) {
   const frame = prepare(view, result, width, offset, height);
   let visualization: unknown;
-  const theme = { ink: "black", bad: "red", good: "green", accent: "blue", series: ["orange"] };
+  const theme = {
+    ink: "black",
+    bad: "red",
+    good: "green",
+    accent: "blue",
+    series: ["orange"],
+    heat: ["white", "gray", "black"],
+  };
   runInNewContext(frame.code.source, {
     microscope: {
       theme,
@@ -142,13 +149,13 @@ test("every package emits a validated, selectable visualization", () => {
   }
 });
 
-test("heatmap opacity stays in range when the maximum count is 99", () => {
+test("heatmap colors run from the first of the ramp to the last", () => {
   const bins = data("t:timestamp bucket:int count:int", [
     [1, 5, 0],
     [2, 5, 99],
   ]);
   const { visualization } = draw("heatmap", bins);
-  expect(visualization.shapes.map((shape) => shape.opacity)).toEqual([0.1, 1]);
+  expect(visualization.shapes.map((shape) => shape.fill)).toEqual(["white", "black"]);
 });
 
 test.each(["ranked", "breakdown", "timeline", "waterfall"])(

@@ -47,7 +47,11 @@ function server(stored: Record<string, unknown> = {}) {
 describe("preferences", () => {
   test("a theme brings its fonts, and a chosen font outlasts the theme", () => {
     applyPrefs();
-    expect(dataset).toMatchObject({ theme: "instrument", uiFont: "b612", codeFont: "plex-mono" });
+    expect(dataset).toMatchObject({
+      theme: "microscope",
+      uiFont: "dm-sans",
+      codeFont: "plex-mono",
+    });
 
     act(() => setPrefs({ theme: "tidepool" }));
     expect(dataset).toMatchObject({ theme: "tidepool", uiFont: "hanken", codeFont: "spline-mono" });
@@ -125,19 +129,19 @@ describe("the account's Appearance section", () => {
   test("arrow keys move through the themes", async () => {
     server();
     render(() => <PreferenceSections />);
-    (page.getByRole("radio", { name: "Instrument" }).element() as HTMLElement).focus();
+    (page.getByRole("radio", { name: "Microscope" }).element() as HTMLElement).focus();
     await userEvent.keyboard("{ArrowRight}");
-    await expect.poll(() => dataset.theme).toBe("brass");
+    await expect.poll(() => dataset.theme).toBe("instrument");
   });
 
   test("is accessible in both modes", async () => {
-    server({ theme: "instrument" });
+    server({ theme: "microscope" });
     render(() => (
       <main>
         <PreferenceSections />
       </main>
     ));
-    await expect.element(page.getByRole("radio", { name: "Instrument" })).toBeChecked();
+    await expect.element(page.getByRole("radio", { name: "Microscope" })).toBeChecked();
     for (const mode of ["light", "dark"] as const) {
       act(() => setPrefs({ mode }));
       await expectAccessible();

@@ -199,6 +199,9 @@ importers:
       '@fontsource/b612-mono':
         specifier: 5.3.1
         version: 5.3.1
+      '@fontsource/dm-sans':
+        specifier: 5.3.1
+        version: 5.3.1
       '@fontsource/familjen-grotesk':
         specifier: 5.3.1
         version: 5.3.1
@@ -362,6 +365,9 @@ packages:
 
   '@fontsource/b612@5.3.1':
     resolution: {integrity: sha512-Vq7gDC4OlNDArQNBNa/6Uy57ft6eOVfUwTnzDGt4n2pbYQ5zV/LrQNG62C21SFGk/CaILbsTpUBg0J3eyKo7Mg==}
+
+  '@fontsource/dm-sans@5.3.1':
+    resolution: {integrity: sha512-qe5M3z4+aqz7XsfqUCCNnLDnjb1K/NbejQMdgtEECgT2skQLzFpStZrJFPkNRUoNhZaejt6xba57uA+FRyEzJg==}
 
   '@fontsource/familjen-grotesk@5.3.1':
     resolution: {integrity: sha512-m89bd+kcczZU6IYjamEyjqSOfawIF4E3X0lnhcKsWCVRJRM1O90pBZW82fs9Ck8fq1oV7k7BtGwoD8TeK5tk7w==}
@@ -1531,6 +1537,8 @@ snapshots:
   '@fontsource/b612-mono@5.3.1': {}
 
   '@fontsource/b612@5.3.1': {}
+
+  '@fontsource/dm-sans@5.3.1': {}
 
   '@fontsource/familjen-grotesk@5.3.1': {}
 

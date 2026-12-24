@@ -5,9 +5,10 @@
  */
 
 /** What someone who has not picked a theme sees. */
-export const DEFAULT_THEME: ThemeId = "instrument";
+export const DEFAULT_THEME: ThemeId = "microscope";
 
 export const UI_FONTS = [
+  { id: "dm-sans", label: "DM Sans" },
   { id: "plex", label: "IBM Plex Sans" },
   { id: "b612", label: "B612" },
   { id: "atkinson", label: "Atkinson Hyperlegible" },
@@ -39,6 +40,12 @@ export type CodeFontId = (typeof CODE_FONTS)[number]["id"];
 
 /** `ui` and `code` are the fonts a theme comes with. */
 const themes = [
+  {
+    id: "microscope",
+    name: "Microscope",
+    ui: "dm-sans",
+    code: "plex-mono",
+  },
   {
     id: "instrument",
     name: "Instrument",
@@ -87,7 +94,6 @@ const themes = [
     ui: "familjen",
     code: "fira",
   },
-  { id: "basalt", name: "Basalt", ui: "inter", code: "jetbrains" },
   {
     id: "glacier",
     name: "Glacier",

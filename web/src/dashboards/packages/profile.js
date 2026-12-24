@@ -25,7 +25,7 @@ const seriesIndex = (name, count) => {
 
 globalThis.microscope.draw((input, { width }) => {
   const { projection, rows, height, step, top, units, profile } = input;
-  const { ink, ink2 = ink, accent, series, good, bad, line = ink2 } = globalThis.microscope.theme;
+  const { ink, ink2 = ink, series, heat, good, bad, line = ink2 } = globalThis.microscope.theme;
   const diff = projection === "differential";
   const compare = projection === "comparison";
   const ns = units.value === "ns" || units.value === "nanoseconds";
@@ -89,12 +89,12 @@ globalThis.microscope.draw((input, { width }) => {
       });
     for (const [i, { x, y, end, name, inclusive, baseline, self }] of rows.entries()) {
       const delta = diff ? inclusive - baseline : 0;
-      const fill = diff ? color(delta) : (series[seriesIndex(name, series.length)] ?? accent);
+      const fill = diff ? color(delta) : series[seriesIndex(name, series.length)];
       const opacity = diff
         ? delta
           ? 0.22 + (0.23 * Math.abs(delta)) / Math.max(inclusive, baseline)
           : 0.12
-        : 0.36;
+        : 0.45;
       const w = end - x;
       const right = w >= 3 ? end - 1 : end;
       if (raster) {
@@ -165,8 +165,8 @@ globalThis.microscope.draw((input, { width }) => {
         );
         rect(center, y, 1, step, ink2, radius ? 0.5 : 0.16);
       } else {
-        rect(0, y + 1, plot * (r.inclusive / (total || 1)), step - 2, accent, 0.09);
-        rect(0, y + 1, plot * (r.self / (total || 1)), step - 2, accent, 0.22);
+        rect(0, y + 1, plot * (r.inclusive / (total || 1)), step - 2, heat[0]);
+        rect(0, y + 1, plot * (r.self / (total || 1)), step - 2, heat[1]);
         if (tree && r.depth) {
           x += Math.min(r.depth * 12, Math.floor(names / 3));
           rect(x - 9, y, 1, step / 2, ink2, 0.65);

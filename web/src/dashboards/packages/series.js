@@ -73,6 +73,7 @@ globalThis.microscope.draw((input, { width }) => {
     line = ink2,
     surface = "white",
     accent,
+    heat: ramp = [accent],
     changed = accent,
   } = globalThis.microscope.theme;
   const shapes = [];
@@ -221,13 +222,13 @@ globalThis.microscope.draw((input, { width }) => {
     band.spans.push([start, right, i]);
   };
   if (heat) {
-    const opacity = (value) => 0.1 + 0.9 * Math.sqrt(value / (max || 1));
+    const shade = (value) => ramp[Math.round((ramp.length - 1) * Math.sqrt(value / (max || 1)))];
     if (axes) {
       const label = count(max);
-      const key = width - 74 - label.length * 6.4;
+      const key = width - 8 - ramp.length * 11 - label.length * 6.4;
       if (key > 18) {
         text(key - 6, 10, "0", "end");
-        for (let i = 0; i < 6; i++) rect(key + i * 11, 6, 10, 8, accent, opacity((i / 5) * max));
+        for (const [i, fill] of ramp.entries()) rect(key + i * 11, 6, 10, 8, fill);
         text(width - 2, 10, label, "end");
         if (key > 110) text(key - 24, 10, "Count", "end");
       }
@@ -240,7 +241,7 @@ globalThis.microscope.draw((input, { width }) => {
       const start = binY(row.bucket + binSize);
       const end = binY(row.bucket);
       const h = end - start;
-      rect(left, start, w - (w >= 5 ? 1 : 0), h - (h >= 5 ? 1 : 0), accent, opacity(values[i]));
+      rect(left, start, w - (w >= 5 ? 1 : 0), h - (h >= 5 ? 1 : 0), shade(values[i]));
       hit(start, end, left, Math.min(width, left + w), i);
     }
   } else if (lineChart) {

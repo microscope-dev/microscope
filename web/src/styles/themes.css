@@ -13,6 +13,34 @@
  *   --t-line, --t-line-strong  how much ink is in a border
  *   --t-hue-2 to --t-hue-8   chart series after the first, as OKLCH hues at --t-chroma
  */
+[data-theme="microscope"] {
+  --t-canvas: light-dark(#f5efe1, #14140f);
+  --t-surface: light-dark(#fdf9ec, #1f1e18);
+  --t-ink: light-dark(#25251c, #f5efe1);
+  --t-data: light-dark(#17589c, #7db6f5);
+  --t-action: light-dark(#96321f, #e58a68);
+  --t-error: light-dark(#b3152b, #ff9a9e);
+  --t-warn: light-dark(#7a5200, #ecc266);
+  --t-chroma: 0.15;
+  --t-hue-2: 45;
+  --t-hue-3: 155;
+  --t-hue-4: 80;
+  --t-hue-5: 325;
+  --t-hue-6: 200;
+  --t-hue-7: 110;
+  --t-hue-8: 285;
+  --radius-sm: 2px;
+  --radius-md: 2px;
+  /* The marketing site's eyepiece, paper to brick. */
+  --chart-heat-0: light-dark(#f0e0c8, #3a2a20);
+  --chart-heat-1: light-dark(#e4bd95, #6b3725);
+  --chart-heat-2: light-dark(#d5936a, #a04d30);
+  --chart-heat-3: light-dark(#bf6643, #cf7046);
+  --chart-heat-4: light-dark(#9b3823, #e99b6a);
+  --chart-heat-5: light-dark(#6d2013, #f5c898);
+  --chart-heat-6: light-dark(#3d120b, #fff0d6);
+}
+
 [data-theme="instrument"] {
   --t-canvas: light-dark(#d9e1d8, #10191a);
   --t-surface: light-dark(#f2f5ef, #182425);
@@ -189,26 +217,6 @@
   --t-hue-8: 20;
   --radius-sm: 0px;
   --radius-md: 0px;
-}
-
-[data-theme="basalt"] {
-  --t-canvas: light-dark(#e6e6e6, #0f0f0f);
-  --t-surface: light-dark(#fafafa, #1a1a1a);
-  --t-ink: light-dark(#161616, #ededed);
-  --t-data: light-dark(#4a4a4a, #bdbdbd);
-  --t-action: light-dark(#161616, #ededed);
-  --t-error: light-dark(#a53d05, #ff8b3d);
-  --t-warn: light-dark(#7a5400, #e8c15a);
-  --t-chroma: 0.045;
-  --t-hue-2: 250;
-  --t-hue-3: 70;
-  --t-hue-4: 210;
-  --t-hue-5: 95;
-  --t-hue-6: 280;
-  --t-hue-7: 30;
-  --t-hue-8: 180;
-  --radius-sm: 2px;
-  --radius-md: 2px;
 }
 
 [data-theme="glacier"] {

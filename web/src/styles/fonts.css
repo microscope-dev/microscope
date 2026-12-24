@@ -4,6 +4,27 @@
  * --ui-scale and --code-scale even out fonts that draw large or small for their size.
  */
 @font-face {
+  font-family: "DM Sans";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("@fontsource/dm-sans/files/dm-sans-latin-400-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "DM Sans";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("@fontsource/dm-sans/files/dm-sans-latin-600-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "DM Sans";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("@fontsource/dm-sans/files/dm-sans-latin-700-normal.woff2") format("woff2");
+}
+@font-face {
   font-family: "IBM Plex Sans";
   font-style: normal;
   font-weight: 400;
@@ -291,6 +312,10 @@
   font-weight: 400;
   font-display: swap;
   src: url("@fontsource/inconsolata/files/inconsolata-latin-400-normal.woff2") format("woff2");
+}
+
+[data-ui-font="dm-sans"] {
+  --font-sans: "DM Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 
 [data-ui-font="plex"] {

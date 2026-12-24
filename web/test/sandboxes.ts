@@ -25,6 +25,7 @@ export const palette: Palette = {
   good: "#1d7a46",
   bad: "#b3261e",
   series: ["#4e79a7", "#f28e2b", "#e15759", "#76b7b2", "#59a14f", "#edc948", "#b07aa1", "#ff9da7"],
+  heat: ["#eef3fa", "#d3e0f3", "#a9c3e8", "#7ba2d9", "#4e7fc6", "#2d5fae", "#174a8b"],
 };
 
 export const context: DrawContext = {

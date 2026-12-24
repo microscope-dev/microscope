@@ -297,7 +297,12 @@
   }
 
   function given(context) {
-    theme = freeze({ ...context.palette, series: freeze([...context.palette.series]) });
+    const { series, heat } = context.palette;
+    theme = freeze({
+      ...context.palette,
+      series: freeze([...series]),
+      heat: freeze([...heat]),
+    });
     ({ utc } = context);
     const { palette: _, utc: __, ...rest } = context;
     return freeze(rest);

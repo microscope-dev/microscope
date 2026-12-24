@@ -168,6 +168,8 @@ declare namespace microscope {
     bad: string;
 
     series: readonly string[];
+    /** From few to many, for heatmaps. */
+    heat: readonly string[];
   }
 
   type Visualizer<I = Inputs> = (input: I, context: Context<I>) => Visualization | Promise<Visualization>;
