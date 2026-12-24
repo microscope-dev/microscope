@@ -610,3 +610,85 @@ fn attached_inspector_open_timeout_fails_fast_with_actionable_message() {
         "unexpected timeout reason: {reason}"
     );
 }
+
+#[test]
+fn attaching_without_inspect_on_macos_explains_inspect_is_required() {
+    use crate::target::fake::{FakeTrace, TargetPersonality, watch_harness_with};
+    use crate::target::traits::RuntimeEnvOps as _;
+
+    // Default trait fallback for any target that does not implement SIGUSR1 activation.
+    let mut interrupted = None;
+    let fallback = FakeTrace::default()
+        .open_inspector_signal(crate::ThreadId::new(1), 0, &mut interrupted)
+        .expect_err("default open_inspector_signal must explain --inspect");
+    assert!(
+        fallback.contains("--inspect"),
+        "default fallback should mention --inspect: {fallback}"
+    );
+
+    // macOS target without an already-open inspector surfaces the macOS --inspect guidance.
+    let mut harness = watch_harness_with(2, TargetPersonality::DarwinMach);
+    harness.controller.modules.main.unwind = Arc::new(FlatUnwindInfo);
+    harness
+        .controller
+        .session
+        .inferior_mut()
+        .expect("inferior")
+        .origin = super::super::InferiorOrigin::Attached;
+    let _model = scripted_runtime(
+        &harness,
+        ScriptedRuntime::inspected(ImageAddress::new(HOOK)),
+    );
+    super::sync_inspector_hooks(&mut harness.controller).expect("sync inspector hooks");
+
+    let spec = BreakpointSpec::Source {
+        path: "app.scripted".into(),
+        line: crate::LineNumber::new(3).expect("a line"),
+    };
+    let reply = harness
+        .edit(|reply| super::super::Edit::AddBreakpoint {
+            spec,
+            options: Box::default(),
+            reply,
+        })
+        .try_recv()
+        .expect("add breakpoint reply")
+        .expect("breakpoint added");
+    let reason = &reply.pending_locations[0].reason;
+    assert!(
+        reason.contains("macOS") && reason.contains("--inspect"),
+        "macOS attach without --inspect should explain --inspect requirement: {reason}"
+    );
+
+    // macOS target WITH an already-open --inspect endpoint connects instead of failing.
+    let mut with_inspect = watch_harness_with(2, TargetPersonality::DarwinMach);
+    with_inspect.controller.modules.main.unwind = Arc::new(FlatUnwindInfo);
+    with_inspect
+        .controller
+        .session
+        .inferior_mut()
+        .expect("inferior")
+        .origin = super::super::InferiorOrigin::Attached;
+    let model = scripted_runtime(
+        &with_inspect,
+        ScriptedRuntime::inspected(ImageAddress::new(HOOK)),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    *model.inspector_endpoint.lock().expect("script") = Some(Ok((addr, Arc::from(TARGET))));
+    super::sync_inspector_hooks(&mut with_inspect.controller).expect("sync inspector hooks");
+    let inferior = with_inspect
+        .controller
+        .session
+        .inferior()
+        .expect("inferior");
+    assert!(
+        inferior
+            .runtimes
+            .inspectors
+            .records
+            .values()
+            .any(|inspector| matches!(inspector.status, super::Status::Connecting(..))),
+        "macOS attach with existing --inspect endpoint should connect"
+    );
+}

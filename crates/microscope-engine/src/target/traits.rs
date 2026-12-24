@@ -451,7 +451,11 @@ pub trait RuntimeEnvOps {
         interrupted: &mut Option<PendingSignal>,
     ) -> std::result::Result<bool, Arc<str>> {
         let _ = (thread, native_handler, interrupted);
-        Err("model gap: this target cannot prove and activate Node's native signal handler".into())
+        Err(
+            "attaching to Node without --inspect is not supported on this target; \
+             start Node with --inspect (for example --inspect=127.0.0.1:0)"
+                .into(),
+        )
     }
 
     fn loopback_listeners(

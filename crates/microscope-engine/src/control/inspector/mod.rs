@@ -43,6 +43,9 @@ const DEFAULT_INSPECTOR_PORT: u16 = 9229;
 
 const INSPECTOR_OPEN_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
+const MACOS_ATTACH_NEEDS_INSPECT: &str = "attaching to Node without --inspect is not supported \
+    on macOS; start Node with --inspect (for example --inspect=127.0.0.1:0)";
+
 #[derive(Debug)]
 pub struct InspectorMessage {
     generation: u64,
@@ -606,6 +609,19 @@ pub(super) fn open_inspectors<P: LiveTraceOps>(ctrl: &mut Controller<P>) {
             open_connection(ctrl, runtime, Server { target, address });
             continue;
         }
+        if ctrl.ptrace.target().os == crate::TargetOs::Macos {
+            if let Some(inferior) = ctrl.session.inferior_mut() {
+                inferior
+                    .runtimes
+                    .inspectors
+                    .records
+                    .entry(runtime)
+                    .or_default()
+                    .status
+                    .fail(MACOS_ATTACH_NEEDS_INSPECT.into());
+            }
+            continue;
+        }
         if ctrl
             .session
             .inferior()
@@ -621,6 +637,19 @@ fn activate_inspector<P: LiveTraceOps>(
     tgid: crate::ProcessId,
     pid: Pid,
 ) {
+    if ctrl.ptrace.target().os == crate::TargetOs::Macos {
+        if let Some(inferior) = ctrl.session.inferior_mut() {
+            inferior
+                .runtimes
+                .inspectors
+                .records
+                .entry(bound.id)
+                .or_default()
+                .status
+                .fail(MACOS_ATTACH_NEEDS_INSPECT.into());
+        }
+        return;
+    }
     let listening = ctrl.ptrace.loopback_listeners(tgid);
     let mut interrupted = None;
     let opened = bound
