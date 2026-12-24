@@ -693,7 +693,7 @@ fn load_container_meta(root: &Root, container_id: &str, runtime_dirs: &[PathBuf]
         } else {
             dir.clone()
         };
-        for rel in ["config.json", "userdata/config.json"] {
+        for rel in ["config.v2.json", "config.json", "userdata/config.json"] {
             let candidate = base.join(container_id).join(rel);
             let Some(text) = read_bounded_regular_file(&candidate, MAX_OCI_CONFIG_BYTES) else {
                 continue;
@@ -701,16 +701,54 @@ fn load_container_meta(root: &Root, container_id: &str, runtime_dirs: &[PathBuf]
             let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) else {
                 continue;
             };
-            if let Some(anns) = val
-                .get("annotations")
-                .and_then(serde_json::Value::as_object)
-            {
-                apply_oci_annotations(anns, &mut meta);
+            if apply_container_config(&val, &mut meta) {
                 return meta;
             }
         }
     }
     meta
+}
+
+fn apply_container_config(val: &serde_json::Value, meta: &mut ContainerMeta) -> bool {
+    let mut found = if let Some(anns) = val
+        .get("annotations")
+        .and_then(serde_json::Value::as_object)
+        && !anns.is_empty()
+    {
+        apply_oci_annotations(anns, meta);
+        true
+    } else {
+        false
+    };
+    if let Some(config) = val.get("Config").and_then(serde_json::Value::as_object) {
+        if let Some(labels) = config.get("Labels").and_then(serde_json::Value::as_object)
+            && !labels.is_empty()
+        {
+            apply_oci_annotations(labels, meta);
+            found = true;
+        }
+        if meta.container_image.is_none()
+            && let Some(image) = config
+                .get("Image")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            meta.container_image = Some(image.to_owned());
+            found = true;
+        }
+    }
+    if meta.container_name.is_none()
+        && let Some(name) = val
+            .get("Name")
+            .and_then(serde_json::Value::as_str)
+            .map(|s| s.trim().trim_start_matches('/').trim())
+            .filter(|s| !s.is_empty())
+    {
+        meta.container_name = Some(name.to_owned());
+        found = true;
+    }
+    found
 }
 
 fn apply_oci_annotations(
@@ -1119,5 +1157,165 @@ mod tests {
             Some("orders-unit.service")
         );
         assert_eq!(scan.selected[0].project.as_deref(), Some("orders"));
+    }
+
+    #[test]
+    fn docker_config_v2_json_matches_container_name_and_image_rules() {
+        let scratch = Scratch::new();
+        let root_path = scratch.path();
+        let cid_api = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+        let api_dir = root_path.join(format!("var/lib/docker/containers/{cid_api}"));
+        fs::create_dir_all(&api_dir).unwrap();
+        fs::write(
+            api_dir.join("config.v2.json"),
+            serde_json::json!({
+                "ID": cid_api,
+                "Name": "/orders-api",
+                "Image": "sha256:0123456789abcdef",
+                "Config": {
+                    "Hostname": "aaaaaaaaaaaa",
+                    "Image": "ghcr.io/acme/orders:v2",
+                    "Labels": { "com.docker.compose.service": "orders" }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        write_proc(
+            root_path,
+            601,
+            "node",
+            &format!("0::/system.slice/docker-{cid_api}.scope\n"),
+            &[],
+        );
+
+        let root = Root::at(root_path);
+        let opts = ScanOptions {
+            runtime_dirs: default_runtime_dirs(),
+            pod_annotations_dir: None,
+            self_pid: 99999,
+        };
+        let rules = vec![SelectionRule {
+            kind: RuleKind::Container,
+            pattern: "orders-*".into(),
+            action: RuleAction::Record,
+            project: Some("commerce".into()),
+            service: None,
+            signals: SignalSet::ALL,
+        }];
+        let mut cache = BuildIdCache::default();
+        let scan = scan_selected_processes(&root, &opts, &rules, &[], false, &mut cache);
+        assert_eq!(scan.selected.len(), 1);
+        let sel = &scan.selected[0];
+        assert_eq!(sel.pid, 601);
+        assert_eq!(sel.meta.container_name.as_deref(), Some("orders-api"));
+        assert_eq!(
+            sel.meta.container_image.as_deref(),
+            Some("ghcr.io/acme/orders:v2")
+        );
+        assert_eq!(sel.service, "orders-api");
+        assert!(sel.service_explicit);
+        assert_eq!(sel.project.as_deref(), Some("commerce"));
+    }
+
+    #[test]
+    fn docker_config_v2_json_reads_labels_and_falls_back_to_config_json() {
+        let scratch = Scratch::new();
+        let root_path = scratch.path();
+        let cid_worker = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let cid_fallback = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+
+        let worker_dir = root_path.join(format!("var/lib/docker/containers/{cid_worker}"));
+        fs::create_dir_all(&worker_dir).unwrap();
+        fs::write(
+            worker_dir.join("config.v2.json"),
+            serde_json::json!({
+                "ID": cid_worker,
+                "Name": "/orders-worker-1",
+                "Config": {
+                    "Image": "node:24-alpine",
+                    "Labels": {
+                        "microscope.dev/record": "true",
+                        "microscope.dev/project": "fulfillment",
+                        "microscope.dev/service": "orders-worker"
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let fb_dir = root_path.join(format!("var/lib/docker/containers/{cid_fallback}"));
+        fs::create_dir_all(&fb_dir).unwrap();
+        fs::write(fb_dir.join("config.v2.json"), "{not-json").unwrap();
+        fs::write(
+            fb_dir.join("config.json"),
+            serde_json::json!({
+                "annotations": {
+                    "io.kubernetes.container.name": "fallback-ctr",
+                    "org.opencontainers.image.ref.name": "ghcr.io/acme/fallback:v1"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        write_proc(
+            root_path,
+            602,
+            "node",
+            &format!("0::/system.slice/docker-{cid_worker}.scope\n"),
+            &[],
+        );
+        write_proc(
+            root_path,
+            603,
+            "node",
+            &format!("0::/system.slice/docker-{cid_fallback}.scope\n"),
+            &[],
+        );
+
+        let root = Root::at(root_path);
+        let opts = ScanOptions {
+            runtime_dirs: default_runtime_dirs(),
+            pod_annotations_dir: None,
+            self_pid: 99999,
+        };
+        let rules = vec![SelectionRule {
+            kind: RuleKind::Image,
+            pattern: "ghcr.io/acme/fallback:*".into(),
+            action: RuleAction::Record,
+            project: Some("legacy".into()),
+            service: None,
+            signals: SignalSet::ALL,
+        }];
+        let mut cache = BuildIdCache::default();
+        let scan = scan_selected_processes(&root, &opts, &rules, &[], false, &mut cache);
+        assert_eq!(scan.selected.len(), 2);
+
+        assert_eq!(scan.selected[0].pid, 602);
+        assert_eq!(
+            scan.selected[0].meta.container_name.as_deref(),
+            Some("orders-worker-1")
+        );
+        assert_eq!(
+            scan.selected[0].meta.container_image.as_deref(),
+            Some("node:24-alpine")
+        );
+        assert_eq!(scan.selected[0].project.as_deref(), Some("fulfillment"));
+        assert_eq!(scan.selected[0].service, "orders-worker");
+
+        assert_eq!(scan.selected[1].pid, 603);
+        assert_eq!(
+            scan.selected[1].meta.container_name.as_deref(),
+            Some("fallback-ctr")
+        );
+        assert_eq!(
+            scan.selected[1].meta.container_image.as_deref(),
+            Some("ghcr.io/acme/fallback:v1")
+        );
+        assert_eq!(scan.selected[1].project.as_deref(), Some("legacy"));
     }
 }
