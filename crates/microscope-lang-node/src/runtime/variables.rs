@@ -165,6 +165,17 @@ fn holds(reader: &Reader<'_>, word: u64, reported: &ReportedValue) -> Result<boo
     if super::own::is_hole(reader, word)? {
         return Ok(matches!(reported, ReportedValue::Unavailable));
     }
+    if let ReportedValue::Object(class) = reported {
+        // The map is enough. Any other way to name the object can read each of its properties.
+        let Some(object) = reader.object(word)? else {
+            return Ok(false);
+        };
+        let receivers = reader.constant(Constant::FirstJSReceiverType)?
+            ..=reader.constant(Constant::LastJSReceiverType)?;
+        return Ok(receivers.contains(&reader.instance_type(object)?)
+            && super::constructors::from_map(reader, object)?
+                .is_none_or(|name| class.encode_utf16().eq(name)));
+    }
     let value = super::values::Builder::new(*reader).value(word, HEADER_LEVEL);
     Ok(match (reported, value) {
         (ReportedValue::Undefined | ReportedValue::Unavailable, Value::Undefined)
@@ -183,12 +194,6 @@ fn holds(reader: &Reader<'_>, word: u64, reported: &ReportedValue) -> Result<boo
         }
         (ReportedValue::BigInt(expected), Value::BigInt(held)) => {
             **expected == *super::inspect::bigint_to_string(&held)
-        }
-        (ReportedValue::Object(class), Value::Object(_)) => {
-            let object = reader.object(word)?.ok_or("an object is not an object")?;
-            class
-                .encode_utf16()
-                .eq(super::constructors::constructor_name(reader, object)?)
         }
         _ => false,
     })

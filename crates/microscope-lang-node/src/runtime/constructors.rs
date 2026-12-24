@@ -40,7 +40,8 @@ pub(super) fn constructor_name(reader: &Reader<'_>, receiver: Object) -> Result<
     Err(format!("{:#x} has too many prototypes", receiver.0).into())
 }
 
-fn from_map(reader: &Reader<'_>, receiver: Object) -> Result<Option<Vec<u16>>, Problem> {
+/// The name the object's map gives, unless it is "Object" or cannot be trusted.
+pub(super) fn from_map(reader: &Reader<'_>, receiver: Object) -> Result<Option<Vec<u16>>, Problem> {
     if reader.is(receiver, Constant::JSProxyType)? {
         return Ok(None);
     }
