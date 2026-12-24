@@ -12,7 +12,7 @@ All `just` recipes run inside the pinned Nix dev shell via `scripts/hermetic.sh`
 | --- | --- |
 | `just check` | Fast (<10s) inner loop: diff-scoped `rustfmt`, `unsafe-sites`, `test-sleeps`, `arch-hygiene`, crate-scoped deterministic unit/proptests, and parallel web lint+unit. Run after every edit. |
 | `just verify` | Pre-push / PR gate: `just lint` (`deny`, `vet`, hygiene, `fmt`, workspace + `wasm32` + `fuzz` + `sdk/rust-probes` clippy), full `just test` (fixtures + all integration suites + `sdk/rust-probes`), `just miri`, `just web-test`, `just web-e2e`, and `just docs`. |
-| `just stress` | Deep/nightly gate: `verify` plus 100k SQL-vs-DuckDB diff, Go/Node stress, web E2E soak, 10k Rust & web proptests, ASAN `fuzz-replay`, `miri 8..64`, CPU-loaded stress, `bench-smoke`, `audit-bin`, and BPF tests. |
+| `just stress` | Deep/nightly gate: `verify` plus 100k SQL-vs-DuckDB diff, Go/Node stress, web E2E soak, 10k Rust & web proptests, ASAN `fuzz-replay`, `miri 8..64`, CPU-loaded stress, `bench-smoke`, `node-load`, `audit-bin`, and BPF tests. |
 | `just fmt` | Format all Rust (`workspace`, `fuzz/`, `sdk/rust-probes/`) and web TypeScript/JSON files. |
 | `just dev` | Enter the Nix shell (`MICROSCOPE_SHELL=core`, `web`, or `compiler-matrix` for specialized shells). |
 

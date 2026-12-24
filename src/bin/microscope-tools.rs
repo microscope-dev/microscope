@@ -170,6 +170,7 @@ enum Tool {
 
     /// Time a Node program that loads many files, alone and in the debugger
     /// with a breakpoint, on a line or in a function, that waits for its code.
+    /// Fails if the breakpoint makes it far slower.
     NodeLoad(NodeLoadArgs),
 
     /// Encode each table of each capture in sections, compress them with
@@ -811,7 +812,12 @@ fn run_node_load(args: &NodeLoadArgs) -> Result<bool> {
     if let Some(out) = &args.out {
         std::fs::write(out, serde_json::to_string_pretty(&runs)?)?;
     }
-    Ok(true)
+
+    let slow = runs.iter().flat_map(Run::too_slow).collect::<Vec<_>>();
+    for slow in &slow {
+        eprintln!("too slow: {slow}");
+    }
+    Ok(slow.is_empty())
 }
 
 #[cfg(target_os = "linux")]

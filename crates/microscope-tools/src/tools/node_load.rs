@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 const NODES: [&str; 3] = ["22", "24", "26"];
 
-const KINDS: [&str; 3] = ["plain", "mapped", "functions"];
+const KINDS: [&str; 4] = ["plain", "mapped", "functions", "modules"];
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -28,6 +28,31 @@ pub struct Run {
     /// With a breakpoint on a line, and with one in a function.
     pub line_ms: Vec<f64>,
     pub function_ms: Vec<f64>,
+}
+
+/// How many times longer than alone a load may take with a breakpoint. A slow computer slows both
+/// down. A load takes up to 5 times longer, even on one busy CPU, and 60 to 100 times longer if V8
+/// pauses for each file.
+const LIMIT: f64 = 20.0;
+
+impl Run {
+    /// The breakpoints that make the load take much longer than it should.
+    #[must_use]
+    pub fn too_slow(&self) -> Vec<String> {
+        let alone = fastest(&self.alone_ms);
+        // V8 has to pause for microscope to read each source map, so that load has no limit.
+        let line = (self.kind != "mapped").then_some(("line", &self.line_ms));
+        (line.into_iter().chain([("function", &self.function_ms)]))
+            .map(|(breakpoint, times)| (breakpoint, fastest(times) / alone))
+            .filter(|&(_, slower)| slower > LIMIT)
+            .map(|(breakpoint, slower)| {
+                format!(
+                    "node {}, {} files, {breakpoint} breakpoint: {slower:.0} times longer than alone, over {LIMIT}",
+                    self.node, self.kind
+                )
+            })
+            .collect()
+    }
 }
 
 pub fn measure(options: &Options, each: impl FnMut(&Run)) -> Result<Vec<Run>> {
@@ -101,10 +126,38 @@ fn load(mut command: Command, scratch: &Path, files: usize, kind: &str) -> Resul
         .with_context(|| format!("{command:?} printed no time: {output:?}"))
 }
 
+/// The fastest, which a busy computer slows down least.
+fn fastest(times: &[f64]) -> f64 {
+    times.iter().copied().fold(f64::INFINITY, f64::min)
+}
+
 /// The median, which one slow run does not move.
 #[must_use]
 pub fn median(times: &[f64]) -> f64 {
     let mut times = times.to_vec();
     times.sort_by(f64::total_cmp);
     times.get(times.len() / 2).copied().unwrap_or(0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_load_is_too_slow_only_when_its_fastest_run_is() {
+        let run = |kind: &str, line: &[f64], function: &[f64]| Run {
+            node: "26".to_owned(),
+            kind: kind.to_owned(),
+            alone_ms: vec![90.0, 10.0],
+            line_ms: line.to_vec(),
+            function_ms: function.to_vec(),
+        };
+        let slow = [201.0, 5000.0];
+        let busy = [5000.0, 199.0];
+
+        assert_eq!(run("plain", &busy, &busy).too_slow(), [""; 0]);
+        assert_eq!(run("mapped", &slow, &busy).too_slow(), [""; 0]);
+        assert_eq!(run("mapped", &slow, &slow).too_slow().len(), 1);
+        assert_eq!(run("plain", &slow, &slow).too_slow().len(), 2);
+    }
 }

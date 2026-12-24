@@ -114,7 +114,7 @@ verify:
     just web-e2e
     just docs
 
-# Deep stress & nightly gate: verify + CPU-loaded stress, 10k proptests, fuzz replay, miri 8..64, bench-smoke, BPF.
+# Deep stress & nightly gate: verify + CPU-loaded stress, 10k proptests, fuzz replay, miri 8..64, bench-smoke, node-load, BPF.
 [group('core')]
 [script]
 stress:
@@ -130,6 +130,8 @@ stress:
     just web props
     just stress-load "3"
     just tool bench-smoke
+    cargo build --quiet --profile test --bin microscope --bin microscope-tools
+    ./target/debug/microscope-tools node-load --microscope target/debug/microscope --files 500 --runs 3
     just audit-bin "debug"
     just test-bpf-if-installed
 
