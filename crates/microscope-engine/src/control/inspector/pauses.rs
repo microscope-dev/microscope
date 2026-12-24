@@ -6,7 +6,9 @@ use crate::ThreadId as Pid;
 use super::super::Controller;
 use super::super::cdp::{Connection, RequestId, Session};
 use super::super::debug_thread_id;
-use super::steps::{Stepping, pause_for_step};
+use super::arming::Target;
+use super::landing::Landed;
+use super::steps::{Skips, Stepping, pause_for_step};
 use super::{Inspector, Isolate, PauseRequest, protocol, send};
 use crate::runtime_model::{ReportedLocal, ReportedValue};
 use crate::target::traits::{LiveTraceOps, TargetRead};
@@ -107,10 +109,10 @@ impl Thrown {
 pub(super) struct PausedFrame {
     pub(super) reported: serde_json::Value,
 
-    path: Option<Arc<str>>,
+    pub(super) path: Option<Arc<str>>,
 
-    line: u64,
-    column: u64,
+    pub(super) line: u64,
+    pub(super) column: u64,
 
     scopes: Vec<Option<std::result::Result<Vec<ReportedLocal>, Arc<str>>>>,
 
@@ -118,6 +120,14 @@ pub(super) struct PausedFrame {
 }
 
 impl PausedFrame {
+    pub(super) fn all(
+        scripts: &BTreeMap<Arc<str>, Arc<str>>,
+        pause: &serde_json::Value,
+    ) -> Vec<Self> {
+        let frames = pause["callFrames"].as_array().into_iter().flatten();
+        frames.map(|frame| Self::new(scripts, frame)).collect()
+    }
+
     fn new(scripts: &BTreeMap<Arc<str>, Arc<str>>, frame: &serde_json::Value) -> Self {
         Self {
             reported: frame.clone(),
@@ -251,6 +261,12 @@ pub(super) fn inspector_paused<P: LiveTraceOps>(
         .filter_map(|hit| hit.as_str().map(Arc::from))
         .collect();
     record!("V8 paused in {session:?}: {} {hits:?}", params["reason"]);
+    let depth = params["callFrames"].as_array().map_or(0, Vec::len);
+    let landed = super::steps::landed(ctrl, runtime, session, &mut hits, depth);
+    if hits.is_empty() && landed == Landed::Deeper {
+        let_v8_go(ctrl, runtime, session);
+        return Ok(());
+    }
     let Some((at_sentinel, placed_here)) =
         sentinel_pause(ctrl, runtime, session, &mut hits, params)
     else {
@@ -264,6 +280,7 @@ pub(super) fn inspector_paused<P: LiveTraceOps>(
         .is_some_and(|isolate| std::mem::take(&mut isolate.pause) == PauseRequest::Sent);
     let statement = !asked
         && !at_sentinel
+        && landed == Landed::Elsewhere
         && hits.is_empty()
         && placed_here.is_empty()
         && params["reason"] == "other";
@@ -287,12 +304,7 @@ pub(super) fn inspector_paused<P: LiveTraceOps>(
     let Some((link, isolate)) = inspector.status.connected_isolate(session) else {
         return Ok(());
     };
-    let frames = params["callFrames"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|frame| PausedFrame::new(&isolate.scripts, frame))
-        .collect::<Vec<_>>();
+    let frames = PausedFrame::all(&isolate.scripts, params);
     // A breakpoint's condition needs only the innermost frame, and often does not stop.
     let needed = if interrupted || (hits.is_empty() && placed_here.is_empty()) {
         frames.len()
@@ -380,11 +392,10 @@ fn sentinel_pause<P: LiveTraceOps>(
             super::arming::sync_inspector(ctrl, runtime);
         }
     }
-    let isolate = isolate_mut(ctrl, runtime, session)?;
+    let depth = params["callFrames"].as_array().map_or(0, Vec::len);
     if hits.is_empty()
         && placed_here.is_empty()
-        && isolate.pause != PauseRequest::Sent
-        && !super::steps::steps_in(ctrl, runtime, session)
+        && super::steps::runs_on(ctrl, runtime, session, depth)
     {
         let_v8_go(ctrl, runtime, session);
         return None;
@@ -794,13 +805,18 @@ pub(in crate::control) fn resume_inspectors<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
     resumed: &BTreeSet<Pid>,
 ) -> Result<()> {
+    let skips = Skips {
+        places: &ctrl.steps.step_skips,
+        enter_runtime: ctrl.steps.step_into_runtime,
+    };
     let Some(inferior) = ctrl.session.inferior_mut() else {
         return Ok(());
     };
     let main = inferior.main_thread;
     let mut held = false;
     let mut ended = false;
-    for inspector in inferior.runtimes.inspectors.records.values_mut() {
+    let inspectors = &mut inferior.runtimes.inspectors;
+    for inspector in inspectors.records.values_mut() {
         let Inspector {
             status,
             step,
@@ -819,7 +835,12 @@ pub(in crate::control) fn resume_inspectors<P: LiveTraceOps>(
                 ended |= assignment.ended();
                 continue;
             }
-            held |= resume_isolate(&link.connection, session, isolate, (step, through), resumed);
+            let target = Target {
+                connection: &link.connection,
+                session,
+                maps: &inspectors.maps,
+            };
+            held |= resume_isolate(&target, isolate, (step, through), &skips, resumed);
         }
         if resumed.contains(&main)
             && let Some(isolate) = isolates.get_mut(&Session::main())
@@ -961,12 +982,13 @@ fn inspector_assigning<'a>(
 }
 
 fn resume_isolate(
-    connection: &Connection,
-    session: &Session,
+    target: &Target<'_>,
     isolate: &mut Isolate,
     (step, through): (&mut Option<Stepping>, &mut Option<super::addons::Through>),
+    skips: &Skips<'_>,
     resumed: &BTreeSet<Pid>,
 ) -> bool {
+    let session = target.session;
     let Some(paused) = isolate.paused.as_mut() else {
         return false;
     };
@@ -988,6 +1010,10 @@ fn resume_isolate(
     let command = match step.as_mut().filter(|step| step.session == *session) {
         Some(step) => {
             step.sent = true;
+            if isolate.landing.step != Some(step.number) {
+                let frames = std::mem::take(&mut paused.frames);
+                isolate.seek_landing(target, step, &frames, skips);
+            }
             step.command
         }
         None => continue_through(through.as_ref(), session, paused),
@@ -999,7 +1025,7 @@ fn resume_isolate(
     {
         *through = None;
     }
-    isolate.resuming |= send(connection, session, command, serde_json::json!({})).is_ok();
+    isolate.resuming |= target.send(command, serde_json::json!({})).is_ok();
     isolate.paused = None;
     false
 }

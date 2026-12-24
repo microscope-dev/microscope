@@ -14,6 +14,7 @@ mod functions;
 mod inspector;
 mod interrupts;
 mod live;
+mod loader;
 mod maps;
 mod native;
 mod oracle;

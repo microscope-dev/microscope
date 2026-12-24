@@ -183,6 +183,7 @@ pub(super) fn sync_inspector<P: LiveTraceOps>(ctrl: &mut Controller<P>, runtime:
         return;
     };
 
+    let step = inspector.step.as_ref().map(|step| step.number);
     let Some((link, isolates)) = inspector.status.connected_mut() else {
         if let Status::Listed(server) = &inspector.status {
             let server = server.clone();
@@ -201,6 +202,9 @@ pub(super) fn sync_inspector<P: LiveTraceOps>(ctrl: &mut Controller<P>, runtime:
             session,
             maps,
         };
+        if step != isolate.landing.step {
+            isolate.withdraw_landing(&target);
+        }
         sync_isolate(&target, isolate, &desired, inspector.pausing);
     }
 }
@@ -297,6 +301,11 @@ pub(super) fn breakpoint_set<P: LiveTraceOps>(
             answer(&mut sentinel.placement, result);
             return Ok(());
         }
+        let asked = |placement: &&mut Placement| matches!(placement.state, SiteState::Requested(request) if request == id);
+        if let Some(placement) = isolate.landing.placements().iter_mut().find(asked) {
+            answer(placement, result);
+            return Ok(());
+        }
         for (number, site) in &mut isolate.sites {
             let Some((index, placement)) = site.placements.iter_mut().enumerate().find(|(_, placement)| {
                 matches!(placement.state, SiteState::Requested(request) | SiteState::Withdrawn(request) if request == id)
@@ -344,14 +353,18 @@ pub(in crate::control) fn inspector_readiness<P: TargetRead>(
     Some(inspector.readiness(number))
 }
 
-struct Target<'a> {
-    connection: &'a Connection,
-    session: &'a Session,
-    maps: &'a BTreeMap<Arc<str>, maps::ScriptMap>,
+pub(super) struct Target<'a> {
+    pub(super) connection: &'a Connection,
+    pub(super) session: &'a Session,
+    pub(super) maps: &'a BTreeMap<Arc<str>, maps::ScriptMap>,
 }
 
 impl Target<'_> {
-    fn send(&self, method: &str, params: serde_json::Value) -> Result<RequestId, Arc<str>> {
+    pub(super) fn send(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<RequestId, Arc<str>> {
         send(self.connection, self.session, method, params)
             .map_err(|error| error.to_string().into())
     }
@@ -369,8 +382,21 @@ impl Target<'_> {
         }
     }
 
+    /// Sets a breakpoint at one of the places where V8 says it can pause.
+    pub(super) fn breakpoint_at(&self, place: &serde_json::Value, condition: &str) -> Placement {
+        let location = serde_json::json!({
+            "scriptId": place["scriptId"],
+            "lineNumber": place["lineNumber"],
+            "columnNumber": place["columnNumber"],
+        });
+        self.place(
+            inspector_protocol::SET_BREAKPOINT_AT,
+            serde_json::json!({ "location": location, "condition": condition }),
+        )
+    }
+
     /// Removes a placement now, or once V8 answers the request for it.
-    fn withdraw(&self, placement: Placement, withdrawn: &mut BTreeSet<RequestId>) {
+    pub(super) fn withdraw(&self, placement: Placement, withdrawn: &mut BTreeSet<RequestId>) {
         if let Some(id) = placement.id {
             remove(self.connection, self.session, &id);
         } else if let SiteState::Requested(request) | SiteState::Withdrawn(request) =

@@ -7,7 +7,8 @@ use super::super::Controller;
 use super::super::cdp::{Connection, Session};
 use super::super::debug_thread_id;
 use super::interrupts::ask_pause;
-use super::pauses::PauseKey;
+use super::landing::{self, Landed};
+use super::pauses::{PauseKey, PausedFrame};
 use super::{Isolate, send};
 use crate::target::traits::{LiveTraceOps, TargetRead};
 use crate::{RuntimeId, StopReason};
@@ -29,6 +30,77 @@ pub(super) struct Stepping {
     pub(super) skipped: u32,
 }
 
+impl Stepping {
+    /// Whether a call this deep is one the step passes over.
+    fn passes_over(&self, depth: usize) -> bool {
+        matches!(
+            self.kind,
+            crate::StepKind::OverSource | crate::StepKind::Out
+        ) && self.depth.is_some_and(|began| depth > began)
+    }
+}
+
+/// The code that steps do not stop in.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Skips<'a> {
+    pub(super) places: &'a crate::StepSkips,
+    pub(super) enter_runtime: bool,
+}
+
+impl Skips<'_> {
+    pub(super) fn skip(&self, url: &str) -> bool {
+        (url.starts_with("node:") && !self.enter_runtime)
+            || self.places.matches(&inspector_protocol::script_path(url))
+    }
+}
+
+/// Whether the program runs on from a pause that the user is not to see, this deep in calls. V8
+/// has forgotten the step that was under way, so the step then ends at its landing.
+pub(super) fn runs_on<P: LiveTraceOps>(
+    ctrl: &mut Controller<P>,
+    runtime: RuntimeId,
+    session: &Session,
+    depth: usize,
+) -> bool {
+    let Some((target, isolate, step)) = (ctrl.session.inferior_mut())
+        .and_then(|inferior| inferior.runtimes.inspectors.stepping(runtime, session))
+    else {
+        return false;
+    };
+    isolate.pause != super::PauseRequest::Sent
+        && step.is_none_or(|step| step.passes_over(depth) && isolate.landing.set(&target))
+}
+
+/// Whether V8 paused where the step under way comes back to. Takes the breakpoints there out of
+/// `hits`.
+pub(super) fn landed<P: LiveTraceOps>(
+    ctrl: &mut Controller<P>,
+    runtime: RuntimeId,
+    session: &Session,
+    hits: &mut Vec<Arc<str>>,
+    depth: usize,
+) -> Landed {
+    let Some((_, isolate, step)) = (ctrl.session.inferior_mut())
+        .and_then(|inferior| inferior.runtimes.inspectors.stepping(runtime, session))
+    else {
+        return Landed::Elsewhere;
+    };
+    let landed = isolate.landing.landed(hits, depth);
+    match (landed, step) {
+        // The pause also answers the interrupt.
+        (Landed::Deeper, _) if isolate.pause == super::PauseRequest::Sent => Landed::Elsewhere,
+        (Landed::Here, Some(step)) => {
+            step.skipped = 0;
+            step.command = match step.kind {
+                crate::StepKind::IntoSource => inspector_protocol::STEP_INTO,
+                _ => inspector_protocol::STEP_OVER,
+            };
+            landed
+        }
+        _ => landed,
+    }
+}
+
 pub(super) fn step_goes_on<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
     runtime: RuntimeId,
@@ -36,34 +108,23 @@ pub(super) fn step_goes_on<P: LiveTraceOps>(
     params: &serde_json::Value,
     statement: bool,
 ) -> bool {
-    let (skips, enter) = (ctrl.steps.step_skips.clone(), ctrl.steps.step_into_runtime);
-    let Some(inspectors) = ctrl
-        .session
-        .inferior_mut()
-        .map(|inferior| &mut inferior.runtimes.inspectors)
-    else {
-        return false;
+    let skips = Skips {
+        places: &ctrl.steps.step_skips,
+        enter_runtime: ctrl.steps.step_into_runtime,
     };
-    let (Some(inspector), maps) = (inspectors.records.get_mut(&runtime), &inspectors.maps) else {
+    let Some((target, isolate, step)) = (ctrl.session.inferior_mut())
+        .and_then(|inferior| inferior.runtimes.inspectors.stepping(runtime, session))
+    else {
         return false;
     };
     let location = params
         .pointer("/callFrames/0/location")
         .unwrap_or(&serde_json::Value::Null);
-    let top = location["scriptId"].as_str().and_then(|id| {
-        inspector
-            .status
-            .isolates()
-            .get(session)?
-            .scripts
-            .get(id)
-            .cloned()
-    });
-    let Some(link) = inspector.status.link() else {
-        return false;
-    };
-    let original = top.as_ref().and_then(|url| {
-        let map = maps.get(&*inspector_protocol::script_path(url))?;
+    let top = location["scriptId"]
+        .as_str()
+        .and_then(|id| isolate.scripts.get(id));
+    let original = top.and_then(|url| {
+        let map = (target.maps).get(&*inspector_protocol::script_path(url))?;
         map.map().ok()?;
         let generated = crate::RecordedPlace {
             path: Arc::clone(url),
@@ -73,26 +134,39 @@ pub(super) fn step_goes_on<P: LiveTraceOps>(
         Some(map.original(&generated))
     });
     let unmapped = matches!(original, Some(Err(_)));
-    let skip = match (&top, original) {
+    let skip = match (top, original) {
         (None, _) => false,
         (Some(_), Some(Err(_))) => true,
-        (Some(_), Some(Ok(original))) => skipped(&original.path, &skips, enter),
-        (Some(url), None) => skipped(url, &skips, enter),
+        (Some(_), Some(Ok(original))) => skips.skip(&original.path),
+        (Some(url), None) => skips.skip(url),
     };
     if !skip {
         return false;
     }
-    let step = inspector
-        .step
-        .as_mut()
-        .filter(|step| step.sent && step.session == *session);
     let command = match (params["reason"].as_str(), step) {
-        (Some("step" | "other" | "ambiguous"), Some(step)) if step.skipped < MAX_SKIPPED => {
-            step.skipped += 1;
-            if unmapped && step.depth.is_some() {
-                step.command
+        (Some("step" | "other" | "ambiguous"), Some(step)) => {
+            let repeats = unmapped && step.depth.is_some();
+            if repeats
+                && params
+                    .pointer("/callFrames/0")
+                    .is_some_and(landing::returns)
+            {
+                let frames = PausedFrame::all(&isolate.scripts, params);
+                isolate.seek_landing(&target, step, &frames, &skips);
+            }
+            // V8 can lose a step on its way through code that steps do not stop in.
+            let lands = !repeats && isolate.landing.set(&target);
+            if step.skipped < MAX_SKIPPED {
+                step.skipped += 1;
+                if repeats {
+                    step.command
+                } else {
+                    inspector_protocol::STEP_INTO
+                }
+            } else if lands {
+                inspector_protocol::RESUME
             } else {
-                inspector_protocol::STEP_INTO
+                return false;
             }
         }
         (Some("exception" | "promiseRejection"), step)
@@ -103,25 +177,7 @@ pub(super) fn step_goes_on<P: LiveTraceOps>(
         (Some("other"), None) if statement => inspector_protocol::RESUME,
         _ => return false,
     };
-    send(&link.connection, session, command, serde_json::json!({})).is_ok()
-}
-pub(super) fn steps_in<P: LiveTraceOps>(
-    ctrl: &Controller<P>,
-    runtime: RuntimeId,
-    session: &Session,
-) -> bool {
-    ctrl.session
-        .inferior()
-        .and_then(|inferior| {
-            inferior
-                .runtimes
-                .inspectors
-                .records
-                .get(&runtime)?
-                .step
-                .as_ref()
-        })
-        .is_some_and(|step| step.sent && step.session == *session)
+    target.send(command, serde_json::json!({})).is_ok()
 }
 pub(super) fn inspector_step_end<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
@@ -130,18 +186,15 @@ pub(super) fn inspector_step_end<P: LiveTraceOps>(
     depth: usize,
 ) -> Option<StopReason> {
     let (runtime, session) = key;
-    let step = ctrl
-        .session
-        .inferior_mut()?
-        .runtimes
-        .inspectors
-        .records
-        .get_mut(runtime)?
-        .step
-        .as_mut()
-        .filter(|step| step.sent && step.session == *session)?;
+    let (target, isolate, step) =
+        (ctrl.session.inferior_mut()?.runtimes.inspectors).stepping(*runtime, session)?;
+    let step = step?;
     if !ends_step(step, depth) {
-        step.command = inspector_protocol::STEP_OUT;
+        step.command = if isolate.landing.set(&target) {
+            inspector_protocol::RESUME
+        } else {
+            inspector_protocol::STEP_OUT
+        };
         step.sent = false;
         return None;
     }
@@ -496,11 +549,6 @@ pub(super) fn stepping(
 }
 
 const MAX_SKIPPED: u32 = 1000;
-
-fn skipped(url: &str, skips: &crate::StepSkips, enter_runtime: bool) -> bool {
-    (url.starts_with("node:") && !enter_runtime)
-        || skips.matches(&inspector_protocol::script_path(url))
-}
 
 pub(super) const fn ends_step(step: &Stepping, depth: usize) -> bool {
     match (step.kind, step.depth) {

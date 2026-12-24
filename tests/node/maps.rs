@@ -89,7 +89,10 @@ fn at(marker: &str) -> (BreakpointSpec, BreakpointOptions) {
     )
 }
 
-async fn where_stopped(session: &NodeSession, name: &str) -> (String, u32, SourceLanguage, String) {
+pub async fn where_stopped(
+    session: &NodeSession,
+    name: &str,
+) -> (String, u32, SourceLanguage, String) {
     let scenario = &session.scenario;
     let snapshot = scenario
         .operation("snapshot", scenario.handle().snapshot())

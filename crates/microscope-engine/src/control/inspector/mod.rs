@@ -5,6 +5,7 @@ pub(super) mod assignments;
 mod connections_tests;
 mod functions;
 pub(super) mod interrupts;
+mod landing;
 mod maps;
 pub(super) mod pauses;
 pub(crate) mod protocol;
@@ -63,6 +64,12 @@ pub struct Inspectors {
     maps: BTreeMap<Arc<str>, maps::ScriptMap>,
 }
 
+type Stepped<'a> = (
+    arming::Target<'a>,
+    &'a mut Isolate,
+    Option<&'a mut steps::Stepping>,
+);
+
 impl Inspectors {
     pub(super) fn has(&self, runtime: RuntimeId) -> bool {
         self.records.contains_key(&runtime)
@@ -78,6 +85,19 @@ impl Inspectors {
             }
         }
         self.interrupt.take().is_some()
+    }
+
+    /// An isolate and the step V8 has under way in it.
+    fn stepping<'a>(&'a mut self, runtime: RuntimeId, session: &'a Session) -> Option<Stepped<'a>> {
+        let inspector = self.records.get_mut(&runtime)?;
+        let (link, isolate) = inspector.status.connected_isolate(session)?;
+        let target = arming::Target {
+            connection: &link.connection,
+            session,
+            maps: &self.maps,
+        };
+        let step = (inspector.step.as_mut()).filter(|step| step.sent && step.session == *session);
+        Some((target, isolate, step))
     }
 
     fn isolates_mut(&mut self) -> impl Iterator<Item = &mut Isolate> {
@@ -185,6 +205,8 @@ struct Isolate {
     withdrawn: BTreeSet<RequestId>,
 
     scripts: BTreeMap<Arc<str>, Arc<str>>,
+
+    landing: landing::Landing,
 
     sentinel: Option<Sentinel>,
 
@@ -833,6 +855,14 @@ pub(super) fn inspector_message<P: LiveTraceOps>(
                     .is_some_and(|paused| paused.listing.contains_key(&id))
             }) {
                 return pauses::scope_listed(ctrl, runtime, id, result);
+            }
+            if let Some(isolate) = (inspector.status.connected_mut()).and_then(|(_, isolates)| {
+                isolates
+                    .values_mut()
+                    .find(|isolate| isolate.landing.awaits(id))
+            }) {
+                isolate.landing.answer(id, result.unwrap_or_default());
+                return Ok(());
             }
             if functions::searches(ctrl, runtime, id) {
                 return functions::search_answered(ctrl, runtime, id, result);
