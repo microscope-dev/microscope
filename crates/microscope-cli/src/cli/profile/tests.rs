@@ -433,10 +433,14 @@ fn a_report_says_how_much_of_the_run_an_event_without_a_counter_missed() {
     let mut builder = CaptureBuilder::new();
     for (key, value) in [
         ("weight", "instructions"),
-        ("events", "instructions,cycles,branch-misses,cache-misses"),
+        (
+            "events",
+            "instructions,cycles,branch-misses,cache-misses,branches",
+        ),
         ("sampled share", "70"),
         ("sampled share 2", "57"),
         ("sampled share 3", "16"),
+        ("sampled share 4", "0"),
     ] {
         builder.setting(key, value);
     }
@@ -448,12 +452,12 @@ fn a_report_says_how_much_of_the_run_an_event_without_a_counter_missed() {
     microscope_data::capture::file::write(&builder.finish(), &mut bytes).unwrap();
     let profile = Profile::from_bytes(&bytes).unwrap().profile;
 
-    let notes = [None, Some(1), Some(2), Some(3)].map(|event| {
+    let notes = [None, Some(1), Some(2), Some(3), Some(4)].map(|event| {
         let mut out = Vec::new();
         super::summary::summary(&profile, event, 10, &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
         text.lines()
-            .find(|line| line.starts_with("Sampled "))
+            .find(|line| line.contains("counter"))
             .map(str::to_owned)
     });
 
@@ -462,7 +466,12 @@ fn a_report_says_how_much_of_the_run_an_event_without_a_counter_missed() {
             "Sampled {percent}% of the run: not enough CPU counters. Totals are scaled up."
         ))
     };
-    assert_eq!(notes, [note(70), None, note(57), None]);
+    let starved = "The CPU had no counter free to sample with, so samples are missing; stop other \
+                   profilers or use --event cpu-clock.";
+    assert_eq!(
+        notes,
+        [note(70), None, note(57), None, Some(starved.to_owned())]
+    );
 }
 
 #[test]

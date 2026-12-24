@@ -641,6 +641,9 @@ pub(super) fn report_losses(profile: &Profile) {
     if let Some(dropped) = profile.dropped_samples() {
         eprintln!("microscope: {dropped}");
     }
+    if let Some(starved) = without_a_counter(profile, 0) {
+        eprintln!("microscope: {starved}");
+    }
     let records = profile.lost_records();
     if records > 0 {
         eprintln!("microscope: {}", lost_records_note(profile, records));
@@ -654,6 +657,13 @@ pub(super) fn report_losses(profile: &Profile) {
     for note in recording_notes(profile) {
         eprintln!("microscope: {note}");
     }
+}
+
+pub(super) fn without_a_counter(profile: &Profile, event: u32) -> Option<&'static str> {
+    (profile.sampled_share(event) == Some("0")).then_some(
+        "the CPU had no counter free to sample with, so samples are missing; stop other \
+         profilers or use --event cpu-clock",
+    )
 }
 
 #[expect(

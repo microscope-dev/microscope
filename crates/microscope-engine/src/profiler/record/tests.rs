@@ -1547,9 +1547,16 @@ fn an_event_without_a_counter_for_part_of_the_run_is_scaled_to_all_of_it() {
         (vec![100, 140, 100], [share("70"), share("50")])
     );
 
-    let untouched = (vec![70, 70, 70], [None, None]);
-    assert_eq!(recorded(1_000, [950, 0]), untouched);
-    assert_eq!(recorded(0, [700, 500]), untouched, "paused");
+    assert_eq!(
+        recorded(1_000, [950, 0]),
+        (vec![70, 70, 70], [None, share("0")]),
+        "never had a counter"
+    );
+    assert_eq!(
+        recorded(0, [700, 500]),
+        (vec![70, 70, 70], [None, None]),
+        "paused"
+    );
 }
 
 #[test]

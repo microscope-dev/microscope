@@ -61,8 +61,14 @@ const fn inherit_flags(follow_descendants: bool) -> u64 {
     }
 }
 
+/// The main sampler's attributes. A hardware event keeps its counter: with more events than
+/// counters the kernel takes turns, and a short program could end before the sampler's.
 pub(super) fn attr(options: &EventOptions, start: u64, follow_descendants: bool) -> sys::Attr {
-    source_attr(options.source, options, start, follow_descendants)
+    let mut attr = source_attr(options.source, options, start, follow_descendants);
+    if matches!(options.source, Source::Event { kind, .. } if kind != sys::TYPE_SOFTWARE) {
+        attr.flags |= sys::flag::PINNED;
+    }
+    attr
 }
 
 pub(super) fn source_attr(

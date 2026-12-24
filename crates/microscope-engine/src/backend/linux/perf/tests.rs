@@ -302,13 +302,11 @@ fn a_reader_far_behind_pauses_sampling_instead_of_losing_samples() {
     assert_eq!(events.behind(Some(end)), []);
 }
 
-#[test]
-fn an_event_that_always_has_a_counter_runs_as_long_as_the_program() {
+/// Runs three busy processes to their end.
+fn run_busily(source: Source, extra_sources: Vec<Source>) -> Events {
     let options = EventOptions {
-        source: Source::Clock {
-            period: Duration::from_millis(20),
-        },
-        extra_sources: Vec::new(),
+        source,
+        extra_sources,
         stack_bytes: 512,
         bpf_stacks: false,
         kernel: false,
@@ -328,6 +326,15 @@ fn an_event_that_always_has_a_counter_runs_as_long_as_the_program() {
         .expect("the launch thread ends")
         .expect("the program exits");
     assert!(status.success(), "{status}");
+    events
+}
+
+#[test]
+fn an_event_that_always_has_a_counter_runs_as_long_as_the_program() {
+    let clock = Source::Clock {
+        period: Duration::from_millis(20),
+    };
+    let events = run_busily(clock, Vec::new());
 
     let counts = events.counts();
     let [ran] = counts.events_ran[..] else {
@@ -341,6 +348,38 @@ fn an_event_that_always_has_a_counter_runs_as_long_as_the_program() {
 
     events.hold(Hold::Snapshot, true);
     assert_eq!(events.counts().program_ran, 0, "sampling was paused");
+}
+
+#[test]
+fn the_main_sampler_keeps_its_counter_when_other_events_take_turns() {
+    // More than any CPU has counters for.
+    const OTHERS: usize = 16;
+
+    if let Err(error) = sys::open_counter(
+        0,
+        sys::TYPE_HARDWARE,
+        sys::COUNT_HW_BRANCH_MISSES,
+        false,
+        true,
+    ) {
+        eprintln!("skipped: no hardware counters: {error}");
+        return;
+    }
+
+    let branch_misses = Source::Event {
+        kind: sys::TYPE_HARDWARE,
+        config: sys::COUNT_HW_BRANCH_MISSES,
+        period: 1 << 40,
+        freq: false,
+    };
+    let counts = run_busily(branch_misses, vec![branch_misses; OTHERS]).counts();
+    let (main, others) = counts.events_ran.split_first().expect("the main sampler");
+    let whole = counts.program_ran / 50 * 49;
+    assert!(
+        others.iter().all(|&ran| ran < whole),
+        "the others take turns: {counts:?}"
+    );
+    assert!(*main >= whole, "{counts:?}");
 }
 
 #[test]

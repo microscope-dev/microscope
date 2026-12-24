@@ -2,8 +2,8 @@
 //!
 //! Probes the highest supported sampling precision for hardware PMU events on
 //! Linux — AMD `ibs_op` (when exposed and permitted with `swfilt` for user-only
-//! filtering) and descending `precise_ip` (`3 -> 2 -> 1 -> 0`) — while keeping
-//! invalid precision levels unrepresentable.
+//! filtering) and descending `precise_ip` (`3 -> 2 -> 1 -> 0`, or from 2 for a
+//! pinned event) — while keeping invalid precision levels unrepresentable.
 
 use nix::libc;
 
@@ -181,7 +181,10 @@ pub fn candidates(
             ibs_attr.kind = ibs.pmu_type;
             ibs_attr.config = 0;
             ibs_attr.sample_type |= sys::sample::RAW;
-            ibs_attr.flags &= !(sys::flag::PRECISE_IP_MASK | sys::flag::EXCLUDE_HV);
+            // IBS has one counter, which nothing else we open wants. Pinned, it would be
+            // kept from every other profiler of the program.
+            ibs_attr.flags &=
+                !(sys::flag::PRECISE_IP_MASK | sys::flag::EXCLUDE_HV | sys::flag::PINNED);
             if exclude_kernel && let Some((field, bit)) = ibs.swfilt {
                 ibs_attr.set_config_bit(field, bit);
             }
@@ -189,7 +192,14 @@ pub fn candidates(
         }
     }
 
+    let pinned = attr.flags & sys::flag::PINNED != 0;
     for level in [PreciseLevel::Three, PreciseLevel::Two, PreciseLevel::One] {
+        // Intel has one counter for the highest level, so like IBS it must be shared. The
+        // next level also names the exact instruction, and takes any counter.
+        if pinned && level == PreciseLevel::Three {
+            continue;
+        }
+
         let mut candidate = attr;
         candidate.flags = (candidate.flags & !sys::flag::PRECISE_IP_MASK)
             | (level.raw() << sys::flag::PRECISE_IP_SHIFT);
@@ -329,6 +339,24 @@ mod tests {
         );
         assert_eq!(ibs_attr.flags & sys::flag::EXCLUDE_HV, 0);
         assert_ne!(ibs_attr.flags & sys::flag::EXCLUDE_KERNEL, 0);
+
+        // A pinned event leaves the counters there is only one of to be shared.
+        let pinned = sys::Attr {
+            flags: base.flags | sys::flag::PINNED,
+            ..base
+        };
+        assert_eq!(
+            candidates(pinned, Some(ibs))
+                .iter()
+                .map(|(attr, precision)| (*precision, attr.flags & sys::flag::PINNED != 0))
+                .collect::<Vec<_>>(),
+            [
+                (SamplingPrecision::AmdIbs, false),
+                (SamplingPrecision::PreciseIp(PreciseLevel::Two), true),
+                (SamplingPrecision::PreciseIp(PreciseLevel::One), true),
+                (SamplingPrecision::Imprecise, true),
+            ]
+        );
 
         // Without swfilt, EXCLUDE_KERNEL skips IBS entirely.
         let no_swfilt = IbsOpConfig {

@@ -94,6 +94,8 @@ pub mod flag {
 
     pub const INHERIT: u64 = 1 << 1;
 
+    pub const PINNED: u64 = 1 << 2;
+
     pub const EXCLUDE_KERNEL: u64 = 1 << 5;
 
     pub const EXCLUDE_HV: u64 = 1 << 6;

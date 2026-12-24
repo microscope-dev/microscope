@@ -360,16 +360,17 @@ impl Processor {
 
         for (event, &ran) in (0..).zip(&self.sink.events_ran) {
             let program_ran = self.sink.program_ran;
-            let whole = ran >= program_ran / 100 * 95;
-            if whole || ran == 0 {
+            if ran >= program_ran / 100 * 95 {
                 continue;
             }
 
-            let tagged = self.sink.instructions.tagged.get(&event).copied();
-            for stream in std::iter::once(event).chain(tagged) {
-                builder.scale_event(stream, (program_ran, ran));
+            if ran > 0 {
+                let tagged = self.sink.instructions.tagged.get(&event).copied();
+                for stream in std::iter::once(event).chain(tagged) {
+                    builder.scale_event(stream, (program_ran, ran));
+                }
             }
-            let percent = ran * 100 / program_ran;
+            let percent = (ran * 100).div_ceil(program_ran);
             builder.setting(&sampled_share(event), &percent.to_string());
         }
 

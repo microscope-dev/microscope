@@ -3,7 +3,7 @@ use microscope_engine::profiler::{MarkerKind, Profile, Source};
 
 use super::super::format::plural;
 use super::args::MetricArg;
-use super::record::{behind, should_show_ring_warning};
+use super::record::{behind, should_show_ring_warning, without_a_counter};
 use super::render::precision_for_event;
 use super::report;
 
@@ -503,8 +503,11 @@ pub(super) fn summary(
 
     wrapper_exec_hint(profile, selected_event, total, unit, out)?;
     coverage(profile, sample_count, unit, lost, out)?;
-    if sample_count > 0
-        && let Some(percent) = profile.sampled_share(selected_event.unwrap_or(0))
+    let event = selected_event.unwrap_or(0);
+    if let Some(starved) = without_a_counter(profile, event) {
+        writeln!(out, "T{}.", &starved[1..])?;
+    } else if sample_count > 0
+        && let Some(percent) = profile.sampled_share(event)
     {
         writeln!(
             out,
