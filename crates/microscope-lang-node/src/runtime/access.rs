@@ -21,6 +21,10 @@ pub(super) fn bind(
     frame: InterpretedFrameRef,
     name: &str,
 ) -> Result<Option<Bound>, Problem> {
+    // `a.b` is looked up whole before `a`, and no JavaScript variable has such a name.
+    if name.contains('.') {
+        return Ok(None);
+    }
     let (found, crossed_with) = variables::scoped_variables(reader, frame)?;
     if let Some(index) = found.iter().position(|variable| variable.name == name) {
         return Ok(Some(Bound::Variable(
