@@ -412,8 +412,16 @@ pub(in crate::control) fn apply_inspector_pauses<P: LiveTraceOps>(ctrl: &mut Con
     {
         record!("modules are not refreshed for V8's pauses: {error}");
     }
+    keep_memory(ctrl, true);
     for key in ready {
         judge_pause(ctrl, &key);
+    }
+    keep_memory(ctrl, false);
+}
+
+fn keep_memory<P: LiveTraceOps>(ctrl: &mut Controller<P>, keep: bool) {
+    if let Some(inferior) = ctrl.session.inferior_mut() {
+        inferior.runtimes.inspectors.memory = keep.then(Default::default);
     }
 }
 #[cfg_attr(

@@ -454,7 +454,10 @@ pub fn with_process_stop<'a, T, P: TargetRead>(
                 found.as_ref().map(|found| found.sets.to_vec())
             })
             .unwrap_or_default(),
-        memory: process.stop.map(|stop| &stop.caches.memory),
+        memory: process
+            .stop
+            .map(|stop| &stop.caches.memory)
+            .or_else(|| process.inspectors?.memory.as_ref()),
         identities: OnceCell::new(),
         locals: process
             .inspectors

@@ -57,6 +57,9 @@ pub struct Inspectors {
 
     pub locals: BTreeMap<VirtualAddress, crate::runtime_model::ReportedLocals>,
 
+    /// The program's memory as read so far, while V8's pauses are judged. Unset once it can run.
+    pub memory: Option<crate::runtime_model::StopMemory>,
+
     maps: BTreeMap<Arc<str>, maps::ScriptMap>,
 }
 
