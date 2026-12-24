@@ -30,7 +30,7 @@ pub use target::{
     affinity_cpus, attach, attach_many, code_keepers, copy_of, descendants, descendants_except,
     held_program_bias, identify, launch, mapping_at, mappings, mappings_at, online_cpus, own_vdso,
     probe_hardware_cycles, program_bias, read_memory, read_memory_each, stored_code,
-    stored_code_of, tsc_anchor, tsc_is_the_clock, write_memory,
+    stored_code_of, tsc_anchor, tsc_is_the_clock, unrandomized_bias, write_memory,
 };
 use target::{
     Leased, OpenedRings, READER_TICK, StopReader, affinity_cpus_many, attr, collection_buffer,

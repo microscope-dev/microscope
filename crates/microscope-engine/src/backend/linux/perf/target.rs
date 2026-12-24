@@ -730,6 +730,44 @@ pub fn program_bias(pid: u32) -> Option<crate::LoadBias> {
     .map(|(_, bias)| bias)
 }
 
+/// Where the kernel loads `program` without address randomization. A static PIE's address
+/// depends on its size and alignment and on the stack limit, so this starts the program,
+/// reads the address while it is stopped at its `execve`, and kills it before it runs.
+pub fn unrandomized_bias(program: &std::path::Path) -> std::io::Result<crate::LoadBias> {
+    use super::super::native::wait_for;
+    use crate::target::events::WaitEvent;
+
+    let mut command = Command::new(program);
+    super::super::sys::before_exec(
+        &mut command,
+        super::super::sys::BeforeExec {
+            dies_with_parent: true,
+            fixed_addresses: true,
+            traced: true,
+            ..Default::default()
+        },
+    );
+    let mut child = command.spawn()?;
+    let pid = nix::unistd::Pid::from_raw(child.id().cast_signed());
+
+    let stopped = loop {
+        match wait_for(pid, 0) {
+            Err(nix::errno::Errno::EINTR) => {}
+            stopped => break stopped,
+        }
+    };
+    let bias = match stopped {
+        Ok(Some(WaitEvent::Stopped(..))) => program_bias(child.id())
+            .ok_or_else(|| std::io::Error::other("its mappings could not be read")),
+        Ok(_) => Err(std::io::Error::other("it did not stop at its execve")),
+        Err(error) => Err(error.into()),
+    };
+
+    let _ = child.kill();
+    let _ = child.wait();
+    bias
+}
+
 #[derive(Debug)]
 pub struct Launched {
     pub pid: u32,

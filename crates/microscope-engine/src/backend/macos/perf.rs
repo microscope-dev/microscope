@@ -889,6 +889,11 @@ pub fn held_program_bias(pid: u32, events: &Events) -> Option<crate::LoadBias> {
     events.access_table().access(pid).program_bias()
 }
 
+/// Only ELF programs are placed by asking the kernel.
+pub fn unrandomized_bias(_program: &Path) -> io::Result<crate::LoadBias> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 #[must_use]
 pub fn program_bias(pid: u32) -> Option<crate::LoadBias> {
     ProcessHandle::from_pid(pid).program_bias()

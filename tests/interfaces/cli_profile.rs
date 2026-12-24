@@ -520,6 +520,39 @@ fn report_lists_processes_and_selects_them() {
     );
 }
 
+/// The kernel loads a static PIE near its other mappings instead of at the usual PIE base,
+/// and maps one aligned to more than a page twice, to find an aligned address.
+#[test]
+fn record_counts_calls_in_static_pie_programs() {
+    let scratch = support::ScratchDir::new("cli-static-pie");
+    for name in [
+        "tls-modules-musl-clang-static-pie",
+        "tls-modules-musl-clang-static-pie-64k",
+    ] {
+        let profile = scratch.path().join(name);
+        let recorded = microscope_command()
+            .args(["record", "--function", "main", "--period", "1", "-o"])
+            .arg(&profile)
+            .arg("--")
+            .arg(fixture(&format!("build/test-programs/{name}")))
+            .stdin(Stdio::null())
+            .output()
+            .expect("run microscope record");
+        assert!(recorded.status.success(), "{name}: {recorded:?}");
+
+        let profile = microscope::profiler::Profile::read(&profile)
+            .expect("read the profile")
+            .profile;
+        for stack in support::profile::accounted(&profile, 1) {
+            assert_eq!(
+                stack.functions.first().map(String::as_str),
+                Some("main"),
+                "{name}: {stack:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn record_writes_a_profile_that_report_summarizes() {
     let scratch = support::ScratchDir::new("cli-record");

@@ -870,6 +870,8 @@ impl Profile {
         crate::analysis::address_name(&self.capture, frame)
     }
 
+    /// Whether each process last mapped `program` where the breakpoint assumed. The kernel
+    /// may map a static PIE somewhere else first, to find an aligned address.
     pub(super) fn check_bias(
         &self,
         program: &Path,
@@ -878,21 +880,30 @@ impl Profile {
         let program =
             session::which(program).and_then(|program| std::fs::canonicalize(program).ok());
         let capture = &self.capture;
+        let mut latest = std::collections::BTreeMap::new();
 
         for mapping in &capture.mappings {
             let Some(module) = capture.modules.get(mapping.module as usize) else {
                 continue;
             };
             let path = capture.string(module.path);
-            if program.as_deref() == Some(Path::new(path)) && mapping.bias != expected.get() {
-                return Err(RecordError::Misplaced {
-                    expected: expected.get(),
-                    actual: mapping.bias,
-                });
+            if program.as_deref() == Some(Path::new(path)) {
+                let last = latest
+                    .entry(mapping.process)
+                    .or_insert((mapping.time, mapping.bias));
+                if mapping.time >= last.0 {
+                    *last = (mapping.time, mapping.bias);
+                }
             }
         }
 
-        Ok(())
+        match latest.values().find(|(_, bias)| *bias != expected.get()) {
+            Some(&(_, actual)) => Err(RecordError::Misplaced {
+                expected: expected.get(),
+                actual,
+            }),
+            None => Ok(()),
+        }
     }
 }
 

@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use iced_x86::{ConditionCode, Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic};
+use object::read::elf::ProgramHeader as _;
 use object::{Object, ObjectSection, ObjectSegment, ObjectSymbol};
 
 use super::RecordError;
@@ -46,8 +47,9 @@ impl Branch {
     }
 }
 
-/// Linux's default PIE load base when ASLR is disabled (`ADDR_NO_RANDOMIZE`),
-/// used to place a breakpoint before `exec` and verified afterwards via `check_bias`.
+/// Linux's default load base for a PIE with an interpreter when ASLR is disabled
+/// (`ADDR_NO_RANDOMIZE`), used to place a breakpoint before `exec` and verified afterwards
+/// via `check_bias`.
 const UNRANDOMIZED_PIE_BASE: u64 = 0x5555_5555_4aaa;
 
 fn inlined_everywhere(program: &Path, data: &[u8], symbol: &str) -> Option<RecordError> {
@@ -101,6 +103,34 @@ fn inlined_everywhere(program: &Path, data: &[u8], symbol: &str) -> Option<Recor
     })
 }
 
+fn is_static_pie(file: &object::File<'_>) -> bool {
+    let object::File::Elf64(elf) = file else {
+        return false;
+    };
+
+    file.kind() == object::ObjectKind::Dynamic
+        && !elf
+            .elf_program_headers()
+            .iter()
+            .any(|header| header.p_type(elf.endian()) == object::elf::PT_INTERP)
+}
+
+/// Where a program that has yet to be launched without ASLR will be loaded.
+fn launch_bias(program: &Path, file: &object::File<'_>) -> Result<LoadBias, RecordError> {
+    if is_static_pie(file) {
+        return crate::backend::perf::unrandomized_bias(program)
+            .map_err(|error| RecordError::Program(format!("finding where it is loaded: {error}")));
+    }
+
+    Ok(LoadBias::new(match file.kind() {
+        object::ObjectKind::Dynamic => {
+            let first = file.segments().map(|segment| segment.address()).min();
+            UNRANDOMIZED_PIE_BASE.wrapping_sub(first.unwrap_or(0)) & !0xfff
+        }
+        _ => 0,
+    }))
+}
+
 pub fn plan(program: &Path, symbol: &str, bias: Option<LoadBias>) -> Result<Calls, RecordError> {
     let unreadable = |error: &dyn std::fmt::Display| RecordError::Program(error.to_string());
     let program =
@@ -109,15 +139,10 @@ pub fn plan(program: &Path, symbol: &str, bias: Option<LoadBias>) -> Result<Call
     let file =
         crate::debug_info::macho::parse_native_object(&data).map_err(|error| unreadable(&error))?;
     let is_macho = file.format() == object::BinaryFormat::MachO;
-    let bias = bias.unwrap_or_else(|| {
-        LoadBias::new(match file.kind() {
-            object::ObjectKind::Dynamic => {
-                let first = file.segments().map(|segment| segment.address()).min();
-                UNRANDOMIZED_PIE_BASE.wrapping_sub(first.unwrap_or(0)) & !0xfff
-            }
-            _ => 0,
-        })
-    });
+    let bias = match bias {
+        Some(bias) => bias,
+        None => launch_bias(&program, &file)?,
+    };
 
     let last = symbol
         .rsplit("::")

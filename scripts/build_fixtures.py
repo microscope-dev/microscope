@@ -1270,6 +1270,7 @@ def build_all() -> None:
                 task(build_disassembly, "gcc", OUT / "disassembly-gcc-mold", "-O0", "-fno-omit-frame-pointer", "-fPIE", "-pie", "-fuse-ld=mold"),
                 task(build_tls_modules, "musl-gcc", OUT / "tls-modules-musl-gcc-static", "-O0", "-static", "-DSTATIC_BUILD", str(C_DIR / "tls-modules/main.c"), str(C_DIR / "tls-modules/library.c")),
                 task(build_tls_modules, "musl-clang", OUT / "tls-modules-musl-clang-static-pie", "-O2", "-static-pie", "-fPIE", "-DSTATIC_BUILD", str(C_DIR / "tls-modules/main.c"), str(C_DIR / "tls-modules/library.c")),
+                task(build_tls_modules, "musl-clang", OUT / "tls-modules-musl-clang-static-pie-64k", "-O2", "-static-pie", "-Wl,-z,max-page-size=0x10000,-z,noseparate-code", "-fPIE", "-DSTATIC_BUILD", str(C_DIR / "tls-modules/main.c"), str(C_DIR / "tls-modules/library.c")),
                 task(build_tls_modules, "gcc", OUT / "tls-modules-gcc-static", "-O0", "-static", str(C_DIR / "tls-modules/main.c"), f"-L{glibc_static}", "-DSTATIC_BUILD", str(C_DIR / "tls-modules/library.c")),
                 task(build_tls_modules, "clang", OUT / "tls-modules-clang-static-pie", "-O2", "-static-pie", "-fPIE", str(C_DIR / "tls-modules/main.c"), f"-L{glibc_static}", "-DSTATIC_BUILD", str(C_DIR / "tls-modules/library.c")),
                 task(build_tls_modules, "gcc", OUT / "tls-modules-single-thread-gcc-static-pie", "-O0", "-static-pie", "-fPIE", str(C_DIR / "tls-modules/single-thread.c"), f"-L{glibc_static}", "-DSTATIC_BUILD", str(C_DIR / "tls-modules/library.c")),
@@ -1471,7 +1472,7 @@ def build_all() -> None:
                 task(build_c, "gcc", C_DIR / "module-frames/main.c", OUT / "split/module-frames", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie", f"-L{OUT / 'split'}", "-lmodule-frames", *RPATH),
                 task(require_no_code, OUT / "libdata.so"),
                 *(task(require_symbols_layout, OUT / f"libelf-symbols-{k}.so", t) for k, t in (("gcc", "full"), ("clang", "full"), ("stripped", "dynamic"), ("minidebug", "embedded"))),
-                *(task(require_musl, OUT / n) for n in ("attach-threads-musl", "threads-musl", "threads-musl-static", "tls-modules-musl-gcc-o0", "tls-modules-musl-gcc-static", "tls-modules-musl-clang-static-pie")),
+                *(task(require_musl, OUT / n) for n in ("attach-threads-musl", "threads-musl", "threads-musl-static", "tls-modules-musl-gcc-o0", "tls-modules-musl-gcc-static", "tls-modules-musl-clang-static-pie", "tls-modules-musl-clang-static-pie-64k")),
                 *(task(require_static_glibc, OUT / n, t) for n, t in (("tls-modules-gcc-static", True), ("tls-modules-clang-static-pie", True), ("tls-modules-single-thread-gcc-static-pie", False), ("tls-modules-single-thread-clang-static", False))),
                 *(task(require_ubuntu_glibc, OUT / n, v, p) for n, v, p in (("tls-modules-glibc2.27", "2.27", True), ("tls-modules-glibc2.31", "2.31", True), ("tls-modules-glibc2.35", "2.35", False), ("tls-modules-single-thread-glibc2.31", "2.31", False), ("tls-modules-single-thread-glibc2.35", "2.35", False))),
                 *(task(require_dwarf_operation, OUT / n, pat) for n, pat in (
