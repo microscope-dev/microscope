@@ -87,11 +87,12 @@ pub use unix::{
 pub(crate) use os::process_exe_link;
 pub use os::{
     Asleep, ControllerJoin, GroupBackend, ProcessAccessTable, ProcessHandle, RunningTls,
-    ThreadFiles, WakeSignal, attached_process_threads, bpf, capture_thread_id, current_thread_id,
-    debugger_entitlement_remediation, descendant_pids, hardware_cycles_error_detail,
-    host_cpu_model, in_system_cache, jit_fallback_jitdump_paths, jit_identify, jit_read_jitdump,
-    jit_read_map_with_identity, list_attachable_processes, listening_tcp_ports, live_memory_pid,
-    live_process_threads, load_system_cached_module, loopback_listeners, mapped_executable_paths,
+    ThreadFiles, WakeSignal, attached_process_threads, bpf, capture_thread_id,
+    clear_ambient_caps_on_exec, current_thread_id, debugger_entitlement_remediation,
+    descendant_pids, hardware_cycles_error_detail, host_cpu_model, in_system_cache,
+    jit_fallback_jitdump_paths, jit_identify, jit_read_jitdump, jit_read_map_with_identity,
+    list_attachable_processes, listening_tcp_ports, live_memory_pid, live_process_threads,
+    load_system_cached_module, loopback_listeners, mapped_executable_paths,
     mapped_kernel_thread_id, monotonic_ns, open_in_sysroot, open_regular_path, open_sysroot,
     os_product_version, own_vdso, perf, pid_namespace_id, poll_socket_and_wake, process_began_by,
     process_cmdline, process_cpu, process_environ, process_executable_path, process_exited,

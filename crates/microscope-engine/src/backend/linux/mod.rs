@@ -91,6 +91,10 @@ pub(crate) fn thread_id(pid: Pid) -> ThreadId {
     ThreadId::new(u64::from(pid.as_raw().unsigned_abs()))
 }
 
+pub fn clear_ambient_caps_on_exec(command: &mut std::process::Command) {
+    sys::before_exec(command, sys::BeforeExec::default());
+}
+
 pub fn trace_on_exec(command: &mut std::process::Command) {
     sys::before_exec(
         command,

@@ -486,6 +486,7 @@ async fn run_local_inner(
                     cmd.env(k, v);
                 }
             }
+            microscope_engine::backend::clear_ambient_caps_on_exec(&mut cmd);
             cmd
         };
 

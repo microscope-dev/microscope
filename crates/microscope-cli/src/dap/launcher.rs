@@ -74,7 +74,10 @@ fn launch(args: &LauncherArgs) -> io::Error {
     let Some((program, arguments)) = args.command.split_first() else {
         return io::Error::other("no program was given");
     };
-    Command::new(program).args(arguments).exec()
+    let mut command = Command::new(program);
+    command.args(arguments);
+    microscope_engine::backend::clear_ambient_caps_on_exec(&mut command);
+    command.exec()
 }
 
 #[cfg(test)]

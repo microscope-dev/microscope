@@ -484,3 +484,170 @@ fn shared_bpf_engine_resets_cleanly_across_multiple_sessions() {
         "EXAMPLES session tag must admit fresh examples in session 3, got {third_examples}"
     );
 }
+
+#[cfg(target_os = "linux")]
+fn parse_status_cap(output: &str, field: &str) -> u64 {
+    let prefix = format!("{field}:\t");
+    output
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix))
+        .and_then(|hex| u64::from_str_radix(hex.trim(), 16).ok())
+        .unwrap_or_else(|| panic!("missing {field} in output:\n{output}"))
+}
+
+#[cfg(target_os = "linux")]
+fn probe_wrapper_has_ambient_caps(wrapper: &std::path::Path, cap_script: &str) {
+    let direct = Command::new(wrapper)
+        .args(["sh", "-c", cap_script])
+        .stdin(Stdio::null())
+        .output()
+        .expect("probe wrapper capabilities");
+    assert!(
+        direct.status.success(),
+        "wrapper probe failed: {}",
+        String::from_utf8_lossy(&direct.stderr)
+    );
+    let direct_out = String::from_utf8_lossy(&direct.stdout);
+    assert_ne!(
+        parse_status_cap(&direct_out, "CapAmb"),
+        0,
+        "wrapper must set ambient capabilities for this regression test: {direct_out}"
+    );
+    assert_ne!(
+        parse_status_cap(&direct_out, "CapEff"),
+        0,
+        "wrapper must set effective capabilities for this regression test: {direct_out}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn assert_children_clear_ambient_caps(launcher: Option<&std::path::Path>) {
+    use std::io::Write as _;
+    use std::os::unix::net::UnixListener;
+
+    let cap_script = "grep -E '^Cap(Eff|Amb):' /proc/self/status";
+    let scratch = ScratchDir::new("clear-ambient-caps");
+    let bin = crate::support::microscope_bin();
+
+    if let Some(wrapper) = launcher {
+        probe_wrapper_has_ambient_caps(wrapper, cap_script);
+    }
+
+    let make_cmd = || -> Command {
+        launcher.map_or_else(
+            || Command::new(&bin),
+            |wrapper| {
+                let mut cmd = Command::new(wrapper);
+                cmd.arg(&bin);
+                cmd
+            },
+        )
+    };
+
+    let check_output = |label: &str, out: &std::process::Output| {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "{label} failed (status={}): stdout={stdout:?} stderr={stderr:?}",
+            out.status
+        );
+        let cap_amb = parse_status_cap(&stdout, "CapAmb");
+        assert_eq!(
+            cap_amb, 0,
+            "{label}: child inherited non-empty CapAmb:\n{stdout}"
+        );
+        if launcher.is_some() {
+            let cap_eff = parse_status_cap(&stdout, "CapEff");
+            assert_eq!(
+                cap_eff, 0,
+                "{label}: child inherited non-empty CapEff:\n{stdout}"
+            );
+        }
+    };
+
+    // 1. `microscope record` (backend/linux/perf/target.rs -> sys::before_exec)
+    let prof_path = scratch.path().join("caps.usprof");
+    let record_out = make_cmd()
+        .args(["record", "--preset", "dev", "-o"])
+        .arg(&prof_path)
+        .args(["--", "sh", "-c", cap_script])
+        .stdin(Stdio::null())
+        .output()
+        .expect("run microscope record");
+    check_output("record", &record_out);
+
+    // 2. `microscope run --collect output` (run_local.rs direct Command::spawn)
+    let run_out_dir = scratch.path().join("run-output");
+    let run_no_profile = make_cmd()
+        .args(["run", "--collect", "output", "-o"])
+        .arg(&run_out_dir)
+        .args(["--", "sh", "-c", cap_script])
+        .stdin(Stdio::null())
+        .output()
+        .expect("run microscope run --collect output");
+    check_output("run --collect output", &run_no_profile);
+
+    // 3. `microscope run` default with profiling (run_local.rs profiled path)
+    let run_prof_dir = scratch.path().join("run-profile");
+    let run_with_profile = make_cmd()
+        .args(["run", "-o"])
+        .arg(&run_prof_dir)
+        .args(["--", "sh", "-c", cap_script])
+        .stdin(Stdio::null())
+        .output()
+        .expect("run microscope run");
+    check_output("run (profiled)", &run_with_profile);
+
+    // 4. `microscope debug` launch (backend/linux/native.rs -> sys::before_exec)
+    let debug_out = make_cmd()
+        .args(["debug", "-e", "run", "--", "sh", "-c", cap_script])
+        .stdin(Stdio::null())
+        .output()
+        .expect("run microscope debugger");
+    check_output("debugger", &debug_out);
+
+    // 5. `microscope dap-launcher` (dap/launcher.rs -> clear_ambient_caps_on_exec + exec)
+    let sock_path = scratch.path().join("dap.sock");
+    let listener = UnixListener::bind(&sock_path).expect("bind dap launcher socket");
+    let ack_thread = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept dap launcher");
+        stream.write_all(&[1]).expect("write dap launcher ack");
+    });
+    let dap_out = make_cmd()
+        .arg("dap-launcher")
+        .arg("--connect")
+        .arg(&sock_path)
+        .args(["--", "sh", "-c", cap_script])
+        .stdin(Stdio::null())
+        .output()
+        .expect("run microscope dap-launcher");
+    ack_thread.join().expect("join dap launcher ack thread");
+    check_output("dap-launcher", &dap_out);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn launched_children_clear_ambient_capabilities() {
+    assert_children_clear_ambient_caps(None);
+
+    let wrapper = std::path::Path::new("/run/wrappers/bin/microscope-bpf");
+    if Command::new(wrapper)
+        .arg("/bin/true")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        assert_children_clear_ambient_caps(Some(wrapper));
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "needs CAP_BPF and CAP_PERFMON; use MICROSCOPE_BPF_LAUNCHER"]
+fn bpf_launched_children_do_not_inherit_ambient_capabilities() {
+    let launcher = std::env::var_os("MICROSCOPE_BPF_LAUNCHER").expect("the BPF launcher");
+    assert_children_clear_ambient_caps(Some(std::path::Path::new(&launcher)));
+}

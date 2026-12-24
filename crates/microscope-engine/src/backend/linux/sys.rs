@@ -54,6 +54,10 @@ fn in_child(
     parent: i32,
     pause: Option<rustix::thread::Timespec>,
 ) -> io::Result<()> {
+    // Clear ambient capabilities (e.g. CAP_BPF/CAP_PERFMON from a wrapper)
+    // before exec so launched children do not inherit microscope's privileges.
+    rustix::thread::clear_ambient_capability_set()?;
+
     if plan.dies_with_parent {
         rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL))?;
         if rustix::process::getppid().map(|pid| pid.as_raw_nonzero().get()) != Some(parent) {
@@ -285,4 +289,29 @@ pub fn tgkill(process: Pid, thread: Pid, signal: i32) -> Result<(), Errno> {
         )
     };
     Errno::result(result).map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn before_exec_clears_ambient_capabilities_in_child() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "grep '^CapAmb:' /proc/self/status"]);
+        before_exec(&mut command, BeforeExec::default());
+        let output = command.output().expect("spawn child");
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let cap_amb = stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("CapAmb:\t"))
+            .and_then(|hex| u64::from_str_radix(hex.trim(), 16).ok())
+            .expect("CapAmb line in /proc/self/status");
+        assert_eq!(cap_amb, 0, "expected empty CapAmb in child, got {stdout:?}");
+    }
 }

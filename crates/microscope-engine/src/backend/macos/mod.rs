@@ -204,6 +204,8 @@ pub fn spawn_group(
     ))
 }
 
+pub fn clear_ambient_caps_on_exec(_command: &mut std::process::Command) {}
+
 pub fn trace_on_exec(_command: &mut std::process::Command) {}
 
 #[must_use]
