@@ -870,13 +870,15 @@ impl Profile {
         crate::analysis::address_name(&self.capture, frame)
     }
 
-    /// Whether each process last mapped `program` where the breakpoint assumed. The kernel
-    /// may map a static PIE somewhere else first, to find an aligned address.
+    /// Whether each process last mapped the counted code of `program` where the breakpoint
+    /// assumed. The kernel may map a static PIE somewhere else first, to find an aligned
+    /// address, and V8 copies its builtins, but not the rest of the program.
     pub(super) fn check_bias(
         &self,
         program: &Path,
-        expected: crate::LoadBias,
+        calls: super::calls::Calls,
     ) -> Result<(), RecordError> {
+        let expected = calls.bias.get();
         let program =
             session::which(program).and_then(|program| std::fs::canonicalize(program).ok());
         let capture = &self.capture;
@@ -887,7 +889,10 @@ impl Profile {
                 continue;
             };
             let path = capture.string(module.path);
-            if program.as_deref() == Some(Path::new(path)) {
+            let loaded = crate::LoadBias::new(mapping.bias).wrapping_load(calls.address);
+            if program.as_deref() == Some(Path::new(path))
+                && (mapping.start..mapping.end).contains(&loaded.get())
+            {
                 let last = latest
                     .entry(mapping.process)
                     .or_insert((mapping.time, mapping.bias));
@@ -897,11 +902,8 @@ impl Profile {
             }
         }
 
-        match latest.values().find(|(_, bias)| *bias != expected.get()) {
-            Some(&(_, actual)) => Err(RecordError::Misplaced {
-                expected: expected.get(),
-                actual,
-            }),
+        match latest.values().find(|(_, bias)| *bias != expected) {
+            Some(&(_, actual)) => Err(RecordError::Misplaced { expected, actual }),
             None => Ok(()),
         }
     }

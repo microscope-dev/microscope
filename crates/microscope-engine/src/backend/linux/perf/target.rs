@@ -730,9 +730,10 @@ pub fn program_bias(pid: u32) -> Option<crate::LoadBias> {
     .map(|(_, bias)| bias)
 }
 
-/// Where the kernel loads `program` without address randomization. A static PIE's address
-/// depends on its size and alignment and on the stack limit, so this starts the program,
-/// reads the address while it is stopped at its `execve`, and kills it before it runs.
+/// Where the kernel loads `program` without address randomization. A PIE's address depends
+/// on its alignment and, without an interpreter, on its size and the stack limit, so this
+/// starts the program, reads the address while it is stopped at its `execve`, and kills it
+/// before it runs.
 pub fn unrandomized_bias(program: &std::path::Path) -> std::io::Result<crate::LoadBias> {
     use super::super::native::wait_for;
     use crate::target::events::WaitEvent;

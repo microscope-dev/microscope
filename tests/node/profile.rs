@@ -5,8 +5,8 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use microscope::profiler::{
-    Granularity, Look, Profile, Query, RecordOptions, SampledStack, Source, StackEnding, Watch,
-    record_watched,
+    Granularity, Look, Profile, Query, RecordOptions, SampleSource, SampledStack, Source,
+    StackEnding, Watch, record_watched,
 };
 
 use crate::support::profile::Snapshotting;
@@ -161,6 +161,31 @@ fn parked(text: &str, checkpoint: &str) -> Vec<Thread> {
         .checkpoint(checkpoint)
         .map(threads)
         .unwrap_or_default()
+}
+
+/// This Node asks for 2 MiB alignment, and V8 copies its builtins out of the program, so
+/// part of the program is mapped twice.
+#[test]
+fn calls_of_nodes_own_functions_are_counted() {
+    let mut command = Command::new(node::node("nixpkgs-24"));
+    command.args(["-e", "1"]);
+    let options = RecordOptions {
+        source: SampleSource::Function {
+            symbol: "main".into(),
+        },
+        function_period: 1,
+        ..RecordOptions::default()
+    };
+    let recording = microscope::profiler::record(command, &options).expect("record node");
+    assert!(recording.status.success(), "{}", recording.status);
+
+    for stack in crate::support::profile::accounted(&recording.profile, 1) {
+        assert_eq!(
+            stack.functions.first().map(String::as_str),
+            Some("main"),
+            "{stack:?}"
+        );
+    }
 }
 
 #[test]

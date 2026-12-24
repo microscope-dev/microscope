@@ -1143,6 +1143,7 @@ def build_all() -> None:
                 wave_a.append(task(build_c, "gcc", C_DIR / f"{name}.c", OUT / name, *D5_O0_FP_PT))
             for comp, src, name, fl in [
                 ("gcc", "basic.c", "basic-relocated", (*O0_PIE, f"-ffile-prefix-map={ROOT}=/nonexistent/microscope")),
+                ("gcc", "basic.c", "basic-64k", (*O0_PIE, "-Wl,-z,max-page-size=0x10000")),
                 ("gcc", "basic.c", "basic-split-dwarf", ("-O0", "-g3", "-gsplit-dwarf", "-fPIE", "-pie")),
                 ("gcc", "basic.c", "basic.o", ("-O0", "-g3", "-c")),
                 ("musl-gcc", "attach-threads.c", "attach-threads-musl", O0_PIE_PT),

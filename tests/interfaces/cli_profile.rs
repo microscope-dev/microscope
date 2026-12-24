@@ -520,12 +520,13 @@ fn report_lists_processes_and_selects_them() {
     );
 }
 
-/// The kernel loads a static PIE near its other mappings instead of at the usual PIE base,
-/// and maps one aligned to more than a page twice, to find an aligned address.
+/// The kernel aligns a PIE's address as its segments ask, loads a static one near its other
+/// mappings, and maps a static one aligned to more than a page twice.
 #[test]
-fn record_counts_calls_in_static_pie_programs() {
-    let scratch = support::ScratchDir::new("cli-static-pie");
+fn record_counts_calls_wherever_a_pie_is_loaded() {
+    let scratch = support::ScratchDir::new("cli-pie");
     for name in [
+        "basic-64k",
         "tls-modules-musl-clang-static-pie",
         "tls-modules-musl-clang-static-pie-64k",
     ] {

@@ -418,7 +418,7 @@ pub fn record_watched_with_pid(
 
     let profile = Profile::from_capture(capture);
     if let Some(calls) = breakpoint {
-        profile.check_bias(&program, calls.bias)?;
+        profile.check_bias(&program, calls)?;
     }
 
     Ok(Recording { profile, status })
