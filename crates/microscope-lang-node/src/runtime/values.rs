@@ -354,7 +354,16 @@ impl<'r> Builder<'r> {
                 listed_below: 0,
             });
         }
-        let present = own::elements(&reader, object, 0..length)?;
+        // Node shows the first elements, and looks at one more to line up numbers. With holes among
+        // them, it goes further.
+        let shown = u32::try_from(super::inspect::MAX_ARRAY_LENGTH + 1)
+            .map_or(length, |shown| length.min(shown));
+        let mut listed_below = shown;
+        let mut present = own::elements(&reader, object, 0..shown)?;
+        if present.len() < shown as usize {
+            listed_below = length;
+            present = own::elements(&reader, object, 0..length)?;
+        }
         let elements = present
             .into_iter()
             .map(|element| Element {
@@ -372,7 +381,7 @@ impl<'r> Builder<'r> {
         Ok(Array {
             length,
             elements,
-            listed_below: length,
+            listed_below,
         })
     }
 

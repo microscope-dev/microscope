@@ -1046,11 +1046,23 @@ impl InterpretedRuntime for NodeRuntime {
         frame: InterpretedFrameRef,
         budget: &mut InspectionBudget,
     ) -> Result<Vec<InterpretedLocal>, Arc<str>> {
-        let writer = &self.writer;
-        self.reading(stop, budget, |reader| {
-            Ok(variables::variables(reader, frame)?
-                .into_iter()
-                .map(|variable| InterpretedLocal {
+        let variables = self.reading(stop, budget, |reader| variables::variables(reader, frame))?;
+        let mut slot = |word| {
+            // A value too large to read leaves the limits to the other variables.
+            let mut spent = budget.clone();
+            let read = self.reading(stop, &mut spent, |reader| {
+                let handle = present::Handle::Tagged(word).handle();
+                Ok(present::value(reader, handle, &self.writer))
+            });
+            if spent.exhaustion().is_none() {
+                *budget = spent;
+            }
+            read
+        };
+        variables
+            .into_iter()
+            .map(|variable| {
+                Ok(InterpretedLocal {
                     name: variable.name.into(),
                     kind: variable.kind.shown(),
                     unnamed: match &variable.kind {
@@ -1060,17 +1072,15 @@ impl InterpretedRuntime for NodeRuntime {
                         _ => None,
                     },
                     slot: match variable.word {
-                        Ok(word) => {
-                            present::value(reader, present::Handle::Tagged(word).handle(), writer)
-                        }
+                        Ok(word) => slot(word)?,
                         Err(problem) if *problem == *variables::UNINITIALIZED => {
                             InterpretedSlot::Unbound
                         }
                         Err(problem) => InterpretedSlot::Unreadable(problem),
                     },
                 })
-                .collect())
-        })
+            })
+            .collect()
     }
 
     fn interpreted_children(

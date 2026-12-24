@@ -471,6 +471,7 @@ function elementBoundary() {
   Object.setPrototypeOf(doubles, prototype);
   delete tagged[limit + 2];
   delete doubles[limit + 2];
+  delete doubles[1];
   const samples = {};
   for (const [name, array] of Object.entries({tagged, doubles})) {
     for (const index of [0, limit - 1, limit, limit + 1, limit + 2]) {

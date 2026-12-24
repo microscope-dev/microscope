@@ -7,6 +7,7 @@ mod error;
 mod format;
 mod text;
 
+pub(super) use format::MAX_ARRAY_LENGTH;
 pub(super) use text::bigint_to_string;
 
 #[cfg(test)]

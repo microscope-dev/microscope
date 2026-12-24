@@ -18,7 +18,7 @@ pub const MAX_INSPECTION_LIMITS: InspectionLimits = InspectionLimits {
 /// incremented). Exhaustion is sticky for normal reservations
 /// (`consume_memory_up_to` does not latch it), so subsequent calls report the
 /// first limit hit.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct InspectionBudget {
     limits: InspectionLimits,
     usage: InspectionUsage,

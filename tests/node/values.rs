@@ -503,12 +503,14 @@ async fn check_elements(
         let actual = presented(session, &value.name).await;
         lies.extend(lies_about(entry, value, &actual));
     }
-    for name in ["tagged", "doubles"] {
+    // Only an array with a hole near its start is read past the elements shown.
+    for (name, expected) in [
+        ("tagged", "0, ... 1048479 more items ]"),
+        ("doubles", "elements exceeds the limit of 1048576"),
+    ] {
         let (actual, _) = presented(session, name).await;
-        if !actual.contains("elements exceeds the limit of 1048576") {
-            lies.push(format!(
-                "{entry}: {name} has no explicit element limit: {actual}"
-            ));
+        if !actual.contains(expected) {
+            lies.push(format!("{entry}: {name} shows {actual}, not {expected}"));
         }
     }
 }

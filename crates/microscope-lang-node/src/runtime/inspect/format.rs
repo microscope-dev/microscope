@@ -14,7 +14,7 @@ use microscope_core::VirtualAddress;
 pub const DEPTH: usize = 2;
 const BREAK_LENGTH: usize = 80;
 const COMPACT: usize = 3;
-const MAX_ARRAY_LENGTH: usize = 100;
+pub(in crate::runtime) const MAX_ARRAY_LENGTH: usize = 100;
 const MAX_STRING_LENGTH: usize = 10_000;
 const MIN_LINE_LENGTH: usize = 16;
 
