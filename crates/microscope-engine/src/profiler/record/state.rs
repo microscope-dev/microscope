@@ -149,6 +149,9 @@ pub(super) fn is_dynamic_linker(name: &str) -> bool {
         || name == "dyld"
 }
 
+pub(super) type StoredCodeKey = (usize, u64, u64, u64);
+pub(super) type StoredCodeRanges = Vec<(ImageAddress, ImageAddress)>;
+
 #[derive(Debug, Default)]
 pub(super) struct ProcessState {
     pub(super) mapped: Mappings,
@@ -164,6 +167,11 @@ pub(super) struct ProcessState {
 
     pub(super) before_v8: Vec<std::ops::Range<u64>>,
     pub(super) before_jsc: Vec<std::ops::Range<u64>>,
+
+    /// Per-process cached image-relative `stored_builtins` ranges keyed by
+    /// `(image_index, load_bias, mapped_start, mapped_end)`. Cleared on `exec`
+    /// and dropped on process exit; never shared across processes.
+    pub(super) stored_code: HashMap<StoredCodeKey, StoredCodeRanges>,
 }
 
 pub(super) fn is_jsc_binary(path: &[u8]) -> bool {

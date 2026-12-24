@@ -1901,3 +1901,92 @@ fn exec_comm_does_not_drop_post_exec_early_python_naming() {
         "exited must clear early_python"
     );
 }
+
+#[test]
+fn stored_code_cache_hits_per_process_and_clears_on_exec_and_exit() {
+    let mut processor = Processor::new(DebugFileSearch::default(), 64);
+    let pid_a = Pid::new(1001);
+    let pid_b = Pid::new(1002);
+    let key_a = (0_usize, 0x10_000_u64, 0x40_000_u64, 0x80_000_u64);
+    let key_b = (0_usize, 0x20_000_u64, 0x50_000_u64, 0x90_000_u64);
+    let builtins_a = vec![(ImageAddress::new(0x1000), ImageAddress::new(0x3000))];
+    let builtins_b = vec![(ImageAddress::new(0x4000), ImageAddress::new(0x6000))];
+
+    let mut loads_a = 0_usize;
+    {
+        let state_a = processor.modules.processes.entry(pid_a).or_default();
+        // Transient empty read (e.g. before V8 initializes its embedded blob)
+        // must not poison the cache.
+        assert!(
+            image_store::cached_stored_code(&mut state_a.stored_code, key_a, || {
+                loads_a += 1;
+                Vec::new()
+            })
+            .is_empty()
+        );
+        assert_eq!(loads_a, 1);
+
+        // First non-empty lookup populates the per-process cache; repeated
+        // drains hit the cache without re-reading live process memory.
+        for _ in 0..4 {
+            let got = image_store::cached_stored_code(&mut state_a.stored_code, key_a, || {
+                loads_a += 1;
+                builtins_a.clone()
+            });
+            assert_eq!(got, builtins_a.as_slice());
+        }
+        assert_eq!(loads_a, 2);
+    }
+
+    // Another process sharing the same image index keeps its own cache entry
+    // (never shares virtual/process-specific lookups globally on `Image`).
+    let mut loads_b = 0_usize;
+    {
+        let state_b = processor.modules.processes.entry(pid_b).or_default();
+        let got = image_store::cached_stored_code(&mut state_b.stored_code, key_b, || {
+            loads_b += 1;
+            builtins_b.clone()
+        });
+        assert_eq!(got, builtins_b.as_slice());
+        assert_eq!(loads_b, 1);
+    }
+
+    // `Comm { exec: true }` invalidates only the exec'ing process's cache.
+    processor.process(decode::Record::Comm {
+        pid: pid_a,
+        tid: pid_a.leader(),
+        name: b"node",
+        exec: true,
+        time: 5_000,
+    });
+    assert!(
+        processor.modules.processes[&pid_a].stored_code.is_empty(),
+        "exec must clear cached stored_code for the exec'ing process"
+    );
+    assert_eq!(
+        processor.modules.processes[&pid_b]
+            .stored_code
+            .get(&key_b)
+            .map(Vec::as_slice),
+        Some(builtins_b.as_slice()),
+        "exec in one process must not disturb another process's cache"
+    );
+
+    // Next lookup after exec re-reads and re-caches.
+    let state_a = processor.modules.processes.entry(pid_a).or_default();
+    let refreshed = vec![(ImageAddress::new(0x7000), ImageAddress::new(0x9000))];
+    let got = image_store::cached_stored_code(&mut state_a.stored_code, key_a, || {
+        loads_a += 1;
+        refreshed.clone()
+    });
+    assert_eq!(got, refreshed.as_slice());
+    assert_eq!(loads_a, 3);
+
+    // Final thread exit drops the process's state and cache completely.
+    processor.process(decode::Record::Exit {
+        pid: pid_a,
+        tid: pid_a.leader(),
+        time: 6_000,
+    });
+    assert!(!processor.modules.processes.contains_key(&pid_a));
+}

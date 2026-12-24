@@ -25,6 +25,24 @@ use super::{
 };
 use crate::process_atlas::uncover;
 
+pub(super) fn cached_stored_code<K: Copy + Eq + std::hash::Hash>(
+    cache: &mut foldhash::HashMap<K, Vec<(ImageAddress, ImageAddress)>>,
+    key: K,
+    load: impl FnOnce() -> Vec<(ImageAddress, ImageAddress)>,
+) -> &[(ImageAddress, ImageAddress)] {
+    match cache.entry(key) {
+        std::collections::hash_map::Entry::Occupied(slot) => slot.into_mut().as_slice(),
+        std::collections::hash_map::Entry::Vacant(slot) => {
+            let found = load();
+            if found.is_empty() {
+                &[]
+            } else {
+                slot.insert(found).as_slice()
+            }
+        }
+    }
+}
+
 impl Processor {
     #[expect(
         clippy::too_many_lines,
@@ -638,18 +656,18 @@ impl Processor {
         let Some(process) = self.modules.processes.get(&pid) else {
             return;
         };
-        let v8: Vec<(usize, &Mapped, &Image, &DebugInfo)> = process
+        let v8_indices: Vec<(usize, Mapped)> = process
             .mapped
             .iter()
             .enumerate()
             .filter(|(_, mapped)| mapped.loaded.window.is_none())
-            .filter_map(|(index, mapped)| {
+            .filter(|(_, mapped)| {
                 let image = image_of(&self.modules.images, mapped.image);
-                let info = image.info.as_ref().filter(|_| image.v8)?;
-                Some((index, mapped, image, info))
+                image.v8 && image.info.is_some()
             })
+            .map(|(index, mapped)| (index, *mapped))
             .collect();
-        if v8.is_empty() {
+        if v8_indices.is_empty() {
             return;
         }
 
@@ -660,30 +678,65 @@ impl Processor {
                 .as_ref()
                 .is_some_and(|mapping| code.end <= mapping.end && !mapping.writable)
         });
+        if read_only && let Some(process) = self.modules.processes.get_mut(&pid) {
+            for &(_, mapped) in &v8_indices {
+                let image = image_of(&self.modules.images, mapped.image);
+                let Some(info) = image.info.as_ref() else {
+                    continue;
+                };
+                let key = (
+                    mapped.image,
+                    mapped.loaded.load_bias.get(),
+                    mapped.start,
+                    mapped.end,
+                );
+                let _ = cached_stored_code(&mut process.stored_code, key, || {
+                    access.stored_code_of(
+                        image
+                            .code_keepers
+                            .get_or_init(|| crate::backend::code_keepers(info)),
+                        mapped.loaded,
+                        mapped.start..mapped.end,
+                    )
+                });
+            }
+        }
+
+        let Some(process) = self.modules.processes.get(&pid) else {
+            return;
+        };
+        let v8: Vec<(usize, &Mapped, &Image, &DebugInfo)> = v8_indices
+            .iter()
+            .filter_map(|&(index, _)| {
+                let mapped = process.mapped.get(index)?;
+                let image = image_of(&self.modules.images, mapped.image);
+                let info = image.info.as_ref().filter(|_| image.v8)?;
+                Some((index, mapped, image, info))
+            })
+            .collect();
         let copy = read_only
             .then(|| {
                 let sources: Vec<crate::unwind::code_copies::Source<'_, usize>> = v8
                     .iter()
-                    .map(
-                        |&(index, mapped, image, info)| crate::unwind::code_copies::Source {
+                    .map(|&(index, mapped, image, info)| {
+                        let key = (
+                            mapped.image,
+                            mapped.loaded.load_bias.get(),
+                            mapped.start,
+                            mapped.end,
+                        );
+                        let cached = process.stored_code.get(&key).map_or(&[][..], Vec::as_slice);
+                        crate::unwind::code_copies::Source {
                             key: index,
                             image: &info.image,
                             loaded: mapped.loaded,
                             stored: image
                                 .copied
                                 .into_iter()
-                                .chain(
-                                    access.stored_code_of(
-                                        image
-                                            .code_keepers
-                                            .get_or_init(|| crate::backend::code_keepers(info)),
-                                        mapped.loaded,
-                                        mapped.start..mapped.end,
-                                    ),
-                                )
+                                .chain(cached.iter().copied())
                                 .collect(),
-                        },
-                    )
+                        }
+                    })
                     .collect();
                 access.copy_of_memory(&code, &sources)
             })

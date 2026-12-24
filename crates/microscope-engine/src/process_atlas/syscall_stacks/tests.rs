@@ -208,3 +208,64 @@ fn exited_and_execed_processes_symbolize_until_their_buffered_events_are_reaped(
     assert!(stacks.mapping_at(process, pc).is_none());
     assert!(stacks.retired_mapping_at(process, pc).is_none());
 }
+
+#[test]
+fn stored_code_cache_hits_and_clears_on_exec_and_forget() {
+    let mut stacks = Stacks::default();
+    let pid_a = Pid::new(2001);
+    let pid_b = Pid::new(2002);
+    let image_id = ModuleImageId::new(7);
+    let key_a = (pid_a, image_id, 0x10_000_u64, 0x40_000_u64, 0x80_000_u64);
+    let key_b = (pid_b, image_id, 0x20_000_u64, 0x50_000_u64, 0x90_000_u64);
+    let expected_a = vec![(ImageAddress::new(0x1000), ImageAddress::new(0x2000))];
+    let expected_b = vec![(ImageAddress::new(0x3000), ImageAddress::new(0x4000))];
+
+    let mut calls_a = 0_usize;
+    for _ in 0..3 {
+        let got = stacks.cached_stored_code(key_a, || {
+            calls_a += 1;
+            expected_a.clone()
+        });
+        assert_eq!(got, expected_a);
+    }
+    assert_eq!(calls_a, 1);
+
+    let mut calls_b = 0_usize;
+    let got_b = stacks.cached_stored_code(key_b, || {
+        calls_b += 1;
+        expected_b.clone()
+    });
+    assert_eq!(got_b, expected_b);
+    assert_eq!(calls_b, 1);
+
+    // `execed` invalidates only `pid_a`.
+    stacks.execed(pid_a);
+    let refreshed_a = vec![(ImageAddress::new(0x5000), ImageAddress::new(0x6000))];
+    assert_eq!(
+        stacks.cached_stored_code(key_a, || {
+            calls_a += 1;
+            refreshed_a.clone()
+        }),
+        refreshed_a
+    );
+    assert_eq!(calls_a, 2);
+    assert_eq!(
+        stacks.cached_stored_code(key_b, || {
+            calls_b += 1;
+            Vec::new()
+        }),
+        expected_b
+    );
+    assert_eq!(calls_b, 1);
+
+    // `forget` invalidates `pid_b`.
+    stacks.forget(pid_b);
+    assert_eq!(
+        stacks.cached_stored_code(key_b, || {
+            calls_b += 1;
+            expected_b.clone()
+        }),
+        expected_b
+    );
+    assert_eq!(calls_b, 2);
+}

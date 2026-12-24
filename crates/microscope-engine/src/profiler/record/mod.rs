@@ -593,6 +593,7 @@ impl Processor {
                     state.mapped.edit().clear();
                     state.before_v8.clear();
                     state.before_jsc.clear();
+                    state.stored_code.clear();
                     state.jit.set_recorded_since(self.modules.recorded_since);
                     state.jit.identify_if_needed(pid.get());
                     state.jit.exec();

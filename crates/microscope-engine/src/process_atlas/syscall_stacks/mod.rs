@@ -52,6 +52,11 @@ pub(super) struct Image {
     pub(super) identity: Option<Arc<Identity>>,
 
     pub(super) deferred: Option<Arc<Deferred>>,
+
+    pub(super) v8: bool,
+
+    pub(super) code_keepers:
+        Arc<std::sync::OnceLock<Vec<Arc<dyn crate::runtime_model::RuntimeModel>>>>,
 }
 
 pub(super) struct Deferred {
@@ -60,6 +65,22 @@ pub(super) struct Deferred {
 }
 
 impl Image {
+    pub(super) fn new(
+        info: Option<Arc<DebugInfo>>,
+        identity: Option<Arc<Identity>>,
+        deferred: Option<Arc<Deferred>>,
+    ) -> Self {
+        let v8 = info
+            .as_deref()
+            .is_some_and(|info| microscope_lang_node::is_v8(&info.image));
+        Self {
+            info,
+            identity,
+            deferred,
+            v8,
+            code_keepers: Arc::new(std::sync::OnceLock::new()),
+        }
+    }
     fn lines(&self, search: &DebugFileSearch) -> Option<&DebugInfo> {
         let info = self.info.as_deref()?;
         let (Some(deferred), Some(identity)) = (&self.deferred, &self.identity) else {
@@ -114,6 +135,8 @@ pub struct Frame {
 
 type Names = (Option<(Arc<str>, u64)>, Option<(String, u64)>);
 type ProcessInterpreter = Option<(Arc<dyn RuntimeModel>, LoadedModule)>;
+pub(super) type StoredCodeKey = (Pid, ModuleImageId, u64, u64, u64);
+pub(super) type StoredCodeRanges = Vec<(ImageAddress, ImageAddress)>;
 
 pub struct Stacks {
     pub(super) access_table: super::ProcessAccessTable,
@@ -135,6 +158,11 @@ pub struct Stacks {
     pub(super) runtimes: HashMap<(Pid, ModuleId), Option<Arc<dyn RuntimeModel>>>,
 
     pub(super) process_interpreters: HashMap<Pid, ProcessInterpreter>,
+
+    /// Per-process cached image-relative `stored_builtins` ranges keyed by
+    /// `(pid, image_id, load_bias, mapped_start, mapped_end)`. Cleared on
+    /// `execed` and `forget`; never shared across processes.
+    pub(super) stored_code: HashMap<StoredCodeKey, StoredCodeRanges>,
 
     uncovered: HashMap<Pid, std::collections::BTreeSet<u64>>,
 
@@ -254,6 +282,7 @@ impl Stacks {
             vdso: Vdso::Unread,
             runtimes: HashMap::default(),
             process_interpreters: HashMap::default(),
+            stored_code: HashMap::default(),
             uncovered: HashMap::default(),
             anonymous: std::collections::BTreeSet::new(),
         }
@@ -292,13 +321,7 @@ impl Stacks {
             .get(&process)
             .into_iter()
             .flat_map(|mapped| mapped.iter())
-            .any(|mapped| {
-                mapped
-                    .image
-                    .info
-                    .as_ref()
-                    .is_some_and(|info| microscope_lang_node::is_v8(&info.image))
-            })
+            .any(|mapped| mapped.image.v8)
     }
 
     pub(super) fn module(&mut self, mmap: &decode::Mmap<'_>) -> Option<Mapped> {
@@ -345,11 +368,11 @@ impl Stacks {
         let vdso = crate::backend::own_vdso().and_then(|(data, link)| {
             let path = std::path::Path::new("[vdso]");
             let info = crate::debug_info::load_module_bytes(path, &data, id, &self.search).ok()?;
-            let image = Image {
-                info: Some(Arc::new(info)),
-                identity: Some(Arc::new(Identity::of(&data))),
-                deferred: None,
-            };
+            let image = Image::new(
+                Some(Arc::new(info)),
+                Some(Arc::new(Identity::of(&data))),
+                None,
+            );
 
             Some((image, link))
         });
@@ -383,6 +406,7 @@ impl Stacks {
         self.anonymous.remove(&process);
         self.runtimes.retain(|&(of, _), _| of != process);
         self.process_interpreters.remove(&process);
+        self.stored_code.retain(|&(of, ..), _| of != process);
     }
 
     pub fn mark_exited(&mut self, process: Pid) {
@@ -414,6 +438,7 @@ impl Stacks {
         self.anonymous.remove(&process);
         self.runtimes.retain(|&(of, _), _| of != process);
         self.process_interpreters.remove(&process);
+        self.stored_code.retain(|&(of, ..), _| of != process);
     }
 
     fn process_target(

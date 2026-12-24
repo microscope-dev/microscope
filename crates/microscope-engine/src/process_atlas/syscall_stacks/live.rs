@@ -64,7 +64,7 @@ impl Stacks {
             .iter()
             .filter(|mapping| perf_types::is_anonymous(mapping))
             .collect();
-        self.runtime_code(&access, &mut modules, &anonymous, &unplaced);
+        self.runtime_code(process, &access, &mut modules, &anonymous, &unplaced);
         let previous = self.processes.remove(&process).unwrap_or_default();
         modules.extend(Arc::unwrap_or_clone(previous).into_iter().filter(|mapped| {
             mapped.anonymous
@@ -79,18 +79,13 @@ impl Stacks {
 
     fn runtime_code(
         &mut self,
+        process: Pid,
         access: &crate::process_atlas::ProcessAccess,
         modules: &mut Vec<Mapped>,
         anonymous: &[&perf_types::Mapped],
         unplaced: &[&perf_types::Mapped],
     ) {
-        let v8 = modules.iter().any(|mapped| {
-            mapped
-                .image
-                .info
-                .as_ref()
-                .is_some_and(|info| microscope_lang_node::is_v8(&info.image))
-        });
+        let v8 = modules.iter().any(|mapped| mapped.image.v8);
         if !v8 || (anonymous.is_empty() && unplaced.is_empty()) {
             return;
         }
@@ -99,12 +94,29 @@ impl Stacks {
             .iter()
             .enumerate()
             .filter_map(|(index, mapped)| {
+                if !mapped.image.v8 {
+                    return None;
+                }
                 let info = mapped.image.info.as_ref()?;
+                let key = (
+                    process,
+                    mapped.loaded.image,
+                    mapped.loaded.load_bias.get(),
+                    mapped.start,
+                    mapped.end,
+                );
+                let stored = self.cached_stored_code(key, || {
+                    let keepers = mapped
+                        .image
+                        .code_keepers
+                        .get_or_init(|| crate::backend::code_keepers(info));
+                    access.stored_code_of(keepers, mapped.loaded, mapped.start..mapped.end)
+                });
                 Some(crate::unwind::code_copies::Source {
                     key: index,
                     image: &info.image,
                     loaded: mapped.loaded,
-                    stored: access.stored_code(info, mapped.loaded, mapped.start..mapped.end),
+                    stored,
                 })
             })
             .collect();
@@ -185,14 +197,25 @@ impl Stacks {
                 load_bias: LoadBias::new(0),
                 window: None,
             },
-            image: Image {
-                info: Some(Arc::new(info)),
-                identity: None,
-                deferred: None,
-            },
+            image: Image::new(Some(Arc::new(info)), None, None),
             generated: true,
             anonymous: true,
         })
+    }
+
+    pub(super) fn cached_stored_code(
+        &mut self,
+        key: (Pid, ModuleImageId, u64, u64, u64),
+        load: impl FnOnce() -> Vec<(ImageAddress, ImageAddress)>,
+    ) -> Vec<(ImageAddress, ImageAddress)> {
+        if let Some(cached) = self.stored_code.get(&key) {
+            return cached.clone();
+        }
+        let found = load();
+        if !found.is_empty() {
+            self.stored_code.insert(key, found.clone());
+        }
+        found
     }
 
     pub(super) const fn next_image_id(&mut self) -> ModuleImageId {
@@ -209,29 +232,26 @@ impl Stacks {
 
         let id = self.next_image_id();
         let image = crate::backend::load_system_cached_module(file, id)
-            .map(|info| Image {
-                info: Some(Arc::new(info)),
-                identity: None,
-                deferred: None,
-            })
+            .map(|info| Image::new(Some(Arc::new(info)), None, None))
             .or_else(|| {
                 let (data, _) = crate::image::backing::read_input(file).ok()?;
                 let loaded =
                     crate::debug_info::load_profile_module_bytes(file, &data, id, &self.search)
                         .ok();
-                Some(Image {
-                    deferred: loaded
-                        .as_ref()
-                        .is_some_and(|(_, deferred)| *deferred)
-                        .then(|| {
-                            Arc::new(Deferred {
-                                path: file.to_path_buf(),
-                                full: std::sync::OnceLock::new(),
-                            })
-                        }),
-                    info: loaded.map(|(info, _)| Arc::new(info)),
-                    identity: Some(Arc::new(Identity::of(&data))),
-                })
+                let deferred = loaded
+                    .as_ref()
+                    .is_some_and(|(_, deferred)| *deferred)
+                    .then(|| {
+                        Arc::new(Deferred {
+                            path: file.to_path_buf(),
+                            full: std::sync::OnceLock::new(),
+                        })
+                    });
+                Some(Image::new(
+                    loaded.map(|(info, _)| Arc::new(info)),
+                    Some(Arc::new(Identity::of(&data))),
+                    deferred,
+                ))
             })
             .unwrap_or_default();
         self.images.insert(key, image.clone());
