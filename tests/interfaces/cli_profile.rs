@@ -1,5 +1,5 @@
 use std::fs;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 use crate::cli::{assert_in_order, assert_success, fixture, microscope, microscope_command};
 use crate::support;
@@ -520,27 +520,19 @@ fn report_lists_processes_and_selects_them() {
     );
 }
 
-/// The kernel aligns a PIE's address as its segments ask, loads a static one near its other
-/// mappings, and maps a static one aligned to more than a page twice.
-#[test]
-fn record_counts_calls_wherever_a_pie_is_loaded() {
+/// Records the calls of a fixture's `main`, all of which must be counted if that succeeds.
+fn record_main(mut command: Command, name: &str) -> Output {
     let scratch = support::ScratchDir::new("cli-pie");
-    for name in [
-        "basic-64k",
-        "tls-modules-musl-clang-static-pie",
-        "tls-modules-musl-clang-static-pie-64k",
-    ] {
-        let profile = scratch.path().join(name);
-        let recorded = microscope_command()
-            .args(["record", "--function", "main", "--period", "1", "-o"])
-            .arg(&profile)
-            .arg("--")
-            .arg(fixture(&format!("build/test-programs/{name}")))
-            .stdin(Stdio::null())
-            .output()
-            .expect("run microscope record");
-        assert!(recorded.status.success(), "{name}: {recorded:?}");
-
+    let profile = scratch.path().join(name);
+    let recorded = command
+        .args(["record", "--function", "main", "--period", "1", "-o"])
+        .arg(&profile)
+        .arg("--")
+        .arg(fixture(&format!("build/test-programs/{name}")))
+        .stdin(Stdio::null())
+        .output()
+        .expect("run microscope record");
+    if recorded.status.success() {
         let profile = microscope::profiler::Profile::read(&profile)
             .expect("read the profile")
             .profile;
@@ -552,6 +544,44 @@ fn record_counts_calls_wherever_a_pie_is_loaded() {
             );
         }
     }
+    recorded
+}
+
+/// The kernel aligns a PIE's address as its segments ask, loads a static one near its other
+/// mappings, and maps a static one aligned to more than a page twice.
+#[test]
+fn record_counts_calls_wherever_a_pie_is_loaded() {
+    for name in [
+        "basic-64k",
+        "tls-modules-musl-clang-static-pie",
+        "tls-modules-musl-clang-static-pie-64k",
+    ] {
+        let recorded = record_main(microscope_command(), name);
+        assert!(recorded.status.success(), "{name}: {recorded:?}");
+    }
+}
+
+#[test]
+fn record_counts_calls_without_ptrace_except_in_a_static_pie() {
+    let without_ptrace = || {
+        let mut command = Command::new(fixture("build/test-programs/refuse-ptrace"));
+        command
+            .arg(support::microscope_bin())
+            .env("MICROSCOPE_CONFIG", "");
+        command
+    };
+    for name in ["basic", "basic-64k"] {
+        let recorded = record_main(without_ptrace(), name);
+        assert!(recorded.status.success(), "{name}: {recorded:?}");
+    }
+
+    let refused = record_main(without_ptrace(), "tls-modules-musl-clang-static-pie");
+    let message = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success(), "{message}");
+    assert!(
+        message.contains("ptrace") && message.contains("--attach"),
+        "{message}"
+    );
 }
 
 #[test]

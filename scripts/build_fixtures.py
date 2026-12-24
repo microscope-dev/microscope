@@ -1152,6 +1152,7 @@ def build_all() -> None:
                 ("gcc", "syscall-load.c", "syscall-load", ("-O1", "-g", "-fno-omit-frame-pointer", "-pthread")),
                 ("gcc", "syscall-exceptions.c", "syscall-exceptions", ("-O1", "-g", "-fno-omit-frame-pointer")),
                 ("gcc", "profile-calls.c", "profile-calls", ("-O2", "-g", "-fno-omit-frame-pointer")),
+                ("gcc", "refuse-ptrace.c", "refuse-ptrace", ("-O2", "-g")),
                 ("gcc", "profile-kernel.c", "profile-kernel", ("-O2", "-g", "-fno-omit-frame-pointer")),
                 ("gcc", "profile-bigframe.c", "profile-bigframe", ("-O2", "-g", "-fomit-frame-pointer")),
                 ("gcc", "profile-inline.c", "profile-inline", ("-O2", "-g", "-fno-omit-frame-pointer")),

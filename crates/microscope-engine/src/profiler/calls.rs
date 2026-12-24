@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use iced_x86::{ConditionCode, Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic};
-use object::{Object, ObjectSection, ObjectSymbol};
+use object::{Object, ObjectSection, ObjectSegment, ObjectSymbol};
 
 use super::RecordError;
 use crate::debug_info::gopclntab::GoTable;
@@ -97,6 +97,32 @@ fn inlined_everywhere(program: &Path, data: &[u8], symbol: &str) -> Option<Recor
     })
 }
 
+/// Where a PIE will be loaded when we launch it, without address randomization.
+fn launch_bias(program: &Path, file: &object::File<'_>) -> Result<LoadBias, RecordError> {
+    let asked = crate::backend::perf::unrandomized_bias(program);
+    asked.or_else(|error| {
+        usual_bias(file).ok_or_else(|| {
+            RecordError::Unsupported(format!(
+                "finding where this static program is loaded failed: {error}; if ptrace is not \
+                 allowed here, start the program and use --attach"
+            ))
+        })
+    })
+}
+
+/// Where Linux loads a PIE with an interpreter, for when we may not use ptrace to ask. The
+/// address is checked after the recording.
+fn usual_bias(file: &object::File<'_>) -> Option<LoadBias> {
+    const PAGE: u64 = 0x1000;
+    const BASE: u64 = 0x5555_5555_4aaa;
+
+    file.section_by_name(".interp")?;
+    let first = file.segments().map(|segment| segment.address()).min()?;
+    let alignment = file.segments().map(|segment| segment.align()).max()?;
+    let base = BASE & !(alignment.max(PAGE) - 1);
+    Some(LoadBias::new(base.wrapping_sub(first) & !(PAGE - 1)))
+}
+
 pub fn plan(program: &Path, symbol: &str, bias: Option<LoadBias>) -> Result<Calls, RecordError> {
     let unreadable = |error: &dyn std::fmt::Display| RecordError::Program(error.to_string());
     let program =
@@ -107,11 +133,7 @@ pub fn plan(program: &Path, symbol: &str, bias: Option<LoadBias>) -> Result<Call
     let is_macho = file.format() == object::BinaryFormat::MachO;
     let bias = match bias {
         Some(bias) => bias,
-        None if file.kind() == object::ObjectKind::Dynamic => {
-            crate::backend::perf::unrandomized_bias(&program).map_err(|error| {
-                RecordError::Program(format!("finding where it is loaded: {error}"))
-            })?
-        }
+        None if file.kind() == object::ObjectKind::Dynamic => launch_bias(&program, &file)?,
         None => LoadBias::new(0),
     };
 
