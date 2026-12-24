@@ -730,3 +730,118 @@ fn zero_samples_warning_fires_when_target_used_cpu_and_skips_other_cases() {
         None
     );
 }
+
+#[test]
+fn repeat_early_stop_note_reports_early_nonzero_exit_and_ignores_full_or_zero_runs() {
+    assert_eq!(
+        super::repeat_early_stop_note(
+            Some(super::Repeat::Times(5)),
+            1,
+            Duration::from_millis(20),
+            1,
+        ),
+        Some("stopped after 1 of 5 runs: program exited with code 1".to_owned())
+    );
+    assert_eq!(
+        super::repeat_early_stop_note(
+            Some(super::Repeat::Times(5)),
+            3,
+            Duration::from_millis(80),
+            42,
+        ),
+        Some("stopped after 3 of 5 runs: program exited with code 42".to_owned())
+    );
+    assert_eq!(
+        super::repeat_early_stop_note(
+            Some(super::Repeat::Times(5)),
+            5,
+            Duration::from_millis(100),
+            1,
+        ),
+        None
+    );
+    assert_eq!(
+        super::repeat_early_stop_note(
+            Some(super::Repeat::Times(5)),
+            1,
+            Duration::from_millis(20),
+            0,
+        ),
+        None
+    );
+    assert_eq!(
+        super::repeat_early_stop_note(
+            Some(super::Repeat::For(Duration::from_secs(5))),
+            2,
+            Duration::from_millis(250),
+            2,
+        ),
+        Some("stopped after 2 runs (0.250 s of 5.000 s): program exited with code 2".to_owned())
+    );
+    assert_eq!(
+        super::repeat_early_stop_note(
+            Some(super::Repeat::For(Duration::from_secs(1))),
+            2,
+            Duration::from_secs(2),
+            2,
+        ),
+        None
+    );
+    assert_eq!(
+        super::repeat_early_stop_note(None, 1, Duration::from_millis(10), 1),
+        None
+    );
+}
+
+#[test]
+fn record_debug_file_options_merges_cli_flags_and_config() {
+    use clap::Parser as _;
+    use std::path::PathBuf;
+
+    #[derive(clap::Parser)]
+    struct Wrapper {
+        #[command(flatten)]
+        args: super::RecordArgs,
+    }
+
+    let parsed = Wrapper::try_parse_from([
+        "microscope",
+        "--debug-dir",
+        "/cli/debug-a",
+        "--debug-dir",
+        "/cli/debug-b",
+        "--debuginfod",
+        "--",
+        "true",
+    ])
+    .expect("parse record with debug file flags")
+    .args;
+
+    let config = crate::cli::config::DebugInfo {
+        directories: vec![PathBuf::from("/cfg/debug-c")],
+        debuginfod: false,
+        jobs: None,
+    };
+    let merged = super::debug_file_options(&parsed.debug_files, &config);
+    assert_eq!(
+        merged.directories,
+        vec![
+            PathBuf::from("/cli/debug-a"),
+            PathBuf::from("/cli/debug-b"),
+            PathBuf::from("/cfg/debug-c"),
+        ]
+    );
+    assert!(merged.debuginfod);
+
+    let plain = Wrapper::try_parse_from(["microscope", "--", "true"])
+        .expect("parse plain record")
+        .args;
+    let cfg_enabled = crate::cli::config::DebugInfo {
+        directories: vec![PathBuf::from("/cfg/only")],
+        debuginfod: true,
+        jobs: None,
+    };
+    let merged_cfg = super::debug_file_options(&plain.debug_files, &cfg_enabled);
+    assert_eq!(merged_cfg.directories, vec![PathBuf::from("/cfg/only")]);
+    assert!(merged_cfg.debuginfod);
+}

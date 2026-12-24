@@ -12,7 +12,7 @@ use microscope_engine::profiler::{
     Stopping, SyscallLevel, SyscallOptions, Watch,
 };
 
-use super::super::config::{Files as ConfigFiles, Percent, RecordConfig};
+use super::super::config::{Config, DebugInfo, Files as ConfigFiles, Percent, RecordConfig};
 use super::super::format::plural;
 use super::super::terminal::ColorChoice;
 use super::args::{
@@ -72,8 +72,20 @@ fn symbolize(args: &SymbolizeArgs) -> Result<()> {
 }
 
 pub fn symbolize_here(profile: &mut Profile, out: &mut impl std::io::Write) -> Result<()> {
+    symbolize_here_with(
+        profile,
+        &microscope_engine::DebugFileOptions::default(),
+        out,
+    )
+}
+
+fn symbolize_here_with(
+    profile: &mut Profile,
+    debug_files: &microscope_engine::DebugFileOptions,
+    out: &mut impl std::io::Write,
+) -> Result<()> {
     let _span = microscope_engine::span!("report symbolize");
-    for module in profile.symbolize(&microscope_engine::DebugFileOptions::default()) {
+    for module in profile.symbolize(debug_files) {
         if let Err(why) = &module.source {
             writeln!(
                 out,
@@ -86,6 +98,19 @@ pub fn symbolize_here(profile: &mut Profile, out: &mut impl std::io::Write) -> R
     Ok(())
 }
 
+pub(super) fn debug_file_options(
+    args: &crate::args::DebugFileArgs,
+    config: &DebugInfo,
+) -> microscope_engine::DebugFileOptions {
+    let mut directories = args.debug_directories.clone();
+    directories.extend(config.directories.iter().cloned());
+    microscope_engine::DebugFileOptions {
+        directories,
+        debuginfod: args.debuginfod || config.debuginfod,
+        ..microscope_engine::DebugFileOptions::default()
+    }
+}
+
 pub fn run_record(args: &RecordArgs, color: Option<ColorChoice>) -> std::process::ExitCode {
     match record(args, color.unwrap_or_default()) {
         Ok(code) => std::process::ExitCode::from(u8::try_from(code).unwrap_or(1)),
@@ -93,17 +118,21 @@ pub fn run_record(args: &RecordArgs, color: Option<ColorChoice>) -> std::process
     }
 }
 
-fn record_config(args: &RecordArgs) -> Result<RecordConfig> {
-    let config = ConfigFiles::read_user_config(&args.settings.user_file(), &args.settings.set)
-        .map_err(|error| anyhow::anyhow!("{error}"))?;
-    Ok(config.record)
+fn record_config(args: &RecordArgs) -> Result<Config> {
+    ConfigFiles::read_user_config(&args.settings.user_file(), &args.settings.set)
+        .map_err(|error| anyhow::anyhow!("{error}"))
 }
 
 #[expect(
     clippy::too_many_lines,
     reason = "maps all RecordArgs CLI flags into RecordOptions"
 )]
-fn options(args: &RecordArgs, config: &RecordConfig, color: ColorChoice) -> Result<RecordOptions> {
+fn options(
+    args: &RecordArgs,
+    config: &RecordConfig,
+    debug_files: &microscope_engine::DebugFileOptions,
+    color: ColorChoice,
+) -> Result<RecordOptions> {
     let mut options = RecordOptions::preset(match args.preset {
         PresetArg::Prod => Preset::Production,
         PresetArg::Dev => Preset::Development,
@@ -231,6 +260,9 @@ fn options(args: &RecordArgs, config: &RecordConfig, color: ColorChoice) -> Resu
     };
 
     options.probe_timeout = config.probe_timeout.0;
+    options
+        .debug_directories
+        .clone_from(&debug_files.directories);
     options.symbols_later = matches!(args.symbolize, SymbolsArg::Later);
     Ok(options)
 }
@@ -319,7 +351,8 @@ fn syscall_options(
 
 fn record(args: &RecordArgs, color: ColorChoice) -> Result<i32> {
     let config = record_config(args)?;
-    let options = options(args, &config, color)?;
+    let debug_files = debug_file_options(&args.debug_files, &config.debug_info);
+    let options = options(args, &config.record, &debug_files, color)?;
     let attached = args
         .attach
         .as_deref()
@@ -345,11 +378,11 @@ fn record(args: &RecordArgs, color: ColorChoice) -> Result<i32> {
                 .with_context(|| format!("creating {}", directory.display()))?;
             eprintln!(
                 "microscope: writing a segment every {} s to {}, keeping {} s",
-                config.segment.0.as_secs_f64(),
+                config.record.segment.0.as_secs_f64(),
                 directory.display(),
-                config.keep.0.as_secs_f64()
+                config.record.keep.0.as_secs_f64()
             );
-            Some((directory.as_path(), config.keep.0))
+            Some((directory.as_path(), config.record.keep.0))
         }
         None => None,
     };
@@ -404,17 +437,18 @@ fn record(args: &RecordArgs, color: ColorChoice) -> Result<i32> {
         let attachment = microscope_engine::profiler::record_attached(pid, &options, &mut watch)?;
         (attachment.profile, 0, 1)
     } else {
-        record_launched(args, &options, &mut watch, &stop, repeated)?
+        record_launched(args, &options, &debug_files, &mut watch, &stop, repeated)?
     };
 
     drop(cut_writer);
-    write_record_output(args, &profile, continuous, run_count)?;
+    write_record_output(args, &profile, &debug_files, continuous, run_count)?;
     Ok(code)
 }
 
 fn write_record_output(
     args: &RecordArgs,
     profile: &Profile,
+    debug_files: &microscope_engine::DebugFileOptions,
     continuous: Option<(&std::path::Path, Duration)>,
     run_count: u32,
 ) -> Result<()> {
@@ -459,7 +493,7 @@ fn write_record_output(
         let default_args = ReportArgs::default_for(args.output.clone());
         if profile.symbols_later() {
             let mut view = profile.clone();
-            symbolize_here(&mut view, &mut out)?;
+            symbolize_here_with(&mut view, debug_files, &mut out)?;
             ordinary_report(&view, &default_args, &mut out)?;
         } else {
             ordinary_report(profile, &default_args, &mut out)?;
@@ -469,9 +503,33 @@ fn write_record_output(
     Ok(())
 }
 
+pub(super) fn repeat_early_stop_note(
+    repeat: Option<Repeat>,
+    run_count: u32,
+    elapsed: Duration,
+    exit_code: i32,
+) -> Option<String> {
+    if exit_code == 0 {
+        return None;
+    }
+    match repeat? {
+        Repeat::Times(times) if run_count < times => Some(format!(
+            "stopped after {run_count} of {times} runs: program exited with code {exit_code}"
+        )),
+        Repeat::For(duration) if elapsed < duration => Some(format!(
+            "stopped after {} ({:.3} s of {:.3} s): program exited with code {exit_code}",
+            plural(u64::from(run_count), "run"),
+            elapsed.as_secs_f64(),
+            duration.as_secs_f64(),
+        )),
+        Repeat::Times(_) | Repeat::For(_) => None,
+    }
+}
+
 fn record_launched(
     args: &RecordArgs,
     options: &RecordOptions,
+    debug_files: &microscope_engine::DebugFileOptions,
     watch: &mut Watch<'_>,
     stop: &AtomicBool,
     repeated: bool,
@@ -522,9 +580,14 @@ fn record_launched(
     };
 
     let run_count = u32::try_from(runs.len()).unwrap_or(u32::MAX);
+    if !stop.load(Ordering::Relaxed)
+        && let Some(note) = repeat_early_stop_note(args.repeat, run_count, started.elapsed(), code)
+    {
+        eprintln!("microscope: {note}");
+    }
     let mut profile = Profile::merge_runs(&runs).context("merging repeated runs")?;
     if defer_symbols {
-        profile.symbolize(&microscope_engine::DebugFileOptions::default());
+        profile.symbolize(debug_files);
     }
     Ok((profile, code, run_count))
 }

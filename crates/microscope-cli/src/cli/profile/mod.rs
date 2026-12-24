@@ -14,9 +14,12 @@ pub use render::run_report;
 pub use repl::Profiling;
 
 #[cfg(test)]
-use args::EnvVar;
+use args::{EnvVar, Repeat};
 #[cfg(test)]
-use record::{positive_duration, should_show_ring_warning, zero_samples_warning};
+use record::{
+    debug_file_options, positive_duration, repeat_early_stop_note, should_show_ring_warning,
+    zero_samples_warning,
+};
 #[cfg(test)]
 use render::{render_report as report, stack_copy_hint};
 #[cfg(test)]

@@ -331,15 +331,17 @@ microscope record [OPTIONS] [-- <PROGRAM>...]
 - `--save-on-slow <DURATION>`: Save the window, or end the segment, when a system call takes at least DURATION, such as 100ms, as SIGUSR2 does.
 - `--save-on-errno <ERRNOS>`: Save the window, or end the segment, when a system call fails with one of ERRNOS, such as EIO,ENOSPC, as SIGUSR2 does.
 
+**Debug information**
+
+- `--debug-dir <DIR>`: Search DIR for the separate debug files of modules stripped of their debug information, before the system's directories. May be repeated.
+- `--debuginfod`: Download debug files no directory holds from the debuginfod servers `DEBUGINFOD_URLS` lists, sending them the modules' build ids.
+- `--no-cache`: Read debug information afresh, neither reading nor writing the image cache in `MICROSCOPE_CACHE_DIR` or `~/.cache/microscope/images`.
+
 **Settings**
 
 - `--config <FILE>`: Read FILE instead of the user's settings file.
 - `--no-config`: Read no settings files, neither the user's nor the project's.
 - `--set <KEY=VALUE>`: Set a setting for this run, over the settings files, as `--set disassembly.syntax=att`. May be repeated. `microscope config show` lists the settings in effect.
-
-**Debug information**
-
-- `--no-cache`: Read debug information afresh, neither reading nor writing the image cache in `MICROSCOPE_CACHE_DIR` or `~/.cache/microscope/images`.
 
 Examples:
 

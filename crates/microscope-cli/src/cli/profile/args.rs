@@ -395,6 +395,9 @@ pub struct RecordArgs {
     pub(super) save_on_errno: Option<String>,
 
     #[command(flatten)]
+    pub(super) debug_files: crate::args::DebugFileArgs,
+
+    #[command(flatten)]
     pub settings: crate::args::SettingsArgs,
 
     #[command(flatten)]

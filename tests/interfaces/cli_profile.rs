@@ -774,3 +774,127 @@ fn record_attach_by_name_ignores_its_own_timeout_launcher() {
         profile_path.display()
     );
 }
+
+#[test]
+fn record_repeat_reports_early_stop_on_nonzero_exit() {
+    let scratch = support::ScratchDir::new("cli-record-repeat-stop");
+    let profile_path = scratch.path().join("repeat-stop.usprof");
+    let output = microscope_command()
+        .args(["record", "--syscalls", "off", "--repeat", "5", "-o"])
+        .arg(&profile_path)
+        .args(["--", "sh", "-c", "exit 3"])
+        .stdin(Stdio::null())
+        .output()
+        .expect("run microscope record --repeat");
+
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("stopped after 1 of 5 runs: program exited with code 3"),
+        "expected early-stop message on stderr: {stderr}"
+    );
+    microscope::profiler::Profile::read(&profile_path)
+        .expect("profile should still be written after early stop");
+}
+
+#[test]
+fn record_repeat_honors_debug_dir_when_symbolizing_merged_runs() {
+    let scratch = support::ScratchDir::new("cli-record-repeat-debug-dir");
+    let scratch_dir = scratch
+        .path()
+        .canonicalize()
+        .expect("canonicalize scratch dir");
+    let program = scratch_dir.join("module-frames");
+    let library = scratch_dir.join("libmodule-frames.so");
+    let debug_dir = scratch_dir.join("extra-debug");
+    let mirrored = debug_dir.join(scratch_dir.strip_prefix("/").unwrap_or(&scratch_dir));
+    fs::create_dir_all(&mirrored).expect("create mirrored debug dir");
+    fs::copy(fixture("build/test-programs/split/module-frames"), &program)
+        .expect("copy module-frames");
+    fs::copy(
+        fixture("build/test-programs/split/libmodule-frames.so"),
+        &library,
+    )
+    .expect("copy stripped libmodule-frames.so");
+    fs::copy(
+        fixture("build/test-programs/split/.debug/libmodule-frames.so.debug"),
+        mirrored.join("libmodule-frames.so.debug"),
+    )
+    .expect("copy separate debug file");
+
+    let profile_without = scratch.path().join("without-debug-dir.usprof");
+    let without = microscope_command()
+        .args([
+            "record",
+            "--syscalls",
+            "off",
+            "--repeat",
+            "2",
+            "--function",
+            "module_callback",
+            "--period",
+            "1",
+            "--env",
+            &format!("LD_LIBRARY_PATH={}", scratch_dir.display()),
+            "-o",
+        ])
+        .arg(&profile_without)
+        .arg("--")
+        .arg(&program)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run record --repeat without --debug-dir");
+    assert!(
+        !without.status.success(),
+        "module-frames aborts at end: {without:?}"
+    );
+    let report_without = assert_success(microscope(&[
+        "report",
+        "--lines",
+        &profile_without.to_string_lossy(),
+    ]));
+    assert!(
+        !report_without.contains("library.c"),
+        "without --debug-dir, stripped library should lack source lines:\n{report_without}"
+    );
+
+    let profile_with = scratch.path().join("with-debug-dir.usprof");
+    let with = microscope_command()
+        .args([
+            "record",
+            "--syscalls",
+            "off",
+            "--repeat",
+            "2",
+            "--function",
+            "module_callback",
+            "--period",
+            "1",
+            "--debug-dir",
+        ])
+        .arg(&debug_dir)
+        .args([
+            "--env",
+            &format!("LD_LIBRARY_PATH={}", scratch_dir.display()),
+            "-o",
+        ])
+        .arg(&profile_with)
+        .arg("--")
+        .arg(&program)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run record --repeat with --debug-dir");
+    assert!(
+        !with.status.success(),
+        "module-frames aborts at end: {with:?}"
+    );
+    let report_with = assert_success(microscope(&[
+        "report",
+        "--lines",
+        &profile_with.to_string_lossy(),
+    ]));
+    assert!(
+        report_with.contains("library.c"),
+        "with --debug-dir, merged repeat profile should resolve library.c lines:\n{report_with}"
+    );
+}
