@@ -644,6 +644,8 @@ pub(super) fn report_losses(profile: &Profile) {
     }
     if let Some(starved) = without_a_counter(profile, 0) {
         eprintln!("microscope: {starved}");
+    } else if let Some(warning) = zero_samples_warning(profile) {
+        eprintln!("microscope: {warning}");
     }
     let records = profile.lost_records();
     if records > 0 {
@@ -664,6 +666,35 @@ pub(super) fn without_a_counter(profile: &Profile, event: u32) -> Option<&'stati
     (profile.sampled_share(event) == Some("0")).then_some(
         "the CPU had no counter free to sample with, so samples are missing; stop other \
          profilers or use --event cpu-clock",
+    )
+}
+
+pub(super) fn zero_samples_warning(profile: &Profile) -> Option<&'static str> {
+    if profile.samples() > 0 || without_a_counter(profile, 0).is_some() {
+        return None;
+    }
+    if matches!(
+        profile.setting("weight"),
+        Some("executions" | "page faults" | "minor faults" | "major faults")
+    ) {
+        return None;
+    }
+    let used_cpu = profile.counted() > 0
+        || [
+            microscope_engine::profiler::pmu_keys::CYCLES,
+            microscope_engine::profiler::pmu_keys::INSTRUCTIONS,
+        ]
+        .into_iter()
+        .any(|key| {
+            profile
+                .setting(key)
+                .and_then(|value| value.parse::<u64>().ok())
+                .is_some_and(|count| count > 0)
+        });
+    used_cpu.then_some(
+        "warning: captured 0 samples even though the target used CPU; the program may have \
+         run on CPUs outside microscope's CPU affinity (avoid wrapping with taskset, use \
+         --cpu, or check counter contention / try --event cpu-clock)",
     )
 }
 

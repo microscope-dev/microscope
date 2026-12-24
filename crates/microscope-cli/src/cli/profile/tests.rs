@@ -657,3 +657,76 @@ fn a_comparison_of_different_units_names_an_event_that_both_recorded() {
     let followed = followed.unwrap();
     assert!(followed.contains(" cycles → "), "{followed}");
 }
+
+#[test]
+fn zero_samples_warning_fires_when_target_used_cpu_and_skips_other_cases() {
+    use microscope_data::capture::CaptureBuilder;
+    use microscope_data::capture::records::{AccountKind, NONE};
+    use microscope_data::model::{Pid, Tid};
+    use microscope_engine::profiler::{Profile, pmu_keys};
+
+    let build = |settings: &[(&str, &str)], counted: u64, samples: u32| {
+        let mut builder = CaptureBuilder::new();
+        for &(key, value) in settings {
+            builder.setting(key, value);
+        }
+        if counted > 0 {
+            builder.count(AccountKind::Counted as u32, counted);
+        }
+        if samples > 0 {
+            let thread = builder.thread(Pid::new(1), Tid::new(1), 0);
+            for time in 0..samples {
+                builder.sample(thread, time.into(), 100_000, NONE, NONE);
+            }
+        }
+        let mut bytes = Vec::new();
+        microscope_data::capture::file::write(&builder.finish(), &mut bytes).unwrap();
+        Profile::from_bytes(&bytes).unwrap().profile
+    };
+
+    // Disjoint CPU affinity (e.g. `taskset -c 1 microscope record -- taskset -c 0 ...`):
+    // 0 samples and 0 counted on sampled CPUs, but per-task PMU cycles > 0.
+    let affinity_mismatch = build(&[(pmu_keys::CYCLES, "50000000")], 0, 0);
+    let warning = super::zero_samples_warning(&affinity_mismatch).expect("should warn");
+    assert!(
+        warning.contains("CPU affinity") && warning.contains("taskset"),
+        "{warning}"
+    );
+    let mut out = Vec::new();
+    super::summary::summary(&affinity_mismatch, None, 10, &mut out).unwrap();
+    let report_text = String::from_utf8(out).unwrap();
+    assert!(
+        report_text.contains("Warning: captured 0 samples even though the target used CPU"),
+        "{report_text}"
+    );
+
+    // Counted CPU time or instructions with 0 samples also warn.
+    assert!(super::zero_samples_warning(&build(&[], 5_000_000, 0)).is_some());
+    assert!(
+        super::zero_samples_warning(&build(&[(pmu_keys::INSTRUCTIONS, "1000")], 0, 0)).is_some()
+    );
+
+    // Idle/empty profiles, non-empty profiles, starved-counter profiles, and exact
+    // function/fault profiles do not emit this warning.
+    assert_eq!(super::zero_samples_warning(&build(&[], 0, 0)), None);
+    assert_eq!(
+        super::zero_samples_warning(&build(&[(pmu_keys::CYCLES, "50000000")], 5_000_000, 1)),
+        None
+    );
+    assert_eq!(
+        super::zero_samples_warning(&build(
+            &[(pmu_keys::CYCLES, "50000000"), ("sampled share", "0")],
+            0,
+            0,
+        )),
+        None
+    );
+    assert_eq!(
+        super::zero_samples_warning(&build(&[("weight", "executions")], 10, 0)),
+        None
+    );
+    assert_eq!(
+        super::zero_samples_warning(&build(&[("weight", "page faults")], 10, 0)),
+        None
+    );
+}

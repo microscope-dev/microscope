@@ -16,7 +16,7 @@ pub use repl::Profiling;
 #[cfg(test)]
 use args::EnvVar;
 #[cfg(test)]
-use record::{positive_duration, should_show_ring_warning};
+use record::{positive_duration, should_show_ring_warning, zero_samples_warning};
 #[cfg(test)]
 use render::{render_report as report, stack_copy_hint};
 #[cfg(test)]
