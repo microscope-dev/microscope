@@ -504,3 +504,70 @@ const timer = setInterval(tick, 10);
         "attached node died after debugger SIGKILL (expected clean exit 0, got {status:?})"
     );
 }
+
+#[tokio::test]
+async fn attaching_with_occupied_inspector_port_fails_fast() {
+    let entry = "24";
+    let occupier = std::net::TcpListener::bind("127.0.0.1:0").expect("bind occupying listener");
+    let port = occupier.local_addr().expect("occupier addr").port();
+
+    let mut child = ExternalProcess::spawn_command(
+        Command::new(node::node(entry))
+            .arg(format!("--inspect-port={port}"))
+            .arg(node::fixture(FIXTURE))
+            .env_clear(),
+    );
+    let debugger = Debugger::attach(child.process_id())
+        .await
+        .expect("attach node");
+    let mut scenario = Scenario::attached(format!("node {entry} occupied port {port}"), debugger);
+    scenario
+        .operation(
+            "add pending JS breakpoint",
+            scenario.handle().add_breakpoint_with(
+                BreakpointSpec::Source {
+                    path: node::fixture(FIXTURE),
+                    line: LineNumber::new(u64::from(SERVED)).expect("a line"),
+                },
+                BreakpointOptions {
+                    pending: true,
+                    ..BreakpointOptions::default()
+                },
+            ),
+        )
+        .await;
+
+    let running = scenario.start_resuming().await;
+    let stop = tokio::time::timeout(std::time::Duration::from_secs(10), running)
+        .await
+        .expect("occupied inspector port must fail fast, not hang")
+        .expect("run task")
+        .expect("run");
+
+    match stop {
+        StopReason::RuntimeEvent { description } => {
+            assert!(
+                description.contains(&port.to_string())
+                    && description.contains("--inspect-port=0")
+                    && description.contains("--inspect=127.0.0.1:0"),
+                "unexpected runtime event description: {description}"
+            );
+        }
+        other => panic!("expected StopReason::RuntimeEvent on occupied port, got {other:?}"),
+    }
+
+    let snapshot = scenario.snapshot().await;
+    let reason = &snapshot.breakpoints[0].pending_locations[0].reason;
+    assert!(
+        reason.contains(&port.to_string()) && reason.contains("--inspect-port=0"),
+        "unexpected pending breakpoint reason: {reason}"
+    );
+
+    scenario.shutdown().await;
+    drop(occupier);
+    child.release();
+    assert!(
+        child.wait().success(),
+        "node should exit cleanly after fast-failing attach"
+    );
+}

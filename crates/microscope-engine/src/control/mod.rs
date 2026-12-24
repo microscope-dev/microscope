@@ -441,6 +441,12 @@ impl<P: TargetRead> Controller<P> {
                 .chain(inferior.runtimes.inspectors.assignment_deadline())
                 .chain(
                     inferior
+                        .run
+                        .execution()
+                        .and_then(|_| inferior.runtimes.inspectors.open_deadline()),
+                )
+                .chain(
+                    inferior
                         .runtimes
                         .inspectors
                         .cleanup

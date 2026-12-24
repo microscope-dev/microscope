@@ -58,6 +58,7 @@ impl<P: LiveTraceOps> Controller<P> {
                 if let Err(error) = runtime_agents::agent_timeout(self, now)
                     .and_then(|()| inspector::interrupts::interrupt_expired(self, now))
                     .and_then(|()| inspector::assignments::assignment_expired(self, now))
+                    .and_then(|()| inspector::inspector_open_timeout(self, now))
                     .and_then(|()| inspector::teardown::inspector_cleanup_timeout(self, now))
                 {
                     lifecycle::fail_inferior(self, error);

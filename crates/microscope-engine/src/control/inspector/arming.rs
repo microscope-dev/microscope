@@ -63,10 +63,12 @@ impl Inspector {
         match &self.status {
             Status::Awaited {
                 unstarted: Some(why),
+                ..
             } => Err(format!("Node's inspector has not started; {why}").into()),
-            Status::Unknown | Status::Awaited { unstarted: None } => {
-                Err("Node's inspector has not started yet".into())
-            }
+            Status::Unknown
+            | Status::Awaited {
+                unstarted: None, ..
+            } => Err("Node's inspector has not started yet".into()),
             Status::Listed(..) | Status::Connecting(..) => {
                 Err("Node's inspector is not connected".into())
             }

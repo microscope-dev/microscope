@@ -39,6 +39,10 @@ pub(super) use protocol::is_script_frame;
 
 static GENERATIONS: AtomicU64 = AtomicU64::new(1);
 
+const DEFAULT_INSPECTOR_PORT: u16 = 9229;
+
+const INSPECTOR_OPEN_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
 #[derive(Debug)]
 pub struct InspectorMessage {
     generation: u64,
@@ -184,6 +188,16 @@ impl Inspectors {
             .chain(self.gate_planted.iter().copied())
             .collect()
     }
+
+    pub(in crate::control) fn open_deadline(&self) -> Option<std::time::Instant> {
+        self.records
+            .values()
+            .filter_map(|inspector| match inspector.status {
+                Status::Awaited { deadline, .. } => deadline,
+                _ => None,
+            })
+            .min()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -298,6 +312,8 @@ enum Status {
 
     Awaited {
         unstarted: Option<&'static str>,
+        deadline: Option<std::time::Instant>,
+        port: Option<u16>,
     },
 
     Listed(Server),
@@ -518,6 +534,8 @@ pub(super) fn open_inspectors<P: LiveTraceOps>(ctrl: &mut Controller<P>) {
             if matches!(inspector.status, Status::Unknown) {
                 inspector.status = Status::Awaited {
                     unstarted: super::node_launch::unstarted(tgid),
+                    deadline: None,
+                    port: None,
                 };
             }
         }
@@ -645,11 +663,20 @@ fn activate_inspector<P: LiveTraceOps>(
         .records
         .entry(bound.id)
         .or_default();
-    inspector.status = Status::Awaited { unstarted: None };
+    inspector.status = Status::Awaited {
+        unstarted: None,
+        deadline: None,
+        port: None,
+    };
     match opened {
         Ok(true) => {
             inspector.ownership = Ownership::Created;
             inspector.listening = listening.unwrap_or_default().into_iter().collect();
+            inspector.status = Status::Awaited {
+                unstarted: None,
+                deadline: Some(std::time::Instant::now() + INSPECTOR_OPEN_WAIT),
+                port: Some(configured_inspector_port(tgid)),
+            };
             record!("SIGUSR1 opens the attached node's inspector");
         }
         Ok(false) => inspector.status.fail(
@@ -660,6 +687,124 @@ fn activate_inspector<P: LiveTraceOps>(
         ),
         Err(reason) => inspector.status.fail(reason),
     }
+}
+
+pub(in crate::control) fn inspector_open_timeout<P: LiveTraceOps>(
+    ctrl: &mut Controller<P>,
+    now: std::time::Instant,
+) -> Result<()> {
+    let Some(inferior) = ctrl.session.inferior_mut() else {
+        return Ok(());
+    };
+    let mut expired: Option<Arc<str>> = None;
+    for inspector in inferior.runtimes.inspectors.records.values_mut() {
+        if let Status::Awaited {
+            deadline: Some(deadline),
+            port,
+            ..
+        } = inspector.status
+            && deadline <= now
+        {
+            let reason = inspector_open_timeout_message(port);
+            record!("attached inspector activation timed out: {reason}");
+            inspector.status.fail(Arc::clone(&reason));
+            inspector.ownership = Ownership::Pending;
+            expired = Some(reason);
+        }
+    }
+    let Some(reason) = expired else {
+        return Ok(());
+    };
+    super::breakpoints::publish_breakpoints_changed(ctrl);
+    let running_thread = ctrl.session.inferior().and_then(|inferior| {
+        inferior
+            .run
+            .execution()
+            .and_then(|_| inferior.threads.keys().next().copied())
+    });
+    if let Some(thread) = running_thread {
+        return super::run_control::raise_barrier(
+            ctrl,
+            thread,
+            crate::StopReason::RuntimeEvent {
+                description: reason,
+            },
+        );
+    }
+    Ok(())
+}
+
+fn inspector_open_timeout_message(port: Option<u16>) -> Arc<str> {
+    let secs = INSPECTOR_OPEN_WAIT.as_secs();
+    match port {
+        Some(0) => format!(
+            "Node's inspector did not open within {secs} seconds; start Node with \
+             --inspect=127.0.0.1:0"
+        )
+        .into(),
+        Some(port) => format!(
+            "Node's inspector did not open on port {port} within {secs} seconds \
+             (port {port} may already be in use); start Node with --inspect-port=0 \
+             or --inspect=127.0.0.1:0"
+        )
+        .into(),
+        None => format!(
+            "Node's inspector did not open on port {DEFAULT_INSPECTOR_PORT} within {secs} \
+             seconds (port {DEFAULT_INSPECTOR_PORT} may already be in use); start Node \
+             with --inspect-port=0 or --inspect=127.0.0.1:0"
+        )
+        .into(),
+    }
+}
+
+fn configured_inspector_port(tgid: crate::ProcessId) -> u16 {
+    let command = crate::backend::process_cmdline(tgid).unwrap_or_default();
+    let environment = crate::backend::process_environ(tgid).unwrap_or_default();
+    inspector_port_from(&command, &environment)
+}
+
+fn inspector_port_from(command: &[u8], environment: &[u8]) -> u16 {
+    let mut port = DEFAULT_INSPECTOR_PORT;
+    let mut scan = |tokens: &mut dyn Iterator<Item = &[u8]>, stop_at_positional: bool| {
+        while let Some(option) = tokens.next() {
+            if option == b"--" {
+                break;
+            }
+            if let Some(rest) = option.strip_prefix(b"--inspect-port=") {
+                if let Ok(text) = std::str::from_utf8(rest)
+                    && let Some(parsed) = parse_host_port(text)
+                {
+                    port = parsed;
+                }
+            } else if option == b"--inspect-port" {
+                if let Some(raw) = tokens.next()
+                    && let Ok(text) = std::str::from_utf8(raw)
+                    && let Some(parsed) = parse_host_port(text)
+                {
+                    port = parsed;
+                }
+            } else if stop_at_positional && !option.starts_with(b"-") {
+                break;
+            }
+        }
+    };
+    if let Some(env_opts) = environment
+        .split(|&byte| byte == 0)
+        .find_map(|variable| variable.strip_prefix(b"NODE_OPTIONS="))
+    {
+        let mut iter = env_opts
+            .split(u8::is_ascii_whitespace)
+            .filter(|part| !part.is_empty());
+        scan(&mut iter, false);
+    }
+    let mut cli_iter = command.split(|&byte| byte == 0).skip(1);
+    scan(&mut cli_iter, true);
+    port
+}
+
+fn parse_host_port(text: &str) -> Option<u16> {
+    let port_str = text.rsplit_once(':').map_or(text, |(_, port)| port);
+    port_str.parse::<u16>().ok()
 }
 pub(super) fn note_inspector_hook<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
