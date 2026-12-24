@@ -248,6 +248,7 @@ pub fn detect(
             .iter()
             .find_map(|name| image.symbol(name).map(|symbol| symbol.address)),
         native_inspector: runtime.inspector,
+        inspector_id: std::sync::Mutex::default(),
         tasks: runtime.tasks,
         entry_stack: runtime.entry_stack,
         architecture: image.target().architecture,
@@ -430,6 +431,7 @@ struct NodeRuntime {
     frame_builders: Vec<AddressRange<ImageAddress>>,
     inspector_signal_handler: Option<ImageAddress>,
     native_inspector: Result<crate::layout::NodeInspector, Arc<str>>,
+    inspector_id: std::sync::Mutex<Option<native_inspector::IdPlace>>,
     inspector_close_functions: Option<(ImageAddress, ImageAddress)>,
 
     inspector_received: Option<ImageAddress>,
@@ -961,6 +963,29 @@ impl NativeInspectorRuntime for NodeRuntime {
             self.string_abi,
         )
         .map(|server| server.map(|server| (server.agent, server.target)))
+    }
+
+    fn inspector_threads(
+        &self,
+        stop: &dyn RuntimeStop,
+        id: i64,
+    ) -> Result<Vec<ThreadId>, Arc<str>> {
+        let current = (self.statics.isolate.as_ref())
+            .ok_or("the module names no current isolate")?
+            .as_ref()
+            .map_err(Arc::clone)?;
+        let mut held = (stop.threads().into_iter())
+            .filter_map(|thread| Some((thread, current_isolate(stop, thread, *current).ok()?)))
+            .filter(|&(_, isolate)| isolate != 0)
+            .collect::<Vec<_>>();
+
+        let isolates = held.iter().map(|&(_, isolate)| isolate).collect();
+        let mut place =
+            (self.inspector_id.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        let named = native_inspector::isolate(stop, &isolates, id, &mut place);
+        drop(place);
+        held.retain(|&(_, isolate)| Some(isolate) == named);
+        Ok(held.into_iter().map(|(thread, _)| thread).collect())
     }
 
     fn inspector_message_matches(

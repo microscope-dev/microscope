@@ -113,29 +113,37 @@ async fn a_worker_stops_and_steps_on_its_own_thread() {
     assert!(lies.is_empty(), "{}", lies.join("\n"));
 }
 
-#[tokio::test]
-async fn two_isolates_pausing_at_once_stop_each_on_its_thread() {
-    let mut lies = Vec::new();
-    for entry in MATRIX {
-        let session = NodeSession::unlaunched_with(entry, FIXTURE, &["both"]);
-        let (mut session, mut reason, _events) = session.run_to_stop(vec![at_crunch()]).await;
-        let context = session.context();
-        let main = main_thread(&session).await;
-        let mut seen = Vec::new();
-        while let StopReason::Breakpoint { address: None, .. } = reason {
-            let (thread, n) = where_stopped(&session, "n").await;
-            seen.push((thread == main, n));
-            assert!(seen.len() < 4, "{context}: too many stops");
-            reason = session.scenario.resume_to_stop().await;
-        }
-        seen.sort();
-        let expected = vec![(false, "6".to_owned()), (true, "2".to_owned())];
-        if seen != expected || reason != StopReason::Exited(ExitStatus::Code(0)) {
-            lies.push(format!("{context}: (main, n) {seen:?}, then {reason:?}"));
-        }
-        session.shutdown().await;
+pub async fn check_pauses_at_once(entry: &str) {
+    let session = NodeSession::unlaunched_with(entry, FIXTURE, &["both"]);
+    let (mut session, mut reason, _events) = session.run_to_stop(vec![at_crunch()]).await;
+    let context = session.context();
+    let main = main_thread(&session).await;
+    let mut seen = Vec::new();
+    while let StopReason::Breakpoint { address: None, .. } = reason {
+        let (thread, n) = where_stopped(&session, "n").await;
+        seen.push((thread == main, n));
+        assert!(seen.len() <= 5, "{context}: too many stops");
+        reason = session.scenario.resume_to_stop().await;
     }
-    assert!(lies.is_empty(), "{}", lies.join("\n"));
+    seen.sort();
+    let expected = [
+        (false, "6"),
+        (false, "7"),
+        (false, "8"),
+        (false, "9"),
+        (true, "2"),
+    ]
+    .map(|(main, n)| (main, n.to_owned()));
+    assert_eq!(seen, expected, "{context}: (main, n), then {reason:?}");
+    assert_eq!(reason, StopReason::Exited(ExitStatus::Code(0)), "{context}");
+    session.shutdown().await;
+}
+
+#[tokio::test]
+async fn isolates_pausing_at_once_stop_each_on_its_thread() {
+    for entry in MATRIX {
+        check_pauses_at_once(entry).await;
+    }
 }
 
 #[tokio::test]
@@ -170,85 +178,73 @@ async fn an_exception_in_a_worker_stops_on_its_thread() {
     assert!(lies.is_empty(), "{}", lies.join("\n"));
 }
 
+/// The first worker waits at the line where the second one stops, so both have the same stack.
 #[tokio::test]
-async fn a_worker_pause_is_not_assigned_to_another_script_at_the_same_position() {
+async fn a_worker_stops_on_its_own_thread_when_another_has_the_same_stack() {
     let scratch = crate::support::ScratchDir::new("node-worker-identity");
-    let worker = |operation: &str| {
-        format!(
-            r"
-const {{ workerData, parentPort }} = require('worker_threads');
-function crunch(n) {{
-  const squared = {operation};
-  return squared + 1;
-}}
-parentPort.postMessage(require('fs').readlinkSync('/proc/thread-self').split('/').pop());
-parentPort.once('message', () => {{
-  const result = crunch(workerData.n);
-  parentPort.postMessage(result);
-}});
-"
-        )
-    };
+    let worker = scratch.path().join("worker.js");
     std::fs::write(
-        scratch.path().join("parked.js"),
-        worker("Atomics.wait(workerData.flags, 0, 0)"),
+        &worker,
+        r"
+const { workerData: { n, flags }, parentPort } = require('worker_threads');
+const { wait } = Atomics;
+function crunch(n) {
+  const woken = wait(flags, 0, n === 6 ? 0 : 1);
+  return woken;
+}
+parentPort.postMessage(require('fs').readlinkSync('/proc/thread-self').split('/').pop());
+crunch(n);
+",
     )
-    .expect("write the parked worker");
-    let active = scratch.path().join("active.js");
-    std::fs::write(&active, worker("        n * n")).expect("write the active worker");
+    .expect("write the worker");
     let main = scratch.path().join("main.js");
-    std::fs::write(&main, r"
+    std::fs::write(
+        &main,
+        r"
 const { Worker } = require('worker_threads');
 const fs = require('fs');
 const flags = new Int32Array(new SharedArrayBuffer(4));
-const parked = new Worker(require('path').join(__dirname, 'parked.js'), { workerData: { n: 6, flags } });
-parked.once('message', (tid) => {
-  parked.postMessage('go');
-  const deadline = Date.now() + 5000;
-  while (!fs.readFileSync(`/proc/self/task/${tid}/syscall`, 'utf8').startsWith('202 ')) {
-    if (Date.now() > deadline) throw new Error('worker did not park');
+const start = (n, started) => new Worker(`${__dirname}/worker.js`, { workerData: { n, flags } })
+  .once('message', (tid) => { console.log('WORKER', n, tid); started(tid); });
+start(6, function parked(tid) {
+  if (!fs.readFileSync(`/proc/self/task/${tid}/syscall`, 'utf8').startsWith('202 ')) {
+    setImmediate(parked, tid);
+    return;
   }
-  const active = new Worker(require('path').join(__dirname, 'active.js'), { workerData: { n: 9, flags } });
-  active.once('message', (tid) => {
-    console.log('ACTIVE', tid);
-    active.postMessage('go');
-  });
-  active.on('message', (value) => {
-    if (typeof value !== 'number') return;
+  start(9, () => {}).on('exit', () => {
     Atomics.store(flags, 0, 1);
     Atomics.notify(flags, 0);
   });
 });
-").expect("write the main script");
+",
+    )
+    .expect("write the main script");
     for entry in MATRIX {
-        let pending = NodeSession::unlaunched_with_node(entry, &main.display().to_string(), &[]);
         let breakpoint = (
             BreakpointSpec::Source {
-                path: active.clone(),
-                line: LineNumber::new(4).expect("a line"),
+                path: worker.clone(),
+                line: LineNumber::new(5).expect("a line"),
             },
             BreakpointOptions {
                 pending: true,
                 ..BreakpointOptions::default()
             },
         );
-        let (mut session, reason, _) = pending.run_to_stop(vec![breakpoint]).await;
-        let (thread, n) = where_stopped(&session, "n").await;
+        let (mut session, mut reason, _) =
+            NodeSession::unlaunched_with_node(entry, &main.display().to_string(), &[])
+                .run_to_stop(vec![breakpoint])
+                .await;
+        let mut seen = Vec::new();
+        while matches!(reason, StopReason::Breakpoint { .. }) && seen.len() < 3 {
+            let (thread, n) = where_stopped(&session, "n").await;
+            seen.push(format!("WORKER {n} {thread}"));
+            reason = session.scenario.resume_to_stop().await;
+        }
         let output = session.output();
-        let tid = output
-            .lines()
-            .find_map(|line| line.strip_prefix("ACTIVE "))
-            .and_then(|tid| tid.parse::<u64>().ok())
-            .expect("the active worker's native id");
-        assert!(
-            matches!(reason, StopReason::Breakpoint { .. }),
-            "{entry}: {reason:?}"
-        );
-        assert_eq!((thread, n), (ThreadId::new(tid), "9".to_owned()), "{entry}");
-        assert_eq!(
-            session.scenario.resume_to_stop().await,
-            StopReason::Exited(ExitStatus::Code(0))
-        );
+        let ran = output.lines().filter(|line| line.starts_with("WORKER "));
+        assert_eq!(seen, ran.collect::<Vec<_>>(), "{entry}: {reason:?}");
+        assert_eq!(seen.len(), 2, "{entry}");
+        assert_eq!(reason, StopReason::Exited(ExitStatus::Code(0)));
         session.shutdown().await;
     }
 }

@@ -482,6 +482,15 @@ pub trait NativeInspectorRuntime: Send + Sync + std::fmt::Debug {
         Err("the runtime cannot identify its native inspector agent".into())
     }
 
+    /// The threads that hold the isolate which V8's inspector calls `id`.
+    fn inspector_threads(
+        &self,
+        _stop: &dyn RuntimeStop,
+        _id: i64,
+    ) -> Result<Vec<ThreadId>, Arc<str>> {
+        Err("the runtime cannot tell its inspector's isolates apart".into())
+    }
+
     fn inspector_message_matches(
         &self,
         _stop: &dyn RuntimeStop,

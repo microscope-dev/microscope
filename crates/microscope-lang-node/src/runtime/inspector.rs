@@ -30,6 +30,12 @@ pub const RESOLVED: &str = "Debugger.breakpointResolved";
 
 pub const PAUSED: &str = "Debugger.paused";
 
+/// The random number that names an isolate, which begins the ids of its call frames.
+#[must_use]
+pub fn isolate_id(call_frame: &str) -> Option<i64> {
+    call_frame.split_once('.')?.0.parse().ok()
+}
+
 pub const BREAK_ON_START: &str = "Break on start";
 pub const RESUME: &str = "Debugger.resume";
 

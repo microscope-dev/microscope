@@ -3,8 +3,11 @@
 //! Reads the active loopback server endpoint and target UUID, checks startup `uv_async_t`
 //! readiness, and matches incoming or dispatched CDP messages directly in target memory.
 
+use std::collections::BTreeSet;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+
+use microscope_core::VirtualAddress;
 
 use super::RuntimeStop;
 use crate::layout::NodeInspector;
@@ -276,6 +279,79 @@ pub(super) fn received_matches(
             Ok(bytes == expected)
         }
     }
+}
+
+/// Where an isolate points to the object that keeps its id, and where the id is in that object. V8
+/// 12 keeps it with its inspector, and later versions with their debugger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct IdPlace {
+    pointer: u64,
+    id: u64,
+}
+
+impl IdPlace {
+    fn read(self, stop: &dyn RuntimeStop, isolate: u64) -> Result<i64, Arc<str>> {
+        let object = word(stop, checked(isolate, self.pointer)?)?;
+        word(stop, checked(object, self.id)?).map(u64::cast_signed)
+    }
+
+    /// The places in what the isolate points to that hold `id`.
+    fn all(stop: &dyn RuntimeStop, isolate: u64, id: i64) -> Vec<Self> {
+        // The pointer is at 0xf1f0 in V8 12.4 and at 0x10358 in V8 14.6. This ends before the pointer
+        // of another isolate that follows this one.
+        const SEARCHED: std::ops::Range<u64> = 0xc000..0x1_4000;
+        const PAGE: usize = 4096;
+
+        let mut found = Vec::new();
+        let mut page = [0; PAGE];
+        for start in SEARCHED.step_by(PAGE) {
+            if !stop.read(VirtualAddress::new(isolate.wrapping_add(start)), &mut page) {
+                break;
+            }
+            for (pointer, object) in (start..).step_by(8).zip(words(&page)) {
+                let mut bytes = [0; 512];
+                if object != 0
+                    && object.is_multiple_of(8)
+                    && stop.read(VirtualAddress::new(object), &mut bytes)
+                {
+                    let held = (0..).step_by(8).zip(words(&bytes));
+                    let held = held.filter(|&(_, word)| word.cast_signed() == id);
+                    found.extend(held.map(|(id, _)| Self { pointer, id }));
+                }
+            }
+        }
+        found
+    }
+}
+
+fn words(bytes: &[u8]) -> impl Iterator<Item = u64> {
+    (bytes.as_chunks::<8>().0.iter()).map(|word| u64::from_le_bytes(*word))
+}
+
+/// The isolate that V8's inspector calls `id`, a random number. The search for the first one finds
+/// the `place` of the id, which is the same in the others.
+pub(super) fn isolate(
+    stop: &dyn RuntimeStop,
+    isolates: &BTreeSet<u64>,
+    id: i64,
+    place: &mut Option<IdPlace>,
+) -> Option<u64> {
+    if let Some(place) = place
+        && let Some(&found) =
+            (isolates.iter()).find(|&&isolate| place.read(stop, isolate) == Ok(id))
+    {
+        return Some(found);
+    }
+    // Another isolate's object may lie just before the one with the id, which is then the nearer.
+    let (isolate, found) = (isolates.iter())
+        .flat_map(|&isolate| {
+            IdPlace::all(stop, isolate, id)
+                .into_iter()
+                .map(move |at| (isolate, at))
+        })
+        .min_by_key(|(_, place)| place.id)?;
+    *place = Some(found);
+    Some(isolate)
 }
 
 fn checked(base: u64, offset: u64) -> Result<u64, Arc<str>> {
@@ -568,6 +644,44 @@ mod tests {
             )
             .unwrap()
         );
+    }
+
+    #[test]
+    fn an_isolate_is_found_by_its_id() {
+        const POINTER: u64 = 0xf010;
+        const FIRST: i64 = 7;
+        const SECOND: i64 = -8_997_058_185_396_981_010;
+        let mut heap = Heap(vec![0; 0x3_0000]);
+        let mut put = |at: u64, word: u64| {
+            let at = usize::try_from(at).unwrap();
+            heap.0[at..at + 8].copy_from_slice(&word.to_le_bytes());
+        };
+        let isolates = BTreeSet::from([0x8000, 0x1_8000]);
+        for (isolate, object, id) in [(0x8000, 0x1000, FIRST), (0x1_8000, 0x2000, SECOND)] {
+            put(isolate + POINTER, object);
+            put(object + 0xf8, id.cast_unsigned());
+        }
+        // An object of the first isolate, just before the one with the second's id.
+        put(0x8000 + 0xf020, 0x1f80);
+
+        let mut place = None;
+        assert_eq!(isolate(&heap, &isolates, 8, &mut place), None);
+        assert_eq!(place, None);
+        assert_eq!(
+            isolate(&heap, &isolates, SECOND, &mut place),
+            Some(0x1_8000)
+        );
+        let found = IdPlace {
+            pointer: POINTER,
+            id: 0xf8,
+        };
+        assert_eq!(place, Some(found));
+        assert_eq!(isolate(&heap, &isolates, FIRST, &mut place), Some(0x8000));
+
+        // A place without the id is looked for again.
+        place = Some(IdPlace { id: 0x40, ..found });
+        assert_eq!(isolate(&heap, &isolates, FIRST, &mut place), Some(0x8000));
+        assert_eq!(place, Some(found));
     }
 
     #[test]

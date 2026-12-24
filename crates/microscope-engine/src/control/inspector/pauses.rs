@@ -665,38 +665,28 @@ fn paused_thread<P: LiveTraceOps>(
         return Ok(inferior.main_thread);
     }
     let paused = paused(ctrl, key).ok_or("V8 no longer holds this pause")?;
-    let held = inferior
-        .runtimes
-        .inspectors
-        .records
-        .values()
-        .flat_map(|inspector| inspector.status.isolates().values())
-        .filter_map(|isolate| isolate.paused.as_ref()?.thread)
-        .collect::<BTreeSet<_>>();
-    let matching = inferior
-        .threads
-        .keys()
-        .filter(|&&pid| pid != inferior.main_thread && !held.contains(&pid))
-        .filter(|&&pid| {
-            script_frames(ctrl, pid).is_ok_and(|frames| {
-                paused
-                    .frames
-                    .first()
-                    .is_some_and(|frame| frame.path.is_some())
-                    && frames.len() >= paused.frames.len()
-                    && frames.iter().zip(&paused.frames).all(|(frame, listed)| {
-                        listed.path.as_ref().is_none_or(|path| path == &frame.path)
-                            && Some(frame.line) == listed.line.checked_add(1)
-                            && Some(frame.column) == listed.column.checked_add(1)
-                    })
-            })
+    let id = (paused.frames.first())
+        .and_then(|frame| frame.reported.get("callFrameId")?.as_str())
+        .and_then(inspector_protocol::isolate_id);
+    let mut threads = id.map_or(Ok(Vec::new()), |id| {
+        let (view, process) = (ctrl.target_view(), ctrl.process_view(inferior));
+        let bound = crate::inspect::runtimes::runtimes(&view, &process)
+            .into_iter()
+            .find(|bound| bound.id == key.0)
+            .ok_or("the runtime is gone")?;
+        let thread = inferior.memory_thread();
+        crate::inspect::runtimes::with_runtime_stop(&view, &process, &bound, thread, |stop| {
+            let inspector = bound.model.native_inspector();
+            inspector.map_or(Ok(Vec::new()), |node| node.inspector_threads(stop, id))
         })
-        .copied()
-        .collect::<Vec<_>>();
-    match matching.as_slice() {
+    })?;
+    if threads.len() > 1 {
+        // V8's helper threads can hold the isolate too, but do not run its scripts.
+        threads.retain(|&pid| script_frames(ctrl, pid).is_ok_and(|frames| !frames.is_empty()));
+    }
+    match threads.as_slice() {
         [pid] => Ok(*pid),
-        [] => Err("no native thread can be proved to hold V8's worker pause; its locals and breakpoint hits are not attributed".into()),
-        _ => Err(format!("native threads {matching:?} have identical script stacks at V8's worker pause; its locals and breakpoint hits are not attributed").into()),
+        _ => Err("no native thread can be proved to hold V8's worker pause; its locals and breakpoint hits are not attributed".into()),
     }
 }
 fn script_frames<P: LiveTraceOps>(ctrl: &Controller<P>, pid: Pid) -> Result<Vec<ScriptFrame>> {

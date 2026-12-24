@@ -156,6 +156,14 @@ async fn debian_launched_nodes_inspector_is_shown_to_no_one() {
 }
 
 #[tokio::test]
+async fn debian_workers_pausing_at_once_stop_each_on_its_thread() {
+    if !inside("debian::debian_workers_pausing_at_once_stop_each_on_its_thread") {
+        return;
+    }
+    crate::workers::check_pauses_at_once(DEBIAN).await;
+}
+
+#[tokio::test]
 async fn debian_watches_are_refused_without_v8_s_collector() {
     if !inside("debian::debian_watches_are_refused_without_v8_s_collector") {
         return;
