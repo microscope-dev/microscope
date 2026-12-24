@@ -57,6 +57,13 @@ pub fn embedded_view_set(image: &ModuleImage) -> Arc<view::ViewSet> {
 pub fn embedded_view_errors(image: &ModuleImage) -> Vec<ViewFileError> {
     embedded_view_set(image).errors().to_vec()
 }
+
+/// Returns the user-facing reason when `image` carries a V8/Node runtime whose
+/// layout is unsupported in this build (for example Node 18 / V8 10.2 or Node 20 / V8 11.3).
+#[must_use]
+pub fn unsupported_v8_layout(image: &ModuleImage) -> Option<Arc<str>> {
+    microscope_lang_node::runtime_from_image(image).and_then(|runtime| runtime.layout.err())
+}
 pub use microscope_runtimes::runtime_model;
 
 #[doc(hidden)]
@@ -764,5 +771,55 @@ mod shutdown_tests {
             debugger.shutdown().await,
             Err(Error::BackendThreadPanicked)
         ));
+    }
+
+    #[test]
+    fn unsupported_v8_layout_surfaces_supported_node_versions() {
+        let plain = crate::ModuleImage::new(
+            PathBuf::from("/usr/bin/true"),
+            crate::TargetDescription::X86_64,
+            crate::AddressRange {
+                start: crate::ImageAddress::new(0),
+                end: crate::ImageAddress::new(0x100),
+            },
+            crate::model::ModuleMetadata::default(),
+        );
+        assert_eq!(crate::unsupported_v8_layout(&plain), None);
+
+        let reason =
+            "V8 10.2 has no layout in this build of microscope (supported: Node 22, 24, 26)";
+        let runtime = microscope_lang_node::V8Runtime {
+            version: microscope_lang_node::V8Version {
+                major: 10,
+                minor: 2,
+                build: 154,
+                patch: 26,
+            },
+            node: Err("no node version".into()),
+            flags: 0,
+            dispatch_table: Ok(None),
+            embedded_blob: Err("no blob".into()),
+            layout: Err(reason.into()),
+            inspector: Err("no inspector".into()),
+            tasks: Err("no tasks".into()),
+            entry_stack: Err("no entry stack".into()),
+        };
+        let encoded = runtime.encode().expect("encode V8Runtime");
+        let image = crate::ModuleImage::new(
+            PathBuf::from("/usr/bin/node18"),
+            crate::TargetDescription::X86_64,
+            crate::AddressRange {
+                start: crate::ImageAddress::new(0),
+                end: crate::ImageAddress::new(0x100),
+            },
+            crate::model::ModuleMetadata {
+                extensions: vec![(microscope_lang_node::EXTENSION_TAG, encoded)],
+                ..crate::model::ModuleMetadata::default()
+            },
+        );
+        assert_eq!(
+            crate::unsupported_v8_layout(&image).as_deref(),
+            Some(reason)
+        );
     }
 }

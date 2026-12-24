@@ -220,6 +220,31 @@ pub(super) fn recording_notes(profile: &Profile) -> Vec<String> {
         ))
     }));
 
+    let v8_entries: Vec<(&str, &str)> = settings
+        .iter()
+        .filter_map(|(key, value)| {
+            let module = key.strip_prefix("v8 runtime ")?;
+            let reason = value.strip_prefix("unsupported: ")?;
+            Some((module, reason))
+        })
+        .collect();
+    let mut seen_v8 = std::collections::BTreeSet::new();
+    for &(module, reason) in v8_entries
+        .iter()
+        .filter(|(module, _)| !module.starts_with("pid "))
+        .chain(
+            v8_entries
+                .iter()
+                .filter(|(module, _)| module.starts_with("pid ")),
+        )
+    {
+        if seen_v8.insert(reason) {
+            notes.push(format!(
+                "{module}: JavaScript frames cannot be read: {reason}."
+            ));
+        }
+    }
+
     let unkept = settings.iter().filter_map(|(key, value)| {
         let module = key.strip_prefix("image cache ")?;
         let (location, error) = value.split_once(": ").unwrap_or((value, "unknown"));
@@ -1184,4 +1209,29 @@ fn thread_zones(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use microscope_engine::profiler::Profile;
+
+    #[test]
+    fn recording_notes_surfaces_and_deduplicates_unsupported_v8_layout_warnings() {
+        let reason =
+            "V8 11.3 has no layout in this build of microscope (supported: Node 22, 24, 26)";
+        let profile = Profile::of_stacks("nanoseconds", &[]).with_settings(&[
+            ("v8 runtime pid 4242", &format!("unsupported: {reason}")),
+            (
+                "v8 runtime /usr/bin/node",
+                &format!("unsupported: {reason}"),
+            ),
+        ]);
+        let notes = super::recording_notes(&profile);
+        assert_eq!(
+            notes,
+            vec![format!(
+                "/usr/bin/node: JavaScript frames cannot be read: {reason}."
+            )]
+        );
+    }
 }

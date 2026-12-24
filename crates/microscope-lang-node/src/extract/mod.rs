@@ -646,7 +646,7 @@ fn bind(
         .find(|generated| (generated.major, generated.minor) == (version.major, version.minor))
         .ok_or_else(|| -> Arc<str> {
             format!(
-                "V8 {}.{} has no layout in this build of microscope",
+                "V8 {}.{} has no layout in this build of microscope (supported: Node 22, 24, 26)",
                 version.major, version.minor
             )
             .into()
@@ -1133,16 +1133,21 @@ mod tests {
 
     #[test]
     fn a_version_with_no_layout_is_refused_by_name() {
-        let version = V8Version {
-            major: 12,
-            minor: 3,
-            ..V14_6
-        };
-        let refused = bind(version, &exported(), false).expect_err("no layout");
-        assert_eq!(
-            &*refused,
-            "V8 12.3 has no layout in this build of microscope"
-        );
+        for (major, minor) in [(10, 2), (11, 3), (12, 3)] {
+            let version = V8Version {
+                major,
+                minor,
+                ..V14_6
+            };
+            let refused = bind(version, &exported(), false).expect_err("no layout");
+            assert_eq!(
+                &*refused,
+                format!(
+                    "V8 {major}.{minor} has no layout in this build of microscope \
+                     (supported: Node 22, 24, 26)"
+                )
+            );
+        }
 
         let mut exports = Exports {
             values: exported(),

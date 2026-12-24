@@ -24,6 +24,9 @@ pub fn warnings(image: &ModuleImage, program: bool) -> Vec<String> {
     }
 
     problems.extend(dwarf_problem(image));
+    if let Some(reason) = microscope_engine::unsupported_v8_layout(image) {
+        problems.push(format!("JavaScript frames cannot be read: {reason}"));
+    }
     if program
         && problems.is_empty()
         && image.debug_information() == DebugInformation::Absent

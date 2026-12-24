@@ -945,10 +945,17 @@ impl Walker {
             }
             Err(why) => {
                 if self.refused.insert(walked.pid) {
-                    processor.builder().setting(
-                        &format!("python {}", walked.pid),
-                        &format!("not read: {why}"),
-                    );
+                    if why.starts_with("V8 ") {
+                        processor.builder().setting(
+                            &format!("v8 runtime pid {}", walked.pid),
+                            &format!("unsupported: {why}"),
+                        );
+                    } else {
+                        processor.builder().setting(
+                            &format!("python {}", walked.pid),
+                            &format!("not read: {why}"),
+                        );
+                    }
                 }
 
                 false

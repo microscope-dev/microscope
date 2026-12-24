@@ -485,6 +485,15 @@ impl Processor {
             );
         }
 
+        if let Some(info) = &info
+            && let Some(reason) = crate::unsupported_v8_layout(&info.image)
+        {
+            self.sink.builder.setting(
+                &format!("v8 runtime {}", path.display()),
+                &format!("unsupported: {reason}"),
+            );
+        }
+
         let entry = image_of_mut(&mut self.modules.images, image);
         entry.v8 = info
             .as_ref()
