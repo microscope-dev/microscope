@@ -17,6 +17,11 @@ use microscope_lang_node::inspector_protocol::{self, Wanted};
 
 impl Inspector {
     pub(super) fn readiness(&self, number: u64) -> std::result::Result<(), Arc<str>> {
+        if let Some(final_readiness) = &self.final_readiness
+            && let Some(result) = final_readiness.get(&number)
+        {
+            return result.clone();
+        }
         if let Status::Failed { reason, .. } = &self.status {
             return Err(Arc::clone(reason));
         }

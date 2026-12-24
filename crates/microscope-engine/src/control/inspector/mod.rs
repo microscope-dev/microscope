@@ -216,6 +216,10 @@ struct Inspector {
     /// cannot leave a live breakpoint instruction in Node's teardown path.
     hook_disarmed: bool,
 
+    /// Per-arm readiness captured right before `NodeRuntime.waitingForDisconnect` drops
+    /// isolates, so breakpoints that never bound remain distinguishable at process exit.
+    final_readiness: Option<BTreeMap<u64, std::result::Result<(), Arc<str>>>>,
+
     desired: Vec<ManagedArm>,
 
     step: Option<steps::Stepping>,
@@ -1118,6 +1122,7 @@ fn inspector_connected<P: LiveTraceOps>(ctrl: &mut Controller<P>, runtime: Runti
         return;
     };
     inspector.hook_disarmed = true;
+    inspector.final_readiness = None;
     let main = Session::main();
     let _ = send(
         &link.connection,
@@ -1305,6 +1310,12 @@ fn inspector_event<P: LiveTraceOps>(
         inspector_protocol::WAITING => release_isolate(ctrl, runtime, session),
         inspector_protocol::END if session.path().is_empty() => {
             record!("the program ends; the debugger leaves its inspector");
+            let final_readiness = inspector
+                .desired
+                .iter()
+                .map(|arm| (arm.number, inspector.readiness(arm.number)))
+                .collect();
+            inspector.final_readiness = Some(final_readiness);
             if let Some(link) = inspector.status.disconnect() {
                 link.connection.close();
             }

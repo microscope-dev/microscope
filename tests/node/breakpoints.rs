@@ -340,3 +340,60 @@ async fn every_kind_of_breakpoint_stops_logs_and_waits_as_asked() {
         every_kind_of_breakpoint(entry).await;
     }
 }
+
+#[tokio::test]
+async fn batch_exit_lists_unbound_breakpoints_and_skips_bound_ones() {
+    let scratch = crate::support::ScratchDir::new("node-unbound-exit");
+    let script = scratch.path().join("app.cjs");
+    std::fs::write(
+        &script,
+        "'use strict';\nfunction leaf() { return 42; }\nconsole.log(leaf());\n",
+    )
+    .expect("write script");
+
+    let bp_missing_line = format!("break {}:999", script.display());
+    let bp_bound_line = format!("break {}:2", script.display());
+    let output = std::process::Command::new(crate::support::microscope_bin())
+        .args([
+            "debug",
+            "--batch",
+            "-e",
+            "break leaf",
+            "-e",
+            &bp_missing_line,
+            "-e",
+            &bp_bound_line,
+            "-e",
+            "run",
+            "-e",
+            "continue",
+            "--",
+        ])
+        .arg(node::node("24"))
+        .arg(&script)
+        .output()
+        .expect("run microscope debug");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "microscope debug failed: {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        output.status
+    );
+    assert!(
+        stdout.contains("never bound"),
+        "expected unbound breakpoint warning on exit:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("breakpoint 1 (leaf)"),
+        "expected unbound bare JS name breakpoint 1:\n{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("breakpoint 2 ({}:999)", script.display())),
+        "expected unbound past-EOF JS breakpoint 2:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains(&format!("breakpoint 3 ({}:2)", script.display())),
+        "bound breakpoint 3 must not be listed as unbound:\n{stdout}"
+    );
+}

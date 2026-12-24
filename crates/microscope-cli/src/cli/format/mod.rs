@@ -369,6 +369,35 @@ fn breakpoint_address(location: &BreakpointLocation, renderer: Renderer<'_>) -> 
     }
 }
 
+pub fn unbound_breakpoints(breakpoints: &[Breakpoint], renderer: Renderer<'_>) -> Option<String> {
+    let unbound: Vec<&Breakpoint> = breakpoints
+        .iter()
+        .filter(|breakpoint| breakpoint.enabled && breakpoint.ready_locations().next().is_none())
+        .collect();
+    if unbound.is_empty() {
+        return None;
+    }
+
+    let heading = if unbound.len() == 1 {
+        "warning: 1 breakpoint never bound:"
+    } else {
+        "warning: breakpoints never bound:"
+    };
+    let mut output = format!("{}", renderer.paint(Role::Warning, heading));
+    for breakpoint in unbound {
+        let _ = write!(
+            output,
+            "\n  breakpoint {} ({})",
+            renderer.paint(Role::Metadata, breakpoint.id),
+            renderer.paint(Role::Name, &breakpoint.spec),
+        );
+        if let Some(pending) = crate::present::breakpoints::pending_message(breakpoint) {
+            let _ = write!(output, ": {pending}");
+        }
+    }
+    Some(output)
+}
+
 pub fn breakpoint_hit_condition(breakpoint: &Breakpoint, renderer: Renderer<'_>) -> String {
     format!(
         "{} {} {}, hit {} so far",

@@ -149,7 +149,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         "break",
         ["b"],
         "break [location] [if condition...] [hits hit-condition] [log message] [disabled]",
-        "Set a breakpoint at a function, file:line, file:function, or 0xaddress, or at the selected frame's line, line N of its file, or +N lines on"
+        "Set a breakpoint at a function, js:NAME (JavaScript function), file:line, file:function, or 0xaddress, or at the selected frame's line, line N of its file, or +N lines on"
     ),
     command!(
         Tbreak,

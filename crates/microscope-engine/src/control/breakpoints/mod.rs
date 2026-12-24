@@ -132,65 +132,67 @@ pub fn describe_breakpoint<P: TargetRead>(
     breakpoint: &Breakpoint,
 ) -> Breakpoint {
     let mut shown = breakpoint.clone();
-    let pending = ctrl
-        .session
-        .inferior()
-        .filter(|_| breakpoint.enabled)
-        .map_or_else(Vec::new, |inferior| {
-            breakpoint
-                .locations
-                .iter()
-                .filter_map(|resolved| {
-                    let BreakpointLocation::Managed(location) = &resolved.location else {
-                        return None;
-                    };
+    let pending = if !breakpoint.enabled {
+        Vec::new()
+    } else if let Some(inferior) = ctrl.session.inferior() {
+        breakpoint
+            .locations
+            .iter()
+            .filter_map(|resolved| {
+                let BreakpointLocation::Managed(location) = &resolved.location else {
+                    return None;
+                };
 
-                    let confirmed = inferior
-                        .traps
-                        .managed
-                        .number(location)
-                        .is_some_and(|number| {
-                            inferior
-                                .runtimes
-                                .agents
-                                .get(&location.runtime)
-                                .is_some_and(|agent| agent.confirms(number))
-                        });
-                    if confirmed {
-                        return None;
-                    }
+                let confirmed = inferior
+                    .traps
+                    .managed
+                    .number(location)
+                    .is_some_and(|number| {
+                        inferior
+                            .runtimes
+                            .agents
+                            .get(&location.runtime)
+                            .is_some_and(|agent| agent.confirms(number))
+                    });
+                if confirmed {
+                    return None;
+                }
 
-                    if let Some(readiness) =
-                        inferior.traps.managed.number(location).and_then(|number| {
-                            super::inspector::arming::inspector_readiness(
-                                ctrl,
-                                location.runtime,
-                                number,
-                            )
-                        })
-                    {
-                        return readiness
-                            .err()
-                            .map(|reason| crate::PendingBreakpointLocation {
-                                location: resolved.location.clone(),
-                                reason,
-                            });
-                    }
-
-                    let reason = match inferior.traps.managed.unarmed.get(&location.runtime) {
-                        Some(reason) => Arc::clone(reason),
-                        None if inferior.traps.managed.is_stale(location.runtime) => {
-                            "the runtime has not yet been armed with this location".into()
-                        }
-                        None => return None,
-                    };
-                    Some(crate::PendingBreakpointLocation {
-                        location: resolved.location.clone(),
-                        reason,
+                if let Some(readiness) =
+                    inferior.traps.managed.number(location).and_then(|number| {
+                        super::inspector::arming::inspector_readiness(
+                            ctrl,
+                            location.runtime,
+                            number,
+                        )
                     })
+                {
+                    return readiness
+                        .err()
+                        .map(|reason| crate::PendingBreakpointLocation {
+                            location: resolved.location.clone(),
+                            reason,
+                        });
+                }
+
+                let reason = match inferior.traps.managed.unarmed.get(&location.runtime) {
+                    Some(reason) => Arc::clone(reason),
+                    None if inferior.traps.managed.is_stale(location.runtime) => {
+                        "the runtime has not yet been armed with this location".into()
+                    }
+                    None => return None,
+                };
+                Some(crate::PendingBreakpointLocation {
+                    location: resolved.location.clone(),
+                    reason,
                 })
-                .collect::<Vec<_>>()
-        });
+            })
+            .collect::<Vec<_>>()
+    } else if ctrl.session.ended().is_some() {
+        breakpoint.pending_locations.to_vec()
+    } else {
+        Vec::new()
+    };
 
     if shown.pending_locations.as_ref() != pending.as_slice() {
         shown.pending_locations = pending.into();
@@ -239,6 +241,18 @@ pub fn breakpoint_snapshot<P: TargetRead>(ctrl: &Controller<P>) -> Arc<[Breakpoi
         .iter()
         .map(|breakpoint| describe_breakpoint(ctrl, breakpoint))
         .collect()
+}
+
+pub(in crate::control) fn freeze_pending_on_exit<P: TargetRead>(ctrl: &mut Controller<P>) {
+    let frozen: Vec<Arc<[crate::PendingBreakpointLocation]>> = ctrl
+        .traps
+        .breakpoints
+        .iter()
+        .map(|breakpoint| describe_breakpoint(ctrl, breakpoint).pending_locations)
+        .collect();
+    for (breakpoint, pending) in ctrl.traps.breakpoints.iter_mut().zip(frozen) {
+        breakpoint.pending_locations = pending;
+    }
 }
 
 pub fn add_breakpoint<P: LiveTraceOps>(

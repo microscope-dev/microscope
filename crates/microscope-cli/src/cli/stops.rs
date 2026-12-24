@@ -232,6 +232,13 @@ impl CommandSession {
             output.push_str(&deleted);
         }
 
+        if let (StopReason::Exited(_), Some(snapshot)) = (reason, &snapshot)
+            && let Some(unbound) = format::unbound_breakpoints(&snapshot.breakpoints, renderer)
+        {
+            output.push('\n');
+            output.push_str(&unbound);
+        }
+
         if in_code(reason) {
             let sections = self.sections(true, ui).await;
             if !sections.is_empty() {

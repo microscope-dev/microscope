@@ -407,6 +407,7 @@ pub(crate) fn handle_terminal<P: LiveTraceOps>(
 
     if inferior.threads.is_empty() {
         super::super::watchpoints::discard_watchpoints(ctrl);
+        super::super::breakpoints::freeze_pending_on_exit(ctrl);
         let orphans = settle_stopped_fork_children(ctrl).ok_or(Error::NotRunning)?;
         let ended = Ended::Exited(process_id, status.clone());
         let Traced {

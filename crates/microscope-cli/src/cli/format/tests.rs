@@ -344,3 +344,115 @@ fn largest_cli_memory_read_fits_the_output_budget_with_color() {
     assert!(!rendered.contains(value::OUTPUT_TRUNCATION_MARKER));
     assert_eq!(rendered.lines().count(), 512);
 }
+
+#[test]
+fn break_help_documents_js_function_prefix() {
+    let renderer = Renderer::new(false);
+    let break_spec = COMMANDS
+        .iter()
+        .find(|spec| spec.command == Command::Break)
+        .expect("break command spec");
+    let detail = command_help(break_spec, renderer);
+    assert!(
+        detail.contains("js:NAME"),
+        "break help should document the js:NAME prefix:\n{detail}"
+    );
+}
+
+#[test]
+fn unbound_breakpoints_warns_only_for_enabled_unbound_breakpoints() {
+    let renderer = Renderer::new(false);
+    let bound_native = microscope_engine::Breakpoint {
+        id: microscope_engine::BreakpointId::new(1),
+        spec: microscope_engine::BreakpointSpec::Function("main".into()),
+        enabled: true,
+        temporary: false,
+        condition: None,
+        hit_condition: None,
+        log_message: None,
+        hit_count: 0,
+        locations: Arc::from([microscope_engine::ResolvedBreakpointLocation {
+            location: BreakpointLocation::Virtual(VirtualAddress::new(0x1000)),
+            code_instances: Arc::from([]),
+            library: None,
+        }]),
+        pending_locations: Arc::from([]),
+        pending_reason: None,
+    };
+    let disabled_unbound = microscope_engine::Breakpoint {
+        id: microscope_engine::BreakpointId::new(2),
+        spec: microscope_engine::BreakpointSpec::Function("disabled_fn".into()),
+        enabled: false,
+        temporary: false,
+        condition: None,
+        hit_condition: None,
+        log_message: None,
+        hit_count: 0,
+        locations: Arc::from([]),
+        pending_locations: Arc::from([]),
+        pending_reason: None,
+    };
+    assert_eq!(
+        super::unbound_breakpoints(&[bound_native.clone(), disabled_unbound.clone()], renderer),
+        None
+    );
+
+    let unresolved = microscope_engine::Breakpoint {
+        id: microscope_engine::BreakpointId::new(3),
+        spec: microscope_engine::BreakpointSpec::Function("leaf".into()),
+        enabled: true,
+        temporary: false,
+        condition: None,
+        hit_condition: None,
+        log_message: None,
+        hit_count: 0,
+        locations: Arc::from([]),
+        pending_locations: Arc::from([]),
+        pending_reason: None,
+    };
+    let managed = BreakpointLocation::Managed(microscope_engine::ManagedLocation {
+        runtime: microscope_engine::RuntimeId::new(1),
+        place: microscope_engine::ManagedPlace::Line {
+            path: Arc::from("app.cjs"),
+            line: 999,
+        },
+    });
+    let unbound_js = microscope_engine::Breakpoint {
+        id: microscope_engine::BreakpointId::new(4),
+        spec: microscope_engine::BreakpointSpec::Source {
+            path: PathBuf::from("app.cjs"),
+            line: microscope_engine::LineNumber::new(999).expect("line"),
+        },
+        enabled: true,
+        temporary: false,
+        condition: None,
+        hit_condition: None,
+        log_message: None,
+        hit_count: 0,
+        locations: Arc::from([microscope_engine::ResolvedBreakpointLocation {
+            location: managed.clone(),
+            code_instances: Arc::from([]),
+            library: None,
+        }]),
+        pending_locations: Arc::from([microscope_engine::PendingBreakpointLocation {
+            location: managed,
+            reason: Arc::from("no script by that name has loaded yet"),
+        }]),
+        pending_reason: None,
+    };
+
+    let warning = super::unbound_breakpoints(
+        &[bound_native, disabled_unbound, unresolved, unbound_js],
+        renderer,
+    )
+    .expect("unbound breakpoints should warn");
+    assert!(warning.contains("breakpoints never bound"), "{warning}");
+    assert!(warning.contains("breakpoint 3 (leaf)"), "{warning}");
+    assert!(
+        warning.contains("breakpoint 4 (app.cjs:999)")
+            && warning.contains("no script by that name has loaded yet"),
+        "{warning}"
+    );
+    assert!(!warning.contains("breakpoint 1"), "{warning}");
+    assert!(!warning.contains("breakpoint 2"), "{warning}");
+}
