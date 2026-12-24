@@ -47,6 +47,9 @@ async fn pending(session: &NodeSession, name: &str) -> String {
 async fn stops_at_first_calls(entry: &str) {
     let mut expected = functions(LIBRARY);
     expected.extend(functions(FIXTURE));
+    // V8 puts two lines above the text that `new Function` is given.
+    let nameless = [("evaluated", 1), ("constructed", 3)];
+    expected.extend(nameless.map(|(name, line)| (name.to_owned(), line)));
     assert!(expected.len() > 25, "{expected:?}");
 
     let names = expected.iter().map(|(name, _)| name.as_str());

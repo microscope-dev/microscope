@@ -81,6 +81,8 @@ loaded.exports();
   function called() { return 1; } // called
   called();
 })();
+eval('function evaluated() { return 1; } evaluated();');
+new Function('function constructed() { return 1; } constructed();')();
 
 function added() { return 1; } // is called once there is input
 console.log('READY');

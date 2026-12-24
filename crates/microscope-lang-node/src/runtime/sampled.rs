@@ -110,22 +110,21 @@ fn recorded(
             shared,
         )
     };
-    let (place, problem) = match (&path, offset) {
-        (Some(path), Ok(offset)) => {
+    let (place, problem) = match offset {
+        Ok(offset) => {
             let (line, column) = table.line_column(reader, script, offset)?;
             let place = RecordedPlace {
-                path: Arc::clone(path),
+                path: Arc::clone(&path),
                 line,
                 column,
             };
             (Some(place), None)
         }
-        (Some(_), Err(problem)) => (None, Some(problem)),
-        (None, _) => (None, None),
+        Err(problem) => (None, Some(problem)),
     };
     let first_line = table.first_line(reader, shared, script).ok().flatten();
-    let language = frames::language(path.as_deref());
-    let declared_in = path.filter(|_| place.is_none() && first_line.is_some());
+    let language = frames::language(Some(&path));
+    let declared_in = (place.is_none() && first_line.is_some()).then_some(path);
     Ok(RecordedFrame {
         function,
         language,

@@ -228,8 +228,7 @@ pub(super) fn recorded(
     let script = script(reader, shared)?;
     let path = script
         .map(|script| table.path(reader, script))
-        .transpose()?
-        .flatten();
+        .transpose()?;
 
     let (place, problem) = match (script, &path) {
         (Some(script), Some(path)) => match offset {

@@ -805,7 +805,7 @@ pub(super) fn script_path(
     let Some(script) = super::frames::script(reader, shared(reader, function)?)? else {
         return Ok(None);
     };
-    Ok(table.path(reader, script)?.map(|path| (script, path)))
+    Ok(Some((script, table.path(reader, script)?)))
 }
 
 fn is_nodes(path: &str) -> bool {

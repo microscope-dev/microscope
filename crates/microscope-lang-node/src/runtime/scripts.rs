@@ -113,8 +113,10 @@ impl Table {
         &mut self,
         reader: &Reader<'_>,
         script: Object,
-    ) -> Result<Option<Arc<str>>, Problem> {
-        Ok(self.script(reader, script)?.path.clone())
+    ) -> Result<Arc<str>, Problem> {
+        let path = self.script(reader, script)?.path.clone();
+        // What V8 writes in a stack trace for a script without a name.
+        Ok(path.unwrap_or_else(|| "<anonymous>".into()))
     }
 
     pub(super) fn function_name(
@@ -823,17 +825,13 @@ mod tests {
                     .function_name(&reader, shared)
                     .expect("a name")
                     .to_string(),
-                table
-                    .path(&reader, script)
-                    .expect("a path")
-                    .as_deref()
-                    .map(str::to_owned),
+                table.path(&reader, script).expect("a path").to_string(),
                 table.line_column(&reader, script, 6).expect("a line"),
                 table.line_column(&reader, script, 1).expect("a line"),
             )
         };
         let expected =
-            |name: &str, path: &str, far, near| (name.to_owned(), Some(path.to_owned()), far, near);
+            |name: &str, path: &str, far, near| (name.to_owned(), path.to_owned(), far, near);
         assert_eq!(
             read(&heap, &mut table),
             expected("first", "/a.js", (3, 2), (1, 2))
