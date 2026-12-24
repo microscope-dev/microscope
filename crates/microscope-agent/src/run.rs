@@ -2,6 +2,7 @@
 use std::os::fd::AsFd as _;
 use std::{
     fmt::Write as _,
+    num::NonZeroUsize,
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{Arc, Condvar, Mutex, PoisonError},
@@ -33,6 +34,22 @@ use super::{
 };
 
 const CONFIG_CHECK: Duration = Duration::from_secs(30);
+
+/// Default worker-pool cap for the fleet agent when `MICROSCOPE_JOBS` is unset.
+///
+/// The agent runs under a 1% CPU budget, so spawning `MAX_DEFAULT_JOBS` (16)
+/// Rayon worker threads causes unnecessary spin-wait CPU overhead.
+pub const AGENT_MAX_JOBS: NonZeroUsize = const { NonZeroUsize::MIN.saturating_add(1) };
+
+pub fn configure_worker_pool() -> Result<usize> {
+    let default_cap = microscope_engine::pool::capped_default_jobs(AGENT_MAX_JOBS);
+    match microscope_engine::pool::configure(None, Some(default_cap)) {
+        Ok(running) | Err(microscope_engine::pool::JobsError::AlreadyStarted { running, .. }) => {
+            Ok(running)
+        }
+        Err(error) => Err(anyhow::Error::new(error).context("cannot configure worker pool")),
+    }
+}
 
 #[cfg(target_os = "linux")]
 pub struct Signals {
@@ -984,6 +1001,9 @@ pub fn run(path: Option<&Path>) -> Result<ExitCode> {
     #[cfg(debug_assertions)]
     die_with_test_parent()?;
     let config = config::load(path, &config::Process)?;
+    if config.record.is_some() {
+        configure_worker_pool()?;
+    }
     let mut agent = Agent::start(config, AgentKind::Node)?;
     agent.save_status(None);
     agent.run(&signals, path);
@@ -1005,6 +1025,7 @@ pub fn run_cluster(path: Option<&Path>) -> Result<ExitCode> {
         config.record.is_some(),
         "--cluster requires record.enabled = true"
     );
+    configure_worker_pool()?;
     let mut agent = Agent::start(config, AgentKind::Cluster)?;
     agent.save_status(None);
     agent.run(&signals, path);

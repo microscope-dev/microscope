@@ -282,6 +282,7 @@ impl Pipeline {
             .node
             .clone()
             .unwrap_or_else(|| host_name_from(Path::new("/")));
+        crate::run::configure_worker_pool()?;
         let max_bytes = u64::from(record.spool_mib) * 1024 * 1024;
         let server = config.server.origin().to_owned();
         let id = u64::try_from(initial_agent_id)?;

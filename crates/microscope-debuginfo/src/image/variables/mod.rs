@@ -451,6 +451,10 @@ fn first_occurrences<K: std::hash::Hash + Eq + Sync>(keys: &[K]) -> Vec<u32> {
     const SHARDS: usize = 64;
     const CHUNK: usize = 1 << 14;
 
+    if keys.is_empty() {
+        return Vec::new();
+    }
+
     assert!(
         u32::try_from(keys.len()).is_ok(),
         "keys are numbered by u32"
@@ -709,6 +713,14 @@ pub fn add_to(
     strings: &mut StringsBuilder,
     mut variables: Variables,
 ) -> Result<(), TooMany> {
+    if variables.objects.is_empty()
+        && variables.functions.is_empty()
+        && variables.go_entries.is_empty()
+        && variables.procedures.is_empty()
+        && variables.globals.is_empty()
+    {
+        return Ok(());
+    }
     let mut encoder = Encoder::default();
     let lists_of_ranges = variables
         .objects

@@ -30,8 +30,10 @@ pub enum JobsError {
 }
 
 static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+static POOL_INIT: Mutex<()> = Mutex::new(());
 
 static SMALL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+static SMALL_INIT: Mutex<()> = Mutex::new(());
 
 #[cfg(target_os = "linux")]
 static CLOCKS: Mutex<Vec<nix::time::ClockId>> = Mutex::new(Vec::new());
@@ -296,7 +298,26 @@ fn resolve_here(
     resolve(option, variable.as_deref(), config, cpus, under_test)
 }
 
+/// Returns `available_parallelism()` clamped to at most `max`.
+///
+/// Used by background services (such as the fleet agent) that want a low
+/// default cap while still allowing `MICROSCOPE_JOBS` to override it via
+/// [`configure`].
+#[must_use]
+pub fn capped_default_jobs(max: NonZeroUsize) -> NonZeroUsize {
+    std::thread::available_parallelism()
+        .unwrap_or(NonZeroUsize::MIN)
+        .min(max)
+}
+
 fn start(jobs: NonZeroUsize) -> Result<&'static rayon::ThreadPool, JobsError> {
+    if let Some(pool) = POOL.get() {
+        return Ok(pool);
+    }
+
+    let _guard = POOL_INIT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(pool) = POOL.get() {
         return Ok(pool);
     }
@@ -369,16 +390,28 @@ pub fn install_small<R: Send>(work: impl FnOnce() -> R + Send) -> Result<R, Jobs
         return Ok(work());
     }
 
+    if let Some(pool) = POOL.get().filter(|pool| pool.current_num_threads() == 1) {
+        return Ok(run_on_pool(pool, work));
+    }
+
     let pool = if let Some(pool) = SMALL.get() {
         pool
     } else {
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(1)
-            .thread_name(|_| "microscope-load-small".to_owned())
-            .start_handler(|_| register_worker())
-            .build()
-            .map_err(|error| JobsError::Start(error.to_string()))?;
-        SMALL.get_or_init(|| pool)
+        let _guard = SMALL_INIT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(pool) = SMALL.get() {
+            pool
+        } else {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .thread_name(|_| "microscope-load-small".to_owned())
+                .start_handler(|_| register_worker())
+                .build()
+                .map_err(|error| JobsError::Start(error.to_string()))?;
+            pool.broadcast(|_| ());
+            SMALL.get_or_init(|| pool)
+        }
     };
 
     Ok(run_on_pool(pool, work))
@@ -487,5 +520,86 @@ mod tests {
                 Err(JobsError::Invalid(invalid.to_owned()))
             );
         }
+    }
+
+    #[test]
+    fn nested_install_stays_on_outer_pool_and_accounts_cpu() {
+        let burn = |ms: u64| {
+            let start =
+                nix::time::clock_gettime(nix::time::ClockId::CLOCK_THREAD_CPUTIME_ID).unwrap();
+            while Duration::from(
+                nix::time::clock_gettime(nix::time::ClockId::CLOCK_THREAD_CPUTIME_ID).unwrap(),
+            )
+            .saturating_sub(Duration::from(start))
+                < Duration::from_millis(ms)
+            {
+                std::hint::spin_loop();
+            }
+        };
+
+        // Warm both pools once before measuring.
+        install(|| ()).expect("main pool");
+        install_small(|| ()).expect("small pool");
+
+        let before = cpu();
+        let (outer_name, inner_name, inner_small_name) = install(|| {
+            let outer = std::thread::current().name().unwrap_or_default().to_owned();
+            let inner = install(|| {
+                burn(15);
+                std::thread::current().name().unwrap_or_default().to_owned()
+            })
+            .expect("nested install");
+            let inner_small = install_small(|| {
+                burn(15);
+                std::thread::current().name().unwrap_or_default().to_owned()
+            })
+            .expect("nested install_small");
+            (outer, inner, inner_small)
+        })
+        .expect("outer install");
+        let spent = cpu().saturating_sub(before);
+
+        assert!(
+            outer_name.starts_with("microscope-load-"),
+            "unexpected outer thread name: {outer_name}"
+        );
+        assert_eq!(inner_name, outer_name);
+        assert_eq!(inner_small_name, outer_name);
+        assert!(
+            spent >= Duration::from_millis(20),
+            "expected nested install CPU to be accounted (>=20ms), got {spent:?}"
+        );
+
+        let before_small = cpu();
+        let (small_outer, small_inner) = install_small(|| {
+            let outer = std::thread::current().name().unwrap_or_default().to_owned();
+            let inner = install(|| {
+                burn(15);
+                std::thread::current().name().unwrap_or_default().to_owned()
+            })
+            .expect("install inside install_small");
+            (outer, inner)
+        })
+        .expect("outer install_small");
+        let small_spent = cpu().saturating_sub(before_small);
+
+        assert!(
+            small_outer.starts_with("microscope-load-"),
+            "unexpected small thread name: {small_outer}"
+        );
+        assert_eq!(small_inner, small_outer);
+        assert!(
+            small_spent >= Duration::from_millis(10),
+            "expected install_small nested CPU to be accounted (>=10ms), got {small_spent:?}"
+        );
+    }
+
+    #[test]
+    fn capped_default_jobs_clamps_to_cap() {
+        let one = NonZeroUsize::MIN;
+        assert_eq!(capped_default_jobs(one), one);
+        let two = NonZeroUsize::new(2).unwrap();
+        assert!(capped_default_jobs(two) <= two);
+        assert!(capped_default_jobs(two) >= one);
     }
 }

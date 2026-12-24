@@ -786,3 +786,52 @@ fn descriptions_prefer_code_then_declared_storage_and_never_guess_a_neighbor() {
     assert_eq!(described(0x7f8), (Some((".overlap".to_owned(), 8)), None));
     assert_eq!(described(0x900), (None, None));
 }
+
+#[test]
+fn seal_and_runtime_loaders_never_initialize_rayon_global_pool() {
+    let range = AddressRange {
+        start: ImageAddress::new(0x1000),
+        end: ImageAddress::new(0x2000),
+    };
+    let sealed = seal(TargetDescription::X86_64, range, ModuleMetadata::default())
+        .expect("empty metadata seals");
+    let raw = crate::image::AlignedBytes::copy_of(sealed.as_bytes()).expect("aligned copy");
+    let reopened =
+        crate::image::Image::from_bytes(raw, crate::image::Limits::default()).expect("reopen");
+    assert_eq!(reopened.as_bytes().len(), sealed.as_bytes().len());
+
+    let jitted = [crate::debug_info::perf_map::Jitted {
+        entry: crate::debug_info::perf_map::Entry {
+            start: 0x1000,
+            end: 0x1100,
+            name: Arc::from("js_hot"),
+        },
+        code: None,
+    }];
+    let _perf = crate::debug_info::perf_map::load_with_options_for(
+        std::path::Path::new("/tmp/perf-1.map"),
+        ModuleImageId::new(1),
+        range,
+        &jitted,
+        &[],
+        true,
+        TargetDescription::X86_64,
+    )
+    .expect("perf map loads");
+    let _runtime = crate::debug_info::runtime_code::load_for(
+        std::path::Path::new("[V8 code 0x1000]"),
+        ModuleImageId::new(2),
+        range,
+        TargetDescription::X86_64,
+    )
+    .expect("runtime code loads");
+
+    // In nextest (process-per-test), `build_global` only succeeds if none of
+    // the calls above touched Rayon's unbounded global thread pool.
+    if std::env::var_os("NEXTEST_RUN_ID").is_some() {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build_global()
+            .expect("model::seal, perf_map, runtime_code, and Image::from_bytes must stay on microscope_infra::pool");
+    }
+}

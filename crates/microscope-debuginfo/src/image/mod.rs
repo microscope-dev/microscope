@@ -208,7 +208,14 @@ impl Image {
             target,
         };
 
-        validate::contents(&image)?;
+        let small = image.as_bytes().len() < validate::PARALLEL_VALIDATION;
+        let validate_work = || validate::contents(&image);
+        if small {
+            microscope_infra::pool::install_small(validate_work)
+        } else {
+            microscope_infra::pool::install(validate_work)
+        }
+        .map_err(|error| ImageError::Malformed(error.to_string()))??;
         // Drop pages touched during validation so cold tables stay paged out until queried.
         image.bytes.release();
         Ok(image)
@@ -420,6 +427,13 @@ impl<'a> Builder<'a> {
     }
 
     pub fn seal(self, limits: Limits) -> Result<Image, ImageError> {
-        Image::from_sealed(self.tables.seal(self.target)?, limits)
+        let small = self.tables.total_bytes() < validate::PARALLEL_VALIDATION;
+        let work = || Image::from_sealed(self.tables.seal(self.target)?, limits);
+        if small {
+            microscope_infra::pool::install_small(work)
+        } else {
+            microscope_infra::pool::install(work)
+        }
+        .map_err(|error| ImageError::Malformed(error.to_string()))?
     }
 }

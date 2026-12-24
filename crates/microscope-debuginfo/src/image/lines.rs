@@ -452,6 +452,9 @@ impl LineTables {
             "the {} function starts that clip line ranges are not in strict order",
             function_starts.len()
         );
+        if self.ranges.is_empty() || function_starts.is_empty() {
+            return;
+        }
         self.ranges.par_iter_mut().for_each(|range| {
             let start = ImageAddress::new(range.start.get());
             let end = ImageAddress::new(range.end.get());

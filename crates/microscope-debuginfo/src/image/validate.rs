@@ -159,7 +159,7 @@ pub(super) fn contents(image: &Image) -> Result<(), ImageError> {
 }
 
 /// Skip Rayon fan-out on small images where thread scheduling costs more than sequential checks.
-const PARALLEL_VALIDATION: usize = 1 << 20;
+pub(super) const PARALLEL_VALIDATION: usize = 1 << 20;
 
 struct Lines<'a> {
     addresses: &'a [RowAddress],

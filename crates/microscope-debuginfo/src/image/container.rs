@@ -260,6 +260,13 @@ impl<'a, F: Format> Tables<'a, F> {
         }
     }
 
+    #[must_use]
+    pub fn total_bytes(&self) -> usize {
+        self.tables.iter().fold(0_usize, |acc, (_, _, _, bytes)| {
+            acc.saturating_add(bytes.bytes().len())
+        })
+    }
+
     pub fn seal(mut self, target: TargetDescription) -> Result<AlignedBytes, ImageError> {
         self.tables.sort_by_key(|(kind, ..)| *kind);
         let directory_start = size_of::<Header>();
@@ -313,13 +320,19 @@ impl<'a, F: Format> Tables<'a, F> {
             consumed = start + length;
         }
 
-        self.tables
-            .into_iter()
-            .map(|(_, _, _, table)| table)
-            .collect::<Vec<_>>()
-            .into_par_iter()
-            .zip(slots)
-            .for_each(|(table, slot)| slot.copy_from_slice(table.bytes()));
+        if length < super::validate::PARALLEL_VALIDATION || self.tables.len() <= 1 {
+            for ((_, _, _, table), slot) in self.tables.into_iter().zip(slots) {
+                slot.copy_from_slice(table.bytes());
+            }
+        } else {
+            self.tables
+                .into_iter()
+                .map(|(_, _, _, table)| table)
+                .collect::<Vec<_>>()
+                .into_par_iter()
+                .zip(slots)
+                .for_each(|(table, slot)| slot.copy_from_slice(table.bytes()));
+        }
         let buffer = bytes.as_mut_bytes();
 
         let (body, trailer) = buffer

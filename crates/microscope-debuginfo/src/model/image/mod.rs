@@ -250,16 +250,30 @@ fn source_files(tables: &crate::image::Image) -> Arc<[SourceFile]> {
 
 pub type SealError = Box<dyn std::error::Error + Send + Sync>;
 
+const SMALL_SEAL_SYMBOLS: usize = 4_096;
+
 pub fn seal(
     target: TargetDescription,
     address_range: AddressRange<ImageAddress>,
     mut metadata: ModuleMetadata,
 ) -> std::result::Result<crate::image::Image, SealError> {
     validate_dense_ids(&metadata);
-    metadata.lines.clip_at(&function_starts(&metadata.symbols));
     microscope_infra::count!("types", metadata.types.len());
     let phase = microscope_infra::span!("image.seal");
-    let tables = seal_image(target, address_range, metadata)?;
+    let small = metadata.functions.is_empty()
+        && metadata.types.is_empty()
+        && metadata.variables.objects.is_empty()
+        && metadata.variables.functions.is_empty()
+        && metadata.symbols.len() < SMALL_SEAL_SYMBOLS;
+    let work = || {
+        metadata.lines.clip_at(&function_starts(&metadata.symbols));
+        seal_image(target, address_range, metadata)
+    };
+    let tables = if small {
+        microscope_infra::pool::install_small(work)??
+    } else {
+        microscope_infra::pool::install(work)??
+    };
     drop(phase);
     microscope_infra::count!("image_bytes", tables.as_bytes().len());
 

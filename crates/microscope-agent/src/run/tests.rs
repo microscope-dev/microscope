@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use proptest::prelude::*;
 
-use super::{describe, random_boot_id, route_target, utc};
+use super::{AGENT_MAX_JOBS, configure_worker_pool, describe, random_boot_id, route_target, utc};
 use crate::{config::load, store::Status};
 
 #[test]
@@ -91,4 +91,18 @@ last error   none
         ..status
     };
     assert!(describe(&stopped, false, 1_795_001_234).contains("state        not running since"));
+}
+
+#[test]
+fn agent_worker_pool_is_capped_and_idempotent() {
+    let running = configure_worker_pool().expect("configure worker pool");
+    assert!(
+        running >= 1 && running <= AGENT_MAX_JOBS.get(),
+        "expected agent worker pool in 1..={}, got {running}",
+        AGENT_MAX_JOBS.get()
+    );
+    assert_eq!(
+        configure_worker_pool().expect("repeat configure should succeed"),
+        running
+    );
 }
