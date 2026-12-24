@@ -533,7 +533,7 @@ fn inspector_port_from_parses_default_and_configured_ports() {
         9333
     );
     assert_eq!(
-        super::inspector_port_from(b"node\0--inspect-port\0127.0.0.1:9444\0app.js\0", b""),
+        super::inspector_port_from(b"node\0--inspect-port\x00127.0.0.1:9444\0app.js\0", b""),
         9444
     );
     assert_eq!(

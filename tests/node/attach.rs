@@ -357,19 +357,7 @@ async fn detached_report(
     }
 }
 
-#[tokio::test]
-async fn sigkill_on_debugger_leaves_attached_node_alive() {
-    let entry = "24";
-    let scratch = ScratchDir::new("node-attach-sigkill");
-    let script = scratch.path().join("srv.cjs");
-    let ready = scratch.path().join("ready");
-    let go = scratch.path().join("go");
-    let resumed = scratch.path().join("resumed");
-    let done = scratch.path().join("done");
-    let dbg_out = scratch.path().join("dbg.out");
-    std::fs::write(
-        &script,
-        r"'use strict';
+const SIGKILL_SCRIPT: &str = r"'use strict';
 const fs = require('fs');
 const http = require('http');
 const inspector = require('inspector');
@@ -391,32 +379,51 @@ function tick() {
 }
 fs.writeFileSync(ready, 'ok');
 const timer = setInterval(tick, 10);
-",
-    )
-    .expect("write script");
+";
+
+async fn wait_for_file(
+    path: &std::path::Path,
+    mut dbg_child: Option<&mut std::process::Child>,
+    mut node_child: Option<&mut std::process::Child>,
+    context: &str,
+) {
+    let deadline = std::time::Instant::now() + crate::support::DEADLINE;
+    while !path.exists() {
+        if let Some(dbg) = dbg_child.as_deref_mut()
+            && let Some(status) = dbg.try_wait().expect("poll debugger")
+        {
+            if let Some(node) = node_child.as_deref_mut() {
+                let _ = node.kill();
+                let _ = node.wait();
+            }
+            panic!("microscope exited unexpectedly ({context}): {status}");
+        }
+        assert!(std::time::Instant::now() < deadline, "timed out: {context}");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await; // sleep-ok: poll
+    }
+}
+
+#[tokio::test]
+async fn sigkill_on_debugger_leaves_attached_node_alive() {
+    let entry = "24";
+    let scratch = ScratchDir::new("node-attach-sigkill");
+    let script = scratch.path().join("srv.cjs");
+    let ready = scratch.path().join("ready");
+    let go = scratch.path().join("go");
+    let resumed = scratch.path().join("resumed");
+    let done = scratch.path().join("done");
+    let dbg_out = scratch.path().join("dbg.out");
+    std::fs::write(&script, SIGKILL_SCRIPT).expect("write script");
 
     let mut node_child = Command::new(node::node(entry))
         .arg("--inspect-port=0")
-        .arg(&script)
-        .arg(&ready)
-        .arg(&go)
-        .arg(&resumed)
-        .arg(&done)
+        .args([&script, &ready, &go, &resumed, &done])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .expect("spawn node");
-    let node_pid = node_child.id();
-
-    let deadline = std::time::Instant::now() + crate::support::DEADLINE;
-    while !ready.exists() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "node never reached ready state"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await; // sleep-ok: poll
-    }
+    wait_for_file(&ready, None, None, "node ready").await;
 
     let out_file = std::fs::File::create(&dbg_out).expect("create dbg out");
     let bp = format!("break {}:7", script.display());
@@ -425,7 +432,7 @@ const timer = setInterval(tick, 10);
             "debug",
             "--batch",
             "-p",
-            &node_pid.to_string(),
+            &node_child.id().to_string(),
             "-e",
             &bp,
             "-e",
@@ -464,21 +471,14 @@ const timer = setInterval(tick, 10);
     }
 
     std::fs::write(&go, "ok").expect("write go");
-    let deadline = std::time::Instant::now() + crate::support::DEADLINE;
-    while !resumed.exists() {
-        if let Some(status) = dbg_child.try_wait().expect("poll debugger") {
-            let _ = node_child.kill();
-            let _ = node_child.wait();
-            panic!("microscope exited before resuming node: {status}");
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "microscope never resumed node after deleting breakpoint"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await; // sleep-ok: poll
-    }
+    wait_for_file(
+        &resumed,
+        Some(&mut dbg_child),
+        Some(&mut node_child),
+        "resumed after delete",
+    )
+    .await;
 
-    // Kill the debugger abruptly with SIGKILL while attached and connected to Node's inspector.
     nix::sys::signal::kill(
         nix::unistd::Pid::from_raw(i32::try_from(dbg_child.id()).expect("debugger pid")),
         nix::sys::signal::Signal::SIGKILL,
@@ -486,7 +486,6 @@ const timer = setInterval(tick, 10);
     .expect("SIGKILL debugger");
     let _ = dbg_child.wait();
 
-    // Signal Node to query /json/list (exercising GetTargetIds directly) and exit cleanly.
     std::fs::write(&done, "ok").expect("write done");
     let deadline = std::time::Instant::now() + crate::support::DEADLINE;
     let status = loop {

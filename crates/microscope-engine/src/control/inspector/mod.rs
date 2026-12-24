@@ -597,15 +597,7 @@ pub(super) fn open_inspectors<P: LiveTraceOps>(ctrl: &mut Controller<P>) {
             Ok(existing) => existing,
             Err(reason) => {
                 record!("the inspector of runtime {runtime} cannot be used: {reason}");
-                if let Some(inferior) = ctrl.session.inferior_mut() {
-                    let inspector = inferior
-                        .runtimes
-                        .inspectors
-                        .records
-                        .entry(runtime)
-                        .or_default();
-                    inspector.status.fail(reason);
-                }
+                fail_inspector(ctrl, runtime, reason);
                 continue;
             }
         };
@@ -614,16 +606,7 @@ pub(super) fn open_inspectors<P: LiveTraceOps>(ctrl: &mut Controller<P>) {
             continue;
         }
         if ctrl.ptrace.target().os == crate::TargetOs::Macos {
-            if let Some(inferior) = ctrl.session.inferior_mut() {
-                inferior
-                    .runtimes
-                    .inspectors
-                    .records
-                    .entry(runtime)
-                    .or_default()
-                    .status
-                    .fail(MACOS_ATTACH_NEEDS_INSPECT.into());
-            }
+            fail_inspector(ctrl, runtime, MACOS_ATTACH_NEEDS_INSPECT.into());
             continue;
         }
         if ctrl
@@ -635,6 +618,18 @@ pub(super) fn open_inspectors<P: LiveTraceOps>(ctrl: &mut Controller<P>) {
         }
     }
 }
+fn fail_inspector<P: LiveTraceOps>(ctrl: &mut Controller<P>, runtime: RuntimeId, reason: Arc<str>) {
+    if let Some(inferior) = ctrl.session.inferior_mut() {
+        inferior
+            .runtimes
+            .inspectors
+            .records
+            .entry(runtime)
+            .or_default()
+            .status
+            .fail(reason);
+    }
+}
 fn activate_inspector<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
     bound: &super::runtimes::BoundRuntime,
@@ -642,16 +637,7 @@ fn activate_inspector<P: LiveTraceOps>(
     pid: Pid,
 ) {
     if ctrl.ptrace.target().os == crate::TargetOs::Macos {
-        if let Some(inferior) = ctrl.session.inferior_mut() {
-            inferior
-                .runtimes
-                .inspectors
-                .records
-                .entry(bound.id)
-                .or_default()
-                .status
-                .fail(MACOS_ATTACH_NEEDS_INSPECT.into());
-        }
+        fail_inspector(ctrl, bound.id, MACOS_ATTACH_NEEDS_INSPECT.into());
         return;
     }
     let listening = ctrl.ptrace.loopback_listeners(tgid);

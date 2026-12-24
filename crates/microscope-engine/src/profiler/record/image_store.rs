@@ -467,31 +467,8 @@ impl Processor {
         let deferred = loaded.as_ref().is_some_and(|(_, deferred)| *deferred);
         let info = loaded.map(|(info, _)| info);
 
-        if let Some(unkept) = info.as_ref().and_then(|info| info.image.unkept_in_cache()) {
-            self.sink.builder.setting(
-                &format!("image cache {}", path.display()),
-                &unkept.to_string(),
-            );
-        }
-
-        if let Some(info) = &info
-            && !deferred
-            && let crate::DebugInformation::Incomplete { reason } = info.image.debug_information()
-            && info.image.locals_left_out().as_deref() != Some(&*reason)
-        {
-            self.sink.builder.setting(
-                &format!("debug information {}", path.display()),
-                &format!("incomplete: {reason}"),
-            );
-        }
-
-        if let Some(info) = &info
-            && let Some(reason) = crate::unsupported_v8_layout(&info.image)
-        {
-            self.sink.builder.setting(
-                &format!("v8 runtime {}", path.display()),
-                &format!("unsupported: {reason}"),
-            );
+        if let Some(info) = &info {
+            self.record_image_settings(&path, info, deferred);
         }
 
         let entry = image_of_mut(&mut self.modules.images, image);
@@ -511,6 +488,30 @@ impl Processor {
             path.display(),
             spent.as_millis()
         );
+    }
+
+    fn record_image_settings(&mut self, path: &std::path::Path, info: &DebugInfo, deferred: bool) {
+        if let Some(unkept) = info.image.unkept_in_cache() {
+            self.sink.builder.setting(
+                &format!("image cache {}", path.display()),
+                &unkept.to_string(),
+            );
+        }
+        if !deferred
+            && let crate::DebugInformation::Incomplete { reason } = info.image.debug_information()
+            && info.image.locals_left_out().as_deref() != Some(&*reason)
+        {
+            self.sink.builder.setting(
+                &format!("debug information {}", path.display()),
+                &format!("incomplete: {reason}"),
+            );
+        }
+        if let Some(reason) = crate::unsupported_v8_layout(&info.image) {
+            self.sink.builder.setting(
+                &format!("v8 runtime {}", path.display()),
+                &format!("unsupported: {reason}"),
+            );
+        }
     }
 
     pub(super) fn perf_map_module(&mut self, pid: Pid, time: u64, stale: &Stale) {
