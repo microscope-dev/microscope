@@ -80,6 +80,8 @@ the request; the trace ID does not identify their cause.
 
 The `matches the … golden` tests in `test/*.test.tsx` compare canvases with the PNGs in
 `test/__screenshots__`, drawn in Chromium at a device pixel ratio of 1 with the bundled fonts.
+They and the goldens in `e2e/visualizers.spec.ts` always use the Instrument theme, so a new default
+theme does not change them.
 After a deliberate change to how a chart draws, run
 `cd web && ./node_modules/.bin/vitest run --project browser -u -t golden`, look at every PNG
 that changed, and commit them with the change.

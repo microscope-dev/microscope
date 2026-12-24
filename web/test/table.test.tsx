@@ -19,6 +19,7 @@ import type { View } from "../src/charts/timeseries";
 import { setPrefs } from "../src/prefs";
 import type { Column, SortKey } from "../src/table/rows";
 import { Table } from "../src/table/Table";
+import { goldenLook } from "./golden";
 import { expectBudget, measure, PERF } from "./perf";
 import { expectAccessible, render, settleTransitions } from "./render";
 
@@ -517,8 +518,7 @@ describe("heatmap", () => {
       ]),
     ];
     for (const theme of ["light", "dark"] as const) {
-      setPrefs({ mode: theme });
-      await document.fonts.load("11px 'IBM Plex Sans'");
+      await goldenLook(theme);
       render(() => (
         <div style={{ width: "640px", height: "180px", position: "relative" }}>
           <Timeline label={`Threads ${theme}`} lanes={fixed} />
@@ -535,8 +535,7 @@ describe("heatmap", () => {
   goldenTest("matches the latency golden in light and dark", async () => {
     await page.viewport(900, 500);
     for (const theme of ["light", "dark"] as const) {
-      setPrefs({ mode: theme });
-      await document.fonts.load("11px 'IBM Plex Sans'");
+      await goldenLook(theme);
       render(() => (
         <div style={{ width: "640px", height: "220px", position: "relative" }}>
           <Heatmap label={`Latency ${theme}`} grid={heat()} log />

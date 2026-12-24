@@ -454,6 +454,13 @@ test.describe("canvas visualizations", () => {
   const viewport = { ...VIEWPORTS.desktop, width: VIEWPORTS.desktop.width + 216 };
   test.use({ viewport, deviceScaleFactor: 2, colorScheme: "light" });
 
+  // Drawings use the theme's colors, so the goldens name one rather than follow the default.
+  test.beforeEach(({ page }) =>
+    page.addInitScript(() => {
+      localStorage.setItem("microscope-prefs", JSON.stringify({ theme: "instrument" }));
+    }),
+  );
+
   test("thousands of shapes draw crisply at 2× and are named and opened by the pointer", async ({
     page,
   }, info) => {

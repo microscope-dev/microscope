@@ -6,7 +6,7 @@ import { hairline, nextFrame } from "../src/charts/canvas";
 import { chartColors } from "../src/charts/theme";
 import { drawTimeSeries, MARGIN, type Series, type View } from "../src/charts/timeseries";
 import { TimeSeries } from "../src/charts/TimeSeriesChart";
-import { setPrefs } from "../src/prefs";
+import { goldenLook } from "./golden";
 import { expectBudget, measure, PERF } from "./perf";
 import { expectAccessible, render, settleTransitions } from "./render";
 
@@ -350,8 +350,7 @@ describe("time series", () => {
   for (const theme of ["light", "dark"] as const) {
     goldenTest(`matches the ${theme} golden`, async () => {
       await page.viewport(800, 400);
-      setPrefs({ mode: theme });
-      await document.fonts.load("11px 'IBM Plex Sans'");
+      await goldenLook(theme);
       mountChart({ width: 640 });
       settleTransitions();
       await nextFrames();
@@ -363,8 +362,7 @@ describe("time series", () => {
   for (const theme of ["light", "dark"] as const) {
     goldenTest(`matches the ${theme} golden for sparse line, step, and area series`, async () => {
       await page.viewport(800, 400);
-      setPrefs({ mode: theme });
-      await document.fonts.load("11px 'IBM Plex Sans'");
+      await goldenLook(theme);
       const xs = Array.from({ length: 24 }, (_, at) => START + at * 150_000);
       mountChart({
         label: "Sparse series",
