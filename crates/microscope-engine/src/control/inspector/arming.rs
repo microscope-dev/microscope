@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -97,7 +97,7 @@ impl Inspector {
                 let named = &parts[start..];
                 named.join("/")
             })
-            .collect::<std::collections::BTreeSet<_>>();
+            .collect::<BTreeSet<_>>();
         crate::suggest::did_you_mean(path, loaded.iter().map(String::as_str)).map_or_else(
             || UNLOADED.into(),
             |hint| format!("{UNLOADED}; {hint}").into(),
@@ -355,6 +355,30 @@ impl Target<'_> {
         send(self.connection, self.session, method, params)
             .map_err(|error| error.to_string().into())
     }
+
+    fn place(&self, method: &str, params: serde_json::Value) -> Placement {
+        Placement {
+            id: None,
+            state: match self.send(method, params) {
+                Ok(request) => SiteState::Requested(request),
+                Err(reason) => SiteState::Refused(reason),
+            },
+            mapped: None,
+            actual: None,
+            function: None,
+        }
+    }
+
+    /// Removes a placement now, or once V8 answers the request for it.
+    fn withdraw(&self, placement: Placement, withdrawn: &mut BTreeSet<RequestId>) {
+        if let Some(id) = placement.id {
+            remove(self.connection, self.session, &id);
+        } else if let SiteState::Requested(request) | SiteState::Withdrawn(request) =
+            placement.state
+        {
+            withdrawn.insert(request);
+        }
+    }
 }
 
 fn sync_isolate(
@@ -379,13 +403,7 @@ fn sync_isolate(
         .collect::<Vec<_>>();
     for number in gone {
         for placement in isolate.sites.remove(&number).unwrap_or_default().placements {
-            if let Some(id) = placement.id {
-                remove(target.connection, target.session, &id);
-            } else if let SiteState::Requested(request) | SiteState::Withdrawn(request) =
-                placement.state
-            {
-                isolate.withdrawn.insert(request);
-            }
+            target.withdraw(placement, &mut isolate.withdrawn);
         }
     }
 
@@ -411,23 +429,13 @@ fn sync_isolate(
                     .iter()
                     .any(|(_, script)| maps::names(Path::new(&**script), Path::new(&**path)))
                 {
-                    let state = match target.send(
+                    site.placements.push(target.place(
                         inspector_protocol::SET_BREAKPOINT,
                         serde_json::json!({
                             "urlRegex": protocol::url_pattern(path),
                             "lineNumber": line.saturating_sub(1),
                         }),
-                    ) {
-                        Ok(request) => SiteState::Requested(request),
-                        Err(reason) => SiteState::Refused(reason),
-                    };
-                    site.placements.push(Placement {
-                        id: None,
-                        state,
-                        mapped: None,
-                        actual: None,
-                        function: None,
-                    });
+                    ));
                 }
                 for script in &mapped {
                     place_mapped(target, &mut site, script, Path::new(&**path), *line);
@@ -466,32 +474,16 @@ fn sync_sentinel(target: &Target<'_>, isolate: &mut Isolate, desired: &BTreeMap<
         return;
     }
     if let Some(sentinel) = isolate.sentinel.take() {
-        if let Some(id) = sentinel.placement.id {
-            remove(target.connection, target.session, &id);
-        } else if let SiteState::Requested(request) = sentinel.placement.state {
-            isolate.withdrawn.insert(request);
-        }
+        target.withdraw(sentinel.placement, &mut isolate.withdrawn);
     }
     let Some(pattern) = pattern else {
         return;
     };
-    let state = match target.send(
+    let placement = target.place(
         inspector_protocol::SET_BREAKPOINT,
         serde_json::json!({ "urlRegex": pattern, "lineNumber": 0, "columnNumber": 0 }),
-    ) {
-        Ok(request) => SiteState::Requested(request),
-        Err(reason) => SiteState::Refused(reason),
-    };
-    isolate.sentinel = Some(Sentinel {
-        pattern,
-        placement: Placement {
-            id: None,
-            state,
-            mapped: None,
-            actual: None,
-            function: None,
-        },
-    });
+    );
+    isolate.sentinel = Some(Sentinel { pattern, placement });
 }
 
 fn place_mapped(
@@ -513,23 +505,17 @@ fn place_mapped(
         {
             continue;
         }
-        let state = match target.send(
+        let placement = target.place(
             inspector_protocol::SET_BREAKPOINT_AT,
             serde_json::json!({ "location": {
                 "scriptId": &**script,
                 "lineNumber": position.line.zero_based(),
                 "columnNumber": position.column.zero_based(),
             }}),
-        ) {
-            Ok(request) => SiteState::Requested(request),
-            Err(reason) => SiteState::Refused(reason),
-        };
+        );
         site.placements.push(Placement {
-            id: None,
-            state,
             mapped: at,
-            actual: None,
-            function: None,
+            ..placement
         });
     }
     record!("the source map of {path_of_script}: {:?}", map.map().err());
