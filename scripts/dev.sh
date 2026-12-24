@@ -4,6 +4,28 @@ set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 shell_attr="${MICROSCOPE_SHELL:-default}"
 
+# Share nix-env and default CARGO_HOME with the main checkout when running in a
+# linked git worktree so worktrees reuse the cached dev-env and crate registry
+# path (preventing Cargo fingerprint invalidation when sharing CARGO_TARGET_DIR).
+cache_repo="$repo"
+if [[ -f "$repo/.git" ]] && command -v git >/dev/null 2>&1; then
+    git_dir="$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR; git -C "$repo" rev-parse --git-dir 2>/dev/null || true)"
+    git_common_dir="$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR; git -C "$repo" rev-parse --git-common-dir 2>/dev/null || true)"
+    if [[ -n "$git_dir" && -n "$git_common_dir" ]]; then
+        [[ "$git_dir" == /* ]] || git_dir="$repo/$git_dir"
+        [[ "$git_common_dir" == /* ]] || git_common_dir="$repo/$git_common_dir"
+        git_dir="$(cd -- "$git_dir" 2>/dev/null && pwd -P || true)"
+        git_common_dir="$(cd -- "$git_common_dir" 2>/dev/null && pwd -P || true)"
+        if [[ -n "$git_dir" && -n "$git_common_dir" && "$git_dir" != "$git_common_dir" && "$git_common_dir" == */.git ]]; then
+            main_repo="${git_common_dir%/.git}"
+            if [[ -d "$main_repo" && ( -w "$main_repo/target/nix-env" || -w "$main_repo/target" || -w "$main_repo" ) ]]; then
+                cache_repo="$main_repo"
+            fi
+        fi
+    fi
+fi
+cache_dir="$cache_repo/target/nix-env"
+
 keep=(
     HOME USER LOGNAME TERM COLORTERM NO_COLOR CLICOLOR CLICOLOR_FORCE
 
@@ -56,7 +78,7 @@ fi
 # ~/.cargo/config.toml cannot override Nix-pinned tools, while still sharing the
 # host crate download cache when writable.
 if [[ -z "${CARGO_HOME:-}" ]]; then
-    export CARGO_HOME="$repo/target/nix-env/cargo-home"
+    export CARGO_HOME="$cache_dir/cargo-home"
     mkdir -p "$CARGO_HOME"
     if [[ -n "${HOME:-}" ]] \
         && mkdir -p "$HOME/.cargo/registry" "$HOME/.cargo/git" 2>/dev/null \
@@ -64,7 +86,7 @@ if [[ -z "${CARGO_HOME:-}" ]]; then
         rm -f "$HOME/.cargo/registry/.probe.$$"
         for sub in registry git; do
             if [[ ! -e "$CARGO_HOME/$sub" && ! -L "$CARGO_HOME/$sub" ]]; then
-                ln -s "$HOME/.cargo/$sub" "$CARGO_HOME/$sub"
+                ln -s "$HOME/.cargo/$sub" "$CARGO_HOME/$sub" 2>/dev/null || [[ -L "$CARGO_HOME/$sub" ]]
             fi
         done
     else
@@ -124,7 +146,6 @@ env_hash="$(
     } | hash_sha256 | cut -d' ' -f1 | cut -c1-16
 )"
 
-cache_dir="$repo/target/nix-env"
 mkdir -p "$cache_dir"
 env_file="$cache_dir/${shell_attr}-${env_hash}.env"
 profile="$cache_dir/${shell_attr}-${env_hash}.profile"
@@ -174,14 +195,17 @@ if [[ ! -s "$env_file" || ! -e "$profile" ]]; then
         nix --extra-experimental-features 'nix-command flakes' print-dev-env \
             --no-update-lock-file --profile "$profile" "$repo#$shell_attr" > "$tmp"
         mv "$tmp" "$env_file"
-        # Prune stale cached envs for this shell attribute.
-        for old in "$cache_dir/${shell_attr}-"*.env "$cache_dir/${shell_attr}-"*.profile*; do
-            [[ -e "$old" || -L "$old" ]] || continue
-            case "$old" in
-                "$env_file"|"$profile"|"$profile"-*) ;;
-                *) rm -f "$old" ;;
-            esac
-        done
+        # Prune stale cached envs for this shell attribute (only from the main
+        # checkout so a linked worktree on another flake revision cannot evict it).
+        if [[ "$cache_repo" == "$repo" ]]; then
+            for old in "$cache_dir/${shell_attr}-"*.env "$cache_dir/${shell_attr}-"*.profile*; do
+                [[ -e "$old" || -L "$old" ]] || continue
+                case "$old" in
+                    "$env_file"|"$profile"|"$profile"-*) ;;
+                    *) rm -f "$old" ;;
+                esac
+            done
+        fi
     fi
     release_lock
     trap - EXIT INT TERM
