@@ -239,14 +239,7 @@ pub(super) fn evaluate_at_hit<P: TargetRead>(
     let presentation =
         crate::inspect::frames::presentation_for_thread(&ctrl.target_view(), pid, Some(reason))?;
     let root = StackRoot::of_thread(pid);
-    let frame = hit_frame(ctrl, inferior, &root, reason, &presentation)?;
-    let resolved = crate::inspect::frames::resolve_presented_frame(
-        &ctrl.target_view(),
-        &ctrl.process_view(inferior),
-        &root,
-        frame,
-        Some(&presentation),
-    )?;
+    let resolved = hit_frame(ctrl, inferior, &root, reason, &presentation)?;
     let mut scope = crate::inspect::evaluation::frame_for(
         &ctrl.target_view(),
         &ctrl.process_view(inferior),
@@ -282,33 +275,35 @@ fn hit_frame<P: TargetRead>(
     root: &StackRoot,
     reason: &crate::StopReason,
     presentation: &crate::protocol::FramePresentation,
-) -> Result<StackFrameId> {
+) -> Result<crate::inspect::frames::ResolvedFrame> {
+    let view = ctrl.target_view();
+    let process = ctrl.process_view(inferior);
     if !matches!(reason, crate::StopReason::Breakpoint { address: None, .. }) {
-        return Ok(StackFrameId::INNERMOST);
+        return crate::inspect::frames::resolve_presented_frame(
+            &view,
+            &process,
+            root,
+            StackFrameId::INNERMOST,
+            Some(presentation),
+        );
     }
 
-    let stack = crate::inspect::frames::physical_stack(
-        &ctrl.target_view(),
-        &ctrl.process_view(inferior),
-        root,
-        crate::unwind::DEFAULT_MAX_FRAMES,
-    )?;
-    let modules = ctrl
-        .target_view()
-        .unwind_modules(&ctrl.process_view(inferior));
-    let trace = crate::inspect::frames::expand_backtrace(
-        &ctrl.target_view(),
-        &ctrl.process_view(inferior),
+    let max_frames = crate::unwind::DEFAULT_MAX_FRAMES;
+    let stack = crate::inspect::frames::physical_stack(&view, &process, root, max_frames)?;
+    let modules = view.unwind_modules(&process);
+    let expanded = crate::inspect::frames::expand_backtrace(
+        &view,
+        &process,
         root,
         &stack,
-        crate::unwind::DEFAULT_MAX_FRAMES,
+        max_frames,
         &modules,
         Some(presentation),
-    )?
-    .trace;
+    )?;
+    let frame = super::language_exceptions::blamed_frame(ctrl, inferior, &expanded.trace)
+        .ok_or_else(|| Error::RuntimeAgent("the hit's frame is not in its stack".into()))?;
 
-    super::language_exceptions::blamed_frame(ctrl, inferior, &trace)
-        .ok_or_else(|| Error::RuntimeAgent("the hit's frame is not in its stack".into()))
+    crate::inspect::frames::resolved_in(&view, &process, root, &stack, &modules, &expanded, frame)
 }
 pub(super) fn resolve_watch_target<P: TargetRead>(
     ctrl: &Controller<P>,
