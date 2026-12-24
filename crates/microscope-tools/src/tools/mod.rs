@@ -2,6 +2,7 @@
 pub mod bpf_verified;
 pub mod chunk_bench;
 pub use microscope_debuginfo::dump;
+pub mod node_load;
 #[cfg(target_os = "linux")]
 pub mod overhead;
 pub mod snapshot_pause;

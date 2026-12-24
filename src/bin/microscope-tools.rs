@@ -168,6 +168,10 @@ enum Tool {
     /// snapshot held the program paused.
     SnapshotPause(SnapshotPauseArgs),
 
+    /// Time a Node program that loads many files, alone and in the debugger
+    /// with a line breakpoint that waits for another file.
+    NodeLoad(NodeLoadArgs),
+
     /// Encode each table of each capture in sections, compress them with
     /// zstd, decode them back, and report sizes and speeds for each layout,
     /// level, and section size.
@@ -295,6 +299,29 @@ struct SnapshotPauseArgs {
     /// print the runs as JSON.
     #[arg(long, hide = true)]
     child: bool,
+}
+
+#[derive(clap::Args)]
+struct NodeLoadArgs {
+    /// The microscope executable to debug with.
+    #[arg(long, default_value = "target/release/microscope")]
+    microscope: PathBuf,
+
+    /// Files the program loads.
+    #[arg(long, default_value_t = 1000)]
+    files: usize,
+
+    /// Runs of each program.
+    #[arg(long, default_value_t = 5)]
+    runs: usize,
+
+    /// Write every run as JSON to FILE.
+    #[arg(long, value_name = "FILE")]
+    out: Option<PathBuf>,
+
+    /// Compare with the runs a saved report holds.
+    #[arg(long, value_name = "BASE")]
+    compare: Option<PathBuf>,
 }
 
 #[derive(clap::Args)]
@@ -538,6 +565,7 @@ fn run(args: Args) -> Result<bool> {
             report::chunk_bench(&captures, &layouts, &levels, &sections, json)?;
             Ok(true)
         }
+        Tool::NodeLoad(args) => run_node_load(&args),
         Tool::SnapshotPause(pause) => run_snapshot_pause(&pause, args.cache.as_deref()),
         Tool::UnwindOracle {
             program,
@@ -748,6 +776,40 @@ fn run_snapshot_pause(args: &SnapshotPauseArgs, cache: Option<&Path>) -> Result<
 #[cfg(not(target_os = "linux"))]
 fn run_overhead(_args: &OverheadArgs) -> Result<bool> {
     bail!("overhead benchmark is only supported on Linux")
+}
+
+fn run_node_load(args: &NodeLoadArgs) -> Result<bool> {
+    use microscope::tools::node_load::{Options, Run, measure, median};
+    let base = match &args.compare {
+        Some(path) => serde_json::from_slice::<Vec<Run>>(&std::fs::read(path)?)?,
+        None => Vec::new(),
+    };
+    let options = Options {
+        microscope: args.microscope.clone(),
+        files: args.files,
+        runs: args.runs,
+    };
+
+    println!("node     files          alone   debugged");
+    let runs = measure(&options, |run| {
+        let was = (base.iter())
+            .find(|was| was.node == run.node && was.kind == run.kind)
+            .map_or_else(String::new, |was| {
+                format!(" (was {:.0} ms)", median(&was.debugged_ms))
+            });
+        println!(
+            "{:<8} {:<10} {:>6.0} ms {:>7.0} ms{was}",
+            run.node,
+            run.kind,
+            median(&run.alone_ms),
+            median(&run.debugged_ms)
+        );
+    })?;
+
+    if let Some(out) = &args.out {
+        std::fs::write(out, serde_json::to_string_pretty(&runs)?)?;
+    }
+    Ok(true)
 }
 
 #[cfg(target_os = "linux")]

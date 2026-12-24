@@ -255,12 +255,12 @@ fuzz *ARGS:
     [[ " {{decoding_fuzz_targets}} " == *" $target "* ]] && leaks=0
     ASAN_OPTIONS="detect_leaks=$leaks" cargo fuzz run --codegen-units 16 "$target" -- -detect_leaks="$leaks" "$@"
 
-# Developer tools & benchmarks: `just tool <bench|bench-smoke|cache-push|compiler-matrix|overhead|syscall-overhead|snapshot-pause|chunk-bench|dump|timings|unwind-oracle|probe-cost|profile-instructions|profile-heap|profile-counters|bench-large> [args]`.
+# Developer tools & benchmarks: `just tool <bench|bench-smoke|cache-push|compiler-matrix|overhead|syscall-overhead|snapshot-pause|node-load|chunk-bench|dump|timings|unwind-oracle|probe-cost|profile-instructions|profile-heap|profile-counters|bench-large> [args]`.
 [group('focused')]
 [script("bash", "-euo", "pipefail")]
 tool *ARGS:
     if (( $# == 0 )); then
-        echo "usage: just tool <bench|bench-smoke|cache-push|compiler-matrix|overhead|syscall-overhead|snapshot-pause|chunk-bench|dump|timings|unwind-oracle|probe-cost|profile-instructions|profile-heap|profile-counters|bench-large> [args...]" >&2
+        echo "usage: just tool <bench|bench-smoke|cache-push|compiler-matrix|overhead|syscall-overhead|snapshot-pause|node-load|chunk-bench|dump|timings|unwind-oracle|probe-cost|profile-instructions|profile-heap|profile-counters|bench-large> [args...]" >&2
         exit 2
     fi
     cmd="$1"; shift
@@ -276,6 +276,12 @@ tool *ARGS:
                 just build-test-programs
                 cargo build --quiet --release --bin microscope-tools
                 ./scripts/contained.sh ./target/release/microscope-tools "$@"
+            ' _ "$cmd" "$@"
+            ;;
+        node-load)
+            exec ./scripts/hermetic.sh bash --norc -euo pipefail -c '
+                cargo build --quiet --release --bin microscope --bin microscope-tools
+                ./target/release/microscope-tools "$@"
             ' _ "$cmd" "$@"
             ;;
         chunk-bench|unwind-oracle)
