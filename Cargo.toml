@@ -143,7 +143,7 @@ zstd = "0.14"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 iced-x86 = { version = "1.22", default-features = false, features = ["decoder", "gas", "instr_info", "intel", "std"] }
-nix = { version = "0.31", features = ["personality", "ptrace", "sched", "uio"] }
+nix = { version = "0.31", features = ["personality", "sched"] }
 
 [profile.test]
 opt-level = 1

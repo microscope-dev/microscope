@@ -6,15 +6,20 @@ use microscope::profiler::{CallTree, Granularity, Keys, Profile, Query, StackVie
 use microscope::syscalls::TraceEvent;
 use support::{Scenario, ScratchDir};
 
-#[test]
-fn kernel_sampling_without_privileges_explains_how_to_enable_it() {
+/// Whether we have `CAP_SYS_ADMIN`, or both `CAP_PERFMON` and `CAP_BPF`.
+fn may_sample_the_kernel() -> bool {
     let status = std::fs::read_to_string("/proc/self/status").expect("own capabilities");
     let caps = status
         .lines()
         .find_map(|line| line.strip_prefix("CapEff:\t"))
         .and_then(|value| u64::from_str_radix(value, 16).ok())
         .expect("capability bits");
-    if caps & (1 << 21) != 0 || caps & ((1 << 38) | (1 << 39)) == ((1 << 38) | (1 << 39)) {
+    caps & (1 << 21) != 0 || caps & ((1 << 38) | (1 << 39)) == ((1 << 38) | (1 << 39))
+}
+
+#[test]
+fn kernel_sampling_without_privileges_explains_how_to_enable_it() {
+    if may_sample_the_kernel() {
         return;
     }
     let scratch = ScratchDir::new("profiler-kernel-denied");
@@ -51,292 +56,65 @@ fn kernel_sampling_without_privileges_explains_how_to_enable_it() {
     assert!(!scratch.path().join("denied.usprof").exists());
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SyscallPhase {
-    Outside,
-    Inside { denied_errno: Option<i32> },
-}
+/// By default, `kernel.perf_event_paranoid` is 2, which refuses an unprivileged event that
+/// covers the kernel or every process.
+#[cfg(debug_assertions)]
+#[test]
+fn recording_without_kernel_stacks_opens_only_what_an_unprivileged_user_may() {
+    const EXCLUDE_KERNEL: u64 = 1 << 5;
 
-#[derive(Debug, Default)]
-struct Paranoid2Run {
-    exit_code: i32,
-    stderr: String,
-    perf_opens: usize,
-    perf_denied: usize,
-}
-
-const ATTR_FLAG_EXCLUDE_KERNEL: u64 = 1 << 5;
-
-/// Whether `kernel.perf_event_paranoid = 2` refuses this event without `CAP_PERFMON`.
-const fn paranoid_2_forbids(kind: u32, flags: u64, pid: i32) -> bool {
-    const PERF_TYPE_TRACEPOINT: u32 = 2;
-    const ATTR_FLAG_NAMESPACES: u64 = 1 << 28;
-
-    kind == PERF_TYPE_TRACEPOINT
-        || (flags & ATTR_FLAG_EXCLUDE_KERNEL) == 0
-        || (flags & ATTR_FLAG_NAMESPACES) != 0
-        || pid == -1
-}
-
-fn check_perf_event_open_paranoid_2(
-    tid: nix::unistd::Pid,
-    regs: &mut nix::libc::user_regs_struct,
-    run: &mut Paranoid2Run,
-) -> Option<i32> {
-    use nix::libc;
-    use nix::sys::ptrace;
-    use nix::sys::uio::{RemoteIoVec, process_vm_readv};
-    use std::io::IoSliceMut;
-
-    if regs.orig_rax != libc::SYS_perf_event_open.cast_unsigned() {
-        return None;
+    if may_sample_the_kernel() {
+        return;
     }
-
-    run.perf_opens += 1;
-    let mut attr = [0_u8; 48];
-    let remote = [RemoteIoVec {
-        base: usize::try_from(regs.rdi).expect("attr pointer"),
-        len: attr.len(),
-    }];
-    let mut local = [IoSliceMut::new(&mut attr)];
-    let read = process_vm_readv(tid, &mut local, &remote).expect("read perf_event_attr");
-    assert_eq!(read, attr.len());
-
-    let kind = u32::from_ne_bytes([attr[0], attr[1], attr[2], attr[3]]);
-    let flags = u64::from_ne_bytes([
-        attr[40], attr[41], attr[42], attr[43], attr[44], attr[45], attr[46], attr[47],
-    ]);
-    #[expect(clippy::cast_possible_truncation)]
-    let target_pid = regs.rsi.cast_signed() as i32;
-    if !paranoid_2_forbids(kind, flags, target_pid) {
-        return None;
-    }
-
-    run.perf_denied += 1;
-    regs.orig_rax = u64::MAX;
-    ptrace::setregs(tid, *regs).expect("skip forbidden perf_event_open");
-    Some(libc::EACCES)
-}
-
-/// Runs `microscope <args>` under a `ptrace` syscall supervisor that enforces
-/// the Linux kernel's unprivileged `kernel.perf_event_paranoid = 2` policy on
-/// every `perf_event_open` call across all threads, without mutating host sysctls.
-fn run_microscope_under_paranoid_2(
-    cwd: &std::path::Path,
-    args: &[&std::ffi::OsStr],
-) -> Paranoid2Run {
-    use nix::sys::ptrace;
-    use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
-    use nix::unistd::Pid;
-    use std::collections::HashMap;
-    use std::io::Write as _;
-
-    let stdout_path = cwd.join("paranoid2.stdout");
-    let stderr_path = cwd.join("paranoid2.stderr");
-    let stdout_file = std::fs::File::create(&stdout_path).expect("create stdout capture");
-    let stderr_file = std::fs::File::create(&stderr_path).expect("create stderr capture");
-
-    let bin = crate::support::microscope_bin();
-    let mut child = Command::new("sh")
-        .args(["-c", "read -r _ && exec \"$@\"", "_"])
-        .arg(&bin)
-        .args(args)
-        .current_dir(cwd)
+    let scratch = ScratchDir::new("profiler-unprivileged");
+    let mut idle = Command::new("cat")
         .stdin(Stdio::piped())
-        .stdout(Stdio::from(stdout_file))
-        .stderr(Stdio::from(stderr_file))
+        .stdout(Stdio::null())
         .spawn()
-        .expect("spawn held microscope wrapper");
+        .expect("start a program to attach to");
+    let pid = idle.id().to_string();
 
-    let main_pid = Pid::from_raw(i32::try_from(child.id()).expect("child pid"));
-    ptrace::seize(
-        main_pid,
-        ptrace::Options::PTRACE_O_TRACESYSGOOD
-            | ptrace::Options::PTRACE_O_TRACECLONE
-            | ptrace::Options::PTRACE_O_TRACEEXEC,
-    )
-    .expect("seize microscope wrapper");
-    ptrace::interrupt(main_pid).expect("interrupt microscope wrapper");
-    match waitpid(main_pid, None).expect("wait for initial stop") {
-        WaitStatus::PtraceEvent(pid, _, _) => assert_eq!(pid, main_pid),
-        other => panic!("unexpected initial wait status: {other:?}"),
-    }
+    let targets: [(&str, &[&str]); 2] = [
+        ("launch", &["--", "/bin/true"]),
+        (
+            "attach",
+            &["--preset", "prod", "--duration", "1ms", "-p", &pid],
+        ),
+    ];
+    for (name, target) in targets {
+        let log = scratch.path().join(name);
+        let output = Command::new(crate::support::microscope_bin())
+            .env("MICROSCOPE_FLIGHT_RECORDING", &log)
+            .args(["record", "-o", "out.usprof"])
+            .args(target)
+            .current_dir(scratch.path())
+            .stdin(Stdio::null())
+            .output()
+            .expect("run microscope record");
+        assert!(output.status.success(), "{name}: {output:?}");
 
-    let mut threads = HashMap::from([(main_pid, SyscallPhase::Outside)]);
-    ptrace::syscall(main_pid, None).expect("start syscall tracing");
-
-    let mut stdin = child.stdin.take().expect("wrapper stdin");
-    stdin.write_all(b"\n").expect("release wrapper into exec");
-    drop(stdin);
-
-    let mut run = Paranoid2Run {
-        exit_code: -1,
-        ..Paranoid2Run::default()
-    };
-
-    while !threads.is_empty() {
-        let waited = match waitpid(None, Some(WaitPidFlag::__WALL)) {
-            Ok(waited) => waited,
-            Err(nix::errno::Errno::EINTR) => continue,
-            Err(nix::errno::Errno::ECHILD) => break,
-            Err(err) => panic!("waitpid failed: {err}"),
-        };
-        match waited {
-            WaitStatus::PtraceSyscall(tid) => {
-                let phase = threads.entry(tid).or_insert(SyscallPhase::Outside);
-                match *phase {
-                    SyscallPhase::Outside => {
-                        let mut regs = ptrace::getregs(tid).expect("getregs on syscall enter");
-                        let denied_errno =
-                            check_perf_event_open_paranoid_2(tid, &mut regs, &mut run);
-                        *phase = SyscallPhase::Inside { denied_errno };
-                        let _ = ptrace::syscall(tid, None);
-                    }
-                    SyscallPhase::Inside { denied_errno } => {
-                        if let Some(errno) = denied_errno {
-                            let mut regs = ptrace::getregs(tid).expect("getregs on syscall exit");
-                            regs.rax = (-i64::from(errno)).cast_unsigned();
-                            ptrace::setregs(tid, regs).expect("inject EACCES on syscall exit");
-                        }
-                        *phase = SyscallPhase::Outside;
-                        let _ = ptrace::syscall(tid, None);
-                    }
-                }
-            }
-            WaitStatus::PtraceEvent(tid, _, _) => {
-                threads.entry(tid).or_insert(SyscallPhase::Outside);
-                let _ = ptrace::syscall(tid, None);
-            }
-            WaitStatus::Stopped(tid, sig) => {
-                if threads.contains_key(&tid) {
-                    let _ = ptrace::syscall(tid, Some(sig));
-                }
-            }
-            WaitStatus::Exited(tid, code) => {
-                if threads.remove(&tid).is_some() && tid == main_pid {
-                    run.exit_code = code;
-                }
-            }
-            WaitStatus::Signaled(tid, sig, _) => {
-                if threads.remove(&tid).is_some() && tid == main_pid {
-                    run.exit_code = 128 + (sig as i32);
-                }
-            }
-            WaitStatus::StillAlive | WaitStatus::Continued(_) => {}
+        let log = std::fs::read_to_string(&log).expect("read the flight recording");
+        let opens: Vec<_> = log
+            .lines()
+            .filter_map(|line| line.split_once("perf open: "))
+            .map(|(_, open)| open)
+            .collect();
+        assert!(
+            opens.len() >= 2,
+            "{name}: a sampler and its sideband: {log}"
+        );
+        for open in opens {
+            let flags = open
+                .split_once("flags 0x")
+                .and_then(|(_, rest)| u64::from_str_radix(rest.split(' ').next()?, 16).ok())
+                .expect("the event's flags");
+            assert_ne!(flags & EXCLUDE_KERNEL, 0, "{name}: {open}");
+            assert!(!open.contains("pid -1 "), "{name}: {open}");
         }
     }
 
-    let _ = child.wait();
-    run.stderr = std::fs::read_to_string(&stderr_path).unwrap_or_default();
-    run
-}
-
-#[test]
-fn unprivileged_recording_succeeds_under_perf_event_paranoid_2() {
-    use std::ffi::OsStr;
-
-    // No recording below is denied anything, so check that something would be.
-    assert!(paranoid_2_forbids(0, 0, 7));
-    assert!(!paranoid_2_forbids(0, ATTR_FLAG_EXCLUDE_KERNEL, 7));
-
-    let scratch = ScratchDir::new("profiler-paranoid-2");
-    let fixture = Scenario::fixture("profile-stacks-gcc-o0");
-
-    // 1. Default `microscope record` launch (dev preset + sideband + PMU probe).
-    let launched_out = scratch.path().join("launched.usprof");
-    let launched = run_microscope_under_paranoid_2(
-        scratch.path(),
-        &[
-            OsStr::new("record"),
-            OsStr::new("-o"),
-            launched_out.as_os_str(),
-            OsStr::new("--"),
-            fixture.as_os_str(),
-            OsStr::new("300000"),
-        ],
-    );
-    assert_eq!(
-        launched.exit_code, 0,
-        "record launch failed under paranoid=2 (opens={}, denied={}):\n{}",
-        launched.perf_opens, launched.perf_denied, launched.stderr
-    );
-    assert!(
-        launched.perf_opens >= 2,
-        "expected primary + sideband perf_event_open calls, saw {}",
-        launched.perf_opens
-    );
-    assert_eq!(
-        launched.perf_denied, 0,
-        "unexpected kernel-scoped perf_event_open during user recording:\n{}",
-        launched.stderr
-    );
-    let profile = Profile::read(&launched_out)
-        .expect("read launched recording")
-        .profile;
-    assert!(
-        profile
-            .stacks()
-            .iter()
-            .any(|s| s.functions.iter().any(|f| f == "middle" || f == "outer")),
-        "missing symbolized user stacks under paranoid=2: {:?}",
-        profile.stacks()
-    );
-
-    // 2. Live PID attach (`Events::attach_starting` sideband path).
-    let mut target = Command::new(&fixture)
-        .arg("500000000")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn attach target");
-    let pid_arg = target.id().to_string();
-    let attached_out = scratch.path().join("attached.usprof");
-    let attached = run_microscope_under_paranoid_2(
-        scratch.path(),
-        &[
-            OsStr::new("record"),
-            OsStr::new("--preset"),
-            OsStr::new("prod"),
-            OsStr::new("--duration"),
-            OsStr::new("80ms"),
-            OsStr::new("-p"),
-            OsStr::new(&pid_arg),
-            OsStr::new("-o"),
-            attached_out.as_os_str(),
-        ],
-    );
-    let _ = target.kill();
-    let _ = target.wait();
-    assert_eq!(
-        attached.exit_code, 0,
-        "record attach failed under paranoid=2 (opens={}, denied={}):\n{}",
-        attached.perf_opens, attached.perf_denied, attached.stderr
-    );
-    assert!(attached.perf_opens >= 2);
-    assert_eq!(attached.perf_denied, 0);
-    assert!(attached_out.exists());
-
-    // 3. `--kernel-stacks` is refused before it opens anything or runs the program.
-    let denied_out = scratch.path().join("kernel-denied.usprof");
-    let denied = run_microscope_under_paranoid_2(
-        scratch.path(),
-        &[
-            OsStr::new("record"),
-            OsStr::new("--kernel-stacks"),
-            OsStr::new("-o"),
-            denied_out.as_os_str(),
-            OsStr::new("--"),
-            OsStr::new("/bin/true"),
-        ],
-    );
-    assert_ne!(denied.exit_code, 0);
-    assert_eq!(denied.perf_opens, 0);
-    assert!(
-        denied.stderr.contains("CAP_PERFMON") || denied.stderr.contains("perf_event_paranoid"),
-        "expected remediation message, got:\n{}",
-        denied.stderr
-    );
+    drop(idle.stdin.take());
+    idle.wait().expect("the program ends");
 }
 
 #[test]

@@ -221,6 +221,12 @@ pub fn max_sample_rate() -> Option<u32> {
 }
 
 fn open_as_asked(mut attr: Attr, pid: i32, cpu: i32, group_fd: i32) -> std::io::Result<OwnedFd> {
+    record!(
+        "perf open: type {} flags {:#x} pid {pid} cpu {cpu}",
+        attr.kind,
+        attr.flags
+    );
+
     // SAFETY: `attr` is a valid, initialized perf_event_attr of the size
     // it declares, which the call may write and which outlives it. The
     // integers are passed as the `long`s the variadic call reads.
