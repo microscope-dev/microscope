@@ -178,11 +178,58 @@ mod tests {
             "src/server.js",
             "worker.js",
         ]);
+        let node_double_dash = args(&["/usr/bin/node", "--", "src/server.js", "worker.js"]);
+        for (name, command, arguments, expected) in [
+            ("node", "node", &node, Some(NameMatch::Command)),
+            ("node", "MainThread", &node, Some(NameMatch::Program)),
+            ("server.js", "MainThread", &node, Some(NameMatch::Script)),
+            (
+                "server.js",
+                "MainThread",
+                &node_with_extra,
+                Some(NameMatch::Script),
+            ),
+            ("worker.js", "MainThread", &node_with_extra, None),
+            (
+                "server.js",
+                "MainThread",
+                &node_double_dash,
+                Some(NameMatch::Script),
+            ),
+            ("worker.js", "MainThread", &node_double_dash, None),
+            ("--enable-source-maps", "MainThread", &node, None),
+            ("server", "MainThread", &node, None),
+            ("src", "MainThread", &node, None),
+            (
+                "npm",
+                "npm start",
+                &args(&["npm start"]),
+                Some(NameMatch::Title),
+            ),
+            (
+                "npm start",
+                "npm start",
+                &args(&["npm start"]),
+                Some(NameMatch::Command),
+            ),
+            ("start", "npm start", &args(&["npm start"]), None),
+            ("node", "bash", &args(&[]), None),
+            ("", "", &args(&["x"]), None),
+        ] {
+            assert_eq!(
+                name_match(name, command, arguments),
+                expected,
+                "{name:?} against {command:?} {arguments:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn names_skip_launcher_wrappers_and_value_taking_interpreter_flags() {
         let node_require = args(&["/usr/bin/node", "-r", "./otel.cjs", "server.cjs"]);
         let node_long_require = args(&["/usr/bin/node", "--require", "./otel.cjs", "server.cjs"]);
         let node_import = args(&["/usr/bin/node", "--import", "./otel.mjs", "server.mjs"]);
         let python_warn = args(&["/usr/bin/python3", "-W", "ignore", "server.py"]);
-        let node_double_dash = args(&["/usr/bin/node", "--", "src/server.js", "worker.js"]);
         let timeout_wrap = args(&[
             "timeout",
             "9",
@@ -196,16 +243,6 @@ mod tests {
         let sudo_wrap = args(&["sudo", "microscope", "record", "-p", "nosuchprog"]);
         let microscope_cmd = args(&["microscope", "-p", "nosuchprog"]);
         for (name, command, arguments, expected) in [
-            ("node", "node", &node, Some(NameMatch::Command)),
-            ("node", "MainThread", &node, Some(NameMatch::Program)),
-            ("server.js", "MainThread", &node, Some(NameMatch::Script)),
-            (
-                "server.js",
-                "MainThread",
-                &node_with_extra,
-                Some(NameMatch::Script),
-            ),
-            ("worker.js", "MainThread", &node_with_extra, None),
             (
                 "server.cjs",
                 "MainThread",
@@ -234,16 +271,6 @@ mod tests {
                 Some(NameMatch::Script),
             ),
             ("ignore", "python3", &python_warn, None),
-            (
-                "server.js",
-                "MainThread",
-                &node_double_dash,
-                Some(NameMatch::Script),
-            ),
-            ("worker.js", "MainThread", &node_double_dash, None),
-            ("--enable-source-maps", "MainThread", &node, None),
-            ("server", "MainThread", &node, None),
-            ("src", "MainThread", &node, None),
             ("nosuchprog", "timeout", &timeout_wrap, None),
             ("microscope", "timeout", &timeout_wrap, None),
             (
@@ -255,21 +282,6 @@ mod tests {
             ("nosuchprog", "sudo", &sudo_wrap, None),
             ("microscope", "sudo", &sudo_wrap, None),
             ("nosuchprog", "microscope", &microscope_cmd, None),
-            (
-                "npm",
-                "npm start",
-                &args(&["npm start"]),
-                Some(NameMatch::Title),
-            ),
-            (
-                "npm start",
-                "npm start",
-                &args(&["npm start"]),
-                Some(NameMatch::Command),
-            ),
-            ("start", "npm start", &args(&["npm start"]), None),
-            ("node", "bash", &args(&[]), None),
-            ("", "", &args(&["x"]), None),
         ] {
             assert_eq!(
                 name_match(name, command, arguments),
