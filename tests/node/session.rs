@@ -251,6 +251,16 @@ impl NodeSession {
         self.running = Some(self.scenario.start_resuming().await);
     }
 
+    /// Waits until the running program stops by itself.
+    pub async fn next_stop(&mut self) -> StopReason {
+        let running = self.running.take().expect("the fixture runs");
+        tokio::time::timeout(CHECKPOINT_DEADLINE, running)
+            .await
+            .unwrap_or_else(|_| panic!("{}: never stopped", self.context()))
+            .expect("the run task")
+            .expect("the run")
+    }
+
     pub async fn proceed(&mut self) {
         self.feed();
         self.resume().await;

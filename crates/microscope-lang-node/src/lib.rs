@@ -46,7 +46,7 @@ pub use layout::{
 };
 pub use runtime::{
     EXCEPTION_FILTERS, EarlyV8Naming, SCRIPT_EXTENSIONS as JAVASCRIPT_EXTENSIONS, TASK_NOUN,
-    detect, inspector as inspector_protocol,
+    detect, functions, inspector as inspector_protocol,
 };
 
 /// `USCOPEIM` extension tag for cached V8/Node.js runtime layouts.

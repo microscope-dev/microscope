@@ -1,6 +1,6 @@
 // Writes scripts with source maps to the directory it is given and loads each one another way.
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
+import { createRequire, register } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import vm from 'node:vm';
@@ -35,8 +35,17 @@ const waysToLoad = {
   imported: (name) => import(pathToFileURL(file(name, '.mjs'))),
   required_module: (name) => require(file(name, '.mjs')),
   compiled: (name) => vm.compileFunction(text(name), [], { filename: path.join(directory, `${name}.js`) })(),
-  // `new AsyncFunction` puts two lines above the text.
-  generated: (name) => new AsyncFunction(`${text(name, 2)}//# sourceURL=${directory}/${name}.js\n`)(),
+  // A loader's hook gives Node the text of a CommonJS module.
+  hooked: (name) => {
+    const source = JSON.stringify(text(name));
+    const hook = `export const load = (url, context, next) => url.endsWith('/${name}.js')
+      ? { format: 'commonjs', shortCircuit: true, source: ${source} } : next(url, context);`;
+    register(`data:text/javascript,${encodeURIComponent(hook)}`);
+    return import(pathToFileURL(file(name, '.js')));
+  },
+  // `new Function` puts two lines above the text. A script may name itself by a path or a URL.
+  named: (name) => new Function(`${text(name, 2)}//# sourceURL=${directory}/${name}.js\n`)(),
+  generated: (name) => new AsyncFunction(`${text(name, 2)}//# sourceURL=file://${directory}/${name}.js\n`)(),
   source_module: async (name) => {
     const module = new vm.SourceTextModule(text(name), { identifier: `file://${directory}/${name}.mjs` });
     await module.link(() => {});

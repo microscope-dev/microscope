@@ -261,6 +261,13 @@ pub(super) fn inspector_paused<P: LiveTraceOps>(
         .filter_map(|hit| hit.as_str().map(Arc::from))
         .collect();
     record!("V8 paused in {session:?}: {} {hits:?}", params["reason"]);
+    if super::functions::search_scripts(ctrl, runtime, session) {
+        record!("the pause waits for V8 to set the breakpoints in functions");
+        if let Some(isolate) = isolate_mut(ctrl, runtime, session) {
+            isolate.deferred = Some(params.clone());
+        }
+        return Ok(());
+    }
     if params["reason"] == inspector_protocol::INSTRUMENTATION {
         // V8 keeps a step or a pause that is under way through this one.
         let_v8_go(ctrl, runtime, session);
@@ -374,14 +381,8 @@ fn sentinel_pause<P: LiveTraceOps>(
         return Some((false, Vec::new()));
     }
     hits.retain(|hit| Some(hit) != sentinel.as_ref());
-    if let Some(script) = location["scriptId"].as_str()
-        && isolate.searched.insert(script.into())
-    {
-        super::functions::search_functions(ctrl, runtime, session);
-    }
-    let isolate = isolate_mut(ctrl, runtime, session)?;
     let placements = isolate.sites.values().flat_map(|site| &site.placements);
-    if isolate.search.is_some() || super::arming::awaits_mapped(placements, params) {
+    if super::arming::awaits_mapped(placements, params) {
         record!("the sentinel's pause waits for V8 to set its script's breakpoints");
         isolate.deferred = Some(params.clone());
         return None;
@@ -831,7 +832,6 @@ pub(in crate::control) fn resume_inspectors<P: LiveTraceOps>(
             status,
             step,
             gate,
-            desired,
             assigning,
             through,
             ..
@@ -856,11 +856,6 @@ pub(in crate::control) fn resume_inspectors<P: LiveTraceOps>(
             && let Some(isolate) = isolates.get_mut(&Session::main())
         {
             pause_for_step(&link.connection, isolate, step.as_mut(), gate.as_mut());
-        }
-        if super::functions::wanted(desired) {
-            for (session, isolate) in isolates.iter_mut() {
-                super::functions::search(&link.connection, session, isolate);
-            }
         }
     }
     let judged = inferior
@@ -1035,7 +1030,7 @@ fn resume_isolate(
     {
         *through = None;
     }
-    isolate.resuming |= target.send(command, serde_json::json!({})).is_ok();
+    isolate.resuming |= isolate.search.resume(target, command);
     isolate.paused = None;
     false
 }

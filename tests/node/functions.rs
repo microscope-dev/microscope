@@ -1,121 +1,125 @@
+use std::time::{Duration, Instant};
+
 use microscope::{BreakpointOptions, BreakpointSpec, ExitStatus, StopReason};
 
 use crate::oracle;
-use crate::session::{LINES, NodeSession};
+use crate::session::NodeSession;
 use crate::support::node;
 
 const FIXTURE: &str = "functions.js";
+const LIBRARY: &str = "functions_lib.mjs";
 
-fn line_of(file: &str, marker: &str) -> u32 {
+/// The functions of a file whose lines end in their names, in order.
+fn functions(file: &str) -> Vec<(String, u32)> {
     let text = std::fs::read_to_string(node::fixture(file)).expect("read the fixture");
-    let index = text
-        .lines()
-        .position(|line| line.contains(&format!("// {marker}")))
-        .expect("a marked line");
-    u32::try_from(index + 1).expect("a small line")
-}
-
-fn function(name: &str) -> (BreakpointSpec, BreakpointOptions) {
-    (
-        BreakpointSpec::Function(format!("js:{name}")),
-        BreakpointOptions {
-            pending: true,
-            ..BreakpointOptions::default()
-        },
-    )
-}
-
-async fn pending(session: &NodeSession) -> Vec<String> {
-    let snapshot = session
-        .scenario
-        .operation("snapshot", session.scenario.handle().snapshot())
-        .await;
-    snapshot
-        .breakpoints
-        .iter()
-        .map(|breakpoint| {
-            breakpoint
-                .pending_locations
-                .iter()
-                .map(|place| place.reason.to_string())
-                .collect::<Vec<_>>()
-                .join("; ")
-        })
+    (1..)
+        .zip(text.lines())
+        .filter(|(_, line)| line.contains(" 1; }"))
+        .filter_map(|(number, line)| Some((number, line.rsplit_once(" // ")?.1)))
+        .filter(|(_, name)| !name.contains(' '))
+        .map(|(number, name)| (name.to_owned(), number))
         .collect()
 }
 
-#[tokio::test]
-async fn function_breakpoints_stop_where_each_function_begins() {
-    const NAMES: [&str; 6] = ["norm", "handler", "area", "helper", "inner", "never"];
-    let expected = [
-        ("norm", line_of(FIXTURE, "NORM")),
-        ("handler", line_of(FIXTURE, "HANDLER")),
-        ("area", line_of(FIXTURE, "AREA")),
-        ("helper", line_of("functions_lib.js", "HELPER")),
-        ("inner", line_of(FIXTURE, "INNER")),
-    ];
-    let mut lies = Vec::new();
-    for entry in LINES {
-        let breakpoints = NAMES.iter().map(|name| function(name)).collect();
-        let (mut session, mut reason, _events) = NodeSession::unlaunched(entry, FIXTURE)
-            .run_to_stop(breakpoints)
-            .await;
-        let qualified = session
-            .scenario
-            .handle()
-            .add_breakpoint_with(
-                BreakpointSpec::Function("js:Shape.area".to_owned()),
-                BreakpointOptions::default(),
-            )
-            .await
-            .map(|breakpoint| breakpoint.id)
-            .map_err(|error| error.to_string());
-        let mut seen = Vec::new();
-        while matches!(reason, StopReason::Breakpoint { .. }) {
-            let pause = oracle::selected(&session.scenario).await;
-            seen.push((pause.function, pause.line));
-            if seen.len() == 4 {
-                break;
-            }
-            reason = session.scenario.resume_to_stop().await;
+fn breakpoint(name: &str) -> (BreakpointSpec, BreakpointOptions) {
+    let options = BreakpointOptions {
+        pending: true,
+        ..BreakpointOptions::default()
+    };
+    (BreakpointSpec::Function(format!("js:{name}")), options)
+}
+
+/// Why a breakpoint is pending, or the empty string.
+async fn pending(session: &NodeSession, name: &str) -> String {
+    let handle = session.scenario.handle();
+    let snapshot = session
+        .scenario
+        .operation("snapshot", handle.snapshot())
+        .await;
+    let breakpoint = (snapshot.breakpoints.iter())
+        .find(|breakpoint| breakpoint.spec == self::breakpoint(name).0)
+        .unwrap_or_else(|| panic!("no breakpoint on {name}"));
+    let reasons = breakpoint.pending_locations.iter();
+    reasons.map(|place| place.reason.to_string()).collect()
+}
+
+/// Runs the fixture with a breakpoint on each of its functions.
+async fn stops_at_first_calls(entry: &str) {
+    let mut expected = functions(LIBRARY);
+    expected.extend(functions(FIXTURE));
+    assert!(expected.len() > 25, "{expected:?}");
+
+    let names = expected.iter().map(|(name, _)| name.as_str());
+    let breakpoints = names.chain(["never"]).map(breakpoint).collect();
+    let (mut session, mut reason, _events) = NodeSession::unlaunched(entry, FIXTURE)
+        .run_to_stop(breakpoints)
+        .await;
+
+    let mut seen = Vec::new();
+    while matches!(reason, StopReason::Breakpoint { .. }) {
+        let pause = oracle::selected(&session.scenario).await;
+        // V8 calls a getter `get width`, and a function that is a property `Shape.shared`.
+        let name = pause.function.rsplit(['.', ' ']).next().unwrap_or_default();
+        seen.push((name.to_owned(), pause.line));
+        if seen.len() == expected.len() {
+            break;
         }
-        let running = session.scenario.start_resuming().await;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        let mut reasons = pending(&session).await;
-        while !reasons[4].is_empty() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "node {entry}: the nested function stayed pending: {reasons:?}"
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await; // sleep-ok: poll
-            reasons = pending(&session).await;
-        }
-        session.feed();
-        let mut reason = running.await.expect("the run task").expect("the run");
-        if matches!(reason, StopReason::Breakpoint { .. }) {
-            let pause = oracle::selected(&session.scenario).await;
-            seen.push((pause.function, pause.line));
-            reason = session.scenario.resume_to_stop().await;
-        }
-        let seen = seen
-            .iter()
-            .map(|(function, line)| (function.as_str(), *line))
-            .collect::<Vec<_>>();
-        let output = session.output();
-        if seen != expected
-            || reason != StopReason::Exited(ExitStatus::Code(0))
-            || !output.contains("FIRST 2 5 2 6 4")
-            || !output.contains("LATER 2")
-            || !reasons[5].contains("V8 has compiled no function named never yet")
-            || !qualified
-                .as_ref()
-                .is_err_and(|error| error.contains("use js:area"))
-        {
-            lies.push(format!(
-                "node {entry}: stopped in {seen:?}, then {reason:?}; pending {reasons:?}; js:Shape.area {qualified:?}; output:\n{output}"
-            ));
-        }
-        session.shutdown().await;
+        reason = session.scenario.resume_to_stop().await;
     }
-    assert!(lies.is_empty(), "{}", lies.join("\n"));
+    let never = pending(&session, "never").await;
+
+    session.resume().await;
+    session.wrote("READY").await;
+    let handle = session.scenario.handle();
+    let qualified = handle
+        .add_breakpoint_with(breakpoint("Shape.area").0, BreakpointOptions::default())
+        .await
+        .map_err(|error| error.to_string());
+    let (spec, options) = breakpoint("added");
+    session
+        .scenario
+        .operation("add breakpoint", handle.add_breakpoint_with(spec, options))
+        .await;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !pending(&session, "added").await.is_empty() {
+        assert!(Instant::now() < deadline, "node {entry}: stayed pending");
+        tokio::time::sleep(Duration::from_millis(5)).await; // sleep-ok: poll
+    }
+    session.feed();
+    let stopped = session.next_stop().await;
+    let last = match stopped {
+        StopReason::Breakpoint { .. } => oracle::selected(&session.scenario).await.function,
+        other => format!("{other:?}"),
+    };
+    let reason = session.scenario.resume_to_stop().await;
+
+    let qualified = qualified.expect_err("a function has no qualified name");
+    let output = session.output();
+    session.shutdown().await;
+
+    assert_eq!(seen, expected, "node {entry}:\n{output}");
+    assert_eq!(last, "added", "node {entry}:\n{output}");
+    assert_eq!(reason, StopReason::Exited(ExitStatus::Code(0)), "{entry}");
+    assert!(
+        never.contains("no script that has loaded has a function named never"),
+        "node {entry}: {never}"
+    );
+    assert!(qualified.contains("use js:area"), "{qualified}");
+}
+
+// A process has one debugger session, and these run at the same time.
+
+#[tokio::test]
+async fn a_function_breakpoint_stops_at_the_first_call_in_node_26() {
+    stops_at_first_calls("26").await;
+}
+
+#[tokio::test]
+async fn a_function_breakpoint_stops_at_the_first_call_in_node_24() {
+    stops_at_first_calls("24").await;
+}
+
+#[tokio::test]
+async fn a_function_breakpoint_stops_at_the_first_call_in_node_22() {
+    stops_at_first_calls("22").await;
 }

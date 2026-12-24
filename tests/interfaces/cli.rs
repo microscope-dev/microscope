@@ -853,6 +853,29 @@ fn ctrl_c_pauses_a_running_inferior_before_accepting_more_commands() {
     );
 }
 
+#[test]
+fn a_breakpoint_in_a_node_function_stops_at_its_first_call() {
+    const SCRIPT: &str = "function outer() {
+  const inner = (n) => {
+    return n * 2;
+  };
+  return inner(21);
+}
+console.log('got', outer());";
+    let commands = ["break js:inner", "run", "print n", "continue"];
+    let stdout = batch(&["node", "--", "-e", SCRIPT], &commands);
+    let mut rest = stdout.as_str();
+    for expected in [
+        "stopped at breakpoint 1 (hit 1) in inner at [eval]:3:5 ",
+        "(number) n = 21",
+        "got 42",
+        "exited with status 0",
+    ] {
+        (_, rest) = (rest.split_once(expected))
+            .unwrap_or_else(|| panic!("no {expected:?} in turn:\n{stdout}"));
+    }
+}
+
 /// macOS does not report the thread that a worker starts, so this also runs there.
 #[test]
 fn a_breakpoint_in_a_node_worker_stops_on_the_worker_thread_each_time() {

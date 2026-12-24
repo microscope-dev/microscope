@@ -379,6 +379,14 @@ impl Scripted {
             path: path.into(),
             line: crate::LineNumber::new(line).expect("a line"),
         };
+        self.add(spec, options)
+    }
+
+    pub(super) fn add(
+        &mut self,
+        spec: BreakpointSpec,
+        options: crate::BreakpointOptions,
+    ) -> Breakpoint {
         self.harness
             .edit(|reply| super::super::Edit::AddBreakpoint {
                 spec,

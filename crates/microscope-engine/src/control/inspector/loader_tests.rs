@@ -7,9 +7,11 @@ use crate::protocol::StopReason;
 use microscope_lang_node::inspector_protocol as cdp;
 
 /// What V8 calls the breakpoint in each function.
+const COMPILES: &str = "b:compileFunctionForCJSLoader";
+const COMPILED: &str = "b:dirname";
 const COMMONJS: &str = "b:maybeCacheSourceMap";
 const ES_MODULE: &str = "b:evaluateSync";
-const VM_SCRIPT: &str = "b:Script";
+const VM_SCRIPT: &str = "b:constructor";
 
 /// Where V8 can pause in the one function of script 7.
 const PLACES: [(u64, u64, &str); 7] = [
@@ -22,7 +24,34 @@ const PLACES: [(u64, u64, &str); 7] = [
     (9, 0, "return"),
 ];
 
-/// Answers a search for the loader's functions as Node 24 does.
+/// Script 8. V8 can pause at both calls of its first line, and twice in the function.
+const FUNCTIONS: &str = "f(`target() { ${g()} }`);\nfunction target() { return 1; }\n";
+
+/// The places of script 8 in a range, which are all in the function that the range starts in.
+fn places_of_functions(params: &Value) -> Value {
+    let at = |place: &Value| {
+        Some((
+            place["lineNumber"].as_u64()?,
+            place["columnNumber"].as_u64()?,
+        ))
+    };
+    let start = at(&params["start"]).expect("a start");
+    let end = at(&params["end"]).unwrap_or((u64::MAX, 0));
+    let places = if start.0 == 1 {
+        [(1, 20), (1, 30)]
+    } else {
+        [(0, 0), (0, 16)]
+    };
+    let within = places
+        .iter()
+        .filter(|&&place| start <= place && place < end);
+    let listed = within.map(
+        |(line, column)| json!({ "scriptId": "8", "lineNumber": line, "columnNumber": column }),
+    );
+    json!({ "locations": listed.collect::<Vec<_>>() })
+}
+
+/// Answers a search for the loader's functions as Node 24 does, and one for functions of script 8.
 fn answer(request: &Request) -> Option<Value> {
     let object = |id: &str| json!({ "type": "object", "objectId": id });
     let property = |name: &str| json!({ "name": name, "value": object(name) });
@@ -30,21 +59,41 @@ fn answer(request: &Request) -> Option<Value> {
     Some(match request.method.as_str() {
         cdp::EVALUATE => {
             let expression = params["expression"].as_str().expect("an expression");
-            let name = expression.rsplit('.').next().expect("a name");
-            json!({ "result": object(name) })
+            let known = [
+                "createRequire",
+                "'path'",
+                "findSourceMap",
+                "register",
+                "compileFunction",
+                "Script",
+                "AsyncFunction",
+            ];
+            let name = known.into_iter().find(|name| expression.contains(name));
+            json!({ "result": object(name.expect("a known object")) })
         }
         cdp::GET_PROPERTIES => match params["objectId"].as_str().expect("an object") {
-            of @ ("findSourceMap" | "register") => json!({
+            of @ ("createRequire" | "findSourceMap" | "register") => json!({
                 "result": [property("length")],
                 "internalProperties": [{ "name": "[[Scopes]]", "value": object(&format!("{of} scopes")) }],
             }),
-            function @ ("compileFunction" | "Script") => json!({
+            function @ "compileFunction" => json!({
                 "result": [],
                 "internalProperties": [{
                     "name": cdp::FUNCTION_LOCATION,
                     "value": { "type": "object", "value": { "scriptId": function } },
                 }],
             }),
+            "createRequire scopes" => {
+                json!({ "result": [{ "name": "0", "value": object("modules") }] })
+            }
+            "modules" => {
+                json!({ "result": [property("other"), property("compileFunctionForCJSLoader")] })
+            }
+            "'path'" => json!({ "result": [property("dirname")] }),
+            "Script" => json!({ "result": [property("constructor")] }),
+            "AsyncFunction" => {
+                json!({ "result": [property("Function"), property("AsyncFunction")] })
+            }
             "findSourceMap scopes" => {
                 json!({ "result": [{ "name": "0", "value": object("map cache") }] })
             }
@@ -57,6 +106,14 @@ fn answer(request: &Request) -> Option<Value> {
             "prototype" => json!({ "result": [property("evaluate"), property("evaluateSync")] }),
             other => panic!("the properties of {other}"),
         },
+        cdp::SEARCH_SCRIPT if params["scriptId"] == "8" => {
+            json!({ "result": [{ "lineNumber": 0, "lineContent": FUNCTIONS.lines().next() }] })
+        }
+        cdp::SEARCH_SCRIPT => json!({ "result": [] }),
+        cdp::SCRIPT_SOURCE => json!({ "scriptSource": FUNCTIONS }),
+        cdp::POSSIBLE_BREAKPOINTS if params["start"]["scriptId"] == "8" => {
+            places_of_functions(params)
+        }
         cdp::POSSIBLE_BREAKPOINTS => {
             let place = |line: u64, kind: &str| {
                 json!({
@@ -169,7 +226,9 @@ fn a_program_runs_once_the_loader_s_breakpoints_are_set() {
             .map(|request| request.method.as_str())
             .collect::<Vec<_>>(),
         [
-            cdp::SET_BREAKPOINT_AT,
+            cdp::SET_BREAKPOINT_ON_CALL,
+            cdp::SET_BREAKPOINT_ON_CALL,
+            cdp::SET_BREAKPOINT_ON_CALL,
             cdp::SET_BREAKPOINT_AT,
             cdp::SET_BREAKPOINT_ON_CALL,
             cdp::SET_BREAKPOINT_ON_CALL,
@@ -178,14 +237,15 @@ fn a_program_runs_once_the_loader_s_breakpoints_are_set() {
             cdp::RELEASE,
         ]
     );
-    let return_of_script = json!({ "scriptId": "Script", "lineNumber": 9, "columnNumber": 2 });
+    let returns = json!({ "scriptId": "compileFunction", "lineNumber": 9, "columnNumber": 2 });
     assert!(
         set.iter()
-            .any(|request| request.params["location"] == return_of_script),
+            .any(|request| request.params["location"] == returns),
         "{set:?}"
     );
+    let sentinel = &set[set.len() - 2];
     assert_eq!(
-        set[5].params["urlRegex"], "^/(?!.*/node_modules/)",
+        sentinel.params["urlRegex"], "^/(?!.*/node_modules/)",
         "the sentinel leaves files to the loader"
     );
 }
@@ -233,13 +293,17 @@ fn the_loader_s_breakpoints_follow_the_line_breakpoints() {
         1,
         crate::BreakpointOptions::default(),
     );
-    let loader = |sent: &[Request], condition: &str| {
-        let set = |request: &&Request| request.params["condition"] == condition;
+    let loader = |sent: &[Request], node_modules| {
+        let wanted = cdp::Wanted {
+            mapped: Some(node_modules),
+            text: None,
+        };
+        let condition = cdp::Loads::Mapped.condition(&wanted).expect("a condition");
+        let set = |request: &&Request| request.params["condition"] == *condition;
         sent.iter().filter(set).count()
     };
-    let everywhere = cdp::Loads::File.condition(true);
     let sent = settle(&mut scripted);
-    assert_eq!(loader(&sent, everywhere), 1, "{sent:?}");
+    assert_eq!(loader(&sent, true), 1, "{sent:?}");
 
     let remove = |scripted: &mut Scripted, id| {
         scripted
@@ -251,7 +315,7 @@ fn the_loader_s_breakpoints_follow_the_line_breakpoints() {
         settle(scripted)
     };
     let sent = remove(&mut scripted, inside.id);
-    assert_eq!(loader(&sent, cdp::Loads::File.condition(false)), 1);
+    assert_eq!(loader(&sent, false), 1);
 
     let last = scripted.harness.controller.snapshot().breakpoints[0].id;
     let sent = remove(&mut scripted, last);
@@ -380,4 +444,99 @@ fn an_interrupt_in_node_s_loader_stops_there() {
     scripted.harness.settle_requested_stops();
     let main = super::super::debug_thread_id(scripted.main());
     assert_eq!(scripted.stops(), [(main, StopReason::Pause)]);
+}
+
+/// Connects to a Node that has the loader's functions, with a breakpoint in the function `target`.
+fn connected_with_function() -> Scripted {
+    let mut scripted = Scripted::connecting(1);
+    assert_eq!(scripted.pump(), Incoming::Connected);
+    add_function(&mut scripted);
+    settle(&mut scripted);
+    scripted
+}
+
+fn add_function(scripted: &mut Scripted) {
+    scripted.add(
+        crate::protocol::BreakpointSpec::Function("js:target".to_owned()),
+        crate::BreakpointOptions::default(),
+    );
+}
+
+fn report_plain(scripted: &mut Scripted, id: &str) {
+    let url = format!("file:///srv/{id}.js");
+    let script = json!({ "scriptId": id, "url": url, "sourceMapURL": "" });
+    event(scripted, cdp::SCRIPT_PARSED, script);
+}
+
+#[test]
+fn a_function_s_breakpoint_is_set_before_its_module_runs() {
+    let mut scripted = connected_with_function();
+    // Neither has the name, so V8 did not pause.
+    report_plain(&mut scripted, "5");
+    report_plain(&mut scripted, "6");
+    assert_eq!(scripted.sent_names(), [""; 0], "a script costs nothing");
+
+    let sent = pause_at(&mut scripted, COMPILES);
+    let searches = [cdp::SEARCH_SCRIPT; 2];
+    let compiled = [cdp::SET_BREAKPOINT_ON_CALL, cdp::RESUME];
+    assert_eq!(names(&sent), [&searches[..], &compiled].concat());
+
+    report_plain(&mut scripted, "8");
+    let sent = pause_at(&mut scripted, COMPILED);
+    let expected = [
+        cdp::SEARCH_SCRIPT,
+        cdp::SCRIPT_SOURCE,
+        cdp::POSSIBLE_BREAKPOINTS,
+        cdp::POSSIBLE_BREAKPOINTS,
+        cdp::POSSIBLE_BREAKPOINTS,
+        cdp::POSSIBLE_BREAKPOINTS,
+        cdp::SET_BREAKPOINT_AT,
+        cdp::REMOVE_BREAKPOINT,
+        cdp::RESUME,
+    ];
+    assert_eq!(names(&sent), expected);
+    let place = json!({ "scriptId": "8", "lineNumber": 1, "columnNumber": 20 });
+    assert_eq!(sent[6].params["location"], place, "not in the template");
+    assert_eq!(sent[7].params["breakpointId"], COMPILED);
+    assert_eq!(names(&pause_at(&mut scripted, ES_MODULE)), [cdp::RESUME]);
+}
+
+#[test]
+fn v8_s_own_pause_waits_for_a_text_with_the_function() {
+    let mut scripted = connected_with_function();
+    let sent = pause_at(&mut scripted, VM_SCRIPT);
+    assert_eq!(names(&sent), [cdp::SET_INSTRUMENTATION, cdp::RESUME]);
+    assert_eq!(sent[0].params["instrumentation"], cdp::SCRIPT_RUNS);
+
+    report_plain(&mut scripted, "8");
+    event(
+        &mut scripted,
+        cdp::PAUSED,
+        paused(cdp::INSTRUMENTATION, &[], 0),
+    );
+    let sent = names(&settle(&mut scripted)).join(" ");
+    let ending = format!("{} {}", cdp::SET_BREAKPOINT_AT, cdp::RESUME);
+    assert!(sent.ends_with(&ending), "{sent}");
+}
+
+#[test]
+fn a_stopped_program_goes_on_once_a_new_function_breakpoint_is_set() {
+    let mut scripted = connected_with_line("app.scripted");
+    report_plain(&mut scripted, "8");
+    report(&mut scripted, "file:///srv/app.js");
+    settle(&mut scripted);
+    scripted.harness.start_continue();
+    pause_in(&mut scripted, &["b:7:0:0"], &[5]);
+    assert_eq!(scripted.stops().len(), 1, "the breakpoint stops");
+
+    add_function(&mut scripted);
+    begin_step(&mut scripted, StepKind::OverSource);
+    let sent = settle(&mut scripted);
+    let sent = names(&sent);
+    assert_eq!(sent.last(), Some(&cdp::STEP_OVER), "{sent:?}");
+    let placed = sent
+        .iter()
+        .rposition(|&name| name == cdp::SET_BREAKPOINT_AT);
+    let found = sent.iter().position(|&name| name == cdp::SCRIPT_SOURCE);
+    assert!(found.is_some() && found < placed, "{sent:?}");
 }

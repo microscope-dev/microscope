@@ -1,5 +1,5 @@
-//! Breakpoints in Node's own loader. V8 stops there after it reports a script with a source map
-//! and before the script runs, so the breakpoints its map places are set in time for its first line.
+//! Breakpoints in Node's own loader. V8 pauses there after it reports a script that breakpoints may
+//! be in and before the script runs, so they are set in time for its first line.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use super::Placement;
 use super::arming::{self, Target};
 use crate::RuntimeId;
 use crate::target::traits::LiveTraceOps;
-use microscope_lang_node::inspector_protocol::{self, LOADERS, LoaderFunctions, Loads};
+use microscope_lang_node::inspector_protocol::{self, LOADERS, LoaderFunctions, Loads, Wanted};
 
 #[derive(Debug, Default)]
 pub(super) enum Loader {
@@ -25,7 +25,7 @@ pub(super) enum Loader {
 
     Found {
         functions: Vec<Function>,
-        breakpoints: Option<Breakpoints>,
+        breakpoints: Option<Box<Breakpoints>>,
     },
 
     /// This Node lacks one of the functions. The sentinel pauses in every script instead.
@@ -46,13 +46,14 @@ enum Step {
 
     Names,
 
-    Returns,
+    /// Where the function returns.
+    Returns(Loads),
 }
 
 #[derive(Debug)]
 pub(super) struct Function {
     place: Place,
-    loads: Option<Loads>,
+    loads: Loads,
 }
 
 #[derive(Debug)]
@@ -64,12 +65,15 @@ enum Place {
 
 #[derive(Debug)]
 pub(super) struct Breakpoints {
-    node_modules: bool,
+    wanted: Wanted,
 
-    functions: Vec<(Option<Loads>, Placement)>,
+    functions: Vec<(Loads, Placement)>,
 
-    /// V8's own pause, for the scripts it reports only as they start to run. V8 takes over a
-    /// millisecond to set it in each script with a source map, so it waits for the first of them.
+    /// Set while V8 compiles a module.
+    compiled: Option<Placement>,
+
+    /// V8's own pause, for the scripts it reports only as they start to run. It is slow to set in
+    /// each script, so it waits for the first of them.
     instrumentation: Option<Placement>,
 
     /// Whether V8 reported a script with a source map since it last paused in the loader.
@@ -153,13 +157,11 @@ impl Loader {
         Some(settled)
     }
 
-    /// Sets the breakpoints that line breakpoints need. `lines` says whether one of those is in
-    /// `node_modules`, and is `None` if there are none.
     pub(super) fn sync(
         &mut self,
         target: &Target<'_>,
         withdrawn: &mut BTreeSet<RequestId>,
-        lines: Option<bool>,
+        wanted: Option<Wanted>,
     ) {
         let Self::Found {
             functions,
@@ -168,29 +170,36 @@ impl Loader {
         else {
             return;
         };
-        if breakpoints.as_ref().map(|set| set.node_modules) == lines {
+        if breakpoints.as_ref().map(|set| &set.wanted) == wanted.as_ref() {
             return;
         }
-        let (old, instrumentation) = (breakpoints.take())
-            .map(|old| (old.functions, old.instrumentation))
-            .unwrap_or_default();
-        for (_, placement) in old {
-            target.withdraw(placement, withdrawn);
-        }
-        let Some(node_modules) = lines else {
-            if let Some(placement) = instrumentation {
+        let mut instrumentation = None;
+        if let Some(old) = breakpoints.take() {
+            let same = (wanted.as_ref())
+                .is_some_and(|wanted| wanted.text.is_some() == old.wanted.text.is_some());
+            let functions = old.functions.into_iter().map(|(_, placement)| placement);
+            let mut gone = functions.chain(old.compiled).collect::<Vec<_>>();
+            if same {
+                instrumentation = old.instrumentation;
+            } else {
+                gone.extend(old.instrumentation);
+            }
+            for placement in gone {
                 target.withdraw(placement, withdrawn);
             }
-            return;
-        };
-        *breakpoints = Some(Breakpoints {
-            node_modules,
-            functions: functions
-                .iter()
-                .map(|function| (function.loads, function.set(target, node_modules)))
-                .collect(),
-            instrumentation,
-            reported: false,
+        }
+        *breakpoints = wanted.map(|wanted| {
+            let functions = functions.iter().filter_map(|function| {
+                let condition = function.loads.condition(&wanted)?;
+                Some((function.loads, function.place.set(target, &condition)))
+            });
+            Box::new(Breakpoints {
+                functions: functions.collect(),
+                wanted,
+                compiled: None,
+                instrumentation,
+                reported: false,
+            })
         });
     }
 
@@ -201,7 +210,7 @@ impl Loader {
         };
         breakpoints.into_iter().flat_map(|set| {
             let functions = set.functions.iter_mut().map(|(_, placement)| placement);
-            functions.chain(&mut set.instrumentation)
+            (functions.chain(&mut set.compiled)).chain(&mut set.instrumentation)
         })
     }
 
@@ -212,42 +221,85 @@ impl Loader {
             ..
         } = self
         {
-            set.reported |=
-                url.starts_with("file:") && (set.node_modules || !url.contains("/node_modules/"));
+            let left_out = set.wanted.text.is_none()
+                && set.wanted.mapped == Some(false)
+                && url.contains("/node_modules/");
+            set.reported |= url.starts_with("file:") && !left_out;
         }
     }
 
     /// Takes the loader's breakpoints out of `hits`, and says whether there were any.
-    fn paused(&mut self, target: &Target<'_>, hits: &mut Vec<Arc<str>>) -> bool {
+    fn paused(
+        &mut self,
+        target: &Target<'_>,
+        withdrawn: &mut BTreeSet<RequestId>,
+        hits: &mut Vec<Arc<str>>,
+    ) -> bool {
         let Self::Found {
+            functions,
             breakpoints: Some(set),
-            ..
         } = self
         else {
             return false;
         };
-        let mut paused = false;
-        let mut loads = false;
-        for (what, placement) in &set.functions {
+        let mut hit = |placement: &Placement| {
             let before = hits.len();
             hits.retain(|hit| placement.id.as_ref() != Some(hit));
-            if hits.len() < before {
-                paused = true;
-                loads |= what.is_some();
-            }
+            hits.len() < before
+        };
+        let mut loads = Vec::new();
+        if let Some(placement) = set.compiled.take_if(|placement| hit(placement)) {
+            target.withdraw(placement, withdrawn);
+            loads.push(Loads::Compiled);
         }
-        if !paused {
+        let paused = (set.functions.iter()).filter(|(_, placement)| hit(placement));
+        loads.extend(paused.map(|&(what, _)| what));
+        if loads.is_empty() {
             return false;
         }
 
+        if loads.contains(&Loads::Module) && set.compiled.is_none() {
+            set.compiled = (functions.iter())
+                .find(|function| function.loads == Loads::Compiled)
+                .map(|function| function.place.set(target, ""));
+        }
         let reported = std::mem::take(&mut set.reported);
-        if loads && !reported && set.instrumentation.is_none() {
-            set.instrumentation = Some(target.place(
-                inspector_protocol::SET_INSTRUMENTATION,
-                json!({ "instrumentation": inspector_protocol::MAPPED_SCRIPT_RUNS }),
-            ));
+        let late = |what: &Loads| match what {
+            Loads::Script | Loads::Generated => true,
+            Loads::Mapped => !reported,
+            Loads::Module | Loads::Compiled | Loads::Graph | Loads::Text => false,
+        };
+        if loads.iter().any(late) {
+            set.expect_late_scripts(target);
         }
         true
+    }
+
+    /// Has V8 pause in each script from now on, for those that Node's loader does not load.
+    pub(super) fn expect_late_scripts(&mut self, target: &Target<'_>) {
+        if let Self::Found {
+            breakpoints: Some(set),
+            ..
+        } = self
+        {
+            set.expect_late_scripts(target);
+        }
+    }
+}
+
+impl Breakpoints {
+    fn expect_late_scripts(&mut self, target: &Target<'_>) {
+        if self.instrumentation.is_some() {
+            return;
+        }
+        let scripts = match self.wanted.text {
+            Some(_) => inspector_protocol::SCRIPT_RUNS,
+            None => inspector_protocol::MAPPED_SCRIPT_RUNS,
+        };
+        self.instrumentation = Some(target.place(
+            inspector_protocol::SET_INSTRUMENTATION,
+            json!({ "instrumentation": scripts }),
+        ));
     }
 }
 
@@ -266,26 +318,30 @@ impl Question {
             Step::Object(followed) => property(result, path.get(followed.checked_sub(1)?)?)?,
             Step::Names => {
                 let mut answer = Answer::default();
-                for name in names {
+                for &(name, loads) in names {
                     let value = property(result, name)?;
                     if let Some(id) = value["objectId"].as_str() {
-                        answer.1.push(self.found(Place::Call(id.into())));
+                        let place = Place::Call(id.into());
+                        answer.1.push(Function { place, loads });
                     } else {
                         answer.0.push(ask(
                             inspector_protocol::POSSIBLE_BREAKPOINTS,
                             json!({ "start": value.get("value")?, "restrictToFunction": true }),
-                            Step::Returns,
+                            Step::Returns(loads),
                         )?);
                     }
                 }
                 return Some(answer);
             }
-            Step::Returns => {
+            Step::Returns(loads) => {
                 let returns = result["locations"]
                     .as_array()?
                     .iter()
                     .filter(|location| location["type"] == "return")
-                    .map(|location| self.found(Place::Return(location.clone())))
+                    .map(|location| Function {
+                        place: Place::Return(location.clone()),
+                        loads,
+                    })
                     .collect::<Vec<_>>();
                 return (!returns.is_empty()).then_some((Vec::new(), returns));
             }
@@ -302,13 +358,6 @@ impl Question {
         )?;
         Some((vec![question], Vec::new()))
     }
-
-    const fn found(&self, place: Place) -> Function {
-        Function {
-            place,
-            loads: self.functions.loads,
-        }
-    }
 }
 
 fn property<'a>(result: &'a Value, name: &str) -> Option<&'a Value> {
@@ -320,15 +369,14 @@ fn property<'a>(result: &'a Value, name: &str) -> Option<&'a Value> {
         .get("value")
 }
 
-impl Function {
-    fn set(&self, target: &Target<'_>, node_modules: bool) -> Placement {
-        let condition = self.loads.map_or("", |loads| loads.condition(node_modules));
-        match &self.place {
-            Place::Call(function) => target.place(
+impl Place {
+    fn set(&self, target: &Target<'_>, condition: &str) -> Placement {
+        match self {
+            Self::Call(function) => target.place(
                 inspector_protocol::SET_BREAKPOINT_ON_CALL,
                 json!({ "objectId": **function, "condition": condition }),
             ),
-            Place::Return(location) => target.breakpoint_at(location, condition),
+            Self::Return(location) => target.breakpoint_at(location, condition),
         }
     }
 }
@@ -380,5 +428,7 @@ pub(super) fn paused<P: LiveTraceOps>(
     ctrl.session
         .inferior_mut()
         .and_then(|inferior| inferior.runtimes.inspectors.isolate(runtime, session))
-        .is_some_and(|(target, isolate)| isolate.loader.paused(&target, hits))
+        .is_some_and(|(target, isolate)| {
+            (isolate.loader).paused(&target, &mut isolate.withdrawn, hits)
+        })
 }

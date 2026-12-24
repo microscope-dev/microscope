@@ -9,10 +9,11 @@ use super::{
     Inspector, Isolate, Placement, Sentinel, Site, SiteState, Status, functions, maps, protocol,
     send,
 };
+use crate::debug_info::js_source_map::Position;
 use crate::runtime_model::{Arming, ManagedArm};
 use crate::target::traits::{LiveTraceOps, TargetRead};
 use crate::{ManagedPlace, RuntimeId};
-use microscope_lang_node::inspector_protocol;
+use microscope_lang_node::inspector_protocol::{self, Wanted};
 
 impl Inspector {
     pub(super) fn readiness(&self, number: u64) -> std::result::Result<(), Arc<str>> {
@@ -52,8 +53,8 @@ impl Inspector {
                 || self.unloaded(number),
                 |name| {
                     format!(
-                        "V8 has compiled no function named {name} yet; microscope looks again \
-                         as each script loads and each time the program resumes"
+                        "no script that has loaded has a function named {name}; microscope \
+                         looks in each script as it loads"
                     )
                     .into()
                 },
@@ -395,7 +396,6 @@ impl Target<'_> {
             },
             mapped: None,
             actual: None,
-            function: None,
         }
     }
 
@@ -437,8 +437,6 @@ fn sync_isolate(
         );
         isolate.told = Some(pausing);
     }
-    let functions =
-        (desired.values()).any(|arm| matches!(arm.place, ManagedPlace::Function { .. }));
     let mut lines = desired
         .values()
         .filter_map(|arm| match &arm.place {
@@ -446,9 +444,12 @@ fn sync_isolate(
             ManagedPlace::Function { .. } => None,
         })
         .peekable();
-    let lines = (lines.peek().is_some()).then(|| lines.any(maps::in_node_modules));
-    (isolate.loader).sync(target, &mut isolate.withdrawn, lines);
-    sync_sentinel(target, isolate, functions, lines);
+    let mapped = (lines.peek().is_some()).then(|| lines.any(maps::in_node_modules));
+    let text = functions::pattern(desired.values().copied());
+    let scripts = text.as_ref().map(|_| true).or(mapped);
+    let wanted = scripts.map(|_| Wanted { mapped, text });
+    (isolate.loader).sync(target, &mut isolate.withdrawn, wanted);
+    sync_sentinel(target, isolate, scripts);
     let gone = isolate
         .sites
         .keys()
@@ -461,7 +462,6 @@ fn sync_isolate(
         }
     }
 
-    let mut searching = false;
     for (&number, arm) in desired {
         if isolate.sites.contains_key(&number) {
             continue;
@@ -495,18 +495,16 @@ fn sync_isolate(
                     place_mapped(target, &mut site, script, Path::new(&**path), *line);
                 }
             }
-            ManagedPlace::Function { .. } => searching = true,
+            ManagedPlace::Function { .. } => isolate.search.begin_again(&isolate.scripts),
         }
         isolate.sites.insert(number, site);
     }
-    if searching {
-        functions::search(target.connection, target.session, isolate);
-    }
+    functions::search(target, &mut isolate.search, desired.values().copied());
 }
 
-fn sync_sentinel(target: &Target<'_>, isolate: &mut Isolate, functions: bool, lines: Option<bool>) {
-    let pattern = match (lines, &isolate.loader) {
-        _ if functions => Some(maps::sentinel_pattern(true, true)),
+/// `scripts` says whether breakpoints may be in `node_modules`, and is `None` if there are none.
+fn sync_sentinel(target: &Target<'_>, isolate: &mut Isolate, scripts: Option<bool>) {
+    let pattern = match (scripts, &isolate.loader) {
         (None, _) => None,
         // Which scripts it is to pause in is not known yet.
         (Some(_), Loader::Sought { .. }) => return,
@@ -543,28 +541,29 @@ fn place_mapped(
         return;
     };
     for position in map.positions(path, line) {
-        let at = Some((Arc::clone(script), position));
-        if site
-            .placements
-            .iter()
-            .any(|placement| placement.mapped == at)
-        {
-            continue;
-        }
-        let placement = target.place(
-            inspector_protocol::SET_BREAKPOINT_AT,
-            serde_json::json!({ "location": {
-                "scriptId": &**script,
-                "lineNumber": position.line.zero_based(),
-                "columnNumber": position.column.zero_based(),
-            }}),
-        );
-        site.placements.push(Placement {
-            mapped: at,
-            ..placement
-        });
+        place_at(target, site, script, position);
     }
     record!("the source map of {path_of_script}: {:?}", map.map().err());
+}
+
+pub(super) fn place_at(
+    target: &Target<'_>,
+    site: &mut Site,
+    script: &Arc<str>,
+    position: Position,
+) {
+    let at = Some((Arc::clone(script), position));
+    if (site.placements.iter()).any(|placement| placement.mapped == at) {
+        return;
+    }
+    let placement = target.place(
+        inspector_protocol::SET_BREAKPOINT_AT,
+        serde_json::json!({ "location": protocol::location(script, position) }),
+    );
+    site.placements.push(Placement {
+        mapped: at,
+        ..placement
+    });
 }
 
 fn withdraw_by_path(target: &Target<'_>, site: &mut Site) {
@@ -622,7 +621,7 @@ fn answer(
 
 impl Isolate {
     pub(super) fn ready_deferred(&mut self) -> Option<serde_json::Value> {
-        let waits = self.search.is_some()
+        let waits = self.search.is_under_way()
             || self.deferred.as_ref().is_some_and(|pause| {
                 awaits_mapped(self.sites.values().flat_map(|site| &site.placements), pause)
             });

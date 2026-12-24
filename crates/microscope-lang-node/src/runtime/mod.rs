@@ -13,6 +13,7 @@ mod constructors;
 mod errors;
 mod exceptions;
 mod frames;
+pub mod functions;
 mod inspect;
 pub mod inspector;
 

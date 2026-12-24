@@ -348,6 +348,7 @@ fn release_for_cleanup(inspector: &mut super::Inspector) -> Result<()> {
         }
         isolate.paused = None;
         isolate.deferred = None;
+        isolate.search = super::functions::Search::default();
         isolate.pause = PauseRequest::None;
         isolate.resuming = false;
     }

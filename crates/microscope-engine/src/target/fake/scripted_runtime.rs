@@ -212,8 +212,13 @@ impl crate::runtime_model::InterpretedRuntime for ScriptedRuntime {
         _stop: &dyn crate::runtime_model::RuntimeStop,
         spec: &BreakpointSpec,
     ) -> Option<std::result::Result<Vec<crate::ManagedPlace>, Arc<str>>> {
-        let BreakpointSpec::Source { path, line } = spec else {
-            return None;
+        let (path, line) = match spec {
+            BreakpointSpec::Source { path, line } => (path, line),
+            BreakpointSpec::Function(name) => {
+                let name = name.strip_prefix("js:")?.into();
+                return Some(Ok(vec![crate::ManagedPlace::Function { name }]));
+            }
+            _ => return None,
         };
 
         let name = path.to_str()?;

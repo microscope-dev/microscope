@@ -3,6 +3,7 @@ use std::fmt::Write as _;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::Arc;
 
+use crate::debug_info::js_source_map::{Column, Line, Position};
 use crate::runtime_model::{ReportedLocal, ReportedValue};
 
 pub(in crate::control) fn is_script_frame(frame: &crate::StackFrame) -> bool {
@@ -13,6 +14,23 @@ pub(in crate::control) fn is_script_frame(frame: &crate::StackFrame) -> bool {
                 crate::SourceLanguage::JavaScript | crate::SourceLanguage::TypeScript
             )
     })
+}
+
+pub(super) fn location(script: &str, position: Position) -> serde_json::Value {
+    serde_json::json!({
+        "scriptId": script,
+        "lineNumber": position.line.zero_based(),
+        "columnNumber": position.column.zero_based(),
+    })
+}
+
+pub(super) fn position(location: &serde_json::Value) -> Option<Position> {
+    let line = u32::try_from(location["lineNumber"].as_u64()?).ok()?;
+    let column = u32::try_from(location["columnNumber"].as_u64()?).ok()?;
+    Some(Position::new(
+        Line::from_zero_based(line),
+        Column::from_zero_based(column),
+    ))
 }
 
 pub(super) fn scope_locals(

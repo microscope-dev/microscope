@@ -450,7 +450,7 @@ async fn a_refused_inspector_names_the_flag_that_allows_it() {
             &[],
         )
         .await;
-        session.wrote("FIRST 2 5 2 6 4").await;
+        session.wrote("READY").await;
         session.pause().await;
         let added = session
             .scenario

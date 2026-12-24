@@ -11,14 +11,16 @@ use crate::support::{ScratchDir, node};
 const FIXTURE: &str = "loads.mjs";
 
 /// The ways that need V8's own pause come last: once it is on, it covers the others too.
-const WAYS: [&str; 9] = [
+const WAYS: [&str; 11] = [
     "required",
     "imported",
     "required_module",
     "compiled",
-    "generated",
     "source_module",
     "worker",
+    "hooked",
+    "named",
+    "generated",
     "script",
     "context",
 ];
@@ -39,6 +41,14 @@ fn at(path: PathBuf, line: u32) -> (BreakpointSpec, BreakpointOptions) {
         ..BreakpointOptions::default()
     };
     (BreakpointSpec::Source { path, line }, options)
+}
+
+fn in_function(name: &str) -> (BreakpointSpec, BreakpointOptions) {
+    let options = BreakpointOptions {
+        pending: true,
+        ..BreakpointOptions::default()
+    };
+    (BreakpointSpec::Function(format!("js:{name}")), options)
 }
 
 fn loads(entry: &str, directory: &Path, ways: &[&str]) -> Pending {
@@ -118,6 +128,37 @@ async fn a_mapped_script_stops_at_its_first_lines_however_it_is_loaded() {
     assert!(lies.is_empty(), "{}", lies.join("\n"));
 }
 
+/// The first script that has the function is the one that runs first, whichever way it is loaded.
+#[tokio::test]
+async fn a_function_breakpoint_stops_in_a_script_however_it_is_loaded() {
+    let mut lies = Vec::new();
+    for entry in LINES {
+        let scratch = ScratchDir::new("node-loads");
+        let (mut session, mut reason, _events) = loads(entry, scratch.path(), &WAYS)
+            .run_to_stop(vec![in_function("helper")])
+            .await;
+        let mut seen = Vec::new();
+        while !matches!(reason, StopReason::Exited(_)) && seen.len() < 2 * WAYS.len() {
+            if matches!(reason, StopReason::Breakpoint { .. }) {
+                seen.push(place(&session).await);
+            }
+            reason = session.scenario.resume_to_stop().await;
+        }
+        let expected = (WAYS.iter())
+            .map(|way| scratch.path().join(format!("{way}.ts")))
+            .map(|source| (source.display().to_string(), 1))
+            .collect::<Vec<_>>();
+        if seen != expected || reason != StopReason::Exited(ExitStatus::Code(0)) {
+            lies.push(format!(
+                "node {entry}: saw {seen:#?}, then {reason:?}; output:\n{}",
+                session.output()
+            ));
+        }
+        session.shutdown().await;
+    }
+    assert!(lies.is_empty(), "{}", lies.join("\n"));
+}
+
 /// V8 pauses in the loader for each of the scripts, and loses a step that leaves Node's `require`.
 #[tokio::test]
 async fn steps_come_back_from_a_load_of_mapped_scripts() {
@@ -131,7 +172,12 @@ async fn steps_come_back_from_a_load_of_mapped_scripts() {
         let source = |index: u32| scratch.path().join(format!("nested{index}.ts"));
         let nested = |index, line| (source(index).display().to_string(), line);
         let (mut session, reason, _events) = loads(entry, scratch.path(), &["nested"; 3])
-            .run_to_stop(vec![at(main.clone(), line_of("REQUIRE")), at(source(0), 1)])
+            .run_to_stop(vec![
+                at(main.clone(), line_of("REQUIRE")),
+                at(source(0), 1),
+                // The innermost script has the name, so V8 pauses in the loader for it once more.
+                in_function("innermost"),
+            ])
             .await;
         assert!(
             matches!(reason, StopReason::ProgramBreakpoint { .. }),

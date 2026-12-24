@@ -24,9 +24,7 @@ pub const POSSIBLE_BREAKPOINTS: &str = "Debugger.getPossibleBreakpoints";
 
 pub const SCRIPT_SOURCE: &str = "Debugger.getScriptSource";
 
-pub const ENABLE_PROFILER: &str = "Profiler.enable";
-
-pub const COVERAGE: &str = "Profiler.getBestEffortCoverage";
+pub const SEARCH_SCRIPT: &str = "Debugger.searchInContent";
 
 pub const RESOLVED: &str = "Debugger.breakpointResolved";
 
@@ -59,14 +57,27 @@ pub const SET_BREAKPOINT_ON_CALL: &str = "Debugger.setBreakpointOnFunctionCall";
 
 pub const SET_INSTRUMENTATION: &str = "Debugger.setInstrumentationBreakpoint";
 
-/// V8 pauses before each script with a source map that runs as a whole. That leaves out `CommonJS`
-/// modules, which Node compiles as functions.
+/// V8 pauses before each script that runs as a whole. That leaves out `CommonJS` modules, which
+/// Node compiles as functions.
+pub const SCRIPT_RUNS: &str = "beforeScriptExecution";
+
+/// The same, for the scripts with source maps only.
 pub const MAPPED_SCRIPT_RUNS: &str = "beforeScriptWithSourceMapExecution";
 
 /// The reason of the pauses [`SET_INSTRUMENTATION`] asks for.
 pub const INSTRUMENTATION: &str = "instrumentation";
 
-/// Functions of Node's that run after V8 compiles a script and before the script runs.
+/// The scripts that V8 is to pause for before they run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wanted {
+    /// Those with source maps, if any, and whether also the ones in `node_modules`.
+    pub mapped: Option<bool>,
+
+    /// Those with a text that this regular expression matches.
+    pub text: Option<String>,
+}
+
+/// Functions of Node's that run as it loads a script and before the script runs.
 #[derive(Debug)]
 pub struct LoaderFunctions {
     /// Evaluates to a public object, from which the functions can be reached.
@@ -76,29 +87,66 @@ pub struct LoaderFunctions {
     pub path: &'static [&'static str],
 
     /// The last object's properties that are the functions, or the places in them.
-    pub names: &'static [&'static str],
-
-    /// Whether a call loads the script or the source text that its first argument names or holds.
-    pub loads: Option<Loads>,
+    pub names: &'static [(&'static str, Loads)],
 }
 
+/// What a call of a function loads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Loads {
-    File,
+    /// The text in its first argument, a `CommonJS` module that V8 is about to compile.
+    Module,
+
+    /// The module that V8 compiled last.
+    Compiled,
+
+    /// The compiled file with the name in its first argument, and a source map.
+    Mapped,
+
+    /// ES modules, which are all compiled.
+    Graph,
+
+    /// The text in its first argument, now compiled.
     Text,
+
+    /// The text in its first argument, which V8 reports only as it runs.
+    Script,
+
+    /// The text in its last argument, likewise.
+    Generated,
 }
 
 impl Loads {
-    /// Keeps V8 from pausing for the scripts that cannot hold a breakpoint.
+    /// Keeps V8 from pausing for the scripts that cannot hold a breakpoint. `None` if none can.
     #[must_use]
-    pub const fn condition(self, node_modules: bool) -> &'static str {
-        match (self, node_modules) {
-            // V8 reports an ES module, the third argument, only as Node evaluates it.
-            (Self::File, true) => "!arguments[2]?.sourceMapURL",
-            (Self::File, false) => {
-                "!arguments[2]?.sourceMapURL && !arguments[0].includes('/node_modules/')"
+    pub fn condition(self, wanted: &Wanted) -> Option<String> {
+        let text = match self {
+            Self::Graph => return Some(String::new()),
+            Self::Compiled => return None,
+            Self::Mapped => {
+                // V8 reports an ES module, the third argument, only as Node evaluates it.
+                let mapped = "!arguments[2]?.sourceMapURL";
+                return Some(if wanted.mapped? {
+                    mapped.into()
+                } else {
+                    format!("{mapped} && !arguments[0].includes('/node_modules/')")
+                });
             }
-            (Self::Text, _) => "arguments[0].includes('sourceMappingURL=')",
+            Self::Module | Self::Text | Self::Script => "arguments[0]",
+            Self::Generated => "String(arguments[arguments.length - 1])",
+        };
+
+        // The loader has a breakpoint of its own for modules with source maps.
+        let mapped = (wanted.mapped.is_some() && self != Self::Module)
+            .then(|| format!("{text}.includes('sourceMappingURL=')"));
+        let named = (wanted.text.as_deref()).map(|names| {
+            format!(
+                "new RegExp({}).test({text})",
+                serde_json::Value::from(names)
+            )
+        });
+        match (mapped, named) {
+            (Some(mapped), Some(named)) => Some(format!("{mapped} || {named}")),
+            (mapped, named) => mapped.or(named),
         }
     }
 }
@@ -108,31 +156,46 @@ impl Loads {
 const SCOPES: &str = "[[Scopes]]";
 pub const FUNCTION_LOCATION: &str = "[[FunctionLocation]]";
 
-pub const LOADERS: [LoaderFunctions; 4] = [
-    // CommonJS: called for each file with a source map.
+pub const LOADERS: [LoaderFunctions; 7] = [
+    LoaderFunctions {
+        from: "process.getBuiltinModule('module').createRequire",
+        path: &[SCOPES, "0"],
+        names: &[("compileFunctionForCJSLoader", Loads::Module)],
+    },
+    // What Node calls next with the name of a module that it compiled.
+    LoaderFunctions {
+        from: "process.getBuiltinModule('path')",
+        path: &[],
+        names: &[("dirname", Loads::Compiled)],
+    },
     LoaderFunctions {
         from: "process.getBuiltinModule('module').findSourceMap",
         path: &[SCOPES, "0"],
-        names: &["maybeCacheSourceMap"],
-        loads: Some(Loads::File),
+        names: &[("maybeCacheSourceMap", Loads::Mapped)],
     },
-    // ES modules: called once for a module and all that it imports.
+    // Called once for a module and all that it imports.
     LoaderFunctions {
         from: "process.getBuiltinModule('module').register",
         path: &[SCOPES, "0", "ModuleWrap", "prototype"],
-        names: &["evaluate", "evaluateSync"],
-        loads: None,
+        names: &[("evaluate", Loads::Graph), ("evaluateSync", Loads::Graph)],
     },
     LoaderFunctions {
         from: "process.getBuiltinModule('vm').compileFunction",
         path: &[],
-        names: &[FUNCTION_LOCATION],
-        loads: Some(Loads::Text),
+        names: &[(FUNCTION_LOCATION, Loads::Text)],
+    },
+    // `vm.Script` extends the class that Node also compiles `node -e` with.
+    LoaderFunctions {
+        from: "Object.getPrototypeOf(process.getBuiltinModule('vm').Script.prototype)",
+        path: &[],
+        names: &[("constructor", Loads::Script)],
     },
     LoaderFunctions {
-        from: "process.getBuiltinModule('vm').Script",
+        from: "({ Function, AsyncFunction: (async () => {}).constructor })",
         path: &[],
-        names: &[FUNCTION_LOCATION],
-        loads: Some(Loads::Text),
+        names: &[
+            ("Function", Loads::Generated),
+            ("AsyncFunction", Loads::Generated),
+        ],
     },
 ];

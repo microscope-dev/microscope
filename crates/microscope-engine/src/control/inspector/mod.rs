@@ -235,13 +235,7 @@ struct Isolate {
 
     deferred: Option<serde_json::Value>,
 
-    search: Option<functions::Search>,
-
-    searched: BTreeSet<Arc<str>>,
-
-    texts: BTreeMap<Arc<str>, Arc<functions::Text>>,
-
-    profiling: bool,
+    search: functions::Search,
 
     paused: Option<pauses::Paused>,
 
@@ -274,8 +268,6 @@ struct Placement {
     mapped: Option<(Arc<str>, crate::debug_info::js_source_map::Position)>,
 
     actual: Option<(u64, u64)>,
-
-    function: Option<(Arc<str>, u32)>,
 }
 
 #[derive(Debug)]
@@ -882,8 +874,8 @@ pub(super) fn inspector_message<P: LiveTraceOps>(
                 isolate.landing.answer(id, result.unwrap_or_default());
                 return Ok(());
             }
-            if functions::searches(ctrl, runtime, id) {
-                return functions::search_answered(ctrl, runtime, id, result);
+            if (inspector.status.isolates().values()).any(|isolate| isolate.search.awaits(id)) {
+                return functions::answered(ctrl, runtime, id, result);
             }
             return arming::breakpoint_set(ctrl, runtime, id, result);
         }
@@ -1053,6 +1045,7 @@ fn inspector_event<P: LiveTraceOps>(
         inspector_protocol::SCRIPT_PARSED => {
             if let (Some(id), Some(url)) = (params["scriptId"].as_str(), params["url"].as_str()) {
                 isolate.scripts.insert(id.into(), url.into());
+                isolate.search.script_reported(id, url);
                 if let Some(map) = params["sourceMapURL"]
                     .as_str()
                     .filter(|map| !map.is_empty())
