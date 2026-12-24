@@ -114,12 +114,20 @@ impl NodeSession {
     }
 
     pub fn unlaunched_with(entry: &str, fixture: &str, fixture_arguments: &[&str]) -> Pending {
-        let (session, options) = Self::prepare(entry, fixture, &[], fixture_arguments);
-        Pending { session, options }
+        Self::unlaunched_with_arguments(entry, fixture, &[], fixture_arguments)
     }
 
     pub fn unlaunched_with_node(entry: &str, script: &str, node_arguments: &[&str]) -> Pending {
-        let (session, options) = Self::prepare(entry, script, node_arguments, &[]);
+        Self::unlaunched_with_arguments(entry, script, node_arguments, &[])
+    }
+
+    pub fn unlaunched_with_arguments(
+        entry: &str,
+        fixture: &str,
+        node_arguments: &[&str],
+        fixture_arguments: &[&str],
+    ) -> Pending {
+        let (session, options) = Self::prepare(entry, fixture, node_arguments, fixture_arguments);
         Pending { session, options }
     }
 

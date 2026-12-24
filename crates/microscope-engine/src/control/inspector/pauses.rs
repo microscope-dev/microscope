@@ -261,9 +261,18 @@ pub(super) fn inspector_paused<P: LiveTraceOps>(
         .filter_map(|hit| hit.as_str().map(Arc::from))
         .collect();
     record!("V8 paused in {session:?}: {} {hits:?}", params["reason"]);
+    if params["reason"] == inspector_protocol::INSTRUMENTATION {
+        // V8 keeps a step or a pause that is under way through this one.
+        let_v8_go(ctrl, runtime, session);
+        return Ok(());
+    }
     let depth = params["callFrames"].as_array().map_or(0, Vec::len);
+    let at_loader = super::loader::paused(ctrl, runtime, session, &mut hits);
     let landed = super::steps::landed(ctrl, runtime, session, &mut hits, depth);
-    if hits.is_empty() && landed == Landed::Deeper {
+    if hits.is_empty()
+        && (at_loader && super::steps::runs_on(ctrl, runtime, session, usize::MAX)
+            || landed == Landed::Deeper)
+    {
         let_v8_go(ctrl, runtime, session);
         return Ok(());
     }
@@ -280,6 +289,7 @@ pub(super) fn inspector_paused<P: LiveTraceOps>(
         .is_some_and(|isolate| std::mem::take(&mut isolate.pause) == PauseRequest::Sent);
     let statement = !asked
         && !at_sentinel
+        && !at_loader
         && landed == Landed::Elsewhere
         && hits.is_empty()
         && placed_here.is_empty()

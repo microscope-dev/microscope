@@ -19,18 +19,21 @@ use microscope_lang_node::inspector_protocol as cdp;
 
 const DEADLINE: Duration = Duration::from_secs(5);
 
+/// How many searches begin when an isolate connects.
+const LOADERS: usize = cdp::LOADERS.len();
+
 const HOOK: u64 = 0x50;
 
 #[derive(Debug, Clone)]
-struct Request {
-    session: Vec<String>,
+pub(super) struct Request {
+    pub(super) session: Vec<String>,
     id: u64,
-    method: String,
-    params: Value,
+    pub(super) method: String,
+    pub(super) params: Value,
 }
 
 impl Request {
-    fn named(&self) -> String {
+    pub(super) fn named(&self) -> String {
         match self.session.as_slice() {
             [] => self.method.clone(),
             path => format!("{} {}", path.join("/"), self.method),
@@ -110,13 +113,18 @@ impl FakeInspector {
             .expect("the fake inspector runs");
     }
 
-    fn reply(&self, request: &Request, result: Value) {
+    pub(super) fn reply(&self, request: &Request, result: Value) {
         let mut message = json!({"id": request.id});
         message["result"] = result;
         self.send(&request.session, message);
     }
 
-    fn event(&self, session: &[&str], method: &str, params: Value) {
+    pub(super) fn refuse(&self, request: &Request) {
+        let error = json!({"code": -32000, "message": "refused"});
+        self.send(&request.session, json!({"id": request.id, "error": error}));
+    }
+
+    pub(super) fn event(&self, session: &[&str], method: &str, params: Value) {
         let session = session.iter().map(|&id| id.to_owned()).collect::<Vec<_>>();
         let mut message = json!({"method": method});
         message["params"] = params;
@@ -217,21 +225,33 @@ fn untunnel(mut message: Value) -> Request {
     }
 }
 
-struct Scripted {
-    harness: WatchHarness,
-    inspector: FakeInspector,
+pub(super) struct Scripted {
+    pub(super) harness: WatchHarness,
+    pub(super) inspector: FakeInspector,
     runtime: RuntimeId,
     _model: Arc<ScriptedRuntime>,
 }
 
 impl Scripted {
+    /// Connects to a Node that lacks the loader's functions.
     fn connected(threads: i32) -> Self {
         let mut scripted = Self::connecting(threads);
         assert_eq!(scripted.pump(), Incoming::Connected);
+        scripted.lack_loader();
         scripted
     }
 
-    fn connecting(threads: i32) -> Self {
+    fn lack_loader(&mut self) {
+        let sent = self.sent();
+        let search = sent
+            .iter()
+            .find(|request| request.method == cdp::EVALUATE)
+            .expect("a search for the loader");
+        self.inspector.reply(search, json!({}));
+        self.pump_reply();
+    }
+
+    pub(super) fn connecting(threads: i32) -> Self {
         let mut harness = watch_harness(threads);
         harness.controller.modules.main.unwind = Arc::new(FlatUnwindInfo);
         let model = scripted_runtime(
@@ -262,7 +282,7 @@ impl Scripted {
         super::open_connection(&mut self.harness.controller, self.runtime, server);
     }
 
-    fn record(&mut self) -> &mut super::Inspector {
+    pub(super) fn record(&mut self) -> &mut super::Inspector {
         let runtime = self.runtime;
         self.harness
             .controller
@@ -298,7 +318,7 @@ impl Scripted {
         }
     }
 
-    fn pump(&mut self) -> Incoming {
+    pub(super) fn pump(&mut self) -> Incoming {
         let message = self.message();
         let incoming = message.incoming.clone();
         assert!(
@@ -310,7 +330,7 @@ impl Scripted {
         incoming
     }
 
-    fn pump_event(&mut self, method: &str) {
+    pub(super) fn pump_event(&mut self, method: &str) {
         let incoming = self.pump();
         assert!(
             matches!(&incoming, Incoming::Event { method: sent, .. } if &**sent == method),
@@ -318,7 +338,7 @@ impl Scripted {
         );
     }
 
-    fn pump_reply(&mut self) {
+    pub(super) fn pump_reply(&mut self) {
         let incoming = self.pump();
         assert!(
             matches!(incoming, Incoming::Reply { .. }),
@@ -335,7 +355,7 @@ impl Scripted {
         }
     }
 
-    fn sent(&mut self) -> Vec<Request> {
+    pub(super) fn sent(&mut self) -> Vec<Request> {
         let link = self.record().status.link().expect("a connection");
         link.connection
             .send(&Session::main(), "Test.marker", json!({}))
@@ -345,11 +365,16 @@ impl Scripted {
             .collect()
     }
 
-    fn sent_names(&mut self) -> Vec<String> {
+    pub(super) fn sent_names(&mut self) -> Vec<String> {
         self.sent().iter().map(Request::named).collect()
     }
 
-    fn add_line(&mut self, path: &str, line: u64, options: crate::BreakpointOptions) -> Breakpoint {
+    pub(super) fn add_line(
+        &mut self,
+        path: &str,
+        line: u64,
+        options: crate::BreakpointOptions,
+    ) -> Breakpoint {
         let spec = BreakpointSpec::Source {
             path: path.into(),
             line: crate::LineNumber::new(line).expect("a line"),
@@ -405,7 +430,7 @@ impl Scripted {
         self.harness.trace().take_actions()
     }
 
-    fn main(&self) -> crate::ThreadId {
+    pub(super) fn main(&self) -> crate::ThreadId {
         self.harness.threads[0]
     }
 
@@ -413,7 +438,7 @@ impl Scripted {
         self.harness.resume().expect("continue");
     }
 
-    fn stops(&mut self) -> Vec<(crate::ThreadId, StopReason)> {
+    pub(super) fn stops(&mut self) -> Vec<(crate::ThreadId, StopReason)> {
         self.harness
             .published()
             .into_iter()
@@ -427,7 +452,7 @@ impl Scripted {
     }
 }
 
-fn paused(reason: &str, hits: &[&str], depth: u64) -> Value {
+pub(super) fn paused(reason: &str, hits: &[&str], depth: u64) -> Value {
     let frames = (0..depth)
         .map(|index| {
             json!({
@@ -998,16 +1023,23 @@ fn attach_worker(scripted: &mut Scripted, id: &str) {
     assert_eq!(
         readied.iter().map(Request::named).collect::<Vec<_>>(),
         [
-            named(cdp::ENABLE_DEBUGGER),
-            named(cdp::ENABLE_WORKERS),
-            named(cdp::PAUSE_ON_EXCEPTIONS),
-            named(cdp::SET_BREAKPOINT),
-            named(cdp::SET_BREAKPOINT),
-            named(cdp::RELEASE),
+            vec![named(cdp::ENABLE_DEBUGGER), named(cdp::ENABLE_WORKERS)],
+            vec![named(cdp::EVALUATE); LOADERS],
+            vec![named(cdp::PAUSE_ON_EXCEPTIONS), named(cdp::SET_BREAKPOINT)],
         ]
+        .concat()
+    );
+    scripted.inspector.reply(&readied[2], json!({}));
+    scripted.pump_reply();
+    let settled = scripted.sent();
+    assert_eq!(
+        settled.iter().map(Request::named).collect::<Vec<_>>(),
+        [named(cdp::SET_BREAKPOINT), named(cdp::RELEASE)],
+        "the worker runs once the search for the loader ends"
     );
     for request in readied
         .iter()
+        .chain(&settled)
         .filter(|request| request.method == cdp::SET_BREAKPOINT)
     {
         let placed = if request.params["lineNumber"] == 0 {
@@ -1028,7 +1060,8 @@ fn attach_worker(scripted: &mut Scripted, id: &str) {
 
 #[test]
 fn a_process_exiting_while_armed_closes_the_connection() {
-    let mut scripted = Scripted::connected(2);
+    let mut scripted = Scripted::connecting(2);
+    assert_eq!(scripted.pump(), Incoming::Connected);
     let mut requests = scripted.sent().len() + 1;
     scripted.add_line("app.scripted", 3, crate::BreakpointOptions::default());
     requests += scripted.sent().len() + 1;
@@ -1504,7 +1537,6 @@ fn a_step_from_a_native_stop_holds_the_main_thread_until_its_pause_is_handed_on(
 }
 
 fn begin_native_step(scripted: &mut Scripted) -> crate::VirtualAddress {
-    let main = scripted.main();
     let entry = {
         let controller = &scripted.harness.controller;
         let inferior = controller.session.inferior().expect("inferior");
@@ -1516,6 +1548,12 @@ fn begin_native_step(scripted: &mut Scripted) -> crate::VirtualAddress {
         .virtual_address(crate::ImageAddress::new(0x60))
         .expect("the entry")
     };
+    begin_step(scripted, crate::StepKind::OverSource);
+    entry
+}
+
+pub(super) fn begin_step(scripted: &mut Scripted, kind: crate::StepKind) {
+    let main = scripted.main();
     let process = crate::ProcessId::new(main.get());
     let stop = scripted.harness.stop_id();
     super::super::runtime_steps::begin_runtime_step(
@@ -1524,12 +1562,11 @@ fn begin_native_step(scripted: &mut Scripted) -> crate::VirtualAddress {
         stop,
         main,
         (scripted.runtime, None),
-        crate::StepKind::OverSource,
+        kind,
         crate::protocol::ResumeScope::Process(process),
         crate::protocol::ExceptionDisposition::Pass,
     )
     .expect("the step begins");
-    entry
 }
 
 #[test]

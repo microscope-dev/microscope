@@ -1,14 +1,27 @@
-//! Scripts that Node loads while the debugger waits for others.
+//! Node's loader, where V8 waits for the breakpoints in a script that is about to run.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use microscope::{BreakpointOptions, BreakpointSpec, LineNumber, StepKind, StopReason};
+use microscope::{BreakpointOptions, BreakpointSpec, ExitStatus, LineNumber, StepKind, StopReason};
 
 use crate::maps::where_stopped;
-use crate::session::{LINES, NodeSession};
+use crate::session::{LINES, NodeSession, Pending};
 use crate::support::{ScratchDir, node};
 
 const FIXTURE: &str = "loads.mjs";
+
+/// The ways that need V8's own pause come last: once it is on, it covers the others too.
+const WAYS: [&str; 9] = [
+    "required",
+    "imported",
+    "required_module",
+    "compiled",
+    "generated",
+    "source_module",
+    "worker",
+    "script",
+    "context",
+];
 
 fn line_of(marker: &str) -> u32 {
     let text = std::fs::read_to_string(node::fixture(FIXTURE)).expect("read the fixture");
@@ -28,14 +41,30 @@ fn at(path: PathBuf, line: u32) -> (BreakpointSpec, BreakpointOptions) {
     (BreakpointSpec::Source { path, line }, options)
 }
 
+fn loads(entry: &str, directory: &Path, ways: &[&str]) -> Pending {
+    let directory = directory.display().to_string();
+    let arguments = std::iter::once(directory.as_str())
+        .chain(ways.iter().copied())
+        .collect::<Vec<_>>();
+    NodeSession::unlaunched_with_arguments(
+        entry,
+        FIXTURE,
+        &["--experimental-vm-modules"],
+        &arguments,
+    )
+}
+
 async fn place(session: &NodeSession) -> (String, u32) {
     let (path, line, ..) = where_stopped(session, "").await;
     (path, line)
 }
 
-/// Where the step ended, or why it did not.
-async fn step(session: &mut NodeSession, kind: StepKind) -> (String, u32) {
-    let reason = session.scenario.step_to_stop(kind).await;
+/// Continues or steps. Returns where the program stopped, or why it did not stop there.
+async fn go(session: &mut NodeSession, step: Option<StepKind>) -> (String, u32) {
+    let reason = match step {
+        Some(kind) => session.scenario.step_to_stop(kind).await,
+        None => session.scenario.resume_to_stop().await,
+    };
     if matches!(
         reason,
         StopReason::StepIncomplete { .. } | StopReason::Exited(_)
@@ -45,34 +74,104 @@ async fn step(session: &mut NodeSession, kind: StepKind) -> (String, u32) {
     place(session).await
 }
 
-/// V8 forgets a step when it pauses in a script the step passes over, and loses one that leaves
-/// Node's `require`.
+/// Each script begins with a function that its second line calls, so both lines run at once.
+#[tokio::test]
+async fn a_mapped_script_stops_at_its_first_lines_however_it_is_loaded() {
+    let mut lies = Vec::new();
+    for entry in LINES {
+        let scratch = ScratchDir::new("node-loads");
+        let source = |way: &str| scratch.path().join(format!("{way}.ts"));
+        let (mut session, reason, _events) = loads(entry, scratch.path(), &WAYS)
+            .run_to_stop(Vec::new())
+            .await;
+        assert!(
+            matches!(reason, StopReason::ProgramBreakpoint { .. }),
+            "node {entry}: {reason:?}"
+        );
+        for (spec, options) in
+            (WAYS.iter()).flat_map(|way| [at(source(way), 1), at(source(way), 2)])
+        {
+            let handle = session.scenario.handle();
+            session
+                .scenario
+                .operation("add breakpoint", handle.add_breakpoint_with(spec, options))
+                .await;
+        }
+
+        let mut seen = Vec::new();
+        let mut reason = session.scenario.resume_to_stop().await;
+        while matches!(reason, StopReason::Breakpoint { .. }) && seen.len() < 2 * WAYS.len() {
+            seen.push(place(&session).await);
+            reason = session.scenario.resume_to_stop().await;
+        }
+        let expected = (WAYS.iter())
+            .flat_map(|way| [2, 1].map(|line| (source(way).display().to_string(), line)))
+            .collect::<Vec<_>>();
+        if seen != expected || reason != StopReason::Exited(ExitStatus::Code(0)) {
+            lies.push(format!(
+                "node {entry}: saw {seen:#?}, then {reason:?}; output:\n{}",
+                session.output()
+            ));
+        }
+        session.shutdown().await;
+    }
+    assert!(lies.is_empty(), "{}", lies.join("\n"));
+}
+
+/// V8 pauses in the loader for each of the scripts, and loses a step that leaves Node's `require`.
 #[tokio::test]
 async fn steps_come_back_from_a_load_of_mapped_scripts() {
+    const OVER: Option<StepKind> = Some(StepKind::OverSource);
+    const OUT: Option<StepKind> = Some(StepKind::Out);
     let main = node::fixture(FIXTURE);
     let line = |marker: &str| (main.display().to_string(), line_of(marker));
     let mut lies = Vec::new();
     for entry in LINES {
         let scratch = ScratchDir::new("node-loads");
-        let outermost = scratch.path().join("nested0.ts");
-        let directory = scratch.path().display().to_string();
-        let (mut session, reason, _events) =
-            NodeSession::unlaunched_with(entry, FIXTURE, &[&directory, "nested"])
-                .run_to_stop(vec![at(outermost.clone(), 1)])
-                .await;
+        let source = |index: u32| scratch.path().join(format!("nested{index}.ts"));
+        let nested = |index, line| (source(index).display().to_string(), line);
+        let (mut session, reason, _events) = loads(entry, scratch.path(), &["nested"; 3])
+            .run_to_stop(vec![at(main.clone(), line_of("REQUIRE")), at(source(0), 1)])
+            .await;
         assert!(
             matches!(reason, StopReason::ProgramBreakpoint { .. }),
             "node {entry}: {reason:?}"
         );
 
-        session.scenario.resume_to_stop().await;
-        let mut seen = vec![place(&session).await];
-        for _ in 0..3 {
-            seen.push(step(&mut session, StepKind::OverSource).await);
+        let first = [
+            (None, line("REQUIRE")),
+            (OVER, nested(0, 1)),
+            (OVER, nested(0, 2)),
+            (OVER, line("IMPORT")),
+            (OVER, line("LOADED")),
+        ];
+        // The scripts load again, now with a breakpoint in the innermost.
+        let again = [
+            (None, line("REQUIRE")),
+            (OVER, nested(0, 1)),
+            (OVER, nested(3, 2)),
+            (OVER, nested(2, 2)),
+            (None, line("REQUIRE")),
+            (None, nested(0, 1)),
+            (OUT, nested(3, 2)),
+            (OUT, nested(2, 2)),
+        ];
+        let mut seen = Vec::new();
+        for (kind, _) in &first {
+            seen.push(go(&mut session, *kind).await);
         }
-        let outermost = |line| (outermost.display().to_string(), line);
-        let expected = [outermost(1), outermost(2), line("IMPORT"), line("LOADED")];
-        if seen != expected {
+        let handle = session.scenario.handle();
+        let (spec, options) = at(source(3), 2);
+        session
+            .scenario
+            .operation("add breakpoint", handle.add_breakpoint_with(spec, options))
+            .await;
+        for (kind, _) in &again {
+            seen.push(go(&mut session, *kind).await);
+        }
+
+        let expected = first.into_iter().chain(again).map(|(_, place)| place);
+        if seen != expected.collect::<Vec<_>>() {
             lies.push(format!("node {entry}: {seen:#?}"));
         }
         session.shutdown().await;

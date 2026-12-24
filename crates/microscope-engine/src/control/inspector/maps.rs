@@ -145,18 +145,21 @@ fn read_map(path: &Path) -> std::result::Result<Vec<u8>, Arc<str>> {
     Ok(bytes)
 }
 
-pub(super) const EVERY_SCRIPT: &str = "^(?:file://)?/";
+pub(super) fn in_node_modules(path: &Path) -> bool {
+    path.components()
+        .any(|component| component.as_os_str() == "node_modules")
+}
 
-pub(super) fn sentinel_pattern<'a>(mut breakpoints: impl Iterator<Item = &'a Path>) -> String {
-    let modules = breakpoints.any(|path| {
-        path.components()
-            .any(|component| component.as_os_str() == "node_modules")
-    });
-    if modules {
-        EVERY_SCRIPT.to_owned()
+/// The URLs of the scripts the sentinel pauses in. V8 names a script by a bare path only if its
+/// text does: `eval` and `new Function` take no file name.
+pub(super) fn sentinel_pattern(files: bool, node_modules: bool) -> String {
+    let files = if files { "(?:file://)?" } else { "" };
+    let but = if node_modules {
+        ""
     } else {
-        "^(?:file://)?/(?!.*/node_modules/)".to_owned()
-    }
+        "(?!.*/node_modules/)"
+    };
+    format!("^{files}/{but}")
 }
 
 pub(super) fn leaving_out(pattern: String, urls: &BTreeSet<Arc<str>>) -> String {
@@ -285,11 +288,14 @@ mod tests {
     }
 
     #[test]
-    fn the_sentinel_leaves_out_node_modules_unless_a_breakpoint_is_there() {
-        let plain = sentinel_pattern([Path::new("/srv/app.ts")].into_iter());
-        assert!(plain.contains("node_modules"));
-        let inside = sentinel_pattern([Path::new("/srv/node_modules/lib/x.ts")].into_iter());
-        assert!(!inside.contains("node_modules"));
+    fn the_sentinel_leaves_out_the_scripts_it_need_not_pause_in() {
+        assert!(!in_node_modules(Path::new("/srv/app.ts")));
+        assert!(in_node_modules(Path::new("/srv/node_modules/lib/x.ts")));
+        assert_eq!(
+            sentinel_pattern(true, false),
+            "^(?:file://)?/(?!.*/node_modules/)"
+        );
+        assert_eq!(sentinel_pattern(false, true), "^/");
         let urls = BTreeSet::from(["/a.js".into(), "/b.js".into()]);
         assert_eq!(
             leaving_out("^/".into(), &urls),

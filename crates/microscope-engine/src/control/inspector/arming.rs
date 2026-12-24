@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use super::super::Controller;
 use super::super::cdp::{Connection, RequestId, Session};
+use super::loader::Loader;
 use super::{
     Inspector, Isolate, Placement, Sentinel, Site, SiteState, Status, functions, maps, protocol,
     send,
@@ -272,11 +273,14 @@ pub(super) fn breakpoint_set<P: LiveTraceOps>(
     id: RequestId,
     result: std::result::Result<serde_json::Value, super::super::cdp::CdpError>,
 ) -> crate::Result<()> {
-    let Some(inspector) = ctrl
+    let Some(inspectors) = ctrl
         .session
         .inferior_mut()
-        .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
+        .map(|inferior| &mut inferior.runtimes.inspectors)
     else {
+        return Ok(());
+    };
+    let (Some(inspector), maps) = (inspectors.records.get_mut(&runtime), &inspectors.maps) else {
         return Ok(());
     };
     let Some((link, isolates)) = inspector.status.connected_mut() else {
@@ -293,17 +297,30 @@ pub(super) fn breakpoint_set<P: LiveTraceOps>(
             }
             return Ok(());
         }
-        if let Some(sentinel) = isolate
-            .sentinel
-            .as_mut()
-            .filter(|sentinel| matches!(sentinel.placement.state, SiteState::Requested(request) if request == id))
-        {
-            answer(&mut sentinel.placement, result);
+        let asked = |placement: &&mut Placement| matches!(placement.state, SiteState::Requested(request) if request == id);
+        let sentinel = isolate.sentinel.as_mut().map(|it| &mut it.placement);
+        if let Some(placement) = sentinel.filter(asked) {
+            answer(placement, result);
             return Ok(());
         }
-        let asked = |placement: &&mut Placement| matches!(placement.state, SiteState::Requested(request) if request == id);
         if let Some(placement) = isolate.landing.placements().iter_mut().find(asked) {
             answer(placement, result);
+            return Ok(());
+        }
+        let loader = isolate.loader.placements().find(asked);
+        if let Some(placement) = loader {
+            answer(placement, result);
+            let refused = matches!(placement.state, SiteState::Refused(_));
+            if refused {
+                let target = Target {
+                    connection,
+                    session,
+                    maps,
+                };
+                (isolate.loader).sync(&target, &mut isolate.withdrawn, None);
+                isolate.loader = Loader::Missing;
+                sync_inspector(ctrl, runtime);
+            }
             return Ok(());
         }
         for (number, site) in &mut isolate.sites {
@@ -369,7 +386,7 @@ impl Target<'_> {
             .map_err(|error| error.to_string().into())
     }
 
-    fn place(&self, method: &str, params: serde_json::Value) -> Placement {
+    pub(super) fn place(&self, method: &str, params: serde_json::Value) -> Placement {
         Placement {
             id: None,
             state: match self.send(method, params) {
@@ -420,7 +437,18 @@ fn sync_isolate(
         );
         isolate.told = Some(pausing);
     }
-    sync_sentinel(target, isolate, desired);
+    let functions =
+        (desired.values()).any(|arm| matches!(arm.place, ManagedPlace::Function { .. }));
+    let mut lines = desired
+        .values()
+        .filter_map(|arm| match &arm.place {
+            ManagedPlace::Line { path, .. } => Some(Path::new(&**path)),
+            ManagedPlace::Function { .. } => None,
+        })
+        .peekable();
+    let lines = (lines.peek().is_some()).then(|| lines.any(maps::in_node_modules));
+    (isolate.loader).sync(target, &mut isolate.withdrawn, lines);
+    sync_sentinel(target, isolate, functions, lines);
     let gone = isolate
         .sites
         .keys()
@@ -476,24 +504,16 @@ fn sync_isolate(
     }
 }
 
-fn sync_sentinel(target: &Target<'_>, isolate: &mut Isolate, desired: &BTreeMap<u64, &ManagedArm>) {
-    let functions = desired
-        .values()
-        .any(|arm| matches!(arm.place, ManagedPlace::Function { .. }));
-    let mut lines = desired
-        .values()
-        .filter_map(|arm| match &arm.place {
-            ManagedPlace::Line { path, .. } => Some(Path::new(&**path)),
-            ManagedPlace::Function { .. } => None,
-        })
-        .peekable();
-    let pattern = if functions {
-        Some(maps::EVERY_SCRIPT.to_owned())
-    } else {
-        lines
-            .peek()
-            .is_some()
-            .then(|| maps::sentinel_pattern(lines))
+fn sync_sentinel(target: &Target<'_>, isolate: &mut Isolate, functions: bool, lines: Option<bool>) {
+    let pattern = match (lines, &isolate.loader) {
+        _ if functions => Some(maps::sentinel_pattern(true, true)),
+        (None, _) => None,
+        // Which scripts it is to pause in is not known yet.
+        (Some(_), Loader::Sought { .. }) => return,
+        (Some(node_modules), Loader::Found { .. }) => {
+            Some(maps::sentinel_pattern(false, node_modules))
+        }
+        (Some(node_modules), Loader::Missing) => Some(maps::sentinel_pattern(true, node_modules)),
     };
     let pattern = pattern.map(|pattern| maps::leaving_out(pattern, &isolate.unwatched));
     if isolate.sentinel.as_ref().map(|sentinel| &sentinel.pattern) == pattern.as_ref() {

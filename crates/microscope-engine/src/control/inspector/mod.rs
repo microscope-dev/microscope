@@ -6,6 +6,9 @@ mod connections_tests;
 mod functions;
 pub(super) mod interrupts;
 mod landing;
+mod loader;
+#[cfg(test)]
+mod loader_tests;
 mod maps;
 pub(super) mod pauses;
 pub(crate) mod protocol;
@@ -85,6 +88,15 @@ impl Inspectors {
             }
         }
         self.interrupt.take().is_some()
+    }
+
+    fn isolate<'a>(
+        &'a mut self,
+        runtime: RuntimeId,
+        session: &'a Session,
+    ) -> Option<(arming::Target<'a>, &'a mut Isolate)> {
+        let (target, isolate, _) = self.stepping(runtime, session)?;
+        Some((target, isolate))
     }
 
     /// An isolate and the step V8 has under way in it.
@@ -205,6 +217,8 @@ struct Isolate {
     withdrawn: BTreeSet<RequestId>,
 
     scripts: BTreeMap<Arc<str>, Arc<str>>,
+
+    loader: loader::Loader,
 
     landing: landing::Landing,
 
@@ -856,6 +870,10 @@ pub(super) fn inspector_message<P: LiveTraceOps>(
             }) {
                 return pauses::scope_listed(ctrl, runtime, id, result);
             }
+            if (inspector.status.isolates().values()).any(|isolate| isolate.loader.awaits(id)) {
+                loader::answered(ctrl, runtime, id, result);
+                return Ok(());
+            }
             if let Some(isolate) = (inspector.status.connected_mut()).and_then(|(_, isolates)| {
                 isolates
                     .values_mut()
@@ -927,7 +945,7 @@ fn inspector_connected<P: LiveTraceOps>(ctrl: &mut Controller<P>, runtime: Runti
         inspector_protocol::NOTIFY_END,
         serde_json::json!({ "enabled": true }),
     );
-    ready_isolate(&link.connection, &main);
+    ready_isolate(ctrl, runtime, &main);
     arming::sync_inspector(ctrl, runtime);
     if let Some(link) = ctrl
         .session
@@ -950,19 +968,18 @@ fn inspector_connected<P: LiveTraceOps>(ctrl: &mut Controller<P>, runtime: Runti
     }
     super::breakpoints::publish_breakpoints_changed(ctrl);
 }
-fn release_isolate<P: LiveTraceOps>(ctrl: &Controller<P>, runtime: RuntimeId, session: &Session) {
-    if let Some(link) = ctrl
+fn release_isolate<P: LiveTraceOps>(
+    ctrl: &mut Controller<P>,
+    runtime: RuntimeId,
+    session: &Session,
+) {
+    if let Some((target, isolate)) = ctrl
         .session
-        .inferior()
-        .and_then(|inferior| inferior.runtimes.inspectors.records.get(&runtime))
-        .and_then(|inspector| inspector.status.link())
+        .inferior_mut()
+        .and_then(|inferior| inferior.runtimes.inspectors.isolate(runtime, session))
+        && !isolate.loader.holds_release()
     {
-        let _ = send(
-            &link.connection,
-            session,
-            inspector_protocol::RELEASE,
-            serde_json::json!({}),
-        );
+        let _ = target.send(inspector_protocol::RELEASE, serde_json::json!({}));
     }
 }
 fn inspector_preload_acknowledged<P: LiveTraceOps>(
@@ -1040,6 +1057,7 @@ fn inspector_event<P: LiveTraceOps>(
                     .as_str()
                     .filter(|map| !map.is_empty())
                 {
+                    isolate.loader.script_reported(url);
                     arming::script_mapped(ctrl, runtime, session, id, url, map);
                 }
             }
@@ -1100,26 +1118,27 @@ fn attach_worker<P: LiveTraceOps>(ctrl: &mut Controller<P>, runtime: RuntimeId, 
     else {
         return;
     };
-    let Some((link, isolates)) = inspector.status.connected_mut() else {
+    let Some((_, isolates)) = inspector.status.connected_mut() else {
         return;
     };
-    ready_isolate(&link.connection, session);
     isolates.insert(session.clone(), Isolate::default());
+    ready_isolate(ctrl, runtime, session);
     arming::sync_inspector(ctrl, runtime);
     release_isolate(ctrl, runtime, session);
 }
 
-fn ready_isolate(connection: &Connection, session: &Session) {
-    let _ = send(
-        connection,
-        session,
-        inspector_protocol::ENABLE_DEBUGGER,
-        serde_json::json!({}),
-    );
-    let _ = send(
-        connection,
-        session,
+fn ready_isolate<P: LiveTraceOps>(ctrl: &mut Controller<P>, runtime: RuntimeId, session: &Session) {
+    let Some((target, isolate)) = ctrl
+        .session
+        .inferior_mut()
+        .and_then(|inferior| inferior.runtimes.inspectors.isolate(runtime, session))
+    else {
+        return;
+    };
+    let _ = target.send(inspector_protocol::ENABLE_DEBUGGER, serde_json::json!({}));
+    let _ = target.send(
         inspector_protocol::ENABLE_WORKERS,
         serde_json::json!({ "waitForDebuggerOnStart": true }),
     );
+    isolate.loader = loader::Loader::seek(&target);
 }
