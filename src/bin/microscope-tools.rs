@@ -169,7 +169,7 @@ enum Tool {
     SnapshotPause(SnapshotPauseArgs),
 
     /// Time a Node program that loads many files, alone and in the debugger
-    /// with a line breakpoint that waits for another file.
+    /// with a breakpoint, on a line or in a function, that waits for its code.
     NodeLoad(NodeLoadArgs),
 
     /// Encode each table of each capture in sections, compress them with
@@ -790,19 +790,21 @@ fn run_node_load(args: &NodeLoadArgs) -> Result<bool> {
         runs: args.runs,
     };
 
-    println!("node     files          alone   debugged");
+    println!("node     files          alone       line   function");
     let runs = measure(&options, |run| {
         let was = (base.iter())
             .find(|was| was.node == run.node && was.kind == run.kind)
             .map_or_else(String::new, |was| {
-                format!(" (was {:.0} ms)", median(&was.debugged_ms))
+                let (line, function) = (median(&was.line_ms), median(&was.function_ms));
+                format!(" (was {line:.0} and {function:.0} ms)")
             });
         println!(
-            "{:<8} {:<10} {:>6.0} ms {:>7.0} ms{was}",
+            "{:<8} {:<10} {:>6.0} ms {:>7.0} ms {:>7.0} ms{was}",
             run.node,
             run.kind,
             median(&run.alone_ms),
-            median(&run.debugged_ms)
+            median(&run.line_ms),
+            median(&run.function_ms)
         );
     })?;
 

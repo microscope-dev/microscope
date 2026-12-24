@@ -1,4 +1,4 @@
-//! What a line breakpoint that waits for its file costs a Node program that loads many others.
+//! What a breakpoint that waits for its code costs a Node program that loads many files.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -24,7 +24,10 @@ pub struct Run {
     pub node: String,
     pub kind: String,
     pub alone_ms: Vec<f64>,
-    pub debugged_ms: Vec<f64>,
+
+    /// With a breakpoint on a line, and with one in a function.
+    pub line_ms: Vec<f64>,
+    pub function_ms: Vec<f64>,
 }
 
 pub fn measure(options: &Options, each: impl FnMut(&Run)) -> Result<Vec<Run>> {
@@ -49,24 +52,31 @@ fn measure_in(
     for node in NODES {
         for kind in KINDS {
             let program = root.join(node).join("node");
-            let (mut alone_ms, mut debugged_ms) = (Vec::new(), Vec::new());
-            for _ in 0..options.runs.max(1) {
-                alone_ms.push(load(Command::new(&program), scratch, options.files, kind)?);
-
-                let mut debugged = Command::new(&options.microscope);
-                debugged
-                    .args(["debug", "--no-config", "--batch"])
-                    .args(["-e", "break never-loaded.ts:1", "-e", "run"])
-                    .arg(&program)
-                    .arg("--");
-                debugged_ms.push(load(debugged, scratch, options.files, kind)?);
-            }
-            let run = Run {
+            let mut run = Run {
                 node: node.to_owned(),
                 kind: kind.to_owned(),
-                alone_ms,
-                debugged_ms,
+                alone_ms: Vec::new(),
+                line_ms: Vec::new(),
+                function_ms: Vec::new(),
             };
+            for _ in 0..options.runs.max(1) {
+                let alone = Command::new(&program);
+                run.alone_ms
+                    .push(load(alone, scratch, options.files, kind)?);
+
+                for (breakpoint, times) in [
+                    ("break never-loaded.ts:1", &mut run.line_ms),
+                    ("break js:neverLoaded", &mut run.function_ms),
+                ] {
+                    let mut debugged = Command::new(&options.microscope);
+                    debugged
+                        .args(["debug", "--no-config", "--batch"])
+                        .args(["-e", breakpoint, "-e", "run"])
+                        .arg(&program)
+                        .arg("--");
+                    times.push(load(debugged, scratch, options.files, kind)?);
+                }
+            }
             each(&run);
             runs.push(run);
         }
