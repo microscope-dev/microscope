@@ -3,6 +3,7 @@
 //! Learns per-sample processing cost over time and adjusts the kept sample share
 //! while paying back prior overspend (`owed`) over subsequent periods.
 
+use std::fmt;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -25,6 +26,16 @@ pub const FEWEST_SHARE: f64 = 1.0 / 1_048_576.0;
 
 const HEADROOM: f64 = 0.9;
 
+/// Maximum fraction of the target budget (`budget.cpu * HEADROOM`) that fixed
+/// non-sampling overhead may subtract from the sampling allowance.
+///
+/// When fixed overhead fits within this share (typical standalone recording),
+/// total CPU (`fixed + sampling`) stays inside `budget.cpu`. When fixed
+/// overhead alone exceeds it (for example, OTLP telemetry or non-sampling host
+/// work in the fleet agent), sampling keeps its own bounded allowance instead
+/// of being crushed to `FEWEST_KEPT_A_SECOND` while saving almost nothing.
+const MAX_FIXED_BUDGET_SHARE: f64 = 0.5;
+
 const FEWEST_KEPT_A_SECOND: f64 = 10.0;
 
 const MOST_OWED: u32 = 4;
@@ -32,6 +43,40 @@ const MOST_OWED: u32 = 4;
 const FEWEST_COSTED: u64 = 64;
 
 pub const UNFILTERED_SAMPLE_COST: Duration = Duration::from_micros(16);
+
+/// Prefix used by [`OverBudget`] warning markers so the fleet agent can surface
+/// them to stderr without repeating normal pacing markers.
+pub const OVER_BUDGET_WARNING_PREFIX: &str = "warning: recording stayed over its ";
+
+/// How long total CPU must stay over `budget.cpu` before emitting a warning.
+pub const OVER_BUDGET_SUSTAINED: Duration = Duration::from_secs(5);
+
+/// Minimum interval between consecutive over-budget warnings.
+pub const OVER_BUDGET_WARN_INTERVAL: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OverBudget {
+    pub used: f64,
+    pub fixed: f64,
+    pub sampling: f64,
+    pub budget: f64,
+    pub sustained: Duration,
+}
+
+impl fmt::Display for OverBudget {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{OVER_BUDGET_WARNING_PREFIX}{:.2}% CPU budget for {} s: used {:.2}% of a CPU \
+             (fixed {:.2}%, sampling {:.2}%)",
+            self.budget * 100.0,
+            self.sustained.as_secs(),
+            self.used * 100.0,
+            self.fixed * 100.0,
+            self.sampling * 100.0,
+        )
+    }
+}
 
 #[must_use]
 pub fn unfiltered_rate(budget: Budget, cpus: usize) -> u32 {
@@ -66,6 +111,12 @@ pub struct Model {
     cost: Option<Duration>,
 
     owed: Duration,
+
+    over_budget_for: Duration,
+
+    warn_cooldown: Duration,
+
+    pending_warning: Option<OverBudget>,
 }
 
 impl Model {
@@ -80,6 +131,9 @@ impl Model {
             share,
             cost: None,
             owed: Duration::ZERO,
+            over_budget_for: Duration::ZERO,
+            warn_cooldown: Duration::ZERO,
+            pending_warning: None,
         }
     }
 
@@ -97,11 +151,18 @@ impl Model {
         self.owed = Duration::ZERO;
     }
 
+    /// Takes the next rate-limited over-budget warning, if total CPU stayed
+    /// above `budget.cpu` for at least [`OVER_BUDGET_SUSTAINED`].
+    #[must_use]
+    pub const fn take_over_budget_warning(&mut self) -> Option<OverBudget> {
+        self.pending_warning.take()
+    }
+
     /// Updates the kept sample share from one observation period.
     ///
-    /// Targets `HEADROOM` (90%) of `budget.cpu` minus fixed overhead and accumulated
-    /// debt, while clamping to at least `FEWEST_KEPT_A_SECOND` so visibility never
-    /// drops to zero even if fixed overhead alone exceeds the budget.
+    /// Targets `HEADROOM` (90%) of `budget.cpu` minus bounded fixed overhead
+    /// and sampling debt, while clamping to at least `FEWEST_KEPT_A_SECOND` so
+    /// visibility never drops to zero even when per-sample cost is very high.
     #[expect(
         clippy::cast_precision_loss,
         reason = "sample counts and seconds need no more precision than f64's"
@@ -123,21 +184,48 @@ impl Model {
             self.cost = Some(self.cost.map_or(measured, |before| (before + measured) / 2));
         }
 
+        let cost = self.cost.unwrap_or(UNFILTERED_SAMPLE_COST);
+        let seconds = observed.period.as_secs_f64();
+        let cpu_seconds = observed.cpu.as_secs_f64();
+        let used = cpu_seconds / seconds;
+        let sampling_seconds = (cost.as_secs_f64() * observed.kept as f64).min(cpu_seconds);
+        let sampling = sampling_seconds / seconds;
+        let fixed = (cpu_seconds - sampling_seconds).max(0.0) / seconds;
+
+        self.warn_cooldown = self.warn_cooldown.saturating_sub(observed.period);
+        if used > budget.cpu {
+            self.over_budget_for = self.over_budget_for.saturating_add(observed.period);
+            if self.over_budget_for >= OVER_BUDGET_SUSTAINED && self.warn_cooldown.is_zero() {
+                self.pending_warning = Some(OverBudget {
+                    used,
+                    fixed,
+                    sampling,
+                    budget: budget.cpu,
+                    sustained: self.over_budget_for,
+                });
+                self.warn_cooldown = OVER_BUDGET_WARN_INTERVAL;
+            }
+        } else {
+            self.over_budget_for = Duration::ZERO;
+        }
+
+        let target = budget.cpu * HEADROOM;
+        let controllable_fixed = fixed.min(target * MAX_FIXED_BUDGET_SHARE);
+        let chargeable = observed
+            .period
+            .mul_f64((controllable_fixed + sampling).max(0.0))
+            .min(observed.cpu);
         let allowed = observed.period.mul_f64(budget.cpu);
-        self.owed = (self.owed + observed.cpu)
+        self.owed = (self.owed + chargeable)
             .saturating_sub(allowed)
             .min(budget.period.mul_f64(budget.cpu) * MOST_OWED);
 
-        let cost = self.cost.unwrap_or(UNFILTERED_SAMPLE_COST);
         if cost.is_zero() || observed.raised == 0 {
             return self.share;
         }
 
-        let seconds = observed.period.as_secs_f64();
-        let sampling = cost.as_secs_f64() * observed.kept as f64;
-        let fixed = (observed.cpu.as_secs_f64() - sampling).max(0.0) / seconds;
         let owed = self.owed.as_secs_f64() / budget.period.as_secs_f64();
-        let room = budget.cpu.mul_add(HEADROOM, -fixed) - owed;
+        let room = target - controllable_fixed - owed;
         let raised = observed.raised as f64 / seconds;
 
         let fewest = (FEWEST_KEPT_A_SECOND / raised).clamp(FEWEST_SHARE, 1.0);
@@ -169,7 +257,7 @@ mod tests {
             #[expect(clippy::cast_precision_loss, reason = "a count of samples")]
             let processing = self.cost * kept as f64;
             let observed = Observation {
-                period: BUDGET.period,
+                period: Duration::from_secs(1),
                 cpu: Duration::from_secs_f64(self.fixed + processing),
                 processing: Duration::from_secs_f64(processing),
                 raised,
@@ -243,19 +331,144 @@ mod tests {
     }
 
     #[test]
-    fn a_fixed_cost_over_the_budget_still_keeps_ten_samples_a_second() {
+    fn high_fixed_overhead_does_not_crush_sampling_to_the_floor() {
+        for fixed in [0.02, 0.20] {
+            let recorder = Recorder { fixed, cost: 11e-6 };
+            let mut model = Model::new(BUDGET, Some(999), 1);
+            let mut share = model.share();
+            for _ in 0..8 {
+                share = recorder.run(&mut model, 1_000, share).1;
+            }
+            let expected_room = BUDGET.cpu * HEADROOM * (1.0 - MAX_FIXED_BUDGET_SHARE);
+            let expected_kept = expected_room / 11e-6;
+            let kept = share * 1_000.0;
+            assert!(
+                kept > 300.0,
+                "fixed {fixed}: expected bounded sampling (~{expected_kept:.0}/s), not 10/s floor; got {kept:.1}/s"
+            );
+            assert!(
+                (kept - expected_kept).abs() < 1e-2 * expected_kept,
+                "fixed {fixed}: kept {kept:.1}/s, expected {expected_kept:.1}/s"
+            );
+
+            // A huge burst of raised samples is still paced cleanly to the
+            // sampling allowance and respects FEWEST_SHARE at extreme rates.
+            let (_, share) = recorder.run(&mut model, 100_000, share);
+            assert!(
+                share * 100_000.0 * 11e-6 <= BUDGET.cpu,
+                "sampling cost exceeded budget under burst: share {share}"
+            );
+            let (_, share) = recorder.run(&mut model, 1 << 30, share);
+            assert!((share - FEWEST_SHARE).abs() < f64::EPSILON, "share {share}");
+        }
+    }
+
+    #[test]
+    fn sampling_overspend_under_high_fixed_overhead_pays_back_and_recovers() {
         let recorder = Recorder {
-            fixed: 0.02,
+            fixed: 0.20,
             cost: 11e-6,
+        };
+        let mut model = Model::new(BUDGET, None, 1);
+        let (_, first) = recorder.run(&mut model, 10_000, 1.0);
+        // The initial 11% sampling spike exceeds budget and cuts to the floor
+        // to pay back sampling debt.
+        assert!(
+            (first * 10_000.0 / FEWEST_KEPT_A_SECOND - 1.0).abs() < 1e-6,
+            "first share {first}"
+        );
+
+        let mut share = first;
+        for _ in 0..MOST_OWED * 4 {
+            share = recorder.run(&mut model, 10_000, share).1;
+        }
+        let expected_kept = BUDGET.cpu * HEADROOM * (1.0 - MAX_FIXED_BUDGET_SHARE) / 11e-6;
+        let kept = share * 10_000.0;
+        assert!(
+            (kept - expected_kept).abs() < 1e-2 * expected_kept,
+            "recovered kept {kept:.1}/s, expected {expected_kept:.1}/s"
+        );
+    }
+
+    #[test]
+    fn expensive_samples_still_keep_ten_samples_a_second() {
+        let recorder = Recorder {
+            fixed: 0.0,
+            cost: 1e-3,
         };
         let mut model = Model::new(BUDGET, None, 1);
         let (_, share) = recorder.run(&mut model, 10_000, 1.0);
         assert!(
-            (share * 10_000.0 / 10.0 - 1.0).abs() < 1e-6,
+            (share * 10_000.0 / FEWEST_KEPT_A_SECOND - 1.0).abs() < 1e-6,
             "share {share}"
         );
         let (_, share) = recorder.run(&mut model, 1 << 30, share);
         assert!((share - FEWEST_SHARE).abs() < f64::EPSILON, "share {share}");
+    }
+
+    #[test]
+    fn over_budget_warning_requires_sustained_overspend_and_is_rate_limited() {
+        let over = Recorder {
+            fixed: 0.20,
+            cost: 11e-6,
+        };
+        let under = Recorder {
+            fixed: 0.001,
+            cost: 11e-6,
+        };
+        let mut model = Model::new(BUDGET, Some(400), 1);
+        let mut share = model.share();
+
+        // Short spike below OVER_BUDGET_SUSTAINED must not warn.
+        for _ in 0..4 {
+            share = over.run(&mut model, 400, share).1;
+            assert_eq!(model.take_over_budget_warning(), None);
+        }
+        // Returning under budget resets the sustained timer.
+        share = under.run(&mut model, 400, share).1;
+        assert_eq!(model.take_over_budget_warning(), None);
+
+        // Five consecutive over-budget seconds trigger one clear warning.
+        for _ in 0..4 {
+            share = over.run(&mut model, 400, share).1;
+            assert_eq!(model.take_over_budget_warning(), None);
+        }
+        share = over.run(&mut model, 400, share).1;
+        let warning = model
+            .take_over_budget_warning()
+            .expect("warning after 5 consecutive over-budget seconds");
+        assert_eq!(warning.sustained, OVER_BUDGET_SUSTAINED);
+        assert!(warning.used > BUDGET.cpu);
+        assert!(warning.fixed >= 0.19);
+        assert!(warning.sampling <= BUDGET.cpu);
+        let message = warning.to_string();
+        assert!(
+            message.starts_with(OVER_BUDGET_WARNING_PREFIX),
+            "unexpected warning message: {message}"
+        );
+        assert!(message.contains("fixed 20.00%"), "message: {message}");
+
+        // Cooldown suppresses repeated warnings even while staying over budget
+        // or flapping under/over budget.
+        for second in 1..60 {
+            if second == 20 {
+                share = under.run(&mut model, 400, share).1;
+            } else {
+                share = over.run(&mut model, 400, share).1;
+            }
+            assert_eq!(
+                model.take_over_budget_warning(),
+                None,
+                "unexpected warning during cooldown at second {second}"
+            );
+        }
+
+        // After OVER_BUDGET_WARN_INTERVAL elapses, another sustained warning fires.
+        let _ = over.run(&mut model, 400, share);
+        let again = model
+            .take_over_budget_warning()
+            .expect("warning after cooldown elapsed");
+        assert!(again.sustained >= OVER_BUDGET_SUSTAINED);
     }
 
     #[test]

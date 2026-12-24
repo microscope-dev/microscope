@@ -7,7 +7,10 @@ use microscope_data::{
 
 use super::{
     AuthState, FlushTracker, PendingFlush, PlannedTarget, PolicyState, SharedState, SpoolState,
-    cut::{CutOutcome, bucket_targets, build_selected_chunk_data, finish_cut_locked},
+    cut::{
+        CutOutcome, bucket_targets, build_selected_chunk_data, finish_cut_locked,
+        over_budget_warnings,
+    },
     policy::{
         bpf_max_ring_bytes_for_cpus, build_record_options_for_cpus, effective_policy_for_process,
         max_concurrent_groups_for_cpus, page_size_bytes, syscalls_fit_memory_limit_for_cpus,
@@ -561,4 +564,31 @@ fn spool_eviction_of_fresh_chunk_fails_pending_flush() {
     assert_eq!(state.flush.failed_id, 42);
     assert_eq!(state.flush.completed, 0);
     assert!(state.flush.requested.is_none());
+}
+
+#[test]
+fn over_budget_warnings_extracts_only_warning_markers() {
+    use microscope_data::capture::{CaptureBuilder, records::MarkerKind};
+    use microscope_engine::profiler::budget::{Budget, OVER_BUDGET_SUSTAINED, OverBudget};
+
+    let warning = OverBudget {
+        used: 0.205,
+        fixed: 0.20,
+        sampling: 0.005,
+        budget: Budget::PRODUCTION.cpu,
+        sustained: OVER_BUDGET_SUSTAINED,
+    }
+    .to_string();
+
+    let mut builder = CaptureBuilder::new();
+    builder.marker(
+        1_000,
+        MarkerKind::Budget,
+        "keeping 50% of samples: recording used 1.50% of a CPU, against a budget of 1.00%",
+    );
+    builder.marker(2_000, MarkerKind::Budget, &warning);
+    builder.marker(3_000, MarkerKind::Message, "unrelated message");
+
+    let capture = builder.finish();
+    assert_eq!(over_budget_warnings(&capture), vec![warning.as_str()]);
 }

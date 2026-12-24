@@ -770,6 +770,13 @@ impl<'a> Pacer<'a> {
             self.model.share()
         };
         if warm {
+            if let Some(warning) = self.model.take_over_budget_warning() {
+                let text = warning.to_string();
+                record!("record: budget: {text}");
+                processor
+                    .builder()
+                    .marker(now.cast_signed(), MarkerKind::Budget, &text);
+            }
             self.climb(now, observed, traced, processor);
         }
         self.keep(now, share, observed, processor, events);

@@ -122,8 +122,13 @@ impl Processor {
         watermark: Option<u64>,
     ) {
         let began = self.own_cpu();
+        let loading_before = self.stats.loading;
         self.process_blocks(batches, blocks, watermark);
-        self.stats.ingesting += self.own_cpu().saturating_sub(began);
+        let loading_delta = self.stats.loading.saturating_sub(loading_before);
+        self.stats.ingesting += self
+            .own_cpu()
+            .saturating_sub(began)
+            .saturating_sub(loading_delta);
     }
 
     fn record_output_event(

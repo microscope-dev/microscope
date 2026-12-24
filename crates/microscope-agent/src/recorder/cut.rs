@@ -303,6 +303,18 @@ pub fn bucket_targets(targets: &[PlannedTarget]) -> CutBucket<'_> {
     by_bucket
 }
 
+pub fn over_budget_warnings(capture: &Capture) -> Vec<&str> {
+    capture
+        .markers
+        .iter()
+        .filter(|marker| marker.kind == microscope_data::capture::records::MarkerKind::Budget as u8)
+        .map(|marker| capture.string(marker.text))
+        .filter(|text| {
+            text.starts_with(microscope_engine::profiler::budget::OVER_BUDGET_WARNING_PREFIX)
+        })
+        .collect()
+}
+
 #[expect(
     clippy::too_many_arguments,
     clippy::too_many_lines,
@@ -318,6 +330,9 @@ pub fn enqueue_multi_project_cut(
     host_name: &str,
     tags: &BTreeMap<String, String>,
 ) {
+    for warning in over_budget_warnings(profile.capture()) {
+        crate::log(format_args!("{warning}"));
+    }
     #[cfg(debug_assertions)]
     {
         const PANIC_IN_CUT: &str = "MICROSCOPE_TEST_SEGMENT_PANIC";
