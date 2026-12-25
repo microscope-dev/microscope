@@ -3,6 +3,7 @@
  * decoding of a call tree's binary columns into the flamegraph's typed arrays.
  */
 import type { FlameData } from "../charts/flame/data";
+import { formatValue } from "../time/format";
 
 export interface ProfileKey {
   name: string;
@@ -216,16 +217,7 @@ export function subtreeEnds(depth: ArrayLike<number>): Uint32Array {
 
 /** A weight in the capture's unit: time for nanoseconds, a count for anything else. */
 export function formatWeight(value: number, unit: string): string {
-  if (unit !== "nanoseconds") {
-    return Math.round(value).toLocaleString("en-US");
-  }
-  const ms = value / 1e6;
-  if (ms >= 1000) {
-    return `${Number((ms / 1000).toPrecision(3))} s`;
-  }
-  return ms >= 0.01 || ms === 0
-    ? `${Number(ms.toPrecision(3))} ms`
-    : `${Math.round(value / 1e3)} µs`;
+  return formatValue(value, unit);
 }
 
 /** The change in a part's share between base and head, as signed percentage points. */

@@ -40,15 +40,21 @@ globalThis.microscope.draw((input, { width }) => {
         .toISOString()
         .slice(11, 19);
     if (unit === "ns" || unit === "nanoseconds") {
-      const scale =
-        Math.abs(value) >= 1e9
-          ? 1e9
-          : Math.abs(value) >= 1e6
-            ? 1e6
-            : Math.abs(value) >= 1e3
-              ? 1e3
-              : 1;
-      return `${Number((value / scale).toPrecision(5))} ${{ 1: "ns", 1000: "µs", 1000000: "ms", 1000000000: "s" }[scale]}`;
+      if (!Number.isFinite(value) || value === 0) return "0 ms";
+      const sign = value < 0 ? "-" : "";
+      const abs = Math.abs(value);
+      if (abs >= 59.95e9) {
+        const totalSeconds = Math.round(abs / 1e9);
+        const hours = Math.floor(totalSeconds / 3600);
+        const minutes = Math.floor((totalSeconds % 3600) / 60);
+        const seconds = totalSeconds % 60;
+        if (hours > 0) return minutes > 0 ? `${sign}${hours}h ${minutes}m` : `${sign}${hours}h`;
+        return seconds > 0 ? `${sign}${minutes}m ${seconds}s` : `${sign}${minutes}m`;
+      }
+      if (abs >= 1e9) return `${sign}${Number((abs / 1e9).toPrecision(3))} s`;
+      if (abs >= 1e6) return `${sign}${Number((abs / 1e6).toPrecision(3))} ms`;
+      if (abs >= 1e3) return `${sign}${Number((abs / 1e3).toPrecision(3))} µs`;
+      return `${sign}${Math.round(abs)} ns`;
     }
     const s = String(value);
     const grouped = /^-?\d{4,24}$/u.test(s) ? s.replaceAll(/\B(?=(\d{3})+$)/gu, ",") : s;

@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, onSettled, Show } from "solid-j
 
 import { themeVersion } from "../charts/theme";
 import type { TimeSelection } from "../time/drag";
+import { formatDurationNs, formatSignedValue, formatValue } from "../time/format";
 import { exact, utc } from "../time/zone";
 import { Button } from "../ui/Button";
 import { drawRows } from "../visualize/draw";
@@ -33,7 +34,10 @@ function describe(data: Extract<Result, { kind: "rows" }>, index: number) {
     data.rows[index]
       ?.map((value, i) => {
         const column = data.columns[i];
-        const unit = column?.unit ?? (column?.type === "duration" ? "ns" : "");
+        if (column?.type === "duration" && value !== null && Number.isFinite(Number(value))) {
+          return `${column.name}: ${formatDurationNs(Number(value))}`;
+        }
+        const unit = column?.unit ?? "";
         const suffix = unit && value !== null && column?.type !== "timestamp" ? ` ${unit}` : "";
         return `${column?.name}: ${column ? cellText(column, value) : value}${suffix}`;
       })
@@ -219,10 +223,12 @@ export function Visualization(props: {
           // Function rows aggregate multiple stacks. Their source index only identifies one of them.
           const frame = "profile" in slice.input && slice.input.rows[i];
           if (!frame) return "";
-          const cost = `${frame.name}, self ${frame.self}, inclusive ${frame.inclusive} ${data.unit}`;
+          const selfText = formatValue(frame.self, data.unit);
+          const inclText = formatValue(frame.inclusive, data.unit);
+          const cost = `${frame.name}, self ${selfText}, inclusive ${inclText}`;
           if (!("baseline" in frame) || frame.baseline === undefined) return cost;
           const delta = frame.inclusive - frame.baseline;
-          return `${cost}, baseline ${frame.baseline}, change ${delta > 0 ? "+" : ""}${delta} ${data.unit}`;
+          return `${cost}, baseline ${formatValue(frame.baseline, data.unit)}, change ${formatSignedValue(delta, data.unit)}`;
         };
         const drawn = await drawRows(props.sandbox, slice.code, slice.input, w, {
           signal,

@@ -21,10 +21,21 @@ function clock(value, unit, digits) {
 function duration(value, unit) {
   if (value === null) return "—";
   if (!nanos(unit)) return format(value, unit);
-  if (value < 1000) return format(value, "ns");
-  if (value < 1e6) return format(value / 1e3, "µs");
-  if (value < 1e9) return format(value / 1e6, "ms");
-  return format(value / 1e9, "s");
+  if (!Number.isFinite(value) || value === 0) return "0 ms";
+  const sign = value < 0 ? "-" : "";
+  const abs = Math.abs(value);
+  if (abs >= 59.95e9) {
+    const totalSeconds = Math.round(abs / 1e9);
+    const hours = Math.floor(totalSeconds / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    const seconds = totalSeconds % 60;
+    if (hours > 0) return minutes > 0 ? `${sign}${hours}h ${minutes}m` : `${sign}${hours}h`;
+    return seconds > 0 ? `${sign}${minutes}m ${seconds}s` : `${sign}${minutes}m`;
+  }
+  if (abs < 1000) return `${sign}${Math.round(abs)} ns`;
+  if (abs < 1e6) return `${sign}${Number((abs / 1e3).toPrecision(3))} µs`;
+  if (abs < 1e9) return `${sign}${Number((abs / 1e6).toPrecision(3))} ms`;
+  return `${sign}${Number((abs / 1e9).toPrecision(3))} s`;
 }
 
 function timeAxis({ time, x }, extent, unit) {

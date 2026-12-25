@@ -23,14 +23,41 @@ const seriesIndex = (name, count) => {
   return ((hash ^ (hash >>> 16)) >>> 0) % count;
 };
 
+const formatDurationNs = (ns) => {
+  if (!Number.isFinite(ns) || ns === 0) return "0 ms";
+  const sign = ns < 0 ? "-" : "";
+  const abs = Math.abs(ns);
+  if (abs >= 59.95e9) {
+    const totalSeconds = Math.round(abs / 1e9);
+    const hours = Math.floor(totalSeconds / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    const seconds = totalSeconds % 60;
+    if (hours > 0) return minutes > 0 ? `${sign}${hours}h ${minutes}m` : `${sign}${hours}h`;
+    return seconds > 0 ? `${sign}${minutes}m ${seconds}s` : `${sign}${minutes}m`;
+  }
+  if (abs >= 1e9) return `${sign}${Number((abs / 1e9).toPrecision(3))} s`;
+  if (abs >= 1e6) return `${sign}${Number((abs / 1e6).toPrecision(3))} ms`;
+  if (abs >= 1e3) return `${sign}${Number((abs / 1e3).toPrecision(3))} µs`;
+  return `${sign}${Math.round(abs)} ns`;
+};
+
+const formatCount = (n) => {
+  if (!Number.isFinite(n)) return "—";
+  const abs = Math.abs(n);
+  if (abs === 0 || Number.isInteger(n) || abs >= 1000) {
+    return String(Math.round(n)).replaceAll(/\B(?=(\d{3})+$)/gu, ",");
+  }
+  return String(Number(n.toPrecision(3)));
+};
+
 globalThis.microscope.draw((input, { width }) => {
   const { projection, rows, height, step, top, units, profile } = input;
   const { ink, ink2 = ink, series, heat, good, bad, line = ink2 } = globalThis.microscope.theme;
   const diff = projection === "differential";
   const compare = projection === "comparison";
   const ns = units.value === "ns" || units.value === "nanoseconds";
-  const unit = ns ? "ms" : units.value;
-  const value = (n) => String(ns ? n / 1e6 : n);
+  const value = (n) => (ns ? formatDurationNs(n) : formatCount(n));
+  const withUnit = (n) => (ns || !units.value ? value(n) : `${value(n)} ${units.value}`);
   const signed = (n) => `${n > 0 ? "+" : ""}${value(n)}`;
   const color = (delta) => (delta > 0 ? bad : delta < 0 ? good : ink2);
   const shapes = [];
@@ -59,13 +86,13 @@ globalThis.microscope.draw((input, { width }) => {
     bands.at(-1).spans.push([left, right, index]);
   };
   const total = profile.current;
-  let caption = `${value(total)} ${unit}`;
+  let caption = withUnit(total);
   if (rows.length === 0) {
     caption = "No data";
     text(6, (height - step) / 2, caption, "start", ink2);
   } else if (projection === "flame" || diff) {
     caption = diff
-      ? `Inclusive Δ: ${value(profile.baseline)} → ${caption}`
+      ? `Inclusive Δ: ${withUnit(profile.baseline)} → ${caption}`
       : `Inclusive: ${caption}`;
     const columns = Math.ceil(width);
     const lines = Math.ceil(Math.min(height, rows.at(-1).y + step));
@@ -145,7 +172,7 @@ globalThis.microscope.draw((input, { width }) => {
     const radius = compare && plot >= 150 ? Math.min(80, Math.floor(plot / 5)) : 0;
     const names = plot - radius * 2;
     caption = compare
-      ? `Inclusive Δ: ${value(profile.baseline)} → ${caption}`
+      ? `Inclusive Δ: ${withUnit(profile.baseline)} → ${caption}`
       : `Self / inclusive: ${caption}`;
     for (const [i, r] of rows.entries()) {
       const y = top + i * step;
