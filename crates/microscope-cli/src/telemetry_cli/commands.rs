@@ -10,6 +10,8 @@ use std::{
 
 use anyhow::Result;
 use clap::Args;
+use microscope_cloud_wire::wire::Server;
+use microscope_data::capture::Capture;
 use microscope_sql::{Severity, TableName, catalog};
 use microscope_telemetry::normalizer::unix_now_ns;
 use serde::Serialize;
@@ -17,10 +19,14 @@ use serde::Serialize;
 use super::uds_server::SCHEMA_VERSION;
 use super::{
     CliNdjsonHeader, CliNdjsonRow, EXIT_EMPTY, EXIT_ERR, EXIT_OK, EXIT_USAGE, ExecutedQuery,
-    FollowStreamEvent, OutputFormat, QueryTargetArgs, WindowRfc3339, execute_query,
+    FollowStreamEvent, OutputFormat, QueryTarget, QueryTargetArgs, WindowRfc3339, execute_query,
     exit_code_for_rows, explain_query, follow_query, format_cell, format_duration_human,
     format_rfc3339_ns, render_explain, render_query_result, resolve_query_target,
     resolve_time_window, row_to_object, sql_quote, validate_field_expr,
+};
+use crate::cli::{
+    auth::http_agent,
+    cloud::{CONTROL_TIMEOUT, fetch_projects, post_json_authed, resolve_org_id},
 };
 
 const SQL_EXAMPLES: &str = "\
@@ -472,6 +478,8 @@ pub struct TraceSpanNode {
     pub status_message: String,
     pub pid: i64,
     pub tid: i64,
+    #[serde(skip)]
+    pub host: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -492,7 +500,7 @@ fn run_trace(trace_id: &str, target: &QueryTargetArgs) -> ExitCode {
     }
 
     let spans_sql = format!(
-        "SELECT ts, duration, service, name, status, status_message, span_id, parent_id, pid, tid \
+        "SELECT ts, duration, service, name, status, status_message, span_id, parent_id, pid, tid, host \
          FROM spans WHERE trace_id = {} ORDER BY ts ASC LIMIT 1000",
         sql_quote(tid_clean)
     );
@@ -565,10 +573,32 @@ fn run_trace(trace_id: &str, target: &QueryTargetArgs) -> ExitCode {
         .map(|r| row_to_object(&logs_res.columns, r))
         .collect();
 
-    let profile_samples = target
-        .local_run_dir()
-        .map(|dir| correlate_profile_samples(dir, &span_nodes))
-        .unwrap_or_default();
+    let is_remote = matches!(target, QueryTarget::Remote { .. });
+    let profile_samples = match &target {
+        QueryTarget::LocalUds { run_dir, .. } | QueryTarget::LocalDuckDb { run_dir, .. } => {
+            correlate_profile_samples(run_dir, &span_nodes)
+        }
+        QueryTarget::Remote {
+            server,
+            token,
+            ca_file,
+            org,
+            project,
+        } => match fetch_remote_profile_samples(
+            server,
+            token,
+            ca_file.as_deref(),
+            org.as_deref(),
+            *project,
+            &span_nodes,
+        ) {
+            Ok(samples) => samples,
+            Err(e) => {
+                eprintln!("warning: could not fetch remote profile samples: {e:#}");
+                Vec::new()
+            }
+        },
+    };
 
     let view = TraceViewOutput {
         schema_version: SCHEMA_VERSION,
@@ -587,7 +617,7 @@ fn run_trace(trace_id: &str, target: &QueryTargetArgs) -> ExitCode {
                 .map_err(anyhow::Error::from)
                 .and_then(|()| stdout.write_all(b"\n").map_err(anyhow::Error::from))
         }
-        OutputFormat::Table | OutputFormat::Tsv => render_trace_text(&view, &mut stdout),
+        OutputFormat::Table | OutputFormat::Tsv => render_trace_text(&view, is_remote, &mut stdout),
     };
     let ok_code = if view.span_count == 0 && view.log_count == 0 {
         ExitCode::from(EXIT_EMPTY)
@@ -620,6 +650,7 @@ fn build_span_tree(res: &ExecutedQuery) -> Vec<TraceSpanNode> {
             status_message: get_str("status_message"),
             pid: get_i64("pid"),
             tid: get_i64("tid"),
+            host: get_str("host"),
         });
     }
 
@@ -659,6 +690,276 @@ fn build_span_tree(res: &ExecutedQuery) -> Vec<TraceSpanNode> {
     ordered
 }
 
+const MAX_REMOTE_TRACE_GROUPS: usize = 8;
+const MAX_REMOTE_PIDS_PER_GROUP: usize = 8;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RemoteTraceGroup {
+    pub service: String,
+    pub host: String,
+    pub start_ns: i64,
+    pub end_ns: i64,
+    pub total_duration_ns: i64,
+    pub pids: BTreeSet<i64>,
+}
+
+pub(crate) fn remote_trace_groups(spans: &[TraceSpanNode]) -> Vec<RemoteTraceGroup> {
+    let mut by_key: BTreeMap<(String, String), RemoteTraceGroup> = BTreeMap::new();
+    for span in spans {
+        if span.duration_ns <= 0 {
+            continue;
+        }
+        let end_ns = span.ts_ns.saturating_add(span.duration_ns);
+        if end_ns <= span.ts_ns {
+            continue;
+        }
+        let key = (span.service.clone(), span.host.clone());
+        let entry = by_key.entry(key).or_insert_with(|| RemoteTraceGroup {
+            service: span.service.clone(),
+            host: span.host.clone(),
+            start_ns: span.ts_ns,
+            end_ns,
+            total_duration_ns: 0,
+            pids: BTreeSet::new(),
+        });
+        entry.start_ns = entry.start_ns.min(span.ts_ns);
+        entry.end_ns = entry.end_ns.max(end_ns);
+        entry.total_duration_ns = entry.total_duration_ns.saturating_add(span.duration_ns);
+        if span.pid > 0 {
+            entry.pids.insert(span.pid);
+        }
+    }
+    let mut groups: Vec<RemoteTraceGroup> = by_key.into_values().collect();
+    groups.sort_by(|a, b| {
+        b.total_duration_ns
+            .cmp(&a.total_duration_ns)
+            .then_with(|| a.service.cmp(&b.service))
+            .then_with(|| a.host.cmp(&b.host))
+    });
+    groups.truncate(MAX_REMOTE_TRACE_GROUPS);
+    groups
+}
+
+pub(crate) fn build_remote_flame_request(
+    org_id: Option<i64>,
+    project_id: Option<i64>,
+    group: &RemoteTraceGroup,
+    include_pids: bool,
+) -> serde_json::Value {
+    let mut filters = Vec::new();
+    if !group.service.is_empty() {
+        filters.push(serde_json::json!({
+            "dimension": "service.name",
+            "value": group.service,
+        }));
+    }
+    if !group.host.is_empty() {
+        filters.push(serde_json::json!({
+            "dimension": "host.name",
+            "value": group.host,
+        }));
+    }
+    if include_pids {
+        for &pid in group.pids.iter().take(MAX_REMOTE_PIDS_PER_GROUP) {
+            filters.push(serde_json::json!({
+                "dimension": "process.pid",
+                "value": pid.to_string(),
+            }));
+        }
+    }
+
+    let mut scope = serde_json::Map::new();
+    if let Some(oid) = org_id {
+        scope.insert("org_id".into(), serde_json::json!(oid));
+    }
+    if let Some(pid) = project_id {
+        scope.insert("project_ids".into(), serde_json::json!([pid]));
+    }
+    scope.insert("filters".into(), serde_json::json!(filters));
+    scope.insert(
+        "time_range".into(),
+        serde_json::json!({
+            "kind": "absolute",
+            "start_time": group.start_ns,
+            "end_time": group.end_ns,
+        }),
+    );
+    serde_json::json!({ "scope": scope })
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "flame response weights and sample estimates use f64 ratios"
+)]
+pub(crate) fn accumulate_flame_samples(
+    resp: &serde_json::Value,
+    agg: &mut BTreeMap<String, (f64, f64)>,
+) -> bool {
+    if resp.get("locked").and_then(serde_json::Value::as_bool) == Some(true) {
+        return false;
+    }
+    let total_weight = resp
+        .get("weight")
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(0.0);
+    if !total_weight.is_finite() || total_weight <= 0.0 {
+        return false;
+    }
+    let total_samples = resp
+        .get("samples")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let Some(keys) = resp.get("keys").and_then(serde_json::Value::as_array) else {
+        return false;
+    };
+    let Some(own) = resp.get("own").and_then(serde_json::Value::as_array) else {
+        return false;
+    };
+    let Some(key_idx) = resp.get("key").and_then(serde_json::Value::as_array) else {
+        return false;
+    };
+
+    let mut any = false;
+    for i in 0..key_idx.len().min(own.len()) {
+        let own_v = own
+            .get(i)
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(0.0);
+        if !own_v.is_finite() || own_v <= 0.0 {
+            continue;
+        }
+        let k = key_idx
+            .get(i)
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|v| usize::try_from(v).ok())
+            .unwrap_or(usize::MAX);
+        let name = keys
+            .get(k)
+            .and_then(|entry| entry.get("name"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("<unknown>")
+            .to_owned();
+        let est_samples = if total_samples > 0 {
+            (own_v / total_weight) * (total_samples as f64)
+        } else {
+            0.0
+        };
+        let slot = agg.entry(name).or_insert((0.0, 0.0));
+        slot.0 += est_samples;
+        slot.1 += own_v;
+        any = true;
+    }
+    any
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    reason = "non-negative finite f64 weights and sample estimates are clamped before u64 cast"
+)]
+pub(crate) fn finalize_remote_samples(
+    agg: BTreeMap<String, (f64, f64)>,
+) -> Vec<TraceProfileSample> {
+    let mut out: Vec<TraceProfileSample> = agg
+        .into_iter()
+        .filter_map(|(function, (est_samples, own_weight))| {
+            if !own_weight.is_finite() || own_weight <= 0.0 {
+                return None;
+            }
+            let weight = own_weight.round().clamp(0.0, u64::MAX as f64) as u64;
+            let samples = if est_samples.is_finite() && est_samples > 0.0 {
+                est_samples.round().clamp(1.0, u64::MAX as f64) as u64
+            } else {
+                0
+            };
+            Some(TraceProfileSample {
+                function,
+                samples,
+                weight,
+                tid: 0,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        b.weight
+            .cmp(&a.weight)
+            .then_with(|| a.function.cmp(&b.function))
+    });
+    out.truncate(20);
+    out
+}
+
+fn fetch_remote_profile_samples(
+    server_raw: &str,
+    token: &str,
+    ca_file: Option<&Path>,
+    org: Option<&str>,
+    project_id: Option<i64>,
+    spans: &[TraceSpanNode],
+) -> Result<Vec<TraceProfileSample>> {
+    let groups = remote_trace_groups(spans);
+    if groups.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (server, _) = Server::parse(server_raw).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let agent = http_agent(CONTROL_TIMEOUT, ca_file)?;
+    let org_id = match org.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            if let Ok(id) = raw.parse::<i64>() {
+                Some(id)
+            } else {
+                let projects = fetch_projects(&agent, &server, token)?;
+                Some(resolve_org_id(&projects, raw)?)
+            }
+        }
+        None => None,
+    };
+
+    let mut agg: BTreeMap<String, (f64, f64)> = BTreeMap::new();
+    for group in &groups {
+        let matched = if !group.pids.is_empty() && group.pids.len() <= MAX_REMOTE_PIDS_PER_GROUP {
+            let body = build_remote_flame_request(org_id, project_id, group, true);
+            let resp = post_json_authed(&agent, &server, token, "/api/query/flame", &body)?;
+            accumulate_flame_samples(&resp, &mut agg)
+        } else {
+            false
+        };
+        if !matched {
+            let body = build_remote_flame_request(org_id, project_id, group, false);
+            let resp = post_json_authed(&agent, &server, token, "/api/query/flame", &body)?;
+            let _ = accumulate_flame_samples(&resp, &mut agg);
+        }
+    }
+
+    Ok(finalize_remote_samples(agg))
+}
+
+/// Merges overlapping or nested `[start, end)` span intervals into disjoint
+/// sorted windows so nested child spans never lose or double-count samples.
+fn merge_span_intervals(spans: &[&TraceSpanNode]) -> Vec<(i64, i64)> {
+    let mut intervals: Vec<(i64, i64)> = spans
+        .iter()
+        .filter_map(|span| {
+            let end = span.ts_ns.saturating_add(span.duration_ns.max(0));
+            (end > span.ts_ns).then_some((span.ts_ns, end))
+        })
+        .collect();
+    intervals.sort_unstable();
+    let mut merged: Vec<(i64, i64)> = Vec::with_capacity(intervals.len());
+    for (start, end) in intervals {
+        if let Some(last) = merged.last_mut()
+            && start <= last.1
+        {
+            last.1 = last.1.max(end);
+        } else {
+            merged.push((start, end));
+        }
+    }
+    merged
+}
+
 fn correlate_profile_samples(run_dir: &Path, spans: &[TraceSpanNode]) -> Vec<TraceProfileSample> {
     if spans.is_empty() {
         return Vec::new();
@@ -670,12 +971,18 @@ fn correlate_profile_samples(run_dir: &Path, spans: &[TraceSpanNode]) -> Vec<Tra
     let Ok(read) = microscope_data::capture::file::read(&bytes) else {
         return Vec::new();
     };
-    let cap = &read.capture;
+    correlate_capture_samples(&read.capture, spans)
+}
 
-    let mut ordered: Vec<_> = spans.iter().collect();
-    ordered.sort_unstable_by_key(|span| span.ts_ns);
+pub(crate) fn correlate_capture_samples(
+    cap: &Capture,
+    spans: &[TraceSpanNode],
+) -> Vec<TraceProfileSample> {
+    if spans.is_empty() {
+        return Vec::new();
+    }
 
-    // Aggregate top leaf functions from matching samples.
+    // Aggregate top leaf functions from matching samples across merged per-thread span windows.
     let mut agg: BTreeMap<(u32, String), (u64, u64)> = BTreeMap::new();
     for range in &cap.sample_ranges {
         let Some(thread) = cap.threads.get(range.thread as usize) else {
@@ -686,20 +993,26 @@ fn correlate_profile_samples(run_dir: &Path, spans: &[TraceSpanNode]) -> Vec<Tra
         };
         let tid = thread.tid;
         let pid = process.pid;
-        let mut samples = cap.thread_samples(range);
-        for span in &ordered {
-            if (span.pid > 0 && span.pid != i64::from(pid))
-                || (span.tid > 0 && span.tid != i64::from(tid))
-            {
-                continue;
-            }
-            // Consume each time-ordered sample once, even for nested spans.
-            let end = span.ts_ns.saturating_add(span.duration_ns);
-            let first = samples.time.partition_point(|&t| t < span.ts_ns);
-            let candidates = samples.slice(first..samples.len());
+        let matching: Vec<&TraceSpanNode> = spans
+            .iter()
+            .filter(|span| {
+                (span.pid <= 0 || span.pid == i64::from(pid))
+                    && (span.tid <= 0 || span.tid == i64::from(tid))
+            })
+            .collect();
+        if matching.is_empty() {
+            continue;
+        }
+        let windows = merge_span_intervals(&matching);
+        let samples = cap.thread_samples(range);
+        let mut cursor = 0_usize;
+        for (start, end) in windows {
+            let tail = samples.slice(cursor..samples.len());
+            let first = tail.time.partition_point(|&t| t < start);
+            let candidates = tail.slice(first..tail.len());
             let last = candidates.time.partition_point(|&t| t < end);
             let overlap = candidates.slice(0..last);
-            samples = candidates.slice(last..candidates.len());
+            cursor = cursor.saturating_add(first).saturating_add(last);
             for sample in overlap {
                 let leaf_name = cap
                     .stacks
@@ -736,7 +1049,11 @@ fn correlate_profile_samples(run_dir: &Path, spans: &[TraceSpanNode]) -> Vec<Tra
     out
 }
 
-fn render_trace_text<W: Write>(view: &TraceViewOutput, out: &mut W) -> Result<()> {
+pub(crate) fn render_trace_text<W: Write>(
+    view: &TraceViewOutput,
+    is_remote: bool,
+    out: &mut W,
+) -> Result<()> {
     writeln!(
         out,
         "Trace {} ({} spans, {} logs, {} profile hotspots)",
@@ -784,13 +1101,23 @@ fn render_trace_text<W: Write>(view: &TraceViewOutput, out: &mut W) -> Result<()
         }
     }
     if !view.profile_samples.is_empty() {
-        writeln!(out, "\nProfile samples:")?;
+        writeln!(out, "\nProfile samples (time-overlap during trace):")?;
         for s in &view.profile_samples {
-            writeln!(
-                out,
-                "  tid={}  samples={}  weight={}  {}",
-                s.tid, s.samples, s.weight, s.function
-            )?;
+            if is_remote && s.tid == 0 {
+                writeln!(
+                    out,
+                    "  samples={}  weight={}  {}",
+                    s.samples,
+                    format_duration_human(i64::try_from(s.weight).unwrap_or(i64::MAX)),
+                    s.function
+                )?;
+            } else {
+                writeln!(
+                    out,
+                    "  tid={}  samples={}  weight={}  {}",
+                    s.tid, s.samples, s.weight, s.function
+                )?;
+            }
         }
     }
     Ok(())

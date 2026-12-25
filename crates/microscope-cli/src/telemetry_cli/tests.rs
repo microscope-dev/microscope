@@ -322,3 +322,230 @@ async fn live_uds_server_handles_sql_explain_and_follow_streaming() {
     assert!(!sock_path.exists(), "query.sock should be removed on stop");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn local_trace_sample_correlation_handles_nested_overlapping_and_multi_thread_spans() {
+    use super::commands::{TraceSpanNode, correlate_capture_samples};
+    use microscope_data::capture::{
+        builder::{CaptureBuilder, LineInput},
+        records::{FrameKind, NONE},
+    };
+    use microscope_engine::model::{Pid, Tid};
+
+    let mut builder = CaptureBuilder::new();
+    let module = builder.module("/bin/app", Some("abcd"), [1; 16], 4096);
+    let t1 = builder.thread(Pid::new(42), Tid::new(100), 0);
+    let t2 = builder.thread(Pid::new(42), Tid::new(200), 0);
+
+    let f_parent = builder.frame(FrameKind::Native, module, 0x1000, 0);
+    let f_child = builder.frame(FrameKind::Native, module, 0x2000, 0);
+    let f_other = builder.frame(FrameKind::Native, module, 0x3000, 0);
+    for (frame, name) in [
+        (f_parent, "handle_request"),
+        (f_child, "hash_password"),
+        (f_other, "worker_job"),
+    ] {
+        builder.symbolize(
+            frame,
+            module,
+            &[LineInput {
+                function: name,
+                file: Some("app.rs"),
+                line: 10,
+                column: 1,
+                declared: Some(("app.rs", 1)),
+                role: 0,
+            }],
+        );
+    }
+
+    let s_parent = builder.stack(&[f_parent]);
+    let s_child = builder.stack(&[f_child, f_parent]);
+    let s_other = builder.stack(&[f_other]);
+
+    // Thread 100 samples: before trace (50), in parent before child (150),
+    // inside nested child (250), after child inside parent (350),
+    // inside overlapping sibling extending past parent (550), after trace (700).
+    builder.sample(t1, 50, 10, s_parent, NONE);
+    builder.sample(t1, 150, 20, s_parent, NONE);
+    builder.sample(t1, 250, 30, s_child, NONE);
+    builder.sample(t1, 350, 40, s_parent, NONE);
+    builder.sample(t1, 550, 50, s_child, NONE);
+    builder.sample(t1, 700, 60, s_parent, NONE);
+
+    // Thread 200 sample inside child2 window [200, 400).
+    builder.sample(t2, 300, 70, s_other, NONE);
+
+    let cap = builder.finish();
+    let span = |id: &str, ts: i64, dur: i64, pid: i64, tid: i64| TraceSpanNode {
+        span_id: id.to_owned(),
+        parent_id: String::new(),
+        depth: 0,
+        service: "api".to_owned(),
+        name: id.to_owned(),
+        ts_ns: ts,
+        duration_ns: dur,
+        status: "ok".to_owned(),
+        status_message: String::new(),
+        pid,
+        tid,
+        host: "web-1".to_owned(),
+    };
+
+    let spans = vec![
+        // Parent covers [100, 500) on tid 100.
+        span("parent", 100, 400, 42, 100),
+        // Nested child covers [200, 300) on tid 100 (must not double-count t=250).
+        span("child", 200, 100, 42, 100),
+        // Overlapping sibling covers [450, 600) on tid 100 (must include t=550).
+        span("overlap", 450, 150, 42, 100),
+        // Child on tid 200 covers [200, 400) (must include t=300 without interference).
+        span("worker", 200, 200, 42, 200),
+    ];
+
+    let got = correlate_capture_samples(&cap, &spans);
+    let by_key: BTreeMap<(u32, String), (u64, u64)> = got
+        .iter()
+        .map(|s| ((s.tid, s.function.clone()), (s.samples, s.weight)))
+        .collect();
+
+    assert_eq!(
+        by_key.get(&(100, "hash_password".to_owned())),
+        Some(&(2, 80)),
+        "t=250 (30) and t=550 (50) must each be counted exactly once: {got:?}"
+    );
+    assert_eq!(
+        by_key.get(&(100, "handle_request".to_owned())),
+        Some(&(2, 60)),
+        "t=150 (20) and t=350 (40) must be counted; t=50 and t=700 excluded: {got:?}"
+    );
+    assert_eq!(
+        by_key.get(&(200, "worker_job".to_owned())),
+        Some(&(1, 70)),
+        "t=300 on tid 200 must be correlated independently: {got:?}"
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn remote_trace_correlation_builds_flame_scope_aggregates_and_renders_text_and_json() {
+    use super::commands::{
+        TraceSpanNode, TraceViewOutput, accumulate_flame_samples, build_remote_flame_request,
+        finalize_remote_samples, remote_trace_groups, render_trace_text,
+    };
+
+    let spans = vec![
+        TraceSpanNode {
+            span_id: "1111111111111111".to_owned(),
+            parent_id: String::new(),
+            depth: 0,
+            service: "orders-api".to_owned(),
+            name: "POST /orders".to_owned(),
+            ts_ns: 1_700_000_000_000_000_000,
+            duration_ns: 80_000_000,
+            status: "ok".to_owned(),
+            status_message: String::new(),
+            pid: 1234,
+            tid: 1235,
+            host: "node-a".to_owned(),
+        },
+        TraceSpanNode {
+            span_id: "2222222222222222".to_owned(),
+            parent_id: "1111111111111111".to_owned(),
+            depth: 1,
+            service: "orders-api".to_owned(),
+            name: "hashPassword".to_owned(),
+            ts_ns: 1_700_000_000_010_000_000,
+            duration_ns: 50_000_000,
+            status: "ok".to_owned(),
+            status_message: String::new(),
+            pid: 1234,
+            tid: 1235,
+            host: "node-a".to_owned(),
+        },
+    ];
+
+    let groups = remote_trace_groups(&spans);
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].service, "orders-api");
+    assert_eq!(groups[0].host, "node-a");
+    assert_eq!(groups[0].start_ns, 1_700_000_000_000_000_000);
+    assert_eq!(groups[0].end_ns, 1_700_000_000_080_000_000);
+    assert_eq!(groups[0].pids, BTreeSet::from([1234]));
+
+    let with_pid = build_remote_flame_request(Some(7), Some(99), &groups[0], true);
+    assert_eq!(with_pid["scope"]["org_id"], 7);
+    assert_eq!(with_pid["scope"]["project_ids"], serde_json::json!([99]));
+    assert_eq!(
+        with_pid["scope"]["filters"],
+        serde_json::json!([
+            { "dimension": "service.name", "value": "orders-api" },
+            { "dimension": "host.name", "value": "node-a" },
+            { "dimension": "process.pid", "value": "1234" },
+        ])
+    );
+    let without_pid = build_remote_flame_request(None, Some(99), &groups[0], false);
+    assert!(without_pid["scope"].get("org_id").is_none());
+    assert_eq!(without_pid["scope"]["filters"].as_array().unwrap().len(), 2);
+
+    let flame_resp = serde_json::json!({
+        "nodes": 3,
+        "weight": 50_000_000_u64,
+        "samples": 5_u64,
+        "unit": "nanoseconds",
+        "locked": false,
+        "keys": [
+            { "name": "handleRequest", "kind": "function" },
+            { "name": "pbkdf2Sync", "kind": "function" },
+            { "name": "jsonEncode", "kind": "function" },
+        ],
+        "own": [0.0, 40_000_000.0, 10_000_000.0],
+        "total": [50_000_000.0, 40_000_000.0, 10_000_000.0],
+        "key": [0, 1, 2],
+        "depth": [0, 1, 1],
+    });
+    let mut agg = BTreeMap::new();
+    assert!(accumulate_flame_samples(&flame_resp, &mut agg));
+    assert!(!accumulate_flame_samples(
+        &serde_json::json!({ "locked": true, "weight": 100.0 }),
+        &mut agg
+    ));
+
+    let samples = finalize_remote_samples(agg);
+    assert_eq!(samples.len(), 2);
+    assert_eq!(samples[0].function, "pbkdf2Sync");
+    assert_eq!(samples[0].weight, 40_000_000);
+    assert_eq!(samples[0].samples, 4);
+    assert_eq!(samples[0].tid, 0);
+    assert_eq!(samples[1].function, "jsonEncode");
+    assert_eq!(samples[1].weight, 10_000_000);
+    assert_eq!(samples[1].samples, 1);
+
+    let view = TraceViewOutput {
+        schema_version: 1,
+        trace_id: "4bf92f3577b34da6a3ce929d0e0e4736".to_owned(),
+        span_count: spans.len(),
+        log_count: 0,
+        spans,
+        logs: Vec::new(),
+        profile_samples: samples,
+    };
+
+    // JSON keeps schema parity (no unexpected `host` field on spans).
+    let json_val = serde_json::to_value(&view).unwrap();
+    assert!(json_val["spans"][0].get("host").is_none());
+    assert_eq!(json_val["profile_samples"].as_array().unwrap().len(), 2);
+
+    let mut remote_text = Vec::new();
+    render_trace_text(&view, true, &mut remote_text).unwrap();
+    let rendered = String::from_utf8(remote_text).unwrap();
+    assert!(
+        rendered.contains("Profile samples (time-overlap during trace):"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("pbkdf2Sync"), "{rendered}");
+    assert!(
+        !rendered.contains("tid=0"),
+        "remote text should not print tid=0: {rendered}"
+    );
+}
