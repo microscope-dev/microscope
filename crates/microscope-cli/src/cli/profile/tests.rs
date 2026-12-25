@@ -401,6 +401,7 @@ fn a_report_starts_with_how_its_samples_were_taken() {
             total,
             event,
             "nanoseconds",
+            false,
             &mut out,
         )
         .unwrap();
@@ -454,7 +455,7 @@ fn a_report_says_how_much_of_the_run_an_event_without_a_counter_missed() {
 
     let notes = [None, Some(1), Some(2), Some(3), Some(4)].map(|event| {
         let mut out = Vec::new();
-        super::summary::summary(&profile, event, 10, &mut out).unwrap();
+        super::summary::summary(&profile, event, None, 10, &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
         text.lines()
             .find(|line| line.contains("counter"))
@@ -693,7 +694,7 @@ fn zero_samples_warning_fires_when_target_used_cpu_and_skips_other_cases() {
         "{warning}"
     );
     let mut out = Vec::new();
-    super::summary::summary(&affinity_mismatch, None, 10, &mut out).unwrap();
+    super::summary::summary(&affinity_mismatch, None, None, 10, &mut out).unwrap();
     let report_text = String::from_utf8(out).unwrap();
     assert!(
         report_text.contains("Warning: captured 0 samples even though the target used CPU"),
@@ -844,4 +845,277 @@ fn record_debug_file_options_merges_cli_flags_and_config() {
     let merged_cfg = super::debug_file_options(&plain.debug_files, &cfg_enabled);
     assert_eq!(merged_cfg.directories, vec![PathBuf::from("/cfg/only")]);
     assert!(merged_cfg.debuginfod);
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end verification of --pid/--tid filtering across ordinary, syscall summary/log, and --json reports"
+)]
+fn pid_and_tid_filter_syscalls_headers_and_json_totals() {
+    use clap::Parser as _;
+    use microscope_data::capture::CaptureBuilder;
+    use microscope_data::capture::builder::LineInput;
+    use microscope_data::capture::records::{CallOutcome, FrameKind, NONE, Syscall, SyscallStat};
+    use microscope_data::model::{Pid, Tid};
+    use microscope_engine::syscalls::{Abi, SyscallId};
+
+    #[derive(clap::Parser)]
+    struct Wrapper {
+        #[command(flatten)]
+        args: super::ReportArgs,
+    }
+
+    let mut builder = CaptureBuilder::new();
+    builder.setting("program", "multi-worker");
+    builder.setting("weight", "nanoseconds");
+    builder.setting("start", "0");
+    builder.setting("end", "1000000000");
+
+    let module = builder.module("/bin/multi-worker", None, [0; 16], 0x1000);
+    let make_stack = |b: &mut CaptureBuilder, name: &str, addr: u64| {
+        let frame = b.frame(FrameKind::Native, module, addr, 0);
+        b.symbolize(
+            frame,
+            module,
+            &[LineInput {
+                function: name,
+                file: Some("worker.c"),
+                line: 10,
+                column: 0,
+                declared: None,
+                role: 0,
+            }],
+        );
+        b.stack(&[frame])
+    };
+
+    let p1 = Pid::new(100);
+    let p2 = Pid::new(200);
+    let proc1 = builder.process(p1, 0);
+    let proc2 = builder.process(p2, 0);
+    let t1 = builder.thread(p1, Tid::new(101), 0);
+    let t2 = builder.thread(p1, Tid::new(102), 0);
+    let t3 = builder.thread(p2, Tid::new(201), 0);
+
+    let s1 = make_stack(&mut builder, "worker_one", 0x100);
+    let s2 = make_stack(&mut builder, "worker_two", 0x200);
+    let s3 = make_stack(&mut builder, "other_proc", 0x300);
+
+    // CPU samples: t1=200ms (2 samples), t2=300ms (1 sample), t3=500ms (1 sample)
+    builder.sample(t1, 100, 100_000_000, s1, NONE);
+    builder.sample(t1, 200, 100_000_000, s1, NONE);
+    builder.sample(t2, 300, 300_000_000, s2, NONE);
+    builder.sample(t3, 400, 500_000_000, s3, NONE);
+
+    // Syscall events + kernel stats on distinct threads
+    let read_id = SyscallId::named(Abi::X86_64, "read").expect("read");
+    let write_id = SyscallId::named(Abi::X86_64, "write").expect("write");
+    let getpid_id = SyscallId::named(Abi::X86_64, "getpid").expect("getpid");
+
+    builder.syscall(
+        Syscall {
+            entered: 10,
+            exited: 1_010,
+            ret: 4,
+            args: [3, 0, 4, 0, 0, 0],
+            thread: t1,
+            captures: 0,
+            captures_len: 0,
+            stack: s1,
+            number: read_id.number,
+            abi: read_id.abi as u8,
+            outcome: CallOutcome::Returned as u8,
+            flags: 0,
+        },
+        &[],
+    );
+    builder.syscall(
+        Syscall {
+            entered: 20,
+            exited: 2_020,
+            ret: 8,
+            args: [1, 0, 8, 0, 0, 0],
+            thread: t2,
+            captures: 0,
+            captures_len: 0,
+            stack: s2,
+            number: write_id.number,
+            abi: write_id.abi as u8,
+            outcome: CallOutcome::Returned as u8,
+            flags: 0,
+        },
+        &[],
+    );
+    builder.syscall_stat(
+        SyscallStat {
+            calls: 5,
+            errors: 0,
+            timed: 5,
+            total_ns: 5_000,
+            min_ns: 1_000,
+            max_ns: 1_000,
+            bytes: 0,
+            log2_ns: [0; 40],
+            process: proc2,
+            thread: t3,
+            errnos: 0,
+            errno_count: 0,
+            number: getpid_id.number,
+            abi: getpid_id.abi as u8,
+        },
+        &[],
+    );
+    // Also add a kernel stat on proc1/t1 to verify both counted stats and events filter.
+    builder.syscall_stat(
+        SyscallStat {
+            calls: 2,
+            errors: 1,
+            timed: 2,
+            total_ns: 4_000,
+            min_ns: 2_000,
+            max_ns: 2_000,
+            bytes: 0,
+            log2_ns: [0; 40],
+            process: proc1,
+            thread: t1,
+            errnos: 0,
+            errno_count: 0,
+            number: read_id.number,
+            abi: read_id.abi as u8,
+        },
+        &[],
+    );
+
+    let dir = std::env::temp_dir().join(format!(
+        "microscope-bug17-filter-test-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("threads.usprof");
+    let mut raw = Vec::new();
+    microscope_data::capture::file::write(&builder.finish(), &mut raw).unwrap();
+    std::fs::write(&path, raw).unwrap();
+    let path_str = path.to_str().unwrap();
+
+    let run = |extra: &[&str]| -> String {
+        let mut cmd_args = vec!["microscope", path_str];
+        cmd_args.extend_from_slice(extra);
+        let parsed = Wrapper::try_parse_from(cmd_args).expect("parse args").args;
+        let mut out = Vec::new();
+        super::report(&parsed, crate::cli::terminal::ColorChoice::Never, &mut out)
+            .expect("render report");
+        String::from_utf8(out).unwrap()
+    };
+
+    // 1. --syscalls --summary --tid 101: only TID 101's 3 read calls (1 event + 2 stats), 1 failed.
+    let sys_t1 = run(&["--syscalls", "--summary", "--tid", "101"]);
+    assert!(
+        sys_t1.contains("multi-worker: 3 system calls, 1 failed"),
+        "{sys_t1}"
+    );
+    assert!(
+        sys_t1.contains("read") && !sys_t1.contains("write") && !sys_t1.contains("getpid"),
+        "{sys_t1}"
+    );
+    assert!(
+        sys_t1.contains("worker_one") && !sys_t1.contains("worker_two"),
+        "{sys_t1}"
+    );
+
+    // 2. --syscalls --summary --tid 999999 (nonexistent): 0 calls, empty table, no call sites.
+    let sys_missing = run(&["--syscalls", "--summary", "--tid", "999999"]);
+    assert!(
+        sys_missing.contains("multi-worker: 0 system calls, 0 failed"),
+        "{sys_missing}"
+    );
+    assert!(
+        !sys_missing.contains("read")
+            && !sys_missing.contains("write")
+            && !sys_missing.contains("getpid")
+            && !sys_missing.contains("By call site"),
+        "{sys_missing}"
+    );
+
+    // 3. --syscalls (log) --tid 102 and nonexistent --tid 999999.
+    let log_t2 = run(&["--syscalls", "--tid", "102"]);
+    assert!(
+        log_t2.contains("write(") && !log_t2.contains("read("),
+        "{log_t2}"
+    );
+    let log_missing = run(&["--syscalls", "--tid", "999999"]);
+    assert!(
+        !log_missing.contains("read(") && !log_missing.contains("write("),
+        "{log_missing}"
+    );
+
+    // 4. Ordinary report --tid 101: header, functions, and syscalls all filtered.
+    let ord_t1 = run(&["--tid", "101"]);
+    assert!(
+        ord_t1.starts_with("multi-worker: 2 samples, 0.200 s\n"),
+        "{ord_t1}"
+    );
+    assert!(ord_t1.contains("3 system calls, 1 failed"), "{ord_t1}");
+    assert!(
+        ord_t1.contains("worker_one")
+            && !ord_t1.contains("worker_two")
+            && !ord_t1.contains("other_proc"),
+        "{ord_t1}"
+    );
+    assert!(ord_t1.contains("Selected: 0.200 s of 1.000 s."), "{ord_t1}");
+
+    // 5. Ordinary report --tid 999999 (nonexistent): 0 samples, 0.000 s, 0 syscalls, no functions.
+    let ord_missing = run(&["--tid", "999999"]);
+    assert!(
+        ord_missing.starts_with("multi-worker: 0 samples, 0.000 s\n"),
+        "{ord_missing}"
+    );
+    assert!(
+        ord_missing.contains("0 system calls, 0 failed"),
+        "{ord_missing}"
+    );
+    assert!(
+        !ord_missing.contains("worker_one")
+            && !ord_missing.contains("worker_two")
+            && !ord_missing.contains("other_proc"),
+        "{ord_missing}"
+    );
+
+    // 6. --pid 200 filters to proc2 only.
+    let pid_report = run(&["--pid", "200"]);
+    assert!(
+        pid_report.starts_with("multi-worker: 1 samples, 0.500 s\n"),
+        "{pid_report}"
+    );
+    assert!(
+        pid_report.contains("5 system calls, 0 failed"),
+        "{pid_report}"
+    );
+    assert!(
+        pid_report.contains("getpid")
+            && !pid_report.contains("read")
+            && !pid_report.contains("write"),
+        "{pid_report}"
+    );
+
+    // 7. --json --tid 101 and --json --tid 999999: metadata totals match filtered thread.
+    let json_t1: serde_json::Value =
+        serde_json::from_str(&run(&["--json", "--tid", "101"])).expect("json t1");
+    assert_eq!(json_t1["metadata"]["samples"], 2);
+    assert_eq!(json_t1["metadata"]["weight"], 200_000_000_u64);
+    assert_eq!(json_t1["metadata"]["selected_weight"], 200_000_000_u64);
+    assert_eq!(json_t1["metadata"]["cpu_seconds"], 0.2);
+    let funcs_t1 = json_t1["functions"].as_array().unwrap();
+    assert_eq!(funcs_t1.len(), 1);
+    assert_eq!(funcs_t1[0]["name"], "worker_one");
+
+    let json_missing: serde_json::Value =
+        serde_json::from_str(&run(&["--json", "--tid", "999999"])).expect("json missing");
+    assert_eq!(json_missing["metadata"]["samples"], 0);
+    assert_eq!(json_missing["metadata"]["weight"], 0);
+    assert_eq!(json_missing["metadata"]["selected_weight"], 0);
+    assert_eq!(json_missing["metadata"]["cpu_seconds"], 0.0);
+    assert!(json_missing["functions"].as_array().unwrap().is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

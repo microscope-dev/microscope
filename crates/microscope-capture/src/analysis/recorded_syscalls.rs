@@ -54,6 +54,54 @@ impl RecordedSyscalls {
         }
         folded
     }
+
+    /// Returns a view of these recorded syscalls retaining only entries whose
+    /// `(pid, tid)` satisfies `keep`.
+    #[must_use]
+    pub fn filter_threads(&self, mut keep: impl FnMut(Pid, Tid) -> bool) -> Self {
+        let mut counted = Folded::default();
+        for (&(pid, tid, call), stats) in &self.counted.by_call {
+            if keep(pid, tid) {
+                counted
+                    .by_call
+                    .entry((pid, tid, call))
+                    .or_default()
+                    .merge(stats);
+            }
+        }
+
+        let events = self
+            .events
+            .iter()
+            .filter(|recorded| match &recorded.event {
+                TraceEvent::Call(call) => keep(call.process, call.thread),
+                TraceEvent::Signal {
+                    process, thread, ..
+                }
+                | TraceEvent::Exec {
+                    process, thread, ..
+                }
+                | TraceEvent::ThreadExit {
+                    process, thread, ..
+                } => keep(*process, *thread),
+                TraceEvent::Spawn {
+                    parent,
+                    parent_thread,
+                    ..
+                } => keep(*parent, *parent_thread),
+                TraceEvent::Exit { .. }
+                | TraceEvent::Descriptor { .. }
+                | TraceEvent::Lost { .. } => false,
+            })
+            .cloned()
+            .collect();
+
+        Self {
+            events,
+            counted,
+            lost: self.lost,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -4,7 +4,7 @@ use microscope_engine::profiler::{MarkerKind, Profile, Source};
 use super::super::format::plural;
 use super::args::MetricArg;
 use super::record::{behind, should_show_ring_warning, without_a_counter, zero_samples_warning};
-use super::render::precision_for_event;
+use super::render::{ThreadSelection, precision_for_event};
 use super::report;
 
 const FEWEST_JUDGED_SAMPLES: u64 = 50;
@@ -400,6 +400,42 @@ pub(super) fn display_program(profile: &Profile) -> &str {
     base
 }
 
+pub(super) fn filtered_event_totals(
+    profile: &Profile,
+    event: Option<u32>,
+    threads: Option<&[u32]>,
+) -> (u64, u64) {
+    let Some(rows) = threads else {
+        return event.map_or_else(
+            || {
+                (
+                    u64::try_from(profile.samples()).unwrap_or(u64::MAX),
+                    profile.total_weight(),
+                )
+            },
+            |ev| profile.event_totals(ev),
+        );
+    };
+    let target_event = event.unwrap_or(0);
+    let capture = profile.capture();
+    let mut count = 0_u64;
+    let mut weight = 0_u64;
+    for range in &capture.sample_ranges {
+        if !rows.contains(&range.thread) {
+            continue;
+        }
+        let samples = capture.thread_samples(range);
+        let events = capture.thread_sample_events(range);
+        for (idx, &w) in samples.weight.iter().enumerate() {
+            if events.get(idx).copied().unwrap_or(0) == target_event {
+                count = count.saturating_add(1);
+                weight = weight.saturating_add(w);
+            }
+        }
+    }
+    (count, weight)
+}
+
 #[expect(
     clippy::cast_precision_loss,
     reason = "seconds and percentages need no more precision than f64's"
@@ -410,6 +446,7 @@ pub(super) fn write_summary_header(
     total: u64,
     selected_event: Option<u32>,
     unit: &str,
+    filtered: bool,
     out: &mut impl std::io::Write,
 ) -> Result<()> {
     let program = display_program(profile);
@@ -424,7 +461,8 @@ pub(super) fn write_summary_header(
         .map(|r| format!(" ({r} runs)"))
         .unwrap_or_default();
 
-    if unit == "executions"
+    if !filtered
+        && unit == "executions"
         && (profile.counted() > 0 || profile.setting("function stacks").is_some())
     {
         let calls = profile.counted().saturating_sub(profile.repeats());
@@ -446,7 +484,8 @@ pub(super) fn write_summary_header(
             out,
             "Stacks are sampled; function costs are estimates, not exact call counts."
         )?;
-    } else if selected_event.is_none()
+    } else if !filtered
+        && selected_event.is_none()
         && let Some((raised, kept)) = profile.kept_share()
     {
         writeln!(
@@ -471,24 +510,22 @@ pub(super) fn write_summary_header(
 pub(super) fn summary(
     profile: &Profile,
     selected_event: Option<u32>,
+    threads: Option<&ThreadSelection>,
     limit: usize,
     out: &mut impl std::io::Write,
 ) -> Result<()> {
     let _span = microscope_engine::span!("report summary");
-    let (sample_count, total, unit_owned) = selected_event.map_or_else(
+    let thread_rows = threads.map(|selection| selection.rows.as_slice());
+    let (sample_count, total) = filtered_event_totals(profile, selected_event, thread_rows);
+    let unit_owned = selected_event.map_or_else(
         || {
-            (
-                u64::try_from(profile.samples()).unwrap_or(u64::MAX),
-                profile.total_weight(),
-                profile
-                    .setting("weight")
-                    .unwrap_or("nanoseconds")
-                    .to_owned(),
-            )
+            profile
+                .setting("weight")
+                .unwrap_or("nanoseconds")
+                .to_owned()
         },
         |ev| {
-            let (count, weight) = profile.event_totals(ev);
-            let unit = profile
+            profile
                 .recorded_events()
                 .into_iter()
                 .find(|info| info.index == ev)
@@ -500,12 +537,20 @@ pub(super) fn summary(
                             .to_owned()
                     },
                     |info| info.unit,
-                );
-            (count, weight, unit)
+                )
         },
     );
     let unit = unit_owned.as_str();
-    write_summary_header(profile, sample_count, total, selected_event, unit, out)?;
+    let filtered = threads.is_some();
+    write_summary_header(
+        profile,
+        sample_count,
+        total,
+        selected_event,
+        unit,
+        filtered,
+        out,
+    )?;
 
     let lost = profile.lost_samples();
     if let Some(dropped) = profile.dropped_samples() {
@@ -526,12 +571,15 @@ pub(super) fn summary(
         writeln!(out, "The recording kept {window} it reached.")?;
     }
 
-    wrapper_exec_hint(profile, selected_event, total, unit, out)?;
-    coverage(profile, sample_count, unit, lost, out)?;
+    if !filtered {
+        wrapper_exec_hint(profile, selected_event, total, unit, out)?;
+        coverage(profile, sample_count, unit, lost, out)?;
+    }
     let event = selected_event.unwrap_or(0);
     if let Some(starved) = without_a_counter(profile, event) {
         writeln!(out, "T{}.", &starved[1..])?;
-    } else if event == 0
+    } else if !filtered
+        && event == 0
         && let Some(warning) = zero_samples_warning(profile)
     {
         let mut line = warning.to_owned();
@@ -549,11 +597,11 @@ pub(super) fn summary(
     {
         writeln!(out, "Note: {fallback}.")?;
     }
-    pmu_summary(profile, unit, false, out)?;
+    pmu_summary(profile, unit, filtered, out)?;
     syscall_overhead_note(profile, out)?;
     snapshots(profile, out)?;
 
-    instrumentation(profile, limit, out)
+    instrumentation(profile, threads, limit, out)
 }
 
 pub(super) fn resolve_report_event(
@@ -844,7 +892,11 @@ pub(super) fn pmu_diff_summary(
     clippy::cast_precision_loss,
     reason = "seconds need no more precision than f64's"
 )]
-pub(super) fn off_cpu(profile: &Profile, out: &mut impl std::io::Write) -> Result<()> {
+pub(super) fn off_cpu(
+    profile: &Profile,
+    threads: Option<&ThreadSelection>,
+    out: &mut impl std::io::Write,
+) -> Result<()> {
     if profile.setting("off-CPU") != Some("on") {
         return Ok(());
     }
@@ -852,6 +904,9 @@ pub(super) fn off_cpu(profile: &Profile, out: &mut impl std::io::Write) -> Resul
     let (sdk, threads): (Vec<_>, Vec<_>) = profile
         .threads()
         .into_iter()
+        .filter(|thread| {
+            threads.is_none_or(|selection| selection.matches_pid_tid(thread.pid, thread.tid))
+        })
         .partition(|thread| thread.name.as_deref() == Some(SDK_THREAD));
     let off =
         |thread: &microscope_engine::profiler::ProfileThread| thread.blocked + thread.preempted;
@@ -914,6 +969,7 @@ const SDK_THREAD: &str = "microscope-sdk";
 
 pub(super) fn instrumentation(
     profile: &Profile,
+    threads: Option<&ThreadSelection>,
     limit: usize,
     out: &mut impl std::io::Write,
 ) -> Result<()> {
@@ -921,13 +977,18 @@ pub(super) fn instrumentation(
         writeln!(out, "{problem}.")?;
     }
 
-    let (labels, zones): (Vec<_>, Vec<_>) =
-        profile.zones().into_iter().partition(|zone| zone.runtime);
+    let (labels, zones): (Vec<_>, Vec<_>) = profile
+        .zones()
+        .into_iter()
+        .filter(|zone| {
+            threads.is_none_or(|selection| selection.matches_pid_tid(zone.pid, zone.tid))
+        })
+        .partition(|zone| zone.runtime);
     let names = ThreadNames::of(profile);
 
     let counts = profile.probe_counts();
     if counts.events > 0 || counts.lost() {
-        program_instrumentation(profile, &names, &zones, counts, limit, out)?;
+        program_instrumentation(profile, &names, &zones, counts, threads, limit, out)?;
     }
 
     runtime_labels(&names, &labels, limit, out)
@@ -942,6 +1003,7 @@ fn program_instrumentation(
     names: &ThreadNames,
     zones: &[microscope_engine::profiler::ProfileZone],
     counts: microscope_engine::profiler::ProbeCounts,
+    threads: Option<&ThreadSelection>,
     limit: usize,
     out: &mut impl std::io::Write,
 ) -> Result<()> {
@@ -1006,7 +1068,7 @@ fn program_instrumentation(
         )?;
     }
 
-    messages(profile, names, limit, out)?;
+    messages(profile, names, threads, limit, out)?;
     thread_zones(names, zones, limit, out)
 }
 
@@ -1102,10 +1164,17 @@ impl ThreadNames {
 fn messages(
     profile: &Profile,
     names: &ThreadNames,
+    threads: Option<&ThreadSelection>,
     limit: usize,
     out: &mut impl std::io::Write,
 ) -> Result<()> {
-    let mut said = profile.program_markers();
+    let mut said: Vec<_> = profile
+        .program_markers()
+        .into_iter()
+        .filter(|marker| {
+            threads.is_none_or(|selection| selection.matches_pid_tid(marker.pid, marker.tid))
+        })
+        .collect();
     said.sort_by_key(|marker| marker.time);
     if !said.is_empty() {
         let shown = said.get(..limit).unwrap_or(&said);

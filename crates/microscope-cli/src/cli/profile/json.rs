@@ -12,6 +12,7 @@ use microscope_engine::profiler::{
 use serde::Serialize;
 
 use super::report::{MetricScale, effective_clock_ghz, ensure_same_unit};
+use super::summary::filtered_event_totals;
 
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -360,6 +361,7 @@ struct MetadataContext<'a> {
     program: &'a str,
     source: Source,
     selected_event: Option<u32>,
+    threads: Option<&'a [u32]>,
     metric_unit: &'a str,
     selected_weight: Option<u64>,
     waits_weight: u64,
@@ -377,7 +379,7 @@ fn metadata(profile: &Profile, ctx: MetadataContext<'_>) -> JsonMetadata {
         .recorded_events()
         .into_iter()
         .map(|ev| {
-            let (samples, weight) = profile.event_totals(ev.index);
+            let (samples, weight) = filtered_event_totals(profile, Some(ev.index), ctx.threads);
             JsonRecordedEvent {
                 index: ev.index,
                 name: ev.name,
@@ -390,34 +392,36 @@ fn metadata(profile: &Profile, ctx: MetadataContext<'_>) -> JsonMetadata {
 
     let (samples, weight, weight_unit, selected_event_name) = match ctx.source {
         Source::Waits => (0, ctx.waits_weight, "nanoseconds".to_owned(), None),
-        Source::Samples => ctx.selected_event.map_or_else(
-            || {
-                (
-                    u64::try_from(profile.samples()).unwrap_or(u64::MAX),
-                    profile.total_weight(),
-                    profile
-                        .setting("weight")
-                        .unwrap_or("nanoseconds")
-                        .to_owned(),
-                    recorded_events.first().map(|info| info.name.clone()),
-                )
-            },
-            |ev| {
-                let (count, weight) = profile.event_totals(ev);
-                let found = recorded_events.iter().find(|info| info.index == ev);
-                let unit = found.map_or_else(
-                    || {
+        Source::Samples => {
+            let (count, weight) = filtered_event_totals(profile, ctx.selected_event, ctx.threads);
+            ctx.selected_event.map_or_else(
+                || {
+                    (
+                        count,
+                        weight,
                         profile
                             .setting("weight")
                             .unwrap_or("nanoseconds")
-                            .to_owned()
-                    },
-                    |info| info.unit.clone(),
-                );
-                let name = found.map(|info| info.name.clone());
-                (count, weight, unit, name)
-            },
-        ),
+                            .to_owned(),
+                        recorded_events.first().map(|info| info.name.clone()),
+                    )
+                },
+                |ev| {
+                    let found = recorded_events.iter().find(|info| info.index == ev);
+                    let unit = found.map_or_else(
+                        || {
+                            profile
+                                .setting("weight")
+                                .unwrap_or("nanoseconds")
+                                .to_owned()
+                        },
+                        |info| info.unit.clone(),
+                    );
+                    let name = found.map(|info| info.name.clone());
+                    (count, weight, unit, name)
+                },
+            )
+        }
     };
 
     let cpu_seconds = (ctx.source == Source::Samples && weight_unit == "nanoseconds")
@@ -759,6 +763,7 @@ pub fn write_report(
             program,
             source,
             selected_event: options.event,
+            threads: query.threads.as_deref(),
             metric_unit: &scale.unit,
             selected_weight: (query.threads.is_some() || !query.transforms.is_empty())
                 .then_some(denominator),
@@ -840,6 +845,7 @@ fn build_diff(
             program: base_program,
             source,
             selected_event: options.base_event,
+            threads: base_query.threads.as_deref(),
             metric_unit: &base_scale.unit,
             selected_weight: (base_query.threads.is_some() || !base_query.transforms.is_empty())
                 .then_some(base_scale.scale(base_untransformed)),

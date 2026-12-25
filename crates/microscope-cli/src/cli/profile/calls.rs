@@ -6,6 +6,7 @@ use microscope_engine::profiler::Profile;
 use microscope_engine::syscalls::fds::FdTable;
 use microscope_engine::syscalls::{Abi, Errno, Filter, Losses, SyscallStats, TraceEvent};
 
+use super::render::ThreadSelection;
 use crate::cli::terminal::{Renderer, Role};
 use crate::present::syscalls::summary::{self, Column};
 use crate::present::syscalls::{self as present, Context, Kind, Tokens};
@@ -130,6 +131,7 @@ pub fn log(
     profile: &Profile,
     filter: Option<Filter>,
     focus: Option<&str>,
+    threads: Option<&ThreadSelection>,
     renderer: Renderer<'_>,
     out: &mut impl Write,
 ) -> Result<()> {
@@ -142,19 +144,41 @@ pub fn log(
     let mut lines = Lines::new(Some(start.cast_unsigned()), filter, renderer);
     let mut through: BTreeMap<u32, bool> = BTreeMap::new();
     for recorded in &syscalls.events {
-        let wanted = match (focus, &recorded.event) {
-            (Some(function), TraceEvent::Call(_)) => recorded.stack.is_some_and(|row| {
-                *through.entry(row).or_insert_with(|| {
-                    profile
-                        .syscall_stack(row)
-                        .0
-                        .iter()
-                        .any(|name| name == function)
-                })
-            }),
-            (Some(_), _) => false,
-            (None, _) => true,
-        };
+        let thread_matches = threads.is_none_or(|selection| match &recorded.event {
+            TraceEvent::Call(call) => {
+                selection.matches_pid_tid(call.process.get(), call.thread.get())
+            }
+            TraceEvent::Signal {
+                process, thread, ..
+            }
+            | TraceEvent::Exec {
+                process, thread, ..
+            }
+            | TraceEvent::ThreadExit {
+                process, thread, ..
+            } => selection.matches_pid_tid(process.get(), thread.get()),
+            TraceEvent::Spawn {
+                parent,
+                parent_thread,
+                ..
+            } => selection.matches_pid_tid(parent.get(), parent_thread.get()),
+            TraceEvent::Exit { process, .. } => selection.matches_process(process.get()),
+            TraceEvent::Descriptor { .. } | TraceEvent::Lost { .. } => false,
+        });
+        let wanted = thread_matches
+            && match (focus, &recorded.event) {
+                (Some(function), TraceEvent::Call(_)) => recorded.stack.is_some_and(|row| {
+                    *through.entry(row).or_insert_with(|| {
+                        profile
+                            .syscall_stack(row)
+                            .0
+                            .iter()
+                            .any(|name| name == function)
+                    })
+                }),
+                (Some(_), _) => false,
+                (None, _) => true,
+            };
 
         if let Some(line) = lines.line(&recorded.event, wanted) {
             writeln!(out, "{line}")?;
@@ -206,12 +230,24 @@ fn errno_name(abi: Abi, number: u16) -> String {
     clippy::cast_precision_loss,
     reason = "seconds need no more precision than f64's"
 )]
-pub fn summary(profile: &Profile, limit: usize, out: &mut impl Write) -> Result<()> {
+pub fn summary(
+    profile: &Profile,
+    threads: Option<&ThreadSelection>,
+    limit: usize,
+    out: &mut impl Write,
+) -> Result<()> {
     if let Some(why) = none_kept(profile) {
         anyhow::bail!(why);
     }
 
-    let syscalls = profile.syscalls();
+    let syscalls = threads.map_or_else(
+        || profile.syscalls(),
+        |selection| {
+            profile
+                .syscalls()
+                .filter_threads(|pid, tid| selection.matches_pid_tid(pid.get(), tid.get()))
+        },
+    );
     let calls = syscalls.stats().per_call();
     let (start, end) = profile.span();
     let program = super::summary::display_program(profile);

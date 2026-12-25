@@ -319,12 +319,13 @@ fn calls_report(
     color: ColorChoice,
     out: &mut impl std::io::Write,
 ) -> Result<()> {
+    let selection = select_threads(profile, args, false)?;
     if args.summary {
         anyhow::ensure!(
             filter.is_empty() && args.focus.is_none(),
             "--summary counts every call: a filter or --focus picks calls for the log"
         );
-        return calls::summary(profile, args.limit, out);
+        return calls::summary(profile, selection.as_ref(), args.limit, out);
     }
 
     let expressions: Vec<String> = filter.split_whitespace().map(str::to_owned).collect();
@@ -342,6 +343,7 @@ fn calls_report(
         profile,
         filter,
         args.focus.as_deref(),
+        selection.as_ref(),
         renderers.stdout(),
         out,
     )
@@ -363,12 +365,13 @@ pub(super) fn ordinary_report(
     let view = args.look.view();
     let recorded_events = profile.recorded_events();
     let selected_event = resolve_report_event(profile, args.event.as_deref(), false)?;
+    let selection = select_threads(profile, args, false)?;
 
-    summary(profile, selected_event, args.limit, out)?;
+    summary(profile, selected_event, selection.as_ref(), args.limit, out)?;
 
     if profile.has_syscalls() {
         writeln!(out)?;
-        calls::summary(profile, args.limit, out)?;
+        calls::summary(profile, selection.as_ref(), args.limit, out)?;
     }
 
     let (source, total) = if args.waits {
@@ -389,10 +392,12 @@ pub(super) fn ordinary_report(
     let visible_events: Vec<&microscope_engine::profiler::RecordedEventInfo> =
         recorded_events.iter().filter(|ev| !ev.helper).collect();
     if visible_events.len() > 1 {
+        let thread_rows = selection.as_ref().map(|sel| sel.rows.as_slice());
         let listed: Vec<String> = visible_events
             .iter()
             .map(|ev| {
-                let (count, _) = profile.event_totals(ev.index);
+                let (count, _) =
+                    super::summary::filtered_event_totals(profile, Some(ev.index), thread_rows);
                 format!("{} ({count} samples)", ev.name)
             })
             .collect();
@@ -406,11 +411,11 @@ pub(super) fn ordinary_report(
         )?;
     }
 
-    processes(profile, args.limit, out)?;
+    processes(profile, selection.as_ref(), args.limit, out)?;
 
     let granularity = args.granularity();
     let keys = profile.keys(granularity);
-    let threads = selected_threads(profile, args, false)?;
+    let threads = selection.as_ref().map(|sel| sel.rows.clone());
     let base_query = microscope_engine::profiler::Query {
         source,
         look: look(view),
@@ -593,8 +598,10 @@ pub(super) fn ordinary_report(
     // invocation surfaces all recorded hotspots immediately.
     if args.event.is_none() && !args.waits && visible_events.len() > 1 {
         let sub_limit = args.limit.min(10);
+        let thread_rows = selection.as_ref().map(|sel| sel.rows.as_slice());
         for ev in visible_events.iter().skip(1) {
-            let (ev_samples, ev_weight) = profile.event_totals(ev.index);
+            let (ev_samples, ev_weight) =
+                super::summary::filtered_event_totals(profile, Some(ev.index), thread_rows);
             writeln!(out)?;
             writeln!(
                 out,
@@ -628,7 +635,7 @@ pub(super) fn ordinary_report(
 
     let mut bookkeeping = Vec::new();
     cost(profile, &mut bookkeeping)?;
-    off_cpu(profile, &mut bookkeeping)?;
+    off_cpu(profile, selection.as_ref(), &mut bookkeeping)?;
     if !bookkeeping.is_empty() {
         writeln!(out)?;
         out.write_all(&bookkeeping)?;
@@ -703,41 +710,83 @@ pub(super) fn stack_copy_hint(exhausted: u64, copied: u32) -> Option<String> {
     })
 }
 
-fn selected_threads(profile: &Profile, args: &ReportArgs, base: bool) -> Result<Option<Vec<u32>>> {
+#[derive(Debug, Clone)]
+pub(super) struct ThreadSelection {
+    pub(super) rows: Vec<u32>,
+    pids: Option<Vec<u32>>,
+    tids: Vec<u32>,
+}
+
+impl ThreadSelection {
+    pub(super) fn matches_pid_tid(&self, pid: u32, tid: u32) -> bool {
+        let pid_ok = self.pids.as_ref().is_none_or(|pids| pids.contains(&pid));
+        let tid_ok = self.tids.is_empty() || self.tids.contains(&tid);
+        pid_ok && tid_ok
+    }
+
+    pub(super) fn matches_process(&self, pid: u32) -> bool {
+        self.tids.is_empty() && self.pids.as_ref().is_none_or(|pids| pids.contains(&pid))
+    }
+}
+
+fn select_threads(
+    profile: &Profile,
+    args: &ReportArgs,
+    base: bool,
+) -> Result<Option<ThreadSelection>> {
     let by_id = !base && (!args.pid.is_empty() || !args.tid.is_empty());
     if !by_id && args.command.is_none() {
         return Ok(None);
     }
 
-    let threads = profile.threads();
-    let commanded = |thread: &microscope_engine::profiler::ProfileThread| {
-        args.command.as_deref().is_none_or(|text| {
-            profile
-                .command_identity(thread.process)
-                .is_some_and(|command| command.text().contains(text))
-        })
+    let capture = profile.capture();
+    let command_pids = if let Some(text) = &args.command {
+        let matched: Vec<u32> = (0..capture.processes.len())
+            .filter_map(|idx| {
+                let row = u32::try_from(idx).ok()?;
+                profile
+                    .command_identity(row)
+                    .is_some_and(|command| command.text().contains(text))
+                    .then(|| capture.process(row).pid)
+            })
+            .collect();
+        if matched.is_empty() {
+            anyhow::bail!(
+                "no process's command line or recorded name contains {text:?}{}",
+                if base { " in the --base profile" } else { "" }
+            );
+        }
+        Some(matched)
+    } else {
+        None
     };
-    if let Some(text) = &args.command
-        && !threads.iter().any(commanded)
-    {
-        anyhow::bail!(
-            "no process's command line or recorded name contains {text:?}{}",
-            if base { " in the --base profile" } else { "" }
-        );
+
+    let pids = match (command_pids, !base && !args.pid.is_empty()) {
+        (Some(cmd), true) => Some(cmd.into_iter().filter(|p| args.pid.contains(p)).collect()),
+        (Some(cmd), false) => Some(cmd),
+        (None, true) => Some(args.pid.clone()),
+        (None, false) => None,
+    };
+    let tids = if base { Vec::new() } else { args.tid.clone() };
+
+    let mut rows = Vec::new();
+    for (idx, thread) in capture.threads.iter().enumerate() {
+        let Ok(row) = u32::try_from(idx) else {
+            continue;
+        };
+        let pid = capture.process(thread.process).pid;
+        if pids.as_ref().is_none_or(|allowed| allowed.contains(&pid))
+            && (tids.is_empty() || tids.contains(&thread.tid))
+        {
+            rows.push(row);
+        }
     }
 
-    let rows: Vec<u32> = threads
-        .iter()
-        .filter(|thread| base || args.pid.is_empty() || args.pid.contains(&thread.pid))
-        .filter(|thread| base || args.tid.is_empty() || args.tid.contains(&thread.tid))
-        .filter(|thread| commanded(thread))
-        .map(|thread| thread.row)
-        .collect();
-    anyhow::ensure!(
-        !rows.is_empty(),
-        "no thread of the profile is of the processes and threads selected"
-    );
-    Ok(Some(rows))
+    Ok(Some(ThreadSelection { rows, pids, tids }))
+}
+
+fn selected_threads(profile: &Profile, args: &ReportArgs, base: bool) -> Result<Option<Vec<u32>>> {
+    Ok(select_threads(profile, args, base)?.map(|selection| selection.rows))
 }
 
 pub(super) fn selected_total(
@@ -786,15 +835,19 @@ pub(super) fn weight_text(unit: &str, value: u64) -> String {
     clippy::cast_precision_loss,
     reason = "percentages need no more precision than f64's"
 )]
-fn processes(profile: &Profile, limit: usize, out: &mut impl std::io::Write) -> Result<()> {
+fn processes(
+    profile: &Profile,
+    threads: Option<&ThreadSelection>,
+    limit: usize,
+    out: &mut impl std::io::Write,
+) -> Result<()> {
     const WIDEST_COMMAND: usize = 100;
     let mut processes =
         std::collections::BTreeMap::<u32, (u32, u64, std::collections::BTreeSet<u32>)>::new();
-    for thread in profile
-        .threads()
-        .into_iter()
-        .filter(|thread| thread.samples > 0)
-    {
+    for thread in profile.threads().into_iter().filter(|thread| {
+        thread.samples > 0
+            && threads.is_none_or(|selection| selection.matches_pid_tid(thread.pid, thread.tid))
+    }) {
         let process = processes
             .entry(thread.process)
             .or_insert_with(|| (thread.pid, 0, std::collections::BTreeSet::new()));
