@@ -1799,7 +1799,42 @@ fn report_json_emits_exact_counters_functions_and_base_diff() {
     assert_eq!(first["name"], "work");
     assert_eq!(first["own_weight"], 400_000_000_u64);
     assert_eq!(first["own_pct"], 80.0);
-    assert_eq!(first["own_cycles"], 1_280_000_000_u64);
+    // Nanoseconds-weighted profile scales PMU totals synthetically by time share, so
+    // it reports estimated_own_cycles/estimated_own_instructions instead of measured counts.
+    assert!(first.get("own_cycles").is_none(), "{first}");
+    assert!(first.get("own_instructions").is_none(), "{first}");
+    assert_eq!(first["estimated_own_cycles"], 1_280_000_000_u64);
+    assert_eq!(first["estimated_own_instructions"], 3_200_000_000_u64);
+
+    // Directly cycles-sampled profile reports measured own_cycles (not estimated).
+    let direct_cycles = Profile::of_stacks(
+        "cycles",
+        &[(&[("main", "app.c", 1), ("work", "app.c", 10)], 500_000)],
+    )
+    .with_settings(&[("program", "bench"), ("weight", "cycles")]);
+    let direct_keys = direct_cycles.keys(Granularity::Function);
+    let mut direct_buf = Vec::new();
+    json::write_report(
+        &direct_cycles,
+        "bench",
+        &direct_keys,
+        &query,
+        None,
+        json::JsonOptions {
+            limit: 20,
+            ..json::JsonOptions::default()
+        },
+        &mut direct_buf,
+    )
+    .expect("write direct cycles json");
+    let direct_doc: serde_json::Value =
+        serde_json::from_slice(&direct_buf).expect("valid direct cycles json");
+    let direct_first = &direct_doc["functions"][0];
+    assert_eq!(direct_first["own_cycles"], 500_000_u64);
+    assert!(
+        direct_first.get("estimated_own_cycles").is_none(),
+        "{direct_first}"
+    );
 
     // Waits JSON must not fabricate CPU cycles/instructions and reports exact precision.
     let waits_query = microscope_engine::profiler::Query {

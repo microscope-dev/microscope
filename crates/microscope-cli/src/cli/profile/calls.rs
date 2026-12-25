@@ -7,6 +7,7 @@ use microscope_engine::syscalls::fds::FdTable;
 use microscope_engine::syscalls::{Abi, Errno, Filter, Losses, SyscallStats, TraceEvent};
 
 use super::render::ThreadSelection;
+use super::report;
 use crate::cli::terminal::{Renderer, Role};
 use crate::present::syscalls::summary::{self, Column};
 use crate::present::syscalls::{self as present, Context, Kind, Tokens};
@@ -233,7 +234,8 @@ fn errno_name(abi: Abi, number: u16) -> String {
 pub fn summary(
     profile: &Profile,
     threads: Option<&ThreadSelection>,
-    limit: usize,
+    call_limit: Option<usize>,
+    site_limit: usize,
     out: &mut impl Write,
 ) -> Result<()> {
     if let Some(why) = none_kept(profile) {
@@ -262,8 +264,37 @@ pub fn summary(
 
     trace_notes(profile, syscalls.lost, out)?;
     writeln!(out)?;
-    for line in summary::table(&calls, &Column::DEFAULT) {
-        writeln!(out, "{line}")?;
+    if let Some(limit) = call_limit {
+        let rows = calls
+            .iter()
+            .map(|(&id, stats)| {
+                let name = id.display_name();
+                let label = match id.abi {
+                    Abi::X86_64 | Abi::DarwinBsd => name.into_owned(),
+                    abi => format!("{name}@{}", abi.suffix()),
+                };
+                (label, stats)
+            })
+            .collect();
+        for line in summary::labelled(rows, &Column::DEFAULT, "syscall", limit) {
+            writeln!(out, "{line}")?;
+        }
+        if calls.len() > limit {
+            let extra = calls.len() - limit;
+            let noun = if extra == 1 {
+                "system call"
+            } else {
+                "system calls"
+            };
+            writeln!(
+                out,
+                "and {extra} more {noun}, counted in the total; --syscalls --summary shows all",
+            )?;
+        }
+    } else {
+        for line in summary::table(&calls, &Column::DEFAULT) {
+            writeln!(out, "{line}")?;
+        }
     }
 
     let sites = profile.syscall_sites(&syscalls);
@@ -280,21 +311,31 @@ pub fn summary(
         Column::Name,
     ];
 
+    let sampled_calls: u64 = sites.values().map(|stats| stats.calls).sum();
     writeln!(out)?;
-    writeln!(out, "By call site:")?;
+    if made > 0 && sampled_calls < made {
+        writeln!(
+            out,
+            "By call site ({} of {} calls sampled):",
+            report::grouped(u128::from(sampled_calls)),
+            report::grouped(u128::from(made)),
+        )?;
+    } else {
+        writeln!(out, "By call site:")?;
+    }
     let rows = sites
         .iter()
         .map(|(site, stats)| (site.clone(), stats))
         .collect();
-    for line in summary::labelled(rows, &columns, "site", limit) {
+    for line in summary::labelled(rows, &columns, "site", site_limit) {
         writeln!(out, "{line}")?;
     }
 
-    if sites.len() > limit {
+    if sites.len() > site_limit {
         writeln!(
             out,
             "and {} more sites, counted in the total; --limit shows more",
-            sites.len() - limit
+            sites.len() - site_limit
         )?;
     }
 
@@ -317,20 +358,22 @@ pub fn brief(profile: &Profile, out: &mut impl Write) -> Result<()> {
     let named = |call: &microscope_engine::syscalls::SyscallId| call.display_name().into_owned();
     let mut busiest: Vec<_> = calls.iter().collect();
     busiest.sort_by_key(|(_, stats)| std::cmp::Reverse(stats.total_ns));
-    let busiest: Vec<String> = busiest
-        .iter()
-        .take(BRIEF)
-        .map(|(call, stats)| {
-            let plural = if stats.calls == 1 { "" } else { "s" };
-            format!(
-                "{} {} in {} call{plural}",
-                named(call),
-                present::duration(stats.total_ns),
-                stats.calls,
-            )
-        })
-        .collect();
-    writeln!(out, "  most time:  {}", busiest.join(", "))?;
+    if !busiest.is_empty() {
+        let busiest: Vec<String> = busiest
+            .iter()
+            .take(BRIEF)
+            .map(|(call, stats)| {
+                let plural = if stats.calls == 1 { "" } else { "s" };
+                format!(
+                    "{} {} in {} call{plural}",
+                    named(call),
+                    present::duration(stats.total_ns),
+                    stats.calls,
+                )
+            })
+            .collect();
+        writeln!(out, "  most time:  {}", busiest.join(", "))?;
+    }
 
     let mut failing: Vec<(String, u64)> = calls
         .iter()
@@ -355,7 +398,10 @@ pub fn brief(profile: &Profile, out: &mut impl Write) -> Result<()> {
 
     let sites = profile.syscall_sites(&syscalls);
     let p99 = |stats: &SyscallStats| stats.quantile_ns(0.99).unwrap_or(stats.max_ns);
-    let mut slowest: Vec<_> = sites.iter().collect();
+    let mut slowest: Vec<_> = sites
+        .iter()
+        .filter(|(site, stats)| site.as_str() != "no stack" && stats.timed > 0 && p99(stats) > 0)
+        .collect();
     slowest.sort_by_key(|(_, stats)| std::cmp::Reverse(p99(stats)));
     if !slowest.is_empty() {
         let slowest: Vec<String> = slowest

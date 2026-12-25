@@ -240,10 +240,11 @@ fn json_report(
     let granularity = args.granularity();
     let view = look(args.look.view());
     let keys = profile.keys(granularity);
+    let selection = select_threads(profile, args, false)?;
     let mut query = microscope_engine::profiler::Query {
         source,
         look: view,
-        threads: selected_threads(profile, args, false)?,
+        threads: selection.as_ref().map(|sel| sel.rows.clone()),
         event,
         ..microscope_engine::profiler::Query::default()
     };
@@ -297,6 +298,7 @@ fn json_report(
             event,
             base_event,
             exact_symbols: args.exact_symbols,
+            threads: selection.as_ref(),
             current: json::JsonSideMeta {
                 truncated,
                 symbolized,
@@ -325,7 +327,7 @@ fn calls_report(
             filter.is_empty() && args.focus.is_none(),
             "--summary counts every call: a filter or --focus picks calls for the log"
         );
-        return calls::summary(profile, selection.as_ref(), args.limit, out);
+        return calls::summary(profile, selection.as_ref(), None, args.limit, out);
     }
 
     let expressions: Vec<String> = filter.split_whitespace().map(str::to_owned).collect();
@@ -368,11 +370,6 @@ pub(super) fn ordinary_report(
     let selection = select_threads(profile, args, false)?;
 
     summary(profile, selected_event, selection.as_ref(), args.limit, out)?;
-
-    if profile.has_syscalls() {
-        writeln!(out)?;
-        calls::summary(profile, selection.as_ref(), args.limit, out)?;
-    }
 
     let (source, total) = if args.waits {
         let waited = profile.task_waits().iter().map(|wait| wait.weight).sum();
@@ -631,6 +628,19 @@ pub(super) fn ordinary_report(
         }
     }
 
+    if profile.has_syscalls() {
+        const INLINE_SYSCALL_LIMIT: usize = 5;
+        let preview_limit = args.limit.min(INLINE_SYSCALL_LIMIT);
+        writeln!(out)?;
+        calls::summary(
+            profile,
+            selection.as_ref(),
+            Some(preview_limit),
+            preview_limit,
+            out,
+        )?;
+    }
+
     truncations(profile, out)?;
 
     let mut bookkeeping = Vec::new();
@@ -721,7 +731,7 @@ pub(super) fn stack_copy_hint(exhausted: u64, copied: u32) -> Option<String> {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct ThreadSelection {
+pub(in crate::cli) struct ThreadSelection {
     pub(super) rows: Vec<u32>,
     pids: Option<Vec<u32>>,
     tids: Vec<u32>,

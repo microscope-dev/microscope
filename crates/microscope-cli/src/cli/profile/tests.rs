@@ -1108,6 +1108,8 @@ fn pid_and_tid_filter_syscalls_headers_and_json_totals() {
     let funcs_t1 = json_t1["functions"].as_array().unwrap();
     assert_eq!(funcs_t1.len(), 1);
     assert_eq!(funcs_t1[0]["name"], "worker_one");
+    assert_eq!(json_t1["syscalls"]["total_calls"], 3);
+    assert_eq!(json_t1["syscalls"]["failed_calls"], 1);
 
     let json_missing: serde_json::Value =
         serde_json::from_str(&run(&["--json", "--tid", "999999"])).expect("json missing");
@@ -1116,6 +1118,13 @@ fn pid_and_tid_filter_syscalls_headers_and_json_totals() {
     assert_eq!(json_missing["metadata"]["selected_weight"], 0);
     assert_eq!(json_missing["metadata"]["cpu_seconds"], 0.0);
     assert!(json_missing["functions"].as_array().unwrap().is_empty());
+    assert_eq!(json_missing["syscalls"]["total_calls"], 0);
+    assert!(
+        json_missing["syscalls"]["calls"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1193,4 +1202,285 @@ fn report_warns_on_kernel_throttles_and_interpreted_stack_truncations() {
         many.contains("Warning: 942 samples hit the interpreted stack frame limit or ended early; outer-caller totals may be under-reported."),
         "{many}"
     );
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies record/report papercuts: brief omission, setcap-only note, functions-first top-5 syscall preview, sampled call-site header, and complete --json fields"
+)]
+fn record_and_report_papercuts_cover_layout_brief_hints_and_json_completeness() {
+    use clap::Parser as _;
+    use microscope_data::capture::CaptureBuilder;
+    use microscope_data::capture::builder::LineInput;
+    use microscope_data::capture::records::{
+        AccountKind, CallOutcome, FrameKind, NONE, Syscall, SyscallStat, Truncation,
+    };
+    use microscope_data::model::{Pid, Tid};
+    use microscope_engine::profiler::Profile;
+    use microscope_engine::syscalls::{Abi, SyscallId};
+
+    #[derive(clap::Parser)]
+    struct Wrapper {
+        #[command(flatten)]
+        args: super::ReportArgs,
+    }
+
+    // 1. calls::brief omits `slowest: no stack 0 ns p99` when sites have no stack / 0 ns p99.
+    let mut nostack_builder = CaptureBuilder::new();
+    let p_ns = Pid::new(10);
+    let t_ns = nostack_builder.thread(p_ns, Tid::new(10), 0);
+    let read_id = SyscallId::named(Abi::X86_64, "read").expect("read");
+    nostack_builder.syscall(
+        Syscall {
+            entered: 0,
+            exited: 0,
+            ret: 0,
+            args: [0; 6],
+            thread: t_ns,
+            captures: 0,
+            captures_len: 0,
+            stack: NONE,
+            number: read_id.number,
+            abi: read_id.abi as u8,
+            outcome: CallOutcome::Returned as u8,
+            flags: 0,
+        },
+        &[],
+    );
+    let mut ns_bytes = Vec::new();
+    microscope_data::capture::file::write(&nostack_builder.finish(), &mut ns_bytes).unwrap();
+    let nostack_profile = Profile::from_bytes(&ns_bytes).unwrap().profile;
+    let mut brief_out = Vec::new();
+    super::calls::brief(&nostack_profile, &mut brief_out).unwrap();
+    let brief_text = String::from_utf8(brief_out).unwrap();
+    assert!(
+        !brief_text.contains("slowest:") && !brief_text.contains("no stack"),
+        "brief must omit empty/no-stack slowest line:\n{brief_text}"
+    );
+
+    // 2. recording_notes strips unhelpful `--snapshots 10ms` advice and keeps the `setcap` hint.
+    let unwalked_profile = Profile::of_stacks("nanoseconds", &[]).with_settings(&[(
+        "interpreted frames",
+        "not walked: this process lacks CAP_BPF and CAP_PERFMON, which naming them needs; run `sudo setcap cap_bpf,cap_perfmon=ep /usr/bin/microscope` or record with --snapshots 10ms to read them as the program runs",
+    )]);
+    let notes = super::summary::recording_notes(&unwalked_profile);
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].contains("setcap"), "{notes:?}");
+    assert!(!notes[0].contains("--snapshots"), "{notes:?}");
+
+    // 3. Build a rich profile with 7 distinct syscalls, sampled call site (2 of 102 calls),
+    //    off-CPU time, runtime label, probe plot, broken-stack truncation, throttle, and
+    //    unnamed JS warning.
+    let mut builder = CaptureBuilder::new();
+    builder.setting("program", "node");
+    builder.setting("weight", "nanoseconds");
+    builder.setting("off-CPU", "on");
+    builder.setting("start", "0");
+    builder.setting("end", "1000000000");
+    builder.setting(
+        "interpreted frames",
+        "not walked: this process lacks CAP_BPF, which naming them needs; run `sudo setcap cap_bpf=ep microscope` or record with --snapshots 10ms to read them as the program runs",
+    );
+    builder.count(AccountKind::Throttles as u32, 3);
+    builder.count(
+        AccountKind::Truncated as u32 + Truncation::InterpretedEnded as u32,
+        12,
+    );
+
+    let module = builder.module("/usr/bin/node", None, [0; 16], 0x1000);
+    let pid = Pid::new(50);
+    let proc_row = builder.process(pid, 0);
+    let thread = builder.thread(pid, Tid::new(51), 0);
+    builder.thread_name(thread, "main");
+    let frame = builder.frame(FrameKind::Native, module, 0x100, 0);
+    builder.symbolize(
+        frame,
+        module,
+        &[LineInput {
+            function: "hot_handler",
+            file: Some("server.cjs"),
+            line: 42,
+            column: 0,
+            declared: None,
+            role: 0,
+        }],
+    );
+    let stack = builder.stack(&[frame]);
+    builder.sample(thread, 100, 500_000_000, stack, NONE);
+    builder.off_cpu(thread, 200, 250_000_000, false, 0);
+    builder.off_cpu(thread, 500, 50_000_000, true, 0);
+
+    // Runtime label zone + probe plot
+    let label_site = builder.site("route", "", 0, NONE, 0);
+    let label_value = builder.string("/orders");
+    builder.zone(
+        thread,
+        microscope_data::capture::records::Zone {
+            start: 100,
+            end: 400_000_100,
+            site: label_site,
+            flags: 0,
+            value: label_value,
+        },
+    );
+    let plot_site = builder.site("heap_mb", "server.cjs", 10, module, 0);
+    builder.plot(thread, plot_site, 100, 64.0);
+    builder.plot(thread, plot_site, 200, 96.0);
+
+    // 7 distinct syscalls via syscall_stats (total 100 calls) + 2 sampled call events
+    for (idx, name) in [
+        "read",
+        "write",
+        "openat",
+        "close",
+        "statx",
+        "futex",
+        "epoll_wait",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let id = SyscallId::named(Abi::X86_64, name).expect(name);
+        let ns = (7 - idx as u64) * 100_000;
+        builder.syscall_stat(
+            SyscallStat {
+                calls: if idx == 0 { 40 } else { 10 },
+                errors: 0,
+                timed: if idx == 0 { 40 } else { 10 },
+                total_ns: ns,
+                min_ns: 1_000,
+                max_ns: 10_000,
+                bytes: 0,
+                log2_ns: [0; 40],
+                process: proc_row,
+                thread,
+                errnos: 0,
+                errno_count: 0,
+                number: id.number,
+                abi: id.abi as u8,
+            },
+            &[],
+        );
+    }
+    for t in [10_i64, 20] {
+        builder.syscall(
+            Syscall {
+                entered: t,
+                exited: t + 5_000,
+                ret: 16,
+                args: [3, 0, 16, 0, 0, 0],
+                thread,
+                captures: 0,
+                captures_len: 0,
+                stack,
+                number: read_id.number,
+                abi: read_id.abi as u8,
+                outcome: CallOutcome::Returned as u8,
+                flags: 0,
+            },
+            &[],
+        );
+    }
+
+    let dir =
+        std::env::temp_dir().join(format!("microscope-papercuts-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("rich.usprof");
+    let mut raw = Vec::new();
+    microscope_data::capture::file::write(&builder.finish(), &mut raw).unwrap();
+    std::fs::write(&path, raw).unwrap();
+    let path_str = path.to_str().unwrap();
+
+    let run = |extra: &[&str]| -> String {
+        let mut cmd_args = vec!["microscope", path_str];
+        cmd_args.extend_from_slice(extra);
+        let parsed = Wrapper::try_parse_from(cmd_args).expect("parse").args;
+        let mut out = Vec::new();
+        super::report(&parsed, crate::cli::terminal::ColorChoice::Never, &mut out).expect("report");
+        String::from_utf8(out).unwrap()
+    };
+
+    // 3a. Ordinary report prints functions BEFORE syscalls, caps inline syscalls to top 5,
+    //     and shows sampled count on "By call site".
+    let ordinary = run(&[]);
+    let fn_pos = ordinary.find("hot_handler").expect("hot_handler present");
+    let sys_pos = ordinary
+        .find("102 system calls, 0 failed")
+        .expect("syscalls header present");
+    assert!(
+        fn_pos < sys_pos,
+        "functions must appear before syscalls table:\n{ordinary}"
+    );
+    assert!(
+        ordinary.contains(
+            "and 2 more system calls, counted in the total; --syscalls --summary shows all"
+        ),
+        "ordinary report should cap inline syscalls to top 5:\n{ordinary}"
+    );
+    assert!(
+        ordinary.contains("By call site (2 of 102 calls sampled):"),
+        "expected sampled call-site count:\n{ordinary}"
+    );
+    assert!(!ordinary.contains("--snapshots"), "{ordinary}");
+
+    // 3b. Explicit --syscalls --summary shows all 7 syscalls without the 5-row cap.
+    let full_sys = run(&["--syscalls", "--summary"]);
+    assert!(
+        full_sys.contains("epoll_wait") && !full_sys.contains("more system call"),
+        "explicit --syscalls --summary should show all calls:\n{full_sys}"
+    );
+    assert!(
+        full_sys.contains("By call site (2 of 102 calls sampled):"),
+        "{full_sys}"
+    );
+
+    // 3c. --json includes syscalls, off_cpu, labels, plots, truncations, and warnings.
+    let doc: serde_json::Value = serde_json::from_str(&run(&["--json"])).expect("valid json");
+    assert_eq!(doc["metadata"]["throttles"], 3);
+    assert_eq!(doc["syscalls"]["total_calls"], 102);
+    assert_eq!(doc["syscalls"]["calls"].as_array().unwrap().len(), 7);
+    assert_eq!(doc["syscalls"]["sites_sampled_calls"], 2);
+    assert_eq!(doc["off_cpu"]["blocked_ns"], 250_000_000_u64);
+    assert_eq!(doc["off_cpu"]["preempted_ns"], 50_000_000_u64);
+    assert_eq!(doc["off_cpu"]["total_ns"], 300_000_000_u64);
+    assert_eq!(doc["off_cpu"]["threads"][0]["tid"], 51);
+    assert_eq!(doc["labels"][0]["key"], "route");
+    assert_eq!(doc["labels"][0]["value"], "/orders");
+    assert_eq!(doc["labels"][0]["spans"], 1);
+    assert_eq!(doc["plots"][0]["name"], "heap_mb");
+    assert_eq!(doc["plots"][0]["count"], 2);
+    assert_eq!(doc["plots"][0]["min"], 64.0);
+    assert_eq!(doc["plots"][0]["max"], 96.0);
+    assert_eq!(doc["plots"][0]["mean"], 80.0);
+    assert_eq!(doc["plots"][0]["last"], 96.0);
+    let truncs = doc["truncations"].as_array().unwrap();
+    assert!(
+        truncs
+            .iter()
+            .any(|t| t["reason"] == "interpreted frames ended early" && t["count"] == 12),
+        "{truncs:?}"
+    );
+    let warnings = doc["warnings"].as_array().unwrap();
+    assert!(
+        warnings.iter().any(|w| w
+            .as_str()
+            .is_some_and(|s| s.contains("throttled sampling 3 times"))),
+        "{warnings:?}"
+    );
+    assert!(
+        warnings.iter().any(|w| w
+            .as_str()
+            .is_some_and(|s| s.contains("12 samples hit the interpreted stack frame limit"))),
+        "{warnings:?}"
+    );
+    assert!(
+        warnings.iter().any(|w| w.as_str().is_some_and(|s| s
+            .contains("Python and JavaScript functions are unnamed")
+            && s.contains("setcap")
+            && !s.contains("--snapshots"))),
+        "{warnings:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

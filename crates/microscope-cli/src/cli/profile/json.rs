@@ -1,5 +1,6 @@
 //! Machine-readable JSON renderer for `microscope report --json`.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 
 use anyhow::Result;
@@ -9,10 +10,16 @@ use microscope_engine::profiler::symbol_norm::{
 use microscope_engine::profiler::{
     Costs, Keys, Metric, Profile, Query, Side, Source, diff_costs, pmu_keys,
 };
+use microscope_engine::syscalls::Abi;
 use serde::Serialize;
 
+use super::record::{behind, should_show_ring_warning, without_a_counter, zero_samples_warning};
+use super::render::{ThreadSelection, stack_copy_hint};
 use super::report::{MetricScale, effective_clock_ghz, ensure_same_unit};
-use super::summary::filtered_event_totals;
+use super::summary::{
+    filtered_event_totals, interpreted_truncation_count, interpreted_truncation_warning,
+    lost_records_note, recording_notes, throttle_warning,
+};
 
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -30,8 +37,17 @@ pub struct JsonOptions<'a> {
     pub event: Option<u32>,
     pub base_event: Option<u32>,
     pub exact_symbols: bool,
+    pub threads: Option<&'a ThreadSelection>,
     pub current: JsonSideMeta<'a>,
     pub base: JsonSideMeta<'a>,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if requires a shared reference"
+)]
+const fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 #[derive(Debug, Serialize)]
@@ -41,7 +57,122 @@ pub struct JsonReport {
     pub hardware_counters: JsonHardwareCounters,
     pub functions: Vec<JsonFunction>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub syscalls: Option<JsonSyscalls>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub off_cpu: Option<JsonOffCpu>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<JsonRuntimeLabel>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub plots: Vec<JsonPlotSeries>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub truncations: Vec<JsonTruncation>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub diff: Option<JsonDiff>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct JsonSyscalls {
+    pub total_calls: u64,
+    pub failed_calls: u64,
+    pub total_ns: u64,
+    pub lost: JsonSyscallLosses,
+    pub calls: Vec<JsonSyscallRow>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sites: Vec<JsonSyscallSite>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sites_sampled_calls: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct JsonSyscallLosses {
+    pub dropped: u64,
+    pub unseen: u64,
+    pub capped: u64,
+    pub overflowed: u64,
+    pub skipped: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct JsonSyscallRow {
+    pub name: String,
+    pub calls: u64,
+    pub errors: u64,
+    pub total_ns: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mean_ns: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub p99_ns: Option<u64>,
+    pub time_pct: f64,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct JsonSyscallSite {
+    pub site: String,
+    pub calls: u64,
+    pub errors: u64,
+    pub total_ns: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub p99_ns: Option<u64>,
+    pub time_pct: f64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct JsonOffCpu {
+    pub blocked_ns: u64,
+    pub preempted_ns: u64,
+    pub total_ns: u64,
+    pub threads_count: u64,
+    pub lost_intervals: u64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub threads: Vec<JsonOffCpuThread>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct JsonOffCpuThread {
+    pub pid: u32,
+    pub tid: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub blocked_ns: u64,
+    pub preempted_ns: u64,
+    pub total_ns: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct JsonRuntimeLabel {
+    pub key: String,
+    pub value: String,
+    pub pid: u32,
+    pub tid: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
+    pub total_ns: u64,
+    pub spans: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct JsonPlotSeries {
+    pub name: String,
+    pub count: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mean: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last: Option<f64>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub non_finite: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct JsonTruncation {
+    pub reason: String,
+    pub count: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -70,6 +201,8 @@ pub struct JsonMetadata {
     pub selected_event: Option<String>,
     pub recorded_events: Vec<JsonRecordedEvent>,
     pub lost_samples: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub throttles: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dropped_samples: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -143,9 +276,17 @@ pub struct JsonFunction {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total_cycles: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_own_cycles: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_total_cycles: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub own_instructions: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total_instructions: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_own_instructions: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_total_instructions: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -464,6 +605,7 @@ fn metadata(profile: &Profile, ctx: MetadataContext<'_>) -> JsonMetadata {
         selected_event: selected_event_name,
         recorded_events,
         lost_samples: profile.lost_samples(),
+        throttles: profile.throttles(),
         dropped_samples: profile.dropped_samples(),
         topdown_note: profile.setting(pmu_keys::TOPDOWN_NOTE).map(str::to_owned),
         cycles_fallback: profile
@@ -527,6 +669,43 @@ fn build_functions(
         let own_seconds = (scales.raw_unit == "nanoseconds").then(|| raw_row.own as f64 / 1e9);
         let total_seconds = (scales.raw_unit == "nanoseconds").then(|| raw_row.total as f64 / 1e9);
 
+        let (own_cycles, total_cycles, estimated_own_cycles, estimated_total_cycles) =
+            match scales.cycles.as_ref() {
+                Some(s) if s.is_identity() => (
+                    Some(s.scale(raw_row.own)),
+                    Some(s.scale(raw_row.total)),
+                    None,
+                    None,
+                ),
+                Some(s) => (
+                    None,
+                    None,
+                    Some(s.scale(raw_row.own)),
+                    Some(s.scale(raw_row.total)),
+                ),
+                None => (None, None, None, None),
+            };
+        let (
+            own_instructions,
+            total_instructions,
+            estimated_own_instructions,
+            estimated_total_instructions,
+        ) = match scales.instructions.as_ref() {
+            Some(s) if s.is_identity() => (
+                Some(s.scale(raw_row.own)),
+                Some(s.scale(raw_row.total)),
+                None,
+                None,
+            ),
+            Some(s) => (
+                None,
+                None,
+                Some(s.scale(raw_row.own)),
+                Some(s.scale(raw_row.total)),
+            ),
+            None => (None, None, None, None),
+        };
+
         out.push(JsonFunction {
             name: keys.name(scaled_row.key),
             qualified_name: keys.exact_name(scaled_row.key),
@@ -539,10 +718,14 @@ fn build_functions(
             total_pct,
             own_seconds,
             total_seconds,
-            own_cycles: scales.cycles.as_ref().map(|s| s.scale(raw_row.own)),
-            total_cycles: scales.cycles.as_ref().map(|s| s.scale(raw_row.total)),
-            own_instructions: scales.instructions.as_ref().map(|s| s.scale(raw_row.own)),
-            total_instructions: scales.instructions.as_ref().map(|s| s.scale(raw_row.total)),
+            own_cycles,
+            total_cycles,
+            estimated_own_cycles,
+            estimated_total_cycles,
+            own_instructions,
+            total_instructions,
+            estimated_own_instructions,
+            estimated_total_instructions,
         });
     }
     out
@@ -708,6 +891,323 @@ fn raw_unit_for(profile: &Profile, source: Source, event: Option<u32>) -> String
     }
 }
 
+fn capitalize_sentence(mut text: String) -> String {
+    if let Some(first) = text.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    if !text.ends_with('.') {
+        text.push('.');
+    }
+    text
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "percentages need no more precision than f64's"
+)]
+fn build_syscalls(
+    profile: &Profile,
+    threads: Option<&ThreadSelection>,
+    limit: usize,
+) -> Option<JsonSyscalls> {
+    if !profile.has_syscalls() {
+        return None;
+    }
+    let syscalls = threads.map_or_else(
+        || profile.syscalls(),
+        |selection| {
+            profile
+                .syscalls()
+                .filter_threads(|pid, tid| selection.matches_pid_tid(pid.get(), tid.get()))
+        },
+    );
+    let per_call = syscalls.stats().per_call();
+    let total_calls: u64 = per_call.values().map(|stats| stats.calls).sum();
+    let failed_calls: u64 = per_call.values().map(|stats| stats.errors).sum();
+    let total_ns: u64 = per_call.values().map(|stats| stats.total_ns).sum();
+    let pct = |ns: u64, denom: u64| {
+        if denom == 0 {
+            0.0
+        } else {
+            ns as f64 * 100.0 / denom as f64
+        }
+    };
+
+    let mut calls: Vec<JsonSyscallRow> = per_call
+        .iter()
+        .map(|(&id, stats)| {
+            let base = id.display_name();
+            let name = match id.abi {
+                Abi::X86_64 | Abi::DarwinBsd => base.into_owned(),
+                abi => format!("{base}@{}", abi.suffix()),
+            };
+            JsonSyscallRow {
+                name,
+                calls: stats.calls,
+                errors: stats.errors,
+                total_ns: stats.total_ns,
+                mean_ns: stats.mean_ns(),
+                p99_ns: stats.quantile_ns(0.99),
+                time_pct: pct(stats.total_ns, total_ns),
+                bytes: stats.bytes,
+            }
+        })
+        .collect();
+    calls.sort_by(|a, b| {
+        b.total_ns
+            .cmp(&a.total_ns)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+
+    let raw_sites = profile.syscall_sites(&syscalls);
+    let sites_sampled_calls =
+        (!raw_sites.is_empty()).then(|| raw_sites.values().map(|stats| stats.calls).sum::<u64>());
+    let sites_total_ns: u64 = raw_sites.values().map(|stats| stats.total_ns).sum();
+    let mut sites: Vec<JsonSyscallSite> = raw_sites
+        .into_iter()
+        .map(|(site, stats)| JsonSyscallSite {
+            site,
+            calls: stats.calls,
+            errors: stats.errors,
+            total_ns: stats.total_ns,
+            p99_ns: stats.quantile_ns(0.99),
+            time_pct: pct(stats.total_ns, sites_total_ns),
+        })
+        .collect();
+    sites.sort_by(|a, b| {
+        b.total_ns
+            .cmp(&a.total_ns)
+            .then_with(|| a.site.cmp(&b.site))
+    });
+    sites.truncate(limit);
+
+    let lost = syscalls.lost;
+    Some(JsonSyscalls {
+        total_calls,
+        failed_calls,
+        total_ns,
+        lost: JsonSyscallLosses {
+            dropped: lost.dropped,
+            unseen: lost.unseen,
+            capped: lost.capped,
+            overflowed: lost.overflowed,
+            skipped: lost.skipped,
+        },
+        calls,
+        sites,
+        sites_sampled_calls,
+    })
+}
+
+fn build_off_cpu(profile: &Profile, threads: Option<&ThreadSelection>) -> Option<JsonOffCpu> {
+    const SDK_THREAD: &str = "microscope-sdk";
+    if profile.setting("off-CPU") != Some("on") {
+        return None;
+    }
+    let mut rows: Vec<JsonOffCpuThread> = profile
+        .threads()
+        .into_iter()
+        .filter(|thread| thread.name.as_deref() != Some(SDK_THREAD))
+        .filter(|thread| {
+            threads.is_none_or(|selection| selection.matches_pid_tid(thread.pid, thread.tid))
+        })
+        .filter(|thread| thread.blocked + thread.preempted > 0)
+        .map(|thread| JsonOffCpuThread {
+            pid: thread.pid,
+            tid: thread.tid,
+            name: thread.name,
+            blocked_ns: thread.blocked,
+            preempted_ns: thread.preempted,
+            total_ns: thread.blocked + thread.preempted,
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        b.total_ns
+            .cmp(&a.total_ns)
+            .then_with(|| (a.pid, a.tid).cmp(&(b.pid, b.tid)))
+    });
+    let blocked_ns: u64 = rows.iter().map(|t| t.blocked_ns).sum();
+    let preempted_ns: u64 = rows.iter().map(|t| t.preempted_ns).sum();
+    Some(JsonOffCpu {
+        blocked_ns,
+        preempted_ns,
+        total_ns: blocked_ns + preempted_ns,
+        threads_count: u64::try_from(rows.len()).unwrap_or(u64::MAX),
+        lost_intervals: profile.off_cpu_lost(),
+        threads: rows,
+    })
+}
+
+fn build_labels(
+    profile: &Profile,
+    threads: Option<&ThreadSelection>,
+    limit: usize,
+) -> Vec<JsonRuntimeLabel> {
+    let thread_names: BTreeMap<(u32, u32), String> = profile
+        .threads()
+        .into_iter()
+        .filter_map(|thread| thread.name.map(|name| ((thread.pid, thread.tid), name)))
+        .collect();
+    let mut grouped: BTreeMap<(u32, u32, String, String), (u64, u64)> = BTreeMap::new();
+    for zone in profile.zones().into_iter().filter(|zone| zone.runtime) {
+        if let Some(selection) = threads
+            && !selection.matches_pid_tid(zone.pid, zone.tid)
+        {
+            continue;
+        }
+        let key = (
+            zone.pid,
+            zone.tid,
+            zone.name,
+            zone.value.unwrap_or_default(),
+        );
+        let entry = grouped.entry(key).or_default();
+        entry.0 += u64::try_from(zone.end - zone.start).unwrap_or(0);
+        entry.1 += 1;
+    }
+
+    let mut rows: Vec<JsonRuntimeLabel> = grouped
+        .into_iter()
+        .map(
+            |((pid, tid, key, value), (total_ns, spans))| JsonRuntimeLabel {
+                key,
+                value,
+                pid,
+                tid,
+                thread: thread_names.get(&(pid, tid)).cloned(),
+                total_ns,
+                spans,
+            },
+        )
+        .collect();
+    rows.sort_by(|a, b| {
+        b.total_ns
+            .cmp(&a.total_ns)
+            .then_with(|| (&a.key, &a.value, a.pid, a.tid).cmp(&(&b.key, &b.value, b.pid, b.tid)))
+    });
+    rows.truncate(limit);
+    rows
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "plot mean needs no more precision than f64's"
+)]
+fn build_plots(profile: &Profile, threads: Option<&[u32]>) -> Vec<JsonPlotSeries> {
+    struct Accum {
+        count: u64,
+        non_finite: u64,
+        min: f64,
+        max: f64,
+        sum: f64,
+        last: Option<(i64, f64)>,
+    }
+
+    let capture = profile.capture();
+    let mut series: BTreeMap<String, Accum> = BTreeMap::new();
+    for plot in capture
+        .plots
+        .iter()
+        .filter(|plot| threads.is_none_or(|rows| rows.contains(&plot.thread)))
+    {
+        let name = if plot.site == microscope_data::capture::records::NONE {
+            String::new()
+        } else {
+            capture.string(capture.site(plot.site).name).to_owned()
+        };
+        let acc = series.entry(name).or_insert(Accum {
+            count: 0,
+            non_finite: 0,
+            min: f64::INFINITY,
+            max: f64::NEG_INFINITY,
+            sum: 0.0,
+            last: None,
+        });
+        let value = f64::from_bits(plot.value);
+        if value.is_finite() {
+            acc.count += 1;
+            acc.min = acc.min.min(value);
+            acc.max = acc.max.max(value);
+            acc.sum += value;
+            if acc.last.is_none_or(|(at, _)| plot.time >= at) {
+                acc.last = Some((plot.time, value));
+            }
+        } else {
+            acc.non_finite += 1;
+        }
+    }
+
+    series
+        .into_iter()
+        .map(|(name, acc)| JsonPlotSeries {
+            name,
+            count: acc.count,
+            min: (acc.count > 0).then_some(acc.min),
+            max: (acc.count > 0).then_some(acc.max),
+            mean: (acc.count > 0).then(|| acc.sum / acc.count as f64),
+            last: acc.last.map(|(_, value)| value),
+            non_finite: acc.non_finite,
+        })
+        .collect()
+}
+
+fn build_truncations(profile: &Profile) -> Vec<JsonTruncation> {
+    profile
+        .truncations()
+        .into_iter()
+        .map(|(reason, count)| JsonTruncation { reason, count })
+        .collect()
+}
+
+fn build_warnings(profile: &Profile, selected_event: Option<u32>, filtered: bool) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if let Some(dropped) = profile.dropped_samples() {
+        warnings.push(capitalize_sentence(dropped));
+    }
+    let records = profile.lost_records();
+    if records > 0 {
+        warnings.push(capitalize_sentence(lost_records_note(profile, records)));
+    }
+    if should_show_ring_warning(profile)
+        && let Some(warning) = profile.setting("ring warning")
+    {
+        warnings.push(capitalize_sentence(warning.to_owned()));
+    }
+    if let Some(warning) = throttle_warning(profile) {
+        warnings.push(capitalize_sentence(warning));
+    }
+    let event = selected_event.unwrap_or(0);
+    if let Some(starved) = without_a_counter(profile, event) {
+        warnings.push(capitalize_sentence(starved.to_owned()));
+    } else if !filtered
+        && event == 0
+        && let Some(warning) = zero_samples_warning(profile)
+    {
+        warnings.push(capitalize_sentence(warning.to_owned()));
+    }
+    if let Some(warning) = profile.setting("budget warning") {
+        warnings.push(capitalize_sentence(warning.to_owned()));
+    }
+    if let Some(behind) = behind(profile) {
+        warnings.push(capitalize_sentence(behind));
+    }
+    if let Some(warning) = interpreted_truncation_warning(interpreted_truncation_count(profile)) {
+        warnings.push(capitalize_sentence(warning));
+    }
+    if let Some(copied) = profile
+        .setting("stack bytes")
+        .and_then(|bytes| bytes.parse::<u32>().ok())
+        && let Some(hint) = stack_copy_hint(profile.stack_copy_exhausted(), copied)
+    {
+        warnings.push(hint);
+    }
+    warnings.extend(recording_notes(profile));
+    for (_, problem) in profile.probe_problems() {
+        warnings.push(capitalize_sentence(problem));
+    }
+    warnings
+}
+
 /// Renders a single profile or `--base` diff as formatted JSON.
 pub fn write_report(
     profile: &Profile,
@@ -797,11 +1297,24 @@ pub fn write_report(
         })
         .transpose()?;
 
+    let syscalls = build_syscalls(profile, options.threads, options.limit);
+    let off_cpu = build_off_cpu(profile, options.threads);
+    let labels = build_labels(profile, options.threads, options.limit);
+    let plots = build_plots(profile, query.threads.as_deref());
+    let truncations = build_truncations(profile);
+    let warnings = build_warnings(profile, options.event, query.threads.is_some());
+
     let doc = JsonReport {
         schema_version: SCHEMA_VERSION,
         metadata: meta,
         hardware_counters: hw,
         functions,
+        syscalls,
+        off_cpu,
+        labels,
+        plots,
+        truncations,
+        warnings,
         diff,
     };
     let bytes = serde_json::to_vec_pretty(&doc)?;

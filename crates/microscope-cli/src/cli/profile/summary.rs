@@ -205,11 +205,27 @@ pub(super) fn syscall_overhead_note(
     Ok(())
 }
 
+fn clean_unwalked_reason(why: &str) -> &str {
+    let trimmed = why.trim_end_matches('.');
+    for suffix in [
+        " or record with --snapshots 10ms to read them as the program runs",
+        ", or record with --snapshots 10ms",
+        "; record with --snapshots 10ms",
+        ", or pass --snapshots 10ms to read frames without privilege",
+    ] {
+        if let Some(stripped) = trimmed.strip_suffix(suffix) {
+            return stripped;
+        }
+    }
+    trimmed
+}
+
 pub(super) fn recording_notes(profile: &Profile) -> Vec<String> {
     let settings = profile.settings();
     let unwalked = profile
         .setting("interpreted frames")
         .and_then(|value| value.strip_prefix("not walked: "))
+        .map(clean_unwalked_reason)
         .map(|why| format!("Python and JavaScript functions are unnamed: {why}."));
     let mut notes = unwalked.into_iter().collect::<Vec<_>>();
     notes.extend(settings.iter().filter_map(|(key, value)| {
