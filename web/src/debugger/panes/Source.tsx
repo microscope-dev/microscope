@@ -4,6 +4,7 @@ import { isRecord } from "../../api";
 import { Button } from "../../ui/Button";
 import type { DebugSession, LineBreakpoint, Source as SourceRef } from "../session";
 import type { Mark, SourceEditor } from "../source/codemirror";
+import { labelSources } from "../sources";
 
 import styles from "../panes.module.css";
 
@@ -82,10 +83,20 @@ export function SourcePane(props: {
   const [text, setText] = createSignal<{ path: string; text: string } | null>(null);
   const [failure, setFailure] = createSignal("");
   const [locals, setLocals] = createSignal<ReadonlyMap<string, string>>(new Map());
-  const [known, setKnown] = createSignal<readonly SourceRef[]>([]);
+  const [showRuntime, setShowRuntime] = createSignal(false);
   let host: HTMLDivElement | undefined;
   // The line a click or the keyboard put the cursor on; the view is already there.
   let picked: Focus | null = null;
+
+  const known = s.loadedSources;
+  const programSources = createMemo(() => known().filter((each) => !each.deemphasized));
+  const runtimeCount = createMemo(() => known().length - programSources().length);
+  const visibleSources = createMemo(() => {
+    const all = known();
+    const program = programSources();
+    const shown = showRuntime() || program.length === 0 ? all : program;
+    return labelSources(shown, program);
+  });
 
   const framePath = () => s.frame()?.source?.path ?? "";
   const path = () => props.focus().src || framePath();
@@ -123,32 +134,14 @@ export function SourcePane(props: {
     };
   });
 
-  const loadSources = async () => {
-    const reply = await s.request("loadedSources");
-    const list =
-      isRecord(reply.body) && Array.isArray(reply.body.sources) ? reply.body.sources : [];
-    setKnown(
-      list
-        .filter(
-          (each): each is Record<string, unknown> =>
-            isRecord(each) && typeof each.path === "string",
-        )
-        .map((each) => ({
-          path: String(each.path),
-          name: String(each.name ?? fileName(String(each.path))),
-        })),
-    );
-  };
-
   // The files the program was built from, for setting breakpoints before it stops anywhere.
   createEffect(
     () => [s.status(), s.epoch()] as const,
     ([status]) => {
       if (status === "idle") {
-        setKnown([]);
         return;
       }
-      loadSources().catch(() => setKnown([]));
+      s.refreshLoadedSources().catch(() => {});
     },
   );
 
@@ -280,12 +273,33 @@ export function SourcePane(props: {
             <Show when={path() === ""}>
               <option value="">Pick a source file</option>
             </Show>
-            <Show when={path() !== "" && !known().some((each) => each.path === path())}>
+            <Show
+              when={path() !== "" && !visibleSources().some((each) => each.source.path === path())}
+            >
               <option value={path()}>{fileName(path())}</option>
             </Show>
-            <For each={known()}>{(each) => <option value={each.path}>{each.name}</option>}</For>
+            <For each={visibleSources()}>
+              {(each) => (
+                <option value={each.source.path} title={each.source.path}>
+                  {each.label}
+                </option>
+              )}
+            </For>
           </select>
         </label>
+        <Show when={runtimeCount() > 0 && programSources().length > 0}>
+          <label
+            class={styles.subtle}
+            title="Include runtime, standard library, and node_modules sources"
+          >
+            <input
+              type="checkbox"
+              checked={showRuntime()}
+              onChange={(event) => setShowRuntime(event.currentTarget.checked)}
+            />{" "}
+            Runtime ({runtimeCount()})
+          </label>
+        </Show>
         <Show
           when={framePath() !== "" && props.focus().src !== "" && props.focus().src !== framePath()}
         >

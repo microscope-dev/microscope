@@ -18,6 +18,7 @@ import {
   str,
   type Thread,
 } from "./sessionTypes";
+import { type LoadedSource, mergeLoadedSource, parseLoadedSources } from "./sources";
 import { DebuggerError, type Reply, type RequestOptions } from "./transport";
 
 export {
@@ -43,6 +44,7 @@ export {
   type Thread,
   type Watchpoint,
 } from "./sessionTypes";
+export type { LoadedSource } from "./sources";
 
 const failed = (error: unknown) =>
   toast({ message: error instanceof Error ? error.message : String(error), tone: "err" });
@@ -81,13 +83,15 @@ export function createDebugSession(connection: Connection) {
   const [core, setCore] = createSignal(false);
   const [watches, setWatches] = createSignal<readonly string[]>(loadWatches());
   const [capabilities, setCapabilities] = createSignal<unknown>(null);
+  const [loadedSources, setLoadedSources] = createSignal<readonly LoadedSource[]>([]);
   // Every ask moves the Memory pane, even to the address it already shows.
   const [memoryAt, setMemoryAt] = createSignal("", { equals: false });
   let stopSeq = 0;
   let outputSeq = 0;
-  // The latest stack and thread asks; an answer to an older one is stale and dropped.
+  // The latest stack, thread, and source asks; an answer to an older one is stale and dropped.
   let framesAsked = 0;
   let threadsAsked = 0;
+  let sourcesAsked = 0;
 
   const status = (): SessionStatus => connection.status();
   const canControl = () => {
@@ -153,6 +157,21 @@ export function createDebugSession(connection: Connection) {
     const list = parseThreads((await request("threads")).body);
     if (mine === threadsAsked) {
       setThreads(list);
+    }
+  };
+
+  const refreshLoadedSources = async () => {
+    sourcesAsked += 1;
+    const mine = sourcesAsked;
+    try {
+      const list = parseLoadedSources((await request("loadedSources")).body);
+      if (mine === sourcesAsked) {
+        setLoadedSources(list);
+      }
+    } catch {
+      if (mine === sourcesAsked) {
+        setLoadedSources([]);
+      }
     }
   };
 
@@ -223,6 +242,8 @@ export function createDebugSession(connection: Connection) {
   /** The program is gone, or another took its place. */
   const clearProgramState = () => {
     forgetStop();
+    sourcesAsked += 1;
+    setLoadedSources([]);
     setEpoch((now) => now + 1);
   };
 
@@ -281,6 +302,11 @@ export function createDebugSession(connection: Connection) {
         case "breakpoint":
           if (isRecord(body) && isRecord(body.breakpoint)) {
             breakpoints.updateBreakpoint(body.breakpoint);
+          }
+          break;
+        case "loadedSource":
+          if (isRecord(body) && isRecord(body.source)) {
+            setLoadedSources((now) => mergeLoadedSource(now, str(body.reason), body.source));
           }
           break;
         case "exited":
@@ -394,6 +420,8 @@ export function createDebugSession(connection: Connection) {
     clearOutput: () => setOutput([]),
     lines: breakpoints.lines,
     sources: breakpoints.sources,
+    loadedSources,
+    refreshLoadedSources,
     toggleLine: breakpoints.toggleLine,
     editLine: breakpoints.editLine,
     functions: breakpoints.functions,
