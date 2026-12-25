@@ -13,6 +13,7 @@ import { LiveButton } from "../time/LiveButton";
 import { Button } from "../ui/Button";
 import { PageHeader } from "../ui/PageFrame";
 import { Board, download, type Source } from "./Board";
+import { adaptDashboardBuckets, runDurationNs } from "./bucket";
 import captureBoard from "./capture.json";
 import { Editor } from "./editor";
 import type { Dashboard } from "./model";
@@ -156,9 +157,12 @@ export function LocalPage() {
     const run = await getJson("/api/run");
     if (!isRecord(run)) throw new Error("Missing run metadata");
     const initial =
-      starter ?? (run.dashboard ? await parseDashboard(JSON.stringify(run.dashboard)) : undefined);
+      starter ??
+      (run.dashboard
+        ? await parseDashboard(JSON.stringify(run.dashboard))
+        : adaptDashboardBuckets(health as Dashboard, runDurationNs(run)));
     if (source()) return;
-    if (initial) edit(initial);
+    edit(initial);
     bind(runSource(run));
   }
   // A run's profile becomes readable when the recorder closes it.

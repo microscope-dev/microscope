@@ -90,14 +90,24 @@ export function pick(focus: Focus, data: Rows, index: number, sql: string): Focu
         },
       };
     }
-    const bucket = /time_bucket\s*\(\s*ts\s*,\s*'(\d+)\s+(second|minute|hour)s?'\s*\)/iu.exec(sql);
+    const bucket =
+      /time_bucket\s*\(\s*ts\s*,\s*'(\d+)\s+(millisecond|ms|second|minute|hour)s?'\s*\)/iu.exec(
+        sql,
+      );
     if (bucket) {
       const unit = bucket[2]?.toLowerCase();
-      const seconds = unit === "hour" ? 3600n : unit === "minute" ? 60n : 1n;
+      const unitNs =
+        unit === "hour"
+          ? 3_600_000_000_000n
+          : unit === "minute"
+            ? 60_000_000_000n
+            : unit === "second"
+              ? 1_000_000_000n
+              : 1_000_000n;
       return {
         bucket: {
           fromNs: time,
-          toNs: String(BigInt(time) + BigInt(bucket[1] ?? "1") * seconds * 1_000_000_000n),
+          toNs: String(BigInt(time) + BigInt(bucket[1] ?? "1") * unitNs),
         },
       };
     }
