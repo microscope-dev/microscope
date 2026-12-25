@@ -44,9 +44,12 @@ test.describe("cloud captures", () => {
     await page.goto(list);
     const row = page.getByRole("list", { name: "Investigations" }).getByRole("link");
     await row.click();
-    await expect(page.getByRole("heading", { name: /^Investigation \d+$/u })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "shop-head.usprof" })).toBeVisible();
     await expect(page.getByRole("main")).toContainText("shop-head.usprof");
-    await expect(page.getByRole("region", { name: "Captured CPU" })).toBeVisible();
+    const captured = page.getByRole("region", { name: "Captured CPU" });
+    await expect(captured).toBeVisible();
+    await expect(captured.locator("header small")).toHaveText(/^[1-9]\d* frames/u);
+    await expect(captured).not.toContainText("No data in this selection");
     await expect(page.getByRole("button", { name: /^(Move|Resize) panel:/u })).toHaveCount(0);
     const detail = page.url();
     await page
@@ -120,6 +123,7 @@ test.describe("cloud captures", () => {
 
         await account.goto(href);
         await expect(scope(account).getByRole("listbox")).toBeVisible();
+        await expect(scope(account).locator("header small")).toHaveText(/^[1-9]\d* frames/u);
         await expect(
           account.getByRole("main").getByText("shop-head.usprof", { exact: true }),
         ).toBeVisible();
