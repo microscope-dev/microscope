@@ -1,11 +1,68 @@
 // microscope: {"id":"team/flame@1","projection":"flame","options":{}}
+const stripTrailingArgs = (text) => {
+  const trimmed = text
+    .replace(
+      /\)\s+(?:const|noexcept|override|final)(?:\s+(?:const|noexcept|override|final))*\s*$/u,
+      ")",
+    )
+    .trimEnd();
+  if (!trimmed.endsWith(")")) return text;
+  let depth = 0;
+  for (let i = trimmed.length - 1; i >= 0; i -= 1) {
+    const ch = trimmed[i];
+    if (ch === ")") depth += 1;
+    else if (ch === "(") {
+      depth -= 1;
+      if (depth === 0) {
+        const head = trimmed.slice(0, i).trimEnd();
+        return head.length > 0 ? head : text;
+      }
+    }
+  }
+  return text;
+};
+
+const stripTemplates = (text) => {
+  if (!text.includes("<") || !text.includes(">")) return text;
+  let out = "";
+  let depth = 0;
+  for (const ch of text) {
+    if (ch === "<") depth += 1;
+    else if (ch === ">" && depth > 0) depth -= 1;
+    else if (depth === 0) out += ch;
+  }
+  return depth === 0 ? out : text;
+};
+
 const fit = (name, space) => {
   const n = Math.min(1024, Math.floor(space / 7));
   if (n < 2) return "";
   if (name.length <= n) return name;
-  if (n < 10) return `${name.slice(0, n - 1)}…`;
-  const tail = Math.floor(n / 2);
-  return `${name.slice(0, n - tail - 1)}…${name.slice(-tail)}`;
+  // Drop arguments, template params, return types, and leading namespaces before truncating.
+  let s = stripTrailingArgs(name);
+  if (s.length <= n) return s;
+  const noTemplates = stripTemplates(s).replaceAll(/\s+/gu, " ").trim();
+  if (noTemplates.length > 0) {
+    s = noTemplates;
+    if (s.length <= n) return s;
+  }
+  const lastSpace = s.lastIndexOf(" ");
+  if (lastSpace > 0 && s.includes("::", lastSpace)) {
+    const qualified = s.slice(lastSpace + 1);
+    if (qualified.length > 0) {
+      s = qualified;
+      if (s.length <= n) return s;
+    }
+  }
+  if (s.includes("::")) {
+    const parts = s.split("::").filter((part) => part.length > 0);
+    for (let start = 1; start < parts.length; start += 1) {
+      const candidate = parts.slice(start).join("::");
+      s = candidate;
+      if (candidate.length <= n) return candidate;
+    }
+  }
+  return s.length <= n ? s : `${s.slice(0, n - 1)}…`;
 };
 
 const percent = (part, whole) => {
@@ -164,12 +221,13 @@ globalThis.microscope.draw((input, { width }) => {
     const col = (index) => Math.max(...pairs.map((pair) => pair[index].length)) * 7 + 12;
     const first = col(0);
     const last = col(1);
-    const both = width >= first + last + (tree ? 78 : 62);
+    const minNames = compare ? 180 : 140;
+    const both = width >= first + last + minNames;
     const primary = tree || compare ? 1 : 0;
     const single = primary ? last : first;
-    const reserve = both ? first + last : single + 44 <= width ? single : 0;
+    const reserve = both ? first + last : single + 80 <= width ? single : 0;
     const plot = width - reserve;
-    const radius = compare && plot >= 150 ? Math.min(80, Math.floor(plot / 5)) : 0;
+    const radius = compare && plot >= 240 ? Math.min(48, Math.floor((plot - 180) / 2)) : 0;
     const names = plot - radius * 2;
     caption = compare
       ? `Inclusive Δ: ${withUnit(profile.baseline)} → ${caption}`

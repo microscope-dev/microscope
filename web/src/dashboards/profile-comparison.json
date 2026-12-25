@@ -5,14 +5,14 @@
     {
       "id": "difference",
       "title": "Change by stack",
-      "width": 7,
+      "width": 6,
       "profile": "cpu",
       "view": "differential"
     },
     {
       "id": "cost",
       "title": "Change by function",
-      "width": 5,
+      "width": 6,
       "profile": "cpu",
       "view": "comparison"
     }

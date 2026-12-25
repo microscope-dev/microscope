@@ -65,3 +65,56 @@ test("dense differential pixels retain theme colors and selectable one-pixel fra
   expect(image.pixels.slice(4, 7)).toEqual(new Uint8ClampedArray([170, 34, 17]));
   expect(viz.bands?.[0]?.spans.at(-1)).toEqual([1199, 1200, 1199]);
 });
+
+test("comparison view gives symbol names width and strips namespaces/arguments before truncating", () => {
+  const symbols: Tree = {
+    kind: "tree",
+    unit: "nanoseconds",
+    truncated: false,
+    frames: [
+      {
+        key: '["a"]',
+        name: "v8::internal::Compiler::CompileTopLevel(v8::internal::ScriptOrigin*)",
+        parent: null,
+        depth: 0,
+        self: 2_000_000_000,
+        inclusive: 2_500_000_000,
+        baseline: 1_000_000_000,
+      },
+      {
+        key: '["b"]',
+        name: "void std::vector<v8::internal::Handle<Object>>::push_back(v8::internal::Handle<Object> const&)",
+        parent: null,
+        depth: 0,
+        self: 500_000_000,
+        inclusive: 900_000_000,
+        baseline: 1_400_000_000,
+      },
+    ],
+  };
+  const renderAt = (width: number) => {
+    const slice = treeSlice("comparison", symbols, width, 0, 88);
+    let result: unknown;
+    runInNewContext(source, {
+      microscope: {
+        theme: {
+          ink: "#111111",
+          ink2: "#555555",
+          series: ["#3366cc"],
+          heat: ["#eef", "#ccd"],
+          good: "#117733",
+          bad: "#aa2211",
+        },
+        draw(fn: (input: unknown, context: { width: number }) => unknown) {
+          result = fn({ ...slice, height: 88, projection: "comparison" }, { width });
+        },
+      },
+    });
+    const viz = validate(structuredClone(result), slice.rows.length);
+    return viz.shapes.flatMap((shape) =>
+      shape.type === "text" && shape.anchor === "start" ? [shape.text] : [],
+    );
+  };
+  expect(renderAt(420)).toEqual(["CompileTopLevel", "std::vector::push_back"]);
+  expect(renderAt(480)).toEqual(["Compiler::CompileTopLevel", "void std::vector::push_back"]);
+});
