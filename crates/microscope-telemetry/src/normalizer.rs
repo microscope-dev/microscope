@@ -299,23 +299,9 @@ impl TelemetryStats {
     }
 }
 
-/// Optional resolver enriching local PIDs with observed process/container/k8s context.
-pub trait PidIdentityResolver: Send + Sync {
-    fn resolve_pid(&self, pid: u32) -> Option<ObservedPidContext>;
-    fn tracked_pids(&self) -> Vec<u32> {
-        Vec::new()
-    }
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct ObservedPidContext {
-    pub process: String,
-    pub service: String,
-    pub project: Option<String>,
-    pub container: String,
-    pub namespace: String,
-    pub pod: Option<String>,
-}
+pub use super::identity::{
+    ObservedPidContext, PidIdentityResolver, host_pid_match_is_consistent, resolve_sender_against,
+};
 
 /// One normalized per-project batch emitted at every chunk cut.
 #[derive(Clone, Debug, Default)]
@@ -952,14 +938,20 @@ impl Normalizer {
     }
 
     fn enrich_identity(&self, sender: &mut RawSenderContext) {
-        if let Some(pid) = sender.pid
-            && let Some(resolver) = &self.pid_resolver
-            && let Some(obs) = resolver.resolve_pid(pid)
+        if let Some(resolver) = &self.pid_resolver
+            && let Some(obs) = resolver.resolve_sender(sender)
         {
+            if let Some(host_pid) = obs.host_pid {
+                sender.pid = Some(host_pid);
+            }
+            let obs_process = obs
+                .executable_name
+                .filter(|s| !s.is_empty())
+                .unwrap_or(obs.process);
             // Kernel-verified PID (e.g. UDS SCM_CREDENTIALS) overrides conflicting sender claims.
             if sender.kernel_verified_pid {
-                if !obs.process.is_empty() {
-                    sender.process = obs.process;
+                if !obs_process.is_empty() {
+                    sender.process = obs_process;
                 }
                 if !obs.container.is_empty() {
                     sender.container = obs.container;
@@ -975,7 +967,7 @@ impl Normalizer {
                 }
             } else {
                 if sender.process.is_empty() {
-                    sender.process = obs.process;
+                    sender.process = obs_process;
                 }
                 if sender.container.is_empty() {
                     sender.container = obs.container;
@@ -995,6 +987,18 @@ impl Normalizer {
                     .resource
                     .entry("k8s.pod.name".to_owned())
                     .or_insert(pod);
+            }
+            if let Some(pod_uid) = obs.pod_uid {
+                sender
+                    .resource
+                    .entry("k8s.pod.uid".to_owned())
+                    .or_insert(pod_uid);
+            }
+            if let Some(container_id) = obs.container_id {
+                sender
+                    .resource
+                    .entry("container.id".to_owned())
+                    .or_insert(container_id);
             }
         }
     }
@@ -1114,13 +1118,26 @@ mod tests {
     impl PidIdentityResolver for MockResolver {
         fn resolve_pid(&self, pid: u32) -> Option<ObservedPidContext> {
             (pid == 42).then(|| ObservedPidContext {
+                host_pid: Some(42),
                 process: "real-proc".into(),
                 service: "real-svc".into(),
                 project: Some("prod-proj".into()),
                 container: "real-ctr".into(),
                 namespace: "real-ns".into(),
                 pod: Some("real-pod-0".into()),
+                ..ObservedPidContext::default()
             })
+        }
+    }
+
+    struct SliceResolver(Vec<ObservedPidContext>);
+    impl PidIdentityResolver for SliceResolver {
+        fn resolve_pid(&self, pid: u32) -> Option<ObservedPidContext> {
+            self.0.iter().find(|obs| obs.host_pid == Some(pid)).cloned()
+        }
+
+        fn resolve_sender(&self, sender: &RawSenderContext) -> Option<ObservedPidContext> {
+            resolve_sender_against(sender, &self.0)
         }
     }
 
@@ -1262,5 +1279,185 @@ mod tests {
                 >= 13
         );
         assert!(!snap.redactions.is_empty());
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exercises container.id, corroborated nspid, and ambiguous collision routing in one normalizer"
+    )]
+    fn normalizer_routes_container_spans_and_logs_without_host_pid_collision() {
+        let cid_a = "1111111111111111111111111111111111111111111111111111111111111111";
+        let cid_b = "2222222222222222222222222222222222222222222222222222222222222222";
+        let cid_c = "3333333333333333333333333333333333333333333333333333333333333333";
+        let resolver = Arc::new(SliceResolver(vec![
+            ObservedPidContext {
+                host_pid: Some(1),
+                process: "systemd".into(),
+                executable_name: Some("systemd".into()),
+                command_args: vec!["/sbin/init".into()],
+                service: "systemd".into(),
+                project: Some("host-infra".into()),
+                ..ObservedPidContext::default()
+            },
+            ObservedPidContext {
+                host_pid: Some(8),
+                process: "kworker".into(),
+                executable_name: Some("kworker".into()),
+                command_args: vec!["kworker".into()],
+                service: "kworker".into(),
+                project: Some("host-infra".into()),
+                ..ObservedPidContext::default()
+            },
+            ObservedPidContext {
+                host_pid: Some(48_001),
+                ns_pid: Some(1),
+                process: "MainThread".into(),
+                executable_name: Some("node".into()),
+                command_args: vec!["node".into(), "server.cjs".into()],
+                service: "orders-api".into(),
+                project: Some("proj-orders".into()),
+                container_id: Some(cid_a.into()),
+                container: "orders".into(),
+                ..ObservedPidContext::default()
+            },
+            ObservedPidContext {
+                host_pid: Some(48_008),
+                ns_pid: Some(8),
+                process: "MainThread".into(),
+                executable_name: Some("node".into()),
+                command_args: vec![
+                    "node".into(),
+                    "--require".into(),
+                    "./otel.cjs".into(),
+                    "server.cjs".into(),
+                ],
+                service: "in-docker".into(),
+                project: Some("proj-services".into()),
+                container_id: Some(cid_b.into()),
+                container: "fastify-svc".into(),
+                ..ObservedPidContext::default()
+            },
+            ObservedPidContext {
+                host_pid: Some(48_002),
+                ns_pid: Some(1),
+                process: "MainThread".into(),
+                executable_name: Some("node".into()),
+                command_args: vec!["node".into(), "server.cjs".into()],
+                service: "orders-api".into(),
+                project: Some("proj-other".into()),
+                container_id: Some(cid_c.into()),
+                container: "orders-other".into(),
+                ..ObservedPidContext::default()
+            },
+        ]));
+
+        let mut norm = Normalizer::new(
+            NormalizerConfig {
+                agent_id: 9,
+                default_project: None,
+                ..NormalizerConfig::default()
+            },
+            Sanitizer::new(
+                &microscope_data::sanitize::Builtin::DEFAULT,
+                Vec::new(),
+                microscope_data::sanitize::HashKey::new(b"test-key"),
+            ),
+            Arc::default(),
+            Some(resolver),
+            false,
+        );
+
+        // 1. Container sender WITH container.id + process.pid=1 -> proj-orders, host PID 48001.
+        let mut attrs_with_cid = BTreeMap::new();
+        attrs_with_cid.insert("container.id".into(), cid_a.into());
+        attrs_with_cid.insert("process.pid".into(), "1".into());
+        attrs_with_cid.insert("service.name".into(), "orders-api".into());
+        norm.ingest(TelemetryEvent::Span(RawSpan {
+            ts_ns: 1_700_000_000_000_000_000,
+            name: "with-cid".into(),
+            sender: RawSenderContext::from_otlp_resource(attrs_with_cid),
+            ..RawSpan::default()
+        }));
+
+        // 2. Container sender WITHOUT container.id (docker --network host + fastify/otel.cjs)
+        //    with process.pid=8 -> proj-services, host PID 48008 (not host PID 8).
+        let mut attrs_no_cid = BTreeMap::new();
+        attrs_no_cid.insert("process.pid".into(), "8".into());
+        attrs_no_cid.insert("service.name".into(), "orders-api".into());
+        attrs_no_cid.insert("process.executable.name".into(), "node".into());
+        attrs_no_cid.insert(
+            "process.command_args".into(),
+            r#"["/usr/local/bin/node","/app/server.cjs"]"#.into(),
+        );
+        norm.ingest(TelemetryEvent::Log(RawLog {
+            ts_ns: 1_700_000_000_000_000_000,
+            observed_ts_ns: 1_700_000_000_000_000_000,
+            body: "fastify-log".into(),
+            sender: RawSenderContext::from_otlp_resource(attrs_no_cid),
+            ..RawLog::default()
+        }));
+
+        // 3. Ambiguous sender WITHOUT container.id with process.pid=1 matching two containers
+        //    in proj-orders and proj-other -> refuses to guess, stays unassigned (project None).
+        let mut attrs_ambig = BTreeMap::new();
+        attrs_ambig.insert("process.pid".into(), "1".into());
+        attrs_ambig.insert("service.name".into(), "orders-api".into());
+        attrs_ambig.insert("process.executable.name".into(), "node".into());
+        attrs_ambig.insert(
+            "process.command_args".into(),
+            r#"["/usr/local/bin/node","/app/server.cjs"]"#.into(),
+        );
+        norm.ingest(TelemetryEvent::Span(RawSpan {
+            ts_ns: 1_700_000_000_000_000_000,
+            name: "ambiguous".into(),
+            sender: RawSenderContext::from_otlp_resource(attrs_ambig),
+            ..RawSpan::default()
+        }));
+
+        let batches = norm.cut_batches(1_700_000_005_000_000_000);
+        assert!(
+            batches
+                .iter()
+                .all(|b| b.project.as_deref() != Some("host-infra")),
+            "container telemetry must never misattribute to host PID 1 or 8"
+        );
+
+        let orders = batches
+            .iter()
+            .find(|b| b.project.as_deref() == Some("proj-orders"))
+            .expect("proj-orders batch");
+        let orders_spans = &orders.traces.as_ref().expect("spans").spans;
+        assert_eq!(orders_spans.len(), 1);
+        assert_eq!(orders_spans[0].name, "with-cid");
+        assert_eq!(orders_spans[0].pid, 48_001);
+        assert_eq!(
+            orders_spans[0]
+                .resource
+                .get("microscope.project")
+                .map(String::as_str),
+            Some("proj-orders")
+        );
+
+        let services = batches
+            .iter()
+            .find(|b| b.project.as_deref() == Some("proj-services"))
+            .expect("proj-services batch");
+        let svc_logs = &services.logs.as_ref().expect("logs").records;
+        assert_eq!(svc_logs.len(), 1);
+        assert_eq!(svc_logs[0].body, "fastify-log");
+        assert_eq!(svc_logs[0].pid, 48_008);
+        assert_eq!(
+            svc_logs[0].resource.get("container.id").map(String::as_str),
+            Some(cid_b)
+        );
+
+        let unassigned = batches
+            .iter()
+            .find(|b| b.project.is_none())
+            .expect("unassigned batch for ambiguous collision");
+        let ambig_spans = &unassigned.traces.as_ref().expect("ambig spans").spans;
+        assert_eq!(ambig_spans.len(), 1);
+        assert_eq!(ambig_spans[0].name, "ambiguous");
     }
 }

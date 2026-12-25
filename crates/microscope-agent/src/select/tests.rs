@@ -234,6 +234,11 @@ fn downward_api_k8s_projected_symlinks_work_while_escaping_symlinks_are_rejected
 
 #[test]
 fn parse_cgroup_prefers_last_non_user_manager_service_unit() {
+    let parse_cgroup = |cgroup: &str| {
+        let details = parse_cgroup_details(cgroup);
+        (details.systemd_unit, details.container_id)
+    };
+
     // cgroup v2 user service nested under user@1000.service
     let (unit, cid) = parse_cgroup(
         "0::/user.slice/user-1000.slice/user@1000.service/app.slice/orders-unit.service\n",
@@ -584,4 +589,90 @@ fn otel_service_name_and_version_precedence() {
             (703, "attr-only-svc", true, None),
         ]
     );
+}
+
+#[test]
+fn parse_nspid_distinguishes_host_and_container_namespaces() {
+    let host_status = "Name:\tnode\nPid:\t12345\nNStgid:\t12345\nNSpid:\t12345\nNSpgid:\t12345\n";
+    assert_eq!(parse_nspid(host_status), None);
+
+    let ctr_status =
+        "Name:\tnode\nPid:\t48123\nNStgid:\t48123\t8\nNSpid:\t48123\t8\nNSpgid:\t48123\t1\n";
+    assert_eq!(parse_nspid(ctr_status), Some(8));
+
+    let pid1_status = "Name:\tnode\nNSpid:\t48123\t1\n";
+    assert_eq!(parse_nspid(pid1_status), Some(1));
+
+    let nested_status = "Name:\tnode\nNSpid:\t48123\t200\t1\n";
+    assert_eq!(parse_nspid(nested_status), Some(1));
+
+    assert_eq!(parse_nspid("Name:\tnode\nPid:\t42\n"), None);
+    assert_eq!(parse_nspid("NSpid:\t48123\t0\n"), None);
+    assert_eq!(parse_nspid("NSpid:\t48123\tbad\n"), None);
+}
+
+#[test]
+fn scan_populates_nspid_cmdline_and_k8s_pod_uid() {
+    let scratch = Scratch::new();
+    let root_path = scratch.path();
+    let cid = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let pod_uid = "12345678-1234-1234-1234-123456789abc";
+
+    write_proc(
+        root_path,
+        801,
+        "node",
+        &format!(
+            "0::/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod12345678_1234_1234_1234_123456789abc.slice/cri-containerd-{cid}.scope\n"
+        ),
+        &[("MICROSCOPE_PROJECT", "services")],
+    );
+    fs::write(
+        root_path.join("proc/801/status"),
+        "Name:\tnode\nNSpid:\t801\t8\n",
+    )
+    .unwrap();
+    fs::write(
+        root_path.join("proc/801/cmdline"),
+        b"node\0--require\0./otel.cjs\0server.cjs\0",
+    )
+    .unwrap();
+
+    write_proc(
+        root_path,
+        802,
+        "node",
+        "0::/system.slice/orders.service\n",
+        &[("MICROSCOPE_PROJECT", "services")],
+    );
+    fs::write(
+        root_path.join("proc/802/status"),
+        "Name:\tnode\nNSpid:\t802\n",
+    )
+    .unwrap();
+    fs::write(root_path.join("proc/802/cmdline"), b"node\0host.cjs\0").unwrap();
+
+    let root = Root::at(root_path);
+    let opts = ScanOptions {
+        runtime_dirs: Vec::new(),
+        pod_annotations_dir: None,
+        self_pid: 99_999,
+    };
+    let mut cache = BuildIdCache::default();
+    let scan = scan_selected_processes(&root, &opts, &[], &[], false, &mut cache);
+    assert_eq!(scan.selected.len(), 2);
+
+    assert_eq!(scan.selected[0].pid, 801);
+    assert_eq!(scan.selected[0].meta.ns_pid, Some(8));
+    assert_eq!(scan.selected[0].meta.container_id.as_deref(), Some(cid));
+    assert_eq!(scan.selected[0].meta.k8s_pod_uid.as_deref(), Some(pod_uid));
+    assert_eq!(
+        scan.selected[0].meta.command_args,
+        vec!["node", "--require", "./otel.cjs", "server.cjs"]
+    );
+
+    assert_eq!(scan.selected[1].pid, 802);
+    assert_eq!(scan.selected[1].meta.ns_pid, None);
+    assert_eq!(scan.selected[1].meta.k8s_pod_uid, None);
+    assert_eq!(scan.selected[1].meta.command_args, vec!["node", "host.cjs"]);
 }

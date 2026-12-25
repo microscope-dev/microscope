@@ -8,49 +8,71 @@ use super::{Config, MAX_POST_BYTES, RecordConfig, SharedState, build_sanitizers,
 use crate::telemetry::{
     TelemetryConfig, TelemetryRuntime,
     normalizer::{
-        NormalizedBatch, NormalizerConfig, ObservedPidContext, PidIdentityResolver, TelemetrySink,
+        NormalizedBatch, NormalizerConfig, ObservedPidContext, PidIdentityResolver,
+        RawSenderContext, TelemetrySink, resolve_sender_against,
     },
 };
 
 #[derive(Default)]
-pub(super) struct Tracked(std::sync::RwLock<std::collections::BTreeMap<u32, ObservedPidContext>>);
+struct TrackedSnapshot {
+    entries: Vec<ObservedPidContext>,
+    by_host_pid: std::collections::BTreeMap<u32, usize>,
+}
+
+#[derive(Default)]
+pub(super) struct Tracked(std::sync::RwLock<TrackedSnapshot>);
 
 impl Tracked {
     pub(super) fn update(&self, targets: &[super::PlannedTarget]) {
-        let snapshot = targets
-            .iter()
-            .map(|target| {
-                let p = &target.selected;
-                (
-                    p.pid,
-                    ObservedPidContext {
-                        process: p.meta.comm.clone(),
-                        service: p.service.clone(),
-                        project: p.project.clone(),
-                        container: p.meta.container_name.clone().unwrap_or_default(),
-                        namespace: p.meta.k8s_namespace.clone().unwrap_or_default(),
-                        pod: p.meta.k8s_pod_name.clone(),
-                    },
-                )
-            })
-            .collect();
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = snapshot;
+        let mut entries = Vec::with_capacity(targets.len());
+        let mut by_host_pid = std::collections::BTreeMap::new();
+        for target in targets {
+            let p = &target.selected;
+            let idx = entries.len();
+            entries.push(ObservedPidContext {
+                host_pid: Some(p.pid),
+                ns_pid: p.meta.ns_pid,
+                process: p.meta.comm.clone(),
+                executable_name: p.meta.exe_name.clone(),
+                executable_path: p.meta.exe_path.clone(),
+                command_args: p.meta.command_args.clone(),
+                service: p.service.clone(),
+                project: p.project.clone(),
+                container_id: p.meta.container_id.clone(),
+                container: p.meta.container_name.clone().unwrap_or_default(),
+                namespace: p.meta.k8s_namespace.clone().unwrap_or_default(),
+                pod: p.meta.k8s_pod_name.clone(),
+                pod_uid: p.meta.k8s_pod_uid.clone(),
+            });
+            by_host_pid.insert(p.pid, idx);
+        }
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = TrackedSnapshot {
+            entries,
+            by_host_pid,
+        };
     }
 }
 
 impl PidIdentityResolver for Tracked {
     fn resolve_pid(&self, pid: u32) -> Option<ObservedPidContext> {
-        self.0
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
+        let guard = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        guard
+            .by_host_pid
             .get(&pid)
+            .and_then(|&idx| guard.entries.get(idx))
             .cloned()
+    }
+
+    fn resolve_sender(&self, sender: &RawSenderContext) -> Option<ObservedPidContext> {
+        let guard = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        resolve_sender_against(sender, &guard.entries)
     }
 
     fn tracked_pids(&self) -> Vec<u32> {
         self.0
             .read()
             .unwrap_or_else(PoisonError::into_inner)
+            .by_host_pid
             .keys()
             .copied()
             .collect()
@@ -240,6 +262,289 @@ pub(super) fn start(
         );
     }
     Ok(runtime)
+}
+
+#[cfg(test)]
+mod tracked_identity_tests {
+    use std::collections::BTreeMap;
+
+    use microscope_data::{
+        object::TimeUnit,
+        sanitize::{Builtin, HashKey, Sanitizer},
+    };
+    use microscope_engine::profiler::Preset;
+
+    use super::*;
+    use crate::{
+        host::Root,
+        recorder::PlannedTarget,
+        scratch::Scratch,
+        select::{BuildIdCache, ScanOptions, scan_selected_processes},
+        telemetry::normalizer::{Normalizer, RawLog, RawSpan, TelemetryEvent},
+    };
+
+    fn write_fake_proc(
+        root: &std::path::Path,
+        pid: u32,
+        comm: &str,
+        status: &str,
+        cmdline: &[&str],
+        cgroup: &str,
+        environ: &[(&str, &str)],
+    ) {
+        let dir = root.join(format!("proc/{pid}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("comm"), format!("{comm}\n")).unwrap();
+        std::fs::write(dir.join("status"), status).unwrap();
+        let mut cmd_bytes = Vec::new();
+        for arg in cmdline {
+            cmd_bytes.extend_from_slice(arg.as_bytes());
+            cmd_bytes.push(0);
+        }
+        std::fs::write(dir.join("cmdline"), cmd_bytes).unwrap();
+        std::fs::write(dir.join("cgroup"), cgroup).unwrap();
+        let mut env_bytes = Vec::new();
+        for (k, v) in environ {
+            env_bytes.extend_from_slice(k.as_bytes());
+            env_bytes.push(b'=');
+            env_bytes.extend_from_slice(v.as_bytes());
+            env_bytes.push(0);
+        }
+        std::fs::write(dir.join("environ"), env_bytes).unwrap();
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "end-to-end proc scan -> Tracked -> Normalizer matrix for host and container routing"
+    )]
+    fn tracked_from_proc_routes_container_and_host_telemetry_safely() {
+        let scratch = Scratch::new();
+        let root_path = scratch.path();
+        let cid_with_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let cid_no_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let cid_ambig_1 = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+        let cid_ambig_2 = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+
+        // Host PID 1 (systemd) and Host PID 8 (kworker) in infra project, plus normal host app.
+        write_fake_proc(
+            root_path,
+            1,
+            "systemd",
+            "Name:\tsystemd\nNSpid:\t1\n",
+            &["/sbin/init"],
+            "0::/init.scope\n",
+            &[("MICROSCOPE_PROJECT", "infra")],
+        );
+        write_fake_proc(
+            root_path,
+            8,
+            "kworker",
+            "Name:\tkworker\nNSpid:\t8\n",
+            &["kworker"],
+            "0::/system.slice/kworker.service\n",
+            &[("MICROSCOPE_PROJECT", "infra")],
+        );
+        write_fake_proc(
+            root_path,
+            24_680,
+            "node",
+            "Name:\tnode\nNSpid:\t24680\n",
+            &["/usr/local/bin/node", "/srv/host-app.cjs"],
+            "0::/system.slice/host-app.service\n",
+            &[
+                ("MICROSCOPE_PROJECT", "host-services"),
+                ("OTEL_SERVICE_NAME", "host-app"),
+            ],
+        );
+
+        // Container with container.id + NSpid=1.
+        write_fake_proc(
+            root_path,
+            40_001,
+            "node",
+            "Name:\tnode\nNSpid:\t40001\t1\n",
+            &["node", "--require", "./otel.cjs", "api.cjs"],
+            &format!("0::/system.slice/docker-{cid_with_id}.scope\n"),
+            &[
+                ("MICROSCOPE_PROJECT", "ctr-with-id"),
+                ("OTEL_SERVICE_NAME", "ctr-api"),
+            ],
+        );
+
+        // Container without container.id (docker --network host + fastify/otel.cjs) with NSpid=8
+        // and MICROSCOPE_SERVICE=in-docker (explicit service != OTel service.name "orders-api").
+        write_fake_proc(
+            root_path,
+            40_008,
+            "node",
+            "Name:\tnode\nNSpid:\t40008\t8\n",
+            &["node", "--require", "./otel.cjs", "server.cjs"],
+            &format!("0::/system.slice/docker-{cid_no_id}.scope\n"),
+            &[
+                ("MICROSCOPE_PROJECT", "services"),
+                ("MICROSCOPE_SERVICE", "in-docker"),
+            ],
+        );
+
+        // Two containers in different projects with identical NSpid=1, exe, cmdline, service.
+        write_fake_proc(
+            root_path,
+            40_101,
+            "node",
+            "Name:\tnode\nNSpid:\t40101\t1\n",
+            &["node", "dup.cjs"],
+            &format!("0::/system.slice/docker-{cid_ambig_1}.scope\n"),
+            &[
+                ("MICROSCOPE_PROJECT", "tenant-a"),
+                ("OTEL_SERVICE_NAME", "dup-svc"),
+            ],
+        );
+        write_fake_proc(
+            root_path,
+            40_102,
+            "node",
+            "Name:\tnode\nNSpid:\t40102\t1\n",
+            &["node", "dup.cjs"],
+            &format!("0::/system.slice/docker-{cid_ambig_2}.scope\n"),
+            &[
+                ("MICROSCOPE_PROJECT", "tenant-b"),
+                ("OTEL_SERVICE_NAME", "dup-svc"),
+            ],
+        );
+
+        let root = Root::at(root_path);
+        let opts = ScanOptions {
+            runtime_dirs: Vec::new(),
+            pod_annotations_dir: None,
+            self_pid: 99_999,
+        };
+        let mut cache = BuildIdCache::default();
+        let scan = scan_selected_processes(&root, &opts, &[], &[], false, &mut cache);
+        let targets: Vec<PlannedTarget> = scan
+            .selected
+            .into_iter()
+            .map(|selected| PlannedTarget {
+                selected,
+                preset: Preset::Production,
+                time_unit: TimeUnit::Ns,
+            })
+            .collect();
+
+        let tracked = Arc::new(Tracked::default());
+        tracked.update(&targets);
+
+        let mut norm = Normalizer::new(
+            NormalizerConfig {
+                agent_id: 42,
+                default_project: None,
+                ..NormalizerConfig::default()
+            },
+            Sanitizer::new(&Builtin::DEFAULT, Vec::new(), HashKey::new(b"test")),
+            Arc::default(),
+            Some(tracked),
+            false,
+        );
+
+        // 1. Container with container.id + pid=1 -> ctr-with-id (not infra host PID 1).
+        let mut attrs1 = BTreeMap::new();
+        attrs1.insert("container.id".into(), cid_with_id.into());
+        attrs1.insert("process.pid".into(), "1".into());
+        attrs1.insert("service.name".into(), "ctr-api".into());
+        norm.ingest(TelemetryEvent::Span(RawSpan {
+            ts_ns: 1_700_000_000_000_000_000,
+            name: "span-with-cid".into(),
+            sender: RawSenderContext::from_otlp_resource(attrs1),
+            ..RawSpan::default()
+        }));
+
+        // 2. Container without container.id (fastify/otel.cjs) + pid=8 -> services (not infra PID 8).
+        let mut attrs2 = BTreeMap::new();
+        attrs2.insert("process.pid".into(), "8".into());
+        attrs2.insert("service.name".into(), "orders-api".into());
+        attrs2.insert("process.executable.name".into(), "node".into());
+        attrs2.insert(
+            "process.command_args".into(),
+            r#"["/usr/local/bin/node","/app/server.cjs"]"#.into(),
+        );
+        norm.ingest(TelemetryEvent::Log(RawLog {
+            ts_ns: 1_700_000_000_000_000_000,
+            observed_ts_ns: 1_700_000_000_000_000_000,
+            body: "fastify-no-cid".into(),
+            sender: RawSenderContext::from_otlp_resource(attrs2),
+            ..RawLog::default()
+        }));
+
+        // 3. Ambiguous two-container collision with pid=1 and no container.id -> unassigned.
+        let mut attrs3 = BTreeMap::new();
+        attrs3.insert("process.pid".into(), "1".into());
+        attrs3.insert("service.name".into(), "dup-svc".into());
+        attrs3.insert("process.executable.name".into(), "node".into());
+        attrs3.insert(
+            "process.command_args".into(),
+            r#"["/usr/local/bin/node","/app/dup.cjs"]"#.into(),
+        );
+        norm.ingest(TelemetryEvent::Span(RawSpan {
+            ts_ns: 1_700_000_000_000_000_000,
+            name: "span-ambiguous".into(),
+            sender: RawSenderContext::from_otlp_resource(attrs3),
+            ..RawSpan::default()
+        }));
+
+        // 4. Normal host process -> host-services.
+        let mut attrs4 = BTreeMap::new();
+        attrs4.insert("process.pid".into(), "24680".into());
+        attrs4.insert("service.name".into(), "host-app".into());
+        attrs4.insert("process.executable.name".into(), "node".into());
+        norm.ingest(TelemetryEvent::Span(RawSpan {
+            ts_ns: 1_700_000_000_000_000_000,
+            name: "span-host".into(),
+            sender: RawSenderContext::from_otlp_resource(attrs4),
+            ..RawSpan::default()
+        }));
+
+        let batches = norm.cut_batches(1_700_000_005_000_000_000);
+        assert!(
+            batches
+                .iter()
+                .all(|b| b.project.as_deref() != Some("infra")),
+            "no container event may misroute to host PID 1 or 8"
+        );
+        assert!(
+            batches
+                .iter()
+                .all(|b| b.project.as_deref() != Some("tenant-a")
+                    && b.project.as_deref() != Some("tenant-b")),
+            "ambiguous two-container collision must not cross-route to either tenant"
+        );
+
+        let with_cid = batches
+            .iter()
+            .find(|b| b.project.as_deref() == Some("ctr-with-id"))
+            .expect("ctr-with-id batch");
+        assert_eq!(with_cid.traces.as_ref().unwrap().spans[0].pid, 40_001);
+
+        let svcs = batches
+            .iter()
+            .find(|b| b.project.as_deref() == Some("services"))
+            .expect("services batch");
+        assert_eq!(svcs.logs.as_ref().unwrap().records[0].pid, 40_008);
+
+        let host = batches
+            .iter()
+            .find(|b| b.project.as_deref() == Some("host-services"))
+            .expect("host-services batch");
+        assert_eq!(host.traces.as_ref().unwrap().spans[0].pid, 24_680);
+
+        let unassigned = batches
+            .iter()
+            .find(|b| b.project.is_none())
+            .expect("unassigned batch");
+        assert_eq!(
+            unassigned.traces.as_ref().unwrap().spans[0].name,
+            "span-ambiguous"
+        );
+    }
 }
 
 #[cfg(test)]

@@ -19,6 +19,9 @@ use super::host::Root;
 
 const MAX_ANNOTATION_BYTES: u64 = 256 * 1024;
 const MAX_OCI_CONFIG_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_STATUS_BYTES: u64 = 32 * 1024;
+const MAX_CMDLINE_BYTES: u64 = 4096;
+const MAX_CMDLINE_ARGS: usize = 32;
 
 pub use microscope_cloud_wire::select::{
     ProcessMetadata, RuleAction, RuleKind, SelectionRule, SignalSet, rule_matches,
@@ -346,6 +349,7 @@ struct ContainerMeta {
     container_name: Option<String>,
     container_image: Option<String>,
     k8s_pod_name: Option<String>,
+    k8s_pod_uid: Option<String>,
     k8s_namespace: Option<String>,
     pod_record: Option<bool>,
     pod_project: Option<String>,
@@ -396,13 +400,16 @@ fn read_process_metadata(
     });
 
     let build_id = None;
+    let ns_pid = read_status_nspid(&pdir.join("status"));
+    let command_args = read_cmdline(&pdir.join("cmdline"));
 
     let env = read_allowed_env(&pdir.join("environ"));
 
     let cgroup_text = fs::read_to_string(pdir.join("cgroup")).unwrap_or_default();
-    let (systemd_unit, container_id) = parse_cgroup(&cgroup_text);
+    let cgroup = parse_cgroup_details(&cgroup_text);
 
-    let mut cmeta = container_id
+    let mut cmeta = cgroup
+        .container_id
         .as_ref()
         .map_or_else(ContainerMeta::default, |cid| {
             container_cache.get(cid).cloned().unwrap_or_else(|| {
@@ -422,16 +429,19 @@ fn read_process_metadata(
 
     let meta = ProcessMetadata {
         pid,
+        ns_pid,
         ppid: parent_pid,
         comm: comm.clone(),
         exe_path,
         exe_name,
+        command_args,
         build_id,
-        systemd_unit,
-        container_id,
+        systemd_unit: cgroup.systemd_unit,
+        container_id: cgroup.container_id,
         container_name: cmeta.container_name,
         container_image: cmeta.container_image,
         k8s_pod_name: cmeta.k8s_pod_name,
+        k8s_pod_uid: cmeta.k8s_pod_uid.or(cgroup.k8s_pod_uid),
         k8s_namespace: cmeta.k8s_namespace,
         pod_record: cmeta.pod_record,
         pod_project: cmeta.pod_project,
@@ -463,6 +473,68 @@ fn downward_annotation_paths(root: &Root, pid: u32, extra_dir: Option<&Path>) ->
     }
     paths.push(root.path(&format!("/proc/{pid}/root/etc/podinfo/annotations")));
     paths
+}
+
+fn read_status_nspid(path: &Path) -> Option<u32> {
+    let file = File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_STATUS_BYTES).read_to_end(&mut bytes).ok()?;
+    let text = std::str::from_utf8(&bytes).ok()?;
+    parse_nspid(text)
+}
+
+/// Parses the innermost namespace PID from `/proc/<pid>/status`'s `NSpid:` line.
+///
+/// Returns `Some(inner_pid)` only when the process runs in a nested PID
+/// namespace (two or more PIDs listed on `NSpid:`). Host-namespace processes
+/// list a single PID and return `None`.
+#[must_use]
+pub fn parse_nspid(status: &str) -> Option<u32> {
+    for line in status.lines() {
+        let Some(rest) = line.strip_prefix("NSpid:") else {
+            continue;
+        };
+        let mut iter = rest.split_whitespace();
+        let outer = iter.next()?.parse::<u32>().ok()?;
+        if outer == 0 {
+            return None;
+        }
+        let mut inner = None;
+        for token in iter {
+            let pid = token.parse::<u32>().ok()?;
+            if pid == 0 {
+                return None;
+            }
+            inner = Some(pid);
+        }
+        return inner;
+    }
+    None
+}
+
+fn read_cmdline(path: &Path) -> Vec<String> {
+    let Ok(file) = File::open(path) else {
+        return Vec::new();
+    };
+    let mut bytes = Vec::new();
+    if file
+        .take(MAX_CMDLINE_BYTES)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return Vec::new();
+    }
+    parse_cmdline(&bytes)
+}
+
+#[must_use]
+pub fn parse_cmdline(bytes: &[u8]) -> Vec<String> {
+    bytes
+        .split(|&b| b == 0)
+        .filter(|s| !s.is_empty())
+        .take(MAX_CMDLINE_ARGS)
+        .filter_map(|s| std::str::from_utf8(s).ok().map(str::to_owned))
+        .collect()
 }
 
 fn read_stat_file(path: &Path) -> Option<(String, Option<u32>, Option<u64>)> {
@@ -625,11 +697,18 @@ fn is_user_manager_unit(unit: &str) -> bool {
         .is_some_and(|rest| rest.ends_with(".service"))
 }
 
-#[must_use]
-pub fn parse_cgroup(cgroup: &str) -> (Option<String>, Option<String>) {
+#[derive(Default)]
+struct CgroupDetails {
+    systemd_unit: Option<String>,
+    container_id: Option<String>,
+    k8s_pod_uid: Option<String>,
+}
+
+fn parse_cgroup_details(cgroup: &str) -> CgroupDetails {
     let mut unit: Option<String> = None;
     let mut fallback_unit: Option<String> = None;
     let mut container_id = None;
+    let mut k8s_pod_uid = None;
     for line in cgroup.lines() {
         let path = line.rsplit(':').next().unwrap_or("");
         let mut line_unit: Option<&str> = None;
@@ -645,6 +724,9 @@ pub fn parse_cgroup(cgroup: &str) -> (Option<String>, Option<String>) {
             if container_id.is_none() {
                 container_id = extract_container_id(segment);
             }
+            if k8s_pod_uid.is_none() {
+                k8s_pod_uid = extract_k8s_pod_uid(segment);
+            }
         }
         if unit.is_none()
             && let Some(found) = line_unit
@@ -657,7 +739,43 @@ pub fn parse_cgroup(cgroup: &str) -> (Option<String>, Option<String>) {
             fallback_unit = Some(found.to_owned());
         }
     }
-    (unit.or(fallback_unit), container_id)
+    CgroupDetails {
+        systemd_unit: unit.or(fallback_unit),
+        container_id,
+        k8s_pod_uid,
+    }
+}
+
+fn extract_k8s_pod_uid(segment: &str) -> Option<String> {
+    let stripped = segment.strip_suffix(".slice").unwrap_or(segment);
+    let raw = stripped
+        .strip_prefix("pod")
+        .or_else(|| stripped.rsplit_once("-pod").map(|(_, rest)| rest))?;
+    normalize_pod_uid(raw)
+}
+
+fn normalize_pod_uid(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized: String = trimmed
+        .chars()
+        .map(|c| {
+            if c == '_' {
+                '-'
+            } else {
+                c.to_ascii_lowercase()
+            }
+        })
+        .collect();
+    let is_uuid = normalized.len() == 36
+        && normalized.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        });
+    let is_hex32 = normalized.len() == 32 && normalized.bytes().all(|b| b.is_ascii_hexdigit());
+    (is_uuid || is_hex32).then_some(normalized)
 }
 
 fn extract_container_id(segment: &str) -> Option<String> {
@@ -854,6 +972,11 @@ fn apply_oci_annotations(
     if meta.k8s_pod_name.is_none() {
         meta.k8s_pod_name =
             get_str("io.kubernetes.pod.name").or_else(|| get_str("io.kubernetes.cri.sandbox-name"));
+    }
+    if meta.k8s_pod_uid.is_none() {
+        meta.k8s_pod_uid = get_str("io.kubernetes.pod.uid")
+            .or_else(|| get_str("io.kubernetes.cri.sandbox-uid"))
+            .and_then(|s| normalize_pod_uid(&s));
     }
     if meta.k8s_namespace.is_none() {
         meta.k8s_namespace = get_str("io.kubernetes.pod.namespace")

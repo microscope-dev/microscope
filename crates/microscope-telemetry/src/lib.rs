@@ -15,6 +15,7 @@
 
 pub mod counters;
 pub mod host_metrics;
+pub mod identity;
 pub mod journald;
 pub mod kmsg;
 pub mod logs_tail;
