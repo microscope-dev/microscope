@@ -397,7 +397,7 @@ pub fn line_to_raw_log(
             .get("ts")
             .or_else(|| map.get("time"))
             .or_else(|| map.get("timestamp"))
-            && let Some(parsed_ts) = ts_val.as_str().and_then(parse_rfc3339_ns)
+            && let Some(parsed_ts) = parse_json_timestamp_ns(ts_val)
         {
             effective_ts = parsed_ts;
         }
@@ -439,6 +439,51 @@ pub fn line_to_raw_log(
         scope: "log_file".to_owned(),
         attrs,
         sender: base_sender.clone(),
+    }
+}
+
+/// Parses a JSON log timestamp (`ts`, `time`, `timestamp`) into Unix nanoseconds.
+/// Accepts RFC 3339 strings and numeric Unix epochs in s, ms, µs, or ns (int or float).
+#[must_use]
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+pub fn parse_json_timestamp_ns(val: &serde_json::Value) -> Option<i64> {
+    const MIN_S: i64 = 100_000_000; // 1973-03-03 (avoids mistaking durations for 1970 epochs)
+    const MAX_S: i64 = 100_000_000_000;
+    const MAX_MS: i64 = 100_000_000_000_000;
+    const MAX_US: i64 = 100_000_000_000_000_000;
+
+    if let Some(s) = val.as_str() {
+        return parse_rfc3339_ns(s);
+    }
+    if let Some(n) = val.as_i64() {
+        return match n {
+            ..MIN_S => None,
+            MIN_S..MAX_S => n.checked_mul(1_000_000_000),
+            MAX_S..MAX_MS => n.checked_mul(1_000_000),
+            MAX_MS..MAX_US => n.checked_mul(1_000),
+            MAX_US.. => Some(n),
+        };
+    }
+    let f = val.as_f64()?;
+    if !f.is_finite() || f < (MIN_S as f64) || f >= (i64::MAX as f64) {
+        return None;
+    }
+    let whole = f.trunc() as i64;
+    let frac = f - f.trunc();
+    if f < (MAX_S as f64) {
+        whole
+            .checked_mul(1_000_000_000)?
+            .checked_add((frac * 1_000_000_000.0).round() as i64)
+    } else if f < (MAX_MS as f64) {
+        whole
+            .checked_mul(1_000_000)?
+            .checked_add((frac * 1_000_000.0).round() as i64)
+    } else if f < (MAX_US as f64) {
+        whole
+            .checked_mul(1_000)?
+            .checked_add((frac * 1_000.0).round() as i64)
+    } else {
+        Some(f.round() as i64)
     }
 }
 
@@ -1422,3 +1467,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "logs_tail_tests.rs"]
+mod timestamp_tests;
