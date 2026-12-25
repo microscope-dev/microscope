@@ -150,19 +150,20 @@ impl RecordOptions {
         Ok(notes)
     }
 
-    /// Lowers the rate of an event the kernel counts to `limit`. A clock has none.
+    /// Lowers the sampling rate to `limit` when it exceeds the kernel ceiling.
+    ///
+    /// Fault events count every occurrence rather than sampling by frequency,
+    /// and explicit `--period` configurations bypass frequency throttling.
     pub(super) fn limit_rate(&mut self, limit: Option<u32>) -> Option<RecordNote> {
-        let SampleSource::Event {
-            event,
-            period: None,
-            rate,
-        } = &mut self.source
-        else {
-            return None;
+        let rate = match &mut self.source {
+            SampleSource::Clock { rate } => rate,
+            SampleSource::Event {
+                event,
+                period: None,
+                rate,
+            } if !event.is_fault() => rate,
+            _ => return None,
         };
-        if *event == ProfileEvent::CpuClock || event.is_fault() {
-            return None;
-        }
 
         let limit = limit.filter(|limit| limit < rate)?;
         let asked = std::mem::replace(rate, limit);

@@ -468,16 +468,29 @@ fn only_a_rate_the_kernel_would_refuse_is_lowered_to_its_limit() {
     };
     assert_eq!(
         limited(cycles(4999), Some(2000)),
-        (cycles(2000), Some(note))
+        (cycles(2000), Some(note.clone()))
+    );
+    assert_eq!(
+        limited(event(ProfileEvent::CpuClock, None, 4999), Some(2000)),
+        (
+            event(ProfileEvent::CpuClock, None, 2000),
+            Some(note.clone())
+        )
+    );
+    assert_eq!(
+        limited(SampleSource::Clock { rate: 4999 }, Some(2000)),
+        (SampleSource::Clock { rate: 2000 }, Some(note))
     );
 
     for (source, limit) in [
         (cycles(2000), Some(2000)),
+        (SampleSource::Clock { rate: 2000 }, Some(2000)),
+        (event(ProfileEvent::CpuClock, None, 2000), Some(2000)),
         (cycles(4999), None),
+        (SampleSource::Clock { rate: 4999 }, None),
         (event(ProfileEvent::Cycles, Some(4999), 4999), Some(2000)),
+        (event(ProfileEvent::CpuClock, Some(4999), 4999), Some(2000)),
         (event(ProfileEvent::PageFaults, None, 4999), Some(2000)),
-        (event(ProfileEvent::CpuClock, None, 4999), Some(2000)),
-        (SampleSource::Clock { rate: 4999 }, Some(2000)),
     ] {
         assert_eq!(limited(source.clone(), limit), (source, None));
     }
