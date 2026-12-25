@@ -39,6 +39,8 @@ pub struct Status {
     pub running: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub telemetry: Option<TelemetryStatusSnapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown_projects: Vec<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]

@@ -70,6 +70,7 @@ fn status_reads_like_a_person_wrote_it() {
         pid: 4242,
         running: true,
         telemetry: None,
+        unknown_projects: Vec::new(),
     };
     assert_eq!(
         describe(&status, true, 1_795_001_234),
@@ -84,6 +85,17 @@ last error   none
     assert!(
         describe(&status, false, 1_795_001_234)
             .contains("not running (it was enrolled and did not stop cleanly)")
+    );
+    let with_unknown = Status {
+        unknown_projects: vec!["typo-proj".into(), "staging-old".into()],
+        ..status.clone()
+    };
+    let described_unknown = describe(&with_unknown, true, 1_795_001_234);
+    assert!(
+        described_unknown.contains(
+            "unknown proj typo-proj, staging-old (unknown MICROSCOPE_PROJECT; data routed to Unassigned)"
+        ),
+        "{described_unknown}"
     );
     let stopped = Status {
         running: false,

@@ -447,7 +447,7 @@ pub struct AgentLimits {
     pub memory_mib: Option<u32>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PollRequest {
     #[serde(default)]
     pub known_version: u64,
@@ -467,6 +467,8 @@ pub struct PollRequest {
     pub limits: Option<AgentLimits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_cpu_percent: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -555,6 +557,8 @@ pub struct PollResponse {
     pub policy: Option<PolicyDirective>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bursts: Vec<BurstDirective>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown_projects: Vec<String>,
     #[serde(default)]
     pub poll_after_ms: u64,
 }

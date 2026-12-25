@@ -123,6 +123,7 @@ struct ControlBridgeState {
     revoked: bool,
     reset_seq: u64,
     pipeline: Option<PipelineControl>,
+    pending_unknown_projects: Option<Vec<String>>,
 }
 
 /// Background long-poll worker; `stop()` detaches the thread instead of joining
@@ -154,6 +155,7 @@ impl PollHandle {
                 revoked: false,
                 reset_seq: 0,
                 pipeline,
+                pending_unknown_projects: None,
             }),
             Condvar::new(),
         ));
@@ -186,6 +188,7 @@ impl PollHandle {
         guard.token = token;
         guard.pipeline = pipeline;
         guard.revoked = false;
+        guard.pending_unknown_projects = Some(Vec::new());
         if guard.token.is_some() {
             guard.need_token = false;
         }
@@ -218,6 +221,12 @@ impl PollHandle {
         needed
     }
 
+    fn take_unknown_projects(&self) -> Option<Vec<String>> {
+        let (lock, _) = &*self.bridge;
+        let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.pending_unknown_projects.take()
+    }
+
     fn stop(&mut self) {
         let (lock, cvar) = &*self.bridge;
         let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -236,6 +245,56 @@ impl Drop for PollHandle {
     }
 }
 
+fn process_cpu_ns() -> Option<i64> {
+    let ts = nix::time::clock_gettime(nix::time::ClockId::CLOCK_PROCESS_CPUTIME_ID).ok()?;
+    Some(
+        ts.tv_sec()
+            .saturating_mul(1_000_000_000)
+            .saturating_add(ts.tv_nsec()),
+    )
+}
+
+struct CpuSampler {
+    wall: std::time::Instant,
+    cpu_ns: Option<i64>,
+    percent: Option<f64>,
+}
+
+impl CpuSampler {
+    fn new() -> Self {
+        Self {
+            wall: std::time::Instant::now(),
+            cpu_ns: process_cpu_ns(),
+            percent: None,
+        }
+    }
+
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "CPU utilization percentage only needs f64 precision"
+    )]
+    fn sample(&mut self) -> Option<f64> {
+        let elapsed = self.wall.elapsed();
+        if elapsed < Duration::from_secs(1) {
+            return self.percent;
+        }
+        let now_cpu = process_cpu_ns()?;
+        let wall_ns = elapsed.as_nanos() as f64;
+        if let Some(prev_cpu) = self.cpu_ns
+            && wall_ns > 0.0
+        {
+            let delta_cpu = now_cpu.saturating_sub(prev_cpu).max(0) as f64;
+            let pct = ((delta_cpu / wall_ns) * 100.0 * 100.0).round() / 100.0;
+            if pct.is_finite() {
+                self.percent = Some(pct);
+            }
+        }
+        self.wall = std::time::Instant::now();
+        self.cpu_ns = Some(now_cpu);
+        self.percent
+    }
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "runs the long-poll control loop with revocation recovery and pipeline sync"
@@ -251,6 +310,7 @@ fn poll_loop(
     let now = || Instant(started.elapsed());
     let mut machine = ControlMachine::new(now(), projects, services);
     machine.set_limits(Some(limits));
+    let mut cpu_sampler = CpuSampler::new();
     let (lock, cvar) = bridge;
     let mut last_reset_seq = 0_u64;
 
@@ -290,6 +350,7 @@ fn poll_loop(
         if token.is_some() && machine.needs_token() {
             machine.token_refreshed(now());
         }
+        machine.set_agent_cpu_percent(cpu_sampler.sample());
 
         match machine.next(now(), token.is_some()) {
             ControlAction::Revoked => {
@@ -384,6 +445,19 @@ fn poll_loop(
                             if let Some(p) = &pipeline {
                                 p.apply_bursts(bursts);
                             }
+                        }
+                        ControlEffect::UnknownProjects(unknown) => {
+                            if !unknown.is_empty() {
+                                log(&format!(
+                                    "unknown MICROSCOPE_PROJECT name(s): {} (data is routed to Unassigned)",
+                                    unknown.join(", ")
+                                ));
+                            }
+                            let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                            if !guard.stop && guard.reset_seq == req_reset_seq {
+                                guard.pending_unknown_projects = Some(unknown);
+                            }
+                            drop(guard);
                         }
                     }
                 }
@@ -919,6 +993,14 @@ impl Agent {
             if self.poll.as_ref().is_some_and(PollHandle::take_revoked) {
                 self.apply_control_revoked();
             }
+            if let Some(unknown) = self
+                .poll
+                .as_ref()
+                .and_then(PollHandle::take_unknown_projects)
+            {
+                self.status.unknown_projects = unknown;
+                self.save_status(None);
+            }
             let now = self.now();
             let wait = match self.machine.next(now) {
                 Action::Enroll { previous } => {
@@ -953,6 +1035,14 @@ impl Agent {
                     if self.poll.as_ref().is_some_and(PollHandle::take_revoked) {
                         self.apply_control_revoked();
                         continue;
+                    }
+                    if let Some(unknown) = self
+                        .poll
+                        .as_ref()
+                        .and_then(PollHandle::take_unknown_projects)
+                    {
+                        self.status.unknown_projects = unknown;
+                        self.save_status(None);
                     }
                     let need_refresh = self
                         .pipeline
@@ -1144,6 +1234,14 @@ pub fn describe(status: &Status, alive: bool, now: i64) -> String {
         let _ = writeln!(text, "{name:<13}{value}");
         text
     });
+    if !status.unknown_projects.is_empty() {
+        let _ = writeln!(
+            text,
+            "{:<13}{} (unknown MICROSCOPE_PROJECT; data routed to Unassigned)",
+            "unknown proj",
+            status.unknown_projects.join(", "),
+        );
+    }
     if let Some(tel) = &status.telemetry {
         if !tel.receivers.is_empty() {
             let summary = tel

@@ -170,6 +170,7 @@ fn poll_response_decodes_services_sanitizer_pattern_and_concurrent_bursts() {
             { "id": 10, "duration_ms": 60000, "preset": "dev", "time_unit": "1us", "project": "checkout", "ends_at_ns": 999999999999 },
             { "id": 11, "duration_ms": 60000, "preset": "max", "time_unit": "1ns", "project": "billing", "ends_at_ns": 999999999999 }
         ],
+        "unknown_projects": ["typo-proj"],
         "poll_after_ms": 50
     }"#;
     let decoded: PollResponse = serde_json::from_str(raw).expect("decode services PollResponse");
@@ -181,6 +182,16 @@ fn poll_response_decodes_services_sanitizer_pattern_and_concurrent_bursts() {
     assert_eq!(decoded.bursts.len(), 2);
     assert_eq!(decoded.bursts[0].project.as_deref(), Some("checkout"));
     assert_eq!(decoded.bursts[1].project.as_deref(), Some("billing"));
+    assert_eq!(decoded.unknown_projects, vec!["typo-proj"]);
+
+    let req = super::PollRequest {
+        agent_cpu_percent: Some(3.25),
+        ..super::PollRequest::default()
+    };
+    let encoded = serde_json::to_string(&req).expect("encode PollRequest");
+    assert!(encoded.contains("\"agent_cpu_percent\":3.25"), "{encoded}");
+    let roundtrip: super::PollRequest = serde_json::from_str(&encoded).expect("decode PollRequest");
+    assert_eq!(roundtrip.agent_cpu_percent, Some(3.25));
 }
 
 impl PartialEq for super::KeyPair {

@@ -617,6 +617,7 @@ fn run_control_and_poster_seed(seed: u64) {
                         flush: pending_flush,
                         policy: None,
                         bursts: Vec::new(),
+                        unknown_projects: Vec::new(),
                         poll_after_ms: 500,
                     }))
                 };
@@ -637,7 +638,9 @@ fn run_control_and_poster_seed(seed: u64) {
                             }
                             poster.request_flush(f.id, now);
                         }
-                        ControlEffect::ApplyPolicy(_) | ControlEffect::Bursts(_) => {}
+                        ControlEffect::ApplyPolicy(_)
+                        | ControlEffect::Bursts(_)
+                        | ControlEffect::UnknownProjects(_) => {}
                     }
                 }
             }
@@ -764,6 +767,7 @@ fn control_machine_resets_after_revocation_and_delays_policy_ack_until_applied()
                 sanitizer: None,
             }),
             bursts: Vec::new(),
+            unknown_projects: Vec::new(),
             poll_after_ms: 0,
         })),
         t0,
@@ -803,6 +807,7 @@ fn control_machine_resets_after_revocation_and_delays_policy_ack_until_applied()
                 sanitizer: None,
             }),
             bursts: Vec::new(),
+            unknown_projects: Vec::new(),
             poll_after_ms: 0,
         })),
         t0,
@@ -835,6 +840,7 @@ fn control_machine_resets_after_revocation_and_delays_policy_ack_until_applied()
                 sanitizer: None,
             }),
             bursts: Vec::new(),
+            unknown_projects: Vec::new(),
             poll_after_ms: 0,
         })),
         t0,
@@ -853,6 +859,7 @@ fn control_machine_resets_after_revocation_and_delays_policy_ack_until_applied()
             flush: None,
             policy: None,
             bursts: Vec::new(),
+            unknown_projects: Vec::new(),
             poll_after_ms: 0,
         })),
         t0,

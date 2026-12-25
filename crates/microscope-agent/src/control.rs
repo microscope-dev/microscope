@@ -16,7 +16,7 @@ pub const FIRST_POLL_BACKOFF: Duration = Duration::from_secs(1);
 pub const MAX_POLL_BACKOFF: Duration = Duration::from_secs(60);
 const MAX_RETRY_AFTER: Duration = Duration::from_mins(10);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ControlAction {
     Poll(PollRequest),
     Wait { until: Instant },
@@ -38,6 +38,7 @@ pub enum ControlEffect {
     Flush(FlushDirective),
     ApplyPolicy(PolicyDirective),
     Bursts(Vec<BurstDirective>),
+    UnknownProjects(Vec<String>),
 }
 
 #[derive(Clone, Debug)]
@@ -53,12 +54,14 @@ pub struct ControlMachine {
     projects: Vec<String>,
     services: Vec<String>,
     limits: Option<AgentLimits>,
+    agent_cpu_percent: Option<f64>,
     next_poll: Instant,
     failures: u32,
     need_token: bool,
     revoked: bool,
     active_watch: Option<WatchDirective>,
     active_bursts: Vec<BurstDirective>,
+    unknown_projects: Vec<String>,
 }
 
 impl ControlMachine {
@@ -76,17 +79,23 @@ impl ControlMachine {
             projects,
             services,
             limits: None,
+            agent_cpu_percent: None,
             next_poll: now,
             failures: 0,
             need_token: false,
             revoked: false,
             active_watch: None,
             active_bursts: Vec::new(),
+            unknown_projects: Vec::new(),
         }
     }
 
     pub fn set_limits(&mut self, limits: Option<AgentLimits>) {
         self.limits = limits;
+    }
+
+    pub fn set_agent_cpu_percent(&mut self, cpu_percent: Option<f64>) {
+        self.agent_cpu_percent = cpu_percent.filter(|v| v.is_finite() && *v >= 0.0);
     }
 
     pub fn set_targets(&mut self, projects: Vec<String>, services: Vec<String>) {
@@ -106,6 +115,7 @@ impl ControlMachine {
         self.next_poll = now;
         self.failures = 0;
         self.active_bursts.clear();
+        self.unknown_projects.clear();
         self.need_token = false;
         self.revoked = false;
         self.active_watch = None;
@@ -189,6 +199,7 @@ impl ControlMachine {
                 services: self.services.clone(),
                 limits: self.limits.clone(),
                 hold_ms: None,
+                agent_cpu_percent: self.agent_cpu_percent,
             })
         } else {
             ControlAction::Wait {
@@ -239,6 +250,10 @@ impl ControlMachine {
                     self.active_bursts.clone_from(&resp.bursts);
                     effects.push(ControlEffect::Bursts(resp.bursts));
                 }
+                if resp.unknown_projects != self.unknown_projects {
+                    self.unknown_projects.clone_from(&resp.unknown_projects);
+                    effects.push(ControlEffect::UnknownProjects(resp.unknown_projects));
+                }
                 let wait = Duration::from_millis(resp.poll_after_ms.min(60_000));
                 self.next_poll = now.after(wait);
             }
@@ -273,8 +288,39 @@ mod tests {
             flush: None,
             policy: None,
             bursts: Vec::new(),
+            unknown_projects: Vec::new(),
             poll_after_ms: 1000,
         }
+    }
+
+    #[test]
+    fn control_machine_emits_unknown_projects_and_reports_agent_cpu() {
+        let t0 = Instant(Duration::ZERO);
+        let mut m = ControlMachine::new(t0, vec!["typo".into()], Vec::new());
+        m.set_agent_cpu_percent(Some(4.5));
+        let ControlAction::Poll(req) = m.next(t0, true) else {
+            panic!("expected poll");
+        };
+        assert_eq!(req.agent_cpu_percent, Some(4.5));
+
+        let mut resp = empty_response(1);
+        resp.unknown_projects = vec!["typo".into()];
+        let effects = m.on(ControlOutcome::Directive(Box::new(resp.clone())), t0, 0.5);
+        assert_eq!(
+            effects,
+            vec![ControlEffect::UnknownProjects(vec!["typo".into()])]
+        );
+        // Same unknown_projects does not re-emit.
+        assert!(
+            m.on(ControlOutcome::Directive(Box::new(resp)), t0, 0.5)
+                .is_empty()
+        );
+        // Clearing unknown_projects emits an empty list.
+        let cleared = empty_response(2);
+        assert_eq!(
+            m.on(ControlOutcome::Directive(Box::new(cleared)), t0, 0.5),
+            vec![ControlEffect::UnknownProjects(Vec::new())]
+        );
     }
 
     #[test]
