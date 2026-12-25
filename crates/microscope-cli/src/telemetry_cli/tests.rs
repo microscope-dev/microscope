@@ -549,3 +549,139 @@ fn remote_trace_correlation_builds_flame_scope_aggregates_and_renders_text_and_j
         "remote text should not print tid=0: {rendered}"
     );
 }
+
+#[test]
+fn metrics_command_detects_and_queries_histograms_with_quantiles() {
+    use super::QueryTargetArgs;
+    use super::commands::{MetricsArgs, build_histograms_sql, detect_histogram_series};
+    use microscope_data::object::MetricHistogramRecord;
+    use microscope_sql::quantile::EXPLICIT_HISTOGRAM_SCALE;
+
+    let dir = unique_temp_dir("metrics-hist");
+    let db_path = dir.join("telemetry.duckdb");
+    let store = LocalStore::open(&db_path).unwrap();
+    let now = unix_now_ns();
+    let ts_ms = (now - 10_000_000_000) / 1_000_000;
+    let bounds = vec![10.0, 50.0, 100.0, 500.0];
+    let hist_series = compute_series_hash(
+        "http.server.request.duration",
+        "api",
+        "prod",
+        "1.0",
+        0,
+        0,
+        "ms",
+        &bounds,
+        &BTreeMap::new(),
+        &BTreeMap::from([("route".to_owned(), "/orders".to_owned())]),
+    );
+    let gauge_series = compute_series_hash(
+        "process.memory.rss",
+        "api",
+        "prod",
+        "1.0",
+        0,
+        0,
+        "By",
+        &[],
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+    );
+    let batch = NormalizedBatch {
+        project: Some("local".to_owned()),
+        metrics: Some(MetricsChunk {
+            series: vec![
+                MetricSeriesRecord {
+                    series: hist_series,
+                    metric: "http.server.request.duration".to_owned(),
+                    service: "api".to_owned(),
+                    kind: "histogram".to_owned(),
+                    unit: "ms".to_owned(),
+                    bounds: bounds.clone(),
+                    attrs: BTreeMap::from([("route".to_owned(), "/orders".to_owned())]),
+                    ..MetricSeriesRecord::default()
+                },
+                MetricSeriesRecord {
+                    series: gauge_series,
+                    metric: "process.memory.rss".to_owned(),
+                    service: "api".to_owned(),
+                    kind: "gauge".to_owned(),
+                    unit: "By".to_owned(),
+                    ..MetricSeriesRecord::default()
+                },
+            ],
+            points: vec![MetricPointRecord {
+                series: gauge_series,
+                metric: "process.memory.rss".to_owned(),
+                ts_ms,
+                value: 1024.0,
+                increase: 0.0,
+            }],
+            histograms: vec![MetricHistogramRecord {
+                series: hist_series,
+                metric: "http.server.request.duration".to_owned(),
+                ts_ms,
+                count_increase: 100,
+                sum_increase: 4_500.0,
+                scale: EXPLICIT_HISTOGRAM_SCALE,
+                bounds,
+                counts_increase: vec![20, 50, 20, 8, 2],
+                zero_count_increase: 0,
+                positive_offset: 0,
+                negative_offset: 0,
+                negative_counts_increase: Vec::new(),
+            }],
+            ..MetricsChunk::default()
+        }),
+        ..NormalizedBatch::default()
+    };
+    store.ingest_batch(&batch, "devbox").unwrap();
+    drop(store);
+
+    let target = QueryTarget::LocalDuckDb {
+        run_dir: dir.clone(),
+        db_path,
+        run_id: "hist-run".to_owned(),
+    };
+    assert_eq!(
+        detect_histogram_series(&target, "http.server.request.duration", None, 0, now),
+        Some(true)
+    );
+    assert_eq!(
+        detect_histogram_series(&target, "process.memory.rss", None, 0, now),
+        Some(false)
+    );
+    assert_eq!(
+        detect_histogram_series(&target, "nonexistent.metric", None, 0, now),
+        None
+    );
+
+    let args = MetricsArgs {
+        name: Some("http.server.request.duration".to_owned()),
+        service: None,
+        by: None,
+        bucket: "1 minute".to_owned(),
+        limit: 100,
+        target: QueryTargetArgs::default(),
+    };
+    let hist_sql = build_histograms_sql(&args).unwrap();
+    assert!(hist_sql.contains("FROM histograms"), "{hist_sql}");
+
+    let exp = explain_query(&target, &hist_sql, 0, now).unwrap();
+    assert_eq!(exp.table, "histograms");
+    assert!(exp.translated_sql.contains("metric_histograms"), "{exp:?}");
+
+    let res = execute_query(&target, &hist_sql, 0, now).unwrap();
+    assert_eq!(res.rows.len(), 1);
+    let row = super::row_to_object(&res.columns, &res.rows[0]);
+    assert_eq!(row["service"], serde_json::json!("api"));
+    assert_eq!(row["count"], serde_json::json!(100));
+    assert_eq!(row["sum"], serde_json::json!(4500.0));
+    let p50 = row["p50"].as_f64().unwrap();
+    let p95 = row["p95"].as_f64().unwrap();
+    let p99 = row["p99"].as_f64().unwrap();
+    assert!(p50 > 10.0 && p50 <= 50.0, "p50={p50}");
+    assert!(p95 > p50 && p99 >= p95, "p50={p50} p95={p95} p99={p99}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

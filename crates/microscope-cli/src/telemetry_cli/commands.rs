@@ -369,6 +369,15 @@ pub fn run_traces(args: &TracesArgs) -> ExitCode {
 
 /// Builds the Microscope SQL query for `microscope metrics`.
 pub fn build_metrics_sql(args: &MetricsArgs) -> Result<String> {
+    build_metrics_query_sql(args, false)
+}
+
+/// Builds the Microscope SQL query for `microscope metrics <HISTOGRAM>`.
+pub fn build_histograms_sql(args: &MetricsArgs) -> Result<String> {
+    build_metrics_query_sql(args, true)
+}
+
+fn build_metrics_query_sql(args: &MetricsArgs, histogram: bool) -> Result<String> {
     if let Some(name) = &args.name {
         let mut conds = vec![format!("name = {}", sql_quote(name))];
         if let Some(svc) = &args.service {
@@ -399,9 +408,21 @@ pub fn build_metrics_sql(args: &MetricsArgs) -> Result<String> {
             select_cols.push("service".to_owned());
             group_cols.push("service".to_owned());
         }
-        select_cols.push("avg(value) AS avg_value".to_owned());
-        select_cols.push("last(value) AS last_value".to_owned());
-        select_cols.push("count(*) AS samples".to_owned());
+        if histogram {
+            select_cols.extend([
+                "sum(count) AS count".to_owned(),
+                "sum(sum) AS sum".to_owned(),
+                "quantile(0.5, value) AS p50".to_owned(),
+                "quantile(0.95, value) AS p95".to_owned(),
+                "quantile(0.99, value) AS p99".to_owned(),
+            ]);
+        } else {
+            select_cols.extend([
+                "avg(value) AS avg_value".to_owned(),
+                "last(value) AS last_value".to_owned(),
+                "count(*) AS samples".to_owned(),
+            ]);
+        }
         for f in &args.target.fields {
             let valid = validate_field_expr(f)?;
             if !select_cols.contains(&valid) {
@@ -409,8 +430,9 @@ pub fn build_metrics_sql(args: &MetricsArgs) -> Result<String> {
                 group_cols.push(valid);
             }
         }
+        let table = if histogram { "histograms" } else { "metrics" };
         Ok(format!(
-            "SELECT {} FROM metrics WHERE {} GROUP BY {} ORDER BY t ASC LIMIT {}",
+            "SELECT {} FROM {table} WHERE {} GROUP BY {} ORDER BY t ASC LIMIT {}",
             select_cols.join(", "),
             conds.join(" AND "),
             group_cols.join(", "),
@@ -440,17 +462,79 @@ pub fn build_metrics_sql(args: &MetricsArgs) -> Result<String> {
     }
 }
 
+/// Checks `series.kind` for `name`: `Some(true)` if only histogram series match,
+/// `Some(false)` if any non-histogram series matches, or `None` if empty/unknown.
+pub(crate) fn detect_histogram_series(
+    target: &QueryTarget,
+    name: &str,
+    service: Option<&str>,
+    from_ns: i64,
+    to_ns: i64,
+) -> Option<bool> {
+    let mut conds = vec![format!("name = {}", sql_quote(name))];
+    if let Some(svc) = service {
+        conds.push(format!("service = {}", sql_quote(svc)));
+    }
+    let sql = format!(
+        "SELECT DISTINCT kind FROM series WHERE {} LIMIT 5",
+        conds.join(" AND ")
+    );
+    let res = execute_query(target, &sql, from_ns, to_ns).ok()?;
+    let (mut saw_hist, mut saw_other) = (false, false);
+    for row in &res.rows {
+        match row.first().and_then(serde_json::Value::as_str) {
+            Some("histogram") => saw_hist = true,
+            Some(_) => saw_other = true,
+            None => {}
+        }
+    }
+    match (saw_hist, saw_other) {
+        (true, false) => Some(true),
+        (_, true) => Some(false),
+        _ => None,
+    }
+}
+
 /// Runs `microscope metrics`.
 #[must_use]
 pub fn run_metrics(args: &MetricsArgs) -> ExitCode {
-    let sql = match build_metrics_sql(args) {
-        Ok(s) => s,
+    let Ok(metrics_sql) = build_metrics_sql(args).inspect_err(|e| eprintln!("error: {e:#}")) else {
+        return ExitCode::from(EXIT_USAGE);
+    };
+    let Some(name) = args.name.as_deref() else {
+        return run_single_sql(&metrics_sql, &args.target);
+    };
+    let Ok(hist_sql) = build_histograms_sql(args).inspect_err(|e| eprintln!("error: {e:#}")) else {
+        return ExitCode::from(EXIT_USAGE);
+    };
+    let (target, from_ns, to_ns) = match resolve_target_and_window(&args.target) {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let kind_is_hist =
+        detect_histogram_series(&target, name, args.service.as_deref(), from_ns, to_ns);
+    if args.target.explain || kind_is_hist == Some(true) {
+        let sql = if kind_is_hist == Some(true) {
+            &hist_sql
+        } else {
+            &metrics_sql
+        };
+        return run_resolved_sql(&target, sql, from_ns, to_ns, &args.target);
+    }
+    match execute_query(&target, &metrics_sql, from_ns, to_ns) {
+        Ok(r) if r.rows.is_empty() && kind_is_hist != Some(false) => {
+            let chosen = match execute_query(&target, &hist_sql, from_ns, to_ns) {
+                Ok(h) if !h.rows.is_empty() => h,
+                _ => r,
+            };
+            render_and_finish(&chosen, args.target.output_format())
+        }
+        Ok(r) => render_and_finish(&r, args.target.output_format()),
         Err(e) => {
             eprintln!("error: {e:#}");
-            return ExitCode::from(EXIT_USAGE);
+            ExitCode::from(EXIT_ERR)
         }
-    };
-    run_single_sql(&sql, &args.target)
+    }
 }
 
 /// Structured trace view (`schemas/trace-view.schema.json`).
@@ -510,43 +594,18 @@ fn run_trace(trace_id: &str, target: &QueryTargetArgs) -> ExitCode {
         sql_quote(tid_clean)
     );
 
-    let now_ns = unix_now_ns();
     // Default trace lookup window to 24h when user didn't pass --since/--from.
     let fmt = target.output_format();
-    let explain = target.explain;
     let mut target_args = target.clone();
     if target_args.since.is_none() && target_args.from.is_none() && target_args.to.is_none() {
         target_args.since = Some("24h".to_owned());
     }
-    let (from_ns, to_ns) = match resolve_time_window(&target_args, now_ns) {
-        Ok(w) => w,
-        Err(e) => {
-            eprintln!("error: {e:#}");
-            return ExitCode::from(EXIT_USAGE);
-        }
+    let (target, from_ns, to_ns) = match resolve_target_and_window(&target_args) {
+        Ok(v) => v,
+        Err(code) => return code,
     };
-    let target = match resolve_query_target(&target_args) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("error: {e:#}");
-            return ExitCode::from(EXIT_ERR);
-        }
-    };
-
-    if explain {
-        match explain_query(&target, &spans_sql, from_ns, to_ns) {
-            Ok(exp) => {
-                let mut stdout = std::io::stdout().lock();
-                return finish_stdout(
-                    render_explain(&exp, fmt, &mut stdout),
-                    ExitCode::from(EXIT_OK),
-                );
-            }
-            Err(e) => {
-                eprintln!("error: {e:#}");
-                return ExitCode::from(EXIT_ERR);
-            }
-        }
+    if target_args.explain {
+        return run_resolved_sql(&target, &spans_sql, from_ns, to_ns, &target_args);
     }
 
     let spans_res = match execute_query(&target, &spans_sql, from_ns, to_ns) {
@@ -1274,50 +1333,61 @@ fn render_schema_text<W: Write>(schema: &SchemaOutput, out: &mut W) -> Result<()
     Ok(())
 }
 
-fn run_single_sql(sql: &str, target_args: &QueryTargetArgs) -> ExitCode {
-    let now_ns = unix_now_ns();
-    let (from_ns, to_ns) = match resolve_time_window(target_args, now_ns) {
-        Ok(w) => w,
-        Err(e) => {
-            eprintln!("error: {e:#}");
-            return ExitCode::from(EXIT_USAGE);
-        }
-    };
-    let target = match resolve_query_target(target_args) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("error: {e:#}");
-            return ExitCode::from(EXIT_ERR);
-        }
-    };
-    let fmt = target_args.output_format();
+fn resolve_target_and_window(
+    target_args: &QueryTargetArgs,
+) -> std::result::Result<(QueryTarget, i64, i64), ExitCode> {
+    let (from_ns, to_ns) = resolve_time_window(target_args, unix_now_ns()).map_err(|e| {
+        eprintln!("error: {e:#}");
+        ExitCode::from(EXIT_USAGE)
+    })?;
+    let target = resolve_query_target(target_args).map_err(|e| {
+        eprintln!("error: {e:#}");
+        ExitCode::from(EXIT_ERR)
+    })?;
+    Ok((target, from_ns, to_ns))
+}
 
+fn render_and_finish(res: &ExecutedQuery, fmt: OutputFormat) -> ExitCode {
+    let mut stdout = std::io::stdout().lock();
+    let mut stderr = std::io::stderr().lock();
+    finish_stdout(
+        render_query_result(res, fmt, &mut stdout, &mut stderr),
+        exit_code_for_rows(res.rows.len()),
+    )
+}
+
+fn run_single_sql(sql: &str, target_args: &QueryTargetArgs) -> ExitCode {
+    match resolve_target_and_window(target_args) {
+        Ok((target, from_ns, to_ns)) => run_resolved_sql(&target, sql, from_ns, to_ns, target_args),
+        Err(code) => code,
+    }
+}
+
+fn run_resolved_sql(
+    target: &QueryTarget,
+    sql: &str,
+    from_ns: i64,
+    to_ns: i64,
+    target_args: &QueryTargetArgs,
+) -> ExitCode {
+    let fmt = target_args.output_format();
     if target_args.explain {
-        match explain_query(&target, sql, from_ns, to_ns) {
+        return match explain_query(target, sql, from_ns, to_ns) {
             Ok(exp) => {
                 let mut stdout = std::io::stdout().lock();
-                return finish_stdout(
+                finish_stdout(
                     render_explain(&exp, fmt, &mut stdout),
                     ExitCode::from(EXIT_OK),
-                );
+                )
             }
             Err(e) => {
                 eprintln!("error: {e:#}");
-                return ExitCode::from(EXIT_ERR);
+                ExitCode::from(EXIT_ERR)
             }
-        }
+        };
     }
-
-    match execute_query(&target, sql, from_ns, to_ns) {
-        Ok(res) => {
-            let count = res.rows.len();
-            let mut stdout = std::io::stdout().lock();
-            let mut stderr = std::io::stderr().lock();
-            finish_stdout(
-                render_query_result(&res, fmt, &mut stdout, &mut stderr),
-                exit_code_for_rows(count),
-            )
-        }
+    match execute_query(target, sql, from_ns, to_ns) {
+        Ok(res) => render_and_finish(&res, fmt),
         Err(e) => {
             eprintln!("error: {e:#}");
             ExitCode::from(EXIT_ERR)
@@ -1326,20 +1396,9 @@ fn run_single_sql(sql: &str, target_args: &QueryTargetArgs) -> ExitCode {
 }
 
 fn run_follow_sql(sql: &str, target_args: &QueryTargetArgs) -> ExitCode {
-    let now_ns = unix_now_ns();
-    let (from_ns, _) = match resolve_time_window(target_args, now_ns) {
-        Ok(w) => w,
-        Err(e) => {
-            eprintln!("error: {e:#}");
-            return ExitCode::from(EXIT_USAGE);
-        }
-    };
-    let target = match resolve_query_target(target_args) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("error: {e:#}");
-            return ExitCode::from(EXIT_ERR);
-        }
+    let (target, from_ns, _) = match resolve_target_and_window(target_args) {
+        Ok(v) => v,
+        Err(code) => return code,
     };
     let fmt = target_args.output_format();
     let mut columns = Vec::new();

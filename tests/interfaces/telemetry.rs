@@ -480,3 +480,110 @@ fn run_missing_or_non_executable_program_exits_127_without_panicking() {
 
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+#[test]
+fn metrics_cli_displays_histogram_count_sum_quantiles_and_explain() {
+    let scratch = unique_temp_dir("metrics-hist-cli");
+    let run_dir = scratch.join("run");
+
+    // Emit an explicit-bucket OTLP JSON histogram via `microscope run` and query it back.
+    let py_script = r#"
+import json, os, time, urllib.request
+now_ns = str(time.time_ns())
+payload = {
+  "resourceMetrics": [{
+    "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "web"}}]},
+    "scopeMetrics": [{
+      "metrics": [{
+        "name": "http.server.request.duration",
+        "unit": "ms",
+        "histogram": {
+          "aggregationTemporality": 1,
+          "dataPoints": [{
+            "timeUnixNano": now_ns,
+            "count": "50",
+            "sum": 1250.0,
+            "explicitBounds": [5.0, 25.0, 100.0],
+            "bucketCounts": ["10", "25", "10", "5"]
+          }]
+        }
+      }]
+    }]
+  }]
+}
+ep = os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"].rstrip("/") + "/v1/metrics"
+req = urllib.request.Request(ep, data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"})
+with urllib.request.urlopen(req, timeout=5) as resp:
+    assert resp.status == 200, resp.status
+"#;
+
+    let run_out = Command::new(microscope_bin())
+        .args(["run", "--collect", "metrics", "-o"])
+        .arg(&run_dir)
+        .args(["--", "python3", "-c", py_script])
+        .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT")
+        .output()
+        .unwrap();
+    assert!(
+        run_out.status.success(),
+        "microscope run failed: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    let run_stderr = String::from_utf8_lossy(&run_out.stderr);
+    assert!(
+        run_stderr.contains("microscope run summary:"),
+        "expected end-of-run summary in stderr:\n{run_stderr}"
+    );
+
+    let out = Command::new(microscope_bin())
+        .args([
+            "metrics",
+            "http.server.request.duration",
+            "--format",
+            "json",
+            "--run",
+        ])
+        .arg(&run_dir)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let payload: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(payload["table"], "histograms");
+    let rows = payload["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["count"], 50);
+    assert_eq!(rows[0]["sum"], 1250.0);
+    assert!(rows[0]["p50"].as_f64().unwrap() > 0.0);
+    assert!(rows[0]["p95"].as_f64().unwrap() >= rows[0]["p50"].as_f64().unwrap());
+    assert!(rows[0]["p99"].as_f64().unwrap() >= rows[0]["p95"].as_f64().unwrap());
+
+    let explain = Command::new(microscope_bin())
+        .args([
+            "metrics",
+            "http.server.request.duration",
+            "--explain",
+            "--format",
+            "json",
+            "--run",
+        ])
+        .arg(&run_dir)
+        .output()
+        .unwrap();
+    assert_eq!(explain.status.code(), Some(0));
+    let exp_json: Value = serde_json::from_slice(&explain.stdout).unwrap();
+    assert_eq!(exp_json["table"], "histograms");
+    assert!(
+        exp_json["sql"]
+            .as_str()
+            .unwrap()
+            .contains("FROM histograms"),
+        "{exp_json}"
+    );
+
+    let _ = std::fs::remove_dir_all(&scratch);
+}
