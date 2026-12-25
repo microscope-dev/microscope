@@ -24,6 +24,8 @@ import {
   ENVIRONMENT,
   fetchMachine,
   fetchOverview,
+  formatAgentCpu,
+  formatSampleRate,
   type Inventory,
   type MachineEvent,
   revokeMachine,
@@ -195,9 +197,10 @@ function Machine(props: { detail: Detail; listOwner: number }) {
       });
     return commands;
   });
+  const unknownProjects = () => props.detail.unknown_projects ?? [];
   return (
     <>
-      <Show when={props.detail.warnings.length > 0}>
+      <Show when={props.detail.warnings.length > 0 || unknownProjects().length > 0}>
         <ul class={styles.list} aria-label="Warnings">
           <For each={props.detail.warnings}>
             {(warning) => (
@@ -206,9 +209,19 @@ function Machine(props: { detail: Detail; listOwner: number }) {
               </li>
             )}
           </For>
+          <Show when={unknownProjects().length > 0}>
+            <li class={styles.row}>
+              <span class={styles.danger}>
+                Unknown <code>MICROSCOPE_PROJECT</code>{" "}
+                {unknownProjects().length === 1 ? "name" : "names"}: {unknownProjects().join(", ")}{" "}
+                (data is routed to Unassigned). <a href="/app/projects">Create on Projects page</a>.
+              </span>
+            </li>
+          </Show>
         </ul>
       </Show>
       <div class={styles.cards}>
+        <RecordingSection detail={props.detail} />
         <Section title="Host">
           <dl class={styles.facts}>
             <Fact label="Hostname" value={props.detail.hostname} />
@@ -319,6 +332,56 @@ function Machine(props: { detail: Detail; listOwner: number }) {
         </Section>
       </div>
     </>
+  );
+}
+
+export function RecordingSection(props: { detail: Detail }) {
+  const programs = () => props.detail.recorded_programs ?? [];
+  return (
+    <Section title="Recording">
+      <dl class={styles.facts}>
+        <Fact
+          label="Sample rate"
+          value={formatSampleRate(props.detail.sample_rate_hz, props.detail.samples_15m)}
+        />
+        <Fact
+          label="Agent CPU"
+          value={formatAgentCpu(props.detail.agent_cpu_percent, props.detail.cpu_limit_percent)}
+        />
+        <Fact label="Recorded programs" value={programs().length} />
+      </dl>
+      <Show
+        when={programs().length > 0}
+        fallback={<p class={styles.muted}>No programs recorded in the last 15 minutes.</p>}
+      >
+        <ul class={styles.list} aria-label="Recorded programs">
+          <For each={programs()}>
+            {(entry) => (
+              <li class={styles.row}>
+                <span class={styles.grow}>
+                  <span>
+                    <code>{entry.program}</code>
+                    <Show when={entry.service_name && entry.service_name !== entry.program}>
+                      <span class={styles.muted}> as {entry.service_name}</span>
+                    </Show>
+                  </span>
+                  <span class={styles.muted}>
+                    {entry.is_unassigned ? (
+                      "Unassigned"
+                    ) : (
+                      <a href={`/app/projects/${entry.project_id}`}>{entry.project_name}</a>
+                    )}
+                    {", "}
+                    {entry.processes_now} {entry.processes_now === 1 ? "process" : "processes"}
+                    <Show when={entry.matched_by}>{(matched) => <>, {matched()}</>}</Show>
+                  </span>
+                </span>
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
+    </Section>
   );
 }
 

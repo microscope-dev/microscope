@@ -6,6 +6,7 @@ import { SignedIn } from "../auth/SignedIn";
 import { Dropzone, templates } from "../dashboards/LocalLibrary";
 import { dashboardPage } from "../links";
 import { NewProject } from "../projects/NewProject";
+import { UnknownProjects } from "../projects/UnknownProjects";
 import { Button } from "../ui/Button";
 import { Page } from "../ui/PageFrame";
 import { Select } from "../ui/Select";
@@ -182,6 +183,9 @@ function Contents(props: {
             </div>
             {templateLinks()}
           </ResourceList>
+          <Show when={props.section === "Projects"}>
+            <UnknownProjects owners={props.owners} />
+          </Show>
           <Show when={props.section === "Dashboards"}>{templateLinks()}</Show>
           <Show when={props.section === "Captures"}>
             <Dropzone />

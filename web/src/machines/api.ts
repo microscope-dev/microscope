@@ -139,6 +139,18 @@ export type Inventory = Checked<typeof inventory>;
 const event = record({ kind: str, count: num, first_at: num, last_at: num });
 export type MachineEvent = Checked<typeof event>;
 
+const recordedProgram = record({
+  program: str,
+  project_id: num,
+  project_name: str,
+  is_unassigned: bool,
+  service_name: nullable(str),
+  processes_now: num,
+  matched_by: str,
+  last_seen_at: num,
+});
+export type RecordedProgram = Checked<typeof recordedProgram>;
+
 const detail = record({
   id: num,
   org_id: num,
@@ -156,6 +168,12 @@ const detail = record({
   inventory,
   events: list(event),
   warnings: list(str),
+  recorded_programs: optional(list(recordedProgram)),
+  sample_rate_hz: optional(nullable(num)),
+  samples_15m: optional(num),
+  agent_cpu_percent: optional(nullable(num)),
+  cpu_limit_percent: optional(nullable(num)),
+  unknown_projects: optional(list(str)),
 });
 export type Detail = Checked<typeof detail>;
 
@@ -391,4 +409,34 @@ export function ago(seconds: number, nowMs: number): string {
   const [size, name] = units.find(([each]) => delta >= each) ?? [60, "minute"];
   const count = Math.floor(delta / size);
   return `${count} ${name}${count === 1 ? "" : "s"} ago`;
+}
+
+/** Human-readable realized sample rate over the last 15 minutes. */
+export function formatSampleRate(hz: number | null | undefined, samples15m?: number): string {
+  if (hz !== null && hz !== undefined && Number.isFinite(hz)) {
+    const rate = hz >= 10 ? Math.round(hz) : Math.round(hz * 10) / 10;
+    return samples15m === undefined
+      ? `${rate} /s`
+      : `${rate} /s (${samples15m.toLocaleString("en-US")} in 15m)`;
+  }
+  if (samples15m === 0) {
+    return "0 /s (no samples in 15m)";
+  }
+  return "—";
+}
+
+/** Human-readable agent CPU cost, with configured budget limit when set. */
+export function formatAgentCpu(
+  percent: number | null | undefined,
+  limitPercent: number | null | undefined,
+): string {
+  const limit =
+    limitPercent !== null && limitPercent !== undefined && Number.isFinite(limitPercent)
+      ? ` (limit ${limitPercent}%)`
+      : "";
+  if (percent !== null && percent !== undefined && Number.isFinite(percent)) {
+    const rounded = Math.round(percent * 10) / 10;
+    return `${rounded}% of 1 core${limit}`;
+  }
+  return limit ? `—${limit}` : "—";
 }

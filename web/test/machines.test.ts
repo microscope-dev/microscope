@@ -7,6 +7,9 @@ import {
   everyPage,
   fetchFleetMachines,
   fetchFleetOverview,
+  fetchMachine,
+  formatAgentCpu,
+  formatSampleRate,
   type Look,
   ownerChoices,
   parseTags,
@@ -208,4 +211,79 @@ test("default key names made in the same second still differ", () => {
   const first = defaultKeyName("prod", now, new Uint8Array([0x0a, 0xbc]));
   expect(first).toBe("prod 2026-12-02 10:11:12 0abc");
   expect(defaultKeyName("prod", now, new Uint8Array([0x0a, 0xbd]))).not.toBe(first);
+});
+
+describe("machine diagnostics formatting and decoding", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test("formats sample rate and agent CPU clearly", () => {
+    expect(formatSampleRate(24.84, 993)).toBe("25 /s (993 in 15m)");
+    expect(formatSampleRate(4.26, 42)).toBe("4.3 /s (42 in 15m)");
+    expect(formatSampleRate(null, 0)).toBe("0 /s (no samples in 15m)");
+    expect(formatSampleRate(null)).toBe("—");
+
+    expect(formatAgentCpu(5.54, 10)).toBe("5.5% of 1 core (limit 10%)");
+    expect(formatAgentCpu(2.8, null)).toBe("2.8% of 1 core");
+    expect(formatAgentCpu(null, 5)).toBe("— (limit 5%)");
+    expect(formatAgentCpu(null, null)).toBe("—");
+  });
+
+  test("fetchMachine decodes diagnostic fields and tolerates their absence", async () => {
+    const base = {
+      id: 7,
+      org_id: 2,
+      hostname: "api-1",
+      state: "live",
+      fingerprint: "SHA256:abc",
+      tags: { environment: "prod" },
+      agent_version: "0.9.0",
+      primary_ip: "10.0.0.1",
+      egress_ip: null,
+      created_at: 1000,
+      last_seen_at: 2000,
+      revoked_at: null,
+      key: null,
+      inventory: {},
+      events: [],
+      warnings: [],
+    };
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        Response.json({
+          ...base,
+          recorded_programs: [
+            {
+              program: "node",
+              project_id: 11,
+              project_name: "services",
+              is_unassigned: false,
+              service_name: "orders-api",
+              processes_now: 2,
+              matched_by: "env",
+              last_seen_at: 1999,
+            },
+          ],
+          sample_rate_hz: 24.5,
+          samples_15m: 1200,
+          agent_cpu_percent: 3.2,
+          cpu_limit_percent: 5,
+          unknown_projects: ["typo-proj"],
+        }),
+      )
+      .mockResolvedValueOnce(Response.json(base));
+
+    const rich = await fetchMachine(7);
+    expect(rich.recorded_programs).toHaveLength(1);
+    expect(rich.sample_rate_hz).toBe(24.5);
+    expect(rich.samples_15m).toBe(1200);
+    expect(rich.agent_cpu_percent).toBe(3.2);
+    expect(rich.cpu_limit_percent).toBe(5);
+    expect(rich.unknown_projects).toEqual(["typo-proj"]);
+
+    const minimal = await fetchMachine(7);
+    expect(minimal.recorded_programs).toBeUndefined();
+    expect(minimal.sample_rate_hz).toBeUndefined();
+  });
 });

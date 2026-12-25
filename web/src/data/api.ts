@@ -77,12 +77,21 @@ const unassigned = record({
 });
 export type Unassigned = Checked<typeof unassigned>;
 
+const unknownProjectItem = record({ name: str, machines: num });
+export type UnknownProjectItem = Checked<typeof unknownProjectItem>;
+
+const optional =
+  <T>(check: (value: unknown) => value is T) =>
+  (value: unknown): value is T | undefined =>
+    value === undefined || check(value);
+
 const services = record({
   isOwner: bool,
   projects: list(dataProject),
   services: list(service),
   rules: list(routingRule),
   unassigned: list(unassigned),
+  unknownProjects: optional(list(unknownProjectItem)),
 });
 export type Services = Checked<typeof services>;
 

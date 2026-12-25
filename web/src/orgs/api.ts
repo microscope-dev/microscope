@@ -53,6 +53,9 @@ export type Project = Checked<typeof project>;
 const projectTeam = record({ team, permission: grant });
 export type ProjectTeam = Checked<typeof projectTeam>;
 
+const unknownProject = record({ name: str, machines: num });
+export type UnknownProject = Checked<typeof unknownProject>;
+
 const orgPath = (id: number) => `/api/orgs/${id}`;
 
 export const fetchOrgs = () => get("/api/orgs", list(org));
@@ -104,6 +107,13 @@ export const removeFromTeam = async (id: number, teamId: number, user: number) =
 
 /** Every project the signed-in person can see, in every org. */
 export const fetchProjects = () => get("/api/projects", list(project));
+export const fetchUnknownProjects = (orgId?: number | null) =>
+  get(
+    orgId === null || orgId === undefined
+      ? "/api/projects/unknown"
+      : `/api/projects/unknown?org=${orgId}`,
+    list(unknownProject),
+  );
 export const createProject = (name: string, orgId?: number | null) =>
   send(
     "POST",

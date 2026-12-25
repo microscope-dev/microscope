@@ -3,6 +3,7 @@ import { For, Show } from "solid-js";
 
 import { Loaded, useLoad } from "../account/Frame";
 import { Field, FormError, formValues } from "../auth/forms";
+import { UnknownProjects } from "../projects/UnknownProjects";
 import { Button } from "../ui/Button";
 import { aria } from "../ui/focus";
 import { Section } from "../ui/Section";
@@ -85,6 +86,10 @@ export function OrgProjects() {
         </Loaded>
       </Section>
       <Show when={view.owner()}>
+        <UnknownProjects
+          owners={[{ org: view.org().id, name: view.org().name, canCreateProject: true }]}
+          onCreated={() => void all.reload()}
+        />
         <NewProject />
       </Show>
     </>
