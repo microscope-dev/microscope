@@ -267,7 +267,24 @@ fn flush_upload_batch(
         .read_to_string()
         .unwrap_or_default();
     if status != 200 {
-        bail!("symbol check failed ({status}): {text}");
+        let server_msg = super::cloud::extract_error(&text);
+        if status == 400
+            && ctx.project.is_none()
+            && server_msg.to_ascii_lowercase().contains("project")
+        {
+            let projects = ctx
+                .auth_header
+                .strip_prefix("Bearer ")
+                .filter(|tok| !tok.starts_with("msp_"))
+                .and_then(|tok| {
+                    super::cloud::fetch_projects(ctx.control_agent, ctx.server, tok).ok()
+                });
+            bail!(
+                "{}",
+                super::cloud::format_missing_project_error(None, projects.as_deref(), &server_msg)
+            );
+        }
+        bail!("symbol check failed ({status}): {server_msg}");
     }
     let checked: CheckResponse =
         serde_json::from_str(&text).context("unexpected /api/symbols/v1/check response")?;

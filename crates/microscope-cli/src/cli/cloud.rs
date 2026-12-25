@@ -26,6 +26,8 @@ pub struct ApiProject {
     pub id: i64,
     pub name: String,
     pub org: Option<OrgRef>,
+    #[serde(default)]
+    pub is_unassigned: bool,
 }
 
 impl ApiProject {
@@ -268,10 +270,15 @@ pub fn upload_capture(
     let status = policy_resp.status().as_u16();
     let policy_text = read_body(&mut policy_resp, 256 * 1024);
     if status != 200 {
-        bail!(
-            "cannot upload to target project ({status}): {}",
-            extract_error(&policy_text)
-        );
+        let server_msg = extract_error(&policy_text);
+        if status == 400 && opts.project.is_none() && opts.project_id.is_none() {
+            let projects = fetch_projects(&control, server, token).ok();
+            bail!(
+                "{}",
+                format_missing_project_error(opts.org_id, projects.as_deref(), &server_msg)
+            );
+        }
+        bail!("cannot upload to target project ({status}): {server_msg}");
     }
     let policy: PolicyResponse = serde_json::from_str(&policy_text)
         .context("unexpected /api/captures/v1/policy response")?;
@@ -402,6 +409,65 @@ fn read_body(resp: &mut ureq::http::Response<ureq::Body>, limit: u64) -> String 
         .unwrap_or_default()
 }
 
+pub fn format_missing_project_error(
+    org_id: Option<i64>,
+    projects: Option<&[ApiProject]>,
+    server_error: &str,
+) -> String {
+    let mut visible: Vec<&ApiProject> = projects
+        .unwrap_or_default()
+        .iter()
+        .filter(|p| !p.is_unassigned && org_id.is_none_or(|oid| p.org_id() == Some(oid)))
+        .collect();
+    if visible.is_empty() {
+        return format!(
+            "--project is required ({server_error}); pass --project <NAME|ID> or run `microscope profiles dimensions` to list projects"
+        );
+    }
+
+    let mut name_counts: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    for project in &visible {
+        *name_counts
+            .entry(project.name.to_ascii_lowercase())
+            .or_insert(0) += 1;
+    }
+    visible.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    let mut labels = Vec::with_capacity(visible.len());
+    for project in visible.iter().take(12) {
+        let duplicate = name_counts
+            .get(&project.name.to_ascii_lowercase())
+            .copied()
+            .unwrap_or(0)
+            > 1;
+        if duplicate {
+            let org_label = project
+                .org
+                .as_ref()
+                .and_then(|o| o.name.as_deref())
+                .map_or_else(|| format!("id {}", project.id), |o| format!("org {o}"));
+            labels.push(format!("{} ({org_label})", project.name));
+        } else {
+            labels.push(project.name.clone());
+        }
+    }
+    let more = if visible.len() > labels.len() {
+        format!(", and {} more", visible.len() - labels.len())
+    } else {
+        String::new()
+    };
+    format!(
+        "--project is required: pass --project <NAME|ID> (available projects: {}{more}; or run `microscope profiles dimensions` to list projects)",
+        labels.join(", ")
+    )
+}
+
 pub fn extract_error(text: &str) -> String {
     if let Ok(val) = serde_json::from_str::<serde_json::Value>(text)
         && let Some(msg) = val.get("error").and_then(serde_json::Value::as_str)
@@ -452,5 +518,81 @@ mod tests {
         assert_eq!(token, "msu_env");
 
         assert!(signed_in_with(None, Some("msu_env"), None).is_err());
+    }
+
+    #[test]
+    fn missing_project_error_names_flag_and_lists_available_projects() {
+        let projects = vec![
+            ApiProject {
+                id: 1,
+                name: "Unassigned".to_owned(),
+                org: Some(OrgRef {
+                    id: 10,
+                    name: Some("Acme".to_owned()),
+                }),
+                is_unassigned: true,
+            },
+            ApiProject {
+                id: 2,
+                name: "services".to_owned(),
+                org: Some(OrgRef {
+                    id: 10,
+                    name: Some("Acme".to_owned()),
+                }),
+                is_unassigned: false,
+            },
+            ApiProject {
+                id: 3,
+                name: "checkout".to_owned(),
+                org: Some(OrgRef {
+                    id: 10,
+                    name: Some("Acme".to_owned()),
+                }),
+                is_unassigned: false,
+            },
+        ];
+
+        let msg = format_missing_project_error(
+            None,
+            Some(&projects),
+            "project or project_id is required",
+        );
+        assert!(msg.contains("--project"), "{msg}");
+        assert!(msg.contains("checkout, services"), "{msg}");
+        assert!(!msg.contains("Unassigned"), "{msg}");
+        assert!(msg.contains("microscope profiles dimensions"), "{msg}");
+
+        let dup = vec![
+            ApiProject {
+                id: 2,
+                name: "api".to_owned(),
+                org: Some(OrgRef {
+                    id: 10,
+                    name: Some("Acme".to_owned()),
+                }),
+                is_unassigned: false,
+            },
+            ApiProject {
+                id: 3,
+                name: "api".to_owned(),
+                org: Some(OrgRef {
+                    id: 20,
+                    name: Some("Beta".to_owned()),
+                }),
+                is_unassigned: false,
+            },
+        ];
+        let dup_msg =
+            format_missing_project_error(None, Some(&dup), "project or project_id is required");
+        assert!(dup_msg.contains("api (org Acme)"), "{dup_msg}");
+        assert!(dup_msg.contains("api (org Beta)"), "{dup_msg}");
+
+        let fallback =
+            format_missing_project_error(None, None, "project or project_id is required");
+        assert!(fallback.contains("--project"), "{fallback}");
+        assert!(
+            fallback.contains("microscope profiles dimensions"),
+            "{fallback}"
+        );
     }
 }
