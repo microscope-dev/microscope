@@ -483,7 +483,7 @@ use microscope_cloud_wire::unix_now_ns;
 
 #[expect(
     clippy::too_many_lines,
-    reason = "flame summary formatting handles tree and flat modes"
+    reason = "flame summary formatting handles tree, flat, and compare modes"
 )]
 fn format_flame(resp: &Value, tree: bool, limit: usize, min_percent: f64) -> String {
     use std::fmt::Write as _;
@@ -497,8 +497,9 @@ fn format_flame(resp: &Value, tree: bool, limit: usize, min_percent: f64) -> Str
         return out;
     }
     let total_weight = resp.get("weight").and_then(Value::as_f64).unwrap_or(0.0);
+    let base_weight = resp.get("baseWeight").and_then(Value::as_f64);
     let samples = resp.get("samples").and_then(Value::as_u64).unwrap_or(0);
-    if total_weight <= 0.0 {
+    if total_weight <= 0.0 && base_weight.unwrap_or(0.0) <= 0.0 {
         let _ = writeln!(out, "No samples in scope.");
         return out;
     }
@@ -518,6 +519,10 @@ fn format_flame(resp: &Value, tree: bool, limit: usize, min_percent: f64) -> Str
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    let base_own = resp.get("baseOwn").and_then(Value::as_array).cloned();
+    let base_total = resp.get("baseTotal").and_then(Value::as_array).cloned();
+    let has_compare = base_weight.is_some() || base_total.is_some() || base_own.is_some();
+    let bw = base_weight.unwrap_or(0.0);
     let key_idx = resp
         .get("key")
         .and_then(Value::as_array)
@@ -537,44 +542,86 @@ fn format_flame(resp: &Value, tree: bool, limit: usize, min_percent: f64) -> Str
             .to_owned()
     };
 
-    let _ = writeln!(
-        out,
-        "Total: {} ({samples} samples, {} blocks)",
-        format_ns(total_weight),
-        resp.get("blocks").and_then(Value::as_u64).unwrap_or(0),
-    );
+    let blocks = resp.get("blocks").and_then(Value::as_u64).unwrap_or(0);
+    if has_compare {
+        let delta = total_weight - bw;
+        let delta_pct = percent_change(total_weight, bw);
+        let _ = writeln!(
+            out,
+            "Total: {} (before: {}, change: {}) ({samples} samples, {blocks} blocks)",
+            format_ns(total_weight),
+            format_ns(bw),
+            format_change(delta, Some(delta_pct), "nanoseconds"),
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "Total: {} ({samples} samples, {blocks} blocks)",
+            format_ns(total_weight),
+        );
+    }
 
     if tree {
-        let _ = writeln!(out, "{:>7}  {:>7}  Function", "Total%", "Own%");
+        if has_compare {
+            let _ = writeln!(
+                out,
+                "{:>7}  {:>7}  {:>7}  {:>9}  Function",
+                "Total%", "Own%", "Before%", "Change"
+            );
+        } else {
+            let _ = writeln!(out, "{:>7}  {:>7}  Function", "Total%", "Own%");
+        }
         let mut shown = 0_usize;
         for i in 0..key_idx.len() {
             if shown >= limit {
                 break;
             }
             let tot = total.get(i).and_then(Value::as_f64).unwrap_or(0.0);
-            let tot_pct = tot * 100.0 / total_weight;
-            if tot_pct < min_percent {
+            let tot_pct = share_pct(tot, total_weight);
+            let before_tot = base_total
+                .as_ref()
+                .and_then(|arr| arr.get(i))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let before_pct = share_pct(before_tot, bw);
+            let visible_pct = if has_compare {
+                tot_pct.max(before_pct)
+            } else {
+                tot_pct
+            };
+            if visible_pct < min_percent {
                 continue;
             }
             let own_v = own.get(i).and_then(Value::as_f64).unwrap_or(0.0);
-            let own_pct = own_v * 100.0 / total_weight;
+            let own_pct = share_pct(own_v, total_weight);
             let d = usize::try_from(depth.get(i).and_then(Value::as_u64).unwrap_or(0))
                 .unwrap_or(0)
                 .min(24);
             let k =
                 usize::try_from(key_idx.get(i).and_then(Value::as_u64).unwrap_or(0)).unwrap_or(0);
-            let _ = writeln!(
-                out,
-                "{tot_pct:>6.2}%  {own_pct:>6.2}%  {}{}",
-                "  ".repeat(d),
-                key_name(k)
-            );
+            if has_compare {
+                let diff_pp = tot_pct - before_pct;
+                let _ = writeln!(
+                    out,
+                    "{tot_pct:>6.2}%  {own_pct:>6.2}%  {before_pct:>6.2}%  {diff_pp:>+7.2}pp  {}{}",
+                    "  ".repeat(d),
+                    key_name(k)
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "{tot_pct:>6.2}%  {own_pct:>6.2}%  {}{}",
+                    "  ".repeat(d),
+                    key_name(k)
+                );
+            }
             shown += 1;
         }
         return out;
     }
 
-    let mut by_fn: BTreeMap<String, (f64, f64)> = BTreeMap::new();
+    // (own, total, base_own, base_total)
+    let mut by_fn: BTreeMap<String, (f64, f64, f64, f64)> = BTreeMap::new();
     let mut stack: Vec<String> = Vec::new();
     for i in 0..key_idx.len() {
         let d = usize::try_from(depth.get(i).and_then(Value::as_u64).unwrap_or(0)).unwrap_or(0);
@@ -583,27 +630,67 @@ fn format_flame(resp: &Value, tree: bool, limit: usize, min_percent: f64) -> Str
         let name = key_name(k);
         let own_v = own.get(i).and_then(Value::as_f64).unwrap_or(0.0);
         let tot_v = total.get(i).and_then(Value::as_f64).unwrap_or(0.0);
+        let b_own_v = base_own
+            .as_ref()
+            .and_then(|arr| arr.get(i))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        let b_tot_v = base_total
+            .as_ref()
+            .and_then(|arr| arr.get(i))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
         let recursive = stack.iter().any(|ancestor| ancestor == &name);
-        let entry = by_fn.entry(name.clone()).or_insert((0.0, 0.0));
+        let entry = by_fn.entry(name.clone()).or_insert((0.0, 0.0, 0.0, 0.0));
         entry.0 += own_v;
+        entry.2 += b_own_v;
         if !recursive {
             entry.1 += tot_v;
+            entry.3 += b_tot_v;
         }
         stack.push(name);
     }
 
-    let mut rows: Vec<(String, f64, f64)> = by_fn
+    let mut rows: Vec<(String, f64, f64, f64, f64)> = by_fn
         .into_iter()
-        .filter(|(_, (_, t))| (*t * 100.0 / total_weight) >= min_percent)
-        .map(|(name, (o, t))| (name, o, t))
+        .filter(|(_, (_, t, _, bt))| {
+            let pct = share_pct(*t, total_weight);
+            let bpct = share_pct(*bt, bw);
+            let visible = if has_compare { pct.max(bpct) } else { pct };
+            visible >= min_percent
+        })
+        .map(|(name, (o, t, bo, bt))| (name, o, t, bo, bt))
         .collect();
-    rows.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| b.2.total_cmp(&a.2)));
+    rows.sort_by(|a, b| {
+        b.1.total_cmp(&a.1)
+            .then_with(|| b.3.total_cmp(&a.3))
+            .then_with(|| b.2.total_cmp(&a.2))
+            .then_with(|| a.0.cmp(&b.0))
+    });
 
-    let _ = writeln!(out, "{:>7}  {:>7}  Function", "Own%", "Total%");
-    for (name, o, t) in rows.into_iter().take(limit) {
-        let tot_pct = t * 100.0 / total_weight;
-        let own_pct = o * 100.0 / total_weight;
-        let _ = writeln!(out, "{own_pct:>6.2}%  {tot_pct:>6.2}%  {name}");
+    if has_compare {
+        let _ = writeln!(
+            out,
+            "{:>7}  {:>7}  {:>7}  {:>9}  Function",
+            "Own%", "Total%", "Before%", "Change"
+        );
+        for (name, o, t, bo, _) in rows.into_iter().take(limit) {
+            let tot_pct = share_pct(t, total_weight);
+            let own_pct = share_pct(o, total_weight);
+            let before_pct = share_pct(bo, bw);
+            let diff_pp = own_pct - before_pct;
+            let _ = writeln!(
+                out,
+                "{own_pct:>6.2}%  {tot_pct:>6.2}%  {before_pct:>6.2}%  {diff_pp:>+7.2}pp  {name}"
+            );
+        }
+    } else {
+        let _ = writeln!(out, "{:>7}  {:>7}  Function", "Own%", "Total%");
+        for (name, o, t, _, _) in rows.into_iter().take(limit) {
+            let tot_pct = share_pct(t, total_weight);
+            let own_pct = share_pct(o, total_weight);
+            let _ = writeln!(out, "{own_pct:>6.2}%  {tot_pct:>6.2}%  {name}");
+        }
     }
     out
 }
@@ -627,6 +714,8 @@ struct OverTimeResp {
     group_by: String,
     #[serde(default)]
     series: Vec<OverTimeSeriesResp>,
+    #[serde(default)]
+    compare_series: Option<Vec<OverTimeSeriesResp>>,
 }
 
 #[derive(Deserialize)]
@@ -662,6 +751,12 @@ struct BreakdownRowResp {
     total: f64,
     #[serde(default)]
     share: f64,
+    #[serde(default)]
+    base_total: Option<f64>,
+    #[serde(default)]
+    delta: Option<f64>,
+    #[serde(default)]
+    delta_pct: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -675,6 +770,8 @@ struct BreakdownResp {
     unit: String,
     #[serde(default)]
     total: f64,
+    #[serde(default)]
+    base_total: Option<f64>,
     #[serde(default)]
     rows: Vec<BreakdownRowResp>,
 }
@@ -712,7 +809,8 @@ fn format_over_time(resp: &Value) -> String {
     );
     let summary_col = if is_ns { "Total" } else { "Avg" };
     let _ = writeln!(out, "{:<32}  {:>14}  {:>14}", "Series", summary_col, "Peak");
-    for s in parsed.series {
+    let mut current_total = 0.0_f64;
+    for s in &parsed.series {
         let count = s.values.len();
         let sum: f64 = s.values.iter().copied().sum();
         let summary_val = if is_ns || count == 0 {
@@ -720,6 +818,7 @@ fn format_over_time(resp: &Value) -> String {
         } else {
             sum / count as f64
         };
+        current_total += summary_val;
         let peak: f64 = s.values.iter().copied().fold(0.0_f64, f64::max);
         let _ = writeln!(
             out,
@@ -727,6 +826,25 @@ fn format_over_time(resp: &Value) -> String {
             s.label,
             format_metric(summary_val, &parsed.unit),
             format_metric(peak, &parsed.unit),
+        );
+    }
+    if let Some(cmp) = parsed.compare_series.as_deref().and_then(|s| s.first()) {
+        let count = cmp.values.len();
+        let sum: f64 = cmp.values.iter().copied().sum();
+        let before_val = if is_ns || count == 0 {
+            sum
+        } else {
+            sum / count as f64
+        };
+        let before_peak: f64 = cmp.values.iter().copied().fold(0.0_f64, f64::max);
+        let delta = current_total - before_val;
+        let delta_pct = percent_change(current_total, before_val);
+        let _ = writeln!(
+            out,
+            "Before (compare): {} (peak: {})  Change: {}",
+            format_metric(before_val, &parsed.unit),
+            format_metric(before_peak, &parsed.unit),
+            format_change(delta, Some(delta_pct), &parsed.unit),
         );
     }
     out
@@ -782,6 +900,49 @@ fn format_breakdown(resp: &Value, limit: usize) -> String {
         return format!("No breakdown data for {dim}.\n");
     }
     let mut out = String::new();
+    let has_compare =
+        parsed.base_total.is_some() || parsed.rows.iter().any(|row| row.base_total.is_some());
+    if has_compare {
+        if let Some(base_total) = parsed.base_total {
+            let delta = parsed.total - base_total;
+            let delta_pct = percent_change(parsed.total, base_total);
+            let _ = writeln!(
+                out,
+                "Total: {} (before: {}, change: {})",
+                format_metric(parsed.total, &parsed.unit),
+                format_metric(base_total, &parsed.unit),
+                format_change(delta, Some(delta_pct), &parsed.unit),
+            );
+        }
+        let _ = writeln!(
+            out,
+            "{:>7}  {:>14}  {:>14}  {:>22}  {dim}",
+            "Share%", "Value", "Before", "Change"
+        );
+        for row in parsed.rows.into_iter().take(limit) {
+            let pct = if row.share > 0.0 {
+                row.share * 100.0
+            } else if parsed.total > 0.0 {
+                row.total * 100.0 / parsed.total
+            } else {
+                0.0
+            };
+            let before = row.base_total.unwrap_or(0.0);
+            let delta = row.delta.unwrap_or(row.total - before);
+            let delta_pct = row
+                .delta_pct
+                .unwrap_or_else(|| percent_change(row.total, before));
+            let _ = writeln!(
+                out,
+                "{pct:>6.2}%  {:>14}  {:>14}  {:>22}  {}",
+                format_metric(row.total, &parsed.unit),
+                format_metric(before, &parsed.unit),
+                format_change(delta, Some(delta_pct), &parsed.unit),
+                row.value,
+            );
+        }
+        return out;
+    }
     let _ = writeln!(out, "{:>7}  {:>14}  {dim}", "Share%", "Value");
     for row in parsed.rows.into_iter().take(limit) {
         let pct = if row.share > 0.0 {
@@ -835,6 +996,43 @@ fn format_dimensions(resp: &Value) -> String {
         }
     }
     out
+}
+
+fn share_pct(part: f64, whole: f64) -> f64 {
+    if whole > 0.0 {
+        part * 100.0 / whole
+    } else {
+        0.0
+    }
+}
+
+fn percent_change(current: f64, before: f64) -> f64 {
+    if before > 0.0 {
+        (current - before) / before * 100.0
+    } else if current > 0.0 {
+        100.0
+    } else {
+        0.0
+    }
+}
+
+fn format_signed_metric(delta: f64, unit: &str) -> String {
+    let rendered = format_metric(delta.abs(), unit);
+    if delta > 0.0 {
+        format!("+{rendered}")
+    } else if delta < 0.0 {
+        format!("-{rendered}")
+    } else {
+        rendered
+    }
+}
+
+fn format_change(delta: f64, delta_pct: Option<f64>, unit: &str) -> String {
+    let signed = format_signed_metric(delta, unit);
+    match delta_pct {
+        Some(pct) => format!("{signed} ({pct:+.1}%)"),
+        None => signed,
+    }
 }
 
 fn format_metric(val: f64, unit: &str) -> String {
@@ -1057,5 +1255,84 @@ mod tests {
             "must not double-count recursion: {rendered}"
         );
         assert_eq!(format_ns(-5_000_000.0), "-5.0ms");
+    }
+
+    #[test]
+    fn compare_text_mode_prints_before_and_change_columns_across_profile_queries() {
+        let flame = json!({
+            "weight": 200_000_000.0,
+            "baseWeight": 100_000_000.0,
+            "samples": 20,
+            "unit": "nanoseconds",
+            "keys": [{ "name": "main" }, { "name": "hot" }, { "name": "gone" }],
+            "own": [0.0, 200_000_000.0, 0.0],
+            "total": [200_000_000.0, 200_000_000.0, 0.0],
+            "baseOwn": [0.0, 50_000_000.0, 50_000_000.0],
+            "baseTotal": [100_000_000.0, 50_000_000.0, 50_000_000.0],
+            "key": [0, 1, 2],
+            "depth": [0, 1, 1],
+            "blocks": 2,
+            "locked": false
+        });
+        let flat = format_flame(&flame, false, 10, 0.5);
+        assert!(flat.contains("Before%"), "{flat}");
+        assert!(flat.contains("Change"), "{flat}");
+        assert!(flat.contains("+50.00pp  hot"), "{flat}");
+        assert!(flat.contains("-50.00pp  gone"), "{flat}");
+        assert!(flat.contains("before: 100.0ms"), "{flat}");
+
+        let tree = format_flame(&flame, true, 10, 0.5);
+        assert!(tree.contains("Before%"), "{tree}");
+        assert!(tree.contains("Change"), "{tree}");
+        assert!(tree.contains("+50.00pp    hot"), "{tree}");
+        assert!(tree.contains("-50.00pp    gone"), "{tree}");
+
+        let breakdown = json!({
+            "dimension": "service.name",
+            "unit": "nanoseconds",
+            "total": 150_000_000.0,
+            "baseTotal": 100_000_000.0,
+            "rows": [
+                {
+                    "value": "orders",
+                    "total": 150_000_000.0,
+                    "share": 1.0,
+                    "baseTotal": 100_000_000.0,
+                    "delta": 50_000_000.0,
+                    "deltaPct": 50.0
+                }
+            ],
+            "locked": false
+        });
+        let rendered_bd = format_breakdown(&breakdown, 10);
+        assert!(rendered_bd.contains("Before"), "{rendered_bd}");
+        assert!(rendered_bd.contains("Change"), "{rendered_bd}");
+        assert!(rendered_bd.contains("100.0ms"), "{rendered_bd}");
+        assert!(rendered_bd.contains("+50.0ms (+50.0%)"), "{rendered_bd}");
+
+        let over_time = json!({
+            "unit": "cores",
+            "groupBy": "service.name",
+            "series": [{ "label": "api", "values": [2.0, 4.0] }],
+            "compareSeries": [{ "label": "compare", "values": [1.0, 3.0] }],
+            "locked": false
+        });
+        let rendered_ot = format_over_time(&over_time);
+        assert!(
+            rendered_ot.contains("Before (compare): 2.000 cores"),
+            "{rendered_ot}"
+        );
+        assert!(
+            rendered_ot.contains("Change: +1.000 cores (+50.0%)"),
+            "{rendered_ot}"
+        );
+    }
+
+    #[test]
+    fn breakdown_400_unknown_dimension_error_is_extracted_cleanly() {
+        let body = r#"{"error":"unknown breakdown dimension \"nope.dim\"; valid built-in dimensions are: service.name"}"#;
+        let msg = super::super::cloud::extract_error(body);
+        assert!(msg.contains("unknown breakdown dimension"), "{msg}");
+        assert!(msg.contains("nope.dim"), "{msg}");
     }
 }
