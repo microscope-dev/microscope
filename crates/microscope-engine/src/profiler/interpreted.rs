@@ -574,25 +574,38 @@ impl Interpreted {
         }
     }
 
-    pub(super) fn runs_v8(
+    pub(super) fn native_v8(
         &self,
         pid: Pid,
         code: &dyn Fn(u64) -> Option<CodeAt>,
+        symbol: &dyn Fn(u64) -> Option<Arc<str>>,
         address: VirtualAddress,
-    ) -> bool {
-        self.found
+    ) -> crate::process_atlas::NativeV8 {
+        let Some(model) = self
+            .found
             .get(&pid)
             .and_then(|found| found.runtime.as_ref())
             .and_then(|runtime| match &runtime.kind {
                 Kind::V8 { model, .. } => Some(model.as_ref()),
                 Kind::Python { .. } | Kind::Go { .. } => None,
             })
-            .is_some_and(|model| {
-                matches!(
-                    owner(model, code, address.get()),
-                    Some(Owner::Generated | Owner::Builtins)
-                )
-            })
+        else {
+            return crate::process_atlas::NativeV8::None;
+        };
+        match owner(model, code, address.get()) {
+            Some(Owner::Generated) => crate::process_atlas::NativeV8::Active,
+            Some(Owner::Builtins) => {
+                if symbol(address.get())
+                    .as_deref()
+                    .is_some_and(crate::process_atlas::is_v8_entry_builtin)
+                {
+                    crate::process_atlas::NativeV8::Entry
+                } else {
+                    crate::process_atlas::NativeV8::Active
+                }
+            }
+            Some(Owner::Unknown) | None => crate::process_atlas::NativeV8::None,
+        }
     }
 
     fn sampled(
@@ -1090,14 +1103,33 @@ pub fn read_v8_record(
 
 pub(super) fn v8_cut(
     sampled: &Sampled,
-    runs_v8: bool,
+    native_complete: bool,
+    natives: &[(VirtualAddress, Option<u64>, crate::process_atlas::NativeV8)],
 ) -> Option<crate::capture::records::Truncation> {
     use crate::capture::records::Truncation;
-    match *sampled {
+    let runs_v8 = natives
+        .iter()
+        .any(|(_, _, kind)| *kind != crate::process_atlas::NativeV8::None);
+    match sampled {
         Sampled::Unknown => runs_v8.then_some(Truncation::InterpretedUnknown),
         Sampled::Placed {
-            ended, unreadable, ..
-        } => (ended || (unreadable && runs_v8)).then_some(Truncation::InterpretedEnded),
+            frames,
+            ended,
+            unreadable,
+        } => {
+            if *ended {
+                return Some(Truncation::InterpretedEnded);
+            }
+            if !*unreadable {
+                return None;
+            }
+            let walked: Vec<_> = frames
+                .iter()
+                .map(|frame| (frame.frame_pointer, frame.address))
+                .collect();
+            crate::process_atlas::v8_unreadable_truncated(native_complete, natives, &walked)
+                .then_some(Truncation::InterpretedEnded)
+        }
         Sampled::None | Sampled::Frames { .. } => None,
     }
 }

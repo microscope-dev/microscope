@@ -308,11 +308,18 @@ fn a_javascript_frame_has_a_line_only_where_it_called_another() {
 #[test]
 fn missing_javascript_frames_cut_a_stack_that_runs_v8() {
     use crate::capture::records::Truncation;
+    use crate::process_atlas::NativeV8;
     let placed = |ended, unreadable| Sampled::Placed {
         frames: Vec::new(),
         ended,
         unreadable,
     };
+    let active_native = [(
+        VirtualAddress::new(0x1000),
+        Some(0x1_0000),
+        NativeV8::Active,
+    )];
+    let no_v8_native = [(VirtualAddress::new(0x9000), Some(0x9_0000), NativeV8::None)];
     for (sampled, runs, cut) in [
         (Sampled::Unknown, true, Some(Truncation::InterpretedUnknown)),
         (Sampled::Unknown, false, None),
@@ -330,8 +337,130 @@ fn missing_javascript_frames_cut_a_stack_that_runs_v8() {
         (placed(false, false), true, None),
         (Sampled::None, true, None),
     ] {
-        assert_eq!(v8_cut(&sampled, runs), cut, "{sampled:?}, runs V8: {runs}");
+        let natives: &[_] = if runs { &active_native } else { &no_v8_native };
+        assert_eq!(
+            v8_cut(&sampled, true, natives),
+            cut,
+            "{sampled:?}, runs V8: {runs}"
+        );
     }
+}
+
+#[test]
+fn unreadable_v8_walk_in_no_fp_libc_above_complete_js_stack_is_not_truncated() {
+    use crate::capture::records::Truncation;
+    use crate::process_atlas::{NativeV8, PlacedFrame};
+
+    let js_frame = |fp, addr| PlacedFrame {
+        frame_pointer: fp,
+        address: VirtualAddress::new(addr),
+        functions: Vec::new(),
+    };
+
+    // Debian/Alpine stack: JS_inner -> JS_outer -> Builtins_JSEntryTrampoline ->
+    // Builtins_JSEntry -> node C++ -> no-FP libc -> _start (StackEnd::Complete).
+    let natives = [
+        (
+            VirtualAddress::new(0x1000),
+            Some(0x10_0000),
+            NativeV8::Active,
+        ),
+        (
+            VirtualAddress::new(0x2000),
+            Some(0x10_0080),
+            NativeV8::Active,
+        ),
+        (
+            VirtualAddress::new(0x3000),
+            Some(0x10_0100),
+            NativeV8::Entry,
+        ),
+        (
+            VirtualAddress::new(0x3100),
+            Some(0x10_0180),
+            NativeV8::Entry,
+        ),
+        (VirtualAddress::new(0x4000), Some(0x10_0200), NativeV8::None),
+        (VirtualAddress::new(0x5000), None, NativeV8::None),
+        (VirtualAddress::new(0x6000), None, NativeV8::None),
+    ];
+
+    // (a) Complete JS walk hitting V8_END_UNREADABLE in no-FP libc -> NOT truncated.
+    let complete_js = Sampled::Placed {
+        frames: vec![js_frame(0x10_0000, 0x1000), js_frame(0x10_0080, 0x2000)],
+        ended: false,
+        unreadable: true,
+    };
+    assert_eq!(v8_cut(&complete_js, true, &natives), None);
+
+    // (b) Same walk when native DWARF stack itself was incomplete -> STILL truncated.
+    assert_eq!(
+        v8_cut(&complete_js, false, &natives),
+        Some(Truncation::InterpretedEnded)
+    );
+
+    // (c) Genuine mid-JS truncation: stopped at 0x10_0000 with active JS frame 0x2000 still above.
+    let mid_js = Sampled::Placed {
+        frames: vec![js_frame(0x10_0000, 0x1000)],
+        ended: false,
+        unreadable: true,
+    };
+    assert_eq!(
+        v8_cut(&mid_js, true, &natives),
+        Some(Truncation::InterpretedEnded)
+    );
+
+    // (d) Re-entrant JS -> no-FP C++ -> JS where v8_walk broke in the middle C++ frame.
+    let reentrant = [
+        (
+            VirtualAddress::new(0x1000),
+            Some(0x10_0000),
+            NativeV8::Active,
+        ),
+        (
+            VirtualAddress::new(0x3000),
+            Some(0x10_0080),
+            NativeV8::Entry,
+        ),
+        (VirtualAddress::new(0x4000), None, NativeV8::None),
+        (
+            VirtualAddress::new(0x2000),
+            Some(0x10_0200),
+            NativeV8::Active,
+        ),
+        (
+            VirtualAddress::new(0x3100),
+            Some(0x10_0280),
+            NativeV8::Entry,
+        ),
+        (VirtualAddress::new(0x6000), None, NativeV8::None),
+    ];
+    assert_eq!(
+        v8_cut(&mid_js, true, &reentrant),
+        Some(Truncation::InterpretedEnded)
+    );
+
+    // (e) INTERRUPTED_ENTERING (0 frames walked, V8_END_UNREADABLE) -> STILL truncated.
+    let interrupted = Sampled::Placed {
+        frames: Vec::new(),
+        ended: false,
+        unreadable: true,
+    };
+    assert_eq!(
+        v8_cut(&interrupted, true, &natives),
+        Some(Truncation::InterpretedEnded)
+    );
+
+    // (f) V8_END_BOUNDED (ended = true) -> ALWAYS truncated even if no active V8 above.
+    let bounded = Sampled::Placed {
+        frames: vec![js_frame(0x10_0000, 0x1000), js_frame(0x10_0080, 0x2000)],
+        ended: true,
+        unreadable: false,
+    };
+    assert_eq!(
+        v8_cut(&bounded, true, &natives),
+        Some(Truncation::InterpretedEnded)
+    );
 }
 
 #[test]

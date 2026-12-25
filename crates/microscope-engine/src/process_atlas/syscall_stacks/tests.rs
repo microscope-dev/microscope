@@ -392,3 +392,31 @@ fn caller_frame_falls_back_from_pc_minus_1_only_when_pc_minus_1_lacks_unwind_inf
         Some(("func_a", 0x3f))
     );
 }
+
+#[test]
+fn v8_unreadable_cross_check_distinguishes_no_fp_libc_from_mid_js_truncation() {
+    let natives = [
+        (VirtualAddress::new(0x1000), Some(0x7000), NativeV8::Active),
+        (VirtualAddress::new(0x2000), Some(0x7080), NativeV8::Active),
+        (VirtualAddress::new(0x3000), Some(0x7100), NativeV8::Entry),
+        (VirtualAddress::new(0x4000), None, NativeV8::None),
+    ];
+
+    assert!(!v8_unreadable_truncated(
+        true,
+        &natives,
+        &[
+            (0x7000, VirtualAddress::new(0x1000)),
+            (0x7080, VirtualAddress::new(0x2000)),
+        ]
+    ));
+    assert!(v8_unreadable_truncated(
+        true,
+        &natives,
+        &[(0x7000, VirtualAddress::new(0x1000))]
+    ));
+    assert!(v8_unreadable_truncated(true, &natives, &[]));
+    assert!(is_v8_entry_builtin("Builtins_JSEntry"));
+    assert!(is_v8_entry_builtin("Builtins_JSEntryTrampoline"));
+    assert!(!is_v8_entry_builtin("Builtins_InterpreterEntryTrampoline"));
+}

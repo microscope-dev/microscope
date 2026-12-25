@@ -266,3 +266,76 @@ pub fn positions(
         })
         .collect()
 }
+
+/// Classification of a native frame with respect to V8 execution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeV8 {
+    /// Not V8 JIT or builtins code (e.g. C++ runtime, libc, `_start`).
+    None,
+    /// V8 C++-to-JS entry trampoline (`Builtins_JSEntry*`, `Builtins_JSConstructEntry*`,
+    /// `Builtins_JSRunMicrotasksEntry`) that legitimately sits outer to the outermost JS frame.
+    Entry,
+    /// Active V8 JavaScript or non-entry builtin frame (JIT code, Ignition trampoline, etc.).
+    Active,
+}
+
+/// Returns `true` for V8 builtins that enter JavaScript from C++ and therefore
+/// legitimately sit outer to the outermost walked JS frame.
+#[must_use]
+pub fn is_v8_entry_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        "Builtins_JSEntry"
+            | "Builtins_JSEntryTrampoline"
+            | "Builtins_JSConstructEntry"
+            | "Builtins_JSConstructEntryTrampoline"
+            | "Builtins_JSRunMicrotasksEntry"
+    )
+}
+
+/// Cross-checks a `V8_END_UNREADABLE` walk against the DWARF-unwound native stack.
+///
+/// On distributions whose libc is built without frame pointers (e.g. Debian/Alpine),
+/// `v8_walk` walks all JS frames cleanly and only hits `V8_END_UNREADABLE` above `main`.
+/// When the native stack reached `StackEnd::Complete` and no active V8 frames remain
+/// outer to the outermost walked JS frame, the JS walk is complete and not truncated.
+///
+/// Genuine mid-JS truncation, broken re-entrant JS->C++->JS walks, `INTERRUPTED_ENTERING`,
+/// and incomplete native stacks remain marked truncated.
+#[must_use]
+pub fn v8_unreadable_truncated(
+    native_complete: bool,
+    natives: &[(VirtualAddress, Option<u64>, NativeV8)],
+    walked: &[(u64, VirtualAddress)],
+) -> bool {
+    let runs_v8 = natives.iter().any(|(_, _, kind)| *kind != NativeV8::None);
+    if !runs_v8 {
+        return false;
+    }
+    if !native_complete {
+        return true;
+    }
+    if walked.is_empty() {
+        return natives.iter().any(|(_, _, kind)| *kind == NativeV8::Active);
+    }
+
+    let native_pairs: Vec<_> = natives.iter().map(|&(addr, fp, _)| (addr, fp)).collect();
+    let matched = positions(&native_pairs, walked);
+    let last_idx = matched
+        .last()
+        .copied()
+        .filter(|&idx| idx < natives.len())
+        .or_else(|| {
+            let last_fp = walked.last().map(|&(fp, _)| fp).filter(|&fp| fp != 0)?;
+            natives.iter().rposition(|&(_, fp, _)| fp == Some(last_fp))
+        });
+    let Some(last_idx) = last_idx else {
+        return true;
+    };
+
+    natives
+        .get(last_idx + 1..)
+        .unwrap_or_default()
+        .iter()
+        .any(|(_, _, kind)| *kind == NativeV8::Active)
+}

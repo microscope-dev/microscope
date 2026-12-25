@@ -20,6 +20,6 @@ pub use memory::{LiveProcessMemory, LiveStop};
 #[cfg(test)]
 pub use symbols::OwnedLine;
 pub use symbols::{
-    InterpretedWait, PlacedFrame, Sampled, hex, line_input, locate, positions, read_record,
-    read_record_with, symbolize_lines,
+    InterpretedWait, NativeV8, PlacedFrame, Sampled, hex, is_v8_entry_builtin, line_input, locate,
+    positions, read_record, read_record_with, symbolize_lines, v8_unreadable_truncated,
 };

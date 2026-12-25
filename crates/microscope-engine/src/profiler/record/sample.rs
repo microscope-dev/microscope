@@ -213,15 +213,41 @@ impl Processor {
                     ..
                 }
         );
-        let runs_v8 = missing
-            && self.probes.interpreted.as_ref().is_some_and(|found| {
-                let (processes, images) = (&self.modules.processes, &self.modules.images);
-                let code = |address| code_at(processes, images, sample.pid, address);
-                frames
-                    .iter()
-                    .any(|frame| found.runs_v8(sample.pid, &code, frame.address))
-            });
-        let cut = interpreted::v8_cut(&interpreted, runs_v8);
+        let native_v8: Vec<_> = if missing {
+            self.probes
+                .interpreted
+                .as_ref()
+                .map_or_else(Vec::new, |found| {
+                    let (processes, images) = (&self.modules.processes, &self.modules.images);
+                    let code = |address| code_at(processes, images, sample.pid, address);
+                    let symbol = |address: u64| {
+                        let mapped = processes
+                            .get(&sample.pid)?
+                            .mapped
+                            .iter()
+                            .find(|mapped| mapped.start <= address && address < mapped.end)?;
+                        let info = images.get(mapped.image)?.info.as_ref()?;
+                        let image_addr = mapped
+                            .loaded
+                            .load_bias
+                            .wrapping_unload(crate::VirtualAddress::new(address));
+                        Some(info.image.symbolize(image_addr)?.name)
+                    };
+                    frames
+                        .iter()
+                        .map(|frame| {
+                            (
+                                frame.address,
+                                frame.frame_pointer,
+                                found.native_v8(sample.pid, &code, &symbol, frame.address),
+                            )
+                        })
+                        .collect()
+                })
+        } else {
+            Vec::new()
+        };
+        let cut = interpreted::v8_cut(&interpreted, matches!(end, StackEnd::Complete), &native_v8);
         let marker = if let Sampled::Placed { frames: placed, .. } = interpreted {
             self.splice_placed(native, (frames, &scratch.keys), &placed);
             cut

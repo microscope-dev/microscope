@@ -12,8 +12,8 @@ use crate::debug_info::{DebugFileSearch, DebugInfo};
 use crate::model::Pid;
 use crate::process_atlas::sampler_wire::{self as sampler, RawPyLayout};
 use crate::process_atlas::{
-    InterpretedWait, LiveStop, Sampled, hex, line_input, locate, positions, read_record,
-    symbolize_lines,
+    InterpretedWait, LiveStop, NativeV8, Sampled, hex, is_v8_entry_builtin, line_input, locate,
+    positions, read_record, symbolize_lines, v8_unreadable_truncated,
 };
 use crate::runtime_model::{
     self, InterpretedStacks, InterpretedThread, RuntimeImage, RuntimeModel,
@@ -681,6 +681,37 @@ impl Stacks {
         owned.then_some(generated)
     }
 
+    fn native_v8_kind(
+        &self,
+        process: Pid,
+        (model, runtime, stored): (
+            &dyn RuntimeModel,
+            &LoadedModule,
+            &[crate::AddressRange<VirtualAddress>],
+        ),
+        address: VirtualAddress,
+    ) -> NativeV8 {
+        let Some(generated) = self.owned_at(process, model, runtime, stored, address) else {
+            return NativeV8::None;
+        };
+        if generated {
+            return NativeV8::Active;
+        }
+        let is_entry = self
+            .mapping_at(process, address.get())
+            .and_then(|mapped| {
+                let info = mapped.image.info.as_deref()?;
+                let image_addr = mapped.loaded.load_bias.wrapping_unload(address);
+                Some(is_v8_entry_builtin(&info.image.symbolize(image_addr)?.name))
+            })
+            .unwrap_or(false);
+        if is_entry {
+            NativeV8::Entry
+        } else {
+            NativeV8::Active
+        }
+    }
+
     fn sampled_code_frames(
         &self,
         process: Pid,
@@ -862,48 +893,75 @@ impl Stacks {
                 .truncated
                 .or_else(|| truncation.map(|reason| reason as u8));
         } else if let Some((model, loaded)) = runtime {
-            let stop =
-                LiveStop::with_access(self.access_table.access(process.get()), loaded.load_bias);
-            let stored = model
-                .jit_code()
-                .map_or_else(Vec::new, |jit| jit.process_code(&stop));
-            let runs_v8 = frames.iter().any(|frame| {
-                self.owned_at(process, model.as_ref(), &loaded, &stored, frame.address)
-                    .is_some()
-            });
-            let record = python
-                .filter(|bytes| sampler::is_v8(bytes))
-                .and_then(|bytes| sampler::decode_v8(bytes).ok());
-            let truncation = match record {
-                Some(record) => {
-                    stack.interpreted = self
-                        .sampled_code_frames(
-                            process,
-                            (model.as_ref(), &loaded, &stored),
-                            &stop,
-                            &frames,
-                            &record,
-                        )
-                        .into();
-                    match record.end {
-                        sampler::V8End::Complete => None,
-                        sampler::V8End::Bounded => Some(Truncation::InterpretedEnded),
-                        sampler::V8End::Unreadable => {
-                            runs_v8.then_some(Truncation::InterpretedEnded)
-                        }
-                        sampler::V8End::NoLayout => {
-                            runs_v8.then_some(Truncation::InterpretedUnknown)
-                        }
-                    }
-                }
-                None => runs_v8.then_some(Truncation::InterpretedUnknown),
-            };
-            stack.truncated = stack
-                .truncated
-                .or_else(|| truncation.map(|reason| reason as u8));
+            self.finish_v8_sampled(
+                process,
+                (model.as_ref(), &loaded),
+                &frames,
+                end,
+                python,
+                &mut stack,
+            );
         }
 
         stack
+    }
+
+    fn finish_v8_sampled(
+        &self,
+        process: Pid,
+        (model, loaded): (&dyn RuntimeModel, &LoadedModule),
+        frames: &[SampledFrame],
+        end: StackEnd,
+        python: Option<&[u8]>,
+        stack: &mut CallStack,
+    ) {
+        let stop = LiveStop::with_access(self.access_table.access(process.get()), loaded.load_bias);
+        let stored = model
+            .jit_code()
+            .map_or_else(Vec::new, |jit| jit.process_code(&stop));
+        let native_v8: Vec<_> = frames
+            .iter()
+            .map(|frame| {
+                (
+                    frame.address,
+                    frame.frame_pointer,
+                    self.native_v8_kind(process, (model, loaded, &stored), frame.address),
+                )
+            })
+            .collect();
+        let runs_v8 = native_v8.iter().any(|(_, _, kind)| *kind != NativeV8::None);
+        let record = python
+            .filter(|bytes| sampler::is_v8(bytes))
+            .and_then(|bytes| sampler::decode_v8(bytes).ok());
+        let truncation = match record {
+            Some(record) => {
+                stack.interpreted = self
+                    .sampled_code_frames(process, (model, loaded, &stored), &stop, frames, &record)
+                    .into();
+                match record.end {
+                    sampler::V8End::Complete => None,
+                    sampler::V8End::Bounded => Some(Truncation::InterpretedEnded),
+                    sampler::V8End::Unreadable => {
+                        let walked: Vec<_> = record
+                            .frames
+                            .iter()
+                            .map(|sampled| (sampled.fp, native_address(sampled)))
+                            .collect();
+                        v8_unreadable_truncated(
+                            matches!(end, StackEnd::Complete),
+                            &native_v8,
+                            &walked,
+                        )
+                        .then_some(Truncation::InterpretedEnded)
+                    }
+                    sampler::V8End::NoLayout => runs_v8.then_some(Truncation::InterpretedUnknown),
+                }
+            }
+            None => runs_v8.then_some(Truncation::InterpretedUnknown),
+        };
+        stack.truncated = stack
+            .truncated
+            .or_else(|| truncation.map(|reason| reason as u8));
     }
 
     fn unwind_copy(
@@ -990,17 +1048,16 @@ impl Stacks {
 
         let prev = address.wrapping_sub(1);
         let prev_mapped = lookup(prev);
-        let needs_fallback = match &prev_mapped {
-            None => true,
-            Some(mapped) => mapped.image.info.as_deref().is_some_and(|info| {
+        let needs_fallback = prev_mapped.as_ref().is_none_or(|mapped| {
+            mapped.image.info.as_deref().is_some_and(|info| {
                 let image_addr = mapped
                     .loaded
                     .load_bias
                     .wrapping_unload(VirtualAddress::new(prev));
                 info.unwind.frame_pointer_rule(image_addr)
                     == crate::unwind::FramePointerRule::NoUnwindInfo
-            }),
-        };
+            })
+        });
         if needs_fallback && let Some(exact_mapped) = lookup(address) {
             // Only fall back from `pc - 1` to `pc` when `pc - 1` is unmapped or lacks
             // unwind info, preserving `pc - 1` for normal and `noreturn` calls.
