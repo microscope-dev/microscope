@@ -53,7 +53,10 @@ impl ScriptMap {
             .source(original.source)
             .and_then(|source| match source.location.as_ref()? {
                 Location::Path(path) => Some(path.to_string_lossy().into_owned()),
-                Location::Url(url) => Some(url.to_string()),
+                Location::Url(url) => Some(
+                    resolve_url_on_disk(Path::new(&*self.script), url)
+                        .map_or_else(|| url.to_string(), |p| p.to_string_lossy().into_owned()),
+                ),
             })
             .ok_or("the source map names no source here")?;
         Ok(RecordedPlace {
@@ -69,13 +72,30 @@ impl ScriptMap {
         })
     }
 
+    pub(super) fn has_source(&self, path: &Path) -> bool {
+        let Ok(map) = self.map() else {
+            return false;
+        };
+        let script = Path::new(&*self.script);
+        map.sources().any(|(_, source)| {
+            source
+                .location
+                .as_ref()
+                .is_some_and(|location| matches_location(script, location, path))
+        })
+    }
+
     pub(super) fn positions(&self, path: &Path, line: u32) -> Vec<Position> {
         let (Ok(map), Some(line)) = (self.map(), Line::from_one_based(line)) else {
             return Vec::new();
         };
+        let script = Path::new(&*self.script);
         map.sources()
             .filter(|(_, source)| {
-                matches!(&source.location, Some(Location::Path(source)) if names(source, path))
+                source
+                    .location
+                    .as_ref()
+                    .is_some_and(|location| matches_location(script, location, path))
             })
             .flat_map(|(id, _)| map.breakpoint_positions(id, line, ColumnChoice::LineStart))
             .collect()
@@ -88,6 +108,143 @@ pub(super) fn names(source: &Path, path: &Path) -> bool {
     } else {
         source.ends_with(path)
     }
+}
+
+fn matches_location(script: &Path, location: &Location, path: &Path) -> bool {
+    match location {
+        Location::Path(source) => names(source, path),
+        Location::Url(url) => {
+            let Some(normalized) = normalize_url_path(url) else {
+                return false;
+            };
+            if normalized.is_absolute() {
+                return names(&normalized, path);
+            }
+            if !path.is_absolute() {
+                return normalized.ends_with(path);
+            }
+            if let Some(resolved) = resolve_normalized_on_disk(script, &normalized) {
+                return resolved == path;
+            }
+            script
+                .parent()
+                .is_some_and(|dir| normalize_components(&dir.join(&normalized)) == path)
+        }
+    }
+}
+
+pub(super) fn resolve_url_on_disk(script: &Path, url: &str) -> Option<PathBuf> {
+    let normalized = normalize_url_path(url)?;
+    resolve_normalized_on_disk(script, &normalized)
+}
+
+fn resolve_normalized_on_disk(script: &Path, normalized: &Path) -> Option<PathBuf> {
+    if normalized.is_absolute() {
+        return normalized.is_file().then(|| normalized.to_path_buf());
+    }
+    let dir = script.parent()?;
+    for ancestor in dir.ancestors() {
+        // Avoid resolving a relative bundler URL like `webpack:///./etc/hosts` against `/`.
+        if ancestor.parent().is_none() {
+            break;
+        }
+        let candidate = normalize_components(&ancestor.join(normalized));
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Normalizes a bundler source-map URL (e.g. `webpack:///./src/shapes.js?hash`,
+/// `webpack://my-app/./src/shapes.js`, `webpack://@scope/pkg/./src/shapes.js`) into a
+/// clean relative or absolute path.
+fn normalize_url_path(url: &str) -> Option<PathBuf> {
+    let without_fragment = url.split_once('#').map_or(url, |(before, _)| before);
+    let without_query = without_fragment
+        .split_once('?')
+        .map_or(without_fragment, |(before, _)| before);
+    let (_, after_scheme) = without_query.split_once("://")?;
+
+    let raw_path = if let Some(abs) = after_scheme.strip_prefix("//") {
+        format!("/{abs}")
+    } else if let Some(rel) = after_scheme.strip_prefix('/') {
+        rel.to_owned()
+    } else {
+        let (host, rest) = after_scheme.split_once('/')?;
+        let rest = if host.starts_with('@')
+            && let Some((_, tail)) = rest.split_once('/')
+            && (tail.contains('/') || tail.starts_with("./"))
+        {
+            tail
+        } else {
+            rest
+        };
+        rest.to_owned()
+    };
+
+    let decoded = percent_decode(&raw_path)?;
+    let normalized = normalize_components(Path::new(&decoded));
+    if normalized.as_os_str().is_empty() {
+        return None;
+    }
+    Some(normalized)
+}
+
+fn percent_decode(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while let Some(&b) = bytes.get(i) {
+        if b == b'%'
+            && let (Some(&hi), Some(&lo)) = (bytes.get(i + 1), bytes.get(i + 2))
+            && let (Some(hi), Some(lo)) = (hex_value(hi), hex_value(lo))
+        {
+            let decoded = (hi << 4) | lo;
+            if decoded == 0 {
+                return None;
+            }
+            out.push(decoded);
+            i += 3;
+            continue;
+        }
+        if b == 0 {
+            return None;
+        }
+        out.push(b);
+        i += 1;
+    }
+    Some(String::from_utf8_lossy(&out).into_owned())
+}
+
+const fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn normalize_components(path: &Path) -> PathBuf {
+    use std::path::Component;
+
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir | Component::Prefix(_) => {}
+            Component::RootDir => out.push(component.as_os_str()),
+            Component::Normal(part) => out.push(part),
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else if !out.is_absolute() {
+                    out.push("..");
+                }
+            }
+        }
+    }
+    out
 }
 
 fn decode(script: &str, url: &str) -> std::result::Result<Arc<SourceMap>, Arc<str>> {
@@ -301,5 +458,88 @@ mod tests {
             leaving_out("^/".into(), &urls),
             r"(?!(?:\/a\.js|\/b\.js)$)^/"
         );
+    }
+
+    fn webpack_map(script: &str, source_url: &str) -> ScriptMap {
+        let json = format!(
+            r#"{{"version":3,"sources":[{}],"names":[],"mappings":"AAEA,IAAI,MACJ,U"}}"#,
+            serde_json::Value::from(source_url)
+        );
+        let url = format!("data:application/json;base64,{}", base64(json.as_bytes()));
+        ScriptMap::new(script.into(), url.into())
+    }
+
+    #[test]
+    fn webpack_and_bundler_url_sources_bind_breakpoints() {
+        let at = |line, column| {
+            Position::new(Line::from_zero_based(line), Column::from_zero_based(column))
+        };
+        for url in [
+            "webpack:///./src/shapes.js",
+            "webpack://my-app/./src/shapes.js",
+            "webpack://@acme/my-app/./src/shapes.js",
+            "webpack:///./src/shapes.js?abcd",
+            "webpack:///./src/shapes.js#line=1",
+            "webpack:///./src/a/../shapes.js",
+            "webpack:////srv/dist/src/shapes.js",
+        ] {
+            let map = webpack_map("/srv/dist/webpackmap.js", url);
+            assert_eq!(
+                map.positions(Path::new("shapes.js"), 3),
+                [at(0, 0)],
+                "{url}"
+            );
+            assert_eq!(
+                map.positions(Path::new("src/shapes.js"), 4),
+                [at(0, 10)],
+                "{url}"
+            );
+            assert_eq!(
+                map.positions(Path::new("/srv/dist/src/shapes.js"), 3),
+                [at(0, 0)],
+                "{url}"
+            );
+            assert_eq!(map.positions(Path::new("pes.js"), 3), [], "{url}");
+            assert_eq!(map.positions(Path::new("other/shapes.js"), 3), [], "{url}");
+            assert!(map.has_source(Path::new("shapes.js")), "{url}");
+            assert!(!map.has_source(Path::new("webpackmap.js")), "{url}");
+        }
+
+        let encoded = webpack_map("/srv/dist/app.js", "webpack:///./src/my%20shapes.js?v=1");
+        assert_eq!(encoded.positions(Path::new("my shapes.js"), 3), [at(0, 0)]);
+
+        let bad_pct = webpack_map("/srv/dist/app.js", "webpack:///./src/bad%ZZ%2.js");
+        assert_eq!(bad_pct.positions(Path::new("bad%ZZ%2.js"), 3), [at(0, 0)]);
+
+        let nul_pct = webpack_map("/srv/dist/app.js", "webpack:///./src/nul%00.js");
+        assert_eq!(nul_pct.positions(Path::new("nul.js"), 3), []);
+    }
+
+    #[test]
+    fn webpack_url_resolves_against_project_folder_on_disk() {
+        let dir = std::env::temp_dir().join(format!(
+            "microscope-webpack-url-test-{}",
+            std::process::id()
+        ));
+        let src_dir = dir.join("src");
+        let dist_dir = dir.join("dist");
+        std::fs::create_dir_all(&src_dir).expect("create src");
+        std::fs::create_dir_all(&dist_dir).expect("create dist");
+        let shapes = src_dir.join("shapes.js");
+        std::fs::write(&shapes, "export function area() {}\n").expect("write shapes.js");
+        let bundle = dist_dir.join("bundle.js");
+
+        let map = webpack_map(
+            &bundle.to_string_lossy(),
+            "webpack:///./src/shapes.js?hash=123",
+        );
+        let at = Position::new(Line::from_zero_based(0), Column::from_zero_based(0));
+        assert_eq!(map.positions(&shapes, 3), [at]);
+        assert_eq!(
+            map.original(&place(&bundle.to_string_lossy(), 1, 7)),
+            Ok(place(&shapes.to_string_lossy(), 3, 5))
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -287,3 +287,111 @@ async fn an_unreadable_source_map_keeps_generated_breakpoints_and_steps() {
         session.shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn webpack_url_source_map_binds_original_and_generated_breakpoints() {
+    let scratch = ScratchDir::new("node-webpack-url-map");
+    let src_dir = scratch.path().join("src");
+    std::fs::create_dir_all(&src_dir).expect("create src dir");
+    let original = src_dir.join("shapes.js");
+    std::fs::write(
+        &original,
+        "// header\nfunction area(w, h) {\n  const scaled = w * 2;\n  const result = scaled * h;\n  return result;\n}\nconsole.log(area(3, 4));\n",
+    )
+    .expect("write shapes.js");
+
+    let bundle = scratch.path().join("webpackmap.js");
+    // Line 1: header comment
+    // Line 2: function area(w, h) {
+    // Line 3:   const scaled = w * 2;
+    // Line 4:   const result = scaled * h;   <- maps to shapes.js line 4
+    // Line 5:   return result;               <- maps to shapes.js line 5
+    // Line 6: }
+    // Line 7: const out = area(3, 4);        <- unmapped generated line
+    // Line 8: console.log(out);
+    std::fs::write(
+        &bundle,
+        "// webpack bundle\nfunction area(w, h) {\n  const scaled = w * 2;\n  const result = scaled * h;\n  return result;\n}\nconst out = area(3, 4);\nconsole.log(out);\n//# sourceMappingURL=webpackmap.js.map\n",
+    )
+    .expect("write webpackmap.js");
+
+    // Mappings:
+    // gen line 1 (0): empty
+    // gen line 2 (1): col 0 -> source 0, orig line 1 (2), col 0  => AACA
+    // gen line 3 (2): col 2 -> source 0, orig line 2 (3), col 2  => EACE
+    // gen line 4 (3): col 2 -> source 0, orig line 3 (4), col 2  => EACA
+    // gen line 5 (4): col 2 -> source 0, orig line 4 (5), col 2  => EACA
+    // gen line 6 (5): col 0 -> source 0, orig line 5 (6), col 0  => AACA
+    let map = serde_json::json!({
+        "version": 3,
+        "file": "webpackmap.js",
+        "sources": ["webpack:///./src/shapes.js"],
+        "names": [],
+        "mappings": ";AACA;EACE;EACA;EACA;AACA"
+    });
+    std::fs::write(
+        scratch.path().join("webpackmap.js.map"),
+        serde_json::to_string(&map).expect("serialize map"),
+    )
+    .expect("write map");
+
+    // 1. Breakpoint by relative original filename (`shapes.js:5`) stops in `shapes.js`.
+    {
+        let pending = NodeSession::unlaunched_with_node("26", &bundle.display().to_string(), &[]);
+        let bp = (
+            BreakpointSpec::Source {
+                path: PathBuf::from("shapes.js"),
+                line: LineNumber::new(5).expect("a line"),
+            },
+            BreakpointOptions {
+                pending: true,
+                ..BreakpointOptions::default()
+            },
+        );
+        let (mut session, reason, _) = pending.run_to_stop(vec![bp]).await;
+        assert!(
+            matches!(reason, StopReason::Breakpoint { .. }),
+            "expected breakpoint stop for shapes.js:5, got {reason:?}"
+        );
+        let place = where_stopped(&session, "result").await;
+        assert_eq!(
+            (place.0, place.1, place.3),
+            (original.display().to_string(), 5, "24".to_owned())
+        );
+        assert_eq!(
+            session.scenario.resume_to_stop().await,
+            StopReason::Exited(ExitStatus::Code(0))
+        );
+        session.shutdown().await;
+    }
+
+    // 2. Breakpoint on a line of the generated bundle itself (`webpackmap.js:8`) also stops.
+    {
+        let pending = NodeSession::unlaunched_with_node("26", &bundle.display().to_string(), &[]);
+        let bp = (
+            BreakpointSpec::Source {
+                path: PathBuf::from("webpackmap.js"),
+                line: LineNumber::new(8).expect("a line"),
+            },
+            BreakpointOptions {
+                pending: true,
+                ..BreakpointOptions::default()
+            },
+        );
+        let (mut session, reason, _) = pending.run_to_stop(vec![bp]).await;
+        assert!(
+            matches!(reason, StopReason::Breakpoint { .. }),
+            "expected breakpoint stop on generated bundle webpackmap.js:8, got {reason:?}"
+        );
+        let place = where_stopped(&session, "out").await;
+        assert_eq!(
+            (place.0, place.1, place.3),
+            (bundle.display().to_string(), 8, "24".to_owned())
+        );
+        assert_eq!(
+            session.scenario.resume_to_stop().await,
+            StopReason::Exited(ExitStatus::Code(0))
+        );
+        session.shutdown().await;
+    }
+}

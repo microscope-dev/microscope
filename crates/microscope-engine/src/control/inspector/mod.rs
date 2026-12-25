@@ -173,6 +173,7 @@ impl Inspectors {
                     recorded.place = Some(original);
                 }
                 Err(reason) => {
+                    recorded.place = Some(generated.clone());
                     recorded.problem.get_or_insert(reason);
                 }
             }

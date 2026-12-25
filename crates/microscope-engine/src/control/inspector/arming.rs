@@ -264,7 +264,11 @@ pub(super) fn script_mapped<P: LiveTraceOps>(
         else {
             continue;
         };
-        if maps::names(Path::new(&*script.1), Path::new(&**path)) {
+        if maps::names(Path::new(&*script.1), Path::new(&**path))
+            && maps
+                .get(&script.1)
+                .is_some_and(|map| map.has_source(Path::new(&**path)))
+        {
             withdraw_by_path(&target, site);
         }
         place_mapped(&target, site, &script, Path::new(&**path), *line);
@@ -486,10 +490,13 @@ fn sync_isolate(
                         Some((Arc::clone(id), Arc::clone(path)))
                     })
                     .collect::<Vec<_>>();
-                if !mapped
-                    .iter()
-                    .any(|(_, script)| maps::names(Path::new(&**script), Path::new(&**path)))
-                {
+                if !mapped.iter().any(|(_, script)| {
+                    maps::names(Path::new(&**script), Path::new(&**path))
+                        && target
+                            .maps
+                            .get(script)
+                            .is_some_and(|map| map.has_source(Path::new(&**path)))
+                }) {
                     site.placements.push(target.place(
                         inspector_protocol::SET_BREAKPOINT,
                         serde_json::json!({
