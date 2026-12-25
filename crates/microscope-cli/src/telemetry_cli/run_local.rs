@@ -30,7 +30,7 @@ use microscope_engine::profiler::{
     record_watched_with_pid,
 };
 use microscope_telemetry::{
-    TelemetryConfig, TelemetryRuntime,
+    BoundReceivers, TelemetryConfig, TelemetryRuntime,
     logs_tail::line_to_raw_log,
     normalizer::{
         NormalizedBatch, NormalizerConfig, RawSenderContext, TelemetryEvent, TelemetrySink,
@@ -585,6 +585,148 @@ async fn run_local_inner(
     Ok(ExitCode::from(code))
 }
 
+fn is_node_runtime(program: &Path) -> bool {
+    let Some(name) = program.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "node" | "nodejs" | "bun" | "deno" | "tsx" | "ts-node"
+    )
+}
+
+fn node_script_dir(args: &[OsString], cwd: &Path) -> PathBuf {
+    let mut skip_next = false;
+    let mut after_double_dash = false;
+    for arg in args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        let s = arg.to_string_lossy();
+        if !after_double_dash {
+            if s == "--" {
+                after_double_dash = true;
+                continue;
+            }
+            if s.starts_with('-') {
+                if !s.contains('=')
+                    && matches!(
+                        s.as_ref(),
+                        "-e" | "--eval"
+                            | "-p"
+                            | "--print"
+                            | "-r"
+                            | "--require"
+                            | "--import"
+                            | "--loader"
+                            | "--env-file"
+                            | "-C"
+                            | "--conditions"
+                            | "--title"
+                    )
+                {
+                    skip_next = true;
+                }
+                continue;
+            }
+        }
+        let candidate = Path::new(arg);
+        let full = if candidate.is_absolute() {
+            candidate.to_path_buf()
+        } else {
+            cwd.join(candidate)
+        };
+        if full.is_dir() {
+            return full;
+        }
+        if let Some(parent) = full.parent()
+            && parent.is_dir()
+        {
+            return parent.to_path_buf();
+        }
+        break;
+    }
+    cwd.to_path_buf()
+}
+
+fn nearest_package_json_name(start_dir: &Path) -> Option<String> {
+    for dir in start_dir.ancestors() {
+        let pkg_path = dir.join("package.json");
+        let Ok(bytes) = std::fs::read(&pkg_path) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            return None;
+        };
+        return val
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+    }
+    None
+}
+
+fn build_auto_env(
+    command: &[OsString],
+    cwd: &Path,
+    bound: &BoundReceivers,
+    existing_otel_service_name: Option<&str>,
+) -> (String, Vec<(&'static str, String)>) {
+    let program = command.first().map_or_else(|| Path::new("app"), Path::new);
+    let exe_name = program
+        .file_name()
+        .map_or_else(|| "app".to_owned(), |n| n.to_string_lossy().into_owned());
+
+    let user_service = existing_otel_service_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    let (service_name, otel_service_env) = user_service.map_or_else(
+        || {
+            if is_node_runtime(program) {
+                let search_dir = node_script_dir(command.get(1..).unwrap_or_default(), cwd);
+                // Leave OTEL_SERVICE_NAME unset when no package.json name is found so
+                // the Node app's own configured service.name wins.
+                nearest_package_json_name(&search_dir)
+                    .map_or((exe_name, None), |pkg| (pkg.clone(), Some(pkg)))
+            } else {
+                (exe_name.clone(), Some(exe_name))
+            }
+        },
+        |svc| (svc, None),
+    );
+
+    // Automatic OTel / StatsD / DogStatsD env wiring (only if not already set).
+    let mut auto_env: Vec<(&'static str, String)> = Vec::new();
+    if let Some(addr) = bound.otlp_http {
+        auto_env.push(("OTEL_EXPORTER_OTLP_ENDPOINT", format!("http://{addr}")));
+        auto_env.push(("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf".to_owned()));
+    }
+    if let Some(otel_svc) = otel_service_env {
+        auto_env.push(("OTEL_SERVICE_NAME", otel_svc));
+    }
+    auto_env.push(("OTEL_METRIC_EXPORT_INTERVAL", "2000".to_owned()));
+    auto_env.push(("OTEL_BSP_SCHEDULE_DELAY", "1000".to_owned()));
+    auto_env.push(("OTEL_BSP_MAX_QUEUE_SIZE", "32768".to_owned()));
+    auto_env.push(("OTEL_BLRP_SCHEDULE_DELAY", "1000".to_owned()));
+    auto_env.push(("OTEL_BLRP_MAX_QUEUE_SIZE", "32768".to_owned()));
+    auto_env.push(("OTEL_TRACES_SAMPLER", "always_on".to_owned()));
+    if let Some(addr) = bound.statsd_udp {
+        auto_env.push(("STATSD_HOST", "127.0.0.1".to_owned()));
+        auto_env.push(("STATSD_PORT", addr.port().to_string()));
+        auto_env.push(("DD_AGENT_HOST", "127.0.0.1".to_owned()));
+        auto_env.push(("DD_DOGSTATSD_PORT", addr.port().to_string()));
+    }
+    if let Some(sock) = &bound.statsd_uds {
+        auto_env.push(("DD_DOGSTATSD_SOCKET", sock.display().to_string()));
+    }
+    (service_name, auto_env)
+}
+
 #[allow(clippy::too_many_lines)]
 async fn run_target_or_wait(
     args: &RunArgs,
@@ -600,32 +742,10 @@ async fn run_target_or_wait(
         return Ok(None);
     };
 
-    let service_name = Path::new(program)
-        .file_name()
-        .map_or_else(|| "app".to_owned(), |n| n.to_string_lossy().into_owned());
-
-    // Automatic OTel / StatsD / DogStatsD env wiring (only if not already set).
-    let mut auto_env: Vec<(&str, String)> = Vec::new();
-    if let Some(addr) = rt.bound.otlp_http {
-        auto_env.push(("OTEL_EXPORTER_OTLP_ENDPOINT", format!("http://{addr}")));
-        auto_env.push(("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf".to_owned()));
-    }
-    auto_env.push(("OTEL_SERVICE_NAME", service_name.clone()));
-    auto_env.push(("OTEL_METRIC_EXPORT_INTERVAL", "2000".to_owned()));
-    auto_env.push(("OTEL_BSP_SCHEDULE_DELAY", "1000".to_owned()));
-    auto_env.push(("OTEL_BSP_MAX_QUEUE_SIZE", "32768".to_owned()));
-    auto_env.push(("OTEL_BLRP_SCHEDULE_DELAY", "1000".to_owned()));
-    auto_env.push(("OTEL_BLRP_MAX_QUEUE_SIZE", "32768".to_owned()));
-    auto_env.push(("OTEL_TRACES_SAMPLER", "always_on".to_owned()));
-    if let Some(addr) = rt.bound.statsd_udp {
-        auto_env.push(("STATSD_HOST", "127.0.0.1".to_owned()));
-        auto_env.push(("STATSD_PORT", addr.port().to_string()));
-        auto_env.push(("DD_AGENT_HOST", "127.0.0.1".to_owned()));
-        auto_env.push(("DD_DOGSTATSD_PORT", addr.port().to_string()));
-    }
-    if let Some(sock) = &rt.bound.statsd_uds {
-        auto_env.push(("DD_DOGSTATSD_SOCKET", sock.display().to_string()));
-    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let existing_svc = std::env::var("OTEL_SERVICE_NAME").ok();
+    let (service_name, auto_env) =
+        build_auto_env(&args.command, &cwd, &rt.bound, existing_svc.as_deref());
 
     let build_cmd = |out_tx: std::io::PipeWriter, err_tx: std::io::PipeWriter| {
         let mut cmd = Command::new(program);
@@ -973,6 +1093,66 @@ fn discover_and_probe_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn node_auto_env_uses_package_json_or_leaves_otel_service_name_unset() {
+        fn find_env<'a>(env: &'a [(&str, String)], key: &str) -> Option<&'a str> {
+            env.iter().find(|(k, _)| *k == key).map(|(_, v)| v.as_str())
+        }
+
+        let root =
+            std::env::temp_dir().join(format!("microscope-node-env-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let with_pkg = root.join("with_pkg");
+        let nested_src = with_pkg.join("src");
+        let without_pkg = root.join("without_pkg");
+        std::fs::create_dir_all(&nested_src).unwrap();
+        std::fs::create_dir_all(&without_pkg).unwrap();
+        std::fs::write(
+            with_pkg.join("package.json"),
+            r#"{"name":"orders-api","version":"1.0.0"}"#,
+        )
+        .unwrap();
+        std::fs::write(nested_src.join("server.cjs"), "console.log('ok')").unwrap();
+        std::fs::write(without_pkg.join("app.cjs"), "console.log('ok')").unwrap();
+
+        let bound = BoundReceivers::default();
+
+        // 1. Node with nearest package.json -> uses package name instead of "node".
+        let cmd_pkg = vec![
+            OsString::from("node"),
+            OsString::from("--require"),
+            OsString::from("./otel.cjs"),
+            OsString::from("src/server.cjs"),
+        ];
+        let (svc, env) = build_auto_env(&cmd_pkg, &with_pkg, &bound, None);
+        assert_eq!(svc, "orders-api");
+        assert_eq!(find_env(&env, "OTEL_SERVICE_NAME"), Some("orders-api"));
+        assert_eq!(find_env(&env, "OTEL_BSP_MAX_QUEUE_SIZE"), Some("32768"));
+
+        // 2. Node without package.json -> leaves OTEL_SERVICE_NAME unset so app's own name wins.
+        let cmd_no_pkg = vec![OsString::from("node"), OsString::from("app.cjs")];
+        let (svc2, env2) = build_auto_env(&cmd_no_pkg, &without_pkg, &bound, None);
+        assert_eq!(svc2, "node");
+        assert_eq!(find_env(&env2, "OTEL_SERVICE_NAME"), None);
+        assert_eq!(find_env(&env2, "OTEL_BSP_MAX_QUEUE_SIZE"), Some("32768"));
+
+        // 3. Explicit user OTEL_SERVICE_NAME is preserved and not overridden.
+        let (svc3, env3) = build_auto_env(&cmd_pkg, &with_pkg, &bound, Some("custom-svc"));
+        assert_eq!(svc3, "custom-svc");
+        assert_eq!(find_env(&env3, "OTEL_SERVICE_NAME"), None);
+
+        // 4. Non-Node binary still gets its executable basename as default OTEL_SERVICE_NAME.
+        let cmd_bin = vec![OsString::from("./checkout-worker")];
+        let (svc4, env4) = build_auto_env(&cmd_bin, &without_pkg, &bound, None);
+        assert_eq!(svc4, "checkout-worker");
+        assert_eq!(
+            find_env(&env4, "OTEL_SERVICE_NAME"),
+            Some("checkout-worker")
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn run_summary_reports_counts_refused_lost_and_next_command() {

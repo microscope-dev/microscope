@@ -35,7 +35,7 @@ Examples:
   microscope sql --json \"SELECT name, quantile(0.99, duration) AS p99 FROM spans GROUP BY name\"
   microscope sql --remote --project checkout --since 15m \"SELECT count(*) FROM spans\"
   microscope sql - < query.sql
-  microscope sql --explain \"SELECT * FROM logs LIMIT 10\"
+  microscope sql --explain \"SELECT ts, service, severity, body FROM logs LIMIT 10\"
 
 `microscope schema` lists the tables, columns, and functions.
 Reads the latest local `microscope run` unless --run, --remote, or --project
@@ -1160,7 +1160,7 @@ pub(crate) fn render_trace_text<W: Write>(
         }
     }
     if !view.profile_samples.is_empty() {
-        writeln!(out, "\nProfile samples (time-overlap during trace):")?;
+        writeln!(out, "\nProfile samples (time overlap only):")?;
         for s in &view.profile_samples {
             if is_remote && s.tid == 0 {
                 writeln!(

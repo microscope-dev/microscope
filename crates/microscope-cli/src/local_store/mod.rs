@@ -715,21 +715,8 @@ impl LocalStore {
         }
     }
 
-    /// Enforces `--retain` cap on the active `telemetry.duckdb`: when the file
-    /// reaches 80% of `retain_bytes`, deletes the oldest 10% time slice and
-    /// runs `CHECKPOINT` so internal blocks are reused.
-    pub fn enforce_retention(&self, db_path: &Path, retain_bytes: u64) -> Result<bool> {
-        if retain_bytes == 0 {
-            return Ok(false);
-        }
-        let Ok(meta) = std::fs::metadata(db_path) else {
-            return Ok(false);
-        };
-        let threshold = retain_bytes.saturating_mul(8) / 10;
-        if meta.len() < threshold {
-            return Ok(false);
-        }
-
+    /// Returns `(min_ts_ns, max_ts_ns)` across all stored telemetry tables, or `None` if empty.
+    pub fn time_bounds(&self) -> Result<Option<(i64, i64)>> {
         let mut min_ts = i64::MAX;
         let mut max_ts = i64::MIN;
         for tbl in ["logs", "spans", "metric_points", "metric_histograms"] {
@@ -745,7 +732,32 @@ impl LocalStore {
                 }
             }
         }
-        if min_ts >= max_ts || min_ts == i64::MAX {
+        if min_ts == i64::MAX || max_ts == i64::MIN {
+            Ok(None)
+        } else {
+            Ok(Some((min_ts, max_ts)))
+        }
+    }
+
+    /// Enforces `--retain` cap on the active `telemetry.duckdb`: when the file
+    /// reaches 80% of `retain_bytes`, deletes the oldest 10% time slice and
+    /// runs `CHECKPOINT` so internal blocks are reused.
+    pub fn enforce_retention(&self, db_path: &Path, retain_bytes: u64) -> Result<bool> {
+        if retain_bytes == 0 {
+            return Ok(false);
+        }
+        let Ok(meta) = std::fs::metadata(db_path) else {
+            return Ok(false);
+        };
+        let threshold = retain_bytes.saturating_mul(8) / 10;
+        if meta.len() < threshold {
+            return Ok(false);
+        }
+
+        let Some((min_ts, max_ts)) = self.time_bounds()? else {
+            return Ok(false);
+        };
+        if min_ts >= max_ts {
             return Ok(false);
         }
         let span = max_ts.saturating_sub(min_ts);

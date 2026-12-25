@@ -540,7 +540,7 @@ fn remote_trace_correlation_builds_flame_scope_aggregates_and_renders_text_and_j
     render_trace_text(&view, true, &mut remote_text).unwrap();
     let rendered = String::from_utf8(remote_text).unwrap();
     assert!(
-        rendered.contains("Profile samples (time-overlap during trace):"),
+        rendered.contains("Profile samples (time overlap only):"),
         "{rendered}"
     );
     assert!(rendered.contains("pbkdf2Sync"), "{rendered}");
@@ -548,9 +548,22 @@ fn remote_trace_correlation_builds_flame_scope_aggregates_and_renders_text_and_j
         !rendered.contains("tid=0"),
         "remote text should not print tid=0: {rendered}"
     );
+
+    // Local trace text also labels CPU samples as `time overlap only`.
+    let mut local_view = view;
+    local_view.profile_samples[0].tid = 1235;
+    let mut local_text = Vec::new();
+    render_trace_text(&local_view, false, &mut local_text).unwrap();
+    let local_rendered = String::from_utf8(local_text).unwrap();
+    assert!(
+        local_rendered.contains("Profile samples (time overlap only):"),
+        "{local_rendered}"
+    );
+    assert!(local_rendered.contains("tid=1235"), "{local_rendered}");
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn metrics_command_detects_and_queries_histograms_with_quantiles() {
     use super::QueryTargetArgs;
     use super::commands::{MetricsArgs, build_histograms_sql, detect_histogram_series};
@@ -682,6 +695,120 @@ fn metrics_command_detects_and_queries_histograms_with_quantiles() {
     let p99 = row["p99"].as_f64().unwrap();
     assert!(p50 > 10.0 && p50 <= 50.0, "p50={p50}");
     assert!(p95 > p50 && p99 >= p95, "p50={p50} p95={p95} p99={p99}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn local_queries_report_real_run_window_instead_of_1970_epoch() {
+    use super::{OutputFormat, render_query_result};
+
+    let dir = unique_temp_dir("local-window");
+    let db_path = dir.join("telemetry.duckdb");
+    let store = LocalStore::open(&db_path).unwrap();
+    let start_ns = 1_796_990_400_000_000_000_i64;
+    let end_ns = start_ns + 12_000_000_000;
+    let log_ts = start_ns + 5_000_000_000;
+    let batch = NormalizedBatch {
+        project: Some("local".to_owned()),
+        logs: Some(LogsChunk {
+            records: vec![LogRecord {
+                ts_ns: log_ts,
+                observed_ts_ns: log_ts,
+                severity: 9,
+                body: "hello".to_owned(),
+                service: "api".to_owned(),
+                ..LogRecord::default()
+            }],
+            ..LogsChunk::default()
+        }),
+        ..NormalizedBatch::default()
+    };
+    store.ingest_batch(&batch, "devbox").unwrap();
+    drop(store);
+
+    let target = QueryTarget::LocalDuckDb {
+        run_dir: dir.clone(),
+        db_path,
+        run_id: "win-run".to_owned(),
+    };
+
+    // 1. Without meta.json, falls back to actual data time bounds (never 1970-01-01).
+    let res_no_meta = execute_query(
+        &target,
+        "SELECT ts, body FROM logs",
+        0,
+        end_ns + 60_000_000_000,
+    )
+    .unwrap();
+    let w_no_meta = res_no_meta.window.as_ref().expect("data window");
+    assert_eq!(w_no_meta.from_ns, log_ts);
+    assert_eq!(w_no_meta.to_ns, log_ts);
+
+    // 2. With meta.json (finished run), reports the run's real started_at_ns..ended_at_ns.
+    std::fs::write(
+        dir.join("meta.json"),
+        serde_json::json!({
+            "schema_version": 1,
+            "run_id": "win-run",
+            "started_at": format_rfc3339_ns(start_ns),
+            "started_at_ns": start_ns,
+            "ended_at": format_rfc3339_ns(end_ns),
+            "ended_at_ns": end_ns
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let res_meta = execute_query(
+        &target,
+        "SELECT ts, body FROM logs",
+        0,
+        end_ns + 60_000_000_000,
+    )
+    .unwrap();
+    let w_meta = res_meta.window.as_ref().expect("run meta window");
+    assert_eq!(w_meta.from_ns, start_ns);
+    assert_eq!(w_meta.to_ns, end_ns);
+
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    render_query_result(&res_meta, OutputFormat::Table, &mut out, &mut err).unwrap();
+    let err_str = String::from_utf8(err).unwrap();
+    assert!(!err_str.contains("1970-01-01"), "{err_str}");
+    assert!(
+        err_str.contains(&format!(
+            "window={}..{}",
+            format_rfc3339_ns(start_ns),
+            format_rfc3339_ns(end_ns)
+        )),
+        "{err_str}"
+    );
+
+    // 3. Explain also reports real run window.
+    let exp = explain_query(
+        &target,
+        "SELECT ts, body FROM logs",
+        0,
+        end_ns + 60_000_000_000,
+    )
+    .unwrap();
+    let w_exp = exp.window.as_ref().expect("explain window");
+    assert_eq!(w_exp.from_ns, start_ns);
+    assert_eq!(w_exp.to_ns, end_ns);
+
+    // 4. Explicit user window (from_ns > 0) is preserved as-is.
+    let explicit_from = start_ns - 60_000_000_000;
+    let explicit_to = end_ns + 60_000_000_000;
+    let res_explicit = execute_query(
+        &target,
+        "SELECT ts, body FROM logs",
+        explicit_from,
+        explicit_to,
+    )
+    .unwrap();
+    let w_exp_user = res_explicit.window.as_ref().expect("explicit window");
+    assert_eq!(w_exp_user.from_ns, explicit_from);
+    assert_eq!(w_exp_user.to_ns, explicit_to);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

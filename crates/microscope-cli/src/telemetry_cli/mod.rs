@@ -607,6 +607,57 @@ pub struct ExplainOutput {
     pub window: Option<WindowJson>,
 }
 
+#[derive(Deserialize)]
+struct RunMetaBounds {
+    #[serde(default)]
+    started_at_ns: Option<i64>,
+    #[serde(default)]
+    ended_at_ns: Option<i64>,
+}
+
+fn resolve_local_display_window(
+    run_dir: &Path,
+    store: Option<&LocalStore>,
+    fallback_to_ns: i64,
+) -> Option<WindowJson> {
+    if let Ok(bytes) = std::fs::read(run_dir.join("meta.json"))
+        && let Ok(meta) = serde_json::from_slice::<RunMetaBounds>(&bytes)
+        && let Some(start) = meta.started_at_ns.filter(|&ns| ns > 0)
+    {
+        let end = meta
+            .ended_at_ns
+            .filter(|&ns| ns >= start)
+            .unwrap_or_else(|| fallback_to_ns.max(start));
+        return Some(WindowJson {
+            from_ns: start,
+            to_ns: end,
+        });
+    }
+    if let Some(store) = store
+        && let Ok(Some((lo, hi))) = store.time_bounds()
+    {
+        return Some(WindowJson {
+            from_ns: lo,
+            to_ns: hi.max(lo),
+        });
+    }
+    None
+}
+
+fn normalize_local_window(
+    window: Option<WindowJson>,
+    from_ns: i64,
+    to_ns: i64,
+    run_dir: &Path,
+    store: Option<&LocalStore>,
+) -> Option<WindowJson> {
+    if from_ns == 0 && window.as_ref().is_some_and(|w| w.from_ns == 0) {
+        resolve_local_display_window(run_dir, store, to_ns)
+    } else {
+        window
+    }
+}
+
 /// Runs a Microscope SQL query against the resolved target.
 pub fn execute_query(
     target: &QueryTarget,
@@ -615,7 +666,9 @@ pub fn execute_query(
     to_ns: i64,
 ) -> Result<ExecutedQuery> {
     match target {
-        QueryTarget::LocalDuckDb { db_path, .. } => {
+        QueryTarget::LocalDuckDb {
+            run_dir, db_path, ..
+        } => {
             let store = LocalStore::open_read_only(db_path)?;
             let now_ns = unix_now_ns();
             let parsed = parse(sql).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -628,13 +681,15 @@ pub fn execute_query(
             };
             let planned = plan(checked, opts).map_err(|e| anyhow::anyhow!("{e}"))?;
             let res = store.execute_plan(&planned)?;
+            let raw_window = res.window.map(|w| WindowJson {
+                from_ns: w.from_ns,
+                to_ns: w.to_ns,
+            });
+            let window = normalize_local_window(raw_window, from_ns, to_ns, run_dir, Some(&store));
             Ok(ExecutedQuery {
                 engine: "duckdb".to_owned(),
                 table: table_name,
-                window: res.window.map(|w| WindowJson {
-                    from_ns: w.from_ns,
-                    to_ns: w.to_ns,
-                }),
+                window,
                 columns: res
                     .columns
                     .into_iter()
@@ -651,7 +706,9 @@ pub fn execute_query(
                 truncated: false,
             })
         }
-        QueryTarget::LocalUds { sock_path, .. } => {
+        QueryTarget::LocalUds {
+            run_dir, sock_path, ..
+        } => {
             let req = SqlApiRequest {
                 sql: sql.to_owned(),
                 org: None,
@@ -660,7 +717,9 @@ pub fn execute_query(
                 to_ns: Some(to_ns),
                 explain: false,
             };
-            uds_post_ndjson(sock_path, "/api/query/sql", &req)
+            let mut res = uds_post_ndjson(sock_path, "/api/query/sql", &req)?;
+            res.window = normalize_local_window(res.window, from_ns, to_ns, run_dir, None);
+            Ok(res)
         }
         QueryTarget::Remote {
             server,
@@ -690,7 +749,9 @@ pub fn explain_query(
     to_ns: i64,
 ) -> Result<ExplainOutput> {
     match target {
-        QueryTarget::LocalDuckDb { db_path, .. } => {
+        QueryTarget::LocalDuckDb {
+            run_dir, db_path, ..
+        } => {
             let store = LocalStore::open_read_only(db_path)?;
             let now_ns = unix_now_ns();
             let parsed = parse(sql).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -702,6 +763,11 @@ pub fn explain_query(
             };
             let planned = plan(checked, opts).map_err(|e| anyhow::anyhow!("{e}"))?;
             let info = store.explain_plan(&planned)?;
+            let raw_window = info.window.map(|w| WindowJson {
+                from_ns: w.from_ns,
+                to_ns: w.to_ns,
+            });
+            let window = normalize_local_window(raw_window, from_ns, to_ns, run_dir, Some(&store));
             Ok(ExplainOutput {
                 schema_version: SCHEMA_VERSION,
                 kind: "explain",
@@ -711,13 +777,12 @@ pub fn explain_query(
                 translated_sql: info.translated_sql,
                 params: info.param_types,
                 estimated_rows: 0,
-                window: info.window.map(|w| WindowJson {
-                    from_ns: w.from_ns,
-                    to_ns: w.to_ns,
-                }),
+                window,
             })
         }
-        QueryTarget::LocalUds { sock_path, .. } => {
+        QueryTarget::LocalUds {
+            run_dir, sock_path, ..
+        } => {
             let req = SqlApiRequest {
                 sql: sql.to_owned(),
                 org: None,
@@ -727,6 +792,7 @@ pub fn explain_query(
                 explain: true,
             };
             let wire: WireExplain = uds_post_json(sock_path, "/api/query/sql", &req)?;
+            let window = normalize_local_window(wire.window, from_ns, to_ns, run_dir, None);
             Ok(ExplainOutput {
                 schema_version: wire.schema_version,
                 kind: "explain",
@@ -736,7 +802,7 @@ pub fn explain_query(
                 translated_sql: wire.translated_sql,
                 params: wire.params,
                 estimated_rows: wire.estimated_rows,
-                window: wire.window,
+                window,
             })
         }
         QueryTarget::Remote {
