@@ -6,6 +6,7 @@ import { createBreakpointsStore } from "./breakpointsStore";
 import { type Connection, isCoreDump } from "./connection";
 import type { SessionStatus } from "./protocol";
 import {
+  defaultFrameIndex,
   type Frame,
   frameWhere,
   type Granularity,
@@ -20,6 +21,7 @@ import {
 import { DebuggerError, type Reply, type RequestOptions } from "./transport";
 
 export {
+  defaultFrameIndex,
   type ExceptionChoice,
   type ExceptionFilter,
   type Frame,
@@ -27,6 +29,7 @@ export {
   type FunctionBreakpoint,
   type Granularity,
   type InstructionBreakpoint,
+  leadingSubtleCount,
   type LineBreakpoint,
   type OutputLine,
   parseFilters,
@@ -116,7 +119,10 @@ export function createDebugSession(connection: Connection) {
   });
 
   /** Loads a thread's stack, unless another load starts first. Null when this one is stale. */
-  const loadFrames = async (thread: number): Promise<Frame[] | null> => {
+  const loadFrames = async (
+    thread: number,
+    pick: (list: Frame[]) => number = defaultFrameIndex,
+  ): Promise<{ list: Frame[]; selected: number } | null> => {
     framesAsked += 1;
     const mine = framesAsked;
     let list: Frame[] = [];
@@ -128,15 +134,17 @@ export function createDebugSession(connection: Connection) {
     if (mine !== framesAsked) {
       return null;
     }
+    const selected = pick(list);
+    setFrameIndex(selected);
     setFrames(list);
-    return list;
+    return { list, selected };
   };
 
-  const selectThread = (thread: number, index = 0) => {
+  const selectThread = (thread: number, index?: number) => {
     setThreadId(thread);
-    setFrameIndex(index);
+    setFrameIndex(index ?? 0);
     setFrames([]);
-    loadFrames(thread).catch(() => {});
+    loadFrames(thread, index === undefined ? defaultFrameIndex : () => index).catch(() => {});
   };
 
   const refreshThreads = async () => {
@@ -186,11 +194,11 @@ export function createDebugSession(connection: Connection) {
     setThreadId(thread);
     setFrameIndex(0);
     setEpoch((now) => now + 1);
-    const [, list] = await Promise.all([
+    const [, loaded] = await Promise.all([
       refreshThreads().catch(() => {}),
       thread === null ? null : loadFrames(thread),
     ]);
-    const top = list?.[0];
+    const top = loaded?.list[loaded.selected];
     if (top && stop) {
       const seq = stop.seq;
       setStops((now) =>

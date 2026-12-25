@@ -1,7 +1,7 @@
-import { createEffect, createMemo, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 
 import { Button } from "../../ui/Button";
-import { type DebugSession, frameWhere, type Thread } from "../session";
+import { type DebugSession, frameWhere, leadingSubtleCount, type Thread } from "../session";
 
 import styles from "../panes.module.css";
 
@@ -98,6 +98,27 @@ const notStopped = (s: DebugSession) =>
 
 export function CallStack(props: { session: DebugSession }) {
   const s = props.session;
+  const leading = createMemo(() => leadingSubtleCount(s.frames()));
+  const [expanded, setExpanded] = createSignal(false);
+  createEffect(
+    () => [s.epoch(), s.threadId()] as const,
+    () => {
+      setExpanded(false);
+    },
+  );
+  createEffect(
+    () => s.frameIndex() < leading(),
+    (inside) => {
+      if (inside) {
+        setExpanded(true);
+      }
+    },
+  );
+  const visible = createMemo(() => {
+    const all = s.frames();
+    const start = expanded() ? 0 : leading();
+    return all.slice(start).map((frame, offset) => ({ frame, index: start + offset }));
+  });
   return (
     <div class={styles.pane}>
       <Show
@@ -105,17 +126,34 @@ export function CallStack(props: { session: DebugSession }) {
         fallback={<p class={styles.empty}>{notStopped(s) || "Loading the stack…"}</p>}
       >
         <ol class={[styles.list, styles.scroll]} aria-label="Call stack">
-          <For each={s.frames()}>
-            {(frame, index) => (
+          <Show when={leading() > 0}>
+            <li>
+              <button
+                type="button"
+                class={[styles.row, styles.subtle]}
+                aria-expanded={expanded() ? "true" : "false"}
+                onClick={() => setExpanded((now) => !now)}
+              >
+                <span class={styles.mono}>{expanded() ? "▾" : "▸"}</span>
+                <span class={styles.grow}>
+                  {expanded()
+                    ? `Hide ${leading()} runtime ${leading() === 1 ? "frame" : "frames"}`
+                    : `${leading()} runtime ${leading() === 1 ? "frame" : "frames"} hidden`}
+                </span>
+              </button>
+            </li>
+          </Show>
+          <For each={visible()}>
+            {(item) => (
               <li>
                 <button
                   type="button"
-                  class={[styles.row, frame.subtle ? styles.subtle : undefined]}
-                  aria-current={index() === s.frameIndex() ? "true" : undefined}
-                  onClick={() => s.selectFrame(index())}
+                  class={[styles.row, item.frame.subtle ? styles.subtle : undefined]}
+                  aria-current={item.index === s.frameIndex() ? "true" : undefined}
+                  onClick={() => s.selectFrame(item.index)}
                 >
-                  <span class={[styles.mono, styles.subtle]}>#{index()}</span>
-                  <span class={styles.grow}>{frameWhere(frame)}</span>
+                  <span class={[styles.mono, styles.subtle]}>#{item.index}</span>
+                  <span class={styles.grow}>{frameWhere(item.frame)}</span>
                 </button>
               </li>
             )}

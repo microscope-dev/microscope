@@ -274,6 +274,22 @@ export function parseThreads(body: unknown): Thread[] {
     }));
 }
 
+/** First non-subtle frame, falling back to index 0 when all frames are subtle. */
+export function defaultFrameIndex(frames: readonly Frame[]): number {
+  return Math.max(
+    frames.findIndex((each) => !each.subtle),
+    0,
+  );
+}
+
+/** Number of leading subtle runtime frames before the first non-subtle frame (0 if all are subtle). */
+export function leadingSubtleCount(frames: readonly Frame[]): number {
+  return Math.max(
+    frames.findIndex((each) => !each.subtle),
+    0,
+  );
+}
+
 /** Where a frame is, as people read it: `parse_json at batch.rs:142`. */
 export function frameWhere(frame: Frame): string {
   const file = frame.source?.name ?? frame.source?.path?.split("/").at(-1);
