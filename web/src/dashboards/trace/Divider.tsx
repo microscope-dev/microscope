@@ -19,12 +19,14 @@ export function createColumn(column: Column, area: () => HTMLElement | undefined
   const { key, side, usual, least, beside } = column;
   const [wanted, setWanted] = createSignal<number | null>(cached(key));
   const [total, setTotal] = createSignal(0);
-  const fit = (width: number) => Math.max(least, Math.min(total() - beside, width));
+  const fit = (width: number) =>
+    total() > 0 ? Math.max(least, Math.min(total() - beside, width)) : Math.max(least, width);
   const width = () => fit(wanted() ?? usual(total()));
 
   onSettled(() => {
     const element = area();
     if (!element) return;
+    setTotal(element.clientWidth);
     const observer = new ResizeObserver(() => setTotal(element.clientWidth));
     observer.observe(element);
     return () => observer.disconnect();

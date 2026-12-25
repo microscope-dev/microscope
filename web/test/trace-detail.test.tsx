@@ -418,14 +418,15 @@ test("the span names can be widened, and start at a share of the room", async ()
     );
   const { container } = open();
   await expect.element(row(/check card/u)).toBeVisible();
-  const usual = Math.round(box(waterfall).width * 0.42);
-  await expect.poll(() => Math.abs(width() - usual)).toBeLessThan(2);
+  const usual = () => Math.round(box(waterfall).width * 0.42);
+  await expect.poll(() => Math.abs(width() - usual())).toBeLessThan(2);
 
+  const start = usual();
   await userEvent.dragAndDrop(divider, waterfall, {
     sourcePosition: { x: 3, y: 200 },
     targetPosition: { x: box(divider).left - box(waterfall).left + 3 + 80, y: 200 },
   });
-  await expect.poll(() => Math.abs(width() - usual - 80)).toBeLessThan(4);
+  await expect.poll(() => Math.abs(width() - start - 80)).toBeLessThan(4);
   // The ruler and the bars moved together, and the drag did not zoom.
   const ruler = document.querySelector('[class*="ruler"]')?.getBoundingClientRect();
   const bars = row(/check card/u)
@@ -451,7 +452,7 @@ test("the span names can be widened, and start at a share of the room", async ()
   await expect.poll(() => Math.round(box(waterfall).width) - width()).toBe(240);
 
   await divider.dblClick();
-  await expect.poll(() => Math.abs(width() - usual)).toBeLessThan(2);
+  await expect.poll(() => Math.abs(width() - usual())).toBeLessThan(2);
   expect(localStorage.getItem(key)).toBeNull();
   await expectAccessible();
 
