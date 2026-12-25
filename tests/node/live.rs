@@ -525,14 +525,19 @@ static ENTRIES: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
         .collect()
 });
 
+fn read_ended(time: i64, took: &BTreeMap<i64, Duration>) -> i64 {
+    let ran = took.get(&time).copied().unwrap_or(STRESS_EVERY);
+    time.saturating_add(i64::try_from(ran.as_nanos()).unwrap_or(i64::MAX))
+}
+
 pub fn tally(profile: &Profile, looping: &BTreeMap<u64, Looping>) -> Tally {
     let waits = profile.task_waits();
     let problems = profile.task_snapshot_problems();
-    let mut tally = tally_reads(&waits, &problems, looping);
     let took: BTreeMap<i64, Duration> = problems
         .iter()
         .filter_map(|(time, problem)| Some((*time, read_took(problem)?)))
         .collect();
+    let mut tally = tally_reads(&waits, &problems, &took, looping);
     for (&tid, thread) in looping {
         let (since, until) = thread.window;
         let sites: Vec<Vec<Vec<String>>> = thread
@@ -552,8 +557,7 @@ pub fn tally(profile: &Profile, looping: &BTreeMap<u64, Looping>) -> Tally {
             .map(|wait| wait.time)
             .collect();
         for &time in &times {
-            let ran = took.get(&time).copied().unwrap_or(STRESS_EVERY);
-            let ended = time.saturating_add(i64::try_from(ran.as_nanos()).unwrap_or(i64::MAX));
+            let ended = read_ended(time, &took);
             // A read still running when the thread's loop ends can find it past
             // the loop, at none of its sites.
             if ended > until {
@@ -594,6 +598,7 @@ pub fn tally(profile: &Profile, looping: &BTreeMap<u64, Looping>) -> Tally {
 fn tally_reads(
     waits: &[TaskWaitStack],
     problems: &[(i64, String)],
+    took: &BTreeMap<i64, Duration>,
     looping: &BTreeMap<u64, Looping>,
 ) -> Tally {
     let mut tally = Tally::default();
@@ -635,12 +640,17 @@ fn tally_reads(
                 if left != tid {
                     continue;
                 }
-                *tally.left_out.entry(reason).or_default() += 1;
                 if !reads.insert(*time) {
                     tally
                         .twice
                         .push(format!("thread {tid} read twice at {time}: {text}"));
                 }
+                // A read that begins before `done` but finishes after `done` can observe the
+                // thread or process exiting and tearing down its isolate.
+                if read_ended(*time, took) > until {
+                    continue;
+                }
+                *tally.left_out.entry(reason).or_default() += 1;
             }
         }
     }
@@ -949,4 +959,50 @@ pub fn check_from_start(entry: &str) {
         foreign.is_empty(),
         "{entry}: left out as foreign code: {foreign:?}"
     );
+}
+
+#[test]
+fn tally_reads_skips_left_out_reasons_for_reads_outlasting_loop_end() {
+    let ms = |n: i64| n * 1_000_000;
+    let looping = BTreeMap::from([(
+        42,
+        Looping {
+            sites: Vec::new(),
+            window: (ms(10), ms(100)),
+            phases: vec![(0, ms(10))],
+        },
+    )]);
+    let problems = vec![
+        // In-window read: begins at 50 ms, ends at <= 52 ms (<= 100 ms); must be counted.
+        (
+            ms(50),
+            "frames not read live: threads 42: it was not asleep in a system call".to_owned(),
+        ),
+        // Outlasting read (explicit fell-behind duration): begins at 96 ms, took 10 ms -> 106 ms.
+        (
+            ms(96),
+            "frames not read live: threads 42: No such process (os error 3)".to_owned(),
+        ),
+        (
+            ms(96),
+            "a live read took 10.0 ms and began 0.0 ms after it was due, longer than the 2.0 ms asked between reads, so reads ran less often than asked".to_owned(),
+        ),
+        // Outlasting read (default STRESS_EVERY = 2 ms): begins at 99 ms -> 101 ms > 100 ms.
+        (
+            ms(99),
+            "frames not read live: threads 42: it exited".to_owned(),
+        ),
+    ];
+    let took: BTreeMap<i64, Duration> = problems
+        .iter()
+        .filter_map(|(time, problem)| Some((*time, read_took(problem)?)))
+        .collect();
+
+    let result = tally_reads(&[], &problems, &took, &looping);
+    assert_eq!(
+        result.left_out,
+        BTreeMap::from([(NOT_ASLEEP.to_owned(), 1)]),
+        "only reads that finish within the loop window should be checked against MOVING"
+    );
+    assert!(result.twice.is_empty(), "{:?}", result.twice);
 }
