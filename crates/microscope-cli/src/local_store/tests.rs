@@ -860,6 +860,65 @@ fn duckdb_matches_interpreter_on_nested_duration_aggregates_and_nullable_search(
 }
 
 #[test]
+fn appender_staging_handles_repeated_large_batches_without_leftovers() {
+    let store = LocalStore::open_in_memory().unwrap();
+    let trace_a = hex_trace("4bf92f3577b34da6a3ce929d0e0e4736");
+    let mut total_spans = 0_usize;
+    for batch_idx in 0..4_u64 {
+        let spans: Vec<SpanRecord> = (0..1_000_u64)
+            .map(|i| SpanRecord {
+                ts_ns: NOW_NS + i64::try_from(batch_idx * 1_000 + i).unwrap() * 1_000,
+                duration_ns: 1_500_000,
+                trace_id: trace_a,
+                span_id: batch_idx * 1_000 + i + 1,
+                parent_span_id: 0,
+                pid: 42,
+                tid: 43,
+                name: "GET /items".to_owned(),
+                kind: SpanKind::Server as u8,
+                status: SpanStatus::Ok as u8,
+                status_message: String::new(),
+                service: "api".to_owned(),
+                env: "prod".to_owned(),
+                version: "1.0".to_owned(),
+                process: "node".to_owned(),
+                container: String::new(),
+                namespace: String::new(),
+                scope: String::new(),
+                resource: resource_for("h1", "api-0"),
+                attrs: BTreeMap::from([("http.route".to_owned(), "/items".to_owned())]),
+                events: Vec::new(),
+                links: Vec::new(),
+            })
+            .collect();
+        let batch = NormalizedBatch {
+            project: Some("local".to_owned()),
+            traces: Some(TracesChunk {
+                meta: TelemetryMeta::default(),
+                spans,
+            }),
+            ..NormalizedBatch::default()
+        };
+        let counts = store.ingest_batch(&batch, DEFAULT_HOST).unwrap();
+        assert_eq!(counts.spans, 1_000);
+        total_spans += counts.spans;
+    }
+
+    let stored: i64 = store
+        .connection()
+        .query_row("SELECT count(*) FROM spans", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(stored, i64::try_from(total_spans).unwrap());
+    let staged: i64 = store
+        .connection()
+        .query_row("SELECT count(*) FROM temp.main._stage_spans", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(staged, 0, "staging table must be cleared after ingest");
+}
+
+#[test]
 #[ignore = "stress: 100k differential queries run under just stress"]
 fn duckdb_matches_interpreter_on_100k_generated_queries() {
     run_differential_batch(0x5712_E550, 100_000);

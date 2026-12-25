@@ -196,6 +196,8 @@ pub enum TelemetryEvent {
 pub struct TelemetryStatusSnapshot {
     pub receivers: BTreeMap<String, String>,
     pub drops: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub refused: BTreeMap<String, u64>,
     pub truncations: BTreeMap<String, u64>,
     pub redactions: BTreeMap<String, u64>,
     pub counter_entries: usize,
@@ -212,6 +214,7 @@ pub struct TelemetryStats {
 struct StatsInner {
     receivers: BTreeMap<String, String>,
     drops: BTreeMap<(String, String), u64>,
+    refused: BTreeMap<(String, String), u64>,
     truncations: BTreeMap<(String, String), u64>,
     redactions: BTreeMap<String, u64>,
     counter_entries: usize,
@@ -231,6 +234,20 @@ impl TelemetryStats {
         let mut g = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let entry = g
             .drops
+            .entry((source.to_owned(), reason.to_owned()))
+            .or_insert(0);
+        *entry = entry.saturating_add(n);
+        drop(g);
+    }
+
+    /// Records events refused with retryable backpressure (e.g. HTTP 503 / gRPC `UNAVAILABLE`).
+    pub fn record_refused(&self, source: &str, reason: &str, n: u64) {
+        if n == 0 {
+            return;
+        }
+        let mut g = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = g
+            .refused
             .entry((source.to_owned(), reason.to_owned()))
             .or_insert(0);
         *entry = entry.saturating_add(n);
@@ -276,10 +293,36 @@ impl TelemetryStats {
     }
 
     #[must_use]
+    pub fn refused_for(&self, source: &str, reason: &str) -> u64 {
+        let g = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        g.refused
+            .get(&(source.to_owned(), reason.to_owned()))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    #[must_use]
+    pub fn total_drops(&self) -> u64 {
+        let g = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        g.drops.values().copied().fold(0_u64, u64::saturating_add)
+    }
+
+    #[must_use]
+    pub fn total_refused(&self) -> u64 {
+        let g = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        g.refused.values().copied().fold(0_u64, u64::saturating_add)
+    }
+
+    #[must_use]
     pub fn snapshot(&self) -> TelemetryStatusSnapshot {
         let g = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let drops = g
             .drops
+            .iter()
+            .map(|((s, r), &v)| (format!("{s}.{r}"), v))
+            .collect();
+        let refused = g
+            .refused
             .iter()
             .map(|((s, r), &v)| (format!("{s}.{r}"), v))
             .collect();
@@ -291,6 +334,7 @@ impl TelemetryStats {
         TelemetryStatusSnapshot {
             receivers: g.receivers.clone(),
             drops,
+            refused,
             truncations,
             redactions: g.redactions.clone(),
             counter_entries: g.counter_entries,
@@ -868,17 +912,22 @@ impl Normalizer {
     #[allow(clippy::cast_precision_loss)]
     fn emit_self_metrics(&mut self, now_ns: i64) {
         let snap = self.stats.snapshot();
-        if snap.drops.is_empty() && snap.truncations.is_empty() && snap.redactions.is_empty() {
+        if snap.drops.is_empty()
+            && snap.refused.is_empty()
+            && snap.truncations.is_empty()
+            && snap.redactions.is_empty()
+        {
             return;
         }
+        let default_project = self.cfg.default_project.clone();
         let mut self_events = Vec::new();
-        for (key, val) in snap.drops {
+        let mut push_gauge = |name: &str, label_k: &str, label_v: String, val: u64| {
             let mut labels = BTreeMap::new();
-            labels.insert("reason".to_owned(), key);
+            labels.insert(label_k.to_owned(), label_v);
             self_events.push(RawMetric {
                 ts_ns: now_ns,
                 start_ts_ns: 0,
-                name: "microscope.agent.drops".to_owned(),
+                name: name.to_owned(),
                 kind: MetricKindTag::Gauge,
                 unit: "1".to_owned(),
                 is_delta: false,
@@ -886,51 +935,23 @@ impl Normalizer {
                 value: val as f64,
                 labels,
                 sender: RawSenderContext {
-                    project: self.cfg.default_project.clone(),
+                    project: default_project.clone(),
                     service: "microscope-agent".to_owned(),
                     ..RawSenderContext::default()
                 },
             });
+        };
+        for (key, val) in snap.drops {
+            push_gauge("microscope.agent.drops", "reason", key, val);
+        }
+        for (key, val) in snap.refused {
+            push_gauge("microscope.agent.refused", "reason", key, val);
         }
         for (key, val) in snap.truncations {
-            let mut labels = BTreeMap::new();
-            labels.insert("reason".to_owned(), key);
-            self_events.push(RawMetric {
-                ts_ns: now_ns,
-                start_ts_ns: 0,
-                name: "microscope.agent.truncations".to_owned(),
-                kind: MetricKindTag::Gauge,
-                unit: "1".to_owned(),
-                is_delta: false,
-                monotonic: false,
-                value: val as f64,
-                labels,
-                sender: RawSenderContext {
-                    project: self.cfg.default_project.clone(),
-                    service: "microscope-agent".to_owned(),
-                    ..RawSenderContext::default()
-                },
-            });
+            push_gauge("microscope.agent.truncations", "reason", key, val);
         }
         for (rule, val) in snap.redactions {
-            let mut labels = BTreeMap::new();
-            labels.insert("rule".to_owned(), rule);
-            self_events.push(RawMetric {
-                ts_ns: now_ns,
-                start_ts_ns: 0,
-                name: "microscope.agent.redactions".to_owned(),
-                kind: MetricKindTag::Gauge,
-                unit: "1".to_owned(),
-                is_delta: false,
-                monotonic: false,
-                value: val as f64,
-                labels,
-                sender: RawSenderContext {
-                    project: self.cfg.default_project.clone(),
-                    service: "microscope-agent".to_owned(),
-                    ..RawSenderContext::default()
-                },
-            });
+            push_gauge("microscope.agent.redactions", "rule", rule, val);
         }
         for m in self_events {
             self.ingest(TelemetryEvent::Metric(m));

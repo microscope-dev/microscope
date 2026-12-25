@@ -402,9 +402,15 @@ const fn bytes_to_span_id(b: &[u8]) -> u64 {
 /// Locked while a request is queued, so whoever holds the lock sees only whole requests.
 pub type RequestSender = Arc<Mutex<mpsc::Sender<TelemetryEvent>>>;
 
-struct PushOutcome {
-    accepted: usize,
-    rejected: usize,
+enum PushOutcome {
+    /// Entire batch accepted into the channel.
+    Accepted,
+    /// Whole batch refused (0 events accepted); caller should return 503 / `UNAVAILABLE`
+    /// so the client retries instead of losing data.
+    Refused,
+    /// Single batch exceeded the channel's total capacity, so only what fit was accepted
+    /// and the remainder was dropped to prevent an infinite retry loop.
+    OversizedPartial { rejected: usize },
 }
 
 fn try_push_events(
@@ -413,22 +419,61 @@ fn try_push_events(
     tx: &RequestSender,
     stats: &TelemetryStats,
 ) -> PushOutcome {
-    let tx = tx.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut accepted = 0_usize;
-    let mut rejected = 0_usize;
-    for ev in events {
-        if tx.try_send(ev).is_ok() {
-            accepted += 1;
-        } else {
-            rejected += 1;
+    let total = events.len();
+    if total == 0 {
+        return PushOutcome::Accepted;
+    }
+    let (accepted, rejected) = {
+        let guard = tx.lock().unwrap_or_else(PoisonError::into_inner);
+        let max_cap = guard.max_capacity();
+        if total <= max_cap {
+            let res = match guard.try_reserve_many(total) {
+                Ok(permits) => {
+                    for (permit, ev) in permits.zip(events) {
+                        permit.send(ev);
+                    }
+                    Ok(())
+                }
+                Err(err) => Err(err),
+            };
+            drop(guard);
+            return match res {
+                Ok(()) => PushOutcome::Accepted,
+                Err(mpsc::error::TrySendError::Full(())) => {
+                    stats.record_refused(source, "queue_full", total as u64);
+                    PushOutcome::Refused
+                }
+                Err(mpsc::error::TrySendError::Closed(())) => {
+                    stats.record_drop(source, "queue_closed", total as u64);
+                    PushOutcome::Refused
+                }
+            };
         }
-    }
-    drop(tx);
 
-    if rejected > 0 {
-        stats.record_drop(source, "queue_full", rejected as u64);
+        // A single batch larger than the entire channel can never be reserved atomically.
+        // Refuse with 503/UNAVAILABLE if zero slots are free; otherwise accept what fits
+        // and report partialSuccess so clients do not retry forever.
+        let mut accepted = 0_usize;
+        let mut rejected = 0_usize;
+        for ev in events {
+            if guard.try_send(ev).is_ok() {
+                accepted += 1;
+            } else {
+                rejected += 1;
+            }
+        }
+        (accepted, rejected)
+    };
+
+    if accepted == 0 {
+        stats.record_refused(source, "queue_full", total as u64);
+        PushOutcome::Refused
+    } else if rejected > 0 {
+        stats.record_drop(source, "batch_exceeds_queue", rejected as u64);
+        PushOutcome::OversizedPartial { rejected }
+    } else {
+        PushOutcome::Accepted
     }
-    PushOutcome { accepted, rejected }
 }
 
 // ---------------------------------------------------------------------------
@@ -448,15 +493,16 @@ impl LogsService for OtlpGrpcSvc {
         request: Request<ExportLogsServiceRequest>,
     ) -> Result<TonicResponse<ExportLogsServiceResponse>, Status> {
         let events = convert_otlp_logs(request.into_inner());
-        let total = events.len();
-        let outcome = try_push_events("otlp_grpc", events, &self.tx, &self.stats);
-        if total > 0 && outcome.accepted == 0 {
-            return Err(Status::unavailable("telemetry queue full; retry shortly"));
-        }
-        let partial = (outcome.rejected > 0).then(|| ExportLogsPartialSuccess {
-            rejected_log_records: i64::try_from(outcome.rejected).unwrap_or(i64::MAX),
-            error_message: "partial drop due to agent queue pressure".into(),
-        });
+        let partial = match try_push_events("otlp_grpc", events, &self.tx, &self.stats) {
+            PushOutcome::Accepted => None,
+            PushOutcome::Refused => {
+                return Err(Status::unavailable("telemetry queue full; retry shortly"));
+            }
+            PushOutcome::OversizedPartial { rejected } => Some(ExportLogsPartialSuccess {
+                rejected_log_records: i64::try_from(rejected).unwrap_or(i64::MAX),
+                error_message: "batch exceeds agent queue capacity".into(),
+            }),
+        };
         Ok(TonicResponse::new(ExportLogsServiceResponse {
             partial_success: partial,
         }))
@@ -470,15 +516,16 @@ impl TraceService for OtlpGrpcSvc {
         request: Request<ExportTraceServiceRequest>,
     ) -> Result<TonicResponse<ExportTraceServiceResponse>, Status> {
         let events = convert_otlp_traces(request.into_inner());
-        let total = events.len();
-        let outcome = try_push_events("otlp_grpc", events, &self.tx, &self.stats);
-        if total > 0 && outcome.accepted == 0 {
-            return Err(Status::unavailable("telemetry queue full; retry shortly"));
-        }
-        let partial = (outcome.rejected > 0).then(|| ExportTracePartialSuccess {
-            rejected_spans: i64::try_from(outcome.rejected).unwrap_or(i64::MAX),
-            error_message: "partial drop due to agent queue pressure".into(),
-        });
+        let partial = match try_push_events("otlp_grpc", events, &self.tx, &self.stats) {
+            PushOutcome::Accepted => None,
+            PushOutcome::Refused => {
+                return Err(Status::unavailable("telemetry queue full; retry shortly"));
+            }
+            PushOutcome::OversizedPartial { rejected } => Some(ExportTracePartialSuccess {
+                rejected_spans: i64::try_from(rejected).unwrap_or(i64::MAX),
+                error_message: "batch exceeds agent queue capacity".into(),
+            }),
+        };
         Ok(TonicResponse::new(ExportTraceServiceResponse {
             partial_success: partial,
         }))
@@ -492,15 +539,16 @@ impl MetricsService for OtlpGrpcSvc {
         request: Request<ExportMetricsServiceRequest>,
     ) -> Result<TonicResponse<ExportMetricsServiceResponse>, Status> {
         let events = convert_otlp_metrics(request.into_inner());
-        let total = events.len();
-        let outcome = try_push_events("otlp_grpc", events, &self.tx, &self.stats);
-        if total > 0 && outcome.accepted == 0 {
-            return Err(Status::unavailable("telemetry queue full; retry shortly"));
-        }
-        let partial = (outcome.rejected > 0).then(|| ExportMetricsPartialSuccess {
-            rejected_data_points: i64::try_from(outcome.rejected).unwrap_or(i64::MAX),
-            error_message: "partial drop due to agent queue pressure".into(),
-        });
+        let partial = match try_push_events("otlp_grpc", events, &self.tx, &self.stats) {
+            PushOutcome::Accepted => None,
+            PushOutcome::Refused => {
+                return Err(Status::unavailable("telemetry queue full; retry shortly"));
+            }
+            PushOutcome::OversizedPartial { rejected } => Some(ExportMetricsPartialSuccess {
+                rejected_data_points: i64::try_from(rejected).unwrap_or(i64::MAX),
+                error_message: "batch exceeds agent queue capacity".into(),
+            }),
+        };
         Ok(TonicResponse::new(ExportMetricsServiceResponse {
             partial_success: partial,
         }))
@@ -650,17 +698,17 @@ async fn http_logs(State(st): State<OtlpHttpState>, headers: HeaderMap, body: By
                 .into_response();
         }
     };
-    let total = events.len();
-    let outcome = try_push_events("otlp_http", events, &st.tx, &st.stats);
-    if total > 0 && outcome.accepted == 0 {
-        return backpressure_503();
-    }
+    let rejected = match try_push_events("otlp_http", events, &st.tx, &st.stats) {
+        PushOutcome::Accepted => 0,
+        PushOutcome::Refused => return backpressure_503(),
+        PushOutcome::OversizedPartial { rejected } => rejected,
+    };
     if json {
-        let val = if outcome.rejected > 0 {
+        let val = if rejected > 0 {
             serde_json::json!({
                 "partialSuccess": {
-                    "rejectedLogRecords": outcome.rejected.to_string(),
-                    "errorMessage": "partial drop due to agent queue pressure"
+                    "rejectedLogRecords": rejected.to_string(),
+                    "errorMessage": "batch exceeds agent queue capacity"
                 }
             })
         } else {
@@ -674,9 +722,9 @@ async fn http_logs(State(st): State<OtlpHttpState>, headers: HeaderMap, body: By
             .into_response()
     } else {
         let resp = ExportLogsServiceResponse {
-            partial_success: (outcome.rejected > 0).then(|| ExportLogsPartialSuccess {
-                rejected_log_records: i64::try_from(outcome.rejected).unwrap_or(i64::MAX),
-                error_message: "partial drop due to agent queue pressure".into(),
+            partial_success: (rejected > 0).then(|| ExportLogsPartialSuccess {
+                rejected_log_records: i64::try_from(rejected).unwrap_or(i64::MAX),
+                error_message: "batch exceeds agent queue capacity".into(),
             }),
         };
         (
@@ -708,17 +756,17 @@ async fn http_traces(State(st): State<OtlpHttpState>, headers: HeaderMap, body: 
                 .into_response();
         }
     };
-    let total = events.len();
-    let outcome = try_push_events("otlp_http", events, &st.tx, &st.stats);
-    if total > 0 && outcome.accepted == 0 {
-        return backpressure_503();
-    }
+    let rejected = match try_push_events("otlp_http", events, &st.tx, &st.stats) {
+        PushOutcome::Accepted => 0,
+        PushOutcome::Refused => return backpressure_503(),
+        PushOutcome::OversizedPartial { rejected } => rejected,
+    };
     if json {
-        let val = if outcome.rejected > 0 {
+        let val = if rejected > 0 {
             serde_json::json!({
                 "partialSuccess": {
-                    "rejectedSpans": outcome.rejected.to_string(),
-                    "errorMessage": "partial drop due to agent queue pressure"
+                    "rejectedSpans": rejected.to_string(),
+                    "errorMessage": "batch exceeds agent queue capacity"
                 }
             })
         } else {
@@ -732,9 +780,9 @@ async fn http_traces(State(st): State<OtlpHttpState>, headers: HeaderMap, body: 
             .into_response()
     } else {
         let resp = ExportTraceServiceResponse {
-            partial_success: (outcome.rejected > 0).then(|| ExportTracePartialSuccess {
-                rejected_spans: i64::try_from(outcome.rejected).unwrap_or(i64::MAX),
-                error_message: "partial drop due to agent queue pressure".into(),
+            partial_success: (rejected > 0).then(|| ExportTracePartialSuccess {
+                rejected_spans: i64::try_from(rejected).unwrap_or(i64::MAX),
+                error_message: "batch exceeds agent queue capacity".into(),
             }),
         };
         (
@@ -770,17 +818,17 @@ async fn http_metrics(
                 .into_response();
         }
     };
-    let total = events.len();
-    let outcome = try_push_events("otlp_http", events, &st.tx, &st.stats);
-    if total > 0 && outcome.accepted == 0 {
-        return backpressure_503();
-    }
+    let rejected = match try_push_events("otlp_http", events, &st.tx, &st.stats) {
+        PushOutcome::Accepted => 0,
+        PushOutcome::Refused => return backpressure_503(),
+        PushOutcome::OversizedPartial { rejected } => rejected,
+    };
     if json {
-        let val = if outcome.rejected > 0 {
+        let val = if rejected > 0 {
             serde_json::json!({
                 "partialSuccess": {
-                    "rejectedDataPoints": outcome.rejected.to_string(),
-                    "errorMessage": "partial drop due to agent queue pressure"
+                    "rejectedDataPoints": rejected.to_string(),
+                    "errorMessage": "batch exceeds agent queue capacity"
                 }
             })
         } else {
@@ -794,9 +842,9 @@ async fn http_metrics(
             .into_response()
     } else {
         let resp = ExportMetricsServiceResponse {
-            partial_success: (outcome.rejected > 0).then(|| ExportMetricsPartialSuccess {
-                rejected_data_points: i64::try_from(outcome.rejected).unwrap_or(i64::MAX),
-                error_message: "partial drop due to agent queue pressure".into(),
+            partial_success: (rejected > 0).then(|| ExportMetricsPartialSuccess {
+                rejected_data_points: i64::try_from(rejected).unwrap_or(i64::MAX),
+                error_message: "batch exceeds agent queue capacity".into(),
             }),
         };
         (
@@ -825,12 +873,12 @@ async fn http_remote_write(State(st): State<OtlpHttpState>, body: Bytes) -> Resp
                 .into_response();
         }
     };
-    let total = events.len();
-    let outcome = try_push_events("prometheus_remote_write", events, &st.tx, &st.stats);
-    if total > 0 && outcome.accepted == 0 {
-        return backpressure_503();
+    match try_push_events("prometheus_remote_write", events, &st.tx, &st.stats) {
+        PushOutcome::Refused => backpressure_503(),
+        PushOutcome::Accepted | PushOutcome::OversizedPartial { .. } => {
+            StatusCode::NO_CONTENT.into_response()
+        }
     }
-    StatusCode::NO_CONTENT.into_response()
 }
 
 /// Starts the OTLP HTTP (+ optional Prometheus remote write) server on `bind_addr`.
@@ -985,8 +1033,201 @@ mod tests {
             .unwrap();
             assert_eq!(status_and_retry.0, 503);
             assert_eq!(status_and_retry.1.as_deref(), Some("2"));
-            assert_eq!(stats.drops_for("otlp_http", "queue_full"), 1);
+            assert_eq!(stats.refused_for("otlp_http", "queue_full"), 1);
+            assert_eq!(stats.drops_for("otlp_http", "queue_full"), 0);
             let _ = stop_tx.send(true);
         });
+    }
+
+    #[test]
+    fn otlp_http_refuses_whole_batch_when_queue_lacks_room_instead_of_partial_success() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (tx, mut rx) = mpsc::channel(4);
+            // Occupy 2 of 4 slots, leaving only 2 free.
+            tx.try_send(TelemetryEvent::Log(RawLog::default())).unwrap();
+            tx.try_send(TelemetryEvent::Log(RawLog::default())).unwrap();
+            let stats = Arc::new(TelemetryStats::default());
+            let (stop_tx, stop_rx) = watch::channel(false);
+            let addr = spawn_otlp_http(
+                "127.0.0.1:0".parse().unwrap(),
+                false,
+                Arc::new(Mutex::new(tx)),
+                Arc::clone(&stats),
+                stop_rx,
+            )
+            .await
+            .unwrap();
+
+            // Send a 3-span batch: fits in max_capacity (4) but exceeds free slots (2).
+            let body = r#"{"resourceSpans":[{"scopeSpans":[{"spans":[
+                {"traceId":"00000000000000000000000000000001","spanId":"0000000000000001","name":"s1"},
+                {"traceId":"00000000000000000000000000000001","spanId":"0000000000000002","name":"s2"},
+                {"traceId":"00000000000000000000000000000001","spanId":"0000000000000003","name":"s3"}
+            ]}]}]}"#;
+            let code = tokio::task::spawn_blocking(move || {
+                let agent = ureq::Agent::config_builder()
+                    .http_status_as_error(false)
+                    .build()
+                    .new_agent();
+                agent
+                    .post(&format!("http://{addr}/v1/traces"))
+                    .header("Content-Type", "application/json")
+                    .send(body)
+                    .unwrap()
+                    .status()
+                    .as_u16()
+            })
+            .await
+            .unwrap();
+            assert_eq!(code, 503, "whole batch must be refused with 503, not 200 partialSuccess");
+            assert_eq!(stats.refused_for("otlp_http", "queue_full"), 3);
+            assert_eq!(stats.total_drops(), 0);
+            // Channel must still hold only the 2 pre-existing logs (zero partial enqueue).
+            assert_eq!(rx.len(), 2);
+
+            // Drain queue and retry: whole batch succeeds with 200 OK.
+            assert!(rx.try_recv().is_ok());
+            assert!(rx.try_recv().is_ok());
+            let retry_code = tokio::task::spawn_blocking(move || {
+                let agent = ureq::Agent::config_builder()
+                    .http_status_as_error(false)
+                    .build()
+                    .new_agent();
+                agent
+                    .post(&format!("http://{addr}/v1/traces"))
+                    .header("Content-Type", "application/json")
+                    .send(body)
+                    .unwrap()
+                    .status()
+                    .as_u16()
+            })
+            .await
+            .unwrap();
+            assert_eq!(retry_code, 200);
+            assert_eq!(rx.len(), 3);
+            let _ = stop_tx.send(true);
+        });
+    }
+
+    #[test]
+    fn otlp_http_oversized_single_batch_does_not_deadlock_with_503() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            // Channel max capacity is 2; incoming single batch has 4 spans.
+            let (tx, mut rx) = mpsc::channel(2);
+            let stats = Arc::new(TelemetryStats::default());
+            let (stop_tx, stop_rx) = watch::channel(false);
+            let addr = spawn_otlp_http(
+                "127.0.0.1:0".parse().unwrap(),
+                false,
+                Arc::new(Mutex::new(tx)),
+                Arc::clone(&stats),
+                stop_rx,
+            )
+            .await
+            .unwrap();
+
+            let body = r#"{"resourceSpans":[{"scopeSpans":[{"spans":[
+                {"traceId":"00000000000000000000000000000001","spanId":"0000000000000001","name":"s1"},
+                {"traceId":"00000000000000000000000000000001","spanId":"0000000000000002","name":"s2"},
+                {"traceId":"00000000000000000000000000000001","spanId":"0000000000000003","name":"s3"},
+                {"traceId":"00000000000000000000000000000001","spanId":"0000000000000004","name":"s4"}
+            ]}]}]}"#;
+            let (code, resp_body) = tokio::task::spawn_blocking(move || {
+                let agent = ureq::Agent::config_builder()
+                    .http_status_as_error(false)
+                    .build()
+                    .new_agent();
+                let mut resp = agent
+                    .post(&format!("http://{addr}/v1/traces"))
+                    .header("Content-Type", "application/json")
+                    .send(body)
+                    .unwrap();
+                let code = resp.status().as_u16();
+                let text = resp.body_mut().read_to_string().unwrap();
+                (code, text)
+            })
+            .await
+            .unwrap();
+            assert_eq!(code, 200, "oversized batch must return partialSuccess, not loop on 503");
+            let parsed: serde_json::Value = serde_json::from_str(&resp_body).unwrap();
+            assert_eq!(parsed["partialSuccess"]["rejectedSpans"], "2");
+            assert_eq!(rx.len(), 2);
+            assert_eq!(stats.drops_for("otlp_http", "batch_exceeds_queue"), 2);
+            assert_eq!(stats.total_refused(), 0);
+            assert!(rx.try_recv().is_ok());
+            let _ = stop_tx.send(true);
+        });
+    }
+
+    #[test]
+    fn otlp_grpc_refuses_whole_batch_with_unavailable_and_counts_refused_separately() {
+        use opentelemetry_proto::tonic::trace::v1::{ResourceSpans, ScopeSpans, Span};
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (tx, rx) = mpsc::channel(3);
+            tx.try_send(TelemetryEvent::Log(RawLog::default())).unwrap();
+            let stats = Arc::new(TelemetryStats::default());
+            let svc = OtlpGrpcSvc {
+                tx: Arc::new(Mutex::new(tx)),
+                stats: Arc::clone(&stats),
+            };
+            let req = ExportTraceServiceRequest {
+                resource_spans: vec![ResourceSpans {
+                    scope_spans: vec![ScopeSpans {
+                        spans: vec![Span::default(), Span::default(), Span::default()],
+                        ..ScopeSpans::default()
+                    }],
+                    ..ResourceSpans::default()
+                }],
+            };
+            let err = TraceService::export(&svc, Request::new(req))
+                .await
+                .unwrap_err();
+            assert_eq!(err.code(), tonic::Code::Unavailable);
+            assert_eq!(rx.len(), 1, "no partial enqueue on UNAVAILABLE");
+            assert_eq!(stats.refused_for("otlp_grpc", "queue_full"), 3);
+            assert_eq!(stats.total_drops(), 0);
+        });
+    }
+
+    #[test]
+    fn normalizer_emits_refused_and_drops_as_separate_self_metrics() {
+        use super::super::normalizer::{Normalizer, NormalizerConfig};
+        use microscope_data::sanitize::{Builtin, HashKey, Sanitizer};
+
+        let stats = Arc::new(TelemetryStats::default());
+        stats.record_refused("otlp_http", "queue_full", 17);
+        stats.record_drop("otlp_http", "batch_exceeds_queue", 3);
+
+        let sanitizer = Sanitizer::new(&Builtin::DEFAULT, Vec::new(), HashKey::new(&[0_u8; 32]));
+        let mut norm = Normalizer::new(
+            NormalizerConfig::default(),
+            sanitizer,
+            Arc::clone(&stats),
+            None,
+            false,
+        );
+        let batches = norm.cut_batches(1_700_000_000_000_000_000);
+        assert_eq!(batches.len(), 1);
+        let metrics = batches[0].metrics.as_ref().expect("self-metrics batch");
+        let by_name: BTreeMap<&str, f64> = metrics
+            .points
+            .iter()
+            .map(|p| (p.metric.as_str(), p.value))
+            .collect();
+        assert_eq!(by_name.get("microscope.agent.refused"), Some(&17.0));
+        assert_eq!(by_name.get("microscope.agent.drops"), Some(&3.0));
     }
 }

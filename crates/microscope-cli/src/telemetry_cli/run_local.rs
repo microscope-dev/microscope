@@ -43,7 +43,7 @@ use nix::time::{ClockId, clock_gettime};
 use serde::Serialize;
 use tokio::sync::broadcast;
 
-use crate::local_store::{LocalStore, prune_old_runs};
+use crate::local_store::{IngestCounts, LocalStore, prune_old_runs};
 
 use super::{
     EXIT_ERR, EXIT_NOT_FOUND, EXIT_OK, EXIT_USAGE, format_rfc3339_ns, parse_byte_size,
@@ -171,6 +171,7 @@ struct RunMeta {
 
 struct LocalDuckDbSink {
     store: Arc<Mutex<LocalStore>>,
+    totals: Arc<Mutex<IngestCounts>>,
     db_path: PathBuf,
     host: String,
     retain_bytes: u64,
@@ -197,15 +198,63 @@ impl TelemetrySink for LocalDuckDbSink {
             .store
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.ingest_batch(&batch, &self.host)?;
+        let c = guard.ingest_batch(&batch, &self.host)?;
         self.batches_written = self.batches_written.saturating_add(1);
         if self.batches_written.is_multiple_of(8) {
             let _ = guard.enforce_retention(&self.db_path, self.retain_bytes);
         }
         drop(guard);
+        {
+            let mut t = self
+                .totals
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            t.logs = t.logs.saturating_add(c.logs);
+            t.spans = t.spans.saturating_add(c.spans);
+            t.metric_points = t.metric_points.saturating_add(c.metric_points);
+            t.histograms = t.histograms.saturating_add(c.histograms);
+            t.series = t.series.saturating_add(c.series);
+        }
         let _ = self.updates.send(());
         Ok(())
     }
+}
+
+fn format_run_summary(
+    totals: IngestCounts,
+    refused: u64,
+    lost: u64,
+    output_dir: Option<&Path>,
+) -> String {
+    let metrics = totals.metric_points.saturating_add(totals.histograms);
+    let mut parts = vec![
+        format!("{} logs", totals.logs),
+        format!("{} spans", totals.spans),
+        format!("{metrics} metrics"),
+    ];
+    if refused > 0 {
+        parts.push(format!("{refused} refused (503/retryable)"));
+    }
+    if lost > 0 {
+        parts.push(format!("{lost} lost"));
+    }
+    let next_subcmd = if totals.spans > 0 {
+        "traces"
+    } else if totals.logs > 0 {
+        "logs"
+    } else if metrics > 0 {
+        "metrics"
+    } else {
+        "logs"
+    };
+    let next_cmd = output_dir.map_or_else(
+        || format!("microscope {next_subcmd}"),
+        |dir| format!("microscope {next_subcmd} --run {}", dir.display()),
+    );
+    format!(
+        "microscope run summary: {} (try: `{next_cmd}`)",
+        parts.join(", ")
+    )
 }
 
 enum RunLocalError {
@@ -282,6 +331,7 @@ fn build_telemetry_config(
 ) -> TelemetryConfig {
     let mut cfg = TelemetryConfig::disabled();
     cfg.chunk_ms = 250; // Snappy local mode chunk cuts.
+    cfg.normalizer_budget_mib = microscope_telemetry::DEFAULT_NORMALIZER_BUDGET_MIB;
 
     let need_otlp = collect.logs || collect.metrics || collect.traces;
     cfg.otlp_http.enabled = need_otlp;
@@ -418,8 +468,10 @@ async fn run_local_inner(
     let _ = getrandom::fill(&mut hash_key);
     let sanitizer = Sanitizer::new(&Builtin::DEFAULT, Vec::new(), HashKey::new(&hash_key));
 
+    let totals = Arc::new(Mutex::new(IngestCounts::default()));
     let sink = LocalDuckDbSink {
         store: Arc::clone(&store),
+        totals: Arc::clone(&totals),
         db_path: db_path.clone(),
         host: host.clone(),
         retain_bytes: if retain_bytes == 0 {
@@ -496,6 +548,7 @@ async fn run_local_inner(
     // Always stop runtime on a blocking thread first so final chunks flush to
     // DuckDB and never drop the nested Tokio runtime inside async context,
     // then stop the UDS server so `query.sock` is removed cleanly.
+    let stats = Arc::clone(&rt.stats);
     let stop_result = tokio::task::spawn_blocking(move || rt.stop()).await;
     uds_server.stop().await;
 
@@ -514,6 +567,19 @@ async fn run_local_inner(
     if let Some(root) = runs_root {
         let _ = prune_old_runs(&root, retain_bytes, Some(&run_dir));
     }
+
+    let final_totals = *totals
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    eprintln!(
+        "{}",
+        format_run_summary(
+            final_totals,
+            stats.total_refused(),
+            stats.total_drops(),
+            args.output.as_deref(),
+        )
+    );
 
     let code = child_exit.map_or(EXIT_OK, |c| u8::try_from(c.clamp(0, 255)).unwrap_or(1));
     Ok(ExitCode::from(code))
@@ -547,7 +613,9 @@ async fn run_target_or_wait(
     auto_env.push(("OTEL_SERVICE_NAME", service_name.clone()));
     auto_env.push(("OTEL_METRIC_EXPORT_INTERVAL", "2000".to_owned()));
     auto_env.push(("OTEL_BSP_SCHEDULE_DELAY", "1000".to_owned()));
+    auto_env.push(("OTEL_BSP_MAX_QUEUE_SIZE", "32768".to_owned()));
     auto_env.push(("OTEL_BLRP_SCHEDULE_DELAY", "1000".to_owned()));
+    auto_env.push(("OTEL_BLRP_MAX_QUEUE_SIZE", "32768".to_owned()));
     auto_env.push(("OTEL_TRACES_SAMPLER", "always_on".to_owned()));
     if let Some(addr) = rt.bound.statsd_udp {
         auto_env.push(("STATSD_HOST", "127.0.0.1".to_owned()));
@@ -905,6 +973,41 @@ fn discover_and_probe_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_summary_reports_counts_refused_lost_and_next_command() {
+        let counts = IngestCounts {
+            logs: 12,
+            spans: 45,
+            metric_points: 6,
+            histograms: 2,
+            series: 3,
+        };
+        assert_eq!(
+            format_run_summary(counts, 0, 0, None),
+            "microscope run summary: 12 logs, 45 spans, 8 metrics (try: `microscope traces`)"
+        );
+        assert_eq!(
+            format_run_summary(counts, 500, 10, Some(Path::new("/tmp/out"))),
+            "microscope run summary: 12 logs, 45 spans, 8 metrics, 500 refused (503/retryable), 10 lost (try: `microscope traces --run /tmp/out`)"
+        );
+        let logs_only = IngestCounts {
+            logs: 3,
+            ..IngestCounts::default()
+        };
+        assert_eq!(
+            format_run_summary(logs_only, 0, 2, None),
+            "microscope run summary: 3 logs, 0 spans, 0 metrics, 2 lost (try: `microscope logs`)"
+        );
+        let metrics_only = IngestCounts {
+            histograms: 4,
+            ..IngestCounts::default()
+        };
+        assert_eq!(
+            format_run_summary(metrics_only, 7, 0, None),
+            "microscope run summary: 0 logs, 0 spans, 4 metrics, 7 refused (503/retryable) (try: `microscope metrics`)"
+        );
+    }
 
     #[test]
     fn machine_wide_config_only_enables_linux_kernel_log_sources_on_linux() {
