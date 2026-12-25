@@ -50,6 +50,9 @@ pub enum InspectRequest {
     LoadedModules {
         reply: Reply<LoadedModuleSnapshot>,
     },
+    LoadedScripts {
+        reply: Reply<Arc<[Arc<str>]>>,
+    },
     ModuleImage {
         module: crate::ModuleId,
         reply: Reply<Arc<crate::ModuleImage>>,
@@ -523,6 +526,7 @@ impl InspectRequest {
             Self::ReadMemory { .. } => "read memory".to_owned(),
             Self::LoadedModule { .. } => "loaded module".to_owned(),
             Self::LoadedModules { .. } => "loaded modules".to_owned(),
+            Self::LoadedScripts { .. } => "loaded scripts".to_owned(),
             Self::ModuleImage { .. } => "module image".to_owned(),
             Self::Disassemble { .. } => "disassemble".to_owned(),
             Self::DescribeAddress { .. } => "describe address".to_owned(),

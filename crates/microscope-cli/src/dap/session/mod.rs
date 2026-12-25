@@ -74,7 +74,7 @@ pub struct Session {
 
     pub(super) display: super::values::Display,
 
-    pub(super) loaded_sources: Option<BTreeMap<PathBuf, BTreeSet<ModuleId>>>,
+    pub(super) loaded_sources: Option<super::sources::LoadedSources>,
 
     queue: VecDeque<Inbound>,
 
@@ -318,6 +318,9 @@ impl Session {
             "locations" => self.locations(arguments)?,
             "microscope/setValueFormat" => traps::set_value_format(self, arguments).await?,
             "microscope/reloadViews" => traps::reload_views(self, arguments).await?,
+            "microscope/removeBreakpoint" => {
+                traps::remove_console_breakpoint(self, arguments).await?
+            }
             "microscope/renderers" => self.renderers().await?,
             "microscope/renderer" => self.renderer(arguments).await?,
             "microscope/draw" => return self.draw(arguments).await.map(Some),
@@ -1331,6 +1334,17 @@ impl Session {
             .target()
             .map(|target| &target.console)
             .ok_or_else(|| ErrorBody::new("no program is loaded"))
+    }
+
+    pub(super) fn target_start(&self) -> Option<&Start> {
+        self.phase.target().map(|target| &target.start)
+    }
+
+    pub(super) fn working_directory(&self) -> Option<&Path> {
+        match self.target_start()? {
+            Start::Launch(launch) => launch.working_directory.as_deref(),
+            Start::Attach { .. } | Start::Core(_) => None,
+        }
     }
 
     pub(super) fn line_from_client(&self, line: i64) -> Option<u64> {

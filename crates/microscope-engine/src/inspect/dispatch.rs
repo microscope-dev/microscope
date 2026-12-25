@@ -51,6 +51,9 @@ impl<P: TargetRead> TargetView<'_, P> {
             InspectRequest::LoadedModules { reply } => {
                 let _ = reply.send(self.loaded_modules());
             }
+            InspectRequest::LoadedScripts { reply } => {
+                let _ = reply.send(Ok(self.loaded_scripts()));
+            }
             InspectRequest::ModuleImage { module, reply } => {
                 let _ = reply.send(
                     self.modules

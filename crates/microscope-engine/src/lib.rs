@@ -64,6 +64,12 @@ pub fn embedded_view_errors(image: &ModuleImage) -> Vec<ViewFileError> {
 pub fn unsupported_v8_layout(image: &ModuleImage) -> Option<Arc<str>> {
     microscope_lang_node::runtime_from_image(image).and_then(|runtime| runtime.layout.err())
 }
+
+/// Returns true when `path` is a Node.js executable (or dynamically links `libnode`).
+#[must_use]
+pub fn is_node_executable(path: &std::path::Path) -> bool {
+    control::node_launch::launches_node(path)
+}
 pub use microscope_runtimes::runtime_model;
 
 #[doc(hidden)]

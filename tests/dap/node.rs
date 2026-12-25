@@ -213,3 +213,124 @@ fn a_node_cores_event_loop_work_is_listed_as_threads() {
     );
     dap.finish();
 }
+
+#[test]
+fn loaded_sources_and_console_breakpoints_work_for_node() {
+    let scratch = crate::support::ScratchDir::new("dap-node-sources");
+    let helper = scratch.path().join("helper.cjs");
+    let main = scratch.path().join("main.cjs");
+    std::fs::write(
+        &helper,
+        "function double(x) {\n  const out = x * 2;\n  return out;\n}\nmodule.exports = { double };\n",
+    )
+    .expect("write helper.cjs");
+    std::fs::write(
+        &main,
+        "const { double } = require('./helper.cjs');\nconsole.log(double(21));\n",
+    )
+    .expect("write main.cjs");
+    let helper_canon = std::fs::canonicalize(&helper).expect("canonicalize helper");
+    let main_canon = std::fs::canonicalize(&main).expect("canonicalize main");
+
+    let mut dap = Dap::start("node loadedSources");
+    let mark = dap.mark();
+    dap.request(
+        "initialize",
+        json!({"adapterID": "microscope", "linesStartAt1": true, "columnsStartAt1": true}),
+    );
+    dap.event(mark, "initialized", |_| true);
+
+    let launch = dap.send(
+        "launch",
+        json!({
+            "program": node::node("26"),
+            "args": ["main.cjs"],
+            "cwd": scratch.path(),
+        }),
+    );
+
+    // Before configurationDone (program not started yet), loadedSources already lists
+    // the launch entry script first, and marks Node's native DWARF sources as runtime.
+    let initial = dap.request("loadedSources", Value::Null);
+    let initial_sources = initial["sources"].as_array().expect("sources");
+    assert!(!initial_sources.is_empty(), "{initial}");
+    assert_eq!(initial_sources[0]["path"], main_canon.display().to_string());
+    assert_eq!(initial_sources[0]["origin"], "script");
+    assert_eq!(initial_sources[0]["presentationHint"], "normal");
+    assert!(initial_sources[0].get("sourceReference").is_none());
+    for source in &initial_sources[1..] {
+        assert_eq!(
+            source["presentationHint"], "deemphasize",
+            "non-script native Node source must be deemphasized: {source}"
+        );
+        assert_eq!(source["origin"], "runtime", "{source}");
+    }
+
+    // Set a breakpoint via the debug console before running; verify "new" event carries source+line.
+    let bp_mark = dap.mark();
+    dap.request(
+        "evaluate",
+        json!({"context": "repl", "expression": "break helper.cjs:2"}),
+    );
+    let added = dap.event(bp_mark, "breakpoint", |body| body["reason"] == "new");
+    let console_bp_id = added["breakpoint"]["id"].as_i64().expect("bp id");
+    assert_eq!(added["breakpoint"]["line"], 2, "{added}");
+    assert_eq!(
+        added["breakpoint"]["source"]["path"],
+        helper_canon.display().to_string(),
+        "{added}"
+    );
+
+    let run_mark = dap.mark();
+    dap.request("configurationDone", Value::Null);
+    dap.success(launch);
+
+    // Live loadedSource event fires when V8 parses helper.cjs.
+    let loaded_helper = dap.event(run_mark, "loadedSource", |body| {
+        body["reason"] == "new" && body["source"]["path"] == helper_canon.display().to_string()
+    });
+    assert_eq!(loaded_helper["source"]["origin"], "script");
+    assert_eq!(loaded_helper["source"]["presentationHint"], "normal");
+
+    // Execution stops at the console breakpoint in helper.cjs:2.
+    let stop = dap.stopped(run_mark);
+    assert_eq!(stop.reason, "breakpoint", "{stop:?}");
+    let frame = top(&mut dap, &stop);
+    assert_eq!(frame["line"], 2, "{frame}");
+    assert_eq!(
+        frame["source"]["path"],
+        helper_canon.display().to_string(),
+        "{frame}"
+    );
+
+    // loadedSources now lists both user JS scripts first, followed by deemphasized runtime sources.
+    let after = dap.request("loadedSources", Value::Null);
+    let after_sources = after["sources"].as_array().expect("sources");
+    let script_paths: Vec<&str> = after_sources
+        .iter()
+        .take_while(|source| source["presentationHint"] != "deemphasize")
+        .filter_map(|source| source["path"].as_str())
+        .collect();
+    assert_eq!(
+        script_paths,
+        vec![
+            helper_canon.display().to_string().as_str(),
+            main_canon.display().to_string().as_str(),
+        ],
+        "user scripts must appear first before deemphasized runtime sources: {script_paths:?}"
+    );
+
+    // Removing the console breakpoint via microscope/removeBreakpoint emits "removed".
+    let rm_mark = dap.mark();
+    dap.request("microscope/removeBreakpoint", json!({"id": console_bp_id}));
+    let removed = dap.event(rm_mark, "breakpoint", |body| {
+        body["reason"] == "removed" && body["breakpoint"]["id"] == console_bp_id
+    });
+    assert_eq!(removed["breakpoint"]["id"], console_bp_id);
+
+    let cont_mark = dap.mark();
+    dap.request("continue", json!({"threadId": stop.thread}));
+    let exited = dap.event(cont_mark, "exited", |_| true);
+    assert_eq!(exited["exitCode"], 0, "{exited}");
+    dap.finish();
+}

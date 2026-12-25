@@ -85,6 +85,23 @@ impl ScriptMap {
         })
     }
 
+    pub(super) fn local_sources(&self) -> Vec<Arc<str>> {
+        let Ok(map) = self.map() else {
+            return Vec::new();
+        };
+        let script = Path::new(&*self.script);
+        map.sources()
+            .filter_map(|(_, source)| match source.location.as_ref()? {
+                Location::Path(path) if path.is_absolute() => {
+                    Some(Arc::from(path.to_string_lossy().as_ref()))
+                }
+                Location::Url(url) => resolve_url_on_disk(script, url)
+                    .map(|path| Arc::from(path.to_string_lossy().as_ref())),
+                Location::Path(_) => None,
+            })
+            .collect()
+    }
+
     pub(super) fn positions(&self, path: &Path, line: u32) -> Vec<Position> {
         let (Ok(map), Some(line)) = (self.map(), Line::from_one_based(line)) else {
             return Vec::new();

@@ -397,6 +397,7 @@ pub(super) async fn event(session: &mut Session, event: DebuggerEvent) -> Result
         DebuggerEvent::ModuleUnloaded { module, .. } => {
             forget_module(session, module.module.id).await?;
         }
+        DebuggerEvent::ScriptLoaded { path, .. } => session.announce_script(&path).await?,
         DebuggerEvent::SignalReceived {
             thread_id,
             exception,

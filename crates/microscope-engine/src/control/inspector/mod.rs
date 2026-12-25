@@ -72,6 +72,9 @@ pub struct Inspectors {
     pub memory: Option<crate::runtime_model::StopMemory>,
 
     maps: BTreeMap<Arc<str>, maps::ScriptMap>,
+
+    /// Deduplicated local paths of loaded JS/TS scripts and decoded source-map originals.
+    loaded_scripts: BTreeSet<Arc<str>>,
 }
 
 type Stepped<'a> = (
@@ -81,6 +84,10 @@ type Stepped<'a> = (
 );
 
 impl Inspectors {
+    pub fn loaded_scripts(&self) -> Arc<[Arc<str>]> {
+        self.loaded_scripts.iter().cloned().collect()
+    }
+
     pub(super) fn has(&self, runtime: RuntimeId) -> bool {
         self.records.contains_key(&runtime)
     }
@@ -1277,17 +1284,7 @@ fn inspector_event<P: LiveTraceOps>(
 
     match method {
         inspector_protocol::SCRIPT_PARSED => {
-            if let (Some(id), Some(url)) = (params["scriptId"].as_str(), params["url"].as_str()) {
-                isolate.scripts.insert(id.into(), url.into());
-                isolate.search.script_reported(id, url);
-                if let Some(map) = params["sourceMapURL"]
-                    .as_str()
-                    .filter(|map| !map.is_empty())
-                {
-                    isolate.loader.script_reported(url);
-                    arming::script_mapped(ctrl, runtime, session, id, url, map);
-                }
-            }
+            script_parsed(ctrl, runtime, session, params);
         }
         inspector_protocol::RESOLVED => {
             let id = params["breakpointId"].as_str().unwrap_or_default();
@@ -1374,4 +1371,63 @@ fn ready_isolate<P: LiveTraceOps>(ctrl: &mut Controller<P>, runtime: RuntimeId, 
         serde_json::json!({ "waitForDebuggerOnStart": true }),
     );
     isolate.loader = loader::Loader::seek(&target);
+}
+
+fn script_parsed<P: LiveTraceOps>(
+    ctrl: &mut Controller<P>,
+    runtime: RuntimeId,
+    session: &Session,
+    params: &serde_json::Value,
+) {
+    let (Some(id), Some(url)) = (params["scriptId"].as_str(), params["url"].as_str()) else {
+        return;
+    };
+    let map_url = params["sourceMapURL"]
+        .as_str()
+        .filter(|map| !map.is_empty())
+        .map(str::to_owned);
+    if let Some((_, isolate)) = ctrl
+        .session
+        .inferior_mut()
+        .and_then(|inferior| inferior.runtimes.inspectors.isolate(runtime, session))
+    {
+        isolate.scripts.insert(id.into(), url.into());
+        isolate.search.script_reported(id, url);
+        if map_url.is_some() {
+            isolate.loader.script_reported(url);
+        }
+    }
+    publish_script_loaded(ctrl, Arc::from(inspector_protocol::script_path(url)));
+    if let Some(map) = map_url {
+        arming::script_mapped(ctrl, runtime, session, id, url, &map);
+    }
+}
+
+pub(super) fn publish_script_loaded<P: LiveTraceOps>(ctrl: &mut Controller<P>, path: Arc<str>) {
+    if !is_exposed_script(&path) {
+        return;
+    }
+    let inserted = ctrl.session.inferior_mut().is_some_and(|inferior| {
+        inferior
+            .runtimes
+            .inspectors
+            .loaded_scripts
+            .insert(Arc::clone(&path))
+    });
+    if inserted {
+        ctrl.bump_revision();
+        let _ = ctrl.events.send(crate::DebuggerEvent::ScriptLoaded {
+            revision: ctrl.revision,
+            path,
+        });
+    }
+}
+
+fn is_exposed_script(path: &str) -> bool {
+    path.starts_with('/') && !is_microscope_preload(path)
+}
+
+fn is_microscope_preload(path: &str) -> bool {
+    path.ends_with("/preload.js")
+        && (path.contains("/.microscope-node-") || path.contains("/microscope/node/"))
 }

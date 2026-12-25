@@ -1226,6 +1226,11 @@ impl DebuggerHandle {
             .await
     }
 
+    pub async fn loaded_scripts(&self) -> Result<Arc<[Arc<str>]>> {
+        self.request(|reply| Request::Inspect(protocol::InspectRequest::LoadedScripts { reply }))
+            .await
+    }
+
     pub async fn loaded_module_image(&self, module: ModuleId) -> Result<Arc<ModuleImage>> {
         self.request(|reply| {
             Request::Inspect(protocol::InspectRequest::ModuleImage { module, reply })

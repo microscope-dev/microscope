@@ -255,9 +255,12 @@ pub(super) fn script_mapped<P: LiveTraceOps>(
         maps,
     };
     let script = (Arc::<str>::from(id), path);
-    if maps.get(&script.1).is_none_or(|map| map.map().is_err()) {
+    let Some(local_sources) = maps.get(&script.1).and_then(|map| {
+        map.map().ok()?;
+        Some(map.local_sources())
+    }) else {
         return;
-    }
+    };
     for arm in &inspector.desired {
         let (ManagedPlace::Line { path, line }, Some(site)) =
             (&arm.place, isolate.sites.get_mut(&arm.number))
@@ -272,6 +275,9 @@ pub(super) fn script_mapped<P: LiveTraceOps>(
             withdraw_by_path(&target, site);
         }
         place_mapped(&target, site, &script, Path::new(&**path), *line);
+    }
+    for original in local_sources {
+        super::publish_script_loaded(ctrl, original);
     }
     super::super::breakpoints::publish_breakpoints_changed(ctrl);
 }

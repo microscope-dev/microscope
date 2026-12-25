@@ -298,7 +298,7 @@ fn quoted(path: &Path) -> OsString {
     OsString::from_vec(word)
 }
 
-fn launches_node(executable: &Path) -> bool {
+pub(crate) fn launches_node(executable: &Path) -> bool {
     use object::read::elf::{Dyn as _, SectionHeader as _};
     use object::{Object as _, ObjectSymbol as _};
 

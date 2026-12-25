@@ -380,6 +380,13 @@ impl<'a, P: TargetRead> TargetView<'a, P> {
         })
     }
 
+    pub fn loaded_scripts(&self) -> Arc<[Arc<str>]> {
+        self.process
+            .and_then(|process| process.inspectors)
+            .map(Inspectors::loaded_scripts)
+            .unwrap_or_default()
+    }
+
     pub fn stopped_selection(&self) -> Result<StoppedSelection> {
         let process = self.process()?;
         let stop = process.stop.ok_or(Error::NotStopped)?;

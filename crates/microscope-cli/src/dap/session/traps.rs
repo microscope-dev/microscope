@@ -204,14 +204,20 @@ pub(super) async fn state_of(
     breakpoint: &microscope_engine::Breakpoint,
 ) -> State {
     if !breakpoint.enabled {
+        let mut resolved = placement(session, breakpoint).await;
+        if resolved.source.is_none() && resolved.address.is_none() {
+            resolved = placement_from_spec(session, &breakpoint.spec);
+        }
         return State::Disabled {
             breakpoint: breakpoint.id,
+            placement: resolved,
         };
     }
 
     if breakpoint.ready_locations().next().is_none() {
         return State::Pending {
             breakpoint: breakpoint.id,
+            placement: placement_from_spec(session, &breakpoint.spec),
             message: crate::present::breakpoints::pending_message(breakpoint).unwrap_or_else(|| format!(
                 "no loaded module has code for {}; the breakpoint resolves when one that does loads",
                 breakpoint.spec
@@ -219,11 +225,53 @@ pub(super) async fn state_of(
         };
     }
 
+    let placement = placement(session, breakpoint).await;
+    let message = crate::present::breakpoints::pending_message(breakpoint).or_else(|| {
+        (placement.source.is_none() && placement.address.is_none())
+            .then(|| breakpoint.spec.to_string())
+    });
+
     State::Resolved {
         breakpoint: breakpoint.id,
-        placement: placement(session, breakpoint).await,
-        message: crate::present::breakpoints::pending_message(breakpoint),
+        placement,
+        message,
     }
+}
+
+fn placement_from_spec(session: &Session, spec: &BreakpointSpec) -> Placement {
+    match spec {
+        BreakpointSpec::Source { path, line } => Placement {
+            source: Some((resolve_script_path(session, path), line.get())),
+            address: None,
+        },
+        BreakpointSpec::Address(address) => Placement {
+            source: None,
+            address: Some(address.get()),
+        },
+        BreakpointSpec::Function(_) | BreakpointSpec::FileFunction { .. } => Placement::default(),
+    }
+}
+
+fn resolve_script_path(session: &Session, path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        return session.local_path(path);
+    }
+    if let Some(loaded) = &session.loaded_sources
+        && let Some(matched) = loaded.script_paths().find(|script| script.ends_with(path))
+    {
+        return matched.clone();
+    }
+    if let Some(base) = session
+        .working_directory()
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::current_dir().ok())
+    {
+        let candidate = base.join(path);
+        if candidate.is_file() {
+            return std::fs::canonicalize(&candidate).unwrap_or(candidate);
+        }
+    }
+    session.local_path(path)
 }
 
 async fn placement(session: &mut Session, breakpoint: &microscope_engine::Breakpoint) -> Placement {
@@ -243,9 +291,10 @@ async fn placement(session: &mut Session, breakpoint: &microscope_engine::Breakp
         (microscope_engine::BreakpointLocation::Managed(managed), _) => {
             return Placement {
                 source: match &managed.place {
-                    microscope_engine::ManagedPlace::Line { path, line } => {
-                        Some((session.local_path(Path::new(&**path)), u64::from(*line)))
-                    }
+                    microscope_engine::ManagedPlace::Line { path, line } => Some((
+                        resolve_script_path(session, Path::new(&**path)),
+                        u64::from(*line),
+                    )),
                     microscope_engine::ManagedPlace::Function { .. } => None,
                 },
                 address: None,
@@ -305,7 +354,7 @@ async fn placement(session: &mut Session, breakpoint: &microscope_engine::Breakp
 )]
 fn breakpoint_json(session: &Session, group: &Group, entry: &Entry) -> Value {
     let mut body = json!({"id": entry.id});
-    let (message, reason) = match &entry.state {
+    let (message, reason, placement) = match &entry.state {
         State::Resolved {
             placement, message, ..
         } => {
@@ -327,14 +376,21 @@ fn breakpoint_json(session: &Session, group: &Group, entry: &Entry) -> Value {
 
             return body;
         }
-        State::Pending { message, .. } => (message.clone(), Some("pending")),
-        State::Disabled { breakpoint } => (
+        State::Pending {
+            placement, message, ..
+        } => (message.clone(), Some("pending"), Some(placement)),
+        State::Disabled {
+            breakpoint,
+            placement,
+        } => (
             format!("disabled; enable {breakpoint} in the debug console"),
             None,
+            Some(placement),
         ),
         State::Unresolved { message, pending } => (
             message.clone(),
             Some(if *pending { "pending" } else { "failed" }),
+            None,
         ),
     };
 
@@ -347,9 +403,41 @@ fn breakpoint_json(session: &Session, group: &Group, entry: &Entry) -> Value {
     if let (Group::Source(client), Key::Line(line)) = (group, &entry.want.key) {
         body["line"] = session.line_to_client(*line).into();
         body["source"] = source_json(client);
+    } else if let Some(placement) = placement {
+        if let Some((path, line)) = &placement.source {
+            body["line"] = session.line_to_client(*line).into();
+            body["source"] = source_json(path);
+        }
+        if let Some(address) = placement.address {
+            body["instructionReference"] = format!("{address:#x}").into();
+        }
     }
 
     body
+}
+
+pub(super) async fn remove_console_breakpoint(
+    session: &Session,
+    arguments: Value,
+) -> Result<Value, ErrorBody> {
+    let arguments = parse::<protocol::RemoveBreakpointArguments>(
+        arguments,
+        "microscope/removeBreakpoint arguments",
+    )?;
+    let breakpoint = session
+        .breakpoints
+        .console_breakpoint(arguments.id)
+        .ok_or_else(|| {
+            ErrorBody::new(format!(
+                "breakpoint {} is not a console breakpoint",
+                arguments.id
+            ))
+        })?;
+    let handle = session.target_handle()?;
+    match handle.remove_breakpoint(breakpoint).await {
+        Ok(_) | Err(Error::BreakpointNotFound(_)) => Ok(json!({})),
+        Err(err) => Err(error(err)),
+    }
 }
 
 pub(super) async fn set_exception_breakpoints(

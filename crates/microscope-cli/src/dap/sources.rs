@@ -1,15 +1,38 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use microscope_engine::{BreakpointSpec, LineNumber, LoadedModuleRecord, ModuleId, ModuleImage};
 use serde_json::{Value, json};
 
+use super::config::Start;
 use super::protocol::{
     BreakpointLocationsArguments, ErrorBody, GotoTargetsArguments, ModulesArguments,
 };
 
 use super::session::{Closed, Session, error, parse};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum LoadedSourceKind {
+    Script,
+    Program,
+    NodeModules,
+    Runtime,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct LoadedSources {
+    native: BTreeMap<PathBuf, BTreeSet<ModuleId>>,
+    scripts: BTreeMap<PathBuf, LoadedSourceKind>,
+    native_is_runtime: bool,
+}
+
+impl LoadedSources {
+    pub(super) fn script_paths(&self) -> impl Iterator<Item = &PathBuf> {
+        self.scripts.keys()
+    }
+}
 
 impl Session {
     pub(super) async fn modules(&mut self, arguments: Value) -> Result<Value, ErrorBody> {
@@ -109,11 +132,12 @@ impl Session {
 
     pub(super) async fn loaded_sources(&mut self) -> Result<Value, ErrorBody> {
         let handle = self.target_handle()?;
-        let mut sources = BTreeMap::<PathBuf, BTreeSet<ModuleId>>::new();
+        let is_node = microscope_engine::is_node_executable(&handle.executable());
+        let mut native = BTreeMap::<PathBuf, BTreeSet<ModuleId>>::new();
 
         if self.modules.is_empty() {
             for file in handle.module_image().source_files() {
-                sources.entry(self.local_path(&file.path)).or_default();
+                native.entry(self.local_path(&file.path)).or_default();
             }
         }
 
@@ -121,7 +145,7 @@ impl Session {
         for record in records {
             if let Some(image) = self.image(record.module.id).await {
                 for file in image.source_files() {
-                    sources
+                    native
                         .entry(self.local_path(&file.path))
                         .or_default()
                         .insert(record.module.id);
@@ -129,10 +153,68 @@ impl Session {
             }
         }
 
-        let body =
-            json!({"sources": sources.keys().map(|path| source_json(path)).collect::<Vec<_>>()});
-        self.loaded_sources = Some(sources);
+        let mut scripts = BTreeMap::<PathBuf, LoadedSourceKind>::new();
+        if is_node && let Some(launch) = self.launch_start() {
+            for path in
+                extract_node_launch_scripts(&launch.arguments, launch.working_directory.as_deref())
+            {
+                let local = self.local_path(&path);
+                let kind = classify_script(&local);
+                scripts.insert(local, kind);
+            }
+        }
+        if let Ok(loaded) = handle.loaded_scripts().await {
+            for script in loaded.iter() {
+                let local = self.local_path(Path::new(&**script));
+                let kind = classify_script(&local);
+                scripts.insert(local, kind);
+            }
+        }
+
+        let native_is_runtime = is_node || !scripts.is_empty();
+        let mut ordered = Vec::with_capacity(scripts.len() + native.len());
+        for (path, &kind) in &scripts {
+            ordered.push((kind, path.clone()));
+        }
+        for path in native.keys() {
+            if !scripts.contains_key(path) {
+                let kind = classify_native(path, native_is_runtime);
+                ordered.push((kind, path.clone()));
+            }
+        }
+        ordered.sort_by(|(kind_a, path_a), (kind_b, path_b)| {
+            kind_a.cmp(kind_b).then_with(|| path_a.cmp(path_b))
+        });
+
+        let body = json!({
+            "sources": ordered
+                .iter()
+                .map(|(kind, path)| loaded_source_json(path, *kind))
+                .collect::<Vec<_>>(),
+        });
+        self.loaded_sources = Some(LoadedSources {
+            native,
+            scripts,
+            native_is_runtime,
+        });
         Ok(body)
+    }
+
+    pub(super) async fn announce_script(&mut self, path: &str) -> Result<(), Closed> {
+        let local = self.local_path(Path::new(path));
+        let kind = classify_script(&local);
+        let Some(loaded) = self.loaded_sources.as_mut() else {
+            return Ok(());
+        };
+        if loaded.scripts.insert(local.clone(), kind).is_none() {
+            self.client
+                .event(
+                    "loadedSource",
+                    json!({"reason": "new", "source": loaded_source_json(&local, kind)}),
+                )
+                .await?;
+        }
+        Ok(())
     }
 
     async fn add_loaded_sources(
@@ -150,18 +232,19 @@ impl Session {
             .map(|file| self.local_path(&file.path))
             .collect::<BTreeSet<_>>();
         for path in paths {
-            let Some(sources) = self.loaded_sources.as_mut() else {
+            let Some(loaded) = self.loaded_sources.as_mut() else {
                 return Ok(());
             };
 
-            let modules = sources.entry(path.clone()).or_default();
+            let modules = loaded.native.entry(path.clone()).or_default();
             let new = modules.is_empty();
             modules.insert(module);
-            if new {
+            if new && !loaded.scripts.contains_key(&path) {
+                let kind = classify_native(&path, loaded.native_is_runtime);
                 self.client
                     .event(
                         "loadedSource",
-                        json!({"reason": "new", "source": source_json(&path)}),
+                        json!({"reason": "new", "source": loaded_source_json(&path, kind)}),
                     )
                     .await?;
             }
@@ -171,14 +254,17 @@ impl Session {
     }
 
     pub(super) async fn remove_loaded_sources(&mut self, module: ModuleId) -> Result<(), Closed> {
-        let Some(sources) = self.loaded_sources.as_mut() else {
+        let Some(loaded) = self.loaded_sources.as_mut() else {
             return Ok(());
         };
 
+        let native_is_runtime = loaded.native_is_runtime;
         let mut gone = Vec::new();
-        sources.retain(|path, modules| {
+        loaded.native.retain(|path, modules| {
             if modules.remove(&module) && modules.is_empty() {
-                gone.push(path.clone());
+                if !loaded.scripts.contains_key(path) {
+                    gone.push(path.clone());
+                }
                 return false;
             }
 
@@ -186,15 +272,23 @@ impl Session {
         });
 
         for path in gone {
+            let kind = classify_native(&path, native_is_runtime);
             self.client
                 .event(
                     "loadedSource",
-                    json!({"reason": "removed", "source": source_json(&path)}),
+                    json!({"reason": "removed", "source": loaded_source_json(&path, kind)}),
                 )
                 .await?;
         }
 
         Ok(())
+    }
+
+    fn launch_start(&self) -> Option<&super::config::Launch> {
+        match &self.target_start()? {
+            Start::Launch(launch) => Some(launch),
+            Start::Attach { .. } | Start::Core(_) => None,
+        }
     }
 
     pub(super) fn breakpoint_locations(&mut self, arguments: Value) -> Result<Value, ErrorBody> {
@@ -346,4 +440,222 @@ pub fn source_json(path: &Path) -> Value {
         "name": path.file_name().map(|name| name.to_string_lossy().into_owned()),
         "path": path.display().to_string(),
     })
+}
+
+#[expect(
+    clippy::indexing_slicing,
+    reason = "the source is a JSON object built here, and indexing an object by key inserts"
+)]
+pub(super) fn loaded_source_json(path: &Path, kind: LoadedSourceKind) -> Value {
+    let mut source = source_json(path);
+    match kind {
+        LoadedSourceKind::Script => {
+            source["origin"] = "script".into();
+            source["presentationHint"] = "normal".into();
+        }
+        LoadedSourceKind::Program => {}
+        LoadedSourceKind::NodeModules => {
+            source["origin"] = "node_modules".into();
+            source["presentationHint"] = "deemphasize".into();
+        }
+        LoadedSourceKind::Runtime => {
+            source["origin"] = "runtime".into();
+            source["presentationHint"] = "deemphasize".into();
+        }
+    }
+    source
+}
+
+pub(super) fn classify_script(path: &Path) -> LoadedSourceKind {
+    if path
+        .components()
+        .any(|component| component.as_os_str() == "node_modules")
+    {
+        LoadedSourceKind::NodeModules
+    } else {
+        LoadedSourceKind::Script
+    }
+}
+
+pub(super) fn classify_native(path: &Path, native_is_runtime: bool) -> LoadedSourceKind {
+    if native_is_runtime || is_system_or_stdlib_path(path) {
+        LoadedSourceKind::Runtime
+    } else {
+        LoadedSourceKind::Program
+    }
+}
+
+fn is_system_or_stdlib_path(path: &Path) -> bool {
+    const PREFIXES: &[&str] = &[
+        "/nix/store/",
+        "/usr/",
+        "/rustc/",
+        "/lib/",
+        "/lib64/",
+        "/System/",
+        "/Library/Developer/",
+        "/Applications/Xcode.app/",
+    ];
+    let text = path.to_string_lossy();
+    PREFIXES.iter().any(|prefix| text.starts_with(prefix))
+}
+
+fn extract_node_launch_scripts(arguments: &[OsString], cwd: Option<&Path>) -> Vec<PathBuf> {
+    const VALUE_FLAGS: &[&str] = &[
+        "-r",
+        "--require",
+        "--import",
+        "--loader",
+        "--experimental-loader",
+        "-C",
+        "--conditions",
+        "--inspect-port",
+        "--max-old-space-size",
+        "--env-file",
+        "--env-file-if-exists",
+        "--diagnostic-dir",
+        "--heapsnapshot-signal",
+        "--input-type",
+        "--title",
+        "--redirect-warnings",
+        "--report-directory",
+        "--report-filename",
+        "--cpu-prof-dir",
+        "--cpu-prof-name",
+        "--heap-prof-dir",
+        "--heap-prof-name",
+    ];
+    const JS_EXTS: &[&str] = &["js", "mjs", "cjs", "ts", "mts", "cts", "jsx", "tsx"];
+
+    let mut iter = arguments.iter();
+    let mut entry = None;
+    while let Some(arg) = iter.next() {
+        let Some(text) = arg.to_str() else {
+            entry = Some(PathBuf::from(arg));
+            break;
+        };
+        if text == "--" {
+            if let Some(next) = iter.next() {
+                entry = Some(PathBuf::from(next));
+            }
+            break;
+        }
+        if matches!(text, "-e" | "--eval" | "-p" | "--print")
+            || text.starts_with("--eval=")
+            || text.starts_with("--print=")
+        {
+            return Vec::new();
+        }
+        if VALUE_FLAGS.contains(&text) {
+            let _ = iter.next();
+            continue;
+        }
+        if text.starts_with('-') {
+            continue;
+        }
+        entry = Some(PathBuf::from(arg));
+        break;
+    }
+
+    let Some(script) = entry else {
+        return Vec::new();
+    };
+    let resolved = if script.is_absolute() {
+        script
+    } else if let Some(base) = cwd
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::current_dir().ok())
+    {
+        base.join(script)
+    } else {
+        script
+    };
+    let resolved = std::fs::canonicalize(&resolved).unwrap_or(resolved);
+    if !resolved.is_file() {
+        return Vec::new();
+    }
+    let has_js_ext = resolved
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| JS_EXTS.iter().any(|known| ext.eq_ignore_ascii_case(known)));
+    if has_js_ext {
+        vec![resolved]
+    } else {
+        Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loaded_source_classification_tags_scripts_deps_and_runtime_cleanly() {
+        let app = loaded_source_json(
+            Path::new("/proj/src/app.js"),
+            classify_script(Path::new("/proj/src/app.js")),
+        );
+        assert_eq!(app["name"], "app.js");
+        assert_eq!(app["path"], "/proj/src/app.js");
+        assert_eq!(app["origin"], "script");
+        assert_eq!(app["presentationHint"], "normal");
+        assert!(app.get("sourceReference").is_none());
+
+        let dep = loaded_source_json(
+            Path::new("/proj/node_modules/fastify/index.js"),
+            classify_script(Path::new("/proj/node_modules/fastify/index.js")),
+        );
+        assert_eq!(dep["origin"], "node_modules");
+        assert_eq!(dep["presentationHint"], "deemphasize");
+
+        let node_native = loaded_source_json(
+            Path::new("/build/node/deps/v8/src/mod.rs"),
+            classify_native(Path::new("/build/node/deps/v8/src/mod.rs"), true),
+        );
+        assert_eq!(node_native["origin"], "runtime");
+        assert_eq!(node_native["presentationHint"], "deemphasize");
+
+        let user_c = loaded_source_json(
+            Path::new("/proj/main.c"),
+            classify_native(Path::new("/proj/main.c"), false),
+        );
+        assert_eq!(user_c["name"], "main.c");
+        assert!(user_c.get("presentationHint").is_none());
+
+        let sys_h = loaded_source_json(
+            Path::new("/nix/store/abc-glibc/include/stdio.h"),
+            classify_native(Path::new("/nix/store/abc-glibc/include/stdio.h"), false),
+        );
+        assert_eq!(sys_h["origin"], "runtime");
+        assert_eq!(sys_h["presentationHint"], "deemphasize");
+    }
+
+    #[test]
+    fn launch_script_extraction_finds_positional_js_entry_and_skips_flags() {
+        let dir = std::env::temp_dir().join(format!(
+            "microscope-dap-launch-script-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let entry = dir.join("server.cjs");
+        std::fs::write(&entry, "console.log('hi');\n").expect("write entry");
+        let canonical = std::fs::canonicalize(&entry).expect("canonicalize");
+
+        let args = [
+            OsString::from("--no-warnings"),
+            OsString::from("-r"),
+            OsString::from("dotenv/config"),
+            OsString::from("server.cjs"),
+            OsString::from("--port=3000"),
+        ];
+        assert_eq!(
+            extract_node_launch_scripts(&args, Some(&dir)),
+            vec![canonical]
+        );
+
+        let eval_args = [OsString::from("-e"), OsString::from("console.log(1)")];
+        assert!(extract_node_launch_scripts(&eval_args, Some(&dir)).is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

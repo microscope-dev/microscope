@@ -512,6 +512,12 @@ pub struct ReloadViewsArguments {
     pub view_files: Vec<std::path::PathBuf>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoveBreakpointArguments {
+    pub id: i64,
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LocationsArguments {

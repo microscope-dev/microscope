@@ -83,11 +83,15 @@ pub enum State {
 
     Pending {
         breakpoint: BreakpointId,
+        placement: Placement,
         message: String,
     },
 
     /// Disabled from the debug console; DAP itself has no per-breakpoint enabled flag.
-    Disabled { breakpoint: BreakpointId },
+    Disabled {
+        breakpoint: BreakpointId,
+        placement: Placement,
+    },
     Unresolved {
         message: String,
 
@@ -108,7 +112,7 @@ impl State {
         match self {
             Self::Resolved { breakpoint, .. }
             | Self::Pending { breakpoint, .. }
-            | Self::Disabled { breakpoint } => Some(*breakpoint),
+            | Self::Disabled { breakpoint, .. } => Some(*breakpoint),
             Self::Unresolved { .. } => None,
         }
     }
@@ -271,6 +275,14 @@ impl Breakpoints {
         {
             *entry = replacement;
         }
+    }
+
+    pub fn console_breakpoint(&self, id: i64) -> Option<BreakpointId> {
+        self.groups
+            .get(&Group::Console)?
+            .iter()
+            .find(|entry| entry.id == id)
+            .and_then(Entry::breakpoint)
     }
 
     pub fn hit(&self, hits: &[BreakpointHit]) -> (Vec<i64>, &'static str) {
