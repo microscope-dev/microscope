@@ -66,7 +66,8 @@ export function BreakpointsPane(props: {
     lines().length === 0 &&
     s.functions().length === 0 &&
     s.watchpoints().length === 0 &&
-    s.instructions().length === 0;
+    s.instructions().length === 0 &&
+    s.consoleBreakpoints().length === 0;
 
   return (
     <div class={[styles.pane, styles.scroll]}>
@@ -234,6 +235,47 @@ export function BreakpointsPane(props: {
               </Button>
             </li>
           )}
+        </For>
+        <For each={s.consoleBreakpoints()}>
+          {(each) => {
+            const srcPath = each.source?.path ?? "";
+            const srcName = each.source?.name ?? (srcPath ? fileName(srcPath) : "");
+            const hasLocation = srcName !== "" && each.line !== null;
+            const label = hasLocation
+              ? `${srcName}:${each.line}`
+              : (each.address ?? (each.message || `#${each.id}`));
+            const statusMessage =
+              hasLocation || each.address !== null ? each.message : "not bound yet";
+            return (
+              <li class={[own.item, own.head]}>
+                <span class={own.tag}>console</span>
+                <Show
+                  when={hasLocation && srcPath !== ""}
+                  fallback={<span class={styles.mono}>{label}</span>}
+                >
+                  <button
+                    type="button"
+                    class={[own.link, styles.mono]}
+                    onClick={() => props.setFocus({ src: srcPath, line: each.line ?? 0 })}
+                  >
+                    {label}
+                  </button>
+                </Show>
+                <Status verified={each.verified} message={statusMessage} enabled />
+                <span class={[styles.grow, styles.subtle]}>
+                  <Show when={hits(each.id) > 0}>hit {hits(each.id)}×</Show>
+                </span>
+                <Button
+                  variant="ghost"
+                  aria-label={`Delete ${label}`}
+                  disabled={off()}
+                  onClick={() => s.removeConsoleBreakpoint(each.id)}
+                >
+                  ✕
+                </Button>
+              </li>
+            );
+          }}
         </For>
         <For each={s.watchpoints()}>
           {(each) => (

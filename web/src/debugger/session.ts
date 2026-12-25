@@ -22,6 +22,7 @@ import { type LoadedSource, mergeLoadedSource, parseLoadedSources } from "./sour
 import { DebuggerError, type Reply, type RequestOptions } from "./transport";
 
 export {
+  type ConsoleBreakpoint,
   defaultFrameIndex,
   type ExceptionChoice,
   type ExceptionFilter,
@@ -301,7 +302,7 @@ export function createDebugSession(connection: Connection) {
           break;
         case "breakpoint":
           if (isRecord(body) && isRecord(body.breakpoint)) {
-            breakpoints.updateBreakpoint(body.breakpoint);
+            breakpoints.handleBreakpointEvent(str(body.reason, "changed"), body.breakpoint);
           }
           break;
         case "loadedSource":
@@ -329,6 +330,7 @@ export function createDebugSession(connection: Connection) {
             functions: [],
             instructions: [],
             watchpoints: [],
+            console: [],
             exceptions: null,
           });
           setCore(false);
@@ -430,6 +432,8 @@ export function createDebugSession(connection: Connection) {
     removeFunction: breakpoints.removeFunction,
     instructions: breakpoints.instructions,
     toggleInstruction: breakpoints.toggleInstruction,
+    consoleBreakpoints: breakpoints.consoleBreakpoints,
+    removeConsoleBreakpoint: breakpoints.removeConsoleBreakpoint,
     filters: breakpoints.filters,
     exceptionChoices: breakpoints.exceptionChoices,
     editException: breakpoints.editException,

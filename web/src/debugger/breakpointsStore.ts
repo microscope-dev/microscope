@@ -6,6 +6,7 @@ import {
   bind,
   type Bound,
   byLine,
+  type ConsoleBreakpoint,
   type ExceptionChoice,
   type ExceptionFilter,
   type Frame,
@@ -13,6 +14,7 @@ import {
   type FunctionBreakpoint,
   type InstructionBreakpoint,
   type LineBreakpoint,
+  parseConsoleBreakpoint,
   parseFilters,
   type SharedBreakpoints,
   type Source,
@@ -41,6 +43,9 @@ export function createBreakpointsStore(deps: BreakpointsDeps) {
   const [functions, setFunctions] = createSignal<readonly FunctionBreakpoint[]>([]);
   const [watchpoints, setWatchpoints] = createSignal<readonly Watchpoint[]>([]);
   const [instructions, setInstructions] = createSignal<readonly InstructionBreakpoint[]>([]);
+  const [consoleBreakpoints, setConsoleBreakpoints] = createSignal<readonly ConsoleBreakpoint[]>(
+    [],
+  );
   const [exceptions, setExceptions] = createSignal<readonly ExceptionChoice[] | null>(null);
 
   /** Tells the hub, and so every other page, the list as it stands now. */
@@ -57,6 +62,7 @@ export function createBreakpointsStore(deps: BreakpointsDeps) {
       functions: [...functions()],
       instructions: [...instructions()],
       watchpoints: [...watchpoints()],
+      console: [...consoleBreakpoints()],
       exceptions: exceptions() === null ? null : [...(exceptions() ?? [])],
     };
     await request("microscope/breakpoints", shared);
@@ -73,6 +79,7 @@ export function createBreakpointsStore(deps: BreakpointsDeps) {
     setFunctions(shared.functions);
     setInstructions(shared.instructions);
     setWatchpoints(shared.watchpoints);
+    setConsoleBreakpoints(shared.console ?? []);
     setExceptions(shared.exceptions);
   };
 
@@ -307,29 +314,118 @@ export function createBreakpointsStore(deps: BreakpointsDeps) {
     sendWatchpoints(next).catch(failed);
   };
 
-  /** A `breakpoint` event: one bound later, such as when a library it lives in loads. */
-  function updateBreakpoint(changed: Record<string, unknown>) {
+  const removeConsoleBreakpoint = (id: number) => {
+    if (!canControl()) {
+      return;
+    }
+    request("microscope/removeBreakpoint", { id })
+      .then(() => {
+        setConsoleBreakpoints((now) => now.filter((each) => each.id !== id));
+        return publish();
+      })
+      .catch(failed);
+  };
+
+  /**
+   * Reconciles DAP `breakpoint` events (`new`, `changed`, `removed`). Console-created breakpoints
+   * live in `consoleBreakpoints` (matching DAP's `Group::Console`) so whole-group `setBreakpoints`
+   * and `setFunctionBreakpoints` replacements never touch or duplicate them.
+   */
+  function handleBreakpointEvent(reason: string, changed: Record<string, unknown>) {
     if (typeof changed.id !== "number") {
       return;
     }
+    const id = changed.id;
+    const has = (list: readonly Bound[]) => list.some((each) => each.id === id);
+    const inLines = () => [...lines().values()].some((list) => has(list));
+
+    if (reason === "removed") {
+      let touched = false;
+      if (consoleBreakpoints().some((each) => each.id === id)) {
+        setConsoleBreakpoints((now) => now.filter((each) => each.id !== id));
+        touched = true;
+      }
+      if (inLines()) {
+        setLines((now) => {
+          const next = new Map<string, readonly LineBreakpoint[]>();
+          for (const [key, list] of now) {
+            const kept = list.filter((each) => each.id !== id);
+            if (kept.length > 0) {
+              next.set(key, kept);
+            }
+          }
+          return next;
+        });
+        touched = true;
+      }
+      if (has(functions())) {
+        setFunctions((now) => now.filter((each) => each.id !== id));
+        touched = true;
+      }
+      if (has(instructions())) {
+        setInstructions((now) => now.filter((each) => each.id !== id));
+        touched = true;
+      }
+      if (has(watchpoints())) {
+        setWatchpoints((now) => now.filter((each) => each.id !== id));
+        touched = true;
+      }
+      if (touched && canControl()) {
+        publish().catch(() => {});
+      }
+      return;
+    }
+
     const update = <T extends Bound>(each: T): T =>
-      each.id === changed.id
-        ? bind(each, { ...changed, message: changed.message ?? each.message })
-        : each;
-    const has = (list: readonly Bound[]) => list.some((each) => each.id === changed.id);
-    if ([...lines().values()].some((list) => has(list))) {
+      each.id === id ? bind(each, { ...changed, message: changed.message ?? each.message }) : each;
+    let matchedWeb = false;
+    if (inLines()) {
       setLines(
         (now) => new Map([...now].map(([key, list]) => [key, list.map((each) => update(each))])),
       );
+      matchedWeb = true;
     }
     if (has(functions())) {
       setFunctions((now) => now.map((each) => update(each)));
+      matchedWeb = true;
     }
     if (has(instructions())) {
       setInstructions((now) => now.map((each) => update(each)));
+      matchedWeb = true;
     }
     if (has(watchpoints())) {
       setWatchpoints((now) => now.map((each) => update(each)));
+      matchedWeb = true;
+    }
+
+    const parsed = parseConsoleBreakpoint(changed);
+    if (!parsed) {
+      return;
+    }
+    const existingConsole = consoleBreakpoints().some((each) => each.id === id);
+    if (existingConsole) {
+      setConsoleBreakpoints((now) =>
+        now.map((each) =>
+          each.id === id
+            ? {
+                id,
+                source: parsed.source ?? each.source,
+                line: parsed.line ?? each.line,
+                address: parsed.address ?? each.address,
+                verified: parsed.verified,
+                message: typeof changed.message === "string" ? parsed.message : each.message,
+              }
+            : each,
+        ),
+      );
+      if (canControl()) {
+        publish().catch(() => {});
+      }
+    } else if (reason === "new" && !matchedWeb) {
+      setConsoleBreakpoints((now) => [...now, parsed].toSorted((a, b) => a.id - b.id));
+      if (canControl()) {
+        publish().catch(() => {});
+      }
     }
   }
 
@@ -353,6 +449,8 @@ export function createBreakpointsStore(deps: BreakpointsDeps) {
       changeFunctions((now) => now.filter((each) => each.name !== name)),
     instructions,
     toggleInstruction,
+    consoleBreakpoints,
+    removeConsoleBreakpoint,
     filters,
     exceptionChoices,
     editException,
@@ -360,6 +458,6 @@ export function createBreakpointsStore(deps: BreakpointsDeps) {
     watch,
     unwatch,
     adopt,
-    updateBreakpoint,
+    handleBreakpointEvent,
   };
 }

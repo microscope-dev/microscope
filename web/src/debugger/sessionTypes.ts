@@ -78,6 +78,16 @@ export interface InstructionBreakpoint {
   message: string;
 }
 
+/** A breakpoint created from the debug console (owned by DAP's `Group::Console`). */
+export interface ConsoleBreakpoint {
+  id: number;
+  source: Source | null;
+  line: number | null;
+  address: string | null;
+  verified: boolean;
+  message: string;
+}
+
 export type Granularity = "line" | "instruction";
 
 export interface Bound {
@@ -111,6 +121,7 @@ export interface SharedBreakpoints {
   functions: FunctionBreakpoint[];
   instructions: InstructionBreakpoint[];
   watchpoints: Watchpoint[];
+  console?: ConsoleBreakpoint[];
   /** Null until someone changes a filter: the debugger's defaults apply. */
   exceptions: ExceptionChoice[] | null;
 }
@@ -179,6 +190,28 @@ function parseSource(value: unknown): Source | null {
   };
 }
 
+export function parseConsoleBreakpoint(value: unknown): ConsoleBreakpoint | null {
+  if (!isRecord(value) || typeof value.id !== "number") {
+    return null;
+  }
+  const source = parseSource(value.source);
+  const line = typeof value.line === "number" && value.line > 0 ? value.line : null;
+  const address =
+    typeof value.instructionReference === "string" && value.instructionReference !== ""
+      ? value.instructionReference
+      : typeof value.address === "string" && value.address !== ""
+        ? value.address
+        : null;
+  return {
+    id: value.id,
+    source: source && sourceKey(source) !== "" ? source : null,
+    line,
+    address,
+    verified: value.verified === true,
+    message: str(value.message),
+  };
+}
+
 /** Reads a published list. Anything malformed is dropped rather than trusted. */
 export function parseShared(value: unknown): SharedBreakpoints | null {
   if (!isRecord(value)) {
@@ -231,6 +264,10 @@ export function parseShared(value: unknown): SharedBreakpoints | null {
         verified: each.verified === true,
         message: str(each.message),
       })),
+    console: records(value.console).flatMap((each) => {
+      const parsed = parseConsoleBreakpoint(each);
+      return parsed ? [parsed] : [];
+    }),
     exceptions: Array.isArray(value.exceptions)
       ? records(value.exceptions)
           .filter((each) => typeof each.filter === "string")

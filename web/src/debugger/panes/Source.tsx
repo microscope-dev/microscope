@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 
 import { isRecord } from "../../api";
 import { Button } from "../../ui/Button";
@@ -116,9 +116,21 @@ export function SourcePane(props: {
       editorNow = createSourceEditor(host, {
         label: "Source",
         onToggle: (line) => {
-          if (s.canControl() && path() !== "") {
-            s.toggleLine(source(), line);
+          const current = path();
+          if (!s.canControl() || current === "") {
+            return;
           }
+          const hasWebLine = (s.lines().get(current) ?? []).some((each) => each.line === line);
+          if (!hasWebLine) {
+            const consoleBp = s
+              .consoleBreakpoints()
+              .find((each) => each.source?.path === current && each.line === line);
+            if (consoleBp) {
+              s.removeConsoleBreakpoint(consoleBp.id);
+              return;
+            }
+          }
+          s.toggleLine(source(), line);
         },
         onCursor: (line) => {
           picked = { src: path(), line };
@@ -151,7 +163,7 @@ export function SourcePane(props: {
       setFailure("");
       return;
     }
-    if (text()?.path === now) {
+    if (untrack(text)?.path === now) {
       return;
     }
     const abort = new AbortController();
@@ -206,7 +218,13 @@ export function SourcePane(props: {
 
   const marks = createMemo(() => {
     const found = new Map<number, Mark>();
-    for (const each of s.lines().get(path()) ?? []) {
+    const current = path();
+    for (const each of s.consoleBreakpoints()) {
+      if (each.source?.path === current && each.line !== null) {
+        found.set(each.line, each.verified ? "bound" : "pending");
+      }
+    }
+    for (const each of s.lines().get(current) ?? []) {
       found.set(each.line, markOf(each));
     }
     return found;
