@@ -12,6 +12,7 @@ export interface Dashboard {
 export const markOf = (view: View) => (typeof view === "string" ? view : view.mark);
 
 export const defaultPanelHeight = 216;
+export const defaultFlameHeight = 480;
 
 export function boundedHeight(height: unknown): number {
   return typeof height === "number" && Number.isFinite(height)
@@ -19,8 +20,34 @@ export function boundedHeight(height: unknown): number {
     : defaultPanelHeight;
 }
 
+export function hasExplicitHeight(view: View): boolean {
+  return (
+    typeof view !== "string" &&
+    typeof view.panelHeight === "number" &&
+    Number.isFinite(view.panelHeight)
+  );
+}
+
 export function panelHeight(view: View): number {
   return typeof view === "string" ? defaultPanelHeight : boundedHeight(view.panelHeight);
+}
+
+/**
+ * Computes the rendered viewport height for a panel: respects explicit `panelHeight`, expands
+ * single-row profile boards to fill available page height, and gives flame graphs at least 480 px.
+ */
+export function autoPanelHeight(
+  panel: Panel,
+  singleRowProfile: boolean,
+  availableHeight: number,
+): number {
+  if (hasExplicitHeight(panel.view)) return panelHeight(panel.view);
+  if (singleRowProfile) {
+    return boundedHeight(Math.max(defaultFlameHeight, Math.min(960, availableHeight)));
+  }
+  const mark = markOf(panel.view);
+  if (mark === "flame" || mark === "differential") return defaultFlameHeight;
+  return defaultPanelHeight;
 }
 
 export function withPanelHeight(view: View, height: number): View {

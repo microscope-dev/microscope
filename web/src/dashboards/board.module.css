@@ -193,6 +193,17 @@
   color: var(--ink-muted);
   font-size: 12px;
 }
+.captionBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+}
+.hint {
+  color: var(--ink-subtle);
+}
 .card summary {
   cursor: pointer;
   margin-top: 10px;

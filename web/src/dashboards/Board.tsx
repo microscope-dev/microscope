@@ -19,11 +19,11 @@ import { Session } from "./editor";
 import { type Focus, narrow, pick, profileScope, sqlFocus, waterfallTraces } from "./focus";
 import { createLayout, rows as gridRows, type Size } from "./layout";
 import {
+  autoPanelHeight,
   type Dashboard,
   type Frame,
   markOf,
   type Panel,
-  panelHeight,
   type Result,
   type Rows,
 } from "./model";
@@ -61,6 +61,8 @@ type OpenTrace = (trace: string, span: string, data: Rows) => void;
 function Card(props: {
   openTrace: OpenTrace | undefined;
   panel: Panel;
+  singleRowProfile: boolean;
+  availableHeight: number;
   layout: ReturnType<typeof createLayout>;
   edit: (() => void) | undefined;
   answer: Answer | undefined;
@@ -74,7 +76,9 @@ function Card(props: {
 }) {
   const [raw, toggle] = createSignal(false);
   const [preview, setPreview] = createSignal<Size>();
-  const height = () => preview()?.height ?? panelHeight(props.panel.view);
+  const height = () =>
+    preview()?.height ??
+    autoPanelHeight(props.panel, props.singleRowProfile, props.availableHeight);
   const snapshot = createMemo(() => {
     const result = props.answer?.data;
     return result?.kind === "rows" ? narrow(result, props.focus) : result;
@@ -209,6 +213,7 @@ function Card(props: {
                     selection={props.selection}
                     data={result()}
                     view={raw() ? (props.panel.profile ? "tree" : "table") : props.panel.view}
+                    hint={props.panel.profile && !raw() ? "Click a frame for details" : undefined}
                     select={(i, description) => props.choose(result(), i, description)}
                   />
                 }
@@ -295,6 +300,14 @@ export function Board(props: {
   });
   const [picked, inspect] = createSignal("");
   const [frame, showFrame] = createSignal<Frame>();
+  const [availableHeight, setAvailableHeight] = createSignal(480);
+  let gridElement: HTMLDivElement | undefined;
+  const singleRowProfile = createMemo(
+    () =>
+      props.dashboard.panels.length > 0 &&
+      props.dashboard.panels.every((panel) => Boolean(panel.profile)) &&
+      props.dashboard.panels.reduce((sum, panel) => sum + panel.width, 0) <= 12,
+  );
   let opening: Promise<void> | undefined;
   const reads = refreshes(
     async (query, signal) => {
@@ -406,11 +419,21 @@ export function Board(props: {
       };
     },
   );
+  const measure = () => {
+    const top = gridElement?.getBoundingClientRect().top ?? 0;
+    const room = Math.floor((window.innerHeight - top - 168) / 24) * 24;
+    setAvailableHeight(Math.max(480, Math.min(960, room)));
+  };
   onSettled(() => {
     if (props.openTrace && typeof history.state?.dashboardScroll === "number")
       document.querySelector("main")?.scrollTo(0, history.state.dashboardScroll);
+    measure();
+    window.addEventListener("resize", measure);
     window.addEventListener("popstate", back);
-    return () => window.removeEventListener("popstate", back);
+    return () => {
+      window.removeEventListener("resize", measure);
+      window.removeEventListener("popstate", back);
+    };
   });
   onCleanup(() => {
     reads.clear();
@@ -467,13 +490,21 @@ export function Board(props: {
       <Show when={picked()}>
         <output class={styles.selection}>{picked()}</output>
       </Show>
-      <div class={styles.grid} data-panel-grid="">
+      <div
+        ref={(element) => {
+          gridElement = element;
+        }}
+        class={styles.grid}
+        data-panel-grid=""
+      >
         <For each={props.dashboard.panels}>
           {(panel) => (
             <Card
               openTrace={props.openTrace}
               layout={layout}
               panel={panel}
+              singleRowProfile={singleRowProfile()}
+              availableHeight={availableHeight()}
               edit={props.editing === false ? undefined : () => edit(panel)}
               answer={
                 source.active && panel.profile

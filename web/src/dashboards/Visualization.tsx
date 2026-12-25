@@ -146,6 +146,7 @@ export function Visualization(props: {
   data: Result;
   view: View;
   viewportHeight?: number;
+  hint?: string | undefined;
   select: (index: number, description: string) => void;
 }) {
   const viewportHeight = () => props.viewportHeight ?? defaultPanelHeight;
@@ -344,8 +345,15 @@ export function Visualization(props: {
           />
         </div>
       </div>
-      <Show when={caption()}>
-        <small>{caption()}</small>
+      <Show when={caption() || props.hint}>
+        <div class={styles.captionBar}>
+          <Show when={caption()}>
+            <small>{caption()}</small>
+          </Show>
+          <Show when={props.hint}>
+            <small class={styles.hint}>{props.hint}</small>
+          </Show>
+        </div>
       </Show>
     </>
   );
