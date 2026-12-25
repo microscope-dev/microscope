@@ -16,7 +16,15 @@ import { utc } from "../time/zone";
 import { Button } from "../ui/Button";
 import { Sandbox } from "../visualize/sandbox";
 import { Session } from "./editor";
-import { type Focus, narrow, pick, profileScope, sqlFocus, waterfallTraces } from "./focus";
+import {
+  type Focus,
+  narrow,
+  pick,
+  profileScope,
+  sqlFocus,
+  urlWithTrace,
+  waterfallTraces,
+} from "./focus";
 import { createLayout, rows as gridRows, type Size } from "./layout";
 import {
   autoPanelHeight,
@@ -90,8 +98,13 @@ function Card(props: {
     if (raw() || markOf(view) !== "waterfall" || result?.kind !== "rows") return;
     return waterfallTraces(result, typeof view === "string" ? {} : view.fields);
   });
-  const trace = () =>
-    groups()?.has(selectedTrace()) ? selectedTrace() : groups()?.keys().next().value;
+  const trace = () => {
+    const options = groups();
+    if (!options) return;
+    if (options.has(selectedTrace())) return selectedTrace();
+    if (props.focus.trace && options.has(props.focus.trace)) return props.focus.trace;
+    return options.keys().next().value;
+  };
   const data = createMemo(() => {
     const result = snapshot();
     const rows = groups()?.get(trace() ?? "");
@@ -175,7 +188,22 @@ function Card(props: {
               <select
                 aria-label="Waterfall trace"
                 value={trace()}
-                onChange={(e) => selectTrace(e.currentTarget.value)}
+                onChange={(e) => {
+                  const next = e.currentTarget.value;
+                  selectTrace(next);
+                  if (!props.openTrace) {
+                    history.replaceState(
+                      history.state,
+                      "",
+                      urlWithTrace(
+                        window.location.pathname,
+                        window.location.search,
+                        window.location.hash,
+                        next,
+                      ),
+                    );
+                  }
+                }}
               >
                 <For each={Array.from(options().keys())}>
                   {(id) => (
@@ -286,7 +314,8 @@ export function Board(props: {
   const profiles = createProfiles();
   const sql = sqlReader();
   const [answers, publish] = createSignal(new Map<string, Answer>());
-  const initial = untrack(() => props.initialFocus) ?? {};
+  const emptyFocus: Focus = {};
+  const initial = () => props.initialFocus ?? emptyFocus;
   // Identifies the time shown. It leaves out when a live range was paused, which moves nothing.
   const time = createMemo(() => {
     const { fromNs, toNs, seconds, today } = scope();
@@ -296,7 +325,7 @@ export function Board(props: {
   const [narrowed, setNarrowed] = createSignal<{ focus: Focus; time: string } | null>(null);
   const focus = createMemo(() => {
     const current = narrowed();
-    return current?.time === time() ? current.focus : initial;
+    return current?.time === time() ? current.focus : initial();
   });
   const [picked, inspect] = createSignal("");
   const [frame, showFrame] = createSignal<Frame>();
@@ -457,7 +486,15 @@ export function Board(props: {
     }
     if (next !== current) {
       const focused = { focus: next, time: time() };
-      history.pushState({ ...history.state, binding, dashboardFocus: focused }, "");
+      const url = props.openTrace
+        ? ""
+        : urlWithTrace(
+            window.location.pathname,
+            window.location.search,
+            window.location.hash,
+            next.trace,
+          );
+      history.pushState({ ...history.state, binding, dashboardFocus: focused }, "", url);
       reset(focused);
     }
     inspect(description);
@@ -465,7 +502,7 @@ export function Board(props: {
   }
   return (
     <>
-      <Show when={focus() !== initial || initial.fn || initial.trace}>
+      <Show when={focus() !== initial() || initial().fn || initial().trace}>
         <div class={styles.bar}>
           <Show when={focus().bucket}>
             <span>Selected bucket</span>
@@ -479,11 +516,18 @@ export function Board(props: {
           <Show when={focus().span}>
             <span>CPU near {focus().span?.service} (time overlap only)</span>
           </Show>
-          <Show when={focus() !== initial}>
+          <Show when={focus() !== initial()}>
             <Button onClick={() => history.back()}>Back</Button>
           </Show>
-          <Show when={initial.fn || initial.trace}>
-            <Button onClick={props.clearFocus}>Clear {initial.fn ? "function" : "trace"}</Button>
+          <Show when={initial().fn || initial().trace}>
+            <Button
+              onClick={() => {
+                reset(null);
+                props.clearFocus?.();
+              }}
+            >
+              Clear {initial().fn ? "function" : "trace"}
+            </Button>
           </Show>
         </div>
       </Show>

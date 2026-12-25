@@ -26,6 +26,17 @@ export function linkedFocus(id: string, search: string): Focus {
 export const withoutFocus = (search: string) =>
   encode(selection, { fn: "", trace: "", span: "" }, search);
 
+/** Returns a path + search + hash with `trace` set to a valid 32-hex ID, or cleared when empty. */
+export function urlWithTrace(
+  pathname: string,
+  search: string,
+  hash: string,
+  trace?: string,
+): string {
+  const next = trace && validTrace(trace) ? trace.toLowerCase() : "";
+  return `${pathname}${encode({ trace: text() }, { trace: next }, search)}${hash}`;
+}
+
 export function waterfallTraces(data: Rows, fields: Record<string, string> = {}) {
   const column = data.columns.findIndex(({ name }) =>
     fields.trace ? name === fields.trace : name === "trace_id" || name === "trace",

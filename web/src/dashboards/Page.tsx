@@ -1,4 +1,4 @@
-import { useNavigate } from "@solidjs/router";
+import { useLocation, useNavigate } from "@solidjs/router";
 import { createEffect, createMemo, createSignal, onSettled, Show } from "solid-js";
 
 import { getJson, isRecord } from "../api";
@@ -16,6 +16,7 @@ import { Board, download, type Source } from "./Board";
 import { adaptDashboardBuckets, runDurationNs } from "./bucket";
 import captureBoard from "./capture.json";
 import { Editor } from "./editor";
+import { type Focus, linkedTrace, urlWithTrace } from "./focus";
 import type { Dashboard } from "./model";
 import comparison from "./profile-comparison.json";
 import health from "./service-health.json";
@@ -54,6 +55,8 @@ function Recording(props: {
   source: Source;
   dashboard: Dashboard;
   change: (board: Dashboard) => void;
+  initialFocus?: Focus | undefined;
+  clearFocus?: () => void;
 }) {
   const [paused, pause] = createSignal<number | null>(null);
   const [zoomed, zoom] = createSignal<WindowNs | null>(null);
@@ -85,6 +88,8 @@ function Recording(props: {
         every={props.source.active && !zoomed() && paused() === null ? 5000 : null}
         zoom={zoom}
         zoomOut={() => zoom(null)}
+        {...(props.initialFocus ? { initialFocus: props.initialFocus } : {})}
+        {...(props.clearFocus ? { clearFocus: props.clearFocus } : {})}
       />
     </>
   );
@@ -92,14 +97,23 @@ function Recording(props: {
 
 export function LocalPage() {
   const runtime = useRuntime();
+  const location = useLocation();
+  const navigate = useNavigate();
   const starter = starters.get(new URLSearchParams(location.search).get("starter") ?? "");
   const [uploadable, allowUpload] = createSignal(false);
   const [source, bind] = createSignal<Source>();
   const [upload, setUpload] = createSignal(false);
   const [dashboard, edit] = createSignal<Dashboard>(health as Dashboard);
   const showUpload = () => setUpload(true);
+  const initialFocus = createMemo((): Focus | undefined => {
+    const trace = linkedTrace(location.search);
+    return trace ? { trace } : undefined;
+  });
+  const clearFocus = () =>
+    navigate(urlWithTrace(location.pathname, location.search, location.hash, ""), {
+      scroll: false,
+    });
   if (runtime.mode === "local") {
-    const navigate = useNavigate();
     usePageCommands(() => [
       openCaptureCommand(navigate),
       ...(source() && uploadable()
@@ -235,7 +249,13 @@ export function LocalPage() {
                 </>
               }
             />
-            <Recording source={bound} dashboard={dashboard()} change={edit} />
+            <Recording
+              source={bound}
+              dashboard={dashboard()}
+              change={edit}
+              initialFocus={initialFocus()}
+              clearFocus={clearFocus}
+            />
           </>
         )}
       </Show>
