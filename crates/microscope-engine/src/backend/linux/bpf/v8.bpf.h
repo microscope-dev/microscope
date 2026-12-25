@@ -80,6 +80,51 @@ __noinline int v8_frame(const struct v8_layout *layout, u64 fp, u64 pc, u32 firs
 	return 1;
 }
 
+struct v8_walk_state {
+	const struct v8_layout *layout;
+	struct v8_stack *stack;
+	u64 fp;
+	u64 pc;
+};
+
+static __always_inline long v8_walk_step(u32 index, struct v8_walk_state *state)
+{
+	struct v8_stack *stack = state->stack;
+	struct v8_stack_record *header = &stack->header;
+	u64 fp = state->fp;
+	if (!fp) {
+		header->end = V8_END_COMPLETE;
+		return 1;
+	}
+
+	u32 at = header->frames;
+	if (at >= V8_FRAMES)
+		return 1;
+	if (v8_frame(state->layout, fp, state->pc, index == 0,
+		     &stack->frames[at & (V8_FRAMES - 1)]))
+		header->frames = at + 1;
+
+	u64 caller = 0;
+	u64 caller_pc = 0;
+	if (v8_word(fp, &caller) || v8_word(fp + 8, &caller_pc)) {
+		header->end = V8_END_UNREADABLE;
+		return 1;
+	}
+
+	if (caller && caller <= fp) {
+		header->end = V8_END_UNREADABLE;
+		return 1;
+	}
+	state->fp = caller;
+	state->pc = caller_pc;
+	return 0;
+}
+
+static long v8_walk_callback(u32 index, void *context)
+{
+	return v8_walk_step(index, context);
+}
+
 __noinline int v8_walk(const struct v8_layout *layout, struct v8_stack *stack, u64 fp, u64 pc)
 {
 	if (!layout || !stack)
@@ -88,29 +133,18 @@ __noinline int v8_walk(const struct v8_layout *layout, struct v8_stack *stack, u
 	struct v8_stack_record *header = &stack->header;
 	header->frames = 0;
 	header->end = V8_END_BOUNDED;
-	for (u32 i = 0; i < V8_STEPS; i++) {
-		if (!fp) {
-			header->end = V8_END_COMPLETE;
-			break;
-		}
-
-		u32 at = header->frames;
-		if (at >= V8_FRAMES)
-			break;
-		if (v8_frame(layout, fp, pc, i == 0, &stack->frames[at & (V8_FRAMES - 1)]))
-			header->frames = at + 1;
-
-		u64 caller = 0;
-		if (v8_word(fp, &caller) || v8_word(fp + 8, &pc)) {
-			header->end = V8_END_UNREADABLE;
-			break;
-		}
-
-		if (caller && caller <= fp) {
-			header->end = V8_END_UNREADABLE;
-			break;
-		}
-		fp = caller;
+	struct v8_walk_state state = {
+		.layout = layout,
+		.stack = stack,
+		.fp = fp,
+		.pc = pc,
+	};
+	if (loop_helper) {
+		bpf_loop(V8_STEPS, v8_walk_callback, &state, 0);
+	} else {
+		for (u32 i = 0; i < V8_STEPS; i++)
+			if (v8_walk_step(i, &state))
+				break;
 	}
 
 	return header->frames;
