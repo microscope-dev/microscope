@@ -654,6 +654,9 @@ const fn look(view: StackView) -> microscope_engine::profiler::Look {
 fn truncations(profile: &Profile, out: &mut impl std::io::Write) -> Result<()> {
     let truncations = profile.truncations();
     let mut limited = 0;
+    let mut interpreted_ended = 0;
+    let interpreted_label =
+        microscope_data::capture::records::Truncation::InterpretedEnded.describe();
     if !truncations.is_empty() {
         writeln!(out)?;
         writeln!(out, "Stacks that end short of their outermost frame:")?;
@@ -661,6 +664,8 @@ fn truncations(profile: &Profile, out: &mut impl std::io::Write) -> Result<()> {
             writeln!(out, "  {count:>8}  {reason}")?;
             if reason == "kernel call chain limit" {
                 limited = count;
+            } else if reason == interpreted_label {
+                interpreted_ended = count;
             }
         }
     }
@@ -673,6 +678,11 @@ fn truncations(profile: &Profile, out: &mut impl std::io::Write) -> Result<()> {
             plural(limited, "stack"),
             microscope_engine::profiler::CHAIN_LIMIT
         )?;
+    }
+
+    if let Some(mut warning) = super::summary::interpreted_truncation_warning(interpreted_ended) {
+        warning[..1].make_ascii_uppercase();
+        writeln!(out, "{warning}.")?;
     }
 
     let exhausted = profile.stack_copy_exhausted();

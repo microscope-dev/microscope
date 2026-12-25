@@ -20,7 +20,10 @@ use super::args::{
 };
 use super::calls;
 use super::render::ordinary_report;
-use super::summary::{lost_records_note, recording_notes};
+use super::summary::{
+    interpreted_truncation_count, interpreted_truncation_warning, lost_records_note,
+    recording_notes, throttle_warning,
+};
 
 pub fn run_symbolize(args: &SymbolizeArgs) -> std::process::ExitCode {
     match symbolize(args) {
@@ -704,6 +707,12 @@ pub(super) fn report_losses(profile: &Profile) {
     }
     if let Some(dropped) = profile.dropped_samples() {
         eprintln!("microscope: {dropped}");
+    }
+    if let Some(warning) = throttle_warning(profile) {
+        eprintln!("microscope: {warning}");
+    }
+    if let Some(warning) = interpreted_truncation_warning(interpreted_truncation_count(profile)) {
+        eprintln!("microscope: {warning}");
     }
     if let Some(starved) = without_a_counter(profile, 0) {
         eprintln!("microscope: {starved}");

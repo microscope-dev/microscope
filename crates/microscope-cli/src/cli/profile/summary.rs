@@ -507,6 +507,35 @@ pub(super) fn write_summary_header(
     Ok(())
 }
 
+pub(super) fn throttle_warning(profile: &Profile) -> Option<String> {
+    let throttles = profile.throttles();
+    (throttles > 0).then(|| {
+        format!(
+            "warning: the kernel throttled sampling {} because the requested --rate \
+             exceeded its limit; reported CPU time may be under-counted (use a lower --rate)",
+            plural(throttles, "time")
+        )
+    })
+}
+
+pub(super) fn interpreted_truncation_count(profile: &Profile) -> u64 {
+    use microscope_data::capture::records::{AccountKind, Truncation};
+
+    profile
+        .capture()
+        .account(AccountKind::Truncated as u32 + Truncation::InterpretedEnded as u32)
+}
+
+pub(super) fn interpreted_truncation_warning(count: u64) -> Option<String> {
+    (count > 0).then(|| {
+        format!(
+            "warning: {} hit the interpreted stack frame limit or ended early; \
+             outer-caller totals may be under-reported",
+            plural(count, "sample")
+        )
+    })
+}
+
 pub(super) fn summary(
     profile: &Profile,
     selected_event: Option<u32>,
@@ -564,6 +593,10 @@ pub(super) fn summary(
     if should_show_ring_warning(profile)
         && let Some(warning) = profile.setting("ring warning")
     {
+        writeln!(out, "{warning}.")?;
+    }
+    if let Some(mut warning) = throttle_warning(profile) {
+        warning[..1].make_ascii_uppercase();
         writeln!(out, "{warning}.")?;
     }
 

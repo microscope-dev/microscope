@@ -1119,3 +1119,78 @@ fn pid_and_tid_filter_syscalls_headers_and_json_totals() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn report_warns_on_kernel_throttles_and_interpreted_stack_truncations() {
+    use clap::Parser as _;
+    use microscope_data::capture::CaptureBuilder;
+    use microscope_data::capture::records::{AccountKind, NONE, Truncation};
+    use microscope_data::model::{Pid, Tid};
+    use microscope_engine::profiler::Profile;
+
+    #[derive(clap::Parser)]
+    struct Wrapper {
+        #[command(flatten)]
+        args: super::ReportArgs,
+    }
+
+    let build = |throttles: u64, interpreted_ended: u64| -> Profile {
+        let mut builder = CaptureBuilder::new();
+        builder.setting("program", "node");
+        builder.setting("weight", "nanoseconds");
+        let thread = builder.thread(Pid::new(1), Tid::new(1), 0);
+        builder.sample(thread, 100, 1_000_000, NONE, NONE);
+        if throttles > 0 {
+            builder.count(AccountKind::Throttles as u32, throttles);
+        }
+        if interpreted_ended > 0 {
+            builder.count(
+                AccountKind::Truncated as u32 + Truncation::InterpretedEnded as u32,
+                interpreted_ended,
+            );
+        }
+        let mut bytes = Vec::new();
+        microscope_data::capture::file::write(&builder.finish(), &mut bytes).unwrap();
+        Profile::from_bytes(&bytes).unwrap().profile
+    };
+
+    let render = |profile: &Profile| -> String {
+        let args = Wrapper::try_parse_from(["microscope", "a.usprof"])
+            .unwrap()
+            .args;
+        let mut out = Vec::new();
+        super::render::ordinary_report(profile, &args, &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+
+    // Clean profile emits neither warning.
+    let clean = render(&build(0, 0));
+    assert!(!clean.contains("throttled"), "{clean}");
+    assert!(!clean.contains("interpreted stack frame limit"), "{clean}");
+
+    // Singular counts format cleanly.
+    let one = render(&build(1, 1));
+    assert!(
+        one.contains("Warning: the kernel throttled sampling 1 time because the requested --rate exceeded its limit; reported CPU time may be under-counted (use a lower --rate)."),
+        "{one}"
+    );
+    assert!(
+        one.contains("Warning: 1 sample hit the interpreted stack frame limit or ended early; outer-caller totals may be under-reported."),
+        "{one}"
+    );
+
+    // Plural counts format cleanly and appear alongside the truncation table entry.
+    let many = render(&build(14, 942));
+    assert!(
+        many.contains("Warning: the kernel throttled sampling 14 times"),
+        "{many}"
+    );
+    assert!(
+        many.contains("942  interpreted frames ended early"),
+        "{many}"
+    );
+    assert!(
+        many.contains("Warning: 942 samples hit the interpreted stack frame limit or ended early; outer-caller totals may be under-reported."),
+        "{many}"
+    );
+}
