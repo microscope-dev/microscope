@@ -1200,6 +1200,73 @@ mod bpf {
         }
     }
 
+    #[test]
+    #[ignore = "needs CAP_BPF and CAP_PERFMON: run with `just test-bpf`"]
+    fn deep_js_recursion_keeps_outer_callers_past_64_frames() {
+        let launcher = std::env::var_os("MICROSCOPE_BPF_LAUNCHER")
+            .expect("MICROSCOPE_BPF_LAUNCHER names the microscope-bpf wrapper");
+        let scratch = ScratchDir::new("node-deep-recursion-bpf");
+        let profile = scratch.path().join("deep.usprof");
+        let script = scratch.path().join("deep-stack.cjs");
+        std::fs::write(
+            &script,
+            "function leaf(ms) {\n\
+               const end = Date.now() + ms;\n\
+               let x = 0;\n\
+               while (Date.now() < end) {\n\
+                 for (let i = 0; i < 100000; i++) x = (x + i) | 0;\n\
+               }\n\
+               return x;\n\
+             }\n\
+             function rec(n, ms) {\n\
+               if (n <= 0) return leaf(ms);\n\
+               return rec(n - 1, ms) + 1;\n\
+             }\n\
+             function outer(depth, ms) {\n\
+               return rec(depth, ms);\n\
+             }\n\
+             outer(100, 700);\n",
+        )
+        .expect("write deep-stack script");
+
+        let finished = Command::new(&launcher)
+            .arg(crate::support::microscope_bin())
+            .args(["record", "--output"])
+            .arg(&profile)
+            .arg("--")
+            .arg(node::node(ENTRY))
+            .arg(&script)
+            .env_remove("NODE_OPTIONS")
+            .stdin(Stdio::null())
+            .output()
+            .expect("run microscope");
+        assert!(
+            finished.status.success(),
+            "{}",
+            String::from_utf8_lossy(&finished.stderr)
+        );
+
+        let profile = Profile::read(&profile).expect("read the profile").profile;
+        let top = profile.top(microscope::profiler::StackView::default());
+        let total: u64 = profile.threads().iter().map(|t| t.weight).sum();
+        let outer = top
+            .iter()
+            .filter(|f| f.name.contains("outer"))
+            .map(|f| f.total)
+            .max()
+            .unwrap_or(0);
+        let leaf = top
+            .iter()
+            .filter(|f| f.name.contains("leaf"))
+            .map(|f| f.total)
+            .max()
+            .unwrap_or(0);
+        assert!(
+            leaf > 0 && outer * 100 >= leaf * 50,
+            "expected outer ({outer}) to retain at least 50% of leaf ({leaf}) CPU time across 100-deep recursion (total={total}); top={top:#?}"
+        );
+    }
+
     fn process_paths(profile: &Profile, rows: Vec<u32>, look: Look) -> BTreeMap<Vec<String>, u64> {
         let keys = profile.keys(Granularity::Line);
         let tree = keys.aggregate(&Query {

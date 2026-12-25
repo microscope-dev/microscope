@@ -5,9 +5,9 @@
 
 #include "records.h"
 
-#define V8_FRAMES 64
+#define V8_FRAMES 256
 
-#define V8_STEPS 256
+#define V8_STEPS 512
 
 struct v8_stack {
 	struct v8_stack_record header;

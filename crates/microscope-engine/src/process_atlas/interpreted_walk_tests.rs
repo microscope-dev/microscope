@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::super::sampler_wire::{V8Isolate, decode_go, decode_v8, go_stacks};
+use super::super::sampler_wire::{V8End, V8Isolate, decode_go, decode_v8, go_stacks};
 use super::*;
 use crate::VirtualAddress;
 use crate::unwind::sample::OtherStacks as _;
@@ -217,4 +217,102 @@ fn a_v8_thread_has_no_isolate_until_the_linker_fills_its_slot() {
 
     assert_eq!(isolate(0), V8Isolate::Unreadable);
     assert_eq!(isolate(VARIABLE), V8Isolate::Read(ISOLATE));
+}
+
+#[test]
+fn walk_v8_captures_deep_js_recursion_past_64_frames_and_bounds_at_cap() {
+    const TAG: u32 = 1;
+    const FN_MAP: u64 = 0x2000 + TAG as u64;
+    const SHARED_MAP: u64 = 0x2100 + TAG as u64;
+    const SHARED_OBJ: u64 = 0x3000 + TAG as u64;
+    const FN_OBJ: u64 = 0x4000 + TAG as u64;
+    const MARKER: u64 = 0x5000 + TAG as u64;
+    const FN_TYPE: u32 = 100;
+    const SHARED_TYPE: u32 = 101;
+    const SCRIPT_TYPE: u32 = 102;
+
+    let layout = RawV8Layout {
+        fp_function: -8,
+        fp_marker: -16,
+        fp_bytecode_array: -24,
+        fp_bytecode_offset: -32,
+        heap_object_tag_mask: 3,
+        heap_object_tag: TAG,
+        object_map: 0,
+        map_instance_type: 8,
+        first_function_type: FN_TYPE,
+        last_function_type: FN_TYPE,
+        shared_type: SHARED_TYPE,
+        script_type: SCRIPT_TYPE,
+        function_shared: 16,
+        shared_script: 24,
+        shared_literal_id: 32,
+        script_id: 16,
+        ..RawV8Layout::new_zeroed()
+    };
+
+    let build_chain = |depth: usize| {
+        let mut mem: BTreeMap<u64, u64> = BTreeMap::from([
+            (FN_MAP - u64::from(TAG) + 8, u64::from(FN_TYPE)),
+            (SHARED_MAP - u64::from(TAG) + 8, u64::from(SHARED_TYPE)),
+            (FN_OBJ - u64::from(TAG), FN_MAP),
+            (FN_OBJ - u64::from(TAG) + 16, SHARED_OBJ),
+            (SHARED_OBJ - u64::from(TAG), SHARED_MAP),
+            (SHARED_OBJ - u64::from(TAG) + 24, 0),
+            (SHARED_OBJ - u64::from(TAG) + 32, 7),
+        ]);
+        let base_fp = 0x10_0000_u64;
+        for i in 0..depth {
+            let fp = base_fp + (i as u64) * 0x40;
+            let caller_fp = if i + 1 < depth { fp + 0x40 } else { 0 };
+            let caller_pc = 0x80_0000 + ((i + 1) as u64) * 0x10;
+            mem.insert(fp, caller_fp);
+            mem.insert(fp + 8, caller_pc);
+            mem.insert(fp - 8, FN_OBJ);
+            mem.insert(fp - 16, MARKER);
+            mem.insert(fp - 24, 0);
+            mem.insert(fp - 32, 0);
+        }
+        let read = move |address: u64, out: &mut [u8]| {
+            let aligned = address & !7;
+            let Ok(shift) = usize::try_from(address - aligned) else {
+                return false;
+            };
+            let Some(&word) = mem.get(&aligned) else {
+                return false;
+            };
+            let bytes = word.to_le_bytes();
+            let Some(slice) = bytes.get(shift..shift + out.len()) else {
+                return false;
+            };
+            out.copy_from_slice(slice);
+            true
+        };
+        let mut out = Vec::new();
+        walk_v8(
+            &layout,
+            V8WalkThread {
+                capture_tid: 8,
+                pid: 7,
+                fp: base_fp,
+                pc: 0x80_0000,
+                tsd_base: 0,
+            },
+            &read,
+            &mut out,
+        );
+        out
+    };
+
+    // 120-deep recursion completes cleanly without truncating at the old 64-frame cap.
+    let deep = build_chain(120);
+    let parsed = decode_v8(&deep).expect("decode deep v8 stack");
+    assert_eq!(parsed.end, V8End::Complete);
+    assert_eq!(parsed.frames.len(), 120);
+
+    // A 300-deep chain bounds cleanly at V8_FRAMES (256) with V8End::Bounded.
+    let capped = build_chain(300);
+    let parsed_cap = decode_v8(&capped).expect("decode capped v8 stack");
+    assert_eq!(parsed_cap.end, V8End::Bounded);
+    assert_eq!(parsed_cap.frames.len(), 256);
 }

@@ -414,8 +414,8 @@ pub fn walk_python(
     state
 }
 
-const V8_FRAMES: usize = 64;
-const V8_STEPS: usize = 256;
+const V8_FRAMES: usize = 256;
+const V8_STEPS: usize = 512;
 
 const V8_END_COMPLETE: u8 = 0;
 const V8_END_BOUNDED: u8 = 1;
