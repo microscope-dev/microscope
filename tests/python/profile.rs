@@ -794,7 +794,7 @@ fn the_bpf_engine_names_the_missing_requirement_and_starts_nothing() {
         }),
         "{why}"
     );
-    assert!(why.contains("--snapshots 10ms"), "{why}");
+    assert!(!why.contains("--snapshots 10ms"), "{why}");
     assert!(!marker.exists(), "the program started");
 }
 
@@ -866,7 +866,7 @@ fn a_namespaced_recorder_records_python_unnamed_and_says_why() {
         "{error}"
     );
     assert!(error.contains("initial PID namespace"), "{error}");
-    assert!(error.contains("--snapshots 10ms"), "{error}");
+    assert!(!error.contains("--snapshots 10ms"), "{error}");
     assert!(marker.exists(), "the target never ran");
 }
 

@@ -86,8 +86,8 @@ pub fn check_namespace() -> Result<(), SamplerError> {
         .and_then(|namespace| initial_pid_namespace(&namespace));
     match observed {
         Ok(true) => Ok(()),
-        Ok(false) => Err(SamplerError::Unavailable("walking Python and JavaScript frames with BPF requires the recorder in the initial PID namespace; run it on the host, or record with --snapshots 10ms".into())),
-        Err(error) => Err(SamplerError::Unavailable(format!("cannot prove the recorder uses the initial PID namespace, which walking Python and JavaScript frames with BPF requires: {error}; record with --snapshots 10ms"))),
+        Ok(false) => Err(SamplerError::Unavailable("walking Python and JavaScript frames with BPF requires the recorder in the initial PID namespace; run it on the host".into())),
+        Err(error) => Err(SamplerError::Unavailable(format!("cannot prove the recorder uses the initial PID namespace, which walking Python and JavaScript frames with BPF requires: {error}"))),
     }
 }
 
@@ -101,10 +101,7 @@ pub fn unwalkable() -> Option<String> {
         .lacks_privileges()
         .map(|missing| {
             let setcap = super::super::syscalls::bpf::setcap_command();
-            format!(
-                "this process {missing}, which naming them needs; run `{setcap}` or record with \
-                 --snapshots 10ms to read them as the program runs"
-            )
+            format!("this process {missing}, which naming them needs; run `{setcap}`")
         })
 }
 
@@ -482,8 +479,7 @@ impl Sampler {
                  and this process {missing}.\n  \
                  Grant capabilities once:\n    \
                  {setcap}\n  \
-                 Or run in a unit with AmbientCapabilities=CAP_BPF CAP_PERFMON, or pass \
-                 --snapshots 10ms to read frames without privilege."
+                 Or run in a unit with AmbientCapabilities=CAP_BPF CAP_PERFMON."
             )));
         }
 
