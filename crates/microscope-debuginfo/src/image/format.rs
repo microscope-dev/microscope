@@ -11,7 +11,7 @@ pub const FORMAT_VERSION: u32 = 2;
 
 /// Semantic normalization revision; bump when indexer output changes for the
 /// same input binary even if table record layouts stay identical.
-pub const NORMALIZATION_REVISION: u32 = 28;
+pub const NORMALIZATION_REVISION: u32 = 29;
 
 pub const TABLE_ALIGNMENT: usize = 64;
 

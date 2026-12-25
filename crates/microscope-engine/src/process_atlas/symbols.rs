@@ -254,7 +254,9 @@ pub fn positions(
                 .enumerate()
                 .skip(next)
                 .find(|(_, (native, pointer))| {
-                    *native == address && pointer.is_none_or(|pointer| pointer == fp)
+                    (*native == address
+                        || *native == VirtualAddress::new(address.get().wrapping_add(1)))
+                        && pointer.is_none_or(|pointer| pointer == fp)
                 })
                 .map(|(index, _)| index);
             found.map_or(natives.len(), |index| {

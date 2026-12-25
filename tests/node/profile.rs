@@ -1267,6 +1267,100 @@ mod bpf {
         );
     }
 
+    #[test]
+    #[ignore = "needs CAP_BPF and CAP_PERFMON: run with `just test-bpf`"]
+    fn lazy_deopt_keeps_native_and_js_callers_without_no_unwind_info_truncation() {
+        let launcher = std::env::var_os("MICROSCOPE_BPF_LAUNCHER")
+            .expect("MICROSCOPE_BPF_LAUNCHER names the microscope-bpf wrapper");
+        let scratch = ScratchDir::new("node-deopt-stack-bpf");
+        let profile = scratch.path().join("deopt.usprof");
+        let script = scratch.path().join("deopt-stack.cjs");
+        std::fs::write(
+            &script,
+            "let shape = { a: 1 };\n\
+             function leaf(ms) {\n\
+               const end = Date.now() + ms;\n\
+               let x = 0;\n\
+               while (Date.now() < end) {\n\
+                 for (let i = 0; i < 100000; i++) x = (x + i) | 0;\n\
+               }\n\
+               return x;\n\
+             }\n\
+             function trigger(doDeopt) {\n\
+               if (doDeopt) {\n\
+                 shape = { b: 2, a: 1 };\n\
+                 return leaf(500);\n\
+               }\n\
+               return 1;\n\
+             }\n\
+             function callerFn(doDeopt) {\n\
+               let v = shape.a;\n\
+               v += trigger(doDeopt);\n\
+               return v + shape.a;\n\
+             }\n\
+             let s = 0;\n\
+             for (let i = 0; i < 100000; i++) s += callerFn(false);\n\
+             s += callerFn(true);\n\
+             if (s === 0) console.log(s);\n",
+        )
+        .expect("write deopt-stack script");
+
+        let finished = Command::new(&launcher)
+            .arg(crate::support::microscope_bin())
+            .args(["record", "--output"])
+            .arg(&profile)
+            .arg("--")
+            .arg(node::node(ENTRY))
+            .arg(&script)
+            .env_remove("NODE_OPTIONS")
+            .stdin(Stdio::null())
+            .output()
+            .expect("run microscope");
+        assert!(
+            finished.status.success(),
+            "{}",
+            String::from_utf8_lossy(&finished.stderr)
+        );
+
+        let profile = Profile::read(&profile).expect("read the profile").profile;
+        let stacks = profile.stacks();
+        assert!(stacks.len() >= 100, "too few samples: {}", stacks.len());
+        let broken = stacks
+            .iter()
+            .filter(|stack| {
+                matches!(
+                    &stack.ending,
+                    StackEnding::Truncated(reason)
+                        if reason == "no unwind information"
+                            || reason == "unmapped return address"
+                )
+            })
+            .count();
+        assert!(
+            broken * 20 <= stacks.len(),
+            "{broken} of {} samples ended with broken native unwind after V8 lazy deopt: {:?}",
+            stacks.len(),
+            profile.truncations()
+        );
+        let top = profile.top(microscope::profiler::StackView::default());
+        let caller = top
+            .iter()
+            .filter(|f| f.name.contains("callerFn"))
+            .map(|f| f.total)
+            .max()
+            .unwrap_or(0);
+        let leaf = top
+            .iter()
+            .filter(|f| f.name.contains("leaf"))
+            .map(|f| f.total)
+            .max()
+            .unwrap_or(0);
+        assert!(
+            leaf > 0 && caller * 100 >= leaf * 50,
+            "expected callerFn ({caller}) to retain callers of leaf ({leaf}) after lazy deopt; top={top:#?}"
+        );
+    }
+
     fn process_paths(profile: &Profile, rows: Vec<u32>, look: Look) -> BTreeMap<Vec<String>, u64> {
         let keys = profile.keys(Granularity::Line);
         let tree = keys.aggregate(&Query {

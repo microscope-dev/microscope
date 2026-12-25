@@ -969,14 +969,59 @@ impl Stacks {
             .collect()
     }
 
-    fn frame(&mut self, process: Pid, address: u64, innermost: bool) -> Frame {
-        let code = if innermost {
-            address
-        } else {
-            address.wrapping_sub(1)
+    fn code_mapping(
+        &self,
+        process: Pid,
+        address: u64,
+        innermost: bool,
+        allow_retired: bool,
+    ) -> (u64, Option<Mapped>) {
+        let lookup = |addr: u64| {
+            let mapped = self.mapping_at(process, addr);
+            if allow_retired {
+                mapped.or_else(|| self.retired_mapping_at(process, addr))
+            } else {
+                mapped
+            }
         };
+        if innermost {
+            return (address, lookup(address));
+        }
 
-        let mapped = self.mapping_at(process, code);
+        let prev = address.wrapping_sub(1);
+        let prev_mapped = lookup(prev);
+        let needs_fallback = match &prev_mapped {
+            None => true,
+            Some(mapped) => mapped.image.info.as_deref().is_some_and(|info| {
+                let image_addr = mapped
+                    .loaded
+                    .load_bias
+                    .wrapping_unload(VirtualAddress::new(prev));
+                info.unwind.frame_pointer_rule(image_addr)
+                    == crate::unwind::FramePointerRule::NoUnwindInfo
+            }),
+        };
+        if needs_fallback && let Some(exact_mapped) = lookup(address) {
+            // Only fall back from `pc - 1` to `pc` when `pc - 1` is unmapped or lacks
+            // unwind info, preserving `pc - 1` for normal and `noreturn` calls.
+            let exact_usable = prev_mapped.is_none()
+                || exact_mapped.image.info.as_deref().is_some_and(|info| {
+                    let image_addr = exact_mapped
+                        .loaded
+                        .load_bias
+                        .wrapping_unload(VirtualAddress::new(address));
+                    info.unwind.frame_pointer_rule(image_addr)
+                        != crate::unwind::FramePointerRule::NoUnwindInfo
+                });
+            if exact_usable {
+                return (address, Some(exact_mapped));
+            }
+        }
+        (prev, prev_mapped)
+    }
+
+    fn frame(&mut self, process: Pid, address: u64, innermost: bool) -> Frame {
+        let (code, mapped) = self.code_mapping(process, address, innermost, false);
         let Some(mapped) = mapped else {
             return Frame {
                 address: VirtualAddress::new(code),
@@ -1071,16 +1116,8 @@ impl Stacks {
                 reason = "CallStack::frames yields only indices below addresses.len()"
             )]
             let address = stack.addresses[index];
-            let code = if index == 0 {
-                address
-            } else {
-                address.wrapping_sub(1)
-            };
-
-            let Some(mapped) = self
-                .mapping_at(process, code)
-                .or_else(|| self.retired_mapping_at(process, code))
-            else {
+            let (code, mapped) = self.code_mapping(process, address, index == 0, true);
+            let Some(mapped) = mapped else {
                 frames.push(builder.frame(FrameKind::Native, NONE, code, 0));
                 continue;
             };

@@ -94,6 +94,20 @@ impl ImageExtension for NodeImageExtension {
             .unwrap_or_default()
     }
 
+    fn frame_pointer_builtins(
+        &self,
+        object: &object::File<'_>,
+        debug_object: Option<&object::File<'_>>,
+    ) -> Vec<AddressRange<ImageAddress>> {
+        let ranges = extract::frame_pointer_builtin_ranges(object);
+        if !ranges.is_empty() {
+            return ranges;
+        }
+        debug_object
+            .map(extract::frame_pointer_builtin_ranges)
+            .unwrap_or_default()
+    }
+
     fn augment(
         &self,
         object: &object::File<'_>,

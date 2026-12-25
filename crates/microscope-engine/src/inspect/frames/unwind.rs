@@ -1045,26 +1045,23 @@ impl DwarfCallerProvider<'_> {
         }
     }
 
-    pub fn frame_cfa(
+    fn cfa_at(
         &mut self,
-        current: &FrameContext,
+        address: VirtualAddress,
     ) -> std::result::Result<VirtualAddress, UnwindTermination> {
-        let lookup = self
-            .lookup_address(current)
-            .ok_or(UnwindTermination::Complete)?;
-        let (module, image_address) = unwind_module_for(&self.modules, lookup)
-            .ok_or(UnwindTermination::ModuleNotFound { address: lookup })?;
+        let (module, image_address) = unwind_module_for(&self.modules, address)
+            .ok_or(UnwindTermination::ModuleNotFound { address })?;
 
         let cfa = module
             .unwind
             .cfa(image_address, &self.registers, &mut self.memory);
         match cfa {
             Err(UnwindTermination::NoUnwindInfo { .. })
-                if self.in_runtime_code(lookup, &module, image_address) =>
+                if self.in_runtime_code(address, &module, image_address) =>
             {
                 crate::debug_info::runtime_code::cfa_at_for(
                     self.memory.ptrace.target(),
-                    lookup,
+                    address,
                     &self.registers,
                     &mut self.memory,
                 )
@@ -1072,12 +1069,70 @@ impl DwarfCallerProvider<'_> {
             cfa => cfa,
         }
         .map_err(|mut termination| {
-            if let UnwindTermination::NoUnwindInfo { address } = &mut termination {
-                *address = lookup;
+            if let UnwindTermination::NoUnwindInfo { address: missing } = &mut termination {
+                *missing = address;
             }
 
             termination
         })
+    }
+
+    fn unwind_at(
+        &mut self,
+        address: VirtualAddress,
+    ) -> std::result::Result<crate::unwind::UnwindStep, UnwindTermination> {
+        let (module, image_address) = unwind_module_for(&self.modules, address)
+            .ok_or(UnwindTermination::ModuleNotFound { address })?;
+
+        match module
+            .unwind
+            .unwind(image_address, &self.registers, &mut self.memory)
+        {
+            Err(UnwindTermination::NoUnwindInfo { .. })
+                if self.in_runtime_code(address, &module, image_address) =>
+            {
+                crate::debug_info::runtime_code::caller_at_for(
+                    self.memory.ptrace.target(),
+                    address,
+                    &self.registers,
+                    &mut self.memory,
+                )
+            }
+            step => step,
+        }
+        .map_err(|mut termination| {
+            if let UnwindTermination::NoUnwindInfo { address: missing } = &mut termination {
+                *missing = address;
+            }
+
+            termination
+        })
+    }
+
+    pub fn frame_cfa(
+        &mut self,
+        current: &FrameContext,
+    ) -> std::result::Result<VirtualAddress, UnwindTermination> {
+        let lookup = self
+            .lookup_address(current)
+            .ok_or(UnwindTermination::Complete)?;
+        match self.cfa_at(lookup) {
+            Err(
+                err @ (UnwindTermination::ModuleNotFound { .. }
+                | UnwindTermination::NoUnwindInfo { .. }),
+            ) if lookup != current.instruction => {
+                // Only fall back from `pc - 1` to `pc` when `pc - 1` is unmapped or lacks
+                // unwind info, preserving `pc - 1` for normal and `noreturn` calls.
+                match self.cfa_at(current.instruction) {
+                    Err(
+                        UnwindTermination::ModuleNotFound { .. }
+                        | UnwindTermination::NoUnwindInfo { .. },
+                    ) => Err(err),
+                    other => other,
+                }
+            }
+            other => other,
+        }
     }
 }
 
@@ -1098,35 +1153,24 @@ impl CallerProvider for DwarfCallerProvider<'_> {
         };
 
         self.first = false;
-        let Some((module, image_address)) = unwind_module_for(&self.modules, lookup) else {
-            return CallerResult::Finished(UnwindTermination::ModuleNotFound { address: lookup });
-        };
-
-        let step = match module
-            .unwind
-            .unwind(image_address, &self.registers, &mut self.memory)
-        {
-            Err(UnwindTermination::NoUnwindInfo { .. })
-                if self.in_runtime_code(lookup, &module, image_address) =>
-            {
-                crate::debug_info::runtime_code::caller_at_for(
-                    self.memory.ptrace.target(),
-                    lookup,
-                    &self.registers,
-                    &mut self.memory,
-                )
-            }
-            step => step,
-        };
-        let step = match step {
+        let step = match self.unwind_at(lookup) {
             Ok(step) => step,
-            Err(mut termination) => {
-                if let UnwindTermination::NoUnwindInfo { address } = &mut termination {
-                    *address = lookup;
+            Err(
+                err @ (UnwindTermination::ModuleNotFound { .. }
+                | UnwindTermination::NoUnwindInfo { .. }),
+            ) if lookup != current.instruction => {
+                // Only fall back from `pc - 1` to `pc` when `pc - 1` is unmapped or lacks
+                // unwind info, preserving `pc - 1` for normal and `noreturn` calls.
+                match self.unwind_at(current.instruction) {
+                    Ok(step) => step,
+                    Err(
+                        UnwindTermination::ModuleNotFound { .. }
+                        | UnwindTermination::NoUnwindInfo { .. },
+                    ) => return CallerResult::Finished(err),
+                    Err(termination) => return CallerResult::Finished(termination),
                 }
-
-                return CallerResult::Finished(termination);
             }
+            Err(termination) => return CallerResult::Finished(termination),
         };
 
         let Some(instruction) = step.registers.get(program_counter(arch)) else {

@@ -109,8 +109,34 @@ pub(crate) fn add_thread_locals<'data, R: object::ReadRef<'data>>(
     );
 }
 
+/// V8 continuation trampolines entered with an already-established Ignition
+/// `%rbp` frame (e.g. lazy/eager deoptimization return targets) rather than via
+/// a `call` instruction pushing a return address at `[%rsp]`.
+const FRAME_POINTER_BUILTINS: &[&str] = &[
+    "Builtins_InterpreterEnterAtBytecode",
+    "Builtins_InterpreterEnterAtNextBytecode",
+    "Builtins_RestartFrameTrampoline",
+];
+
+fn is_frame_pointer_builtin(name: &str) -> bool {
+    FRAME_POINTER_BUILTINS.contains(&name)
+}
+
 pub(crate) fn builtin_ranges(
     object: &object::File<'_>,
+) -> Vec<microscope_core::AddressRange<microscope_core::ImageAddress>> {
+    builtin_ranges_matching(object, |name| !is_frame_pointer_builtin(name))
+}
+
+pub(crate) fn frame_pointer_builtin_ranges(
+    object: &object::File<'_>,
+) -> Vec<microscope_core::AddressRange<microscope_core::ImageAddress>> {
+    builtin_ranges_matching(object, is_frame_pointer_builtin)
+}
+
+fn builtin_ranges_matching(
+    object: &object::File<'_>,
+    keep: impl Fn(&str) -> bool,
 ) -> Vec<microscope_core::AddressRange<microscope_core::ImageAddress>> {
     let Some(blob) = object
         .symbols()
@@ -145,9 +171,10 @@ pub(crate) fn builtin_ranges(
         .filter(|symbol| {
             symbol.kind() == SymbolKind::Text
                 && symbol.address() >= blob
-                && symbol
-                    .name()
-                    .is_ok_and(|raw| symbols::sym_name(object, raw).starts_with(BUILTIN))
+                && symbol.name().is_ok_and(|raw| {
+                    let name = symbols::sym_name(object, raw);
+                    name.starts_with(BUILTIN) && keep(name)
+                })
         })
         .filter_map(|symbol| {
             let section = object.section_by_index(symbol.section_index()?).ok()?;

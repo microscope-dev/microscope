@@ -139,10 +139,16 @@ pub(super) fn proved_frames(
     functions: &mut Vec<AddressRange<ImageAddress>>,
 ) -> Vec<(AddressRange<ImageAddress>, u32)> {
     let mut builtins = Vec::new();
+    let mut fp_builtins = Vec::new();
     for ext in extensions {
         for range in ext.unwind_builtins(object, debug_object) {
             if let Some(code) = code_bytes(object, range.start.get(), range.end.get()) {
                 builtins.push((range.start.get(), code));
+            }
+        }
+        for range in ext.frame_pointer_builtins(object, debug_object) {
+            if let Some(code) = code_bytes(object, range.start.get(), range.end.get()) {
+                fp_builtins.push((range.start.get(), code));
             }
         }
     }
@@ -157,13 +163,17 @@ pub(super) fn proved_frames(
             })
     };
     let mut frames = Vec::new();
-    let mut starts: std::collections::BTreeSet<u64> =
-        builtins.iter().map(|(address, _)| *address).collect();
-    if !builtins.is_empty() {
+    let mut starts: std::collections::BTreeSet<u64> = builtins
+        .iter()
+        .chain(fp_builtins.iter())
+        .map(|(address, _)| *address)
+        .collect();
+    if !builtins.is_empty() || !fp_builtins.is_empty() {
         runtime_proved_frames(
             object,
             debug_object,
             builtins,
+            fp_builtins,
             &described,
             &mut starts,
             &mut frames,
@@ -241,6 +251,7 @@ pub(super) fn runtime_proved_frames(
     object: &object::File<'_>,
     debug_object: Option<&object::File<'_>>,
     builtins: Vec<(u64, &[u8])>,
+    fp_builtins: Vec<(u64, &[u8])>,
     described: &dyn Fn(u64) -> bool,
     starts: &mut std::collections::BTreeSet<u64>,
     frames: &mut Vec<(AddressRange<ImageAddress>, u32)>,
@@ -248,6 +259,13 @@ pub(super) fn runtime_proved_frames(
     for (address, code) in builtins {
         if !described(address) {
             crate::debug_info::x86_64::frames::runtime_frames(code, address, true, frames);
+        }
+    }
+    for (address, code) in fp_builtins {
+        if !described(address) {
+            crate::debug_info::x86_64::frames::frame_pointer_trampoline_frames(
+                code, address, frames,
+            );
         }
     }
 

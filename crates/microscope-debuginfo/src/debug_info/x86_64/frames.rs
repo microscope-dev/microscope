@@ -65,15 +65,28 @@ enum Next {
 }
 
 impl CodeFrames {
-    /// Proves per-instruction unwind rules via a barrier fixpoint walk.
+    /// Proves per-instruction unwind rules via a barrier fixpoint walk, assuming
+    /// entry via a standard `call` (`[rsp] = return address`).
+    pub(in crate::debug_info) fn analyze(code: &[u8]) -> Self {
+        Self::analyze_from(
+            code,
+            CodeFrame::Stack {
+                pushed: 0,
+                caller_frame_pointer: CallerFramePointer::Kept,
+            },
+        )
+    }
+
+    /// Proves per-instruction unwind rules via a barrier fixpoint walk starting
+    /// from an explicit entry [`CodeFrame`] state.
     ///
     /// If two paths reach an offset with different `CodeFrame` states, that
     /// offset is added to `barriers` and the walk repeats so conflicting states
     /// never propagate to downstream instructions.
-    pub(in crate::debug_info) fn analyze(code: &[u8]) -> Self {
+    pub(in crate::debug_info) fn analyze_from(code: &[u8], entry: CodeFrame) -> Self {
         let mut barriers = BTreeSet::new();
         let found = loop {
-            let (found, conflicts) = walk(code, &barriers);
+            let (found, conflicts) = walk(code, entry, &barriers);
             if conflicts.is_subset(&barriers) {
                 break found;
             }
@@ -115,16 +128,12 @@ impl CodeFrames {
 
 type Found = Vec<(u64, (u64, CodeFrame))>;
 
-fn walk(code: &[u8], barriers: &BTreeSet<u64>) -> (Found, BTreeSet<u64>) {
+fn walk(code: &[u8], entry: CodeFrame, barriers: &BTreeSet<u64>) -> (Found, BTreeSet<u64>) {
     let mut instructions: Found = Vec::new();
     let mut slots = vec![u32::MAX; code.len()];
     let mut conflicts = BTreeSet::new();
     let mut factory = InstructionInfoFactory::new();
     let mut decoder = Decoder::with_ip(64, code, 0, DecoderOptions::NONE);
-    let entry = CodeFrame::Stack {
-        pushed: 0,
-        caller_frame_pointer: CallerFramePointer::Kept,
-    };
     let mut work = vec![(0_u64, entry)];
     let target = |instruction: &Instruction| {
         (instruction.op0_kind() == OpKind::NearBranch64)
@@ -669,12 +678,48 @@ pub(in crate::debug_info) fn runtime_frames(
     convention: bool,
     frames: &mut Vec<(AddressRange<ImageAddress>, u32)>,
 ) {
+    runtime_frames_from(
+        code,
+        address,
+        CodeFrame::Stack {
+            pushed: 0,
+            caller_frame_pointer: CallerFramePointer::Kept,
+        },
+        convention,
+        frames,
+    );
+}
+
+pub(in crate::debug_info) fn frame_pointer_trampoline_frames(
+    code: &[u8],
+    address: u64,
+    frames: &mut Vec<(AddressRange<ImageAddress>, u32)>,
+) {
+    runtime_frames_from(
+        code,
+        address,
+        CodeFrame::Based {
+            offset: 16,
+            below: Below::Unknown,
+        },
+        true,
+        frames,
+    );
+}
+
+fn runtime_frames_from(
+    code: &[u8],
+    address: u64,
+    entry: CodeFrame,
+    convention: bool,
+    frames: &mut Vec<(AddressRange<ImageAddress>, u32)>,
+) {
     let range = |start: u64, end: u64| AddressRange {
         start: ImageAddress::new(address.saturating_add(start)),
         end: ImageAddress::new(address.saturating_add(end)),
     };
     let first = frames.len();
-    let proved = CodeFrames::analyze(code);
+    let proved = CodeFrames::analyze_from(code, entry);
     for (start, end, frame) in &proved.runs {
         if let Some(value) = frame.encode() {
             frames.push((range(*start, *end), value));
@@ -1238,5 +1283,26 @@ mod tests {
         assert_eq!(frames.at(0), stack(0, Kept));
         assert_eq!(frames.at(1), None);
         assert_eq!(CodeFrames::analyze(&[]).at(0), None);
+    }
+
+    #[test]
+    fn frame_pointer_trampoline_proves_rbp_based_entry_at_offset_zero() {
+        // Mirrors Builtins_InterpreterEnterAtNextBytecode:
+        //   mov -0x20(%rbp), %r12 ; 4c 8b 65 e0
+        //   jmp *%rbx             ; ff e3
+        //   int3 ; int3           ; cc cc
+        let code = [0x4c, 0x8b, 0x65, 0xe0, 0xff, 0xe3, 0xcc, 0xcc];
+        let mut proved = Vec::new();
+        frame_pointer_trampoline_frames(&code, 0x2000, &mut proved);
+        let expected = Based {
+            offset: 16,
+            below: Below::Unknown,
+        }
+        .encode()
+        .expect("encodable");
+        assert_eq!(proved.len(), 1);
+        assert_eq!(proved[0].0.start, ImageAddress::new(0x2000));
+        assert_eq!(proved[0].0.end, ImageAddress::new(0x2006));
+        assert_eq!(proved[0].1, expected);
     }
 }

@@ -385,14 +385,46 @@ fn walk_cfi<M: Modules + ?Sized>(
             continue;
         }
 
-        let Some((module, image_address)) = found.map(|(index, at)| (modules.module(index), at))
-        else {
-            break StackEnd::Truncated(Truncation::UnmappedAddress, None);
+        let step = match found.map(|(index, at)| (modules.module(index), at)) {
+            Some((module, image_address)) => {
+                module.unwind.unwind(image_address, &registers, memory)
+            }
+            None => Err(UnwindTermination::ModuleNotFound { address }),
         };
 
-        let step = match module.unwind.unwind(image_address, &registers, memory) {
-            Ok(step) => step,
+        let (step, index) = match step {
+            Ok(step) => (step, index),
             Err(UnwindTermination::Complete) => return Walked::certain(StackEnd::Complete),
+            Err(
+                ref err @ (UnwindTermination::ModuleNotFound { .. }
+                | UnwindTermination::NoUnwindInfo { .. }),
+            ) if after_call => {
+                // Only fall back from `pc - 1` to `pc` when `pc - 1` is unmapped or has no
+                // unwind info (e.g. a V8 deopt return address at a builtin entry preceded by
+                // padding). Normal and `noreturn` calls at a function boundary resolve via
+                // `pc - 1` above.
+                match try_exact_caller_address(
+                    modules,
+                    rules,
+                    VirtualAddress::new(address.get().wrapping_add(1)),
+                    &registers,
+                    memory,
+                    frames,
+                ) {
+                    Some(Ok((step, exact_index))) => (step, Some(exact_index)),
+                    Some(Err(StackEnd::Complete)) => return Walked::certain(StackEnd::Complete),
+                    Some(Err(end)) => break end,
+                    None => match err {
+                        UnwindTermination::ModuleNotFound { .. } => {
+                            break StackEnd::Truncated(Truncation::UnmappedAddress, None);
+                        }
+                        _ => break StackEnd::Truncated(Truncation::NoUnwindInfo, index),
+                    },
+                }
+            }
+            Err(UnwindTermination::ModuleNotFound { .. }) => {
+                break StackEnd::Truncated(Truncation::UnmappedAddress, None);
+            }
             Err(err) => break termination_end(&err, index),
         };
 
@@ -440,6 +472,45 @@ fn walk_cfi<M: Modules + ?Sized>(
     Walked {
         end,
         certain: false,
+    }
+}
+
+fn try_exact_caller_address<M: Modules + ?Sized>(
+    modules: &M,
+    rules: &mut FrameRules,
+    exact: VirtualAddress,
+    registers: &RegisterFile,
+    memory: &mut dyn MemoryReader,
+    frames: &mut [SampledFrame],
+) -> Option<Result<(crate::unwind::UnwindStep, usize), StackEnd>> {
+    let (exact_index, exact_image) = modules.module_at(exact)?;
+    let exact_module = modules.module(exact_index);
+    let exact_role = rules.role(&exact_module, exact_image);
+    let update_last = |frames: &mut [SampledFrame]| {
+        if let Some(last) = frames.last_mut() {
+            last.address = exact;
+            last.module = Some(exact_index);
+            last.role = exact_role;
+        }
+    };
+    if exact_role == CodeRole::Outermost {
+        update_last(frames);
+        return Some(Err(StackEnd::Complete));
+    }
+    match exact_module.unwind.unwind(exact_image, registers, memory) {
+        Ok(step) => {
+            update_last(frames);
+            Some(Ok((step, exact_index)))
+        }
+        Err(UnwindTermination::Complete) => {
+            update_last(frames);
+            Some(Err(StackEnd::Complete))
+        }
+        Err(UnwindTermination::NoUnwindInfo { .. }) => None,
+        Err(err) => {
+            update_last(frames);
+            Some(Err(termination_end(&err, Some(exact_index))))
+        }
     }
 }
 
@@ -602,6 +673,7 @@ fn splice<M: Modules + ?Sized>(
 
         if let Some(next) = unwound.get(index + 1)
             && next.address.get().wrapping_add(1) != chained
+            && next.address.get() != chained
         {
             return None;
         }
@@ -630,8 +702,23 @@ fn follow_chain<M: Modules + ?Sized>(
             }
             _ => VirtualAddress::new(return_address.wrapping_sub(1)),
         };
-        let Some((index, image_address)) = modules.module_at(address) else {
-            return StackEnd::Truncated(Truncation::UnmappedAddress, None);
+        let (address, index, image_address) = match modules.module_at(address) {
+            Some((index, image_address))
+                if address == entry
+                    || rules.rule(&modules.module(index), address)
+                        != FramePointerRule::NoUnwindInfo =>
+            {
+                (address, index, image_address)
+            }
+            prev => match modules.module_at(entry).filter(|&(exact_idx, _)| {
+                rules.rule(&modules.module(exact_idx), entry) != FramePointerRule::NoUnwindInfo
+            }) {
+                Some((exact_idx, exact_image)) => (entry, exact_idx, exact_image),
+                None => match prev {
+                    Some((index, image_address)) => (address, index, image_address),
+                    None => return StackEnd::Truncated(Truncation::UnmappedAddress, None),
+                },
+            },
         };
 
         let module = modules.module(index);
@@ -677,6 +764,9 @@ fn follow_chain<M: Modules + ?Sized>(
 
     StackEnd::Truncated(Truncation::ChainEnded, None)
 }
+
+#[cfg(test)]
+mod boundary_tests;
 
 #[cfg(test)]
 mod model;

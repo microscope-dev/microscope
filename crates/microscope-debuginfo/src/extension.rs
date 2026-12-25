@@ -116,6 +116,18 @@ pub trait ImageExtension: Send + Sync + std::fmt::Debug {
         Vec::new()
     }
 
+    /// Returns address ranges of runtime-embedded continuation trampolines
+    /// entered with an already-established frame pointer (`[rbp] = saved rbp`,
+    /// `[rbp + 8] = return address`) rather than a `call`-pushed return address
+    /// at `[rsp]` (e.g. V8 deoptimization interpreter entry trampolines).
+    fn frame_pointer_builtins(
+        &self,
+        _object: &object::File<'_>,
+        _debug_object: Option<&object::File<'_>>,
+    ) -> Vec<AddressRange<ImageAddress>> {
+        Vec::new()
+    }
+
     /// Runs during full module loading to assign runtime [`CodeRole`]s, recover
     /// stripped TLS symbols, and optionally emit a self-contained payload stored
     /// in `USCOPEIM` under [`Self::tag`].

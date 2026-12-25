@@ -269,3 +269,126 @@ fn stored_code_cache_hits_and_clears_on_exec_and_forget() {
     );
     assert_eq!(calls_b, 2);
 }
+
+struct SyntheticBoundaryUnwind;
+
+impl crate::debug_info::UnwindInfo for SyntheticBoundaryUnwind {
+    fn cfa(
+        &self,
+        address: ImageAddress,
+        _registers: &crate::unwind::RegisterFile,
+        _memory: &mut dyn MemoryReader,
+    ) -> Result<VirtualAddress, crate::UnwindTermination> {
+        Err(crate::UnwindTermination::NoUnwindInfo {
+            address: VirtualAddress::new(address.get()),
+        })
+    }
+
+    fn unwind(
+        &self,
+        address: ImageAddress,
+        _registers: &crate::unwind::RegisterFile,
+        _memory: &mut dyn MemoryReader,
+    ) -> Result<crate::unwind::UnwindStep, crate::UnwindTermination> {
+        Err(crate::UnwindTermination::NoUnwindInfo {
+            address: VirtualAddress::new(address.get()),
+        })
+    }
+
+    fn frame_pointer_rule(&self, address: ImageAddress) -> FramePointerRule {
+        let a = address.get();
+        // 0x2000..0x2040: func_a (has FDE)
+        // 0x2040..0x2080: func_b (adjacent after noreturn call, has FDE)
+        // 0x2080..0x2100: int3 padding (NO FDE)
+        // 0x2100..0x2140: Builtins_InterpreterEnterAtNextBytecode (has FDE)
+        if (0x2000..0x2080).contains(&a) || (0x2100..0x2140).contains(&a) {
+            FramePointerRule::Kept
+        } else {
+            FramePointerRule::NoUnwindInfo
+        }
+    }
+}
+
+#[test]
+fn caller_frame_falls_back_from_pc_minus_1_only_when_pc_minus_1_lacks_unwind_info() {
+    use crate::ModuleImage;
+    use microscope_core::{
+        AddressRange, CodeRole, ImageAddress, LoadBias, LoadedModule, ModuleId, ModuleImageId,
+        SymbolBinding, SymbolExtent, SymbolExtentProvenance, SymbolId, SymbolInfo, SymbolKind,
+        TargetDescription, VirtualAddress,
+    };
+
+    let make_sym = |id: u32, name: &str, start: u64, len: u64| SymbolInfo {
+        id: SymbolId::new(id),
+        name: name.into(),
+        kind: SymbolKind::Function,
+        binding: SymbolBinding::Global,
+        exported: true,
+        address: ImageAddress::new(start),
+        extent: Some(SymbolExtent {
+            range: AddressRange {
+                start: ImageAddress::new(start),
+                end: ImageAddress::new(start + len),
+            },
+            provenance: SymbolExtentProvenance::Declared,
+        }),
+        storage: None,
+        role: CodeRole::Ordinary,
+    };
+
+    let image = Arc::new(ModuleImage::new(
+        std::path::PathBuf::from("/usr/bin/node"),
+        TargetDescription::X86_64,
+        AddressRange {
+            start: ImageAddress::new(0x1000),
+            end: ImageAddress::new(0x3000),
+        },
+        crate::model::ModuleMetadata {
+            symbols: vec![
+                make_sym(0, "func_a", 0x2000, 0x40),
+                make_sym(1, "func_b", 0x2040, 0x40),
+                make_sym(2, "Builtins_InterpreterEnterAtNextBytecode", 0x2100, 0x40),
+            ],
+            ..crate::model::ModuleMetadata::default()
+        },
+    ));
+    let info = Arc::new(DebugInfo {
+        variables: Arc::new(crate::debug_info::DwarfVariableInfo::new(&image)),
+        image,
+        unwind: Arc::new(SyntheticBoundaryUnwind),
+    });
+    let pid = Pid::new(9001);
+    let mapped = Mapped {
+        start: 0x1000,
+        end: 0x3000,
+        path: Arc::from("/usr/bin/node"),
+        loaded: LoadedModule {
+            id: ModuleId::new(1),
+            image: ModuleImageId::new(1),
+            load_bias: LoadBias::default(),
+            window: None,
+        },
+        image: Image::new(Some(info), None, None),
+        generated: false,
+        anonymous: false,
+    };
+    let mut stacks = Stacks::default();
+    stacks.processes.insert(pid, Arc::new(vec![mapped]));
+
+    // Builtin entry preceded by padding (0x20ff has NoUnwindInfo): falls back to 0x2100.
+    let deopt = stacks.frame(pid, 0x2100, false);
+    assert_eq!(deopt.address, VirtualAddress::new(0x2100));
+    assert_eq!(
+        deopt.symbol.as_ref().map(|(n, o)| (n.as_ref(), *o)),
+        Some(("Builtins_InterpreterEnterAtNextBytecode", 0))
+    );
+
+    // Noreturn call at end of func_a returning to 0x2040 (first byte of func_b):
+    // 0x203f has an FDE, so it MUST keep pc - 1 and resolve to func_a!
+    let noreturn = stacks.frame(pid, 0x2040, false);
+    assert_eq!(noreturn.address, VirtualAddress::new(0x203f));
+    assert_eq!(
+        noreturn.symbol.as_ref().map(|(n, o)| (n.as_ref(), *o)),
+        Some(("func_a", 0x3f))
+    );
+}
