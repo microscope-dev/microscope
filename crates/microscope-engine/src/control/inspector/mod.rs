@@ -1119,18 +1119,21 @@ fn inspector_connected<P: LiveTraceOps>(ctrl: &mut Controller<P>, runtime: Runti
     );
     ready_isolate(ctrl, runtime, &main);
     arming::sync_inspector(ctrl, runtime);
-    if let Some(link) = ctrl
-        .session
-        .inferior()
-        .and_then(|inferior| inferior.runtimes.inspectors.records.get(&runtime))
-        .and_then(|inspector| inspector.status.link())
-    {
-        let _ = send(
-            &link.connection,
-            &main,
-            "Runtime.enable",
-            serde_json::json!({}),
-        );
+    if let Some((link, needs_runtime_handshake)) = ctrl.session.inferior().and_then(|inferior| {
+        let inspector = inferior.runtimes.inspectors.records.get(&runtime)?;
+        let link = inspector.status.link()?;
+        let needs_runtime_handshake = inferior.origin != super::InferiorOrigin::Attached
+            && inspector.ownership == Ownership::Pending;
+        Some((link, needs_runtime_handshake))
+    }) {
+        if needs_runtime_handshake {
+            let _ = send(
+                &link.connection,
+                &main,
+                "Runtime.enable",
+                serde_json::json!({}),
+            );
+        }
         let _ = send(
             &link.connection,
             &main,
@@ -1182,6 +1185,26 @@ fn inspector_preload_acknowledged<P: LiveTraceOps>(
     runtime: RuntimeId,
     params: &serde_json::Value,
 ) -> Result<()> {
+    let Some(tgid) = ctrl
+        .session
+        .inferior()
+        .filter(|inferior| inferior.origin != super::InferiorOrigin::Attached)
+        .map(|inferior| inferior.tgid)
+    else {
+        return Ok(());
+    };
+    let Ok(environment) = crate::backend::process_environ(tgid) else {
+        return Ok(());
+    };
+    inspector_preload_acknowledged_in(ctrl, runtime, &environment, params)
+}
+
+fn inspector_preload_acknowledged_in<P: LiveTraceOps>(
+    ctrl: &mut Controller<P>,
+    runtime: RuntimeId,
+    environment: &[u8],
+    params: &serde_json::Value,
+) -> Result<()> {
     let Some(inferior) = ctrl.session.inferior_mut() else {
         return Ok(());
     };
@@ -1197,12 +1220,20 @@ fn inspector_preload_acknowledged<P: LiveTraceOps>(
     let Some(target) = inspector.status.target() else {
         return Ok(());
     };
-    let ownership = super::node_launch::acknowledge(inferior.tgid, target, params);
+    let ownership = super::node_launch::acknowledgement(environment, target, params);
     if ownership == Ownership::Pending {
         return Ok(());
     }
     record!("the launch preload confirms inspector ownership {ownership:?}");
     inspector.ownership = ownership;
+    if let Some(link) = inspector.status.link() {
+        let _ = send(
+            &link.connection,
+            &Session::main(),
+            "Runtime.disable",
+            serde_json::json!({}),
+        );
+    }
     super::libraries::queue_module_refresh(ctrl)
 }
 fn inspector_event<P: LiveTraceOps>(

@@ -445,14 +445,14 @@ const EXPECTED: &[&str] = &[
     "unopened / add: ok -> (b1 Node's inspector has not started yet; b2 Node's inspector has not started yet) messages [] requests [] published [BreakpointsChanged] native []",
     "unopened / open: - -> (b1 Node's inspector has not started yet) messages [] requests [] published [] native []",
     "unopened / listing, no sockets: - -> (b1 this target has no sockets) messages [] requests [] published [] native [continue 5000 None, continue 5001 None, set_registers 5000 rip=0x50, set_registers 5000 rip=0x0, interrupt 5001]",
-    "unopened / listing, one listener: - -> (b1 waiting for Node's inspector to set the breakpoint) messages [connected] requests [NodeRuntime.notifyWhenWaitingForDisconnect, Debugger.enable, NodeWorker.enable, Runtime.evaluate, Runtime.evaluate, Runtime.evaluate, Runtime.evaluate, Runtime.evaluate, Runtime.evaluate, Runtime.evaluate, Debugger.setPauseOnExceptions, Debugger.setBreakpointByUrl, Runtime.enable, NodeRuntime.enable] published [BreakpointsChanged] native [continue 5000 None, continue 5001 None, set_registers 5000 rip=0x50, set_registers 5000 rip=0x0, interrupt 5001]",
+    "unopened / listing, one listener: - -> (b1 waiting for Node's inspector to set the breakpoint) messages [connected] requests [NodeRuntime.notifyWhenWaitingForDisconnect, Debugger.enable, NodeWorker.enable, Runtime.evaluate, Runtime.evaluate, Runtime.evaluate, Runtime.evaluate, Runtime.evaluate, Runtime.evaluate, Runtime.evaluate, Debugger.setPauseOnExceptions, Debugger.setBreakpointByUrl, NodeRuntime.enable] published [BreakpointsChanged] native [continue 5000 None, continue 5001 None, set_registers 5000 rip=0x50, set_registers 5000 rip=0x0, interrupt 5001]",
     "unopened / stale close: - -> (b1 Node's inspector has not started yet) messages [] requests [] published [] native []",
     "launched / listing, no sockets: - -> (b1 this target has no sockets) messages [] requests [] published [] native [continue 5000 None, continue 5001 None, set_registers 5000 rip=0x50, set_registers 5000 rip=0x0, request_stop 5001]",
     "launched / listing, one listener: - -> (b1 waiting for Node's inspector to set the breakpoint) messages [connected] requests [NodeRuntime.notifyWhenWaitingForDisconnect, Debugger.enable, NodeWorker.enable, Runtime.evaluate, Runtime.evaluate, Runtime.evaluate, Runtime.evaluate, Runtime.evaluate, Runtime.evaluate, Runtime.evaluate, Debugger.setPauseOnExceptions, Debugger.setBreakpointByUrl, Runtime.enable, NodeRuntime.enable] published [BreakpointsChanged] native [continue 5000 None, continue 5001 None, set_registers 5000 rip=0x50, set_registers 5000 rip=0x0, request_stop 5001]",
     "endpoint unreadable / add: ok -> (b1 scripted unreadable endpoint; b2 scripted unreadable endpoint) messages [] requests [] published [BreakpointsChanged] native []",
     "endpoint unreadable / open: - -> (b1 scripted unreadable endpoint) messages [] requests [] published [] native []",
     "endpoint unreadable / listing, no sockets: - -> (b1 this target has no sockets) messages [] requests [] published [] native [continue 5000 None, continue 5001 None, set_registers 5000 rip=0x50, set_registers 5000 rip=0x0, interrupt 5001]",
-    "endpoint unreadable / listing, one listener: - -> (b1 waiting for Node's inspector to set the breakpoint) messages [connected] requests [NodeRuntime.notifyWhenWaitingForDisconnect, Debugger.enable, NodeWorker.enable, Runtime.evaluate, Runtime.evaluate, Runtime.evaluate, Runtime.evaluate, Runtime.evaluate, Runtime.evaluate, Runtime.evaluate, Debugger.setPauseOnExceptions, Debugger.setBreakpointByUrl, Runtime.enable, NodeRuntime.enable] published [BreakpointsChanged] native [continue 5000 None, continue 5001 None, set_registers 5000 rip=0x50, set_registers 5000 rip=0x0, interrupt 5001]",
+    "endpoint unreadable / listing, one listener: - -> (b1 waiting for Node's inspector to set the breakpoint) messages [connected] requests [NodeRuntime.notifyWhenWaitingForDisconnect, Debugger.enable, NodeWorker.enable, Runtime.evaluate, Runtime.evaluate, Runtime.evaluate, Runtime.evaluate, Runtime.evaluate, Runtime.evaluate, Runtime.evaluate, Debugger.setPauseOnExceptions, Debugger.setBreakpointByUrl, NodeRuntime.enable] published [BreakpointsChanged] native [continue 5000 None, continue 5001 None, set_registers 5000 rip=0x50, set_registers 5000 rip=0x0, interrupt 5001]",
     "endpoint unreadable / stale close: - -> (b1 scripted unreadable endpoint) messages [] requests [] published [] native []",
     "listed, no listener / add: pending -> (b1 the inspector's server has no listening socket) messages [] requests [] published [] native []",
     "listed, no listener / open: - -> (b1 the inspector's server has no listening socket) messages [] requests [] published [] native []",
@@ -471,7 +471,7 @@ const EXPECTED: &[&str] = &[
     "connecting / stale close: - -> (b1 Node's inspector is not connected) messages [] requests [] published [] native []",
     "connected / add: ok -> (b1 waiting for Node's inspector to set the breakpoint; b2 waiting for Node's inspector to set the breakpoint) messages [] requests [Debugger.setBreakpointByUrl] published [BreakpointsChanged] native []",
     "connected / open: - -> (b1 waiting for Node's inspector to set the breakpoint) messages [] requests [] published [] native []",
-    "connected / node closes: - -> (b1 the inspector connection closed: the inspector closed the connection) messages [reply, reply, reply, reply, reply, reply, reply, reply, reply, reply, reply, reply, reply, reply, closed: the inspector closed the connection] requests [] published [BreakpointsChanged, BreakpointsChanged] native []",
+    "connected / node closes: - -> (b1 the inspector connection closed: the inspector closed the connection) messages [reply, reply, reply, reply, reply, reply, reply, reply, reply, reply, reply, reply, reply, closed: the inspector closed the connection] requests [] published [BreakpointsChanged, BreakpointsChanged] native []",
     "connected / stale close: - -> (b1 waiting for Node's inspector to set the breakpoint) messages [] requests [] published [] native []",
     "refused / add: ok -> (b1 the inspector connection closed: cannot connect to 127.0.0.1:PORT: Connection refused (os error ERRNO); b2 the inspector connection closed: cannot connect to 127.0.0.1:PORT: Connection refused (os error ERRNO)) messages [] requests [] published [BreakpointsChanged] native []",
     "refused / open: - -> (b1 the inspector connection closed: cannot connect to 127.0.0.1:PORT: Connection refused (os error ERRNO)) messages [] requests [] published [] native []",
@@ -690,5 +690,125 @@ fn attaching_without_inspect_on_macos_explains_inspect_is_required() {
             .values()
             .any(|inspector| matches!(inspector.status, super::Status::Connecting(..))),
         "macOS attach with existing --inspect endpoint should connect"
+    );
+}
+
+#[test]
+fn attached_inspector_skips_runtime_enable() {
+    let mut attached = Node::new();
+    let address = attached.listen();
+    attached.endpoint(Ok(address));
+    attached.open();
+    attached.quiet();
+    let attached_methods: Vec<String> = attached
+        .inspectors
+        .iter()
+        .flat_map(FakeInspector::methods)
+        .collect();
+    assert!(
+        !attached_methods.iter().any(|m| m == "Runtime.enable"),
+        "attached target should skip Runtime.enable: {attached_methods:?}"
+    );
+}
+
+#[test]
+fn launched_inspector_disables_runtime_after_ownership_handshake() {
+    let mut launched = phase("launched");
+    let address = launched.listen();
+    launched
+        .harness
+        .trace()
+        .loopback
+        .replace(Some(vec![address]));
+    launched.listing();
+    launched.quiet();
+    let methods = |node: &Node| -> Vec<String> {
+        node.inspectors
+            .iter()
+            .flat_map(FakeInspector::methods)
+            .collect()
+    };
+    let initial = methods(&launched);
+    assert!(
+        initial.iter().any(|m| m == "Runtime.enable"),
+        "launched target should enable Runtime for ownership handshake: {initial:?}"
+    );
+    assert!(
+        !initial.iter().any(|m| m == "Runtime.disable"),
+        "launched target must not disable Runtime before handshake completes: {initial:?}"
+    );
+
+    let nonce = "0123456789abcdef0123456789abcdef";
+    let env = format!("MICROSCOPE_NODE_OWNERSHIP={nonce}\0");
+    let target = launched
+        .harness
+        .controller
+        .session
+        .inferior()
+        .expect("inferior")
+        .runtimes
+        .inspectors
+        .records
+        .get(&launched.runtime)
+        .expect("inspector")
+        .status
+        .target()
+        .expect("target")
+        .clone();
+
+    let unrelated = serde_json::json!({
+        "type": "log",
+        "args": [{"type": "string", "value": "hello"}],
+    });
+    super::inspector_preload_acknowledged_in(
+        &mut launched.harness.controller,
+        launched.runtime,
+        env.as_bytes(),
+        &unrelated,
+    )
+    .expect("unrelated console event");
+    launched.quiet();
+    let after_log = methods(&launched);
+    assert!(
+        !after_log.iter().any(|m| m == "Runtime.disable"),
+        "unrelated console event must not disable Runtime: {after_log:?}"
+    );
+
+    let handshake = serde_json::json!({
+        "type": "debug",
+        "args": [
+            {"type": "string", "value": "microscope ownership"},
+            {"type": "string", "value": nonce},
+            {"type": "string", "value": &*target},
+            {"type": "string", "value": "created"},
+        ],
+    });
+    super::inspector_preload_acknowledged_in(
+        &mut launched.harness.controller,
+        launched.runtime,
+        env.as_bytes(),
+        &handshake,
+    )
+    .expect("ownership handshake");
+    launched.quiet();
+    let after_handshake = methods(&launched);
+    assert!(
+        after_handshake.iter().any(|m| m == "Runtime.disable"),
+        "launched target must send Runtime.disable after handshake: {after_handshake:?}"
+    );
+    assert_eq!(
+        launched
+            .harness
+            .controller
+            .session
+            .inferior()
+            .expect("inferior")
+            .runtimes
+            .inspectors
+            .records
+            .get(&launched.runtime)
+            .expect("inspector")
+            .ownership,
+        super::super::node_launch::Ownership::Created,
     );
 }

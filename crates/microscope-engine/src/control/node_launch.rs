@@ -31,14 +31,11 @@ pub(super) enum Ownership {
     Borrowed,
 }
 
-pub(super) fn acknowledge(pid: ProcessId, target: &str, params: &serde_json::Value) -> Ownership {
-    let Ok(environment) = crate::backend::process_environ(pid) else {
-        return Ownership::Pending;
-    };
-    acknowledgement(&environment, target, params)
-}
-
-fn acknowledgement(environment: &[u8], target: &str, params: &serde_json::Value) -> Ownership {
+pub(super) fn acknowledgement(
+    environment: &[u8],
+    target: &str,
+    params: &serde_json::Value,
+) -> Ownership {
     let Some(nonce) = environment.split(|&byte| byte == 0).find_map(|variable| {
         variable
             .strip_prefix(OWNERSHIP.as_bytes())?
