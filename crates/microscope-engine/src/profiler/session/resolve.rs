@@ -75,7 +75,7 @@ impl std::fmt::Display for RecordNote {
             Self::CyclesFallback { why } => f.write_str(why),
             Self::RateLimited { asked, limit } => write!(
                 f,
-                "sampling at {limit} Hz, not {asked}: the kernel now allows no more (kernel.perf_event_max_sample_rate)"
+                "sampling at {limit} Hz, not {asked}: capped below kernel.perf_event_max_sample_rate to avoid throttling"
             ),
         }
     }
@@ -150,7 +150,9 @@ impl RecordOptions {
         Ok(notes)
     }
 
-    /// Lowers the sampling rate to `limit` when it exceeds the kernel ceiling.
+    /// Lowers the sampling rate when it exceeds a safe headroom ceiling (80%)
+    /// below `kernel.perf_event_max_sample_rate`, preventing dynamic kernel
+    /// interrupt throttling (`PERF_RECORD_THROTTLE`) right at the ceiling.
     ///
     /// Fault events count every occurrence rather than sampling by frequency,
     /// and explicit `--period` configurations bypass frequency throttling.
@@ -165,7 +167,10 @@ impl RecordOptions {
             _ => return None,
         };
 
-        let limit = limit.filter(|limit| limit < rate)?;
+        let safe_ceiling = limit.map(|max_rate| {
+            u32::try_from((u64::from(max_rate) * 4 / 5).max(1)).unwrap_or(u32::MAX)
+        });
+        let limit = safe_ceiling.filter(|ceiling| ceiling < rate)?;
         let asked = std::mem::replace(rate, limit);
         Some(RecordNote::RateLimited { asked, limit })
     }

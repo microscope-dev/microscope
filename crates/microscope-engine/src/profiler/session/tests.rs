@@ -462,30 +462,52 @@ fn only_a_rate_the_kernel_would_refuse_is_lowered_to_its_limit() {
         (options.source, note)
     };
 
+    // 80% safe headroom below kernel.perf_event_max_sample_rate: 2000 -> 1600, 6000 -> 4800.
     let note = RecordNote::RateLimited {
         asked: 4999,
-        limit: 2000,
+        limit: 1600,
     };
     assert_eq!(
         limited(cycles(4999), Some(2000)),
-        (cycles(2000), Some(note.clone()))
+        (cycles(1600), Some(note.clone()))
     );
     assert_eq!(
         limited(event(ProfileEvent::CpuClock, None, 4999), Some(2000)),
         (
-            event(ProfileEvent::CpuClock, None, 2000),
+            event(ProfileEvent::CpuClock, None, 1600),
             Some(note.clone())
         )
     );
     assert_eq!(
         limited(SampleSource::Clock { rate: 4999 }, Some(2000)),
-        (SampleSource::Clock { rate: 2000 }, Some(note))
+        (SampleSource::Clock { rate: 1600 }, Some(note))
+    );
+    assert_eq!(
+        limited(cycles(9999), Some(6000)),
+        (
+            cycles(4800),
+            Some(RecordNote::RateLimited {
+                asked: 9999,
+                limit: 4800,
+            })
+        )
+    );
+    // Tiny kernel ceiling never caps to 0 Hz.
+    assert_eq!(
+        limited(cycles(10), Some(1)),
+        (
+            cycles(1),
+            Some(RecordNote::RateLimited {
+                asked: 10,
+                limit: 1,
+            })
+        )
     );
 
     for (source, limit) in [
-        (cycles(2000), Some(2000)),
-        (SampleSource::Clock { rate: 2000 }, Some(2000)),
-        (event(ProfileEvent::CpuClock, None, 2000), Some(2000)),
+        (cycles(1600), Some(2000)),
+        (SampleSource::Clock { rate: 1600 }, Some(2000)),
+        (event(ProfileEvent::CpuClock, None, 1600), Some(2000)),
         (cycles(4999), None),
         (SampleSource::Clock { rate: 4999 }, None),
         (event(ProfileEvent::Cycles, Some(4999), 4999), Some(2000)),

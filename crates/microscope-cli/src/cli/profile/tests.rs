@@ -1287,7 +1287,7 @@ fn report_warns_on_kernel_throttles_and_interpreted_stack_truncations() {
     // Singular counts format cleanly.
     let one = render(&build(1, 1));
     assert!(
-        one.contains("Warning: the kernel throttled sampling 1 time because the requested --rate exceeded its limit; reported CPU time may be under-counted (use a lower --rate)."),
+        one.contains("Warning: the kernel throttled sampling 1 time during the recording (perf interrupt CPU limit); reported CPU time may be under-counted (use a lower --rate)."),
         "{one}"
     );
     assert!(

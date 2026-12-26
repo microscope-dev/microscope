@@ -527,8 +527,9 @@ pub(super) fn throttle_warning(profile: &Profile) -> Option<String> {
     let throttles = profile.throttles();
     (throttles > 0).then(|| {
         format!(
-            "warning: the kernel throttled sampling {} because the requested --rate \
-             exceeded its limit; reported CPU time may be under-counted (use a lower --rate)",
+            "warning: the kernel throttled sampling {} during the recording \
+             (perf interrupt CPU limit); reported CPU time may be under-counted \
+             (use a lower --rate)",
             plural(throttles, "time")
         )
     })
