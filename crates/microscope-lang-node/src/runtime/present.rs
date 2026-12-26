@@ -45,6 +45,34 @@ impl Handle {
             Self::Double(address) => address | DOUBLE_TAG,
         })
     }
+
+    /// Unwraps V8 14.6+ `ContextCell` indirections so callers receive the underlying
+    /// JS value handle (tagged value, Smi for unboxed int32, or `Double` for unboxed float64).
+    pub(super) fn from_slot(reader: &Reader<'_>, mut word: u64) -> Result<Self, Problem> {
+        let Ok(cell_type) = reader.constant(crate::layout::Constant::ContextCellType) else {
+            return Ok(Self::Tagged(word));
+        };
+        for _ in 0..8 {
+            let Some(object) = reader.object(word)? else {
+                return Ok(Self::Tagged(word));
+            };
+            if reader.instance_type(object)? != cell_type {
+                return Ok(Self::Tagged(word));
+            }
+            match super::values::context_cell(reader, object)? {
+                super::values::ContextCellValue::Tagged(inner) => word = inner,
+                super::values::ContextCellValue::Int32(number) => {
+                    return Ok(Self::Tagged(
+                        reader.smi_word(i64::from(number))?.unwrap_or(word),
+                    ));
+                }
+                super::values::ContextCellValue::Float64 { address, .. } => {
+                    return Ok(Self::Double(address));
+                }
+            }
+        }
+        Err("the context cell chain is too long".into())
+    }
 }
 
 pub(super) fn address(reader: &Reader<'_>, handle: InterpretedHandle) -> Option<VirtualAddress> {

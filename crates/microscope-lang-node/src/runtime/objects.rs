@@ -391,7 +391,11 @@ pub(super) mod tests {
 
     impl Heap {
         pub(in super::super) fn word(&mut self, address: u64, word: u64) {
-            for (index, byte) in (0..).zip(word.to_le_bytes()) {
+            self.bytes(address, &word.to_le_bytes());
+        }
+
+        pub(in super::super) fn bytes(&mut self, address: u64, bytes: &[u8]) {
+            for (index, &byte) in (0..).zip(bytes) {
                 self.0.insert(address + index, byte);
             }
         }

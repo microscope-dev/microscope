@@ -167,6 +167,10 @@ fn holds(reader: &Reader<'_>, word: u64, reported: &ReportedValue) -> Result<boo
     }
     if let ReportedValue::Object(class) = reported {
         // The map is enough. Any other way to name the object can read each of its properties.
+        let super::present::Handle::Tagged(word) = super::present::Handle::from_slot(reader, word)?
+        else {
+            return Ok(false);
+        };
         let Some(object) = reader.object(word)? else {
             return Ok(false);
         };

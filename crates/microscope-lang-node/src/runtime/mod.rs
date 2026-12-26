@@ -1077,7 +1077,10 @@ impl InterpretedRuntime for NodeRuntime {
             // A value too large to read leaves the limits to the other variables.
             let mut spent = budget.clone();
             let read = self.reading(stop, &mut spent, |reader| {
-                let handle = present::Handle::Tagged(word).handle();
+                let handle = match present::Handle::from_slot(reader, word) {
+                    Ok(handle) => handle.handle(),
+                    Err(problem) => return Ok(InterpretedSlot::Unreadable(problem)),
+                };
                 Ok(present::value(reader, handle, &self.writer))
             });
             if spent.exhaustion().is_none() {

@@ -67,7 +67,13 @@ pub(super) fn variable(
     if own::is_hole(reader, word)? {
         return Err(format!("{} is not yet initialized", variable.name).into());
     }
-    Ok(Handle::Tagged(word).handle())
+    let handle = Handle::from_slot(reader, word)?;
+    if let Handle::Tagged(inner) = handle
+        && own::is_hole(reader, inner)?
+    {
+        return Err(format!("{} is not yet initialized", variable.name).into());
+    }
+    Ok(handle.handle())
 }
 
 pub(super) fn native_context(reader: &Reader<'_>, object: Object) -> Result<Object, Problem> {

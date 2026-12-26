@@ -902,7 +902,10 @@ fn requires_field(field: Field, version: (u32, u32)) -> bool {
         Field::ErrorStackDataCallSiteInfosOrFormattedStack => version < (14, 6),
         Field::ErrorStackDataRawDataForCallSiteInfosOrFormattedStack
         | Field::JSAsyncFunctionObjectAwaitResolveClosure
-        | Field::JSAsyncFunctionObjectAwaitRejectClosure => version >= (14, 6),
+        | Field::JSAsyncFunctionObjectAwaitRejectClosure
+        | Field::ContextCellTaggedValue
+        | Field::ContextCellState
+        | Field::ContextCellDoubleValue => version >= (14, 6),
         _ => true,
     }
 }
@@ -976,6 +979,11 @@ fn requires_constant(constant: Constant, version: (u32, u32)) -> bool {
         | C::ScopeHasContextCellsShift
         | C::ScopeHasContextCellsMask
         | C::ContextCellType
+        | C::ContextCellStateConst
+        | C::ContextCellStateSmi
+        | C::ContextCellStateInt32
+        | C::ContextCellStateFloat64
+        | C::ContextCellStateDetached
         | C::SymbolPrivateSymbolKindShift
         | C::SymbolPrivateSymbolKindMask
         | C::PrivateSymbolKindPublic

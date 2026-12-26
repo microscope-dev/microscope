@@ -363,52 +363,59 @@ fn add_await_constants(headers: &Headers, constants: &mut BTreeMap<String, i64>)
     );
 }
 
+const VALUE_ENUMS: [(&str, &str, &str, bool); 8] = [
+    (
+        "ElementsKind",
+        "src/objects/elements-kind.h",
+        "enum ElementsKind",
+        false,
+    ),
+    (
+        "FunctionKind",
+        "src/objects/function-kind.h",
+        "enum class FunctionKind",
+        true,
+    ),
+    ("Promise", "include/v8-promise.h", "enum PromiseState", true),
+    (
+        "VariableMode",
+        "src/common/globals.h",
+        "enum class VariableMode",
+        true,
+    ),
+    (
+        "InitializationFlag",
+        "src/common/globals.h",
+        "enum InitializationFlag",
+        true,
+    ),
+    (
+        "PrivateSymbolKind",
+        "src/objects/name.h",
+        "enum class PrivateSymbolKind",
+        true,
+    ),
+    (
+        "CallSiteInfo",
+        "src/objects/call-site-info.h",
+        "enum Fields",
+        true,
+    ),
+    (
+        "ContextCell",
+        "src/objects/contexts.h",
+        "enum State : int32_t",
+        true,
+    ),
+];
+
 fn add_value_constants(headers: &Headers, constants: &mut BTreeMap<String, i64>) {
     let mut add = |name: String, value: i64| {
         let previous = constants.insert(name.clone(), value);
         assert!(previous.is_none(), "{name} is given twice");
     };
 
-    let enums: [(&str, &str, &str, bool); 7] = [
-        (
-            "ElementsKind",
-            "src/objects/elements-kind.h",
-            "enum ElementsKind",
-            false,
-        ),
-        (
-            "FunctionKind",
-            "src/objects/function-kind.h",
-            "enum class FunctionKind",
-            true,
-        ),
-        ("Promise", "include/v8-promise.h", "enum PromiseState", true),
-        (
-            "VariableMode",
-            "src/common/globals.h",
-            "enum class VariableMode",
-            true,
-        ),
-        (
-            "InitializationFlag",
-            "src/common/globals.h",
-            "enum InitializationFlag",
-            true,
-        ),
-        (
-            "PrivateSymbolKind",
-            "src/objects/name.h",
-            "enum class PrivateSymbolKind",
-            true,
-        ),
-        (
-            "CallSiteInfo",
-            "src/objects/call-site-info.h",
-            "enum Fields",
-            true,
-        ),
-    ];
-    for (class, file, head, plain) in enums {
+    for (class, file, head, plain) in VALUE_ENUMS {
         if !headers.contains(file, head) {
             continue;
         }

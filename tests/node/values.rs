@@ -587,3 +587,98 @@ async fn check_with(session: &NodeSession, reported: &[crate::truth::Thread]) {
         assert!(outer.contains("with context"), "{entry}: {name}: {outer}");
     }
 }
+
+async fn check_context_cells(entry: &str, script: &std::path::Path) {
+    let bp = (
+        microscope::BreakpointSpec::Source {
+            path: script.to_path_buf(),
+            line: microscope::LineNumber::new(6).expect("line 6"),
+        },
+        microscope::BreakpointOptions {
+            pending: true,
+            ..microscope::BreakpointOptions::default()
+        },
+    );
+    let (mut session, reason, _events) =
+        NodeSession::unlaunched_with_node(entry, script.to_str().expect("utf8 path"), &[])
+            .run_to_stop(vec![bp])
+            .await;
+    assert!(
+        matches!(reason, microscope::StopReason::Breakpoint { .. }),
+        "node {entry}: {reason:?}"
+    );
+    for (expr, expected) in [
+        ("n", "0"),
+        ("f", "1.5"),
+        ("s", "'start'"),
+        ("obj.count", "10"),
+    ] {
+        assert_eq!(
+            presented(&session, expr).await.0,
+            expected,
+            "node {entry}: initial {expr}"
+        );
+    }
+    let vars = session
+        .scenario
+        .operation("variables", session.scenario.handle().variables())
+        .await;
+    let local_n = vars
+        .variables
+        .iter()
+        .find(|v| &*v.name == "n")
+        .unwrap_or_else(|| panic!("node {entry}: missing `n` in locals"));
+    assert!(
+        matches!(
+            &local_n.state,
+            VariableState::Available { presentation: Some(p), .. } if &*p.summary == "0"
+        ),
+        "node {entry}: unexpected local `n`: {:?}",
+        local_n.state
+    );
+    let reason = session.scenario.resume_to_stop().await;
+    assert!(
+        matches!(reason, microscope::StopReason::Breakpoint { .. }),
+        "node {entry}: {reason:?}"
+    );
+    for (expr, expected) in [
+        ("n", "1"),
+        ("f", "3.25"),
+        ("s", "'next'"),
+        ("obj.count", "11"),
+    ] {
+        assert_eq!(
+            presented(&session, expr).await.0,
+            expected,
+            "node {entry}: mutated {expr}"
+        );
+    }
+    session.shutdown().await;
+}
+
+#[tokio::test]
+async fn context_cell_variables_are_readable_across_mutations() {
+    let scratch = ScratchDir::new("node-context-cells");
+    let script = scratch.path().join("counter.cjs");
+    std::fs::write(
+        &script,
+        concat!(
+            "let n = 0;\n",
+            "let f = 1.5;\n",
+            "let s = 'start';\n",
+            "let obj = { count: 10 };\n",
+            "function add() {\n",
+            "  n += 1;\n",
+            "  f += 1.75;\n",
+            "  s = s === 'start' ? 'next' : 'done';\n",
+            "  obj.count += n;\n",
+            "}\n",
+            "add(); add(); add();\n",
+        ),
+    )
+    .expect("write counter.cjs");
+
+    for entry in ["26", "24"] {
+        check_context_cells(entry, &script).await;
+    }
+}

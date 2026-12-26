@@ -83,6 +83,9 @@ entries! {
 
         ContextLength = "Context::Length",
         ContextElements = "Context::Elements",
+        ContextCellTaggedValue = "ContextCell::TaggedValue",
+        ContextCellState = "ContextCell::State",
+        ContextCellDoubleValue = "ContextCell::DoubleValue",
         FixedArrayBaseLength = "FixedArrayBase::Length",
         FixedArrayObjects = "FixedArray::Objects",
         TrustedFixedArrayLength = "TrustedFixedArray::Length",

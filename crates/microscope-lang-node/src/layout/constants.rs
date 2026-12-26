@@ -598,9 +598,13 @@ entries! {
         EvalContextType = "EVAL_CONTEXT_TYPE",
         AwaitContextType = "AWAIT_CONTEXT_TYPE",
 
-        /// 14.6's cell a context slot may keep a number in, which no watch
-        /// follows; absent before 14.6.
+        /// 14.6's cell a context slot may keep a variable in; absent before 14.6.
         ContextCellType = "CONTEXT_CELL_TYPE",
+        ContextCellStateConst = "ContextCell::kConst",
+        ContextCellStateSmi = "ContextCell::kSmi",
+        ContextCellStateInt32 = "ContextCell::kInt32",
+        ContextCellStateFloat64 = "ContextCell::kFloat64",
+        ContextCellStateDetached = "ContextCell::kDetached",
 
         /// The instance types `JSReceiver::class_name` and
         /// `GetConstructorHelper` tell apart.
