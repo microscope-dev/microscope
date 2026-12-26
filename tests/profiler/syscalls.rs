@@ -2061,7 +2061,11 @@ mod bpf {
             .map(|(time, _)| time + 2_000_000_000)
             .max()
             .expect("the ladder gave something up");
-        let ended = used.last().map_or(0, |(time, _)| time - 1_000_000_000);
+        // Exclude the final 2 s of post-exit drain/symbolization/write-out so
+        // the window measures steady-state recording CPU under load.
+        let ended = used
+            .last()
+            .map_or(0, |(time, _)| time.saturating_sub(2_000_000_000));
         let window: Vec<_> = used
             .iter()
             .filter(|(time, _)| (settled..=ended).contains(time))
