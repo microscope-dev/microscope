@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use foldhash::HashMap;
 
-use super::super::frame_pointers::call_sites;
+use super::super::frame_pointers::{CallSites, call_sites};
 use super::super::interpreted::{self};
 use super::super::tasks::{Snapshot, WaitFrame};
 use crate::capture::builder::LineInput;
@@ -17,6 +18,72 @@ use crate::{ImageAddress, LoadBias, LoadedModule};
 
 use super::state::{DeferredImage, LOCATED_KEPT, Located, Mapped, Sites};
 use super::{Processor, READ_DRAINS, READ_SLACK, image_of, line_input, modules_in, symbolize};
+
+type CachedCallSites = (CallSites, bool, Option<String>);
+
+const MAX_CALL_SITE_CACHE_ENTRIES: usize = 256;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct BinaryIdentity {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+}
+
+impl BinaryIdentity {
+    fn from_metadata(meta: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt as _;
+        Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            len: meta.len(),
+            mtime: meta.mtime(),
+            mtime_nsec: meta.mtime_nsec(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct CallSiteCache {
+    entries: BTreeMap<BinaryIdentity, (u64, CachedCallSites)>,
+    seq: u64,
+    #[cfg(test)]
+    hits: u64,
+    #[cfg(test)]
+    misses: u64,
+}
+
+impl CallSiteCache {
+    fn get(&mut self, key: BinaryIdentity) -> Option<CachedCallSites> {
+        let entry = self.entries.get_mut(&key)?;
+        self.seq = self.seq.saturating_add(1);
+        entry.0 = self.seq;
+        #[cfg(test)]
+        {
+            self.hits = self.hits.saturating_add(1);
+        }
+        Some(entry.1.clone())
+    }
+
+    fn insert(&mut self, key: BinaryIdentity, value: CachedCallSites) {
+        #[cfg(test)]
+        {
+            self.misses = self.misses.saturating_add(1);
+        }
+        self.seq = self.seq.saturating_add(1);
+        if !self.entries.contains_key(&key)
+            && self.entries.len() >= MAX_CALL_SITE_CACHE_ENTRIES
+            && let Some((&oldest_key, _)) = self.entries.iter().min_by_key(|(_, (s, _))| *s)
+        {
+            self.entries.remove(&oldest_key);
+        }
+        self.entries.insert(key, (self.seq, value));
+    }
+}
+
+static CALL_SITE_CACHE: LazyLock<Mutex<CallSiteCache>> = LazyLock::new(Mutex::default);
 
 fn is_dynamically_linked<'data, R: object::ReadRef<'data>>(file: &object::File<'data, R>) -> bool {
     object::Object::section_by_name(file, ".interp").is_some()
@@ -74,18 +141,22 @@ impl Processor {
     pub(super) fn scan_object_call_sites(
         &mut self,
         path: &std::path::Path,
-    ) -> Option<(
-        super::super::frame_pointers::CallSites,
-        bool,
-        Option<String>,
-    )> {
-        use std::os::unix::fs::MetadataExt;
+    ) -> Option<CachedCallSites> {
+        let meta = std::fs::metadata(path).ok()?;
+        let key = BinaryIdentity::from_metadata(&meta);
+        let cached = CALL_SITE_CACHE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(key);
+        if let Some(cached) = cached {
+            return Some(cached);
+        }
+
         let data = object::ReadCache::new(std::fs::File::open(path).ok()?);
         let file = crate::debug_info::macho::parse_native_read_ref(&data).ok()?;
         let dynamic = is_dynamically_linked(&file);
 
-        let inode = std::fs::metadata(path).ok()?.ino();
-        let image = self.image(path.to_owned(), path, Some(inode), false);
+        let image = self.image(path.to_owned(), path, Some(key.ino), false);
         let info = image_of(&self.modules.images, image).info.as_ref()?;
         let sites = call_sites(&file, &info.image, info.unwind.as_ref());
         let function = sites.first_not_kept.and_then(|address| {
@@ -98,7 +169,12 @@ impl Processor {
                         .unwrap_or_else(|| symbol.name().to_owned())
                 })
         });
-        Some((sites, dynamic, function))
+        let result = (sites, dynamic, function);
+        CALL_SITE_CACHE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key, result.clone());
+        Some(result)
     }
 
     pub fn warm_early_runtime(&mut self, path: &std::path::Path) {
@@ -682,5 +758,82 @@ impl Processor {
             let inputs: Vec<LineInput<'_>> = lines.iter().map(line_input).collect();
             self.sink.builder.symbolize(frame, module, &inputs);
         }
+    }
+}
+
+#[cfg(test)]
+mod call_site_cache_tests {
+    use super::*;
+    use crate::debug_info::DebugFileSearch;
+
+    #[test]
+    fn scan_object_call_sites_caches_across_processors_by_binary_identity() {
+        let exe = std::env::current_exe().expect("current exe path");
+        let meta = std::fs::metadata(&exe).expect("stat current exe");
+        let key = BinaryIdentity::from_metadata(&meta);
+
+        // Start from a clean state for this binary key.
+        {
+            let mut cache = CALL_SITE_CACHE
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            cache.entries.remove(&key);
+        }
+
+        let (hits_before, misses_before) = {
+            let cache = CALL_SITE_CACHE
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            (cache.hits, cache.misses)
+        };
+
+        let mut p1 = Processor::new(DebugFileSearch::default(), 64);
+        let first = p1
+            .scan_object_call_sites(&exe)
+            .expect("scan current test binary");
+
+        let mut p2 = Processor::new(DebugFileSearch::default(), 64);
+        let second = p2
+            .scan_object_call_sites(&exe)
+            .expect("second scan hits cache");
+
+        assert_eq!(first, second);
+        let (hits_after, misses_after) = {
+            let cache = CALL_SITE_CACHE
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            (cache.hits, cache.misses)
+        };
+        assert!(
+            misses_after > misses_before,
+            "first scan must populate cache"
+        );
+        assert!(
+            hits_after > hits_before,
+            "second scan across fresh Processor must hit cache"
+        );
+    }
+
+    #[test]
+    fn call_site_cache_evicts_least_recently_used_entry_when_bounded() {
+        let mut cache = CallSiteCache::default();
+        let make_key = |ino: u64| BinaryIdentity {
+            dev: 1,
+            ino,
+            len: 4096,
+            mtime: 100,
+            mtime_nsec: 0,
+        };
+        let val: CachedCallSites = (CallSites::default(), true, None);
+        for ino in 0..MAX_CALL_SITE_CACHE_ENTRIES as u64 {
+            cache.insert(make_key(ino), val.clone());
+        }
+        // Touch key 0 so key 1 becomes the least recently used.
+        assert!(cache.get(make_key(0)).is_some());
+        cache.insert(make_key(9999), val);
+        assert_eq!(cache.entries.len(), MAX_CALL_SITE_CACHE_ENTRIES);
+        assert!(cache.entries.contains_key(&make_key(0)));
+        assert!(!cache.entries.contains_key(&make_key(1)));
+        assert!(cache.entries.contains_key(&make_key(9999)));
     }
 }
