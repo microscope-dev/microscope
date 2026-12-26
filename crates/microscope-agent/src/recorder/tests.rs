@@ -479,7 +479,11 @@ fn build_selected_chunk_data_emits_service_version_dimension() {
 #[test]
 fn spool_eviction_of_fresh_chunk_fails_pending_flush() {
     let scratch = Scratch::new();
-    let policy = Sanitizer::new(&Builtin::DEFAULT, Vec::new(), HashKey::new(b"test-key"));
+    let policy = Arc::new(Sanitizer::new(
+        &Builtin::DEFAULT,
+        Vec::new(),
+        HashKey::new(b"test-key"),
+    ));
     let sel = SelectedProcess {
         pid: 100,
         program: "alpha-bin".into(),
@@ -556,8 +560,15 @@ fn spool_eviction_of_fresh_chunk_fails_pending_flush() {
             applied_sanitizer_version: 0,
             active_projects: Vec::new(),
             active_services: Vec::new(),
-            sanitizer: Arc::new(policy),
+            sanitizer: Arc::clone(&policy),
             project_sanitizers: BTreeMap::new(),
+            telemetry_sanitizers: Arc::new(std::sync::RwLock::new(
+                crate::telemetry::normalizer::SanitizerBundle {
+                    policy_version: 0,
+                    default: policy,
+                    by_project: BTreeMap::new(),
+                },
+            )),
         },
     };
     finish_cut_locked(&mut state, 0, CutOutcome::Pushed(c2));

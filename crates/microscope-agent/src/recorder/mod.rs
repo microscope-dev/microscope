@@ -105,6 +105,7 @@ struct PolicyState {
     pub active_services: Vec<String>,
     pub sanitizer: Arc<Sanitizer>,
     pub project_sanitizers: BTreeMap<String, Arc<Sanitizer>>,
+    pub telemetry_sanitizers: Arc<std::sync::RwLock<crate::telemetry::normalizer::SanitizerBundle>>,
 }
 
 struct SharedState {
@@ -319,6 +320,13 @@ impl Pipeline {
                     applied_sanitizer_version: 0,
                     active_projects: Vec::new(),
                     active_services: Vec::new(),
+                    telemetry_sanitizers: Arc::new(std::sync::RwLock::new(
+                        crate::telemetry::normalizer::SanitizerBundle {
+                            policy_version: 0,
+                            default: Arc::clone(&initial_sanitizer),
+                            by_project: initial_proj_sanitizers.clone(),
+                        },
+                    )),
                     sanitizer: initial_sanitizer,
                     project_sanitizers: initial_proj_sanitizers,
                 },
@@ -648,6 +656,16 @@ fn recorder_loop(
                 {
                     let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
                     if let Some((org_san, proj_sans)) = next_sanitizers {
+                        {
+                            let mut tsan = guard
+                                .policy
+                                .telemetry_sanitizers
+                                .write()
+                                .unwrap_or_else(PoisonError::into_inner);
+                            tsan.policy_version = pol.sanitizer_version;
+                            tsan.default = Arc::clone(&org_san);
+                            tsan.by_project.clone_from(&proj_sans);
+                        }
                         guard.policy.sanitizer = org_san;
                         guard.policy.project_sanitizers = proj_sans;
                         guard.policy.applied_sanitizer_version = pol.sanitizer_version;

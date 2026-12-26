@@ -9,7 +9,7 @@
 //! - Built-in token/password/card patterns across `log.body`, attrs, span names, and labels
 //! - All org/project custom sanitizer rules configured on `Sanitizer`
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use microscope_capture::object::{
@@ -67,9 +67,34 @@ const SENSITIVE_QUERY_KEYS: &[&str] = &[
     "session_id",
 ];
 
+fn ascii_eq_header_name(candidate: &str, expected_lower_hyphen: &str) -> bool {
+    if candidate.len() != expected_lower_hyphen.len() {
+        return false;
+    }
+    candidate
+        .bytes()
+        .zip(expected_lower_hyphen.bytes())
+        .all(|(a, b)| {
+            let norm = if a == b'_' {
+                b'-'
+            } else {
+                a.to_ascii_lowercase()
+            };
+            norm == b
+        })
+}
+
+fn strip_ascii_prefix<'a>(s: &'a str, prefix_lower: &str) -> Option<&'a str> {
+    s.get(..prefix_lower.len())
+        .filter(|head| head.eq_ignore_ascii_case(prefix_lower))
+        .map(|_| &s[prefix_lower.len()..])
+}
+
 fn is_sensitive_header_key(key: &str) -> bool {
-    let lower = key.to_ascii_lowercase();
-    if SENSITIVE_HEADER_NAMES.contains(&lower.as_str()) {
+    if SENSITIVE_HEADER_NAMES
+        .iter()
+        .any(|h| key.eq_ignore_ascii_case(h))
+    {
         return true;
     }
     for prefix in [
@@ -78,11 +103,12 @@ fn is_sensitive_header_key(key: &str) -> bool {
         "http.header.",
         "header.",
     ] {
-        if let Some(rest) = lower.strip_prefix(prefix) {
-            let norm = rest.replace('_', "-");
-            if SENSITIVE_HEADER_NAMES.contains(&norm.as_str()) {
-                return true;
-            }
+        if let Some(rest) = strip_ascii_prefix(key, prefix)
+            && SENSITIVE_HEADER_NAMES
+                .iter()
+                .any(|h| ascii_eq_header_name(rest, h))
+        {
+            return true;
         }
     }
     false
@@ -100,27 +126,40 @@ fn scrub_sensitive_query_params(val: &str) -> Option<String> {
     let (query, frag) = after_q
         .find('#')
         .map_or((after_q, ""), |f| (&after_q[..f], &after_q[f..]));
-    let mut changed = false;
+    let has_sensitive = query.split('&').any(|part| {
+        part.split_once('=').is_some_and(|(k, v)| {
+            !v.is_empty()
+                && v != REDACTED
+                && SENSITIVE_QUERY_KEYS
+                    .iter()
+                    .any(|sk| k.eq_ignore_ascii_case(sk))
+        })
+    });
+    if !has_sensitive {
+        return None;
+    }
     let mut out = String::with_capacity(val.len());
     out.push_str(before_q);
     for (i, part) in query.split('&').enumerate() {
         if i > 0 {
             out.push('&');
         }
-        if let Some((k, v)) = part.split_once('=') {
-            let kl = k.to_ascii_lowercase();
-            if SENSITIVE_QUERY_KEYS.contains(&kl.as_str()) && v != REDACTED && !v.is_empty() {
-                out.push_str(k);
-                out.push('=');
-                out.push_str(REDACTED);
-                changed = true;
-                continue;
-            }
+        if let Some((k, v)) = part.split_once('=')
+            && !v.is_empty()
+            && v != REDACTED
+            && SENSITIVE_QUERY_KEYS
+                .iter()
+                .any(|sk| k.eq_ignore_ascii_case(sk))
+        {
+            out.push_str(k);
+            out.push('=');
+            out.push_str(REDACTED);
+            continue;
         }
         out.push_str(part);
     }
     out.push_str(frag);
-    changed.then_some(out)
+    Some(out)
 }
 
 fn add_extra_count(
@@ -182,15 +221,25 @@ fn sanitize_string_field(
     }
 }
 
-/// Sanitizes an attribute/label map in place. Returns `true` if `DropRecord` fired.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AttrSanitizeOutcome {
+    Clean,
+    Modified,
+    DropRecord,
+}
+
+const MAX_CLEAN_RESOURCE_CACHE: usize = 64;
+
+/// Sanitizes an attribute/label map in place.
 fn sanitize_attr_map(
     map: &mut BTreeMap<String, String>,
     class: FieldClass,
     sanitizer: &Sanitizer,
     tally: &mut Tally,
     extra: &mut BTreeMap<(String, u16), u64>,
-) -> bool {
+) -> AttrSanitizeOutcome {
     let mut drop_keys = Vec::new();
+    let mut modified = false;
     let check_http_and_sql = matches!(class, FieldClass::LogAttr | FieldClass::SpanAttr);
     let check_sql = class == FieldClass::SpanAttr;
 
@@ -199,12 +248,14 @@ fn sanitize_attr_map(
             if !v.is_empty() && v != REDACTED {
                 REDACTED.clone_into(v);
                 add_extra_count(extra, RULE_SENSITIVE_HEADER, class, 1);
+                modified = true;
             }
             continue;
         }
         if check_http_and_sql && let Some(scrubbed) = scrub_sensitive_query_params(v) {
             *v = scrubbed;
             add_extra_count(extra, RULE_SENSITIVE_QUERY_PARAM, class, 1);
+            modified = true;
         }
         if check_sql && is_sql_attr_key(k) {
             let mut sql_tally = Tally::default();
@@ -214,6 +265,7 @@ fn sanitize_attr_map(
                 *v = String::from_utf8_lossy(&bytes).into_owned();
                 let fired: u64 = SPAN_SQL_SANITIZER.fired(&sql_tally).map(|(_, c)| c).sum();
                 add_extra_count(extra, RULE_SPAN_SQL_LITERALS, FieldClass::SpanAttr, fired);
+                modified = true;
             }
         }
 
@@ -221,18 +273,49 @@ fn sanitize_attr_map(
             Outcome::Kept => {}
             Outcome::Replaced(bytes) => {
                 *v = String::from_utf8_lossy(&bytes).into_owned();
+                modified = true;
             }
             Outcome::DropField => {
                 drop_keys.push(k.clone());
+                modified = true;
             }
-            Outcome::DropRecord => return true,
+            Outcome::DropRecord => return AttrSanitizeOutcome::DropRecord,
         }
     }
 
     for k in drop_keys {
         map.remove(&k);
     }
-    false
+    if modified {
+        AttrSanitizeOutcome::Modified
+    } else {
+        AttrSanitizeOutcome::Clean
+    }
+}
+
+/// Sanitizes a record's `resource` map, skipping repeated scans of identical
+/// clean resource maps within the same chunk.
+fn sanitize_resource_cached(
+    resource: &mut BTreeMap<String, String>,
+    class: FieldClass,
+    sanitizer: &Sanitizer,
+    tally: &mut Tally,
+    extra: &mut BTreeMap<(String, u16), u64>,
+    clean_cache: &mut BTreeSet<BTreeMap<String, String>>,
+) -> bool {
+    if resource.is_empty() || clean_cache.contains(resource) {
+        return false;
+    }
+    match sanitize_attr_map(resource, class, sanitizer, tally, extra) {
+        AttrSanitizeOutcome::Clean => {
+            if clean_cache.len() < MAX_CLEAN_RESOURCE_CACHE {
+                clean_cache.insert(resource.clone());
+            }
+            false
+        }
+        AttrSanitizeOutcome::Modified => false,
+        AttrSanitizeOutcome::DropRecord => true,
+    }
 }
 
 /// Sanitizes a `LogsChunk` in place using `sanitizer` plus built-in HTTP/URL defaults,
@@ -240,6 +323,7 @@ fn sanitize_attr_map(
 pub fn sanitize_logs_chunk(chunk: &mut LogsChunk, sanitizer: &Sanitizer) {
     let mut tally = Tally::default();
     let mut extra = BTreeMap::new();
+    let mut clean_resources = BTreeSet::new();
     let mut kept = Vec::with_capacity(chunk.records.len());
 
     for mut rec in chunk.records.drain(..) {
@@ -252,15 +336,17 @@ pub fn sanitize_logs_chunk(chunk: &mut LogsChunk, sanitizer: &Sanitizer) {
             sanitizer,
             &mut tally,
             &mut extra,
-        ) {
+        ) == AttrSanitizeOutcome::DropRecord
+        {
             continue;
         }
-        if sanitize_attr_map(
+        if sanitize_resource_cached(
             &mut rec.resource,
             FieldClass::LogAttr,
             sanitizer,
             &mut tally,
             &mut extra,
+            &mut clean_resources,
         ) {
             continue;
         }
@@ -275,6 +361,7 @@ pub fn sanitize_logs_chunk(chunk: &mut LogsChunk, sanitizer: &Sanitizer) {
 pub fn sanitize_traces_chunk(chunk: &mut TracesChunk, sanitizer: &Sanitizer) {
     let mut tally = Tally::default();
     let mut extra = BTreeMap::new();
+    let mut clean_resources = BTreeSet::new();
     let mut kept = Vec::with_capacity(chunk.spans.len());
 
     for mut sp in chunk.spans.drain(..) {
@@ -295,15 +382,17 @@ pub fn sanitize_traces_chunk(chunk: &mut TracesChunk, sanitizer: &Sanitizer) {
             sanitizer,
             &mut tally,
             &mut extra,
-        ) {
+        ) == AttrSanitizeOutcome::DropRecord
+        {
             continue;
         }
-        if sanitize_attr_map(
+        if sanitize_resource_cached(
             &mut sp.resource,
             FieldClass::SpanAttr,
             sanitizer,
             &mut tally,
             &mut extra,
+            &mut clean_resources,
         ) {
             continue;
         }
@@ -315,7 +404,8 @@ pub fn sanitize_traces_chunk(chunk: &mut TracesChunk, sanitizer: &Sanitizer) {
                 sanitizer,
                 &mut tally,
                 &mut extra,
-            ) {
+            ) == AttrSanitizeOutcome::DropRecord
+            {
                 drop_span = true;
                 break;
             }
@@ -330,7 +420,8 @@ pub fn sanitize_traces_chunk(chunk: &mut TracesChunk, sanitizer: &Sanitizer) {
                 sanitizer,
                 &mut tally,
                 &mut extra,
-            ) {
+            ) == AttrSanitizeOutcome::DropRecord
+            {
                 drop_span = true;
                 break;
             }
@@ -349,7 +440,8 @@ pub fn sanitize_traces_chunk(chunk: &mut TracesChunk, sanitizer: &Sanitizer) {
 pub fn sanitize_metrics_chunk(chunk: &mut MetricsChunk, sanitizer: &Sanitizer) {
     let mut tally = Tally::default();
     let mut extra = BTreeMap::new();
-    let mut dropped_series = std::collections::BTreeSet::new();
+    let mut clean_resources = BTreeSet::new();
+    let mut dropped_series = BTreeSet::new();
     let mut kept = Vec::with_capacity(chunk.series.len());
 
     for mut s in chunk.series.drain(..) {
@@ -359,13 +451,16 @@ pub fn sanitize_metrics_chunk(chunk: &mut MetricsChunk, sanitizer: &Sanitizer) {
             sanitizer,
             &mut tally,
             &mut extra,
-        ) || sanitize_attr_map(
-            &mut s.resource,
-            FieldClass::MetricLabel,
-            sanitizer,
-            &mut tally,
-            &mut extra,
-        ) {
+        ) == AttrSanitizeOutcome::DropRecord
+            || sanitize_resource_cached(
+                &mut s.resource,
+                FieldClass::MetricLabel,
+                sanitizer,
+                &mut tally,
+                &mut extra,
+                &mut clean_resources,
+            )
+        {
             dropped_series.insert(s.series);
             continue;
         }
@@ -534,5 +629,77 @@ mod tests {
         sanitize_metrics_chunk(&mut metrics, &custom);
         assert_ne!(metrics.series[0].attrs["tenant"], "secret-tenant");
         let _ = Action::Redact;
+    }
+
+    #[test]
+    fn sensitive_header_and_query_checks_are_ascii_case_insensitive_and_cache_clean_resources() {
+        assert!(is_sensitive_header_key("Authorization"));
+        assert!(is_sensitive_header_key("HTTP.REQUEST.HEADER.X_API_KEY"));
+        assert!(is_sensitive_header_key("Header.Proxy_Authorization"));
+        assert!(!is_sensitive_header_key("http.request.header.content_type"));
+
+        assert_eq!(
+            scrub_sensitive_query_params("https://example.com/path?foo=1&bar=2"),
+            None
+        );
+        assert_eq!(
+            scrub_sensitive_query_params("https://example.com/path?API_KEY=abc&page=1#frag")
+                .as_deref(),
+            Some("https://example.com/path?API_KEY=[redacted]&page=1#frag")
+        );
+
+        let sanitizer = Sanitizer::from_policy(
+            PolicyBuiltins::default(),
+            &[],
+            HashKey::new(b"microscope-span-sql-literals"),
+        )
+        .unwrap();
+        let clean_res = BTreeMap::from([("service.name".into(), "shop-api".into())]);
+        let dirty_res = BTreeMap::from([(
+            "http.request.header.authorization".into(),
+            "Bearer secret-tok".into(),
+        )]);
+        let mut traces = TracesChunk {
+            meta: TelemetryMeta::default(),
+            spans: vec![
+                SpanRecord {
+                    name: "s1".into(),
+                    resource: clean_res.clone(),
+                    ..SpanRecord::default()
+                },
+                SpanRecord {
+                    name: "s2".into(),
+                    resource: clean_res,
+                    ..SpanRecord::default()
+                },
+                SpanRecord {
+                    name: "s3".into(),
+                    resource: dirty_res.clone(),
+                    ..SpanRecord::default()
+                },
+                SpanRecord {
+                    name: "s4".into(),
+                    resource: dirty_res,
+                    ..SpanRecord::default()
+                },
+            ],
+        };
+        sanitize_traces_chunk(&mut traces, &sanitizer);
+        assert_eq!(traces.spans.len(), 4);
+        assert_eq!(
+            traces.spans[2].resource["http.request.header.authorization"],
+            "[redacted]"
+        );
+        assert_eq!(
+            traces.spans[3].resource["http.request.header.authorization"],
+            "[redacted]"
+        );
+        let hdr_count = traces
+            .meta
+            .sanitizer_counts
+            .iter()
+            .find(|r| r.rule == RULE_SENSITIVE_HEADER)
+            .map_or(0, |r| r.fired);
+        assert_eq!(hdr_count, 2);
     }
 }

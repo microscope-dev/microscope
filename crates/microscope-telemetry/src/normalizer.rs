@@ -5,7 +5,10 @@
 use std::{
     collections::BTreeMap,
     path::PathBuf,
-    sync::{Arc, Mutex, PoisonError, RwLock},
+    sync::{
+        Arc, Mutex, PoisonError, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use microscope_cloud_wire::select::{
@@ -47,6 +50,8 @@ impl MetricKindTag {
     }
 }
 
+static NEXT_RESOURCE_BATCH_ID: AtomicU64 = AtomicU64::new(1);
+
 /// Sender identity claims + kernel/path observed context before normalization.
 #[derive(Clone, Debug, Default)]
 pub struct RawSenderContext {
@@ -61,6 +66,9 @@ pub struct RawSenderContext {
     pub tid: Option<u32>,
     pub kernel_verified_pid: bool,
     pub resource: BTreeMap<String, String>,
+    /// Non-zero identifier shared by all events decoded from the same OTLP
+    /// `Resource` batch so identity resolution and routing execute once per batch.
+    pub resource_batch_id: u64,
 }
 
 impl RawSenderContext {
@@ -84,6 +92,7 @@ impl RawSenderContext {
         let container = attrs.get("container.name").cloned().unwrap_or_default();
         let namespace = attrs.get("k8s.namespace.name").cloned().unwrap_or_default();
         let pid = attrs.get("process.pid").and_then(|s| s.parse::<u32>().ok());
+        let resource_batch_id = NEXT_RESOURCE_BATCH_ID.fetch_add(1, Ordering::Relaxed);
         Self {
             project,
             service,
@@ -96,6 +105,7 @@ impl RawSenderContext {
             tid: None,
             kernel_verified_pid: false,
             resource: attrs,
+            resource_batch_id,
         }
     }
 }
@@ -453,6 +463,23 @@ pub trait TelemetrySink: Send {
     fn emit(&mut self, batch: NormalizedBatch) -> anyhow::Result<()>;
 }
 
+/// Shared org/project sanitizer set updated dynamically by the fleet agent.
+#[derive(Clone)]
+pub struct SanitizerBundle {
+    pub policy_version: u64,
+    pub default: Arc<Sanitizer>,
+    pub by_project: BTreeMap<String, Arc<Sanitizer>>,
+}
+
+impl std::fmt::Debug for SanitizerBundle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SanitizerBundle")
+            .field("policy_version", &self.policy_version)
+            .field("projects", &self.by_project.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// Configuration for `Normalizer`.
 #[derive(Clone, Debug)]
 pub struct NormalizerConfig {
@@ -466,6 +493,9 @@ pub struct NormalizerConfig {
     pub max_counter_entries: usize,
     pub idle_ttl_ns: i64,
     pub policy_version: u32,
+    /// Optional shared org + per-project sanitizers (used by the fleet agent so
+    /// each chunk is sanitized once with the exact active policy).
+    pub dynamic_sanitizers: Option<Arc<RwLock<SanitizerBundle>>>,
 }
 
 impl Default for NormalizerConfig {
@@ -481,6 +511,7 @@ impl Default for NormalizerConfig {
             max_counter_entries: DEFAULT_MAX_ENTRIES,
             idle_ttl_ns: DEFAULT_IDLE_TTL_NS,
             policy_version: 1,
+            dynamic_sanitizers: None,
         }
     }
 }
@@ -503,6 +534,14 @@ impl ProjectBuffer {
     }
 }
 
+struct ResolvedBatchCache {
+    batch_id: u64,
+    signal: u8,
+    accepted: bool,
+    sender: RawSenderContext,
+    env: String,
+}
+
 /// Single-threaded telemetry normalizer converting raw receiver events into
 /// scrubbed, identity-enriched, counter-diffed, bounded columnar batches.
 pub struct Normalizer {
@@ -514,6 +553,7 @@ pub struct Normalizer {
     pid_resolver: Option<Arc<dyn PidIdentityResolver>>,
     buffers: BTreeMap<Option<String>, ProjectBuffer>,
     chunk_seq: u64,
+    last_batch: Option<ResolvedBatchCache>,
 }
 
 impl Normalizer {
@@ -548,12 +588,14 @@ impl Normalizer {
             pid_resolver,
             buffers: BTreeMap::new(),
             chunk_seq: 1,
+            last_batch: None,
         }
     }
 
     pub fn set_sanitizer(&mut self, sanitizer: Sanitizer, policy_version: u32) {
         self.sanitizer = sanitizer;
         self.cfg.policy_version = policy_version;
+        self.last_batch = None;
     }
 
     pub fn save_checkpoint(&self, clean_shutdown: bool) -> std::io::Result<()> {
@@ -567,32 +609,82 @@ impl Normalizer {
     /// Processes a single `TelemetryEvent` into the current per-project buffer.
     #[allow(clippy::too_many_lines)]
     pub fn ingest(&mut self, mut ev: TelemetryEvent) {
-        let (sender, signal) = match &mut ev {
-            TelemetryEvent::Log(r) => (&mut r.sender, SignalSet::LOGS),
-            TelemetryEvent::Span(r) => (&mut r.sender, SignalSet::TRACES),
-            TelemetryEvent::Metric(r) => (&mut r.sender, SignalSet::METRICS),
-            TelemetryEvent::Histogram(r) => (&mut r.sender, SignalSet::METRICS),
+        let (batch_id, signal) = match &ev {
+            TelemetryEvent::Log(r) => (r.sender.resource_batch_id, SignalSet::LOGS),
+            TelemetryEvent::Span(r) => (r.sender.resource_batch_id, SignalSet::TRACES),
+            TelemetryEvent::Metric(r) => (r.sender.resource_batch_id, SignalSet::METRICS),
+            TelemetryEvent::Histogram(r) => (r.sender.resource_batch_id, SignalSet::METRICS),
         };
-        self.enrich_identity(sender);
-        if !self.route(sender, signal) {
-            return;
-        }
-        let project = sender.project.take();
+
+        let cached_hit = batch_id != 0
+            && self
+                .last_batch
+                .as_ref()
+                .is_some_and(|c| c.batch_id == batch_id && c.signal == signal);
+
+        let (project, resolved_env, resolved_sender_from_cache) = if cached_hit {
+            let Some(cached) = self.last_batch.as_ref() else {
+                return;
+            };
+            if !cached.accepted {
+                return;
+            }
+            (
+                cached.sender.project.clone(),
+                cached.env.clone(),
+                Some(cached.sender.clone()),
+            )
+        } else {
+            let sender = match &mut ev {
+                TelemetryEvent::Log(r) => &mut r.sender,
+                TelemetryEvent::Span(r) => &mut r.sender,
+                TelemetryEvent::Metric(r) => &mut r.sender,
+                TelemetryEvent::Histogram(r) => &mut r.sender,
+            };
+            self.enrich_identity(sender);
+            let accepted = self.route(sender, signal);
+            if !accepted {
+                if batch_id != 0 {
+                    self.last_batch = Some(ResolvedBatchCache {
+                        batch_id,
+                        signal,
+                        accepted: false,
+                        sender: RawSenderContext::default(),
+                        env: String::new(),
+                    });
+                }
+                return;
+            }
+            let res_trunc = cap_attrs_in_place(&mut sender.resource);
+            if res_trunc > 0 && signal == SignalSet::LOGS {
+                self.stats
+                    .record_truncation("normalizer", "log_resource", res_trunc);
+            }
+            let env = self.resolve_env(&sender.env);
+            if batch_id != 0 {
+                self.last_batch = Some(ResolvedBatchCache {
+                    batch_id,
+                    signal,
+                    accepted: true,
+                    sender: sender.clone(),
+                    env: env.clone(),
+                });
+            }
+            (sender.project.take(), env, None)
+        };
+
         match ev {
-            TelemetryEvent::Log(raw) => {
-                let (body, body_trunc) = truncate_utf8(&raw.body, MAX_LOG_BODY_BYTES);
-                if body_trunc {
+            TelemetryEvent::Log(mut raw) => {
+                if let Some(s) = resolved_sender_from_cache {
+                    raw.sender = s;
+                }
+                if truncate_utf8_in_place(&mut raw.body, MAX_LOG_BODY_BYTES) {
                     self.stats.record_truncation("normalizer", "log_body", 1);
                 }
-                let (attrs, attr_trunc) = cap_attrs(raw.attrs);
+                let attr_trunc = cap_attrs_in_place(&mut raw.attrs);
                 if attr_trunc > 0 {
                     self.stats
                         .record_truncation("normalizer", "log_attrs", attr_trunc);
-                }
-                let (resource, res_trunc) = cap_attrs(raw.sender.resource);
-                if res_trunc > 0 {
-                    self.stats
-                        .record_truncation("normalizer", "log_resource", res_trunc);
                 }
                 let rec = LogRecord {
                     ts_ns: raw.ts_ns,
@@ -604,44 +696,52 @@ impl Normalizer {
                     severity: raw.severity,
                     severity_text: raw.severity_text,
                     event: raw.event,
-                    body,
+                    body: raw.body,
                     service: raw.sender.service,
-                    env: self.resolve_env(&raw.sender.env),
+                    env: resolved_env,
                     version: raw.sender.version,
                     process: raw.sender.process,
                     container: raw.sender.container,
                     namespace: raw.sender.namespace,
                     scope: raw.scope,
-                    resource,
-                    attrs,
+                    resource: raw.sender.resource,
+                    attrs: raw.attrs,
                 };
                 let buf = self.buffers.entry(project).or_default();
                 buf.touch_ts(rec.ts_ns);
                 buf.logs.push(rec);
             }
-            TelemetryEvent::Span(raw) => {
-                let (attrs, attr_trunc) = cap_attrs(raw.attrs);
+            TelemetryEvent::Span(mut raw) => {
+                if let Some(s) = resolved_sender_from_cache {
+                    raw.sender = s;
+                }
+                let attr_trunc = cap_attrs_in_place(&mut raw.attrs);
                 if attr_trunc > 0 {
                     self.stats
                         .record_truncation("normalizer", "span_attrs", attr_trunc);
                 }
-                let (resource, _) = cap_attrs(raw.sender.resource);
                 let events = raw
                     .events
                     .into_iter()
-                    .map(|e| SpanEventRecord {
-                        ts_ns: e.ts_ns,
-                        name: e.name,
-                        attrs: cap_attrs(e.attrs).0,
+                    .map(|mut e| {
+                        let _ = cap_attrs_in_place(&mut e.attrs);
+                        SpanEventRecord {
+                            ts_ns: e.ts_ns,
+                            name: e.name,
+                            attrs: e.attrs,
+                        }
                     })
                     .collect();
                 let links = raw
                     .links
                     .into_iter()
-                    .map(|l| SpanLinkRecord {
-                        trace_id: l.trace_id,
-                        span_id: l.span_id,
-                        attrs: cap_attrs(l.attrs).0,
+                    .map(|mut l| {
+                        let _ = cap_attrs_in_place(&mut l.attrs);
+                        SpanLinkRecord {
+                            trace_id: l.trace_id,
+                            span_id: l.span_id,
+                            attrs: l.attrs,
+                        }
                     })
                     .collect();
                 let rec = SpanRecord {
@@ -657,14 +757,14 @@ impl Normalizer {
                     status: raw.status,
                     status_message: raw.status_message,
                     service: raw.sender.service,
-                    env: self.resolve_env(&raw.sender.env),
+                    env: resolved_env,
                     version: raw.sender.version,
                     process: raw.sender.process,
                     container: raw.sender.container,
                     namespace: raw.sender.namespace,
                     scope: raw.scope,
-                    resource,
-                    attrs,
+                    resource: raw.sender.resource,
+                    attrs: raw.attrs,
                     events,
                     links,
                 };
@@ -672,19 +772,20 @@ impl Normalizer {
                 buf.touch_ts(rec.ts_ns);
                 buf.spans.push(rec);
             }
-            TelemetryEvent::Metric(raw) => {
-                let (attrs, attr_trunc) = cap_attrs(raw.labels);
+            TelemetryEvent::Metric(mut raw) => {
+                if let Some(s) = resolved_sender_from_cache {
+                    raw.sender = s;
+                }
+                let attr_trunc = cap_attrs_in_place(&mut raw.labels);
                 if attr_trunc > 0 {
                     self.stats
                         .record_truncation("normalizer", "metric_labels", attr_trunc);
                 }
-                let (resource, _) = cap_attrs(raw.sender.resource);
-                let env = self.resolve_env(&raw.sender.env);
                 let mut series_rec = MetricSeriesRecord {
                     series: 0,
                     metric: raw.name.clone(),
                     service: raw.sender.service,
-                    env,
+                    env: resolved_env,
                     version: raw.sender.version,
                     process: raw.sender.process,
                     container: raw.sender.container,
@@ -694,8 +795,8 @@ impl Normalizer {
                     temporality: if raw.is_delta { 1 } else { 2 },
                     monotonic: raw.monotonic,
                     bounds: Vec::new(),
-                    resource,
-                    attrs,
+                    resource: raw.sender.resource,
+                    attrs: raw.labels,
                 };
                 let series_id = compute_series_hash(
                     &series_rec.metric,
@@ -740,19 +841,20 @@ impl Normalizer {
                     increase,
                 });
             }
-            TelemetryEvent::Histogram(raw) => {
-                let (attrs, attr_trunc) = cap_attrs(raw.labels);
+            TelemetryEvent::Histogram(mut raw) => {
+                if let Some(s) = resolved_sender_from_cache {
+                    raw.sender = s;
+                }
+                let attr_trunc = cap_attrs_in_place(&mut raw.labels);
                 if attr_trunc > 0 {
                     self.stats
                         .record_truncation("normalizer", "histogram_labels", attr_trunc);
                 }
-                let (resource, _) = cap_attrs(raw.sender.resource);
-                let env = self.resolve_env(&raw.sender.env);
                 let mut series_rec = MetricSeriesRecord {
                     series: 0,
                     metric: raw.name.clone(),
                     service: raw.sender.service,
-                    env,
+                    env: resolved_env,
                     version: raw.sender.version,
                     process: raw.sender.process,
                     container: raw.sender.container,
@@ -762,8 +864,8 @@ impl Normalizer {
                     temporality: if raw.is_delta { 1 } else { 2 },
                     monotonic: true,
                     bounds: raw.bounds.clone(),
-                    resource,
-                    attrs,
+                    resource: raw.sender.resource,
+                    attrs: raw.labels,
                 };
                 let series_id = compute_series_hash(
                     &series_rec.metric,
@@ -847,6 +949,7 @@ impl Normalizer {
     /// Cuts and drains all buffered per-project chunks, emitting self-metrics
     /// (`microscope.agent.*`) and updating counter TTL eviction.
     pub fn cut_batches(&mut self, now_ns: i64) -> Vec<NormalizedBatch> {
+        self.last_batch = None;
         self.counters.evict_idle(now_ns);
         self.stats
             .update_counter_state(self.counters.len(), self.counters.evictions());
@@ -861,12 +964,24 @@ impl Normalizer {
             let end_ns = buf.max_ns.unwrap_or(now_ns).max(start_ns);
             let seq = self.chunk_seq;
             self.chunk_seq = self.chunk_seq.saturating_add(1);
+            let dyn_san = self.cfg.dynamic_sanitizers.as_ref().map(|lock| {
+                let g = lock.read().unwrap_or_else(PoisonError::into_inner);
+                let san = project
+                    .as_deref()
+                    .and_then(|p| g.by_project.get(&p.to_ascii_lowercase()))
+                    .unwrap_or(&g.default);
+                (g.policy_version, Arc::clone(san))
+            });
+            let (policy_version, sanitizer): (u64, &Sanitizer) = match &dyn_san {
+                Some((ver, san)) => (*ver, san.as_ref()),
+                None => (u64::from(self.cfg.policy_version), &self.sanitizer),
+            };
             let meta = TelemetryMeta {
                 agent: self.cfg.agent_id,
                 number: seq,
                 start_ns,
                 end_ns,
-                policy: u64::from(self.cfg.policy_version),
+                policy: policy_version,
                 rules: "default".to_owned(),
                 sanitizer_counts: Vec::new(),
             };
@@ -876,7 +991,7 @@ impl Normalizer {
                     meta: meta.clone(),
                     records: buf.logs,
                 };
-                sanitize_logs_chunk(&mut chunk, &self.sanitizer);
+                sanitize_logs_chunk(&mut chunk, sanitizer);
                 self.record_sanitizer_rows(&chunk.meta.sanitizer_counts);
                 chunk
             });
@@ -885,7 +1000,7 @@ impl Normalizer {
                     meta: meta.clone(),
                     spans: buf.spans,
                 };
-                sanitize_traces_chunk(&mut chunk, &self.sanitizer);
+                sanitize_traces_chunk(&mut chunk, sanitizer);
                 self.record_sanitizer_rows(&chunk.meta.sanitizer_counts);
                 chunk
             });
@@ -896,7 +1011,7 @@ impl Normalizer {
                     points: buf.points,
                     histograms: buf.histograms,
                 };
-                sanitize_metrics_chunk(&mut chunk, &self.sanitizer);
+                sanitize_metrics_chunk(&mut chunk, sanitizer);
                 self.record_sanitizer_rows(&chunk.meta.sanitizer_counts);
                 chunk
             });
@@ -1115,382 +1230,32 @@ impl Normalizer {
     }
 }
 
-fn truncate_utf8(s: &str, max_bytes: usize) -> (String, bool) {
+fn truncate_utf8_in_place(s: &mut String, max_bytes: usize) -> bool {
     if s.len() <= max_bytes {
-        return (s.to_owned(), false);
+        return false;
     }
     let mut end = max_bytes;
     while end > 0 && !s.is_char_boundary(end) {
         end -= 1;
     }
-    (s[..end].to_owned(), true)
+    s.truncate(end);
+    true
 }
 
-fn cap_attrs(attrs: BTreeMap<String, String>) -> (BTreeMap<String, String>, u64) {
-    let mut out = BTreeMap::new();
+fn cap_attrs_in_place(attrs: &mut BTreeMap<String, String>) -> u64 {
     let mut truncated = 0_u64;
-    for (k, v) in attrs {
-        if out.len() >= MAX_ATTRS_PER_RECORD {
-            truncated = truncated.saturating_add(1);
-            continue;
-        }
-        let (val, was_trunc) = truncate_utf8(&v, MAX_ATTR_VALUE_BYTES);
-        if was_trunc {
-            truncated = truncated.saturating_add(1);
-        }
-        out.insert(k, val);
+    while attrs.len() > MAX_ATTRS_PER_RECORD {
+        attrs.pop_last();
+        truncated = truncated.saturating_add(1);
     }
-    (out, truncated)
+    for val in attrs.values_mut() {
+        if truncate_utf8_in_place(val, MAX_ATTR_VALUE_BYTES) {
+            truncated = truncated.saturating_add(1);
+        }
+    }
+    truncated
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct MockResolver;
-    impl PidIdentityResolver for MockResolver {
-        fn resolve_pid(&self, pid: u32) -> Option<ObservedPidContext> {
-            (pid == 42).then(|| ObservedPidContext {
-                host_pid: Some(42),
-                process: "real-proc".into(),
-                service: "real-svc".into(),
-                project: Some("prod-proj".into()),
-                container: "real-ctr".into(),
-                namespace: "real-ns".into(),
-                pod: Some("real-pod-0".into()),
-                ..ObservedPidContext::default()
-            })
-        }
-    }
-
-    struct SliceResolver(Vec<ObservedPidContext>);
-    impl PidIdentityResolver for SliceResolver {
-        fn resolve_pid(&self, pid: u32) -> Option<ObservedPidContext> {
-            self.0.iter().find(|obs| obs.host_pid == Some(pid)).cloned()
-        }
-
-        fn resolve_sender(&self, sender: &RawSenderContext) -> Option<ObservedPidContext> {
-            resolve_sender_against(sender, &self.0)
-        }
-    }
-
-    #[test]
-    fn excludes_only_matching_signals_and_prefers_explicit_projects() {
-        let rule = SelectionRule {
-            kind: microscope_cloud_wire::select::RuleKind::Process,
-            pattern: "checkout*".into(),
-            action: RuleAction::Record,
-            project: Some("orders".into()),
-            service: Some("api".into()),
-            signals: SignalSet::ALL,
-        };
-        let cfg = NormalizerConfig {
-            default_project: Some("default".into()),
-            rules: vec![rule.clone()],
-            ..Default::default()
-        };
-        let remote = Arc::clone(&cfg.remote_rules);
-        let norm = Normalizer::new(
-            cfg,
-            Sanitizer::new(
-                &microscope_data::sanitize::Builtin::DEFAULT,
-                Vec::new(),
-                microscope_data::sanitize::HashKey::new(b"test-key"),
-            ),
-            Arc::default(),
-            None,
-            false,
-        );
-        let mut sender = RawSenderContext {
-            process: "checkout-worker".into(),
-            ..Default::default()
-        };
-        norm.enrich_identity(&mut sender);
-        assert!(norm.route(&mut sender, SignalSet::LOGS));
-        assert_eq!(sender.service, "api");
-        assert_eq!(sender.resource["microscope.project"], "orders");
-        remote.write().unwrap().push(SelectionRule {
-            action: RuleAction::Exclude,
-            signals: SignalSet::parse_list(&["logs".into()]).unwrap(),
-            ..rule
-        });
-        sender.project = Some("explicit".into());
-        assert!(!norm.route(&mut sender, SignalSet::LOGS));
-        assert!(norm.route(&mut sender, SignalSet::METRICS));
-        assert_eq!(sender.resource["microscope.project"], "explicit");
-    }
-
-    #[test]
-    fn normalizer_enforces_limits_scrubs_secrets_and_overrides_kernel_verified_pid() {
-        let stats = Arc::new(TelemetryStats::default());
-        let mut norm = Normalizer::new(
-            NormalizerConfig {
-                agent_id: 7,
-                default_project: Some("infra".into()),
-                default_env: "prod".into(),
-                ..NormalizerConfig::default()
-            },
-            Sanitizer::new(
-                &microscope_data::sanitize::Builtin::DEFAULT,
-                Vec::new(),
-                microscope_data::sanitize::HashKey::new(b"test-key"),
-            ),
-            Arc::clone(&stats),
-            Some(Arc::new(MockResolver)),
-            false,
-        );
-
-        let big_body = format!(
-            "token=ghp_1234567890abcdef1234567890abcdef1234 {}",
-            "x".repeat(MAX_LOG_BODY_BYTES + 100)
-        );
-        let mut attrs = BTreeMap::new();
-        attrs.insert(
-            "http.request.header.authorization".into(),
-            "Bearer supersecret".into(),
-        );
-        for i in 0..140 {
-            attrs.insert(format!("k{i:03}"), "v".into());
-        }
-
-        norm.ingest(TelemetryEvent::Log(RawLog {
-            ts_ns: 1_700_000_000_000_000_000,
-            observed_ts_ns: 1_700_000_000_000_000_000,
-            severity: 17,
-            body: big_body,
-            attrs,
-            sender: RawSenderContext {
-                process: "spoofed-proc".into(),
-                container: "spoofed-ctr".into(),
-                pid: Some(42),
-                kernel_verified_pid: true,
-                ..RawSenderContext::default()
-            },
-            ..RawLog::default()
-        }));
-
-        let batches = norm.cut_batches(1_700_000_005_000_000_000);
-        let prod = batches
-            .iter()
-            .find(|b| b.project.as_deref() == Some("prod-proj"))
-            .unwrap();
-        let rec = &prod.logs.as_ref().unwrap().records[0];
-        assert!(rec.body.len() <= MAX_LOG_BODY_BYTES);
-        assert!(
-            !rec.body
-                .contains("ghp_1234567890abcdef1234567890abcdef1234")
-        );
-        assert_eq!(rec.attrs.len(), MAX_ATTRS_PER_RECORD);
-        assert_eq!(
-            rec.attrs
-                .get("http.request.header.authorization")
-                .map(String::as_str),
-            Some("[redacted]")
-        );
-        // Kernel-verified PID overrode spoofed process & container!
-        assert_eq!(rec.process, "real-proc");
-        assert_eq!(rec.container, "real-ctr");
-        assert_eq!(rec.namespace, "real-ns");
-        assert_eq!(
-            rec.resource.get("k8s.pod.name").map(String::as_str),
-            Some("real-pod-0")
-        );
-
-        let snap = stats.snapshot();
-        assert!(
-            snap.truncations
-                .get("normalizer.log_body")
-                .copied()
-                .unwrap_or(0)
-                >= 1
-        );
-        assert!(
-            snap.truncations
-                .get("normalizer.log_attrs")
-                .copied()
-                .unwrap_or(0)
-                >= 13
-        );
-        assert!(!snap.redactions.is_empty());
-    }
-
-    #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "exercises container.id, corroborated nspid, and ambiguous collision routing in one normalizer"
-    )]
-    fn normalizer_routes_container_spans_and_logs_without_host_pid_collision() {
-        let cid_a = "1111111111111111111111111111111111111111111111111111111111111111";
-        let cid_b = "2222222222222222222222222222222222222222222222222222222222222222";
-        let cid_c = "3333333333333333333333333333333333333333333333333333333333333333";
-        let resolver = Arc::new(SliceResolver(vec![
-            ObservedPidContext {
-                host_pid: Some(1),
-                process: "systemd".into(),
-                executable_name: Some("systemd".into()),
-                command_args: vec!["/sbin/init".into()],
-                service: "systemd".into(),
-                project: Some("host-infra".into()),
-                ..ObservedPidContext::default()
-            },
-            ObservedPidContext {
-                host_pid: Some(8),
-                process: "kworker".into(),
-                executable_name: Some("kworker".into()),
-                command_args: vec!["kworker".into()],
-                service: "kworker".into(),
-                project: Some("host-infra".into()),
-                ..ObservedPidContext::default()
-            },
-            ObservedPidContext {
-                host_pid: Some(48_001),
-                ns_pid: Some(1),
-                process: "MainThread".into(),
-                executable_name: Some("node".into()),
-                command_args: vec!["node".into(), "server.cjs".into()],
-                service: "orders-api".into(),
-                project: Some("proj-orders".into()),
-                container_id: Some(cid_a.into()),
-                container: "orders".into(),
-                ..ObservedPidContext::default()
-            },
-            ObservedPidContext {
-                host_pid: Some(48_008),
-                ns_pid: Some(8),
-                process: "MainThread".into(),
-                executable_name: Some("node".into()),
-                command_args: vec![
-                    "node".into(),
-                    "--require".into(),
-                    "./otel.cjs".into(),
-                    "server.cjs".into(),
-                ],
-                service: "in-docker".into(),
-                project: Some("proj-services".into()),
-                container_id: Some(cid_b.into()),
-                container: "fastify-svc".into(),
-                ..ObservedPidContext::default()
-            },
-            ObservedPidContext {
-                host_pid: Some(48_002),
-                ns_pid: Some(1),
-                process: "MainThread".into(),
-                executable_name: Some("node".into()),
-                command_args: vec!["node".into(), "server.cjs".into()],
-                service: "orders-api".into(),
-                project: Some("proj-other".into()),
-                container_id: Some(cid_c.into()),
-                container: "orders-other".into(),
-                ..ObservedPidContext::default()
-            },
-        ]));
-
-        let mut norm = Normalizer::new(
-            NormalizerConfig {
-                agent_id: 9,
-                default_project: None,
-                ..NormalizerConfig::default()
-            },
-            Sanitizer::new(
-                &microscope_data::sanitize::Builtin::DEFAULT,
-                Vec::new(),
-                microscope_data::sanitize::HashKey::new(b"test-key"),
-            ),
-            Arc::default(),
-            Some(resolver),
-            false,
-        );
-
-        // 1. Container sender WITH container.id + process.pid=1 -> proj-orders, host PID 48001.
-        let mut attrs_with_cid = BTreeMap::new();
-        attrs_with_cid.insert("container.id".into(), cid_a.into());
-        attrs_with_cid.insert("process.pid".into(), "1".into());
-        attrs_with_cid.insert("service.name".into(), "orders-api".into());
-        norm.ingest(TelemetryEvent::Span(RawSpan {
-            ts_ns: 1_700_000_000_000_000_000,
-            name: "with-cid".into(),
-            sender: RawSenderContext::from_otlp_resource(attrs_with_cid),
-            ..RawSpan::default()
-        }));
-
-        // 2. Container sender WITHOUT container.id (docker --network host + fastify/otel.cjs)
-        //    with process.pid=8 -> proj-services, host PID 48008 (not host PID 8).
-        let mut attrs_no_cid = BTreeMap::new();
-        attrs_no_cid.insert("process.pid".into(), "8".into());
-        attrs_no_cid.insert("service.name".into(), "orders-api".into());
-        attrs_no_cid.insert("process.executable.name".into(), "node".into());
-        attrs_no_cid.insert(
-            "process.command_args".into(),
-            r#"["/usr/local/bin/node","/app/server.cjs"]"#.into(),
-        );
-        norm.ingest(TelemetryEvent::Log(RawLog {
-            ts_ns: 1_700_000_000_000_000_000,
-            observed_ts_ns: 1_700_000_000_000_000_000,
-            body: "fastify-log".into(),
-            sender: RawSenderContext::from_otlp_resource(attrs_no_cid),
-            ..RawLog::default()
-        }));
-
-        // 3. Ambiguous sender WITHOUT container.id with process.pid=1 matching two containers
-        //    in proj-orders and proj-other -> refuses to guess, stays unassigned (project None).
-        let mut attrs_ambig = BTreeMap::new();
-        attrs_ambig.insert("process.pid".into(), "1".into());
-        attrs_ambig.insert("service.name".into(), "orders-api".into());
-        attrs_ambig.insert("process.executable.name".into(), "node".into());
-        attrs_ambig.insert(
-            "process.command_args".into(),
-            r#"["/usr/local/bin/node","/app/server.cjs"]"#.into(),
-        );
-        norm.ingest(TelemetryEvent::Span(RawSpan {
-            ts_ns: 1_700_000_000_000_000_000,
-            name: "ambiguous".into(),
-            sender: RawSenderContext::from_otlp_resource(attrs_ambig),
-            ..RawSpan::default()
-        }));
-
-        let batches = norm.cut_batches(1_700_000_005_000_000_000);
-        assert!(
-            batches
-                .iter()
-                .all(|b| b.project.as_deref() != Some("host-infra")),
-            "container telemetry must never misattribute to host PID 1 or 8"
-        );
-
-        let orders = batches
-            .iter()
-            .find(|b| b.project.as_deref() == Some("proj-orders"))
-            .expect("proj-orders batch");
-        let orders_spans = &orders.traces.as_ref().expect("spans").spans;
-        assert_eq!(orders_spans.len(), 1);
-        assert_eq!(orders_spans[0].name, "with-cid");
-        assert_eq!(orders_spans[0].pid, 48_001);
-        assert_eq!(
-            orders_spans[0]
-                .resource
-                .get("microscope.project")
-                .map(String::as_str),
-            Some("proj-orders")
-        );
-
-        let services = batches
-            .iter()
-            .find(|b| b.project.as_deref() == Some("proj-services"))
-            .expect("proj-services batch");
-        let svc_logs = &services.logs.as_ref().expect("logs").records;
-        assert_eq!(svc_logs.len(), 1);
-        assert_eq!(svc_logs[0].body, "fastify-log");
-        assert_eq!(svc_logs[0].pid, 48_008);
-        assert_eq!(
-            svc_logs[0].resource.get("container.id").map(String::as_str),
-            Some(cid_b)
-        );
-
-        let unassigned = batches
-            .iter()
-            .find(|b| b.project.is_none())
-            .expect("unassigned batch for ambiguous collision");
-        let ambig_spans = &unassigned.traces.as_ref().expect("ambig spans").spans;
-        assert_eq!(ambig_spans.len(), 1);
-        assert_eq!(ambig_spans[0].name, "ambiguous");
-    }
-}
+#[path = "normalizer_tests.rs"]
+mod tests;

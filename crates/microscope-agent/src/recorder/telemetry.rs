@@ -141,26 +141,28 @@ impl TelemetrySink for SpoolSink {
         };
 
         // The server acknowledges the number inside each part, not the spool filename.
+        // Normalizer already sanitized with the active project/org policy when cutting;
+        // only re-sanitize if a newer remote policy version landed after the cut.
         if let Some(chunk) = &mut batch.logs {
             chunk.meta.number = number;
-            chunk.meta.policy = policy;
-            if policy != 0 {
+            if policy != 0 && chunk.meta.policy < policy {
                 sanitize_logs_chunk(chunk, &sanitizer);
             }
+            chunk.meta.policy = policy;
         }
         if let Some(chunk) = &mut batch.traces {
             chunk.meta.number = number;
-            chunk.meta.policy = policy;
-            if policy != 0 {
+            if policy != 0 && chunk.meta.policy < policy {
                 sanitize_traces_chunk(chunk, &sanitizer);
             }
+            chunk.meta.policy = policy;
         }
         if let Some(chunk) = &mut batch.metrics {
             chunk.meta.number = number;
-            chunk.meta.policy = policy;
-            if policy != 0 {
+            if policy != 0 && chunk.meta.policy < policy {
                 sanitize_metrics_chunk(chunk, &sanitizer);
             }
+            chunk.meta.policy = policy;
         }
 
         let posts = batch.encode_posts(0, 0, id, unix_now_ns(), MAX_POST_BYTES)?;
@@ -218,6 +220,7 @@ pub(super) fn start(
     let state = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
     let remote_rules = Arc::clone(&state.policy.telemetry_rules);
     let tracked = Arc::clone(&state.policy.tracked);
+    let dynamic_sanitizers = Arc::clone(&state.policy.telemetry_sanitizers);
     drop(state);
     let normalizer = NormalizerConfig {
         agent_id,
@@ -231,6 +234,7 @@ pub(super) fn start(
         default_env: config.tags.get("environment").cloned().unwrap_or_default(),
         host_name: node.to_owned(),
         checkpoint_path: Some(checkpoint),
+        dynamic_sanitizers: Some(dynamic_sanitizers),
         ..Default::default()
     };
     let (local, _) = build_sanitizers(&config.sanitize, None);
