@@ -299,6 +299,9 @@ pub fn add_breakpoint<P: LiveTraceOps>(
     if follows_resolvers {
         super::indirect::sync_resolvers(ctrl)?;
     }
+    if super::internal_stops::sites_live(ctrl) {
+        super::libraries::sync_loader_breakpoint(ctrl)?;
+    }
 
     let _ = super::managed::sync_runtime_arming(ctrl);
     publish_breakpoints_changed(ctrl);
@@ -555,6 +558,9 @@ pub fn remove_breakpoint<P: LiveTraceOps>(
     if follows_resolvers(ctrl, &breakpoint.spec) {
         super::indirect::sync_resolvers(ctrl)?;
     }
+    if super::internal_stops::sites_live(ctrl) {
+        super::libraries::sync_loader_breakpoint(ctrl)?;
+    }
 
     let _ = super::managed::sync_runtime_arming(ctrl);
     publish_breakpoints_changed(ctrl);
@@ -612,6 +618,9 @@ pub fn set_breakpoint_enabled<P: LiveTraceOps>(
     *listed = breakpoint.clone();
     if follows_resolvers(ctrl, &breakpoint.spec) {
         super::indirect::sync_resolvers(ctrl)?;
+    }
+    if super::internal_stops::sites_live(ctrl) {
+        super::libraries::sync_loader_breakpoint(ctrl)?;
     }
 
     let _ = super::managed::sync_runtime_arming(ctrl);
@@ -719,6 +728,7 @@ pub fn remove_all_breakpoints<P: LiveTraceOps>(
         .collect();
     if super::internal_stops::sites_live(ctrl) {
         super::indirect::sync_resolvers(ctrl)?;
+        super::libraries::sync_loader_breakpoint(ctrl)?;
     }
 
     let _ = super::managed::sync_runtime_arming(ctrl);

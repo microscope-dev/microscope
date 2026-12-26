@@ -266,7 +266,10 @@ impl World {
     }
 
     fn install(&mut self, address: u64, owner: BreakpointOwner) -> bool {
-        if self.user.get(address).is_none() {
+        let Some(byte) = self.user.get(address) else {
+            return false;
+        };
+        if !self.sites.contains_key(&address) && byte == BREAKPOINT_OPCODE {
             return false;
         }
 
@@ -476,6 +479,29 @@ fn a_write_to_the_last_word_of_the_address_space_ends_with_it() {
     );
     assert_eq!(written.expect("a write"), 1);
     assert_eq!(memory.borrow().get(u64::MAX - 7), Some(1));
+}
+
+#[test]
+fn install_site_refuses_to_save_orphaned_breakpoint_opcode() {
+    let memory = RefCell::new(Bytes {
+        base: 0x1000,
+        bytes: vec![Some(BREAKPOINT_OPCODE); WORD],
+    });
+    let mut sites = BTreeMap::new();
+    let address = VirtualAddress::new(0x1002);
+    let err = install_site(
+        &mut sites,
+        address,
+        BreakpointOwner::Loader,
+        peek(&memory),
+        poke(&memory),
+    )
+    .expect_err("must refuse saving an orphaned 0xCC byte as original code");
+    assert!(
+        err.to_string().contains("already contains a trap opcode"),
+        "unexpected error: {err}"
+    );
+    assert!(sites.is_empty(), "site must not be recorded on refusal");
 }
 
 impl StateMachineTest for Process {

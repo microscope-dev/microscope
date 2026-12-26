@@ -9,15 +9,74 @@ use crate::target::traits::LiveTraceOps;
 
 const LOADER_HOOK: &str = "_dl_debug_state";
 
-fn ensure_loader_breakpoint<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<()> {
+fn is_script_breakpoint_spec(spec: &BreakpointSpec) -> bool {
+    match spec {
+        BreakpointSpec::Source { path, .. } => path
+            .extension()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|ext| {
+                microscope_lang_node::JAVASCRIPT_EXTENSIONS
+                    .iter()
+                    .any(|known| ext.eq_ignore_ascii_case(known))
+                    || ext.eq_ignore_ascii_case("py")
+            }),
+        BreakpointSpec::Function(name) => name.starts_with("js:"),
+        BreakpointSpec::FileFunction { path, .. } => path
+            .extension()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|ext| {
+                microscope_lang_node::JAVASCRIPT_EXTENSIONS
+                    .iter()
+                    .any(|known| ext.eq_ignore_ascii_case(known))
+                    || ext.eq_ignore_ascii_case("py")
+            }),
+        BreakpointSpec::Address(_) => false,
+    }
+}
+
+fn needs_loader_breakpoint<P: LiveTraceOps>(ctrl: &Controller<P>) -> bool {
+    let Some(inferior) = ctrl.session.inferior() else {
+        return false;
+    };
+    if inferior.unfollowed_exec.is_some() || inferior.observer {
+        return false;
+    }
+    // Launched processes carry `PTRACE_O_EXITKILL` and exit with the debugger, so
+    // keeping `_dl_debug_state` armed cannot orphan a software trap.
+    if inferior.origin != super::InferiorOrigin::Attached {
+        return true;
+    }
+    // Attached processes (`!exit_kill`) must survive debugger `SIGKILL` without hitting
+    // an orphaned `0xCC` on subsequent `dlopen` / DNS lookups. Arm `_dl_debug_state`
+    // only while an enabled native breakpoint could resolve in a future shared library.
+    ctrl.traps.breakpoints.iter().any(|bp| {
+        if !bp.enabled || matches!(bp.spec, BreakpointSpec::Address(_)) {
+            return false;
+        }
+        if !bp.locations.is_empty() {
+            return bp
+                .locations
+                .iter()
+                .any(|loc| !matches!(loc.location, BreakpointLocation::Managed(_)));
+        }
+        !is_script_breakpoint_spec(&bp.spec)
+    })
+}
+
+pub(super) fn sync_loader_breakpoint<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<()> {
+    let needed = needs_loader_breakpoint(ctrl);
     let Some(inferior) = ctrl.session.inferior() else {
         return Ok(());
     };
-
-    if inferior.traps.loader_site.is_some()
-        || inferior.unfollowed_exec.is_some()
-        || inferior.observer
-    {
+    if !needed {
+        if let Some(address) = inferior.traps.loader_site {
+            let inferior = ctrl.session.inferior_mut().ok_or(Error::NotRunning)?;
+            remove_breakpoint_owner_from(&ctrl.ptrace, inferior, address, BreakpointOwner::Loader)?;
+            inferior.traps.loader_site = None;
+        }
+        return Ok(());
+    }
+    if inferior.traps.loader_site.is_some() {
         return Ok(());
     }
 
@@ -60,7 +119,7 @@ pub(crate) fn refresh_libraries<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Re
     let phase = crate::span!("modules");
     let refresh = super::modules::refresh_modules(ctrl)?;
     drop(phase);
-    ensure_loader_breakpoint(ctrl)?;
+    sync_loader_breakpoint(ctrl)?;
     super::language_exceptions::sync_runtime_hooks(ctrl)?;
     super::stack_watches::sync_stack_movers(ctrl)?;
     super::interpreted_watches::sync_interpreted_movers(ctrl)?;

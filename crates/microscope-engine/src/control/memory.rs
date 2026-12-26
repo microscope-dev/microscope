@@ -108,7 +108,7 @@ pub fn install_site(
         return Ok(());
     }
 
-    let original_byte = patch_byte(address, BREAKPOINT_OPCODE, read_word, write_word)?;
+    let original_byte = patch_byte_checked(address, BREAKPOINT_OPCODE, read_word, write_word)?;
     sites.insert(
         address,
         BreakpointSite {
@@ -232,6 +232,30 @@ pub fn patch_byte(
     let (word, offset) = holding_word(address.get());
     let mut bytes = read_word(word)?.to_ne_bytes();
     let original = std::mem::replace(offset.of(&mut bytes), byte);
+    write_word(word, u64::from_ne_bytes(bytes))?;
+    Ok(original)
+}
+
+fn patch_byte_checked(
+    address: VirtualAddress,
+    byte: u8,
+    read_word: impl FnOnce(u64) -> Result<u64>,
+    write_word: impl FnOnce(u64, u64) -> Result<()>,
+) -> Result<u8> {
+    let (word, offset) = holding_word(address.get());
+    let mut bytes = read_word(word)?.to_ne_bytes();
+    let original = *offset.of(&mut bytes);
+    if byte == BREAKPOINT_OPCODE && original == BREAKPOINT_OPCODE {
+        return Err(Error::RuntimeAgent(
+            format!(
+                "refusing to install breakpoint at {address}: target memory already contains \
+                 a trap opcode (0x{BREAKPOINT_OPCODE:02x}); a previous debugger may have left \
+                 an orphaned breakpoint"
+            )
+            .into(),
+        ));
+    }
+    *offset.of(&mut bytes) = byte;
     write_word(word, u64::from_ne_bytes(bytes))?;
     Ok(original)
 }

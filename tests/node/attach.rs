@@ -663,3 +663,113 @@ async fn attaching_to_busy_synchronous_node_waits_and_closes_inspector() {
         "inspector port {port} was left open after detaching from busy Node"
     );
 }
+
+async fn wait_for_tracer_state(pid: u32, attached: bool, label: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+        let is_attached = status
+            .lines()
+            .find_map(|line| line.strip_prefix("TracerPid:"))
+            .is_some_and(|rest| rest.trim() != "0");
+        if is_attached == attached {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{label}: TracerPid did not reach attached={attached}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await; // sleep-ok: poll
+    }
+}
+
+async fn check_sigkill_dns_survival(
+    entry: &str,
+    script: &std::path::Path,
+    scratch: &std::path::Path,
+) {
+    let trigger = scratch.join(format!("go-{entry}"));
+    let stderr_path = scratch.join(format!("stderr-{entry}"));
+    let stderr_file = std::fs::File::create(&stderr_path).expect("create stderr file");
+    let mut node_child = Command::new(node::node(entry))
+        .arg("--inspect-port=0")
+        .arg(script)
+        .arg(&trigger)
+        .env_clear()
+        .stderr(Stdio::from(stderr_file))
+        .spawn()
+        .expect("spawn dns node");
+    let node_pid = node_child.id();
+
+    let mut dbg_child = Command::new(env!("CARGO_BIN_EXE_microscope"))
+        .args(["debug", "--no-config", "--batch", "-p"])
+        .arg(node_pid.to_string())
+        .args(["-e", "continue"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn microscope debug");
+
+    wait_for_tracer_state(node_pid, true, &format!("node {entry} attach")).await;
+
+    // Wait for Node's inspector to accept our connection (`GetTargetIds` disarms on connect).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let stderr = std::fs::read_to_string(&stderr_path).unwrap_or_default();
+        if stderr.contains("Debugger attached.") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "node {entry}: debugger never attached to inspector; stderr:\n{stderr}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await; // sleep-ok: poll
+    }
+
+    let _ = dbg_child.kill();
+    let _ = dbg_child.wait();
+    wait_for_tracer_state(node_pid, false, &format!("node {entry} detach")).await;
+
+    // Trigger DNS lookup (`dlopen` + `_dl_debug_state`); Node must survive and exit 0.
+    std::fs::write(&trigger, "go").expect("write trigger");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = node_child.try_wait().expect("poll node exit") {
+            break status;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "node {entry}: timed out waiting for dns lookup exit after SIGKILL"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await; // sleep-ok: poll
+    };
+    assert!(
+        status.success(),
+        "node {entry}: died after debugger SIGKILL + DNS dlopen: {status:?}"
+    );
+}
+
+#[tokio::test]
+async fn attached_node_survives_debugger_sigkill_and_dns_dlopen() {
+    let scratch = ScratchDir::new("node-attach-sigkill-dns");
+    let script = scratch.path().join("dns.cjs");
+    std::fs::write(
+        &script,
+        concat!(
+            "const fs = require('fs');\n",
+            "const go = process.argv[2];\n",
+            "const timer = setInterval(() => {\n",
+            "  if (!fs.existsSync(go)) return;\n",
+            "  clearInterval(timer);\n",
+            "  require('dns').lookup('nonexistent.invalid', () => {\n",
+            "    process.exit(0);\n",
+            "  });\n",
+            "}, 25);\n",
+        ),
+    )
+    .expect("write dns.cjs");
+
+    for entry in crate::session::LINES {
+        check_sigkill_dns_survival(entry, &script, scratch.path()).await;
+    }
+}
