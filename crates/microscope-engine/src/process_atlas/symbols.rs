@@ -272,14 +272,18 @@ pub fn positions(
 pub enum NativeV8 {
     /// Not V8 JIT or builtins code (e.g. C++ runtime, libc, `_start`).
     None,
-    /// V8 C++-to-JS entry trampoline (`Builtins_JSEntry*`, `Builtins_JSConstructEntry*`,
-    /// `Builtins_JSRunMicrotasksEntry`) that legitimately sits outer to the outermost JS frame.
+    /// V8 C++-to-JS entry trampoline or microtask/promise-job dispatcher
+    /// (`Builtins_JSEntry*`, `Builtins_JSConstructEntry*`,
+    /// `Builtins_JSRunMicrotasksEntry`, `Builtins_RunMicrotasks*`,
+    /// `Builtins_Promise*Job`, `Builtins_Async*Await*Closure`) that legitimately
+    /// sits outer to the outermost JS frame.
     Entry,
     /// Active V8 JavaScript or non-entry builtin frame (JIT code, Ignition trampoline, etc.).
     Active,
 }
 
-/// Returns `true` for V8 builtins that enter JavaScript from C++ and therefore
+/// Returns `true` for V8 builtins that enter JavaScript from C++ (or dispatch
+/// microtasks and promise/async reaction jobs from C++ into JS) and therefore
 /// legitimately sit outer to the outermost walked JS frame.
 #[must_use]
 pub fn is_v8_entry_builtin(name: &str) -> bool {
@@ -290,6 +294,16 @@ pub fn is_v8_entry_builtin(name: &str) -> bool {
             | "Builtins_JSConstructEntry"
             | "Builtins_JSConstructEntryTrampoline"
             | "Builtins_JSRunMicrotasksEntry"
+            | "Builtins_RunMicrotasks"
+            | "Builtins_RunMicrotasksTrampoline"
+            | "Builtins_PromiseFulfillReactionJob"
+            | "Builtins_PromiseRejectReactionJob"
+            | "Builtins_PromiseResolveThenableJob"
+            | "Builtins_AsyncFunctionAwaitResolveClosure"
+            | "Builtins_AsyncFunctionAwaitRejectClosure"
+            | "Builtins_AsyncGeneratorAwaitResolveClosure"
+            | "Builtins_AsyncGeneratorAwaitRejectClosure"
+            | "Builtins_AsyncGeneratorYieldWithAwaitResolveClosure"
     )
 }
 
@@ -321,15 +335,18 @@ pub fn v8_unreadable_truncated(
 
     let native_pairs: Vec<_> = natives.iter().map(|&(addr, fp, _)| (addr, fp)).collect();
     let matched = positions(&native_pairs, walked);
-    let last_idx = matched
+    let matched_idx = matched.last().copied().filter(|&idx| idx < natives.len());
+    // A leaf builtin prologue/epilogue (such as `Builtins_CEntry_*` after
+    // `leave` and before `ret`) can share its caller's `%rbp`. Advance to the
+    // outermost native frame with that exact frame pointer so the caller frame
+    // already represented by `walked.last()` is not mistaken for an unwalked
+    // outer V8 frame.
+    let fp_idx = walked
         .last()
-        .copied()
-        .filter(|&idx| idx < natives.len())
-        .or_else(|| {
-            let last_fp = walked.last().map(|&(fp, _)| fp).filter(|&fp| fp != 0)?;
-            natives.iter().rposition(|&(_, fp, _)| fp == Some(last_fp))
-        });
-    let Some(last_idx) = last_idx else {
+        .map(|&(fp, _)| fp)
+        .filter(|&fp| fp != 0)
+        .and_then(|fp| natives.iter().rposition(|&(_, nfp, _)| nfp == Some(fp)));
+    let Some(last_idx) = matched_idx.max(fp_idx) else {
         return true;
     };
 

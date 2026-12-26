@@ -636,6 +636,74 @@ impl Interpreted {
         }
     }
 
+    /// When the in-kernel `%rbp` walker stopped immediately (`frames.is_empty()`,
+    /// `unreadable == true`) because a no-frame-pointer leaf (e.g. Debian/Alpine
+    /// `libc.so.6` `malloc`/`vsnprintf`) clobbered `%rbp`, re-walk the V8 frames
+    /// from the innermost DWARF-unwound V8 frame pointer using the sample's
+    /// captured stack copy plus live heap reads.
+    pub(super) fn recover_v8_from_stack(
+        &self,
+        pid: Pid,
+        tid: crate::model::Tid,
+        code: &dyn Fn(u64) -> Option<CodeAt>,
+        natives: &[crate::unwind::sample::SampledFrame],
+        stack_copy: Option<(u64, &[u8])>,
+    ) -> Option<Sampled> {
+        let (sp, bytes) = stack_copy.filter(|(_, bytes)| !bytes.is_empty())?;
+        let runtime = self.found.get(&pid)?.runtime.as_ref()?;
+        let Kind::V8 { model, layout, .. } = &runtime.kind else {
+            return None;
+        };
+        let Ok(raw_layout) = layout else {
+            return None;
+        };
+        let stack_end = sp.saturating_add(bytes.len() as u64);
+        let seed = natives.iter().find_map(|frame| {
+            let fp = frame.frame_pointer?;
+            if fp < sp || fp >= stack_end {
+                return None;
+            }
+            matches!(
+                owner(model.as_ref(), code, frame.address.get()),
+                Some(Owner::Generated | Owner::Builtins)
+            )
+            .then_some((fp, frame.address.get()))
+        })?;
+
+        let access = self.access_table.access(pid.get());
+        let read = |address: u64, dst: &mut [u8]| -> bool {
+            if let Some(off) = address.checked_sub(sp)
+                && let Ok(off) = usize::try_from(off)
+                && let Some(slice) = bytes.get(off..off.saturating_add(dst.len()))
+            {
+                dst.copy_from_slice(slice);
+                return true;
+            }
+            access
+                .read_memory(address, dst)
+                .is_ok_and(|n| n == dst.len())
+        };
+        let mut raw = Vec::new();
+        crate::process_atlas::interpreted_walk::walk_v8(
+            raw_layout,
+            crate::process_atlas::interpreted_walk::V8WalkThread {
+                capture_tid: tid.get(),
+                pid: pid.get(),
+                fp: seed.0,
+                pc: seed.1,
+                tsd_base: 0,
+            },
+            &read,
+            &mut raw,
+        );
+        let stop = LiveStop::with_access(access, runtime.bias);
+        let recovered = read_v8_record(model.as_ref(), &stop, Some(&raw), code, natives);
+        match &recovered {
+            Sampled::Placed { frames, .. } if !frames.is_empty() => Some(recovered),
+            _ => None,
+        }
+    }
+
     pub(super) fn walked(&self, pid: Pid, program: u64) -> Option<Walked> {
         let Some(runtime) = self
             .found
@@ -963,10 +1031,19 @@ fn drain_v8(
                 .then(|| name(&frame(generated, after_call)))
                 .flatten()
         };
-        let compiled = read(owner != Owner::Builtins, true, false);
         let innermost = read(
             interpreted && !(after_call && called == Some(true)),
             false,
+            false,
+        );
+        // A leaf builtin prologue/epilogue (e.g. `Builtins_CEntry_*`) can still
+        // hold the caller's compiled JS frame pointer in `%rbp`. When `innermost`
+        // finds no bytecode array on `sampled.fp`, also read the compiled frame
+        // name so `settle` can resolve it if `natives` proves `sampled.fp` belongs
+        // to a `Generated` JS caller frame.
+        let compiled = read(
+            owner != Owner::Builtins || (!after_call && innermost.is_none()),
+            true,
             false,
         );
         let under_call = read(
@@ -1038,6 +1115,26 @@ impl DrainedV8 {
                     }
                     other => (other, frame.address),
                 },
+                Owner::Builtins
+                    if !frame.after_call
+                        && frame.innermost.is_none()
+                        && frame.compiled.is_some()
+                        && frame.frame_pointer != 0 =>
+                {
+                    let borrowed = natives.iter().find_map(|native| {
+                        if native.frame_pointer != Some(frame.frame_pointer) {
+                            return None;
+                        }
+                        match owner(native.address.get()) {
+                            Some(Owner::Generated) => Some((Owner::Generated, native.address)),
+                            _ => None,
+                        }
+                    });
+                    match borrowed {
+                        Some((known, address)) => (Some(known), address),
+                        None => (None, frame.address),
+                    }
+                }
                 known => (Some(known), frame.address),
             };
             let functions = match resolved_owner {

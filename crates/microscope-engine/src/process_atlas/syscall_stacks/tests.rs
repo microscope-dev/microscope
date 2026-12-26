@@ -416,7 +416,62 @@ fn v8_unreadable_cross_check_distinguishes_no_fp_libc_from_mid_js_truncation() {
         &[(0x7000, VirtualAddress::new(0x1000))]
     ));
     assert!(v8_unreadable_truncated(true, &natives, &[]));
-    assert!(is_v8_entry_builtin("Builtins_JSEntry"));
-    assert!(is_v8_entry_builtin("Builtins_JSEntryTrampoline"));
-    assert!(!is_v8_entry_builtin("Builtins_InterpreterEntryTrampoline"));
+    for entry in [
+        "Builtins_JSEntry",
+        "Builtins_JSEntryTrampoline",
+        "Builtins_JSConstructEntry",
+        "Builtins_JSConstructEntryTrampoline",
+        "Builtins_JSRunMicrotasksEntry",
+        "Builtins_RunMicrotasks",
+        "Builtins_RunMicrotasksTrampoline",
+        "Builtins_PromiseFulfillReactionJob",
+        "Builtins_PromiseRejectReactionJob",
+        "Builtins_PromiseResolveThenableJob",
+        "Builtins_AsyncFunctionAwaitResolveClosure",
+        "Builtins_AsyncFunctionAwaitRejectClosure",
+        "Builtins_AsyncGeneratorAwaitResolveClosure",
+        "Builtins_AsyncGeneratorAwaitRejectClosure",
+        "Builtins_AsyncGeneratorYieldWithAwaitResolveClosure",
+    ] {
+        assert!(is_v8_entry_builtin(entry), "{entry} should be Entry");
+    }
+    for active in [
+        "Builtins_InterpreterEntryTrampoline",
+        "Builtins_CallFunction",
+        "Builtins_Call_ReceiverIsNullOrUndefined",
+        "Builtins_CEntry_Return1_ArgvOnStack_NoBuiltinExit",
+    ] {
+        assert!(!is_v8_entry_builtin(active), "{active} must remain Active");
+    }
+
+    // Promise/microtask callback stack on Debian/Alpine (no-FP libc):
+    // busyInPromise -> PromiseFulfillReactionJob -> RunMicrotasks -> JSRunMicrotasksEntry -> libc
+    let promise_natives = [
+        (VirtualAddress::new(0x1000), Some(0x7000), NativeV8::Active),
+        (VirtualAddress::new(0x2000), Some(0x7080), NativeV8::Entry),
+        (VirtualAddress::new(0x3000), Some(0x7100), NativeV8::Entry),
+        (VirtualAddress::new(0x4000), Some(0x7180), NativeV8::Entry),
+        (VirtualAddress::new(0x5000), None, NativeV8::None),
+    ];
+    assert!(!v8_unreadable_truncated(
+        true,
+        &promise_natives,
+        &[(0x7000, VirtualAddress::new(0x1000))]
+    ));
+
+    // Builtins_CEntry epilogue (after `leave`, before `ret`) shares the caller's
+    // frame pointer (0x7000) with `busyInPromise` while IP is still in CEntry.
+    let centry_epilogue = [
+        (VirtualAddress::new(0x0900), Some(0x7000), NativeV8::Active),
+        (VirtualAddress::new(0x1000), Some(0x7000), NativeV8::Active),
+        (VirtualAddress::new(0x2000), Some(0x7080), NativeV8::Entry),
+        (VirtualAddress::new(0x3000), Some(0x7100), NativeV8::Entry),
+        (VirtualAddress::new(0x4000), Some(0x7180), NativeV8::Entry),
+        (VirtualAddress::new(0x5000), None, NativeV8::None),
+    ];
+    assert!(!v8_unreadable_truncated(
+        true,
+        &centry_epilogue,
+        &[(0x7000, VirtualAddress::new(0x0900))]
+    ));
 }

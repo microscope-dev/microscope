@@ -191,9 +191,16 @@ impl Processor {
             self.note_task(sample.pid, thread, time, leaf, owners);
         }
 
+        let stack_sp = self
+            .unwind
+            .registers
+            .iter()
+            .find_map(|(r, v)| (*r == crate::unwind::STACK_POINTER).then_some(*v));
+        let stack_copy = stack_sp.map(|sp| (sp, stack.bytes));
+
         self.native_frames(frames, owners, (&mut scratch.named, &mut scratch.keys));
         let (interpreted, running) =
-            self.sampled_interpreted(sample, bpf.runtime.as_ref(), thread, frames);
+            self.sampled_interpreted(sample, bpf.runtime.as_ref(), thread, frames, stack_copy);
         self.probes.paired = bpf;
         self.recycle_paired();
         self.activations(sample.pid, &scratch.named, &mut scratch.native);
@@ -412,6 +419,7 @@ impl Processor {
         paired: Option<&(interpreted::RecordKey, Vec<u8>)>,
         thread: u32,
         frames: &[crate::unwind::sample::SampledFrame],
+        stack_copy: Option<(u64, &[u8])>,
     ) -> (Sampled, Option<u64>) {
         let Some(interpreted) = &mut self.probes.interpreted else {
             return (Sampled::None, None);
@@ -448,12 +456,24 @@ impl Processor {
 
         let (processes, images) = (&self.modules.processes, &self.modules.images);
         let code = |address| code_at(processes, images, sample.pid, address);
-        let sampled = interpreted.paired(
+        let mut sampled = interpreted.paired(
             sample.pid,
             paired.map(|(key, bytes)| (*key, bytes.as_slice())),
             &code,
             frames,
         );
+        if matches!(
+            &sampled,
+            Sampled::Placed {
+                frames: walked,
+                ended: false,
+                unreadable: true,
+            } if walked.is_empty()
+        ) && let Some(recovered) =
+            interpreted.recover_v8_from_stack(sample.pid, sample.tid, &code, frames, stack_copy)
+        {
+            sampled = recovered;
+        }
         let running = stack.and_then(|stack| stack.running_task);
         (sampled, running)
     }
