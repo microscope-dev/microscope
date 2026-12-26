@@ -586,7 +586,7 @@ async fn attaching_to_busy_synchronous_node_waits_and_closes_inspector() {
                 "  fs.writeFileSync({:?}, 'busy');\n",
                 "  const end = Date.now() + 2600;\n",
                 "  while (Date.now() < end) {{}}\n",
-                "  setTimeout(() => tick(), 50);\n", // sleep-ok: workload
+                "  setInterval(() => tick(), 50);\n", // sleep-ok: workload
                 "}});\n",
                 "function tick() {{\n",
                 "  return 42;\n",
@@ -701,27 +701,31 @@ async fn check_sigkill_dns_survival(
         .expect("spawn dns node");
     let node_pid = node_child.id();
 
+    let dbg_out_path = scratch.join(format!("dbg-out-{entry}"));
+    let dbg_out_file = std::fs::File::create(&dbg_out_path).expect("create dbg out file");
     let mut dbg_child = Command::new(env!("CARGO_BIN_EXE_microscope"))
         .args(["debug", "--no-config", "--batch", "-p"])
         .arg(node_pid.to_string())
-        .args(["-e", "continue"])
-        .stdout(Stdio::null())
+        .args(["-e", "break dns.cjs:4", "-e", "continue", "-e", "continue"])
+        .stdout(Stdio::from(dbg_out_file))
         .stderr(Stdio::null())
         .spawn()
         .expect("spawn microscope debug");
 
     wait_for_tracer_state(node_pid, true, &format!("node {entry} attach")).await;
 
-    // Wait for Node's inspector to accept our connection (`GetTargetIds` disarms on connect).
+    // Wait for a JS breakpoint hit (proving the inspector connected and disarmed
+    // `GetTargetIds` via its internal stop before we send SIGKILL to the debugger).
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     loop {
-        let stderr = std::fs::read_to_string(&stderr_path).unwrap_or_default();
-        if stderr.contains("Debugger attached.") {
+        let dbg_out = std::fs::read_to_string(&dbg_out_path).unwrap_or_default();
+        if dbg_out.contains("stopped at breakpoint") {
             break;
         }
+        let stderr = std::fs::read_to_string(&stderr_path).unwrap_or_default();
         assert!(
             std::time::Instant::now() < deadline,
-            "node {entry}: debugger never attached to inspector; stderr:\n{stderr}"
+            "node {entry}: debugger never hit JS breakpoint after attach; dbg_out:\n{dbg_out}\nstderr:\n{stderr}"
         );
         tokio::time::sleep(std::time::Duration::from_millis(20)).await; // sleep-ok: poll
     }

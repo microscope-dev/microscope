@@ -18,7 +18,6 @@ fn is_script_breakpoint_spec(spec: &BreakpointSpec) -> bool {
                 microscope_lang_node::JAVASCRIPT_EXTENSIONS
                     .iter()
                     .any(|known| ext.eq_ignore_ascii_case(known))
-                    || ext.eq_ignore_ascii_case("py")
             }),
         BreakpointSpec::Function(name) => name.starts_with("js:"),
         BreakpointSpec::FileFunction { path, .. } => path
@@ -28,7 +27,6 @@ fn is_script_breakpoint_spec(spec: &BreakpointSpec) -> bool {
                 microscope_lang_node::JAVASCRIPT_EXTENSIONS
                     .iter()
                     .any(|known| ext.eq_ignore_ascii_case(known))
-                    || ext.eq_ignore_ascii_case("py")
             }),
         BreakpointSpec::Address(_) => false,
     }
@@ -46,9 +44,19 @@ fn needs_loader_breakpoint<P: LiveTraceOps>(ctrl: &Controller<P>) -> bool {
     if inferior.origin != super::InferiorOrigin::Attached {
         return true;
     }
-    // Attached processes (`!exit_kill`) must survive debugger `SIGKILL` without hitting
-    // an orphaned `0xCC` on subsequent `dlopen` / DNS lookups. Arm `_dl_debug_state`
-    // only while an enabled native breakpoint could resolve in a future shared library.
+    // Runtimes with injected companion agents (e.g. Python) rely on `_dl_debug_state`
+    // to detect `dlopen` of the runtime agent library and dynamically loaded extensions.
+    if !inferior.runtimes.agents.is_empty()
+        || crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
+            .iter()
+            .any(|runtime| runtime.model.agent().is_some())
+    {
+        return true;
+    }
+    // Attached processes (`!exit_kill`) without runtime agents (such as Node.js) must
+    // survive debugger `SIGKILL` without hitting an orphaned `0xCC` on subsequent
+    // `dlopen` / DNS lookups. Arm `_dl_debug_state` only while an enabled native
+    // breakpoint could resolve in a future shared library.
     ctrl.traps.breakpoints.iter().any(|bp| {
         if !bp.enabled || matches!(bp.spec, BreakpointSpec::Address(_)) {
             return false;
