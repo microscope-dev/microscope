@@ -248,3 +248,48 @@ start(6, function parked(tid) {
         session.shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn worker_only_breakpoint_stays_bound_after_worker_exits() {
+    let scratch = crate::support::ScratchDir::new("node-worker-ever-resolved");
+    let worker = scratch.path().join("in.js");
+    std::fs::write(&worker, "let x = 1;\nx++;\nconsole.log(x);\n").expect("write in.js");
+    let main = scratch.path().join("w.js");
+    std::fs::write(
+        &main,
+        "new (require('worker_threads').Worker)(__dirname + '/in.js');\n",
+    )
+    .expect("write w.js");
+
+    let breakpoint = (
+        BreakpointSpec::Source {
+            path: std::path::PathBuf::from("in.js"),
+            line: LineNumber::new(2).expect("line 2"),
+        },
+        BreakpointOptions {
+            pending: true,
+            ..BreakpointOptions::default()
+        },
+    );
+    let (mut session, reason, _) =
+        NodeSession::unlaunched_with_node("26", &main.display().to_string(), &[])
+            .run_to_stop(vec![breakpoint])
+            .await;
+    assert!(
+        matches!(reason, StopReason::Breakpoint { .. }),
+        "expected breakpoint stop in worker, got {reason:?}"
+    );
+    let reason = session.scenario.resume_to_stop().await;
+    assert_eq!(reason, StopReason::Exited(ExitStatus::Code(0)));
+
+    let snapshot = session
+        .scenario
+        .operation("snapshot", session.scenario.handle().snapshot())
+        .await;
+    let bp = &snapshot.breakpoints[0];
+    assert!(
+        bp.pending_locations.is_empty(),
+        "breakpoint that stopped in worker must not report never bound after exit: {bp:?}"
+    );
+    session.shutdown().await;
+}

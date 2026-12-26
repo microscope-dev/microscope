@@ -228,6 +228,10 @@ struct Inspector {
     /// isolates, so breakpoints that never bound remain distinguishable at process exit.
     final_readiness: Option<BTreeMap<u64, std::result::Result<(), Arc<str>>>>,
 
+    /// Breakpoint arm numbers that resolved in any isolate (including short-lived worker
+    /// threads whose isolates later detach), so they are never reported as "never bound".
+    ever_resolved: BTreeSet<u64>,
+
     desired: Vec<ManagedArm>,
 
     step: Option<steps::Stepping>,
@@ -1117,6 +1121,7 @@ fn inspector_connected<P: LiveTraceOps>(ctrl: &mut Controller<P>, runtime: Runti
     };
     inspector.hook_disarmed = true;
     inspector.final_readiness = None;
+    inspector.ever_resolved.clear();
     let main = Session::main();
     let _ = send(
         &link.connection,
@@ -1270,9 +1275,7 @@ fn inspector_event<P: LiveTraceOps>(
         if let Some(id) = params["sessionId"].as_str() {
             let worker = session.worker(id);
             record!("worker {worker:?} is gone");
-            if let Some((_, isolates)) = inspector.status.connected_mut() {
-                isolates.retain(|session, _| !session.path().starts_with(worker.path()));
-            }
+            detach_worker(inspector, &worker);
             super::breakpoints::publish_breakpoints_changed(ctrl);
         }
         return Ok(());
@@ -1288,13 +1291,16 @@ fn inspector_event<P: LiveTraceOps>(
         }
         inspector_protocol::RESOLVED => {
             let id = params["breakpointId"].as_str().unwrap_or_default();
-            if let Some(placement) = isolate
-                .sites
-                .values_mut()
-                .flat_map(|site| site.placements.iter_mut())
-                .find(|placement| placement.id.as_deref() == Some(id))
-            {
+            let resolved_number = isolate.sites.iter_mut().find_map(|(&number, site)| {
+                let placement = site
+                    .placements
+                    .iter_mut()
+                    .find(|placement| placement.id.as_deref() == Some(id))?;
                 placement.state = SiteState::Resolved;
+                Some(number)
+            });
+            if let Some(number) = resolved_number {
+                inspector.ever_resolved.insert(number);
                 super::breakpoints::publish_breakpoints_changed(ctrl);
             }
         }
@@ -1339,6 +1345,27 @@ fn inspector_event<P: LiveTraceOps>(
     }
     Ok(())
 }
+fn detach_worker(inspector: &mut Inspector, worker: &Session) {
+    let mut resolved = Vec::new();
+    if let Some((_, isolates)) = inspector.status.connected_mut() {
+        for (iso_session, isolate) in isolates.iter() {
+            if iso_session.path().starts_with(worker.path()) {
+                for (&number, site) in &isolate.sites {
+                    if site
+                        .placements
+                        .iter()
+                        .any(|p| matches!(p.state, SiteState::Resolved))
+                    {
+                        resolved.push(number);
+                    }
+                }
+            }
+        }
+        isolates.retain(|session, _| !session.path().starts_with(worker.path()));
+    }
+    inspector.ever_resolved.extend(resolved);
+}
+
 fn attach_worker<P: LiveTraceOps>(ctrl: &mut Controller<P>, runtime: RuntimeId, session: &Session) {
     record!("worker {session:?} attached");
     let Some(inspector) = ctrl

@@ -22,6 +22,9 @@ impl Inspector {
         {
             return result.clone();
         }
+        if self.ever_resolved.contains(&number) {
+            return Ok(());
+        }
         if let Status::Failed { reason, .. } = &self.status {
             return Err(Arc::clone(reason));
         }
@@ -358,10 +361,14 @@ pub(super) fn breakpoint_set<P: LiveTraceOps>(
                 return Ok(());
             }
             answer(placement, result);
+            let resolved_number = matches!(placement.state, SiteState::Resolved).then_some(*number);
             record!("location {number} is {:?}", placement.state);
             let deferred = isolate
                 .ready_deferred()
                 .map(|pause| (session.clone(), pause));
+            if let Some(resolved_number) = resolved_number {
+                inspector.ever_resolved.insert(resolved_number);
+            }
             super::super::breakpoints::publish_breakpoints_changed(ctrl);
             if let Some((session, pause)) = deferred {
                 return super::pauses::inspector_paused(ctrl, runtime, &session, &pause);
