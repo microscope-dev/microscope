@@ -551,8 +551,13 @@ fn inspector_port_from_parses_default_and_configured_ports() {
 }
 
 #[test]
-fn attached_inspector_open_timeout_fails_fast_with_actionable_message() {
+fn attached_inspector_open_timeout_fails_fast_when_port_is_occupied() {
     let mut node = Node::new();
+    node.harness
+        .trace()
+        .occupied_ports
+        .borrow_mut()
+        .insert(9229);
     let deadline = Instant::now();
     {
         let inferior = node
@@ -593,7 +598,7 @@ fn attached_inspector_open_timeout_fails_fast_with_actionable_message() {
     assert_eq!(
         inspector.ownership,
         super::super::node_launch::Ownership::Pending,
-        "timed-out attach must not claim ownership of an inspector that never opened"
+        "timed-out attach on an occupied port must not claim ownership of an inspector that never opened"
     );
     assert_eq!(
         inferior.runtimes.inspectors.open_deadline(),
@@ -605,9 +610,72 @@ fn attached_inspector_open_timeout_fails_fast_with_actionable_message() {
     let reason = &snapshot.breakpoints[0].pending_locations[0].reason;
     assert!(
         reason.contains("9229")
+            && reason.contains("already in use")
             && reason.contains("--inspect-port=0")
             && reason.contains("--inspect=127.0.0.1:0"),
         "unexpected timeout reason: {reason}"
+    );
+}
+
+#[test]
+fn attached_inspector_open_timeout_waits_when_port_is_free_and_keeps_ownership() {
+    let mut node = Node::new();
+    let deadline = Instant::now();
+    {
+        let inferior = node
+            .harness
+            .controller
+            .session
+            .inferior_mut()
+            .expect("inferior");
+        let inspector = inferior
+            .runtimes
+            .inspectors
+            .records
+            .entry(node.runtime)
+            .or_default();
+        inspector.ownership = super::super::node_launch::Ownership::Created;
+        inspector.status = super::Status::Awaited {
+            unstarted: None,
+            deadline: Some(deadline),
+            port: Some(9229),
+        };
+    }
+
+    super::inspector_open_timeout(&mut node.harness.controller, deadline)
+        .expect("timeout handler succeeds");
+
+    let inferior = node
+        .harness
+        .controller
+        .session
+        .inferior()
+        .expect("inferior");
+    let inspector = inferior
+        .runtimes
+        .inspectors
+        .records
+        .get(&node.runtime)
+        .expect("inspector record");
+    assert_eq!(
+        inspector.ownership,
+        super::super::node_launch::Ownership::Created,
+        "free-port wait must preserve Created ownership so a late-opening inspector is closed on detach"
+    );
+    assert!(
+        inferior
+            .runtimes
+            .inspectors
+            .open_deadline()
+            .is_some_and(|next| next > deadline),
+        "deadline advances for periodic re-check while waiting on busy JS"
+    );
+
+    let snapshot = node.harness.controller.snapshot();
+    let reason = &snapshot.breakpoints[0].pending_locations[0].reason;
+    assert!(
+        reason.contains("waiting for Node's JS event loop") && !reason.contains("already in use"),
+        "unexpected waiting reason: {reason}"
     );
 }
 

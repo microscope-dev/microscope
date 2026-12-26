@@ -631,6 +631,10 @@ impl RuntimeEnvOps for LinuxPtrace {
         crate::backend::loopback_listeners(process)
     }
 
+    fn loopback_port_occupied_by_other(&self, process: ProcessId, port: u16) -> bool {
+        super::loopback_port_occupied_by_other(process, port)
+    }
+
     fn open_inspector_signal(
         &self,
         thread: ThreadId,

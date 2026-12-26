@@ -570,3 +570,96 @@ async fn attaching_with_occupied_inspector_port_fails_fast() {
         "node should exit cleanly after fast-failing attach"
     );
 }
+
+#[tokio::test]
+async fn attaching_to_busy_synchronous_node_waits_and_closes_inspector() {
+    let entry = "26";
+    let scratch = ScratchDir::new("node-attach-busy-js");
+    let script = scratch.path().join("blocked.cjs");
+    let ready = scratch.path().join("ready");
+    std::fs::write(
+        &script,
+        format!(
+            concat!(
+                "const fs = require('fs');\n",
+                "setImmediate(() => {{\n",
+                "  fs.writeFileSync({:?}, 'busy');\n",
+                "  const end = Date.now() + 2600;\n",
+                "  while (Date.now() < end) {{}}\n",
+                "  setTimeout(() => tick(), 50);\n", // sleep-ok: workload
+                "}});\n",
+                "function tick() {{\n",
+                "  return 42;\n",
+                "}}\n",
+                "setTimeout(() => process.exit(0), 15000);\n", // sleep-ok: deadline
+            ),
+            ready.display().to_string(),
+        ),
+    )
+    .expect("write blocked.cjs");
+
+    // Pick a free ephemeral port so the test never collides with 9229 or parallel runs.
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("probe free port");
+    let port = probe.local_addr().expect("probe addr").port();
+    drop(probe);
+
+    let mut child = Command::new(node::node(entry))
+        .arg(format!("--inspect-port={port}"))
+        .arg(&script)
+        .env_clear()
+        .spawn()
+        .expect("spawn busy node");
+    let pid = microscope::ProcessId::new(u64::from(child.id()));
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !ready.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "busy node never entered synchronous loop"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await; // sleep-ok: poll
+    }
+
+    let debugger = Debugger::attach(pid).await.expect("attach busy node");
+    let mut scenario = Scenario::attached(format!("node {entry} busy js port {port}"), debugger);
+    scenario
+        .operation(
+            "add breakpoint",
+            scenario.handle().add_breakpoint_with(
+                BreakpointSpec::Source {
+                    path: script.clone(),
+                    line: LineNumber::new(9).expect("line 9"),
+                },
+                BreakpointOptions {
+                    pending: true,
+                    ..BreakpointOptions::default()
+                },
+            ),
+        )
+        .await;
+
+    let reason = scenario.resume_to_stop().await;
+    assert!(
+        matches!(reason, StopReason::Breakpoint { .. }),
+        "busy synchronous JS must wait for event loop and hit breakpoint without false port error, got {reason:?}"
+    );
+    scenario.shutdown().await;
+
+    // Verify Node closes the inspector port after detach rather than leaving it open.
+    let close_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let closed = loop {
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            break true;
+        }
+        if std::time::Instant::now() >= close_deadline {
+            break false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await; // sleep-ok: poll
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(
+        closed,
+        "inspector port {port} was left open after detaching from busy Node"
+    );
+}

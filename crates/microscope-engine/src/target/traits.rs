@@ -466,6 +466,10 @@ pub trait RuntimeEnvOps {
         Err("this target has no sockets".into())
     }
 
+    fn loopback_port_occupied_by_other(&self, _process: ProcessId, _port: u16) -> bool {
+        false
+    }
+
     fn python_join(
         &self,
         executable: &Path,

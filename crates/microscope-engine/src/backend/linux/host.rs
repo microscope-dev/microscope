@@ -358,13 +358,10 @@ pub fn process_cmdline(pid: ProcessId) -> io::Result<Vec<u8>> {
     fs::read(format!("/proc/{}/cmdline", pid.get()))
 }
 
-pub fn loopback_listeners(pid: ProcessId) -> std::result::Result<Vec<SocketAddr>, Arc<str>> {
-    let problem = |error: io::Error| -> Arc<str> {
-        format!("cannot read the process's sockets: {error}").into()
-    };
+fn socket_inodes(pid: ProcessId) -> io::Result<BTreeSet<u64>> {
     let mut inodes = BTreeSet::new();
-    for entry in fs::read_dir(format!("/proc/{}/fd", pid.get())).map_err(problem)? {
-        let Ok(target) = fs::read_link(entry.map_err(problem)?.path()) else {
+    for entry in fs::read_dir(format!("/proc/{}/fd", pid.get()))? {
+        let Ok(target) = fs::read_link(entry?.path()) else {
             continue;
         };
         if let Some(inode) = target
@@ -376,11 +373,41 @@ pub fn loopback_listeners(pid: ProcessId) -> std::result::Result<Vec<SocketAddr>
             inodes.insert(inode);
         }
     }
+    Ok(inodes)
+}
 
+pub fn loopback_listeners(pid: ProcessId) -> std::result::Result<Vec<SocketAddr>, Arc<str>> {
+    let problem = |error: io::Error| -> Arc<str> {
+        format!("cannot read the process's sockets: {error}").into()
+    };
+    let inodes = socket_inodes(pid).map_err(problem)?;
     let table = fs::read_to_string(format!("/proc/{}/net/tcp", pid.get())).map_err(problem)?;
     Ok(crate::control::inspector::protocol::listeners(
         &table, &inodes,
     ))
+}
+
+/// Returns `true` when `/proc/<pid>/net/tcp{,6}` proves that a different process in `pid`'s
+/// network namespace is already listening on loopback (or wildcard) `port`.
+#[must_use]
+pub fn loopback_port_occupied_by_other(pid: ProcessId, port: u16) -> bool {
+    if port == 0 {
+        return false;
+    }
+    let Ok(own_inodes) = socket_inodes(pid) else {
+        return false;
+    };
+    if let Ok(v4) = fs::read_to_string(format!("/proc/{}/net/tcp", pid.get()))
+        && crate::control::inspector::protocol::port_occupied_by_other_v4(&v4, &own_inodes, port)
+    {
+        return true;
+    }
+    if let Ok(v6) = fs::read_to_string(format!("/proc/{}/net/tcp6", pid.get()))
+        && crate::control::inspector::protocol::port_occupied_by_other_v6(&v6, &own_inodes, port)
+    {
+        return true;
+    }
+    false
 }
 
 pub struct WakeSignal(OwnedFd);

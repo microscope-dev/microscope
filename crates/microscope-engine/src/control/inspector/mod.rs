@@ -727,65 +727,73 @@ pub(in crate::control) fn inspector_open_timeout<P: LiveTraceOps>(
     let Some(inferior) = ctrl.session.inferior_mut() else {
         return Ok(());
     };
+    let tgid = inferior.tgid;
     let mut expired: Option<Arc<str>> = None;
+    let mut waiting_updated = false;
     for inspector in inferior.runtimes.inspectors.records.values_mut() {
-        if let Status::Awaited {
+        let Status::Awaited {
+            unstarted,
             deadline: Some(deadline),
             port,
-            ..
-        } = inspector.status
-            && deadline <= now
+        } = &mut inspector.status
+        else {
+            continue;
+        };
+        if *deadline > now {
+            continue;
+        }
+        let target_port = port.unwrap_or(DEFAULT_INSPECTOR_PORT);
+        if target_port != 0
+            && ctrl
+                .ptrace
+                .loopback_port_occupied_by_other(tgid, target_port)
         {
-            let reason = inspector_open_timeout_message(port);
+            let reason = inspector_open_timeout_message(target_port);
             record!("attached inspector activation timed out: {reason}");
             inspector.status.fail(Arc::clone(&reason));
             inspector.ownership = Ownership::Pending;
             expired = Some(reason);
+        } else {
+            // Port is free: Node is busy in synchronous JS before returning to the event loop.
+            // Keep waiting and retain ownership so a late-opening inspector is adopted or closed on detach.
+            *deadline = now + INSPECTOR_OPEN_WAIT;
+            if unstarted.is_none() {
+                *unstarted = Some("waiting for Node's JS event loop to open the inspector");
+                waiting_updated = true;
+            }
         }
     }
-    let Some(reason) = expired else {
-        return Ok(());
-    };
-    super::breakpoints::publish_breakpoints_changed(ctrl);
-    let running_thread = ctrl.session.inferior().and_then(|inferior| {
-        inferior
-            .run
-            .execution()
-            .and_then(|_| inferior.threads.keys().next().copied())
-    });
-    if let Some(thread) = running_thread {
-        return super::run_control::raise_barrier(
-            ctrl,
-            thread,
-            crate::StopReason::RuntimeEvent {
-                description: reason,
-            },
-        );
+    if let Some(reason) = expired {
+        super::breakpoints::publish_breakpoints_changed(ctrl);
+        let running_thread = ctrl.session.inferior().and_then(|inferior| {
+            inferior
+                .run
+                .execution()
+                .and_then(|_| inferior.threads.keys().next().copied())
+        });
+        if let Some(thread) = running_thread {
+            return super::run_control::raise_barrier(
+                ctrl,
+                thread,
+                crate::StopReason::RuntimeEvent {
+                    description: reason,
+                },
+            );
+        }
+    } else if waiting_updated {
+        super::breakpoints::publish_breakpoints_changed(ctrl);
     }
     Ok(())
 }
 
-fn inspector_open_timeout_message(port: Option<u16>) -> Arc<str> {
+fn inspector_open_timeout_message(port: u16) -> Arc<str> {
     let secs = INSPECTOR_OPEN_WAIT.as_secs();
-    match port {
-        Some(0) => format!(
-            "Node's inspector did not open within {secs} seconds; start Node with \
-             --inspect=127.0.0.1:0"
-        )
-        .into(),
-        Some(port) => format!(
-            "Node's inspector did not open on port {port} within {secs} seconds \
-             (port {port} may already be in use); start Node with --inspect-port=0 \
-             or --inspect=127.0.0.1:0"
-        )
-        .into(),
-        None => format!(
-            "Node's inspector did not open on port {DEFAULT_INSPECTOR_PORT} within {secs} \
-             seconds (port {DEFAULT_INSPECTOR_PORT} may already be in use); start Node \
-             with --inspect-port=0 or --inspect=127.0.0.1:0"
-        )
-        .into(),
-    }
+    format!(
+        "Node's inspector did not open on port {port} within {secs} seconds \
+         (port {port} is already in use by another process); start Node with \
+         --inspect-port=0 or --inspect=127.0.0.1:0"
+    )
+    .into()
 }
 
 fn configured_inspector_port(tgid: crate::ProcessId) -> u16 {

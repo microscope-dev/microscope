@@ -498,6 +498,8 @@ pub struct FakeTrace {
 
     pub(crate) loopback: RefCell<Option<Vec<std::net::SocketAddr>>>,
 
+    pub(crate) occupied_ports: RefCell<BTreeSet<u16>>,
+
     pub(super) agent_log: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
@@ -1138,6 +1140,10 @@ impl RuntimeEnvOps for FakeTrace {
             .borrow()
             .clone()
             .ok_or_else(|| "this target has no sockets".into())
+    }
+
+    fn loopback_port_occupied_by_other(&self, _pid: ProcessId, port: u16) -> bool {
+        self.occupied_ports.borrow().contains(&port)
     }
 }
 
