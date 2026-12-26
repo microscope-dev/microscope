@@ -368,12 +368,11 @@ pub fn line_to_raw_log(
         {
             msg.clone_into(&mut body);
         }
-        if let Some(lvl) = map
+        if let Some((num, txt)) = map
             .get("level")
             .or_else(|| map.get("severity"))
-            .and_then(serde_json::Value::as_str)
+            .and_then(parse_level_value)
         {
-            let (num, txt) = parse_level_str(lvl);
             severity = num;
             txt.clone_into(&mut severity_text);
         }
@@ -484,6 +483,25 @@ pub fn parse_json_timestamp_ns(val: &serde_json::Value) -> Option<i64> {
             .checked_add((frac * 1_000.0).round() as i64)
     } else {
         Some(f.round() as i64)
+    }
+}
+
+fn parse_level_value(val: &serde_json::Value) -> Option<(u8, &'static str)> {
+    if let Some(s) = val.as_str() {
+        return Some(parse_level_str(s));
+    }
+    val.as_i64().and_then(parse_pino_level)
+}
+
+const fn parse_pino_level(level: i64) -> Option<(u8, &'static str)> {
+    match level {
+        10..=19 => Some((1, "TRACE")),
+        20..=29 => Some((5, "DEBUG")),
+        30..=39 => Some((9, "INFO")),
+        40..=49 => Some((13, "WARN")),
+        50..=59 => Some((17, "ERROR")),
+        60.. => Some((21, "FATAL")),
+        _ => None,
     }
 }
 

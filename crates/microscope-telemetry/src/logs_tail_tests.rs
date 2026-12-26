@@ -57,3 +57,26 @@ fn json_log_timestamps_parse_numeric_s_ms_us_ns_and_rfc3339() {
     assert_eq!(parse_json_timestamp_ns(&serde_json::Value::Null), None);
     assert_eq!(parse_json_timestamp_ns(&serde_json::json!(true)), None);
 }
+
+#[test]
+fn json_log_levels_map_pino_numeric_levels_10_to_60() {
+    let ts = 1_700_000_000_000_000_000_i64;
+    let sender = RawSenderContext::default();
+    let cases: &[(&str, u8, &str)] = &[
+        (r#"{"level":10,"msg":"trace"}"#, 1, "TRACE"),
+        (r#"{"level":20,"msg":"debug"}"#, 5, "DEBUG"),
+        (r#"{"level":30,"msg":"info"}"#, 9, "INFO"),
+        (r#"{"level":40,"msg":"warn"}"#, 13, "WARN"),
+        (r#"{"level":50,"msg":"error"}"#, 17, "ERROR"),
+        (r#"{"level":60,"msg":"fatal"}"#, 21, "FATAL"),
+        (r#"{"level":55,"msg":"custom-err"}"#, 17, "ERROR"),
+        (r#"{"level":"error","msg":"text-err"}"#, 17, "ERROR"),
+        // Out-of-range numeric levels leave stream default intact (stdout -> INFO).
+        (r#"{"level":0,"msg":"zero"}"#, 9, "INFO"),
+    ];
+    for &(line, expected_sev, expected_txt) in cases {
+        let log = line_to_raw_log(ts, "stdout", line.to_owned(), &sender);
+        assert_eq!(log.severity, expected_sev, "line: {line}");
+        assert_eq!(log.severity_text, expected_txt, "line: {line}");
+    }
+}
