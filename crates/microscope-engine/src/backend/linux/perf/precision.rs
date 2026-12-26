@@ -2,8 +2,8 @@
 //!
 //! Probes the highest supported sampling precision for hardware PMU events on
 //! Linux — AMD `ibs_op` (when exposed and permitted with `swfilt` for user-only
-//! filtering) and descending `precise_ip` (`3 -> 2 -> 1 -> 0`) — while keeping
-//! invalid precision levels unrepresentable.
+//! filtering) and descending `precise_ip` (`3 -> 2 -> 1 -> 0`, or from 2 for a
+//! pinned event) — while keeping invalid precision levels unrepresentable.
 
 use nix::libc;
 
@@ -192,7 +192,14 @@ pub fn candidates(
         }
     }
 
+    let pinned = attr.flags & sys::flag::PINNED != 0;
     for level in [PreciseLevel::Three, PreciseLevel::Two, PreciseLevel::One] {
+        // Intel has one counter for the highest level, so like IBS it must be shared. The
+        // next level also names the exact instruction, and takes any counter.
+        if pinned && level == PreciseLevel::Three {
+            continue;
+        }
+
         let mut candidate = attr;
         candidate.flags = (candidate.flags & !sys::flag::PRECISE_IP_MASK)
             | (level.raw() << sys::flag::PRECISE_IP_SHIFT);
@@ -333,10 +340,7 @@ mod tests {
         assert_eq!(ibs_attr.flags & sys::flag::EXCLUDE_HV, 0);
         assert_ne!(ibs_attr.flags & sys::flag::EXCLUDE_KERNEL, 0);
 
-        // A pinned event leaves IBS unpinned (it has its own dedicated PMU and
-        // does not compete with general counters), while keeping PEBS precise_ip
-        // levels pinned — including level 3, which Intel needs for zero-skid
-        // instruction attribution.
+        // A pinned event leaves the counters there is only one of to be shared.
         let pinned = sys::Attr {
             flags: base.flags | sys::flag::PINNED,
             ..base
@@ -348,7 +352,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 (SamplingPrecision::AmdIbs, false),
-                (SamplingPrecision::PreciseIp(PreciseLevel::Three), true),
                 (SamplingPrecision::PreciseIp(PreciseLevel::Two), true),
                 (SamplingPrecision::PreciseIp(PreciseLevel::One), true),
                 (SamplingPrecision::Imprecise, true),
