@@ -27,8 +27,16 @@ pub trait PidIdentityResolver: Send + Sync {
     }
 
     /// Resolves a live loopback TCP peer connection to its owning host PID
-    /// while the HTTP/gRPC request socket is still open.
-    fn resolve_loopback_peer(&self, _peer: SocketAddr, _local_port: u16) -> LoopbackPeer {
+    /// while the HTTP/gRPC request socket is still open. `conn_id` is a
+    /// per-accepted-connection identifier (non-zero for HTTP keep-alive sockets,
+    /// `0` when unavailable) so repeated requests on the same connection hit
+    /// the in-memory cache without re-reading `/proc`.
+    fn resolve_loopback_peer(
+        &self,
+        _conn_id: u64,
+        _peer: SocketAddr,
+        _local_port: u16,
+    ) -> LoopbackPeer {
         LoopbackPeer::Unknown
     }
 

@@ -5,10 +5,11 @@
 //! `/proc` lookups are gated on `target_os = "linux"`. Zero `unsafe`.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::Path,
     sync::{Mutex, PoisonError},
+    time::{Duration, Instant},
 };
 
 /// Result of resolving a live loopback TCP peer connection to its owning host PID.
@@ -186,30 +187,112 @@ fn pid_owns_socket_fd(root: &Path, pid: u32, target: &str) -> FdScan {
     FdScan::NotMatched
 }
 
-/// Bounded cache of `socket_inode -> LoopbackPeer` so keep-alive HTTP/gRPC
-/// connections avoid re-scanning `/proc/<pid>/fd` on every request.
-#[derive(Default)]
-pub struct LoopbackPeerCache {
-    by_inode: Mutex<BTreeMap<u64, LoopbackPeer>>,
+#[derive(Clone, Copy, Debug)]
+struct CachedConnEntry {
+    outcome: LoopbackPeer,
+    tracked_gen: u64,
 }
 
-const MAX_LOOPBACK_CACHE_ENTRIES: usize = 256;
+#[derive(Clone, Copy, Debug)]
+struct CachedAddrEntry {
+    outcome: LoopbackPeer,
+    tracked_gen: u64,
+    cached_at: Instant,
+}
+
+const MAX_LOOPBACK_CACHE_ENTRIES: usize = 512;
+const ADDR_CACHE_TTL: Duration = Duration::from_secs(5);
+
+/// Bounded per-connection / per-peer cache so keep-alive HTTP/1.1 and gRPC
+/// connections avoid re-reading `/proc/net/tcp{,6}` and `/proc/<pid>/fd` on
+/// every request.
+#[derive(Default)]
+pub struct LoopbackPeerCache {
+    by_conn: Mutex<BTreeMap<u64, CachedConnEntry>>,
+    by_addr: Mutex<BTreeMap<(SocketAddr, u16), CachedAddrEntry>>,
+}
 
 impl LoopbackPeerCache {
-    /// Clears cached socket-inode resolutions (e.g. when tracked PIDs change).
-    pub fn clear(&self) {
-        self.by_inode
+    /// Drops cached entries for exited PIDs and stale non-matches while
+    /// preserving already-resolved live keep-alive `HostPid` connections.
+    pub fn retain_live(&self, live_pids: &BTreeSet<u32>) {
+        self.by_conn
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clear();
+            .retain(|_, entry| match entry.outcome {
+                LoopbackPeer::HostPid(pid) => live_pids.contains(&pid),
+                LoopbackPeer::NotAnyTracked | LoopbackPeer::Unknown => false,
+            });
+        self.by_addr
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|_, entry| {
+                entry.cached_at.elapsed() < ADDR_CACHE_TTL
+                    && matches!(entry.outcome, LoopbackPeer::HostPid(pid) if live_pids.contains(&pid))
+            });
     }
 
-    /// Resolves a live loopback TCP peer connection to its owning host PID on Linux.
+    /// Fast-path in-memory lookup performing zero `/proc` I/O.
+    ///
+    /// When `conn_id != 0` (accepted HTTP TCP connection), a resolved `HostPid`
+    /// stays valid for the lifetime of the TCP connection (evicted only if the
+    /// PID exits in `retain_live`); `NotAnyTracked`/`Unknown` stay cached until
+    /// `tracked_gen` advances. When `conn_id == 0` (gRPC), caches by
+    /// `(peer, local_port)` for `ADDR_CACHE_TTL` (well under Linux's 60 s `TIME_WAIT`).
     #[must_use]
-    pub fn resolve(
+    pub fn get_cached(
         &self,
+        conn_id: u64,
         peer: SocketAddr,
         local_port: u16,
+        tracked_gen: u64,
+    ) -> Option<LoopbackPeer> {
+        if conn_id != 0 {
+            let entry = self
+                .by_conn
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&conn_id)
+                .copied()?;
+            return match entry.outcome {
+                LoopbackPeer::HostPid(_) => Some(entry.outcome),
+                LoopbackPeer::NotAnyTracked | LoopbackPeer::Unknown
+                    if entry.tracked_gen == tracked_gen =>
+                {
+                    Some(entry.outcome)
+                }
+                LoopbackPeer::NotAnyTracked | LoopbackPeer::Unknown => None,
+            };
+        }
+        let entry = self
+            .by_addr
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(peer, local_port))
+            .copied()?;
+        if entry.cached_at.elapsed() >= ADDR_CACHE_TTL {
+            return None;
+        }
+        match entry.outcome {
+            LoopbackPeer::HostPid(_) => Some(entry.outcome),
+            LoopbackPeer::NotAnyTracked | LoopbackPeer::Unknown
+                if entry.tracked_gen == tracked_gen =>
+            {
+                Some(entry.outcome)
+            }
+            LoopbackPeer::NotAnyTracked | LoopbackPeer::Unknown => None,
+        }
+    }
+
+    /// Resolves a live loopback TCP peer connection to its owning host PID on
+    /// Linux, caching the result for subsequent keep-alive requests.
+    #[must_use]
+    pub fn resolve_and_cache(
+        &self,
+        conn_id: u64,
+        peer: SocketAddr,
+        local_port: u16,
+        tracked_gen: u64,
         tracked_pids: &[u32],
         extra_pids: &[u32],
     ) -> LoopbackPeer {
@@ -218,52 +301,89 @@ impl LoopbackPeerCache {
         }
         self.resolve_in_root(
             Path::new("/"),
+            conn_id,
             peer,
             local_port,
+            tracked_gen,
             tracked_pids,
             extra_pids,
             std::process::id(),
         )
     }
 
-    /// Same as [`Self::resolve`], parameterized by `root` and `self_pid` for deterministic tests.
+    /// Same as [`Self::resolve_and_cache`], parameterized by `root` and `self_pid`
+    /// for deterministic tests.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "testable entry point separating proc root, connection identity, generation, and PID lists"
+    )]
     #[must_use]
     pub fn resolve_in_root(
         &self,
         root: &Path,
+        conn_id: u64,
         peer: SocketAddr,
         local_port: u16,
+        tracked_gen: u64,
         tracked_pids: &[u32],
         extra_pids: &[u32],
         self_pid: u32,
     ) -> LoopbackPeer {
+        if let Some(hit) = self.get_cached(conn_id, peer, local_port, tracked_gen) {
+            return hit;
+        }
         let peer_ip = normalize_ip(peer.ip());
         if !peer_ip.is_loopback() {
             return LoopbackPeer::Unknown;
         }
-        let inode = lookup_tcp_inode_in_root(root, peer_ip, peer.port(), local_port);
-        let Some(inode) = inode else {
-            return LoopbackPeer::Unknown;
-        };
-
-        if let Some(&cached) = self
-            .by_inode
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&inode)
-        {
-            return cached;
-        }
-
-        let outcome = find_socket_owner_in_root(root, inode, tracked_pids, extra_pids, self_pid);
-        if !matches!(outcome, LoopbackPeer::Unknown) {
-            let mut map = self.by_inode.lock().unwrap_or_else(PoisonError::into_inner);
-            if map.len() >= MAX_LOOPBACK_CACHE_ENTRIES {
-                map.clear();
-            }
-            map.insert(inode, outcome);
-        }
+        let outcome = lookup_tcp_inode_in_root(root, peer_ip, peer.port(), local_port)
+            .map_or(LoopbackPeer::Unknown, |inode| {
+                find_socket_owner_in_root(root, inode, tracked_pids, extra_pids, self_pid)
+            });
+        self.store(conn_id, peer, local_port, tracked_gen, outcome);
         outcome
+    }
+
+    fn store(
+        &self,
+        conn_id: u64,
+        peer: SocketAddr,
+        local_port: u16,
+        tracked_gen: u64,
+        outcome: LoopbackPeer,
+    ) {
+        if conn_id != 0 {
+            let mut map = self.by_conn.lock().unwrap_or_else(PoisonError::into_inner);
+            if map.len() >= MAX_LOOPBACK_CACHE_ENTRIES && !map.contains_key(&conn_id) {
+                map.retain(|_, v| matches!(v.outcome, LoopbackPeer::HostPid(_)));
+                if map.len() >= MAX_LOOPBACK_CACHE_ENTRIES {
+                    map.pop_first();
+                }
+            }
+            map.insert(
+                conn_id,
+                CachedConnEntry {
+                    outcome,
+                    tracked_gen,
+                },
+            );
+        } else {
+            let mut map = self.by_addr.lock().unwrap_or_else(PoisonError::into_inner);
+            if map.len() >= MAX_LOOPBACK_CACHE_ENTRIES && !map.contains_key(&(peer, local_port)) {
+                map.retain(|_, v| v.cached_at.elapsed() < ADDR_CACHE_TTL);
+                if map.len() >= MAX_LOOPBACK_CACHE_ENTRIES {
+                    map.pop_first();
+                }
+            }
+            map.insert(
+                (peer, local_port),
+                CachedAddrEntry {
+                    outcome,
+                    tracked_gen,
+                    cached_at: Instant::now(),
+                },
+            );
+        }
     }
 }
 
@@ -413,8 +533,10 @@ mod tests {
         assert_eq!(
             cache.resolve_in_root(
                 &dir,
+                1,
                 SocketAddr::from(([127, 0, 0, 1], 50000)),
                 4318,
+                1,
                 &[41001],
                 &[41002],
                 99999
@@ -424,8 +546,10 @@ mod tests {
         assert_eq!(
             cache.resolve_in_root(
                 &dir,
+                2,
                 SocketAddr::from(([127, 0, 0, 1], 50001)),
                 4318,
+                1,
                 &[41001],
                 &[41002],
                 99999
@@ -436,13 +560,62 @@ mod tests {
         assert_eq!(
             cache.resolve_in_root(
                 &dir,
+                3,
                 SocketAddr::from(([127, 0, 0, 1], 50002)),
                 4318,
+                1,
                 &[41001],
                 &[41002],
                 99999
             ),
             LoopbackPeer::NotAnyTracked
+        );
+
+        // Remove /proc/net/tcp completely: subsequent keep-alive requests on conn 1 & 2
+        // must hit the in-memory connection cache with zero /proc reads!
+        std::fs::remove_file(dir.join("proc/net/tcp")).unwrap();
+        assert_eq!(
+            cache.resolve_in_root(
+                &dir,
+                1,
+                SocketAddr::from(([127, 0, 0, 1], 50000)),
+                4318,
+                1,
+                &[41001],
+                &[41002],
+                99999
+            ),
+            LoopbackPeer::HostPid(41001)
+        );
+        // A new accepted connection (conn_id=4) reusing port 50000 must NOT get conn 1's cached PID.
+        assert_eq!(
+            cache.resolve_in_root(
+                &dir,
+                4,
+                SocketAddr::from(([127, 0, 0, 1], 50000)),
+                4318,
+                1,
+                &[41001],
+                &[41002],
+                99999
+            ),
+            LoopbackPeer::Unknown
+        );
+        // retain_live keeps live PID 41001 cached across PID-set churn, evicts exited PID 41002
+        // and stale NotAnyTracked (conn 3) so newly discovered containers re-resolve.
+        let live = BTreeSet::from([41001]);
+        cache.retain_live(&live);
+        assert_eq!(
+            cache.get_cached(1, SocketAddr::from(([127, 0, 0, 1], 50000)), 4318, 2),
+            Some(LoopbackPeer::HostPid(41001))
+        );
+        assert_eq!(
+            cache.get_cached(2, SocketAddr::from(([127, 0, 0, 1], 50001)), 4318, 2),
+            None
+        );
+        assert_eq!(
+            cache.get_cached(3, SocketAddr::from(([127, 0, 0, 1], 50002)), 4318, 2),
+            None
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -479,5 +652,102 @@ fd000000000000000000000000000042 02 40 00 80     eth0
             parse_proc_net_if_inet6(inet6),
             vec!["fd00::42".parse::<Ipv6Addr>().unwrap()]
         );
+    }
+
+    #[test]
+    fn otlp_http_keep_alive_reuses_conn_id_and_new_connection_gets_fresh_conn_id() {
+        use std::sync::Arc;
+        use tokio::sync::{mpsc, watch};
+
+        use crate::{
+            identity::{ObservedPidContext, PidIdentityResolver},
+            normalizer::{TelemetryEvent, TelemetryStats},
+            otlp::spawn_otlp_http,
+        };
+
+        struct RecordingResolver(Mutex<Vec<u64>>);
+        impl PidIdentityResolver for RecordingResolver {
+            fn resolve_pid(&self, _pid: u32) -> Option<ObservedPidContext> {
+                None
+            }
+
+            fn resolve_loopback_peer(
+                &self,
+                conn_id: u64,
+                _peer: SocketAddr,
+                _local_port: u16,
+            ) -> LoopbackPeer {
+                self.0.lock().unwrap().push(conn_id);
+                LoopbackPeer::HostPid(42_424)
+            }
+        }
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (tx, mut rx) = mpsc::channel(16);
+            let stats = Arc::new(TelemetryStats::default());
+            let resolver = Arc::new(RecordingResolver(Mutex::new(Vec::new())));
+            let (stop_tx, stop_rx) = watch::channel(false);
+            let addr = spawn_otlp_http(
+                "127.0.0.1:0".parse().unwrap(),
+                false,
+                Arc::new(Mutex::new(tx)),
+                Arc::clone(&stats),
+                Some(Arc::clone(&resolver) as Arc<dyn PidIdentityResolver>),
+                stop_rx,
+            )
+            .await
+            .unwrap();
+
+            let body = r#"{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"body":{"stringValue":"hi"}}]}]}]}"#;
+            tokio::task::spawn_blocking(move || {
+                // Shared ureq agent reuses one HTTP/1.1 keep-alive connection once
+                // each response body is read to EOF.
+                let agent1 = ureq::Agent::new_with_defaults();
+                for _ in 0..2 {
+                    let mut resp = agent1
+                        .post(&format!("http://{addr}/v1/logs"))
+                        .header("Content-Type", "application/json")
+                        .send(body)
+                        .unwrap();
+                    assert_eq!(resp.status().as_u16(), 200);
+                    let _ = resp.body_mut().read_to_string().unwrap();
+                }
+                // Separate ureq agent opens a fresh TCP connection.
+                let agent2 = ureq::Agent::new_with_defaults();
+                let mut resp = agent2
+                    .post(&format!("http://{addr}/v1/logs"))
+                    .header("Content-Type", "application/json")
+                    .send(body)
+                    .unwrap();
+                assert_eq!(resp.status().as_u16(), 200);
+                let _ = resp.body_mut().read_to_string().unwrap();
+            })
+            .await
+            .unwrap();
+
+            let seen = resolver.0.lock().unwrap().clone();
+            assert_eq!(seen.len(), 3);
+            assert_ne!(seen[0], 0);
+            assert_eq!(
+                seen[0], seen[1],
+                "keep-alive requests must share the same conn_id"
+            );
+            assert_ne!(
+                seen[1], seen[2],
+                "a newly accepted TCP connection must get a distinct conn_id"
+            );
+            for _ in 0..3 {
+                let TelemetryEvent::Log(log) = rx.try_recv().unwrap() else {
+                    panic!("expected log");
+                };
+                assert!(log.sender.kernel_verified_pid);
+                assert_eq!(log.sender.pid, Some(42_424));
+            }
+            let _ = stop_tx.send(true);
+        });
     }
 }

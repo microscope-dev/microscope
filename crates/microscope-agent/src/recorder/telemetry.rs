@@ -1,7 +1,10 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     net::{IpAddr, SocketAddr},
-    sync::{Arc, Condvar, Mutex, PoisonError},
+    sync::{
+        Arc, Condvar, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use microscope_data::sanitize::{
@@ -32,6 +35,7 @@ struct TrackedSnapshot {
 #[derive(Default)]
 pub(super) struct Tracked {
     snapshot: std::sync::RwLock<TrackedSnapshot>,
+    pid_gen: AtomicU64,
     loopback_cache: LoopbackPeerCache,
 }
 
@@ -94,16 +98,35 @@ impl Tracked {
             by_host_pid.insert(meta.pid, idx);
             unassigned_pids.push(meta.pid);
         }
-        *self
-            .snapshot
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = TrackedSnapshot {
-            entries,
-            by_host_pid,
-            tracked_pids,
-            unassigned_pids,
+        let (pids_changed, live_pids) = {
+            let mut guard = self
+                .snapshot
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            let changed =
+                guard.tracked_pids != tracked_pids || guard.unassigned_pids != unassigned_pids;
+            let live = changed.then(|| {
+                tracked_pids
+                    .iter()
+                    .chain(unassigned_pids.iter())
+                    .copied()
+                    .collect::<BTreeSet<u32>>()
+            });
+            *guard = TrackedSnapshot {
+                entries,
+                by_host_pid,
+                tracked_pids,
+                unassigned_pids,
+            };
+            drop(guard);
+            (changed, live)
         };
-        self.loopback_cache.clear();
+        if pids_changed {
+            self.pid_gen.fetch_add(1, Ordering::Release);
+            if let Some(live) = live_pids {
+                self.loopback_cache.retain_live(&live);
+            }
+        }
     }
 }
 
@@ -122,13 +145,31 @@ impl PidIdentityResolver for Tracked {
         resolve_sender_against(sender, &guard.entries)
     }
 
-    fn resolve_loopback_peer(&self, peer: SocketAddr, local_port: u16) -> LoopbackPeer {
+    fn resolve_loopback_peer(
+        &self,
+        conn_id: u64,
+        peer: SocketAddr,
+        local_port: u16,
+    ) -> LoopbackPeer {
+        let tracked_gen = self.pid_gen.load(Ordering::Acquire);
+        if let Some(cached) = self
+            .loopback_cache
+            .get_cached(conn_id, peer, local_port, tracked_gen)
+        {
+            return cached;
+        }
         let (tracked_pids, unassigned_pids) = {
             let guard = self.snapshot.read().unwrap_or_else(PoisonError::into_inner);
             (guard.tracked_pids.clone(), guard.unassigned_pids.clone())
         };
-        self.loopback_cache
-            .resolve(peer, local_port, &tracked_pids, &unassigned_pids)
+        self.loopback_cache.resolve_and_cache(
+            conn_id,
+            peer,
+            local_port,
+            tracked_gen,
+            &tracked_pids,
+            &unassigned_pids,
+        )
     }
 
     fn tracked_pids(&self) -> Vec<u32> {

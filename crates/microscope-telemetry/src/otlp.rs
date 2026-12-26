@@ -6,17 +6,23 @@ use std::{
     collections::BTreeMap,
     io::Read as _,
     net::SocketAddr,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use axum::{
     Router,
     body::Bytes,
-    extract::{ConnectInfo, DefaultBodyLimit, Request as AxumRequest, State},
+    extract::{
+        ConnectInfo, DefaultBodyLimit, Request as AxumRequest, State, connect_info::Connected,
+    },
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::post,
+    serve::IncomingStream,
 };
 use opentelemetry_proto::tonic::{
     collector::{
@@ -479,9 +485,27 @@ fn try_push_events(
     }
 }
 
+static NEXT_HTTP_CONN_ID: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Copy, Debug)]
+struct PeerConnInfo {
+    addr: SocketAddr,
+    conn_id: u64,
+}
+
+impl Connected<IncomingStream<'_, TcpListener>> for PeerConnInfo {
+    fn connect_info(stream: IncomingStream<'_, TcpListener>) -> Self {
+        Self {
+            addr: *stream.remote_addr(),
+            conn_id: NEXT_HTTP_CONN_ID.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+}
+
 fn apply_peer_context(
     events: &mut [TelemetryEvent],
     peer_addr: Option<SocketAddr>,
+    conn_id: u64,
     local_port: u16,
     pid_resolver: Option<&Arc<dyn PidIdentityResolver>>,
 ) {
@@ -490,7 +514,7 @@ fn apply_peer_context(
     };
     let loopback_outcome = if peer.ip().is_loopback() {
         pid_resolver.map_or(LoopbackPeer::Unknown, |r| {
-            r.resolve_loopback_peer(peer, local_port)
+            r.resolve_loopback_peer(conn_id, peer, local_port)
         })
     } else {
         LoopbackPeer::Unknown
@@ -541,6 +565,7 @@ impl LogsService for OtlpGrpcSvc {
         apply_peer_context(
             &mut events,
             peer_addr,
+            0,
             self.local_port,
             self.pid_resolver.as_ref(),
         );
@@ -571,6 +596,7 @@ impl TraceService for OtlpGrpcSvc {
         apply_peer_context(
             &mut events,
             peer_addr,
+            0,
             self.local_port,
             self.pid_resolver.as_ref(),
         );
@@ -601,6 +627,7 @@ impl MetricsService for OtlpGrpcSvc {
         apply_peer_context(
             &mut events,
             peer_addr,
+            0,
             self.local_port,
             self.pid_resolver.as_ref(),
         );
@@ -752,7 +779,7 @@ fn backpressure_503() -> Response {
 }
 
 async fn http_logs(
-    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    ConnectInfo(peer): ConnectInfo<PeerConnInfo>,
     State(st): State<OtlpHttpState>,
     headers: HeaderMap,
     body: Bytes,
@@ -778,7 +805,8 @@ async fn http_logs(
     };
     apply_peer_context(
         &mut events,
-        Some(peer_addr),
+        Some(peer.addr),
+        peer.conn_id,
         st.local_port,
         st.pid_resolver.as_ref(),
     );
@@ -821,7 +849,7 @@ async fn http_logs(
 }
 
 async fn http_traces(
-    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    ConnectInfo(peer): ConnectInfo<PeerConnInfo>,
     State(st): State<OtlpHttpState>,
     headers: HeaderMap,
     body: Bytes,
@@ -847,7 +875,8 @@ async fn http_traces(
     };
     apply_peer_context(
         &mut events,
-        Some(peer_addr),
+        Some(peer.addr),
+        peer.conn_id,
         st.local_port,
         st.pid_resolver.as_ref(),
     );
@@ -890,7 +919,7 @@ async fn http_traces(
 }
 
 async fn http_metrics(
-    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    ConnectInfo(peer): ConnectInfo<PeerConnInfo>,
     State(st): State<OtlpHttpState>,
     headers: HeaderMap,
     body: Bytes,
@@ -916,7 +945,8 @@ async fn http_metrics(
     };
     apply_peer_context(
         &mut events,
-        Some(peer_addr),
+        Some(peer.addr),
+        peer.conn_id,
         st.local_port,
         st.pid_resolver.as_ref(),
     );
@@ -959,7 +989,7 @@ async fn http_metrics(
 }
 
 async fn http_remote_write(
-    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    ConnectInfo(peer): ConnectInfo<PeerConnInfo>,
     State(st): State<OtlpHttpState>,
     body: Bytes,
 ) -> Response {
@@ -981,7 +1011,8 @@ async fn http_remote_write(
     };
     apply_peer_context(
         &mut events,
-        Some(peer_addr),
+        Some(peer.addr),
+        peer.conn_id,
         st.local_port,
         st.pid_resolver.as_ref(),
     );
@@ -1043,7 +1074,7 @@ pub async fn spawn_otlp_http(
     tokio::spawn(async move {
         let _ = axum::serve(
             listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
+            app.into_make_service_with_connect_info::<PeerConnInfo>(),
         )
         .with_graceful_shutdown(async move {
             while !*stop.borrow() {
