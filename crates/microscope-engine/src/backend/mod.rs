@@ -23,6 +23,7 @@ pub const HOST_TARGET: crate::TargetDescription = crate::TargetDescription::X86_
 pub const HOST_TARGET: crate::TargetDescription = crate::TargetDescription::AARCH64_MACOS;
 
 mod executable;
+pub(crate) mod process_names;
 #[cfg(unix)]
 pub(crate) mod unix;
 

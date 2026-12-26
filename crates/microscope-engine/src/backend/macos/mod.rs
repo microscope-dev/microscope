@@ -35,9 +35,10 @@ pub(crate) mod tid_map;
 pub mod types;
 pub mod wire;
 
+use std::collections::BTreeMap;
 use std::io::{self, Read as _, Write as _};
 use std::os::fd::{AsFd as _, BorrowedFd};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -47,7 +48,7 @@ use tokio::sync::watch;
 use crate::backend::{ControllerChannels, Executable};
 use crate::debug_info::DebugInfo;
 use crate::group::following as group_following;
-use crate::{Error, ModuleImage, NameMatch, NamedProcess, ProcessId, Result};
+use crate::{Error, ModuleImage, NamedProcess, ProcessId, Result};
 
 pub use debug_modules::in_system_cache;
 pub(crate) use host::process_exe_link;
@@ -236,21 +237,24 @@ pub fn thread_start_time(process: crate::model::Pid, _thread: crate::model::Tid)
 }
 
 pub fn processes_named(name: &str) -> Result<Vec<NamedProcess>> {
-    let own = std::process::id();
+    let procs = list_user_processes();
+    let ppids: BTreeMap<u32, u32> = procs.iter().map(|p| (p.pid, p.ppid)).collect();
+    let skip = super::process_names::ancestor_pids_with(std::process::id(), |pid| {
+        ppids
+            .get(&pid)
+            .copied()
+            .or_else(|| sys::proc_bsd_summary(pid).map(|p| p.ppid))
+    });
     let mut found = Vec::new();
-    for proc in list_user_processes() {
-        if proc.pid == own {
+    for proc in procs {
+        if skip.contains(&proc.pid) {
             continue;
         }
         let cmdline = sys::process_args_and_env(proc.pid)
             .map(|(args, _)| args)
             .unwrap_or_default();
-        let arguments: Vec<String> = cmdline
-            .split(|byte| *byte == 0)
-            .filter(|arg| !arg.is_empty())
-            .map(|arg| String::from_utf8_lossy(arg).into_owned())
-            .collect();
-        if let Some(matched) = match_process_name(name, &proc.name, &arguments) {
+        let arguments = super::process_names::arguments_from_nul_bytes(&cmdline);
+        if let Some(matched) = super::process_names::name_match(name, &proc.name, &arguments) {
             found.push(NamedProcess {
                 process_id: ProcessId::new(u64::from(proc.pid)),
                 command_line: arguments.join(" ").into(),
@@ -260,34 +264,6 @@ pub fn processes_named(name: &str) -> Result<Vec<NamedProcess>> {
     }
     found.sort_unstable_by_key(|process| process.process_id.get());
     Ok(found)
-}
-
-fn match_process_name(name: &str, command: &str, arguments: &[String]) -> Option<NameMatch> {
-    if name.is_empty() {
-        return None;
-    }
-    if command == name {
-        return Some(NameMatch::Command);
-    }
-    let (first, rest) = arguments.split_first()?;
-    if first.contains(char::is_whitespace) {
-        let first_word = first.split_whitespace().next().map(file_name);
-        return (first == name || first_word.as_deref() == Some(name)).then_some(NameMatch::Title);
-    }
-    if file_name(first) == name {
-        return Some(NameMatch::Program);
-    }
-    rest.iter()
-        .filter(|arg| !arg.starts_with('-'))
-        .any(|arg| file_name(arg) == name)
-        .then_some(NameMatch::Script)
-}
-
-fn file_name(path: &str) -> String {
-    Path::new(path).file_name().map_or_else(
-        || path.to_owned(),
-        |name| name.to_string_lossy().into_owned(),
-    )
 }
 
 pub fn running_thread_pointers(pid: u32) -> std::result::Result<Vec<(u64, u64)>, String> {
