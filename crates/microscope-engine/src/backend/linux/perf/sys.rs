@@ -599,6 +599,28 @@ pub fn wait_readable(fd: &OwnedFd) {
     while rustix::event::poll(&mut fds, None) == Err(rustix::io::Errno::INTR) {}
 }
 
+/// Waits up to `timeout` for `fd` to become readable, retrying on `EINTR`
+/// without busy-polling or sleeping past readability.
+pub fn wait_readable_timeout(fd: &OwnedFd, timeout: std::time::Duration) -> bool {
+    use rustix::event::{PollFd, PollFlags, Timespec};
+
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let ts = Timespec::try_from(remaining).ok();
+        let mut fds = [PollFd::new(fd, PollFlags::IN)];
+        match rustix::event::poll(&mut fds, ts.as_ref()) {
+            Ok(ready) if ready > 0 => return fds[0].revents().contains(PollFlags::IN),
+            Err(rustix::io::Errno::INTR) => {
+                if std::time::Instant::now() >= deadline {
+                    return false;
+                }
+            }
+            Ok(_) | Err(_) => return false,
+        }
+    }
+}
+
 pub fn poll<'a>(fds: impl IntoIterator<Item = BorrowedFd<'a>>, timeout: std::time::Duration) {
     use rustix::event::{PollFd, PollFlags, Timespec};
     let mut fds: Vec<PollFd<'_>> = fds

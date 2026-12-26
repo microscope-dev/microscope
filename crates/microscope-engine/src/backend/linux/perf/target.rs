@@ -809,11 +809,27 @@ impl LaunchGate {
     }
 }
 
+const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+
 #[derive(Debug)]
 pub struct Killer(OwnedFd);
 
 impl Killer {
+    /// Requests graceful termination with `SIGTERM`, waits up to 3 seconds for
+    /// the child to exit via its `pidfd`, and falls back to `SIGKILL` if it is
+    /// still running.
     pub fn kill(&self) {
+        self.kill_with_timeout(GRACEFUL_SHUTDOWN_TIMEOUT);
+    }
+
+    pub(super) fn kill_with_timeout(&self, timeout: Duration) {
+        let termed = super::super::native::pidfd_send_signal(
+            &self.0,
+            super::super::signals::Signal::SIGTERM,
+        );
+        if termed.is_ok() && sys::wait_readable_timeout(&self.0, timeout) {
+            return;
+        }
         let _ = super::super::native::pidfd_send_signal(
             &self.0,
             super::super::signals::Signal::SIGKILL,

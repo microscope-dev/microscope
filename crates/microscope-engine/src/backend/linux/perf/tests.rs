@@ -785,3 +785,89 @@ fn an_event_opens_at_the_kernels_limit_if_asked_for_a_higher_frequency() {
     let error = sys::open(&invalid, 0, -1).expect_err("an unknown sample type");
     assert_eq!(error.raw_os_error(), Some(libc::EINVAL));
 }
+
+#[test]
+fn killer_sends_sigterm_for_graceful_shutdown_and_falls_back_to_sigkill() {
+    use std::io::{BufRead as _, BufReader};
+    use std::os::unix::process::ExitStatusExt as _;
+
+    let options = EventOptions {
+        source: Source::Clock {
+            period: Duration::from_millis(5),
+        },
+        extra_sources: Vec::new(),
+        stack_bytes: 512,
+        bpf_stacks: false,
+        kernel: false,
+        ring_pages: 4,
+        switches: false,
+    };
+
+    // 1. Child with SIGTERM handler finishes gracefully without waiting the full timeout.
+    let marker = std::env::temp_dir().join(format!(
+        "microscope-sigterm-graceful-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_file(&marker);
+    let (ready_r, ready_w) = std::io::pipe().expect("pipe");
+    let mut graceful_cmd = Command::new("sh");
+    graceful_cmd
+        .args([
+            "-c",
+            "trap 'printf ok > \"$1\"; kill $child 2>/dev/null; exit 0' TERM; sleep 30 & child=$!; echo ready; wait $child", // sleep-ok: parked
+            "_",
+            marker.to_str().expect("utf8 path"),
+        ])
+        .stdout(ready_w);
+    let launched = launch(graceful_cmd, &options, &LaunchOptions::default(), |_, _| {
+        Ok(())
+    })
+    .expect("launch graceful child");
+    launched.gate.open().expect("open gate");
+    let mut ready_line = String::new();
+    BufReader::new(ready_r)
+        .read_line(&mut ready_line)
+        .expect("read ready");
+    assert_eq!(ready_line.trim(), "ready");
+
+    let started = std::time::Instant::now();
+    launched.killer.kill();
+    let status = launched.exit.join().expect("join").expect("wait");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "graceful shutdown should return promptly: {:?}",
+        started.elapsed()
+    );
+    assert!(status.success(), "expected clean exit 0, got {status}");
+    let contents = std::fs::read_to_string(&marker).expect("graceful marker written");
+    let _ = std::fs::remove_file(&marker);
+    assert_eq!(contents, "ok");
+
+    // 2. Child ignoring SIGTERM is terminated by SIGKILL once the grace window elapses.
+    let (stubborn_rx, stubborn_tx) = std::io::pipe().expect("pipe");
+    let mut stubborn_cmd = Command::new("sh");
+    stubborn_cmd
+        .args(["-c", "trap '' TERM; echo ready; exec sleep 30"]) // sleep-ok: parked
+        .stdout(stubborn_tx);
+    let launched2 = launch(stubborn_cmd, &options, &LaunchOptions::default(), |_, _| {
+        Ok(())
+    })
+    .expect("launch stubborn child");
+    launched2.gate.open().expect("open gate");
+    let mut ready_line2 = String::new();
+    BufReader::new(stubborn_rx)
+        .read_line(&mut ready_line2)
+        .expect("read ready 2");
+    assert_eq!(ready_line2.trim(), "ready");
+
+    launched2
+        .killer
+        .kill_with_timeout(Duration::from_millis(100));
+    let status2 = launched2.exit.join().expect("join").expect("wait");
+    assert_eq!(
+        status2.signal(),
+        Some(libc::SIGKILL),
+        "stubborn child must fall back to SIGKILL, got {status2}"
+    );
+}
