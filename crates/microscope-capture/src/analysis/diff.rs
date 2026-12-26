@@ -77,6 +77,7 @@ struct Pair {
     reason = "a pair's nodes are of the trees `pairs` read, and a merged node's parent precedes it"
 )]
 pub fn diff_trees(current: (&Keys<'_>, &CallTree), base: (&Keys<'_>, &CallTree)) -> DiffTree {
+    let roots = DiffRoots::from_keys(current.0, base.0);
     let mut names = Names::new(current.0.count(), base.0.count());
     let mut out = DiffTree::default();
     let est = current.1.len().max(base.1.len());
@@ -89,7 +90,15 @@ pub fn diff_trees(current: (&Keys<'_>, &CallTree), base: (&Keys<'_>, &CallTree))
     out.total.reserve(est);
     out.base_own.reserve(est);
     out.base_total.reserve(est);
-    let mut pending = pairs(&mut names, current, base, (Some(NONE), Some(NONE)), NONE, 0);
+    let mut pending = pairs(
+        &mut names,
+        &roots,
+        current,
+        base,
+        (Some(NONE), Some(NONE)),
+        NONE,
+        0,
+    );
     pending.reverse();
 
     while let Some(pair) = pending.pop() {
@@ -114,6 +123,7 @@ pub fn diff_trees(current: (&Keys<'_>, &CallTree), base: (&Keys<'_>, &CallTree))
 
         let mut next = pairs(
             &mut names,
+            &roots,
             current,
             base,
             (pair.current, pair.base),
@@ -140,6 +150,7 @@ pub fn diff_trees(current: (&Keys<'_>, &CallTree), base: (&Keys<'_>, &CallTree))
 )]
 fn pairs(
     names: &mut Names,
+    roots: &DiffRoots<'_>,
     current: (&Keys<'_>, &CallTree),
     base: (&Keys<'_>, &CallTree),
     nodes: (Option<u32>, Option<u32>),
@@ -196,7 +207,7 @@ fn pairs(
         .iter()
         .map(|&node| names.get(Side::Base, base.1.key[node as usize]))
         .collect();
-    let (matched, taken) = pair_refs(&our_refs, &their_refs);
+    let (matched, taken) = pair_refs(&our_refs, &their_refs, roots);
 
     let mut paired = Vec::with_capacity(ours.len() + theirs.len());
     for (&node, matched) in ours.iter().zip(matched) {
@@ -303,14 +314,96 @@ impl Names {
     }
 }
 
+struct DiffRoots<'a> {
+    current: Option<Vec<&'a str>>,
+    base: Option<Vec<&'a str>>,
+}
+
+impl<'a> DiffRoots<'a> {
+    fn from_keys(current: &'a Keys<'_>, base: &'a Keys<'_>) -> Self {
+        let parse = |cwd: Option<&'a str>| {
+            let comps = path_components(cwd?);
+            (!comps.is_empty()).then_some(comps)
+        };
+        Self {
+            current: parse(current.setting("cwd")),
+            base: parse(base.setting("cwd")),
+        }
+    }
+}
+
+/// Returns `true` for absolute Unix, Windows, or `file://` paths.
+fn is_absolute_path(path: &str) -> bool {
+    let trimmed = path.strip_prefix("file://").unwrap_or(path);
+    trimmed.starts_with('/')
+        || trimmed.starts_with('\\')
+        || matches!(
+            trimmed.as_bytes(),
+            [b'A'..=b'Z' | b'a'..=b'z', b':', b'/' | b'\\', ..]
+        )
+}
+
 /// Splits a source path (or `file://` URL) into normalized path components,
-/// omitting empty segments and `.`.
+/// omitting empty segments and `.` and collapsing `..` where possible.
 fn path_components(path: &str) -> Vec<&str> {
     let trimmed = path.strip_prefix("file://").unwrap_or(path);
-    trimmed
-        .split(['/', '\\'])
-        .filter(|part| !part.is_empty() && *part != ".")
-        .collect()
+    let mut comps = Vec::new();
+    for part in trimmed.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if comps.last().is_some_and(|&prev| prev != "..") {
+                    comps.pop();
+                } else {
+                    comps.push(part);
+                }
+            }
+            _ => comps.push(part),
+        }
+    }
+    comps
+}
+
+/// A source path classified as either project-relative (relative to the
+/// recording's `cwd`, or already relative) or an unrooted absolute path.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum NormalizedPath<'a> {
+    Rooted(Vec<&'a str>),
+    Absolute(Vec<&'a str>),
+}
+
+impl<'a> NormalizedPath<'a> {
+    fn from_file(file: &'a str, cwd: Option<&[&str]>) -> Self {
+        let comps = path_components(file);
+        if !is_absolute_path(file) {
+            return Self::Rooted(comps);
+        }
+        if let Some(root) = cwd
+            && comps.len() > root.len()
+            && comps.starts_with(root)
+        {
+            return Self::Rooted(comps[root.len()..].to_vec());
+        }
+        Self::Absolute(comps)
+    }
+
+    fn components(&self) -> &[&'a str] {
+        match self {
+            Self::Rooted(comps) | Self::Absolute(comps) => comps,
+        }
+    }
+
+    const fn is_rooted(&self) -> bool {
+        matches!(self, Self::Rooted(_))
+    }
+}
+
+/// Returns the path slice starting immediately after the last `node_modules`
+/// directory (e.g. `["pkg", "lib", "index.js"]` or `["@scope", "pkg", ...]`).
+fn node_modules_tail<'a, 'b>(comps: &'b [&'a str]) -> Option<&'b [&'a str]> {
+    let pos = comps.iter().rposition(|&part| part == "node_modules")?;
+    let tail = comps.get(pos + 1..)?;
+    (!tail.is_empty()).then_some(tail)
 }
 
 fn common_suffix_len(a: &[&str], b: &[&str]) -> usize {
@@ -321,52 +414,87 @@ fn common_suffix_len(a: &[&str], b: &[&str]) -> usize {
         .count()
 }
 
-/// Bare filenames that appear across many unrelated modules and must never
-/// pair across different directories without at least one matching parent
-/// path component.
-fn is_generic_filename(name: &str) -> bool {
-    matches!(
-        name,
-        "mod.rs"
-            | "lib.rs"
-            | "main.rs"
-            | "build.rs"
-            | "index.js"
-            | "index.cjs"
-            | "index.mjs"
-            | "index.ts"
-            | "index.tsx"
-            | "index.jsx"
-            | "__init__.py"
-            | "__main__.py"
-            | "main.py"
-            | "main.go"
-            | "main.c"
-            | "main.cc"
-            | "main.cpp"
-            | "init.lua"
-    )
+/// Returns the suffix match quality when pairing two normalized paths that did
+/// not match exactly in Pass 2. Returns `None` when the two paths are known to
+/// refer to distinct files and must not pair.
+fn fallback_path_score(a: &NormalizedPath<'_>, b: &NormalizedPath<'_>) -> Option<usize> {
+    // When both paths are already relative to their recording root (either
+    // stripped by `cwd` or inherently relative), differing relative paths
+    // always refer to distinct files (e.g. `x/util.cjs` vs `y/util.cjs`).
+    if a.is_rooted() && b.is_rooted() {
+        return None;
+    }
+
+    let a_comps = a.components();
+    let b_comps = b.components();
+
+    // Never cross-pair across different `node_modules/<pkg>/...` packages (or
+    // between app code and a `node_modules` package).
+    let a_nm = node_modules_tail(a_comps);
+    let b_nm = node_modules_tail(b_comps);
+    if a_nm.is_some() || b_nm.is_some() {
+        return (a_nm == b_nm).then(|| a_nm.map_or(0, <[&str]>::len));
+    }
+
+    match (a, b) {
+        // One recording has `cwd` and the other is an older capture without it:
+        // require the absolute path to end with the full rooted relative path
+        // of at least 2 components (`dir/file`).
+        (NormalizedPath::Rooted(rel), NormalizedPath::Absolute(abs))
+        | (NormalizedPath::Absolute(abs), NormalizedPath::Rooted(rel)) => {
+            (rel.len() >= 2 && abs.ends_with(rel)).then_some(rel.len())
+        }
+        // Neither capture stored `cwd` (or both files live outside `cwd`):
+        // require at least one matching parent directory + filename (`>= 2`).
+        // Never pair on bare filename alone, which falsely merges distinct
+        // sibling modules like `x/util.cjs` and `y/util.cjs`.
+        (NormalizedPath::Absolute(left), NormalizedPath::Absolute(right)) => {
+            let suffix = common_suffix_len(left, right);
+            (suffix >= 2).then_some(suffix)
+        }
+        (NormalizedPath::Rooted(_), NormalizedPath::Rooted(_)) => None,
+    }
 }
 
-type PathBuckets<'a> = BTreeMap<(&'a str, &'a str), Vec<(usize, Vec<&'a str>)>>;
+type PathBuckets<'a> = BTreeMap<(&'a str, &'a str), Vec<(usize, NormalizedPath<'a>)>>;
 
 /// Matches in four passes:
 /// 1. Exact `qualified` (`name [module, file:line]`).
-/// 2. Exact `(name, file)` so renamed binaries and shifted line numbers still
-///    pair within the same source file.
-/// 3. Common-suffix / stripped-root `(name, file)` across different checkout
-///    or worktree roots, preferring the longest matching trailing path and
-///    refusing to match generic bare filenames (`mod.rs`, `index.js`, ...)
-///    without at least one matching parent directory component.
+/// 2. Exact `(name, normalized_file)` after stripping each recording's `cwd`
+///    root so two checkouts of the same project pair cleanly while distinct
+///    subdirectories (`x/util.cjs` vs `y/util.cjs`) never collide.
+/// 3. Fallback common-suffix matching for legacy/unrooted captures without
+///    `cwd`, requiring at least one matching parent directory component and
+///    refusing to cross-pair differing `node_modules/<pkg>/...` packages.
 /// 4. Bare `name`, only when at least one side lacks a source file—never
 ///    cross-pairing two homonymous functions known to live in different files.
 #[expect(
     clippy::too_many_lines,
     reason = "runs four ordered matching passes over the same matched/taken arrays"
 )]
-fn pair_refs<'a>(ours: &[PairKey<'a>], theirs: &[PairKey<'a>]) -> (Vec<Option<usize>>, Vec<bool>) {
+fn pair_refs<'a>(
+    ours: &[PairKey<'a>],
+    theirs: &[PairKey<'a>],
+    roots: &DiffRoots<'_>,
+) -> (Vec<Option<usize>>, Vec<bool>) {
     let mut taken = vec![false; theirs.len()];
     let mut matched = vec![None; ours.len()];
+
+    let our_paths: Vec<Option<NormalizedPath<'a>>> = ours
+        .iter()
+        .map(|our| {
+            our.file
+                .map(|file| NormalizedPath::from_file(file, roots.current.as_deref()))
+        })
+        .collect();
+    let their_paths: Vec<Option<NormalizedPath<'a>>> = theirs
+        .iter()
+        .map(|their| {
+            their
+                .file
+                .map(|file| NormalizedPath::from_file(file, roots.base.as_deref()))
+        })
+        .collect();
 
     #[expect(
         clippy::indexing_slicing,
@@ -392,59 +520,55 @@ fn pair_refs<'a>(ours: &[PairKey<'a>], theirs: &[PairKey<'a>]) -> (Vec<Option<us
             }
         }
 
-        // Pass 2: same `(name, file)` when both sides know their source file.
-        let mut by_file: HashMap<(&str, &str), VecDeque<usize>> =
+        // Pass 2: exact `(name, normalized_file)` match (after stripping each
+        // recording's `cwd` root when present).
+        let mut by_file: HashMap<(&str, &NormalizedPath<'a>), VecDeque<usize>> =
             HashMap::with_capacity_and_hasher(theirs.len(), foldhash::fast::RandomState::default());
-        for (at, their) in theirs.iter().enumerate() {
+        for (at, (their, path)) in theirs.iter().zip(&their_paths).enumerate() {
             if !taken[at]
-                && let Some(file) = their.file
+                && let Some(path) = path.as_ref()
             {
-                by_file.entry((their.name, file)).or_default().push_back(at);
+                by_file.entry((their.name, path)).or_default().push_back(at);
             }
         }
-        for (slot, our) in matched.iter_mut().zip(ours) {
-            if slot.is_none()
-                && let Some(file) = our.file
+        for (idx, (our, path)) in ours.iter().zip(&our_paths).enumerate() {
+            if matched[idx].is_none()
+                && let Some(path) = path.as_ref()
                 && let Some(at) = by_file
-                    .get_mut(&(our.name, file))
+                    .get_mut(&(our.name, path))
                     .and_then(VecDeque::pop_front)
             {
-                *slot = Some(at);
+                matched[idx] = Some(at);
                 taken[at] = true;
             }
         }
 
-        // Pass 2b: common-suffix path matching across checkout/worktree roots.
+        // Pass 2b: fallback suffix matching for unrooted/legacy captures.
         let mut our_buckets: PathBuckets<'a> = BTreeMap::new();
-        for (idx, our) in ours.iter().enumerate() {
+        for (idx, (our, path)) in ours.iter().zip(&our_paths).enumerate() {
             if matched[idx].is_none()
-                && let Some(file) = our.file
+                && let Some(path) = path
+                && let Some(&basename) = path.components().last()
             {
-                let comps = path_components(file);
-                if let Some(&basename) = comps.last() {
-                    our_buckets
-                        .entry((our.name, basename))
-                        .or_default()
-                        .push((idx, comps));
-                }
+                our_buckets
+                    .entry((our.name, basename))
+                    .or_default()
+                    .push((idx, path.clone()));
             }
         }
 
         if !our_buckets.is_empty() {
             let mut their_buckets: PathBuckets<'a> = BTreeMap::new();
-            for (idx, their) in theirs.iter().enumerate() {
+            for (idx, (their, path)) in theirs.iter().zip(&their_paths).enumerate() {
                 if !taken[idx]
-                    && let Some(file) = their.file
+                    && let Some(path) = path
+                    && let Some(&basename) = path.components().last()
+                    && our_buckets.contains_key(&(their.name, basename))
                 {
-                    let comps = path_components(file);
-                    if let Some(&basename) = comps.last()
-                        && our_buckets.contains_key(&(their.name, basename))
-                    {
-                        their_buckets
-                            .entry((their.name, basename))
-                            .or_default()
-                            .push((idx, comps));
-                    }
+                    their_buckets
+                        .entry((their.name, basename))
+                        .or_default()
+                        .push((idx, path.clone()));
                 }
             }
 
@@ -453,43 +577,19 @@ fn pair_refs<'a>(ours: &[PairKey<'a>], theirs: &[PairKey<'a>]) -> (Vec<Option<us
                     continue;
                 };
 
-                // Stage A: match pairs sharing at least one parent directory + filename,
-                // longest common suffix first.
                 let mut candidates: Vec<(usize, usize, usize)> = Vec::new();
-                for &(our_idx, ref our_comps) in &our_list {
-                    for &(their_idx, ref their_comps) in their_list {
-                        let suffix = common_suffix_len(our_comps, their_comps);
-                        if suffix >= 2 {
-                            candidates.push((suffix, our_idx, their_idx));
+                for &(our_idx, ref our_path) in &our_list {
+                    for &(their_idx, ref their_path) in their_list {
+                        if let Some(score) = fallback_path_score(our_path, their_path) {
+                            candidates.push((score, our_idx, their_idx));
                         }
                     }
                 }
-                candidates.sort_by_key(|&(suffix, our_idx, their_idx)| {
-                    (std::cmp::Reverse(suffix), our_idx, their_idx)
+                candidates.sort_by_key(|&(score, our_idx, their_idx)| {
+                    (std::cmp::Reverse(score), our_idx, their_idx)
                 });
                 for (_, our_idx, their_idx) in candidates {
                     if matched[our_idx].is_none() && !taken[their_idx] {
-                        matched[our_idx] = Some(their_idx);
-                        taken[their_idx] = true;
-                    }
-                }
-
-                // Stage B: unique 1-to-1 bare filename match across two root dirs
-                // (e.g. `/pair/a/x.cjs` vs `/pair/b/x.cjs`), excluding generic filenames
-                // like `mod.rs` / `index.js` so distinct modules never cross-pair.
-                if !is_generic_filename(basename) {
-                    let rem_ours: Vec<usize> = our_list
-                        .iter()
-                        .map(|&(idx, _)| idx)
-                        .filter(|&idx| matched[idx].is_none())
-                        .collect();
-                    let rem_theirs: Vec<usize> = their_list
-                        .iter()
-                        .map(|&(idx, _)| idx)
-                        .filter(|&idx| !taken[idx])
-                        .collect();
-                    if let (&[our_idx], &[their_idx]) = (rem_ours.as_slice(), rem_theirs.as_slice())
-                    {
                         matched[our_idx] = Some(their_idx);
                         taken[their_idx] = true;
                     }
@@ -535,10 +635,14 @@ fn pair_refs<'a>(ours: &[PairKey<'a>], theirs: &[PairKey<'a>]) -> (Vec<Option<us
     (matched, taken)
 }
 
-fn pair(ours: &[OwnedPairKey], theirs: &[OwnedPairKey]) -> (Vec<Option<usize>>, Vec<bool>) {
+fn pair(
+    ours: &[OwnedPairKey],
+    theirs: &[OwnedPairKey],
+    roots: &DiffRoots<'_>,
+) -> (Vec<Option<usize>>, Vec<bool>) {
     let our_refs: Vec<PairKey<'_>> = ours.iter().map(OwnedPairKey::as_ref).collect();
     let their_refs: Vec<PairKey<'_>> = theirs.iter().map(OwnedPairKey::as_ref).collect();
-    pair_refs(&our_refs, &their_refs)
+    pair_refs(&our_refs, &their_refs, roots)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -553,6 +657,7 @@ pub struct DiffCost {
 
 #[must_use]
 pub fn diff_costs(current: (&Keys<'_>, &Costs), base: (&Keys<'_>, &Costs)) -> Vec<DiffCost> {
+    let roots = DiffRoots::from_keys(current.0, base.0);
     let named = |(keys, costs): (&Keys<'_>, &Costs)| -> Vec<OwnedPairKey> {
         costs
             .rows
@@ -564,7 +669,7 @@ pub fn diff_costs(current: (&Keys<'_>, &Costs), base: (&Keys<'_>, &Costs)) -> Ve
             })
             .collect()
     };
-    let (matched, taken) = pair(&named(current), &named(base));
+    let (matched, taken) = pair(&named(current), &named(base), &roots);
 
     let mut rows = Vec::with_capacity(current.1.rows.len() + base.1.rows.len());
     for (cost, matched) in current.1.rows.iter().zip(matched) {
@@ -699,11 +804,14 @@ mod tests {
     #[test]
     #[expect(
         clippy::too_many_lines,
-        reason = "covers two-checkout suffix pairing, longest-suffix tiebreaking, ESM URLs, and generic basename exclusion"
+        reason = "covers two-checkout cwd stripping, legacy suffix fallback, node_modules package boundaries, and sibling-subdir non-collision"
     )]
-    fn diff_pairs_across_two_checkout_roots_and_avoids_generic_basename_collisions() {
-        let build = |entries: &[(&str, &str, u32, u64)]| -> Capture {
+    fn diff_pairs_across_two_checkout_roots_and_never_cross_pairs_subdirs_or_packages() {
+        let build = |cwd: Option<&str>, entries: &[(&str, &str, u32, u64)]| -> Capture {
             let mut builder = CaptureBuilder::new();
+            if let Some(dir) = cwd {
+                builder.setting("cwd", dir);
+            }
             let module = builder.module("/usr/bin/node", None, [0; 16], 0);
             let thread = builder.thread(Pid::new(1), Tid::new(1), 0);
             for (i, &(name, file, line_no, weight)) in (0_u32..).zip(entries) {
@@ -727,61 +835,69 @@ mod tests {
             builder.finish()
         };
 
-        let base = build(&[
-            // Different checkout roots, shared parent path `src/foo.cjs`.
-            ("hot", "/repo-a/src/foo.cjs", 10, 500),
-            // Same basename in two subdirs (`src/` vs `test/`) — longest suffix must win.
-            ("helper", "/repo-a/src/util.cjs", 5, 100),
-            ("helper", "/repo-a/test/util.cjs", 5, 200),
-            // Top-level non-generic script in two sibling worktrees (`/pair/a/x.cjs` vs `/pair/b/x.cjs`).
-            ("run", "/tmp/pair/a/x.cjs", 3, 400),
-            // ESM file:// URL across two checkouts.
-            ("render", "file:///repo-a/src/render.mjs", 8, 250),
-            // Generic basename with matching parent directory (`a/mod.rs`) should pair.
-            ("setup", "/repo-a/src/a/mod.rs", 12, 300),
-            // Generic basename with DIFFERENT parent directory (`a/mod.rs` vs `b/mod.rs`) must NOT pair.
-            ("init", "a/mod.rs", 1, 150),
-            // Generic `index.js` with different parent must NOT pair.
-            ("handler", "/repo-a/src/alpha/index.js", 4, 180),
-            // Identical path regression.
-            ("same", "/shared/exact.cjs", 20, 600),
-        ]);
-
-        let current = build(&[
-            ("hot", "/repo-b/src/foo.cjs", 14, 350),
-            ("helper", "/repo-b/src/util.cjs", 6, 110),
-            ("helper", "/repo-b/test/util.cjs", 6, 220),
-            ("run", "/tmp/pair/b/x.cjs", 3, 410),
-            ("render", "file:///repo-b/src/render.mjs", 9, 260),
-            ("setup", "/repo-b/src/a/mod.rs", 15, 310),
-            ("init", "b/mod.rs", 1, 160),
-            ("handler", "/repo-b/src/beta/index.js", 4, 190),
-            ("same", "/shared/exact.cjs", 25, 620),
-        ]);
-
-        let (keys, base_keys) = (
-            Keys::new(&current, Granularity::Function),
-            Keys::new(&base, Granularity::Function),
+        // 1. Two checkouts with `cwd` recorded: root-stripped relative paths match
+        //    even for top-level scripts (`x.cjs`), while distinct subdirs (`x/util.cjs`
+        //    vs `y/util.cjs`) and distinct `node_modules` packages (`p` vs `q`) do NOT pair.
+        let base = build(
+            Some("/repo-a"),
+            &[
+                ("hot", "/repo-a/src/foo.cjs", 10, 500),
+                ("helper", "/repo-a/src/util.cjs", 5, 100),
+                ("helper", "/repo-a/test/util.cjs", 5, 200),
+                ("run", "/repo-a/x.cjs", 3, 400),
+                ("render", "file:///repo-a/src/render.mjs", 8, 250),
+                ("setup", "/repo-a/src/a/mod.rs", 12, 300),
+                ("init", "a/mod.rs", 1, 150),
+                ("handler", "/repo-a/src/alpha/index.js", 4, 180),
+                ("same", "/shared/exact.cjs", 20, 600),
+                ("pkg_same", "/repo-a/node_modules/p/lib/index.js", 9, 70),
+                ("pkg_diff", "/repo-a/node_modules/p/lib/index.js", 11, 80),
+            ],
         );
-        let query = Query::default();
-        let rows = diff_costs(
-            (&keys, &keys.functions(&query)),
-            (&base_keys, &base_keys.functions(&query)),
+        let current = build(
+            Some("/repo-b"),
+            &[
+                ("hot", "/repo-b/src/foo.cjs", 14, 350),
+                ("helper", "/repo-b/src/util.cjs", 6, 110),
+                ("helper", "/repo-b/test/util.cjs", 6, 220),
+                ("run", "/repo-b/x.cjs", 3, 410),
+                ("render", "file:///repo-b/src/render.mjs", 9, 260),
+                ("setup", "/repo-b/src/a/mod.rs", 15, 310),
+                ("init", "b/mod.rs", 1, 160),
+                ("handler", "/repo-b/src/beta/index.js", 4, 190),
+                ("same", "/shared/exact.cjs", 25, 620),
+                ("pkg_same", "/repo-b/node_modules/p/lib/index.js", 12, 75),
+                ("pkg_diff", "/repo-b/node_modules/q/lib/index.js", 11, 85),
+            ],
         );
 
-        let describe = |row: &DiffCost| {
-            let owner = match row.side {
-                Side::Current => &keys,
-                Side::Base => &base_keys,
-            };
-            let file = owner.location(row.key).map(|(f, _)| f.to_owned());
-            (owner.name(row.key), file, row.side, row.base_own, row.own)
+        let describe_diff = |cur: &Capture, prev: &Capture| {
+            let (keys, base_keys) = (
+                Keys::new(cur, Granularity::Function),
+                Keys::new(prev, Granularity::Function),
+            );
+            let query = Query::default();
+            let rows = diff_costs(
+                (&keys, &keys.functions(&query)),
+                (&base_keys, &base_keys.functions(&query)),
+            );
+            let mut got: Vec<_> = rows
+                .iter()
+                .map(|row| {
+                    let owner = match row.side {
+                        Side::Current => &keys,
+                        Side::Base => &base_keys,
+                    };
+                    let file = owner.location(row.key).map(|(f, _)| f.to_owned());
+                    (owner.name(row.key), file, row.side, row.base_own, row.own)
+                })
+                .collect();
+            got.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+            got
         };
-        let mut got: Vec<_> = rows.iter().map(describe).collect();
-        got.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
 
         assert_eq!(
-            got,
+            describe_diff(&current, &base),
             vec![
                 (
                     "handler".to_owned(),
@@ -833,6 +949,27 @@ mod tests {
                     160,
                 ),
                 (
+                    "pkg_diff".to_owned(),
+                    Some("/repo-a/node_modules/p/lib/index.js".to_owned()),
+                    Side::Base,
+                    80,
+                    0,
+                ),
+                (
+                    "pkg_diff".to_owned(),
+                    Some("/repo-b/node_modules/q/lib/index.js".to_owned()),
+                    Side::Current,
+                    0,
+                    85,
+                ),
+                (
+                    "pkg_same".to_owned(),
+                    Some("/repo-b/node_modules/p/lib/index.js".to_owned()),
+                    Side::Current,
+                    70,
+                    75,
+                ),
+                (
                     "render".to_owned(),
                     Some("file:///repo-b/src/render.mjs".to_owned()),
                     Side::Current,
@@ -841,7 +978,7 @@ mod tests {
                 ),
                 (
                     "run".to_owned(),
-                    Some("/tmp/pair/b/x.cjs".to_owned()),
+                    Some("/repo-b/x.cjs".to_owned()),
                     Side::Current,
                     400,
                     410,
@@ -863,21 +1000,95 @@ mod tests {
             ]
         );
 
-        // Also verify `diff_trees` uses the same cross-checkout pairing.
+        // 2. Same project (`x/util.cjs` vs `y/util.cjs`) and differing `node_modules`
+        //    packages MUST stay gone/new BOTH with `cwd` and without `cwd` (legacy captures).
+        for cwd in [Some("/app"), None] {
+            let before = build(
+                cwd,
+                &[
+                    ("work", "/app/x/util.cjs", 1, 500),
+                    ("rel_work", "x/util.cjs", 1, 200),
+                    ("lib_fn", "/app/node_modules/p/lib/index.js", 2, 300),
+                    ("scoped_fn", "/app/node_modules/@org/p/lib/index.js", 2, 100),
+                ],
+            );
+            let after = build(
+                cwd,
+                &[
+                    ("work", "/app/y/util.cjs", 1, 510),
+                    ("rel_work", "y/util.cjs", 1, 210),
+                    ("lib_fn", "/app/node_modules/q/lib/index.js", 2, 310),
+                    ("scoped_fn", "/app/node_modules/@org/q/lib/index.js", 2, 110),
+                ],
+            );
+            let got = describe_diff(&after, &before);
+            assert_eq!(
+                got.len(),
+                8,
+                "cwd={cwd:?}: none of x/util vs y/util or node_modules p vs q may pair: {got:?}"
+            );
+            assert!(
+                got.iter().all(|r| r.3 == 0 || r.4 == 0),
+                "cwd={cwd:?}: every row must be gone or new: {got:?}"
+            );
+        }
+
+        // 3. Legacy captures without `cwd`: same `node_modules` package and shared parent
+        //    dir (`src/foo.cjs`) still pair across checkouts.
+        let legacy_base = build(
+            None,
+            &[
+                ("hot", "/repo-a/src/foo.cjs", 10, 500),
+                ("pkg_same", "/repo-a/node_modules/p/lib/index.js", 9, 70),
+            ],
+        );
+        let legacy_cur = build(
+            None,
+            &[
+                ("hot", "/repo-b/src/foo.cjs", 14, 350),
+                ("pkg_same", "/repo-b/node_modules/p/lib/index.js", 12, 75),
+            ],
+        );
+        assert_eq!(
+            describe_diff(&legacy_cur, &legacy_base),
+            vec![
+                (
+                    "hot".to_owned(),
+                    Some("/repo-b/src/foo.cjs".to_owned()),
+                    Side::Current,
+                    500,
+                    350,
+                ),
+                (
+                    "pkg_same".to_owned(),
+                    Some("/repo-b/node_modules/p/lib/index.js".to_owned()),
+                    Side::Current,
+                    70,
+                    75,
+                ),
+            ]
+        );
+
+        // 4. Also verify `diff_trees` uses the same `cwd`-aware pairing.
+        let (keys, base_keys) = (
+            Keys::new(&current, Granularity::Function),
+            Keys::new(&base, Granularity::Function),
+        );
+        let query = Query::default();
         let tree = diff_trees(
             (&keys, &keys.aggregate(&query)),
             (&base_keys, &base_keys.aggregate(&query)),
         );
-        let hot_nodes: Vec<_> = (0..tree.len())
+        let run_nodes: Vec<_> = (0..tree.len())
             .filter(|&i| {
                 let owner = match tree.side[i] {
                     Side::Current => &keys,
                     Side::Base => &base_keys,
                 };
-                owner.name(tree.key[i]) == "hot"
+                owner.name(tree.key[i]) == "run"
             })
             .map(|i| (tree.base_own[i], tree.own[i]))
             .collect();
-        assert_eq!(hot_nodes, vec![(500, 350)]);
+        assert_eq!(run_nodes, vec![(400, 410)]);
     }
 }

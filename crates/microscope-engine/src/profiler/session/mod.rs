@@ -292,6 +292,7 @@ pub fn record_watched_with_pid(
     let mut pmu = perf::PmuCounters::default();
     let exclude_kernel = !options.kernel_stacks;
     let topdown = options.topdown;
+    let launched_cwd = command.get_current_dir().map(Path::to_path_buf);
     let launched = perf::launch(command, &events, &launch, |pid, events| {
         processor.set_access_table(events.access_table());
         register_perf_events(&mut processor, events, &options);
@@ -354,11 +355,15 @@ pub fn record_watched_with_pid(
     let options = &options;
     processor.root_pid(Pid::new(pid));
 
+    let cwd = crate::backend::process_cwd(pid)
+        .or(launched_cwd)
+        .or_else(|| std::env::current_dir().ok());
     settings(
         &mut processor,
         options,
         &program,
         pid,
+        cwd.as_deref(),
         events.pages(),
         stacks,
         stack_copy,
@@ -678,11 +683,13 @@ fn run_attached(
     }
     let name = std::fs::read_link(&program).unwrap_or(program);
     let pages = attached.events().pages();
+    let cwd = crate::backend::process_cwd(lead_pid);
     settings(
         &mut processor,
         options,
         &name,
         lead_pid,
+        cwd.as_deref(),
         pages,
         stacks,
         stack_copy_desc,
@@ -1027,17 +1034,25 @@ fn processor(
     processor
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "collects recording session metadata into Capture settings in one place"
+)]
 fn settings(
     processor: &mut record::Processor,
     options: &RecordOptions,
     program: &Path,
     pid: u32,
+    cwd: Option<&Path>,
     ring_pages: usize,
     (stack_bytes, bpf_stacks): (u32, bool),
     stack_copy: String,
 ) {
     processor.copies_stacks_of(stack_bytes);
     let builder = processor.builder();
+    if let Some(cwd) = cwd {
+        builder.setting("cwd", &cwd.to_string_lossy());
+    }
     if let SampleSource::Function { .. } = options.source {
         builder.setting("function stacks", "sampled");
     }

@@ -120,6 +120,11 @@ pub fn process_exited(process: crate::model::Pid) -> bool {
     proc_status::process_exited(process)
 }
 
+#[must_use]
+pub fn process_cwd(pid: u32) -> Option<std::path::PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+}
+
 pub fn process_start_time(process: i32) -> Option<u64> {
     proc_status::process_start_time(process)
 }

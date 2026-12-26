@@ -132,6 +132,12 @@ pub struct Keys<'a> {
     labels: Vec<Label<'a>>,
 }
 
+impl Keys<'_> {
+    pub(crate) fn setting(&self, key: &str) -> Option<&str> {
+        self.capture.setting(key)
+    }
+}
+
 /// Maps duplicate function records (e.g. from reloaded modules) to a single canonical row.
 fn canonical_functions(capture: &Capture) -> Vec<u32> {
     let mut first = HashMap::with_capacity_and_hasher(

@@ -214,6 +214,11 @@ pub fn process_path(pid: u32) -> Option<PathBuf> {
 }
 
 #[must_use]
+pub const fn process_cwd(_pid: u32) -> Option<PathBuf> {
+    None
+}
+
+#[must_use]
 pub fn process_start_time(pid: i32) -> Option<u64> {
     sys::process_start_time(pid)
 }

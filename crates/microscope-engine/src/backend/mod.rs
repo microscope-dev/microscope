@@ -95,9 +95,9 @@ pub use os::{
     load_system_cached_module, loopback_listeners, mapped_executable_paths,
     mapped_kernel_thread_id, monotonic_ns, open_in_sysroot, open_regular_path, open_sysroot,
     os_product_version, own_vdso, perf, pid_namespace_id, poll_socket_and_wake, process_began_by,
-    process_cmdline, process_cpu, process_environ, process_executable_path, process_exited,
-    process_path, process_start_time, processes_named, running_thread_pointers, set_tcp_quickack,
-    spawn_controller, spawn_group, syscalls as syscall_engines, target_thread_id,
+    process_cmdline, process_cpu, process_cwd, process_environ, process_executable_path,
+    process_exited, process_path, process_start_time, processes_named, running_thread_pointers,
+    set_tcp_quickack, spawn_controller, spawn_group, syscalls as syscall_engines, target_thread_id,
     target_thread_ids, thread_cpu, thread_start_time, trace_on_exec, with_system_cached_object,
 };
 #[cfg(test)]
