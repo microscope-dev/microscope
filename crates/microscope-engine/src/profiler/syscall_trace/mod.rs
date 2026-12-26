@@ -355,6 +355,7 @@ pub(super) struct SyscallTrace {
     level: SyscallLevel,
     engine: SyscallEngine,
     budget: Arc<Budgeted>,
+    per_process: bool,
 }
 
 impl Drop for SyscallTrace {
@@ -751,9 +752,13 @@ impl SyscallTrace {
             stacks: Some(Arc::new(Mutex::new(initial_stacks))),
             kept_per_second: options.kept_per_second,
         };
+        let single_target =
+            matches!(traced, Traced::Held(_) | Traced::Running(_)) && recording.budget.is_none();
+        let thread_stats = streams || single_target;
+        let per_process = level == SyscallLevel::Counts && !thread_stats;
         let engine = BpfOptions {
             count_only: !streams,
-            thread_stats: streams,
+            thread_stats,
             stack_copy,
             exceptions: Some(Exceptions {
                 slow: options
@@ -867,6 +872,7 @@ impl SyscallTrace {
                 level,
                 engine: options.engine,
                 budget,
+                per_process,
             }));
         }
 
@@ -940,7 +946,7 @@ impl SyscallTrace {
             self.stacks.as_ref(),
             samples,
             Taken::Span,
-            self.level == SyscallLevel::Counts,
+            self.per_process,
         )
     }
 
@@ -950,7 +956,7 @@ impl SyscallTrace {
             self.stacks.as_ref(),
             samples,
             Taken::Live,
-            self.level == SyscallLevel::Counts,
+            self.per_process,
         )
     }
 
@@ -967,7 +973,7 @@ impl SyscallTrace {
             self.stacks.as_ref(),
             samples,
             Taken::Rest,
-            self.level == SyscallLevel::Counts,
+            self.per_process,
         ))
     }
 }

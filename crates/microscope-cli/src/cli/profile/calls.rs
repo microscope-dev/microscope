@@ -227,9 +227,34 @@ fn errno_name(abi: Abi, number: u16) -> String {
     present::errno_for(abi, Errno(number)).0
 }
 
+pub(super) fn per_process_only_for_selection(
+    all: &microscope_data::analysis::RecordedSyscalls,
+    filtered: &microscope_data::analysis::RecordedSyscalls,
+    threads: Option<&ThreadSelection>,
+) -> bool {
+    let Some(selection) = threads.filter(|sel| sel.has_tid_filter()) else {
+        return false;
+    };
+    if filtered
+        .counted
+        .by_call
+        .values()
+        .any(|stats| stats.calls > 0)
+    {
+        return false;
+    }
+    all.counted.by_call.iter().any(|(&(pid, tid, _), stats)| {
+        tid.get() == 0 && stats.calls > 0 && selection.matches_selected_pid(pid.get())
+    })
+}
+
 #[expect(
     clippy::cast_precision_loss,
     reason = "seconds need no more precision than f64's"
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "renders syscall totals, per-process fallback notes, call table, and call-site table"
 )]
 pub fn summary(
     profile: &Profile,
@@ -242,25 +267,39 @@ pub fn summary(
         anyhow::bail!(why);
     }
 
+    let all_syscalls = profile.syscalls();
     let syscalls = threads.map_or_else(
-        || profile.syscalls(),
+        || all_syscalls.clone(),
         |selection| {
-            profile
-                .syscalls()
-                .filter_threads(|pid, tid| selection.matches_pid_tid(pid.get(), tid.get()))
+            all_syscalls.filter_threads(|pid, tid| selection.matches_pid_tid(pid.get(), tid.get()))
         },
     );
+    let per_process_only = per_process_only_for_selection(&all_syscalls, &syscalls, threads);
     let calls = syscalls.stats().per_call();
     let (start, end) = profile.span();
     let program = super::summary::display_program(profile);
     let made: u64 = calls.values().map(|stats| stats.calls).sum();
     let failed: u64 = calls.values().map(|stats| stats.errors).sum();
 
+    if per_process_only && made == 0 {
+        writeln!(
+            out,
+            "{program}: syscall totals were recorded per-process (use --pid to view process totals)"
+        )?;
+        return trace_notes(profile, syscalls.lost, out);
+    }
+
     writeln!(
         out,
         "{program}: {made} system calls, {failed} failed, over {:.3} s",
         end.saturating_sub(start) as f64 / 1e9
     )?;
+    if per_process_only {
+        writeln!(
+            out,
+            "Note: syscall totals were recorded per-process; counts above include only individually captured calls for the selected thread."
+        )?;
+    }
 
     trace_notes(profile, syscalls.lost, out)?;
     writeln!(out)?;

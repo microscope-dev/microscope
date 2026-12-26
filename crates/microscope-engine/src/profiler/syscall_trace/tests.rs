@@ -333,6 +333,7 @@ fn dropping_a_trace_joins_its_reader_thread_before_returning() {
         level: SyscallLevel::Calls,
         engine: SyscallEngine::Bpf,
         budget: Arc::default(),
+        per_process: false,
     };
 
     drop(trace);

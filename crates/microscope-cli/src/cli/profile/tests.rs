@@ -998,15 +998,15 @@ fn pid_and_tid_filter_syscalls_headers_and_json_totals() {
     std::fs::write(&path, raw).unwrap();
     let path_str = path.to_str().unwrap();
 
-    let run = |extra: &[&str]| -> String {
+    let try_run = |extra: &[&str]| -> anyhow::Result<String> {
         let mut cmd_args = vec!["microscope", path_str];
         cmd_args.extend_from_slice(extra);
         let parsed = Wrapper::try_parse_from(cmd_args).expect("parse args").args;
         let mut out = Vec::new();
-        super::report(&parsed, crate::cli::terminal::ColorChoice::Never, &mut out)
-            .expect("render report");
-        String::from_utf8(out).unwrap()
+        super::report(&parsed, crate::cli::terminal::ColorChoice::Never, &mut out)?;
+        Ok(String::from_utf8(out).unwrap())
     };
+    let run = |extra: &[&str]| -> String { try_run(extra).expect("render report") };
 
     // 1. --syscalls --summary --tid 101: only TID 101's 3 read calls (1 event + 2 stats), 1 failed.
     let sys_t1 = run(&["--syscalls", "--summary", "--tid", "101"]);
@@ -1023,30 +1023,26 @@ fn pid_and_tid_filter_syscalls_headers_and_json_totals() {
         "{sys_t1}"
     );
 
-    // 2. --syscalls --summary --tid 999999 (nonexistent): 0 calls, empty table, no call sites.
-    let sys_missing = run(&["--syscalls", "--summary", "--tid", "999999"]);
-    assert!(
-        sys_missing.contains("multi-worker: 0 system calls, 0 failed"),
-        "{sys_missing}"
-    );
-    assert!(
-        !sys_missing.contains("read")
-            && !sys_missing.contains("write")
-            && !sys_missing.contains("getpid")
-            && !sys_missing.contains("By call site"),
-        "{sys_missing}"
-    );
+    // 2. Nonexistent --tid / --pid must return an error across all report modes.
+    for args in [
+        &["--tid", "999999"][..],
+        &["--pid", "999999"][..],
+        &["--syscalls", "--summary", "--tid", "999999"][..],
+        &["--syscalls", "--tid", "999999"][..],
+        &["--json", "--tid", "999999"][..],
+    ] {
+        let err = try_run(args).expect_err(&format!("expected error for {args:?}"));
+        assert!(
+            err.to_string().contains("no thread of the profile"),
+            "{args:?}: {err}"
+        );
+    }
 
-    // 3. --syscalls (log) --tid 102 and nonexistent --tid 999999.
+    // 3. --syscalls (log) --tid 102 shows only TID 102's calls.
     let log_t2 = run(&["--syscalls", "--tid", "102"]);
     assert!(
         log_t2.contains("write(") && !log_t2.contains("read("),
         "{log_t2}"
-    );
-    let log_missing = run(&["--syscalls", "--tid", "999999"]);
-    assert!(
-        !log_missing.contains("read(") && !log_missing.contains("write("),
-        "{log_missing}"
     );
 
     // 4. Ordinary report --tid 101: header, functions, and syscalls all filtered.
@@ -1064,24 +1060,7 @@ fn pid_and_tid_filter_syscalls_headers_and_json_totals() {
     );
     assert!(ord_t1.contains("Selected: 0.200 s of 1.000 s."), "{ord_t1}");
 
-    // 5. Ordinary report --tid 999999 (nonexistent): 0 samples, 0.000 s, 0 syscalls, no functions.
-    let ord_missing = run(&["--tid", "999999"]);
-    assert!(
-        ord_missing.starts_with("multi-worker: 0 samples, 0.000 s\n"),
-        "{ord_missing}"
-    );
-    assert!(
-        ord_missing.contains("0 system calls, 0 failed"),
-        "{ord_missing}"
-    );
-    assert!(
-        !ord_missing.contains("worker_one")
-            && !ord_missing.contains("worker_two")
-            && !ord_missing.contains("other_proc"),
-        "{ord_missing}"
-    );
-
-    // 6. --pid 200 filters to proc2 only.
+    // 5. --pid 200 filters to proc2 only.
     let pid_report = run(&["--pid", "200"]);
     assert!(
         pid_report.starts_with("multi-worker: 1 samples, 0.500 s\n"),
@@ -1098,7 +1077,7 @@ fn pid_and_tid_filter_syscalls_headers_and_json_totals() {
         "{pid_report}"
     );
 
-    // 7. --json --tid 101 and --json --tid 999999: metadata totals match filtered thread.
+    // 6. --json --tid 101: metadata totals match filtered thread.
     let json_t1: serde_json::Value =
         serde_json::from_str(&run(&["--json", "--tid", "101"])).expect("json t1");
     assert_eq!(json_t1["metadata"]["samples"], 2);
@@ -1111,19 +1090,147 @@ fn pid_and_tid_filter_syscalls_headers_and_json_totals() {
     assert_eq!(json_t1["syscalls"]["total_calls"], 3);
     assert_eq!(json_t1["syscalls"]["failed_calls"], 1);
 
-    let json_missing: serde_json::Value =
-        serde_json::from_str(&run(&["--json", "--tid", "999999"])).expect("json missing");
-    assert_eq!(json_missing["metadata"]["samples"], 0);
-    assert_eq!(json_missing["metadata"]["weight"], 0);
-    assert_eq!(json_missing["metadata"]["selected_weight"], 0);
-    assert_eq!(json_missing["metadata"]["cpu_seconds"], 0.0);
-    assert!(json_missing["functions"].as_array().unwrap().is_empty());
-    assert_eq!(json_missing["syscalls"]["total_calls"], 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "builds a multi-thread capture with per-process syscall stats and verifies text and JSON report modes"
+)]
+fn report_tid_explains_when_syscall_totals_were_recorded_per_process() {
+    use clap::Parser as _;
+    use microscope_data::capture::CaptureBuilder;
+    use microscope_data::capture::builder::LineInput;
+    use microscope_data::capture::records::{CallOutcome, FrameKind, NONE, Syscall, SyscallStat};
+    use microscope_data::model::{Pid, Tid};
+    use microscope_engine::syscalls::{Abi, SyscallId};
+
+    #[derive(clap::Parser)]
+    struct Wrapper {
+        #[command(flatten)]
+        args: super::ReportArgs,
+    }
+
+    let mut builder = CaptureBuilder::new();
+    builder.setting("program", "node");
+    builder.setting("weight", "nanoseconds");
+    builder.setting("start", "0");
+    builder.setting("end", "1000000000");
+
+    let module = builder.module("/usr/bin/node", None, [0; 16], 0x1000);
+    let p = Pid::new(400);
+    let proc_row = builder.process(p, 0);
+    let t1 = builder.thread(p, Tid::new(401), 0);
+    let t2 = builder.thread(p, Tid::new(402), 0);
+    let frame = builder.frame(FrameKind::Native, module, 0x100, 0);
+    builder.symbolize(
+        frame,
+        module,
+        &[LineInput {
+            function: "worker_loop",
+            file: Some("worker.cjs"),
+            line: 5,
+            column: 0,
+            declared: None,
+            role: 0,
+        }],
+    );
+    let stack = builder.stack(&[frame]);
+    builder.sample(t1, 100, 500_000_000, stack, NONE);
+    builder.sample(t2, 200, 500_000_000, stack, NONE);
+
+    // Process-aggregated syscall totals (`thread: NONE`, as recorded in prod/fleet mode).
+    let read_id = SyscallId::named(Abi::X86_64, "read").expect("read");
+    builder.syscall_stat(
+        SyscallStat {
+            calls: 400,
+            errors: 2,
+            timed: 400,
+            total_ns: 4_000_000,
+            min_ns: 1_000,
+            max_ns: 50_000,
+            bytes: 0,
+            log2_ns: [0; 40],
+            process: proc_row,
+            thread: NONE,
+            errnos: 0,
+            errno_count: 0,
+            number: read_id.number,
+            abi: read_id.abi as u8,
+        },
+        &[],
+    );
+    // One individually captured syscall on t2 only.
+    builder.syscall(
+        Syscall {
+            entered: 10,
+            exited: 10_010,
+            ret: 8,
+            args: [3, 0, 8, 0, 0, 0],
+            thread: t2,
+            captures: 0,
+            captures_len: 0,
+            stack,
+            number: read_id.number,
+            abi: read_id.abi as u8,
+            outcome: CallOutcome::Returned as u8,
+            flags: 0,
+        },
+        &[],
+    );
+
+    let dir = std::env::temp_dir().join(format!(
+        "microscope-bug17-per-proc-test-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("prod.usprof");
+    let mut raw = Vec::new();
+    microscope_data::capture::file::write(&builder.finish(), &mut raw).unwrap();
+    std::fs::write(&path, raw).unwrap();
+    let path_str = path.to_str().unwrap();
+
+    let run = |extra: &[&str]| -> String {
+        let mut cmd_args = vec!["microscope", path_str];
+        cmd_args.extend_from_slice(extra);
+        let parsed = Wrapper::try_parse_from(cmd_args).expect("parse args").args;
+        let mut out = Vec::new();
+        super::report(&parsed, crate::cli::terminal::ColorChoice::Never, &mut out)
+            .expect("render report");
+        String::from_utf8(out).unwrap()
+    };
+
+    // t1 has 0 individual events and per-process totals -> explains per-process instead of `0 system calls`.
+    let t1_out = run(&["--tid", "401"]);
     assert!(
-        json_missing["syscalls"]["calls"]
-            .as_array()
-            .unwrap()
-            .is_empty()
+        t1_out.contains("syscall totals were recorded per-process"),
+        "{t1_out}"
+    );
+    assert!(!t1_out.contains("0 system calls"), "{t1_out}");
+
+    // t2 has 1 individual event plus per-process totals -> notes per-process totals.
+    let t2_out = run(&["--tid", "402"]);
+    assert!(
+        t2_out.contains("1 system calls")
+            && t2_out.contains("syscall totals were recorded per-process"),
+        "{t2_out}"
+    );
+
+    // --pid 400 still shows the full process total (400 counted + 1 event = 401).
+    let pid_out = run(&["--pid", "400"]);
+    assert!(pid_out.contains("401 system calls"), "{pid_out}");
+    assert!(!pid_out.contains("recorded per-process"), "{pid_out}");
+
+    // --json --tid 401 includes the warning.
+    let json_t1: serde_json::Value =
+        serde_json::from_str(&run(&["--json", "--tid", "401"])).expect("json");
+    let warnings = json_t1["warnings"].as_array().unwrap();
+    assert!(
+        warnings.iter().any(|w| w
+            .as_str()
+            .is_some_and(|s| s.contains("recorded per-process"))),
+        "{warnings:?}"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

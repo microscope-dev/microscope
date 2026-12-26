@@ -735,6 +735,7 @@ pub(in crate::cli) struct ThreadSelection {
     pub(super) rows: Vec<u32>,
     pids: Option<Vec<u32>>,
     tids: Vec<u32>,
+    matched_pids: Vec<u32>,
 }
 
 impl ThreadSelection {
@@ -746,6 +747,14 @@ impl ThreadSelection {
 
     pub(super) fn matches_process(&self, pid: u32) -> bool {
         self.tids.is_empty() && self.pids.as_ref().is_none_or(|pids| pids.contains(&pid))
+    }
+
+    pub(super) const fn has_tid_filter(&self) -> bool {
+        !self.tids.is_empty()
+    }
+
+    pub(super) fn matches_selected_pid(&self, pid: u32) -> bool {
+        self.matched_pids.contains(&pid)
     }
 }
 
@@ -790,6 +799,7 @@ fn select_threads(
     let tids = if base { Vec::new() } else { args.tid.clone() };
 
     let mut rows = Vec::new();
+    let mut matched_pids = Vec::new();
     for (idx, thread) in capture.threads.iter().enumerate() {
         let Ok(row) = u32::try_from(idx) else {
             continue;
@@ -799,10 +809,23 @@ fn select_threads(
             && (tids.is_empty() || tids.contains(&thread.tid))
         {
             rows.push(row);
+            if !matched_pids.contains(&pid) {
+                matched_pids.push(pid);
+            }
         }
     }
 
-    Ok(Some(ThreadSelection { rows, pids, tids }))
+    anyhow::ensure!(
+        !rows.is_empty(),
+        "no thread of the profile is of the processes and threads selected"
+    );
+
+    Ok(Some(ThreadSelection {
+        rows,
+        pids,
+        tids,
+        matched_pids,
+    }))
 }
 
 fn selected_threads(profile: &Profile, args: &ReportArgs, base: bool) -> Result<Option<Vec<u32>>> {

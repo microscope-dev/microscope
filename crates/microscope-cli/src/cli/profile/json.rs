@@ -909,18 +909,19 @@ fn build_syscalls(
     profile: &Profile,
     threads: Option<&ThreadSelection>,
     limit: usize,
-) -> Option<JsonSyscalls> {
+) -> (Option<JsonSyscalls>, bool) {
     if !profile.has_syscalls() {
-        return None;
+        return (None, false);
     }
+    let all_syscalls = profile.syscalls();
     let syscalls = threads.map_or_else(
-        || profile.syscalls(),
+        || all_syscalls.clone(),
         |selection| {
-            profile
-                .syscalls()
-                .filter_threads(|pid, tid| selection.matches_pid_tid(pid.get(), tid.get()))
+            all_syscalls.filter_threads(|pid, tid| selection.matches_pid_tid(pid.get(), tid.get()))
         },
     );
+    let per_process_only =
+        super::calls::per_process_only_for_selection(&all_syscalls, &syscalls, threads);
     let per_call = syscalls.stats().per_call();
     let total_calls: u64 = per_call.values().map(|stats| stats.calls).sum();
     let failed_calls: u64 = per_call.values().map(|stats| stats.errors).sum();
@@ -982,21 +983,24 @@ fn build_syscalls(
     sites.truncate(limit);
 
     let lost = syscalls.lost;
-    Some(JsonSyscalls {
-        total_calls,
-        failed_calls,
-        total_ns,
-        lost: JsonSyscallLosses {
-            dropped: lost.dropped,
-            unseen: lost.unseen,
-            capped: lost.capped,
-            overflowed: lost.overflowed,
-            skipped: lost.skipped,
-        },
-        calls,
-        sites,
-        sites_sampled_calls,
-    })
+    (
+        Some(JsonSyscalls {
+            total_calls,
+            failed_calls,
+            total_ns,
+            lost: JsonSyscallLosses {
+                dropped: lost.dropped,
+                unseen: lost.unseen,
+                capped: lost.capped,
+                overflowed: lost.overflowed,
+                skipped: lost.skipped,
+            },
+            calls,
+            sites,
+            sites_sampled_calls,
+        }),
+        per_process_only,
+    )
 }
 
 fn build_off_cpu(profile: &Profile, threads: Option<&ThreadSelection>) -> Option<JsonOffCpu> {
@@ -1209,6 +1213,10 @@ fn build_warnings(profile: &Profile, selected_event: Option<u32>, filtered: bool
 }
 
 /// Renders a single profile or `--base` diff as formatted JSON.
+#[expect(
+    clippy::too_many_lines,
+    reason = "assembles metadata, hardware counters, functions, syscalls, warnings, and optional diff into JsonReport"
+)]
 pub fn write_report(
     profile: &Profile,
     program: &str,
@@ -1297,12 +1305,19 @@ pub fn write_report(
         })
         .transpose()?;
 
-    let syscalls = build_syscalls(profile, options.threads, options.limit);
+    let (syscalls, per_process_syscalls_only) =
+        build_syscalls(profile, options.threads, options.limit);
     let off_cpu = build_off_cpu(profile, options.threads);
     let labels = build_labels(profile, options.threads, options.limit);
     let plots = build_plots(profile, query.threads.as_deref());
     let truncations = build_truncations(profile);
-    let warnings = build_warnings(profile, options.event, query.threads.is_some());
+    let mut warnings = build_warnings(profile, options.event, query.threads.is_some());
+    if per_process_syscalls_only {
+        warnings.push(
+            "Syscall totals were recorded per-process; use --pid to view process totals."
+                .to_owned(),
+        );
+    }
 
     let doc = JsonReport {
         schema_version: SCHEMA_VERSION,
