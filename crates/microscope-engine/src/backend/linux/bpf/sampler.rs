@@ -179,6 +179,10 @@ pub struct Sampled {
 }
 
 fn object(stack_bytes: u32) -> Result<Ebpf, SamplerError> {
+    object_with_loop_helper(stack_bytes, super::loop_helper())
+}
+
+fn object_with_loop_helper(stack_bytes: u32, loop_helper: u32) -> Result<Ebpf, SamplerError> {
     let cpus = aya::util::nr_cpus().map_err(|(_, error)| load_error(error))?;
     let at_instruction = perf::registers_at() == perf::RegistersAt::Instruction;
     let cpus = u32::try_from(cpus).unwrap_or(u32::MAX);
@@ -188,7 +192,7 @@ fn object(stack_bytes: u32) -> Result<Ebpf, SamplerError> {
         .override_global("REGISTERS_AT_INSTRUCTION", &u32::from(at_instruction), true)
         .map_max_entries("MOMENTS", cpus)
         .map_max_entries("GO_SCRATCH", cpus)
-        .override_global("loop_helper", &super::loop_helper(), true)
+        .override_global("loop_helper", &loop_helper, true)
         .map_max_entries("OUTPUT", cpus)
         .load(OBJECT)
         .map_err(load_error)

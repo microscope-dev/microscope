@@ -9,6 +9,11 @@
 
 #define V8_STEPS 512
 
+// Pre-5.17 kernels lack bpf_loop() and verify bounded loops by iterating every
+// step statically; keep the fallback loop bounded well within the verifier
+// instruction limit while preserving 512-step walks on >= 5.17 kernels.
+#define V8_STEPS_FALLBACK 64
+
 struct v8_stack {
 	struct v8_stack_record header;
 	struct v8_frame frames[V8_FRAMES];
@@ -142,7 +147,7 @@ __noinline int v8_walk(const struct v8_layout *layout, struct v8_stack *stack, u
 	if (loop_helper) {
 		bpf_loop(V8_STEPS, v8_walk_callback, &state, 0);
 	} else {
-		for (u32 i = 0; i < V8_STEPS; i++)
+		for (u32 i = 0; i < V8_STEPS_FALLBACK; i++)
 			if (v8_walk_step(i, &state))
 				break;
 	}

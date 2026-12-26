@@ -482,3 +482,24 @@ fn each_versions_layout_gives_the_walker_its_fields() {
     assert_ne!(new.thread_gil_requested, ABSENT);
     assert_eq!(new.frame_tlbc_index, ABSENT);
 }
+
+#[test]
+fn sampler_bpf_verifies_with_and_without_loop_helper() {
+    if unwalkable().is_some() {
+        return;
+    }
+    for use_loop_helper in [0_u32, 1_u32] {
+        let mut ebpf =
+            object_with_loop_helper(32 << 10, use_loop_helper).expect("load sampler BPF object");
+        let program = loaded_program(&mut ebpf).unwrap_or_else(|err| {
+            panic!("verify sampler with loop_helper={use_loop_helper}: {err}")
+        });
+        let fd = program.fd().expect("program fd");
+        let insns = crate::backend::syscall_engines::bpf::fdinfo(fd.as_fd(), "verified_insns:")
+            .expect("verified_insns in fdinfo");
+        assert!(
+            insns > 0 && insns < 1_000_000,
+            "loop_helper={use_loop_helper} verified_insns={insns}"
+        );
+    }
+}
