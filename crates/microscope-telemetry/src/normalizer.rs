@@ -368,6 +368,18 @@ impl NormalizedBatch {
             && self.restart_gap.is_none()
     }
 
+    /// Total number of individual telemetry items (logs, spans, metric points, and histograms)
+    /// carried by this batch.
+    #[must_use]
+    pub fn item_count(&self) -> u64 {
+        let logs = self.logs.as_ref().map_or(0, |c| c.records.len() as u64);
+        let spans = self.traces.as_ref().map_or(0, |c| c.spans.len() as u64);
+        let metrics = self.metrics.as_ref().map_or(0, |c| {
+            (c.points.len() as u64).saturating_add(c.histograms.len() as u64)
+        });
+        logs.saturating_add(spans).saturating_add(metrics)
+    }
+
     /// Encodes this batch into one or more `USCOPEOB v2` multi-part posts,
     /// staying strictly under `max_post_bytes` (8 MiB).
     pub fn encode_posts(

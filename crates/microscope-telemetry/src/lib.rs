@@ -721,8 +721,9 @@ impl TelemetryRuntime {
                         }
 
                         for batch in normalizer.cut_batches(unix_now_ns()) {
+                            let items = batch.item_count();
                             if sink.emit(batch).is_err() {
-                                stats_norm.record_drop("normalizer", "sink_error", 1);
+                                stats_norm.record_drop("normalizer", "sink_error", items);
                             }
                         }
                         last_cut = Instant::now();
@@ -738,7 +739,10 @@ impl TelemetryRuntime {
                             normalizer.ingest(ev);
                         }
                         for batch in normalizer.cut_batches(unix_now_ns()) {
-                            let _ = sink.emit(batch);
+                            let items = batch.item_count();
+                            if sink.emit(batch).is_err() {
+                                stats_norm.record_drop("normalizer", "sink_error", items);
+                            }
                         }
                         let _ = normalizer.save_checkpoint(true);
                         break;
@@ -1290,6 +1294,100 @@ mod tests {
                 // Drop directly inside an async Tokio runtime context; must not panic.
                 drop(rt);
             });
+        }
+    }
+
+    #[test]
+    fn failed_sink_emit_records_actual_lost_item_counts_on_periodic_and_shutdown_flush() {
+        struct FailingSink(Arc<std::sync::atomic::AtomicUsize>);
+        impl TelemetrySink for FailingSink {
+            fn emit(&mut self, _batch: normalizer::NormalizedBatch) -> anyhow::Result<()> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                anyhow::bail!("simulated disk full")
+            }
+        }
+
+        // Shutdown flush path (long chunk_ms so nothing cuts before stop).
+        {
+            let mut cfg = TelemetryConfig::disabled();
+            cfg.chunk_ms = 60_000;
+            let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let rt = TelemetryRuntime::start(
+                &cfg,
+                NormalizerConfig {
+                    agent_id: 1,
+                    default_project: Some("demo".into()),
+                    ..NormalizerConfig::default()
+                },
+                Sanitizer::new(
+                    &microscope_data::sanitize::Builtin::DEFAULT,
+                    Vec::new(),
+                    microscope_data::sanitize::HashKey::new(b"test-key"),
+                ),
+                None,
+                false,
+                Box::new(FailingSink(Arc::clone(&calls))),
+            )
+            .unwrap();
+            let stats = Arc::clone(&rt.stats);
+            let tx = rt.sender();
+            for i in 0..7_u64 {
+                tx.blocking_send(TelemetryEvent::Span(normalizer::RawSpan {
+                    ts_ns: 1_700_000_000_000_000_000 + i64::try_from(i).unwrap(),
+                    span_id: i + 1,
+                    name: format!("span-{i}"),
+                    ..normalizer::RawSpan::default()
+                }))
+                .unwrap();
+            }
+            rt.stop();
+            assert!(calls.load(std::sync::atomic::Ordering::Relaxed) >= 1);
+            assert_eq!(stats.drops_for("normalizer", "sink_error"), 7);
+        }
+
+        // Periodic flush path (50ms chunk_ms).
+        {
+            let mut cfg = TelemetryConfig::disabled();
+            cfg.chunk_ms = 50;
+            let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let rt = TelemetryRuntime::start(
+                &cfg,
+                NormalizerConfig {
+                    agent_id: 1,
+                    default_project: Some("demo".into()),
+                    ..NormalizerConfig::default()
+                },
+                Sanitizer::new(
+                    &microscope_data::sanitize::Builtin::DEFAULT,
+                    Vec::new(),
+                    microscope_data::sanitize::HashKey::new(b"test-key"),
+                ),
+                None,
+                false,
+                Box::new(FailingSink(Arc::clone(&calls))),
+            )
+            .unwrap();
+            let stats = Arc::clone(&rt.stats);
+            let tx = rt.sender();
+            for i in 0..5_u64 {
+                tx.blocking_send(TelemetryEvent::Span(normalizer::RawSpan {
+                    ts_ns: 1_700_000_000_000_000_000 + i64::try_from(i).unwrap(),
+                    span_id: i + 1,
+                    name: format!("periodic-{i}"),
+                    ..normalizer::RawSpan::default()
+                }))
+                .unwrap();
+            }
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while stats.drops_for("normalizer", "sink_error") < 5 {
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for periodic sink_error drop count"
+                );
+                std::thread::yield_now();
+            }
+            assert_eq!(stats.drops_for("normalizer", "sink_error"), 5);
+            rt.stop();
         }
     }
 }

@@ -12,8 +12,9 @@ use std::{
 use axum::{
     Router,
     body::Bytes,
-    extract::State,
+    extract::{DefaultBodyLimit, Request as AxumRequest, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::post,
 };
@@ -881,6 +882,23 @@ async fn http_remote_write(State(st): State<OtlpHttpState>, body: Bytes) -> Resp
     }
 }
 
+async fn count_payload_too_large(
+    State(stats): State<Arc<TelemetryStats>>,
+    req: AxumRequest,
+    next: Next,
+) -> Response {
+    let source = if req.uri().path() == "/api/v1/write" {
+        "prometheus_remote_write"
+    } else {
+        "otlp_http"
+    };
+    let resp = next.run(req).await;
+    if resp.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        stats.record_drop(source, "payload_too_large", 1);
+    }
+    resp
+}
+
 /// Starts the OTLP HTTP (+ optional Prometheus remote write) server on `bind_addr`.
 pub async fn spawn_otlp_http(
     bind_addr: SocketAddr,
@@ -893,7 +911,7 @@ pub async fn spawn_otlp_http(
     let local_addr = listener.local_addr()?;
     let http_state = OtlpHttpState {
         tx,
-        stats,
+        stats: Arc::clone(&stats),
         enable_remote_write,
     };
     let app = Router::new()
@@ -901,6 +919,11 @@ pub async fn spawn_otlp_http(
         .route("/v1/traces", post(http_traces))
         .route("/v1/metrics", post(http_metrics))
         .route("/api/v1/write", post(http_remote_write))
+        .layer(DefaultBodyLimit::max(MAX_HTTP_BODY_BYTES))
+        .layer(middleware::from_fn_with_state(
+            stats,
+            count_payload_too_large,
+        ))
         .with_state(http_state);
 
     tokio::spawn(async move {
@@ -1229,5 +1252,78 @@ mod tests {
             .collect();
         assert_eq!(by_name.get("microscope.agent.refused"), Some(&17.0));
         assert_eq!(by_name.get("microscope.agent.drops"), Some(&3.0));
+    }
+
+    #[test]
+    fn otlp_http_payload_too_large_is_counted_as_drop() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (tx, _rx) = mpsc::channel(16);
+            let stats = Arc::new(TelemetryStats::default());
+            let (stop_tx, stop_rx) = watch::channel(false);
+            let addr = spawn_otlp_http(
+                "127.0.0.1:0".parse().unwrap(),
+                true,
+                Arc::new(Mutex::new(tx)),
+                Arc::clone(&stats),
+                stop_rx,
+            )
+            .await
+            .unwrap();
+
+            // Send a small gzip stream that decompresses beyond MAX_DECOMPRESSED_BYTES (32 MiB).
+            let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            let zeros = vec![b' '; 1024 * 1024];
+            for _ in 0..33 {
+                std::io::Write::write_all(&mut gz, &zeros).unwrap();
+            }
+            let compressed = gz.finish().unwrap();
+            assert!(compressed.len() < 1024 * 1024);
+
+            let http_code = tokio::task::spawn_blocking(move || {
+                let agent = ureq::Agent::config_builder()
+                    .http_status_as_error(false)
+                    .build()
+                    .new_agent();
+                agent
+                    .post(&format!("http://{addr}/v1/traces"))
+                    .header("Content-Type", "application/json")
+                    .header("Content-Encoding", "gzip")
+                    .send(&compressed[..])
+                    .unwrap()
+                    .status()
+                    .as_u16()
+            })
+            .await
+            .unwrap();
+            assert_eq!(http_code, 413);
+            assert_eq!(stats.drops_for("otlp_http", "payload_too_large"), 1);
+
+            // Also test raw body exceeding MAX_HTTP_BODY_BYTES (16 MiB) on /api/v1/write.
+            let oversized = vec![b'a'; MAX_HTTP_BODY_BYTES + 1];
+            let rw_status = tokio::task::spawn_blocking(move || {
+                let agent = ureq::Agent::config_builder()
+                    .http_status_as_error(false)
+                    .build()
+                    .new_agent();
+                agent
+                    .post(&format!("http://{addr}/api/v1/write"))
+                    .send(&oversized[..])
+                    .unwrap()
+                    .status()
+                    .as_u16()
+            })
+            .await
+            .unwrap();
+            assert_eq!(rw_status, 413);
+            assert_eq!(
+                stats.drops_for("prometheus_remote_write", "payload_too_large"),
+                1
+            );
+            let _ = stop_tx.send(true);
+        });
     }
 }
