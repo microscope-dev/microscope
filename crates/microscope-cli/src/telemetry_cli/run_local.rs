@@ -681,11 +681,77 @@ fn nearest_package_json_name(start_dir: &Path) -> Option<String> {
     None
 }
 
+fn is_js_package_runner(program: &Path) -> bool {
+    let Some(name) = program.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "npm" | "pnpm" | "yarn" | "npx"
+    )
+}
+
+fn package_runner_dir(args: &[OsString], cwd: &Path) -> PathBuf {
+    let mut take_next = false;
+    for arg in args {
+        let s = arg.to_string_lossy();
+        if take_next {
+            let candidate = Path::new(arg);
+            let full = if candidate.is_absolute() {
+                candidate.to_path_buf()
+            } else {
+                cwd.join(candidate)
+            };
+            return if full.is_dir() {
+                full
+            } else {
+                cwd.to_path_buf()
+            };
+        }
+        if matches!(s.as_ref(), "--prefix" | "--dir" | "--cwd" | "-C") {
+            take_next = true;
+            continue;
+        }
+        for flag in ["--prefix=", "--dir=", "--cwd="] {
+            if let Some(rest) = s.strip_prefix(flag)
+                && !rest.is_empty()
+            {
+                let candidate = Path::new(rest);
+                let full = if candidate.is_absolute() {
+                    candidate.to_path_buf()
+                } else {
+                    cwd.join(candidate)
+                };
+                if full.is_dir() {
+                    return full;
+                }
+            }
+        }
+    }
+    cwd.to_path_buf()
+}
+
+fn otel_resource_service_name(resource_attrs: &str) -> Option<String> {
+    for pair in resource_attrs.split(',') {
+        let Some((k, v)) = pair.split_once('=') else {
+            continue;
+        };
+        if k.trim() == "service.name" {
+            let val = v.trim();
+            if !val.is_empty() {
+                return Some(val.to_owned());
+            }
+        }
+    }
+    None
+}
+
 fn build_auto_env(
     command: &[OsString],
     cwd: &Path,
     bound: &BoundReceivers,
     existing_otel_service_name: Option<&str>,
+    existing_otel_resource_attributes: Option<&str>,
 ) -> (String, Vec<(&'static str, String)>) {
     let program = command.first().map_or_else(|| Path::new("app"), Path::new);
     let exe_name = program
@@ -695,12 +761,18 @@ fn build_auto_env(
     let user_service = existing_otel_service_name
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_owned);
+        .map(str::to_owned)
+        .or_else(|| existing_otel_resource_attributes.and_then(otel_resource_service_name));
 
     let (service_name, otel_service_env) = user_service.map_or_else(
         || {
-            if is_node_runtime(program) {
-                let search_dir = node_script_dir(command.get(1..).unwrap_or_default(), cwd);
+            let rest = command.get(1..).unwrap_or_default();
+            if is_node_runtime(program) || is_js_package_runner(program) {
+                let search_dir = if is_js_package_runner(program) {
+                    package_runner_dir(rest, cwd)
+                } else {
+                    node_script_dir(rest, cwd)
+                };
                 // Leave OTEL_SERVICE_NAME unset when no package.json name is found so
                 // the Node app's own configured service.name wins.
                 nearest_package_json_name(&search_dir)
@@ -756,8 +828,14 @@ async fn run_target_or_wait(
 
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let existing_svc = std::env::var("OTEL_SERVICE_NAME").ok();
-    let (service_name, auto_env) =
-        build_auto_env(&args.command, &cwd, &rt.bound, existing_svc.as_deref());
+    let existing_res_attrs = std::env::var("OTEL_RESOURCE_ATTRIBUTES").ok();
+    let (service_name, auto_env) = build_auto_env(
+        &args.command,
+        &cwd,
+        &rt.bound,
+        existing_svc.as_deref(),
+        existing_res_attrs.as_deref(),
+    );
 
     let build_cmd = |out_tx: std::io::PipeWriter, err_tx: std::io::PipeWriter| {
         let mut cmd = Command::new(program);
@@ -1137,31 +1215,73 @@ mod tests {
             OsString::from("./otel.cjs"),
             OsString::from("src/server.cjs"),
         ];
-        let (svc, env) = build_auto_env(&cmd_pkg, &with_pkg, &bound, None);
+        let (svc, env) = build_auto_env(&cmd_pkg, &with_pkg, &bound, None, None);
         assert_eq!(svc, "orders-api");
         assert_eq!(find_env(&env, "OTEL_SERVICE_NAME"), Some("orders-api"));
         assert_eq!(find_env(&env, "OTEL_BSP_MAX_QUEUE_SIZE"), Some("32768"));
 
         // 2. Node without package.json -> leaves OTEL_SERVICE_NAME unset so app's own name wins.
         let cmd_no_pkg = vec![OsString::from("node"), OsString::from("app.cjs")];
-        let (svc2, env2) = build_auto_env(&cmd_no_pkg, &without_pkg, &bound, None);
+        let (svc2, env2) = build_auto_env(&cmd_no_pkg, &without_pkg, &bound, None, None);
         assert_eq!(svc2, "node");
         assert_eq!(find_env(&env2, "OTEL_SERVICE_NAME"), None);
         assert_eq!(find_env(&env2, "OTEL_BSP_MAX_QUEUE_SIZE"), Some("32768"));
 
         // 3. Explicit user OTEL_SERVICE_NAME is preserved and not overridden.
-        let (svc3, env3) = build_auto_env(&cmd_pkg, &with_pkg, &bound, Some("custom-svc"));
+        let (svc3, env3) = build_auto_env(&cmd_pkg, &with_pkg, &bound, Some("custom-svc"), None);
         assert_eq!(svc3, "custom-svc");
         assert_eq!(find_env(&env3, "OTEL_SERVICE_NAME"), None);
 
-        // 4. Non-Node binary still gets its executable basename as default OTEL_SERVICE_NAME.
+        // 4. Explicit user service.name in OTEL_RESOURCE_ATTRIBUTES is preserved and not overridden.
+        let (svc_ra, env_ra) = build_auto_env(
+            &cmd_pkg,
+            &with_pkg,
+            &bound,
+            None,
+            Some("deployment.environment=prod,service.name=mine"),
+        );
+        assert_eq!(svc_ra, "mine");
+        assert_eq!(find_env(&env_ra, "OTEL_SERVICE_NAME"), None);
+
+        // 5. npm/pnpm/yarn/npx use nearest package.json name (from cwd or --prefix).
+        for runner in ["npm", "pnpm", "yarn", "npx"] {
+            let cmd_runner = vec![OsString::from(runner), OsString::from("start")];
+            let (r_svc, r_env) = build_auto_env(&cmd_runner, &with_pkg, &bound, None, None);
+            assert_eq!(r_svc, "orders-api", "runner={runner}");
+            assert_eq!(
+                find_env(&r_env, "OTEL_SERVICE_NAME"),
+                Some("orders-api"),
+                "runner={runner}"
+            );
+
+            // Without package.json, do not force OTEL_SERVICE_NAME=npm/npx.
+            let (r_svc2, r_env2) = build_auto_env(&cmd_runner, &without_pkg, &bound, None, None);
+            assert_eq!(r_svc2, runner, "runner={runner}");
+            assert_eq!(
+                find_env(&r_env2, "OTEL_SERVICE_NAME"),
+                None,
+                "runner={runner}"
+            );
+        }
+
+        // 6. Non-Node binary still gets its executable basename as default OTEL_SERVICE_NAME
+        //    unless OTEL_RESOURCE_ATTRIBUTES sets service.name.
         let cmd_bin = vec![OsString::from("./checkout-worker")];
-        let (svc4, env4) = build_auto_env(&cmd_bin, &without_pkg, &bound, None);
+        let (svc4, env4) = build_auto_env(&cmd_bin, &without_pkg, &bound, None, None);
         assert_eq!(svc4, "checkout-worker");
         assert_eq!(
             find_env(&env4, "OTEL_SERVICE_NAME"),
             Some("checkout-worker")
         );
+        let (svc5, env5) = build_auto_env(
+            &cmd_bin,
+            &without_pkg,
+            &bound,
+            None,
+            Some("service.name=custom-bin"),
+        );
+        assert_eq!(svc5, "custom-bin");
+        assert_eq!(find_env(&env5, "OTEL_SERVICE_NAME"), None);
 
         let _ = std::fs::remove_dir_all(&root);
     }
