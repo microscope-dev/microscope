@@ -257,6 +257,7 @@ fn format_run_summary(
     )
 }
 
+#[derive(Debug)]
 enum RunLocalError {
     Launch {
         program: String,
@@ -294,7 +295,8 @@ pub async fn run_local(args: &RunArgs) -> ExitCode {
         }
     };
 
-    match run_local_inner(args, collect, retain_bytes).await {
+    let runs_root = runs_root_dir().ok();
+    match run_local_inner(args, collect, retain_bytes, runs_root).await {
         Ok(code) => code,
         Err(RunLocalError::Launch { program, source }) => {
             eprintln!("error: failed to launch '{program}': {source}");
@@ -439,10 +441,10 @@ async fn run_local_inner(
     args: &RunArgs,
     collect: CollectSet,
     retain_bytes: u64,
+    runs_root: Option<PathBuf>,
 ) -> std::result::Result<ExitCode, RunLocalError> {
     let started_ns = unix_now_ns();
     let run_id = generate_run_id(started_ns);
-    let runs_root = runs_root_dir().ok();
     let run_dir = match &args.output {
         Some(dir) => dir.clone(),
         None => runs_root
@@ -551,8 +553,18 @@ async fn run_local_inner(
     let stats = Arc::clone(&rt.stats);
     let stop_result = tokio::task::spawn_blocking(move || rt.stop()).await;
     uds_server.stop().await;
+    drop(store);
 
-    let child_exit = child_result?;
+    let child_exit = match child_result {
+        Ok(exit) => exit,
+        Err(err @ RunLocalError::Launch { .. }) => {
+            if args.output.is_none() {
+                let _ = std::fs::remove_dir_all(&run_dir);
+            }
+            return Err(err);
+        }
+        Err(err) => return Err(err),
+    };
     stop_result.map_err(anyhow::Error::from)?;
 
     let ended_ns = unix_now_ns();
@@ -1249,5 +1261,77 @@ mod tests {
         let decoded = microscope_data::capture::file::read(&raw).expect("decode USCOPEOB");
         assert!(!decoded.truncated);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_launch_removes_empty_run_dir_and_preserves_previous_latest_run() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let runs_root = std::env::temp_dir().join(format!(
+            "microscope-run-failed-launch-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&runs_root);
+        std::fs::create_dir_all(&runs_root).unwrap();
+
+        let collect = CollectSet {
+            logs: false,
+            metrics: false,
+            traces: false,
+            profile: false,
+            output: true,
+        };
+        let good_args = RunArgs {
+            collect: vec!["output".to_owned()],
+            scrape: Vec::new(),
+            output: None,
+            retain: "128MB".to_owned(),
+            command: vec![
+                OsString::from("python3"),
+                OsString::from("-c"),
+                OsString::from("print('good run')"),
+            ],
+        };
+        let good_exit = rt
+            .block_on(run_local_inner(
+                &good_args,
+                collect,
+                128 * 1024 * 1024,
+                Some(runs_root.clone()),
+            ))
+            .expect("good run succeeds");
+        assert_eq!(good_exit, ExitCode::SUCCESS);
+        let first_latest = super::super::find_latest_run(&runs_root).expect("first run exists");
+
+        let bad_args = RunArgs {
+            collect: vec!["output".to_owned()],
+            scrape: Vec::new(),
+            output: None,
+            retain: "128MB".to_owned(),
+            command: vec![OsString::from(
+                "microscope-definitely-nonexistent-program-xyz",
+            )],
+        };
+        let bad_res = rt.block_on(run_local_inner(
+            &bad_args,
+            collect,
+            128 * 1024 * 1024,
+            Some(runs_root.clone()),
+        ));
+        assert!(matches!(bad_res, Err(RunLocalError::Launch { .. })));
+
+        let entries: Vec<_> = std::fs::read_dir(&runs_root)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        assert_eq!(entries, vec![first_latest.clone()]);
+        assert_eq!(
+            super::super::find_latest_run(&runs_root),
+            Some(first_latest)
+        );
+        let _ = std::fs::remove_dir_all(&runs_root);
     }
 }
