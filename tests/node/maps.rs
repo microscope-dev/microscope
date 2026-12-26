@@ -395,3 +395,66 @@ async fn webpack_url_source_map_binds_original_and_generated_breakpoints() {
         session.shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn webpack_bundle_sharing_filename_with_source_binds_full_path() {
+    let scratch = ScratchDir::new("node-same-name-bundle");
+    let dist = scratch.path().join("dist");
+    std::fs::create_dir_all(&dist).expect("create dist");
+    let source = scratch.path().join("server.js");
+    let bundle = dist.join("server.js");
+    let body = concat!(
+        "// h\n",
+        "function area(w, h) {\n",
+        "  const s = w * 2;\n",
+        "  const r = s * h;\n",
+        "  return r;\n",
+        "}\n",
+        "console.log(area(3, 4));\n",
+    );
+    std::fs::write(&source, body).expect("write source");
+    std::fs::write(
+        &bundle,
+        format!("{body}//# sourceMappingURL=server.js.map\n"),
+    )
+    .expect("write bundle");
+    let map = serde_json::json!({
+        "version": 3,
+        "sources": ["webpack:///./server.js"],
+        "names": [],
+        "mappings": ";AACA;EACE;EACA;EACA;AACA"
+    });
+    std::fs::write(
+        dist.join("server.js.map"),
+        serde_json::to_string(&map).expect("serialize map"),
+    )
+    .expect("write map");
+
+    let pending = NodeSession::unlaunched_with_node("26", &bundle.display().to_string(), &[]);
+    let bp = (
+        BreakpointSpec::Source {
+            path: source.clone(),
+            line: LineNumber::new(5).expect("a line"),
+        },
+        BreakpointOptions {
+            pending: true,
+            ..BreakpointOptions::default()
+        },
+    );
+    let (mut session, reason, _) = pending.run_to_stop(vec![bp]).await;
+    assert!(
+        matches!(reason, StopReason::Breakpoint { .. }),
+        "expected breakpoint stop for {}, got {reason:?}",
+        source.display()
+    );
+    let place = where_stopped(&session, "r").await;
+    assert_eq!(
+        (place.0, place.1, place.3),
+        (source.display().to_string(), 5, "24".to_owned())
+    );
+    assert_eq!(
+        session.scenario.resume_to_stop().await,
+        StopReason::Exited(ExitStatus::Code(0))
+    );
+    session.shutdown().await;
+}

@@ -159,6 +159,7 @@ fn resolve_normalized_on_disk(script: &Path, normalized: &Path) -> Option<PathBu
     if normalized.is_absolute() {
         return normalized.is_file().then(|| normalized.to_path_buf());
     }
+    let script_norm = normalize_components(script);
     let dir = script.parent()?;
     for ancestor in dir.ancestors() {
         // Avoid resolving a relative bundler URL like `webpack:///./etc/hosts` against `/`.
@@ -166,7 +167,7 @@ fn resolve_normalized_on_disk(script: &Path, normalized: &Path) -> Option<PathBu
             break;
         }
         let candidate = normalize_components(&ancestor.join(normalized));
-        if candidate.is_file() {
+        if candidate != script_norm && candidate.is_file() {
             return Some(candidate);
         }
     }
@@ -555,6 +556,35 @@ mod tests {
         assert_eq!(
             map.original(&place(&bundle.to_string_lossy(), 1, 7)),
             Ok(place(&shapes.to_string_lossy(), 3, 5))
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bundle_sharing_filename_with_source_resolves_to_source_not_bundle() {
+        let dir = std::env::temp_dir().join(format!(
+            "microscope-same-name-bundle-test-{}",
+            std::process::id()
+        ));
+        let dist_dir = dir.join("dist");
+        std::fs::create_dir_all(&dist_dir).expect("create dist");
+        let source = dir.join("server.js");
+        let bundle = dist_dir.join("server.js");
+        std::fs::write(&source, "function area() {}\n").expect("write source");
+        std::fs::write(&bundle, "function area() {}\n").expect("write bundle");
+
+        let map = webpack_map(&bundle.to_string_lossy(), "webpack:///./server.js");
+        let at = Position::new(Line::from_zero_based(0), Column::from_zero_based(0));
+        assert_eq!(map.positions(&source, 3), [at]);
+        assert_eq!(map.positions(&bundle, 3), []);
+        assert_eq!(
+            map.original(&place(&bundle.to_string_lossy(), 1, 7)),
+            Ok(place(&source.to_string_lossy(), 3, 5))
+        );
+        assert_eq!(
+            map.local_sources(),
+            vec![Arc::<str>::from(source.to_string_lossy().as_ref())]
         );
 
         let _ = std::fs::remove_dir_all(&dir);
