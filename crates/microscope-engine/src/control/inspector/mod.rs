@@ -1424,28 +1424,38 @@ fn script_parsed<P: LiveTraceOps>(
             isolate.loader.script_reported(url);
         }
     }
-    publish_script_loaded(ctrl, Arc::from(inspector_protocol::script_path(url)));
+    publish_scripts_loaded(
+        ctrl,
+        std::iter::once(Arc::from(inspector_protocol::script_path(url))),
+    );
     if let Some(map) = map_url {
         arming::script_mapped(ctrl, runtime, session, id, url, &map);
     }
 }
 
-pub(super) fn publish_script_loaded<P: LiveTraceOps>(ctrl: &mut Controller<P>, path: Arc<str>) {
-    if !is_exposed_script(&path) {
-        return;
+pub(super) fn publish_scripts_loaded<P: LiveTraceOps>(
+    ctrl: &mut Controller<P>,
+    paths: impl IntoIterator<Item = Arc<str>>,
+) {
+    let mut added = Vec::new();
+    if let Some(inferior) = ctrl.session.inferior_mut() {
+        for path in paths {
+            if is_exposed_script(&path)
+                && inferior
+                    .runtimes
+                    .inspectors
+                    .loaded_scripts
+                    .insert(Arc::clone(&path))
+            {
+                added.push(path);
+            }
+        }
     }
-    let inserted = ctrl.session.inferior_mut().is_some_and(|inferior| {
-        inferior
-            .runtimes
-            .inspectors
-            .loaded_scripts
-            .insert(Arc::clone(&path))
-    });
-    if inserted {
+    if !added.is_empty() {
         ctrl.bump_revision();
-        let _ = ctrl.events.send(crate::DebuggerEvent::ScriptLoaded {
+        let _ = ctrl.events.send(crate::DebuggerEvent::ScriptsLoaded {
             revision: ctrl.revision,
-            path,
+            paths: added.into(),
         });
     }
 }

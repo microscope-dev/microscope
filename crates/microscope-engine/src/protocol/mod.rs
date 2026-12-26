@@ -1166,8 +1166,11 @@ pub enum DebuggerEvent {
         module: crate::LoadedModuleRecord,
     },
 
-    /// A managed runtime script (or source-mapped original file) became available.
-    ScriptLoaded { revision: u64, path: Arc<str> },
+    /// One or more managed runtime scripts (or source-mapped original files) became available.
+    ScriptsLoaded {
+        revision: u64,
+        paths: Arc<[Arc<str>]>,
+    },
 
     ProgramChanged {
         revision: u64,
@@ -1248,7 +1251,7 @@ impl DebuggerEvent {
             | Self::ChildReleased { revision, .. }
             | Self::ModuleLoaded { revision, .. }
             | Self::ModuleUnloaded { revision, .. }
-            | Self::ScriptLoaded { revision, .. }
+            | Self::ScriptsLoaded { revision, .. }
             | Self::ProgramChanged { revision, .. }
             | Self::InferiorExited { revision, .. }
             | Self::InferiorDetached { revision, .. }

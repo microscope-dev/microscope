@@ -279,9 +279,7 @@ pub(super) fn script_mapped<P: LiveTraceOps>(
         }
         place_mapped(&target, site, &script, Path::new(&**path), *line);
     }
-    for original in local_sources {
-        super::publish_script_loaded(ctrl, original);
-    }
+    super::publish_scripts_loaded(ctrl, local_sources);
     super::super::breakpoints::publish_breakpoints_changed(ctrl);
 }
 #[cfg_attr(

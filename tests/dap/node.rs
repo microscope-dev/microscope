@@ -334,3 +334,74 @@ fn loaded_sources_and_console_breakpoints_work_for_node() {
     assert_eq!(exited["exitCode"], 0, "{exited}");
     dap.finish();
 }
+
+#[test]
+fn console_breakpoint_prefers_user_script_over_node_modules() {
+    let scratch = crate::support::ScratchDir::new("dap-amb-script");
+    let src_dir = scratch.path().join("src");
+    let dep_dir = scratch.path().join("node_modules/a");
+    std::fs::create_dir_all(&src_dir).expect("create src");
+    std::fs::create_dir_all(&dep_dir).expect("create node_modules/a");
+
+    let user_util = src_dir.join("util.js");
+    let dep_util = dep_dir.join("util.js");
+    let main_js = scratch.path().join("main.js");
+    std::fs::write(
+        &user_util,
+        "exports.f = () => {\n  return 'from my code';\n};\n",
+    )
+    .expect("write src/util.js");
+    std::fs::write(
+        &dep_util,
+        "exports.f = () => {\n  return 'from the library';\n};\n",
+    )
+    .expect("write node_modules/a/util.js");
+    std::fs::write(
+        &main_js,
+        "const a = require('a/util.js'), b = require('./src/util.js');\nb.f();\n",
+    )
+    .expect("write main.js");
+
+    let user_canon = std::fs::canonicalize(&user_util).expect("canonical src/util.js");
+
+    let mut dap = Dap::start("node amb breakpoint link");
+    let started = dap.launch(
+        Profile::VsCode,
+        &node::node("26"),
+        json!({"args": [&main_js], "stopOnEntry": true}),
+        &Configuration::default(),
+    );
+    let entry_stop = dap.stopped(started.mark);
+    let _ = dap.request("loadedSources", Value::Null);
+
+    let eval_mark = dap.mark();
+    dap.request(
+        "evaluate",
+        json!({"expression": "break util.js:2", "context": "repl"}),
+    );
+    let added = dap.event(eval_mark, "breakpoint", |body| body["reason"] == "new");
+    let bp_id = added["breakpoint"]["id"].as_u64().expect("bp id");
+
+    let run_mark = dap.mark();
+    dap.request("continue", json!({"threadId": entry_stop.thread}));
+    let stop = dap.stopped(run_mark);
+    assert_eq!(stop.reason, "breakpoint", "{stop:?}");
+
+    let changed = dap.event(eval_mark, "breakpoint", |body| {
+        body["reason"] == "changed"
+            && body["breakpoint"]["id"] == bp_id
+            && body["breakpoint"]["verified"] == true
+            && body["breakpoint"]["source"]["path"] == user_canon.display().to_string()
+    });
+    assert_eq!(
+        changed["breakpoint"]["source"]["path"],
+        user_canon.display().to_string(),
+        "breakpoint link must point to user src/util.js, not node_modules/a/util.js: {changed}"
+    );
+
+    let cont_mark = dap.mark();
+    dap.request("continue", json!({"threadId": stop.thread}));
+    let exited = dap.event(cont_mark, "exited", |_| true);
+    assert_eq!(exited["exitCode"], 0, "{exited}");
+    dap.finish();
+}

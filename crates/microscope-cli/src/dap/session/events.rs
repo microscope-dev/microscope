@@ -397,7 +397,17 @@ pub(super) async fn event(session: &mut Session, event: DebuggerEvent) -> Result
         DebuggerEvent::ModuleUnloaded { module, .. } => {
             forget_module(session, module.module.id).await?;
         }
-        DebuggerEvent::ScriptLoaded { path, .. } => session.announce_script(&path).await?,
+        DebuggerEvent::ScriptsLoaded { paths, .. } => {
+            let mut any_new = false;
+            for path in paths.iter() {
+                if session.announce_script(path).await? {
+                    any_new = true;
+                }
+            }
+            if any_new {
+                super::traps::sync_breakpoints(session).await?;
+            }
+        }
         DebuggerEvent::SignalReceived {
             thread_id,
             exception,

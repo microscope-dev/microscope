@@ -29,8 +29,12 @@ pub(super) struct LoadedSources {
 }
 
 impl LoadedSources {
-    pub(super) fn script_paths(&self) -> impl Iterator<Item = &PathBuf> {
-        self.scripts.keys()
+    pub(super) fn find_script_path(&self, suffix: &Path) -> Option<&PathBuf> {
+        self.scripts
+            .iter()
+            .filter(|(script, _)| script.ends_with(suffix))
+            .min_by_key(|(_, kind)| **kind)
+            .map(|(script, _)| script)
     }
 }
 
@@ -200,11 +204,11 @@ impl Session {
         Ok(body)
     }
 
-    pub(super) async fn announce_script(&mut self, path: &str) -> Result<(), Closed> {
+    pub(super) async fn announce_script(&mut self, path: &str) -> Result<bool, Closed> {
         let local = self.local_path(Path::new(path));
         let kind = classify_script(&local);
         let Some(loaded) = self.loaded_sources.as_mut() else {
-            return Ok(());
+            return Ok(false);
         };
         if loaded.scripts.insert(local.clone(), kind).is_none() {
             self.client
@@ -213,8 +217,9 @@ impl Session {
                     json!({"reason": "new", "source": loaded_source_json(&local, kind)}),
                 )
                 .await?;
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     async fn add_loaded_sources(
@@ -657,5 +662,19 @@ mod tests {
         assert!(extract_node_launch_scripts(&eval_args, Some(&dir)).is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn find_script_path_prefers_user_script_over_node_modules() {
+        let mut loaded = LoadedSources::default();
+        let dep = PathBuf::from("/app/node_modules/a/util.js");
+        let user = PathBuf::from("/app/src/util.js");
+        loaded.scripts.insert(dep.clone(), classify_script(&dep));
+        loaded.scripts.insert(user.clone(), classify_script(&user));
+
+        // Alphabetically `node_modules` precedes `src`, but user scripts must win.
+        assert!(dep < user);
+        assert_eq!(loaded.find_script_path(Path::new("util.js")), Some(&user));
+        assert_eq!(loaded.find_script_path(Path::new("a/util.js")), Some(&dep));
     }
 }

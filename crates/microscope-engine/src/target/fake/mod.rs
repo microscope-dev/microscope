@@ -1237,6 +1237,10 @@ impl WatchHarness {
             .expect("harness thread exists")
     }
 
+    pub(crate) fn subscribe_events(&self) -> broadcast::Receiver<DebuggerEvent> {
+        self.events.resubscribe()
+    }
+
     fn watch_events(&mut self) -> usize {
         std::iter::from_fn(|| self.events.try_recv().ok())
             .filter(|event| matches!(event, DebuggerEvent::WatchpointsChanged { .. }))

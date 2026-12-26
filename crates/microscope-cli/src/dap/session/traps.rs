@@ -257,7 +257,7 @@ fn resolve_script_path(session: &Session, path: &Path) -> PathBuf {
         return session.local_path(path);
     }
     if let Some(loaded) = &session.loaded_sources
-        && let Some(matched) = loaded.script_paths().find(|script| script.ends_with(path))
+        && let Some(matched) = loaded.find_script_path(path)
     {
         return matched.clone();
     }
@@ -272,6 +272,26 @@ fn resolve_script_path(session: &Session, path: &Path) -> PathBuf {
         }
     }
     session.local_path(path)
+}
+
+async fn resolve_managed_script_path(
+    session: &Session,
+    handle: &microscope_engine::DebuggerHandle,
+    path: &Path,
+) -> PathBuf {
+    if path.is_absolute() || session.loaded_sources.is_some() {
+        return resolve_script_path(session, path);
+    }
+    if let Ok(loaded) = handle.loaded_scripts().await
+        && let Some(matched) = loaded
+            .iter()
+            .map(|script| session.local_path(Path::new(&**script)))
+            .filter(|script| script.ends_with(path))
+            .min_by_key(|script| crate::dap::sources::classify_script(script))
+    {
+        return matched;
+    }
+    resolve_script_path(session, path)
 }
 
 async fn placement(session: &mut Session, breakpoint: &microscope_engine::Breakpoint) -> Placement {
@@ -292,7 +312,7 @@ async fn placement(session: &mut Session, breakpoint: &microscope_engine::Breakp
             return Placement {
                 source: match &managed.place {
                     microscope_engine::ManagedPlace::Line { path, line } => Some((
-                        resolve_script_path(session, Path::new(&**path)),
+                        resolve_managed_script_path(session, &handle, Path::new(&**path)).await,
                         u64::from(*line),
                     )),
                     microscope_engine::ManagedPlace::Function { .. } => None,

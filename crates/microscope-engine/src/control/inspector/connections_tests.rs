@@ -812,3 +812,36 @@ fn launched_inspector_disables_runtime_after_ownership_handshake() {
         super::super::node_launch::Ownership::Created,
     );
 }
+
+#[test]
+fn large_source_map_batches_scripts_loaded_without_overflowing_event_channel() {
+    let mut node = Node::new();
+    let mut events = node.harness.subscribe_events();
+    while events.try_recv().is_ok() {}
+    let paths: Vec<Arc<str>> = (0..400)
+        .map(|i| Arc::from(format!("/proj/src/mod_{i}.ts")))
+        .collect();
+    super::publish_scripts_loaded(&mut node.harness.controller, paths.clone());
+
+    let mut received = Vec::new();
+    loop {
+        match events.try_recv() {
+            Ok(ev) => received.push(ev),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
+            Err(other) => panic!("event channel lagged or closed: {other:?}"),
+        }
+    }
+    let scripts_events: Vec<_> = received
+        .into_iter()
+        .filter_map(|ev| match ev {
+            crate::DebuggerEvent::ScriptsLoaded { paths, .. } => Some(paths),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        scripts_events.len(),
+        1,
+        "expected exactly one batched ScriptsLoaded event for 400 sources"
+    );
+    assert_eq!(&*scripts_events[0], paths.as_slice());
+}
