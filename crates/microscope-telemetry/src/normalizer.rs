@@ -69,6 +69,10 @@ pub struct RawSenderContext {
     /// Non-zero identifier shared by all events decoded from the same OTLP
     /// `Resource` batch so identity resolution and routing execute once per batch.
     pub resource_batch_id: u64,
+    /// Peer TCP socket address of the OTLP HTTP/gRPC client when available.
+    pub peer_addr: Option<std::net::SocketAddr>,
+    /// Local TCP port of the OTLP HTTP/gRPC receiver that accepted the connection.
+    pub local_port: Option<u16>,
 }
 
 impl RawSenderContext {
@@ -106,6 +110,8 @@ impl RawSenderContext {
             kernel_verified_pid: false,
             resource: attrs,
             resource_batch_id,
+            peer_addr: None,
+            local_port: None,
         }
     }
 }

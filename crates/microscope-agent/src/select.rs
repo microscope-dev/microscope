@@ -6,6 +6,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::Read as _,
+    net::IpAddr,
     os::unix::fs::MetadataExt as _,
     path::{Component, Path, PathBuf},
 };
@@ -49,6 +50,11 @@ pub enum SelectionDecision {
 pub struct ScanResult {
     pub selected: Vec<SelectedProcess>,
     pub excluded_pids: BTreeSet<u32>,
+    /// Observed processes that did not match any recording rule (kept so
+    /// telemetry identity never confuses an unassigned container with a tracked one).
+    pub unmatched: Vec<ProcessMetadata>,
+    /// Dedicated non-loopback container IP addresses observed per host PID.
+    pub container_ips: BTreeMap<u32, Vec<IpAddr>>,
 }
 
 #[derive(Clone, Debug)]
@@ -252,6 +258,9 @@ pub fn scan_selected_processes(
     build_ids.procs.retain(|pid, _| live_pids.contains(pid));
 
     let mut container_cache: BTreeMap<String, ContainerMeta> = BTreeMap::new();
+    let mut container_ip_cache: BTreeMap<String, Vec<IpAddr>> = BTreeMap::new();
+    let self_net_ns = fs::read_link(root.path("/proc/self/ns/net")).ok();
+    let self_host_ips = read_proc_net_ips(root, "self");
     let mut result = ScanResult::default();
     let mut selected_by_pid: BTreeMap<u32, usize> = BTreeMap::new();
     let mut unmatched: Vec<ProcessMetadata> = Vec::new();
@@ -267,6 +276,21 @@ pub fn scan_selected_processes(
         ) else {
             continue;
         };
+        if meta.container_id.is_some() || meta.ns_pid.is_some() {
+            let ips = resolve_container_ips(
+                root,
+                pid,
+                meta.container_id.as_deref(),
+                &options.runtime_dirs,
+                &mut container_cache,
+                &mut container_ip_cache,
+                self_net_ns.as_deref(),
+                &self_host_ips,
+            );
+            if !ips.is_empty() {
+                result.container_ips.insert(pid, ips);
+            }
+        }
         if let Some(parent_pid) = meta.ppid {
             parents.insert(pid, parent_pid);
         }
@@ -289,14 +313,17 @@ pub fn scan_selected_processes(
     // Multi-process daemons (e.g. Postgres workers) often overwrite argv/environ via
     // setproctitle after fork, hiding MICROSCOPE_* env vars on children. Inherit selection
     // from a selected ancestor that runs the same executable.
+    let mut remaining_unmatched = Vec::new();
     for mut meta in unmatched {
         let Some(parent_sel) = find_selected_ancestor(&meta, &parents, &selected_by_pid, &result)
         else {
+            remaining_unmatched.push(meta);
             continue;
         };
         let pid = meta.pid;
         let program = meta.program_name().to_owned();
         if program.is_empty() {
+            remaining_unmatched.push(meta);
             continue;
         }
         let exe_link = root.path(&format!("/proc/{pid}/exe"));
@@ -317,6 +344,7 @@ pub fn scan_selected_processes(
         selected_by_pid.insert(pid, result.selected.len());
         result.selected.push(inherited);
     }
+    result.unmatched = remaining_unmatched;
     result
 }
 
@@ -348,12 +376,77 @@ fn find_selected_ancestor<'a>(
 struct ContainerMeta {
     container_name: Option<String>,
     container_image: Option<String>,
+    container_ips: Vec<IpAddr>,
     k8s_pod_name: Option<String>,
     k8s_pod_uid: Option<String>,
     k8s_namespace: Option<String>,
     pod_record: Option<bool>,
     pod_project: Option<String>,
     pod_service: Option<String>,
+}
+
+fn read_proc_net_ips(root: &Root, proc_entry: &str) -> BTreeSet<IpAddr> {
+    let mut ips = BTreeSet::new();
+    if let Ok(fib) = fs::read_to_string(root.path(&format!("/proc/{proc_entry}/net/fib_trie"))) {
+        for v4 in crate::telemetry::peer_identity::parse_proc_net_fib_trie_local_ips(&fib) {
+            ips.insert(IpAddr::V4(v4));
+        }
+    }
+    if let Ok(inet6) = fs::read_to_string(root.path(&format!("/proc/{proc_entry}/net/if_inet6"))) {
+        for v6 in crate::telemetry::peer_identity::parse_proc_net_if_inet6(&inet6) {
+            ips.insert(IpAddr::V6(v6));
+        }
+    }
+    ips
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shares per-scan caches and host netns baseline across processes"
+)]
+fn resolve_container_ips(
+    root: &Root,
+    pid: u32,
+    container_id: Option<&str>,
+    runtime_dirs: &[PathBuf],
+    container_cache: &mut BTreeMap<String, ContainerMeta>,
+    ip_cache: &mut BTreeMap<String, Vec<IpAddr>>,
+    self_net_ns: Option<&Path>,
+    self_host_ips: &BTreeSet<IpAddr>,
+) -> Vec<IpAddr> {
+    if let Some(cid) = container_id
+        && let Some(cached) = ip_cache.get(cid)
+    {
+        return cached.clone();
+    }
+
+    let mut ips = BTreeSet::new();
+    if let Some(cid) = container_id {
+        let cmeta = container_cache
+            .entry(cid.to_owned())
+            .or_insert_with(|| load_container_meta(root, cid, runtime_dirs));
+        for &ip in &cmeta.container_ips {
+            if !self_host_ips.contains(&ip) {
+                ips.insert(ip);
+            }
+        }
+    }
+
+    let proc_net_ns = fs::read_link(root.path(&format!("/proc/{pid}/ns/net"))).ok();
+    let shares_host_net = self_net_ns.is_some() && proc_net_ns.as_deref() == self_net_ns;
+    if !shares_host_net {
+        for ip in read_proc_net_ips(root, &pid.to_string()) {
+            if !self_host_ips.contains(&ip) {
+                ips.insert(ip);
+            }
+        }
+    }
+
+    let out: Vec<IpAddr> = ips.into_iter().collect();
+    if let Some(cid) = container_id {
+        ip_cache.insert(cid.to_owned(), out.clone());
+    }
+    out
 }
 
 fn read_process_metadata(
@@ -954,6 +1047,38 @@ fn apply_container_config(val: &serde_json::Value, meta: &mut ContainerMeta) -> 
     {
         meta.container_name = Some(name.to_owned());
         found = true;
+    }
+    if let Some(net) = val
+        .get("NetworkSettings")
+        .and_then(serde_json::Value::as_object)
+    {
+        let mut push_ip = |raw: Option<&str>| {
+            if let Some(ip) = raw
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .and_then(|s| s.parse::<IpAddr>().ok())
+                .filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
+                && !meta.container_ips.contains(&ip)
+            {
+                meta.container_ips.push(ip);
+                found = true;
+            }
+        };
+        push_ip(net.get("IPAddress").and_then(serde_json::Value::as_str));
+        push_ip(
+            net.get("GlobalIPv6Address")
+                .and_then(serde_json::Value::as_str),
+        );
+        if let Some(networks) = net.get("Networks").and_then(serde_json::Value::as_object) {
+            for entry in networks.values() {
+                push_ip(entry.get("IPAddress").and_then(serde_json::Value::as_str));
+                push_ip(
+                    entry
+                        .get("GlobalIPv6Address")
+                        .and_then(serde_json::Value::as_str),
+                );
+            }
+        }
     }
     found
 }

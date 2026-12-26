@@ -1,31 +1,51 @@
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::{
+    collections::BTreeMap,
+    net::{IpAddr, SocketAddr},
+    sync::{Arc, Condvar, Mutex, PoisonError},
+};
 
 use microscope_data::sanitize::{
     sanitize_logs_chunk, sanitize_metrics_chunk, sanitize_traces_chunk,
 };
 
 use super::{Config, MAX_POST_BYTES, RecordConfig, SharedState, build_sanitizers, unix_now_ns};
-use crate::telemetry::{
-    TelemetryConfig, TelemetryRuntime,
-    normalizer::{
-        NormalizedBatch, NormalizerConfig, ObservedPidContext, PidIdentityResolver,
-        RawSenderContext, TelemetrySink, resolve_sender_against,
+use crate::{
+    select::ProcessMetadata,
+    telemetry::{
+        TelemetryConfig, TelemetryRuntime,
+        normalizer::{
+            NormalizedBatch, NormalizerConfig, ObservedPidContext, PidIdentityResolver,
+            RawSenderContext, TelemetrySink, resolve_sender_against,
+        },
+        peer_identity::{LoopbackPeer, LoopbackPeerCache},
     },
 };
 
 #[derive(Default)]
 struct TrackedSnapshot {
     entries: Vec<ObservedPidContext>,
-    by_host_pid: std::collections::BTreeMap<u32, usize>,
+    by_host_pid: BTreeMap<u32, usize>,
+    tracked_pids: Vec<u32>,
+    unassigned_pids: Vec<u32>,
 }
 
 #[derive(Default)]
-pub(super) struct Tracked(std::sync::RwLock<TrackedSnapshot>);
+pub(super) struct Tracked {
+    snapshot: std::sync::RwLock<TrackedSnapshot>,
+    loopback_cache: LoopbackPeerCache,
+}
 
 impl Tracked {
-    pub(super) fn update(&self, targets: &[super::PlannedTarget]) {
-        let mut entries = Vec::with_capacity(targets.len());
-        let mut by_host_pid = std::collections::BTreeMap::new();
+    pub(super) fn update(
+        &self,
+        targets: &[super::PlannedTarget],
+        unmatched: &[ProcessMetadata],
+        container_ips: &BTreeMap<u32, Vec<IpAddr>>,
+    ) {
+        let mut entries = Vec::with_capacity(targets.len().saturating_add(unmatched.len()));
+        let mut by_host_pid = BTreeMap::new();
+        let mut tracked_pids = Vec::with_capacity(targets.len());
+        let mut unassigned_pids = Vec::with_capacity(unmatched.len());
         for target in targets {
             let p = &target.selected;
             let idx = entries.len();
@@ -43,19 +63,53 @@ impl Tracked {
                 namespace: p.meta.k8s_namespace.clone().unwrap_or_default(),
                 pod: p.meta.k8s_pod_name.clone(),
                 pod_uid: p.meta.k8s_pod_uid.clone(),
+                container_ips: container_ips.get(&p.pid).cloned().unwrap_or_default(),
+                unassigned: false,
             });
             by_host_pid.insert(p.pid, idx);
+            tracked_pids.push(p.pid);
         }
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = TrackedSnapshot {
+        for meta in unmatched {
+            if by_host_pid.contains_key(&meta.pid) {
+                continue;
+            }
+            let idx = entries.len();
+            entries.push(ObservedPidContext {
+                host_pid: Some(meta.pid),
+                ns_pid: meta.ns_pid,
+                process: meta.comm.clone(),
+                executable_name: meta.exe_name.clone(),
+                executable_path: meta.exe_path.clone(),
+                command_args: meta.command_args.clone(),
+                service: meta.env_service.clone().unwrap_or_default(),
+                project: None,
+                container_id: meta.container_id.clone(),
+                container: meta.container_name.clone().unwrap_or_default(),
+                namespace: meta.k8s_namespace.clone().unwrap_or_default(),
+                pod: meta.k8s_pod_name.clone(),
+                pod_uid: meta.k8s_pod_uid.clone(),
+                container_ips: container_ips.get(&meta.pid).cloned().unwrap_or_default(),
+                unassigned: true,
+            });
+            by_host_pid.insert(meta.pid, idx);
+            unassigned_pids.push(meta.pid);
+        }
+        *self
+            .snapshot
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = TrackedSnapshot {
             entries,
             by_host_pid,
+            tracked_pids,
+            unassigned_pids,
         };
+        self.loopback_cache.clear();
     }
 }
 
 impl PidIdentityResolver for Tracked {
     fn resolve_pid(&self, pid: u32) -> Option<ObservedPidContext> {
-        let guard = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        let guard = self.snapshot.read().unwrap_or_else(PoisonError::into_inner);
         guard
             .by_host_pid
             .get(&pid)
@@ -64,18 +118,25 @@ impl PidIdentityResolver for Tracked {
     }
 
     fn resolve_sender(&self, sender: &RawSenderContext) -> Option<ObservedPidContext> {
-        let guard = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        let guard = self.snapshot.read().unwrap_or_else(PoisonError::into_inner);
         resolve_sender_against(sender, &guard.entries)
     }
 
+    fn resolve_loopback_peer(&self, peer: SocketAddr, local_port: u16) -> LoopbackPeer {
+        let (tracked_pids, unassigned_pids) = {
+            let guard = self.snapshot.read().unwrap_or_else(PoisonError::into_inner);
+            (guard.tracked_pids.clone(), guard.unassigned_pids.clone())
+        };
+        self.loopback_cache
+            .resolve(peer, local_port, &tracked_pids, &unassigned_pids)
+    }
+
     fn tracked_pids(&self) -> Vec<u32> {
-        self.0
+        self.snapshot
             .read()
             .unwrap_or_else(PoisonError::into_inner)
-            .by_host_pid
-            .keys()
-            .copied()
-            .collect()
+            .tracked_pids
+            .clone()
     }
 }
 
@@ -436,7 +497,7 @@ mod tracked_identity_tests {
             .collect();
 
         let tracked = Arc::new(Tracked::default());
-        tracked.update(&targets);
+        tracked.update(&targets, &scan.unmatched, &scan.container_ips);
 
         let mut norm = Normalizer::new(
             NormalizerConfig {
@@ -548,6 +609,150 @@ mod tracked_identity_tests {
             unassigned.traces.as_ref().unwrap().spans[0].name,
             "span-ambiguous"
         );
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "end-to-end proc scan with Docker config.v2.json + fib_trie + Tracked + Normalizer"
+    )]
+    fn proc_scan_extracts_bridge_ips_from_docker_config_and_fib_trie_and_isolates_unassigned_containers()
+     {
+        let scratch = Scratch::new();
+        let root_path = scratch.path();
+        let cid_mine = "1010101010101010101010101010101010101010101010101010101010101010";
+        let cid_other = "2020202020202020202020202020202020202020202020202020202020202020";
+
+        // Host's own fib_trie (bridge gateway 172.17.0.1 must be subtracted).
+        std::fs::create_dir_all(root_path.join("proc/self/net")).unwrap();
+        std::fs::write(
+            root_path.join("proc/self/net/fib_trie"),
+            "Local:\n  +-- 172.17.0.0/16 2 0 2\n     |-- 172.17.0.1\n        /32 host LOCAL\n",
+        )
+        .unwrap();
+
+        // d-mine: PID 1 in container, MICROSCOPE_PROJECT=services, IP from Docker config.v2.json.
+        write_fake_proc(
+            root_path,
+            60_001,
+            "node",
+            "Name:\tnode\nNSpid:\t60001\t1\n",
+            &["node", "--require", "./otel.cjs", "server.cjs", "zz"],
+            &format!("0::/system.slice/docker-{cid_mine}.scope\n"),
+            &[("MICROSCOPE_PROJECT", "services")],
+        );
+        let docker_dir = root_path.join(format!("var/lib/docker/containers/{cid_mine}"));
+        std::fs::create_dir_all(&docker_dir).unwrap();
+        std::fs::write(
+            docker_dir.join("config.v2.json"),
+            r#"{"Name":"/d-mine","NetworkSettings":{"Networks":{"bridge":{"IPAddress":"172.17.0.10"}}}}"#,
+        )
+        .unwrap();
+
+        // d-other: IDENTICAL PID 1 command, NO MICROSCOPE_PROJECT, IP only in /proc/<pid>/net/fib_trie.
+        write_fake_proc(
+            root_path,
+            60_002,
+            "node",
+            "Name:\tnode\nNSpid:\t60002\t1\n",
+            &["node", "--require", "./otel.cjs", "server.cjs", "zz"],
+            &format!("0::/system.slice/docker-{cid_other}.scope\n"),
+            &[],
+        );
+        std::fs::create_dir_all(root_path.join("proc/60002/net")).unwrap();
+        std::fs::write(
+            root_path.join("proc/60002/net/fib_trie"),
+            "Local:\n  +-- 172.17.0.0/16 2 0 2\n     |-- 172.17.0.11\n        /32 host LOCAL\n",
+        )
+        .unwrap();
+
+        let root = Root::at(root_path);
+        let opts = ScanOptions {
+            runtime_dirs: vec![std::path::PathBuf::from("/var/lib/docker/containers")],
+            pod_annotations_dir: None,
+            self_pid: 99_999,
+        };
+        let mut cache = BuildIdCache::default();
+        let scan = scan_selected_processes(&root, &opts, &[], &[], false, &mut cache);
+        assert_eq!(scan.selected.len(), 1);
+        assert_eq!(scan.unmatched.len(), 1);
+        assert_eq!(
+            scan.container_ips.get(&60_001).map(Vec::as_slice),
+            Some(&["172.17.0.10".parse::<IpAddr>().unwrap()][..])
+        );
+        assert_eq!(
+            scan.container_ips.get(&60_002).map(Vec::as_slice),
+            Some(&["172.17.0.11".parse::<IpAddr>().unwrap()][..])
+        );
+
+        let targets: Vec<PlannedTarget> = scan
+            .selected
+            .into_iter()
+            .map(|selected| PlannedTarget {
+                selected,
+                preset: Preset::Production,
+                time_unit: TimeUnit::Ns,
+            })
+            .collect();
+        let tracked = Arc::new(Tracked::default());
+        tracked.update(&targets, &scan.unmatched, &scan.container_ips);
+
+        let mut norm = Normalizer::new(
+            NormalizerConfig {
+                agent_id: 42,
+                default_project: None,
+                ..NormalizerConfig::default()
+            },
+            Sanitizer::new(&Builtin::DEFAULT, Vec::new(), HashKey::new(b"test")),
+            Arc::default(),
+            Some(tracked),
+            false,
+        );
+
+        let mut base_attrs = BTreeMap::new();
+        base_attrs.insert("process.pid".into(), "1".into());
+        base_attrs.insert("process.executable.name".into(), "node".into());
+        base_attrs.insert(
+            "process.command_args".into(),
+            r#"["/usr/local/bin/node","/app/server.cjs","zz"]"#.into(),
+        );
+
+        let mut s_mine = RawSenderContext::from_otlp_resource(base_attrs.clone());
+        s_mine.peer_addr = Some("172.17.0.10:45001".parse().unwrap());
+        norm.ingest(TelemetryEvent::Span(RawSpan {
+            ts_ns: 1_700_000_000_000_000_000,
+            name: "from-d-mine".into(),
+            sender: s_mine,
+            ..RawSpan::default()
+        }));
+
+        let mut s_other = RawSenderContext::from_otlp_resource(base_attrs);
+        s_other.peer_addr = Some("172.17.0.11:45002".parse().unwrap());
+        norm.ingest(TelemetryEvent::Span(RawSpan {
+            ts_ns: 1_700_000_000_000_000_000,
+            name: "from-d-other".into(),
+            sender: s_other,
+            ..RawSpan::default()
+        }));
+
+        let batches = norm.cut_batches(1_700_000_005_000_000_000);
+        let svcs = batches
+            .iter()
+            .find(|b| b.project.as_deref() == Some("services"))
+            .expect("d-mine lands in services");
+        let svc_spans = &svcs.traces.as_ref().unwrap().spans;
+        assert_eq!(svc_spans.len(), 1);
+        assert_eq!(svc_spans[0].name, "from-d-mine");
+        assert_eq!(svc_spans[0].pid, 60_001);
+
+        let unassigned = batches
+            .iter()
+            .find(|b| b.project.is_none())
+            .expect("d-other lands in Unassigned");
+        let un_spans = &unassigned.traces.as_ref().unwrap().spans;
+        assert_eq!(un_spans.len(), 1);
+        assert_eq!(un_spans[0].name, "from-d-other");
+        assert_eq!(un_spans[0].pid, 60_002);
     }
 }
 

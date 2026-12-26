@@ -2,7 +2,12 @@
 //! tracked processes (supporting containers, Kubernetes pods, and PID
 //! namespaces without cross-project or host-PID misattribution).
 
-use crate::normalizer::RawSenderContext;
+use std::net::{IpAddr, SocketAddr};
+
+use crate::{
+    normalizer::RawSenderContext,
+    peer_identity::{LoopbackPeer, normalize_ip},
+};
 
 /// Optional resolver enriching incoming telemetry senders with observed
 /// process, container, and Kubernetes context.
@@ -10,7 +15,7 @@ pub trait PidIdentityResolver: Send + Sync {
     fn resolve_pid(&self, pid: u32) -> Option<ObservedPidContext>;
 
     /// Resolves a sender against tracked processes using container/pod identity,
-    /// verified host PID, or corroborated namespace PID.
+    /// verified host PID, peer IP, or corroborated namespace PID.
     fn resolve_sender(&self, sender: &RawSenderContext) -> Option<ObservedPidContext> {
         let pid = sender.pid?;
         let obs = self.resolve_pid(pid)?;
@@ -19,6 +24,12 @@ pub trait PidIdentityResolver: Send + Sync {
         } else {
             None
         }
+    }
+
+    /// Resolves a live loopback TCP peer connection to its owning host PID
+    /// while the HTTP/gRPC request socket is still open.
+    fn resolve_loopback_peer(&self, _peer: SocketAddr, _local_port: u16) -> LoopbackPeer {
+        LoopbackPeer::Unknown
     }
 
     fn tracked_pids(&self) -> Vec<u32> {
@@ -41,6 +52,12 @@ pub struct ObservedPidContext {
     pub namespace: String,
     pub pod: Option<String>,
     pub pod_uid: Option<String>,
+    /// Non-loopback IP addresses owned by this container's network namespace.
+    pub container_ips: Vec<IpAddr>,
+    /// True when this process was observed on the host/container runtime but is
+    /// NOT selected for any project (kept so unassigned containers never collide
+    /// with or steal a tracked container's project).
+    pub unassigned: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,15 +126,20 @@ impl<'a> SenderClaims<'a> {
     }
 }
 
-/// Resolves `sender` against `tracked` processes in strict priority order:
+/// Resolves `sender` against `tracked` (including observed unassigned) processes
+/// in strict priority order:
 ///
-/// 0. Kernel-verified host PID (`SCM_CREDENTIALS`, `/proc/<pid>/fd`, host metrics).
+/// 0a. Kernel-verified host PID (`SCM_CREDENTIALS`, live loopback TCP socket-inode
+///     lookup, `/proc/<pid>/fd`, host metrics). Never falls through on miss.
+/// 0b. Non-loopback peer IP matching a container's dedicated network-namespace IP
+///     (Docker bridge, Pod IP). Never falls through across containers on ambiguity.
 /// 1. Explicit `container.id` / `k8s.pod.uid` (narrowed by `ns_pid` / metadata if
 ///    multiple processes share the container/pod, never falling back to host PIDs).
 /// 2. Verified host PID (`obs.host_pid == sender.pid` with `obs.ns_pid.is_none()`
 ///    and consistent identity metadata).
 /// 3. Corroborated namespace PID (`obs.ns_pid == sender.pid`, requiring at least
-///    one matching identity attribute and a single unambiguous candidate).
+///    one matching identity attribute and a single unambiguous candidate across
+///    ALL observed tracked and unassigned containers).
 #[must_use]
 pub fn resolve_sender_against(
     sender: &RawSenderContext,
@@ -132,6 +154,24 @@ pub fn resolve_sender_against(
     }
 
     let claims = SenderClaims::from_sender(sender);
+
+    // Tier 0b: non-loopback peer IP matching a container's dedicated IP.
+    if let Some(peer) = sender.peer_addr {
+        let peer_ip = normalize_ip(peer.ip());
+        if !peer_ip.is_loopback() && !peer_ip.is_unspecified() {
+            let ip_matches: Vec<&ObservedPidContext> = tracked
+                .iter()
+                .filter(|obs| {
+                    obs.container_ips
+                        .iter()
+                        .any(|&ip| normalize_ip(ip) == peer_ip)
+                })
+                .collect();
+            if !ip_matches.is_empty() {
+                return resolve_within_peer_ip(sender.pid, &claims, &ip_matches);
+            }
+        }
+    }
 
     // Tier 1: explicit container.id and/or k8s.pod.uid.
     if claims.container_id.is_some() || claims.pod_uid.is_some() {
@@ -162,6 +202,55 @@ pub fn resolve_sender_against(
         // collision where both are consistent with the sender's metadata: refuse to guess.
         _ => None,
     }
+}
+
+fn resolve_within_peer_ip(
+    sender_pid: Option<u32>,
+    claims: &SenderClaims<'_>,
+    ip_matches: &[&ObservedPidContext],
+) -> Option<ObservedPidContext> {
+    if ip_matches.len() == 1 {
+        return Some(ip_matches[0].clone());
+    }
+    let owned: Vec<ObservedPidContext> = ip_matches.iter().map(|obs| (*obs).clone()).collect();
+    if claims.container_id.is_some() || claims.pod_uid.is_some() {
+        return resolve_by_container_or_pod(sender_pid, claims, &owned);
+    }
+    let mut candidates: Vec<&ObservedPidContext> = ip_matches
+        .iter()
+        .copied()
+        .filter(|obs| !has_identity_conflict(claims, obs))
+        .collect();
+    if candidates.len() == 1 {
+        return Some(candidates[0].clone());
+    }
+    if candidates.is_empty() {
+        candidates = ip_matches.to_vec();
+    }
+    if let Some(pid) = sender_pid {
+        let by_pid: Vec<&ObservedPidContext> = candidates
+            .iter()
+            .copied()
+            .filter(|obs| obs.ns_pid.or(obs.host_pid) == Some(pid))
+            .collect();
+        if by_pid.len() == 1 {
+            return Some(by_pid[0].clone());
+        }
+        if !by_pid.is_empty() {
+            candidates = by_pid;
+        }
+    }
+    // If all remaining processes sharing this IP belong to the exact same container
+    // (same container_id and same project), pick the first rather than dropping to Unassigned.
+    let first = candidates.first()?;
+    if first.container_id.is_some()
+        && candidates
+            .iter()
+            .all(|obs| obs.container_id == first.container_id && obs.project == first.project)
+    {
+        return Some((*first).clone());
+    }
+    None
 }
 
 /// Checks whether a host-PID match from a simple `PidIdentityResolver` is
@@ -349,19 +438,38 @@ fn obs_has_exe(obs: &ObservedPidContext) -> bool {
             .is_some_and(|s| !s.is_empty())
 }
 
+fn exe_token_matches(a: &str, b: &str) -> bool {
+    let ba = path_basename(a);
+    let bb = path_basename(b);
+    if ba.is_empty() || bb.is_empty() {
+        return false;
+    }
+    if ba == bb {
+        return true;
+    }
+    // Handle symlinked/versioned interpreter names: python / python3 / python3.12, node / nodejs.
+    let is_python = |s: &str| {
+        s == "python"
+            || s.strip_prefix("python").is_some_and(|rest| {
+                !rest.is_empty() && rest.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+            })
+    };
+    let is_node = |s: &str| matches!(s, "node" | "nodejs");
+    (is_python(ba) && is_python(bb)) || (is_node(ba) && is_node(bb))
+}
+
 fn obs_matches_exe_name(sender_exe: &str, obs: &ObservedPidContext) -> bool {
-    let target = path_basename(sender_exe);
-    if target.is_empty() {
+    if path_basename(sender_exe).is_empty() {
         return false;
     }
     obs.executable_name
         .as_deref()
-        .is_some_and(|e| !e.is_empty() && path_basename(e) == target)
-        || (!obs.process.is_empty() && path_basename(&obs.process) == target)
+        .is_some_and(|e| exe_token_matches(sender_exe, e))
+        || (!obs.process.is_empty() && exe_token_matches(sender_exe, &obs.process))
         || obs
             .executable_path
             .as_deref()
-            .is_some_and(|p| !p.is_empty() && path_basename(p) == target)
+            .is_some_and(|p| exe_token_matches(sender_exe, p))
 }
 
 fn exe_status(claims: &SenderClaims<'_>, obs: &ObservedPidContext) -> MatchStatus {
@@ -386,13 +494,14 @@ const CMDLINE_TRUNC_ARGS: usize = 32;
 const CMDLINE_TRUNC_BYTES: usize = 4000;
 
 fn command_status(claims: &SenderClaims<'_>, obs: &ObservedPidContext) -> MatchStatus {
-    // A single-arg cmdline whose basename disagrees with /proc/<pid>/exe indicates
-    // setproctitle/process.title (even when >15 bytes so Linux truncated comm) or an
-    // exe symlink like /sbin/init -> systemd.
-    let obs_cmdline_overwritten = obs.command_args.len() == 1
-        && obs.executable_name.as_deref().is_some_and(|exe| {
-            !exe.is_empty() && path_basename(&obs.command_args[0]) != path_basename(exe)
-        });
+    // A cmdline whose argv[0] disagrees with /proc/<pid>/exe indicates
+    // setproctitle/process.title (even when >15 bytes or shorter than original argv,
+    // leaving trailing NUL-separated fragments) or an exe symlink like /sbin/init -> systemd.
+    let obs_cmdline_overwritten = !obs.command_args.is_empty()
+        && obs
+            .executable_name
+            .as_deref()
+            .is_some_and(|exe| !exe.is_empty() && !exe_token_matches(&obs.command_args[0], exe));
     let obs_cmdline_truncated = obs.command_args.len() >= CMDLINE_TRUNC_ARGS
         || obs
             .command_args
@@ -407,14 +516,18 @@ fn command_status(claims: &SenderClaims<'_>, obs: &ObservedPidContext) -> MatchS
                 &claims.command_args,
                 &obs.command_args,
                 obs_cmdline_truncated,
+                claims,
+                obs,
             );
         }
         if obs_has_exe(obs) {
-            return if obs_matches_exe_name(&claims.command_args[0], obs) {
-                MatchStatus::Matched
-            } else {
-                MatchStatus::Conflict
-            };
+            if obs_matches_exe_name(&claims.command_args[0], obs) {
+                return MatchStatus::Matched;
+            }
+            if claims.exe_name.is_some() || claims.exe_path.is_some() {
+                return exe_status(claims, obs);
+            }
+            return MatchStatus::Conflict;
         }
         return MatchStatus::Neutral;
     }
@@ -463,14 +576,27 @@ fn compare_command_args(
     sender_args: &[String],
     obs_args: &[String],
     obs_truncated: bool,
+    claims: &SenderClaims<'_>,
+    obs: &ObservedPidContext,
 ) -> MatchStatus {
     let (Some(s0), Some(o0)) = (sender_args.first(), obs_args.first()) else {
         return MatchStatus::Neutral;
     };
-    if !arg_matches_token(s0, o0) {
+    let obs_tail = obs_args.get(1..).unwrap_or(&[]);
+    if !exe_token_matches(s0, o0) && !arg_matches_token(s0, o0) {
+        // Python's OTel SDK can report `process.command_args` as `sys.argv` (starting
+        // with the script or folder `/app`, omitting the `python3` interpreter).
+        if !obs_tail.is_empty()
+            && exe_status(claims, obs) == MatchStatus::Matched
+            && sender_args
+                .iter()
+                .filter(|a| !a.is_empty())
+                .all(|sa| obs_tail.iter().any(|oa| arg_matches_token(sa, oa)))
+        {
+            return MatchStatus::Matched;
+        }
         return MatchStatus::Conflict;
     }
-    let obs_tail = obs_args.get(1..).unwrap_or(&[]);
     let all_tail_match = sender_args
         .get(1..)
         .unwrap_or(&[])
@@ -506,8 +632,28 @@ fn strip_script_extension(base: &str) -> Option<&str> {
     None
 }
 
+fn strip_folder_entrypoint(path: &str) -> Option<&str> {
+    for suffix in ["/__main__.py", "/index.js", "/index.cjs", "/index.mjs"] {
+        if let Some(dir) = path.strip_suffix(suffix)
+            && !dir.is_empty()
+        {
+            return Some(dir);
+        }
+    }
+    None
+}
+
 fn arg_matches_token(a: &str, b: &str) -> bool {
+    let a = a.trim_end_matches('/');
+    let b = b.trim_end_matches('/');
     if a == b {
+        return true;
+    }
+    if strip_folder_entrypoint(a)
+        .is_some_and(|dir| dir == b || path_basename(dir) == path_basename(b))
+        || strip_folder_entrypoint(b)
+            .is_some_and(|dir| dir == a || path_basename(dir) == path_basename(a))
+    {
         return true;
     }
     let base_a = path_basename(a);
@@ -1051,5 +1197,174 @@ mod tests {
             resolve_sender_against(&RawSenderContext::from_otlp_resource(attrs_title), &tracked)
                 .expect(">15-byte process.title should match via exe_name");
         assert_eq!(m_title.host_pid, Some(49_003));
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exercises d-mine/d-other, replicas, d-title, and python3 /app in one matrix"
+    )]
+    fn identical_pid1_containers_replicas_renamed_title_and_python_folder_route_accurately() {
+        let ip_mine: IpAddr = "172.17.0.2".parse().unwrap();
+        let ip_other: IpAddr = "172.17.0.3".parse().unwrap();
+        let ip_rep1: IpAddr = "172.17.0.4".parse().unwrap();
+        let ip_rep2: IpAddr = "172.17.0.5".parse().unwrap();
+
+        // 1. Two identical PID-1 containers: d-mine (services) and d-other (unassigned).
+        let mut d_mine = container_node(
+            51_001,
+            1,
+            "1111111111111111111111111111111111111111111111111111111111111111",
+            "server.cjs",
+            "d-mine",
+            "services",
+        );
+        d_mine.command_args.push("zz".into());
+        d_mine.container_ips = vec![ip_mine];
+
+        let mut d_other = container_node(
+            51_002,
+            1,
+            "2222222222222222222222222222222222222222222222222222222222222222",
+            "server.cjs",
+            "d-other",
+            "services",
+        );
+        d_other.project = None;
+        d_other.unassigned = true;
+        d_other.command_args.push("zz".into());
+        d_other.container_ips = vec![ip_other];
+
+        // 2. Two identical replicas in services (both ns_pid=8).
+        let mut c_rep1 = container_node(
+            51_003,
+            8,
+            "3333333333333333333333333333333333333333333333333333333333333333",
+            "server.cjs",
+            "c-rep1",
+            "services",
+        );
+        c_rep1.container_ips = vec![ip_rep1];
+        let mut c_rep2 = container_node(
+            51_004,
+            8,
+            "4444444444444444444444444444444444444444444444444444444444444444",
+            "server.cjs",
+            "c-rep2",
+            "services",
+        );
+        c_rep2.container_ips = vec![ip_rep2];
+
+        // 3. Renamed Next.js process.title leaving trailing NUL-separated fragments in cmdline.
+        let mut d_title = container_node(
+            51_005,
+            11,
+            "5555555555555555555555555555555555555555555555555555555555555555",
+            "server.cjs",
+            "d-title",
+            "services",
+        );
+        d_title.process = "next-server (v1".into();
+        d_title.command_args = vec![
+            "next-server (v15.1.0) long name for the audit".into(),
+            "r.cjs".into(),
+        ];
+
+        // 4. Python container launched as `python3 /app` running `/usr/local/bin/python3.12`.
+        let py_app = ObservedPidContext {
+            host_pid: Some(51_006),
+            ns_pid: Some(12),
+            process: "python3".into(),
+            executable_name: Some("python3.12".into()),
+            executable_path: Some("/usr/local/bin/python3.12".into()),
+            command_args: vec!["python3".into(), "/app".into()],
+            service: "py-api".into(),
+            project: Some("services".into()),
+            container_id: Some(
+                "6666666666666666666666666666666666666666666666666666666666666666".into(),
+            ),
+            ..Default::default()
+        };
+
+        let all = vec![d_mine, d_other, c_rep1, c_rep2, d_title, py_app];
+
+        // Bridge container IP separates d-mine (services) from d-other (unassigned).
+        let mut attrs_pid1 = BTreeMap::new();
+        attrs_pid1.insert("process.pid".into(), "1".into());
+        attrs_pid1.insert("process.executable.name".into(), "node".into());
+        attrs_pid1.insert(
+            "process.command_args".into(),
+            r#"["/usr/local/bin/node","/app/server.cjs","zz"]"#.into(),
+        );
+        let mut from_mine = RawSenderContext::from_otlp_resource(attrs_pid1.clone());
+        from_mine.peer_addr = Some(SocketAddr::new(ip_mine, 41234));
+        let m_mine = resolve_sender_against(&from_mine, &all).expect("d-mine resolves by IP");
+        assert_eq!(m_mine.host_pid, Some(51_001));
+        assert_eq!(m_mine.project.as_deref(), Some("services"));
+
+        let mut from_other = RawSenderContext::from_otlp_resource(attrs_pid1.clone());
+        from_other.peer_addr = Some(SocketAddr::new(ip_other, 41235));
+        let m_other = resolve_sender_against(&from_other, &all).expect("d-other resolves by IP");
+        assert_eq!(m_other.host_pid, Some(51_002));
+        assert_eq!(m_other.project, None);
+
+        // Fallback without peer_addr: d-other's presence in `all` prevents stealing d-mine's project.
+        let no_ip = RawSenderContext::from_otlp_resource(attrs_pid1);
+        assert!(resolve_sender_against(&no_ip, &all).is_none());
+
+        // Replicas c-rep1 and c-rep2 both resolve to services by their bridge IPs.
+        let mut attrs_rep = BTreeMap::new();
+        attrs_rep.insert("process.pid".into(), "8".into());
+        attrs_rep.insert("process.executable.name".into(), "node".into());
+        attrs_rep.insert(
+            "process.command_args".into(),
+            r#"["/usr/local/bin/node","/app/server.cjs"]"#.into(),
+        );
+        let mut s_rep1 = RawSenderContext::from_otlp_resource(attrs_rep.clone());
+        s_rep1.peer_addr = Some(SocketAddr::new(ip_rep1, 50001));
+        let m_rep1 = resolve_sender_against(&s_rep1, &all).expect("c-rep1 resolves by IP");
+        assert_eq!(m_rep1.host_pid, Some(51_003));
+        assert_eq!(m_rep1.project.as_deref(), Some("services"));
+
+        let mut s_rep2 = RawSenderContext::from_otlp_resource(attrs_rep);
+        s_rep2.peer_addr = Some(SocketAddr::new(ip_rep2, 50002));
+        let m_rep2 = resolve_sender_against(&s_rep2, &all).expect("c-rep2 resolves by IP");
+        assert_eq!(m_rep2.host_pid, Some(51_004));
+        assert_eq!(m_rep2.project.as_deref(), Some("services"));
+
+        // d-title with multi-arg overwritten cmdline still matches even on fallback.
+        let mut attrs_title = BTreeMap::new();
+        attrs_title.insert("process.pid".into(), "11".into());
+        attrs_title.insert("process.executable.name".into(), "node".into());
+        attrs_title.insert(
+            "process.command_args".into(),
+            r#"["/usr/local/bin/node","/app/server.cjs"]"#.into(),
+        );
+        let m_title =
+            resolve_sender_against(&RawSenderContext::from_otlp_resource(attrs_title), &all)
+                .expect("d-title with multi-arg overwritten cmdline should match");
+        assert_eq!(m_title.host_pid, Some(51_005));
+        assert_eq!(m_title.project.as_deref(), Some("services"));
+
+        // Python `python3 /app` matches both `sys.argv = ["/app"]` and `["/usr/local/bin/python3", "/app/__main__.py"]`.
+        let mut py_folder = BTreeMap::new();
+        py_folder.insert("process.pid".into(), "12".into());
+        py_folder.insert("process.executable.name".into(), "python3".into());
+        py_folder.insert("process.command".into(), "/app".into());
+        py_folder.insert("process.command_args".into(), r#"["/app"]"#.into());
+        let m_py1 = resolve_sender_against(&RawSenderContext::from_otlp_resource(py_folder), &all)
+            .expect("python3 /app with sys.argv=[/app] should match");
+        assert_eq!(m_py1.host_pid, Some(51_006));
+
+        let mut py_main = BTreeMap::new();
+        py_main.insert("process.pid".into(), "12".into());
+        py_main.insert("process.executable.name".into(), "python3".into());
+        py_main.insert(
+            "process.command_args".into(),
+            r#"["/usr/local/bin/python3","/app/__main__.py"]"#.into(),
+        );
+        let m_py2 = resolve_sender_against(&RawSenderContext::from_otlp_resource(py_main), &all)
+            .expect("python3 /app with __main__.py should match");
+        assert_eq!(m_py2.host_pid, Some(51_006));
     }
 }

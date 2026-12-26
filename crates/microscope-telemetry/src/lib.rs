@@ -22,6 +22,7 @@ pub mod logs_tail;
 pub mod normalizer;
 pub mod otlp;
 pub mod otlp_json;
+pub mod peer_identity;
 pub mod prometheus;
 #[cfg(test)]
 mod scratch;
@@ -569,6 +570,7 @@ impl TelemetryRuntime {
                 cfg.otlp_grpc.bind,
                 Arc::clone(&requests),
                 Arc::clone(&stats),
+                pid_resolver.clone(),
                 stop_rx.clone(),
             )) {
                 Ok(addr) => {
@@ -589,6 +591,7 @@ impl TelemetryRuntime {
                 cfg.prometheus.remote_write_enabled,
                 Arc::clone(&requests),
                 Arc::clone(&stats),
+                pid_resolver.clone(),
                 stop_rx.clone(),
             )) {
                 Ok(addr) => {

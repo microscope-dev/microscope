@@ -742,7 +742,10 @@ fn recorder_loop(
             let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
             guard.policy.active_projects = projs.into_iter().collect();
             guard.policy.active_services = svcs.into_iter().collect();
-            guard.policy.tracked.update(&planned);
+            guard
+                .policy
+                .tracked
+                .update(&planned, &scan.unmatched, &scan.container_ips);
         }
 
         if planned.is_empty() {
@@ -828,6 +831,10 @@ fn recorder_loop(
             let watch_base_preset = record.preset;
             let watch_base_unit = record.time_unit;
             let watch_snapshot = current_snapshot.clone();
+            let watch_tracked = {
+                let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                Arc::clone(&guard.policy.tracked)
+            };
             let churn_cooldown =
                 Duration::from_millis(record.chunk_ms.saturating_mul(3).max(15_000));
 
@@ -880,6 +887,11 @@ fn recorder_loop(
                             }
                         })
                         .collect();
+                    watch_tracked.update(
+                        &next_plan,
+                        &rescanned.unmatched,
+                        &rescanned.container_ips,
+                    );
                     if watch_snapshot.should_restart(
                         &next_plan,
                         &excluded,

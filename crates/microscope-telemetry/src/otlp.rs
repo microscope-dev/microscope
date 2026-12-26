@@ -12,7 +12,7 @@ use std::{
 use axum::{
     Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, Request as AxumRequest, State},
+    extract::{ConnectInfo, DefaultBodyLimit, Request as AxumRequest, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -45,11 +45,13 @@ use tokio::{
 use tonic::{Request, Response as TonicResponse, Status, codec::CompressionEncoding};
 
 use super::{
+    identity::PidIdentityResolver,
     normalizer::{
         MetricKindTag, RawHistogram, RawLog, RawMetric, RawSenderContext, RawSpan, RawSpanEvent,
         RawSpanLink, TelemetryEvent, TelemetryStats, unix_now_ns,
     },
     otlp_json::{decode_otlp_logs_json, decode_otlp_metrics_json, decode_otlp_traces_json},
+    peer_identity::LoopbackPeer,
     prometheus::decode_remote_write,
 };
 
@@ -477,6 +479,45 @@ fn try_push_events(
     }
 }
 
+fn apply_peer_context(
+    events: &mut [TelemetryEvent],
+    peer_addr: Option<SocketAddr>,
+    local_port: u16,
+    pid_resolver: Option<&Arc<dyn PidIdentityResolver>>,
+) {
+    let Some(peer) = peer_addr else {
+        return;
+    };
+    let loopback_outcome = if peer.ip().is_loopback() {
+        pid_resolver.map_or(LoopbackPeer::Unknown, |r| {
+            r.resolve_loopback_peer(peer, local_port)
+        })
+    } else {
+        LoopbackPeer::Unknown
+    };
+    for ev in events {
+        let sender = match ev {
+            TelemetryEvent::Log(r) => &mut r.sender,
+            TelemetryEvent::Span(r) => &mut r.sender,
+            TelemetryEvent::Metric(r) => &mut r.sender,
+            TelemetryEvent::Histogram(r) => &mut r.sender,
+        };
+        sender.peer_addr = Some(peer);
+        sender.local_port = Some(local_port);
+        match loopback_outcome {
+            LoopbackPeer::HostPid(host_pid) => {
+                sender.pid = Some(host_pid);
+                sender.kernel_verified_pid = true;
+            }
+            LoopbackPeer::NotAnyTracked => {
+                sender.pid = None;
+                sender.kernel_verified_pid = true;
+            }
+            LoopbackPeer::Unknown => {}
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // OTLP gRPC server (tonic)
 // ---------------------------------------------------------------------------
@@ -485,6 +526,8 @@ fn try_push_events(
 struct OtlpGrpcSvc {
     tx: RequestSender,
     stats: Arc<TelemetryStats>,
+    pid_resolver: Option<Arc<dyn PidIdentityResolver>>,
+    local_port: u16,
 }
 
 #[tonic::async_trait]
@@ -493,7 +536,14 @@ impl LogsService for OtlpGrpcSvc {
         &self,
         request: Request<ExportLogsServiceRequest>,
     ) -> Result<TonicResponse<ExportLogsServiceResponse>, Status> {
-        let events = convert_otlp_logs(request.into_inner());
+        let peer_addr = request.remote_addr();
+        let mut events = convert_otlp_logs(request.into_inner());
+        apply_peer_context(
+            &mut events,
+            peer_addr,
+            self.local_port,
+            self.pid_resolver.as_ref(),
+        );
         let partial = match try_push_events("otlp_grpc", events, &self.tx, &self.stats) {
             PushOutcome::Accepted => None,
             PushOutcome::Refused => {
@@ -516,7 +566,14 @@ impl TraceService for OtlpGrpcSvc {
         &self,
         request: Request<ExportTraceServiceRequest>,
     ) -> Result<TonicResponse<ExportTraceServiceResponse>, Status> {
-        let events = convert_otlp_traces(request.into_inner());
+        let peer_addr = request.remote_addr();
+        let mut events = convert_otlp_traces(request.into_inner());
+        apply_peer_context(
+            &mut events,
+            peer_addr,
+            self.local_port,
+            self.pid_resolver.as_ref(),
+        );
         let partial = match try_push_events("otlp_grpc", events, &self.tx, &self.stats) {
             PushOutcome::Accepted => None,
             PushOutcome::Refused => {
@@ -539,7 +596,14 @@ impl MetricsService for OtlpGrpcSvc {
         &self,
         request: Request<ExportMetricsServiceRequest>,
     ) -> Result<TonicResponse<ExportMetricsServiceResponse>, Status> {
-        let events = convert_otlp_metrics(request.into_inner());
+        let peer_addr = request.remote_addr();
+        let mut events = convert_otlp_metrics(request.into_inner());
+        apply_peer_context(
+            &mut events,
+            peer_addr,
+            self.local_port,
+            self.pid_resolver.as_ref(),
+        );
         let partial = match try_push_events("otlp_grpc", events, &self.tx, &self.stats) {
             PushOutcome::Accepted => None,
             PushOutcome::Refused => {
@@ -561,12 +625,18 @@ pub async fn spawn_otlp_grpc(
     bind_addr: SocketAddr,
     tx: RequestSender,
     stats: Arc<TelemetryStats>,
+    pid_resolver: Option<Arc<dyn PidIdentityResolver>>,
     mut stop: watch::Receiver<bool>,
 ) -> anyhow::Result<SocketAddr> {
     let listener = TcpListener::bind(bind_addr).await?;
     let local_addr = listener.local_addr()?;
     let incoming = tonic::transport::server::TcpIncoming::from(listener);
-    let svc = OtlpGrpcSvc { tx, stats };
+    let svc = OtlpGrpcSvc {
+        tx,
+        stats,
+        pid_resolver,
+        local_port: local_addr.port(),
+    };
 
     let logs_svc = LogsServiceServer::new(svc.clone())
         .accept_compressed(CompressionEncoding::Gzip)
@@ -606,6 +676,8 @@ pub async fn spawn_otlp_grpc(
 struct OtlpHttpState {
     tx: RequestSender,
     stats: Arc<TelemetryStats>,
+    pid_resolver: Option<Arc<dyn PidIdentityResolver>>,
+    local_port: u16,
     enable_remote_write: bool,
 }
 
@@ -679,13 +751,18 @@ fn backpressure_503() -> Response {
     resp
 }
 
-async fn http_logs(State(st): State<OtlpHttpState>, headers: HeaderMap, body: Bytes) -> Response {
+async fn http_logs(
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    State(st): State<OtlpHttpState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let raw = match decompress_http_body(&headers, &body) {
         Ok(b) => b,
         Err(e) => return e.into_response(),
     };
     let json = is_json_content(&headers);
-    let events = match if json {
+    let mut events = match if json {
         decode_otlp_logs_json(&raw)
     } else {
         decode_otlp_logs_proto(&raw)
@@ -699,6 +776,12 @@ async fn http_logs(State(st): State<OtlpHttpState>, headers: HeaderMap, body: By
                 .into_response();
         }
     };
+    apply_peer_context(
+        &mut events,
+        Some(peer_addr),
+        st.local_port,
+        st.pid_resolver.as_ref(),
+    );
     let rejected = match try_push_events("otlp_http", events, &st.tx, &st.stats) {
         PushOutcome::Accepted => 0,
         PushOutcome::Refused => return backpressure_503(),
@@ -737,13 +820,18 @@ async fn http_logs(State(st): State<OtlpHttpState>, headers: HeaderMap, body: By
     }
 }
 
-async fn http_traces(State(st): State<OtlpHttpState>, headers: HeaderMap, body: Bytes) -> Response {
+async fn http_traces(
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    State(st): State<OtlpHttpState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let raw = match decompress_http_body(&headers, &body) {
         Ok(b) => b,
         Err(e) => return e.into_response(),
     };
     let json = is_json_content(&headers);
-    let events = match if json {
+    let mut events = match if json {
         decode_otlp_traces_json(&raw)
     } else {
         decode_otlp_traces_proto(&raw)
@@ -757,6 +845,12 @@ async fn http_traces(State(st): State<OtlpHttpState>, headers: HeaderMap, body: 
                 .into_response();
         }
     };
+    apply_peer_context(
+        &mut events,
+        Some(peer_addr),
+        st.local_port,
+        st.pid_resolver.as_ref(),
+    );
     let rejected = match try_push_events("otlp_http", events, &st.tx, &st.stats) {
         PushOutcome::Accepted => 0,
         PushOutcome::Refused => return backpressure_503(),
@@ -796,6 +890,7 @@ async fn http_traces(State(st): State<OtlpHttpState>, headers: HeaderMap, body: 
 }
 
 async fn http_metrics(
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
     State(st): State<OtlpHttpState>,
     headers: HeaderMap,
     body: Bytes,
@@ -805,7 +900,7 @@ async fn http_metrics(
         Err(e) => return e.into_response(),
     };
     let json = is_json_content(&headers);
-    let events = match if json {
+    let mut events = match if json {
         decode_otlp_metrics_json(&raw)
     } else {
         decode_otlp_metrics_proto(&raw)
@@ -819,6 +914,12 @@ async fn http_metrics(
                 .into_response();
         }
     };
+    apply_peer_context(
+        &mut events,
+        Some(peer_addr),
+        st.local_port,
+        st.pid_resolver.as_ref(),
+    );
     let rejected = match try_push_events("otlp_http", events, &st.tx, &st.stats) {
         PushOutcome::Accepted => 0,
         PushOutcome::Refused => return backpressure_503(),
@@ -857,14 +958,18 @@ async fn http_metrics(
     }
 }
 
-async fn http_remote_write(State(st): State<OtlpHttpState>, body: Bytes) -> Response {
+async fn http_remote_write(
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    State(st): State<OtlpHttpState>,
+    body: Bytes,
+) -> Response {
     if !st.enable_remote_write {
         return StatusCode::NOT_FOUND.into_response();
     }
     if body.len() > MAX_HTTP_BODY_BYTES {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     }
-    let events = match decode_remote_write(&body, &RawSenderContext::default()) {
+    let mut events = match decode_remote_write(&body, &RawSenderContext::default()) {
         Ok(ev) => ev,
         Err(e) => {
             return (
@@ -874,6 +979,12 @@ async fn http_remote_write(State(st): State<OtlpHttpState>, body: Bytes) -> Resp
                 .into_response();
         }
     };
+    apply_peer_context(
+        &mut events,
+        Some(peer_addr),
+        st.local_port,
+        st.pid_resolver.as_ref(),
+    );
     match try_push_events("prometheus_remote_write", events, &st.tx, &st.stats) {
         PushOutcome::Refused => backpressure_503(),
         PushOutcome::Accepted | PushOutcome::OversizedPartial { .. } => {
@@ -905,6 +1016,7 @@ pub async fn spawn_otlp_http(
     enable_remote_write: bool,
     tx: RequestSender,
     stats: Arc<TelemetryStats>,
+    pid_resolver: Option<Arc<dyn PidIdentityResolver>>,
     mut stop: watch::Receiver<bool>,
 ) -> anyhow::Result<SocketAddr> {
     let listener = TcpListener::bind(bind_addr).await?;
@@ -912,6 +1024,8 @@ pub async fn spawn_otlp_http(
     let http_state = OtlpHttpState {
         tx,
         stats: Arc::clone(&stats),
+        pid_resolver,
+        local_port: local_addr.port(),
         enable_remote_write,
     };
     let app = Router::new()
@@ -927,15 +1041,18 @@ pub async fn spawn_otlp_http(
         .with_state(http_state);
 
     tokio::spawn(async move {
-        let _ = axum::serve(listener, app)
-            .with_graceful_shutdown(async move {
-                while !*stop.borrow() {
-                    if stop.changed().await.is_err() {
-                        break;
-                    }
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
+            while !*stop.borrow() {
+                if stop.changed().await.is_err() {
+                    break;
                 }
-            })
-            .await;
+            }
+        })
+        .await;
     });
     Ok(local_addr)
 }
@@ -1028,6 +1145,7 @@ mod tests {
                 true,
                 Arc::new(Mutex::new(tx)),
                 Arc::clone(&stats),
+                None,
                 stop_rx,
             )
             .await
@@ -1080,6 +1198,7 @@ mod tests {
                 false,
                 Arc::new(Mutex::new(tx)),
                 Arc::clone(&stats),
+                None,
                 stop_rx,
             )
             .await
@@ -1152,6 +1271,7 @@ mod tests {
                 false,
                 Arc::new(Mutex::new(tx)),
                 Arc::clone(&stats),
+                None,
                 stop_rx,
             )
             .await
@@ -1205,6 +1325,8 @@ mod tests {
             let svc = OtlpGrpcSvc {
                 tx: Arc::new(Mutex::new(tx)),
                 stats: Arc::clone(&stats),
+                pid_resolver: None,
+                local_port: 4317,
             };
             let req = ExportTraceServiceRequest {
                 resource_spans: vec![ResourceSpans {
@@ -1269,6 +1391,7 @@ mod tests {
                 true,
                 Arc::new(Mutex::new(tx)),
                 Arc::clone(&stats),
+                None,
                 stop_rx,
             )
             .await
