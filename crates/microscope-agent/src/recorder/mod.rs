@@ -480,6 +480,11 @@ fn sleep_interruptible(stop: &AtomicBool, total: Duration) {
     }
 }
 
+/// Consecutive rescans (at `RESCAN_INTERVAL`) a newly discovered PID must
+/// survive before triggering a session restart, preventing short-lived
+/// subprocesses (cron jobs, health checks, `sleep 2`) from thrashing sessions.
+const NEW_PID_STABLE_SCANS: u8 = 4;
+
 #[derive(Clone, PartialEq, Eq)]
 struct TargetKey {
     project: Option<String>,
@@ -491,15 +496,12 @@ struct TargetKey {
 #[derive(Clone)]
 struct SessionSnapshot {
     by_pid: BTreeMap<u32, TargetKey>,
-    services: BTreeSet<(Option<String>, String)>,
 }
 
 impl SessionSnapshot {
     fn from_targets(targets: &[PlannedTarget]) -> Self {
         let mut by_pid = BTreeMap::new();
-        let mut services = BTreeSet::new();
         for t in targets {
-            services.insert((t.selected.project.clone(), t.selected.service.clone()));
             by_pid.insert(
                 t.selected.pid,
                 TargetKey {
@@ -510,17 +512,18 @@ impl SessionSnapshot {
                 },
             );
         }
-        Self { by_pid, services }
+        Self { by_pid }
     }
 
-    /// Distinguishes urgent control/service changes (immediate restart) from routine
-    /// same-service PID churn (debounced to avoid thrashing on short-lived forks such as
-    /// PostgreSQL connections).
+    /// Distinguishes urgent control changes on already-attached processes
+    /// (immediate restart) from newly appearing processes or services
+    /// (debounced until a PID survives `NEW_PID_STABLE_SCANS` consecutive
+    /// rescans and `churn_cooldown` has elapsed).
     fn should_restart(
         &self,
         next: &[PlannedTarget],
         excluded_pids: &BTreeSet<u32>,
-        pending_new_pids: &mut BTreeSet<u32>,
+        pending_new_pids: &mut BTreeMap<u32, u8>,
         elapsed: Duration,
         churn_cooldown: Duration,
     ) -> bool {
@@ -528,7 +531,8 @@ impl SessionSnapshot {
             return true;
         }
         let mut surviving_attached = 0_usize;
-        let mut new_pids = BTreeSet::new();
+        let mut next_pending = BTreeMap::new();
+        let mut has_stable_new = false;
         for t in next {
             let key = TargetKey {
                 project: t.selected.project.clone(),
@@ -542,20 +546,21 @@ impl SessionSnapshot {
                     return true;
                 }
             } else {
-                if !self
-                    .services
-                    .contains(&(t.selected.project.clone(), t.selected.service.clone()))
-                {
-                    return true;
+                let seen = pending_new_pids
+                    .get(&t.selected.pid)
+                    .copied()
+                    .unwrap_or(0)
+                    .saturating_add(1);
+                if seen >= NEW_PID_STABLE_SCANS {
+                    has_stable_new = true;
                 }
-                new_pids.insert(t.selected.pid);
+                next_pending.insert(t.selected.pid, seen);
             }
         }
         if !self.by_pid.is_empty() && surviving_attached == 0 {
             return true;
         }
-        let has_stable_new = new_pids.iter().any(|pid| pending_new_pids.contains(pid));
-        *pending_new_pids = new_pids;
+        *pending_new_pids = next_pending;
         has_stable_new && elapsed >= churn_cooldown
     }
 }
@@ -811,7 +816,7 @@ fn recorder_loop(
             let build_ids_ref = &build_ids;
             scope.spawn(move || {
                 let session_started = std::time::Instant::now();
-                let mut pending_new_pids = BTreeSet::new();
+                let mut pending_new_pids = BTreeMap::new();
                 while !stop.load(Ordering::Relaxed)
                     && !watcher_done.load(Ordering::Relaxed)
                     && !sess_stop_watch.load(Ordering::Relaxed)

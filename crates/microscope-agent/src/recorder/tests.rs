@@ -592,3 +592,104 @@ fn over_budget_warnings_extracts_only_warning_markers() {
     let capture = builder.finish();
     assert_eq!(over_budget_warnings(&capture), vec![warning.as_str()]);
 }
+
+#[test]
+fn session_snapshot_debounces_transient_subprocesses_and_attaches_persistent_services() {
+    use std::collections::BTreeSet;
+
+    use super::{NEW_PID_STABLE_SCANS, SessionSnapshot};
+
+    let make_target = |pid: u32, project: &str, service: &str| PlannedTarget {
+        selected: SelectedProcess {
+            pid,
+            program: service.into(),
+            project: Some(project.into()),
+            service: service.into(),
+            service_explicit: true,
+            matched_by: "env: MICROSCOPE_PROJECT".into(),
+            meta: ProcessMetadata {
+                pid,
+                comm: service.into(),
+                ..ProcessMetadata::default()
+            },
+        },
+        preset: Preset::Production,
+        time_unit: TimeUnit::Ms,
+    };
+
+    let base = vec![make_target(100, "node-shop", "api")];
+    let snap = SessionSnapshot::from_targets(&base);
+    let excluded = BTreeSet::new();
+    let cooldown = Duration::from_secs(15);
+    let mut pending = BTreeMap::new();
+
+    // A 2-second transient subprocess with a brand-new service (e.g. `sleep 2` every 10 s)
+    // is seen on 2 consecutive 1 s rescans, then exits. Must NEVER restart the session,
+    // even well after churn_cooldown has elapsed.
+    for cycle in 0..5_u32 {
+        let short_pid = 2000 + cycle;
+        let with_short = vec![
+            make_target(100, "node-shop", "api"),
+            make_target(short_pid, "node-shop", "sleep"),
+        ];
+        for tick in 0..2 {
+            assert!(
+                !snap.should_restart(
+                    &with_short,
+                    &excluded,
+                    &mut pending,
+                    Duration::from_secs(60 + u64::from(cycle) * 10 + tick),
+                    cooldown,
+                ),
+                "transient 2s subprocess must not restart session (cycle {cycle}, tick {tick})"
+            );
+        }
+        // Subprocess exits on the next rescan.
+        assert!(!snap.should_restart(
+            &base,
+            &excluded,
+            &mut pending,
+            Duration::from_secs(60 + u64::from(cycle) * 10 + 2),
+            cooldown,
+        ));
+    }
+
+    // A persistent new service still respects churn_cooldown and attaches once stable.
+    let with_new_svc = vec![
+        make_target(100, "node-shop", "api"),
+        make_target(3000, "node-shop", "worker"),
+    ];
+    for scan in 1..NEW_PID_STABLE_SCANS {
+        assert!(
+            !snap.should_restart(
+                &with_new_svc,
+                &excluded,
+                &mut pending,
+                Duration::from_secs(30),
+                cooldown,
+            ),
+            "must wait until scan {NEW_PID_STABLE_SCANS} (at scan {scan})"
+        );
+    }
+    // Stable on scan NEW_PID_STABLE_SCANS, but still blocked during cooldown.
+    assert!(!snap.should_restart(
+        &with_new_svc,
+        &excluded,
+        &mut pending,
+        Duration::from_secs(5),
+        cooldown,
+    ));
+    // Once cooldown elapsed, persistent new service triggers restart cleanly.
+    assert!(snap.should_restart(
+        &with_new_svc,
+        &excluded,
+        &mut pending,
+        Duration::from_secs(15),
+        cooldown,
+    ));
+
+    // Urgent changes on already-attached PIDs (excluded or preset change) still restart immediately.
+    let mut excl = BTreeSet::new();
+    excl.insert(100);
+    assert!(snap.should_restart(&base, &excl, &mut pending, Duration::ZERO, cooldown));
+}
