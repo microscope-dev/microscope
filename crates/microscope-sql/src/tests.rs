@@ -512,6 +512,92 @@ fn physical_table_routing_matches_spec() {
 }
 
 #[test]
+fn short_windows_read_raw_spans_and_logs_instead_of_1m_summaries() {
+    // Unaligned 60s window inside raw retention must read raw tables so partial
+    // minutes are not dropped by minute-bucketed summary tables.
+    let unaligned_now = NOW_NS + 19 * Interval::SECOND;
+    let win_minute = Some(TimeWindow {
+        from_ns: unaligned_now - 60 * Interval::SECOND,
+        to_ns: unaligned_now,
+    });
+    let win_quarter_hour = Some(TimeWindow {
+        from_ns: unaligned_now - 15 * Interval::MINUTE,
+        to_ns: unaligned_now,
+    });
+    let one_hour = Some(TimeWindow {
+        from_ns: unaligned_now - Interval::HOUR,
+        to_ns: unaligned_now,
+    });
+    let old_short = Some(TimeWindow {
+        from_ns: unaligned_now - 10 * Interval::DAY - 60 * Interval::SECOND,
+        to_ns: unaligned_now - 10 * Interval::DAY,
+    });
+
+    for (sql, raw_tbl, sum_tbl) in [
+        (
+            "SELECT count(*) FROM spans",
+            PhysicalTable::Spans,
+            PhysicalTable::SpanStats1m,
+        ),
+        (
+            "SELECT count(*) FROM logs",
+            PhysicalTable::Logs,
+            PhysicalTable::LogStats1m,
+        ),
+    ] {
+        for (window, expected, label) in [
+            (win_minute, raw_tbl, "60s"),
+            (win_quarter_hour, raw_tbl, "15m"),
+            (one_hour, sum_tbl, "1h"),
+            (old_short, sum_tbl, "10d-old 60s"),
+        ] {
+            let checked = check(parse(sql).unwrap()).unwrap();
+            let planned = plan(
+                checked,
+                PlanOptions {
+                    now_ns: unaligned_now,
+                    window,
+                    enforce_raw_retention: true,
+                },
+            )
+            .unwrap();
+            assert_eq!(planned.physical, expected, "{sql} ({label})");
+        }
+    }
+
+    // Explicit 1h bucket over a short window inside raw retention must not jump
+    // to SpanStats1h and drop the partial hour.
+    let hourly = check(
+        parse("SELECT time_bucket(ts, '1 hour') AS t, count(*) FROM spans GROUP BY t").unwrap(),
+    )
+    .unwrap();
+    let short_hourly = plan(
+        hourly.clone(),
+        PlanOptions {
+            now_ns: unaligned_now,
+            window: win_quarter_hour,
+            enforce_raw_retention: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(short_hourly.physical, PhysicalTable::Spans);
+
+    let long_hourly = plan(
+        hourly,
+        PlanOptions {
+            now_ns: unaligned_now,
+            window: Some(TimeWindow {
+                from_ns: unaligned_now - 12 * Interval::HOUR,
+                to_ns: unaligned_now,
+            }),
+            enforce_raw_retention: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(long_hourly.physical, PhysicalTable::SpanStats1h);
+}
+
+#[test]
 fn diagnostics_hints_and_safety_guards() {
     // JOIN hint
     let err =

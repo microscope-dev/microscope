@@ -139,10 +139,12 @@ fn choose_physical_table(
 
     match checked.query.from {
         TableName::Logs => {
+            let outside_raw = age_ns > 7 * Interval::DAY;
             if checked.is_aggregate
                 && !checked.uses_raw_only
                 && !checked.uses_search
                 && bucket.is_none_or(|b| b >= Interval::MINUTE)
+                && (outside_raw || span_ns >= Interval::HOUR)
                 && log_aggs_only_count(&checked.query)
                 && log_cols_in_summary(&checked.referenced_columns)
             {
@@ -163,10 +165,13 @@ fn choose_physical_table(
                     PhysicalTable::Spans
                 } else if age_ns > 60 * Interval::DAY
                     || span_ns > 60 * Interval::DAY
-                    || bucket.is_some_and(|b| b >= Interval::HOUR)
+                    || (bucket.is_some_and(|b| b >= Interval::HOUR)
+                        && (outside_raw || span_ns >= 6 * Interval::HOUR))
                 {
                     PhysicalTable::SpanStats1h
-                } else if bucket.is_none_or(|b| b >= Interval::MINUTE) {
+                } else if bucket.is_none_or(|b| b >= Interval::MINUTE)
+                    && (outside_raw || span_ns >= Interval::HOUR)
+                {
                     PhysicalTable::SpanStats1m
                 } else {
                     PhysicalTable::Spans
