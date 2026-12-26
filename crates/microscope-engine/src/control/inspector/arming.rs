@@ -282,10 +282,6 @@ pub(super) fn script_mapped<P: LiveTraceOps>(
     super::publish_scripts_loaded(ctrl, local_sources);
     super::super::breakpoints::publish_breakpoints_changed(ctrl);
 }
-#[cfg_attr(
-    not(debug_assertions),
-    expect(unused_variables, reason = "only recorded")
-)]
 pub(super) fn breakpoint_set<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
     runtime: RuntimeId,
