@@ -22,11 +22,11 @@ impl Inspector {
         {
             return result.clone();
         }
-        if self.ever_resolved.contains(&number) {
-            return Ok(());
-        }
         if let Status::Failed { reason, .. } = &self.status {
             return Err(Arc::clone(reason));
+        }
+        if self.ever_resolved.contains(&number) {
+            return Ok(());
         }
         let states = || {
             self.status
