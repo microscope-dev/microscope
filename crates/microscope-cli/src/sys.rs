@@ -28,6 +28,16 @@ pub const MAX_SOCKET_PATH: usize = 103;
 #[cfg(not(target_os = "macos"))]
 pub const MAX_SOCKET_PATH: usize = 107;
 
+/// Builds a [`Command`] that clears ambient Linux capabilities (such as
+/// `CAP_BPF` and `CAP_PERFMON`) before `exec` so helper programs (`edit`,
+/// pagers, `git`, browser openers) never inherit microscope's privileges.
+#[must_use]
+pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut cmd = Command::new(program);
+    microscope_engine::backend::clear_ambient_caps_on_exec(&mut cmd);
+    cmd
+}
+
 /// Opens `url` in the user's desktop browser (`open` on macOS, `xdg-open` elsewhere).
 pub fn open_url_in_browser(url: &str) -> io::Result<Child> {
     let opener = if cfg!(target_os = "macos") {
@@ -35,7 +45,7 @@ pub fn open_url_in_browser(url: &str) -> io::Result<Child> {
     } else {
         "xdg-open"
     };
-    Command::new(opener)
+    command(opener)
         .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -234,5 +244,41 @@ pub fn socket_address(path: &Path) -> io::Result<(PathBuf, Option<SocketPathGuar
                 path.display()
             ),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spawned_helper_command_clears_ambient_capabilities() {
+        #[cfg(target_os = "linux")]
+        {
+            let output = command("sh")
+                .args(["-c", "grep -E '^(CapAmb|CapEff):' /proc/self/status"])
+                .output()
+                .expect("spawn sh via sys::command");
+            assert!(output.status.success(), "{output:?}");
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                text.lines().any(|line| line.starts_with("CapAmb:")
+                    && line.trim_end().ends_with("0000000000000000")),
+                "CapAmb must be cleared: {text}"
+            );
+            assert!(
+                text.lines().any(|line| line.starts_with("CapEff:")
+                    && line.trim_end().ends_with("0000000000000000")),
+                "CapEff must be cleared: {text}"
+            );
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let status = command("sh")
+                .args(["-c", "true"])
+                .status()
+                .expect("spawn sh via sys::command");
+            assert!(status.success());
+        }
     }
 }

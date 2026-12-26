@@ -867,9 +867,7 @@ pub(super) async fn edit(session: &CommandSession) -> Result<String> {
     };
 
     let status = tokio::task::spawn_blocking(move || {
-        let mut editor = std::process::Command::new("sh")
-            .args(["-c", &command])
-            .spawn()?;
+        let mut editor = crate::sys::command("sh").args(["-c", &command]).spawn()?;
         super::super::wait_for_child(&mut editor)
     })
     .await??;

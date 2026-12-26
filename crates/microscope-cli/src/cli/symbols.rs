@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
@@ -493,7 +492,7 @@ fn collect_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
 }
 
 pub fn detect_git_commit() -> Option<String> {
-    let output = Command::new("git")
+    let output = crate::sys::command("git")
         .args(["rev-parse", "--short=12", "HEAD"])
         .output()
         .ok()?;

@@ -1115,7 +1115,7 @@ impl Cli {
 }
 
 fn page(pager: &str, text: &str) -> io::Result<bool> {
-    let mut child = std::process::Command::new("sh")
+    let mut child = crate::sys::command("sh")
         .args(["-c", pager])
         .stdin(std::process::Stdio::piped())
         .spawn()?;
