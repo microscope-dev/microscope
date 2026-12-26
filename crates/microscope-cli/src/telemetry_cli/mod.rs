@@ -1,8 +1,9 @@
-//! Telemetry query CLI (`sql`, `logs`, `traces`, `metrics`, `schema`) and
+//! Telemetry query CLI (`sql`, `logs`, `traces`, `metrics`) and
 //! local collection mode (`run`).
 
 pub mod commands;
 pub mod format;
+pub mod run_extra;
 pub mod run_local;
 #[cfg(test)]
 mod tests;

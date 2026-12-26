@@ -197,7 +197,7 @@ fn kernel_read_samples_cover_cpu_time_and_keep_the_calling_user_stack() {
         "sampled {sampled} of {counted} ns"
     );
     let callers = Command::new(crate::support::microscope_bin())
-        .args(["report", "--focus", "[kernel: read]", "--invert", "--tree"])
+        .args(["profile", "--focus", "[kernel: read]", "--invert", "--tree"])
         .arg(scratch.path().join("true.usprof"))
         .output()
         .expect("report the read's callers");

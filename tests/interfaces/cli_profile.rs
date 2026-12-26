@@ -35,7 +35,7 @@ fn symbolize_writes_in_symbols_a_recording_left_for_later() {
     std::fs::remove_file(&program).expect("delete the program");
     let profile = profile.to_string_lossy().into_owned();
 
-    let unnamed = assert_success(microscope(&["report", &profile]));
+    let unnamed = assert_success(microscope(&["profile", &profile]));
     assert!(
         unnamed.contains(
             "basic could not be symbolized, so its addresses stay: its file is gone, and no debug directory or server has \
@@ -47,6 +47,7 @@ fn symbolize_writes_in_symbols_a_recording_left_for_later() {
 
     let root = fixture("build/test-programs/split/debug-root");
     let symbolized = microscope(&[
+        "profile",
         "symbolize",
         &profile,
         "--debug-dir",
@@ -55,7 +56,7 @@ fn symbolize_writes_in_symbols_a_recording_left_for_later() {
     assert!(symbolized.status.success(), "{symbolized:?}");
     let said = String::from_utf8_lossy(&symbolized.stderr);
     assert!(said.contains("basic: 4 frames from "), "{said}");
-    let named = assert_success(microscope(&["report", &profile]));
+    let named = assert_success(microscope(&["profile", &profile]));
     assert!(!named.contains("could not be symbolized"), "{named}");
     assert_in_order(&named, &["breakpoint_target", "main"]);
 }
@@ -156,13 +157,13 @@ fn a_recording_without_bpf_records_no_calls_unless_they_were_asked_for() {
 fn help_documents_symbolize_later_base_workflow() {
     let record_help = assert_success(microscope(&["record", "--help"]));
     assert!(
-        record_help.contains("--symbolize later") && record_help.contains("report --base"),
+        record_help.contains("--symbolize later") && record_help.contains("profile --base"),
         "{record_help}"
     );
-    let report_help = assert_success(microscope(&["report", "--help"]));
+    let profile_help = assert_success(microscope(&["profile", "--help"]));
     assert!(
-        report_help.contains("--symbolize later") && report_help.contains("report --base"),
-        "{report_help}"
+        profile_help.contains("--symbolize later") && profile_help.contains("profile --base"),
+        "{profile_help}"
     );
 }
 
@@ -261,7 +262,7 @@ fn record_cpu_pins_only_target_and_taskset_labels_post_exec_binary() {
     assert_eq!(profile.setting("cpus"), Some(cpu_arg.as_str()));
 
     // Non-wrapper `sh -c` keeps its own program title (not `grep`).
-    let pinned_report = assert_success(microscope(&["report", &pinned_profile.to_string_lossy()]));
+    let pinned_report = assert_success(microscope(&["profile", &pinned_profile.to_string_lossy()]));
     assert!(
         pinned_report
             .lines()
@@ -329,7 +330,7 @@ fn record_cpu_pins_only_target_and_taskset_labels_post_exec_binary() {
             &long_bin.to_string_lossy(),
         ]);
         assert!(wrapped.status.success(), "{wrapped:?}");
-        let report = assert_success(microscope(&["report", &wrapped_profile.to_string_lossy()]));
+        let report = assert_success(microscope(&["profile", &wrapped_profile.to_string_lossy()]));
         let first_line = report.lines().next().unwrap_or_default();
         assert!(
             first_line.starts_with("long-target-binary-name-12345:"),
@@ -354,7 +355,7 @@ fn report_reshapes_stacks_in_the_order_the_flags_are_given() {
     assert!(recorded.status.success(), "{recorded:?}");
     let profile = profile.to_string_lossy();
     let tree = |flags: &[&str]| -> Vec<(String, String)> {
-        let mut arguments = vec!["report", &*profile, "--tree", "--min-percent", "5"];
+        let mut arguments = vec!["profile", &*profile, "--tree", "--min-percent", "5"];
         arguments.extend_from_slice(flags);
         assert_success(microscope(&arguments))
             .lines()
@@ -447,7 +448,7 @@ fn report_lists_processes_and_selects_them() {
     );
     let path = profile.to_string_lossy();
 
-    let report = assert_success(microscope(&["report", &path]));
+    let report = assert_success(microscope(&["profile", &path]));
     let header = report
         .lines()
         .position(|line| line == "Processes:")
@@ -476,7 +477,7 @@ fn report_lists_processes_and_selects_them() {
     let (first, second) = (pid_of("30000000"), pid_of("30000001"));
 
     let selected = |flag: &str, value: &str| {
-        let report = assert_success(microscope(&["report", &path, flag, value]));
+        let report = assert_success(microscope(&["profile", &path, flag, value]));
         let line = report
             .lines()
             .find(|line| line.starts_with("Selected: "))
@@ -510,7 +511,7 @@ fn report_lists_processes_and_selects_them() {
     );
     assert_ne!(first, second);
 
-    let none = microscope(&["report", &path, "--command", "no such program"]);
+    let none = microscope(&["profile", &path, "--command", "no such program"]);
     assert!(!none.status.success());
     assert!(
         String::from_utf8_lossy(&none.stderr)
@@ -628,7 +629,7 @@ fn record_writes_a_profile_that_report_summarizes() {
         String::from_utf8_lossy(&recorded.stderr).contains(&format!("recorded {kept} samples"))
     );
 
-    let top = assert_success(microscope(&["report", &profile.to_string_lossy()]));
+    let top = assert_success(microscope(&["profile", &profile.to_string_lossy()]));
     let share = |count: u32| f64::from(count) * 100.0 / f64::from(kept);
     let mut lines = vec![format!(
         "6 executions, {kept} with stacks ({:.1}%)",
@@ -647,7 +648,7 @@ fn record_writes_a_profile_that_report_summarizes() {
     }
     assert_in_order(&top, &lines.iter().map(String::as_str).collect::<Vec<_>>());
     let tree = assert_success(microscope(&[
-        "report",
+        "profile",
         "--tree",
         &profile.to_string_lossy(),
     ]));
@@ -679,10 +680,10 @@ fn record_writes_a_profile_that_report_summarizes() {
         .write(&elsewhere)
         .expect("write the other build's profile");
     let renamed = "not recorded by the same build of microscope";
-    let same = assert_success(microscope(&["report", &profile, "--base", &profile]));
+    let same = assert_success(microscope(&["profile", &profile, "--base", &profile]));
     assert!(!same.contains(renamed), "{same}");
     let other = assert_success(microscope(&[
-        "report",
+        "profile",
         &profile,
         "--base",
         &elsewhere.to_string_lossy(),
@@ -849,7 +850,7 @@ fn record_repeat_honors_debug_dir_when_symbolizing_merged_runs() {
         "module-frames aborts at end: {without:?}"
     );
     let report_without = assert_success(microscope(&[
-        "report",
+        "profile",
         "--lines",
         &profile_without.to_string_lossy(),
     ]));
@@ -889,7 +890,7 @@ fn record_repeat_honors_debug_dir_when_symbolizing_merged_runs() {
         "module-frames aborts at end: {with:?}"
     );
     let report_with = assert_success(microscope(&[
-        "report",
+        "profile",
         "--lines",
         &profile_with.to_string_lossy(),
     ]));

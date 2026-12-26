@@ -654,7 +654,7 @@ while time.monotonic() < end:
         script.as_ref(),
         sdk.as_os_str(),
     ]);
-    let report = microscope(&["report".as_ref(), output.as_os_str()]);
+    let report = microscope(&["profile".as_ref(), output.as_os_str()]);
     let profile = Profile::read(&output).expect("read the profile").profile;
     let threads = profile.threads();
     let sdk_thread = threads

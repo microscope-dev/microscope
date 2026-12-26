@@ -130,6 +130,7 @@ impl std::str::FromStr for EnvVar {
 const RECORD_EXAMPLES: &str = "\
 Examples:
   microscope record -- ./program arg1
+  microscope record --web --duration 30s -- ./program
   microscope record -o out.usprof --report -- ./program
   microscope record --attach 1234 --duration 30s
   microscope record --syscalls calls --print-syscalls -- ./program
@@ -137,24 +138,29 @@ Examples:
   microscope record --set record.stack-bytes=32768 -- ./program
   microscope record --symbolize later -o base.usprof -- ./program
 
-`microscope report microscope.usprof` reads what this writes, and
-`microscope report --base base.usprof new.usprof` compares two recordings.
+`microscope profile microscope.usprof` reads what this writes, and
+`microscope profile --base base.usprof new.usprof` compares two recordings.
 
 The rarer knobs are [record] settings, set in the settings file or as
 --set record.NAME=VALUE: stack-bytes, budget, syscall-cap, probe-timeout,
 segment, and keep.";
 
-const REPORT_EXAMPLES: &str = "\
+const PROFILE_EXAMPLES: &str = "\
 Examples:
-  microscope report out.usprof
-  microscope report out.usprof --tree --focus parse_request
-  microscope report out.usprof --json --limit 50
-  microscope report --base before.usprof after.usprof
-  microscope report out.usprof --syscalls --syscall-filter 'trace=openat status=failed'
-  microscope report out.usprof --disassemble hot_loop --set disassembly.syntax=att
+  microscope profile
+  microscope profile out.usprof
+  microscope profile out.usprof --tree --focus parse_request
+  microscope profile out.usprof --json --limit 50
+  microscope profile --base before.usprof after.usprof
+  microscope profile out.usprof --syscalls --syscall-filter 'trace=openat status=failed'
+  microscope profile out.usprof --disassemble hot_loop --set disassembly.syntax=att
+  microscope profile symbolize out.usprof
+  microscope profile flame --project checkout --since 15m
+  microscope profile over-time --by service.version --compare previous-period
 
-`microscope report --base` compares functions and hardware counters, and reads
-profiles recorded with `--symbolize later` too.";
+With no file or subcommand, summarizes the profile of the latest local
+`microscope run`. `--base` compares functions and hardware counters, and
+reads profiles recorded with `--symbolize later` too.";
 
 /// How often a launched program is run again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,6 +207,15 @@ pub struct RecordArgs {
         help_heading = "Target"
     )]
     pub(super) attach: Option<String>,
+
+    /// Run the launched program in DIR instead of the current directory.
+    #[arg(
+        long,
+        value_name = "DIR",
+        conflicts_with = "attach",
+        help_heading = "Target"
+    )]
+    pub(super) cwd: Option<PathBuf>,
 
     /// Set NAME to VALUE in the launched program's environment. May be repeated.
     #[arg(
@@ -256,7 +271,7 @@ pub struct RecordArgs {
     /// Record without end into DIR, as a segment file every [record]
     /// segment, each a complete profile of its span, deleting segments
     /// older than [record] keep. SIGUSR2 ends a segment early. `microscope
-    /// report DIR` reads them as one profile.
+    /// profile DIR` reads them as one profile.
     #[arg(
         long,
         value_name = "DIR",
@@ -380,7 +395,7 @@ pub struct RecordArgs {
     pub(super) syscall_filter: Option<String>,
 
     /// Also print each system call to standard error as it returns, in
-    /// the layout of `report --syscalls`. Needs --syscalls calls or full.
+    /// the layout of `profile --syscalls`. Needs --syscalls calls or full.
     #[arg(long, help_heading = "System calls")]
     pub(super) print_syscalls: bool,
 
@@ -393,6 +408,9 @@ pub struct RecordArgs {
     /// one of ERRNOS, such as EIO,ENOSPC, as SIGUSR2 does.
     #[arg(long, value_name = "ERRNOS", help_heading = "System calls")]
     pub(super) save_on_errno: Option<String>,
+
+    #[command(flatten)]
+    pub web: crate::web::WebOptArgs,
 
     #[command(flatten)]
     pub(super) debug_files: crate::args::DebugFileArgs,
@@ -426,12 +444,46 @@ impl RecordArgs {
     }
 }
 
+/// Inspect a local profile, symbolize a deferred profile, or query fleet profiles.
+#[derive(clap::Args)]
+#[command(after_help = PROFILE_EXAMPLES, args_conflicts_with_subcommands = true)]
+pub struct ProfileArgs {
+    #[command(subcommand)]
+    pub command: Option<ProfileCommand>,
+
+    /// Summarize the profile of a local `microscope run` (defaults to the
+    /// latest run when no ID or directory is given).
+    #[arg(
+        long,
+        value_name = "ID|DIR",
+        num_args = 0..=1,
+        default_missing_value = "",
+        conflicts_with = "file",
+        help_heading = "Target"
+    )]
+    pub run: Option<String>,
+
+    #[command(flatten)]
+    pub report: ReportArgs,
+}
+
+#[derive(clap::Subcommand)]
+pub enum ProfileCommand {
+    /// Give a profile recorded with `--symbolize later` its source lines.
+    Symbolize(SymbolizeArgs),
+
+    /// Query the fleet's recorded profiles on a Microscope server.
+    #[command(flatten)]
+    Fleet(crate::cli::query::ProfilesCommand),
+}
+
 #[derive(Debug, clap::Args)]
-#[command(after_help = REPORT_EXAMPLES)]
 #[expect(clippy::struct_excessive_bools, reason = "one per flag")]
 pub struct ReportArgs {
-    /// The profile to report, or a directory of --continuous segments.
-    pub(super) file: PathBuf,
+    /// The profile to inspect, or a directory of --continuous segments.
+    /// Defaults to the latest local `microscope run`'s profile when omitted.
+    #[arg(help_heading = "Target")]
+    pub(super) file: Option<PathBuf>,
 
     /// Compare absolute costs against this profile.
     #[arg(long, value_name = "FILE", help_heading = "View")]
@@ -739,8 +791,8 @@ impl clap::Args for Reshapes {
 
 const SYMBOLIZE_EXAMPLES: &str = "\
 Examples:
-  microscope symbolize out.usprof
-  microscope symbolize out.usprof -o symbolized.usprof --debuginfod";
+  microscope profile symbolize out.usprof
+  microscope profile symbolize out.usprof -o symbolized.usprof --debuginfod";
 
 #[derive(Debug, clap::Args)]
 #[command(after_help = SYMBOLIZE_EXAMPLES)]
@@ -775,7 +827,7 @@ pub struct LookArgs {
 impl ReportArgs {
     pub(super) fn default_for(file: PathBuf) -> Self {
         Self {
-            file,
+            file: Some(file),
             base: None,
             tree: false,
             focus: None,

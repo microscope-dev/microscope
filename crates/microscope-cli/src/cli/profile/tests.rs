@@ -230,15 +230,16 @@ fn report_pprof_writes_decodable_gzip_protobuf() {
 
     let parsed = crate::args::Args::try_parse_from([
         "microscope",
-        "report",
+        "profile",
         "--pprof",
         output.to_str().unwrap(),
         input.to_str().unwrap(),
     ])
-    .expect("parse report --pprof");
-    let crate::args::Tool::Report(report_args) = parsed.tool else {
-        panic!("expected report subcommand");
+    .expect("parse profile --pprof");
+    let crate::args::Tool::Profile(profile_args) = parsed.tool else {
+        panic!("expected profile subcommand");
     };
+    let report_args = profile_args.report;
     let mut stdout = Vec::new();
     super::report(
         &report_args,

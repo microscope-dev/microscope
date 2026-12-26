@@ -112,12 +112,20 @@ export interface LocalApp extends App {
   running(): boolean;
 }
 
-/** Runs the real `microscope web` on a free port, serving build/web from disk. */
+function isViewerArgs(args: readonly string[]): boolean {
+  if (args.length === 0) return false;
+  return args.some((arg) => arg === "--run" || arg === "--base" || arg.endsWith(".usprof"));
+}
+
+/** Runs `microscope web` (captures/runs) or `microscope debug --web` (debugger) on a free port. */
 export async function localApp(
   args: readonly string[] = [],
   options: { cwd?: string; env?: Record<string, string> } = {},
 ): Promise<LocalApp> {
-  const child = spawn(microscopeBinary, ["web", "--no-open", "--port", "0", ...args], {
+  const prefix = isViewerArgs(args)
+    ? ["web", "--no-open", "--port", "0"]
+    : ["debug", "--web", "--no-open", "--port", "0"];
+  const child = spawn(microscopeBinary, [...prefix, ...args], {
     stdio: ["ignore", "pipe", "pipe"],
     ...(options.cwd ? { cwd: options.cwd } : {}),
     env: {

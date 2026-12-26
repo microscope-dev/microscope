@@ -353,7 +353,7 @@ pub fn view_check(check: &microscope_engine::ViewCheck, renderer: Renderer<'_>) 
     if lines.is_empty() {
         lines.push("no view's pattern matches any type".to_owned());
     } else {
-        lines.push("grouped by view and cause; use `views explain TYPE` (or `microscope views explain PROGRAM TYPE`) for every exact candidate and rejection".to_owned());
+        lines.push("grouped by view and cause; use `views explain TYPE` (or `microscope debug views explain PROGRAM TYPE`) for every exact candidate and rejection".to_owned());
     }
 
     if !check.kernels.is_empty() {

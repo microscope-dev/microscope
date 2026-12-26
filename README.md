@@ -140,7 +140,7 @@ Record a CPU/off-CPU profile and inspect the call tree:
 
 ```sh
 microscope record -o rg.usprof -- ./target/debug/rg "fn search" crates/
-microscope report rg.usprof --tree
+microscope profile rg.usprof --tree
 ```
 
 Record syscalls:

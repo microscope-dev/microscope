@@ -7,10 +7,12 @@ mod repl;
 pub(super) mod report;
 mod summary;
 
-pub use args::{RecordArgs, ReportArgs, SymbolizeArgs};
+#[cfg(test)]
+pub use args::ReportArgs;
+pub use args::{ProfileArgs, ProfileCommand, RecordArgs};
 pub(super) use record::duration;
-pub use record::{run_record, run_symbolize};
-pub use render::run_report;
+pub use record::{record_capture_path, run_record};
+pub use render::run_profile;
 pub use repl::Profiling;
 
 #[cfg(test)]

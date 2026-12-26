@@ -13,30 +13,11 @@ use super::cloud::{
 };
 use crate::telemetry_cli::{parse_compound_duration_ns, parse_rfc3339_ns};
 
-const PROFILES_EXAMPLES: &str = "\
-Examples:
-  microscope profiles flame --project checkout --since 15m
-  microscope profiles flame --filter service.name=api --tree --json
-  microscope profiles over-time --by service.version --compare previous-period
-  microscope profiles by-machine --since 24h
-  microscope profiles breakdown --by process.name
-  microscope profiles dimensions
-
-Reads the Microscope server you are signed in to: see `microscope auth login`.";
-
-/// Queries the fleet's recorded profiles on a Microscope server.
-#[derive(Args)]
-#[command(after_help = PROFILES_EXAMPLES)]
-pub struct ProfilesArgs {
-    #[command(subcommand)]
-    pub command: ProfilesCommand,
-}
-
 #[derive(Subcommand)]
 pub enum ProfilesCommand {
     /// Show the functions the fleet spends its CPU time in.
     #[command(
-        after_help = "Example:\n  microscope profiles flame --project checkout --since 15m --tree"
+        after_help = "Example:\n  microscope profile flame --project checkout --since 15m --tree"
     )]
     Flame {
         #[command(flatten)]
@@ -61,7 +42,7 @@ pub enum ProfilesCommand {
 
     /// Show CPU use over time, a series for each value of a dimension.
     #[command(
-        after_help = "Example:\n  microscope profiles over-time --by service.version --since 6h"
+        after_help = "Example:\n  microscope profile over-time --by service.version --since 6h"
     )]
     OverTime {
         #[command(flatten)]
@@ -73,7 +54,7 @@ pub enum ProfilesCommand {
     },
 
     /// Show each machine's CPU use, the ones furthest from the median first.
-    #[command(after_help = "Example:\n  microscope profiles by-machine --filter service.name=api")]
+    #[command(after_help = "Example:\n  microscope profile by-machine --filter service.name=api")]
     ByMachine {
         #[command(flatten)]
         scope: ScopeArgs,
@@ -84,7 +65,7 @@ pub enum ProfilesCommand {
     },
 
     /// Show total CPU use for each value of a dimension.
-    #[command(after_help = "Example:\n  microscope profiles breakdown --by process.name --json")]
+    #[command(after_help = "Example:\n  microscope profile breakdown --by process.name --json")]
     Breakdown {
         #[command(flatten)]
         scope: ScopeArgs,
@@ -99,7 +80,7 @@ pub enum ProfilesCommand {
     },
 
     /// List the projects, machines, and dimensions there are to query.
-    #[command(after_help = "Example:\n  microscope profiles dimensions --project checkout")]
+    #[command(after_help = "Example:\n  microscope profile dimensions --project checkout")]
     Dimensions {
         #[command(flatten)]
         scope: ScopeArgs,
@@ -170,15 +151,15 @@ pub struct ScopeArgs {
     pub json: bool,
 }
 
-pub fn run(args: &ProfilesArgs) -> ExitCode {
-    match execute(args) {
+pub fn run_command(command: &ProfilesCommand) -> ExitCode {
+    match execute(command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => super::failed(&error),
     }
 }
 
-fn execute(args: &ProfilesArgs) -> Result<()> {
-    let scope_args = args.command.scope();
+fn execute(command: &ProfilesCommand) -> Result<()> {
+    let scope_args = command.scope();
     let (server, token) = signed_in()?;
     let agent = http_agent(CONTROL_TIMEOUT, ca_file().as_deref())?;
 
@@ -189,7 +170,7 @@ fn execute(args: &ProfilesArgs) -> Result<()> {
     );
     body.insert("fresh".into(), json!(scope_args.fresh));
 
-    let path = match &args.command {
+    let path = match command {
         ProfilesCommand::Flame { invert, .. } => {
             body.insert("invert".into(), json!(*invert));
             "/api/query/flame"
@@ -210,7 +191,7 @@ fn execute(args: &ProfilesArgs) -> Result<()> {
     let text = if scope_args.json {
         serde_json::to_string_pretty(&resp)?
     } else {
-        match &args.command {
+        match command {
             ProfilesCommand::Flame {
                 tree,
                 limit,

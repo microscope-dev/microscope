@@ -71,7 +71,7 @@ fn untimed(line: &str) -> Option<&str> {
 
 fn log(directory: &Path, filters: &[&str]) -> String {
     let duration = Regex::new(r" <[\d.]+ (ns|µs|ms|s)>$").expect("regex");
-    let mut arguments = vec!["report", "trace.usprof", "--syscalls"];
+    let mut arguments = vec!["profile", "trace.usprof", "--syscalls"];
     for filter in filters {
         arguments.extend(["--syscall-filter", filter]);
     }
@@ -270,7 +270,7 @@ fn sampled_syscalls_works_without_bpf_or_stopping() {
     );
 
     let report = Command::new(crate::support::microscope_bin())
-        .args(["report", "--syscalls", "--summary"])
+        .args(["profile", "--syscalls", "--summary"])
         .arg(&out)
         .output()
         .expect("run microscope report");
@@ -365,7 +365,7 @@ fn the_summary_counts_calls_and_errors() {
     record(directory.path(), &[], &fixture(), &["files"]);
     let (table, _) = succeeds(
         directory.path(),
-        &["report", "trace.usprof", "--syscalls", "--summary"],
+        &["profile", "trace.usprof", "--syscalls", "--summary"],
     );
     let rows: Vec<Vec<&str>> = table
         .lines()
@@ -534,7 +534,7 @@ fn the_summary_ranks_call_sites_by_time() {
         succeeds(
             directory.path(),
             &[
-                "report",
+                "profile",
                 "trace.usprof",
                 "--syscalls",
                 "--summary",
@@ -588,7 +588,7 @@ fn the_summary_groups_calls_without_lines_by_their_function() {
 
     let (all, _) = succeeds(
         directory.path(),
-        &["report", "trace.usprof", "--syscalls", "--summary"],
+        &["profile", "trace.usprof", "--syscalls", "--summary"],
     );
     let (rows, _) = site_rows(&all);
     let files: Vec<(u64, u64)> = rows
@@ -802,7 +802,7 @@ fn a_ptrace_recording_holds_samples_and_calls_on_one_clock() {
     );
 
     let report = Command::new(support::microscope_bin())
-        .arg("report")
+        .arg("profile")
         .arg(&file)
         .output()
         .expect("run microscope report");
@@ -885,7 +885,7 @@ fn a_recordings_calls_print_live_and_in_its_report_alike() {
     assert_eq!(code, Some(0), "{said}");
     assert!(said.contains("system calls, "), "{said}");
 
-    let (log, _) = succeeds(directory.path(), &["report", "trace.usprof", "--syscalls"]);
+    let (log, _) = succeeds(directory.path(), &["profile", "trace.usprof", "--syscalls"]);
     let printed: Vec<&str> = said.lines().filter_map(untimed).collect();
     let logged: Vec<&str> = log.lines().filter_map(untimed).collect();
     assert!(logged.len() > 20, "{log}");
@@ -903,7 +903,7 @@ fn a_recordings_calls_print_live_and_in_its_report_alike() {
     let (failed, _) = succeeds(
         directory.path(),
         &[
-            "report",
+            "profile",
             "trace.usprof",
             "--syscall-filter",
             "trace=close status=failed",
@@ -918,7 +918,7 @@ fn a_recordings_calls_print_live_and_in_its_report_alike() {
     );
     let (focused, _) = succeeds(
         directory.path(),
-        &["report", "trace.usprof", "--syscalls", "--focus", "slow"],
+        &["profile", "trace.usprof", "--syscalls", "--focus", "slow"],
     );
     let focused: Vec<&str> = focused.lines().filter_map(untimed).collect();
     assert_eq!(focused.len(), 1, "{focused:?}");
@@ -926,7 +926,7 @@ fn a_recordings_calls_print_live_and_in_its_report_alike() {
 
     let (table, _) = succeeds(
         directory.path(),
-        &["report", "trace.usprof", "--syscalls", "--summary"],
+        &["profile", "trace.usprof", "--syscalls", "--summary"],
     );
     assert!(
         table
@@ -964,12 +964,12 @@ fn printing_calls_needs_calls_to_print() {
             "--print-syscalls shows each call, which --syscalls counts does not keep",
         ),
         (
-            &["report", "off.usprof", "--syscalls"],
+            &["profile", "off.usprof", "--syscalls"],
             "the recording kept no system calls",
         ),
         (
             &[
-                "report",
+                "profile",
                 "off.usprof",
                 "--syscall-filter",
                 "trace=read",
@@ -1716,7 +1716,7 @@ mod bpf {
         assert_eq!(bpf_code, ptrace_code);
         assert_eq!(calls(&bpf), calls(&ptrace));
 
-        let (lines, _) = succeeds(&bpf, &["report", "trace.usprof"]);
+        let (lines, _) = succeeds(&bpf, &["profile", "trace.usprof"]);
         assert!(lines.contains(" samples ("), "{lines}");
         assert!(lines.contains(" system calls, "), "{lines}");
     }
@@ -2632,7 +2632,7 @@ mod bpf {
             .unwrap_or_else(|| panic!("a count: {asked}"));
 
         let report = Command::new(support::microscope_bin())
-            .arg("report")
+            .arg("profile")
             .arg(&segments)
             .output()
             .expect("run microscope report");

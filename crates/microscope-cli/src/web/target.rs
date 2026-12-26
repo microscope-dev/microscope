@@ -1,5 +1,5 @@
-//! Works out what `microscope web` was given: nothing, a program to launch,
-//! a process to attach to, a core dump, a local run, or one or two captures.
+//! Targets opened in the browser UI: a debugger session (from `debug --web`),
+//! one or two `.usprof` captures, or a local `microscope run`.
 
 use std::ffi::OsString;
 use std::io::Read as _;
@@ -36,18 +36,6 @@ pub struct Launch {
     pub stop_at_entry: bool,
 }
 
-/// The parts of the command line that decide the target.
-#[derive(Debug, Default)]
-pub struct Given {
-    pub run: Option<PathBuf>,
-    pub dashboard: Option<PathBuf>,
-    pub target: Vec<OsString>,
-    pub pid: Option<u64>,
-    pub cwd: Option<PathBuf>,
-    pub environment: Vec<(OsString, OsString)>,
-    pub stop_at_entry: bool,
-}
-
 #[derive(Debug, PartialEq, Eq)]
 enum Kind {
     Program,
@@ -56,7 +44,7 @@ enum Kind {
 }
 
 impl Target {
-    fn run(run: &Path, dashboard: Option<PathBuf>) -> Result<Self, String> {
+    pub fn run(run: &Path, dashboard: Option<PathBuf>) -> Result<Self, String> {
         let directory = run
             .canonicalize()
             .map_err(|e| format!("{}: {e}", run.display()))?;
@@ -78,11 +66,59 @@ impl Target {
         })
     }
 
-    pub fn detect(given: Given) -> Result<Self, String> {
+    /// Validates one or two `.usprof` captures for `microscope web` or `record --web`.
+    pub fn captures(base: Option<PathBuf>, paths: Vec<PathBuf>) -> Result<Self, String> {
+        let mut ordered = Vec::with_capacity(usize::from(base.is_some()) + paths.len());
+        if let Some(base) = base {
+            ordered.push(base);
+        }
+        ordered.extend(paths);
+        if ordered.is_empty() {
+            return Err("expected at least one .usprof capture".to_owned());
+        }
+        if ordered.len() > 2 {
+            return Err(format!(
+                "microscope web compares two captures at most, and was given {}",
+                ordered.len()
+            ));
+        }
+        for path in &ordered {
+            match kind(path)? {
+                Kind::Capture => {}
+                Kind::Program => {
+                    return Err(format!(
+                        "{} is a program, not a .usprof capture; `microscope web` views captures and runs — use `microscope debug --web {}` to debug it in the browser, or `microscope run --web -- {}` to observe it",
+                        path.display(),
+                        path.display(),
+                        path.display(),
+                    ));
+                }
+                Kind::Core => {
+                    return Err(format!(
+                        "{} is a core dump, not a .usprof capture; use `microscope debug --web --core {}` to inspect it in the browser",
+                        path.display(),
+                        path.display(),
+                    ));
+                }
+            }
+        }
+        Ok(Self::Captures(ordered))
+    }
+
+    /// Validates a `microscope debug --web` target (launcher, launch, attach, or core dump).
+    pub fn debug(
+        executable: Option<PathBuf>,
+        arguments: Vec<OsString>,
+        pid: Option<u64>,
+        core: Option<PathBuf>,
+        cwd: Option<PathBuf>,
+        environment: Vec<(OsString, OsString)>,
+        stop_at_entry: bool,
+    ) -> Result<Self, String> {
         let launch_only = [
-            (given.cwd.is_some(), "--cwd"),
-            (!given.environment.is_empty(), "--env"),
-            (given.stop_at_entry, "--stop-at-entry"),
+            (cwd.is_some(), "--cwd"),
+            (!environment.is_empty(), "--env"),
+            (stop_at_entry, "--stop-at-entry"),
         ];
         let refuse_launch_options = |what: &str| match launch_only.iter().find(|(set, _)| *set) {
             Some((_, flag)) => Err(format!(
@@ -91,99 +127,64 @@ impl Target {
             None => Ok(()),
         };
 
-        if let Some(run) = given.run {
-            refuse_launch_options("a run")?;
-            if given.pid.is_some() || !given.target.is_empty() {
-                return Err("--run cannot be combined with -p or a positional target".into());
+        if let Some(core) = core {
+            refuse_launch_options("a core dump")?;
+            if pid.is_some() {
+                return Err("--core cannot be combined with --attach".to_owned());
             }
-            return Self::run(&run, given.dashboard);
+            if kind(&core)? != Kind::Core {
+                return Err(format!("{} is not a core dump", core.display()));
+            }
+            if let Some(exe) = &executable
+                && kind(exe)? != Kind::Program
+            {
+                return Err(format!(
+                    "{} is not the executable that wrote {}",
+                    exe.display(),
+                    core.display()
+                ));
+            }
+            return Ok(Self::Core { core, executable });
         }
-        if given.dashboard.is_some() {
-            return Err("--dashboard requires --run DIR".into());
+
+        if let Some(pid) = pid {
+            if pid == 0 {
+                return Err("-p needs a positive process id".to_owned());
+            }
+            refuse_launch_options("a process it attaches to")?;
+            if let Some(exe) = executable {
+                return Err(format!(
+                    "-p attaches to a running process, so {} has nothing to do; give one or the other",
+                    exe.display()
+                ));
+            }
+            return Ok(Self::Attach(pid));
         }
-        let mut target = given.target.into_iter();
-        let Some(first) = target.next() else {
-            return match given.pid {
-                Some(0) => Err("-p needs a positive process id".to_owned()),
-                Some(pid) => {
-                    refuse_launch_options("a process it attaches to")?;
-                    Ok(Self::Attach(pid))
-                }
-                None => {
-                    refuse_launch_options("the launcher page")?;
-                    Ok(Self::Launcher)
-                }
+
+        let (program, args) = if let Some(program) = executable {
+            (program, arguments)
+        } else {
+            let mut iter = arguments.into_iter();
+            let Some(first) = iter.next() else {
+                refuse_launch_options("the launcher page")?;
+                return Ok(Self::Launcher);
             };
+            (PathBuf::from(first), iter.collect())
         };
 
-        if given.pid.is_some() {
+        if kind(&program)? != Kind::Program {
             return Err(format!(
-                "-p attaches to a running process, so {} has nothing to do; give one or the other",
-                Path::new(&first).display()
+                "{} is not an executable program",
+                program.display()
             ));
         }
-
-        let first = PathBuf::from(first);
-        let rest = target.collect::<Vec<_>>();
-        match kind(&first)? {
-            Kind::Program => Ok(Self::Launch(Launch {
-                program: first,
-                arguments: rest.strip_prefix(&["--".into()]).unwrap_or(&rest).to_vec(),
-                cwd: given.cwd,
-                environment: given.environment,
-                stop_at_entry: given.stop_at_entry,
-            })),
-            Kind::Core => {
-                refuse_launch_options("a core dump")?;
-                let mut rest = rest.into_iter().map(PathBuf::from);
-                let executable = rest.next();
-                if let Some(extra) = rest.next() {
-                    return Err(format!(
-                        "a core dump takes at most the executable that wrote it; {} is one too many",
-                        extra.display()
-                    ));
-                }
-
-                if let Some(executable) = &executable
-                    && kind(executable)? != Kind::Program
-                {
-                    return Err(format!(
-                        "{} is not the executable that wrote {}",
-                        executable.display(),
-                        first.display()
-                    ));
-                }
-
-                Ok(Self::Core {
-                    core: first,
-                    executable,
-                })
-            }
-            Kind::Capture => {
-                refuse_launch_options("a capture")?;
-                let mut captures = Vec::new();
-                for path in rest.into_iter().map(PathBuf::from) {
-                    if kind(&path)? != Kind::Capture {
-                        return Err(format!(
-                            "{} is not a capture to compare with {}",
-                            path.display(),
-                            first.display()
-                        ));
-                    }
-                    captures.push(path);
-                }
-                captures.insert(0, first);
-
-                if captures.len() > 2 {
-                    return Err(format!(
-                        "microscope web compares two captures at most, and was given {}",
-                        captures.len()
-                    ));
-                }
-
-                Ok(Self::Captures(captures))
-            }
-        }
+        Ok(Self::Launch(Launch {
+            program,
+            arguments: args,
+            cwd,
+            environment,
+            stop_at_entry,
+        }))
     }
 
     /// What the page calls this kind of target.
@@ -309,16 +310,6 @@ mod tests {
         bytes
     }
 
-    fn given(target: &[&Path]) -> Given {
-        Given {
-            target: target
-                .iter()
-                .map(|path| path.as_os_str().to_owned())
-                .collect(),
-            ..Given::default()
-        }
-    }
-
     #[test]
     fn every_kind_of_target_is_told_apart_by_its_content() {
         let files = Files::new("kinds");
@@ -334,27 +325,24 @@ mod tests {
         let capture = files.write("trace", &capture_bytes, 0o644);
         let named = files.write("short.usprof", b"", 0o644);
 
-        assert_eq!(Target::detect(Given::default()), Ok(Target::Launcher));
         assert_eq!(
-            Target::detect(Given {
-                pid: Some(1234),
-                ..Given::default()
-            }),
+            Target::debug(None, vec![], None, None, None, vec![], false),
+            Ok(Target::Launcher)
+        );
+        assert_eq!(
+            Target::debug(None, vec![], Some(1234), None, None, vec![], false),
             Ok(Target::Attach(1234))
         );
 
-        let launched = Target::detect(Given {
-            target: vec![
-                program.clone().into(),
-                "--".into(),
-                "--flag".into(),
-                "x".into(),
-            ],
-            cwd: Some("/tmp".into()),
-            environment: vec![("A".into(), "1".into())],
-            stop_at_entry: true,
-            ..Given::default()
-        });
+        let launched = Target::debug(
+            Some(program.clone()),
+            vec!["--flag".into(), "x".into()],
+            None,
+            None,
+            Some("/tmp".into()),
+            vec![("A".into(), "1".into())],
+            true,
+        );
         assert_eq!(
             launched,
             Ok(Target::Launch(Launch {
@@ -366,23 +354,39 @@ mod tests {
             }))
         );
         assert!(matches!(
-            Target::detect(given(&[&big])),
+            Target::debug(Some(big), vec![], None, None, None, vec![], false),
             Ok(Target::Launch(_))
         ));
         assert!(matches!(
-            Target::detect(given(&[&script])),
+            Target::debug(None, vec![script.into()], None, None, None, vec![], false),
             Ok(Target::Launch(_))
         ));
 
         assert_eq!(
-            Target::detect(given(&[&core, &program])),
+            Target::debug(
+                Some(program.clone()),
+                vec![],
+                None,
+                Some(core.clone()),
+                None,
+                vec![],
+                false
+            ),
             Ok(Target::Core {
-                core: core.clone(),
-                executable: Some(program.clone()),
+                core,
+                executable: Some(program),
             })
         );
         assert_eq!(
-            Target::detect(given(&[&big_core])),
+            Target::debug(
+                None,
+                vec![],
+                None,
+                Some(big_core.clone()),
+                None,
+                vec![],
+                false
+            ),
             Ok(Target::Core {
                 core: big_core,
                 executable: None,
@@ -390,8 +394,12 @@ mod tests {
         );
 
         assert_eq!(
-            Target::detect(given(&[&capture, &named])),
+            Target::captures(None, vec![capture.clone(), named.clone()]),
             Ok(Target::Captures(vec![capture.clone(), named.clone()]))
+        );
+        assert_eq!(
+            Target::captures(Some(capture.clone()), vec![named.clone()]),
+            Ok(Target::Captures(vec![capture.clone(), named]))
         );
 
         let pages = [
@@ -413,78 +421,78 @@ mod tests {
         let text = files.write("notes.txt", b"hello", 0o644);
         let missing = files.0.join("missing");
 
-        let error = |given| Target::detect(given).expect_err("an error");
-        let says = |given: Given, needle: &str| {
-            let text = error(given);
+        let says = |result: Result<Target, String>, needle: &str| {
+            let text = result.expect_err("an error");
             assert!(text.contains(needle), "{text:?} lacks {needle:?}");
         };
 
-        says(given(&[&missing]), "missing does not exist");
-        says(given(&[&files.0]), "is not a file");
         says(
-            given(&[&text]),
+            Target::captures(None, vec![missing]),
+            "missing does not exist",
+        );
+        says(
+            Target::captures(None, vec![files.0.clone()]),
+            "is not a file",
+        );
+        says(
+            Target::captures(None, vec![text]),
             "is not a program, a core dump, or a .usprof capture",
         );
-        says(given(&[&core, &program, &program]), "one too many");
         says(
-            given(&[&core, &capture]),
-            "is not the executable that wrote",
+            Target::captures(None, vec![program.clone()]),
+            "use `microscope debug --web",
         );
         says(
-            given(&[&capture, &program]),
-            "is not a capture to compare with",
+            Target::captures(None, vec![core.clone()]),
+            "use `microscope debug --web --core",
         );
         says(
-            given(&[&capture, &capture, &capture]),
+            Target::captures(
+                None,
+                vec![capture.clone(), capture.clone(), capture.clone()],
+            ),
             "compares two captures at most",
         );
         says(
-            Given {
-                pid: Some(0),
-                ..Given::default()
-            },
+            Target::debug(
+                Some(capture),
+                vec![],
+                None,
+                Some(core.clone()),
+                None,
+                vec![],
+                false,
+            ),
+            "is not the executable that wrote",
+        );
+        says(
+            Target::debug(None, vec![], Some(0), None, None, vec![], false),
             "positive process id",
         );
         says(
-            Given {
-                pid: Some(5),
-                ..given(&[&program])
-            },
+            Target::debug(Some(program), vec![], Some(5), None, None, vec![], false),
             "give one or the other",
         );
-        for (flagged, flag) in [
-            (
-                Given {
-                    cwd: Some("/".into()),
-                    ..given(&[&core])
-                },
-                "--cwd applies to a program microscope launches, not a core dump",
+        says(
+            Target::debug(
+                None,
+                vec![],
+                None,
+                Some(core),
+                Some("/".into()),
+                vec![],
+                false,
             ),
-            (
-                Given {
-                    stop_at_entry: true,
-                    pid: Some(5),
-                    ..Given::default()
-                },
-                "--stop-at-entry applies",
-            ),
-            (
-                Given {
-                    environment: vec![("A".into(), "1".into())],
-                    ..given(&[&capture])
-                },
-                "--env applies",
-            ),
-            (
-                Given {
-                    stop_at_entry: true,
-                    ..Given::default()
-                },
-                "not the launcher page",
-            ),
-        ] {
-            says(flagged, flag);
-        }
+            "--cwd applies to a program microscope launches, not a core dump",
+        );
+        says(
+            Target::debug(None, vec![], Some(5), None, None, vec![], true),
+            "--stop-at-entry applies",
+        );
+        says(
+            Target::debug(None, vec![], None, None, None, vec![], true),
+            "not the launcher page",
+        );
     }
 
     #[test]

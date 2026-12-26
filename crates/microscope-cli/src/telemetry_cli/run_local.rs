@@ -22,7 +22,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail};
-use clap::Args;
+use clap::{Args, Subcommand};
 use microscope_data::sanitize::{Builtin, HashKey, Sanitizer};
 use microscope_engine::backend::perf::LaunchError;
 use microscope_engine::profiler::{
@@ -53,21 +53,64 @@ use super::{
 const RUN_EXAMPLES: &str = "\
 Examples:
   microscope run -- ./server --port 8080
+  microscope run --web -- ./server --port 8080
+  microscope run --web --host 0.0.0.0 -- node server.mjs
+  microscope run --attach 1234
   microscope run --collect logs,metrics,traces,output -- ./app
   microscope run --scrape http://127.0.0.1:9090/metrics --retain 1GB -- ./worker
+  microscope run list
   microscope run
 
 The program gets the OTLP and StatsD addresses in its environment, so it
 reports here with no setup. With no program, collects what this machine
-sends until Ctrl-C. `microscope logs`, `traces`, `metrics`, and `sql` then
-read the run, while it runs and after.";
+sends until Ctrl-C. `microscope logs`, `traces`, `metrics`, `profile`, `sql`,
+and `microscope web` then read the run, while it runs and after.";
 
 const DEFAULT_RETAIN_BYTES: u64 = 2 * 1_000_000_000;
 
+#[derive(Subcommand, Clone, Debug)]
+pub enum RunSubcommand {
+    /// List local runs stored on this machine.
+    List(super::run_extra::RunListArgs),
+}
+
 /// Run a program (or collect from this machine) into a local `DuckDB` run directory.
-#[derive(Args, Clone, Debug)]
-#[command(after_help = RUN_EXAMPLES)]
+#[derive(Args, Clone, Debug, Default)]
+#[command(after_help = RUN_EXAMPLES, args_conflicts_with_subcommands = true)]
 pub struct RunArgs {
+    #[command(subcommand)]
+    pub subcommand: Option<RunSubcommand>,
+
+    /// Attach to a running process, by its id or by its name, to profile it
+    /// and collect telemetry until it exits or Ctrl-C.
+    #[arg(
+        short = 'p',
+        long,
+        value_name = "PID|NAME",
+        conflicts_with_all = ["command", "cwd", "environment"],
+        help_heading = "Target"
+    )]
+    pub attach: Option<String>,
+
+    /// Run the launched program in DIR instead of the current directory.
+    #[arg(
+        long,
+        value_name = "DIR",
+        conflicts_with = "attach",
+        help_heading = "Target"
+    )]
+    pub cwd: Option<PathBuf>,
+
+    /// Set NAME to VALUE in the launched program's environment. May be repeated.
+    #[arg(
+        long = "env",
+        value_name = "NAME=VALUE",
+        value_parser = crate::args::parse_environment_variable,
+        conflicts_with = "attach",
+        help_heading = "Target"
+    )]
+    pub environment: Vec<(OsString, OsString)>,
+
     /// What to collect, separated by commas: logs, metrics, traces, profile,
     /// output (the program's stdout and stderr), or all.
     #[arg(
@@ -98,8 +141,18 @@ pub struct RunArgs {
     #[arg(long, value_name = "SIZE", default_value = "2GB")]
     pub retain: String,
 
+    /// With --web, open this dashboard JSON.
+    #[arg(long, value_name = "FILE", requires = "web", help_heading = "Web UI")]
+    pub dashboard: Option<PathBuf>,
+
+    #[command(flatten)]
+    pub web: crate::web::WebOptArgs,
+
+    #[command(flatten)]
+    pub settings: crate::args::SettingsArgs,
+
     /// The program to run and its arguments.
-    #[arg(last = true, value_name = "PROGRAM")]
+    #[arg(last = true, value_name = "PROGRAM", help_heading = "Target")]
     pub command: Vec<OsString>,
 }
 
@@ -280,6 +333,20 @@ impl From<std::io::Error> for RunLocalError {
 
 /// Entrypoint for `microscope run`.
 pub async fn run_local(args: &RunArgs) -> ExitCode {
+    if let Some(RunSubcommand::List(list_args)) = &args.subcommand {
+        return super::run_extra::run_list(list_args);
+    }
+
+    if (!args.settings.set.is_empty() || args.settings.config.is_some())
+        && let Err(e) = crate::cli::config::Files::read_user_config(
+            &args.settings.user_file(),
+            &args.settings.set,
+        )
+    {
+        eprintln!("error: {e}");
+        return ExitCode::from(EXIT_USAGE);
+    }
+
     let collect = match CollectSet::parse(&args.collect) {
         Ok(c) => c,
         Err(e) => {
@@ -382,6 +449,28 @@ enum RecordChildError {
     Other(anyhow::Error),
 }
 
+/// Atomically writes `profile` shifted to Unix timestamps into `path` so live
+/// readers (`/api/captures/0`, `microscope profile`) never observe a partial file.
+pub(super) fn write_shifted_profile(
+    profile: microscope_engine::profiler::Profile,
+    offset_ns: i64,
+    path: &Path,
+) -> Result<()> {
+    let mut capture = profile.into_capture();
+    microscope_data::object::shift_capture_times(&mut capture, offset_ns);
+
+    let tmp = path.with_extension("usprof.tmp");
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    microscope_data::capture::file::write(&capture, BufWriter::new(file))?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
 fn run_and_record_child(
     cmd: Command,
     path: &Path,
@@ -391,18 +480,23 @@ fn run_and_record_child(
     options.off_cpu = false;
     options.syscalls.level = SyscallLevel::Off;
     options.probes = ProbeSelection::Off;
-    let mut watch = Watch {
-        every: Duration::MAX,
-        publish: &mut |_| {},
-        stop: &AtomicBool::new(false),
-        save: None,
-    };
 
     // Perf timestamps are monotonic; trace spans use Unix nanoseconds.
     let mono_ns = clock_gettime(ClockId::CLOCK_MONOTONIC)
         .map_err(|err| RecordChildError::Other(err.into()))?
         .num_nanoseconds();
     let offset_ns = unix_now_ns().saturating_sub(mono_ns);
+
+    let mut publish = |profile| {
+        let _ = write_shifted_profile(profile, offset_ns, path);
+    };
+    let mut watch = Watch {
+        every: Duration::from_secs(2),
+        publish: &mut publish,
+        stop: &AtomicBool::new(false),
+        save: None,
+    };
+
     let recording = match record_watched_with_pid(cmd, &options, &mut watch, on_launched) {
         Ok(recording) => recording,
         Err(RecordError::Launch(LaunchError::Spawn(source)) | RecordError::Start(source)) => {
@@ -410,17 +504,7 @@ fn run_and_record_child(
         }
         Err(err) => return Err(RecordChildError::Other(err.into())),
     };
-    let mut capture = recording.profile.into_capture();
-    microscope_data::object::shift_capture_times(&mut capture, offset_ns);
-
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(|err| RecordChildError::Other(err.into()))?;
-    microscope_data::capture::file::write(&capture, BufWriter::new(file))
-        .map_err(|err| RecordChildError::Other(err.into()))?;
+    write_shifted_profile(recording.profile, offset_ns, path).map_err(RecordChildError::Other)?;
     Ok(recording.status)
 }
 
@@ -458,7 +542,7 @@ async fn run_local_inner(
     let db_path = run_dir.join("telemetry.duckdb");
     let sock_path = run_dir.join("query.sock");
     let host = local_hostname();
-    let machine_wide = args.command.is_empty();
+    let machine_wide = args.command.is_empty() && args.attach.is_none();
 
     let store = Arc::new(Mutex::new(LocalStore::open(&db_path)?));
     let (updates_tx, _) = broadcast::channel::<()>(64);
@@ -536,14 +620,38 @@ async fn run_local_inner(
     }
 
     // A run outside the runs directory is found by its path, not its id.
-    let query = args.output.as_ref().map_or_else(
-        || "microscope logs".to_owned(),
-        |directory| format!("microscope logs --run {}", directory.display()),
+    let (query, web_hint) = args.output.as_ref().map_or_else(
+        || ("microscope logs".to_owned(), "microscope web".to_owned()),
+        |directory| {
+            (
+                format!("microscope logs --run {}", directory.display()),
+                format!("microscope web --run {}", directory.display()),
+            )
+        },
     );
-    eprintln!(
-        "microscope run {run_id} -> {} (query it with `{query}`)",
-        run_dir.display()
-    );
+    if args.web.web {
+        eprintln!(
+            "microscope run {run_id} -> {} (query: `{query}`)",
+            run_dir.display()
+        );
+    } else {
+        eprintln!(
+            "microscope run {run_id} -> {} (query: `{query}`, web UI: `{web_hint}`)",
+            run_dir.display()
+        );
+    }
+
+    let web_server = if args.web.web {
+        let target = crate::web::Target::run(&run_dir, args.dashboard.clone())
+            .map_err(|msg| RunLocalError::Other(anyhow::anyhow!(msg)))?;
+        Some(
+            crate::web::start_background(target, args.web.serve_options(None))
+                .await
+                .map_err(RunLocalError::Other)?,
+        )
+    } else {
+        None
+    };
 
     let child_result = run_target_or_wait(args, collect, &run_dir, &rt).await;
 
@@ -555,22 +663,30 @@ async fn run_local_inner(
     uds_server.stop().await;
     drop(store);
 
-    let child_exit = match child_result {
-        Ok(exit) => exit,
+    let outcome = match child_result {
+        Ok(outcome) => outcome,
         Err(err @ RunLocalError::Launch { .. }) => {
+            if let Some(server) = web_server {
+                let _ = server.stop().await;
+            }
             if args.output.is_none() {
                 let _ = std::fs::remove_dir_all(&run_dir);
             }
             return Err(err);
         }
-        Err(err) => return Err(err),
+        Err(err) => {
+            if let Some(server) = web_server {
+                let _ = server.stop().await;
+            }
+            return Err(err);
+        }
     };
     stop_result.map_err(anyhow::Error::from)?;
 
     let ended_ns = unix_now_ns();
     meta.ended_at = Some(format_rfc3339_ns(ended_ns));
     meta.ended_at_ns = Some(ended_ns);
-    meta.exit_code = child_exit;
+    meta.exit_code = outcome.exit_code;
     let _ = std::fs::write(
         &meta_path,
         serde_json::to_vec_pretty(&meta).map_err(anyhow::Error::from)?,
@@ -593,7 +709,24 @@ async fn run_local_inner(
         )
     );
 
-    let code = child_exit.map_or(EXIT_OK, |c| u8::try_from(c.clamp(0, 255)).unwrap_or(1));
+    if let Some(server) = web_server {
+        if !outcome.interrupted {
+            let status_note = outcome
+                .exit_code
+                .map_or_else(|| "stopped".to_owned(), |c| format!("exit code {c}"));
+            eprintln!(
+                "microscope: target exited ({status_note}); web UI still open — press Ctrl-C to quit"
+            );
+            wait_termination_signal().await;
+        }
+        if let Err(err) = server.stop().await {
+            eprintln!("warning: web server shutdown error: {err:#}");
+        }
+    }
+
+    let code = outcome
+        .exit_code
+        .map_or(EXIT_OK, |c| u8::try_from(c.clamp(0, 255)).unwrap_or(1));
     Ok(ExitCode::from(code))
 }
 
@@ -811,24 +944,111 @@ fn build_auto_env(
     (service_name, auto_env)
 }
 
+struct RunOutcome {
+    exit_code: Option<i32>,
+    interrupted: bool,
+}
+
 #[allow(clippy::too_many_lines)]
 async fn run_target_or_wait(
     args: &RunArgs,
     collect: CollectSet,
     run_dir: &Path,
     rt: &TelemetryRuntime,
-) -> std::result::Result<Option<i32>, RunLocalError> {
+) -> std::result::Result<RunOutcome, RunLocalError> {
     let stop_bg = Arc::new(AtomicBool::new(false));
+
+    if let Some(target) = args.attach.as_deref() {
+        let pid_u64 = crate::cli::session::attached(target)
+            .map_err(RunLocalError::Other)?
+            .get();
+        let pid = u32::try_from(pid_u64)
+            .map_err(|_| RunLocalError::Other(anyhow::anyhow!("invalid pid {pid_u64}")))?;
+        let profile_path = run_dir.join("profile.usprof");
+        let stop_prof = Arc::clone(&stop_bg);
+        let prof_task = if collect.profile {
+            let path = profile_path.clone();
+            Some(tokio::task::spawn_blocking(move || {
+                super::run_extra::attach_and_record(pid, &path, &stop_prof)
+            }))
+        } else {
+            None
+        };
+        let stop_disc = Arc::clone(&stop_bg);
+        let disc_thread = if collect.metrics {
+            let dyn_targets = Arc::clone(&rt.dynamic_scrapes);
+            let svc = target.to_owned();
+            Some(
+                thread::Builder::new()
+                    .name("microscope-prom-discover".to_owned())
+                    .spawn(move || {
+                        discover_and_probe_loop(pid, &svc, &dyn_targets, &stop_disc);
+                    })?,
+            )
+        } else {
+            None
+        };
+
+        let interrupted = if let Some(mut handle) = prof_task {
+            tokio::select! {
+                res = &mut handle => {
+                    match res {
+                        Ok(Ok(())) => {}
+                        Ok(Err(err)) => eprintln!("warning: could not record {}: {err:#}", profile_path.display()),
+                        Err(err) => eprintln!("warning: attach profiler task panicked: {err}"),
+                    }
+                    false
+                }
+                () = wait_termination_signal() => {
+                    stop_bg.store(true, Ordering::Relaxed);
+                    if let Ok(Err(err)) = handle.await {
+                        eprintln!("warning: could not record {}: {err:#}", profile_path.display());
+                    }
+                    true
+                }
+            }
+        } else {
+            wait_termination_signal().await;
+            true
+        };
+
+        stop_bg.store(true, Ordering::Relaxed);
+        if let Some(h) = disc_thread {
+            let _ = h.join();
+        }
+        return Ok(RunOutcome {
+            exit_code: None,
+            interrupted,
+        });
+    }
 
     let Some(program) = args.command.first() else {
         wait_termination_signal().await;
         stop_bg.store(true, Ordering::Relaxed);
-        return Ok(None);
+        return Ok(RunOutcome {
+            exit_code: None,
+            interrupted: true,
+        });
     };
 
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let existing_svc = std::env::var("OTEL_SERVICE_NAME").ok();
-    let existing_res_attrs = std::env::var("OTEL_RESOURCE_ATTRIBUTES").ok();
+    let cwd = args
+        .cwd
+        .clone()
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let existing_svc = args
+        .environment
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "OTEL_SERVICE_NAME")
+        .map(|(_, v)| v.to_string_lossy().into_owned())
+        .or_else(|| std::env::var("OTEL_SERVICE_NAME").ok());
+    let existing_res_attrs = args
+        .environment
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "OTEL_RESOURCE_ATTRIBUTES")
+        .map(|(_, v)| v.to_string_lossy().into_owned())
+        .or_else(|| std::env::var("OTEL_RESOURCE_ATTRIBUTES").ok());
     let (service_name, auto_env) = build_auto_env(
         &args.command,
         &cwd,
@@ -842,11 +1062,17 @@ async fn run_target_or_wait(
         if let Some(rest) = args.command.get(1..) {
             cmd.args(rest);
         }
+        if let Some(dir) = &args.cwd {
+            cmd.current_dir(dir);
+        }
         cmd.stdout(Stdio::from(out_tx)).stderr(Stdio::from(err_tx));
         for (k, v) in &auto_env {
             if std::env::var_os(k).is_none() {
                 cmd.env(k, v);
             }
+        }
+        for (k, v) in &args.environment {
+            cmd.env(k, v);
         }
         microscope_engine::backend::clear_ambient_caps_on_exec(&mut cmd);
         cmd
@@ -1042,9 +1268,9 @@ async fn run_target_or_wait(
     };
 
     // Wait for child exit OR Ctrl-C / SIGTERM (forwarding signal to child).
-    let wait_result = tokio::select! {
+    let (wait_result, interrupted) = tokio::select! {
         res = &mut wait_task => {
-            res.context("child wait task panicked")?
+            (res.context("child wait task panicked")?, false)
         }
         () = wait_termination_signal() => {
             if let Ok(pid_i32) = i32::try_from(child_pid) {
@@ -1053,9 +1279,9 @@ async fn run_target_or_wait(
                     nix::sys::signal::Signal::SIGTERM,
                 );
             }
-            wait_task
+            (wait_task
                 .await
-                .context("child wait task panicked")?
+                .context("child wait task panicked")?, true)
         }
     };
 
@@ -1074,7 +1300,10 @@ async fn run_target_or_wait(
 
     // Wait briefly for any trailing OTLP/StatsD packets flushed on child exit.
     tokio::time::sleep(Duration::from_millis(150)).await;
-    Ok(status.code())
+    Ok(RunOutcome {
+        exit_code: status.code(),
+        interrupted,
+    })
 }
 
 async fn wait_termination_signal() {
@@ -1181,277 +1410,5 @@ fn discover_and_probe_loop(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn node_auto_env_uses_package_json_or_leaves_otel_service_name_unset() {
-        fn find_env<'a>(env: &'a [(&str, String)], key: &str) -> Option<&'a str> {
-            env.iter().find(|(k, _)| *k == key).map(|(_, v)| v.as_str())
-        }
-
-        let root =
-            std::env::temp_dir().join(format!("microscope-node-env-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let with_pkg = root.join("with_pkg");
-        let nested_src = with_pkg.join("src");
-        let without_pkg = root.join("without_pkg");
-        std::fs::create_dir_all(&nested_src).unwrap();
-        std::fs::create_dir_all(&without_pkg).unwrap();
-        std::fs::write(
-            with_pkg.join("package.json"),
-            r#"{"name":"orders-api","version":"1.0.0"}"#,
-        )
-        .unwrap();
-        std::fs::write(nested_src.join("server.cjs"), "console.log('ok')").unwrap();
-        std::fs::write(without_pkg.join("app.cjs"), "console.log('ok')").unwrap();
-
-        let bound = BoundReceivers::default();
-
-        // 1. Node with nearest package.json -> uses package name instead of "node".
-        let cmd_pkg = vec![
-            OsString::from("node"),
-            OsString::from("--require"),
-            OsString::from("./otel.cjs"),
-            OsString::from("src/server.cjs"),
-        ];
-        let (svc, env) = build_auto_env(&cmd_pkg, &with_pkg, &bound, None, None);
-        assert_eq!(svc, "orders-api");
-        assert_eq!(find_env(&env, "OTEL_SERVICE_NAME"), Some("orders-api"));
-        assert_eq!(find_env(&env, "OTEL_BSP_MAX_QUEUE_SIZE"), Some("32768"));
-
-        // 2. Node without package.json -> leaves OTEL_SERVICE_NAME unset so app's own name wins.
-        let cmd_no_pkg = vec![OsString::from("node"), OsString::from("app.cjs")];
-        let (svc2, env2) = build_auto_env(&cmd_no_pkg, &without_pkg, &bound, None, None);
-        assert_eq!(svc2, "node");
-        assert_eq!(find_env(&env2, "OTEL_SERVICE_NAME"), None);
-        assert_eq!(find_env(&env2, "OTEL_BSP_MAX_QUEUE_SIZE"), Some("32768"));
-
-        // 3. Explicit user OTEL_SERVICE_NAME is preserved and not overridden.
-        let (svc3, env3) = build_auto_env(&cmd_pkg, &with_pkg, &bound, Some("custom-svc"), None);
-        assert_eq!(svc3, "custom-svc");
-        assert_eq!(find_env(&env3, "OTEL_SERVICE_NAME"), None);
-
-        // 4. Explicit user service.name in OTEL_RESOURCE_ATTRIBUTES is preserved and not overridden.
-        let (svc_ra, env_ra) = build_auto_env(
-            &cmd_pkg,
-            &with_pkg,
-            &bound,
-            None,
-            Some("deployment.environment=prod,service.name=mine"),
-        );
-        assert_eq!(svc_ra, "mine");
-        assert_eq!(find_env(&env_ra, "OTEL_SERVICE_NAME"), None);
-
-        // 5. npm/pnpm/yarn/npx use nearest package.json name (from cwd or --prefix).
-        for runner in ["npm", "pnpm", "yarn", "npx"] {
-            let cmd_runner = vec![OsString::from(runner), OsString::from("start")];
-            let (r_svc, r_env) = build_auto_env(&cmd_runner, &with_pkg, &bound, None, None);
-            assert_eq!(r_svc, "orders-api", "runner={runner}");
-            assert_eq!(
-                find_env(&r_env, "OTEL_SERVICE_NAME"),
-                Some("orders-api"),
-                "runner={runner}"
-            );
-
-            // Without package.json, do not force OTEL_SERVICE_NAME=npm/npx.
-            let (r_svc2, r_env2) = build_auto_env(&cmd_runner, &without_pkg, &bound, None, None);
-            assert_eq!(r_svc2, runner, "runner={runner}");
-            assert_eq!(
-                find_env(&r_env2, "OTEL_SERVICE_NAME"),
-                None,
-                "runner={runner}"
-            );
-        }
-
-        // 6. Non-Node binary still gets its executable basename as default OTEL_SERVICE_NAME
-        //    unless OTEL_RESOURCE_ATTRIBUTES sets service.name.
-        let cmd_bin = vec![OsString::from("./checkout-worker")];
-        let (svc4, env4) = build_auto_env(&cmd_bin, &without_pkg, &bound, None, None);
-        assert_eq!(svc4, "checkout-worker");
-        assert_eq!(
-            find_env(&env4, "OTEL_SERVICE_NAME"),
-            Some("checkout-worker")
-        );
-        let (svc5, env5) = build_auto_env(
-            &cmd_bin,
-            &without_pkg,
-            &bound,
-            None,
-            Some("service.name=custom-bin"),
-        );
-        assert_eq!(svc5, "custom-bin");
-        assert_eq!(find_env(&env5, "OTEL_SERVICE_NAME"), None);
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn run_summary_reports_counts_refused_lost_and_next_command() {
-        let counts = IngestCounts {
-            logs: 12,
-            spans: 45,
-            metric_points: 6,
-            histograms: 2,
-            series: 3,
-        };
-        assert_eq!(
-            format_run_summary(counts, 0, 0, None),
-            "microscope run summary: 12 logs, 45 spans, 8 metrics (try: `microscope traces`)"
-        );
-        assert_eq!(
-            format_run_summary(counts, 500, 10, Some(Path::new("/tmp/out"))),
-            "microscope run summary: 12 logs, 45 spans, 8 metrics, 500 refused (503/retryable), 10 lost (try: `microscope traces --run /tmp/out`)"
-        );
-        let logs_only = IngestCounts {
-            logs: 3,
-            ..IngestCounts::default()
-        };
-        assert_eq!(
-            format_run_summary(logs_only, 0, 2, None),
-            "microscope run summary: 3 logs, 0 spans, 0 metrics, 2 lost (try: `microscope logs`)"
-        );
-        let metrics_only = IngestCounts {
-            histograms: 4,
-            ..IngestCounts::default()
-        };
-        assert_eq!(
-            format_run_summary(metrics_only, 7, 0, None),
-            "microscope run summary: 0 logs, 0 spans, 4 metrics, 7 refused (503/retryable) (try: `microscope metrics`)"
-        );
-    }
-
-    #[test]
-    fn machine_wide_config_only_enables_linux_kernel_log_sources_on_linux() {
-        let args = RunArgs {
-            collect: Vec::new(),
-            scrape: Vec::new(),
-            output: None,
-            retain: "128MB".to_owned(),
-            command: Vec::new(),
-        };
-        let collect = CollectSet {
-            logs: true,
-            metrics: true,
-            traces: true,
-            profile: false,
-            output: false,
-        };
-        let cfg = build_telemetry_config(&args, collect, Path::new("/tmp/uscope-test"), true);
-        let expected = microscope_telemetry::sys::SUPPORTS_LINUX_KERNEL_TELEMETRY;
-        assert_eq!(cfg.journald.enabled, expected);
-        assert_eq!(cfg.kmsg.enabled, expected);
-        assert_eq!(cfg.host_metrics.enabled, expected);
-    }
-
-    #[test]
-    fn profiled_child_launch_records_usprof_without_pid_attach_entitlement() {
-        use std::io::Read as _;
-
-        let dir = std::env::temp_dir().join(format!(
-            "microscope-run-profile-test-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        let profile_path = dir.join("profile.usprof");
-
-        let (mut out_rx, out_tx) = std::io::pipe().expect("stdout pipe");
-        let mut cmd = Command::new("python3");
-        cmd.args(["-c", "print('hello-run-local')"])
-            .stdout(Stdio::from(out_tx))
-            .stderr(Stdio::null());
-
-        let mut launched_pid = 0_u32;
-        let status = run_and_record_child(cmd, &profile_path, |pid| {
-            launched_pid = pid;
-        })
-        .expect("record launched python3 child");
-        assert!(status.success());
-        assert!(launched_pid > 0);
-        assert!(profile_path.is_file(), "expected profile.usprof");
-
-        let mut stdout_text = String::new();
-        out_rx
-            .read_to_string(&mut stdout_text)
-            .expect("read stdout");
-        assert_eq!(stdout_text.trim(), "hello-run-local");
-
-        let raw = std::fs::read(&profile_path).expect("read profile.usprof");
-        let decoded = microscope_data::capture::file::read(&raw).expect("decode USCOPEOB");
-        assert!(!decoded.truncated);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn failed_launch_removes_empty_run_dir_and_preserves_previous_latest_run() {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let runs_root = std::env::temp_dir().join(format!(
-            "microscope-run-failed-launch-test-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&runs_root);
-        std::fs::create_dir_all(&runs_root).unwrap();
-
-        let collect = CollectSet {
-            logs: false,
-            metrics: false,
-            traces: false,
-            profile: false,
-            output: true,
-        };
-        let good_args = RunArgs {
-            collect: vec!["output".to_owned()],
-            scrape: Vec::new(),
-            output: None,
-            retain: "128MB".to_owned(),
-            command: vec![
-                OsString::from("python3"),
-                OsString::from("-c"),
-                OsString::from("print('good run')"),
-            ],
-        };
-        let good_exit = rt
-            .block_on(run_local_inner(
-                &good_args,
-                collect,
-                128 * 1024 * 1024,
-                Some(runs_root.clone()),
-            ))
-            .expect("good run succeeds");
-        assert_eq!(good_exit, ExitCode::SUCCESS);
-        let first_latest = super::super::find_latest_run(&runs_root).expect("first run exists");
-
-        let bad_args = RunArgs {
-            collect: vec!["output".to_owned()],
-            scrape: Vec::new(),
-            output: None,
-            retain: "128MB".to_owned(),
-            command: vec![OsString::from(
-                "microscope-definitely-nonexistent-program-xyz",
-            )],
-        };
-        let bad_res = rt.block_on(run_local_inner(
-            &bad_args,
-            collect,
-            128 * 1024 * 1024,
-            Some(runs_root.clone()),
-        ));
-        assert!(matches!(bad_res, Err(RunLocalError::Launch { .. })));
-
-        let entries: Vec<_> = std::fs::read_dir(&runs_root)
-            .unwrap()
-            .flatten()
-            .map(|e| e.path())
-            .collect();
-        assert_eq!(entries, vec![first_latest.clone()]);
-        assert_eq!(
-            super::super::find_latest_run(&runs_root),
-            Some(first_latest)
-        );
-        let _ = std::fs::remove_dir_all(&runs_root);
-    }
-}
+#[path = "run_local_tests.rs"]
+mod tests;

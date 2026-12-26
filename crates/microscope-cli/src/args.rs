@@ -20,12 +20,8 @@ every command and option as JSON.";
 
 /// The tools by the job they do, in the order `microscope --help` lists them.
 pub const GROUPS: &[(&str, &[&str])] = &[
-    ("Debug", &["debug", "dap", "web", "views"]),
-    ("Profile", &["record", "report", "symbolize", "profiles"]),
-    (
-        "Telemetry",
-        &["run", "logs", "traces", "metrics", "sql", "schema"],
-    ),
+    ("Observe & Debug", &["run", "record", "debug", "web", "dap"]),
+    ("Query", &["logs", "traces", "metrics", "profile", "sql"]),
     ("Cloud", &["auth", "upload", "agent"]),
     ("Setup", &["config", "help"]),
 ];
@@ -56,33 +52,21 @@ pub struct Args {
 
 #[derive(Subcommand)]
 pub enum Tool {
-    /// Debug a program, a running process, or a core dump.
-    Debug(Box<DebugArgs>),
-
-    /// Serve the Debug Adapter Protocol to an editor.
-    #[command(version)]
-    Dap(dap::DapArgs),
-
-    /// Open the web UI to debug a program, explore profiles, or query a local run.
-    Web(crate::web::WebArgs),
-
-    /// Check and explain how views present program types.
-    Views(ViewsArgs),
+    /// Run a program and capture its logs, metrics, traces, and profile.
+    Run(crate::telemetry_cli::run_local::RunArgs),
 
     /// Record where a program spends its time, from outside it.
     Record(Box<cli::profile::RecordArgs>),
 
-    /// Summarize a recorded profile.
-    Report(Box<cli::profile::ReportArgs>),
+    /// Debug a program, a running process, or a core dump.
+    Debug(Box<DebugArgs>),
 
-    /// Give a profile recorded with `--symbolize later` its source lines.
-    Symbolize(cli::profile::SymbolizeArgs),
+    /// Open the web UI for a local run or recorded `.usprof` captures.
+    Web(crate::web::WebArgs),
 
-    /// Query the fleet's recorded profiles on a Microscope server.
-    Profiles(cli::query::ProfilesArgs),
-
-    /// Run a program and capture its logs, metrics, traces, and profile.
-    Run(crate::telemetry_cli::run_local::RunArgs),
+    /// Serve the Debug Adapter Protocol to an editor.
+    #[command(version)]
+    Dap(dap::DapArgs),
 
     /// Query or follow logs and events.
     Logs(crate::telemetry_cli::commands::LogsArgs),
@@ -93,11 +77,11 @@ pub enum Tool {
     /// List metric series, or show one metric's values and rates.
     Metrics(crate::telemetry_cli::commands::MetricsArgs),
 
-    /// Run a Microscope SQL query.
-    Sql(crate::telemetry_cli::commands::SqlArgs),
+    /// Inspect a recorded profile, symbolize one, or query fleet profiles.
+    Profile(Box<cli::profile::ProfileArgs>),
 
-    /// Print the SQL tables, columns, and functions.
-    Schema(crate::telemetry_cli::commands::SchemaArgs),
+    /// Run a Microscope SQL query, or inspect the SQL schema.
+    Sql(crate::telemetry_cli::commands::SqlArgs),
 
     /// Sign in to a Microscope server, sign out, or show the account.
     Auth(cli::auth::AuthArgs),
@@ -122,10 +106,11 @@ impl Tool {
             Self::Debug(debug) => debug.cache.no_cache,
             Self::Dap(dap) => dap.cache.no_cache,
             Self::Web(web) => web.cache.no_cache,
-            Self::Views(views) => views.cache.no_cache,
             Self::Record(record) => record.cache.no_cache,
-            Self::Report(report) => report.cache.no_cache,
-            Self::Symbolize(symbolize) => symbolize.cache.no_cache,
+            Self::Profile(profile) => match &profile.command {
+                Some(cli::profile::ProfileCommand::Symbolize(sym)) => sym.cache.no_cache,
+                _ => profile.report.cache.no_cache,
+            },
             _ => false,
         }
     }
@@ -134,17 +119,29 @@ impl Tool {
 const DEBUG_EXAMPLES: &str = "\
 Examples:
   microscope debug ./server -- --port 8080
+  microscope debug --web ./server -- --port 8080
+  microscope debug --web --attach 1234
   microscope debug --attach 1234
   microscope debug --core core.1234
   microscope debug --batch -e 'break main' -e run -e backtrace ./server
-  microscope debug --batch --json -e run -e 'print config' ./server";
+  microscope debug --batch --json -e run -e 'print config' ./server
+  microscope debug views check ./server";
 
-/// Debugs a program, a running process, or a core dump, from a prompt or a
-/// list of commands.
+#[derive(Subcommand)]
+pub enum DebugCommand {
+    /// Check and explain how views present program types.
+    Views(ViewsArgs),
+}
+
+/// Debugs a program, a running process, or a core dump, from a prompt, a
+/// list of commands, or the browser UI (`--web`).
 #[derive(clap::Args)]
-#[command(after_help = DEBUG_EXAMPLES)]
+#[command(after_help = DEBUG_EXAMPLES, args_conflicts_with_subcommands = true)]
 #[expect(clippy::struct_excessive_bools, reason = "each is a flag")]
 pub struct DebugArgs {
+    #[command(subcommand)]
+    pub subcommand: Option<DebugCommand>,
+
     /// Native program to launch.
     ///
     /// With --attach or --core, the program is normally discovered but
@@ -287,6 +284,30 @@ pub struct DebugArgs {
     )]
     pub views: Vec<PathBuf>,
 
+    /// With --web, load views and renderers from DIR instead of .microscope/views.
+    #[arg(
+        long = "views-dir",
+        value_name = "DIR",
+        requires = "web",
+        conflicts_with = "views",
+        hide_short_help = true,
+        help_heading = "Web UI"
+    )]
+    pub views_dir: Option<PathBuf>,
+
+    /// With --web, stop at the launched program's first instruction.
+    #[arg(
+        long,
+        requires = "web",
+        conflicts_with_all = ["attach", "core"],
+        hide_short_help = true,
+        help_heading = "Web UI"
+    )]
+    pub stop_at_entry: bool,
+
+    #[command(flatten)]
+    pub web: crate::web::WebOptArgs,
+
     /// Run the launched program in DIR instead of the current directory.
     #[arg(
         long,
@@ -414,9 +435,9 @@ fn parse_source_map(text: &str) -> std::result::Result<(PathBuf, PathBuf), Strin
 
 const VIEWS_EXAMPLES: &str = "\
 Examples:
-  microscope views check ./server
-  microscope views explain ./server 'std::vector<int>'
-  microscope views replay tree.runs";
+  microscope debug views check ./server
+  microscope debug views explain ./server 'std::vector<int>'
+  microscope debug views replay tree.runs";
 
 /// Checks which views present a program's types, from its debug
 /// information alone.
@@ -436,7 +457,7 @@ pub enum ViewsCommand {
     /// pattern names, and the loaded views that present no type. Fails
     /// when a view file, or a view loaded for the session or carried by
     /// the program, cannot be used.
-    #[command(after_help = "Example:\n  microscope views check ./server --views team.views")]
+    #[command(after_help = "Example:\n  microscope debug views check ./server --views team.views")]
     Check {
         /// The program whose types to check.
         program: PathBuf,
@@ -448,7 +469,9 @@ pub enum ViewsCommand {
 
     /// Explain which view presents a type of the program, and why each
     /// view tried before it did not bind.
-    #[command(after_help = "Example:\n  microscope views explain ./server 'std::vector<int>'")]
+    #[command(
+        after_help = "Example:\n  microscope debug views explain ./server 'std::vector<int>'"
+    )]
     Explain {
         /// The program that defines the type.
         program: PathBuf,
@@ -464,7 +487,9 @@ pub enum ViewsCommand {
 
     /// Replay the kernel runs that the debugger's `views record` wrote, with
     /// no program. Fails unless every run does again what it did.
-    #[command(after_help = "Example:\n  microscope views replay tree.runs --kernel preorder.wasm")]
+    #[command(
+        after_help = "Example:\n  microscope debug views replay tree.runs --kernel preorder.wasm"
+    )]
     Replay {
         /// The recorded runs.
         recording: PathBuf,
@@ -617,7 +642,7 @@ const REPORT_ALIASES: &[&str] = &[
     "analyse",
 ];
 
-const RECORD_ALIASES: &[&str] = &["profile", "prof", "capture", "sample", "rec", "perf"];
+const RECORD_ALIASES: &[&str] = &["prof", "capture", "sample", "rec", "perf"];
 
 /// What a word that names a command elsewhere is called here.
 pub const RENAMED: &[(&str, &str)] = &[
@@ -626,7 +651,12 @@ pub const RENAMED: &[(&str, &str)] = &[
     ("whoami", "auth status"),
     ("trace", "traces"),
     ("events", "logs --event any"),
-    ("query", "profiles"),
+    ("report", "profile"),
+    ("profiles", "profile"),
+    ("symbolize", "profile symbolize"),
+    ("schema", "sql schema"),
+    ("views", "debug views"),
+    ("query", "profile"),
     ("symbols", "upload"),
     ("attach", "debug --attach"),
     ("core", "debug --core"),
@@ -689,7 +719,7 @@ fn suggest_tool(word: &str, has_profile: bool, tools: &[String]) -> Option<Strin
     if let Some((_, renamed)) = RENAMED.iter().find(|(old, _)| *old == lower) {
         Some((*renamed).to_owned())
     } else if REPORT_ALIASES.contains(&lower.as_str()) || has_profile {
-        Some("report".to_owned())
+        Some("profile".to_owned())
     } else if RECORD_ALIASES.contains(&lower.as_str()) {
         Some("record".to_owned())
     } else {
@@ -705,7 +735,7 @@ fn format_suggested_tail(suggested: &str, args: &[String]) -> String {
         .iter()
         .any(|arg| arg == "--base" || arg.starts_with("--base="));
     let profile_count = args.iter().filter(|arg| is_profile_path(arg)).count();
-    let insert_base = suggested == "report" && !has_base_flag && profile_count >= 2;
+    let insert_base = suggested == "profile" && !has_base_flag && profile_count >= 2;
 
     let mut inserted = false;
     let mut parts = Vec::with_capacity(args.len() + usize::from(insert_base));
@@ -756,7 +786,7 @@ fn unknown_tool_hint(arguments: &[OsString]) -> Option<(String, String)> {
     let hinted = |hint: String| Some((first.clone(), hint));
 
     if is_profile_path(first) {
-        return hinted(whole("report", rest.get(position..).unwrap_or_default()));
+        return hinted(whole("profile", rest.get(position..).unwrap_or_default()));
     }
 
     if std::path::Path::new(first).exists() || first.contains('/') {
@@ -802,27 +832,27 @@ mod tests {
     fn unknown_words_suggest_the_command_meant() {
         assert_eq!(
             hint(&["microscope", "hotspots", "foo.usprof"]),
-            "tip: did you mean 'microscope report foo.usprof'?"
+            "tip: did you mean 'microscope profile foo.usprof'?"
         );
         assert_eq!(
-            hint(&["microscope", "reprt", "foo.usprof"]),
-            "tip: did you mean 'microscope report foo.usprof'?"
+            hint(&["microscope", "report", "foo.usprof"]),
+            "tip: did you mean 'microscope profile foo.usprof'?"
         );
         assert_eq!(
             hint(&["microscope", "foo.usprof", "--tree"]),
-            "tip: did you mean 'microscope report foo.usprof --tree'?"
+            "tip: did you mean 'microscope profile foo.usprof --tree'?"
         );
         assert_eq!(
-            hint(&["microscope", "profile", "--", "./app"]),
+            hint(&["microscope", "capture", "--", "./app"]),
             "tip: did you mean 'microscope record -- ./app'?"
         );
         assert_eq!(
             hint(&["microscope", "hotspots", "my file.usprof"]),
-            "tip: did you mean 'microscope report 'my file.usprof''?"
+            "tip: did you mean 'microscope profile 'my file.usprof''?"
         );
         assert_eq!(
             hint(&["microscope", "diff", "before.usprof", "after.usprof"]),
-            "tip: did you mean 'microscope report --base before.usprof after.usprof'?"
+            "tip: did you mean 'microscope profile --base before.usprof after.usprof'?"
         );
         assert_eq!(
             hint(&[
@@ -833,7 +863,7 @@ mod tests {
                 "--limit",
                 "10"
             ]),
-            "tip: did you mean 'microscope report --base before.usprof after.usprof --limit 10'?"
+            "tip: did you mean 'microscope profile --base before.usprof after.usprof --limit 10'?"
         );
     }
 
@@ -873,7 +903,23 @@ mod tests {
         );
         assert_eq!(
             hint(&["microscope", "query", "flame"]),
-            "tip: did you mean 'microscope profiles flame'?"
+            "tip: did you mean 'microscope profile flame'?"
+        );
+        assert_eq!(
+            hint(&["microscope", "profiles", "flame"]),
+            "tip: did you mean 'microscope profile flame'?"
+        );
+        assert_eq!(
+            hint(&["microscope", "symbolize", "out.usprof"]),
+            "tip: did you mean 'microscope profile symbolize out.usprof'?"
+        );
+        assert_eq!(
+            hint(&["microscope", "schema", "logs"]),
+            "tip: did you mean 'microscope sql schema logs'?"
+        );
+        assert_eq!(
+            hint(&["microscope", "views", "check", "./server"]),
+            "tip: did you mean 'microscope debug views check ./server'?"
         );
         assert_eq!(
             hint(&["microscope", "symbols", "upload", "./server"]),
@@ -883,7 +929,7 @@ mod tests {
 
     #[test]
     fn a_real_command_with_a_bad_flag_gets_no_hint() {
-        assert_eq!(hint(&["microscope", "report", "--bad-flag"]), "");
+        assert_eq!(hint(&["microscope", "profile", "--bad-flag"]), "");
         assert_eq!(hint(&["microscope", "--bogus"]), "");
     }
 
@@ -909,13 +955,13 @@ mod tests {
     #[test]
     fn global_options_are_accepted_before_and_after_a_command() {
         for line in [
-            &["microscope", "--color", "never", "report", "out.usprof"][..],
-            &["microscope", "report", "--color", "never", "out.usprof"],
-            &["microscope", "report", "out.usprof", "--color=never"],
+            &["microscope", "--color", "never", "profile", "out.usprof"][..],
+            &["microscope", "profile", "--color", "never", "out.usprof"],
+            &["microscope", "profile", "out.usprof", "--color=never"],
         ] {
             let parsed = Args::try_parse_from(line).expect("parses");
             assert_eq!(parsed.color, Some(ColorChoice::Never));
-            assert!(matches!(parsed.tool, Tool::Report(_)));
+            assert!(matches!(parsed.tool, Tool::Profile(_)));
         }
     }
 
@@ -928,5 +974,124 @@ mod tests {
         };
         assert_eq!(debug.attach.as_deref(), Some("1234"));
         assert_eq!(debug.executable, Some(PathBuf::from("record")));
+    }
+
+    #[test]
+    fn symmetric_web_and_unified_subcommands_parse() {
+        // run --web --host 0.0.0.0 --cwd /tmp --env A=1 -- node server.mjs
+        let parsed = Args::try_parse_from([
+            "microscope",
+            "run",
+            "--web",
+            "--host",
+            "0.0.0.0",
+            "--port",
+            "8080",
+            "--no-open",
+            "--cwd",
+            "/tmp",
+            "--env",
+            "A=1",
+            "--",
+            "node",
+            "server.mjs",
+        ])
+        .expect("run --web parses");
+        let Tool::Run(run) = parsed.tool else {
+            panic!("expected run");
+        };
+        assert!(run.web.web);
+        assert_eq!(run.web.port, Some(8080));
+        assert!(run.web.no_open);
+        assert_eq!(run.cwd, Some(PathBuf::from("/tmp")));
+        assert_eq!(run.environment, vec![("A".into(), "1".into())]);
+        assert_eq!(run.command, os(&["node", "server.mjs"]));
+
+        // run list --json
+        let parsed =
+            Args::try_parse_from(["microscope", "run", "list", "--json"]).expect("run list parses");
+        assert!(matches!(
+            parsed.tool,
+            Tool::Run(r) if matches!(r.subcommand, Some(crate::telemetry_cli::run_local::RunSubcommand::List(ref l)) if l.json)
+        ));
+
+        // record --web --cwd /tmp -- ./app
+        let parsed = Args::try_parse_from([
+            "microscope",
+            "record",
+            "--web",
+            "--no-open",
+            "--cwd",
+            "/tmp",
+            "--",
+            "./app",
+        ])
+        .expect("record --web parses");
+        let Tool::Record(rec) = parsed.tool else {
+            panic!("expected record");
+        };
+        assert!(rec.web.web);
+        assert!(rec.web.no_open);
+
+        // debug --web --stop-at-entry ./app
+        let parsed = Args::try_parse_from([
+            "microscope",
+            "debug",
+            "--web",
+            "--no-open",
+            "--stop-at-entry",
+            "./app",
+        ])
+        .expect("debug --web parses");
+        let Tool::Debug(dbg) = parsed.tool else {
+            panic!("expected debug");
+        };
+        assert!(dbg.web.web);
+        assert!(dbg.stop_at_entry);
+        assert_eq!(dbg.executable, Some(PathBuf::from("./app")));
+
+        // debug views check ./app
+        let parsed = Args::try_parse_from(["microscope", "debug", "views", "check", "./app"])
+            .expect("debug views check parses");
+        assert!(matches!(
+            parsed.tool,
+            Tool::Debug(d) if matches!(d.subcommand, Some(DebugCommand::Views(_)))
+        ));
+
+        // web (no args), web --run (no value -> latest), web --base a.usprof b.usprof
+        for line in [
+            &["microscope", "web"][..],
+            &["microscope", "web", "--run"],
+            &["microscope", "web", "--run", "my-run", "--host", "0.0.0.0"],
+            &["microscope", "web", "--base", "a.usprof", "b.usprof"],
+        ] {
+            let parsed = Args::try_parse_from(line).expect("web parses");
+            assert!(matches!(parsed.tool, Tool::Web(_)), "{line:?}");
+        }
+
+        // profile (latest run), profile --run, profile out.usprof, profile symbolize, profile flame
+        for line in [
+            &["microscope", "profile"][..],
+            &["microscope", "profile", "--run"],
+            &["microscope", "profile", "out.usprof", "--tree"],
+            &["microscope", "profile", "symbolize", "out.usprof"],
+            &["microscope", "profile", "flame", "--project", "checkout"],
+            &["microscope", "profile", "dimensions"],
+        ] {
+            let parsed = Args::try_parse_from(line).expect("profile parses");
+            assert!(matches!(parsed.tool, Tool::Profile(_)), "{line:?}");
+        }
+
+        // sql "SELECT 1" and sql schema logs
+        let parsed = Args::try_parse_from(["microscope", "sql", "SELECT 1"]).expect("sql parses");
+        assert!(
+            matches!(parsed.tool, Tool::Sql(s) if s.subcommand.is_none() && s.query.as_deref() == Some("SELECT 1"))
+        );
+        let parsed = Args::try_parse_from(["microscope", "sql", "schema", "logs"])
+            .expect("sql schema parses");
+        assert!(matches!(
+            parsed.tool,
+            Tool::Sql(s) if matches!(s.subcommand, Some(crate::telemetry_cli::commands::SqlCommand::Schema(_)))
+        ));
     }
 }

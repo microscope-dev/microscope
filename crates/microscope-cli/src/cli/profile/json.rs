@@ -1,4 +1,4 @@
-//! Machine-readable JSON renderer for `microscope report --json`.
+//! Machine-readable JSON renderer for `microscope profile --json`.
 
 use std::collections::BTreeMap;
 use std::io::Write;

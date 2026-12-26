@@ -3,25 +3,64 @@ use microscope_engine::profiler::{CommandIdentity, DEV_STACK_COPY, Profile, Sour
 
 use super::super::format::plural;
 use super::super::terminal::ColorChoice;
-use super::args::ReportArgs;
+use super::args::{ProfileArgs, ProfileCommand, ReportArgs};
 use super::record::symbolize_here;
 use super::summary::{
     cost, display_program, off_cpu, pmu_diff_summary, resolve_report_event, summary,
 };
 use super::{calls, json, report};
 
-pub fn run_report(args: &ReportArgs, color: Option<ColorChoice>) -> std::process::ExitCode {
-    match render_report(
-        args,
-        color.unwrap_or_default(),
-        &mut std::io::stdout().lock(),
-    ) {
+pub fn run_profile(args: &ProfileArgs, color: Option<ColorChoice>) -> std::process::ExitCode {
+    if let Some(command) = &args.command {
+        return match command {
+            ProfileCommand::Symbolize(sym) => super::record::run_symbolize(sym),
+            ProfileCommand::Fleet(fleet) => super::super::query::run_command(fleet),
+        };
+    }
+
+    match resolve_profile_file(&args.report, args.run.as_deref()).and_then(|file| {
+        render_report_file(
+            &file,
+            &args.report,
+            color.unwrap_or_default(),
+            &mut std::io::stdout().lock(),
+        )
+    }) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => super::super::failed(&error),
     }
 }
 
+fn resolve_profile_file(args: &ReportArgs, run: Option<&str>) -> Result<std::path::PathBuf> {
+    if let Some(file) = &args.file {
+        return Ok(file.clone());
+    }
+    let requested = run.filter(|s| !s.is_empty());
+    let run_dir = crate::telemetry_cli::local_run_dir(requested)?;
+    let profile = run_dir.join("profile.usprof");
+    anyhow::ensure!(
+        profile.is_file(),
+        "local run {} has no profile.usprof (was it recorded with --collect excluding profile?)",
+        run_dir.display()
+    );
+    Ok(profile)
+}
+
+#[cfg(test)]
 pub(super) fn render_report(
+    args: &ReportArgs,
+    color: ColorChoice,
+    out: &mut impl std::io::Write,
+) -> Result<()> {
+    let file = args
+        .file
+        .as_deref()
+        .ok_or_else(|| anyhow::anyhow!("expected a profile file"))?;
+    render_report_file(file, args, color, out)
+}
+
+fn render_report_file(
+    file: &std::path::Path,
     args: &ReportArgs,
     color: ColorChoice,
     out: &mut impl std::io::Write,
@@ -40,7 +79,7 @@ pub(super) fn render_report(
 
     let read = {
         let _span = microscope_engine::span!("report read");
-        Profile::read(&args.file).with_context(|| format!("reading {}", args.file.display()))?
+        Profile::read(file).with_context(|| format!("reading {}", file.display()))?
     };
     let mut profile = read.profile;
     let mut notes = Vec::new();

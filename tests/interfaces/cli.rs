@@ -317,32 +317,35 @@ fn bench_smoke_checks_the_nix_corpus_without_host_worker_or_cache_settings() {
 }
 
 #[test]
-fn unknown_tools_suggest_report_and_record() {
+fn unknown_tools_suggest_profile_and_record() {
     let hotspots = microscope(&["hotspots", "foo.usprof"]);
     assert!(!hotspots.status.success());
     let said = String::from_utf8_lossy(&hotspots.stderr);
     assert!(
-        said.contains("did you mean 'microscope report foo.usprof'?"),
+        said.contains("did you mean 'microscope profile foo.usprof'?"),
         "{said}"
     );
 
     let bare_hotspots = microscope(&["hotspots"]);
     assert!(!bare_hotspots.status.success());
     let said = String::from_utf8_lossy(&bare_hotspots.stderr);
-    assert!(said.contains("did you mean 'microscope report'?"), "{said}");
+    assert!(
+        said.contains("did you mean 'microscope profile'?"),
+        "{said}"
+    );
 
     let dash_i = microscope(&["-i", "foo.usprof"]);
     assert!(!dash_i.status.success());
     let said = String::from_utf8_lossy(&dash_i.stderr);
     assert!(
-        said.contains("did you mean 'microscope report foo.usprof'?"),
+        said.contains("did you mean 'microscope profile foo.usprof'?"),
         "{said}"
     );
 
     let bogus = microscope(&["--bogus", "./app"]);
     assert!(!bogus.status.success());
     let said = String::from_utf8_lossy(&bogus.stderr);
-    assert!(!said.contains("microscope report"), "{said}");
+    assert!(!said.contains("microscope profile"), "{said}");
     assert!(
         said.contains("did you mean 'microscope debug ./app'?"),
         "{said}"
@@ -357,9 +360,8 @@ fn help_is_task_oriented_and_progressive() {
         &[
             "Debug, profile, and query the telemetry of Linux and macOS programs",
             "Usage:",
-            "Debug:",
-            "Profile:",
-            "Telemetry:",
+            "Observe & Debug:",
+            "Query:",
             "Cloud:",
             "Setup:",
             "Options:",
@@ -413,7 +415,9 @@ fn help_is_task_oriented_and_progressive() {
     assert!(!root.contains("microscope dap ["), "{root}");
     assert!(!long.contains("microscope dap ["), "{long}");
 
-    for subcommand in ["debug", "dap", "views", "config"] {
+    for subcommand in [
+        "run", "record", "debug", "web", "dap", "profile", "sql", "config",
+    ] {
         assert!(root.contains(subcommand), "{root}");
         let own = assert_success(microscope(&[subcommand, "--help"]));
         assert!(own.contains(&format!("microscope {subcommand}")), "{own}");

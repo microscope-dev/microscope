@@ -394,7 +394,7 @@ fn schema_exits_cleanly_on_broken_pipe() {
 
     for format in ["json", "table"] {
         let mut child = Command::new(microscope_bin())
-            .args(["schema", "--format", format])
+            .args(["sql", "schema", "--format", format])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()

@@ -588,7 +588,7 @@ fn views_check_and_explain_a_programs_types_without_a_process() {
         microscope_command()
             .current_dir(directory.path())
             .env("XDG_CONFIG_HOME", directory.path().join("config"))
-            .arg("views")
+            .args(["debug", "views"])
             .args(arguments)
             .stdin(Stdio::null())
             .output()
@@ -713,7 +713,8 @@ fn kernels_beside_view_files_present_values_and_their_runs_replay() {
     );
     let replay = |arguments: &[&std::ffi::OsStr]| {
         microscope_command()
-            .args(["views".as_ref(), "replay".as_ref(), runs.as_os_str()])
+            .args(["debug", "views", "replay"])
+            .arg(&runs)
             .args(arguments)
             .stdin(Stdio::null())
             .output()
@@ -744,7 +745,7 @@ fn kernels_beside_view_files_present_values_and_their_runs_replay() {
         String::from_utf8_lossy(&other.stdout).contains("differs"),
         "{other:?}"
     );
-    let check = microscope(&["views", "check", "build/test-programs/tutorial"]);
+    let check = microscope(&["debug", "views", "check", "build/test-programs/tutorial"]);
     assert_in_order(
         &assert_success(check),
         &[

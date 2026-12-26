@@ -421,7 +421,7 @@ pub fn format_missing_project_error(
         .collect();
     if visible.is_empty() {
         return format!(
-            "--project is required ({server_error}); pass --project <NAME|ID> or run `microscope profiles dimensions` to list projects"
+            "--project is required ({server_error}); pass --project <NAME|ID> or run `microscope profile dimensions` to list projects"
         );
     }
 
@@ -463,7 +463,7 @@ pub fn format_missing_project_error(
         String::new()
     };
     format!(
-        "--project is required: pass --project <NAME|ID> (available projects: {}{more}; or run `microscope profiles dimensions` to list projects)",
+        "--project is required: pass --project <NAME|ID> (available projects: {}{more}; or run `microscope profile dimensions` to list projects)",
         labels.join(", ")
     )
 }
@@ -560,7 +560,7 @@ mod tests {
         assert!(msg.contains("--project"), "{msg}");
         assert!(msg.contains("checkout, services"), "{msg}");
         assert!(!msg.contains("Unassigned"), "{msg}");
-        assert!(msg.contains("microscope profiles dimensions"), "{msg}");
+        assert!(msg.contains("microscope profile dimensions"), "{msg}");
 
         let dup = vec![
             ApiProject {
@@ -591,7 +591,7 @@ mod tests {
             format_missing_project_error(None, None, "project or project_id is required");
         assert!(fallback.contains("--project"), "{fallback}");
         assert!(
-            fallback.contains("microscope profiles dimensions"),
+            fallback.contains("microscope profile dimensions"),
             "{fallback}"
         );
     }

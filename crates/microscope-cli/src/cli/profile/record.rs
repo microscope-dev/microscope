@@ -121,6 +121,10 @@ pub fn run_record(args: &RecordArgs, color: Option<ColorChoice>) -> std::process
     }
 }
 
+pub fn record_capture_path(args: &RecordArgs) -> PathBuf {
+    args.output.clone()
+}
+
 fn record_config(args: &RecordArgs) -> Result<Config> {
     ConfigFiles::read_user_config(&args.settings.user_file(), &args.settings.set)
         .map_err(|error| anyhow::anyhow!("{error}"))
@@ -353,6 +357,10 @@ fn syscall_options(
 }
 
 fn record(args: &RecordArgs, color: ColorChoice) -> Result<i32> {
+    anyhow::ensure!(
+        !args.web.web || args.continuous.is_none(),
+        "--web opens a single .usprof capture, not a --continuous directory"
+    );
     let config = record_config(args)?;
     let debug_files = debug_file_options(&args.debug_files, &config.debug_info);
     let options = options(args, &config.record, &debug_files, color)?;
@@ -560,6 +568,9 @@ fn record_launched(
     let build_command = || {
         let mut command = Command::new(program);
         command.args(arguments);
+        if let Some(cwd) = &args.cwd {
+            command.current_dir(cwd);
+        }
         for var in &args.env {
             command.env(&var.key, &var.value);
         }

@@ -9,7 +9,6 @@ mod processes;
 mod runs;
 mod target;
 
-use std::ffi::OsString;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -28,7 +27,7 @@ use tokio::net::TcpListener;
 use crate::views::ViewsDir;
 use auth::{Origins, Role, Tokens};
 use hub::{Frame, FromPage, Hub};
-use target::Target;
+pub use target::Target;
 
 const DEFAULT_PORT: u16 = 7341;
 
@@ -38,66 +37,130 @@ const MAX_MESSAGE: usize = 1024 * 1024;
 /// The largest source file served.
 const MAX_SOURCE: u64 = 16 * 1024 * 1024;
 
-/// Opens the web UI on this machine.
-#[derive(clap::Args)]
-#[command(after_help = "\
-Common forms:
-  microscope web                        choose what to debug in the page
-  microscope web PROGRAM [--] [ARGS...] debug a program
-  microscope web --attach PID|NAME      attach to a running process
-  microscope web CORE [PROGRAM]         inspect a core dump
-  microscope web A.usprof [B.usprof]    explore a capture, or compare two
-  microscope web --run ID|DIR           explore a local run's telemetry
-
-Put -- before PROGRAM when its name starts with a dash.")]
-pub struct WebArgs {
-    /// A program and its arguments, a core dump and the program that wrote
-    /// it, or one or two .usprof captures. Told apart by their contents.
-    #[arg(value_name = "TARGET", trailing_var_arg = true)]
-    target: Vec<OsString>,
-
-    /// Explore a local `microscope run`, running or finished, by its id or
-    /// its directory.
-    #[arg(long, value_name = "ID|DIR", conflicts_with = "views_dir")]
-    run: Option<String>,
-
-    /// Open this dashboard JSON with --run.
-    #[arg(long, value_name = "FILE")]
-    dashboard: Option<PathBuf>,
-
-    /// Attach to a running process, by its id or by its name, which must
-    /// name exactly one process.
-    #[arg(short = 'p', long, value_name = "PID|NAME")]
-    attach: Option<String>,
-
+/// Network binding options for `microscope web`.
+#[derive(Clone, Debug, clap::Args)]
+pub struct WebBindArgs {
     /// Listen on PORT. By default 7341, or any free port when it is taken.
-    #[arg(long, value_name = "PORT")]
-    port: Option<u16>,
+    #[arg(long, value_name = "PORT", help_heading = "Web UI")]
+    pub port: Option<u16>,
 
     /// Listen on ADDRESS, such as 0.0.0.0 to share with the local network.
     /// Anyone who can reach it and has a link can use the session.
-    #[arg(long, value_name = "ADDRESS", default_value_t = IpAddr::V4(Ipv4Addr::LOCALHOST))]
-    host: IpAddr,
+    #[arg(
+        long,
+        value_name = "ADDRESS",
+        default_value_t = IpAddr::V4(Ipv4Addr::LOCALHOST),
+        help_heading = "Web UI"
+    )]
+    pub host: IpAddr,
 
     /// Print the link without opening a browser.
-    #[arg(long)]
-    no_open: bool,
+    #[arg(long, help_heading = "Web UI")]
+    pub no_open: bool,
+}
 
-    /// Run the launched program in DIR.
-    #[arg(long, value_name = "DIR")]
-    cwd: Option<PathBuf>,
+/// Optional `--web` browser UI flags shared by `run`, `record`, and `debug`.
+#[derive(Clone, Debug, Default, clap::Args)]
+pub struct WebOptArgs {
+    /// Open the browser UI for this session.
+    #[arg(long, help_heading = "Web UI")]
+    pub web: bool,
 
-    /// Set NAME to VALUE in the launched program's environment. May be repeated.
-    #[arg(long = "env", value_name = "NAME=VALUE", value_parser = crate::args::parse_environment_variable)]
-    environment: Vec<(OsString, OsString)>,
+    /// Listen on PORT for --web. By default 7341, or any free port when it is taken.
+    #[arg(long, value_name = "PORT", requires = "web", help_heading = "Web UI")]
+    pub port: Option<u16>,
 
-    /// Stop at the launched program's first instruction.
-    #[arg(long)]
-    stop_at_entry: bool,
+    /// Listen on ADDRESS for --web, such as 0.0.0.0 to share with the local
+    /// network (default: 127.0.0.1).
+    #[arg(
+        long,
+        value_name = "ADDRESS",
+        requires = "web",
+        help_heading = "Web UI"
+    )]
+    pub host: Option<IpAddr>,
 
-    /// Load views and renderers from DIR instead of .microscope/views.
-    #[arg(long, value_name = "DIR")]
-    views_dir: Option<PathBuf>,
+    /// With --web, print the link without opening a browser.
+    #[arg(long, requires = "web", help_heading = "Web UI")]
+    pub no_open: bool,
+}
+
+impl WebOptArgs {
+    #[must_use]
+    pub fn serve_options(&self, views_dir: Option<PathBuf>) -> ServeOptions {
+        ServeOptions {
+            host: self.host.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            port: self.port,
+            no_open: self.no_open,
+            views_dir,
+        }
+    }
+}
+
+/// Configuration for serving the local web UI.
+#[derive(Clone, Debug)]
+pub struct ServeOptions {
+    pub host: IpAddr,
+    pub port: Option<u16>,
+    pub no_open: bool,
+    pub views_dir: Option<PathBuf>,
+}
+
+/// Handle to a background web server started inside another command (e.g. `run --web`).
+pub struct RunningServer {
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    task: tokio::task::JoinHandle<Result<()>>,
+}
+
+impl RunningServer {
+    pub async fn stop(mut self) -> Result<()> {
+        if let Some(tx) = self.stop.take() {
+            let _ = tx.send(());
+        }
+        self.task.await.context("web server task panicked")?
+    }
+}
+
+/// Opens the web UI to view local runs or recorded `.usprof` captures.
+#[derive(clap::Args)]
+#[command(after_help = "\
+Examples:
+  microscope web                           open the latest local run
+  microscope web --run                     open the latest local run
+  microscope web --run ID|DIR              open a specific local run
+  microscope web out.usprof                explore a recorded profile
+  microscope web before.usprof after.usprof  compare two profiles
+  microscope web --base before.usprof after.usprof
+
+To debug, profile, or observe a program directly in the browser, pass --web:
+  microscope run --web -- ./server
+  microscope record --web -- ./program
+  microscope debug --web -- ./program")]
+pub struct WebArgs {
+    /// One or two .usprof captures to explore or compare.
+    #[arg(value_name = "CAPTURE")]
+    pub captures: Vec<PathBuf>,
+
+    /// Compare against this baseline .usprof capture.
+    #[arg(long, value_name = "FILE", conflicts_with = "run")]
+    pub base: Option<PathBuf>,
+
+    /// Explore a local `microscope run`, running or finished (defaults to the
+    /// latest run when no ID or directory is given).
+    #[arg(
+        long,
+        value_name = "ID|DIR",
+        num_args = 0..=1,
+        default_missing_value = ""
+    )]
+    pub run: Option<String>,
+
+    /// Open this dashboard JSON with a local run.
+    #[arg(long, value_name = "FILE")]
+    pub dashboard: Option<PathBuf>,
+
+    #[command(flatten)]
+    pub bind: WebBindArgs,
 
     #[command(flatten)]
     pub cache: crate::args::CacheArgs,
@@ -146,33 +209,52 @@ fn text(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
 }
 
 pub async fn run(args: &WebArgs) -> Result<()> {
-    let terminated = crate::dap::termination()?;
-    let pid = match args
-        .attach
-        .as_deref()
-        .map(|attach| (attach, attach.parse::<u64>()))
-    {
-        Some((_, Ok(pid))) => Some(pid),
-        Some((name, Err(_))) => Some(crate::cli::session::attached(name)?.get()),
-        None => None,
-    };
-    let run = args
-        .run
-        .as_deref()
-        .map(|run| crate::telemetry_cli::local_run_dir(Some(run)))
-        .transpose()?;
-    let target = Target::detect(target::Given {
-        run,
-        dashboard: args.dashboard.clone(),
-        target: args.target.clone(),
-        pid,
-        cwd: args.cwd.clone(),
-        environment: args.environment.clone(),
-        stop_at_entry: args.stop_at_entry,
-    })
-    .map_err(|message| anyhow!(message))?;
+    let target = resolve_viewer_target(args)?;
+    serve(
+        target,
+        ServeOptions {
+            host: args.bind.host,
+            port: args.bind.port,
+            no_open: args.bind.no_open,
+            views_dir: None,
+        },
+    )
+    .await
+}
 
-    let listener = bind(args.host, args.port).await?;
+fn resolve_viewer_target(args: &WebArgs) -> Result<Target> {
+    if let Some(run_arg) = args.run.as_deref() {
+        if !args.captures.is_empty() || args.base.is_some() {
+            return Err(anyhow!("--run cannot be combined with .usprof captures"));
+        }
+        let requested = (!run_arg.is_empty()).then_some(run_arg);
+        let dir = crate::telemetry_cli::local_run_dir(requested)?;
+        return Target::run(&dir, args.dashboard.clone()).map_err(|message| anyhow!(message));
+    }
+
+    if args.base.is_some() || !args.captures.is_empty() {
+        if args.dashboard.is_some() {
+            return Err(anyhow!("--dashboard applies to a local run, not a capture"));
+        }
+        return Target::captures(args.base.clone(), args.captures.clone())
+            .map_err(|message| anyhow!(message));
+    }
+
+    // No arguments: open the latest local run if one exists.
+    crate::telemetry_cli::local_run_dir(None).map_or_else(
+        |_| {
+            Err(anyhow!(
+                "no local run found; start one with `microscope run --web -- COMMAND`, open a capture with `microscope web FILE.usprof`, or debug in the browser with `microscope debug --web`"
+            ))
+        },
+        |dir| Target::run(&dir, args.dashboard.clone()).map_err(|message| anyhow!(message)),
+    )
+}
+
+/// Starts the web server in a background Tokio task and returns a handle that
+/// cleanly shuts it down when stopped.
+pub async fn start_background(target: Target, opts: ServeOptions) -> Result<RunningServer> {
+    let listener = bind(opts.host, opts.port).await?;
     let address = listener.local_addr().context("the listening address")?;
     let hostname = microscope_engine::backend::hostname();
     let origins = Origins::new(address, hostname.as_deref().map(str::trim));
@@ -188,7 +270,7 @@ pub async fn run(args: &WebArgs) -> Result<()> {
     let (control, view) = (link(Role::Control), link(Role::View));
 
     let root = std::env::current_dir().context("the working directory")?;
-    let views = match &args.views_dir {
+    let views = match &opts.views_dir {
         Some(path) => ViewsDir::open(path)?,
         None => ViewsDir::project(&root),
     };
@@ -201,7 +283,7 @@ pub async fn run(args: &WebArgs) -> Result<()> {
         tokio::spawn(watch_views(views.clone(), seen, hub.clone()));
     }
 
-    let (stop, shutdown) = tokio::sync::watch::channel(());
+    let (stop_ws, shutdown) = tokio::sync::watch::channel(());
     let app = Arc::new(App {
         shutdown,
         hub: hub.clone(),
@@ -235,18 +317,34 @@ pub async fn run(args: &WebArgs) -> Result<()> {
 
     println!("Open {control}");
     println!("View-only link: {view}");
-    if !args.no_open {
+    if !opts.no_open {
         open(&control);
     }
 
-    axum::serve(listener, router)
-        .with_graceful_shutdown(async move {
-            terminated.await;
-            drop(stop);
-            hub.shutdown().await;
-        })
-        .await
-        .context("the server failed")
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, router)
+            .with_graceful_shutdown(async move {
+                let _ = stop_rx.await;
+                drop(stop_ws);
+                hub.shutdown().await;
+            })
+            .await
+            .context("the server failed")
+    });
+
+    Ok(RunningServer {
+        stop: Some(stop_tx),
+        task,
+    })
+}
+
+/// Serves the web UI until SIGINT/SIGTERM.
+pub async fn serve(target: Target, opts: ServeOptions) -> Result<()> {
+    let terminated = crate::dap::termination()?;
+    let server = start_background(target, opts).await?;
+    terminated.await;
+    server.stop().await
 }
 
 async fn bind(host: IpAddr, port: Option<u16>) -> Result<TcpListener> {

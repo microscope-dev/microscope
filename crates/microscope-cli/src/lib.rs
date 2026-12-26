@@ -35,7 +35,8 @@ use microscope_engine::Debugger;
 use microscope_engine::timings;
 
 use args::{
-    ConfigArgs, ConfigCommand, DebugArgs, HelpArgs, Tool, ViewsArgs, ViewsCommand, parse_args,
+    ConfigArgs, ConfigCommand, DebugArgs, DebugCommand, HelpArgs, Tool, ViewsArgs, ViewsCommand,
+    parse_args,
 };
 use cli::session::{Session, Target};
 use cli::terminal::{ColorChoice, Role};
@@ -200,6 +201,83 @@ async fn run_web(args: &web::WebArgs) -> ! {
     std::process::exit(code);
 }
 
+async fn run_web_target(target: web::Target, opts: web::ServeOptions) -> ! {
+    let code = match web::serve(target, opts).await {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            1
+        }
+    };
+
+    std::process::exit(code);
+}
+
+async fn run_debug_web(args: &DebugArgs) -> ! {
+    if args.batch || !args.commands.is_empty() || !args.command_files.is_empty() {
+        eprintln!("error: --web cannot be combined with --batch, --eval, or --script");
+        std::process::exit(2);
+    }
+    if args.launch.is_some() {
+        eprintln!("error: --web does not support --launch yet; pass the program directly");
+        std::process::exit(2);
+    }
+    let pid = match args
+        .attach
+        .as_deref()
+        .map(|attach| (attach, attach.parse::<u64>()))
+    {
+        Some((_, Ok(pid))) => Some(pid),
+        Some((name, Err(_))) => match cli::session::attached(name) {
+            Ok(p) => Some(p.get()),
+            Err(error) => {
+                eprintln!("error: {error:#}");
+                std::process::exit(1);
+            }
+        },
+        None => None,
+    };
+    let target = match web::Target::debug(
+        args.executable.clone(),
+        args.arguments.clone(),
+        pid,
+        args.core.clone(),
+        args.cwd.clone(),
+        args.environment.clone(),
+        args.stop_at_entry,
+    ) {
+        Ok(target) => target,
+        Err(message) => {
+            eprintln!("error: {message}");
+            std::process::exit(1);
+        }
+    };
+    run_web_target(target, args.web.serve_options(args.views_dir.clone())).await
+}
+
+async fn run_record_with_web(
+    args: &cli::profile::RecordArgs,
+    color: Option<ColorChoice>,
+) -> ExitCode {
+    let code = cli::profile::run_record(args, color);
+    if !args.web.web || code != ExitCode::SUCCESS {
+        return code;
+    }
+    let path = cli::profile::record_capture_path(args);
+    let target = match web::Target::captures(None, vec![path]) {
+        Ok(target) => target,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Err(error) = web::serve(target, args.web.serve_options(None)).await {
+        eprintln!("error: {error:#}");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
 /// Ends a command that reports with `Ok(false)` that it found a problem.
 fn outcome(result: Result<bool>) -> ExitCode {
     match result {
@@ -220,8 +298,9 @@ async fn async_main() -> ExitCode {
     }
 
     let needs_live_entitlement = match &args.tool {
-        Tool::Debug(debug) => debug.core.is_none(),
-        Tool::Dap(_) | Tool::Web(_) | Tool::Record(_) | Tool::Run(_) => true,
+        Tool::Debug(debug) => debug.subcommand.is_none() && debug.core.is_none(),
+        Tool::Dap(_) | Tool::Record(_) => true,
+        Tool::Run(run) => run.subcommand.is_none(),
         _ => false,
     };
     if needs_live_entitlement
@@ -232,7 +311,18 @@ async fn async_main() -> ExitCode {
 
     let color = args.color;
     match &args.tool {
-        Tool::Debug(debug) => run_debug(debug, color).await,
+        Tool::Run(run_args) => telemetry_cli::run_local::run_local(run_args).await,
+        Tool::Record(record) => run_record_with_web(record, color).await,
+        Tool::Debug(debug) => {
+            if let Some(DebugCommand::Views(views)) = &debug.subcommand {
+                return outcome(run_views(views, color).await);
+            }
+            if debug.web.web {
+                run_debug_web(debug).await;
+            }
+            run_debug(debug, color).await
+        }
+        Tool::Web(web_args) => run_web(web_args).await,
         Tool::Dap(dap_args) => {
             let code = match dap::run(dap_args).await {
                 Ok(()) => 0,
@@ -244,18 +334,11 @@ async fn async_main() -> ExitCode {
 
             std::process::exit(code);
         }
-        Tool::Web(web_args) => run_web(web_args).await,
-        Tool::Views(views) => outcome(run_views(views, color).await),
-        Tool::Record(record) => cli::profile::run_record(record, color),
-        Tool::Report(report) => cli::profile::run_report(report, color),
-        Tool::Symbolize(symbolize) => cli::profile::run_symbolize(symbolize),
-        Tool::Profiles(profiles) => cli::query::run(profiles),
-        Tool::Run(run_args) => telemetry_cli::run_local::run_local(run_args).await,
         Tool::Logs(logs_args) => telemetry_cli::commands::run_logs(logs_args),
         Tool::Traces(traces_args) => telemetry_cli::commands::run_traces(traces_args),
         Tool::Metrics(metrics_args) => telemetry_cli::commands::run_metrics(metrics_args),
+        Tool::Profile(profile) => cli::profile::run_profile(profile, color),
         Tool::Sql(sql_args) => telemetry_cli::commands::run_sql(sql_args),
-        Tool::Schema(schema_args) => telemetry_cli::commands::run_schema(schema_args),
         Tool::Auth(auth) => cli::auth::run(auth),
         Tool::Upload(upload) => cli::upload::run(upload),
         Tool::Agent(_) => {

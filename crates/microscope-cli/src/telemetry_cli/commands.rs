@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::Result;
-use clap::Args;
+use clap::{Args, Subcommand};
 use microscope_cloud_wire::wire::Server;
 use microscope_data::capture::Capture;
 use microscope_sql::{Severity, TableName, catalog};
@@ -36,8 +36,10 @@ Examples:
   microscope sql --remote --project checkout --since 15m \"SELECT count(*) FROM spans\"
   microscope sql - < query.sql
   microscope sql --explain \"SELECT ts, service, severity, body FROM logs LIMIT 10\"
+  microscope sql schema
+  microscope sql schema logs
 
-`microscope schema` lists the tables, columns, and functions.
+`microscope sql schema` lists the tables, columns, and functions.
 Reads the latest local `microscope run` unless --run, --remote, or --project
 says otherwise. Exits 3 when the query finds nothing.";
 
@@ -74,17 +76,26 @@ says otherwise. Exits 3 when the query finds nothing.";
 
 const SCHEMA_EXAMPLES: &str = "\
 Examples:
-  microscope schema
-  microscope schema logs
-  microscope schema spans --json";
+  microscope sql schema
+  microscope sql schema logs
+  microscope sql schema spans --json";
 
-/// Run any Microscope SQL query (reads stdin when given `-`).
+#[derive(Subcommand, Clone, Debug)]
+pub enum SqlCommand {
+    /// Print the SQL tables, columns, and functions.
+    Schema(SchemaArgs),
+}
+
+/// Run any Microscope SQL query (reads stdin when given `-`), or inspect the schema.
 #[derive(Args, Clone, Debug)]
-#[command(after_help = SQL_EXAMPLES)]
+#[command(after_help = SQL_EXAMPLES, args_conflicts_with_subcommands = true)]
 pub struct SqlArgs {
+    #[command(subcommand)]
+    pub subcommand: Option<SqlCommand>,
+
     /// Microscope SQL query string, or `-` to read from stdin.
     #[arg(value_name = "QUERY|-")]
-    pub query: String,
+    pub query: Option<String>,
 
     /// Keep only this service's rows, before aggregation.
     #[arg(short = 's', long, value_name = "SERVICE")]
@@ -203,7 +214,14 @@ pub struct SchemaArgs {
 /// Runs `microscope sql`.
 #[must_use]
 pub fn run_sql(args: &SqlArgs) -> ExitCode {
-    let sql = if args.query == "-" {
+    if let Some(SqlCommand::Schema(schema_args)) = &args.subcommand {
+        return run_schema(schema_args);
+    }
+    let Some(raw_query) = args.query.as_deref() else {
+        eprintln!("error: provide a SQL query (or `-` for stdin), or run `microscope sql schema`");
+        return ExitCode::from(EXIT_USAGE);
+    };
+    let sql = if raw_query == "-" {
         let mut buf = String::new();
         if let Err(e) = std::io::stdin().read_to_string(&mut buf) {
             eprintln!("error: failed to read SQL from stdin: {e}");
@@ -211,7 +229,7 @@ pub fn run_sql(args: &SqlArgs) -> ExitCode {
         }
         buf
     } else {
-        args.query.clone()
+        raw_query.to_owned()
     };
     if sql.trim().is_empty() {
         eprintln!("error: SQL query is empty");
@@ -1163,7 +1181,7 @@ pub(crate) fn render_trace_text<W: Write>(
     Ok(())
 }
 
-/// Structured output for `microscope schema` (`schemas/schema-output.schema.json`).
+/// Structured output for `microscope sql schema` (`schemas/schema-output.schema.json`).
 pub type SchemaOutput = catalog::SchemaOutput<BTreeMap<String, serde_json::Value>>;
 
 pub(crate) fn schema_output(
@@ -1196,7 +1214,7 @@ pub(crate) fn attributes_sql(filter_table: Option<TableName>) -> String {
     }
 }
 
-/// Runs `microscope schema [TABLE]`.
+/// Runs `microscope sql schema [TABLE]`.
 #[must_use]
 pub fn run_schema(args: &SchemaArgs) -> ExitCode {
     let filter_table = match &args.table {

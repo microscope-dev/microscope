@@ -161,7 +161,7 @@ impl Parser {
         if !self.eat_keyword("SELECT") {
             return Err(
                 SqlError::new(Some(first.span), "expected SELECT at start of query")
-                    .with_hint("run `microscope schema` to see tables and example queries"),
+                    .with_hint("run `microscope sql schema` to see tables and example queries"),
             );
         }
 
@@ -262,7 +262,7 @@ impl Parser {
             || matches!(tok.kind, TokenKind::Comma)
         {
             return Err(SqlError::new(Some(tok.span), "JOIN is not supported yet").with_hint(
-                "to see the logs of one trace, filter logs by trace_id (see `microscope schema logs`), or run `microscope traces TRACE_ID`",
+                "to see the logs of one trace, filter logs by trace_id (see `microscope sql schema logs`), or run `microscope traces TRACE_ID`",
             ));
         }
         if tok.is_keyword("UNION") || tok.is_keyword("INTERSECT") || tok.is_keyword("EXCEPT") {
@@ -344,7 +344,7 @@ impl Parser {
                     Some(start),
                     "SELECT * is not supported; list the columns you need",
                 )
-                .with_hint("run `microscope schema <table>` to see available columns"));
+                .with_hint("run `microscope sql schema <table>` to see available columns"));
             }
             let expr = self.parse_expr()?;
             let alias = if self.eat_keyword("AS") {

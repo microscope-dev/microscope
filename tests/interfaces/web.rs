@@ -27,32 +27,56 @@ struct Web {
 
 impl Web {
     fn start(arguments: &[&str]) -> Self {
-        Self::start_in(Path::new("."), arguments)
+        Self::spawn(
+            Path::new("."),
+            &["web", "--no-open", "--port", "0"],
+            arguments,
+            &[],
+        )
     }
 
-    fn start_in(root: &Path, arguments: &[&str]) -> Self {
-        let mut child = Command::new(crate::support::microscope_bin())
-            .current_dir(root)
-            .args(["web", "--no-open", "--port", "0"])
+    fn start_debug(arguments: &[&str]) -> Self {
+        Self::start_debug_in(Path::new("."), arguments)
+    }
+
+    fn start_debug_in(root: &Path, arguments: &[&str]) -> Self {
+        Self::spawn(
+            root,
+            &["debug", "--web", "--no-open", "--port", "0"],
+            arguments,
+            &[],
+        )
+    }
+
+    fn spawn(root: &Path, prefix: &[&str], arguments: &[&str], envs: &[(&str, &str)]) -> Self {
+        let mut cmd = Command::new(crate::support::microscope_bin());
+        cmd.current_dir(root)
+            .args(prefix)
             .args(arguments)
             .env("MICROSCOPE_CACHE_DIR", cache_dir())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .expect("start microscope web");
+            .stderr(Stdio::inherit());
+        for (k, v) in envs {
+            cmd.env(k, v);
+        }
+        let mut child = cmd.spawn().expect("start microscope web");
         let mut lines = BufReader::new(child.stdout.take().expect("stdout")).lines();
-        let mut link = |prefix: &str| {
-            let line = lines
-                .next()
-                .unwrap_or_else(|| panic!("microscope web exited before printing {prefix}"))
-                .expect("read stdout");
-            line.strip_prefix(prefix)
-                .unwrap_or_else(|| panic!("{line:?} does not start with {prefix:?}"))
-                .to_owned()
-        };
-        let control = link("Open ");
-        let view = link("View-only link: ");
+        let mut control = None;
+        let mut view = None;
+        for line in lines.by_ref() {
+            let line = line.expect("read stdout");
+            if let Some(rest) = line.strip_prefix("Open ") {
+                control = Some(rest.to_owned());
+            } else if let Some(rest) = line.strip_prefix("View-only link: ") {
+                view = Some(rest.to_owned());
+                if control.is_some() {
+                    break;
+                }
+            }
+        }
+        let control = control.expect("microscope exited before printing Open link");
+        let view = view.expect("microscope exited before printing View-only link");
         let origin = control.split('/').take(3).collect::<Vec<_>>().join("/");
 
         Self {
@@ -304,7 +328,7 @@ fn fixture(name: &str) -> String {
 
 #[test]
 fn concurrent_requests_each_get_their_own_answer_and_bytes() {
-    let web = Web::start(&[&fixture("basic")]);
+    let web = Web::start_debug(&[&fixture("basic")]);
     let mut page = web.control();
     assert_eq!(page.hello["role"], "control");
     assert_eq!(page.hello["status"], "loaded");
@@ -375,7 +399,7 @@ fn concurrent_requests_each_get_their_own_answer_and_bytes() {
 
 #[test]
 fn a_drawing_brings_its_buffer_as_one_binary_frame() {
-    let web = Web::start(&[&fixture("life")]);
+    let web = Web::start_debug(&[&fixture("life")]);
     let mut page = web.control();
     page.ok(
         "setBreakpoints",
@@ -437,7 +461,7 @@ fn a_drawing_brings_its_buffer_as_one_binary_frame() {
 
 #[test]
 fn a_viewer_watches_and_the_controller_sees_who_is_here() {
-    let web = Web::start(&[&fixture("basic")]);
+    let web = Web::start_debug(&[&fixture("basic")]);
     let mut control = web.control();
     let mut viewer = web.page(&web.view.clone());
     assert_eq!(viewer.hello["role"], "view");
@@ -502,7 +526,7 @@ impl Page {
 
 #[test]
 fn only_this_servers_own_pages_may_connect() {
-    let web = Web::start(&[]);
+    let web = Web::start_debug(&[]);
     let cookie = web.cookie(&web.control.clone());
     let host = web.host().to_owned();
     let origin = web.origin.clone();
@@ -547,7 +571,7 @@ fn only_this_servers_own_pages_may_connect() {
 
 #[test]
 fn the_app_and_its_routes_are_served_and_the_token_leaves_the_address_bar() {
-    let web = Web::start(&[]);
+    let web = Web::start_debug(&[]);
     let host = web.host().to_owned();
 
     let link = web.control.trim_start_matches(&web.origin).to_owned();
@@ -610,7 +634,7 @@ fn the_app_and_its_routes_are_served_and_the_token_leaves_the_address_bar() {
 
 #[test]
 fn the_launcher_starts_a_program_and_starts_over_when_it_ends() {
-    let web = Web::start(&[]);
+    let web = Web::start_debug(&[]);
     let mut page = web.control();
     assert_eq!(page.hello["status"], "idle");
 
@@ -645,7 +669,7 @@ fn the_launcher_starts_a_program_and_starts_over_when_it_ends() {
 
 #[test]
 fn every_page_hears_that_a_continued_program_runs() {
-    let web = Web::start(&[&fixture("basic")]);
+    let web = Web::start_debug(&[&fixture("basic")]);
     let mut page = web.control();
     let mut viewer = web.page(&web.view.clone());
     let (thread, _) = page.stop_in("breakpoint_target");
@@ -671,7 +695,7 @@ fn every_page_hears_that_a_continued_program_runs() {
 
 #[test]
 fn breakpoints_a_controller_sets_reach_every_page_and_new_ones() {
-    let web = Web::start(&[]);
+    let web = Web::start_debug(&[]);
     let mut control = web.control();
     let mut viewer = web.page(&web.view.clone());
     assert_eq!(control.hello["breakpoints"], Value::Null);
@@ -690,7 +714,7 @@ fn breakpoints_a_controller_sets_reach_every_page_and_new_ones() {
 
 #[test]
 fn only_controllers_list_processes_to_attach_to() {
-    let web = Web::start(&[]);
+    let web = Web::start_debug(&[]);
     let host = web.host().to_owned();
     let control = web.cookie(&web.control.clone());
     let view = web.cookie(&web.view.clone());
@@ -711,7 +735,7 @@ fn only_controllers_list_processes_to_attach_to() {
 
 #[test]
 fn malformed_messages_are_answered_and_binary_ones_close_the_page() {
-    let web = Web::start(&[]);
+    let web = Web::start_debug(&[]);
     let mut page = web.control();
     page.send_raw(&json!({"type": "nonsense"}));
     let notice = page.event("microscope/notice", |_| true);
@@ -732,7 +756,7 @@ fn malformed_messages_are_answered_and_binary_ones_close_the_page() {
 
 #[test]
 fn stopping_the_server_ends_the_program_it_launched() {
-    let web = Web::start(&[&fixture("basic")]);
+    let web = Web::start_debug(&[&fixture("basic")]);
     let mut page = web.control();
     page.ok(
         "setFunctionBreakpoints",
@@ -926,7 +950,7 @@ fn assert_run_matches_cli(run: &Path, sql: &str, expected: &Value) {
 
 #[test]
 fn controllers_read_any_source_and_viewers_only_theirs() {
-    let web = Web::start(&[]);
+    let web = Web::start_debug(&[]);
     let host = web.host().to_owned();
     let control = web.cookie(&web.control.clone());
     let view = web.cookie(&web.view.clone());
@@ -999,21 +1023,9 @@ fn bad_targets_fail_at_once_with_a_clear_message() {
     std::fs::write(&text, "hello").expect("write");
     let missing = scratch.path().join("missing");
 
-    for (arguments, says) in [
+    for (prefix, arguments, says) in [
         (
-            vec!["--dashboard".into(), text.display().to_string()],
-            "requires --run",
-        ),
-        (
-            vec![
-                "--run".into(),
-                scratch.path().display().to_string(),
-                "-p".into(),
-                "1".into(),
-            ],
-            "cannot be combined",
-        ),
-        (
+            &["web", "--no-open", "--port", "0"][..],
             vec![
                 "--run".into(),
                 scratch.path().display().to_string(),
@@ -1022,40 +1034,57 @@ fn bad_targets_fail_at_once_with_a_clear_message() {
             "cannot be combined",
         ),
         (
+            &["web", "--no-open", "--port", "0"][..],
             vec![missing.display().to_string()],
             "missing does not exist",
         ),
         (
+            &["web", "--no-open", "--port", "0"][..],
             vec![text.display().to_string()],
             "is not a program, a core dump, or a .usprof capture",
         ),
-        (vec!["-p".to_owned(), "0".to_owned()], "positive process id"),
         (
+            &["web", "--no-open", "--port", "0"][..],
+            vec![fixture("basic")],
+            "use `microscope debug --web",
+        ),
+        (
+            &["debug", "--web", "--no-open", "--port", "0"][..],
+            vec!["-p".to_owned(), "0".to_owned()],
+            "positive process id",
+        ),
+        (
+            &["debug", "--web", "--no-open", "--port", "0"][..],
             vec!["--stop-at-entry".to_owned()],
             "--stop-at-entry applies",
         ),
         (
+            &["debug", "--web", "--no-open", "--port", "0"][..],
             vec!["--views-dir".to_owned(), text.display().to_string()],
             "is not a directory",
         ),
     ] {
         let output = Command::new(crate::support::microscope_bin())
-            .args(["web", "--no-open", "--port", "0"])
+            .args(prefix)
             .args(&arguments)
             .output()
-            .expect("run microscope web");
+            .expect("run microscope");
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(1), "{arguments:?}: {stderr}");
-        assert!(stderr.contains(says), "{arguments:?}: {stderr}");
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{prefix:?} {arguments:?}: {stderr}"
+        );
+        assert!(stderr.contains(says), "{prefix:?} {arguments:?}: {stderr}");
         assert!(output.stdout.is_empty(), "no link for a target that fails");
     }
 
     let taken = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = taken.local_addr().expect("address").port().to_string();
     let output = Command::new(crate::support::microscope_bin())
-        .args(["web", "--no-open", "--port", &port])
+        .args(["debug", "--web", "--no-open", "--port", &port])
         .output()
-        .expect("run microscope web");
+        .expect("run microscope debug --web");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(
@@ -1071,7 +1100,7 @@ fn repository_views_reload_and_only_dashboard_sources_are_listed() {
 
     let scratch = ScratchDir::new("web-repository-views");
     let root = scratch.path();
-    let web = Web::start_in(root, &["--cwd", "/", &fixture("life")]);
+    let web = Web::start_debug_in(root, &["--cwd", "/", &fixture("life")]);
     let mut page = web.control();
     let cookie = web.cookie(&web.view);
     let list = || {
@@ -1148,7 +1177,7 @@ fn views_given_on_the_command_line_draw_and_reload_when_their_files_change() {
         std::fs::copy(fixtures.join(file), scratch.path().join(file)).expect("copy");
     }
     let views = scratch.path().display().to_string();
-    let web = Web::start(&["--views-dir", &views, &fixture("life")]);
+    let web = Web::start_debug(&["--views-dir", &views, &fixture("life")]);
 
     // The sandbox page: renderers run where they reach nothing.
     let frame = raw_get(web.host(), web.host(), "/visualizer-frame");
@@ -1273,4 +1302,126 @@ fn life_seed() -> Vec<u8> {
     }
 
     cells
+}
+
+#[test]
+fn run_with_web_serves_live_and_stays_open_after_target_exits() {
+    let scratch = ScratchDir::new("web-run-flag");
+    let run_dir = scratch.path().join("run");
+    let web = Web::spawn(
+        Path::new("."),
+        &["run", "--web", "--no-open", "--port", "0"],
+        &[
+            "--collect",
+            "output",
+            "-o",
+            run_dir.to_str().unwrap(),
+            "--",
+            "python3",
+            "-c",
+            "print('hello-run-web', flush=True)",
+        ],
+        &[],
+    );
+    assert!(web.control.contains("/app/dashboards/local?token="));
+    let cookie = web.cookie(&web.view);
+    let read = |path| {
+        let response = get(web.host(), path, &[("Cookie", &cookie)]);
+        assert!(response.starts_with("HTTP/1.1 200"), "{path}: {response}");
+        serde_json::from_str::<Value>(response.split_once("\r\n\r\n").unwrap().1).unwrap()
+    };
+    assert_eq!(read("/api/local")["target"], "run");
+
+    // Wait until the short-lived child finishes and meta.json records ended_at,
+    // confirming the web UI stays alive and serves the finalized DuckDB run.
+    let deadline = std::time::Instant::now() + DEADLINE;
+    while std::time::Instant::now() < deadline {
+        if read("/api/run")["active"] == false {
+            break;
+        }
+        // sleep-ok: poll until short-lived child finishes and meta.json flushes
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(read("/api/run")["active"], false);
+    assert!(web.stop().success());
+}
+
+#[test]
+fn record_with_web_opens_recorded_capture() {
+    let scratch = ScratchDir::new("web-record-flag");
+    let capture = scratch.path().join("recorded.usprof");
+    let web = Web::spawn(
+        Path::new("."),
+        &["record", "--web", "--no-open", "--port", "0"],
+        &[
+            "--syscalls",
+            "off",
+            "-o",
+            capture.to_str().unwrap(),
+            "--",
+            "true",
+        ],
+        &[],
+    );
+    assert!(web.control.contains("/app/dashboards/local?token="));
+    let cookie = web.cookie(&web.control);
+    let served = get(web.host(), "/api/captures/0", &[("Cookie", &cookie)]);
+    assert!(served.starts_with("HTTP/1.1 200"), "{served}");
+    assert!(capture.is_file());
+    assert!(web.stop().success());
+}
+
+#[test]
+fn web_without_args_and_profile_without_args_open_latest_local_run() {
+    let scratch = ScratchDir::new("web-latest-run");
+    let state_home = scratch.path().join("state");
+    let status = Command::new(support::microscope_bin())
+        .env("XDG_STATE_HOME", &state_home)
+        .args([
+            "run",
+            "--collect",
+            "output,profile",
+            "--",
+            "python3",
+            "-c",
+            "print('latest-run-check')",
+        ])
+        .stdin(Stdio::null())
+        .status()
+        .expect("run microscope run");
+    assert!(status.success());
+
+    // `microscope run list --json` lists the recorded run.
+    let list_out = Command::new(support::microscope_bin())
+        .env("XDG_STATE_HOME", &state_home)
+        .args(["run", "list", "--json"])
+        .output()
+        .expect("run microscope run list");
+    assert!(list_out.status.success());
+    let listed: Value = serde_json::from_slice(&list_out.stdout).expect("parse run list json");
+    assert_eq!(listed.as_array().map(Vec::len), Some(1), "{listed}");
+
+    // `microscope web` with no arguments opens the latest run.
+    let state_str = state_home.to_str().unwrap();
+    let web = Web::spawn(
+        Path::new("."),
+        &["web", "--no-open", "--port", "0"],
+        &[],
+        &[("XDG_STATE_HOME", state_str)],
+    );
+    assert!(web.control.contains("/app/dashboards/local?token="));
+    let cookie = web.cookie(&web.view);
+    let response = get(web.host(), "/api/local", &[("Cookie", &cookie)]);
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(web.stop().success());
+
+    // `microscope web --run` with no value also opens the latest run.
+    let web_run = Web::spawn(
+        Path::new("."),
+        &["web", "--run", "--no-open", "--port", "0"],
+        &[],
+        &[("XDG_STATE_HOME", state_str)],
+    );
+    assert!(web_run.control.contains("/app/dashboards/local?token="));
+    assert!(web_run.stop().success());
 }

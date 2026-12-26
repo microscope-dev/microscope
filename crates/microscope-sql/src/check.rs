@@ -270,7 +270,7 @@ impl Checker {
                 );
                 if let Some(suggestion) = did_you_mean(name, &cols) {
                     err = err.with_hint(format!(
-                        "did you mean '{suggestion}'? (run `microscope schema {}` for all columns)",
+                        "did you mean '{suggestion}'? (run `microscope sql schema {}` for all columns)",
                         self.table.as_str()
                     ));
                 } else {
