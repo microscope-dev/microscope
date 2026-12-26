@@ -4,7 +4,7 @@ use super::arm64::{
     decode_add_imm, decode_adr, decode_adrp, decode_blr, decode_branch, decode_cbz64,
     decode_get_target_ids_offset, decode_ldp64_offset, decode_ldr32_uimm, decode_ldr64_uimm,
     decode_ldrh_uimm, decode_ldur64, decode_mov_reg, decode_movk, decode_movz, decode_str64_uimm,
-    is_ret,
+    is_ret, scan_start_io_thread_main,
 };
 
 #[test]
@@ -76,6 +76,53 @@ fn get_target_ids_recovers_offset_across_apple_libcxx_linux_libcxx_and_libstdcxx
         decode_get_target_ids_offset(&[(0x1000, 0xa942_2809), ret]),
         Some(0x20)
     );
+}
+
+#[test]
+fn start_io_thread_main_accepts_ldur_registry_loads() {
+    // Official nodejs.org macOS arm64 Node 24/26 emits unscaled `ldur` loads for the
+    // `start_io_thread_agents` vector begin/end pointers when the base register is 4-byte aligned:
+    //   adrp x19, <page>         ; 0x9000_0033 -> page + 0x4000
+    //   add  x19, x19, #0x100    ; 0x9104_0273 -> page + 0x4100
+    //   ldur x26, [x19, #0x4]    ; 0xf840_427a -> page + 0x4104
+    //   ldur x27, [x19, #0xc]    ; 0xf840_c27b -> page + 0x410c
+    //   cmp  x26, x27            ; 0xeb1b_035f
+    //   ret                      ; 0xd65f_03c0
+    let words = [
+        (0x1_002e_e694, 0x9000_0033_u32),
+        (0x1_002e_e698, 0x9104_0273_u32),
+        (0x1_002e_e69c, 0xf840_427a_u32),
+        (0x1_002e_e6a0, 0xf840_c27b_u32),
+        (0x1_002e_e6a4, 0xeb1b_035f_u32),
+        (0x1_002e_e6a8, 0xd65f_03c0_u32),
+    ];
+    assert_eq!(decode_ldur64(0xf840_427a), Some((26, 19, 0x4)));
+    assert_eq!(decode_ldur64(0xf840_c27b), Some((27, 19, 0xc)));
+
+    let scan = scan_start_io_thread_main(&words, None, 0, None, None, |va, _| {
+        (0x1_002f_0000..0x1_0030_0000).contains(&va)
+    });
+    assert_eq!(scan.registry, Some((0x1_002f_2104, true)));
+    assert!(scan.wait_calls.is_empty());
+
+    // Negative signed `ldur` offsets also resolve cleanly:
+    //   ldur x26, [x19, #-0x10]  ; imm9 = 0x1f0 -> 0xf85f_027a
+    //   ldur x27, [x19, #-0x8]   ; imm9 = 0x1f8 -> 0xf85f_827b
+    let neg_words = [
+        (0x1_002e_e694, 0x9000_0033_u32),
+        (0x1_002e_e698, 0x9104_0273_u32),
+        (0x1_002e_e69c, 0xf85f_027a_u32),
+        (0x1_002e_e6a0, 0xf85f_827b_u32),
+        (0x1_002e_e6a4, 0xeb1b_035f_u32),
+        (0x1_002e_e6a8, 0xd65f_03c0_u32),
+    ];
+    assert_eq!(decode_ldur64(0xf85f_027a), Some((26, 19, -0x10)));
+    assert_eq!(decode_ldur64(0xf85f_827b), Some((27, 19, -0x8)));
+
+    let neg_scan = scan_start_io_thread_main(&neg_words, None, 0, None, None, |va, _| {
+        (0x1_002f_0000..0x1_0030_0000).contains(&va)
+    });
+    assert_eq!(neg_scan.registry, Some((0x1_002f_20f0, true)));
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

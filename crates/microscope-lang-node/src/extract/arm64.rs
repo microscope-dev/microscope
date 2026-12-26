@@ -1102,6 +1102,74 @@ fn inspector_activation_arm64(
         read_text_words(syms, main_addr, 768).ok_or("StartIoThreadMain has no code")?;
     let sem_wait_fn = syms.find_named_function("uv_sem_wait").map(|(a, _)| a);
 
+    let StartIoThreadMainScan {
+        registry: registry_candidate,
+        wait_calls,
+    } = scan_start_io_thread_main(
+        &main_words,
+        named_registry,
+        sem_addr,
+        sem_post_target,
+        sem_wait_fn,
+        |va, size| is_writable_data(object, va, size),
+    );
+
+    let (registry, vector) = registry_candidate
+        .ok_or("StartIoThreadMain does not load start_io_thread_async/start_io_thread_agents")?;
+
+    // All semaphore-wait calls on `sem_addr` must invoke the same `uv_sem_wait` target;
+    // prefer the loop's `uv_sem_wait` call (second call if there's an initial + loop wait).
+    let wait_pc = match wait_calls.first().copied() {
+        Some((_, first_target)) if wait_calls.iter().all(|&(_, t)| t == first_target) => wait_calls
+            .get(1)
+            .or_else(|| wait_calls.first())
+            .map(|&(pc, _)| pc),
+        _ => None,
+    };
+
+    let check_addr = syms
+        .find_cpp_function(
+            "CheckImmediate",
+            "node::Environment::CheckImmediate(uv_check_s*)",
+        )
+        .map(|(a, _)| ImageAddress::new(a));
+    let async_offset = if vector {
+        extract_request_io_thread_async_offset(syms)
+    } else {
+        Some(0)
+    };
+
+    let startup = match (wait_pc, check_addr, async_offset) {
+        (Some(wp), Some(check), Some(async_offset)) => Some(InspectorStartup {
+            before_wait: ImageAddress::new(wp),
+            after_wait: ImageAddress::new(wp.wrapping_add(4)),
+            check,
+            async_offset,
+        }),
+        _ => None,
+    };
+
+    Ok((
+        ImageAddress::new(handler_addr),
+        ImageAddress::new(registry),
+        vector,
+        startup,
+    ))
+}
+
+pub(super) struct StartIoThreadMainScan {
+    pub(super) registry: Option<(u64, bool)>,
+    pub(super) wait_calls: Vec<(u64, u64)>,
+}
+
+pub(super) fn scan_start_io_thread_main(
+    main_words: &[(u64, u32)],
+    named_registry: Option<(u64, bool)>,
+    sem_addr: u64,
+    sem_post_target: Option<u64>,
+    sem_wait_fn: Option<u64>,
+    is_writable: impl Fn(u64, u64) -> bool,
+) -> StartIoThreadMainScan {
     let mut m_pages = [None::<u64>; 32];
     let mut m_addrs = [None::<u64>; 32];
     let mut last_x0: Option<u64> = None;
@@ -1110,7 +1178,7 @@ fn inspector_activation_arm64(
     let mut last_global_ldr: Option<(u8, u64)> = None;
     let mut last_pair_regs: Option<(u8, u8, u64)> = None;
 
-    for &(pc, word) in &main_words {
+    for &(pc, word) in main_words {
         if let Some((rd, target)) = decode_adr(pc, word) {
             if let Some(slot) = m_addrs.get_mut(usize::from(rd)) {
                 *slot = Some(target);
@@ -1155,11 +1223,13 @@ fn inspector_activation_arm64(
                 .or_else(|| m_pages.get(usize::from(rn)).copied().flatten());
             if let Some(b) = base {
                 let va = b.wrapping_add_signed(off);
-                if is_writable_data(object, va, 24) {
+                if is_writable(va, 24) {
                     last_pair_regs = Some((rt1, rt2, va));
                 }
             }
         } else if let Some((rt, rn, off)) = decode_ldr64_uimm(word)
+            .map(|(rt, rn, off)| (rt, rn, off.cast_signed()))
+            .or_else(|| decode_ldur64(word))
             && registry_candidate.is_none()
         {
             let base = m_addrs
@@ -1168,14 +1238,14 @@ fn inspector_activation_arm64(
                 .flatten()
                 .or_else(|| m_pages.get(usize::from(rn)).copied().flatten());
             if let Some(b) = base {
-                let va = b.wrapping_add(off);
+                let va = b.wrapping_add_signed(off);
                 if let Some((prev_rt, prev_va)) = last_global_ldr
                     && va == prev_va.wrapping_add(8)
-                    && is_writable_data(object, prev_va, 24)
+                    && is_writable(prev_va, 24)
                 {
                     last_pair_regs = Some((prev_rt, rt, prev_va));
                 }
-                if is_writable_data(object, va, 8) {
+                if is_writable(va, 8) {
                     last_global_ldr = Some((rt, va));
                 }
             }
@@ -1196,47 +1266,10 @@ fn inspector_activation_arm64(
         }
     }
 
-    let (registry, vector) = registry_candidate
-        .ok_or("StartIoThreadMain does not load start_io_thread_async/start_io_thread_agents")?;
-
-    // All semaphore-wait calls on `sem_addr` must invoke the same `uv_sem_wait` target;
-    // prefer the loop's `uv_sem_wait` call (second call if there's an initial + loop wait).
-    let wait_pc = match wait_calls.first().copied() {
-        Some((_, first_target)) if wait_calls.iter().all(|&(_, t)| t == first_target) => wait_calls
-            .get(1)
-            .or_else(|| wait_calls.first())
-            .map(|&(pc, _)| pc),
-        _ => None,
-    };
-
-    let check_addr = syms
-        .find_cpp_function(
-            "CheckImmediate",
-            "node::Environment::CheckImmediate(uv_check_s*)",
-        )
-        .map(|(a, _)| ImageAddress::new(a));
-    let async_offset = if vector {
-        extract_request_io_thread_async_offset(syms)
-    } else {
-        Some(0)
-    };
-
-    let startup = match (wait_pc, check_addr, async_offset) {
-        (Some(wp), Some(check), Some(async_offset)) => Some(InspectorStartup {
-            before_wait: ImageAddress::new(wp),
-            after_wait: ImageAddress::new(wp.wrapping_add(4)),
-            check,
-            async_offset,
-        }),
-        _ => None,
-    };
-
-    Ok((
-        ImageAddress::new(handler_addr),
-        ImageAddress::new(registry),
-        vector,
-        startup,
-    ))
+    StartIoThreadMainScan {
+        registry: registry_candidate,
+        wait_calls,
+    }
 }
 
 /// Recovers `target_id` byte offset inside `InspectorIoDelegate` from the
