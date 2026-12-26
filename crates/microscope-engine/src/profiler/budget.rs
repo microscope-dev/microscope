@@ -114,6 +114,12 @@ pub struct Model {
 
     over_budget_for: Duration,
 
+    over_budget_cpu_secs: f64,
+
+    over_budget_fixed_secs: f64,
+
+    over_budget_sampling_secs: f64,
+
     warn_cooldown: Duration,
 
     pending_warning: Option<OverBudget>,
@@ -132,6 +138,9 @@ impl Model {
             cost: None,
             owed: Duration::ZERO,
             over_budget_for: Duration::ZERO,
+            over_budget_cpu_secs: 0.0,
+            over_budget_fixed_secs: 0.0,
+            over_budget_sampling_secs: 0.0,
             warn_cooldown: Duration::ZERO,
             pending_warning: None,
         }
@@ -194,12 +203,17 @@ impl Model {
 
         self.warn_cooldown = self.warn_cooldown.saturating_sub(observed.period);
         if used > budget.cpu {
+            let fixed_seconds = (cpu_seconds - sampling_seconds).max(0.0);
             self.over_budget_for = self.over_budget_for.saturating_add(observed.period);
+            self.over_budget_cpu_secs += cpu_seconds;
+            self.over_budget_fixed_secs += fixed_seconds;
+            self.over_budget_sampling_secs += sampling_seconds;
             if self.over_budget_for >= OVER_BUDGET_SUSTAINED && self.warn_cooldown.is_zero() {
+                let window_secs = self.over_budget_for.as_secs_f64();
                 self.pending_warning = Some(OverBudget {
-                    used,
-                    fixed,
-                    sampling,
+                    used: self.over_budget_cpu_secs / window_secs,
+                    fixed: self.over_budget_fixed_secs / window_secs,
+                    sampling: self.over_budget_sampling_secs / window_secs,
                     budget: budget.cpu,
                     sustained: self.over_budget_for,
                 });
@@ -207,6 +221,9 @@ impl Model {
             }
         } else {
             self.over_budget_for = Duration::ZERO;
+            self.over_budget_cpu_secs = 0.0;
+            self.over_budget_fixed_secs = 0.0;
+            self.over_budget_sampling_secs = 0.0;
         }
 
         let target = budget.cpu * HEADROOM;
@@ -469,6 +486,51 @@ mod tests {
             .take_over_budget_warning()
             .expect("warning after cooldown elapsed");
         assert!(again.sustained >= OVER_BUDGET_SUSTAINED);
+    }
+
+    #[test]
+    fn over_budget_warning_reports_window_average_not_final_second_spike() {
+        let steady = Recorder {
+            fixed: 0.20,
+            cost: 11e-6,
+        };
+        let spike = Recorder {
+            fixed: 0.55,
+            cost: 11e-6,
+        };
+        let mut model = Model::new(BUDGET, Some(400), 1);
+        let mut share = model.share();
+
+        // 4 steady seconds at 20% + 1 spike second at 55% -> 5 s average fixed = 27%, not 55%.
+        for _ in 0..4 {
+            share = steady.run(&mut model, 400, share).1;
+        }
+        share = spike.run(&mut model, 400, share).1;
+        let first = model.take_over_budget_warning().expect("warning after 5 s");
+        assert_eq!(first.sustained, Duration::from_secs(5));
+        assert!(
+            (first.fixed - 0.27).abs() < 0.005,
+            "expected ~27% window average fixed CPU, got {:.4}",
+            first.fixed
+        );
+
+        // Continue 59 more steady seconds at 20%, then 1 spike second at 55% (65 s total).
+        for _ in 0..59 {
+            share = steady.run(&mut model, 400, share).1;
+            assert_eq!(model.take_over_budget_warning(), None);
+        }
+        let _ = spike.run(&mut model, 400, share);
+        let second = model
+            .take_over_budget_warning()
+            .expect("warning after 65 s");
+        assert_eq!(second.sustained, Duration::from_secs(65));
+        let expected_fixed = 2.0_f64.mul_add(0.55, 63.0 * 0.20) / 65.0;
+        assert!(
+            (second.fixed - expected_fixed).abs() < 0.005,
+            "expected ~{:.2}% window average fixed CPU, got {:.2}%",
+            expected_fixed * 100.0,
+            second.fixed * 100.0
+        );
     }
 
     #[test]
