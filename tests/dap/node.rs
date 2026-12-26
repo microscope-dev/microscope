@@ -405,3 +405,82 @@ fn console_breakpoint_prefers_user_script_over_node_modules() {
     assert_eq!(exited["exitCode"], 0, "{exited}");
     dap.finish();
 }
+
+#[test]
+fn node_frames_above_selected_js_frame_are_subtle_at_breakpoint_and_after_step() {
+    let scratch = crate::support::ScratchDir::new("dap-node-subtle-frames");
+    let plain = scratch.path().join("plainjs.cjs");
+    std::fs::write(
+        &plain,
+        concat!(
+            "'use strict';\n",
+            "function add(a, b) {\n",
+            "  const sum = a + b;\n",
+            "  return sum;\n",
+            "}\n",
+            "setTimeout(() => {\n", // sleep-ok: workload
+            "  const x = add(2, 3);\n",
+            "  console.log(x);\n",
+            "}, 50);\n",
+        ),
+    )
+    .expect("write plainjs.cjs");
+
+    let assert_web_opens_on_js_frame = |dap: &mut Dap, stop: &Stopped, want_line: u64| {
+        let trace = dap.request(
+            "stackTrace",
+            json!({"threadId": stop.thread, "levels": 200}),
+        );
+        let frames = trace["stackFrames"].as_array().expect("stackFrames");
+        let picked = frames
+            .iter()
+            .position(|frame| {
+                frame.get("presentationHint").and_then(Value::as_str) != Some("subtle")
+            })
+            .unwrap_or(0);
+        let js_index = frames
+            .iter()
+            .position(|frame| {
+                frame
+                    .pointer("/source/path")
+                    .and_then(Value::as_str)
+                    .is_some_and(|path| path.ends_with("plainjs.cjs"))
+            })
+            .unwrap_or_else(|| panic!("no JS frame in stackTrace: {trace}"));
+        assert_eq!(
+            picked, js_index,
+            "web debugger must open on JS frame {js_index}, not frame {picked} ({})",
+            frames[picked]
+        );
+        assert_eq!(frames[picked]["line"], want_line, "{}", frames[picked]);
+        let scopes = dap.request("scopes", json!({"frameId": frames[picked]["id"]}));
+        assert!(scopes["scopes"].is_array(), "scopes failed: {scopes}");
+    };
+
+    let mut dap = Dap::start("node web frame selection");
+    let started = dap.launch(
+        Profile::VsCode,
+        &node::node("26"),
+        json!({"args": [&plain]}),
+        &Configuration {
+            sources: vec![(plain, vec![3])],
+            ..Configuration::default()
+        },
+    );
+
+    let stop = dap.stopped(started.mark);
+    assert_eq!(stop.reason, "breakpoint", "{stop:?}");
+    assert_web_opens_on_js_frame(&mut dap, &stop, 3);
+
+    let mark = dap.mark();
+    dap.request("next", json!({"threadId": stop.thread}));
+    let stop = dap.stopped(mark);
+    assert_eq!(stop.reason, "step", "{stop:?}");
+    assert_web_opens_on_js_frame(&mut dap, &stop, 4);
+
+    let mark = dap.mark();
+    dap.request("continue", json!({"threadId": stop.thread}));
+    let exited = dap.event(mark, "exited", |_| true);
+    assert_eq!(exited["exitCode"], 0, "{exited}");
+    dap.finish();
+}

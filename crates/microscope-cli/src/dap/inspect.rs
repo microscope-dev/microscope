@@ -365,12 +365,14 @@ impl Session {
             if context == stop.context
                 && frame.id < stop.selected
                 && let Some(object) = body.as_object_mut()
-                && let Some(source) = object.get_mut("source").and_then(Value::as_object_mut)
             {
-                if FOCUSED_REGARDLESS.contains(&stop.told) {
-                    object.remove("source");
-                } else {
-                    source.insert("presentationHint".into(), "deemphasize".into());
+                object.insert("presentationHint".into(), "subtle".into());
+                if let Some(source) = object.get_mut("source").and_then(Value::as_object_mut) {
+                    if FOCUSED_REGARDLESS.contains(&stop.told) {
+                        object.remove("source");
+                    } else {
+                        source.insert("presentationHint".into(), "deemphasize".into());
+                    }
                 }
             }
 

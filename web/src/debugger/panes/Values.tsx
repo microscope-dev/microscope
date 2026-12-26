@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
 
 import { isRecord } from "../../api";
 import { Button } from "../../ui/Button";
@@ -36,23 +36,40 @@ function assign(session: DebugSession, row: Value, parentRef: number, text: stri
       });
 }
 
+/**
+ * Matches `Drawings.tsx`: wait for a frame first seen at the latest stop so panes never query
+ * a frame reference belonging to an earlier stop while stepping or awaiting the new stack.
+ */
+function useStopFrame(session: DebugSession) {
+  const seenAt = new WeakMap<object, number>();
+  return createMemo(() => {
+    const frame = session.frame();
+    const stop = session.stops()[0]?.seq ?? 0;
+    if (frame && !seenAt.has(frame)) {
+      seenAt.set(frame, stop);
+    }
+    return session.status() === "stopped" && frame && seenAt.get(frame) === stop ? frame : null;
+  });
+}
+
 /** The selected frame's scopes, refetched at every stop and frame pick. */
 function useScopes(session: DebugSession) {
   const [scopes, setScopes] = createSignal<Scope[] | null>(null);
   const [failure, setFailure] = createSignal("");
+  const activeFrame = useStopFrame(session);
   createEffect(
-    () => [session.frame(), session.epoch()] as const,
+    () => [activeFrame(), session.epoch()] as const,
     ([frame]) => {
       setFailure("");
-      if (!frame || session.status() !== "stopped") {
+      if (!frame) {
         setScopes(null);
         return;
       }
       let current = true;
       session.request("scopes", { frameId: frame.id }).then(
-        (reply) => current && setScopes(parseScopes(reply.body)),
+        (reply) => current && activeFrame() === frame && setScopes(parseScopes(reply.body)),
         (error: unknown) => {
-          if (current) {
+          if (current && activeFrame() === frame && session.status() === "stopped") {
             setScopes([]);
             setFailure(message(error));
           }
@@ -114,7 +131,7 @@ function ScopeRows(props: { session: DebugSession; scope: Scope }) {
 
 /** One scope under a heading. Costly scopes, such as statics, load only when opened. */
 function ScopeSection(props: { session: DebugSession; scope: Scope }) {
-  const [open, setOpen] = createSignal(!props.scope.expensive);
+  const [open, setOpen] = createSignal(untrack(() => !props.scope.expensive));
   return (
     <section aria-label={props.scope.name}>
       <h3 class={own.section}>
@@ -218,11 +235,12 @@ export function WatchPane(props: ValuePaneProps) {
   const s = props.session;
   const recall = createRecall();
   const [results, setResults] = createSignal<ReadonlyMap<string, Watched>>(new Map());
+  const activeFrame = useStopFrame(s);
 
   createEffect(
-    () => [s.watches(), s.frame(), s.epoch()] as const,
+    () => [s.watches(), activeFrame(), s.epoch()] as const,
     ([list, frame]) => {
-      if (!frame || s.status() !== "stopped") {
+      if (!frame) {
         setResults(new Map());
         return;
       }
@@ -242,7 +260,7 @@ export function WatchPane(props: ValuePaneProps) {
       };
       const load = async () => {
         const all = await Promise.all(list.map((each) => evaluate(each)));
-        if (current) {
+        if (current && activeFrame() === frame && s.status() === "stopped") {
           setResults(new Map(all.map((each) => [each.expression, each])));
         }
       };

@@ -76,6 +76,7 @@ export function createDebugSession(connection: Connection) {
   const [threadId, setThreadId] = createSignal<number | null>(null);
   const [frames, setFrames] = createSignal<Frame[]>([]);
   const [frameIndex, setFrameIndex] = createSignal(0);
+  const [framesStop, setFramesStop] = createSignal<number | null>(null);
   const [stops, setStops] = createSignal<Stop[]>([]);
   const [output, setOutput] = createSignal<OutputLine[]>([]);
   const [epoch, setEpoch] = createSignal(0);
@@ -113,7 +114,13 @@ export function createDebugSession(connection: Connection) {
     request(command, args).catch(failed);
   };
 
-  const frame = (): Frame | null => frames()[frameIndex()] ?? null;
+  const frame = (): Frame | null => {
+    const stop = stops()[0]?.seq ?? 0;
+    if (status() !== "stopped" || framesStop() !== stop) {
+      return null;
+    }
+    return frames()[frameIndex()] ?? null;
+  };
 
   const breakpoints = createBreakpointsStore({
     canControl,
@@ -130,18 +137,20 @@ export function createDebugSession(connection: Connection) {
   ): Promise<{ list: Frame[]; selected: number } | null> => {
     framesAsked += 1;
     const mine = framesAsked;
+    const targetStop = stopSeq;
     let list: Frame[] = [];
     try {
       list = parseFrames((await request("stackTrace", { threadId: thread, levels: 200 })).body);
     } catch {
       // An empty stack says it could not be read.
     }
-    if (mine !== framesAsked) {
+    if (mine !== framesAsked || targetStop !== stopSeq || status() !== "stopped") {
       return null;
     }
     const selected = pick(list);
     setFrameIndex(selected);
     setFrames(list);
+    setFramesStop(targetStop);
     return { list, selected };
   };
 
@@ -149,6 +158,7 @@ export function createDebugSession(connection: Connection) {
     setThreadId(thread);
     setFrameIndex(index ?? 0);
     setFrames([]);
+    setFramesStop(null);
     loadFrames(thread, index === undefined ? defaultFrameIndex : () => index).catch(() => {});
   };
 
@@ -211,6 +221,7 @@ export function createDebugSession(connection: Connection) {
       setStops((now) => [added, ...now].slice(0, MOST_STOPS));
     }
     setFrames([]);
+    setFramesStop(null);
     setThreadId(thread);
     setFrameIndex(0);
     setEpoch((now) => now + 1);
@@ -236,6 +247,7 @@ export function createDebugSession(connection: Connection) {
     threadsAsked += 1;
     setThreads([]);
     setFrames([]);
+    setFramesStop(null);
     setThreadId(null);
     setFrameIndex(0);
   };
@@ -376,28 +388,46 @@ export function createDebugSession(connection: Connection) {
   };
 
   /** Sends a run request if it is allowed now, and says whether it did. */
-  const runIf = (allowed: () => boolean, command: string, args: () => unknown) => () => {
-    if (!allowed()) {
-      return false;
-    }
-    act(command, args());
-    return true;
-  };
+  const runIf =
+    (allowed: () => boolean, command: string, args: () => unknown, resumes = false) =>
+    () => {
+      if (!allowed()) {
+        return false;
+      }
+      const prevStop = framesStop();
+      if (resumes) {
+        // Drop the current frame reference before resuming so value panes never query a
+        // frame ID that the debugger is about to invalidate.
+        setFramesStop(null);
+      }
+      request(command, args()).catch((error: unknown) => {
+        if (resumes && status() === "stopped" && framesStop() === null) {
+          setFramesStop(prevStop);
+        }
+        failed(error);
+      });
+      return true;
+    };
 
   const run = {
-    continue: runIf(can.continue, "continue", () => {
-      const id = threadId();
-      return id === null ? {} : { threadId: id };
-    }),
+    continue: runIf(
+      can.continue,
+      "continue",
+      () => {
+        const id = threadId();
+        return id === null ? {} : { threadId: id };
+      },
+      true,
+    ),
     pause: runIf(can.pause, "pause", () => {
       const id = threadId() ?? threads()[0]?.id;
       return id === undefined ? {} : { threadId: id };
     }),
     step: (kind: "next" | "stepIn" | "stepOut") =>
-      runIf(can.step, kind, () => ({ threadId: threadId(), granularity: granularity() }))(),
-    restart: runIf(can.restart, "restart", () => ({})),
+      runIf(can.step, kind, () => ({ threadId: threadId(), granularity: granularity() }), true)(),
+    restart: runIf(can.restart, "restart", () => ({}), true),
     // The debugger decides: it ends a program it launched and lets go of one it attached to.
-    stop: runIf(can.stop, "disconnect", () => ({})),
+    stop: runIf(can.stop, "disconnect", () => ({}), true),
     start: runIf(can.start, "configurationDone", () => ({})),
   };
 

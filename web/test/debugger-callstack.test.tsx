@@ -4,6 +4,7 @@ import { page, userEvent } from "vitest/browser";
 
 import type { Connection } from "../src/debugger/connection";
 import { CallStack } from "../src/debugger/panes/Execution";
+import { VariablesPane, WatchPane } from "../src/debugger/panes/Values";
 import type { SessionStatus } from "../src/debugger/protocol";
 import { createDebugSession, type DebugSession, type Frame } from "../src/debugger/session";
 import type { ConnectionState, DebuggerTransport, Reply } from "../src/debugger/transport";
@@ -227,4 +228,174 @@ test("CallStack folds leading subtle runtime frames and expands on demand", asyn
   await expect
     .element(page.getByRole("button", { name: /#0.*__libc_read/u }))
     .toHaveAttribute("aria-current", "true");
+});
+
+test("VariablesPane and WatchPane never query or display stale frame references on step", async () => {
+  let stopNumber = 0;
+  const scopeRequests: number[] = [];
+  const evalRequests: number[] = [];
+  let releaseSecondStack: () => void = () => {};
+
+  const eventListeners = new Set<(event: string, body: unknown) => void>();
+  const [status, setStatus] = createSignal<SessionStatus>("running");
+  const openState: ConnectionState = {
+    kind: "open",
+    hello: {
+      client: 1,
+      role: "control",
+      version: "0.1.0",
+      capabilities: null,
+      status: "running",
+      stop: null,
+      process: null,
+      breakpoints: null,
+      links: null,
+    },
+  };
+  const transport: DebuggerTransport = {
+    request: (command, args) => {
+      if (command === "threads") {
+        return Promise.resolve({ body: { threads: [{ id: 1, name: "main" }] }, bytes: null });
+      }
+      if (command === "stackTrace") {
+        if (stopNumber === 1) {
+          return Promise.resolve({
+            body: {
+              stackFrames: [
+                {
+                  id: 88,
+                  name: "outer",
+                  line: 9,
+                  column: 1,
+                  source: { name: "a.cjs", path: "/a.cjs" },
+                },
+              ],
+            },
+            bytes: null,
+          });
+        }
+        return new Promise<Reply>((resolve) => {
+          releaseSecondStack = () =>
+            resolve({
+              body: {
+                stackFrames: [
+                  {
+                    id: 92,
+                    name: "outer",
+                    line: 10,
+                    column: 1,
+                    source: { name: "a.cjs", path: "/a.cjs" },
+                  },
+                ],
+              },
+              bytes: null,
+            });
+        });
+      }
+      if (command === "scopes") {
+        const frameId = (args as { frameId: number }).frameId;
+        scopeRequests.push(frameId);
+        if (stopNumber === 2 && frameId === 88) {
+          return Promise.reject(new Error("frame reference 88 is stale"));
+        }
+        return Promise.resolve({
+          body: {
+            scopes: [{ name: "Locals", variablesReference: frameId * 10, expensive: false }],
+          },
+          bytes: null,
+        });
+      }
+      if (command === "variables") {
+        const ref = (args as { variablesReference: number }).variablesReference;
+        return Promise.resolve({
+          body: {
+            variables: [
+              { name: "r", value: ref === 880 ? "1" : "2", type: "number", variablesReference: 0 },
+            ],
+          },
+          bytes: null,
+        });
+      }
+      if (command === "evaluate") {
+        const frameId = (args as { frameId: number }).frameId;
+        evalRequests.push(frameId);
+        if (stopNumber === 2 && frameId === 88) {
+          return Promise.reject(new Error("frame reference 88 is stale"));
+        }
+        return Promise.resolve({
+          body: { result: frameId === 88 ? "1" : "2", type: "number", variablesReference: 0 },
+          bytes: null,
+        });
+      }
+      if (command === "next") {
+        return Promise.resolve({ body: {}, bytes: null });
+      }
+      return Promise.resolve({ body: {}, bytes: null });
+    },
+    onEvent: (listener) => {
+      eventListeners.add(listener);
+      return () => eventListeners.delete(listener);
+    },
+    onState: () => () => {},
+    state: () => openState,
+    presence: () => null,
+    close: () => {},
+  };
+  const connection: Connection = {
+    transport: () => transport,
+    state: () => openState,
+    status,
+    presence: () => null,
+  };
+  const emit = (event: string, body: unknown) => {
+    if (event === "stopped") {
+      setStatus("stopped");
+    } else if (event === "continued") {
+      setStatus("running");
+    }
+    for (const listener of eventListeners) {
+      listener(event, body);
+    }
+  };
+
+  let dispose = () => {};
+  const session = createRoot((d) => {
+    dispose = d;
+    return createDebugSession(connection);
+  });
+  session.addWatch("r");
+
+  render(() => (
+    <>
+      <VariablesPane session={session} showMemory={() => {}} />
+      <WatchPane session={session} showMemory={() => {}} />
+    </>
+  ));
+
+  // Stop 1 loads frame 88 and displays r = 1.
+  stopNumber = 1;
+  emit("stopped", { reason: "breakpoint", threadId: 1 });
+  await expect.poll(() => scopeRequests.includes(88)).toBe(true);
+  await expect.poll(() => evalRequests.includes(88)).toBe(true);
+
+  // Step over: run.step clears the active frame reference immediately before continued/stopped.
+  expect(session.run.step("next")).toBe(true);
+  flush();
+  expect(session.frame()).toBeNull();
+
+  // Stop 2 arrives (without waiting for stackTrace yet): panes must NOT re-query stale frame 88.
+  stopNumber = 2;
+  emit("stopped", { reason: "step", threadId: 1 });
+  flush();
+  await Promise.resolve();
+  expect(scopeRequests.filter((id) => id === 88)).toHaveLength(1);
+  expect(evalRequests.filter((id) => id === 88)).toHaveLength(1);
+
+  // Once Stop 2's stack arrives with frame 92, panes query frame 92 cleanly with no stale error.
+  releaseSecondStack();
+  await expect.poll(() => scopeRequests.includes(92)).toBe(true);
+  await expect.poll(() => evalRequests.includes(92)).toBe(true);
+  await expect.element(page.getByText(/is stale/u)).not.toBeInTheDocument();
+
+  dispose();
 });
