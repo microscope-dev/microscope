@@ -125,18 +125,46 @@ fn a_slow_load_owns_the_time_the_processor_waits_for_it() {
     if !cfg!(target_arch = "x86_64") {
         return;
     }
-    let code = profile
-        .disassemble_weighted(
-            &Query::default(),
-            "slow_load",
-            AssemblySyntax::default(),
-            true,
-        )
-        .expect("disassemble the function");
-    let instructions = code.blocks.iter().flat_map(|block| &block.instructions);
-    let hottest = instructions.max_by_key(|instruction| instruction.own);
-    let hottest = hottest.expect("an instruction").text();
-    assert!(hottest.contains("mov eax"), "not the load: {hottest}");
+    let hottest_in = |profile: &Profile| -> (String, InstructionWeights) {
+        let code = profile
+            .disassemble_weighted(
+                &Query::default(),
+                "slow_load",
+                AssemblySyntax::default(),
+                true,
+            )
+            .expect("disassemble the function");
+        let instructions = code.blocks.iter().flat_map(|block| &block.instructions);
+        let hottest = instructions.max_by_key(|instruction| instruction.own);
+        (hottest.expect("an instruction").text(), code.weights)
+    };
+    let precision = profile.setting("precision");
+    let (hottest, weights) = hottest_in(&profile);
+    match precision {
+        // Without PEBS (e.g. a virtualized PMU) or with constant-skid precise_ip=1,
+        // hardware cycles interrupts land 1 instruction after the stalling load (`ret`).
+        Some("imprecise" | "precise_ip=1") => {
+            assert!(
+                hottest.contains("mov eax") || hottest == "ret",
+                "not the load or its skidded successor ({precision:?}, {weights:?}): {hottest}"
+            );
+            // Still verify software-timer back-attribution end-to-end on this host.
+            let timer = recorded(None, &["--event", "cpu-clock", "--rate", "4999"], program);
+            let (timer_hottest, timer_weights) = hottest_in(&timer);
+            assert_eq!(timer_weights, InstructionWeights::Previous);
+            assert!(
+                timer_hottest.contains("mov eax"),
+                "not the load under cpu-clock ({:?}): {timer_hottest}",
+                timer.setting("precision"),
+            );
+        }
+        _ => {
+            assert!(
+                hottest.contains("mov eax"),
+                "not the load ({precision:?}, {weights:?}): {hottest}"
+            );
+        }
+    }
 }
 
 /// A function's instructions share exactly its own time, whichever event names them.
