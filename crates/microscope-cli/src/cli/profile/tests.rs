@@ -734,12 +734,18 @@ fn zero_samples_warning_fires_when_target_used_cpu_and_skips_other_cases() {
 
 #[test]
 fn repeat_early_stop_note_reports_early_nonzero_exit_and_ignores_full_or_zero_runs() {
+    use std::os::unix::process::ExitStatusExt as _;
+    use std::process::ExitStatus;
+
+    let exited = |code: i32| ExitStatus::from_raw(code << 8);
+    let signaled = |sig: i32| ExitStatus::from_raw(sig);
+
     assert_eq!(
         super::repeat_early_stop_note(
             Some(super::Repeat::Times(5)),
             1,
             Duration::from_millis(20),
-            1,
+            exited(1),
         ),
         Some("stopped after 1 of 5 runs: program exited with code 1".to_owned())
     );
@@ -748,16 +754,37 @@ fn repeat_early_stop_note_reports_early_nonzero_exit_and_ignores_full_or_zero_ru
             Some(super::Repeat::Times(5)),
             3,
             Duration::from_millis(80),
-            42,
+            exited(42),
         ),
         Some("stopped after 3 of 5 runs: program exited with code 42".to_owned())
+    );
+    assert_eq!(
+        super::repeat_early_stop_note(
+            Some(super::Repeat::Times(3)),
+            1,
+            Duration::from_millis(15),
+            signaled(9),
+        ),
+        Some("stopped after 1 of 3 runs: program killed by signal 9 (SIGKILL)".to_owned())
+    );
+    assert_eq!(
+        super::repeat_early_stop_note(
+            Some(super::Repeat::For(Duration::from_secs(5))),
+            2,
+            Duration::from_millis(250),
+            signaled(15),
+        ),
+        Some(
+            "stopped after 2 runs (0.250 s of 5.000 s): program killed by signal 15 (SIGTERM)"
+                .to_owned()
+        )
     );
     assert_eq!(
         super::repeat_early_stop_note(
             Some(super::Repeat::Times(5)),
             5,
             Duration::from_millis(100),
-            1,
+            exited(1),
         ),
         None
     );
@@ -766,7 +793,7 @@ fn repeat_early_stop_note_reports_early_nonzero_exit_and_ignores_full_or_zero_ru
             Some(super::Repeat::Times(5)),
             1,
             Duration::from_millis(20),
-            0,
+            exited(0),
         ),
         None
     );
@@ -775,7 +802,7 @@ fn repeat_early_stop_note_reports_early_nonzero_exit_and_ignores_full_or_zero_ru
             Some(super::Repeat::For(Duration::from_secs(5))),
             2,
             Duration::from_millis(250),
-            2,
+            exited(2),
         ),
         Some("stopped after 2 runs (0.250 s of 5.000 s): program exited with code 2".to_owned())
     );
@@ -784,12 +811,12 @@ fn repeat_early_stop_note_reports_early_nonzero_exit_and_ignores_full_or_zero_ru
             Some(super::Repeat::For(Duration::from_secs(1))),
             2,
             Duration::from_secs(2),
-            2,
+            exited(2),
         ),
         None
     );
     assert_eq!(
-        super::repeat_early_stop_note(None, 1, Duration::from_millis(10), 1),
+        super::repeat_early_stop_note(None, 1, Duration::from_millis(10), exited(1)),
         None
     );
 }

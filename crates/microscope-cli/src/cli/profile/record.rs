@@ -506,21 +506,39 @@ fn write_record_output(
     Ok(())
 }
 
+fn format_exit_reason(status: std::process::ExitStatus) -> String {
+    if let Some(code) = status.code() {
+        return format!("program exited with code {code}");
+    }
+    #[cfg(unix)]
+    if let Some(sig) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        if let Some(name) = u64::try_from(sig)
+            .ok()
+            .and_then(microscope_engine::signal_name)
+        {
+            return format!("program killed by signal {sig} ({name})");
+        }
+        return format!("program killed by signal {sig}");
+    }
+    "program terminated abnormally".to_owned()
+}
+
 pub(super) fn repeat_early_stop_note(
     repeat: Option<Repeat>,
     run_count: u32,
     elapsed: Duration,
-    exit_code: i32,
+    status: std::process::ExitStatus,
 ) -> Option<String> {
-    if exit_code == 0 {
+    if status.success() {
         return None;
     }
+    let reason = format_exit_reason(status);
     match repeat? {
         Repeat::Times(times) if run_count < times => Some(format!(
-            "stopped after {run_count} of {times} runs: program exited with code {exit_code}"
+            "stopped after {run_count} of {times} runs: {reason}"
         )),
         Repeat::For(duration) if elapsed < duration => Some(format!(
-            "stopped after {} ({:.3} s of {:.3} s): program exited with code {exit_code}",
+            "stopped after {} ({:.3} s of {:.3} s): {reason}",
             plural(u64::from(run_count), "run"),
             elapsed.as_secs_f64(),
             duration.as_secs_f64(),
@@ -564,13 +582,13 @@ fn record_launched(
 
     let started = std::time::Instant::now();
     let mut runs = Vec::new();
-    let code = loop {
+    let status = loop {
         let recording =
             microscope_engine::profiler::record_watched(build_command(), &run_options, watch)?;
-        let code = recording.status.code().unwrap_or(1);
+        let status = recording.status;
         runs.push(recording.profile);
-        if code != 0 || stop.load(Ordering::Relaxed) {
-            break code;
+        if !status.success() || stop.load(Ordering::Relaxed) {
+            break status;
         }
         let enough = match args.repeat {
             Some(Repeat::Times(times)) => runs.len() >= times as usize,
@@ -578,16 +596,18 @@ fn record_launched(
             None => true,
         };
         if enough {
-            break code;
+            break status;
         }
     };
 
     let run_count = u32::try_from(runs.len()).unwrap_or(u32::MAX);
     if !stop.load(Ordering::Relaxed)
-        && let Some(note) = repeat_early_stop_note(args.repeat, run_count, started.elapsed(), code)
+        && let Some(note) =
+            repeat_early_stop_note(args.repeat, run_count, started.elapsed(), status)
     {
         eprintln!("microscope: {note}");
     }
+    let code = status.code().unwrap_or(1);
     let mut profile = Profile::merge_runs(&runs).context("merging repeated runs")?;
     if defer_symbols {
         profile.symbolize(debug_files);
