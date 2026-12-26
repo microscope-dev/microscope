@@ -540,26 +540,64 @@ fn remote_trace_correlation_builds_flame_scope_aggregates_and_renders_text_and_j
     render_trace_text(&view, true, &mut remote_text).unwrap();
     let rendered = String::from_utf8(remote_text).unwrap();
     assert!(
-        rendered.contains("Profile samples (time overlap only):"),
+        rendered.contains("Profile samples (time overlap only, 5 samples, ~10.00ms/sample):"),
         "{rendered}"
     );
-    assert!(rendered.contains("pbkdf2Sync"), "{rendered}");
+    assert!(
+        rendered.contains("4 samples (~40.00ms est. CPU)  pbkdf2Sync"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("1 sample (~10.00ms est. CPU)  jsonEncode"),
+        "{rendered}"
+    );
     assert!(
         !rendered.contains("tid=0"),
         "remote text should not print tid=0: {rendered}"
     );
 
-    // Local trace text also labels CPU samples as `time overlap only`.
+    // Coarse fleet sampling (e.g. 1 sample = 500 ms on a 174 ms span) makes coarseness explicit.
+    let coarse_view = TraceViewOutput {
+        schema_version: 1,
+        trace_id: view.trace_id.clone(),
+        span_count: view.span_count,
+        log_count: 0,
+        spans: Vec::new(),
+        logs: Vec::new(),
+        profile_samples: vec![super::commands::TraceProfileSample {
+            function: "coarseHotspot".to_owned(),
+            samples: 1,
+            weight: 500_000_000,
+            tid: 0,
+        }],
+    };
+    let mut coarse_text = Vec::new();
+    render_trace_text(&coarse_view, true, &mut coarse_text).unwrap();
+    let coarse_rendered = String::from_utf8(coarse_text).unwrap();
+    assert!(
+        coarse_rendered
+            .contains("Profile samples (time overlap only, 1 sample, ~500.00ms/sample):"),
+        "{coarse_rendered}"
+    );
+    assert!(
+        coarse_rendered.contains("1 sample (~500.00ms est. CPU)  coarseHotspot"),
+        "{coarse_rendered}"
+    );
+
+    // Local trace text also labels CPU samples as `time overlap only` with sample count.
     let mut local_view = view;
     local_view.profile_samples[0].tid = 1235;
     let mut local_text = Vec::new();
     render_trace_text(&local_view, false, &mut local_text).unwrap();
     let local_rendered = String::from_utf8(local_text).unwrap();
     assert!(
-        local_rendered.contains("Profile samples (time overlap only):"),
+        local_rendered.contains("Profile samples (time overlap only, 5 samples):"),
         "{local_rendered}"
     );
-    assert!(local_rendered.contains("tid=1235"), "{local_rendered}");
+    assert!(
+        local_rendered.contains("tid=1235  4 samples (weight=40000000)  pbkdf2Sync"),
+        "{local_rendered}"
+    );
 }
 
 #[test]

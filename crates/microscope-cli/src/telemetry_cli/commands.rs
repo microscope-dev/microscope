@@ -1159,26 +1159,7 @@ pub(crate) fn render_trace_text<W: Write>(
             writeln!(out, "  {ts}  {svc}  {sev}  {body}")?;
         }
     }
-    if !view.profile_samples.is_empty() {
-        writeln!(out, "\nProfile samples (time overlap only):")?;
-        for s in &view.profile_samples {
-            if is_remote && s.tid == 0 {
-                writeln!(
-                    out,
-                    "  samples={}  weight={}  {}",
-                    s.samples,
-                    format_duration_human(i64::try_from(s.weight).unwrap_or(i64::MAX)),
-                    s.function
-                )?;
-            } else {
-                writeln!(
-                    out,
-                    "  tid={}  samples={}  weight={}  {}",
-                    s.tid, s.samples, s.weight, s.function
-                )?;
-            }
-        }
-    }
+    super::format::render_trace_profile_samples(&view.profile_samples, is_remote, out)?;
     Ok(())
 }
 

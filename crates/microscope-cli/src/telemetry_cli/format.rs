@@ -349,3 +349,51 @@ pub fn validate_field_expr(field: &str) -> Result<String> {
         "invalid --fields entry '{trimmed}': expected column identifier or attrs['key']/labels['key']/resource['key']"
     );
 }
+
+pub(crate) fn render_trace_profile_samples<W: Write>(
+    samples: &[super::commands::TraceProfileSample],
+    is_remote: bool,
+    out: &mut W,
+) -> Result<()> {
+    if samples.is_empty() {
+        return Ok(());
+    }
+    let total_samples: u64 = samples.iter().map(|s| s.samples).sum();
+    let word = if total_samples == 1 {
+        "sample"
+    } else {
+        "samples"
+    };
+    if is_remote && total_samples > 0 {
+        let total_w: u64 = samples.iter().map(|s| s.weight).sum();
+        let per_sample =
+            format_duration_human(i64::try_from(total_w / total_samples).unwrap_or(i64::MAX));
+        writeln!(
+            out,
+            "\nProfile samples (time overlap only, {total_samples} {word}, ~{per_sample}/sample):"
+        )?;
+    } else {
+        writeln!(
+            out,
+            "\nProfile samples (time overlap only, {total_samples} {word}):"
+        )?;
+    }
+    for s in samples {
+        let unit = if s.samples == 1 { "sample" } else { "samples" };
+        if is_remote && s.tid == 0 {
+            let dur = format_duration_human(i64::try_from(s.weight).unwrap_or(i64::MAX));
+            writeln!(
+                out,
+                "  {} {unit} (~{dur} est. CPU)  {}",
+                s.samples, s.function
+            )?;
+        } else {
+            writeln!(
+                out,
+                "  tid={}  {} {unit} (weight={})  {}",
+                s.tid, s.samples, s.weight, s.function
+            )?;
+        }
+    }
+    Ok(())
+}
