@@ -56,7 +56,12 @@ fn a_watched_recording_publishes_as_it_goes_and_stops_when_asked() {
 
     stop.store(true, Ordering::Relaxed);
     let recording = recording.join().expect("the recording").expect("record");
-    assert_eq!(recording.status.signal(), Some(9), "{:?}", recording.status);
+    assert_eq!(
+        recording.status.signal(),
+        Some(15),
+        "{:?}",
+        recording.status
+    );
     assert!(recording.profile.samples() >= seen);
     assert!(
         !std::path::Path::new(&format!("/proc/{pid}")).exists(),

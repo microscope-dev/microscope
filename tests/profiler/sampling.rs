@@ -887,7 +887,7 @@ fn a_stack_through_code_whose_mapping_no_record_reports_goes_on_to_its_callers()
     .expect("record");
     let stacks = recording.profile.stacks();
     let _map = PerfMap(stacks.first().map(|stack| stack.pid));
-    assert_eq!(recording.status.signal(), Some(nix::libc::SIGKILL));
+    assert_eq!(recording.status.signal(), Some(nix::libc::SIGTERM));
     assert_eq!(
         recording
             .profile
