@@ -59,6 +59,7 @@ pub struct PmuCounters {
     branch_misses: Vec<OwnedFd>,
     cache_references: Vec<OwnedFd>,
     cache_misses: Vec<OwnedFd>,
+    task_clock: Vec<OwnedFd>,
     topdown: Option<TopDownBackend>,
     topdown_note: Option<String>,
 }
@@ -123,6 +124,19 @@ impl PmuCounters {
                 })
                 .collect()
         };
+        let task_clock: Vec<OwnedFd> = tids
+            .iter()
+            .filter_map(|&tid| {
+                sys::open_counter(
+                    tid,
+                    sys::TYPE_SOFTWARE,
+                    sys::COUNT_SW_TASK_CLOCK,
+                    enable_on_exec,
+                    exclude_kernel,
+                )
+                .ok()
+            })
+            .collect();
         let (td, topdown_note) = if topdown {
             match open_topdown_for_tids(tids, enable_on_exec, exclude_kernel) {
                 Ok(backend) => (Some(backend), None),
@@ -138,6 +152,7 @@ impl PmuCounters {
             branch_misses: open_hw(sys::COUNT_HW_BRANCH_MISSES),
             cache_references: open_hw(sys::COUNT_HW_CACHE_REFERENCES),
             cache_misses: open_hw(sys::COUNT_HW_CACHE_MISSES),
+            task_clock,
             topdown: td,
             topdown_note,
         }
@@ -151,7 +166,8 @@ impl PmuCounters {
             .chain(&self.branches)
             .chain(&self.branch_misses)
             .chain(&self.cache_references)
-            .chain(&self.cache_misses);
+            .chain(&self.cache_misses)
+            .chain(&self.task_clock);
         for fd in all {
             let _ = sys::enable(fd, false);
         }
@@ -217,6 +233,7 @@ impl PmuCounters {
             branch_misses: sum_counters(&self.branch_misses),
             cache_references: sum_counters(&self.cache_references),
             cache_misses: sum_counters(&self.cache_misses),
+            task_clock_ns: sum_counters(&self.task_clock),
             topdown,
             topdown_note: self.topdown_note.clone(),
         }

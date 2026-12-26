@@ -227,6 +227,9 @@ pub struct PmuCounts {
     pub branch_misses: Option<u64>,
     pub cache_references: Option<u64>,
     pub cache_misses: Option<u64>,
+    /// Target CPU time in nanoseconds from a software/rusage counter (available
+    /// even on hosts or VMs without hardware PMU counters).
+    pub task_clock_ns: Option<u64>,
     pub topdown: Option<TopDown>,
     pub topdown_note: Option<String>,
 }

@@ -75,6 +75,8 @@ pub const COUNT_HW_BRANCH_MISSES: u64 = 5;
 
 pub const COUNT_SW_CPU_CLOCK: u64 = 0;
 
+pub const COUNT_SW_TASK_CLOCK: u64 = 1;
+
 pub const COUNT_SW_PAGE_FAULTS: u64 = 2;
 
 pub const COUNT_SW_PAGE_FAULTS_MIN: u64 = 5;

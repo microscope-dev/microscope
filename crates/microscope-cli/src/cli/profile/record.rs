@@ -775,6 +775,7 @@ pub(super) fn zero_samples_warning(profile: &Profile) -> Option<&'static str> {
         || [
             microscope_engine::profiler::pmu_keys::CYCLES,
             microscope_engine::profiler::pmu_keys::INSTRUCTIONS,
+            microscope_engine::profiler::pmu_keys::TASK_CLOCK_NS,
         ]
         .into_iter()
         .any(|key| {

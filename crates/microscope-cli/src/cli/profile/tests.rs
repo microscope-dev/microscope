@@ -701,10 +701,19 @@ fn zero_samples_warning_fires_when_target_used_cpu_and_skips_other_cases() {
         "{report_text}"
     );
 
-    // Counted CPU time or instructions with 0 samples also warn.
+    // Counted CPU time, instructions, or software/rusage target CPU time (no hardware PMU)
+    // with 0 samples also warn.
     assert!(super::zero_samples_warning(&build(&[], 5_000_000, 0)).is_some());
     assert!(
         super::zero_samples_warning(&build(&[(pmu_keys::INSTRUCTIONS, "1000")], 0, 0)).is_some()
+    );
+    assert!(
+        super::zero_samples_warning(&build(&[(pmu_keys::TASK_CLOCK_NS, "25000000")], 0, 0))
+            .is_some()
+    );
+    assert_eq!(
+        super::zero_samples_warning(&build(&[(pmu_keys::TASK_CLOCK_NS, "0")], 0, 0)),
+        None
     );
 
     // Idle/empty profiles, non-empty profiles, starved-counter profiles, and exact

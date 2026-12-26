@@ -38,6 +38,7 @@ pub mod pmu_keys {
     pub const BRANCH_MISSES: &str = "pmu branch misses";
     pub const CACHE_REFERENCES: &str = "pmu cache references";
     pub const CACHE_MISSES: &str = "pmu cache misses";
+    pub const TASK_CLOCK_NS: &str = "target cpu ns";
     pub const TOPDOWN_RETIRING: &str = "topdown retiring";
     pub const TOPDOWN_BAD_SPECULATION: &str = "topdown bad speculation";
     pub const TOPDOWN_FRONTEND_BOUND: &str = "topdown frontend bound";

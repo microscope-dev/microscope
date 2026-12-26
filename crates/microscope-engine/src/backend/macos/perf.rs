@@ -319,9 +319,14 @@ impl PmuCounters {
         let base = self.baseline.unwrap_or_default();
         let instructions = end.instructions.saturating_sub(base.instructions);
         let cycles = end.cycles.saturating_sub(base.cycles);
+        let cpu_ns = end
+            .user_time_ns
+            .saturating_sub(base.user_time_ns)
+            .saturating_add(end.system_time_ns.saturating_sub(base.system_time_ns));
         PmuCounts {
             cycles: (cycles > 0).then_some(cycles),
             instructions: (instructions > 0).then_some(instructions),
+            task_clock_ns: (cpu_ns > 0).then_some(cpu_ns),
             ..PmuCounts::default()
         }
     }

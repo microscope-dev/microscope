@@ -1218,6 +1218,9 @@ fn record_pmu_counts(builder: &mut crate::capture::CaptureBuilder, counts: &perf
     if let Some(cache_misses) = counts.cache_misses {
         builder.setting(pmu_keys::CACHE_MISSES, &cache_misses.to_string());
     }
+    if let Some(task_clock_ns) = counts.task_clock_ns {
+        builder.setting(pmu_keys::TASK_CLOCK_NS, &task_clock_ns.to_string());
+    }
     if let Some(td) = counts.topdown {
         builder.setting(pmu_keys::TOPDOWN_RETIRING, &format!("{:.2}", td.retiring));
         builder.setting(
