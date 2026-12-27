@@ -329,9 +329,17 @@ impl Walk<'_> {
     ) -> Vec<(String, Walked, Option<String>)> {
         let mut read = Vec::new();
         for input in inputs.inputs.iter() {
+            let mut path = input.path.as_deref().map(str::to_owned);
             let datum = match &input.value {
                 microscope_engine::VisualizerValue::Value(value) => {
                     self.value(value.type_info.as_ref(), &value.state, &input.name, 0)
+                        .await
+                }
+                microscope_engine::VisualizerValue::Range { base, start, count } => {
+                    if *start != 0 {
+                        path = None;
+                    }
+                    self.range(&base.state, *start, *count, &input.name, 0)
                         .await
                 }
                 microscope_engine::VisualizerValue::Bytes(bytes) => Ok(self.bytes(bytes)),
@@ -343,11 +351,7 @@ impl Walk<'_> {
                 }
             };
 
-            read.push((
-                input.name.to_string(),
-                datum,
-                input.path.as_deref().map(str::to_owned),
-            ));
+            read.push((input.name.to_string(), datum, path));
         }
 
         read
@@ -660,9 +664,79 @@ impl Walk<'_> {
         Ok(Datum::Entries { entries })
     }
 
+    async fn range(
+        &mut self,
+        state: &VariableState,
+        start: u64,
+        count: u64,
+        path: &str,
+        depth: usize,
+    ) -> Walked {
+        let VariableState::Available {
+            value: raw,
+            children,
+            ..
+        } = state
+        else {
+            return Err(format!("`{path}`: {}", unreadable(state)));
+        };
+
+        match raw {
+            VariableValue::Array { dimensions } => {
+                let mut counts = dimensions
+                    .iter()
+                    .map(|dimension| dimension.count)
+                    .collect::<Vec<_>>();
+                let inner = counts
+                    .iter()
+                    .skip(1)
+                    .try_fold(1_u64, |acc, d| acc.checked_mul(*d))
+                    .ok_or_else(|| format!("`{path}`: the array is too large"))?;
+                if let Some(first) = counts.first_mut() {
+                    *first = count;
+                } else {
+                    counts.push(count);
+                }
+                let flat_start = start
+                    .checked_mul(inner)
+                    .ok_or_else(|| format!("`{path}`: the slice is too large"))?;
+                let flat_count = count
+                    .checked_mul(inner)
+                    .ok_or_else(|| format!("`{path}`: the slice is too large"))?;
+                let mut rows = 1_u64;
+                let mut lists = 0_u64;
+                for dim in counts.iter().take(counts.len().saturating_sub(1)) {
+                    rows = rows.saturating_mul(*dim);
+                    lists = lists.saturating_add(rows);
+                }
+                self.count(path, lists)?;
+                self.sequence_range(children, flat_start, flat_count, Some(&counts), path, depth)
+                    .await
+            }
+            VariableValue::Slice { .. } => {
+                self.sequence_range(children, start, count, None, path, depth)
+                    .await
+            }
+            _ => Err(format!("`{path}`: a value of this kind cannot be sliced")),
+        }
+    }
+
     async fn sequence(
         &mut self,
         children: &ValueChildren,
+        count: u64,
+        dimensions: Option<&[u64]>,
+        path: &str,
+        depth: usize,
+    ) -> Walked {
+        self.sequence_range(children, 0, count, dimensions, path, depth)
+            .await
+    }
+
+    async fn sequence_range(
+        &mut self,
+        children: &ValueChildren,
+        start: u64,
         count: u64,
         dimensions: Option<&[u64]>,
         path: &str,
@@ -679,7 +753,7 @@ impl Walk<'_> {
         let room = microscope_engine::MAX_DRAWING_BYTES.saturating_sub(self.bytes.len() as u64);
         let numbers = self
             .handle
-            .numbers(Arc::clone(reference), room)
+            .numbers_range(Arc::clone(reference), start, Some(count), room)
             .await
             .map_err(|error| format!("`{path}`: {error}"))?;
         if let Some(numbers) = numbers.filter(|numbers| numbers.count == count) {
@@ -694,7 +768,7 @@ impl Walk<'_> {
         }
 
         self.count(path, count)?;
-        let children = self.page(reference, 0, count, path).await?;
+        let children = self.page(reference, start, count, path).await?;
 
         let kinds = children
             .iter()
@@ -726,7 +800,7 @@ impl Walk<'_> {
                 self.value(
                     Some(&child.type_info),
                     &child.state,
-                    &format!("{path}[{index}]"),
+                    &format!("{path}[{}]", start + index as u64),
                     depth + 1,
                 )
                 .await?,

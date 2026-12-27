@@ -47,7 +47,11 @@ pub fn visualizer_inputs<P: TargetRead>(
         .map(|(name, input, path)| {
             let value = match input {
                 Input::Value(value) => VisualizerValue::Value(value),
+                Input::Range { base, start, count } => {
+                    VisualizerValue::Range { base, start, count }
+                }
                 Input::Text(text) => VisualizerValue::Text(text),
+                Input::Problem(problem) => VisualizerValue::Problem(problem),
                 Input::Bytes { address, length } => {
                     match drawing_bytes(view, address, length, &mut read) {
                         Ok(bytes) => VisualizerValue::Bytes(bytes),
@@ -116,20 +120,36 @@ fn read_block<P: TargetRead>(
 pub fn numbers<P: TargetRead>(
     view: &TargetView<'_, P>,
     reference: &ValueChildrenReference,
+    start: u64,
+    requested: Option<u64>,
     most_bytes: u64,
 ) -> Result<Option<Numbers>> {
     if let Some(array) = interpreted_array(reference) {
-        return array_numbers(view, reference, &array, most_bytes);
+        return array_numbers(view, reference, &array, start, requested, most_bytes);
     }
 
-    let Some((address, count, element, stride)) = contiguous(view, reference)? else {
+    let Some((address, total, element, stride)) = contiguous(view, reference)? else {
         return Ok(None);
     };
+
+    if start > total {
+        return Ok(None);
+    }
+    let count = requested.unwrap_or(total - start);
+    if start.checked_add(count).is_none_or(|end| end > total) {
+        return Ok(None);
+    }
 
     let Some(kind) = number_kind(view, element) else {
         return Ok(None);
     };
 
+    let Some(offset_bytes) = start.checked_mul(stride) else {
+        return Ok(None);
+    };
+    let Some(start_address) = address.checked_add(offset_bytes) else {
+        return Ok(None);
+    };
     let Some(size) = count.checked_mul(kind.size()) else {
         return Ok(None);
     };
@@ -141,7 +161,7 @@ pub fn numbers<P: TargetRead>(
     let bytes = if size == 0 {
         Arc::from([])
     } else {
-        read_block(view, address, size)?
+        read_block(view, start_address, size)?
     };
 
     Ok(Some(Numbers {
@@ -176,12 +196,28 @@ fn array_numbers<P: TargetRead>(
     view: &TargetView<'_, P>,
     reference: &ValueChildrenReference,
     array: &InterpretedArray,
+    start: u64,
+    requested: Option<u64>,
     most_bytes: u64,
 ) -> Result<Option<Numbers>> {
-    let Some((address, count, kind)) = array.contiguous() else {
+    let Some((address, total, kind)) = array.contiguous() else {
         return Ok(None);
     };
 
+    if start > total {
+        return Ok(None);
+    }
+    let count = requested.unwrap_or(total - start);
+    if start.checked_add(count).is_none_or(|end| end > total) {
+        return Ok(None);
+    }
+
+    let Some(offset_bytes) = start.checked_mul(kind.size()) else {
+        return Ok(None);
+    };
+    let Some(start_address) = address.get().checked_add(offset_bytes) else {
+        return Ok(None);
+    };
     let Some(size) = count
         .checked_mul(kind.size())
         .filter(|size| *size <= most_bytes)
@@ -192,7 +228,7 @@ fn array_numbers<P: TargetRead>(
     let bytes = if size == 0 {
         Arc::from([])
     } else {
-        read_block(view, address.get(), size)?
+        read_block(view, start_address, size)?
     };
 
     Ok(Some(Numbers {

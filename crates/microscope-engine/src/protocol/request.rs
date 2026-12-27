@@ -145,6 +145,8 @@ pub enum InspectRequest {
     },
     Numbers {
         reference: Arc<ValueChildrenReference>,
+        start: u64,
+        count: Option<u64>,
         most_bytes: u64,
         reply: Reply<Option<Numbers>>,
     },

@@ -4,9 +4,9 @@ const GAP = 34;
 const LEVEL = 46;
 const RADIUS = 13;
 
-microscope.draw(({ nodes, count, root }, { previous, paths, width }) => {
+microscope.draw(({ nodes, root }, { previous, paths, width }) => {
   const theme = microscope.theme;
-  if (count > nodes.length) throw new RangeError(`count is ${count}, past the ${nodes.length} nodes`);
+  const count = nodes.length;
   const order = [];
   const depth = new Map();
 
@@ -29,7 +29,8 @@ microscope.draw(({ nodes, count, root }, { previous, paths, width }) => {
     at = nodes[node].right;
     level = nodeLevel + 1;
   }
-  const added = previous === null ? new Set() : new Set(order.filter((node) => node >= previous.count));
+  const previousCount = previous === null ? 0 : previous.nodes.length;
+  const added = previous === null ? new Set() : new Set(order.filter((node) => node >= previousCount));
   const deepest = Math.max(0, ...depth.values());
 
   const spacing = Math.min(GAP * 1.5, Math.max(GAP, width / (order.length + 1)));

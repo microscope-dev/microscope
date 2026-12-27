@@ -1201,9 +1201,21 @@ impl DebuggerHandle {
         reference: Arc<ValueChildrenReference>,
         most_bytes: u64,
     ) -> Result<Option<Numbers>> {
+        self.numbers_range(reference, 0, None, most_bytes).await
+    }
+
+    pub async fn numbers_range(
+        &self,
+        reference: Arc<ValueChildrenReference>,
+        start: u64,
+        count: Option<u64>,
+        most_bytes: u64,
+    ) -> Result<Option<Numbers>> {
         self.request(|reply| {
             Request::Inspect(protocol::InspectRequest::Numbers {
                 reference,
+                start,
+                count,
                 most_bytes,
                 reply,
             })

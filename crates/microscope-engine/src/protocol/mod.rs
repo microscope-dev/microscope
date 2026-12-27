@@ -129,6 +129,12 @@ pub struct VisualizerInput {
 pub enum VisualizerValue {
     Value(Box<crate::InspectedValue>),
 
+    Range {
+        base: Box<crate::InspectedValue>,
+        start: u64,
+        count: u64,
+    },
+
     Bytes(Arc<[u8]>),
 
     Text(Arc<str>),

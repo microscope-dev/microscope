@@ -2,8 +2,7 @@ microscope-views 1
 
 extend c++ Tree {
     visualize "tree" {
-        nodes = pool
-        count = count
+        nodes = pool[0..count]
         root = root
     }
 }

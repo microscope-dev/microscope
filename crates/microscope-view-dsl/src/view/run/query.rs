@@ -4,9 +4,10 @@ use std::sync::Arc;
 
 use microscope_core::{
     InspectedValue, PresentedShape, TextCompletion, TextSummary, TypeReference,
-    ValueAccessUnavailableReason, VariableState, VariableUnavailableReason, ViewProblem,
+    ValueAccessUnavailableReason, VariableState, VariableUnavailableReason, VariableValue,
+    ViewProblem,
 };
-use microscope_expr::eval::interp::{self, Value};
+use microscope_expr::eval::interp::{self, Outcome, Value};
 use microscope_expr::eval::target::{Key, Machine, Stop};
 use microscope_expr::eval::types::{Category, category};
 
@@ -376,6 +377,12 @@ pub fn visualizers<St>(bound: &BoundView<St>) -> Vec<(&BoundView<St>, &BoundVisu
 pub enum Input {
     Value(Box<InspectedValue>),
 
+    Range {
+        base: Box<InspectedValue>,
+        start: u64,
+        count: u64,
+    },
+
     Bytes {
         address: u64,
         length: u64,
@@ -383,9 +390,40 @@ pub enum Input {
 
     /// A string the `visualize` writes.
     Text(Arc<str>),
+
+    /// A per-input evaluation failure, reported with the input's name.
+    Problem(Arc<str>),
 }
 
 pub type NamedInput = (Arc<str>, Input, Option<Arc<str>>);
+
+fn visualizer_value<M: Machine>(
+    program: &ViewProgram<M::Step>,
+    machine: &mut ViewMachine<'_, M>,
+) -> Result<Input, Failure> {
+    match interp::run(program, machine) {
+        Ok(Outcome::Value { value, .. }) => Ok(Input::Value(Box::new(value))),
+        Ok(Outcome::Range { base, start, end }) => {
+            let lower = match &base.state {
+                VariableState::Available {
+                    value: VariableValue::Array { dimensions },
+                    ..
+                } => dimensions.first().map_or(0, |d| d.lower_bound),
+                _ => 0,
+            };
+            let offset = u64::try_from(start - lower).unwrap_or(0);
+            let count = u64::try_from(end - start).unwrap_or(0);
+            Ok(Input::Range {
+                base: Box::new(base),
+                start: offset,
+                count,
+            })
+        }
+        Ok(_) => Err(refused("a view's value is one value")),
+        Err(interp::Failure::Debugger(error)) => Err(Failure::Debugger(error)),
+        Err(interp::Failure::Expression(error)) => Ok(Input::Problem(error.message.into())),
+    }
+}
 
 pub fn inputs<M: Machine>(
     bound: &BoundView<M::Step>,
@@ -417,7 +455,11 @@ pub fn inputs<M: Machine>(
     for input in &drawing.inputs {
         machine.set_variables(&[]);
         let value = match &input.value {
-            BoundInputValue::Value(program) => Input::Value(Box::new(element(program, machine)?)),
+            BoundInputValue::Value(program) => match visualizer_value(program, machine) {
+                Ok(value) => value,
+                Err(Failure::Problem(problem)) => Input::Problem(problem.to_string().into()),
+                Err(Failure::Debugger(error)) => return Err(Failure::Debugger(error)),
+            },
             BoundInputValue::Bytes { pointer, length } => Input::Bytes {
                 address: code_address(pointer, machine)?,
                 length: count(length, machine, "length")?,

@@ -794,7 +794,10 @@ fn input_path<St>(expr: &Expr, program: &ViewProgram<St>) -> Option<Arc<str>> {
         return None;
     }
 
-    let text = expr.text();
+    let text = match program.range_base_span() {
+        Some(span) => expr.text().get(span.start as usize..span.end as usize)?,
+        None => expr.text(),
+    };
     let path = match text.strip_prefix("self") {
         Some(rest) if rest.is_empty() || rest.starts_with('[') => rest,
         Some(rest) if rest.starts_with('.') => &rest[1..],

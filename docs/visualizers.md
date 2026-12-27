@@ -114,6 +114,11 @@ extend c life {
 }
 ```
 
+A `visualize` input can slice an array or slice with `[0..n]`, `[:n]`, or `[n:]`
+to read only the active elements (for example, `nodes = pool[0..count]`).
+Numeric slices still arrive as typed arrays. Out-of-bounds or negative indices
+report an error naming both numbers.
+
 ```microscope-renderer-example
 // A bar per value, from a zero baseline, with each value in its title.
 microscope.draw(({ values }, { paths }) => {

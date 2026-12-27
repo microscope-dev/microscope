@@ -1425,3 +1425,258 @@ fn web_without_args_and_profile_without_args_open_latest_local_run() {
     assert!(web_run.control.contains("/app/dashboards/local?token="));
     assert!(web_run.stop().success());
 }
+
+#[test]
+fn visualize_rules_slice_arrays_in_cpp_rust_and_go() {
+    let scratch = ScratchDir::new("visualize-slices");
+    let views_dir = scratch.path().join("views");
+    std::fs::create_dir_all(&views_dir).expect("create views dir");
+
+    // 1. C++ Tree fixture: tree.views passes `nodes = pool[0..count]` without `count`, plus custom
+    // slice spellings, start > 0, empty, out-of-bounds, and negative bounds.
+    let tree_src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cpp/tree");
+    std::fs::copy(tree_src.join("tree.views"), views_dir.join("tree.views")).expect("copy views");
+    std::fs::copy(tree_src.join("tree.js"), views_dir.join("tree.js")).expect("copy tree.js");
+    std::fs::write(
+        views_dir.join("extra.views"),
+        "\
+microscope-views 1
+extend c++ Tree {
+    visualize \"bar-chart\" {
+        prefix = pool[:count]
+        suffix = pool[62:]
+        mid = pool[1..3]
+        empty = pool[0..0]
+    }
+    visualize \"line-plot\" {
+        too_big = pool[0..100]
+    }
+    visualize \"histogram\" {
+        neg = pool[0..-1]
+    }
+}
+",
+    )
+    .expect("write extra.views");
+
+    let web = Web::start_debug(&["--views-dir", views_dir.to_str().unwrap(), &fixture("tree")]);
+    let mut page = web.control();
+    let bp = page.ok(
+        "setBreakpoints",
+        json!({
+            "source": {"path": "tree.cpp"},
+            "breakpoints": [{"line": 44}],
+        }),
+    );
+    assert_eq!(bp["breakpoints"][0]["verified"], true, "tree bp: {bp}");
+    page.ok("configurationDone", json!({}));
+    // Run until 3 nodes are inserted so count == 3.
+    let (thread, _) = page.top_frame();
+    for _ in 0..2 {
+        page.ok("continue", json!({"threadId": thread}));
+        page.event("stopped", |_| true);
+    }
+    let (_, frame) = page.top_frame_after_stop();
+
+    // `tree` visualizer gets only the 3 active nodes, with `path: "pool"` and no `count` input.
+    let draw = page.send(
+        "microscope/draw",
+        json!({"frameId": frame, "expression": "tree", "renderer": "tree"}),
+    );
+    let reply = page.answer(draw);
+    assert_eq!(reply["body"]["problem"], Value::Null, "{reply}");
+    let inputs = reply["body"]["inputs"].as_array().expect("inputs");
+    assert_eq!(
+        inputs.len(),
+        2,
+        "tree.views should pass only nodes and root"
+    );
+    assert_eq!(inputs[0]["name"], "nodes");
+    assert_eq!(inputs[0]["path"], "pool");
+    assert_eq!(
+        inputs[0]["value"]["items"].as_array().map(Vec::len),
+        Some(3)
+    );
+
+    // Check `[:count]`, `[62:]`, `[1..3]` (path must be null when start > 0), and empty `[0..0]`.
+    let draw = page.send(
+        "microscope/draw",
+        json!({"frameId": frame, "expression": "tree", "renderer": "bar-chart"}),
+    );
+    let reply = page.answer(draw);
+    assert_eq!(reply["body"]["problem"], Value::Null, "{reply}");
+    let inputs = reply["body"]["inputs"].as_array().expect("inputs");
+    assert_eq!(inputs[0]["name"], "prefix");
+    assert_eq!(inputs[0]["path"], "pool");
+    assert_eq!(
+        inputs[0]["value"]["items"].as_array().map(Vec::len),
+        Some(3)
+    );
+    assert_eq!(inputs[1]["name"], "suffix");
+    assert_eq!(inputs[1]["path"], Value::Null);
+    assert_eq!(
+        inputs[1]["value"]["items"].as_array().map(Vec::len),
+        Some(2)
+    );
+    assert_eq!(inputs[2]["name"], "mid");
+    assert_eq!(inputs[2]["path"], Value::Null);
+    assert_eq!(
+        inputs[2]["value"]["items"].as_array().map(Vec::len),
+        Some(2)
+    );
+    assert_eq!(inputs[3]["name"], "empty");
+    assert_eq!(inputs[3]["path"], "pool");
+    assert_eq!(
+        inputs[3]["value"]["items"].as_array().map(Vec::len),
+        Some(0)
+    );
+
+    // Out-of-bounds slice reports both numbers.
+    let draw = page.send(
+        "microscope/draw",
+        json!({"frameId": frame, "expression": "tree", "renderer": "line-plot"}),
+    );
+    let reply = page.answer(draw);
+    let problem = reply["body"]["problem"].as_str().expect("bounds problem");
+    assert!(
+        problem.contains("100") && problem.contains("64"),
+        "{problem}"
+    );
+
+    // Negative bound reports both numbers.
+    let draw = page.send(
+        "microscope/draw",
+        json!({"frameId": frame, "expression": "tree", "renderer": "histogram"}),
+    );
+    let reply = page.answer(draw);
+    let problem = reply["body"]["problem"].as_str().expect("negative problem");
+    assert!(
+        problem.contains("-1") && problem.contains("64"),
+        "{problem}"
+    );
+    assert!(web.stop().success());
+
+    // 2. Rust fixture: `Outer { values: [i32; 2] }` — numeric array slice arrives as typed array.
+    let rust_views = scratch.path().join("rust-views");
+    std::fs::create_dir_all(&rust_views).expect("create rust views dir");
+    std::fs::write(
+        rust_views.join("outer.views"),
+        "\
+microscope-views 1
+extend rust **::Outer {
+    visualize \"bar-chart\" {
+        head = values[:1]
+        tail = values[1:]
+        empty = values[1..1]
+    }
+    visualize \"line-plot\" {
+        over = values[0..5]
+    }
+}
+",
+    )
+    .expect("write outer.views");
+    let web = Web::start_debug(&[
+        "--views-dir",
+        rust_views.to_str().unwrap(),
+        &fixture("records-rust-o0"),
+    ]);
+    let mut page = web.control();
+    let (_, frame) = page.stop_in("inspect_records");
+    let draw = page.send(
+        "microscope/draw",
+        json!({"frameId": frame, "expression": "record", "renderer": "bar-chart"}),
+    );
+    let reply = page.answer(draw);
+    assert_eq!(reply["body"]["problem"], Value::Null, "{reply}");
+    let inputs = reply["body"]["inputs"].as_array().expect("rust inputs");
+    assert_eq!(inputs[0]["value"]["t"], "numbers");
+    assert_eq!(inputs[0]["value"]["count"], 1);
+    assert_eq!(inputs[0]["path"], "values");
+    assert_eq!(inputs[1]["value"]["t"], "numbers");
+    assert_eq!(inputs[1]["value"]["count"], 1);
+    assert_eq!(inputs[1]["path"], Value::Null);
+    assert_eq!(inputs[2]["value"]["count"], 0);
+    let bytes = page.binaries.remove(&draw).expect("rust binary frame");
+    let first = i32::from_le_bytes(bytes[0..4].try_into().unwrap());
+    let second = i32::from_le_bytes(bytes[8..12].try_into().unwrap());
+    assert_eq!((first, second), (20, 22));
+
+    let draw = page.send(
+        "microscope/draw",
+        json!({"frameId": frame, "expression": "record", "renderer": "line-plot"}),
+    );
+    let reply = page.answer(draw);
+    let problem = reply["body"]["problem"]
+        .as_str()
+        .expect("rust over problem");
+    assert!(problem.contains('5') && problem.contains('2'), "{problem}");
+    assert!(web.stop().success());
+
+    // 3. Go fixture: `Hours [24]int` — numeric array slice arrives as typed array.
+    let go_views = scratch.path().join("go-views");
+    std::fs::create_dir_all(&go_views).expect("create go views dir");
+    std::fs::write(
+        go_views.join("hours.views"),
+        "\
+microscope-views 1
+extend go **::Hours {
+    visualize \"bar-chart\" {
+        morning = self[0..6]
+        evening = self[20:]
+        mid = self[2..5]
+        empty = self[0..0]
+    }
+    visualize \"line-plot\" {
+        over = self[0..30]
+    }
+}
+",
+    )
+    .expect("write hours.views");
+    let web = Web::start_debug(&[
+        "--views-dir",
+        go_views.to_str().unwrap(),
+        &fixture("charts"),
+    ]);
+    let mut page = web.control();
+    let bp = page.ok(
+        "setBreakpoints",
+        json!({
+            "source": {"path": "main.go"},
+            "breakpoints": [{"line": 38}],
+        }),
+    );
+    assert_eq!(bp["breakpoints"][0]["verified"], true, "go bp: {bp}");
+    page.ok("configurationDone", json!({}));
+    let (_, frame) = page.top_frame();
+    let draw = page.send(
+        "microscope/draw",
+        json!({"frameId": frame, "expression": "hours", "renderer": "bar-chart"}),
+    );
+    let reply = page.answer(draw);
+    assert_eq!(reply["body"]["problem"], Value::Null, "{reply}");
+    let inputs = reply["body"]["inputs"].as_array().expect("go inputs");
+    assert_eq!(inputs[0]["value"]["t"], "numbers");
+    assert_eq!(inputs[0]["value"]["count"], 6);
+    assert_eq!(inputs[0]["path"], "");
+    assert_eq!(inputs[1]["value"]["t"], "numbers");
+    assert_eq!(inputs[1]["value"]["count"], 4);
+    assert_eq!(inputs[1]["path"], Value::Null);
+    assert_eq!(inputs[2]["value"]["t"], "numbers");
+    assert_eq!(inputs[2]["value"]["count"], 3);
+    assert_eq!(inputs[2]["path"], Value::Null);
+    assert_eq!(inputs[3]["value"]["count"], 0);
+
+    let draw = page.send(
+        "microscope/draw",
+        json!({"frameId": frame, "expression": "hours", "renderer": "line-plot"}),
+    );
+    let reply = page.answer(draw);
+    let problem = reply["body"]["problem"].as_str().expect("go over problem");
+    assert!(
+        problem.contains("30") && problem.contains("24"),
+        "{problem}"
+    );
+    assert!(web.stop().success());
+}

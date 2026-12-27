@@ -251,10 +251,14 @@ impl<P: TargetRead> TargetView<'_, P> {
 
             InspectRequest::Numbers {
                 reference,
+                start,
+                count,
                 most_bytes,
                 reply,
             } => {
-                let _ = reply.send(visualizers::numbers(self, &reference, most_bytes));
+                let _ = reply.send(visualizers::numbers(
+                    self, &reference, start, count, most_bytes,
+                ));
             }
             InspectRequest::Renderers { reply } => {
                 let _ = reply.send(Ok(visualizers::renderers(self)));

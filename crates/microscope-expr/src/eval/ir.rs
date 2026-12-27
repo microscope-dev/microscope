@@ -51,9 +51,17 @@ impl<O, S> Program<O, S> {
                     base,
                     follows: false,
                     ..
-                } => node = base,
+                }
+                | Op::Range { base, .. } => node = base,
                 _ => return None,
             }
+        }
+    }
+
+    pub const fn range_base_span(&self) -> Option<Span> {
+        match &self.root.op {
+            Op::Range { base, .. } => Some(base.span),
+            _ => None,
         }
     }
 }
