@@ -649,20 +649,21 @@ fn configure_agent<P: LiveTraceOps>(
     };
 
     let bootstrap = if prepared.bootstrapped {
-        if let Some(flag) = super::python_launch::bootstrap_blocking_flag(inferior.tgid) {
-            files.acknowledge(generation)?;
-            return Err(AgentFailure::Refused(
-                format!(
-                    "the Python launch bootstrap did not run because CPython was started with \
-                     -{flag}; CPython 3.12 and 3.13 breakpoints need sitecustomize from \
-                     PYTHONPATH, which -I, -E, and -S prevent (run without -{flag} or use \
-                     Python 3.14+)"
-                )
-                .into(),
-            ));
-        }
         let requested = match inferior.runtimes.python_launch.as_ref() {
-            Some(Ok(launch)) => launch.request(&path),
+            Some(Ok(launch)) => {
+                super::python_launch::bootstrap_blocking_flag(inferior.tgid).map_or_else(
+                    || launch.request(&path),
+                    |flag| {
+                        Err(format!(
+                            "the Python launch bootstrap did not run because CPython was started \
+                             with -{flag}; CPython 3.12 and 3.13 breakpoints need sitecustomize \
+                             from PYTHONPATH, which -I, -E, and -S prevent (run without -{flag} \
+                             or use Python 3.14+)"
+                        )
+                        .into())
+                    },
+                )
+            }
             Some(Err(reason)) => Err(Arc::clone(reason)),
             None => Err(NOT_BOOTSTRAPPED.into()),
         };

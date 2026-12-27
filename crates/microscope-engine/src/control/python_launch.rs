@@ -198,6 +198,24 @@ impl PythonLaunch {
         }
     }
 
+    /// Returns true if the post-exec process `pid` still carries this launch's
+    /// bootstrap environment (`MICROSCOPE_PYTHON_WAKE`). Wrappers (`env`,
+    /// `sh`, `uv run`) preserve it across `exec`; a Python interpreter that
+    /// already consumed `sitecustomize.py` pops it unless `--follow` is active.
+    pub(super) fn still_in_environment(&self, pid: ProcessId) -> bool {
+        let Ok(environment) = crate::backend::process_environ(pid) else {
+            return false;
+        };
+        let prefix = format!("{WAKE}=");
+        environment
+            .split(|&byte| byte == 0)
+            .find_map(|entry| entry.strip_prefix(prefix.as_bytes()))
+            .is_some_and(|value| {
+                Path::new(std::ffi::OsStr::from_bytes(value)).parent()
+                    == Some(self.directory.as_path())
+            })
+    }
+
     pub(super) fn drain(&self) {
         let mut buffer = [0; 4096];
         loop {

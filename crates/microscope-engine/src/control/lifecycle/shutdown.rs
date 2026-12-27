@@ -207,8 +207,12 @@ pub(crate) fn handle_exec_event<P: LiveTraceOps>(ctrl: &mut Controller<P>, pid: 
     inferior.traps.loader_site = None;
     inferior.runtimes.hooks.clear();
     let agent_cleanup = inferior.retire_agents_after_exit();
-    if let Some(Ok(launch)) = inferior.runtimes.python_launch.as_ref() {
+    if let Some(Ok(launch)) = inferior.runtimes.python_launch.as_ref()
+        && launch.still_in_environment(tgid)
+    {
         launch.drain();
+    } else {
+        inferior.runtimes.python_launch = None;
     }
     let had_arming_reasons = !inferior.traps.managed.unarmed.is_empty();
     inferior.traps.managed = super::super::managed::ManagedSites::default();
