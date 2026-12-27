@@ -760,6 +760,9 @@ impl Processor {
             child.before_jsc = before_jsc;
             child.jit.set_recorded_since(self.modules.recorded_since);
             child.jit.identify_if_needed(pid.get());
+            if let Some(interpreted) = &mut self.probes.interpreted {
+                interpreted.forked(parent, pid);
+            }
         }
 
         let thread = self.thread(pid, tid, at);

@@ -1117,8 +1117,18 @@ int process_fork(u64 *ctx)
 	if (!traced(parent_tgid))
 		return 0;
 	u32 child_tgid = BPF_CORE_READ(child, tgid);
-	if (child_tgid != parent_tgid && (settings->flags & CONFIG_FOLLOW))
+	if (child_tgid != parent_tgid && (settings->flags & CONFIG_FOLLOW)) {
 		set_traced(child_tgid);
+		struct py_layout *py = bpf_map_lookup_elem(&LAYOUTS, &parent_tgid);
+		if (py)
+			bpf_map_update_elem(&LAYOUTS, &child_tgid, py, BPF_NOEXIST);
+		struct v8_layout *v8 = bpf_map_lookup_elem(&V8_LAYOUTS, &parent_tgid);
+		if (v8)
+			bpf_map_update_elem(&V8_LAYOUTS, &child_tgid, v8, BPF_NOEXIST);
+		struct go_layout *go = bpf_map_lookup_elem(&GO_LAYOUTS, &parent_tgid);
+		if (go)
+			bpf_map_update_elem(&GO_LAYOUTS, &child_tgid, go, BPF_NOEXIST);
+	}
 
 	if (child_tgid == parent_tgid || (settings->flags & CONFIG_FOLLOW))
 		know(child, settings->session);
@@ -1158,6 +1168,9 @@ int process_exec(u64 *ctx)
 	u32 *unexeced = bpf_map_lookup_elem(&UNEXECED, &first);
 	if (unexeced && *unexeced == tgid)
 		*unexeced = 0;
+	bpf_map_delete_elem(&LAYOUTS, &tgid);
+	bpf_map_delete_elem(&V8_LAYOUTS, &tgid);
+	bpf_map_delete_elem(&GO_LAYOUTS, &tgid);
 
 	know(task, settings->session);
 	if (!(settings->flags & CONFIG_STREAM))
@@ -1256,6 +1269,9 @@ int process_end(u64 *ctx)
 		BPF_CORE_READ(task, signal, group_exit_code) :
 		BPF_CORE_READ(task, exit_code);
 	send_exit(tid, host, bpf_ktime_get_ns(), code, 1, settings->wake_mark);
+	bpf_map_delete_elem(&LAYOUTS, &host);
+	bpf_map_delete_elem(&V8_LAYOUTS, &host);
+	bpf_map_delete_elem(&GO_LAYOUTS, &host);
 	clear_traced(host);
 	return 0;
 }

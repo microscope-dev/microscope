@@ -136,6 +136,11 @@ pub mod sampler {
         pub const fn copies_stacks(&self) -> bool {
             false
         }
+
+        #[must_use]
+        pub const fn program_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+            None
+        }
     }
 
     impl Sampler {

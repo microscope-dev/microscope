@@ -13,7 +13,7 @@ use crate::debug_info::DebugInfo;
 use crate::model::{Pid, Tid};
 use crate::process_atlas::sampler_wire::{self as sampler, Gil, V8End, V8Isolate};
 pub(super) use crate::process_atlas::{
-    LiveStop, PlacedFrame, Sampled, positions, read_record, read_record_with,
+    LiveStop, PlacedFrame, Sampled, positions, read_record_with,
 };
 use crate::profiler::perf_decode as decode;
 use crate::runtime_model::thread_ids::ThreadIds;
@@ -155,6 +155,7 @@ pub(super) struct Interpreted {
     early: BTreeMap<Pid, (u64, Walked)>,
     early_python: BTreeMap<Pid, (LoadBias, Arc<microscope_lang_python::EarlyPythonNaming>)>,
     early_v8: BTreeMap<Pid, (LoadBias, Arc<microscope_lang_node::EarlyV8Naming>)>,
+    fork_parent: BTreeMap<Pid, Pid>,
     fresh: Vec<Walked>,
     runtimes: HashMap<(std::path::PathBuf, u64), EarlyRuntime>,
 }
@@ -257,6 +258,7 @@ impl Interpreted {
             early: BTreeMap::new(),
             early_python: BTreeMap::new(),
             early_v8: BTreeMap::new(),
+            fork_parent: BTreeMap::new(),
             fresh: Vec::new(),
             runtimes: HashMap::default(),
         }
@@ -360,6 +362,33 @@ impl Interpreted {
             self.early.remove(&pid);
             self.early_python.remove(&pid);
             self.early_v8.remove(&pid);
+            self.fork_parent.remove(&pid);
+        }
+    }
+
+    /// Inherits runtime discovery and shared code-object caches across `fork()`.
+    ///
+    /// A forked child starts with its parent's exact memory layout, so sharing
+    /// `EarlyPythonNaming` / `RuntimeModel` and remembering `fork_parent` lets
+    /// userspace resolve BPF-walked frames immediately—even for short-lived
+    /// children that exit before userspace drains their samples.
+    pub(super) fn forked(&mut self, parent: Pid, child: Pid) {
+        if child == parent {
+            return;
+        }
+        self.fork_parent.insert(child, parent);
+        if let Some(early) = self.early_python.get(&parent).cloned() {
+            self.early_python.entry(child).or_insert(early);
+        }
+        if let Some(early) = self.early_v8.get(&parent).cloned() {
+            self.early_v8.entry(child).or_insert(early);
+        }
+        if let Some(found) = self.found.get(&parent) {
+            let inherited = Found {
+                mappings: found.mappings,
+                runtime: found.runtime.clone(),
+            };
+            self.found.entry(child).or_insert(inherited);
         }
     }
 
@@ -460,6 +489,7 @@ impl Interpreted {
     pub(super) fn forget(&mut self, pid: Pid) {
         self.found.remove(&pid);
         self.isolates.remove(&pid);
+        self.fork_parent.remove(&pid);
     }
 
     pub(super) fn thread_exited(&mut self, pid: Pid, tid: Tid) {
@@ -482,11 +512,11 @@ impl Interpreted {
         let aligned = record.to_vec();
         let proc_access = self.access_table.access(pid.get());
         let drained = if let Some((bias, early)) = self.early_python.get(&pid).cloned() {
-            let stop = LiveStop::with_access(proc_access, bias);
-            Drained::Read(read_record_with(
-                |stop, frames| early.sampled_frames(stop, frames),
-                &stop,
+            Drained::Read(self.read_python_with_fork_fallback(
+                pid,
+                bias,
                 Some(&aligned),
+                |stop, frames| early.sampled_frames(stop, frames),
             ))
         } else if let Some(runtime) = self
             .found
@@ -495,9 +525,17 @@ impl Interpreted {
         {
             let stop = LiveStop::with_access(proc_access, runtime.bias);
             match &runtime.kind {
-                Kind::Python { model, .. } => {
-                    Drained::Read(read_record(model.as_ref(), &stop, Some(&aligned)))
-                }
+                Kind::Python { model, .. } => Drained::Read(self.read_python_with_fork_fallback(
+                    pid,
+                    runtime.bias,
+                    Some(&aligned),
+                    |stop, frames| {
+                        model
+                            .interpreted_runtime()
+                            .map(|interp| interp.sampled_frames(stop, frames))
+                            .unwrap_or_default()
+                    },
+                )),
                 Kind::V8 { model, .. } => {
                     let blocks = self.memory.entry(pid).or_insert_with(|| {
                         crate::runtime_model::StopMemory::with_block(NAMING_BLOCK)
@@ -626,14 +664,61 @@ impl Interpreted {
         let stop = LiveStop::with_access(self.access_table.access(pid.get()), runtime.bias);
         match &runtime.kind {
             Kind::Python { model, .. } => match self.early_python.get(&pid) {
-                Some((bias, early)) if *bias == runtime.bias => {
-                    read_record_with(|s, f| early.sampled_frames(s, f), &stop, record)
-                }
-                _ => read_record(model.as_ref(), &stop, record),
+                Some((bias, early)) if *bias == runtime.bias => self
+                    .read_python_with_fork_fallback(pid, *bias, record, |s, f| {
+                        early.sampled_frames(s, f)
+                    }),
+                _ => self.read_python_with_fork_fallback(pid, runtime.bias, record, |s, f| {
+                    model
+                        .interpreted_runtime()
+                        .map(|interp| interp.sampled_frames(s, f))
+                        .unwrap_or_default()
+                }),
             },
             Kind::V8 { model, .. } => read_v8_record(model.as_ref(), &stop, record, code, natives),
             Kind::Go { .. } => Sampled::None,
         }
+    }
+
+    /// Reads a BPF-walked Python stack from `pid`, falling back up the un-exec'd
+    /// `fork_parent` chain if `pid` already exited before userspace drained the
+    /// sample. Safe because every code-object lookup checks the BPF-captured
+    /// `(qualname, linetable, first_line)` proof against the target memory.
+    fn read_python_with_fork_fallback(
+        &self,
+        pid: Pid,
+        bias: LoadBias,
+        record: Option<&[u8]>,
+        read_frames: impl Fn(
+            &LiveStop<'_>,
+            &[runtime_model::SampledFrame],
+        ) -> (Vec<runtime_model::InterpretedFrame>, Option<Arc<str>>),
+    ) -> Sampled {
+        let stop = LiveStop::with_access(self.access_table.access(pid.get()), bias);
+        let first = read_record_with(&read_frames, &stop, record);
+        let has_problem = matches!(
+            &first,
+            Sampled::Frames { frames, .. } if frames.iter().any(|f| f.problem.is_some())
+        );
+        if !has_problem {
+            return first;
+        }
+        let mut cur = pid;
+        for _ in 0..8 {
+            let Some(&parent) = self.fork_parent.get(&cur) else {
+                break;
+            };
+            let parent_stop = LiveStop::with_access(self.access_table.access(parent.get()), bias);
+            let retry = read_record_with(&read_frames, &parent_stop, record);
+            if matches!(
+                &retry,
+                Sampled::Frames { frames, .. } if frames.iter().all(|f| f.problem.is_none())
+            ) {
+                return retry;
+            }
+            cur = parent;
+        }
+        first
     }
 
     /// When the in-kernel `%rbp` walker stopped immediately (`frames.is_empty()`,

@@ -181,7 +181,17 @@ pub(super) fn into_rings(
     cpus: &[u32],
     rings: &[sys::Ring],
 ) -> Result<Vec<OwnedFd>, OpenError> {
-    let events = open_each(attr, pid, cpus)?;
+    into_rings_with_bpf(attr, pid, cpus, rings, None)
+}
+
+pub(super) fn into_rings_with_bpf(
+    attr: &sys::Attr,
+    pid: i32,
+    cpus: &[u32],
+    rings: &[sys::Ring],
+    bpf: Option<BorrowedFd<'_>>,
+) -> Result<Vec<OwnedFd>, OpenError> {
+    let events = open_each_bpf(attr, pid, cpus, bpf)?;
     for ((fd, ring), &cpu) in events.iter().zip(rings).zip(cpus) {
         sys::set_output(fd, ring.fd()).map_err(|error| OpenError::Event { cpu, error })?;
     }
@@ -281,6 +291,18 @@ pub(super) fn open_rings_with_precision(
     options: &EventOptions,
     leased: Leased,
 ) -> Result<OpenedRings, OpenError> {
+    open_rings_with_precision_bpf(base_attr, pid, cpus, full, options, leased, None)
+}
+
+pub(super) fn open_rings_with_precision_bpf(
+    base_attr: sys::Attr,
+    pid: i32,
+    cpus: &[u32],
+    full: usize,
+    options: &EventOptions,
+    leased: Leased,
+    bpf: Option<BorrowedFd<'_>>,
+) -> Result<OpenedRings, OpenError> {
     assert!(
         full >= 1 && full <= cpus.len(),
         "{full} of {} CPUs",
@@ -297,7 +319,7 @@ pub(super) fn open_rings_with_precision(
         let fewest = min_pages(options.stack_bytes);
         let mut attr = candidate;
         attr.wakeup_watermark = watermark(pages);
-        let fds = match open_tiered(&attr, pid, cpus, full, fewest) {
+        let fds = match open_tiered(&attr, pid, cpus, full, fewest, bpf) {
             Ok(fds) => fds,
             Err(OpenError::Event { error, .. })
                 if idx < last_index && precision::is_fallback_error(&error) =>
@@ -312,7 +334,7 @@ pub(super) fn open_rings_with_precision(
             attr.wakeup_watermark = watermark(pages);
             let fds = match current_fds.take() {
                 Some(fds) => fds,
-                None => open_tiered(&attr, pid, cpus, full, fewest)?,
+                None => open_tiered(&attr, pid, cpus, full, fewest, bpf)?,
             };
             let mapped: std::io::Result<Vec<sys::Ring>> = fds
                 .into_iter()
@@ -352,10 +374,20 @@ pub(super) fn into_rings_with_precision(
     cpus: &[u32],
     rings: &[sys::Ring],
 ) -> Result<(sys::Attr, SamplingPrecision, Vec<OwnedFd>), OpenError> {
+    into_rings_with_precision_bpf(base_attr, pid, cpus, rings, None)
+}
+
+pub(super) fn into_rings_with_precision_bpf(
+    base_attr: sys::Attr,
+    pid: i32,
+    cpus: &[u32],
+    rings: &[sys::Ring],
+    bpf: Option<BorrowedFd<'_>>,
+) -> Result<(sys::Attr, SamplingPrecision, Vec<OwnedFd>), OpenError> {
     let candidates = precision::probe_candidates(base_attr, pid, cpus.first().copied());
     let last_index = candidates.len().saturating_sub(1);
     for (idx, (candidate, prec)) in candidates.into_iter().enumerate() {
-        match into_rings(&candidate, pid, cpus, rings) {
+        match into_rings_with_bpf(&candidate, pid, cpus, rings, bpf) {
             Ok(fds) => return Ok((candidate, prec, fds)),
             Err(OpenError::Event { error, .. })
                 if idx < last_index && precision::is_fallback_error(&error) => {}
@@ -491,39 +523,48 @@ pub(super) fn open_tiered(
     cpus: &[u32],
     full: usize,
     fewest: usize,
+    bpf: Option<BorrowedFd<'_>>,
 ) -> Result<Vec<OwnedFd>, OpenError> {
     let (wide, spare) = cpus.split_at(full);
-    let mut fds = open_each(attr, pid, wide)?;
+    let mut fds = open_each_bpf(attr, pid, wide, bpf)?;
     if !spare.is_empty() {
         let mut small = *attr;
         small.wakeup_watermark = watermark(fewest);
-        fds.extend(open_each(&small, pid, spare)?);
+        fds.extend(open_each_bpf(&small, pid, spare, bpf)?);
     }
     Ok(fds)
 }
 
-pub(super) fn open_each(
+pub(super) fn open_each_bpf(
     attr: &sys::Attr,
     pid: i32,
     cpus: &[u32],
+    bpf: Option<BorrowedFd<'_>>,
 ) -> Result<Vec<OwnedFd>, OpenError> {
     cpus.iter()
         .map(|&cpu| {
-            sys::open(attr, pid, i32::try_from(cpu).unwrap_or(i32::MAX)).map_err(
-                |error| match error.raw_os_error() {
-                    Some(libc::EACCES | libc::EPERM) => OpenError::Denied {
-                        paranoid: std::fs::read_to_string("/proc/sys/kernel/perf_event_paranoid")
+            let fd =
+                sys::open(attr, pid, i32::try_from(cpu).unwrap_or(i32::MAX)).map_err(|error| {
+                    match error.raw_os_error() {
+                        Some(libc::EACCES | libc::EPERM) => OpenError::Denied {
+                            paranoid: std::fs::read_to_string(
+                                "/proc/sys/kernel/perf_event_paranoid",
+                            )
                             .map_or_else(|_| "unknown".into(), |text| text.trim().to_owned()),
-                        error,
-                    },
-                    Some(libc::ENOENT | libc::EOPNOTSUPP | libc::ENODEV)
-                        if attr.kind == sys::TYPE_HARDWARE =>
-                    {
-                        OpenError::HardwareUnavailable { error }
+                            error,
+                        },
+                        Some(libc::ENOENT | libc::EOPNOTSUPP | libc::ENODEV)
+                            if attr.kind == sys::TYPE_HARDWARE =>
+                        {
+                            OpenError::HardwareUnavailable { error }
+                        }
+                        _ => OpenError::Event { cpu, error },
                     }
-                    _ => OpenError::Event { cpu, error },
-                },
-            )
+                })?;
+            if let Some(prog) = bpf {
+                sys::set_bpf(&fd, prog).map_err(|error| OpenError::Event { cpu, error })?;
+            }
+            Ok(fd)
         })
         .collect()
 }
@@ -679,12 +720,22 @@ pub fn attach(
     budget: usize,
     held: bool,
 ) -> Result<Attached, OpenError> {
+    attach_with_bpf(pid, options, budget, held, None)
+}
+
+pub fn attach_with_bpf(
+    pid: u32,
+    options: &EventOptions,
+    budget: usize,
+    held: bool,
+    bpf: Option<BorrowedFd<'_>>,
+) -> Result<Attached, OpenError> {
     let process = super::super::native::pidfd_open(nix::unistd::Pid::from_raw(
         i32::try_from(pid).unwrap_or(i32::MAX),
     ))
     .map_err(|error| OpenError::NoProcess(error.into()))?;
     let events = if held {
-        Events::attach_held(pid, options, budget)?
+        Events::attach_held_bpf(pid, options, budget, bpf)?
     } else {
         Events::attach(pid, options, budget)?
     };
@@ -708,6 +759,17 @@ pub fn attach_many(
     budget: usize,
     held: bool,
 ) -> Result<AttachedMany, OpenError> {
+    attach_many_with_bpf(pids, inherit, options, budget, held, None)
+}
+
+pub fn attach_many_with_bpf(
+    pids: &[u32],
+    inherit: bool,
+    options: &EventOptions,
+    budget: usize,
+    held: bool,
+    bpf: Option<BorrowedFd<'_>>,
+) -> Result<AttachedMany, OpenError> {
     if pids.is_empty() {
         return Err(OpenError::NoProcess(std::io::Error::from_raw_os_error(
             libc::ESRCH,
@@ -715,7 +777,7 @@ pub fn attach_many(
     }
     let wake = sys::handoff().map_err(OpenError::Handoff)?;
     let events = if held {
-        Events::attach_many_held(pids, inherit, options, budget)?
+        Events::attach_many_held_bpf(pids, inherit, options, budget, bpf)?
     } else {
         Events::attach_many(pids, inherit, options, budget)?
     };

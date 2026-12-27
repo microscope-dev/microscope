@@ -850,6 +850,16 @@ pub fn attach(
     budget: usize,
     held: bool,
 ) -> Result<Attached, OpenError> {
+    attach_with_bpf(pid, options, budget, held, None)
+}
+
+pub fn attach_with_bpf(
+    pid: u32,
+    options: &EventOptions,
+    budget: usize,
+    held: bool,
+    _bpf: Option<std::os::fd::BorrowedFd<'_>>,
+) -> Result<Attached, OpenError> {
     let events = Events::attach(pid, options, budget)?;
     if held {
         events.stop();
@@ -864,6 +874,17 @@ pub fn attach_many(
     options: &EventOptions,
     budget: usize,
     held: bool,
+) -> Result<AttachedMany, OpenError> {
+    attach_many_with_bpf(pids, inherit, options, budget, held, None)
+}
+
+pub fn attach_many_with_bpf(
+    pids: &[u32],
+    inherit: bool,
+    options: &EventOptions,
+    budget: usize,
+    held: bool,
+    _bpf: Option<std::os::fd::BorrowedFd<'_>>,
 ) -> Result<AttachedMany, OpenError> {
     let events = Events::attach_many(pids, inherit, options, budget)?;
     if held {

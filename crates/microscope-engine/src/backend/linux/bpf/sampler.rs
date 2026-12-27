@@ -6,8 +6,8 @@ use std::os::fd::AsFd as _;
 use std::os::unix::fs::MetadataExt as _;
 
 use aya::maps::{Array, HashMap, Map, MapData, PerCpuArray};
-use aya::programs::PerfEvent;
-use aya::{Ebpf, EbpfLoader};
+use aya::programs::{BtfTracePoint, PerfEvent};
+use aya::{Btf, Ebpf, EbpfLoader};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 use super::super::perf;
@@ -456,6 +456,16 @@ impl Loaded {
     pub const fn copies_stacks(&self) -> bool {
         true
     }
+
+    /// Returns the loaded `python_sample` BPF program descriptor so `perf` can
+    /// attach it to each opened event immediately (before any `fork()` can
+    /// inherit an event without the BPF program attached).
+    #[must_use]
+    pub fn program_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        let program: &PerfEvent = self.0.program("python_sample")?.try_into().ok()?;
+        let fd = program.fd().ok()?;
+        Some(fd.as_fd())
+    }
 }
 
 impl std::fmt::Debug for Loaded {
@@ -513,6 +523,34 @@ impl Sampler {
         events
             .run_program(program.fd().map_err(load_error)?.as_fd())
             .map_err(SamplerError::Attach)?;
+
+        // Inherit layouts across fork and reclaim them on exec/exit in-kernel so
+        // short-lived forked children never lose their initial interpreted frames.
+        if let Ok(btf) = Btf::from_sys_fs() {
+            for (name, tracepoint) in [
+                ("sampler_fork", "sched_process_fork"),
+                ("sampler_exec", "sched_process_exec"),
+                ("sampler_exit", "sched_process_exit"),
+            ] {
+                match ebpf
+                    .program_mut(name)
+                    .ok_or_else(|| load_error(format!("the object has no {name} program")))
+                    .and_then(|program| {
+                        TryInto::<&mut BtfTracePoint>::try_into(program).map_err(load_error)
+                    })
+                    .and_then(|program| {
+                        super::uninterrupted(|| program.load(tracepoint, &btf))
+                            .map_err(load_error)?;
+                        program.attach().map_err(load_error)
+                    }) {
+                    Ok(_) => {}
+                    Err(error) => {
+                        record!("python sampler: skipping {name} ({tracepoint}): {error}");
+                        drop(error);
+                    }
+                }
+            }
+        }
 
         let mut take = |name: &str| {
             ebpf.take_map(name)

@@ -40,7 +40,7 @@ struct {
 
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
-	__uint(max_entries, 1024);
+	__uint(max_entries, 4096);
 	__type(key, u32);
 	__type(value, struct py_layout);
 } LAYOUTS SEC(".maps");
@@ -54,7 +54,7 @@ struct {
 
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
-	__uint(max_entries, 1024);
+	__uint(max_entries, 4096);
 	__type(key, u32);
 	__type(value, struct v8_layout);
 } V8_LAYOUTS SEC(".maps");
@@ -68,7 +68,7 @@ struct {
 
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
-	__uint(max_entries, 1024);
+	__uint(max_entries, 4096);
 	__type(key, u32);
 	__type(value, struct go_layout);
 } GO_LAYOUTS SEC(".maps");
@@ -406,6 +406,87 @@ int python_sample(struct bpf_perf_event_data *ctx)
 	if (layout)
 		py_sample(ctx, layout, tgid, tid);
 	return 1;
+}
+
+typedef struct {
+	int counter;
+} atomic_t___fork;
+
+struct signal_struct___fork {
+	atomic_t___fork live;
+} __attribute__((preserve_access_index));
+
+struct task_struct___fork {
+	int pid;
+	int tgid;
+	struct signal_struct___fork *signal;
+} __attribute__((preserve_access_index));
+
+// A forked child starts with its parent's exact memory layout, so copying the
+// parent's layout immediately avoids losing interpreter names during startup.
+SEC("tp_btf/sched_process_fork")
+int sampler_fork(u64 *ctx)
+{
+	struct task_struct___fork *parent = (void *)ctx[0];
+	struct task_struct___fork *child = (void *)ctx[1];
+	u32 parent_tgid = 0, child_tgid = 0;
+	if (bpf_core_read(&parent_tgid, sizeof(parent_tgid), &parent->tgid) ||
+	    bpf_core_read(&child_tgid, sizeof(child_tgid), &child->tgid))
+		return 0;
+	if (child_tgid == parent_tgid)
+		return 0;
+
+	struct py_layout *py = bpf_map_lookup_elem(&LAYOUTS, &parent_tgid);
+	if (py)
+		bpf_map_update_elem(&LAYOUTS, &child_tgid, py, BPF_NOEXIST);
+
+	struct v8_layout *v8 = bpf_map_lookup_elem(&V8_LAYOUTS, &parent_tgid);
+	if (v8)
+		bpf_map_update_elem(&V8_LAYOUTS, &child_tgid, v8, BPF_NOEXIST);
+
+	struct go_layout *go = bpf_map_lookup_elem(&GO_LAYOUTS, &parent_tgid);
+	if (go)
+		bpf_map_update_elem(&GO_LAYOUTS, &child_tgid, go, BPF_NOEXIST);
+
+	return 0;
+}
+
+// Clear inherited layouts when a process execs a new image so stale offsets
+// from the parent are never read against the replacement binary.
+SEC("tp_btf/sched_process_exec")
+int sampler_exec(u64 *ctx)
+{
+	struct task_struct___fork *task = (void *)ctx[0];
+	u32 tgid = 0;
+	if (bpf_core_read(&tgid, sizeof(tgid), &task->tgid))
+		return 0;
+	bpf_map_delete_elem(&LAYOUTS, &tgid);
+	bpf_map_delete_elem(&V8_LAYOUTS, &tgid);
+	bpf_map_delete_elem(&GO_LAYOUTS, &tgid);
+	return 0;
+}
+
+// Reclaim entries for short-lived threads and forked children that exit before
+// userspace's periodic refresh runs.
+SEC("tp_btf/sched_process_exit")
+int sampler_exit(u64 *ctx)
+{
+	struct task_struct___fork *task = (void *)ctx[0];
+	u32 tid = 0, tgid = 0;
+	if (bpf_core_read(&tid, sizeof(tid), &task->pid) ||
+	    bpf_core_read(&tgid, sizeof(tgid), &task->tgid))
+		return 0;
+	bpf_map_delete_elem(&THREADS, &tid);
+
+	struct signal_struct___fork *sig = NULL;
+	int live = 1;
+	if (!bpf_core_read(&sig, sizeof(sig), &task->signal) && sig &&
+	    !bpf_core_read(&live, sizeof(live), &sig->live.counter) && live == 0) {
+		bpf_map_delete_elem(&LAYOUTS, &tgid);
+		bpf_map_delete_elem(&V8_LAYOUTS, &tgid);
+		bpf_map_delete_elem(&GO_LAYOUTS, &tgid);
+	}
+	return 0;
 }
 
 char LICENSE[] SEC("license") = "GPL";

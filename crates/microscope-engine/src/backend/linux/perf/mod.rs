@@ -27,15 +27,17 @@ use pmu::{compute_amd_backend_l2, compute_intel_backend_l2};
 use target::read_maps_bytes_in;
 pub use target::{
     Attached, AttachedMany, Killer, LaunchError, LaunchGate, LaunchOptions, Launched, ProcessWatch,
-    affinity_cpus, attach, attach_many, can_sample_kernel, code_keepers, copy_of, descendants,
-    descendants_except, held_program_bias, identify, launch, mapping_at, mappings, mappings_at,
-    online_cpus, own_vdso, probe_hardware_cycles, program_bias, read_memory, read_memory_each,
-    stored_code, stored_code_of, tsc_anchor, tsc_is_the_clock, unrandomized_bias, write_memory,
+    affinity_cpus, attach, attach_many, attach_many_with_bpf, attach_with_bpf, can_sample_kernel,
+    code_keepers, copy_of, descendants, descendants_except, held_program_bias, identify, launch,
+    mapping_at, mappings, mappings_at, online_cpus, own_vdso, probe_hardware_cycles, program_bias,
+    read_memory, read_memory_each, stored_code, stored_code_of, tsc_anchor, tsc_is_the_clock,
+    unrandomized_bias, write_memory,
 };
 use target::{
     Leased, OpenedRings, READER_TICK, StopReader, affinity_cpus_many, attr, collection_buffer,
-    into_rings, into_rings_with_precision, open_rings_with_precision, raise_descriptor_limit,
-    reader_wait, sideband_attr, source_attr, threads,
+    into_rings, into_rings_with_precision, into_rings_with_precision_bpf,
+    open_rings_with_precision, open_rings_with_precision_bpf, raise_descriptor_limit, reader_wait,
+    sideband_attr, source_attr, threads,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,6 +157,9 @@ pub struct Events {
 
     /// How long the program ran before sampling started, in nanoseconds.
     ran_before: AtomicU64,
+
+    /// Whether `PERF_EVENT_IOC_SET_BPF` was already attached as each fd opened.
+    bpf_attached: bool,
 
     _lease: lease::Lease,
 }
@@ -424,6 +429,7 @@ impl Events {
             sideband,
             gate: Mutex::default(),
             ran_before: AtomicU64::new(0),
+            bpf_attached: false,
             _lease: lease,
         })
     }
@@ -440,22 +446,44 @@ impl Events {
         budget: usize,
     ) -> Result<Self, OpenError> {
         let cpus = affinity_cpus_many(pids).map_err(OpenError::Cpus)?;
-        Self::attach_starting(pids, inherit, options, budget, &cpus, 0)
+        Self::attach_starting(pids, inherit, options, budget, &cpus, 0, None)
     }
 
-    fn attach_held(pid: u32, options: &EventOptions, budget: usize) -> Result<Self, OpenError> {
+    fn attach_held_bpf(
+        pid: u32,
+        options: &EventOptions,
+        budget: usize,
+        bpf: Option<BorrowedFd<'_>>,
+    ) -> Result<Self, OpenError> {
         let cpus = affinity_cpus(pid).map_err(OpenError::Cpus)?;
-        Self::attach_starting(&[pid], true, options, budget, &cpus, sys::flag::DISABLED)
+        Self::attach_starting(
+            &[pid],
+            true,
+            options,
+            budget,
+            &cpus,
+            sys::flag::DISABLED,
+            bpf,
+        )
     }
 
-    fn attach_many_held(
+    fn attach_many_held_bpf(
         pids: &[u32],
         inherit: bool,
         options: &EventOptions,
         budget: usize,
+        bpf: Option<BorrowedFd<'_>>,
     ) -> Result<Self, OpenError> {
         let cpus = affinity_cpus_many(pids).map_err(OpenError::Cpus)?;
-        Self::attach_starting(pids, inherit, options, budget, &cpus, sys::flag::DISABLED)
+        Self::attach_starting(
+            pids,
+            inherit,
+            options,
+            budget,
+            &cpus,
+            sys::flag::DISABLED,
+            bpf,
+        )
     }
 
     pub fn attach_on(
@@ -464,7 +492,7 @@ impl Events {
         budget: usize,
         cpus: &[u32],
     ) -> Result<Self, OpenError> {
-        Self::attach_starting(&[pid], true, options, budget, cpus, 0)
+        Self::attach_starting(&[pid], true, options, budget, cpus, 0, None)
     }
 
     #[expect(
@@ -478,6 +506,7 @@ impl Events {
         budget: usize,
         cpus: &[u32],
         start: u64,
+        bpf: Option<BorrowedFd<'_>>,
     ) -> Result<Self, OpenError> {
         raise_descriptor_limit();
         let base_attr = attr(options, start, follow_descendants);
@@ -547,13 +576,14 @@ impl Events {
 
                 let Some(events) = owner.as_mut() else {
                     let leased = Leased::take(options, cpus.len(), 0);
-                    match open_rings_with_precision(
+                    match open_rings_with_precision_bpf(
                         base_attr,
                         thread,
                         cpus,
                         cpus.len(),
                         options,
                         leased,
+                        bpf,
                     ) {
                         Ok(OpenedRings {
                             attr: negotiated,
@@ -583,7 +613,13 @@ impl Events {
                             let mut event_ids = Vec::new();
                             for (event_index, extra_attr) in &mut extra_attrs {
                                 let (negotiated_extra, extra_precision, fds) =
-                                    into_rings_with_precision(*extra_attr, thread, cpus, &rings)?;
+                                    into_rings_with_precision_bpf(
+                                        *extra_attr,
+                                        thread,
+                                        cpus,
+                                        &rings,
+                                        bpf,
+                                    )?;
                                 *extra_attr = negotiated_extra;
                                 precisions.push(extra_precision);
                                 for fd in &fds {
@@ -617,6 +653,7 @@ impl Events {
                                 sideband,
                                 gate: Mutex::default(),
                                 ran_before: AtomicU64::new(0),
+                                bpf_attached: bpf.is_some(),
                                 _lease: lease,
                             });
                         }
@@ -629,7 +666,7 @@ impl Events {
                     continue;
                 };
 
-                events.follow(&attr, sideband.as_ref(), &extra_attrs, thread, cpus)?;
+                events.follow(&attr, sideband.as_ref(), &extra_attrs, thread, cpus, bpf)?;
             }
         }
 
@@ -653,11 +690,12 @@ impl Events {
         extra_attrs: &[(u32, sys::Attr)],
         thread: i32,
         cpus: &[u32],
+        bpf: Option<BorrowedFd<'_>>,
     ) -> Result<(), OpenError> {
         for (ring, &cpu) in self.rings.iter().zip(cpus) {
-            for (attr, fds) in [
-                (Some(attr), &mut self.followers),
-                (sideband, &mut self.sideband),
+            for (attr, fds, attach_bpf) in [
+                (Some(attr), &mut self.followers, true),
+                (sideband, &mut self.sideband, false),
             ] {
                 let Some(attr) = attr else {
                     continue;
@@ -667,6 +705,9 @@ impl Events {
                     Err(error) if error.raw_os_error() == Some(libc::ESRCH) => return Ok(()),
                     Err(error) => return Err(OpenError::Event { cpu, error }),
                 };
+                if attach_bpf && let Some(prog) = bpf {
+                    sys::set_bpf(&fd, prog).map_err(|error| OpenError::Event { cpu, error })?;
+                }
 
                 sys::set_output(&fd, ring.fd()).map_err(|error| OpenError::Event { cpu, error })?;
                 if (attr.sample_type & sys::sample::RAW) != 0
@@ -683,6 +724,9 @@ impl Events {
                     Err(error) if error.raw_os_error() == Some(libc::ESRCH) => return Ok(()),
                     Err(error) => return Err(OpenError::Event { cpu, error }),
                 };
+                if let Some(prog) = bpf {
+                    sys::set_bpf(&fd, prog).map_err(|error| OpenError::Event { cpu, error })?;
+                }
                 sys::set_output(&fd, ring.fd()).map_err(|error| OpenError::Event { cpu, error })?;
                 if let Ok(id) = sys::id(&fd) {
                     self.event_ids.push((id, event_index));
@@ -722,6 +766,9 @@ impl Events {
     }
 
     pub fn run_program(&self, program: std::os::fd::BorrowedFd<'_>) -> std::io::Result<()> {
+        if self.bpf_attached {
+            return Ok(());
+        }
         for fd in self
             .rings
             .iter()

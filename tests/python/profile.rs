@@ -1404,4 +1404,154 @@ compute(0.5)
             "expected >=25% in [kernel, not sampled], got {nk_unsampled:.2}"
         );
     }
+
+    #[test]
+    #[ignore = "needs CAP_BPF and CAP_PERFMON: run with `just test-bpf`"]
+    fn short_forked_children_and_attached_forks_keep_python_names_from_the_start() {
+        let scratch = crate::support::ScratchDir::new("python-bpf-forks");
+
+        // 1. 40 short-lived forked children, each burning 20 ms in `job()`.
+        // Without BPF sched_process_fork layout inheritance, nearly every
+        // child sample loses Python names.
+        let short_out = scratch.path().join("short_forks.usprof");
+        let short_script = r#"
+import os, time
+def job(ms):
+    end = time.process_time() + ms / 1000
+    x = 0
+    while time.process_time() < end:
+        for i in range(300):
+            x = (x * 31 + i) & 0xFFFF
+for _ in range(40):
+    pid = os.fork()
+    if not pid:
+        job(20)
+        os._exit(0)
+    os.waitpid(pid, 0)
+"#;
+        let finished = Command::new(held::launcher())
+            .arg(crate::support::microscope_bin())
+            .args(["record", "--syscalls", "off", "--output"])
+            .arg(&short_out)
+            .env_remove(python::SYSCONFIGDATA_NAME)
+            .arg("--")
+            .arg(python::interpreter("3.14"))
+            .args(["-I", "-B", "-c", short_script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .expect("run short_forks record");
+        assert!(
+            finished.status.success(),
+            "short_forks record failed: {}",
+            String::from_utf8_lossy(&finished.stderr)
+        );
+        let short_prof = Profile::read(&short_out)
+            .expect("read short_forks profile")
+            .profile;
+        let stacks = short_prof.stacks();
+        let unknown = stacks
+            .iter()
+            .filter(|s| s.ending == StackEnding::Truncated("interpreted frames unknown".into()))
+            .count();
+        assert!(
+            !stacks.is_empty() && unknown * 20 < stacks.len(),
+            "expected <5% unknown frames across 40x20ms forked children, got {unknown}/{}",
+            stacks.len()
+        );
+        let short_paths = paths(&short_prof, Source::Samples, Look::Code);
+        let total: u64 = short_paths.values().sum();
+        let job_weight: u64 = short_paths
+            .iter()
+            .filter(|(p, _)| p.iter().any(|f| f.starts_with("job ")))
+            .map(|(_, w)| *w)
+            .sum();
+        assert!(
+            total > 0 && job_weight * 2 > total,
+            "expected job() to account for >50% of CPU across 40x20ms forks, got {job_weight}/{total}"
+        );
+
+        // 2. Attach to a sleeping parent that forks 60 ms after record starts.
+        let attach_out = scratch.path().join("attach_fork.usprof");
+        let attach_script = r#"
+import os, sys, time
+def spin(ms):
+    end = time.thread_time() + ms / 1000
+    while time.thread_time() < end:
+        sum(range(200))
+print("ready", flush=True)
+time.sleep(0.06)  # sleep-ok: workload
+pid = os.fork()
+if pid == 0:
+    spin(400)
+    os._exit(0)
+os.waitpid(pid, 0)
+time.sleep(0.1)  # sleep-ok: workload
+"#;
+        let mut child = Command::new(python::interpreter("3.14"))
+            .env_remove(python::SYSCONFIGDATA_NAME)
+            .args(["-I", "-B", "-c", attach_script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn parent for attach fork");
+        let mut ready = [0u8; 6];
+        use std::io::Read as _;
+        child
+            .stdout
+            .as_mut()
+            .expect("stdout")
+            .read_exact(&mut ready)
+            .expect("wait for ready");
+        let pid_str = child.id().to_string();
+        let attached = Command::new(held::launcher())
+            .arg(crate::support::microscope_bin())
+            .args([
+                "record",
+                "-p",
+                &pid_str,
+                "--duration",
+                "900ms",
+                "--syscalls",
+                "off",
+                "--output",
+            ])
+            .arg(&attach_out)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .expect("attach record");
+        let _ = child.wait();
+        assert!(
+            attached.status.success(),
+            "attach fork record failed: {}",
+            String::from_utf8_lossy(&attached.stderr)
+        );
+        let attach_prof = Profile::read(&attach_out)
+            .expect("read attach_fork profile")
+            .profile;
+        let attach_stacks = attach_prof.stacks();
+        let attach_unknown = attach_stacks
+            .iter()
+            .filter(|s| s.ending == StackEnding::Truncated("interpreted frames unknown".into()))
+            .count();
+        assert!(
+            !attach_stacks.is_empty() && attach_unknown * 20 < attach_stacks.len(),
+            "expected <5% unknown frames on attached fork, got {attach_unknown}/{}",
+            attach_stacks.len()
+        );
+        let attach_paths = paths(&attach_prof, Source::Samples, Look::Code);
+        let spin_weight: u64 = attach_paths
+            .iter()
+            .filter(|(p, _)| p.iter().any(|f| f.starts_with("spin ")))
+            .map(|(_, w)| *w)
+            .sum();
+        assert!(
+            spin_weight > 0,
+            "expected spin() named in attached fork profile: {attach_paths:#?}"
+        );
+    }
 }

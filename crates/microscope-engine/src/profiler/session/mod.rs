@@ -619,20 +619,25 @@ fn run_attached(
     let events_cfg = build_event_options(source, &options, stacks, &mut processor);
     let held = should_hold_attached_events_for(crate::backend::HOST_OS, &options);
 
+    let bpf_fd = loaded.as_ref().and_then(Loaded::program_fd);
     let mut attached = match mode {
-        AttachMode::Single => AttachedSource::Single(perf::attach(
+        AttachMode::Single => AttachedSource::Single(perf::attach_with_bpf(
             lead_pid,
             &events_cfg,
             options.max_events,
             held,
+            bpf_fd,
         )?),
-        AttachMode::Many { follow_descendants } => AttachedSource::Many(perf::attach_many(
-            pids,
-            follow_descendants,
-            &events_cfg,
-            options.max_events,
-            held,
-        )?),
+        AttachMode::Many { follow_descendants } => {
+            AttachedSource::Many(perf::attach_many_with_bpf(
+                pids,
+                follow_descendants,
+                &events_cfg,
+                options.max_events,
+                held,
+                bpf_fd,
+            )?)
+        }
     };
     processor.set_access_table(attached.events().access_table());
     register_perf_events(&mut processor, attached.events(), &options);
@@ -654,6 +659,27 @@ fn run_attached(
     let options = &options;
     let mut thin = thinned(walker.as_mut(), attached.events(), options);
 
+    // Populate initial process layouts and push them to BPF BEFORE loading the
+    // syscall BPF engine so `sampler_fork` already has the parent's layout if a
+    // worker forks during attach setup.
+    let now = monotonic();
+    let mut attached_pids = std::collections::BTreeSet::new();
+    for &pid in pids {
+        if attached_pids.insert(pid) {
+            processor.attached(Pid::new(pid), now);
+        }
+        if follow_descendants {
+            for desc in perf::descendants(pid) {
+                if attached_pids.insert(desc) {
+                    processor.attached(Pid::new(desc), now);
+                }
+            }
+        }
+    }
+    if let Some(walker) = &mut walker {
+        walker.refresh(&mut processor);
+    }
+
     let traced = match mode {
         AttachMode::Single => Traced::Running(lead_pid),
         AttachMode::Many { follow_descendants } => Traced::RunningMany {
@@ -671,18 +697,20 @@ fn run_attached(
     )
     .map_err(RecordError::Syscalls)?;
 
-    let now = monotonic();
-    let mut attached_pids = std::collections::BTreeSet::new();
-    for &pid in pids {
-        if attached_pids.insert(pid) {
-            processor.attached(Pid::new(pid), now);
-        }
-        if follow_descendants {
+    // Pick up any descendants that forked while the syscall tracer loaded.
+    if follow_descendants {
+        let after = monotonic();
+        let mut new_descendants = false;
+        for &pid in pids {
             for desc in perf::descendants(pid) {
                 if attached_pids.insert(desc) {
-                    processor.attached(Pid::new(desc), now);
+                    processor.attached(Pid::new(desc), after);
+                    new_descendants = true;
                 }
             }
+        }
+        if new_descendants && let Some(walker) = &mut walker {
+            walker.refresh(&mut processor);
         }
     }
     let name = std::fs::read_link(&program).unwrap_or(program);
@@ -698,9 +726,6 @@ fn run_attached(
         stacks,
         stack_copy_desc,
     );
-    if let Some(walker) = &mut walker {
-        walker.refresh(&mut processor);
-    }
     if held {
         attached.events().start();
     }
@@ -862,7 +887,7 @@ impl Walker {
         if changes != self.changes {
             self.changes = changes;
             self.every = WALK_REFRESH;
-            self.next = self.next.min(now + WALK_REFRESH);
+            self.next = now;
         }
         if now < self.next {
             return;

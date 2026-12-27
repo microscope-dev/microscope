@@ -67,6 +67,13 @@ impl Processor {
                 };
                 offset += length;
                 self.observe_early(&record);
+                if let decode::Record::Fork { pid, ppid, tid, .. } = record
+                    && tid == pid.leader()
+                    && pid != ppid
+                    && let Some(interpreted) = self.probes.interpreted.as_mut()
+                {
+                    interpreted.forked(ppid, pid);
+                }
             }
         }
         for block in blocks {
