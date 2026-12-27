@@ -1557,6 +1557,76 @@ time.sleep(0.1)  # sleep-ok: workload
             "expected spin() named in attached fork profile: {attach_paths:#?}"
         );
     }
+
+    #[test]
+    #[ignore = "needs CAP_BPF and CAP_PERFMON: run with `just test-bpf`"]
+    fn snapshots_populate_thread_waits_even_with_bpf_walking_enabled() {
+        let scratch = crate::support::ScratchDir::new("python-bpf-waits");
+        let output = scratch.path().join("waits.usprof");
+        let script = r"
+import threading, time
+lock = threading.Lock()
+def hold():
+    time.sleep(0.01)  # sleep-ok: workload
+def work_locked():
+    with lock:
+        hold()
+def worker(end):
+    while time.monotonic() < end:
+        work_locked()
+end = time.monotonic() + 0.5
+threads = [threading.Thread(target=worker, args=(end,)) for _ in range(4)]
+for t in threads:
+    t.start()
+for t in threads:
+    t.join()
+";
+        let finished = Command::new(held::launcher())
+            .arg(crate::support::microscope_bin())
+            .args([
+                "record",
+                "--snapshots",
+                "10ms",
+                "--syscalls",
+                "off",
+                "--output",
+            ])
+            .arg(&output)
+            .env_remove(python::SYSCONFIGDATA_NAME)
+            .arg("--")
+            .arg(python::interpreter("3.14"))
+            .args(["-I", "-B", "-c", script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .expect("run waits record");
+        assert!(
+            finished.status.success(),
+            "waits record failed: {}",
+            String::from_utf8_lossy(&finished.stderr)
+        );
+        let profile = Profile::read(&output).expect("read waits profile").profile;
+        let waits = paths(&profile, Source::Waits, Look::Code);
+        assert!(
+            !waits.is_empty(),
+            "profile --waits must not be empty when --snapshots is used with BPF walking"
+        );
+        let locked: u64 = waits
+            .iter()
+            .filter(|(p, _)| p.iter().any(|f| f.starts_with("work_locked ")))
+            .map(|(_, w)| *w)
+            .sum();
+        let held_w: u64 = waits
+            .iter()
+            .filter(|(p, _)| p.iter().any(|f| f.starts_with("hold ")))
+            .map(|(_, w)| *w)
+            .sum();
+        assert!(
+            locked > 0 && held_w > 0,
+            "expected waits in both work_locked and hold: {waits:#?}"
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]

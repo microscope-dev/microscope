@@ -44,7 +44,7 @@ pub(super) fn drive(
     let access_table = events.access_table();
     let mut snapshots: Vec<Snapshots> = started
         .iter()
-        .filter_map(|&pid| snapshotters(access_table.access(pid), options, walker.is_some()))
+        .filter_map(|&pid| snapshotters(access_table.access(pid), options))
         .collect();
     let mut probes = started
         .first()
@@ -355,11 +355,10 @@ fn save_when_due(
 fn snapshotters(
     access: crate::process_atlas::ProcessAccess,
     options: &RecordOptions,
-    walking: bool,
 ) -> Option<Snapshots> {
     let reads = Reads {
         tasks: true,
-        threads: !walking,
+        threads: true,
     };
     options
         .snapshots
