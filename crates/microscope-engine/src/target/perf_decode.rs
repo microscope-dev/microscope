@@ -301,19 +301,58 @@ pub fn next_of<'a>(
     next_with_period(bytes, outputs, None)
 }
 
+/// Period fallback for sample records whose `perf_event_attr.sample_type`
+/// omits `PERF_SAMPLE_PERIOD` (hardware breakpoints and fixed-period software
+/// events such as `page-faults` with `period > 1`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FixedPeriods<'a> {
+    /// Fixed period for the primary event stream (`event == 0`), if it omits
+    /// `PERF_SAMPLE_PERIOD`.
+    pub primary: Option<u64>,
+    /// Per-identifier overrides for multiplexed extra events (`event >= 1`):
+    /// `Some(p)` when that event omits `PERF_SAMPLE_PERIOD`, `None` when it
+    /// carries `PERF_SAMPLE_PERIOD` in each sample record.
+    pub by_id: &'a [(u64, Option<u64>)],
+}
+
+impl FixedPeriods<'_> {
+    pub const NONE: Self = Self {
+        primary: None,
+        by_id: &[],
+    };
+
+    #[inline]
+    fn for_id(self, id: u64) -> Option<u64> {
+        for &(event_id, period) in self.by_id {
+            if event_id == id {
+                return period;
+            }
+        }
+        self.primary
+    }
+}
+
 pub fn next_with_period<'a>(
     bytes: &'a [u8],
     outputs: &[u64],
     period: Option<u64>,
 ) -> Option<Result<(Record<'a>, usize), Malformed>> {
-    next_with_options(bytes, outputs, &[], period)
+    next_with_options(
+        bytes,
+        outputs,
+        &[],
+        FixedPeriods {
+            primary: period,
+            by_id: &[],
+        },
+    )
 }
 
 pub fn next_with_options<'a>(
     bytes: &'a [u8],
     outputs: &[u64],
     raw_ids: &[u64],
-    period: Option<u64>,
+    periods: FixedPeriods<'_>,
 ) -> Option<Result<(Record<'a>, usize), Malformed>> {
     if bytes.is_empty() {
         return None;
@@ -334,7 +373,7 @@ pub fn next_with_options<'a>(
         return Some(Err(Malformed));
     };
 
-    Some(decode(kind, misc, body, outputs, raw_ids, period).map(|record| (record, size)))
+    Some(decode(kind, misc, body, outputs, raw_ids, periods).map(|record| (record, size)))
 }
 
 fn decode<'a>(
@@ -343,7 +382,7 @@ fn decode<'a>(
     body: &'a [u8],
     outputs: &[u64],
     raw_ids: &[u64],
-    period: Option<u64>,
+    periods: FixedPeriods<'_>,
 ) -> Result<Record<'a>, Malformed> {
     if kind == RECORD_SAMPLE {
         let identifier = u64::from_le_bytes(field(body, 0)?);
@@ -356,7 +395,7 @@ fn decode<'a>(
             misc & MISC_CPUMODE_MASK == MISC_KERNEL,
             misc & MISC_EXACT_IP != 0,
             raw_ids.contains(&identifier),
-            period,
+            periods.for_id(identifier),
         )
         .map(Record::Sample);
     }
@@ -1081,7 +1120,7 @@ mod tests {
         exact_record[4..6].copy_from_slice(&MISC_EXACT_IP.to_le_bytes());
 
         let Some(Ok((Record::Sample(sample), len))) =
-            next_with_options(&exact_record, &[], &[99], None)
+            next_with_options(&exact_record, &[], &[99], FixedPeriods::NONE)
         else {
             panic!("ibs sample");
         };
@@ -1094,7 +1133,7 @@ mod tests {
         // Without exact_ip, stall cycles are omitted so invalid-RIP samples are not attributed.
         let inexact_record = sample_record(99, &rest);
         let Some(Ok((Record::Sample(inexact), _))) =
-            next_with_options(&inexact_record, &[], &[99], None)
+            next_with_options(&inexact_record, &[], &[99], FixedPeriods::NONE)
         else {
             panic!("inexact ibs sample");
         };
@@ -1110,7 +1149,7 @@ mod tests {
         );
         assert_eq!(count, 1);
         let Some(Ok((Record::Sample(short), short_len))) =
-            next_with_options(&shortened_bytes, &[], &[99], None)
+            next_with_options(&shortened_bytes, &[], &[99], FixedPeriods::NONE)
         else {
             panic!("shortened ibs sample");
         };

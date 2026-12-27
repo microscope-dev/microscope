@@ -269,6 +269,19 @@ impl ProfileEvent {
             Self::PageFaults | Self::MinorFaults | Self::MajorFaults
         )
     }
+
+    /// Default sample period for fault events when `--period` is not given.
+    /// Page and minor faults fire tens of thousands of times per second during
+    /// allocations, so sampling every 100th fault avoids ring overflow while
+    /// major faults are rare enough to capture every single one.
+    #[must_use]
+    pub const fn default_fault_period(self) -> Option<u64> {
+        match self {
+            Self::PageFaults | Self::MinorFaults => Some(100),
+            Self::MajorFaults => Some(1),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -305,6 +318,11 @@ impl std::fmt::Display for SampleSource {
             Self::Clock { rate } => write!(f, "CPU time at {rate} Hz"),
             Self::Event {
                 event,
+                period: Some(1),
+                ..
+            } if event.is_fault() => write!(f, "{} (every fault)", event.name()),
+            Self::Event {
+                event,
                 period: Some(period),
                 ..
             } => write!(f, "{} every {period}", event.name()),
@@ -314,7 +332,10 @@ impl std::fmt::Display for SampleSource {
                 rate,
             } if event.is_fault() => {
                 let _ = rate;
-                write!(f, "{} (every fault)", event.name())
+                match event.default_fault_period() {
+                    Some(1) | None => write!(f, "{} (every fault)", event.name()),
+                    Some(period) => write!(f, "{} every {period}", event.name()),
+                }
             }
             Self::Event {
                 event,

@@ -61,7 +61,7 @@ impl Processor {
                     bytes,
                     &outputs,
                     &self.sink.raw_ids,
-                    self.sink.fixed_period,
+                    self.sink.fixed_periods(),
                 ) else {
                     break;
                 };
@@ -85,7 +85,7 @@ impl Processor {
                     bytes,
                     &outputs,
                     &self.sink.raw_ids,
-                    self.sink.fixed_period,
+                    self.sink.fixed_periods(),
                 ) else {
                     break;
                 };
@@ -202,7 +202,7 @@ impl Processor {
                 bytes,
                 &outputs,
                 &self.sink.raw_ids,
-                self.sink.fixed_period,
+                self.sink.fixed_periods(),
             );
             let Some(Ok((record, length))) = next else {
                 if next.is_some() {
@@ -392,7 +392,7 @@ impl Processor {
                         batches.record(sample_at),
                         outputs,
                         &self.sink.raw_ids,
-                        self.sink.fixed_period,
+                        self.sink.fixed_periods(),
                     ) {
                         self.process_sample_record(sample, pre);
                     }
@@ -413,7 +413,7 @@ impl Processor {
                 batches.record(at),
                 outputs,
                 &self.sink.raw_ids,
-                self.sink.fixed_period,
+                self.sink.fixed_periods(),
             ) {
                 self.process(record);
             }
@@ -452,7 +452,7 @@ impl Processor {
                 batches.record(at),
                 outputs,
                 &self.sink.raw_ids,
-                self.sink.fixed_period,
+                self.sink.fixed_periods(),
             ) {
                 Some(Ok((decode::Record::Sample(_), _))) => end += 1,
                 _ => break,
@@ -476,7 +476,7 @@ impl Processor {
                 batches.record(at),
                 outputs,
                 &self.sink.raw_ids,
-                self.sink.fixed_period,
+                self.sink.fixed_periods(),
             ) {
                 if let Some(allowed) = &self.sink.exact_pids
                     && !allowed.contains(&sample.pid)
@@ -503,7 +503,7 @@ impl Processor {
 
         let pid_modules = &self.unwind.parallel_modules;
         let raw_ids = self.sink.raw_ids.as_slice();
-        let fixed_period = self.sink.fixed_period;
+        let fixed_periods = self.sink.fixed_periods();
         let limit = self.unwind.limit;
         let stack_bytes = self.unwind.stack_bytes;
         let registers_at = self.unwind.registers_at;
@@ -518,7 +518,7 @@ impl Processor {
          -> Option<PreUnwound> {
             let at = record_at(records, index);
             let Some(Ok((decode::Record::Sample(sample), _))) =
-                decode::next_with_options(batches.record(at), outputs, raw_ids, fixed_period)
+                decode::next_with_options(batches.record(at), outputs, raw_ids, fixed_periods)
             else {
                 return None;
             };

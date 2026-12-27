@@ -144,6 +144,8 @@ pub struct Events {
 
     raw_ids: Vec<u64>,
 
+    no_period_ids: Vec<u64>,
+
     /// The events that carry what BPF writes.
     output_ids: std::sync::OnceLock<Vec<u64>>,
 
@@ -387,8 +389,10 @@ impl Events {
         }
         let mut extra_samplers = Vec::new();
         let mut event_ids = Vec::new();
+        let mut no_period_ids = Vec::new();
         for (idx, &extra) in options.extra_sources.iter().enumerate() {
             let extra_base = source_attr(extra, options, start, true);
+            let omits_period = (extra_base.sample_type & sys::sample::PERIOD) == 0;
             let (_, extra_precision, fds) =
                 into_rings_with_precision(extra_base, pid, &cpus, &rings)?;
             precisions.push(extra_precision);
@@ -398,6 +402,9 @@ impl Events {
                     event_ids.push((id, event_index));
                     if extra_precision == SamplingPrecision::AmdIbs {
                         raw_ids.push(id);
+                    }
+                    if omits_period {
+                        no_period_ids.push(id);
                     }
                 }
             }
@@ -423,6 +430,7 @@ impl Events {
             extra_samplers,
             event_ids,
             raw_ids,
+            no_period_ids,
             output_ids: std::sync::OnceLock::new(),
             unsent: std::sync::OnceLock::new(),
             precisions,
@@ -611,6 +619,7 @@ impl Events {
                             }
                             let mut extra_samplers = Vec::new();
                             let mut event_ids = Vec::new();
+                            let mut no_period_ids = Vec::new();
                             for (event_index, extra_attr) in &mut extra_attrs {
                                 let (negotiated_extra, extra_precision, fds) =
                                     into_rings_with_precision_bpf(
@@ -621,12 +630,17 @@ impl Events {
                                         bpf,
                                     )?;
                                 *extra_attr = negotiated_extra;
+                                let omits_period =
+                                    (extra_attr.sample_type & sys::sample::PERIOD) == 0;
                                 precisions.push(extra_precision);
                                 for fd in &fds {
                                     if let Ok(id) = sys::id(fd) {
                                         event_ids.push((id, *event_index));
                                         if extra_precision == SamplingPrecision::AmdIbs {
                                             raw_ids.push(id);
+                                        }
+                                        if omits_period {
+                                            no_period_ids.push(id);
                                         }
                                     }
                                 }
@@ -647,6 +661,7 @@ impl Events {
                                 extra_samplers,
                                 event_ids,
                                 raw_ids,
+                                no_period_ids,
                                 output_ids: std::sync::OnceLock::new(),
                                 unsent: std::sync::OnceLock::new(),
                                 precisions,
@@ -732,6 +747,9 @@ impl Events {
                     self.event_ids.push((id, event_index));
                     if (extra_attr.sample_type & sys::sample::RAW) != 0 {
                         self.raw_ids.push(id);
+                    }
+                    if (extra_attr.sample_type & sys::sample::PERIOD) == 0 {
+                        self.no_period_ids.push(id);
                     }
                 }
                 self.extra_samplers.push(fd);
@@ -897,6 +915,7 @@ impl Events {
                         .chain(&self.followers)
                         .chain(&self.extra_samplers)
                         .filter_map(|fd| sys::id(fd).ok())
+                        .filter(|id| !self.no_period_ids.contains(id))
                         .collect()
                 } else {
                     Vec::new()

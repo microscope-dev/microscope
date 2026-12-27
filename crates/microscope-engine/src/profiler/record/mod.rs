@@ -239,6 +239,8 @@ impl Processor {
                 off_cpu: off_cpu::OffCpu::default(),
                 repeats: None,
                 fixed_period: None,
+                fixed_event_periods: HashMap::default(),
+                fixed_period_ids: Vec::new(),
                 gaps: Vec::new(),
                 gaps_end: 0,
                 shares: Vec::new(),
@@ -329,6 +331,8 @@ impl Processor {
     pub fn register_event_ids(&mut self, ids: &[(u64, u32)]) {
         for &(id, event) in ids {
             self.sink.event_by_id.insert(id, event);
+            let period = self.sink.fixed_event_periods.get(&event).copied();
+            self.sink.fixed_period_ids.push((id, period));
         }
     }
 
@@ -455,6 +459,14 @@ impl Processor {
 
     pub const fn fixed_period(&mut self, period: u64) {
         self.sink.fixed_period = Some(period);
+    }
+
+    pub fn fixed_period_for_event(&mut self, event: u32, period: u64) {
+        if event == 0 {
+            self.sink.fixed_period = Some(period);
+        } else {
+            self.sink.fixed_event_periods.insert(event, period);
+        }
     }
 
     pub const fn repeats_when(&mut self, address: u64, branch: Branch) {

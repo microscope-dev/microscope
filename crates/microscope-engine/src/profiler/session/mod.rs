@@ -437,14 +437,29 @@ fn build_event_options(
     (stack_bytes, bpf_stacks): (u32, bool),
     processor: &mut record::Processor,
 ) -> perf::EventOptions {
-    if let perf::Source::Breakpoint { period, .. } = source
-        && period > 1
-    {
+    let extra_sources = extra_perf_sources(options);
+    let fixed_period = |src: perf::Source| match src {
+        perf::Source::Breakpoint { period, .. }
+        | perf::Source::Event {
+            kind: perf::sys::TYPE_SOFTWARE,
+            period,
+            freq: false,
+            ..
+        } if period > 1 => Some(period),
+        _ => None,
+    };
+    if let Some(period) = fixed_period(source) {
         processor.fixed_period(period);
+    }
+    for (idx, &extra) in extra_sources.iter().enumerate() {
+        if let Some(period) = fixed_period(extra) {
+            let event = u32::try_from(idx + 1).unwrap_or(u32::MAX);
+            processor.fixed_period_for_event(event, period);
+        }
     }
     perf::EventOptions {
         source,
-        extra_sources: extra_perf_sources(options),
+        extra_sources,
         stack_bytes,
         bpf_stacks,
         kernel: options.kernel_stacks.enabled(),
@@ -1326,7 +1341,7 @@ fn perf_event_source(
     };
     let (sample_period, freq) = match event_period {
         Some(p) => (p.max(1), false),
-        None if event.is_fault() => (1, false),
+        None if event.is_fault() => (event.default_fault_period().unwrap_or(1), false),
         None => (u64::from(rate.max(1)), true),
     };
     perf::Source::Event {

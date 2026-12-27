@@ -711,3 +711,97 @@ fn hw_counters_follow_preset_defaults_and_flag_override() {
     assert_eq!(dev_off.setting(pmu_keys::BRANCH_MISSES), None);
     assert_eq!(dev_off.setting(pmu_keys::CACHE_MISSES), None);
 }
+
+#[test]
+fn page_faults_honors_period_avoids_drops_and_reports_true_count() {
+    let dir = crate::support::ScratchDir::new("page-faults-period");
+    let script = dir.path().join("alloc.py");
+    std::fs::write(
+        &script,
+        "keep = []\nfor _ in range(40000):\n    keep.append(bytearray(1000))\n",
+    )
+    .expect("write alloc.py");
+
+    let run = |name: &str, extra: &[&str]| -> (Profile, String) {
+        let out = dir.path().join(format!("{name}.usprof"));
+        let mut cmd = Command::new(crate::support::microscope_bin());
+        cmd.args(["record", "--event", "page-faults", "--syscalls", "off"])
+            .args(extra)
+            .args(["-o"])
+            .arg(&out)
+            .args(["--", "python3"])
+            .arg(&script);
+        let status = cmd.output().expect("run microscope record");
+        assert!(
+            status.status.success(),
+            "record {name} failed: {}",
+            String::from_utf8_lossy(&status.stderr)
+        );
+        let profile = Profile::read(&out).expect("read profile").profile;
+        let report = Command::new(crate::support::microscope_bin())
+            .args(["profile"])
+            .arg(&out)
+            .output()
+            .expect("run microscope profile");
+        assert!(
+            report.status.success(),
+            "profile {name} failed: {}",
+            String::from_utf8_lossy(&report.stderr)
+        );
+        (
+            profile,
+            String::from_utf8_lossy(&report.stdout).into_owned(),
+        )
+    };
+
+    // 1. Default period (100): ~10k+ minor faults -> ~100-500 samples, zero drops,
+    //    and true counted faults printed in the profile header.
+    let (def, def_report) = run("default", &[]);
+    assert_eq!(def.lost_samples(), 0, "default page-faults dropped samples");
+    assert!(
+        def.counted() >= 8_000,
+        "expected >=8,000 counted page faults, got {}",
+        def.counted()
+    );
+    assert!(
+        def.samples() >= 50 && (def.samples() as u64) * 20 < def.counted(),
+        "default period should subsample (~1/100): samples={} counted={}",
+        def.samples(),
+        def.counted()
+    );
+    assert!(
+        def_report.contains(&format!("{} page faults", grouped_u64(def.counted()))),
+        "header should report true counted page faults:\n{def_report}"
+    );
+
+    // 2. Explicit `--period 1000`: ~10x fewer samples than default, still zero drops.
+    let (p1000, p1000_report) = run("p1000", &["--period", "1000"]);
+    assert_eq!(
+        p1000.lost_samples(),
+        0,
+        "--period 1000 page-faults dropped samples"
+    );
+    assert!(
+        p1000.samples() >= 5 && p1000.samples() * 4 < def.samples(),
+        "--period 1000 must reduce sample count vs default: p1000={} def={}",
+        p1000.samples(),
+        def.samples()
+    );
+    assert!(
+        p1000_report.contains(&format!("{} page faults", grouped_u64(p1000.counted()))),
+        "header should report true counted page faults for --period 1000:\n{p1000_report}"
+    );
+}
+
+fn grouped_u64(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (idx, ch) in s.chars().enumerate() {
+        let remaining = s.len() - idx;
+        if idx > 0 && remaining % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}

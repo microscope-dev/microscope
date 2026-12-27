@@ -291,6 +291,8 @@ pub(super) struct CaptureSink {
     pub(super) off_cpu: super::off_cpu::OffCpu,
     pub(super) repeats: Option<(u64, Branch)>,
     pub(super) fixed_period: Option<u64>,
+    pub(super) fixed_event_periods: HashMap<u32, u64>,
+    pub(super) fixed_period_ids: Vec<(u64, Option<u64>)>,
     pub(super) gaps: Vec<(u64, u64)>,
     pub(super) gaps_end: u64,
     pub(super) shares: Vec<Share>,
@@ -303,6 +305,15 @@ pub(super) struct CaptureSink {
     pub(super) events_ran: Vec<u64>,
     pub(super) raw_ids: Vec<u64>,
     pub(super) instructions: InstructionStreams,
+}
+
+impl CaptureSink {
+    pub(super) fn fixed_periods(&self) -> crate::target::perf_decode::FixedPeriods<'_> {
+        crate::target::perf_decode::FixedPeriods {
+            primary: self.fixed_period,
+            by_id: &self.fixed_period_ids,
+        }
+    }
 }
 
 /// Per-process mappings, deduplicated ELF/JIT/vDSO images, and deferred debug loading.

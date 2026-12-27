@@ -456,10 +456,19 @@ pub(super) fn write_summary_header(
         let method = precision_for_event(profile, Source::Samples, selected_event)
             .map(|precision| format!(" ({})", precision.as_setting()))
             .unwrap_or_default();
+        let displayed = if !filtered
+            && selected_event.is_none()
+            && matches!(unit, "page faults" | "minor faults" | "major faults")
+            && profile.counted() > 0
+        {
+            profile.counted()
+        } else {
+            total
+        };
         writeln!(
             out,
             "{program}: {sample_count} samples{method}, {}{runs_suffix}",
-            weight(total)
+            weight(displayed)
         )?;
     }
 

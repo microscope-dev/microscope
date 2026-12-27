@@ -126,6 +126,10 @@ pub(super) fn source_attr(
             attr.sample_period = period.max(1);
             if freq {
                 attr.flags |= flag::FREQ;
+            } else if kind == sys::TYPE_SOFTWARE && period > 1 {
+                // Linux software events ignore `sample_period` and emit a
+                // sample on every event if `PERF_SAMPLE_PERIOD` is set.
+                attr.sample_type &= !sys::sample::PERIOD;
             }
         }
         Source::Breakpoint { address, period } => {
