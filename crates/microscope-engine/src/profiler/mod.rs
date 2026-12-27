@@ -358,6 +358,11 @@ pub enum KernelStacks {
     #[default]
     IfAble,
 
+    /// Resolved from [`Self::IfAble`] when initial probes succeeded; still falls
+    /// back quietly to [`Self::Off`] if BPF loading fails (for example inside an
+    /// unprivileged user namespace with fake capabilities).
+    Auto,
+
     /// Require kernel stack sampling (fail if unavailable or unsupported).
     Always,
 }
@@ -365,12 +370,17 @@ pub enum KernelStacks {
 impl KernelStacks {
     #[must_use]
     pub const fn enabled(self) -> bool {
+        matches!(self, Self::Auto | Self::Always)
+    }
+
+    #[must_use]
+    pub const fn required(self) -> bool {
         matches!(self, Self::Always)
     }
 
     #[must_use]
     pub const fn tried(self) -> bool {
-        matches!(self, Self::IfAble | Self::Always)
+        matches!(self, Self::IfAble | Self::Auto | Self::Always)
     }
 }
 

@@ -136,7 +136,7 @@ impl RecordOptions {
                 && crate::backend::bpf::sampler::unwalkable().is_none()
                 && crate::backend::perf::can_sample_kernel();
             self.kernel_stacks = if allow {
-                KernelStacks::Always
+                KernelStacks::Auto
             } else {
                 KernelStacks::Off
             };

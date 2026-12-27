@@ -277,7 +277,8 @@ pub fn record_watched_with_pid(
     let _jitdump_dir = ready(&mut command, &options, &mut processor);
     let (stack_bytes, stack_copy) = stack_copy(&mut processor, &program, None, options.stack);
     let mut unwalked = None;
-    let mut loaded = Walker::load(&options, stack_bytes, &mut unwalked)?;
+    let mut loaded = Walker::load(&mut options, stack_bytes, &mut unwalked)?;
+    processor.set_kernel_stacks(options.kernel_stacks.enabled());
     let stacks = (
         stack_bytes,
         loaded.as_ref().is_some_and(Loaded::copies_stacks),
@@ -628,7 +629,8 @@ fn run_attached(
         }
     };
     let mut unwalked = None;
-    let loaded = Walker::load(&options, stack_bytes, &mut unwalked)?;
+    let loaded = Walker::load(&mut options, stack_bytes, &mut unwalked)?;
+    processor.set_kernel_stacks(options.kernel_stacks.enabled());
     let stacks = (
         stack_bytes,
         loaded.as_ref().is_some_and(Loaded::copies_stacks),
@@ -850,7 +852,7 @@ impl Walker {
     /// Loads the program before the events are opened, as perf copies the stacks if the
     /// kernel refuses it.
     fn load(
-        options: &RecordOptions,
+        options: &mut RecordOptions,
         stack_bytes: u32,
         unwalked: &mut Option<String>,
     ) -> Result<Option<Loaded>, SamplerError> {
@@ -864,8 +866,11 @@ impl Walker {
             stack_bytes,
         }) {
             Ok(loaded) => Ok(Some(loaded)),
-            Err(error) if !options.kernel_stacks.enabled() && options.walk == Walk::IfAble => {
-                *unwalked = Some(error.to_string());
+            Err(error) if !options.kernel_stacks.required() && options.walk != Walk::Always => {
+                options.kernel_stacks = super::KernelStacks::Off;
+                if options.walk == Walk::IfAble {
+                    *unwalked = Some(error.to_string());
+                }
                 Ok(None)
             }
             Err(error) => Err(error),
