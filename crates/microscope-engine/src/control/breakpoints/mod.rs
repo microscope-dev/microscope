@@ -127,6 +127,65 @@ impl<'a> IntoIterator for &'a mut UserBreakpoints {
     }
 }
 
+fn apply_slid_lines(
+    locations: &Arc<[crate::ResolvedBreakpointLocation]>,
+    slid_lines: &[(usize, u32)],
+) -> Arc<[crate::ResolvedBreakpointLocation]> {
+    if slid_lines.is_empty() {
+        return Arc::clone(locations);
+    }
+    let mut updated = locations.to_vec();
+    for &(idx, slid) in slid_lines {
+        if let Some(loc) = updated.get_mut(idx)
+            && let BreakpointLocation::Managed(managed) = &mut loc.location
+            && let crate::ManagedPlace::Line { line, .. } = &mut managed.place
+        {
+            *line = slid;
+        }
+    }
+    updated.into()
+}
+
+fn describe_confirmed_managed<P: TargetRead>(
+    ctrl: &Controller<P>,
+    inferior: &super::Inferior,
+    location: &crate::ManagedLocation,
+    resolved_location: &BreakpointLocation,
+    number: Option<u64>,
+    idx: usize,
+    slid_lines: &mut Vec<(usize, u32)>,
+) -> Option<crate::PendingBreakpointLocation> {
+    let reports_bindings =
+        crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
+            .into_iter()
+            .find(|bound| bound.id == location.runtime)
+            .is_some_and(|bound| {
+                bound
+                    .model
+                    .agent()
+                    .is_some_and(crate::runtime_model::RuntimeAgent::reports_bindings)
+            });
+    match number.and_then(|n| inferior.traps.managed.binding(location.runtime, n)) {
+        Some(super::managed::ManagedBinding::Bound { line }) => {
+            if let Some(slid) = line {
+                slid_lines.push((idx, *slid));
+            }
+            None
+        }
+        Some(super::managed::ManagedBinding::Unbound { reason }) => {
+            Some(crate::PendingBreakpointLocation {
+                location: resolved_location.clone(),
+                reason: Arc::clone(reason),
+            })
+        }
+        None if reports_bindings => Some(crate::PendingBreakpointLocation {
+            location: resolved_location.clone(),
+            reason: "no matching Python code has loaded yet".into(),
+        }),
+        None => None,
+    }
+}
+
 pub fn describe_breakpoint<P: TargetRead>(
     ctrl: &Controller<P>,
     breakpoint: &Breakpoint,
@@ -135,41 +194,39 @@ pub fn describe_breakpoint<P: TargetRead>(
     let pending = if !breakpoint.enabled {
         Vec::new()
     } else if let Some(inferior) = ctrl.session.inferior() {
-        breakpoint
+        let mut slid_lines: Vec<(usize, u32)> = Vec::new();
+        let pending = breakpoint
             .locations
             .iter()
-            .filter_map(|resolved| {
+            .enumerate()
+            .filter_map(|(idx, resolved)| {
                 let BreakpointLocation::Managed(location) = &resolved.location else {
                     return None;
                 };
 
-                let confirmed = inferior
-                    .traps
-                    .managed
-                    .number(location, breakpoint.id)
-                    .is_some_and(|number| {
-                        inferior
-                            .runtimes
-                            .agents
-                            .get(&location.runtime)
-                            .is_some_and(|agent| agent.confirms(number))
-                    });
+                let number = inferior.traps.managed.number(location, breakpoint.id);
+                let confirmed = number.is_some_and(|number| {
+                    inferior
+                        .runtimes
+                        .agents
+                        .get(&location.runtime)
+                        .is_some_and(|agent| agent.confirms(number))
+                });
                 if confirmed {
-                    return None;
+                    return describe_confirmed_managed(
+                        ctrl,
+                        inferior,
+                        location,
+                        &resolved.location,
+                        number,
+                        idx,
+                        &mut slid_lines,
+                    );
                 }
 
-                if let Some(readiness) = inferior
-                    .traps
-                    .managed
-                    .number(location, breakpoint.id)
-                    .and_then(|number| {
-                        super::inspector::arming::inspector_readiness(
-                            ctrl,
-                            location.runtime,
-                            number,
-                        )
-                    })
-                {
+                if let Some(readiness) = number.and_then(|number| {
+                    super::inspector::arming::inspector_readiness(ctrl, location.runtime, number)
+                }) {
                     return readiness
                         .err()
                         .map(|reason| crate::PendingBreakpointLocation {
@@ -190,8 +247,15 @@ pub fn describe_breakpoint<P: TargetRead>(
                     reason,
                 })
             })
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        shown.locations = apply_slid_lines(&shown.locations, &slid_lines);
+        pending
     } else if ctrl.session.ended().is_some() {
+        if shown.locations.is_empty()
+            && let Some(frozen) = ctrl.traps.frozen_exit_locations.get(&breakpoint.id)
+        {
+            shown.locations = Arc::clone(frozen);
+        }
         breakpoint.pending_locations.to_vec()
     } else {
         Vec::new()
@@ -247,14 +311,20 @@ pub fn breakpoint_snapshot<P: TargetRead>(ctrl: &Controller<P>) -> Arc<[Breakpoi
 }
 
 pub(in crate::control) fn freeze_pending_on_exit<P: TargetRead>(ctrl: &mut Controller<P>) {
-    let frozen: Vec<Arc<[crate::PendingBreakpointLocation]>> = ctrl
+    let frozen: Vec<Breakpoint> = ctrl
         .traps
         .breakpoints
         .iter()
-        .map(|breakpoint| describe_breakpoint(ctrl, breakpoint).pending_locations)
+        .map(|breakpoint| describe_breakpoint(ctrl, breakpoint))
         .collect();
-    for (breakpoint, pending) in ctrl.traps.breakpoints.iter_mut().zip(frozen) {
-        breakpoint.pending_locations = pending;
+    ctrl.traps.frozen_exit_locations.clear();
+    for (breakpoint, described) in ctrl.traps.breakpoints.iter_mut().zip(frozen) {
+        if !described.locations.is_empty() {
+            ctrl.traps
+                .frozen_exit_locations
+                .insert(breakpoint.id, described.locations);
+        }
+        breakpoint.pending_locations = described.pending_locations;
     }
 }
 

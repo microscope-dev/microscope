@@ -223,6 +223,10 @@ pub enum Report {
         len: usize,
         address: u64,
     },
+    Bindings {
+        len: usize,
+        address: u64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -345,6 +349,10 @@ pub fn decode(event: u64, number: u64, argument: u64) -> Result<Report, std::syn
             address,
         }),
         (10, len @ 1..=MAX_REPORT_BYTES, address) if address != 0 => Ok(Report::ManagedHits {
+            len: usize::try_from(len).unwrap_or(usize::MAX),
+            address,
+        }),
+        (11, len @ 1..=MAX_REPORT_BYTES, address) if address != 0 => Ok(Report::Bindings {
             len: usize::try_from(len).unwrap_or(usize::MAX),
             address,
         }),

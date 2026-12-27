@@ -8,9 +8,17 @@ use crate::{ManagedLocation, RuntimeId};
 use super::Controller;
 use crate::target::traits::LiveTraceOps;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ManagedBinding {
+    Bound { line: Option<u32> },
+    Unbound { reason: Arc<str> },
+}
+
 #[derive(Debug, Default)]
 pub(super) struct ManagedSites {
     sites: BTreeMap<(ManagedLocation, BreakpointId), u64>,
+
+    bindings: BTreeMap<(RuntimeId, u64), ManagedBinding>,
 
     next: u64,
 
@@ -32,9 +40,28 @@ impl ManagedSites {
     }
 
     pub(super) fn release(&mut self, location: &ManagedLocation, owner: BreakpointId) {
-        if self.sites.remove(&(location.clone(), owner)).is_some() {
+        if let Some(number) = self.sites.remove(&(location.clone(), owner)) {
+            self.bindings.remove(&(location.runtime, number));
             self.stale.insert(location.runtime);
         }
+    }
+
+    pub(super) fn set_binding(
+        &mut self,
+        runtime: RuntimeId,
+        number: u64,
+        binding: ManagedBinding,
+    ) -> bool {
+        let key = (runtime, number);
+        if self.bindings.get(&key) == Some(&binding) {
+            return false;
+        }
+        self.bindings.insert(key, binding);
+        true
+    }
+
+    pub(super) fn binding(&self, runtime: RuntimeId, number: u64) -> Option<&ManagedBinding> {
+        self.bindings.get(&(runtime, number))
     }
 
     pub(super) fn site(

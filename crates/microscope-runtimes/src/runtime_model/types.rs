@@ -192,6 +192,10 @@ pub enum HookEvent {
     /// A batch of logpoint messages evaluated in-process by the agent.
     LogBatch(Vec<ManagedLogEntry>),
 
+    /// Per-breakpoint binding confirmations, moved lines, or unbound reasons
+    /// reported by the agent when matching code loads.
+    Bindings(Vec<ManagedBindingReport>),
+
     /// The armed runtime step finished at its target location.
     StepEnded { number: u64 },
 
@@ -249,6 +253,14 @@ pub struct RuntimeStep {
     pub frame: Option<VirtualAddress>,
 
     pub returning: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManagedBindingReport {
+    pub number: u64,
+    pub bound: bool,
+    pub line: Option<u32>,
+    pub reason: Option<Arc<str>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

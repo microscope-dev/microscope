@@ -67,6 +67,14 @@ _hits_lock = _thread.allocate_lock()
 _log_lock = _thread.allocate_lock()
 _log_queue = []
 _line_tables = {}
+_mod_cache = {}
+_mod_cache_len = [0]
+_effective_line = {}
+_file_lines = {}
+_complete_files = set()
+_reported_bindings = {}
+_binding_lock = _thread.allocate_lock()
+_binding_queue = []
 _LOG_BATCH_LIMIT = 512
 _snap = (-1, None, (), False, 0, False, {}, (), (), False, {})
 _local = _thread._local()
@@ -151,11 +159,50 @@ class CommandError(ValueError):
     """A malformed debugger request, distinct from an interrupted decoder."""
 
 
+def _module_name_for(code):
+    filename = code.co_filename
+    if not filename or filename.startswith('<'):
+        return None
+    modules = sys.modules
+    if len(modules) != _mod_cache_len[0]:
+        _mod_cache.clear()
+        for mod_name, mod in tuple(modules.items()):
+            if type(mod) is _MODULE:
+                mod_file = dict.get(mod.__dict__, '__file__')
+                if type(mod_file) is str and mod_file:
+                    _mod_cache[mod_file] = mod_name
+        _mod_cache_len[0] = len(modules)
+    found = _mod_cache.get(filename)
+    if found is not None:
+        return found
+    try:
+        real = _realpath(filename)
+        for mod_file, mod_name in tuple(_mod_cache.items()):
+            if mod_file == real or _realpath(mod_file) == real:
+                _mod_cache[filename] = mod_name
+                return mod_name
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _qualname_matches(wanted, code):
+    qual = code.co_qualname
+    if wanted == qual or qual.endswith('.' + wanted):
+        return True
+    if '.' in wanted:
+        mod = _module_name_for(code)
+        if mod:
+            full = mod + '.' + qual
+            if wanted == full or full.endswith('.' + wanted):
+                return True
+    return False
+
+
 def matches(probe, code):
     return (id(code) not in INTERNAL
             and (not probe[3] or same_file(probe[3], code.co_filename))
-            and (not probe[5] or probe[5] == code.co_qualname
-                 or code.co_qualname.endswith('.' + probe[5])))
+            and (not probe[5] or _qualname_matches(probe[5], code)))
 
 
 def _prefer_cwd(path):
@@ -268,6 +315,186 @@ def _offset_line(code, offset):
         if start <= offset < end:
             return ln
     return None
+
+
+def _collect_code_lines(code, out_lines, out_codes):
+    out_codes.append(code)
+    for _, _, ln in code.co_lines():
+        if ln is not None and ln > 0:
+            out_lines.add(ln)
+    for const in code.co_consts:
+        if type(const) is CODE:
+            _collect_code_lines(const, out_lines, out_codes)
+
+
+def _ensure_complete_file_lines(filename):
+    if filename in _complete_files or not filename or filename.startswith('<'):
+        return
+    try:
+        if not _isfile(filename):
+            return
+        with open(filename, 'rb') as f:
+            source = f.read()
+        compiled = compile(source, filename, 'exec')
+    except Exception:
+        return
+    lines_set = _file_lines.get(filename)
+    if lines_set is None:
+        lines_set = set()
+        _file_lines[filename] = lines_set
+    _collect_code_lines(compiled, lines_set, [])
+    _complete_files.add(filename)
+
+
+def _validate_line_probe(probe, filename, lines_set, complete):
+    number = probe[2]
+    req = probe[4]
+    if req in lines_set:
+        eff = req
+        entry = (1, req, None)
+    elif complete:
+        slid = None
+        for ln in lines_set:
+            if ln > req and (slid is None or ln < slid):
+                slid = ln
+        if slid is not None:
+            eff = slid
+            entry = (2, slid, None)
+        else:
+            eff = None
+            entry = (0, 0, f'line {req} has no executable code in {filename}')
+    else:
+        return False
+    snap_changed = False
+    if eff is not None and _effective_line.get(number) != eff:
+        _effective_line[number] = eff
+        snap_changed = True
+    if _reported_bindings.get(number) != entry:
+        _reported_bindings[number] = entry
+        with _binding_lock:
+            _binding_queue.append([number, entry[0], entry[1], entry[2]])
+    return snap_changed
+
+
+def _validate_code_bindings(code):
+    filename = code.co_filename
+    lines_set = _file_lines.get(filename)
+    if lines_set is None:
+        lines_set = set()
+        _file_lines[filename] = lines_set
+    nested_codes = []
+    _collect_code_lines(code, lines_set, nested_codes)
+    if code.co_name == '<module>':
+        _complete_files.add(filename)
+    snap_changed = False
+    for probe in probes:
+        if len(probe) != 10:
+            continue
+        number = probe[2]
+        ev = probe[0]
+        if ev == 'LINE' and probe[4] > 0 and probe[3] and same_file(probe[3], filename):
+            if filename not in _complete_files and probe[4] not in lines_set:
+                _ensure_complete_file_lines(filename)
+            if _validate_line_probe(probe, filename, lines_set, filename in _complete_files):
+                snap_changed = True
+        elif ev == 'PY_START' and probe[5]:
+            for nc in nested_codes:
+                if matches(probe, nc):
+                    ln = nc.co_firstlineno if type(nc.co_firstlineno) is int and nc.co_firstlineno > 0 else 0
+                    entry = (1, ln, None)
+                    if _reported_bindings.get(number) != entry:
+                        _reported_bindings[number] = entry
+                        with _binding_lock:
+                            _binding_queue.append([number, 1, ln, None])
+                    break
+    if snap_changed:
+        _refresh_snap()
+
+
+def _validate_known_files():
+    snap_changed = False
+    for probe in probes:
+        if len(probe) != 10 or probe[2] in _reported_bindings:
+            continue
+        ev = probe[0]
+        if ev == 'LINE' and probe[4] > 0 and probe[3]:
+            matched_file = None
+            for filename in tuple(_file_lines):
+                if same_file(probe[3], filename):
+                    matched_file = filename
+                    break
+            if matched_file is None:
+                for mod in tuple(sys.modules.values()):
+                    if type(mod) is _MODULE:
+                        mod_file = dict.get(mod.__dict__, '__file__')
+                        if type(mod_file) is str and mod_file and same_file(probe[3], mod_file):
+                            matched_file = mod_file
+                            break
+            if matched_file is not None:
+                lines_set = _file_lines.get(matched_file)
+                if matched_file not in _complete_files and (lines_set is None or probe[4] not in lines_set):
+                    _ensure_complete_file_lines(matched_file)
+                    lines_set = _file_lines.get(matched_file)
+                if lines_set is not None and _validate_line_probe(
+                        probe, matched_file, lines_set, matched_file in _complete_files):
+                    snap_changed = True
+        elif ev == 'PY_START' and probe[5]:
+            number = probe[2]
+            for mod in tuple(sys.modules.values()):
+                if type(mod) is not _MODULE:
+                    continue
+                found = False
+                for val in tuple(mod.__dict__.values()):
+                    if type(val) is _FUNCTION and matches(probe, val.__code__):
+                        ln = val.__code__.co_firstlineno
+                        ln = ln if type(ln) is int and ln > 0 else 0
+                        entry = (1, ln, None)
+                        _reported_bindings[number] = entry
+                        with _binding_lock:
+                            _binding_queue.append([number, 1, ln, None])
+                        found = True
+                        break
+                    if type(val) is type:
+                        for attr in tuple(val.__dict__.values()):
+                            fn = attr
+                            if isinstance(attr, (classmethod, staticmethod)):
+                                fn = attr.__func__
+                            elif isinstance(attr, property):
+                                fn = attr.fget
+                            if type(fn) is _FUNCTION and matches(probe, fn.__code__):
+                                ln = fn.__code__.co_firstlineno
+                                ln = ln if type(ln) is int and ln > 0 else 0
+                                entry = (1, ln, None)
+                                _reported_bindings[number] = entry
+                                with _binding_lock:
+                                    _binding_queue.append([number, 1, ln, None])
+                                found = True
+                                break
+                        if found:
+                            break
+                if found:
+                    break
+    if snap_changed:
+        _refresh_snap()
+
+
+def _flush_bindings():
+    with _binding_lock:
+        if not _binding_queue:
+            return
+        batch = _binding_queue[:]
+        _binding_queue.clear()
+    report_hook = hook
+    if report_hook is None or (_state is not None and _state[0] == 0xffffffff):
+        return
+    try:
+        data = json.dumps(batch).encode('utf-8', 'backslashreplace')
+        if not data:
+            return
+        buf = (ctypes.c_char * len(data)).from_buffer_copy(data)
+        report_hook(11, len(data), ctypes.addressof(buf))
+    except Exception:
+        pass
 
 
 def _flush_logs():
@@ -405,7 +632,7 @@ def _refresh_snap():
         if ev in LOCAL:
             has_local = True
             if ev == 'LINE':
-                ln = probe[4]
+                ln = _effective_line.get(probe[2], probe[4])
                 bucket = line_by_num.get(ln)
                 line_by_num[ln] = (probe,) if bucket is None else bucket + (probe,)
             elif ev in ('PY_START', 'PY_RESUME'):
@@ -471,6 +698,10 @@ def clear():
     _cwd_paths.clear()
     _compiled.clear()
     _line_tables.clear()
+    _effective_line.clear()
+    _reported_bindings.clear()
+    with _binding_lock:
+        _binding_queue.clear()
     _refresh_snap()
     assert tool is None, f"tool {tool} is still held after clearing"
 
@@ -485,7 +716,8 @@ def _matching_extended(event, code, location):
     target_event = "LINE" if event == "JUMP" else event
     return tuple(probe for probe in probes
                  if len(probe) == 10 and probe[0] == target_event and matches(probe, code)
-                 and (not probe[4] or (target_event == "LINE" and probe[4] == location))
+                 and (not probe[4] or (target_event == "LINE"
+                                       and _effective_line.get(probe[2], probe[4]) == location))
                  and (event != "JUMP" or probe[6] is not None))
 
 
@@ -772,6 +1004,7 @@ def discover(code):
     previous = discovered.get(identity)
     if previous is not None and previous() is code:
         return
+    _validate_code_bindings(code)
     mask = local_mask(code)
     if mask:
 
@@ -890,6 +1123,8 @@ def emit(report, report_hook, report_owner, report_generation):
     changed = False
     while report is not None:
         assert len(report) in (3, 4), f"a report of kind {report[0]} has {len(report)} fields"
+        if _binding_queue:
+            _flush_bindings()
         report_hook(report[0], report[1], report[2])
         with lock:
             if (report_owner != _owner or report_hook is not hook
@@ -902,6 +1137,8 @@ def emit(report, report_hook, report_owner, report_generation):
             if report is not None:
                 report_generation = generation
                 changed = True
+    if _binding_queue:
+        _flush_bindings()
     return changed
 
 
@@ -1328,6 +1565,8 @@ def callback(event):
                     ext_to_eval = ()
                 report_hook, report_owner, report_generation = hook, _owner, generation
                 snap_after = _snap
+            if _binding_queue:
+                _flush_bindings()
             if ext_to_eval and compiled_map is not None:
                 managed_hits, should_flush = _eval_extended_probes(
                     ext_to_eval, code, _getframe(1), compiled_map)
@@ -1449,6 +1688,8 @@ def _drain_pending(owner_lib):
             report = pending()
             _local.context = None
             report_hook, report_owner, report_generation = hook, _owner, generation
+        if _binding_queue:
+            _flush_bindings()
         if report is not None:
             emit(report, report_hook, report_owner, report_generation)
     except BaseException:
@@ -1620,6 +1861,8 @@ def configure(library, wanted_generation, wanted_probes, replacement=None,
     clear()
     if library != _owner:
         _close_wake_locked()
+        _file_lines.clear()
+        _complete_files.clear()
         _library, hook, _control, _sequence, _state, _wake_fd = replacement
         _owner = library
         if _state is not None:
@@ -1679,6 +1922,7 @@ def configure(library, wanted_generation, wanted_probes, replacement=None,
         if any(probe[0] in LOCAL for probe in probes):
             for code in running_code():
                 discover(code)
+            _validate_known_files()
         if kept is not None:
             step, stepping, step_generation = kept
             if stepping is not None and stepping[0] != DONE:
@@ -1751,6 +1995,8 @@ def apply(library, wanted_generation, wanted_probes, wanted_step=None, wanted_ex
             should_start = _wake_fd is not None and _cmd_done is None
         if should_start:
             _start_command_thread()
+        if _binding_queue:
+            _flush_bindings()
         if report is not None:
             emit(report, report_hook, report_owner, report_generation)
         _local.context = None
@@ -1788,13 +2034,17 @@ def forked_parent():
 
 
 def forked():
-    global _cmd_stop_r, _cmd_stop_w, _cmd_done, _hits_lock, _log_lock
+    global _cmd_stop_r, _cmd_stop_w, _cmd_done, _hits_lock, _log_lock, _binding_lock
     lock._at_fork_reinit()
     _hits_lock = _thread.allocate_lock()
     _log_lock = _thread.allocate_lock()
+    _binding_lock = _thread.allocate_lock()
     _log_queue.clear()
+    _binding_queue.clear()
     _hit_counts.clear()
     _probe_keys.clear()
+    _file_lines.clear()
+    _complete_files.clear()
     _local.forking = _local.busy = _local.evaluating = False
     if _configured_in == _getpid():
         return

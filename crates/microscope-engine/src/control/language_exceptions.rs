@@ -248,6 +248,10 @@ fn internal_hook_stop<P: LiveTraceOps>(
             managed_log_batch(ctrl, pid, runtime, &entries);
             None
         }
+        Ok(HookEvent::Bindings(entries)) => {
+            managed_bindings(ctrl, runtime, &entries);
+            None
+        }
         Ok(HookEvent::StepEnded { number }) => {
             runtime_steps::runtime_step_end(ctrl, pid, runtime, number, None)
         }
@@ -409,6 +413,36 @@ fn managed_evaluated_hits<P: LiveTraceOps>(
         address: None,
         hits: hits.into(),
     })
+}
+
+fn managed_bindings<P: LiveTraceOps>(
+    ctrl: &mut Controller<P>,
+    runtime: RuntimeId,
+    entries: &[crate::runtime_model::ManagedBindingReport],
+) {
+    let Some(inferior) = ctrl.session.inferior_mut() else {
+        return;
+    };
+    let mut changed = false;
+    for entry in entries {
+        let binding = if entry.bound {
+            super::managed::ManagedBinding::Bound { line: entry.line }
+        } else {
+            super::managed::ManagedBinding::Unbound {
+                reason: entry
+                    .reason
+                    .clone()
+                    .unwrap_or_else(|| Arc::from("no executable code at this location")),
+            }
+        };
+        changed |= inferior
+            .traps
+            .managed
+            .set_binding(runtime, entry.number, binding);
+    }
+    if changed {
+        super::breakpoints::publish_breakpoints_changed(ctrl);
+    }
 }
 
 fn managed_log_batch<P: LiveTraceOps>(

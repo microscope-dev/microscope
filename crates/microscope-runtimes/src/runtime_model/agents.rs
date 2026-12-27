@@ -158,6 +158,10 @@ pub trait RuntimeAgent: std::fmt::Debug + Send + Sync {
         None
     }
 
+    fn reports_bindings(&self) -> bool {
+        false
+    }
+
     fn wanted(&self, arming: &Arming<'_>) -> bool {
         !arming.breakpoints.is_empty() || arming.step.is_some()
     }

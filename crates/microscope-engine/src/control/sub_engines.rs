@@ -108,6 +108,8 @@ impl ModuleRegistry {
 #[derive(Default)]
 pub(crate) struct TrapManager {
     pub(crate) breakpoints: breakpoints::UserBreakpoints,
+    pub(crate) frozen_exit_locations:
+        BTreeMap<crate::BreakpointId, Arc<[crate::ResolvedBreakpointLocation]>>,
     pub(crate) next_breakpoint_id: u64,
     pub(crate) next_watchpoint_id: u64,
     pub(crate) catchpoints: BTreeMap<CatchpointId, Catchpoint>,
@@ -120,6 +122,7 @@ impl TrapManager {
     pub(crate) fn for_os(os: crate::TargetOs) -> Self {
         Self {
             breakpoints: breakpoints::UserBreakpoints::default(),
+            frozen_exit_locations: BTreeMap::new(),
             next_breakpoint_id: 1,
             next_watchpoint_id: 1,
             catchpoints: BTreeMap::new(),

@@ -514,6 +514,10 @@ impl RuntimeAgent for PythonRuntime {
         self.free_threaded
     }
 
+    fn reports_bindings(&self) -> bool {
+        true
+    }
+
     fn assignments_refused(&self) -> Option<&'static str> {
         self.bootstrapped().then_some(
             "assignments need CPython 3.14 or later: 3.12 and 3.13 take the agent through a \
@@ -621,8 +625,39 @@ impl RuntimeAgent for PythonRuntime {
             agent::Report::LogBatch { len, address } => {
                 HookEvent::LogBatch(read_log_batch(stop, address, len)?)
             }
+            agent::Report::Bindings { len, address } => {
+                HookEvent::Bindings(read_bindings(stop, address, len)?)
+            }
         })
     }
+}
+
+fn read_bindings(
+    stop: &dyn RuntimeStop,
+    address: u64,
+    len: usize,
+) -> Result<Vec<microscope_runtimes::runtime_model::ManagedBindingReport>, Arc<str>> {
+    let mut bytes = vec![0; len];
+    if !stop.read(VirtualAddress::new(address), &mut bytes) {
+        return Err(
+            format!("the Python agent's binding report at {address:#x} is unreadable").into(),
+        );
+    }
+    let raw: Vec<(u64, u8, u32, Option<String>)> = serde_json::from_slice(&bytes)
+        .map_err(|error| Arc::<str>::from(format!("malformed Python binding report: {error}")))?;
+    raw.into_iter()
+        .map(|(number, status, line, reason)| {
+            let number = number.checked_sub(1).ok_or_else(|| {
+                Arc::<str>::from("the Python agent reported breakpoint binding zero")
+            })?;
+            Ok(microscope_runtimes::runtime_model::ManagedBindingReport {
+                number,
+                bound: status != 0,
+                line: (line > 0).then_some(line),
+                reason: reason.map(Arc::from),
+            })
+        })
+        .collect()
 }
 
 fn read_managed_hits(

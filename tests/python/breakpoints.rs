@@ -997,3 +997,217 @@ fn python_logpoint_formats_integers_and_expressions_in_cli() {
         "expected formatted integer logpoint output without <unknown value>:\n{combined}"
     );
 }
+
+#[tokio::test]
+async fn blank_and_comment_lines_slide_and_past_eof_reports_unbound() {
+    let scratch = crate::support::ScratchDir::new("python-unbound-lines");
+    let script = scratch.path().join("blank_and_eof.py");
+    std::fs::write(
+        &script,
+        "def work():\n    # comment line 2\n\n    val = 42\n    return val\n\nprint('RESULT', work(), flush=True)\n",
+    )
+    .expect("write blank_and_eof.py");
+
+    let script_str = script.to_str().expect("script utf-8");
+    let requests = vec![
+        (
+            BreakpointSpec::Source {
+                path: script.clone(),
+                line: LineNumber::new(2).expect("line 2"),
+            },
+            pending(),
+        ),
+        (
+            BreakpointSpec::Source {
+                path: script.clone(),
+                line: LineNumber::new(999).expect("line 999"),
+            },
+            pending(),
+        ),
+        (
+            BreakpointSpec::Source {
+                path: scratch.path().join("nosuch_module_xyz.py"),
+                line: LineNumber::new(1).expect("line 1"),
+            },
+            pending(),
+        ),
+    ];
+
+    let (mut session, reason, _) =
+        PythonSession::launch_to_stop("3.14", script_str, &[], requests).await;
+    assert!(
+        matches!(reason, StopReason::Breakpoint { .. }),
+        "expected slid breakpoint at line 4, got {reason:?}"
+    );
+    let snapshot = session.scenario.snapshot().await;
+    let slid_bp = snapshot
+        .breakpoints
+        .iter()
+        .find(|bp| matches!(&bp.spec, BreakpointSpec::Source { line, .. } if line.get() == 2))
+        .expect("line 2 breakpoint");
+    assert!(
+        slid_bp.pending_locations.is_empty(),
+        "slid breakpoint should be bound: {slid_bp:?}"
+    );
+    let slid_line = slid_bp
+        .locations
+        .iter()
+        .find_map(|loc| match &loc.location {
+            microscope::BreakpointLocation::Managed(managed) => match &managed.place {
+                microscope::ManagedPlace::Line { line, .. } => Some(*line),
+                microscope::ManagedPlace::Function { .. } => None,
+            },
+            _ => None,
+        });
+    assert_eq!(
+        slid_line,
+        Some(4),
+        "comment line 2 must slide to executable line 4: {slid_bp:?}"
+    );
+
+    let eof_bp = snapshot
+        .breakpoints
+        .iter()
+        .find(|bp| matches!(&bp.spec, BreakpointSpec::Source { line, .. } if line.get() == 999))
+        .expect("line 999 breakpoint");
+    assert!(
+        eof_bp
+            .pending_locations
+            .iter()
+            .any(|p| p.reason.contains("line 999 has no executable code")),
+        "past-EOF breakpoint must report unbound reason: {eof_bp:?}"
+    );
+
+    let missing_bp = snapshot
+        .breakpoints
+        .iter()
+        .find(|bp| {
+            matches!(&bp.spec, BreakpointSpec::Source { path, .. }
+                if path.ends_with("nosuch_module_xyz.py"))
+        })
+        .expect("missing file breakpoint");
+    assert!(
+        missing_bp
+            .pending_locations
+            .iter()
+            .any(|p| p.reason.contains("no matching Python code has loaded yet")),
+        "unloaded file breakpoint must stay pending: {missing_bp:?}"
+    );
+
+    assert_eq!(
+        session.scenario.resume_to_stop().await,
+        StopReason::Exited(ExitStatus::Code(0))
+    );
+    assert!(session.output().contains("RESULT 42"));
+    session.shutdown().await;
+}
+
+#[test]
+fn cli_exit_report_names_only_unbound_python_breakpoints() {
+    let scratch = crate::support::ScratchDir::new("python-unbound-cli");
+    let script = scratch.path().join("blank_and_eof.py");
+    std::fs::write(
+        &script,
+        "def work():\n    # comment line 2\n\n    val = 42\n    return val\n\nprint('RESULT', work(), flush=True)\n",
+    )
+    .expect("write blank_and_eof.py");
+
+    let cli_out = std::process::Command::new(crate::support::microscope_bin())
+        .current_dir(scratch.path())
+        .args([
+            "debug",
+            "--batch",
+            "-e",
+            "break blank_and_eof.py:2",
+            "-e",
+            "break blank_and_eof.py:999",
+            "-e",
+            "break nosuch_module_xyz.py:1",
+            "-e",
+            "run",
+            "-e",
+            "where",
+            "-e",
+            "continue",
+        ])
+        .arg(python::interpreter("3.14"))
+        .arg("--")
+        .arg(&script)
+        .output()
+        .expect("run microscope debug for unbound breakpoint exit report");
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&cli_out.stdout),
+        String::from_utf8_lossy(&cli_out.stderr)
+    );
+    assert!(
+        combined.contains("blank_and_eof.py:4")
+            && combined.contains("breakpoints never bound")
+            && combined.contains("line 999 has no executable code")
+            && combined.contains("nosuch_module_xyz.py")
+            && !combined.contains("breakpoint 1 (blank_and_eof.py:2)"),
+        "expected slid stop at line 4 and accurate unbound exit report (bound bp 1 must not warn):\n{combined}"
+    );
+}
+
+#[test]
+fn module_qualified_python_function_breakpoint_matches_only_named_module() {
+    let scratch = crate::support::ScratchDir::new("python-twopkg");
+    for (pkg, delta, cls_val) in [("alpha", 1, 10), ("beta", 2, 20)] {
+        let dir = scratch.path().join(pkg);
+        std::fs::create_dir_all(&dir).expect("create package dir");
+        std::fs::write(dir.join("__init__.py"), "").expect("write __init__.py");
+        std::fs::write(
+            dir.join("util.py"),
+            format!(
+                "def helper(x):\n    return x + {delta}\n\nclass Klass:\n    def run(self):\n        return {cls_val}\n"
+            ),
+        )
+        .expect("write util.py");
+    }
+    let script = scratch.path().join("twopkg.py");
+    std::fs::write(
+        &script,
+        "import alpha.util\nimport beta.util\nprint(beta.util.helper(1), alpha.util.helper(1), beta.util.Klass().run(), alpha.util.Klass().run(), flush=True)\n",
+    )
+    .expect("write twopkg.py");
+
+    let output = std::process::Command::new(crate::support::microscope_bin())
+        .current_dir(scratch.path())
+        .args([
+            "debug",
+            "--batch",
+            "-e",
+            "break py:alpha.util.helper",
+            "-e",
+            "break py:alpha.util.Klass.run",
+            "-e",
+            "run",
+            "-e",
+            "where",
+            "-e",
+            "continue",
+            "-e",
+            "where",
+            "-e",
+            "continue",
+        ])
+        .arg(python::interpreter("3.14"))
+        .arg("--")
+        .arg(&script)
+        .output()
+        .expect("run microscope debug for twopkg");
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        combined.contains("alpha/util.py")
+            && combined.contains("in helper")
+            && combined.contains("in Klass.run")
+            && !combined.contains("beta/util.py")
+            && !combined.contains("never bound"),
+        "expected stops only in alpha.util.helper and alpha.util.Klass.run, never beta/util.py:\n{combined}"
+    );
+}
