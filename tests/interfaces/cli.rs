@@ -382,7 +382,7 @@ fn help_is_task_oriented_and_progressive() {
         ],
     );
     for invocation in [
-        "microscope debug [OPTIONS] [PROGRAM] [-- <ARGS>...]",
+        "microscope debug [OPTIONS] [PROGRAM] [ARGS]...",
         "microscope debug ./server -- --port 8080",
         "microscope debug --attach 1234",
         "microscope debug --core core.1234",

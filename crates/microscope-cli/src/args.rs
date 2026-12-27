@@ -620,7 +620,33 @@ pub fn parse_args() -> Args {
             std::process::exit(error.exit_code());
         }
     };
-    Args::from_arg_matches(&matches).unwrap_or_else(|error| error.exit())
+    let mut parsed = Args::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+    fix_debug_separator_executable(&arguments, &mut parsed);
+    parsed
+}
+
+/// When `microscope debug ... -- <ARGS>...` supplies `--` before any positional
+/// `PROGRAM`, clap assigns the first item after `--` to `executable`. Move it
+/// back into `arguments` so `session::prepare` can treat it as launch-config
+/// argument overrides when a project launch configuration is active (and still
+/// promote it to `executable` via `take_separator_executable` when none is).
+fn fix_debug_separator_executable(raw: &[OsString], parsed: &mut Args) {
+    let Tool::Debug(debug) = &mut parsed.tool else {
+        return;
+    };
+    if debug.attach.is_some() || debug.core.is_some() {
+        return;
+    }
+    let Some(sep) = raw.iter().position(|arg| arg == "--") else {
+        return;
+    };
+    let after_sep = raw.len().saturating_sub(sep + 1);
+    if debug.executable.is_some()
+        && debug.arguments.len() + 1 == after_sep
+        && let Some(first) = debug.executable.take()
+    {
+        debug.arguments.insert(0, first.into_os_string());
+    }
 }
 
 const REPORT_ALIASES: &[&str] = &[
@@ -1140,5 +1166,35 @@ mod tests {
         assert_eq!(dbg.executable, Some(PathBuf::from("./basic")));
         assert_eq!(dbg.commands, vec!["run", "bt"]);
         assert!(dbg.arguments.is_empty());
+    }
+
+    #[test]
+    fn debug_keeps_arguments_after_double_dash_out_of_executable_for_launch_configs() {
+        let raw = os(&[
+            "microscope",
+            "debug",
+            "--launch",
+            "demo",
+            "--",
+            "one",
+            "two",
+        ]);
+        let mut parsed = Args::try_parse_from(&raw).expect("parses");
+        fix_debug_separator_executable(&raw, &mut parsed);
+        let Tool::Debug(dbg) = parsed.tool else {
+            panic!("expected debug");
+        };
+        assert_eq!(dbg.launch.as_deref(), Some("demo"));
+        assert_eq!(dbg.executable, None);
+        assert_eq!(dbg.arguments, os(&["one", "two"]));
+
+        let raw = os(&["microscope", "debug", "python", "--", "app.py", "-v"]);
+        let mut parsed = Args::try_parse_from(&raw).expect("parses");
+        fix_debug_separator_executable(&raw, &mut parsed);
+        let Tool::Debug(dbg) = parsed.tool else {
+            panic!("expected debug");
+        };
+        assert_eq!(dbg.executable, Some(PathBuf::from("python")));
+        assert_eq!(dbg.arguments, os(&["app.py", "-v"]));
     }
 }
