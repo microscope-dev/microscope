@@ -105,6 +105,7 @@ def _microscope_bootstrap(wake, here):
             start_waiter()
 
     module.watch_agent = watch_agent
+    module.helper_tid = lambda: state['tid']
 
     def serve(channel):
 
@@ -194,7 +195,7 @@ def _microscope_bootstrap(wake, here):
                     else:
                         on_wake = state['agent_on_wake']
                         if on_wake is not None:
-                            on_wake()
+                            on_wake(data)
         finally:
             done.release()
 

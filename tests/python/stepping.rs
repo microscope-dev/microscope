@@ -1,6 +1,6 @@
 use microscope::{
-    BreakpointOptions, BreakpointSpec, CodeRole, Error, ExceptionStops, ExitStatus,
-    LanguageException, LanguageExceptionKind, LineNumber, StackFrame, StepKind, StopReason,
+    BreakpointOptions, BreakpointSpec, CodeRole, ExceptionStops, ExitStatus, LanguageException,
+    LanguageExceptionKind, LineNumber, StackFrame, StepKind, StopReason,
 };
 
 use crate::extension::extension_directory;
@@ -117,7 +117,7 @@ async fn over_in_the_selected_caller(session: &mut PythonSession) {
     assert_at(session, &reason, &over, "shallow", "SHALLOW_AFTER").await;
 }
 
-async fn refused_step_out_of_module(session: &PythonSession) {
+async fn step_from_native_pause(session: &mut PythonSession) {
     let trace = session
         .scenario
         .operation("backtrace", session.scenario.handle().backtrace())
@@ -140,10 +140,26 @@ async fn refused_step_out_of_module(session: &PythonSession) {
         .operation("select", session.scenario.handle().select_frame(module))
         .await;
 
-    let refused = session.scenario.handle().step(StepKind::Out).await;
-    assert!(
-        matches!(&refused, Err(Error::FrameStepUnsupported(reason)) if reason.contains("where its agent stopped the thread")),
-        "{}: {refused:?}",
+    session.release();
+    let reason = step(session, StepKind::OverSource).await;
+    assert_eq!(
+        reason,
+        stepped(StepKind::OverSource),
+        "{}: step over from native checkpoint must succeed: {}",
+        session.context(),
+        session.output()
+    );
+    let (frame, _) = selected(session).await;
+    let recorded = frame.recorded.as_ref().unwrap_or_else(|| {
+        panic!(
+            "{}: expected Python frame after stepping from native stop: {frame:?}",
+            session.context()
+        )
+    });
+    assert_eq!(
+        &*recorded.function,
+        "<module>",
+        "{}: {frame:?}",
         session.context()
     );
 }
@@ -168,9 +184,7 @@ async fn exceptions(session: &mut PythonSession) {
         )
         .await;
 
-    session.go_on().await;
-
-    let reason = session.finish_run().await;
+    let reason = session.scenario.resume_to_stop().await;
 
     let StopReason::LanguageException(LanguageException {
         kind: LanguageExceptionKind::Raised,
@@ -310,7 +324,7 @@ async fn every_kind_of_step(build: &str) {
 
     session.resume().await;
     session.stop_at("parked").await;
-    refused_step_out_of_module(&session).await;
+    step_from_native_pause(&mut session).await;
 
     exceptions(&mut session).await;
 
@@ -557,4 +571,109 @@ async fn every_kind_of_step_on_3_14t() {
 #[tokio::test]
 async fn every_kind_of_step_on_standalone_3_14() {
     every_kind_of_step("standalone-3.14").await;
+}
+
+#[tokio::test]
+async fn pause_and_step_without_breakpoints_on_python_and_sleep() {
+    let scratch = crate::support::ScratchDir::new("python-pause-step");
+    let script = scratch.path().join("busy_pause.py");
+    std::fs::write(
+        &script,
+        "import time\n\ndef spin(n):\n    total = 0\n    for i in range(n):\n        total += i\n        total %= 1000003\n    return total\n\ndef main():\n    print('READY', flush=True)\n    t = time.monotonic()\n    while time.monotonic() - t < 10:\n        r = spin(50000)\n        time.sleep(0.05)\n    print('BUSY DONE', flush=True)\n\nmain()\n", // sleep-ok: workload
+    )
+    .expect("write busy_pause.py");
+    let script_str = script.to_str().expect("script utf-8");
+
+    for build in ["3.14", "3.12"] {
+        let mut session = PythonSession::launch(build, script_str, &[]).await;
+        session.wait_for_output("READY").await;
+
+        // First pause with ZERO breakpoints ever set: may land in Python or time.sleep.
+        session.pause().await;
+        let (paused_frame, _) = selected(&mut session).await;
+        assert!(
+            paused_frame.recorded.is_some(),
+            "{build}: pause must select the calling Python frame, got {paused_frame:?}"
+        );
+
+        // Step Over from the native pause must succeed and land on a Python line.
+        let reason = step(&mut session, StepKind::OverSource).await;
+        assert_eq!(
+            reason,
+            stepped(StepKind::OverSource),
+            "{build}: next after first pause must stop at Python line, not exit or refuse"
+        );
+        let (after_over, _) = selected(&mut session).await;
+        assert!(
+            after_over.recorded.is_some(),
+            "{build}: expected Python frame after OverSource: {after_over:?}"
+        );
+
+        // Continue briefly, pause again (agent is now loaded!), and verify Step Into works too.
+        session.resume().await;
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await; // sleep-ok: workload let target run before second pause
+        session.pause().await;
+        let (second_paused, _) = selected(&mut session).await;
+        assert!(
+            second_paused.recorded.is_some(),
+            "{build}: second pause must land on a Python frame: {second_paused:?}"
+        );
+
+        let reason = step(&mut session, StepKind::IntoSource).await;
+        assert_eq!(
+            reason,
+            stepped(StepKind::IntoSource),
+            "{build}: stepIn after second pause must succeed"
+        );
+        let (after_into, _) = selected(&mut session).await;
+        assert!(
+            after_into.recorded.is_some(),
+            "{build}: expected Python frame after IntoSource: {after_into:?}"
+        );
+
+        session.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn pause_inside_callee_and_step_out_returns_to_caller() {
+    let scratch = crate::support::ScratchDir::new("python-pause-stepout");
+    let script = scratch.path().join("spin_callee.py");
+    std::fs::write(
+        &script,
+        "def spin(n):\n    total = 0\n    for i in range(n):\n        total += i\n        total %= 1000003\n    return total\n\ndef main():\n    print('READY', flush=True)\n    acc = 0\n    for _ in range(500):\n        acc += spin(200000)\n    print('DONE', acc, flush=True)\n\nmain()\n",
+    )
+    .expect("write spin_callee.py");
+    let script_str = script.to_str().expect("script utf-8");
+
+    let mut session = PythonSession::launch("3.14", script_str, &[]).await;
+    session.wait_for_output("READY").await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await; // sleep-ok: workload let spin() enter its hot loop
+
+    session.pause().await;
+    let (paused_frame, _) = selected(&mut session).await;
+    let paused_fn = paused_frame
+        .recorded
+        .as_ref()
+        .map(|rec| rec.function.as_ref());
+    assert!(
+        matches!(paused_fn, Some("spin" | "main")),
+        "expected pause in spin or main, got {paused_frame:?}"
+    );
+
+    if paused_fn == Some("spin") {
+        let reason = step(&mut session, StepKind::Out).await;
+        assert_eq!(reason, stepped(StepKind::Out));
+        let (after_out, _) = selected(&mut session).await;
+        assert_eq!(
+            after_out.recorded.as_ref().map(|r| r.function.as_ref()),
+            Some("main"),
+            "stepOut from paused spin() must land in main(): {after_out:?}"
+        );
+    } else {
+        let reason = step(&mut session, StepKind::OverSource).await;
+        assert_eq!(reason, stepped(StepKind::OverSource));
+    }
+
+    session.shutdown().await;
 }

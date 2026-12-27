@@ -437,6 +437,7 @@ impl<P: TargetRead> Controller<P> {
                 .agents
                 .values()
                 .filter_map(runtime_agents::Installation::deadline)
+                .chain(inferior.runtimes.agent_pause)
                 .chain(inferior.runtimes.inspectors.interrupt)
                 .chain(inferior.runtimes.inspectors.assignment_deadline())
                 .chain(

@@ -56,6 +56,7 @@ impl<P: LiveTraceOps> Controller<P> {
             ControllerMessage::AgentTimeout => {
                 let now = std::time::Instant::now();
                 if let Err(error) = runtime_agents::agent_timeout(self, now)
+                    .and_then(|()| runtime_agents::agent_pause_expired(self, now))
                     .and_then(|()| inspector::interrupts::interrupt_expired(self, now))
                     .and_then(|()| inspector::assignments::assignment_expired(self, now))
                     .and_then(|()| inspector::inspector_open_timeout(self, now))

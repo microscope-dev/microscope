@@ -320,6 +320,9 @@ impl super::Reading {
         };
         let kind = match active.kind {
             _ if active.returning => agent::BACK,
+            microscope_core::StepKind::IntoSource if active.from_native => agent::NATIVE_INTO,
+            microscope_core::StepKind::OverSource if active.from_native => agent::NATIVE_OVER,
+            microscope_core::StepKind::Out if active.from_native => agent::NATIVE_OUT,
             microscope_core::StepKind::IntoSource => agent::INTO,
             microscope_core::StepKind::OverSource => agent::OVER,
             microscope_core::StepKind::Out => agent::OUT,
@@ -518,6 +521,10 @@ impl RuntimeAgent for PythonRuntime {
         true
     }
 
+    fn steps_from_native(&self) -> bool {
+        true
+    }
+
     fn assignments_refused(&self) -> Option<&'static str> {
         self.bootstrapped().then_some(
             "assignments need CPython 3.14 or later: 3.12 and 3.13 take the agent through a \
@@ -628,6 +635,7 @@ impl RuntimeAgent for PythonRuntime {
             agent::Report::Bindings { len, address } => {
                 HookEvent::Bindings(read_bindings(stop, address, len)?)
             }
+            agent::Report::Paused => HookEvent::Paused,
         })
     }
 }
@@ -755,7 +763,13 @@ pub(super) fn command(
     debug_assert!(
         stepping.is_none_or(|(_, kind, ..)| matches!(
             kind,
-            agent::INTO | agent::OVER | agent::OUT | agent::BACK
+            agent::INTO
+                | agent::OVER
+                | agent::OUT
+                | agent::BACK
+                | agent::NATIVE_INTO
+                | agent::NATIVE_OVER
+                | agent::NATIVE_OUT
         )),
         "generation {generation}'s command steps by kind {:?}, which the agent has not",
         stepping.map(|(_, kind, ..)| kind)

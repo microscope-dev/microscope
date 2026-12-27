@@ -180,6 +180,7 @@ pub(crate) struct RuntimeCoordinator {
 pub(crate) struct ProcessRuntimes {
     pub(super) hooks: BTreeMap<VirtualAddress, language_exceptions::HookSite>,
     pub(super) agents: BTreeMap<RuntimeId, runtime_agents::Installation>,
+    pub(super) agent_pause: Option<std::time::Instant>,
     pub(crate) python_launch: Option<std::result::Result<python_launch::PythonLaunch, Arc<str>>>,
     pub(crate) node_launch: Option<std::result::Result<node_launch::NodeLaunch, Arc<str>>>,
     pub(super) inspectors: inspector::Inspectors,

@@ -87,12 +87,19 @@ pub(super) fn begin_runtime_step<P: LiveTraceOps>(
     scope: ResumeScope,
     exception: ExceptionDisposition,
 ) -> Result<ExecutionId> {
-    let agent = ctrl.session.inferior().is_some_and(|inferior| {
+    let (agent, steps_from_native) = ctrl.session.inferior().map_or((false, false), |inferior| {
         crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
             .into_iter()
-            .any(|bound| bound.id == runtime && bound.model.agent().is_some())
+            .find(|bound| bound.id == runtime)
+            .map_or((false, false), |bound| {
+                bound
+                    .model
+                    .agent()
+                    .map_or((false, false), |agent| (true, agent.steps_from_native()))
+            })
     });
-    if agent && !super::language_exceptions::at_agent_hook(ctrl, pid, runtime) {
+    let at_hook = super::language_exceptions::at_agent_hook(ctrl, pid, runtime);
+    if agent && !at_hook && !steps_from_native {
         return Err(Error::FrameStepUnsupported(
             "the runtime steps from where its agent stopped the thread, as at a breakpoint it reported or a step's end".into(),
         ));
@@ -108,6 +115,7 @@ pub(super) fn begin_runtime_step<P: LiveTraceOps>(
             thread: debug_thread_id(pid),
             frame,
             returning: false,
+            from_native: agent && !at_hook,
         };
         inferior.steps.runtime_step = Some((runtime, step));
 
@@ -393,6 +401,7 @@ pub(super) fn return_to_runtime<P: LiveTraceOps>(ctrl: &mut Controller<P>, pid: 
                 thread,
                 frame,
                 returning: true,
+                from_native: false,
             },
         ));
 

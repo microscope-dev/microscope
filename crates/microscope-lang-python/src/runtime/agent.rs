@@ -130,6 +130,9 @@ pub const INTO: u8 = 0;
 pub const OVER: u8 = 1;
 pub const OUT: u8 = 2;
 pub const BACK: u8 = 3;
+pub const NATIVE_INTO: u8 = 4;
+pub const NATIVE_OVER: u8 = 5;
+pub const NATIVE_OUT: u8 = 6;
 
 const _: () = assert!(RAISED.is_power_of_two(), "the raised filter is one bit");
 const _: () = assert!(UNCAUGHT.is_power_of_two(), "the uncaught filter is one bit");
@@ -151,7 +154,10 @@ pub fn script(
         "generation {generation}'s script stops at exceptions {exceptions:#b}, which no filter is"
     );
     debug_assert!(
-        step.is_none_or(|(_, kind, ..)| matches!(kind, INTO | OVER | OUT | BACK)),
+        step.is_none_or(|(_, kind, ..)| matches!(
+            kind,
+            INTO | OVER | OUT | BACK | NATIVE_INTO | NATIVE_OVER | NATIVE_OUT
+        )),
         "generation {generation}'s script steps by kind {:?}, which the agent has not",
         step.map(|(_, kind, ..)| kind)
     );
@@ -227,6 +233,7 @@ pub enum Report {
         len: usize,
         address: u64,
     },
+    Paused,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -356,6 +363,7 @@ pub fn decode(event: u64, number: u64, argument: u64) -> Result<Report, std::syn
             len: usize::try_from(len).unwrap_or(usize::MAX),
             address,
         }),
+        (12, 0, 0) => Ok(Report::Paused),
         _ => Err("invalid Python agent hook report".into()),
     }
 }

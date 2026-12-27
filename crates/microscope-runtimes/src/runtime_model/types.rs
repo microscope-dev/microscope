@@ -196,6 +196,9 @@ pub enum HookEvent {
     /// reported by the agent when matching code loads.
     Bindings(Vec<ManagedBindingReport>),
 
+    /// The agent stopped a user thread at a line in response to a pause request.
+    Paused,
+
     /// The armed runtime step finished at its target location.
     StepEnded { number: u64 },
 
@@ -253,6 +256,10 @@ pub struct RuntimeStep {
     pub frame: Option<VirtualAddress>,
 
     pub returning: bool,
+
+    /// True when the step begins from a native stop (e.g. Pause/Ctrl-C) rather
+    /// than a stop inside the agent's own hook.
+    pub from_native: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

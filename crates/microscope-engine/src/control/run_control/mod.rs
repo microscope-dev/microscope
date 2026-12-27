@@ -72,7 +72,10 @@ fn resolve_step_frame<P: LiveTraceOps>(
                     "the agent's stop names no frame of the program to step from".into(),
                 ))
             }
-            None => Ok(frame),
+            None => Ok(super::language_exceptions::native_paused_interpreted_frame(
+                ctrl, stop_id, pid,
+            )
+            .unwrap_or(frame)),
         };
     }
     Ok(frame)
@@ -476,6 +479,9 @@ pub(crate) fn begin_pause<P: LiveTraceOps>(
     let execution_id = inferior.run.execution().ok_or(Error::AlreadyStopped)?.id;
 
     if super::inspector::interrupts::interrupt_javascript(ctrl) {
+        return Ok(execution_id);
+    }
+    if super::runtime_agents::interrupt_agents(ctrl) {
         return Ok(execution_id);
     }
     pause_natively(ctrl)?;

@@ -753,6 +753,7 @@ fn stepping(number: u64) -> crate::runtime_model::RuntimeStep {
         thread: crate::ThreadId::new(7),
         frame: Some(crate::VirtualAddress::new(0x9000)),
         returning: false,
+        from_native: false,
     }
 }
 

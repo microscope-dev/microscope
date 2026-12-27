@@ -59,7 +59,16 @@ pub trait AgentFiles: std::fmt::Debug + Send {
     fn script(&mut self, generation: u64, source: &str) -> std::result::Result<String, Arc<str>>;
     fn anchor(&mut self, thread: ThreadId) -> std::result::Result<(), Arc<str>>;
     fn acknowledge(&mut self, generation: u64) -> std::result::Result<(), Arc<str>>;
-    fn wake(&self) {}
+    fn wake_byte(&self, _byte: u8) {}
+    fn wake(&self) {
+        self.wake_byte(b'\n');
+    }
+    fn wake_pause(&self) -> bool {
+        false
+    }
+    fn cancel_pause(&self) {
+        self.wake_byte(b'c');
+    }
     fn init_error(&self) -> Option<Arc<str>> {
         None
     }

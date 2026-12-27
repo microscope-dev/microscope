@@ -252,6 +252,11 @@ fn internal_hook_stop<P: LiveTraceOps>(
             managed_bindings(ctrl, runtime, &entries);
             None
         }
+        Ok(HookEvent::Paused) => ctrl
+            .session
+            .inferior_mut()
+            .and_then(|inferior| inferior.runtimes.agent_pause.take())
+            .map(|_| StopReason::Pause),
         Ok(HookEvent::StepEnded { number }) => {
             runtime_steps::runtime_step_end(ctrl, pid, runtime, number, None)
         }
@@ -269,6 +274,59 @@ fn internal_hook_stop<P: LiveTraceOps>(
         Err(description) => Some(StopReason::RuntimeEvent { description }),
     }
 }
+pub(super) fn native_paused_interpreted_frame<P: LiveTraceOps>(
+    ctrl: &Controller<P>,
+    stop_id: crate::protocol::StopId,
+    pid: Pid,
+) -> Option<crate::StackFrameId> {
+    let inferior = ctrl.session.inferior()?;
+    let agent_modules: Vec<crate::ModuleId> =
+        crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
+            .into_iter()
+            .filter(|bound| bound.model.agent().is_some())
+            .map(|bound| bound.module.id)
+            .collect();
+    if agent_modules.is_empty() {
+        return None;
+    }
+    let trace =
+        crate::inspect::frames::backtrace(&ctrl.target_view(), stop_id, &StackRoot::of_thread(pid))
+            .ok()?;
+    let first = trace.frames.first()?;
+    if matches!(first.kind, crate::FrameKind::Interpreted { .. }) {
+        return None;
+    }
+    let in_runtime = first
+        .module
+        .is_some_and(|module| agent_modules.contains(&module));
+    if !in_runtime && first.role == crate::CodeRole::Ordinary && first.source.is_some() {
+        return None;
+    }
+    trace
+        .frames
+        .iter()
+        .find(|candidate| {
+            candidate.role == crate::CodeRole::Ordinary
+                && matches!(candidate.kind, crate::FrameKind::Interpreted { .. })
+        })
+        .map(|candidate| candidate.id)
+}
+
+pub(super) fn select_frame_id<P: LiveTraceOps>(
+    ctrl: &mut Controller<P>,
+    pid: Pid,
+    frame: crate::StackFrameId,
+) {
+    if let Some(stop) = ctrl
+        .session
+        .inferior_mut()
+        .and_then(|inferior| inferior.run.stop_mut())
+    {
+        let context = crate::ExecutionContext::Thread(debug_thread_id(pid));
+        stop.selected_frames.insert(context, frame);
+    }
+}
+
 pub(super) fn reported_frame<P: LiveTraceOps>(
     ctrl: &Controller<P>,
     stop_id: crate::protocol::StopId,

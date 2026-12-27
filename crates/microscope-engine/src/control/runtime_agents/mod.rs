@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const ACK_TIMEOUT: Duration = Duration::from_secs(5);
+const AGENT_PAUSE_WAIT: Duration = Duration::from_millis(100);
 
 const NOT_BOOTSTRAPPED: &str = "Python breakpoints on CPython 3.12 and 3.13 need microscope to \
      launch the interpreter, whose launch bootstrap takes the agent; an interpreter it attached \
@@ -313,6 +314,71 @@ pub(super) fn note_unread_bootstrap_on_exit<P: LiveTraceOps>(ctrl: &mut Controll
     }
 }
 
+pub(in crate::control) fn interrupt_agents<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> bool {
+    let Some(inferior) = ctrl.session.inferior_mut() else {
+        return false;
+    };
+    if inferior.runtimes.agent_pause.take().is_some() {
+        for installation in inferior.runtimes.agents.values() {
+            if let Some(files) = installation.files.as_ref() {
+                files.cancel_pause();
+            }
+        }
+        return false;
+    }
+    let mut asked = false;
+    for installation in inferior.runtimes.agents.values() {
+        if installation.ready()
+            && let Some(files) = installation.files.as_ref()
+            && files.wake_pause()
+        {
+            asked = true;
+        }
+    }
+    if asked {
+        inferior.runtimes.agent_pause = Some(Instant::now() + AGENT_PAUSE_WAIT);
+    }
+    asked
+}
+
+pub(in crate::control) fn clear_agent_pause<P: LiveTraceOps>(ctrl: &mut Controller<P>) {
+    let Some(inferior) = ctrl.session.inferior_mut() else {
+        return;
+    };
+    if inferior.runtimes.agent_pause.take().is_some() {
+        for installation in inferior.runtimes.agents.values() {
+            if let Some(files) = installation.files.as_ref() {
+                files.cancel_pause();
+            }
+        }
+    }
+}
+
+pub(in crate::control) fn agent_pause_expired<P: LiveTraceOps>(
+    ctrl: &mut Controller<P>,
+    now: Instant,
+) -> crate::Result<()> {
+    let Some(inferior) = ctrl.session.inferior_mut() else {
+        return Ok(());
+    };
+    if inferior
+        .runtimes
+        .agent_pause
+        .is_none_or(|deadline| deadline > now)
+    {
+        return Ok(());
+    }
+    inferior.runtimes.agent_pause = None;
+    for installation in inferior.runtimes.agents.values() {
+        if let Some(files) = installation.files.as_ref() {
+            files.cancel_pause();
+        }
+    }
+    if inferior.run.execution().is_none() {
+        return Ok(());
+    }
+    super::run_control::pause_natively(ctrl)
+}
 pub(crate) fn agent_timeout<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
     now: Instant,

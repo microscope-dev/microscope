@@ -167,10 +167,17 @@ impl AgentFiles for MacosAgentFiles {
         Ok(())
     }
 
-    fn wake(&self) {
+    fn wake_byte(&self, byte: u8) {
         if let Some(mut fd) = self.wake_fd.as_ref() {
-            let _ = fd.write(b"\n");
+            let _ = fd.write(&[byte]);
         }
+    }
+
+    fn wake_pause(&self) -> bool {
+        let Some(mut fd) = self.wake_fd.as_ref() else {
+            return false;
+        };
+        fd.write(b"p").is_ok()
     }
 
     fn init_error(&self) -> Option<Arc<str>> {

@@ -108,7 +108,9 @@ step_generation = None
 stepping = None
 
 stepped = None
-INTO, OVER, OUT, BACK = 0, 1, 2, 3
+INTO, OVER, OUT, BACK, NATIVE_INTO, NATIVE_OVER, NATIVE_OUT = 0, 1, 2, 3, 4, 5, 6
+_NATIVE_STEPS = (NATIVE_INTO, NATIVE_OVER, NATIVE_OUT)
+_pause_requested = False
 FRAME, CALLER, THREAD, DONE = 0, 1, 2, 3
 
 
@@ -639,7 +641,10 @@ def _refresh_snap():
                 func_probes.append(probe)
         else:
             other_probes.append(probe)
-    step_active = step is not None and (stepping is None or stepping[0] != DONE)
+    step_active = (
+        _pause_requested
+        or (step is not None and (stepping is None or stepping[0] != DONE))
+    )
     has_assign = assignment is not None and assignment[0] > assigned
     _snap = (
         generation,
@@ -675,7 +680,7 @@ def _record_stop_frame(frame):
 
 
 def clear():
-    global tool, probes, step, stepping, stepped, raising
+    global tool, probes, step, stepping, stepped, raising, _pause_requested
     if tool is not None:
         if not hasattr(monitoring, 'clear_tool_id'):
 
@@ -693,6 +698,7 @@ def clear():
     probes = ()
     step = stepping = stepped = None
     raising = 0
+    _pause_requested = False
     discovered.clear()
     resolved.clear()
     _cwd_paths.clear()
@@ -772,6 +778,12 @@ def global_mask():
         if step[1] == INTO or stepping[0] == THREAD:
             mask |= events.LINE
     elif step is not None and step[1] == BACK and stepping is None:
+        mask |= events.LINE
+    elif step is not None and step[1] in _NATIVE_STEPS and stepping is None:
+        mask |= events.LINE | events.PY_RETURN | events.PY_YIELD | events.PY_UNWIND
+        if step[1] == NATIVE_INTO:
+            mask |= events.CALL
+    if _pause_requested:
         mask |= events.LINE
     if raising & RAISED:
         mask |= events.RAISE
@@ -894,18 +906,63 @@ def release():
 
 def step_waiting(frame, started, event):
 
-    global stepping
+    global step, stepping
     if (tool is None or step is None or stepping is not None
             or step[2] != _thread.get_native_id()):
         return []
     if step[1] == BACK:
         return returned(frame, event)
+    if step[1] in _NATIVE_STEPS:
+        return native_step_waiting(frame, event)
     assert step_generation is not None, f"step {step[0]} has no generation"
     if step_generation <= started:
         stepping = [DONE, None]
         _refresh_snap()
         return [(2, step[0], 2)]
     return bind(frame)
+
+
+def native_step_waiting(frame, event):
+    global step, stepping
+    kind = step[1]
+    regular = kind - 4
+    chain = []
+    cur = frame
+    while cur is not None:
+        chain.append(cur)
+        cur = cur.f_back
+    depth = len(chain) - 1
+    target_depth = step[3]
+    target_code = step[4]
+    if event is None:
+        step = (step[0], regular) + step[2:]
+        index = len(chain) - 1 - target_depth
+        if not 0 <= index < len(chain) or id(chain[index].f_code) != target_code:
+            stepping = [DONE, None]
+            return finish()
+        return bind(frame)
+    if depth == target_depth and id(frame.f_code) == target_code:
+        if event == 'LINE':
+            if kind in (NATIVE_INTO, NATIVE_OVER):
+                stepping = [DONE, None]
+                return finish()
+            step = (step[0], OUT) + step[2:]
+            return bind(frame)
+        if event in ('PY_RETURN', 'PY_YIELD', 'PY_UNWIND'):
+            step = (step[0], regular) + step[2:]
+            stepping = [FRAME, frame]
+            return leave(frame)
+        return []
+    if depth > target_depth:
+        if kind == NATIVE_INTO and event == 'LINE':
+            stepping = [DONE, None]
+            return finish()
+        step = (step[0], regular) + step[2:]
+        return bind(frame)
+    if event == 'LINE':
+        stepping = [DONE, None]
+        return finish()
+    return []
 
 
 def returned(frame, event):
@@ -1541,6 +1598,9 @@ def callback(event):
                                 compiled_map = dict(_compiled)
                         if stepping is not None and stepping[0] != DONE:
                             notices.extend(step_event(event, code, _getframe(1), unused))
+                        if _pause_requested and event == 'LINE' and not _is_helper_thread():
+                            _clear_pause_locked()
+                            notices.append((12, 0, 0))
                         if raising and event in ('RAISE', 'PY_UNWIND'):
                             notices.extend(exception_event(event, _getframe(1), unused[0]))
                     except RecursionError:
@@ -1577,7 +1637,7 @@ def callback(event):
             emitted = set()
             while notices:
                 notice = notices.pop(0)
-                if notice[0] in (1, 2, 4, 10):
+                if notice[0] in (1, 2, 4, 10, 12):
                     _flush_logs()
                     _record_stop_frame(_getframe(1))
                 superseded = emit(notice, report_hook, report_owner, report_generation)
@@ -1598,7 +1658,7 @@ def callback(event):
                 snap_after = _snap
             while notices:
                 notice = notices.pop(0)
-                if notice[0] in (1, 2, 4, 10):
+                if notice[0] in (1, 2, 4, 10, 12):
                     _flush_logs()
                     _record_stop_frame(_getframe(1))
                 if emit(notice, report_hook, report_owner, report_generation):
@@ -1700,6 +1760,71 @@ def _drain_pending(owner_lib):
         _local.busy = was_busy
 
 
+def _is_helper_thread():
+    tid = _thread.get_native_id()
+    if tid == _cmd_tid[0]:
+        return True
+    boot = sys.modules.get('_microscope_bootstrap')
+    helper_tid = getattr(boot, 'helper_tid', None)
+    return helper_tid is not None and helper_tid() == tid
+
+
+def _clear_pause_locked():
+    global _pause_requested
+    if not _pause_requested:
+        return
+    _pause_requested = False
+    if tool is not None:
+        if not probes and step is None and not raising:
+            clear()
+            return
+        monitoring.set_events(tool, global_mask())
+    _refresh_snap()
+
+
+def _request_pause_locked():
+    global tool, _pause_requested
+    _pause_requested = True
+    if tool is None:
+        for candidate in (3, 4, 5, 1, 2, 0):
+            try:
+                monitoring.use_tool_id(candidate, "microscope")
+            except ValueError:
+                continue
+            tool = candidate
+            break
+        if tool is None:
+            _pause_requested = False
+            _refresh_snap()
+            return
+        for event in LOCAL + OTHER + STEPPING:
+            monitoring.register_callback(tool, getattr(events, event), callback(event))
+    monitoring.set_events(tool, global_mask())
+    monitoring.restart_events()
+    _refresh_snap()
+
+
+def _handle_wake_bytes(owner_lib, data=b'\n'):
+    want_pause = None
+    has_cmd = False
+    for byte in data:
+        if byte == 112:  # b'p'
+            want_pause = True
+        elif byte == 99:  # b'c'
+            want_pause = False
+        else:
+            has_cmd = True
+    if want_pause is not None:
+        with lock:
+            if _owner == owner_lib:
+                if want_pause:
+                    _request_pause_locked()
+                else:
+                    _clear_pause_locked()
+    if has_cmd:
+        _drain_pending(owner_lib)
+
+
 def _command_loop(wake_fd, stop_r, owner_lib, done, started):
     tid = _thread.get_native_id()
     _cmd_tid[0] = tid
@@ -1735,7 +1860,7 @@ def _command_loop(wake_fd, stop_r, owner_lib, done, started):
                 if not data:
                     _on_debugger_gone(owner_lib)
                     return
-                _drain_pending(owner_lib)
+                _handle_wake_bytes(owner_lib, data)
     finally:
         _cmd_tid[0] = 0
         done.release()
@@ -1751,7 +1876,7 @@ def _start_command_thread():
         owner_lib = _owner
         watch_agent(
             _wake_fd,
-            lambda: _drain_pending(owner_lib),
+            lambda data=b'\n': _handle_wake_bytes(owner_lib, data),
             lambda: _on_debugger_gone(owner_lib),
             _flush_logs,
         )
@@ -1843,7 +1968,8 @@ def configure(library, wanted_generation, wanted_probes, replacement=None,
     if wanted_step is not None:
         if (type(wanted_step) not in (list, tuple) or len(wanted_step) != 5
                 or any(type(field) is not int for field in wanted_step)
-                or not 0 < wanted_step[0] < 2**64 or wanted_step[1] not in (INTO, OVER, OUT, BACK)
+                or not 0 < wanted_step[0] < 2**64
+                or wanted_step[1] not in (INTO, OVER, OUT, BACK, NATIVE_INTO, NATIVE_OVER, NATIVE_OUT)
                 or not 0 < wanted_step[2] < 2**64 or not 0 <= wanted_step[3] < 2**32
                 or not 0 < wanted_step[4] < 2**64):
             raise CommandError("invalid microscope step")

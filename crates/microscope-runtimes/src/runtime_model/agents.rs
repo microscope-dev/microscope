@@ -162,6 +162,10 @@ pub trait RuntimeAgent: std::fmt::Debug + Send + Sync {
         false
     }
 
+    fn steps_from_native(&self) -> bool {
+        false
+    }
+
     fn wanted(&self, arming: &Arming<'_>) -> bool {
         !arming.breakpoints.is_empty() || arming.step.is_some()
     }

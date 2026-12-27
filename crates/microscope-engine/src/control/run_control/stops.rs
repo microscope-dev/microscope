@@ -1137,6 +1137,59 @@ pub(crate) fn finish_barrier_if_ready<P: LiveTraceOps>(ctrl: &mut Controller<P>)
         .ok_or_else(|| Error::internal("ready barrier publishes a reason"))?;
     publish_stop(ctrl, triggering_thread, reason)
 }
+fn select_published_stop_frame<P: LiveTraceOps>(
+    ctrl: &mut Controller<P>,
+    stop_id: StopId,
+    triggering_thread: Pid,
+    reason: &StopReason,
+) {
+    let reported =
+        super::super::inspector::pauses::inspector_holds(ctrl, debug_thread_id(triggering_thread))
+            || match reason {
+                StopReason::LanguageException(_) | StopReason::Breakpoint { address: None, .. } => {
+                    true
+                }
+                StopReason::Step { .. } | StopReason::StepIncomplete { .. } | StopReason::Pause => {
+                    super::super::language_exceptions::agent_hook(ctrl, triggering_thread).is_some()
+                }
+                _ => false,
+            };
+    let paused_interpreted = (!reported && matches!(reason, StopReason::Pause))
+        .then(|| {
+            super::super::language_exceptions::native_paused_interpreted_frame(
+                ctrl,
+                stop_id,
+                triggering_thread,
+            )
+        })
+        .flatten();
+    let watched = match reason {
+        StopReason::Watchpoint { hits } => hits.first().and_then(|hit| {
+            match ctrl
+                .session
+                .inferior()?
+                .traps
+                .watch
+                .watchpoints
+                .get(&hit.watchpoint)?
+                .watchpoint
+                .scope
+            {
+                crate::WatchScope::Interpreted { frame, .. } => Some(frame),
+                _ => None,
+            }
+        }),
+        _ => None,
+    };
+    if reported {
+        super::super::language_exceptions::select_blamed_frame(ctrl, triggering_thread);
+    } else if let Some(frame) = paused_interpreted {
+        super::super::language_exceptions::select_frame_id(ctrl, triggering_thread, frame);
+    } else if let Some(frame) = watched {
+        super::super::language_exceptions::select_interpreted_frame(ctrl, triggering_thread, frame);
+    }
+}
+
 fn publish_stop<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
     triggering_thread: Pid,
@@ -1179,41 +1232,8 @@ fn publish_stop<P: LiveTraceOps>(
     }
 
     let process_id = process_id(inferior.tgid);
-    let reported =
-        super::super::inspector::pauses::inspector_holds(ctrl, debug_thread_id(triggering_thread))
-            || match reason {
-                StopReason::LanguageException(_) | StopReason::Breakpoint { address: None, .. } => {
-                    true
-                }
-                StopReason::Step { .. } | StopReason::StepIncomplete { .. } => {
-                    super::super::language_exceptions::agent_hook(ctrl, triggering_thread).is_some()
-                }
-                _ => false,
-            };
-
-    let watched = match reason {
-        StopReason::Watchpoint { ref hits } => hits.first().and_then(|hit| {
-            match ctrl
-                .session
-                .inferior()?
-                .traps
-                .watch
-                .watchpoints
-                .get(&hit.watchpoint)?
-                .watchpoint
-                .scope
-            {
-                crate::WatchScope::Interpreted { frame, .. } => Some(frame),
-                _ => None,
-            }
-        }),
-        _ => None,
-    };
-    if reported {
-        super::super::language_exceptions::select_blamed_frame(ctrl, triggering_thread);
-    } else if let Some(frame) = watched {
-        super::super::language_exceptions::select_interpreted_frame(ctrl, triggering_thread, frame);
-    }
+    super::super::runtime_agents::clear_agent_pause(ctrl);
+    select_published_stop_frame(ctrl, stop_id, triggering_thread, &reason);
 
     super::super::assignments::select_assigned_frame(ctrl, &reason);
 
