@@ -44,40 +44,11 @@ fn requests_wait_until_taken_or_withdrawn_and_the_directory_is_private() {
 }
 
 #[test]
-fn only_cpython_3_12_and_3_13_are_bootstrapped() {
-    let root = std::env::var_os("MICROSCOPE_CPYTHON")
-        .expect("MICROSCOPE_CPYTHON names the interpreters; run tests in the dev shell");
-    let root = Path::new(&root);
-
-    for (build, bootstrapped) in [
-        ("3.12", true),
-        ("3.13", true),
-        ("debian-3.13", true),
-        ("3.14", false),
-        ("standalone-3.14", false),
-        ("3.15", false),
-    ] {
-        let executable = root.join(build).join("python");
-        assert_eq!(
-            launches_bootstrapped_python(&executable),
-            bootstrapped,
-            "{build}: {}",
-            executable.display()
-        );
-    }
-
-    assert!(!launches_bootstrapped_python(Path::new("/bin/sh")));
-    assert!(!launches_bootstrapped_python(Path::new("/nonexistent")));
-
+fn bootstrap_environment_is_prepared_on_every_launch() {
     let mut environment = vec![("PYTHONPATH".into(), Some("/mine".into()))];
-    let launch = PythonLaunch::prepare(&root.join("3.12").join("python"), &mut environment, false)
+    let launch = PythonLaunch::prepare(Path::new("/usr/bin/env"), &mut environment, false)
         .expect("prepare")
-        .expect("a bootstrap for 3.12");
-
-    let fifo = launch.directory.join("fifo");
-    crate::backend::mkfifo_0600(&fifo).expect("a FIFO");
-    assert!(!launches_bootstrapped_python(&fifo));
-    std::fs::remove_file(&fifo).expect("remove the FIFO");
+        .expect("a bootstrap for any launched executable");
 
     let value = |name: &str| {
         environment
@@ -96,4 +67,64 @@ fn only_cpython_3_12_and_3_13_are_bootstrapped() {
         Some(launch.directory.join("wake").into_os_string())
     );
     assert_eq!(value(FOLLOW), None);
+
+    launch.request("/tmp/a.py").expect("request");
+    launch.drain();
+    assert!(
+        !launch.withdraw("/tmp/a.py").expect("withdraw after drain"),
+        "drain clears unread bootstrap requests across exec"
+    );
+}
+
+#[test]
+fn detects_cpython_flags_that_prevent_sitecustomize_bootstrap() {
+    let encode = |args: &[&str]| {
+        let mut bytes = Vec::new();
+        for arg in args {
+            bytes.extend_from_slice(arg.as_bytes());
+            bytes.push(0);
+        }
+        bytes
+    };
+
+    assert_eq!(
+        blocking_flag_in_cmdline(&encode(&["python3", "app.py"])),
+        None
+    );
+    assert_eq!(
+        blocking_flag_in_cmdline(&encode(&["python3", "-I", "app.py"])),
+        Some('I')
+    );
+    assert_eq!(
+        blocking_flag_in_cmdline(&encode(&["python3", "-E", "-m", "pkg"])),
+        Some('E')
+    );
+    assert_eq!(
+        blocking_flag_in_cmdline(&encode(&["python3", "-uS", "app.py"])),
+        Some('S')
+    );
+    assert_eq!(
+        blocking_flag_in_cmdline(&encode(&["python3", "-X", "dev", "-I", "app.py"])),
+        Some('I')
+    );
+    assert_eq!(
+        blocking_flag_in_cmdline(&encode(&["python3", "-W", "ignore", "-S", "app.py"])),
+        Some('S')
+    );
+    assert_eq!(
+        blocking_flag_in_cmdline(&encode(&["python3", "-Xdev", "app.py", "-I"])),
+        None
+    );
+    assert_eq!(
+        blocking_flag_in_cmdline(&encode(&["python3", "-c", "print('-I')"])),
+        None
+    );
+    assert_eq!(
+        blocking_flag_in_cmdline(&encode(&["python3", "-m", "pkg", "-E"])),
+        None
+    );
+    assert_eq!(
+        blocking_flag_in_cmdline(&encode(&["python3", "-W", "E", "app.py"])),
+        None
+    );
 }

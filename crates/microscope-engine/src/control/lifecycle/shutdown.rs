@@ -207,7 +207,9 @@ pub(crate) fn handle_exec_event<P: LiveTraceOps>(ctrl: &mut Controller<P>, pid: 
     inferior.traps.loader_site = None;
     inferior.runtimes.hooks.clear();
     let agent_cleanup = inferior.retire_agents_after_exit();
-    inferior.runtimes.python_launch = None;
+    if let Some(Ok(launch)) = inferior.runtimes.python_launch.as_ref() {
+        launch.drain();
+    }
     let had_arming_reasons = !inferior.traps.managed.unarmed.is_empty();
     inferior.traps.managed = super::super::managed::ManagedSites::default();
     inferior.traps.stack_moves.clear();
@@ -407,6 +409,7 @@ pub(crate) fn handle_terminal<P: LiveTraceOps>(
 
     if inferior.threads.is_empty() {
         super::super::watchpoints::discard_watchpoints(ctrl);
+        super::super::runtime_agents::note_unread_bootstrap_on_exit(ctrl);
         super::super::breakpoints::freeze_pending_on_exit(ctrl);
         let orphans = settle_stopped_fork_children(ctrl).ok_or(Error::NotRunning)?;
         let ended = Ended::Exited(process_id, status.clone());

@@ -36,14 +36,10 @@ pub struct PythonLaunch {
 
 impl PythonLaunch {
     pub(crate) fn prepare(
-        executable: &Path,
+        _executable: &Path,
         environment: &mut Vec<(OsString, Option<OsString>)>,
         follows: bool,
     ) -> Result<Option<Self>, Arc<str>> {
-        if !launches_bootstrapped_python(executable) {
-            return Ok(None);
-        }
-
         let launch = Self::create()?;
         let set = environment
             .iter()
@@ -79,22 +75,18 @@ impl PythonLaunch {
 
     /// Attaches a followed child interpreter to its ancestor's bootstrap directory using a
     /// per-PID `wake-<pid>` FIFO so each process gets its own request channel.
-    pub(crate) fn join(executable: &Path, pid: ProcessId) -> Result<Option<Self>, Arc<str>> {
-        if !launches_bootstrapped_python(executable) {
+    pub(crate) fn join(_executable: &Path, pid: ProcessId) -> Result<Option<Self>, Arc<str>> {
+        let Ok(environment) = crate::backend::process_environ(pid) else {
             return Ok(None);
-        }
-
-        let environment = crate::backend::process_environ(pid).map_err(problem)?;
+        };
         let prefix = format!("{WAKE}=");
-        let wake = environment
+        let Some(wake) = environment
             .split(|&byte| byte == 0)
             .find_map(|entry| entry.strip_prefix(prefix.as_bytes()))
             .map(|path| PathBuf::from(std::ffi::OsStr::from_bytes(path)))
-            .ok_or(
-                "the interpreter was not started with microscope's launch bootstrap, which \
-                 CPython 3.12 and 3.13 need for the Python agent; launch the program that \
-                 starts it with microscope",
-            )?;
+        else {
+            return Ok(None);
+        };
         let directory = wake
             .parent()
             .filter(|directory| directory.parent() == Some(Path::new("/tmp")))
@@ -206,6 +198,16 @@ impl PythonLaunch {
         }
     }
 
+    pub(super) fn drain(&self) {
+        let mut buffer = [0; 4096];
+        loop {
+            match (&self.channel).read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+    }
+
     pub(super) fn withdraw(&self, path: &str) -> Result<bool, Arc<str>> {
         let mut unread = Vec::new();
         let mut buffer = [0; 4096];
@@ -238,97 +240,52 @@ impl Drop for PythonLaunch {
     }
 }
 
-fn launches_bootstrapped_python(executable: &Path) -> bool {
-    use object::read::elf::{Dyn as _, SectionHeader as _, Sym as _};
-    use object::{Object as _, ObjectSection as _, ReadRef as _};
+/// Returns the CPython CLI flag (`'I'`, `'E'`, or `'S'`) if `pid` was started
+/// with an option that prevents importing `sitecustomize` from `PYTHONPATH`.
+pub(super) fn bootstrap_blocking_flag(pid: ProcessId) -> Option<char> {
+    let cmdline = crate::backend::process_cmdline(pid).ok()?;
+    blocking_flag_in_cmdline(&cmdline)
+}
 
-    let Ok(file) = crate::backend::open_nonblock_read(executable) else {
-        return false;
-    };
-    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
-        return false;
-    }
-    let data = object::ReadCache::new(file);
-    if let Ok(parsed) = crate::debug_info::macho::parse_native_read_ref(&data)
-        && matches!(parsed, object::File::MachO64(_) | object::File::MachO32(_))
-    {
-        if let Ok(imports) = parsed.imports()
-            && imports.iter().any(|import| {
-                let lib = import.library();
-                [
-                    b"libpython3.12".as_slice(),
-                    b"libpython3.13",
-                    b"Python.framework/Versions/3.12",
-                    b"Python.framework/Versions/3.13",
-                ]
-                .iter()
-                .any(|needle| memchr::memmem::find(lib, needle).is_some())
-            })
-        {
-            return true;
+fn blocking_flag_in_cmdline(cmdline: &[u8]) -> Option<char> {
+    let mut args = cmdline.split(|&byte| byte == 0);
+    // Skip argv[0].
+    args.next()?;
+    let mut skip_next = false;
+
+    for arg in args {
+        if arg.is_empty() {
+            continue;
         }
-        return parsed
-            .symbol_by_name("_Py_Version")
-            .or_else(|| parsed.symbol_by_name("Py_Version"))
-            .and_then(|sym| {
-                use object::ObjectSymbol as _;
-                let section = sym
-                    .section()
-                    .index()
-                    .and_then(|idx| parsed.section_by_index(idx).ok())?;
-                let within = usize::try_from(sym.address().checked_sub(section.address())?).ok()?;
-                let bytes = section.data().ok()?.get(within..within + 4)?;
-                Some(u32::from_le_bytes(bytes.try_into().ok()?))
-            })
-            .is_some_and(|version| {
-                let version = microscope_lang_python::PyVersion(version);
-                version.major() == 3 && (12..=13).contains(&version.minor())
-            });
-    }
-    let Ok(elf) = object::read::elf::ElfFile64::<object::Endianness, _>::parse(&data) else {
-        return false;
-    };
-    let endian = elf.endian();
-    let sections = elf.elf_section_table();
-    let library = sections.iter().any(|section| {
-        let Ok(Some((entries, link))) = section.dynamic(endian, &data) else {
-            return false;
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if arg == b"--" || arg == b"-" || !arg.starts_with(b"-") {
+            break;
+        }
+        if arg.starts_with(b"--") {
+            continue;
+        }
+        let Some(mut rest) = arg.strip_prefix(b"-") else {
+            break;
         };
-        let Ok(strings) = sections.strings(endian, &data, link) else {
-            return false;
-        };
-        entries.iter().any(|entry| {
-            entry.d_tag(endian) == object::elf::DT_NEEDED
-                && entry.string(endian, strings).is_ok_and(|name| {
-                    [b"libpython3.12".as_slice(), b"libpython3.13"]
-                        .iter()
-                        .any(|prefix| name.starts_with(prefix))
-                })
-        })
-    });
-    if library {
-        return true;
-    }
-
-    super::node_launch::dynamic_symbol(&elf, &data, b"Py_Version")
-        .and_then(|symbol| {
-            let index = symbol.st_shndx(endian);
-            if index == object::elf::SHN_UNDEF || index >= object::elf::SHN_LORESERVE {
-                return None;
+        while let Some((&flag, tail)) = rest.split_first() {
+            match flag {
+                b'c' | b'm' => return None,
+                b'W' | b'X' => {
+                    if tail.is_empty() {
+                        skip_next = true;
+                    }
+                    break;
+                }
+                b'I' | b'E' | b'S' => return Some(char::from(flag)),
+                _ => rest = tail,
             }
+        }
+    }
 
-            let section = elf
-                .section_by_index(object::SectionIndex(usize::from(index)))
-                .ok()?;
-            let (offset, _) = section.file_range()?;
-            let within = symbol.st_value(endian).checked_sub(section.address())?;
-            let bytes = data.read_bytes_at(offset.checked_add(within)?, 4).ok()?;
-            Some(u32::from_le_bytes(bytes.try_into().ok()?))
-        })
-        .is_some_and(|version| {
-            let version = microscope_lang_python::PyVersion(version);
-            version.major() == 3 && (12..=13).contains(&version.minor())
-        })
+    None
 }
 
 #[cfg(test)]

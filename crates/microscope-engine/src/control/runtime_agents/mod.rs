@@ -281,6 +281,38 @@ impl super::Inferior {
     }
 }
 
+/// If a bootstrapped Python 3.12/3.13 process exits while its bootstrap request
+/// is still unread in the FIFO (so `sitecustomize` never ran), replace the
+/// generic awaiting message with the specific bootstrap diagnostic before
+/// pending breakpoint reasons are frozen for the exit warning.
+pub(super) fn note_unread_bootstrap_on_exit<P: LiveTraceOps>(ctrl: &mut Controller<P>) {
+    let Some(inferior) = ctrl.session.inferior_mut() else {
+        return;
+    };
+    let Some(Ok(launch)) = inferior.runtimes.python_launch.as_ref() else {
+        return;
+    };
+    for (&runtime, installation) in &mut inferior.runtimes.agents {
+        if let State::Awaiting(Request {
+            source:
+                Some(Source {
+                    bootstrap: Some(path),
+                    ..
+                }),
+            timer,
+        }) = &mut installation.state
+            && launch.withdraw(path).unwrap_or(false)
+        {
+            *timer = Timer::Expired;
+            inferior
+                .traps
+                .managed
+                .unarmed
+                .insert(runtime, BOOTSTRAP_TIMED_OUT.into());
+        }
+    }
+}
+
 pub(crate) fn agent_timeout<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
     now: Instant,
@@ -606,6 +638,18 @@ fn configure_agent<P: LiveTraceOps>(
     };
 
     let bootstrap = if prepared.bootstrapped {
+        if let Some(flag) = super::python_launch::bootstrap_blocking_flag(inferior.tgid) {
+            files.acknowledge(generation)?;
+            return Err(AgentFailure::Refused(
+                format!(
+                    "the Python launch bootstrap did not run because CPython was started with \
+                     -{flag}; CPython 3.12 and 3.13 breakpoints need sitecustomize from \
+                     PYTHONPATH, which -I, -E, and -S prevent (run without -{flag} or use \
+                     Python 3.14+)"
+                )
+                .into(),
+            ));
+        }
         let requested = match inferior.runtimes.python_launch.as_ref() {
             Some(Ok(launch)) => launch.request(&path),
             Some(Err(reason)) => Err(Arc::clone(reason)),

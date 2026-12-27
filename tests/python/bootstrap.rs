@@ -116,3 +116,107 @@ async fn launch_bootstrap_is_invisible_and_takes_breakpoints(interpreter: &str) 
 
     session.shutdown().await;
 }
+
+#[test]
+fn cpython_312_and_313_stop_through_wrapper_launches_and_warn_on_isolated_flags() {
+    let scratch = crate::support::ScratchDir::new("python-launch-wrappers");
+    let script = scratch.path().join("target.py");
+    std::fs::write(
+        &script,
+        "\
+def compute(n):
+    answer = n * 2
+    return answer
+
+print(compute(21))
+",
+    )
+    .expect("write target script");
+
+    let run = |args: &[&str], extra_path: Option<&std::path::Path>| {
+        let mut cmd = std::process::Command::new(crate::support::microscope_bin());
+        cmd.env_remove(crate::support::python::SYSCONFIGDATA_NAME);
+        if let Some(dir) = extra_path {
+            let current = std::env::var_os("PATH").unwrap_or_default();
+            let mut path = dir.as_os_str().to_owned();
+            path.push(":");
+            path.push(current);
+            cmd.env("PATH", path);
+        }
+        cmd.args([
+            "debug",
+            "--batch",
+            "-e",
+            "break target.py:3",
+            "-e",
+            "run",
+            "-e",
+            "print answer",
+        ])
+        .args(args)
+        .output()
+        .expect("run microscope debug")
+    };
+
+    for interpreter in ["3.12", "3.13"] {
+        let py = crate::support::python::interpreter(interpreter);
+        let py_dir = py.parent().expect("interpreter dir");
+        let py_str = py.to_str().expect("UTF-8 interpreter path");
+        let script_str = script.to_str().expect("UTF-8 script path");
+
+        // 1. Wrapper via /usr/bin/env (execs python with same PID).
+        let env_out = run(&["/usr/bin/env", "--", "python", script_str], Some(py_dir));
+        let env_text = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&env_out.stdout),
+            String::from_utf8_lossy(&env_out.stderr)
+        );
+        assert!(
+            env_text.contains("stopped at breakpoint 1") && env_text.contains("answer = 42"),
+            "{interpreter} via /usr/bin/env:\n{env_text}"
+        );
+
+        // 2. Wrapper via /bin/sh -c "exec python ..."
+        let exec_cmd = format!("exec '{py_str}' '{script_str}'");
+        let sh_exec_out = run(&["/bin/sh", "--", "-c", &exec_cmd], None);
+        let sh_exec_text = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&sh_exec_out.stdout),
+            String::from_utf8_lossy(&sh_exec_out.stderr)
+        );
+        assert!(
+            sh_exec_text.contains("stopped at breakpoint 1")
+                && sh_exec_text.contains("answer = 42"),
+            "{interpreter} via sh -c exec:\n{sh_exec_text}"
+        );
+
+        // 3. Wrapper via /bin/sh -c "python ...; true" (forked child followed by default).
+        let child_cmd = format!("'{py_str}' '{script_str}'; true");
+        let sh_child_out = run(&["/bin/sh", "--", "-c", &child_cmd], None);
+        let sh_child_text = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&sh_child_out.stdout),
+            String::from_utf8_lossy(&sh_child_out.stderr)
+        );
+        assert!(
+            sh_child_text.contains("stopped at breakpoint 1")
+                && sh_child_text.contains("answer = 42"),
+            "{interpreter} via sh -c child:\n{sh_child_text}"
+        );
+
+        // 4. Isolated/no-env/no-site flags (-I, -E, -S) must explain clearly why bootstrap did not run.
+        for flag in ["-I", "-E", "-S"] {
+            let out = run(&[py_str, "--", flag, script_str], None);
+            let text = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(
+                text.contains(&format!("started with {flag}"))
+                    && text.contains("sitecustomize from PYTHONPATH"),
+                "{interpreter} with {flag} should warn clearly:\n{text}"
+            );
+        }
+    }
+}
