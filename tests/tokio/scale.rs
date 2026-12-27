@@ -54,6 +54,7 @@ async fn tasks_are_listed_once_at_a_bounded_cost_a_page() {
             next,
             gaps,
             usage,
+            notes: _,
         } = scenario
             .operation("tasks", scenario.handle().tasks(from, PAGE))
             .await;

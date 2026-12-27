@@ -122,11 +122,11 @@ fn a_launched_python_program_breaks_steps_and_stops_at_an_uncaught_exception() {
     let stop = resume(&mut dap, "stepIn", &stop);
     assert_eq!(stop.reason, "step", "{stop:?}");
     let frame = assert_focused(&mut dap, &stop, "callee", "CALLEE_FIRST");
-    let callee_scopes = dap.request("scopes", json!({"frameId": frame["id"]}));
+    let inner_scopes = dap.request("scopes", json!({"frameId": frame["id"]}));
     assert_eq!(
-        callee_scopes["scopes"][0]["line"],
+        inner_scopes["scopes"][0]["line"],
         line_of(&source("python/stepping.py"), "def callee(value):"),
-        "scopes should report callee first line: {callee_scopes}"
+        "scopes should report callee first line: {inner_scopes}"
     );
     assert_eq!(variable(&mut dap, &frame, "Arguments", "value"), "1");
     let stop = resume(&mut dap, "stepOut", &stop);

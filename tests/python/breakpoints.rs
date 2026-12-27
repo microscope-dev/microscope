@@ -572,6 +572,7 @@ fn relative_breakpoint_prefers_file_in_cwd_over_library_with_same_name() {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[expect(clippy::too_many_lines)]
 fn stripped_monitoring_symbols_still_select_user_python_frame_and_hide_unnamed_helpers() {
     use std::os::unix::fs::PermissionsExt as _;
 

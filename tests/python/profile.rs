@@ -1195,7 +1195,7 @@ mod bpf {
         // truncates while Python frames continue. `spin` must still receive
         // the dominant inclusive time rather than `list_sort_impl` taking it.
         let deep_out = scratch.path().join("deep.usprof");
-        let deep_script = r#"
+        let deep_script = r"
 import sys, time
 sys.setrecursionlimit(100000)
 def spin(until):
@@ -1211,7 +1211,7 @@ def down_c(n, s):
 end = time.process_time() + 0.6
 while time.process_time() < end:
     down_c(40, 0.05)
-"#;
+";
         let finished = Command::new(held::launcher())
             .arg(crate::support::microscope_bin())
             .args(["record", "--syscalls", "off", "--output"])
@@ -1246,7 +1246,7 @@ while time.process_time() < end:
         // 2. Frequent short Python callbacks from C (`map`, `sorted`, `__hash__`):
         // samples during frame entry/exit must never place Python frames above `_start`.
         let window_out = scratch.path().join("window.usprof");
-        let window_script = r#"
+        let window_script = r"
 import time
 class A:
     def __init__(self, x): self.x = x
@@ -1262,7 +1262,7 @@ def loop(n):
 end = time.process_time() + 0.6
 while time.process_time() < end:
     loop(10000)
-"#;
+";
         let finished = Command::new(held::launcher())
             .arg(crate::support::microscope_bin())
             .args(["record", "--syscalls", "off", "--output"])
@@ -1298,9 +1298,10 @@ while time.process_time() < end:
 
     #[test]
     #[ignore = "needs CAP_BPF and CAP_PERFMON: run with `just test-bpf`"]
+    #[expect(clippy::cast_precision_loss)]
     fn kernel_time_is_attributed_by_default_and_not_stretched_without_kernel_stacks() {
         let scratch = crate::support::ScratchDir::new("python-bpf-kernel-time");
-        let script = r#"
+        let script = r"
 import time
 cpu = time.thread_time
 def alloc(s):
@@ -1315,7 +1316,7 @@ def compute(s):
             x = (x * 31 + i) & 0xFFFF
 alloc(0.5)
 compute(0.5)
-"#;
+";
 
         // 1. Default record with BPF rights samples kernel stacks by default:
         // alloc() (mostly kernel page faults) and compute() (pure user) each
@@ -1407,14 +1408,17 @@ compute(0.5)
 
     #[test]
     #[ignore = "needs CAP_BPF and CAP_PERFMON: run with `just test-bpf`"]
+    #[expect(clippy::too_many_lines)]
     fn short_forked_children_and_attached_forks_keep_python_names_from_the_start() {
+        use std::io::Read as _;
+
         let scratch = crate::support::ScratchDir::new("python-bpf-forks");
 
         // 1. 40 short-lived forked children, each burning 20 ms in `job()`.
         // Without BPF sched_process_fork layout inheritance, nearly every
         // child sample loses Python names.
         let short_out = scratch.path().join("short_forks.usprof");
-        let short_script = r#"
+        let short_script = r"
 import os, time
 def job(ms):
     end = time.process_time() + ms / 1000
@@ -1428,7 +1432,7 @@ for _ in range(40):
         job(20)
         os._exit(0)
     os.waitpid(pid, 0)
-"#;
+";
         let finished = Command::new(held::launcher())
             .arg(crate::support::microscope_bin())
             .args(["record", "--syscalls", "off", "--output"])
@@ -1498,7 +1502,6 @@ time.sleep(0.1)  # sleep-ok: workload
             .spawn()
             .expect("spawn parent for attach fork");
         let mut ready = [0u8; 6];
-        use std::io::Read as _;
         child
             .stdout
             .as_mut()
@@ -1558,6 +1561,7 @@ time.sleep(0.1)  # sleep-ok: workload
 
 #[cfg(target_os = "linux")]
 #[test]
+#[expect(clippy::too_many_lines)]
 fn record_and_profile_json_report_why_python_cannot_be_read() {
     use object::{Object as _, ObjectSection as _, ObjectSymbol as _};
     use std::os::unix::fs::PermissionsExt as _;

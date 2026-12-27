@@ -322,7 +322,9 @@ pub(super) fn stream_child_pipe<W: std::io::Write>(
             Ok(0) | Err(_) => break,
             Ok(n) => n,
         };
-        let bytes = &chunk[..n];
+        let Some(bytes) = chunk.get(..n) else {
+            break;
+        };
         let _ = passthrough.write_all(bytes);
         let _ = passthrough.flush();
 

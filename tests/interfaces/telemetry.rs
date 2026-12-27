@@ -661,6 +661,7 @@ fn run_unbuffers_python_stdout_by_default_and_respects_user_override() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines)]
 fn run_record_and_debug_batch_preserve_exit_codes_and_signal_status() {
     let scratch = unique_temp_dir("exit-status");
 
@@ -774,6 +775,7 @@ fn run_record_and_debug_batch_preserve_exit_codes_and_signal_status() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines)]
 fn run_ctrlc_lets_child_clean_up_and_second_ctrlc_sends_sigterm() {
     let scratch = unique_temp_dir("ctrlc");
     let signals_script = scratch.join("signals_seen.py");
@@ -944,6 +946,7 @@ sys.exit(code)
 }
 
 #[test]
+#[expect(clippy::too_many_lines)]
 fn run_parses_python_log_levels_joins_tracebacks_and_leaves_unleveled_stderr_unspecified() {
     let scratch = unique_temp_dir("log-levels");
     let run_dir = scratch.join("run");

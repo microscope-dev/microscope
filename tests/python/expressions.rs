@@ -520,6 +520,7 @@ pub fn local<'v>(variables: &'v [Variable], name: &str, stop: &Stop<'_>) -> &'v 
 }
 
 #[tokio::test]
+#[expect(clippy::too_many_lines)]
 async fn scopes_read_frame_locals_hidden_slots_and_refuse_native_fallback() {
     let find_thread = |truth: &[Vec<String>]| -> u64 {
         truth

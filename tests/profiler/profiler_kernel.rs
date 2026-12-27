@@ -119,6 +119,7 @@ fn recording_without_kernel_stacks_opens_only_what_an_unprivileged_user_may() {
 
 #[test]
 #[ignore = "needs CAP_BPF and CAP_PERFMON; use MICROSCOPE_BPF_LAUNCHER"]
+#[expect(clippy::too_many_lines)]
 fn kernel_read_samples_cover_cpu_time_and_keep_the_calling_user_stack() {
     let launcher = std::env::var_os("MICROSCOPE_BPF_LAUNCHER").expect("the BPF launcher");
     let scratch = ScratchDir::new("profiler-kernel");
