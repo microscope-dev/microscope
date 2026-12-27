@@ -235,7 +235,7 @@ fn parse_gnu_debuglink(bytes: &[u8], endian: Endianness) -> Option<(Vec<u8>, u32
     Some((filename.to_vec(), crc))
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use std::path::Path;
 
@@ -269,9 +269,14 @@ mod tests {
 
     #[test]
     fn header_meta_and_load_bias_match_full_object_parse() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join("build/test-programs/profile-stacks-gcc-o0");
+        let path = if fixture.exists() {
+            fixture
+        } else {
+            std::env::current_exe().expect("current_exe")
+        };
         let bytes = std::fs::read(&path).expect("read fixture");
         let full = object::File::parse(bytes.as_slice()).expect("full parse");
         let meta = parse_elf_header_meta(bytes.as_slice()).expect("elf meta");
@@ -321,10 +326,15 @@ mod tests {
         }
 
         // Verify header-only inspection does not read `.symtab` / `.strtab`:
-        // reading `containers-rust-o2` headers touches only a small fraction of the file.
-        let large_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        // reading a large Rust ELF binary touches only a small fraction of the file.
+        let large_fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join("build/test-programs/containers-rust-o2");
+        let large_path = if large_fixture.exists() {
+            large_fixture
+        } else {
+            std::env::current_exe().expect("current_exe")
+        };
         let (file, len) = crate::debug_info::elf_file::open_checked(&large_path).expect("open");
         let bytes_read = std::cell::Cell::new(0usize);
         let cache = object::ReadCache::new(Counting(
