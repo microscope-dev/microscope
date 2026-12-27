@@ -45,17 +45,11 @@ impl PythonRuntime {
                 if returning == Some(thread) {
                     return Some(injection::Candidate { thread, native });
                 }
-                let instruction = stop.instruction(thread)?;
-                let at_entry = self
-                    .entries
-                    .iter()
-                    .any(|entry| bias.load(*entry) == Some(instruction));
-                let inside = self.evaluation.iter().any(|range| {
-                    bias.load(range.start)
-                        .zip(bias.load(range.end))
-                        .is_some_and(|(start, end)| start <= instruction && instruction < end)
-                });
-                (at_entry || inside).then_some(injection::Candidate { thread, native })
+                // Requesting any live CPython thread (not just threads currently
+                // inside _PyEval_EvalFrameDefault) ensures attaching hits
+                // breakpoints even when threads are sleeping in C/syscalls.
+                let _ = (bias, &self.entries, &self.evaluation);
+                Some(injection::Candidate { thread, native })
             })
             .collect::<Vec<_>>();
         candidates.sort_unstable_by_key(|candidate| {
@@ -389,8 +383,11 @@ impl RuntimeAgent for PythonRuntime {
         let exceptions = exceptions::bits(arming.exceptions);
         let source = agent::script(library, generation, &probes(arming)?, stepping, exceptions)
             .map_err(|failure| Arc::<str>::from(failure.to_string()))?;
+        let claim_key = serde_json::to_string(&format!("_microscope_asked_{library}_{generation}"))
+            .map_err(|failure| Arc::<str>::from(failure.to_string()))?;
         let mut script = format!(
-            "import os as __microscope_os\nif __microscope_os.getpid() == {}:\n",
+            "import os as __microscope_os, sys as __microscope_sys, _thread as __microscope_thread\n\
+             if __microscope_os.getpid() == {} and __microscope_sys.__dict__.setdefault({claim_key}, __microscope_thread.get_ident()) == __microscope_thread.get_ident():\n",
             process.get()
         );
         for line in source.lines() {
@@ -415,15 +412,40 @@ impl RuntimeAgent for PythonRuntime {
                 bootstrapped: true,
             });
         }
-        let plan = self.prepare_agent(stop, script, (Some(thread), Some(thread)), arming)?;
+        let primary = self.prepare_agent(stop, script, (Some(thread), Some(thread)), arming)?;
         let reading = self.reading()?;
         let runtime = stop
             .load_bias()
             .load(reading.runtime.start)
             .ok_or_else(|| AgentFailure::from("the runtime address overflows"))?;
+
+        let mut plans = vec![primary];
+        let returning = arming.step.is_some_and(|step| step.returning);
+        if !returning {
+            // Ask every other live CPython thread as well so an idle main
+            // thread cannot starve a busy worker; `Ticket::retire` clears all
+            // unread requests once the first thread acknowledges.
+            for other in stop.threads() {
+                if other == thread {
+                    continue;
+                }
+                if let Ok(plan) =
+                    self.prepare_agent(stop, script, (Some(other), Some(other)), arming)
+                    && !plans
+                        .iter()
+                        .any(|existing| existing.state.address == plan.state.address)
+                {
+                    plans.push(plan);
+                }
+            }
+        }
+        let writes = plans
+            .iter()
+            .flat_map(|plan| plan.writes.iter().cloned())
+            .collect();
         Ok(PreparedAgentRequest {
-            ticket: ticket(&reading.layout, runtime, &plan),
-            writes: plan.writes.into(),
+            ticket: tickets(&reading.layout, runtime, &plans),
+            writes,
             bootstrapped: false,
         })
     }
@@ -665,56 +687,79 @@ pub(super) fn command(
     Ok(writes)
 }
 
+#[cfg(test)]
 pub(super) fn ticket(
     layout: &PythonLayout,
     runtime: VirtualAddress,
     plan: &injection::Plan,
 ) -> Arc<dyn AgentRequestTicket> {
-    let [path, pending, _] = &plan.writes;
-    debug_assert!(
-        path.bytes.last() == Some(&0),
-        "the script path written at {:#x} for thread {} is not terminated",
-        path.address,
-        plan.thread
-    );
-    debug_assert_eq!(
-        path.expected.len(),
-        path.bytes.len(),
-        "the script path at {:#x} for thread {} expects other bytes than it writes",
-        path.address,
-        plan.thread
-    );
-    debug_assert!(
-        pending.bytes == 1_i32.to_le_bytes(),
-        "the write at {:#x} for thread {} sets no pending request",
-        pending.address,
-        plan.thread
-    );
-    debug_assert_eq!(
-        pending.expected.len(),
-        4,
-        "the pending flag at {:#x} for thread {} is not an int",
-        pending.address,
-        plan.thread
-    );
+    tickets(layout, runtime, std::slice::from_ref(plan))
+}
+
+fn tickets(
+    layout: &PythonLayout,
+    runtime: VirtualAddress,
+    plans: &[injection::Plan],
+) -> Arc<dyn AgentRequestTicket> {
+    let entries = plans
+        .iter()
+        .map(|plan| {
+            let [path, pending, _] = &plan.writes;
+            debug_assert!(
+                path.bytes.last() == Some(&0),
+                "the script path written at {:#x} for thread {} is not terminated",
+                path.address,
+                plan.thread
+            );
+            debug_assert_eq!(
+                path.expected.len(),
+                path.bytes.len(),
+                "the script path at {:#x} for thread {} expects other bytes than it writes",
+                path.address,
+                plan.thread
+            );
+            debug_assert!(
+                pending.bytes == 1_i32.to_le_bytes(),
+                "the write at {:#x} for thread {} sets no pending request",
+                pending.address,
+                plan.thread
+            );
+            debug_assert_eq!(
+                pending.expected.len(),
+                4,
+                "the pending flag at {:#x} for thread {} is not an int",
+                pending.address,
+                plan.thread
+            );
+            TicketEntry {
+                state: plan.state,
+                path: path.clone(),
+                pending: pending.clone(),
+            }
+        })
+        .collect();
     Arc::new(Ticket {
         layout: layout.clone(),
         runtime,
-        state: plan.state,
-        path: path.clone(),
-        pending: pending.clone(),
+        entries,
     })
 }
 
-/// Tracks a pending PEP 768 injection so it can be verified and cleared safely on cancellation
-/// or completion without clobbering a recycled thread state or another tool's request.
+#[derive(Debug)]
+struct TicketEntry {
+    state: threads::ThreadState,
+    path: RuntimeWrite,
+    pending: RuntimeWrite,
+}
+
+/// Tracks pending PEP 768 injections across one or more threads so every unread
+/// slot is verified and cleared safely on acknowledgment or cancellation without
+/// clobbering a recycled thread state or another tool's request.
 #[derive(Debug)]
 struct Ticket {
     layout: PythonLayout,
     runtime: VirtualAddress,
-    state: threads::ThreadState,
-    path: RuntimeWrite,
-    pending: RuntimeWrite,
+    entries: Vec<TicketEntry>,
 }
 
 impl AgentRequestTicket for Ticket {
@@ -738,63 +783,66 @@ impl AgentRequestTicket for Ticket {
         if let Some(gap) = gaps.into_iter().next() {
             return Err(gap);
         }
-        let mut same = states
-            .iter()
-            .filter(|state| state.address == self.state.address);
-        let Some(state) = same.next() else {
-            return Ok(AgentRetirement::Retired(Vec::new()));
-        };
-        if same.next().is_some()
-            || state.interpreter_state != self.state.interpreter_state
-            || state.native != self.state.native
-        {
-            return Err("the Python request's thread-state identity changed".into());
-        }
-
-        let pending = reader.bytes(self.pending.address, 4)?;
-        if pending != [0; 4] && pending != 1_i32.to_le_bytes() {
-            return Err("the Python pending request flag is invalid".into());
-        }
-
-        let path = reader.bytes(self.path.address, self.path.bytes.len() as u64)?;
-        let ours = path == self.path.bytes;
-        let partial_ours = proof == AgentRetirementProof::Unresumed
-            && path
-                .iter()
-                .zip(self.path.expected.iter().zip(&self.path.bytes))
-                .all(|(held, (before, after))| held == before || held == after);
-
-        if proof == AgentRetirementProof::Unresumed && !partial_ours {
-            return Err("the unresumed Python script slot has an unowned change".into());
-        }
-        if proof != AgentRetirementProof::Unresumed && !ours && path.first() != Some(&0) {
-            return Err("another request replaced the Python script slot".into());
-        }
-
-        if pending == [0; 4] && proof == AgentRetirementProof::Cancel {
-            return Ok(AgentRetirement::Unconfirmed);
-        }
 
         let mut writes = Vec::new();
-        if pending != [0; 4] {
-            if !ours && !partial_ours {
-                return Err("the pending Python request is not owned".into());
+        for entry in &self.entries {
+            let mut same = states
+                .iter()
+                .filter(|state| state.address == entry.state.address);
+            let Some(state) = same.next() else {
+                continue;
+            };
+            if same.next().is_some()
+                || state.interpreter_state != entry.state.interpreter_state
+                || state.native != entry.state.native
+            {
+                return Err("the Python request's thread-state identity changed".into());
             }
-            writes.push(RuntimeWrite {
-                address: self.pending.address,
-                expected: pending,
-                bytes: vec![0; 4],
-            });
-        }
 
-        if let Some(&first) = path.first()
-            && first != 0
-        {
-            writes.push(RuntimeWrite {
-                address: self.path.address,
-                expected: vec![first],
-                bytes: vec![0],
-            });
+            let pending = reader.bytes(entry.pending.address, 4)?;
+            if pending != [0; 4] && pending != 1_i32.to_le_bytes() {
+                return Err("the Python pending request flag is invalid".into());
+            }
+
+            let path = reader.bytes(entry.path.address, entry.path.bytes.len() as u64)?;
+            let ours = path == entry.path.bytes;
+            let partial_ours = proof == AgentRetirementProof::Unresumed
+                && path
+                    .iter()
+                    .zip(entry.path.expected.iter().zip(&entry.path.bytes))
+                    .all(|(held, (before, after))| held == before || held == after);
+
+            if proof == AgentRetirementProof::Unresumed && !partial_ours {
+                return Err("the unresumed Python script slot has an unowned change".into());
+            }
+            if proof != AgentRetirementProof::Unresumed && !ours && path.first() != Some(&0) {
+                return Err("another request replaced the Python script slot".into());
+            }
+
+            if pending == [0; 4] && proof == AgentRetirementProof::Cancel {
+                return Ok(AgentRetirement::Unconfirmed);
+            }
+
+            if pending != [0; 4] {
+                if !ours && !partial_ours {
+                    return Err("the pending Python request is not owned".into());
+                }
+                writes.push(RuntimeWrite {
+                    address: entry.pending.address,
+                    expected: pending,
+                    bytes: vec![0; 4],
+                });
+            }
+
+            if let Some(&first) = path.first()
+                && first != 0
+            {
+                writes.push(RuntimeWrite {
+                    address: entry.path.address,
+                    expected: vec![first],
+                    bytes: vec![0],
+                });
+            }
         }
 
         Ok(AgentRetirement::Retired(writes))

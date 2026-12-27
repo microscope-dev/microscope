@@ -1292,3 +1292,106 @@ async fn automatic_agents_use_target_process_ids_in_a_nested_pid_namespace() {
         session.detach_and_finish().await;
     }
 }
+
+#[tokio::test]
+async fn attach_hits_bursty_worker_and_retracts_idle_thread_requests() {
+    use microscope::{Debugger, ProcessId, StopReason};
+    use std::io::BufRead as _;
+    use std::process::Stdio;
+
+    for interpreter in ["3.14", "3.14t"] {
+        let mut cmd = std::process::Command::new(python::interpreter(interpreter));
+        cmd.arg(python::fixture("attach_bursty_worker.py"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for (key, value) in python::environment() {
+            if let Some(value) = value {
+                cmd.env(key, value);
+            } else {
+                cmd.env_remove(key);
+            }
+        }
+        let mut child = cmd.spawn().expect("spawn attach_bursty_worker");
+
+        let stdin = child.stdin.take().expect("child stdin");
+        let stdout = child.stdout.take().expect("child stdout");
+        let mut stderr = child.stderr.take().expect("child stderr");
+        let mut reader = std::io::BufReader::new(stdout);
+        let mut ready = String::new();
+        reader.read_line(&mut ready).expect("read READY");
+        assert!(ready.contains("READY"), "{interpreter}: {ready}");
+
+        let pid = ProcessId::new(u64::from(child.id()));
+        let debug_files = microscope::DebugFileOptions {
+            directories: python::debug_directory(interpreter).into_iter().collect(),
+            ..microscope::DebugFileOptions::default()
+        };
+        let debugger = Debugger::new_with(python::interpreter(interpreter), &debug_files)
+            .expect("create debugger");
+        let handle = debugger.handle();
+        let stop_id = handle
+            .attach_process(pid)
+            .await
+            .expect("attach to bursty worker");
+        let _bp = handle
+            .add_breakpoint_with(
+                control_line("attach_bursty_worker.py", "# BURST_LINE"),
+                microscope::BreakpointOptions {
+                    pending: true,
+                    ..microscope::BreakpointOptions::default()
+                },
+            )
+            .await
+            .expect("add breakpoint in bursty worker");
+
+        let mut events = handle.subscribe();
+        handle
+            .continue_execution(
+                stop_id,
+                microscope::ResumeScope::Process(pid),
+                microscope::ExceptionDisposition::Pass,
+            )
+            .await
+            .expect("continue attached process");
+        let reason = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            loop {
+                match events.recv().await {
+                    Ok(microscope::DebuggerEvent::InferiorStopped { reason, .. }) => {
+                        break reason;
+                    }
+                    Ok(_) => {}
+                    Err(error) => panic!("event stream failed: {error}"),
+                }
+            }
+        })
+        .await
+        .expect("breakpoint hit in bursty worker timed out");
+        assert!(
+            matches!(reason, StopReason::Breakpoint { .. }),
+            "{interpreter}: expected Breakpoint stop, got {reason:?}"
+        );
+
+        debugger.shutdown().await.expect("detach cleanly");
+        drop(stdin);
+
+        let status = child.wait().expect("wait for child exit");
+        let mut rest_out = String::new();
+        let _ = std::io::Read::read_to_string(&mut reader, &mut rest_out);
+        let mut err_text = String::new();
+        let _ = std::io::Read::read_to_string(&mut stderr, &mut err_text);
+
+        assert!(
+            status.success(),
+            "{interpreter}: child exited with {status}\nstdout: {rest_out}\nstderr: {err_text}"
+        );
+        assert!(
+            rest_out.contains("IDLE WOKE") && rest_out.contains("DONE"),
+            "{interpreter}: missing IDLE WOKE / DONE in:\n{rest_out}\nstderr:\n{err_text}"
+        );
+        assert!(
+            !err_text.contains("Can't open debugger script"),
+            "{interpreter}: idle thread printed leftover PEP 768 error:\n{err_text}"
+        );
+    }
+}
