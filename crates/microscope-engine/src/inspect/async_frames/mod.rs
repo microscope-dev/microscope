@@ -957,7 +957,7 @@ pub fn async_variables<P: TargetRead>(
     let wanted = |variable: &SavedVariable<'_>| match query {
         VariableQuery::All => true,
         VariableQuery::Name(name) => **variable.name == **name,
-        VariableQuery::Global(_) => false,
+        VariableQuery::Global(_) | VariableQuery::InterpretedGlobals => false,
     };
 
     let process = view.process.as_ref().ok_or(Error::NotRunning)?;

@@ -417,11 +417,15 @@ pub fn interpreted_variables<'a, P: TargetRead>(
         &bound,
         root.reader(),
         |runtime_stop| {
-            bound
+            let interp = bound
                 .model
                 .interpreted_runtime()
-                .ok_or_else(|| Arc::<str>::from("the runtime interprets no frames"))?
-                .interpreted_locals(runtime_stop, frame, budget)
+                .ok_or_else(|| Arc::<str>::from("the runtime interprets no frames"))?;
+            if matches!(query, VariableQuery::InterpretedGlobals) {
+                interp.interpreted_globals(runtime_stop, frame, budget)
+            } else {
+                interp.interpreted_locals(runtime_stop, frame, budget)
+            }
         },
     )
     .map_err(Error::VariableRuntime)?;

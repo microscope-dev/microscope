@@ -23,12 +23,18 @@ pub enum Variables {
     },
 
     /// A frame's registers.
-    Registers { context: StopContext },
+    Registers {
+        context: StopContext,
+    },
 
     Statics {
         context: StopContext,
         module: microscope_engine::ModuleId,
         file: microscope_engine::SourceFileId,
+    },
+
+    InterpretedGlobals {
+        context: StopContext,
     },
 
     Children {
@@ -55,7 +61,10 @@ pub enum Variables {
 impl Variables {
     pub const fn indexed(&self) -> Option<bool> {
         match self {
-            Self::Scope { .. } | Self::Registers { .. } | Self::Statics { .. } => Some(false),
+            Self::Scope { .. }
+            | Self::Registers { .. }
+            | Self::Statics { .. }
+            | Self::InterpretedGlobals { .. } => Some(false),
             Self::Children { indexed, .. } => *indexed,
             Self::Range { .. } => Some(true),
             Self::Pointee { .. } => None,
@@ -67,6 +76,7 @@ impl Variables {
             Self::Scope { context, .. }
             | Self::Registers { context }
             | Self::Statics { context, .. }
+            | Self::InterpretedGlobals { context }
             | Self::Children { context, .. }
             | Self::Pointee { context, .. }
             | Self::Range { context, .. } => *context,

@@ -264,9 +264,15 @@ impl Values<'_, '_> {
             });
         }
 
-        if layout.has(Field::FrameLocals)
-            && let Some(locals_addr) = frame.pointer(Field::FrameLocals)?
-            && Some(locals_addr) != frame.pointer(Field::FrameGlobals)?
+        let locals_addr = if layout.has(Field::FrameLocals) {
+            frame.pointer(Field::FrameLocals)?
+        } else {
+            None
+        };
+        let globals_addr = frame.pointer(Field::FrameGlobals)?;
+
+        if let Some(locals_addr) = locals_addr
+            && Some(locals_addr) != globals_addr
             && let Some(dict) = self.namespace_dict(locals_addr)?
         {
             self.entries(dict, 0..1024, |entry| {
@@ -287,8 +293,42 @@ impl Values<'_, '_> {
                 });
                 Ok(())
             })?;
+        } else if locals.is_empty()
+            && globals_addr.is_some()
+            && (locals_addr.is_none() || locals_addr == globals_addr)
+        {
+            variables.extend(self.globals(frame)?);
         }
 
+        Ok(variables)
+    }
+
+    pub(super) fn globals(&self, frame: &Record<'_>) -> Result<Vec<InterpretedLocal>, Problem> {
+        let Some(globals_addr) = frame.pointer(Field::FrameGlobals)? else {
+            return Ok(Vec::new());
+        };
+        let Some(dict) = self.namespace_dict(globals_addr)? else {
+            return Ok(Vec::new());
+        };
+        let mut variables = Vec::new();
+        self.entries(dict, 0..512, |entry| {
+            if self.budget.exhaustion().is_some() {
+                return Ok(());
+            }
+            let Some(name) = self.str_text(entry.key) else {
+                return Ok(());
+            };
+            if name.starts_with("__") && name.ends_with("__") {
+                return Ok(());
+            }
+            variables.push(InterpretedLocal {
+                name,
+                kind: microscope_core::VariableKind::Global,
+                unnamed: None,
+                slot: self.value(entry.value),
+            });
+            Ok(())
+        })?;
         Ok(variables)
     }
 

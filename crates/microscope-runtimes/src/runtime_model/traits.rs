@@ -289,6 +289,15 @@ pub trait InterpretedRuntime: Send + Sync + std::fmt::Debug {
         budget: &mut InspectionBudget,
     ) -> Result<Vec<InterpretedLocal>, Arc<str>>;
 
+    fn interpreted_globals(
+        &self,
+        _stop: &dyn RuntimeStop,
+        _frame: InterpretedFrameRef,
+        _budget: &mut InspectionBudget,
+    ) -> Result<Vec<InterpretedLocal>, Arc<str>> {
+        Ok(Vec::new())
+    }
+
     fn interpreted_children(
         &self,
         stop: &dyn RuntimeStop,

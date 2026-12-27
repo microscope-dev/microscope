@@ -1099,6 +1099,19 @@ impl microscope_runtimes::runtime_model::InterpretedRuntime for PythonRuntime {
         })
     }
 
+    fn interpreted_globals(
+        &self,
+        stop: &dyn RuntimeStop,
+        frame: InterpretedFrameRef,
+        budget: &mut InspectionBudget,
+    ) -> Result<Vec<InterpretedLocal>, Arc<str>> {
+        let reading = self.reading()?;
+        reading.values(stop, budget, |values, _| {
+            let record = values.reader.record(frame.address, Field::FrameSize)?;
+            values.globals(&record)
+        })
+    }
+
     fn interpreted_children(
         &self,
         stop: &dyn RuntimeStop,

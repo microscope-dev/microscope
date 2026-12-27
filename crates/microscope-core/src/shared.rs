@@ -338,6 +338,8 @@ pub enum VariableQuery {
     Name(String),
 
     Global(GlobalVariableReference),
+
+    InterpretedGlobals,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

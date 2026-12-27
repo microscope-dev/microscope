@@ -118,6 +118,25 @@ fn a_launched_python_program_breaks_steps_and_stops_at_an_uncaught_exception() {
         "scopes should report function first line: {caller_scopes}"
     );
     assert_eq!(variable(&mut dap, &frame, "Locals", "start"), "1");
+    let globals_scope = caller_scopes["scopes"]
+        .as_array()
+        .expect("scopes array")
+        .iter()
+        .find(|scope| scope["name"] == "Globals")
+        .unwrap_or_else(|| panic!("expected Globals scope in Python function: {caller_scopes}"));
+    assert_eq!(globals_scope["expensive"], true);
+    let globals_vars = dap.request(
+        "variables",
+        json!({"variablesReference": globals_scope["variablesReference"]}),
+    );
+    assert!(
+        globals_vars["variables"]
+            .as_array()
+            .expect("globals variables")
+            .iter()
+            .any(|v| v["name"] == "caller"),
+        "Globals scope should list module-level names: {globals_vars}"
+    );
 
     let stop = resume(&mut dap, "stepIn", &stop);
     assert_eq!(stop.reason, "step", "{stop:?}");

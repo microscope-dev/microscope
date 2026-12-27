@@ -159,6 +159,11 @@ impl StopView<'_> {
         self.variable_query(VariableQuery::All, limits).await
     }
 
+    pub async fn interpreted_globals(&self, limits: InspectionLimits) -> Result<VariableSnapshot> {
+        self.variable_query(VariableQuery::InterpretedGlobals, limits)
+            .await
+    }
+
     pub async fn global_with_limits(
         &self,
         global: GlobalVariableReference,

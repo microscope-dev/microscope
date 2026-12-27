@@ -687,6 +687,7 @@ impl DwarfVariableInfo {
             VariableQuery::Global(global) => {
                 return Err(Error::VariableNotFound(global.variable.to_string()));
             }
+            VariableQuery::InterpretedGlobals => Vec::new(),
         };
 
         let mut frame_base = FrameBaseCache::Empty;

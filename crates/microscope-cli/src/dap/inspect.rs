@@ -555,6 +555,25 @@ impl Session {
         body["name"] = name.into();
     }
 
+    fn scope_first_line(frame: &StackFrame) -> Option<u64> {
+        if let Some(first_line) = frame
+            .recorded
+            .as_ref()
+            .and_then(|recorded| recorded.first_line)
+            .filter(|&line| line > 0)
+        {
+            return Some(u64::from(first_line));
+        }
+        let declaration = frame.function.as_ref()?.declaration.as_ref()?;
+        if let Some(source) = frame.source.as_ref()
+            && declaration.file != source.file
+        {
+            return None;
+        }
+        let line = declaration.line.get();
+        (line > 0).then_some(line)
+    }
+
     #[expect(
         clippy::indexing_slicing,
         reason = "the body is a JSON object built here, and indexing an object by key inserts"
@@ -564,25 +583,9 @@ impl Session {
         let context = self.frame_context(arguments.frame_id)?;
         let mut scopes = Vec::new();
         let frame = self.frame_of(context).await;
-        let scope_line = frame.as_ref().and_then(|frame| {
-            if let Some(first_line) = frame
-                .recorded
-                .as_ref()
-                .and_then(|recorded| recorded.first_line)
-                .filter(|&line| line > 0)
-            {
-                return Some(u64::from(first_line));
-            }
-            let declaration = frame.function.as_ref()?.declaration.as_ref()?;
-            if let Some(source) = frame.source.as_ref()
-                && declaration.file != source.file
-            {
-                return None;
-            }
-            let line = declaration.line.get();
-            (line > 0).then_some(line)
-        });
+        let scope_line = frame.as_ref().and_then(Self::scope_first_line);
 
+        let mut has_global_scope = false;
         match self.frame_variables(context).await {
             Ok(snapshot) => {
                 let count = |kind| {
@@ -600,6 +603,9 @@ impl Session {
                     let variables = count(kind);
                     if variables == 0 && kind != VariableKind::Local {
                         continue;
+                    }
+                    if kind == VariableKind::Global {
+                        has_global_scope = true;
                     }
                     let reference = self
                         .references
@@ -629,6 +635,19 @@ impl Session {
                 "variablesReference": 0,
                 "expensive": false,
             })),
+        }
+
+        let is_python = frame
+            .as_ref()
+            .and_then(|f| f.recorded.as_ref())
+            .is_some_and(|r| r.language == microscope::SourceLanguage::Python);
+        if !has_global_scope && is_python {
+            let reference = self
+                .references
+                .variables(Variables::InterpretedGlobals { context })?;
+            scopes.push(
+                json!({"name": "Globals", "variablesReference": reference, "expensive": true}),
+            );
         }
 
         if let Some((module, file)) = frame
@@ -745,6 +764,17 @@ impl Session {
                     .collect());
             }
 
+            Variables::InterpretedGlobals { context } => {
+                let snapshot = handle
+                    .at(context)
+                    .interpreted_globals(microscope::InspectionLimits::default())
+                    .await
+                    .map_err(error)?;
+                let listed = presenter
+                    .scope(context, &snapshot, VariableKind::Global, None, window)
+                    .await;
+                return self.present_all(listed, context, options);
+            }
             Variables::Statics {
                 context,
                 module,

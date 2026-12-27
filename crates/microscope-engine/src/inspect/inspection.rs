@@ -197,6 +197,13 @@ pub fn variables<P: TargetRead>(
                 &mut budget,
             )?]
         }
+        VariableQuery::InterpretedGlobals => {
+            if interpreted.is_some() {
+                inspect_locals(&mut budget)?
+            } else {
+                Vec::new()
+            }
+        }
         VariableQuery::All => {
             let mut variables = inspect_locals(&mut budget)?;
 

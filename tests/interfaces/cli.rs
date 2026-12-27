@@ -1803,3 +1803,47 @@ check()
         "expected os_err.errno and os_err.filename:\n{stdout}"
     );
 }
+
+#[test]
+fn python_module_level_print_and_locals_list_module_variables() {
+    let scratch = support::ScratchDir::new("cli-py-modlevel");
+    let script = scratch.path().join("modlevel.py");
+    let py = support::python::interpreter("3.14");
+    std::fs::write(
+        &script,
+        "\
+LIMIT = 10
+names = ['a', 'b']
+total = 0
+for name in names:
+    total += len(name)
+print(total)
+",
+    )
+    .expect("write script");
+    let stdout = assert_success(microscope(&[
+        "debug",
+        "--batch",
+        "--no-config",
+        "-e",
+        &format!("break {}:6", script.display()),
+        "-e",
+        "run",
+        "-e",
+        "print",
+        "--",
+        &py.to_string_lossy(),
+        &script.to_string_lossy(),
+    ]));
+    assert!(
+        !stdout.contains("no variables in scope"),
+        "module-level `print` must list module variables:\n{stdout}"
+    );
+    assert!(stdout.contains("(int) LIMIT = 10"), "{stdout}");
+    assert!(stdout.contains("(int) total = 2"), "{stdout}");
+    assert!(stdout.contains("(str) name = 'b'"), "{stdout}");
+    assert!(
+        !stdout.contains("__builtins__"),
+        "dunder internals should not clutter module variables:\n{stdout}"
+    );
+}
