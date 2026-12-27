@@ -867,7 +867,9 @@ def configure(library, wanted_generation, wanted_probes, replacement=None,
     if not wanted_probes and wanted_step is None and not wanted_exceptions:
         return (0, generation, 6)
 
-    for candidate in range(6):
+    # Prefer unreserved sys.monitoring IDs (3, 4) so pdb (0), coverage (1),
+    # and profilers (2) remain free for the target program.
+    for candidate in (3, 4, 5, 1, 2, 0):
         try:
             monitoring.use_tool_id(candidate, "microscope")
         except ValueError:

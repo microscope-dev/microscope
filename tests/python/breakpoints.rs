@@ -407,3 +407,36 @@ async fn every_kind_of_breakpoint_on_3_14t() {
 async fn every_kind_of_breakpoint_on_standalone_3_14() {
     every_kind_of_breakpoint("standalone-3.14").await;
 }
+
+#[tokio::test]
+async fn builtin_breakpoint_works_alongside_microscope_breakpoint() {
+    for build in ["3.14", "3.14t", "3.15"] {
+        let requests = vec![(
+            BreakpointSpec::Source {
+                path: "nosuch.py".into(),
+                line: LineNumber::new(1).expect("line 1"),
+            },
+            pending(),
+        )];
+        let (session, reason, _) =
+            PythonSession::launch_to_stop(build, "breakpoint_call.py", &[], requests).await;
+        let output = session.output();
+        assert_eq!(
+            reason,
+            StopReason::Exited(ExitStatus::Code(0)),
+            "{}: {output}",
+            session.context()
+        );
+        assert!(
+            output.contains("RESULT 42"),
+            "{}: missing RESULT 42 in {output}",
+            session.context()
+        );
+        assert!(
+            !output.contains("Another debugger is using the monitoring tool"),
+            "{}: pdb crashed on monitoring tool id: {output}",
+            session.context()
+        );
+        session.shutdown().await;
+    }
+}
