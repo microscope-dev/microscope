@@ -527,3 +527,45 @@ fn break_bare_python_function_name_without_py_prefix() {
         "expected bare `break accumulate` to stop in Python function accumulate:\n{combined}"
     );
 }
+
+#[test]
+fn relative_breakpoint_prefers_file_in_cwd_over_library_with_same_name() {
+    let scratch = crate::support::ScratchDir::new("python-samename");
+    let lib_dir = scratch.path().join("fakepkg");
+    std::fs::create_dir_all(&lib_dir).expect("create fakepkg dir");
+    std::fs::write(lib_dir.join("__init__.py"), "").expect("write __init__.py");
+    std::fs::write(
+        lib_dir.join("app.py"),
+        "def lib_fn():\n    x = 1\n    x += 2\n    x += 3\n    x += 4\n    x += 5\n    x += 6\n    return x\n",
+    )
+    .expect("write fakepkg/app.py");
+    std::fs::write(
+        scratch.path().join("app.py"),
+        "from fakepkg.app import lib_fn\n\ndef user_main():\n    got = lib_fn()\n    marker = got + 100\n    return marker\n\nprint('DONE', user_main(), flush=True)\n",
+    )
+    .expect("write app.py");
+
+    for spec in ["break ./app.py:5", "break app.py:5"] {
+        let output = std::process::Command::new(crate::support::microscope_bin())
+            .current_dir(scratch.path())
+            .args([
+                "debug", "--batch", "-e", spec, "-e", "run", "-e", "where", "-e", "continue",
+            ])
+            .arg(python::interpreter("3.14"))
+            .arg("--")
+            .arg("app.py")
+            .output()
+            .expect("run microscope debug for samename");
+        let combined = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            combined.contains("in user_main at app.py:5")
+                && !combined.contains("in lib_fn")
+                && !combined.contains("fakepkg/app.py"),
+            "{spec}: expected stop only in user_main (cwd app.py), not fakepkg/app.py:\n{combined}"
+        );
+    }
+}

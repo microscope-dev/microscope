@@ -10,7 +10,7 @@ import json
 import _thread
 import _weakref
 from os import getpid as _getpid, register_at_fork as _register_at_fork
-from os.path import realpath as _realpath
+from os.path import abspath as _abspath, isfile as _isfile, realpath as _realpath
 from types import FunctionType as _FUNCTION, ModuleType as _MODULE
 from types import TracebackType as _TRACEBACK
 
@@ -32,6 +32,7 @@ CONTROL_MAGIC = b'MICPYC02'
 discovered = {}
 
 resolved = {}
+_cwd_paths = {}
 
 FREE_THREADED = 't' in sys.abiflags
 _objects = gc.get_objects
@@ -113,19 +114,35 @@ def matches(probe, code):
                  or code.co_qualname.endswith('.' + probe[5])))
 
 
-def same_file(path, filename):
+def _prefer_cwd(path):
+    if not path or path[0] == '/':
+        return path
+    cached = _cwd_paths.get(path)
+    if cached is not None:
+        return cached
+    try:
+        candidate = _abspath(path)
+        chosen = _realpath(candidate) if _isfile(candidate) else path
+    except (OSError, ValueError):
+        chosen = path
+    _cwd_paths[path] = chosen
+    return chosen
 
+
+def same_file(path, filename):
+    path = _prefer_cwd(path)
     if filename == path:
         return True
     if path[0] != '/':
         return filename.endswith('/' + path)
-    if filename[:1] != '/' or filename.rpartition('/')[2] != path.rpartition('/')[2]:
+    if filename.startswith('<') or filename.rpartition('/')[2] != path.rpartition('/')[2]:
         return False
     key = (path, filename)
     same = resolved.get(key)
     if same is None:
         try:
-            same = _realpath(filename) == _realpath(path)
+            target = filename if filename[:1] == '/' else _abspath(filename)
+            same = _realpath(target) == _realpath(path)
         except (OSError, ValueError):
             same = False
         resolved[key] = same
@@ -153,6 +170,7 @@ def clear():
     raising = 0
     discovered.clear()
     resolved.clear()
+    _cwd_paths.clear()
     assert tool is None, f"tool {tool} is still held after clearing"
 
 
