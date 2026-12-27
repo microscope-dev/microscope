@@ -474,15 +474,16 @@ impl CaptureRecorder {
     /// Attributes unsampled CPU time (`total - sampled`) to a synthetic kernel
     /// frame (`label`) instead of scaling user samples up over missing kernel time.
     ///
-    /// Returns the original sampled CPU weight when nanosecond-weighted samples
-    /// exist; adds the synthetic sample whenever the gap exceeds 0.5% of `total`.
+    /// Returns the original sampled CPU weight when CPU-weighted (`nanoseconds`
+    /// or `cycles`) samples exist; adds the synthetic sample whenever the gap
+    /// exceeds 0.5% of `total`.
     pub fn attribute_unsampled(&mut self, total: u64, label: &str) -> Option<u64> {
-        let timed = self
+        let weighted = self
             .settings
             .get("weight")
-            .is_none_or(|unit| unit == "nanoseconds");
+            .is_none_or(|unit| matches!(unit.as_str(), "nanoseconds" | "cycles"));
         let sampled = self.sample_weight();
-        if !timed || sampled == 0 || total == 0 {
+        if !weighted || sampled == 0 || total == 0 {
             return None;
         }
         if sampled > total {

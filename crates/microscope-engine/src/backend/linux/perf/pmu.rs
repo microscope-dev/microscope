@@ -681,3 +681,103 @@ fn open_topdown_for_tids(
         "TopDown unavailable on unsupported CPU vendor {vendor:?}"
     ))
 }
+
+/// Opens a hardware `cycles` counter covering both user and kernel modes so
+/// user-only cycle sampling (`--no-kernel-stacks`) still knows total cycles.
+pub(super) fn open_total_cycles_counter(pid: u32, start: u64) -> Option<OwnedFd> {
+    let enable_on_exec = (start & sys::flag::ENABLE_ON_EXEC) != 0;
+    let fd = sys::open_counter(
+        pid,
+        sys::TYPE_HARDWARE,
+        sys::COUNT_HW_CPU_CYCLES,
+        enable_on_exec,
+        false,
+    )
+    .ok()?;
+    if !enable_on_exec && (start & sys::flag::DISABLED) != 0 {
+        let _ = sys::enable(&fd, false);
+    }
+    Some(fd)
+}
+
+/// Fallback user/kernel CPU tick tracker from `/proc/<pid>/stat` for unprivileged
+/// hardware `cycles` sampling where `exclude_kernel = 0` returns `EACCES`.
+#[derive(Debug, Default)]
+pub(super) struct ProcCpuTracker {
+    pids: Vec<u32>,
+    baseline: Vec<(u64, u64)>,
+    latest: Vec<(u64, u64)>,
+}
+
+impl ProcCpuTracker {
+    pub(super) fn launch(pid: u32) -> Self {
+        Self {
+            pids: vec![pid],
+            baseline: vec![(0, 0)],
+            latest: vec![(0, 0)],
+        }
+    }
+
+    pub(super) fn attach(pids: &[u32]) -> Self {
+        let initial: Vec<(u64, u64)> = pids
+            .iter()
+            .map(|&pid| read_proc_stat_cpu(pid).unwrap_or((0, 0)))
+            .collect();
+        Self {
+            pids: pids.to_vec(),
+            baseline: initial.clone(),
+            latest: initial,
+        }
+    }
+
+    pub(super) fn sample(&mut self) {
+        for (idx, &pid) in self.pids.iter().enumerate() {
+            if let Some(current) = read_proc_stat_cpu(pid)
+                && let Some(slot) = self.latest.get_mut(idx)
+            {
+                slot.0 = slot.0.max(current.0);
+                slot.1 = slot.1.max(current.1);
+            }
+        }
+    }
+
+    pub(super) fn delta(&self) -> Option<(u64, u64)> {
+        let (mut user, mut kernel) = (0_u64, 0_u64);
+        for (&(u0, k0), &(u1, k1)) in self.baseline.iter().zip(&self.latest) {
+            user = user.saturating_add(u1.saturating_sub(u0));
+            kernel = kernel.saturating_add(k1.saturating_sub(k0));
+        }
+        (user > 0 || kernel > 0).then_some((user, kernel))
+    }
+}
+
+fn read_proc_stat_cpu(pid: u32) -> Option<(u64, u64)> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    parse_proc_stat_cpu(&text)
+}
+
+fn parse_proc_stat_cpu(text: &str) -> Option<(u64, u64)> {
+    let after_comm = text.rsplit_once(')')?.1;
+    let mut fields = after_comm.split_whitespace();
+    // After `comm`, index 0 is `state` (field 3 in proc(5)):
+    // utime=14 (idx 11), stime=15 (idx 12), cutime=16 (idx 13), cstime=17 (idx 14).
+    let user_ticks: u64 = fields.nth(11)?.parse().ok()?;
+    let kernel_ticks: u64 = fields.next()?.parse().ok()?;
+    let child_user: u64 = fields.next()?.parse().ok()?;
+    let child_kernel: u64 = fields.next()?.parse().ok()?;
+    Some((
+        user_ticks.saturating_add(child_user),
+        kernel_ticks.saturating_add(child_kernel),
+    ))
+}
+
+#[cfg(test)]
+mod proc_cpu_tests {
+    use super::parse_proc_stat_cpu;
+
+    #[test]
+    fn parses_user_and_kernel_ticks_with_spaces_and_parens_in_comm() {
+        let stat = "1234 (py (worker) 1) R 1 2 3 4 5 6 7 8 9 10 42 18 5 7 20 0 1 0 99";
+        assert_eq!(parse_proc_stat_cpu(stat), Some((47, 25)));
+    }
+}
