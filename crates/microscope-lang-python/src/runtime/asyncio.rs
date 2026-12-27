@@ -298,11 +298,18 @@ impl Values<'_, '_> {
             Err(problem) => labels.push(("name".into(), format!("<{problem}>").into())),
         }
 
-        match self.awaiters(task) {
-            Ok(awaiters) if awaiters.is_empty() => {}
-            Ok(awaiters) => labels.push(("awaited_by".into(), awaiters.join(", ").into())),
-            Err(problem) => labels.push(("awaited_by".into(), format!("<{problem}>").into())),
-        }
+        let parent = match self.awaiters(task) {
+            Ok((awaiters, parent)) => {
+                if !awaiters.is_empty() {
+                    labels.push(("awaited_by".into(), awaiters.join(", ").into()));
+                }
+                parent.map(VirtualAddress::get)
+            }
+            Err(problem) => {
+                labels.push(("awaited_by".into(), format!("<{problem}>").into()));
+                None
+            }
+        };
 
         RuntimeTask {
             number: task.get(),
@@ -314,7 +321,7 @@ impl Values<'_, '_> {
             creation: None,
             spawned: None,
             entry: None,
-            parent: None,
+            parent,
             internal: false,
             labels,
             callback: None,
@@ -372,22 +379,28 @@ impl Values<'_, '_> {
         }
     }
 
-    fn awaiters(&self, task: VirtualAddress) -> Result<Vec<String>, Problem> {
+    fn awaiters(
+        &self,
+        task: VirtualAddress,
+    ) -> Result<(Vec<String>, Option<VirtualAddress>), Problem> {
         let reader = &self.reader;
         let awaited_by = reader.field_word(task, Field::TaskAwaitedBy)?;
         if awaited_by == 0 {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         }
 
         let awaited_by = VirtualAddress::new(awaited_by);
         let is_set = reader.field_bytes(task, Field::TaskAwaitedByIsSet, 1)?;
         let mut awaiters = Vec::new();
         if is_set.first() == Some(&0) {
-            if self.is_task(awaited_by)? {
+            let parent = if self.is_task(awaited_by)? {
                 awaiters.push(self.task_name(awaited_by)?);
-            }
+                Some(awaited_by)
+            } else {
+                None
+            };
 
-            return Ok(awaiters);
+            return Ok((awaiters, parent));
         }
 
         let Object::Set {
@@ -397,6 +410,8 @@ impl Values<'_, '_> {
             return Err(malformed(task, "asyncio.Task"));
         };
 
+        let mut single_parent = None;
+        let mut parent_count = 0_u64;
         self.set_items(
             awaited_by,
             table,
@@ -406,12 +421,19 @@ impl Values<'_, '_> {
             |awaiter| {
                 if self.is_task(awaiter)? {
                     awaiters.push(self.task_name(awaiter)?);
+                    parent_count += 1;
+                    if parent_count == 1 {
+                        single_parent = Some(awaiter);
+                    } else {
+                        single_parent = None;
+                    }
                 }
 
                 Ok(())
             },
         )?;
         if used > MAX_AWAITERS {
+            single_parent = None;
             awaiters.push(format!("and {} more entries not read", used - MAX_AWAITERS));
         }
 
@@ -420,7 +442,7 @@ impl Values<'_, '_> {
             "the task at virtual {task:#x} names {} awaiters",
             awaiters.len(),
         );
-        Ok(awaiters)
+        Ok((awaiters, single_parent))
     }
 
     pub(super) fn awaits(&self, walk: &mut Walk<'_, '_>, task: VirtualAddress) -> Awaits {

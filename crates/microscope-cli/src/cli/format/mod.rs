@@ -1077,6 +1077,16 @@ pub fn threads(snapshot: &StateSnapshot, renderer: Renderer<'_>) -> String {
 }
 
 pub fn task(task: &TaskSnapshot, place: &str, selected: bool, renderer: Renderer<'_>) -> String {
+    task_with_prefix(task, place, selected, "", renderer)
+}
+
+pub fn task_with_prefix(
+    task: &TaskSnapshot,
+    place: &str,
+    selected: bool,
+    prefix: &str,
+    renderer: Renderer<'_>,
+) -> String {
     let marker = if selected {
         renderer.paint(Role::Current, "*").to_string()
     } else {
@@ -1105,10 +1115,10 @@ pub fn task(task: &TaskSnapshot, place: &str, selected: bool, renderer: Renderer
         } else {
             format!(" — {place}")
         };
-        return format!("{marker} {number} {what}{place}{labels}{thread}");
+        return format!("{marker} {prefix}{number} {what}{place}{labels}{thread}");
     }
 
-    format!("{marker} {number} {place}{detail}{labels}{thread}")
+    format!("{marker} {prefix}{number} {place}{detail}{labels}{thread}")
 }
 
 fn task_callback(
@@ -1212,12 +1222,24 @@ pub fn task_place(
     }
 }
 
+const MAX_GROUP_IDS: usize = 8;
+
 pub fn task_group(noun: &str, place: &str, numbers: &[u64], renderer: Renderer<'_>) -> String {
-    let listed = numbers
+    let mut listed = numbers
         .iter()
+        .take(MAX_GROUP_IDS)
         .map(|number| renderer.paint(Role::Metadata, number).to_string())
         .collect::<Vec<_>>()
         .join(", ");
+
+    let remaining = numbers.len().saturating_sub(MAX_GROUP_IDS);
+    if remaining > 0 {
+        let _ = write!(
+            listed,
+            ", {}",
+            renderer.paint(Role::Metadata, format_args!("... (+{remaining} more)"))
+        );
+    }
 
     format!(
         "{} in {place}: {listed}",

@@ -1587,3 +1587,81 @@ check()
         "internal ValueNodes limit name must not leak to user:\n{stdout}"
     );
 }
+
+#[test]
+fn asyncio_tasks_renders_tree_and_truncates_grouped_ids() {
+    let scratch = support::ScratchDir::new("cli-py-tasks-tree");
+    let script = scratch.path().join("tree.py");
+    let py = support::python::interpreter("3.14");
+    std::fs::write(
+        &script,
+        "\
+import asyncio
+
+ready = asyncio.Event()
+release = asyncio.Event()
+started = 0
+TOTAL = 12
+
+async def leaf():
+    global started
+    started += 1
+    if started == TOTAL:
+        ready.set()
+    await release.wait()
+
+async def parent_task():
+    child = asyncio.create_task(leaf(), name='child-leaf')
+    await child
+
+async def main():
+    p = asyncio.create_task(parent_task(), name='parent-node')
+    others = [asyncio.create_task(leaf(), name=f'extra-{i}') for i in range(TOTAL - 1)]
+    await ready.wait()
+    snap = len(others)
+    release.set()
+    await asyncio.gather(p, *others)
+    return snap
+
+asyncio.run(main())
+",
+    )
+    .expect("write script");
+    let stdout = assert_success(microscope(&[
+        "debug",
+        "--batch",
+        "--no-config",
+        "-e",
+        &format!("break {}:23", script.display()),
+        "-e",
+        "run",
+        "-e",
+        "tasks",
+        "-e",
+        "tasks -g",
+        "--",
+        &py.to_string_lossy(),
+        &script.to_string_lossy(),
+    ]));
+    // `child-leaf` is awaited by `parent-node` so it should be indented as a tree child.
+    assert!(
+        stdout.contains("parent-node") && stdout.contains("child-leaf"),
+        "expected parent and child tasks:\n{stdout}"
+    );
+    let has_branch = stdout.lines().any(|line| {
+        line.contains("child-leaf")
+            && (line.contains("└── ")
+                || line.contains("\\-- ")
+                || line.contains("├── ")
+                || line.contains("|-- "))
+    });
+    assert!(
+        has_branch,
+        "expected child-leaf to be rendered as an indented tree branch under parent-node:\n{stdout}"
+    );
+    // `tasks -g` should truncate the 12 leaf tasks to 8 IDs + `... (+4 more)`.
+    assert!(
+        stdout.contains("... (+4 more)"),
+        "expected grouped tasks to truncate >8 IDs:\n{stdout}"
+    );
+}

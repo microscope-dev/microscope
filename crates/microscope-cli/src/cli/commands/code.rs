@@ -1,16 +1,16 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
 use microscope_engine::{
     ByteOrder, Disassembly, DisassemblyQuery, DisassemblyRange, ExecutionContext, MAX_WINDOW_AFTER,
-    ModuleId, ModuleImage, RegisterRole, StackFrame, StackFrameId, StopContext, TaskSnapshot,
-    ThreadId, VirtualAddress,
+    ModuleId, ModuleImage, RegisterRole, StackFrame, StackFrameId, StopContext, TaskId,
+    TaskSnapshot, ThreadId, VirtualAddress,
 };
 
 use super::super::format::{self, plural};
-use super::super::terminal::Role;
+use super::super::terminal::{Renderer, Role};
 use super::super::{CommandSession, ReplUi};
 use super::parse::{
     FrameTarget, TaskTraces, command_line, inspects, parse_count, selects, shell_quoted,
@@ -168,31 +168,7 @@ pub(super) async fn tasks(
                 .map(|(place, numbers)| format::task_group(noun, place, numbers, renderer)),
         );
     } else {
-        for (task, trace) in &shown {
-            let place = format::task_place(task, trace, &traces.images, renderer);
-            lines.push(format::task(
-                task,
-                &place,
-                traces.is_selected(task),
-                renderer,
-            ));
-            if stacks {
-                let stack = match trace {
-                    Ok(trace) => format::backtrace(
-                        trace,
-                        u32::MAX,
-                        None,
-                        None,
-                        &traces.images,
-                        false,
-                        renderer,
-                    ),
-                    Err(error) => error.to_string(),
-                };
-
-                lines.extend(stack.lines().map(|line| format!("    {line}")));
-            }
-        }
+        render_task_list(&shown, &traces, stacks, renderer, &mut lines);
     }
 
     for gap in &traces.gaps {
@@ -215,6 +191,124 @@ pub(super) async fn tasks(
     }
 
     Ok(lines.join("\n"))
+}
+
+fn render_task_list(
+    shown: &[&(
+        TaskSnapshot,
+        microscope_engine::Result<microscope_engine::Backtrace>,
+    )],
+    traces: &TaskTraces,
+    stacks: bool,
+    renderer: Renderer<'_>,
+    lines: &mut Vec<String>,
+) {
+    let ids: BTreeSet<TaskId> = shown.iter().map(|(task, _)| task.id).collect();
+    let mut children: BTreeMap<TaskId, Vec<usize>> = BTreeMap::new();
+    let mut roots = Vec::new();
+
+    for (index, (task, _)) in shown.iter().enumerate() {
+        if let Some(parent) = task.parent
+            && parent != task.id
+            && ids.contains(&parent)
+        {
+            children.entry(parent).or_default().push(index);
+        } else {
+            roots.push(index);
+        }
+    }
+
+    let mut visited = BTreeSet::new();
+    let mut stack: Vec<(usize, String, Option<bool>)> = Vec::new();
+    for root in roots.into_iter().rev() {
+        stack.push((root, String::new(), None));
+    }
+
+    let mut next_unvisited = 0;
+    loop {
+        while let Some((index, prefix, is_last)) = stack.pop() {
+            let Some((task, trace)) = shown.get(index) else {
+                continue;
+            };
+            if !visited.insert(task.id) {
+                continue;
+            }
+
+            let (branch, child_prefix) = match is_last {
+                None => ("", prefix.clone()),
+                Some(true) => (
+                    if renderer.unicode() {
+                        "└── "
+                    } else {
+                        "\\-- "
+                    },
+                    format!("{prefix}    "),
+                ),
+                Some(false) => (
+                    if renderer.unicode() {
+                        "├── "
+                    } else {
+                        "|-- "
+                    },
+                    format!(
+                        "{prefix}{}",
+                        if renderer.unicode() { "│   " } else { "|   " }
+                    ),
+                ),
+            };
+            let full_prefix = format!("{prefix}{branch}");
+            let place = format::task_place(task, trace, &traces.images, renderer);
+            lines.push(format::task_with_prefix(
+                task,
+                &place,
+                traces.is_selected(task),
+                &full_prefix,
+                renderer,
+            ));
+
+            if stacks {
+                let backtrace = match trace {
+                    Ok(trace) => format::backtrace(
+                        trace,
+                        u32::MAX,
+                        None,
+                        None,
+                        &traces.images,
+                        false,
+                        renderer,
+                    ),
+                    Err(error) => error.to_string(),
+                };
+                lines.extend(
+                    backtrace
+                        .lines()
+                        .map(|line| format!("{child_prefix}    {line}")),
+                );
+            }
+
+            if let Some(kids) = children.get(&task.id) {
+                for (pos, &kid) in kids.iter().enumerate().rev() {
+                    let last = pos + 1 == kids.len();
+                    stack.push((kid, child_prefix.clone(), Some(last)));
+                }
+            }
+        }
+
+        // Handle any cyclic tasks that had no root ancestor.
+        let mut found = false;
+        while let Some((task, _)) = shown.get(next_unvisited) {
+            let index = next_unvisited;
+            next_unvisited += 1;
+            if !visited.contains(&task.id) {
+                stack.push((index, String::new(), None));
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            break;
+        }
+    }
 }
 
 pub(super) async fn task(

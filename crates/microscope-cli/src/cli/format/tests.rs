@@ -456,3 +456,21 @@ fn unbound_breakpoints_warns_only_for_enabled_unbound_breakpoints() {
     assert!(!warning.contains("breakpoint 1"), "{warning}");
     assert!(!warning.contains("breakpoint 2"), "{warning}");
 }
+
+#[test]
+fn task_group_truncates_large_id_lists() {
+    let renderer = Renderer::new(false);
+    let small: Vec<u64> = (1..=5).collect();
+    assert_eq!(
+        super::task_group("task", "worker at app.py:10", &small, renderer),
+        "5 tasks in worker at app.py:10: 1, 2, 3, 4, 5"
+    );
+
+    let many: Vec<u64> = (1..=5000).collect();
+    let output = super::task_group("task", "worker at app.py:10", &many, renderer);
+    assert_eq!(
+        output,
+        "5000 tasks in worker at app.py:10: 1, 2, 3, 4, 5, 6, 7, 8, ... (+4992 more)"
+    );
+    assert!(output.len() < 120, "{output}");
+}
