@@ -1636,7 +1636,7 @@ for t in threads:
         let output = scratch.path().join("noline.usprof");
         std::fs::write(
             &script_path,
-            r#"import time
+            r"import time
 def closure():
     z = 1
     def inner(a):
@@ -1649,7 +1649,7 @@ def loop(n):
 end = time.process_time() + 0.4
 while time.process_time() < end:
     loop(20000)
-"#,
+",
         )
         .expect("write noline.py");
         let finished = Command::new(held::launcher())
@@ -1709,7 +1709,7 @@ while time.process_time() < end:
         let script_path = scratch.path().join("deep.py");
         std::fs::write(
             &script_path,
-            r#"import sys, time
+            r"import sys, time
 sys.setrecursionlimit(5000)
 def burn(s):
     end = time.thread_time() + s
@@ -1727,7 +1727,7 @@ depth = int(sys.argv[1])
 end = time.process_time() + 0.4
 while time.process_time() < end:
     outer(depth)
-"#,
+",
         )
         .expect("write deep.py");
 

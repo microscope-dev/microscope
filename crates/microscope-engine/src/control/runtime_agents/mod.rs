@@ -719,8 +719,8 @@ fn configure_agent<P: LiveTraceOps>(
 
     let bootstrap = if prepared.bootstrapped {
         let requested = match inferior.runtimes.python_launch.as_ref() {
-            Some(Ok(launch)) => {
-                super::python_launch::bootstrap_blocking_flag(inferior.tgid).map_or_else(
+            Some(Ok(launch)) => super::python_launch::bootstrap_blocking_flag(inferior.tgid)
+                .map_or_else(
                     || launch.request(&path),
                     |flag| {
                         Err(format!(
@@ -731,8 +731,7 @@ fn configure_agent<P: LiveTraceOps>(
                         )
                         .into())
                     },
-                )
-            }
+                ),
             Some(Err(reason)) => Err(Arc::clone(reason)),
             None => Err(NOT_BOOTSTRAPPED.into()),
         };

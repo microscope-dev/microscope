@@ -798,7 +798,7 @@ fn grouped_u64(n: u64) -> String {
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (idx, ch) in s.chars().enumerate() {
         let remaining = s.len() - idx;
-        if idx > 0 && remaining % 3 == 0 {
+        if idx > 0 && remaining.is_multiple_of(3) {
             out.push(',');
         }
         out.push(ch);
