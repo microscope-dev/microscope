@@ -8,15 +8,18 @@
 //! loads it directly on Apple Silicon without invoking external signing tools.
 
 use super::hook_abi::{
-    CONTROL_CAPACITY, CONTROL_MAGIC, CONTROL_SIZE, CONTROL_SYMBOL, SEQUENCE_SYMBOL, SYMBOL,
+    CONTROL_CAPACITY, CONTROL_MAGIC, CONTROL_SIZE, CONTROL_SYMBOL, SEQUENCE_SYMBOL, STATE_SIZE,
+    STATE_SYMBOL, SYMBOL, TRAP_SYMBOL,
 };
 
 const PAGE_SIZE: usize = 0x4000;
 const HOOK_ADDR: u64 = 0x1000;
+const TRAP_ADDR: u64 = 0x1000;
 const SEQ_ADDR: u64 = 0x1010;
 const UNWIND_INFO_ADDR: u64 = 0x1040;
 const DATA_ADDR: u64 = 0x4000;
-const DATA_VMSIZE: usize = 0x14000; // 80 KiB (5 x 16 KiB pages) > CONTROL_SIZE (65568)
+const STATE_ADDR: u64 = DATA_ADDR + CONTROL_SIZE as u64;
+const DATA_VMSIZE: usize = 0x14000; // 80 KiB (5 x 16 KiB pages) > CONTROL_SIZE + STATE_SIZE (65600)
 const LINKEDIT_ADDR: u64 = DATA_ADDR + DATA_VMSIZE as u64; // 0x18000
 
 const MH_MAGIC_64: u32 = 0xfeed_facf;
@@ -48,8 +51,8 @@ const CS_LINKER_SIGNED: u32 = 0x0002_0000;
 const CODE_HASH_PAGE_SIZE: usize = 4096;
 
 const _: () = assert!(
-    DATA_VMSIZE >= CONTROL_SIZE && DATA_VMSIZE.is_multiple_of(PAGE_SIZE),
-    "__DATA segment holds CONTROL_SIZE and is 16 KiB aligned"
+    DATA_VMSIZE >= CONTROL_SIZE + STATE_SIZE && DATA_VMSIZE.is_multiple_of(PAGE_SIZE),
+    "__DATA segment holds CONTROL_SIZE + STATE_SIZE and is 16 KiB aligned"
 );
 
 #[expect(
@@ -61,27 +64,35 @@ pub fn library() -> Vec<u8> {
     // 1. Build __LINKEDIT payloads: exports trie, nlist_64 symtab, strtab.
     let exports_trie = build_exports_trie(&[
         (format!("_{SYMBOL}"), HOOK_ADDR),
+        (format!("_{TRAP_SYMBOL}"), TRAP_ADDR),
         (format!("_{SEQUENCE_SYMBOL}"), SEQ_ADDR),
         (format!("_{CONTROL_SYMBOL}"), DATA_ADDR),
+        (format!("_{STATE_SYMBOL}"), STATE_ADDR),
     ]);
 
     let mut strtab = Vec::new();
     strtab.push(0);
     let sym_hook_off = u32::try_from(strtab.len()).unwrap_or(0);
     strtab.extend_from_slice(format!("_{SYMBOL}\0").as_bytes());
+    let sym_trap_off = u32::try_from(strtab.len()).unwrap_or(0);
+    strtab.extend_from_slice(format!("_{TRAP_SYMBOL}\0").as_bytes());
     let sym_seq_off = u32::try_from(strtab.len()).unwrap_or(0);
     strtab.extend_from_slice(format!("_{SEQUENCE_SYMBOL}\0").as_bytes());
     let sym_ctrl_off = u32::try_from(strtab.len()).unwrap_or(0);
     strtab.extend_from_slice(format!("_{CONTROL_SYMBOL}\0").as_bytes());
+    let sym_state_off = u32::try_from(strtab.len()).unwrap_or(0);
+    strtab.extend_from_slice(format!("_{STATE_SYMBOL}\0").as_bytes());
     while !strtab.len().is_multiple_of(8) {
         strtab.push(0);
     }
 
-    let mut symtab = Vec::with_capacity(3 * 16);
+    let mut symtab = Vec::with_capacity(5 * 16);
     push_nlist64(&mut symtab, sym_hook_off, 0x0f, 1, HOOK_ADDR);
+    push_nlist64(&mut symtab, sym_trap_off, 0x0f, 1, TRAP_ADDR);
     push_nlist64(&mut symtab, sym_seq_off, 0x0f, 1, SEQ_ADDR);
     // Section 1 = __TEXT,__text; section 2 = __TEXT,__unwind_info; section 3 = __DATA,__data.
     push_nlist64(&mut symtab, sym_ctrl_off, 0x0f, 3, DATA_ADDR);
+    push_nlist64(&mut symtab, sym_state_off, 0x0f, 3, STATE_ADDR);
 
     let linkedit_base = usize::try_from(LINKEDIT_ADDR).unwrap_or(0x18000);
     let exports_off = linkedit_base;
@@ -149,7 +160,7 @@ pub fn library() -> Vec<u8> {
             sectname: b"__data",
             segname: b"__DATA",
             addr: DATA_ADDR,
-            size: CONTROL_SIZE as u64,
+            size: (CONTROL_SIZE + STATE_SIZE) as u64,
             offset: u32::try_from(DATA_ADDR).unwrap_or(0x4000),
             align: 3,
             flags: 0,
@@ -217,7 +228,7 @@ pub fn library() -> Vec<u8> {
     cmds.extend_from_slice(&LC_SYMTAB.to_le_bytes());
     cmds.extend_from_slice(&24_u32.to_le_bytes());
     cmds.extend_from_slice(&u32::try_from(symtab_off).unwrap_or(0).to_le_bytes());
-    cmds.extend_from_slice(&3_u32.to_le_bytes());
+    cmds.extend_from_slice(&5_u32.to_le_bytes());
     cmds.extend_from_slice(&u32::try_from(strtab_off).unwrap_or(0).to_le_bytes());
     cmds.extend_from_slice(&u32::try_from(strtab.len()).unwrap_or(0).to_le_bytes());
     ncmds += 1;
@@ -228,8 +239,8 @@ pub fn library() -> Vec<u8> {
     cmds.extend_from_slice(&0_u32.to_le_bytes()); // ilocalsym
     cmds.extend_from_slice(&0_u32.to_le_bytes()); // nlocalsym
     cmds.extend_from_slice(&0_u32.to_le_bytes()); // iextdefsym
-    cmds.extend_from_slice(&3_u32.to_le_bytes()); // nextdefsym
-    cmds.extend_from_slice(&3_u32.to_le_bytes()); // iundefsym
+    cmds.extend_from_slice(&5_u32.to_le_bytes()); // nextdefsym
+    cmds.extend_from_slice(&5_u32.to_le_bytes()); // iundefsym
     cmds.extend_from_slice(&0_u32.to_le_bytes()); // nundefsym
     cmds.extend_from_slice(&[0_u8; 48]); // remaining tables empty
     ncmds += 1;
@@ -268,8 +279,9 @@ pub fn library() -> Vec<u8> {
     put(&mut image, 28, &0_u32.to_le_bytes());
     put(&mut image, 32, &cmds);
 
-    // _microscope_python_hook @ 0x1000: `ret`
-    put(&mut image, 0x1000, &0xd65f_03c0_u32.to_le_bytes());
+    // _microscope_python_hook / _microscope_python_trap @ 0x1000: `nop; ret`
+    put(&mut image, 0x1000, &0xd503_201f_u32.to_le_bytes());
+    put(&mut image, 0x1004, &0xd65f_03c0_u32.to_le_bytes());
 
     // _microscope_python_sequence @ 0x1010:
     //   adrp x8, +3 pages (0x1000 -> 0x4000): 0xf000_0008
@@ -695,7 +707,7 @@ mod tests {
         );
 
         let exports = file.exports().expect("parse export trie");
-        assert_eq!(exports.len(), 3, "{exports:?}");
+        assert_eq!(exports.len(), 5, "{exports:?}");
 
         // Verify SHA-256 test vector ("abc").
         assert_eq!(

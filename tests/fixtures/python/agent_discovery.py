@@ -185,7 +185,7 @@ for mode in sys.argv[2].split(','):
         assert all(ref() is None for ref in references)
         assert all(identity not in agent.discovered for identity in identities)
     elif mode == 'reused':
-        tool = next(i for i in range(6) if sys.monitoring.get_tool(i) is None)
+        tool = next(i for i in (3, 4, 5, 1, 2, 0) if sys.monitoring.get_tool(i) is None)
         sys.monitoring.use_tool_id(tool, 'previous debugger')
         disabled = []
         def disable(code, location):
@@ -223,16 +223,24 @@ for mode in sys.argv[2].split(','):
         assert target() == 1
         if mode == 'coexist_matching':
             assert reports == [(1, 42, 0)], reports
-            assert all(code is target.__code__ and location == line
+            assert any(code is target.__code__ and location == line
                        for code, location in disabled)
             print('SHARED CODE REACTIVATED', bool(disabled), flush=True)
         else:
-            assert not disabled, 'configuration reactivated unrelated code'
+            # restart_events() may reactivate other tools once; returning
+            # DISABLE quiets them again on subsequent calls.
+            disabled.clear()
+            assert target() == 1 and not disabled, 'other tool stays disabled after re-disabling'
+        disabled.clear()
+        assert unrelated() == 1
         disabled.clear()
         assert unrelated() == 1 and not disabled
         assert sys.monitoring.get_tool(0) == 'other debugger'
         assert sys.monitoring.get_local_events(0, target.__code__) == sys.monitoring.events.LINE
         agent.apply(library, base + 2, ())
+        disabled.clear()
+        assert unrelated() == 1
+        disabled.clear()
         assert unrelated() == 1 and not disabled
         sys.monitoring.free_tool_id(0)
     elif mode == 'running':

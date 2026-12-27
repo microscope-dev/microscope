@@ -20,6 +20,7 @@ use crate::target::traits::AgentFiles;
 struct MacosAgentFiles {
     directory: PathBuf,
     library: String,
+    wake_fd: Option<fs::File>,
     scripts: BTreeMap<u64, PathBuf>,
     closed: bool,
 }
@@ -70,7 +71,8 @@ pub(super) fn create(library: &[u8]) -> Result<Box<dyn AgentFiles>, Arc<str>> {
 
     let lib_path = directory.join("hook.dylib");
     let owner_path = directory.join(crate::backend::OWNER_PID_FILE);
-    let write_res = (|| -> std::io::Result<()> {
+    let wake_path = directory.join("wake");
+    let write_res = (|| -> std::io::Result<fs::File> {
         let mut owner = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -83,12 +85,17 @@ pub(super) fn create(library: &[u8]) -> Result<Box<dyn AgentFiles>, Arc<str>> {
             .mode(0o700)
             .open(&lib_path)?;
         f.write_all(library)?;
-        Ok(())
+        crate::backend::mkfifo_0600(&wake_path)?;
+        let wake_fd = crate::backend::open_fifo_rdwr_nonblock_nofollow(&wake_path)?;
+        Ok(fs::File::from(wake_fd))
     })();
-    if let Err(err) = write_res {
-        let _ = fs::remove_dir_all(&directory);
-        return Err(problem(err));
-    }
+    let wake_fd = match write_res {
+        Ok(fd) => fd,
+        Err(err) => {
+            let _ = fs::remove_dir_all(&directory);
+            return Err(problem(err));
+        }
+    };
 
     let library = lib_path
         .to_str()
@@ -98,6 +105,7 @@ pub(super) fn create(library: &[u8]) -> Result<Box<dyn AgentFiles>, Arc<str>> {
     Ok(Box::new(MacosAgentFiles {
         directory,
         library,
+        wake_fd: Some(wake_fd),
         scripts: BTreeMap::new(),
         closed: false,
     }))
@@ -109,6 +117,7 @@ impl MacosAgentFiles {
             return Ok(());
         }
         self.closed = true;
+        self.wake_fd = None;
         match fs::remove_dir_all(&self.directory) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -156,6 +165,21 @@ impl AgentFiles for MacosAgentFiles {
             let _ = fs::remove_file(path);
         }
         Ok(())
+    }
+
+    fn wake(&self) {
+        if let Some(mut fd) = self.wake_fd.as_ref() {
+            let _ = fd.write(b"\n");
+        }
+    }
+
+    fn init_error(&self) -> Option<Arc<str>> {
+        let mut file =
+            crate::backend::open_nonblock_no_follow(&self.directory.join("init-error.txt")).ok()?;
+        let mut buf = [0_u8; 4096];
+        let n = file.read(&mut buf).ok()?;
+        let text = std::str::from_utf8(buf.get(..n)?).ok()?.trim();
+        (!text.is_empty()).then(|| Arc::from(text))
     }
 
     fn close(&mut self) -> Result<(), Arc<str>> {

@@ -68,6 +68,16 @@ impl SavedTrap {
         self.len == trap.len && self.as_slice() == trap.as_slice()
     }
 
+    /// Returns true if the displaced original instruction is a plain `nop`
+    /// (`0x90` on `x86_64`, `0xd503201f` on `aarch64`).
+    #[must_use]
+    pub fn is_nop(self, arch: Architecture) -> bool {
+        match arch {
+            Architecture::X86_64 => self.len == 1 && self.bytes[0] == 0x90,
+            Architecture::Aarch64 => self.len == 4 && self.bytes == [0x1f, 0x20, 0x03, 0xd5],
+        }
+    }
+
     #[must_use]
     pub fn is_program_trap_bytes(arch: Architecture, bytes: &[u8]) -> bool {
         match arch {

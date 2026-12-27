@@ -212,8 +212,8 @@ impl Installation {
         }
     }
 
-    fn commands(&self) -> bool {
-        (matches!(self.state, State::Ready) && self.active()) || self.replaceable()
+    const fn commands(&self) -> bool {
+        (matches!(self.state, State::Ready) && self.library.is_some()) || self.replaceable()
     }
 
     fn active(&self) -> bool {
@@ -324,11 +324,19 @@ pub(crate) fn agent_timeout<P: LiveTraceOps>(
 
     for (&runtime, installation) in &mut inferior.runtimes.agents {
         if let Some(reason) = installation.expire(now) {
+            let reason: Arc<str> = installation
+                .files
+                .as_ref()
+                .and_then(|files| files.init_error())
+                .map_or_else(
+                    || Arc::from(reason),
+                    |detail| format!("Python agent initialization failed: {detail}").into(),
+                );
             inferior
                 .traps
                 .managed
                 .unarmed
-                .insert(runtime, reason.into());
+                .insert(runtime, Arc::clone(&reason));
             expired = Some(reason);
         }
     }
@@ -346,7 +354,7 @@ pub(crate) fn agent_timeout<P: LiveTraceOps>(
         ctrl,
         thread,
         crate::StopReason::RuntimeEvent {
-            description: reason.into(),
+            description: reason,
         },
     )
 }
@@ -423,6 +431,9 @@ fn disarm_agent<P: LiveTraceOps>(
             },
         )?;
         super::writes::write_for_runtime(ctrl, &writes)?;
+        if let Some(files) = installation.files.as_ref() {
+            files.wake();
+        }
     }
 
     if let Some(files) = installation.files.as_mut() {
@@ -733,6 +744,11 @@ fn publish_agent_command<P: LiveTraceOps>(
     }
 
     installation.publish(generation, None);
+    if result.is_ok()
+        && let Some(files) = installation.files.as_ref()
+    {
+        files.wake();
+    }
     result.map_err(AgentFailure::from)
 }
 fn retire_agent_source<P: LiveTraceOps>(

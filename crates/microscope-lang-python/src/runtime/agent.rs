@@ -75,7 +75,18 @@ try:
             raise RuntimeError('incompatible microscope agent transport')
     _agent.apply(__microscope_library, __microscope_generation, __microscope_probes,
                  globals().get('__microscope_step'), globals().get('__microscope_exceptions', 0))
-except BaseException:
+except BaseException as _exc:
+    # Write initialization failure using only built-in open() so frozen
+    # binaries (e.g. PyInstaller without ctypes) report a clean message when
+    # ctypes or the hook library cannot be loaded.
+    if isinstance(_exc, Exception):
+        try:
+            _slash = __microscope_library.rfind('/')
+            if _slash > 0:
+                with open(__microscope_library[:_slash + 1] + 'init-error.txt', 'w') as _err_file:
+                    _err_file.write(type(_exc).__name__ + ': ' + str(_exc) + '\n')
+        except BaseException:
+            pass
     # A consumed script must report initialization failure through its own
     # library, even if a previous agent owns the interpreter-local module.
     if _sys.version_info >= (3, 12):
@@ -87,7 +98,7 @@ except BaseException:
             _failure_hook.restype = None
             _failure_hook(3, __microscope_generation, 4)
         except BaseException:
-            pass  # No acknowledgement: the controller retains the script.
+            pass  # No acknowledgement: the controller reads init-error.txt.
     raise
 "
     ))

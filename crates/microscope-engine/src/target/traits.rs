@@ -59,6 +59,10 @@ pub trait AgentFiles: std::fmt::Debug + Send {
     fn script(&mut self, generation: u64, source: &str) -> std::result::Result<String, Arc<str>>;
     fn anchor(&mut self, thread: ThreadId) -> std::result::Result<(), Arc<str>>;
     fn acknowledge(&mut self, generation: u64) -> std::result::Result<(), Arc<str>>;
+    fn wake(&self) {}
+    fn init_error(&self) -> Option<Arc<str>> {
+        None
+    }
     fn close(&mut self) -> std::result::Result<(), Arc<str>>;
     fn close_after_target_exit(&mut self) -> std::result::Result<(), Arc<str>>;
 }

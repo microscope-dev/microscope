@@ -278,13 +278,57 @@ pub(super) fn reported_frame<P: LiveTraceOps>(
 
     blamed_frame(ctrl, inferior, &trace)
 }
+pub(super) fn is_nop_companion_hook<P: LiveTraceOps>(
+    ctrl: &Controller<P>,
+    address: VirtualAddress,
+) -> bool {
+    let arch = ctrl.ptrace.target().architecture;
+    let Some(inferior) = ctrl.session.inferior() else {
+        return false;
+    };
+    let is_companion =
+        inferior.runtimes.hooks.get(&address).is_some_and(|site| {
+            matches!(site.purpose, HookPurpose::Internal(HookPlace::Companion(_)))
+        });
+    if !is_companion {
+        return false;
+    }
+    inferior
+        .traps
+        .breakpoints
+        .get(&address)
+        .is_some_and(|site| {
+            site.saved.is_nop(arch)
+                && site.owners.len() == 1
+                && site.owners.contains(&BreakpointOwner::Runtime)
+        })
+}
+
+fn hook_site_at(
+    inferior: &super::Inferior,
+    arch: crate::Architecture,
+    pc: VirtualAddress,
+) -> Option<&HookSite> {
+    if let Some(site) = inferior.runtimes.hooks.get(&pc) {
+        return Some(site);
+    }
+    let trap_len = crate::arch::SavedTrap::trap_for(arch).len_u64();
+    let prev = VirtualAddress::new(pc.get().checked_sub(trap_len)?);
+    let site = inferior.runtimes.hooks.get(&prev)?;
+    let is_nop_companion = matches!(site.purpose, HookPurpose::Internal(HookPlace::Companion(_)))
+        && inferior
+            .traps
+            .breakpoints
+            .get(&prev)
+            .is_some_and(|bp| bp.saved.is_nop(arch));
+    is_nop_companion.then_some(site)
+}
+
 pub(super) fn agent_hook<P: LiveTraceOps>(ctrl: &Controller<P>, pid: Pid) -> Option<&HookSite> {
     let registers = ctrl.ptrace.registers(pid).ok()?;
-    ctrl.session
-        .inferior()?
-        .runtimes
-        .hooks
-        .get(&registers.program_counter())
+    let inferior = ctrl.session.inferior()?;
+    let arch = ctrl.ptrace.target().architecture;
+    hook_site_at(inferior, arch, registers.program_counter())
         .filter(|site| matches!(site.purpose, HookPurpose::Internal(HookPlace::Companion(_))))
 }
 pub(super) fn at_agent_hook<P: LiveTraceOps>(
@@ -433,10 +477,11 @@ pub(super) fn blamed_frame<P: TargetRead>(
             .map(|frame| frame.id);
     }
 
+    let arch = ctrl.ptrace.target().architecture;
     let hook = trace
         .frames
         .first()
-        .and_then(|frame| inferior.runtimes.hooks.get(&frame.instruction?));
+        .and_then(|frame| hook_site_at(inferior, arch, frame.instruction?));
 
     if hook
         .is_some_and(|site| matches!(site.purpose, HookPurpose::Internal(HookPlace::Companion(_))))

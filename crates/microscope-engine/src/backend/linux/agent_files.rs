@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use nix::errno::Errno;
 use nix::fcntl::{AtFlags, OFlag, open, openat};
-use nix::sys::stat::{FileStat, Mode, fstat, fstatat, mkdirat};
+use nix::sys::stat::{FileStat, Mode, SFlag, fstat, fstatat, mkdirat};
 use nix::sys::statvfs::{FsFlags, fstatvfs};
 use nix::unistd::{Pid, UnlinkatFlags, unlinkat};
 
@@ -28,6 +28,7 @@ struct Files {
     directory: OwnedFd,
     name: String,
     library: String,
+    wake_fd: Option<std::fs::File>,
     owned: BTreeMap<String, Option<Identity>>,
     scripts: BTreeMap<u64, String>,
     state: State,
@@ -73,6 +74,7 @@ impl Files {
         if let Err(reason) = files
             .write(crate::backend::OWNER_PID_FILE, owner_pid.as_bytes())
             .and_then(|()| files.write("hook.so", library))
+            .and_then(|()| files.create_wake_fifo())
         {
             return Err(match files.close() {
                 Ok(()) => reason,
@@ -135,6 +137,7 @@ impl Files {
             directory,
             library: format!("/tmp/{name}/hook.so"),
             name,
+            wake_fd: None,
             owned: BTreeMap::new(),
             scripts: BTreeMap::new(),
             state: State::Open,
@@ -176,6 +179,25 @@ impl Files {
 
     fn write(&mut self, name: &str, bytes: &[u8]) -> Result<(), Arc<str>> {
         self.write_owned(name, |file| file.write_all(bytes))
+    }
+
+    fn create_wake_fifo(&mut self) -> Result<(), Arc<str>> {
+        nix::unistd::mkfifoat(&self.directory, "wake", Mode::S_IRUSR | Mode::S_IWUSR)
+            .map_err(problem)?;
+        self.owned.insert("wake".to_owned(), None);
+        let stat =
+            fstatat(&self.directory, "wake", AtFlags::AT_SYMLINK_NOFOLLOW).map_err(problem)?;
+        self.owned
+            .insert("wake".to_owned(), Some(Identity::of(&stat)));
+        let fd = openat(
+            &self.directory,
+            "wake",
+            OFlag::O_RDWR | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW,
+            Mode::empty(),
+        )
+        .map_err(problem)?;
+        self.wake_fd = Some(std::fs::File::from(fd));
+        Ok(())
     }
 
     fn write_owned(
@@ -295,12 +317,9 @@ impl AgentFiles for Files {
             return Err("the previous Python agent script has not been acknowledged".into());
         }
 
-        for name in self
-            .owned
-            .clone()
-            .into_keys()
-            .filter(|name| name != "hook.so" && name != crate::backend::OWNER_PID_FILE)
-        {
+        for name in self.owned.clone().into_keys().filter(|name| {
+            name != "hook.so" && name != "wake" && name != crate::backend::OWNER_PID_FILE
+        }) {
             self.remove_owned(&name)?;
         }
 
@@ -334,6 +353,27 @@ impl AgentFiles for Files {
         Ok(())
     }
 
+    fn wake(&self) {
+        if let Some(mut fd) = self.wake_fd.as_ref() {
+            let _ = fd.write(b"\n");
+        }
+    }
+
+    fn init_error(&self) -> Option<Arc<str>> {
+        let fd = openat(
+            &self.directory,
+            "init-error.txt",
+            OFlag::O_RDONLY | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW,
+            Mode::empty(),
+        )
+        .ok()?;
+        let mut file = std::fs::File::from(fd);
+        let mut buf = [0_u8; 4096];
+        let n = file.read(&mut buf).ok()?;
+        let text = std::str::from_utf8(buf.get(..n)?).ok()?.trim();
+        (!text.is_empty()).then(|| Arc::from(text))
+    }
+
     fn close(&mut self) -> Result<(), Arc<str>> {
         if matches!(self.state, State::Closed) {
             return Ok(());
@@ -343,6 +383,21 @@ impl AgentFiles for Files {
         }
 
         self.state = State::Closing;
+        // Close our O_RDWR wake FIFO handle first so any live agent observes
+        // immediate EOF on its reader fd and disarms cleanly.
+        self.wake_fd = None;
+        if let Ok(stat) = fstatat(
+            &self.directory,
+            "init-error.txt",
+            AtFlags::AT_SYMLINK_NOFOLLOW,
+        ) && SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT == SFlag::S_IFREG
+        {
+            let _ = unlinkat(
+                &self.directory,
+                "init-error.txt",
+                UnlinkatFlags::NoRemoveDir,
+            );
+        }
         let mut problems = Vec::new();
         for name in self.owned.clone().into_keys() {
             if let Err(reason) = self.remove_owned(&name) {
@@ -566,6 +621,7 @@ mod tests {
         let retained = (script.exists(), library.exists());
         let _ = std::fs::remove_file(script);
         let _ = std::fs::remove_file(library);
+        let _ = std::fs::remove_file(directory.join("wake"));
         let _ = std::fs::remove_file(directory.join(crate::backend::OWNER_PID_FILE));
         let _ = std::fs::remove_dir(&directory);
         assert!(!directory.exists(), "test artifacts were removed");
@@ -592,6 +648,7 @@ mod tests {
         let replacement_retained = directory.is_dir();
         drop(files);
         let _ = std::fs::remove_file(moved.join("hook.so"));
+        let _ = std::fs::remove_file(moved.join("wake"));
         let _ = std::fs::remove_file(moved.join(crate::backend::OWNER_PID_FILE));
         let _ = std::fs::remove_dir(&moved);
         let _ = std::fs::remove_dir(&directory);

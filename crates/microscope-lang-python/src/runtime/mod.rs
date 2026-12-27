@@ -1204,16 +1204,39 @@ impl microscope_runtimes::runtime_model::InterpretedRuntime for PythonRuntime {
 
     fn sole_thread(&self, stop: &dyn RuntimeStop, thread: ThreadId) -> Result<bool, Arc<str>> {
         let reading = self.reading()?;
-        reading.read_values(stop, None, |values, _| {
+        reading.read_values(stop, None, |values, code| {
             let (states, gaps) = threads::thread_states(&values.reader, values.runtime)?;
             if let Some(gap) = gaps.first() {
                 return Err(format!("the interpreter's threads cannot all be read: {gap}").into());
             }
             let identities = threads::ThreadIds::new(stop)?;
-            Ok(match states.as_slice() {
-                [state] => identities.resolve(state.native) == Ok(thread),
-                _ => false,
-            })
+            let mut found_target = false;
+            let mut walk = frames::Walk {
+                reader: values.reader,
+                code,
+                code_type: values.types.code,
+            };
+            for state in &states {
+                if identities.resolve(state.native) == Ok(thread) {
+                    found_target = true;
+                    continue;
+                }
+                // Ignore microscope's own idle command thread, whose frames are
+                // exclusively inside the agent module.
+                let (thread_frames, gap) = walk.thread(state);
+                let is_agent_only = gap.is_none()
+                    && !thread_frames.is_empty()
+                    && thread_frames.iter().all(|frame| {
+                        frame
+                            .place
+                            .as_ref()
+                            .is_some_and(|place| agent::is_agent_filename(&place.path))
+                    });
+                if !is_agent_only {
+                    return Ok(false);
+                }
+            }
+            Ok(found_target)
         })
     }
 

@@ -387,14 +387,16 @@ impl RuntimeAgent for PythonRuntime {
             .map_err(|failure| Arc::<str>::from(failure.to_string()))?;
         let mut script = format!(
             "import os as __microscope_os, sys as __microscope_sys, _thread as __microscope_thread\n\
-             if __microscope_os.getpid() == {} and __microscope_sys.__dict__.setdefault({claim_key}, __microscope_thread.get_ident()) == __microscope_thread.get_ident():\n",
+             if __microscope_os.getpid() == {} and __microscope_sys.__dict__.setdefault({claim_key}, __microscope_thread.get_ident()) == __microscope_thread.get_ident():\n\
+             \x20\x20\x20\x20try:\n",
             process.get()
         );
         for line in source.lines() {
-            script.push_str("    ");
+            script.push_str("        ");
             script.push_str(line);
             script.push('\n');
         }
+        script.push_str("    except Exception:\n        pass\n");
         Ok(script)
     }
 
@@ -493,7 +495,7 @@ impl RuntimeAgent for PythonRuntime {
 
     fn internal_hooks(&self) -> &[microscope_runtimes::runtime_model::HookPlace] {
         &[microscope_runtimes::runtime_model::HookPlace::Companion(
-            super::hook_abi::SYMBOL,
+            super::hook_abi::TRAP_SYMBOL,
         )]
     }
 
@@ -507,7 +509,10 @@ impl RuntimeAgent for PythonRuntime {
         {
             return Ok(microscope_runtimes::runtime_model::HookEvent::AgentEntry);
         }
-        if hook != microscope_runtimes::runtime_model::HookPlace::Companion(super::hook_abi::SYMBOL)
+        if hook
+            != microscope_runtimes::runtime_model::HookPlace::Companion(
+                super::hook_abi::TRAP_SYMBOL,
+            )
         {
             return Err("not Python's agent hook".into());
         }

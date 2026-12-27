@@ -7,15 +7,42 @@ import builtins as _builtins
 import ctypes
 import gc
 import json
+import select as _select_mod
+import time as _time_mod
 import _thread
 import _weakref
-from os import getpid as _getpid, register_at_fork as _register_at_fork
-from os.path import abspath as _abspath, isfile as _isfile, realpath as _realpath
+from os import (
+    O_CLOEXEC as _O_CLOEXEC,
+    O_NONBLOCK as _O_NONBLOCK,
+    O_RDONLY as _O_RDONLY,
+    close as _os_close,
+    getpid as _getpid,
+    open as _os_open,
+    pipe as _os_pipe,
+    read as _os_read,
+    register_at_fork as _register_at_fork,
+    set_blocking as _os_set_blocking,
+    write as _os_write,
+)
+from os.path import (
+    abspath as _abspath,
+    dirname as _dirname,
+    exists as _exists,
+    isfile as _isfile,
+    join as _join,
+    realpath as _realpath,
+)
 from types import FunctionType as _FUNCTION, ModuleType as _MODULE
 from types import TracebackType as _TRACEBACK
 
+_getframe = sys._getframe
+_select = _select_mod.select
+_sleep = _time_mod.sleep
+_monotonic = _time_mod.monotonic
+
 monitoring = sys.monitoring
 events = monitoring.events
+_DISABLE = monitoring.DISABLE
 tool = None
 generation = -1
 probes = ()
@@ -25,6 +52,14 @@ _owner = None
 _configured_in = None
 _control = None
 _sequence = None
+_state = None
+_wake_fd = None
+_cmd_stop_r = None
+_cmd_stop_w = None
+_cmd_done = None
+_cmd_tid = [0]
+_recursion_skips = 0
+_snap = (-1, None, (), False, 0, False, {}, (), (), False)
 _local = _thread._local()
 CONTROL_HEADER = 32
 CONTROL_CAPACITY = 65536
@@ -149,6 +184,58 @@ def same_file(path, filename):
     return same
 
 
+def _refresh_snap():
+    global _snap
+    line_by_num = {}
+    func_probes = []
+    other_probes = []
+    has_local = False
+    for probe in probes:
+        ev = probe[0]
+        if ev in LOCAL:
+            has_local = True
+            if ev == 'LINE':
+                ln = probe[4]
+                bucket = line_by_num.get(ln)
+                line_by_num[ln] = (probe,) if bucket is None else bucket + (probe,)
+            elif ev in ('PY_START', 'PY_RESUME'):
+                func_probes.append(probe)
+        else:
+            other_probes.append(probe)
+    step_active = step is not None and (stepping is None or stepping[0] != DONE)
+    has_assign = assignment is not None and assignment[0] > assigned
+    _snap = (
+        generation,
+        tool,
+        probes,
+        step_active,
+        raising,
+        has_assign,
+        line_by_num,
+        tuple(func_probes),
+        tuple(other_probes),
+        has_local,
+    )
+
+
+def _record_stop_frame(frame):
+    st = _state
+    if st is None or frame is None:
+        return
+    line = frame.f_lineno
+    st[1] = line if type(line) is int and 0 <= line < 0x100000000 else 0
+    cid = id(frame.f_code)
+    st[2] = cid & 0xffffffff
+    st[3] = (cid >> 32) & 0xffffffff
+    depth = 0
+    f = frame.f_back
+    while f is not None and depth < 4096:
+        depth += 1
+        f = f.f_back
+    st[4] = depth & 0xffffffff
+    st[5] = (depth >> 32) & 0xffffffff
+
+
 def clear():
     global tool, probes, step, stepping, stepped, raising
     if tool is not None:
@@ -171,6 +258,7 @@ def clear():
     discovered.clear()
     resolved.clear()
     _cwd_paths.clear()
+    _refresh_snap()
     assert tool is None, f"tool {tool} is still held after clearing"
 
 
@@ -254,6 +342,7 @@ def watch(phase, frame):
     if stepped is not None:
         monitoring.set_local_events(tool, stepped[0], local_mask(stepped[0]))
     monitoring.set_events(tool, global_mask())
+    _refresh_snap()
 
 
 def bind(frame):
@@ -268,6 +357,7 @@ def bind(frame):
     index = len(chain) - 1 - step[3]
     stepping = [DONE, None]
     if not 0 <= index < len(chain) or id(chain[index].f_code) != step[4]:
+        _refresh_snap()
         return [(2, step[0], 1)]
     watch(FRAME, chain[index])
     return []
@@ -286,6 +376,7 @@ def assigning(frame):
         return []
     number, _, depth, code, name, value = assignment
     assigned = number
+    _refresh_snap()
     chain = []
     while frame is not None:
         chain.append(frame)
@@ -353,6 +444,7 @@ def step_waiting(frame, started, event):
     assert step_generation is not None, f"step {step[0]} has no generation"
     if step_generation <= started:
         stepping = [DONE, None]
+        _refresh_snap()
         return [(2, step[0], 2)]
     return bind(frame)
 
@@ -738,10 +830,29 @@ def exception_event(event, frame, exc):
     return [(4, bit, ctypes.addressof(record), (record, text, exc))]
 
 
+def _is_own_error(exc):
+    if isinstance(exc, MemoryError):
+        return True
+    tb = _traceback(exc)
+    innermost = None
+    while type(tb) is _TRACEBACK:
+        innermost, tb = tb, tb.tb_next
+    if innermost is None:
+        return False
+    code = innermost.tb_frame.f_code
+    if id(code) in INTERNAL:
+        return True
+    for fn in (dispatch, discover, monitoring.set_local_events):
+        if getattr(fn, '__code__', None) is code:
+            return True
+    return False
+
+
 def callback(event):
     assert event in LOCAL + OTHER + STEPPING, f"a callback for {event}"
 
     def report(code, location, *unused):
+        global _recursion_skips
         if id(code) in INTERNAL:
             return None
         if getattr(_local, 'busy', False):
@@ -754,40 +865,126 @@ def callback(event):
             return None
         if _kept:
             release()
+
+        # Lock-free fast path (safe on 3.14t): return DISABLE for code/lines
+        # without breakpoints when no step, assignment, or pending command is
+        # active. Re-check `_snap is snap` inline right before returning DISABLE
+        # so a racing `configure()` + `restart_events()` can never be masked.
+        snap = _snap
+        seq = _sequence
+        if (snap[1] is not None and not snap[3] and not snap[5]
+                and (seq is None or seq() <= snap[0])):
+            if event == 'LINE':
+                bucket = snap[6].get(location)
+                wildcard = snap[6].get(0)
+                if bucket is None and wildcard is None:
+                    if _snap is snap and (seq is None or seq() <= snap[0]):
+                        return _DISABLE
+                    return None
+                matched = False
+                if bucket is not None:
+                    for probe in bucket:
+                        if matches(probe, code):
+                            matched = True
+                            break
+                if not matched and wildcard is not None:
+                    for probe in wildcard:
+                        if matches(probe, code):
+                            matched = True
+                            break
+                if not matched:
+                    if _snap is snap and (seq is None or seq() <= snap[0]):
+                        return _DISABLE
+                    return None
+            elif event in ('PY_START', 'PY_RESUME'):
+                if not snap[9] and not snap[7]:
+                    if _snap is snap and (seq is None or seq() <= snap[0]):
+                        return _DISABLE
+                    return None
+                has_match = False
+                for probe in snap[2]:
+                    if probe[0] in LOCAL and matches(probe, code):
+                        has_match = True
+                        break
+                if not has_match:
+                    if _snap is snap and (seq is None or seq() <= snap[0]):
+                        return _DISABLE
+                    return None
+                prev = discovered.get(id(code))
+                if prev is not None and prev() is code:
+                    has_func = False
+                    for probe in snap[7]:
+                        if probe[0] == event and matches(probe, code):
+                            has_func = True
+                            break
+                    if not has_func:
+                        if _snap is snap and (seq is None or seq() <= snap[0]):
+                            return _DISABLE
+                        return None
+            elif event == 'PY_THROW':
+                if not snap[8]:
+                    if not snap[9]:
+                        return None
+                    prev = discovered.get(id(code))
+                    if prev is not None and prev() is code:
+                        return None
+                    has_match = False
+                    for probe in snap[2]:
+                        if probe[0] in LOCAL and matches(probe, code):
+                            has_match = True
+                            break
+                    if not has_match:
+                        return None
+
         _local.busy = True
         _local.suppressed = None
         _local.interruption = None
         _local.context = None
         try:
             with lock:
-                _local.context = (hook, _owner, generation)
                 started = generation
                 notices = []
                 changed = pending()
+                _local.context = None
                 if changed is not None:
                     notices.append(changed)
                 if tool is not None:
                     try:
                         if event in ('PY_START', 'PY_RESUME', 'PY_THROW'):
+                            _local.context = (hook, _owner, generation)
                             discover(code)
+                            _local.context = None
                         notices.extend(together(dispatch(event, code, location)))
                         if stepping is not None and stepping[0] != DONE:
-                            notices.extend(step_event(event, code, sys._getframe(1), unused))
+                            notices.extend(step_event(event, code, _getframe(1), unused))
                         if raising and event in ('RAISE', 'PY_UNWIND'):
-                            notices.extend(exception_event(event, sys._getframe(1), unused[0]))
-                    except Exception:
-
-                        notices = [failed(generation)]
+                            notices.extend(exception_event(event, _getframe(1), unused[0]))
+                    except RecursionError:
+                        _local.context = None
+                        _recursion_skips += 1
+                        return None
+                    except Exception as exc:
+                        if _is_own_error(exc):
+                            _local.context = None
+                            notices = [failed(generation)]
+                        else:
+                            if _local.context is not None:
+                                interrupted(generation)
+                            raise
                     except BaseException:
-                        interrupted(generation)
+                        if _local.context is not None:
+                            interrupted(generation)
                         raise
                 missed = interference()
                 if missed is not None:
                     notices = [missed]
                 report_hook, report_owner, report_generation = hook, _owner, generation
+                snap_after = _snap
             emitted = set()
             while notices:
                 notice = notices.pop(0)
+                if notice[0] in (1, 2, 4):
+                    _record_stop_frame(_getframe(1))
                 superseded = emit(notice, report_hook, report_owner, report_generation)
                 emitted.update(reported(notice))
                 if superseded:
@@ -798,22 +995,39 @@ def callback(event):
                             if hit[:2] not in emitted])
                         report_hook, report_owner, report_generation = (
                             hook, _owner, generation)
+                        snap_after = _snap
 
             with lock:
-                notices = waiting(sys._getframe(1), started, event)
+                notices = waiting(_getframe(1), started, event)
                 report_hook, report_owner, report_generation = hook, _owner, generation
+                snap_after = _snap
             while notices:
                 notice = notices.pop(0)
+                if notice[0] in (1, 2, 4):
+                    _record_stop_frame(_getframe(1))
                 if emit(notice, report_hook, report_owner, report_generation):
 
                     with lock:
-                        notices = waiting(sys._getframe(1), started, event)
+                        notices = waiting(_getframe(1), started, event)
                         report_hook, report_owner, report_generation = (
                             hook, _owner, generation)
+                        snap_after = _snap
+            if (event in ('PY_START', 'PY_RESUME', 'LINE')
+                    and snap_after[1] is not None and not snap_after[3] and not snap_after[5]
+                    and not emitted):
+                seq = _sequence
+                if _snap is snap_after and (seq is None or seq() <= snap_after[0]):
+                    return _DISABLE
+            return None
+        except RecursionError:
+            _recursion_skips += 1
+            return None
         except BaseException:
-            emit_interruption()
+            if _local.context is not None or getattr(_local, 'interruption', None) is not None:
+                emit_interruption()
             raise
         finally:
+            _local.context = None
             _local.busy = False
     return report
 
@@ -828,17 +1042,166 @@ def transport(library):
     sequence = native.microscope_python_sequence
     sequence.argtypes = ()
     sequence.restype = ctypes.c_uint64
+    state = (ctypes.c_uint32 * 8).in_dll(native, 'microscope_python_state')
     if (bytes(control[:8]) != CONTROL_MAGIC
             or int.from_bytes(bytes(control[20:24]), 'little') != CONTROL_CAPACITY
             or bytes(control[24:32]) != bytes(8) or sequence() != 0):
         raise RuntimeError('incompatible or already-published microscope control library')
-    return native, report_hook, control, sequence
+    wake_fd = None
+    try:
+        wake_fd = _os_open(_join(_dirname(library), 'wake'), _O_RDONLY | _O_NONBLOCK | _O_CLOEXEC)
+    except OSError:
+        wake_fd = None
+    return native, report_hook, control, sequence, state, wake_fd
+
+
+def _close_wake_locked():
+    global _wake_fd
+    fd = _wake_fd
+    _wake_fd = None
+    if fd is not None:
+        try:
+            _os_close(fd)
+        except OSError:
+            pass
+
+
+def _on_debugger_gone(owner_lib):
+    with lock:
+        if _owner != owner_lib:
+            return
+        if _state is not None:
+            _state[0] = 0xffffffff
+        try:
+            clear()
+        except Exception:
+            pass
+        _close_wake_locked()
+
+
+def _drain_pending(owner_lib):
+    was_busy = getattr(_local, 'busy', False)
+    _local.busy = True
+    _local.suppressed = None
+    _local.interruption = None
+    _local.context = None
+    try:
+        with lock:
+            if _owner != owner_lib or _sequence is None:
+                return
+            report = pending()
+            _local.context = None
+            report_hook, report_owner, report_generation = hook, _owner, generation
+        if report is not None:
+            emit(report, report_hook, report_owner, report_generation)
+    except BaseException:
+        if _local.context is not None or getattr(_local, 'interruption', None) is not None:
+            emit_interruption()
+    finally:
+        _local.context = None
+        _local.busy = was_busy
+
+
+def _command_loop(wake_fd, stop_r, owner_lib, done, started):
+    tid = _thread.get_native_id()
+    _cmd_tid[0] = tid
+    try:
+        with open(f'/proc/self/task/{tid}/comm', 'w') as file:
+            file.write('microscope')
+    except OSError:
+        pass
+    started.release()
+    try:
+        while True:
+            try:
+                ready, _, _ = _select([wake_fd, stop_r], [], [], 0.05)
+            except InterruptedError:
+                continue
+            except (OSError, ValueError):
+                return
+            if stop_r in ready:
+                return
+            if wake_fd in ready:
+                try:
+                    data = _os_read(wake_fd, 4096)
+                except BlockingIOError:
+                    continue
+                except InterruptedError:
+                    continue
+                except OSError:
+                    data = b''
+                if not data:
+                    _on_debugger_gone(owner_lib)
+                    return
+                _drain_pending(owner_lib)
+    finally:
+        _cmd_tid[0] = 0
+        done.release()
+
+
+def _start_command_thread():
+    global _cmd_stop_r, _cmd_stop_w, _cmd_done
+    if _wake_fd is None or _cmd_done is not None:
+        return
+    boot = sys.modules.get('_microscope_bootstrap')
+    watch_agent = getattr(boot, 'watch_agent', None)
+    if watch_agent is not None:
+        owner_lib = _owner
+        watch_agent(_wake_fd, lambda: _drain_pending(owner_lib), lambda: _on_debugger_gone(owner_lib))
+        return
+    stop_r, stop_w = _os_pipe()
+    _os_set_blocking(stop_r, False)
+    _os_set_blocking(stop_w, False)
+    done = _thread.allocate_lock()
+    done.acquire()
+    started = _thread.allocate_lock()
+    started.acquire()
+    _cmd_stop_r = stop_r
+    _cmd_stop_w = stop_w
+    _cmd_done = done
+    _thread.start_new_thread(_command_loop, (_wake_fd, stop_r, _owner, done, started))
+    started.acquire()
+
+
+def _stop_command_thread(detach_bootstrap=False):
+    global _cmd_stop_r, _cmd_stop_w, _cmd_done
+    if detach_bootstrap:
+        boot = sys.modules.get('_microscope_bootstrap')
+        watch_agent = getattr(boot, 'watch_agent', None)
+        if watch_agent is not None:
+            watch_agent(None, None, None)
+    done = _cmd_done
+    if done is None:
+        return
+    tid = _cmd_tid[0]
+    stop_w = _cmd_stop_w
+    stop_r = _cmd_stop_r
+    if stop_w is not None:
+        try:
+            _os_write(stop_w, b'q')
+        except OSError:
+            pass
+    done.acquire()
+    _cmd_done = None
+    _cmd_stop_r = None
+    _cmd_stop_w = None
+    for fd in (stop_r, stop_w):
+        if fd is not None:
+            try:
+                _os_close(fd)
+            except OSError:
+                pass
+    if tid:
+        task = f'/proc/self/task/{tid}'
+        deadline = _monotonic() + 0.5
+        while _exists(task) and _monotonic() < deadline:
+            _sleep(0)
 
 
 def configure(library, wanted_generation, wanted_probes, replacement=None,
               wanted_step=None, wanted_exceptions=0, wanted_assignment=None):
-    global _library, hook, generation, tool, probes, _owner, _control, _sequence, _configured_in
-    global step, stepping, step_generation, raising, assignment
+    global _library, hook, generation, tool, probes, _owner, _control, _sequence, _state, _wake_fd
+    global _configured_in, step, stepping, step_generation, raising, assignment
     if type(wanted_generation) is not int or not 0 <= wanted_generation < 2**64:
         raise CommandError("invalid microscope generation")
     if library == _owner and wanted_generation <= generation:
@@ -877,12 +1240,16 @@ def configure(library, wanted_generation, wanted_probes, replacement=None,
         wanted_step is not None and step is not None and step[0] == wanted_step[0]) else None
     clear()
     if library != _owner:
-        _library, hook, _control, _sequence = replacement
+        _close_wake_locked()
+        _library, hook, _control, _sequence, _state, _wake_fd = replacement
         _owner = library
+        if _state is not None:
+            _state[0] = 0 if _wake_fd is None else (_wake_fd + 1)
     _configured_in = _getpid()
     generation = wanted_generation
     assignment = wanted_assignment
     if not wanted_probes and wanted_step is None and not wanted_exceptions:
+        _refresh_snap()
         return (0, generation, 6)
 
     # Prefer unreserved sys.monitoring IDs (3, 4) so pdb (0), coverage (1),
@@ -895,6 +1262,7 @@ def configure(library, wanted_generation, wanted_probes, replacement=None,
         tool = candidate
         break
     if tool is None:
+        _refresh_snap()
         return (3, generation, 1)
 
     try:
@@ -915,6 +1283,8 @@ def configure(library, wanted_generation, wanted_probes, replacement=None,
             step, step_generation = wanted_step, generation
 
         monitoring.set_events(tool, global_mask())
+        monitoring.restart_events()
+        _refresh_snap()
     except Exception:
         return failed(generation)
     except BaseException:
@@ -961,6 +1331,8 @@ def apply(library, wanted_generation, wanted_probes, wanted_step=None, wanted_ex
             started = generation
             needs_transport = library != _owner
 
+        if needs_transport:
+            _stop_command_thread(detach_bootstrap=True)
         replacement = transport(library) if needs_transport else None
         with lock:
             next_hook = hook if replacement is None else replacement[1]
@@ -972,17 +1344,25 @@ def apply(library, wanted_generation, wanted_probes, wanted_step=None, wanted_ex
             if missed is not None:
                 report = missed
             report_hook, report_owner, report_generation = hook, _owner, generation
+            should_start = _wake_fd is not None and _cmd_done is None
+        if should_start:
+            _start_command_thread()
         if report is not None:
             emit(report, report_hook, report_owner, report_generation)
+        _local.context = None
         with lock:
-            notices = waiting(sys._getframe(1), started)
+            notices = waiting(_getframe(1), started)
             report_hook, report_owner, report_generation = hook, _owner, generation
         for notice in notices:
+            if notice[0] in (1, 2, 4):
+                _record_stop_frame(_getframe(1))
             emit(notice, report_hook, report_owner, report_generation)
     except BaseException:
-        emit_interruption()
+        if _local.context is not None or getattr(_local, 'interruption', None) is not None:
+            emit_interruption()
         raise
     finally:
+        _local.context = None
         _local.busy = was_busy
 
 
@@ -990,6 +1370,7 @@ def forking():
 
     if getattr(_local, 'forking', False):
         return
+    _stop_command_thread()
     lock.acquire()
     _local.forking = True
 
@@ -998,14 +1379,27 @@ def forked_parent():
     if getattr(_local, 'forking', False):
         _local.forking = False
         lock.release()
+        if _wake_fd is not None and _cmd_done is None:
+            _start_command_thread()
 
 
 def forked():
-
+    global _cmd_stop_r, _cmd_stop_w, _cmd_done
     lock._at_fork_reinit()
     _local.forking = _local.busy = False
     if _configured_in == _getpid():
         return
+    if _state is not None:
+        _state[0] = 0xffffffff
+    for fd in (_cmd_stop_r, _cmd_stop_w):
+        if fd is not None:
+            try:
+                _os_close(fd)
+            except OSError:
+                pass
+    _cmd_stop_r = _cmd_stop_w = _cmd_done = None
+    _cmd_tid[0] = 0
+    _close_wake_locked()
     try:
         clear()
     except Exception:

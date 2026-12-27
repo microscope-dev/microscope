@@ -1253,7 +1253,7 @@ fn agent_reports_are_read_from_the_calling_threads_registers() {
         reading: Err("no heap is needed for the hook ABI".into()),
     };
     let stop = Memory::default();
-    let hook = HookPlace::Companion(super::hook::SYMBOL);
+    let hook = HookPlace::Companion(super::hook::TRAP_SYMBOL);
     assert_eq!(model.internal_hooks(), &[hook]);
 
     let mut registers =

@@ -4,11 +4,14 @@
 use microscope_core::{Architecture, ObjectFormat, TargetDescription};
 
 pub const SYMBOL: &str = "microscope_python_hook";
+pub const TRAP_SYMBOL: &str = "microscope_python_trap";
 pub const SEQUENCE_SYMBOL: &str = "microscope_python_sequence";
 pub const CONTROL_SYMBOL: &str = "microscope_python_control";
+pub const STATE_SYMBOL: &str = "microscope_python_state";
 pub const CONTROL_HEADER: usize = 32;
 pub const CONTROL_CAPACITY: u32 = 64 * 1024;
 pub const CONTROL_SIZE: usize = CONTROL_HEADER + CONTROL_CAPACITY as usize;
+pub const STATE_SIZE: usize = 32;
 pub const CONTROL_MAGIC: &[u8; 8] = b"MICPYC02";
 
 const _: () = assert!(

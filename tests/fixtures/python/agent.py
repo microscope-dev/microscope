@@ -184,6 +184,8 @@ assert sys.monitoring.get_tool(0) == "other debugger"
 assert sys.monitoring.get_events(0) == sys.monitoring.events.PY_START
 assert sys.monitoring.register_callback(0, sys.monitoring.events.PY_START, callback) is callback
 assert other
+sys.monitoring.set_events(0, 0)
+sys.monitoring.register_callback(0, sys.monitoring.events.PY_START, None)
 sys.monitoring.free_tool_id(0)
 
 
@@ -300,7 +302,7 @@ was_enabled = gc.isenabled()
 gc.disable()
 try:
     namespace = {}
-    exec(compile("def cyclic(): return cyclic\n", "<cycle>", "exec"), namespace)
+    exec(compile("def cyclic(): return cyclic\n", __file__, "exec"), namespace)
     cyclic = namespace["cyclic"]
     assert cyclic() is cyclic
     identity = id(cyclic.__code__)

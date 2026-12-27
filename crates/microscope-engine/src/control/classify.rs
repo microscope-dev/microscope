@@ -153,6 +153,20 @@ fn normalize_breakpoint_pc<P: LiveTraceOps>(
         return None;
     }
 
+    if super::language_exceptions::is_nop_companion_hook(ctrl, address) {
+        // The displaced instruction is a `nop`, so leave PC past the trap
+        // (`ret` on x86_64/aarch64). Resuming needs no trap lift or step-over,
+        // and if the debugger is killed while stopped the target executes `ret`
+        // cleanly without re-hitting the trap.
+        let arch = ctrl.ptrace.target().architecture;
+        let next_pc = address.checked_add(SavedTrap::trap_for(arch).len_u64())?;
+        if registers.program_counter() != next_pc {
+            registers.set_program_counter(next_pc);
+            ctrl.ptrace.set_registers(pid, registers).ok()?;
+        }
+        return Some(address);
+    }
+
     registers.set_program_counter(address);
     ctrl.ptrace.set_registers(pid, registers).ok()?;
     Some(address)

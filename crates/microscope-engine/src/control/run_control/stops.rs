@@ -36,12 +36,15 @@ pub(crate) fn handle_classified_stop<P: LiveTraceOps>(
     match stop {
         ClassifiedStop::ThreadStart => super::super::lifecycle::handle_thread_start(ctrl, pid),
         ClassifiedStop::DebuggerRequested => {
+            let barrier = barrier_active(ctrl);
             let thread = ctrl
                 .session
                 .inferior_mut()
                 .ok_or(Error::NotRunning)?
                 .thread_mut(pid)?;
-            thread.reason = None;
+            if !barrier {
+                thread.reason = None;
+            }
             thread.debugger_stop_pending = false;
             restart_after_internal(ctrl, pid)
         }
@@ -103,8 +106,11 @@ fn handle_breakpoint_stop<P: LiveTraceOps>(
     pid: Pid,
     address: VirtualAddress,
 ) -> Result<()> {
+    let nop_companion = super::super::language_exceptions::is_nop_companion_hook(ctrl, address);
     let inferior = ctrl.session.inferior_mut().ok_or(Error::NotRunning)?;
-    inferior.trap_event(pid, TrapEvent::Hit(address))?;
+    if !nop_companion {
+        inferior.trap_event(pid, TrapEvent::Hit(address))?;
+    }
     let thread = inferior.thread_mut(pid)?;
     if thread.retrap == Some(address) {
         thread.retrap = None;
@@ -140,6 +146,16 @@ fn arrive_unstopped<P: LiveTraceOps>(
     address: VirtualAddress,
 ) -> Result<()> {
     if let Some(reason) = super::super::language_exceptions::runtime_hook_stop(ctrl, pid, address) {
+        let park_for_sigkill =
+            super::super::language_exceptions::is_nop_companion_hook(ctrl, address)
+                && ctrl.ptrace.target().os == crate::TargetOs::Linux
+                && ctrl
+                    .session
+                    .inferior()
+                    .is_some_and(|inferior| inferior.origin.seized());
+        if park_for_sigkill {
+            return begin_parked_visible_stop(ctrl, pid, reason);
+        }
         return begin_visible_stop(ctrl, pid, reason);
     }
 
@@ -194,8 +210,17 @@ fn arrive_unstopped<P: LiveTraceOps>(
 
     if barrier_active(ctrl) {
         finish_barrier_if_ready(ctrl)
-    } else {
+    } else if ctrl
+        .session
+        .inferior()
+        .ok_or(Error::NotRunning)?
+        .thread(pid)?
+        .trap
+        == (AtTrap::MustStepOver { at: address })
+    {
         super::super::internal_stops::repair_when_alone(ctrl, pid, address)
+    } else {
+        continue_thread(ctrl, pid)
     }
 }
 fn reach_plan_site<P: LiveTraceOps>(
@@ -311,8 +336,17 @@ pub(crate) fn reach_advance_target<P: LiveTraceOps>(
 
     if barrier_active(ctrl) {
         finish_barrier_if_ready(ctrl)
-    } else {
+    } else if ctrl
+        .session
+        .inferior()
+        .ok_or(Error::NotRunning)?
+        .thread(pid)?
+        .trap
+        == (AtTrap::MustStepOver { at: address })
+    {
         super::super::internal_stops::repair_when_alone(ctrl, pid, address)
+    } else {
+        continue_thread(ctrl, pid)
     }
 }
 pub(crate) fn go_on_without_plan<P: LiveTraceOps>(
@@ -852,6 +886,46 @@ pub(crate) fn begin_visible_stop<P: LiveTraceOps>(
     thread.expected = ExpectedStop::None;
 
     raise_barrier(ctrl, pid, reason)
+}
+
+fn begin_parked_visible_stop<P: LiveTraceOps>(
+    ctrl: &mut Controller<P>,
+    pid: Pid,
+    reason: StopReason,
+) -> Result<()> {
+    let reason = super::super::awaits::dropped_step_reason(
+        ctrl,
+        super::super::new_task::requested_step_reason(ctrl, reason),
+    );
+    {
+        let inferior = ctrl.session.inferior_mut().ok_or(Error::NotRunning)?;
+        let thread = inferior.thread_mut(pid)?;
+        thread.state = NativeThreadState::Stopped;
+        thread.reason = Some(reason.clone());
+        thread.expected = ExpectedStop::None;
+        if let Some(barrier) = inferior.run.barrier_mut() {
+            barrier.offer(Some(pid), reason);
+        } else {
+            inferior.run.gather(StopBarrier::visible(pid, reason))?;
+            request_stops(ctrl)?;
+        }
+        // Convert the SIGTRAP signal-delivery-stop into a PTRACE_EVENT_STOP
+        // (`exit_code = 0`) without executing user instructions so that
+        // `SIGKILL` of the debugger resumes the tracee cleanly without
+        // delivering a fatal SIGTRAP.
+        if ctrl.ptrace.interrupt(pid)? {
+            ctrl.ptrace.continue_execution(pid, None)?;
+            let thread = ctrl
+                .session
+                .inferior_mut()
+                .ok_or(Error::NotRunning)?
+                .thread_mut(pid)?;
+            thread.debugger_stop_pending = true;
+            thread.state = NativeThreadState::StopRequested;
+        }
+    }
+
+    finish_barrier_if_ready(ctrl)
 }
 pub(crate) fn raise_barrier<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,

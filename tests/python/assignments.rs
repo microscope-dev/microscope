@@ -144,45 +144,44 @@ async fn other_threads_frame(session: &mut PythonSession, function: &str) -> Sto
         panic!("{context}: not stopped");
     };
 
-    let waiter = snapshot
+    let mut traces = Vec::new();
+    for waiter in snapshot
         .threads
         .iter()
         .map(|thread| thread.id)
-        .find(|&thread| thread != thread_id)
-        .unwrap_or_else(|| panic!("{context}: no second thread"));
-
-    let trace = session
-        .scenario
-        .operation(
-            "backtrace",
-            session
-                .scenario
-                .handle()
-                .at(StopContext {
-                    stop: stop_id,
-                    execution: waiter.into(),
-                    frame: microscope::StackFrameId::INNERMOST,
-                })
-                .backtrace(),
-        )
-        .await;
-
-    let wait = trace
-        .frames
-        .iter()
-        .find(|frame| {
+        .filter(|&thread| thread != thread_id)
+    {
+        let trace = session
+            .scenario
+            .operation(
+                "backtrace",
+                session
+                    .scenario
+                    .handle()
+                    .at(StopContext {
+                        stop: stop_id,
+                        execution: waiter.into(),
+                        frame: microscope::StackFrameId::INNERMOST,
+                    })
+                    .backtrace(),
+            )
+            .await;
+        if let Some(wait) = trace.frames.iter().find(|frame| {
             frame
                 .recorded
                 .as_ref()
                 .is_some_and(|recorded| &*recorded.function == function)
-        })
-        .unwrap_or_else(|| panic!("{context}: no frame of {function}: {trace:#?}"));
-
-    StopContext {
-        stop: stop_id,
-        execution: waiter.into(),
-        frame: wait.id,
+        }) {
+            return StopContext {
+                stop: stop_id,
+                execution: waiter.into(),
+                frame: wait.id,
+            };
+        }
+        traces.push(trace);
     }
+
+    panic!("{context}: no frame of {function} in other threads: {traces:#?}");
 }
 
 async fn launch(interpreter: &str) -> PythonSession {

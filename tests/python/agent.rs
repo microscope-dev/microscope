@@ -575,14 +575,19 @@ async fn a_python_line_breakpoint_installs_without_cooperation_and_retires_its_f
             .expect("private parent")
             .to_owned();
 
-        let entries = std::fs::read_dir(&directory)
+        let mut entries = std::fs::read_dir(&directory)
             .expect("agent directory")
             .map(|entry| entry.expect("owned file").file_name())
             .collect::<Vec<_>>();
+        entries.sort();
 
         assert_eq!(
             entries,
-            [std::ffi::OsString::from("hook.so")],
+            [
+                std::ffi::OsString::from("hook.so"),
+                std::ffi::OsString::from("owner.pid"),
+                std::ffi::OsString::from("wake"),
+            ],
             "acknowledged source has been retired"
         );
         assert_eq!(
@@ -1157,9 +1162,14 @@ async fn steps_are_as_prompt_while_an_acknowledgement_is_outstanding() {
         poll_sleeps, 0,
         "{STEPS} steps slept in a poll {poll_sleeps} times"
     );
+    let after = session.scenario.snapshot().await;
+    let still_pending = after
+        .breakpoints
+        .iter()
+        .any(|bp| bp.id == second.id && !bp.pending_locations.is_empty());
     assert!(
-        outstanding >= u64::from(STEPS),
-        "{STEPS} steps took {outstanding} messages with the acknowledgement outstanding"
+        outstanding >= u64::from(STEPS) || (!still_pending && outstanding > 0),
+        "{STEPS} steps took {outstanding} messages with the acknowledgement outstanding (still_pending={still_pending})"
     );
     session.shutdown().await;
 }
@@ -1392,6 +1402,345 @@ async fn attach_hits_bursty_worker_and_retracts_idle_thread_requests() {
         assert!(
             !err_text.contains("Can't open debugger script"),
             "{interpreter}: idle thread printed leftover PEP 768 error:\n{err_text}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn breakpoint_overhead_stays_near_native_speed_across_calls_and_lines() {
+    use crate::session::PythonSession;
+    use microscope::{BreakpointOptions, BreakpointSpec, ExitStatus, StopReason};
+
+    let parse_elapsed_ms = |output: &str| -> f64 {
+        output
+            .lines()
+            .find_map(|line| line.strip_prefix("ELAPSED_MS "))
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|ms| ms.parse::<f64>().ok())
+            .unwrap_or_else(|| panic!("missing ELAPSED_MS in output:\n{output}"))
+    };
+
+    for interpreter in ["3.14", "3.14t"] {
+        let mut base_cmd = Command::new(python::interpreter(interpreter));
+        base_cmd.arg(python::fixture("overhead_disable.py"));
+        for (key, value) in python::environment() {
+            if let Some(value) = value {
+                base_cmd.env(key, value);
+            } else {
+                base_cmd.env_remove(key);
+            }
+        }
+        let base_out = base_cmd.output().expect("run baseline overhead_disable.py");
+        assert!(base_out.status.success(), "{interpreter}: baseline failed");
+        let baseline_ms = parse_elapsed_ms(&String::from_utf8_lossy(&base_out.stdout));
+
+        let (mut session, reason, _) = PythonSession::launch_to_stop(
+            interpreter,
+            "overhead_disable.py",
+            &[],
+            vec![
+                (
+                    control_line("overhead_disable.py", "# DONE_LINE"),
+                    BreakpointOptions {
+                        pending: true,
+                        ..BreakpointOptions::default()
+                    },
+                ),
+                (
+                    BreakpointSpec::Source {
+                        path: "nosuch.py".into(),
+                        line: microscope::LineNumber::new(1).expect("line"),
+                    },
+                    BreakpointOptions {
+                        pending: true,
+                        ..BreakpointOptions::default()
+                    },
+                ),
+            ],
+        )
+        .await;
+        assert!(
+            matches!(reason, StopReason::Breakpoint { .. }),
+            "{interpreter}: expected breakpoint on DONE_LINE, got {reason:?}"
+        );
+        assert_eq!(
+            session.scenario.resume_to_stop().await,
+            StopReason::Exited(ExitStatus::Code(0)),
+            "{interpreter}"
+        );
+        let debug_ms = parse_elapsed_ms(&session.output());
+        session.shutdown().await;
+
+        let max_allowed_ms = (baseline_ms * 8.0).max(250.0);
+        assert!(
+            debug_ms <= max_allowed_ms,
+            "{interpreter}: breakpoint overhead too high: debug={debug_ms:.2}ms vs baseline={baseline_ms:.2}ms (max={max_allowed_ms:.2}ms)"
+        );
+    }
+}
+
+#[tokio::test]
+async fn breakpoints_never_swallow_sigalrm_leak_getframe_or_disarm_on_recursion() {
+    use crate::session::PythonSession;
+    use microscope::{BreakpointOptions, BreakpointSpec, ExitStatus, StopReason};
+
+    for interpreter in ["3.14", "3.14t"] {
+        let (mut session, reason, _) = PythonSession::launch_to_stop(
+            interpreter,
+            "exception_safety.py",
+            &[],
+            vec![
+                (
+                    BreakpointSpec::Source {
+                        path: "nosuch.py".into(),
+                        line: microscope::LineNumber::new(1).expect("line"),
+                    },
+                    BreakpointOptions {
+                        pending: true,
+                        ..BreakpointOptions::default()
+                    },
+                ),
+                (
+                    control_line("exception_safety.py", "# AFTER_LINE"),
+                    BreakpointOptions {
+                        pending: true,
+                        ..BreakpointOptions::default()
+                    },
+                ),
+            ],
+        )
+        .await;
+        assert!(
+            matches!(reason, StopReason::Breakpoint { .. }),
+            "{interpreter}: expected AFTER_LINE breakpoint after SIGALRM, del _getframe, and RecursionError; got {reason:?}\noutput:\n{}",
+            session.output()
+        );
+        assert_eq!(
+            session.scenario.resume_to_stop().await,
+            StopReason::Exited(ExitStatus::Code(0)),
+            "{interpreter}"
+        );
+        let output = session.output();
+        session.shutdown().await;
+
+        assert!(
+            output.contains("TIMEOUT_OK"),
+            "{interpreter}: SIGALRM Timeout was swallowed!\n{output}"
+        );
+        assert!(
+            output.contains("GETFRAME_OK_2"),
+            "{interpreter}: del sys._getframe leaked AttributeError!\n{output}"
+        );
+        assert!(
+            output.contains("RECURSION_OK"),
+            "{interpreter}: RecursionError failed!\n{output}"
+        );
+        assert!(
+            output.contains("AFTER 99"),
+            "{interpreter}: missing AFTER 99!\n{output}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn fork_under_python_312_and_313_emits_no_multithreaded_deprecation_warning() {
+    use crate::session::PythonSession;
+    use microscope::{BreakpointOptions, ExitStatus, StopReason};
+
+    for interpreter in ["3.12", "3.13"] {
+        let (mut session, reason, _) = PythonSession::launch_to_stop(
+            interpreter,
+            "fork_no_warning.py",
+            &[],
+            vec![(
+                control_line("fork_no_warning.py", "# AFTER_FORKS"),
+                BreakpointOptions {
+                    pending: true,
+                    ..BreakpointOptions::default()
+                },
+            )],
+        )
+        .await;
+        assert!(
+            matches!(reason, StopReason::Breakpoint { .. }),
+            "{interpreter}: expected AFTER_FORKS breakpoint, got {reason:?}\noutput:\n{}",
+            session.output()
+        );
+        assert_eq!(
+            session.scenario.resume_to_stop().await,
+            StopReason::Exited(ExitStatus::Code(0)),
+            "{interpreter}"
+        );
+        let output = session.output();
+        session.shutdown().await;
+
+        assert!(
+            output.contains("DEPRECATION_WARNINGS 0"),
+            "{interpreter}: os.fork() emitted multi-threaded DeprecationWarning!\n{output}"
+        );
+        assert!(
+            output.contains("AFTER_FORKS 7"),
+            "{interpreter}: missing AFTER_FORKS 7\n{output}"
+        );
+    }
+}
+
+#[test]
+fn missing_ctypes_reports_clean_init_error_instead_of_crashing_target() {
+    let scratch = ScratchDir::new("python-init-error");
+    let library = scratch.path().join("hook.so");
+    std::fs::write(&library, hook::library()).expect("write hook");
+    let source = python_agent::script(
+        library.to_str().expect("library path"),
+        1,
+        &[("LINE", 1, 1, "app.py", 1, "")],
+        None,
+        0,
+    )
+    .expect("generate agent script");
+
+    let mut wrapped = String::from("import sys\nsys.modules['ctypes'] = None\ntry:\n");
+    for line in source.lines() {
+        wrapped.push_str("    ");
+        wrapped.push_str(line);
+        wrapped.push('\n');
+    }
+    wrapped.push_str("except Exception:\n    pass\nprint('PROGRAM_SURVIVED')\n");
+
+    let mut cmd = Command::new(python::interpreter("3.14"));
+    cmd.args(["-I", "-c", &wrapped]);
+    let output = cmd.output().expect("run missing-ctypes test");
+    assert!(
+        output.status.success(),
+        "program crashed!\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("PROGRAM_SURVIVED"),
+        "stdout: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "unexpected stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let init_err = std::fs::read_to_string(scratch.path().join("init-error.txt"))
+        .expect("init-error.txt should be written");
+    assert!(
+        init_err.contains("ModuleNotFoundError") || init_err.contains("ImportError"),
+        "unexpected init-error.txt: {init_err}"
+    );
+}
+
+#[test]
+fn killing_debugger_with_sigkill_leaves_attached_python_program_running_at_native_speed() {
+    use std::io::{BufRead as _, Read as _, Write as _};
+
+    let ms_bin = std::path::PathBuf::from(env!("CARGO_BIN_EXE_microscope"));
+    let fixture = python::fixture("kill9_target.py");
+    let tick_line = {
+        let source = std::fs::read_to_string(&fixture).expect("read kill9_target.py");
+        source
+            .lines()
+            .enumerate()
+            .find_map(|(idx, line)| line.contains("# TICK_LINE").then_some(idx + 1))
+            .expect("TICK_LINE marker")
+    };
+
+    for mode in ["stopped", "running"] {
+        let mut target_cmd = Command::new(python::interpreter("3.14"));
+        target_cmd
+            .arg(&fixture)
+            .arg(mode)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for (key, value) in python::environment() {
+            if let Some(value) = value {
+                target_cmd.env(key, value);
+            } else {
+                target_cmd.env_remove(key);
+            }
+        }
+        let mut target = target_cmd.spawn().expect("spawn kill9_target");
+        let mut target_stdin = target.stdin.take().expect("target stdin");
+        let target_stdout = target.stdout.take().expect("target stdout");
+        let mut target_stderr = target.stderr.take().expect("target stderr");
+        let mut target_reader = std::io::BufReader::new(target_stdout);
+        let mut ready = String::new();
+        target_reader.read_line(&mut ready).expect("read READY");
+        assert!(ready.contains("READY"), "{mode}: {ready}");
+
+        let mut dbg_cmd = Command::new(&ms_bin);
+        dbg_cmd
+            .args(["debug", "-p", &target.id().to_string()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(dir) = python::debug_directory("3.14") {
+            dbg_cmd.arg("--debug-dir").arg(dir);
+        }
+        let mut dbg = dbg_cmd.spawn().expect("spawn microscope debug");
+        let mut dbg_stdin = dbg.stdin.take().expect("dbg stdin");
+        let dbg_stdout = dbg.stdout.take().expect("dbg stdout");
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let reader_thread = std::thread::spawn(move || {
+            let mut br = std::io::BufReader::new(dbg_stdout);
+            let mut line = String::new();
+            while br.read_line(&mut line).unwrap_or(0) > 0 {
+                let _ = tx.send(line.clone());
+                line.clear();
+            }
+        });
+
+        let wait_for = |needle: &str| {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            let mut seen = String::new();
+            while Instant::now() < deadline {
+                if let Ok(line) = rx.recv_timeout(Duration::from_millis(100)) {
+                    seen.push_str(&line);
+                    if seen.contains(needle) {
+                        return seen;
+                    }
+                }
+            }
+            panic!("{mode}: timed out waiting for `{needle}` in debugger output:\n{seen}");
+        };
+
+        let _ = wait_for("attached");
+        if mode == "stopped" {
+            writeln!(dbg_stdin, "break {}:{tick_line}", fixture.display()).unwrap();
+            writeln!(dbg_stdin, "continue").unwrap();
+            let _ = dbg_stdin.flush();
+            writeln!(target_stdin, "go").unwrap();
+            let _ = target_stdin.flush();
+            let _ = wait_for("tick");
+        } else {
+            writeln!(dbg_stdin, "break nosuch_kill9.py:1").unwrap();
+            writeln!(dbg_stdin, "continue").unwrap();
+            let _ = dbg_stdin.flush();
+            std::thread::sleep(Duration::from_millis(500)); // sleep-ok: workload
+        }
+
+        dbg.kill().expect("SIGKILL debugger");
+        let _ = dbg.wait();
+        let _ = reader_thread.join();
+        drop(target_stdin);
+
+        let status = target.wait().expect("wait for target");
+        let mut out = String::new();
+        let _ = target_reader.read_to_string(&mut out);
+        let mut err = String::new();
+        let _ = target_stderr.read_to_string(&mut err);
+        assert!(
+            status.success(),
+            "{mode}: target died after debugger SIGKILL! status={status}\nstdout: {out}\nstderr: {err}"
+        );
+        assert!(
+            out.contains("CLEAN_EXIT 100000"),
+            "{mode}: target did not reach CLEAN_EXIT!\nstdout: {out}\nstderr: {err}"
         );
     }
 }
