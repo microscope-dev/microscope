@@ -246,8 +246,9 @@ fn launch_configurations_start_by_name_and_are_never_guessed() {
          cwd = \"work\"\nstartup = [\"run\"]\n",
         program.display()
     ));
-    let (stdout, _) =
-        succeeded(&project.run(&["debug", "--batch", "--trust-project", "-l", "environment"]));
+    let output = project.run(&["debug", "--batch", "--trust-project", "-l", "environment"]);
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).expect("UTF-8 stdout");
     let work = project
         .root()
         .join("work")
@@ -261,7 +262,7 @@ fn launch_configurations_start_by_name_and_are_never_guessed() {
         "{stdout}"
     );
 
-    let (stdout, _) = succeeded(&project.run(&[
+    let output = project.run(&[
         "debug",
         "--batch",
         "--trust-project",
@@ -269,7 +270,9 @@ fn launch_configurations_start_by_name_and_are_never_guessed() {
         "MICROSCOPE_FIXTURE_VALUE=c",
         "--",
         "one",
-    ]));
+    ]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).expect("UTF-8 stdout");
     assert!(stdout.contains("argument 1: one\nvalue: c\n"), "{stdout}");
 
     project.local(&format!(

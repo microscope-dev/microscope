@@ -116,9 +116,20 @@ pub(super) fn debug_file_options(
 
 pub fn run_record(args: &RecordArgs, color: Option<ColorChoice>) -> std::process::ExitCode {
     match record(args, color.unwrap_or_default()) {
-        Ok(code) => std::process::ExitCode::from(u8::try_from(code).unwrap_or(1)),
+        Ok(code) => std::process::ExitCode::from(u8::try_from(code.clamp(0, 255)).unwrap_or(1)),
         Err(error) => super::super::failed(&error),
     }
+}
+
+fn exit_status_code(status: std::process::ExitStatus) -> i32 {
+    if let Some(code) = status.code() {
+        return code;
+    }
+    #[cfg(unix)]
+    if let Some(sig) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        return 128_i32.saturating_add(sig);
+    }
+    1
 }
 
 pub fn record_capture_path(args: &RecordArgs) -> PathBuf {
@@ -580,7 +591,7 @@ fn record_launched(
     if !repeated {
         let recording =
             microscope_engine::profiler::record_watched(build_command(), options, watch)?;
-        return Ok((recording.profile, recording.status.code().unwrap_or(1), 1));
+        return Ok((recording.profile, exit_status_code(recording.status), 1));
     }
 
     // Defer symbolization until after all iterations are merged so DWARF debug
@@ -618,7 +629,7 @@ fn record_launched(
     {
         eprintln!("microscope: {note}");
     }
-    let code = status.code().unwrap_or(1);
+    let code = exit_status_code(status);
     let mut profile = Profile::merge_runs(&runs).context("merging repeated runs")?;
     if defer_symbols {
         profile.symbolize(debug_files);

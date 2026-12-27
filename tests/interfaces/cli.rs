@@ -1017,7 +1017,14 @@ fn run_starts_the_program_with_the_command_line_arguments_directory_and_environm
         ],
         &["run"],
     );
-    let stdout = assert_success(output);
+    assert_eq!(
+        output.status.code(),
+        Some(3),
+        "expected batch mode to propagate inferior exit status 3: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("UTF-8 stdout");
     let directory = directory
         .path()
         .canonicalize()

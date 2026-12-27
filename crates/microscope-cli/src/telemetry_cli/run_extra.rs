@@ -38,6 +38,8 @@ struct StoredRunMeta {
     ended_at: Option<String>,
     exit_code: Option<i32>,
     #[serde(default)]
+    signal: Option<i32>,
+    #[serde(default)]
     command: Vec<String>,
 }
 
@@ -121,6 +123,8 @@ fn collect_run_entries(root: &Path) -> Result<Vec<RunListEntry>> {
         let live = path.join("query.sock").exists();
         let status = if live {
             "running".to_owned()
+        } else if let Some(sig) = meta.signal {
+            format!("signal {sig}")
         } else if let Some(code) = meta.exit_code {
             format!("exit {code}")
         } else if meta.ended_at.is_some() {

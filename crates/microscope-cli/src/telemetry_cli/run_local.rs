@@ -214,6 +214,7 @@ struct RunMeta {
     ended_at: Option<String>,
     ended_at_ns: Option<i64>,
     exit_code: Option<i32>,
+    signal: Option<i32>,
     command: Vec<String>,
     host: String,
     otlp_http: Option<String>,
@@ -603,6 +604,7 @@ async fn run_local_inner(
         ended_at: None,
         ended_at_ns: None,
         exit_code: None,
+        signal: None,
         command: cmd_strings,
         host: host.clone(),
         otlp_http: rt.bound.otlp_http.map(|a| format!("http://{a}")),
@@ -687,6 +689,7 @@ async fn run_local_inner(
     meta.ended_at = Some(format_rfc3339_ns(ended_ns));
     meta.ended_at_ns = Some(ended_ns);
     meta.exit_code = outcome.exit_code;
+    meta.signal = outcome.signal;
     let _ = std::fs::write(
         &meta_path,
         serde_json::to_vec_pretty(&meta).map_err(anyhow::Error::from)?,
@@ -711,9 +714,11 @@ async fn run_local_inner(
 
     if let Some(server) = web_server {
         if !outcome.interrupted {
-            let status_note = outcome
-                .exit_code
-                .map_or_else(|| "stopped".to_owned(), |c| format!("exit code {c}"));
+            let status_note = match (outcome.exit_code, outcome.signal) {
+                (Some(c), _) => format!("exit code {c}"),
+                (None, Some(sig)) => format!("signal {sig}"),
+                (None, None) => "stopped".to_owned(),
+            };
             eprintln!(
                 "microscope: target exited ({status_note}); web UI still open — press Ctrl-C to quit"
             );
@@ -724,9 +729,11 @@ async fn run_local_inner(
         }
     }
 
-    let code = outcome
-        .exit_code
-        .map_or(EXIT_OK, |c| u8::try_from(c.clamp(0, 255)).unwrap_or(1));
+    let code = match (outcome.exit_code, outcome.signal) {
+        (Some(c), _) => u8::try_from(c.clamp(0, 255)).unwrap_or(1),
+        (None, Some(sig)) => u8::try_from(128_i32.saturating_add(sig).clamp(0, 255)).unwrap_or(1),
+        (None, None) => EXIT_OK,
+    };
     Ok(ExitCode::from(code))
 }
 
@@ -949,7 +956,20 @@ fn build_auto_env(
 
 struct RunOutcome {
     exit_code: Option<i32>,
+    signal: Option<i32>,
     interrupted: bool,
+}
+
+fn exit_status_signal(status: std::process::ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        std::os::unix::process::ExitStatusExt::signal(&status)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = status;
+        None
+    }
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1021,6 +1041,7 @@ async fn run_target_or_wait(
         }
         return Ok(RunOutcome {
             exit_code: None,
+            signal: None,
             interrupted,
         });
     }
@@ -1030,6 +1051,7 @@ async fn run_target_or_wait(
         stop_bg.store(true, Ordering::Relaxed);
         return Ok(RunOutcome {
             exit_code: None,
+            signal: None,
             interrupted: true,
         });
     };
@@ -1305,6 +1327,7 @@ async fn run_target_or_wait(
     tokio::time::sleep(Duration::from_millis(150)).await;
     Ok(RunOutcome {
         exit_code: status.code(),
+        signal: exit_status_signal(status),
         interrupted,
     })
 }

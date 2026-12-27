@@ -659,3 +659,116 @@ fn run_unbuffers_python_stdout_by_default_and_respects_user_override() {
 
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+#[test]
+fn run_record_and_debug_batch_preserve_exit_codes_and_signal_status() {
+    let scratch = unique_temp_dir("exit-status");
+
+    // 1. `microscope run`: normal non-zero exit + signals (SIGTERM, SIGKILL, SIGSEGV) + meta.json.
+    let exit3_dir = scratch.join("run-exit3");
+    let out = Command::new(microscope_bin())
+        .args(["run", "--collect", "output", "-o"])
+        .arg(&exit3_dir)
+        .args(["--", "sh", "-c", "exit 3"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    let meta: Value =
+        serde_json::from_slice(&std::fs::read(exit3_dir.join("meta.json")).unwrap()).unwrap();
+    assert_eq!(meta["exit_code"], 3);
+    assert_eq!(meta["signal"], Value::Null);
+
+    for (name, sig_num, py_sig) in [
+        ("sigterm", 15, "SIGTERM"),
+        ("sigkill", 9, "SIGKILL"),
+        ("sigsegv", 11, "SIGSEGV"),
+    ] {
+        let dir = scratch.join(format!("run-{name}"));
+        let out = Command::new(microscope_bin())
+            .args(["run", "--collect", "output", "-o"])
+            .arg(&dir)
+            .args([
+                "--",
+                "python3",
+                "-c",
+                &format!("import os, signal; os.kill(os.getpid(), signal.{py_sig})"),
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(128 + sig_num),
+            "microscope run on {py_sig} stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let meta: Value =
+            serde_json::from_slice(&std::fs::read(dir.join("meta.json")).unwrap()).unwrap();
+        assert_eq!(meta["exit_code"], Value::Null, "{name} meta: {meta}");
+        assert_eq!(meta["signal"], sig_num, "{name} meta: {meta}");
+    }
+
+    // 2. `microscope record`: normal exit 3 and signals return 128 + signal.
+    for (name, expected, script) in [
+        ("exit3", 3, "import sys; sys.exit(3)"),
+        (
+            "sigterm",
+            128 + 15,
+            "import os, signal; os.kill(os.getpid(), signal.SIGTERM)",
+        ),
+        (
+            "sigkill",
+            128 + 9,
+            "import os, signal; os.kill(os.getpid(), signal.SIGKILL)",
+        ),
+    ] {
+        let prof = scratch.join(format!("rec-{name}.usprof"));
+        let out = Command::new(microscope_bin())
+            .args(["record", "--syscalls", "off", "-o"])
+            .arg(&prof)
+            .args(["--", "python3", "-c", script])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(expected),
+            "microscope record ({name}) stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // 3. `microscope debug --batch`: normal exit 3 and signals return exit code / 128 + signal.
+    for (name, expected, handle_arg, script) in [
+        ("exit3", 3, None, "import sys; sys.exit(3)"),
+        (
+            "sigterm",
+            128 + 15,
+            Some("handle SIGTERM nostop"),
+            "import os, signal; os.kill(os.getpid(), signal.SIGTERM)",
+        ),
+        (
+            "sigkill",
+            128 + 9,
+            Some("handle SIGKILL nostop"),
+            "import os, signal; os.kill(os.getpid(), signal.SIGKILL)",
+        ),
+    ] {
+        let mut cmd = Command::new(microscope_bin());
+        cmd.args(["debug", "--batch", "--no-config"]);
+        if let Some(h) = handle_arg {
+            cmd.args(["-e", h]);
+        }
+        let out = cmd
+            .args(["-e", "run", "python3", "--", "-c", script])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(expected),
+            "microscope debug --batch ({name}) stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&scratch);
+}

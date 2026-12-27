@@ -277,6 +277,11 @@ impl ReplUi {
     }
 }
 
+pub enum RunExit {
+    Code(u8),
+    Signal(SignalKind),
+}
+
 pub struct Cli {
     session: CommandSession,
     ui: ReplUi,
@@ -542,7 +547,7 @@ impl Cli {
         &self,
         session: &Session,
         terminated: impl Future<Output = SignalKind>,
-    ) -> Result<Option<SignalKind>> {
+    ) -> Result<RunExit> {
         let session_batch = session.batch;
 
         let mut interrupts =
@@ -582,10 +587,27 @@ impl Cli {
                         );
                     }
 
-                    return Ok(None);
+                    if session_batch
+                        && let Ok(snapshot) = self.session.group_debugger().snapshot().await
+                        && let microscope_engine::InferiorState::Exited { status, .. } = snapshot.inferior
+                    {
+                        let code = match status {
+                            microscope_engine::ExitStatus::Code(c)
+                            | microscope_engine::ExitStatus::CodeWithRaw { code: c, .. } => {
+                                u8::try_from(c.clamp(0, 255)).unwrap_or(1)
+                            }
+                            microscope_engine::ExitStatus::Terminated(info) => {
+                                u8::try_from(128_u64.saturating_add(info.code).min(255))
+                                    .unwrap_or(1)
+                            }
+                        };
+                        return Ok(RunExit::Code(code));
+                    }
+
+                    return Ok(RunExit::Code(0));
                 }
                 Some(()) = interrupts.recv() => self.interrupt().await,
-                signal = &mut terminated => return Ok(Some(signal)),
+                signal = &mut terminated => return Ok(RunExit::Signal(signal)),
             }
         }
     }

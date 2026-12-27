@@ -422,8 +422,8 @@ async fn run_debug(args: &DebugArgs, color: Option<ColorChoice>) -> ExitCode {
     }
 
     match result {
-        Ok(None) => ExitCode::SUCCESS,
-        Ok(Some(signal)) => std::process::exit(128 + signal.as_raw_value()),
+        Ok(cli::RunExit::Code(code)) => ExitCode::from(code),
+        Ok(cli::RunExit::Signal(signal)) => std::process::exit(128 + signal.as_raw_value()),
         Err(error) if cli::is_broken_pipe(&error) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!(
@@ -443,7 +443,7 @@ fn write_timings(
     Ok(())
 }
 
-async fn run(session: Session, renderers: Renderers) -> Result<Option<SignalKind>> {
+async fn run(session: Session, renderers: Renderers) -> Result<cli::RunExit> {
     let terminated = termination::first_of([SignalKind::terminate(), SignalKind::hangup()])
         .context("failed to listen for SIGTERM and SIGHUP")?;
     let opened = open_cli_target(&session).await?;
