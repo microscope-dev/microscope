@@ -160,10 +160,34 @@ fn the_vdso_and_a_file_read_after_it_have_their_own_images() {
 #[cfg(target_os = "linux")]
 #[test]
 fn unhit_mapped_images_stay_unloaded_until_touched_and_share_cached_tables() {
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    // Use a private cache directory when possible so concurrent test processes
+    // touching the shared `MICROSCOPE_CACHE_DIR` cannot bump file mtime/ctime
+    // via `utimensat` between the two loads and invalidate the live-hit stamp.
+    let private_dir = TempDir(std::env::temp_dir().join(format!(
+        "microscope-syscall-stacks-cache-{}",
+        std::process::id()
+    )));
+    let private_cache = crate::cache::configure(Some(crate::cache::Setting::Directory(
+        private_dir.0.clone(),
+    )))
+    .is_ok();
+
     let mut stacks = Stacks::default();
-    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join("build/test-programs/basic");
+    let file = if fixture.exists() {
+        fixture
+    } else {
+        std::env::current_exe().expect("current_exe")
+    };
     let lazy = stacks.image(&file, 0);
     assert!(
         !lazy.is_loaded(),
@@ -175,8 +199,8 @@ fn unhit_mapped_images_stay_unloaded_until_touched_and_share_cached_tables() {
     assert!(lazy.is_loaded());
     assert!(lazy.identity().is_some());
 
-    // A second load through `load_profile_module_file` with an active cache
-    // shares the underlying validated `Image` tables (Arc::ptr_eq) when cached.
+    // A second load through `load_profile_module_file` with an active private
+    // cache shares the underlying validated `Image` tables (Arc::ptr_eq).
     let (opened, len) = crate::debug_info::elf_file::open_checked(&file).expect("open");
     let digest = crate::debug_info::elf_file::streaming_digest(&opened, len).expect("digest");
     let (second, _) = crate::debug_info::load_profile_module_file(
@@ -188,10 +212,15 @@ fn unhit_mapped_images_stay_unloaded_until_touched_and_share_cached_tables() {
         &stacks.search,
     )
     .expect("second load");
-    if crate::cache::current().is_some() {
+    if private_cache {
         assert!(
             Arc::ptr_eq(info.image.tables(), second.image.tables()),
             "profiler and syscall_stacks must share validated image tables"
+        );
+    } else {
+        assert_eq!(
+            info.image.tables().as_bytes(),
+            second.image.tables().as_bytes()
         );
     }
 }
