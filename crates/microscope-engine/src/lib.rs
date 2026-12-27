@@ -416,7 +416,9 @@ fn execution_end(event: DebuggerEvent, execution: ExecutionId) -> Option<Result<
 }
 
 const REQUEST_CAPACITY: usize = 32;
-const EVENT_CAPACITY: usize = 256;
+/// Holds a full initial dyld shared-cache library load burst (300–600+ dylibs
+/// on macOS) and logpoint bursts without dropping events before the client polls.
+const EVENT_CAPACITY: usize = 4096;
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn event_capacity() -> usize {
@@ -827,5 +829,16 @@ mod shutdown_tests {
             crate::unsupported_v8_layout(&image).as_deref(),
             Some(reason)
         );
+    }
+
+    #[test]
+    fn default_event_capacity_absorbs_macos_startup_module_burst() {
+        // macOS Python processes load 300+ system dylibs before the first stop;
+        // the default broadcast capacity must absorb a 512-event burst without lagging.
+        let (tx, mut rx) = tokio::sync::broadcast::channel::<u32>(super::EVENT_CAPACITY);
+        for i in 0..512_u32 {
+            let _ = tx.send(i);
+        }
+        assert_eq!(rx.try_recv(), Ok(0));
     }
 }
