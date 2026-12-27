@@ -1,16 +1,14 @@
 //! Pure symbolization, ELF file location, and interpreted-stack decoding helpers
 //! shared by the profiler and syscall stack unwinder.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 pub use microscope_debuginfo::symbolize_line::{OwnedLine, symbolize_lines};
 
+use crate::VirtualAddress;
 use crate::capture::builder::{InterpretedPlace, LineInput};
-use crate::debug_info::{DebugFileSearch, DebugInfo};
 use crate::process_atlas::sampler_wire::{self as sampler, NO_OFFSET, PyStack, StackEnd};
 use crate::runtime_model::{self, InterpretedFrame, RuntimeModel, SampledCode, SampledFrame};
-use crate::{ModuleImageId, VirtualAddress};
 
 use super::memory::LiveStop;
 
@@ -55,41 +53,6 @@ pub fn line_input(line: &OwnedLine) -> LineInput<'_> {
         declared: line.declared(),
         role: crate::capture::records::role_number(line.role()),
     }
-}
-
-/// Locates and loads full [`DebugInfo`] for a previously recorded module by path/digest
-/// or build-id fallback via `search`.
-pub fn locate(
-    path: &str,
-    build_id: Option<&str>,
-    digest: [u8; 16],
-    id: ModuleImageId,
-    search: &DebugFileSearch,
-) -> Result<(PathBuf, DebugInfo), String> {
-    let path = PathBuf::from(path);
-    let mut why = match crate::image::backing::read_input(&path) {
-        Ok((data, _)) if twox_hash::XxHash3_128::oneshot(&data).to_le_bytes() == digest => {
-            return crate::debug_info::load_module_bytes(&path, &data, id, search)
-                .map(|info| (path, info))
-                .map_err(|error| error.to_string());
-        }
-        Ok(_) => "its file has changed since it was recorded".to_owned(),
-        Err(_) => "its file is gone".to_owned(),
-    };
-
-    let Some(build_id) = build_id.and_then(unhex) else {
-        why.push_str(", and it has no build id");
-        return Err(why);
-    };
-
-    let Some(file) = search.with_build_id(&build_id) else {
-        why.push_str(", and no debug directory or server has its build id");
-        return Err(why);
-    };
-
-    crate::debug_info::load_module_bytes(&file.path, &file.data, id, search)
-        .map(|info| (file.path, info))
-        .map_err(|error| error.to_string())
 }
 
 /// An interpreted frame captured in a wait/syscall/profiler stack.

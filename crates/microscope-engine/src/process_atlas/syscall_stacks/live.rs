@@ -2,13 +2,123 @@
 
 use std::sync::Arc;
 
-use crate::debug_info::runtime_code;
+use crate::debug_info::{DebugFileSearch, runtime_code};
 use crate::model::Pid;
+use crate::process_atlas::hex;
 use crate::target::perf_decode as decode;
 use crate::target::perf_types;
 use crate::{ImageAddress, LoadBias, LoadedModule, ModuleId, ModuleImageId, VirtualAddress};
 
-use super::{Deferred, Identity, Image, Mapped, Stacks};
+use super::{Deferred, Identity, Image, LoadedImage, Mapped, Stacks};
+
+pub(super) fn is_v8_candidate(path: &str, is_main_exec: bool) -> bool {
+    if is_main_exec {
+        return true;
+    }
+    let Some(name) = std::path::Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+    else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    lower.contains("node")
+        || lower.contains("v8")
+        || lower.contains("electron")
+        || lower.contains("deno")
+}
+
+pub(super) fn is_runtime_candidate(mapped: &Mapped, is_main_exec: bool) -> bool {
+    if mapped.image.is_loaded() || is_v8_candidate(&mapped.path, is_main_exec) {
+        return true;
+    }
+    if let Some(name) = std::path::Path::new(&*mapped.path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        && name.to_ascii_lowercase().contains("python")
+    {
+        return true;
+    }
+    let (has_py, _) = mapped.image.header_runtime_flags();
+    has_py
+}
+
+pub(super) fn is_go_candidate(mapped: &Mapped, is_main_exec: bool) -> bool {
+    if mapped.image.is_loaded() {
+        return true;
+    }
+    let (_, has_go) = mapped.image.header_runtime_flags();
+    has_go || is_main_exec
+}
+
+pub(super) fn ensure_loaded_at(mapped: &[Mapped], address: u64) -> bool {
+    let Some(entry) = mapped
+        .iter()
+        .find(|entry| entry.start <= address && address < entry.end)
+    else {
+        return false;
+    };
+    if entry.image.is_loaded() {
+        return false;
+    }
+    let _ = entry.image.info();
+    true
+}
+
+pub(super) fn load_file_image(
+    file: &std::path::Path,
+    id: ModuleImageId,
+    search: &DebugFileSearch,
+) -> LoadedImage {
+    if let Some(info) = crate::backend::load_system_cached_module(file, id) {
+        return LoadedImage::new(Some(Arc::new(info)), None, None);
+    }
+    let Ok((opened, len)) = crate::debug_info::elf_file::open_checked(file) else {
+        return LoadedImage::default();
+    };
+    let Ok(digest) = crate::debug_info::elf_file::streaming_digest(&opened, len) else {
+        return LoadedImage::default();
+    };
+    let header_cache = crate::debug_info::elf_file::read_cache(&opened, len);
+    let build_id = if let Some(meta) = crate::debug_info::elf::parse_elf_header_meta(&header_cache)
+    {
+        meta.build_id.as_deref().map(hex)
+    } else {
+        crate::debug_info::macho::parse_native_read_ref(&header_cache)
+            .ok()
+            .and_then(|obj| object::Object::build_id(&obj).ok().flatten().map(hex))
+    };
+    drop(header_cache);
+    let loaded =
+        crate::debug_info::load_profile_module_file(file, &opened, len, digest, id, search).ok();
+    let deferred = loaded
+        .as_ref()
+        .is_some_and(|(_, deferred)| *deferred)
+        .then(|| {
+            Arc::new(Deferred {
+                path: file.to_path_buf(),
+            })
+        });
+    LoadedImage::new(
+        loaded.map(|(info, _)| Arc::new(info)),
+        Some(Arc::new(Identity {
+            build_id,
+            digest,
+            size: len,
+        })),
+        deferred,
+    )
+}
+
+pub(super) fn header_runtime_flags_of(file: &std::path::Path) -> (bool, bool) {
+    let Ok((opened, len)) = crate::debug_info::elf_file::open_checked(file) else {
+        return (false, false);
+    };
+    let header_cache = crate::debug_info::elf_file::read_cache(&opened, len);
+    crate::debug_info::elf::parse_elf_header_meta(&header_cache).map_or((false, false), |meta| {
+        (meta.has_py_runtime, meta.has_gopclntab)
+    })
+}
 
 impl Stacks {
     pub fn read_maps(&mut self, process: Pid) {
@@ -85,8 +195,14 @@ impl Stacks {
         anonymous: &[&perf_types::Mapped],
         unplaced: &[&perf_types::Mapped],
     ) {
-        let v8 = modules.iter().any(|mapped| mapped.image.v8);
-        if !v8 || (anonymous.is_empty() && unplaced.is_empty()) {
+        if anonymous.is_empty() && unplaced.is_empty() {
+            return;
+        }
+        let v8 = modules.iter().enumerate().any(|(index, mapped)| {
+            mapped.image.is_v8_if_loaded()
+                || (is_v8_candidate(&mapped.path, index == 0) && mapped.image.is_v8())
+        });
+        if !v8 {
             return;
         }
 
@@ -94,10 +210,10 @@ impl Stacks {
             .iter()
             .enumerate()
             .filter_map(|(index, mapped)| {
-                if !mapped.image.v8 {
+                if !mapped.image.is_v8_if_loaded() {
                     return None;
                 }
-                let info = mapped.image.info.as_ref()?;
+                let info = mapped.image.info_if_loaded()?;
                 let key = (
                     process,
                     mapped.loaded.image,
@@ -231,29 +347,7 @@ impl Stacks {
         }
 
         let id = self.next_image_id();
-        let image = crate::backend::load_system_cached_module(file, id)
-            .map(|info| Image::new(Some(Arc::new(info)), None, None))
-            .or_else(|| {
-                let (data, _) = crate::image::backing::read_input(file).ok()?;
-                let loaded =
-                    crate::debug_info::load_profile_module_bytes(file, &data, id, &self.search)
-                        .ok();
-                let deferred = loaded
-                    .as_ref()
-                    .is_some_and(|(_, deferred)| *deferred)
-                    .then(|| {
-                        Arc::new(Deferred {
-                            path: file.to_path_buf(),
-                            full: std::sync::OnceLock::new(),
-                        })
-                    });
-                Some(Image::new(
-                    loaded.map(|(info, _)| Arc::new(info)),
-                    Some(Arc::new(Identity::of(&data))),
-                    deferred,
-                ))
-            })
-            .unwrap_or_default();
+        let image = Image::lazy(file.to_path_buf(), id, self.search.clone());
         self.images.insert(key, image.clone());
         image
     }

@@ -1,3 +1,4 @@
+mod image;
 mod live;
 
 use std::collections::BTreeMap;
@@ -6,14 +7,15 @@ use std::sync::Arc;
 
 use foldhash::HashMap;
 
+use self::image::{Deferred, Identity, Image, LoadedImage};
 use crate::capture::builder::{CaptureBuilder, InterpretedPlace, LineInput};
 use crate::capture::records::{FrameKind, NONE, Truncation};
 use crate::debug_info::{DebugFileSearch, DebugInfo};
 use crate::model::Pid;
 use crate::process_atlas::sampler_wire::{self as sampler, RawPyLayout};
 use crate::process_atlas::{
-    InterpretedWait, LiveStop, NativeV8, Sampled, hex, is_v8_entry_builtin, line_input, locate,
-    positions, read_record, symbolize_lines, v8_unreadable_truncated,
+    InterpretedWait, LiveStop, NativeV8, Sampled, is_v8_entry_builtin, line_input, positions,
+    read_record, v8_unreadable_truncated,
 };
 use crate::runtime_model::{
     self, InterpretedStacks, InterpretedThread, RuntimeImage, RuntimeModel,
@@ -39,87 +41,11 @@ pub(super) struct Mapped {
     pub(super) end: u64,
     pub(super) path: Arc<str>,
     pub(super) loaded: LoadedModule,
-    pub(super) image: Image,
+    image: Image,
 
     pub(super) generated: bool,
 
     pub(super) anonymous: bool,
-}
-
-#[derive(Clone, Default)]
-pub(super) struct Image {
-    pub(super) info: Option<Arc<DebugInfo>>,
-    pub(super) identity: Option<Arc<Identity>>,
-
-    pub(super) deferred: Option<Arc<Deferred>>,
-
-    pub(super) v8: bool,
-
-    pub(super) code_keepers:
-        Arc<std::sync::OnceLock<Vec<Arc<dyn crate::runtime_model::RuntimeModel>>>>,
-}
-
-pub(super) struct Deferred {
-    pub(super) path: PathBuf,
-    pub(super) full: std::sync::OnceLock<Option<DebugInfo>>,
-}
-
-impl Image {
-    pub(super) fn new(
-        info: Option<Arc<DebugInfo>>,
-        identity: Option<Arc<Identity>>,
-        deferred: Option<Arc<Deferred>>,
-    ) -> Self {
-        let v8 = info
-            .as_deref()
-            .is_some_and(|info| microscope_lang_node::is_v8(&info.image));
-        Self {
-            info,
-            identity,
-            deferred,
-            v8,
-            code_keepers: Arc::new(std::sync::OnceLock::new()),
-        }
-    }
-    fn lines(&self, search: &DebugFileSearch) -> Option<&DebugInfo> {
-        let info = self.info.as_deref()?;
-        let (Some(deferred), Some(identity)) = (&self.deferred, &self.identity) else {
-            return Some(info);
-        };
-
-        let full = deferred.full.get_or_init(|| {
-            locate(
-                &deferred.path.to_string_lossy(),
-                identity.build_id.as_deref(),
-                identity.digest,
-                info.image.id(),
-                search,
-            )
-            .ok()
-            .map(|(_, full)| full)
-        });
-        Some(full.as_ref().unwrap_or(info))
-    }
-}
-
-#[derive(Debug)]
-pub(super) struct Identity {
-    build_id: Option<String>,
-    digest: [u8; 16],
-    size: u64,
-}
-
-impl Identity {
-    pub(super) fn of(data: &[u8]) -> Self {
-        let build_id = crate::debug_info::macho::parse_native_object(data)
-            .ok()
-            .and_then(|file| object::Object::build_id(&file).ok().flatten().map(hex));
-        Self {
-            build_id,
-            digest: twox_hash::XxHash3_128::oneshot(data).to_le_bytes(),
-            size: data.len() as u64,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,7 +67,7 @@ pub(super) type StoredCodeRanges = Vec<(ImageAddress, ImageAddress)>;
 pub struct Stacks {
     pub(super) access_table: super::ProcessAccessTable,
     pub(super) search: DebugFileSearch,
-    pub(super) images: HashMap<(PathBuf, u64), Image>,
+    images: HashMap<(PathBuf, u64), Image>,
 
     pub(super) processes: BTreeMap<Pid, Arc<Vec<Mapped>>>,
     retired: HashMap<Pid, Vec<Mapped>>,
@@ -203,46 +129,73 @@ impl Unwinding {
         rules: &mut FrameRules,
         sample: SampledState<'_>,
     ) -> (Vec<SampledFrame>, StackEnd) {
-        let modules: Vec<UnwindModule<'_>> = self
-            .mapped
-            .iter()
-            .filter_map(|mapped| {
-                let info = mapped.image.info.as_deref()?;
-                Some(UnwindModule {
-                    loaded: mapped.loaded,
-                    image: &info.image,
-                    unwind: info.unwind.as_ref(),
-                })
-            })
-            .collect();
-        let target = sample
+        let is_aarch64 = sample
             .registers
             .iter()
-            .any(|&(r, _)| r == crate::unwind::aarch64::PC)
-            .then_some(host_target())
-            .or_else(|| modules.first().map(|m| m.image.target()))
-            .unwrap_or_else(host_target);
-        let (frames, mut end) =
-            unwind_sample(modules.as_slice(), target, rules, sample, MOST_FRAMES);
-        if sample.stack.is_empty()
-            && matches!(end, StackEnd::Truncated(Truncation::StackCopyExhausted, _))
-            && let Some(frame) = frames.last()
-            && let Some(module) = frame.module.and_then(|index| modules.get(index))
-            && let Ok(address) = module.loaded.image_address(frame.address)
-        {
-            let index = frame.module;
-            end = match module.unwind.frame_pointer_rule(address) {
-                FramePointerRule::NotKept => {
-                    StackEnd::Truncated(Truncation::FramePointerNotKept, index)
-                }
-                FramePointerRule::Kept => StackEnd::Truncated(Truncation::ChainEnded, index),
-                FramePointerRule::NoUnwindInfo => {
-                    StackEnd::Truncated(Truncation::NoUnwindInfo, index)
-                }
-                FramePointerRule::Outermost => StackEnd::Complete,
-            };
+            .any(|&(r, _)| r == crate::unwind::aarch64::PC);
+        let pc_reg = if is_aarch64 {
+            crate::unwind::aarch64::PC
+        } else {
+            crate::unwind::program_counter(host_target().architecture)
+        };
+        if let Some(&(_, pc)) = sample.registers.iter().find(|&&(r, _)| r == pc_reg) {
+            live::ensure_loaded_at(&self.mapped, pc);
         }
-        (frames, end)
+        for &addr in sample.chain {
+            live::ensure_loaded_at(&self.mapped, addr);
+            live::ensure_loaded_at(&self.mapped, addr.wrapping_sub(1));
+        }
+
+        let max_passes = self.mapped.len().min(64) + 1;
+        let mut last_result = (Vec::new(), StackEnd::Complete);
+        for _ in 0..max_passes {
+            let modules: Vec<UnwindModule<'_>> = self
+                .mapped
+                .iter()
+                .filter_map(|mapped| {
+                    let info = mapped.image.info_if_loaded()?.as_ref();
+                    Some(UnwindModule {
+                        loaded: mapped.loaded,
+                        image: &info.image,
+                        unwind: info.unwind.as_ref(),
+                    })
+                })
+                .collect();
+            let target = is_aarch64
+                .then_some(host_target())
+                .or_else(|| modules.first().map(|m| m.image.target()))
+                .unwrap_or_else(host_target);
+            let (frames, mut end) =
+                unwind_sample(modules.as_slice(), target, rules, sample, MOST_FRAMES);
+            if let Some(last) = frames.last()
+                && last.module.is_none()
+                && (live::ensure_loaded_at(&self.mapped, last.address.get())
+                    || live::ensure_loaded_at(&self.mapped, last.address.get().wrapping_sub(1)))
+            {
+                continue;
+            }
+            if sample.stack.is_empty()
+                && matches!(end, StackEnd::Truncated(Truncation::StackCopyExhausted, _))
+                && let Some(frame) = frames.last()
+                && let Some(module) = frame.module.and_then(|index| modules.get(index))
+                && let Ok(address) = module.loaded.image_address(frame.address)
+            {
+                let index = frame.module;
+                end = match module.unwind.frame_pointer_rule(address) {
+                    FramePointerRule::NotKept => {
+                        StackEnd::Truncated(Truncation::FramePointerNotKept, index)
+                    }
+                    FramePointerRule::Kept => StackEnd::Truncated(Truncation::ChainEnded, index),
+                    FramePointerRule::NoUnwindInfo => {
+                        StackEnd::Truncated(Truncation::NoUnwindInfo, index)
+                    }
+                    FramePointerRule::Outermost => StackEnd::Complete,
+                };
+            }
+            last_result = (frames, end);
+            break;
+        }
+        last_result
     }
 }
 
@@ -320,8 +273,11 @@ impl Stacks {
         self.processes
             .get(&process)
             .into_iter()
-            .flat_map(|mapped| mapped.iter())
-            .any(|mapped| mapped.image.v8)
+            .flat_map(|mapped| mapped.iter().enumerate())
+            .any(|(index, mapped)| {
+                mapped.image.is_v8_if_loaded()
+                    || (live::is_v8_candidate(&mapped.path, index == 0) && mapped.image.is_v8())
+            })
     }
 
     pub(super) fn module(&mut self, mmap: &decode::Mmap<'_>) -> Option<Mapped> {
@@ -334,10 +290,7 @@ impl Stacks {
             (self.image(&file, mmap.inode.unwrap_or(0)), bias)
         };
 
-        let id = image
-            .info
-            .as_ref()
-            .map_or(ModuleImageId::new(u32::MAX), |info| info.image.id());
+        let id = image.id();
         let loaded = LoadedModule {
             id: ModuleId::new(self.next_module),
             image: id,
@@ -454,7 +407,7 @@ impl Stacks {
         }
         self.processes
             .get(&process)
-            .and_then(|m| m.iter().find_map(|e| e.image.info.as_deref()))
+            .and_then(|m| m.iter().find_map(|e| e.image.info_if_loaded()))
             .map_or_else(host_target, |info| info.image.target())
     }
 
@@ -473,21 +426,14 @@ impl Stacks {
         let read_pid = crate::backend::live_memory_pid(process.get(), thread);
         let read_access = self.access_table.access(read_pid);
         self.cover(process, instruction);
-        let (mut frames, mut end) = unwind_memory(
-            self.modules(process).as_slice(),
-            target,
-            registers,
-            &mut Live(read_access.clone()),
-            MOST_FRAMES,
-        );
+        if let Some(pc) = instruction
+            && let Some(mapped) = self.processes.get(&process)
+        {
+            live::ensure_loaded_at(mapped, pc);
+        }
+        let (mut frames, mut end) = self.unwind_live_lazy(process, target, registers, &read_access);
         if self.uncover(process, &frames, end, &[]) {
-            (frames, end) = unwind_memory(
-                self.modules(process).as_slice(),
-                target,
-                registers,
-                &mut Live(read_access),
-                MOST_FRAMES,
-            );
+            (frames, end) = self.unwind_live_lazy(process, target, registers, &read_access);
         }
         let runtime = self.interpreter(process);
         let mut stack = stack(&frames, end);
@@ -541,21 +487,59 @@ impl Stacks {
         stack
     }
 
+    fn unwind_live_lazy(
+        &self,
+        process: Pid,
+        target: crate::TargetDescription,
+        registers: &[(crate::unwind::DwarfRegister, u64)],
+        read_access: &crate::process_atlas::ProcessAccess,
+    ) -> (Vec<SampledFrame>, StackEnd) {
+        let Some(mapped) = self.processes.get(&process) else {
+            let empty: &[UnwindModule<'_>] = &[];
+            return unwind_memory(
+                empty,
+                target,
+                registers,
+                &mut Live(read_access.clone()),
+                MOST_FRAMES,
+            );
+        };
+        let max_passes = mapped.len().min(64) + 1;
+        for _ in 0..max_passes {
+            let (frames, end) = unwind_memory(
+                self.modules(process).as_slice(),
+                target,
+                registers,
+                &mut Live(read_access.clone()),
+                MOST_FRAMES,
+            );
+            if let Some(last) = frames.last()
+                && last.module.is_none()
+                && (live::ensure_loaded_at(mapped, last.address.get())
+                    || live::ensure_loaded_at(mapped, last.address.get().wrapping_sub(1)))
+            {
+                continue;
+            }
+            return (frames, end);
+        }
+        (Vec::new(), StackEnd::Complete)
+    }
+
     fn interpreter(&mut self, process: Pid) -> Option<(Arc<dyn RuntimeModel>, LoadedModule)> {
         if let Some(cached) = self.process_interpreters.get(&process) {
             return cached.clone();
         }
         let mut found = None;
         let proc_access = self.access_table.access(process.get());
-        for mapped in self.processes.get(&process)?.iter() {
-            if mapped.loaded.window.is_some() {
+        for (index, mapped) in self.processes.get(&process)?.iter().enumerate() {
+            if mapped.loaded.window.is_some() || !live::is_runtime_candidate(mapped, index == 0) {
                 continue;
             }
             let model = self
                 .runtimes
                 .entry((process, mapped.loaded.id))
                 .or_insert_with(|| {
-                    let info = mapped.image.info.as_ref()?;
+                    let info = mapped.image.info()?;
                     let image: Arc<dyn RuntimeImage + Send + Sync> = Arc::clone(&info.image) as _;
                     if microscope_lang_python::runtime_from_runtime_image(image.as_ref()).is_none()
                         && microscope_lang_node::runtime_from_runtime_image(image.as_ref())
@@ -705,7 +689,7 @@ impl Stacks {
         let is_entry = self
             .mapping_at(process, address.get())
             .and_then(|mapped| {
-                let info = mapped.image.info.as_deref()?;
+                let info = mapped.image.info()?;
                 let image_addr = mapped.loaded.load_bias.wrapping_unload(address);
                 Some(is_v8_entry_builtin(&info.image.symbolize(image_addr)?.name))
             })
@@ -790,7 +774,7 @@ impl Stacks {
             if mapped.loaded.window.is_some() {
                 return None;
             }
-            microscope_lang_node::runtime_from_image(&mapped.image.info.as_ref()?.image)
+            microscope_lang_node::runtime_from_image(&mapped.image.info_if_loaded()?.image)
         })?;
         Some(match runtime.layout {
             Ok(layout) => sampler::v8_layout(&layout)
@@ -800,14 +784,21 @@ impl Stacks {
     }
 
     pub fn go_layout(&mut self, process: Pid) -> Option<Result<sampler::RawGoLayout, String>> {
-        self.processes.get(&process)?.iter().find_map(|mapped| {
-            if mapped.loaded.window.is_some() {
-                return None;
-            }
-            let image = &mapped.image.info.as_ref()?.image;
-            let layout = crate::runtime_model::go_stack_layout(image.as_ref())?.ok()?;
-            Some(sampler::go_layout(&layout, Some(mapped.loaded.load_bias)).map_err(str::to_owned))
-        })
+        self.processes
+            .get(&process)?
+            .iter()
+            .enumerate()
+            .find_map(|(index, mapped)| {
+                if mapped.loaded.window.is_some() || !live::is_go_candidate(mapped, index == 0) {
+                    return None;
+                }
+                let image = &mapped.image.info()?.image;
+                let layout = crate::runtime_model::go_stack_layout(image.as_ref())?.ok()?;
+                Some(
+                    sampler::go_layout(&layout, Some(mapped.loaded.load_bias))
+                        .map_err(str::to_owned),
+                )
+            })
     }
 
     pub fn python_layout(&mut self, process: Pid) -> Option<Result<RawPyLayout, String>> {
@@ -815,7 +806,7 @@ impl Stacks {
         let (python, bias) = self.processes.get(&process)?.iter().find_map(|mapped| {
             self.runtimes.get(&(process, mapped.loaded.id))?.as_ref()?;
             let python =
-                microscope_lang_python::runtime_from_image(&mapped.image.info.as_ref()?.image)?;
+                microscope_lang_python::runtime_from_image(&mapped.image.info_if_loaded()?.image)?;
             Some((python, mapped.loaded.load_bias))
         })?;
 
@@ -1059,7 +1050,7 @@ impl Stacks {
         let prev = address.wrapping_sub(1);
         let prev_mapped = lookup(prev);
         let needs_fallback = prev_mapped.as_ref().is_none_or(|mapped| {
-            mapped.image.info.as_deref().is_some_and(|info| {
+            mapped.image.info().is_some_and(|info| {
                 let image_addr = mapped
                     .loaded
                     .load_bias
@@ -1072,7 +1063,7 @@ impl Stacks {
             // Only fall back from `pc - 1` to `pc` when `pc - 1` is unmapped or lacks
             // unwind info, preserving `pc - 1` for normal and `noreturn` calls.
             let exact_usable = prev_mapped.is_none()
-                || exact_mapped.image.info.as_deref().is_some_and(|info| {
+                || exact_mapped.image.info().is_some_and(|info| {
                     let image_addr = exact_mapped
                         .loaded
                         .load_bias
@@ -1117,7 +1108,7 @@ impl Stacks {
             });
             (symbol, source)
         };
-        let (symbol, source) = match mapped.image.info.as_deref() {
+        let (symbol, source) = match mapped.image.info() {
             Some(info) => self
                 .names
                 .entry((info.image.id(), code_address.get()))
@@ -1194,7 +1185,7 @@ impl Stacks {
                 .load_bias
                 .wrapping_unload(VirtualAddress::new(code))
                 .get();
-            let module = mapped.image.identity.as_ref().map_or(NONE, |identity| {
+            let module = mapped.image.identity().map_or(NONE, |identity| {
                 builder.module(
                     &mapped.path,
                     identity.build_id.as_deref(),
@@ -1205,9 +1196,10 @@ impl Stacks {
             let frame = builder.frame(FrameKind::Native, module, image_address, 0);
             if module != NONE
                 && !builder.symbolized(frame)
-                && let Some(info) = mapped.image.lines(&self.search)
+                && let Some(lines) = mapped
+                    .image
+                    .symbolize_address(ImageAddress::new(image_address), &self.search)
             {
-                let lines = symbolize_lines(&info.image, ImageAddress::new(image_address));
                 let inputs: Vec<LineInput<'_>> = lines.iter().map(line_input).collect();
                 builder.symbolize(frame, module, &inputs);
             }
@@ -1228,7 +1220,7 @@ impl Stacks {
             .into_iter()
             .flat_map(|mapped| mapped.iter())
             .filter_map(|mapped| {
-                let info = mapped.image.info.as_deref()?;
+                let info = mapped.image.info_if_loaded()?.as_ref();
                 Some(UnwindModule {
                     loaded: mapped.loaded,
                     image: &info.image,

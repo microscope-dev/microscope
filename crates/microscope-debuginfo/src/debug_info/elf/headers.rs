@@ -13,11 +13,17 @@ use object::{Architecture, Endianness, ReadRef, elf};
 /// Lightweight metadata extracted from an ELF file's headers without reading
 /// `.symtab`, `.dynsym`, `.strtab`, or `.dynstr`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "ELF header section-presence flags parsed in one pass"
+)]
 pub struct ElfHeaderMeta {
     pub architecture: Architecture,
     pub is_executable_or_shared: bool,
     pub has_dwarf: bool,
     pub has_probes: bool,
+    pub has_py_runtime: bool,
+    pub has_gopclntab: bool,
     pub build_id: Option<Vec<u8>>,
     pub gnu_debuglink: Option<(Vec<u8>, u32)>,
 }
@@ -103,6 +109,18 @@ pub fn parse_elf_header_meta<'data, R: ReadRef<'data>>(data: R) -> Option<ElfHea
     }
 }
 
+fn find_gnu_build_id<Elf: FileHeader<Endian = Endianness>>(
+    mut notes: object::read::elf::NoteIterator<'_, Elf>,
+    endian: Endianness,
+) -> Option<Vec<u8>> {
+    while let Ok(Some(note)) = notes.next() {
+        if note.name() == elf::ELF_NOTE_GNU && note.n_type(endian) == elf::NT_GNU_BUILD_ID {
+            return Some(note.desc().to_vec());
+        }
+    }
+    None
+}
+
 fn parse_meta_for<'data, Elf: FileHeader<Endian = Endianness>, R: ReadRef<'data>>(
     data: R,
 ) -> Option<ElfHeaderMeta> {
@@ -127,6 +145,8 @@ fn parse_meta_for<'data, Elf: FileHeader<Endian = Endianness>, R: ReadRef<'data>
 
     let mut has_dwarf = false;
     let mut has_probes = false;
+    let mut has_py_runtime = false;
+    let mut has_gopclntab = false;
     let mut build_id: Option<Vec<u8>> = None;
     let mut gnu_debuglink: Option<(Vec<u8>, u32)> = None;
 
@@ -149,18 +169,25 @@ fn parse_meta_for<'data, Elf: FileHeader<Endian = Endianness>, R: ReadRef<'data>
             if !has_probes && matches!(name, b"microscope_probe_control" | b"uscope_pctl") {
                 has_probes = true;
             }
+            if !has_py_runtime
+                && sh_type != elf::SHT_NOBITS
+                && sh_size > 0
+                && matches!(name, b".PyRuntime" | b"PyRuntime")
+            {
+                has_py_runtime = true;
+            }
+            if !has_gopclntab
+                && sh_type != elf::SHT_NOBITS
+                && sh_size > 0
+                && matches!(name, b".gopclntab" | b"__gopclntab")
+            {
+                has_gopclntab = true;
+            }
             if build_id.is_none()
                 && sh_type == elf::SHT_NOTE
-                && let Ok(Some(mut notes)) = section.notes(endian, data)
+                && let Ok(Some(notes)) = section.notes(endian, data)
             {
-                while let Ok(Some(note)) = notes.next() {
-                    if note.name() == elf::ELF_NOTE_GNU
-                        && note.n_type(endian) == elf::NT_GNU_BUILD_ID
-                    {
-                        build_id = Some(note.desc().to_vec());
-                        break;
-                    }
-                }
+                build_id = find_gnu_build_id::<Elf>(notes, endian);
             }
             if gnu_debuglink.is_none()
                 && name == b".gnu_debuglink"
@@ -175,15 +202,8 @@ fn parse_meta_for<'data, Elf: FileHeader<Endian = Endianness>, R: ReadRef<'data>
         && let Ok(segments) = header.program_headers(endian, data)
     {
         for segment in segments {
-            if let Ok(Some(mut notes)) = segment.notes(endian, data) {
-                while let Ok(Some(note)) = notes.next() {
-                    if note.name() == elf::ELF_NOTE_GNU
-                        && note.n_type(endian) == elf::NT_GNU_BUILD_ID
-                    {
-                        build_id = Some(note.desc().to_vec());
-                        break;
-                    }
-                }
+            if let Ok(Some(notes)) = segment.notes(endian, data) {
+                build_id = find_gnu_build_id::<Elf>(notes, endian);
                 if build_id.is_some() {
                     break;
                 }
@@ -196,6 +216,8 @@ fn parse_meta_for<'data, Elf: FileHeader<Endian = Endianness>, R: ReadRef<'data>
         is_executable_or_shared,
         has_dwarf,
         has_probes,
+        has_py_runtime,
+        has_gopclntab,
         build_id,
         gnu_debuglink,
     })

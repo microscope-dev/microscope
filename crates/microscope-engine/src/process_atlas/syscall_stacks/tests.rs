@@ -152,9 +152,48 @@ fn the_vdso_and_a_file_read_after_it_have_their_own_images() {
         .join("../..")
         .join("build/test-programs/basic");
     let file = stacks.image(&file, 0);
-    let id = |image: &Image| image.info.as_ref().map(|info| info.image.id());
+    let id = |image: &Image| image.info().map(|info| info.image.id());
     assert!(id(&vdso).is_some() && id(&file).is_some());
     assert_ne!(id(&vdso), id(&file));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn unhit_mapped_images_stay_unloaded_until_touched_and_share_cached_tables() {
+    let mut stacks = Stacks::default();
+    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("build/test-programs/basic");
+    let lazy = stacks.image(&file, 0);
+    assert!(
+        !lazy.is_loaded(),
+        "registering a mapped library must not eagerly load DebugInfo"
+    );
+
+    // Trigger lazy load and verify it succeeds and populates identity + DebugInfo.
+    let info = lazy.info().expect("lazy load resolves DebugInfo");
+    assert!(lazy.is_loaded());
+    assert!(lazy.identity().is_some());
+
+    // A second load through `load_profile_module_file` with an active cache
+    // shares the underlying validated `Image` tables (Arc::ptr_eq) when cached.
+    let (opened, len) = crate::debug_info::elf_file::open_checked(&file).expect("open");
+    let digest = crate::debug_info::elf_file::streaming_digest(&opened, len).expect("digest");
+    let (second, _) = crate::debug_info::load_profile_module_file(
+        &file,
+        &opened,
+        len,
+        digest,
+        crate::ModuleImageId::new(999),
+        &stacks.search,
+    )
+    .expect("second load");
+    if crate::cache::current().is_some() {
+        assert!(
+            Arc::ptr_eq(info.image.tables(), second.image.tables()),
+            "profiler and syscall_stacks must share validated image tables"
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]
