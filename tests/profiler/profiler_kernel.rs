@@ -805,3 +805,59 @@ fn grouped_u64(n: u64) -> String {
     }
     out
 }
+
+#[test]
+fn function_mode_keeps_first_stacks_under_default_period_and_explains_native_only_on_python() {
+    let dir = crate::support::ScratchDir::new("function-first-stacks");
+
+    // 1. Default `--function leaf` (period 1024) on a program that calls `leaf`
+    //    only 6 times must still capture caller stacks AND exact execution count.
+    let out = dir.path().join("few-calls.usprof");
+    let status = Command::new(crate::support::microscope_bin())
+        .args(["record", "--function", "leaf", "--syscalls", "off", "-o"])
+        .arg(&out)
+        .args(["--"])
+        .arg(crate::support::Scenario::fixture("profile-stacks-gcc-o0"))
+        .arg("1")
+        .output()
+        .expect("run microscope record --function leaf");
+    assert!(
+        status.status.success(),
+        "record --function leaf failed: {}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    let profile = Profile::read(&out).expect("read profile").profile;
+    assert_eq!(
+        profile.counted(),
+        6,
+        "exact execution count must stay 6 (companion must not double-count)"
+    );
+    assert!(
+        profile.samples() > 0,
+        "expected first stacks even though 6 < default function_period (1024)"
+    );
+    assert!(
+        profile
+            .stacks()
+            .iter()
+            .any(|stack| stack.functions.iter().any(|f| f == "leaf")),
+        "expected leaf in captured stacks: {:?}",
+        profile.stacks()
+    );
+
+    // 2. Giving a Python function name to `--function` on python3 must state
+    //    clearly that only native functions can be counted.
+    let py_out = dir.path().join("py-func.usprof");
+    let py_res = Command::new(crate::support::microscope_bin())
+        .args(["record", "--function", "my_py_func", "-o"])
+        .arg(&py_out)
+        .args(["--", "python3", "-c", "pass"])
+        .output()
+        .expect("run microscope record --function my_py_func");
+    assert!(!py_res.status.success());
+    let stderr = String::from_utf8_lossy(&py_res.stderr);
+    assert!(
+        stderr.contains("only counts native") && stderr.contains("Python"),
+        "expected native-only explanation on Python target, got:\n{stderr}"
+    );
+}

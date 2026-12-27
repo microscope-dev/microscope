@@ -157,6 +157,7 @@ pub mod sample {
 const FLAG_FD_CLOEXEC: libc::c_ulong = 1 << 3;
 const IOC_ENABLE: libc::Ioctl = 0x2400;
 const IOC_DISABLE: libc::Ioctl = 0x2401;
+const IOC_REFRESH: libc::Ioctl = 0x2402;
 const IOC_SET_OUTPUT: libc::Ioctl = 0x2405;
 
 const IOC_ID: libc::Ioctl = 0x8008_2407_u32 as libc::Ioctl;
@@ -395,17 +396,23 @@ pub fn executable_vma(maps: &std::fs::File, address: u64) -> std::io::Result<Opt
     }))
 }
 
-pub fn enable(fd: &OwnedFd, enabled: bool) -> std::io::Result<()> {
-    let request = if enabled { IOC_ENABLE } else { IOC_DISABLE };
-
+fn ioctl_int(fd: &OwnedFd, request: libc::Ioctl, arg: libc::c_int) -> std::io::Result<()> {
     // SAFETY: the request takes an integer argument, and the descriptor is
     // a perf event this process owns.
-    let result = unsafe { libc::ioctl(fd.as_raw_fd(), request, 0) };
+    let result = unsafe { libc::ioctl(fd.as_raw_fd(), request, arg) };
     if result < 0 {
         return Err(std::io::Error::last_os_error());
     }
 
     Ok(())
+}
+
+pub fn enable(fd: &OwnedFd, enabled: bool) -> std::io::Result<()> {
+    ioctl_int(fd, if enabled { IOC_ENABLE } else { IOC_DISABLE }, 0)
+}
+
+pub fn refresh(fd: &OwnedFd, count: i32) -> std::io::Result<()> {
+    ioctl_int(fd, IOC_REFRESH, count)
 }
 
 pub fn set_output(fd: &OwnedFd, ring: &OwnedFd) -> std::io::Result<()> {

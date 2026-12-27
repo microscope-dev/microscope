@@ -140,6 +140,10 @@ pub struct Events {
 
     extra_samplers: Vec<OwnedFd>,
 
+    first_stacks: Vec<OwnedFd>,
+
+    first_stacks_armed: AtomicBool,
+
     event_ids: Vec<(u64, u32)>,
 
     raw_ids: Vec<u64>,
@@ -165,6 +169,11 @@ pub struct Events {
 
     _lease: lease::Lease,
 }
+
+/// Number of initial breakpoint hits sampled with period 1 via `PERF_EVENT_IOC_REFRESH`
+/// so `--function` always captures caller stacks even when a function is called fewer
+/// times than `function_period` (e.g. 500 calls with default period 1024).
+const FIRST_BREAKPOINT_STACKS: i32 = 32;
 
 const QUEUE_BYTES: usize = 64 * 1024 * 1024;
 
@@ -410,6 +419,28 @@ impl Events {
             }
             extra_samplers.extend(fds);
         }
+        let mut first_stacks = Vec::new();
+        if let Source::Breakpoint { address, period } = options.source
+            && period > 1
+        {
+            let mut first_attr = source_attr(
+                Source::Breakpoint { address, period: 1 },
+                options,
+                sys::flag::DISABLED,
+                false,
+            );
+            // `PERF_EVENT_IOC_REFRESH` rejects inherited events (`EINVAL`).
+            first_attr.flags &= !(sys::flag::INHERIT | sys::flag::INHERIT_THREAD);
+            if let Ok(fds) = into_rings(&first_attr, pid, &cpus, &rings) {
+                for fd in &fds {
+                    if let Ok(id) = sys::id(fd) {
+                        event_ids.push((id, 0));
+                    }
+                    let _ = sys::refresh(fd, FIRST_BREAKPOINT_STACKS);
+                }
+                first_stacks = fds;
+            }
+        }
         record!(
             "perf events for {pid}: {} CPUs, {pages} pages each",
             rings.len()
@@ -428,6 +459,8 @@ impl Events {
             cpus,
             followers: Vec::new(),
             extra_samplers,
+            first_stacks,
+            first_stacks_armed: AtomicBool::new(true),
             event_ids,
             raw_ids,
             no_period_ids,
@@ -646,6 +679,37 @@ impl Events {
                                 }
                                 extra_samplers.extend(fds);
                             }
+                            let mut first_stacks = Vec::new();
+                            let armed_now = (start & sys::flag::DISABLED) == 0;
+                            if let Source::Breakpoint { address, period } = options.source
+                                && period > 1
+                            {
+                                let mut first_attr = source_attr(
+                                    Source::Breakpoint { address, period: 1 },
+                                    options,
+                                    sys::flag::DISABLED,
+                                    false,
+                                );
+                                first_attr.flags &=
+                                    !(sys::flag::INHERIT | sys::flag::INHERIT_THREAD);
+                                if let Ok(fds) = target::into_rings_with_bpf(
+                                    &first_attr,
+                                    thread,
+                                    cpus,
+                                    &rings,
+                                    bpf,
+                                ) {
+                                    for fd in &fds {
+                                        if let Ok(id) = sys::id(fd) {
+                                            event_ids.push((id, 0));
+                                        }
+                                        if armed_now {
+                                            let _ = sys::refresh(fd, FIRST_BREAKPOINT_STACKS);
+                                        }
+                                    }
+                                    first_stacks = fds;
+                                }
+                            }
                             owner = Some(Self {
                                 rings,
                                 pages,
@@ -659,6 +723,8 @@ impl Events {
                                 cpus: cpus.to_vec(),
                                 followers: Vec::new(),
                                 extra_samplers,
+                                first_stacks,
+                                first_stacks_armed: AtomicBool::new(armed_now),
                                 event_ids,
                                 raw_ids,
                                 no_period_ids,
@@ -793,6 +859,7 @@ impl Events {
             .map(sys::Ring::fd)
             .chain(&self.followers)
             .chain(&self.extra_samplers)
+            .chain(&self.first_stacks)
         {
             sys::set_bpf(fd, program)?;
         }
@@ -1155,6 +1222,11 @@ impl Events {
         self.ran_before
             .store(self.sideband_counts().1, Ordering::Relaxed);
         self.enable_sampling(gate.held == 0);
+        if gate.held == 0 && !self.first_stacks_armed.swap(true, Ordering::AcqRel) {
+            for fd in &self.first_stacks {
+                let _ = sys::refresh(fd, FIRST_BREAKPOINT_STACKS);
+            }
+        }
         drop(gate);
         for fd in &self.sideband {
             let _ = sys::enable(fd, true);
@@ -1171,6 +1243,9 @@ impl Events {
         }
         drop(gate);
         for fd in &self.sideband {
+            let _ = sys::enable(fd, false);
+        }
+        for fd in &self.first_stacks {
             let _ = sys::enable(fd, false);
         }
     }

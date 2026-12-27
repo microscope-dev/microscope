@@ -534,6 +534,12 @@ pub enum RecordError {
     #[error("the program has no function named '{0}'")]
     NoSuchFunction(String),
 
+    #[error(
+        "the program has no native function named '{0}'; --function only counts native \
+         C/C++/Rust/Go functions, not Python or JavaScript functions"
+    )]
+    NoSuchNativeFunction(String),
+
     #[error("{count} functions are named '{name}'; pick one by its symbol name")]
     AmbiguousFunction { name: String, count: usize },
 

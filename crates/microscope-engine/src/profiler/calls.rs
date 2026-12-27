@@ -46,6 +46,31 @@ impl Branch {
     }
 }
 
+fn is_interpreted_runtime(program: &Path, file: &object::File<'_>) -> bool {
+    let by_name = program
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            let lower = name.to_ascii_lowercase();
+            lower == "python"
+                || lower.starts_with("python3")
+                || lower.starts_with("pypy")
+                || lower == "node"
+                || lower == "nodejs"
+        });
+    if by_name {
+        return true;
+    }
+    [
+        b"_PyRuntime".as_slice(),
+        b"Py_Initialize".as_slice(),
+        b"Py_BytesMain".as_slice(),
+        b"node_module_register".as_slice(),
+    ]
+    .iter()
+    .any(|marker| crate::debug_info::elf::strtab_might_contain(file, marker))
+}
+
 fn inlined_everywhere(program: &Path, data: &[u8], symbol: &str) -> Option<RecordError> {
     const SHOWN: usize = 8;
     let search = crate::runtime_extensions::default_debug_file_search();
@@ -166,8 +191,15 @@ pub fn plan(program: &Path, symbol: &str, bias: Option<LoadBias>) -> Result<Call
     let mut addresses = addresses.into_iter();
     let entry = match (addresses.next(), addresses.len()) {
         (None, _) => {
-            return Err(inlined_everywhere(&program, &data, symbol)
-                .unwrap_or_else(|| RecordError::NoSuchFunction(symbol.to_owned())));
+            return Err(
+                inlined_everywhere(&program, &data, symbol).unwrap_or_else(|| {
+                    if is_interpreted_runtime(&program, &file) {
+                        RecordError::NoSuchNativeFunction(symbol.to_owned())
+                    } else {
+                        RecordError::NoSuchFunction(symbol.to_owned())
+                    }
+                }),
+            );
         }
         (Some(entry), 0) => entry,
         (Some(_), others) => {
