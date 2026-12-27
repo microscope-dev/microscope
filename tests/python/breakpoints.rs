@@ -440,3 +440,59 @@ async fn builtin_breakpoint_works_alongside_microscope_breakpoint() {
         session.shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn ignored_signals_do_not_stop_debugger() {
+    let (session, reason, _) =
+        PythonSession::launch_to_stop("3.14", "sigpipe.py", &[], Vec::new()).await;
+    let output = session.output();
+    assert_eq!(
+        reason,
+        StopReason::Exited(ExitStatus::Code(0)),
+        "{}: expected clean exit without stopping on ignored SIGPIPE: {output}",
+        session.context()
+    );
+    assert!(
+        output.contains("HANDLED BrokenPipeError"),
+        "{}: missing HANDLED BrokenPipeError in {output}",
+        session.context()
+    );
+    session.shutdown().await;
+
+    // An explicit user override (`handle SIGPIPE stop`) must still stop.
+    let mut scenario = crate::support::Scenario::with_debug_files(
+        "3.14 sigpipe.py override",
+        python::interpreter("3.14"),
+        &microscope::DebugFileOptions {
+            directories: python::debug_directory("3.14").into_iter().collect(),
+            ..microscope::DebugFileOptions::default()
+        },
+    );
+    scenario
+        .operation(
+            "override SIGPIPE policy",
+            scenario.handle().set_signal_policy(
+                13,
+                microscope::SignalPolicy {
+                    stop: true,
+                    print: true,
+                    pass: true,
+                },
+            ),
+        )
+        .await;
+    let reason = scenario
+        .run_with_to_stop(microscope::LaunchOptions {
+            arguments: vec![python::fixture("sigpipe.py").into_os_string()],
+            environment: python::environment(),
+            ..microscope::LaunchOptions::default()
+        })
+        .await;
+    assert!(
+        matches!(reason, StopReason::Exception(ref info) if info.code == 13),
+        "explicit SIGPIPE stop override should stop: {reason:?}"
+    );
+    let exit = scenario.resume_to_stop().await;
+    assert_eq!(exit, StopReason::Exited(ExitStatus::Code(0)));
+    scenario.shutdown().await;
+}

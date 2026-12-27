@@ -236,6 +236,10 @@ pub trait ControlOps: TargetRead {
         Ok(false)
     }
 
+    fn signal_ignored(&self, _process: ProcessId, _thread: ThreadId, _signal: Signal) -> bool {
+        false
+    }
+
     fn executable(&self, thread: ThreadId, address: VirtualAddress) -> Result<bool>;
 
     fn read_debug_register(

@@ -482,12 +482,17 @@ fn handle_signal_stop<P: LiveTraceOps>(
     };
     let inferior = ctrl.session.inferior_mut().ok_or(Error::NotRunning)?;
 
+    let tgid = inferior.tgid;
     let terminating = inferior
         .terminating
         .as_mut()
         .filter(|terminating| terminating.signal == pending.signal);
     let policy = if let Some(terminating) = terminating {
         terminating.delivered = true;
+        QUIET
+    } else if !ctrl.traps.signals.is_overridden(pending.signal)
+        && ctrl.ptrace.signal_ignored(tgid, pid, pending.signal)
+    {
         QUIET
     } else {
         ctrl.traps.signals.get(pending.signal)

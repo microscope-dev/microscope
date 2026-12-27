@@ -405,6 +405,23 @@ impl TargetRead for MacosDebugBackend {
 }
 
 impl ControlOps for MacosDebugBackend {
+    fn signal_ignored(&self, process: ProcessId, _thread: ThreadId, signal: Signal) -> bool {
+        let Ok(pid) = u32::try_from(process.get()) else {
+            return false;
+        };
+        let Some(shift) = signal
+            .number()
+            .checked_sub(1)
+            .and_then(|n| u32::try_from(n).ok())
+        else {
+            return false;
+        };
+        let Some(bit) = 1_u32.checked_shl(shift) else {
+            return false;
+        };
+        super::sys::process_sigignore(pid).is_some_and(|mask| mask & bit != 0)
+    }
+
     fn seize(&self, process: ProcessId, _thread: ThreadId, _exit_kill: bool) -> Result<bool> {
         let pid =
             u32::try_from(process.get()).map_err(|_| Error::InvalidProcessId(process.get()))?;

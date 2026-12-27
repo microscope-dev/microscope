@@ -406,6 +406,17 @@ impl ControlOps for LinuxPtrace {
         })
     }
 
+    fn signal_ignored(&self, _process: ProcessId, thread: ThreadId, signal: Signal) -> bool {
+        self.assert_owner_thread();
+        let Ok(pid) = linux_tid(thread) else {
+            return false;
+        };
+        let Ok(status) = super::proc_status::read_path(format!("/proc/{pid}/status")) else {
+            return false;
+        };
+        ignored_in_status(&status, signal).unwrap_or(false)
+    }
+
     fn executable(&self, thread: ThreadId, address: VirtualAddress) -> Result<bool> {
         self.assert_owner_thread();
         let pid = linux_tid(thread)?;
@@ -681,6 +692,13 @@ pub fn queued_in_status(status: &[u8], signal: Signal) -> Option<bool> {
     let blocked = super::proc_status::hex_field(status, b"SigBlk:")?;
     let bit = 1 << (signal.number() - 1);
     Some(pending & bit != 0 && blocked & bit == 0)
+}
+
+pub fn ignored_in_status(status: &[u8], signal: Signal) -> Option<bool> {
+    let shift = u32::try_from(signal.number().checked_sub(1)?).ok()?;
+    let bit = 1_u64.checked_shl(shift)?;
+    let ignored = super::proc_status::hex_field(status, b"SigIgn:")?;
+    Some(ignored & bit != 0)
 }
 
 fn debug_register_offset(index: usize) -> ptrace::AddressType {

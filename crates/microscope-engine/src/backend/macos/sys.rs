@@ -47,6 +47,8 @@ pub const O_CLOEXEC: c_int = 0x100_0000;
 pub const ESRCH: c_int = 3;
 
 const CTL_KERN: c_int = 1;
+const KERN_PROC: c_int = 14;
+const KERN_PROC_PID: c_int = 1;
 const KERN_PROCARGS2: c_int = 49;
 const PROC_ALL_PIDS: c_uint = 1;
 const PROC_PIDLISTFDS: c_int = 1;
@@ -432,6 +434,19 @@ pub fn process_args_and_env(pid: u32) -> io::Result<(Vec<u8>, Vec<u8>)> {
     let buf = sysctl_mib(&[CTL_KERN, KERN_PROCARGS2, raw])?;
     parse_procargs2(&buf)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "malformed KERN_PROCARGS2"))
+}
+
+/// Reads `kp_proc.p_sigignore` from `struct kinfo_proc` (offset 232 on 64-bit Darwin).
+#[must_use]
+pub fn process_sigignore(pid: u32) -> Option<u32> {
+    const KINFO_PROC_SIGIGNORE_OFFSET: usize = 232;
+    let raw = c_int::try_from(pid).ok()?;
+    let buf = sysctl_mib(&[CTL_KERN, KERN_PROC, KERN_PROC_PID, raw]).ok()?;
+    let bytes: [u8; 4] = buf
+        .get(KINFO_PROC_SIGIGNORE_OFFSET..KINFO_PROC_SIGIGNORE_OFFSET + 4)?
+        .try_into()
+        .ok()?;
+    Some(u32::from_ne_bytes(bytes))
 }
 
 pub fn self_task_send_right() -> SendRight {

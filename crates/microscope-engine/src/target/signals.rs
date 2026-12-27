@@ -356,14 +356,14 @@ impl SignalPolicies {
             .unwrap_or_else(|| self.default_policy(signal))
     }
 
+    #[must_use]
+    pub fn is_overridden(&self, signal: Signal) -> bool {
+        self.changed.contains_key(&signal)
+    }
+
     pub fn set(&mut self, signal: Signal, policy: SignalPolicy) -> SignalPolicy {
         let previous = self.get(signal);
-        if policy == self.default_policy(signal) {
-            self.changed.remove(&signal);
-        } else {
-            self.changed.insert(signal, policy);
-        }
-
+        self.changed.insert(signal, policy);
         previous
     }
 
