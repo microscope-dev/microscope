@@ -1124,11 +1124,49 @@ pub fn load_profile_bytes(
     .map_err(Error::debug_info)
 }
 
+fn try_profile_cache_hit(
+    cache: &crate::cache::ImageCache,
+    path: &Path,
+    digest: &[u8; 16],
+    image_id: microscope_core::ModuleImageId,
+    found: &super::separate::Search,
+    search: &super::DebugFileSearch,
+) -> Option<DebugInfo> {
+    let separate = found.found.as_ref();
+    let rejected = found.rejected.as_ref();
+    let debug_path = separate
+        .or_else(|| rejected.map(|(f, _)| f))
+        .map(|f| Arc::new(f.path.clone()));
+    let binding = Binding {
+        path: Arc::new(path.to_owned()),
+        debug_path,
+        id: image_id,
+    };
+    let key = profile_cache_key(digest, separate, rejected, search.extensions());
+    match cache.get(key) {
+        crate::cache::Lookup::Hit { image, stamp } => match bind(&binding, image, None) {
+            Ok(info) => {
+                microscope_infra::count!("cache_hits", 1);
+                Some(info)
+            }
+            Err(error) => {
+                crate::cache::report(format_args!("{key} for {}: {error}", path.display()));
+                cache.discard(key, &stamp);
+                None
+            }
+        },
+        crate::cache::Lookup::Corrupt(error) => {
+            crate::cache::report(format_args!("{key} for {}: {error}", path.display()));
+            None
+        }
+        crate::cache::Lookup::Miss => None,
+    }
+}
+
 /// Loads a recording-time profile image directly from an open file via `pread`.
 ///
 /// On a warm `.image` cache hit, returns the cached mmap'd image without ever
-/// reading the full ELF into heap memory. Only reads the full file on a cache
-/// miss or for runtime binaries (Python, V8, Go).
+/// reading `.symtab`/`.dynsym` or the full ELF into heap memory.
 pub fn load_profile_file(
     path: &Path,
     file: &std::fs::File,
@@ -1138,65 +1176,52 @@ pub fn load_profile_file(
     search: &super::DebugFileSearch,
 ) -> Result<(DebugInfo, bool)> {
     let _load = microscope_infra::span!("load", "{}", path.display());
-    let (runtime, separate, rejected) = {
-        let header_cache = super::elf_file::read_cache(file, len);
+    let cache = crate::cache::current();
+
+    // Fast path for ELF executables/shared objects: parse only headers (~4 KiB)
+    // and probe `LoadKind::Profile` cache before touching `.symtab`/`.strtab`.
+    // Runtime binaries are never cached under `LoadKind::Profile`.
+    let header_cache = super::elf_file::read_cache(file, len);
+    if let Some(cache) = cache
+        && let Some(meta) = super::elf::parse_elf_header_meta(&header_cache)
+        && meta.is_executable_or_shared
+        && matches!(
+            meta.architecture,
+            object::Architecture::X86_64 | object::Architecture::Aarch64
+        )
+    {
+        let found = search.find_elf_meta(path, &meta);
+        if let Some(info) = try_profile_cache_hit(cache, path, &digest, image_id, &found, search) {
+            return Ok((info, true));
+        }
+    }
+
+    let (runtime, found) = {
         let object = parse_object_ref(&header_cache, len).map_err(Error::debug_info)?;
         check_object(&object).map_err(Error::debug_info)?;
         let runtime = is_runtime_binary(&object, search.extensions());
-        let super::separate::Search {
-            found: separate,
-            rejected,
-        } = if runtime {
-            super::separate::Search {
-                found: None,
-                rejected: None,
-            }
+        let found = if runtime {
+            super::separate::Search::default()
         } else {
             search.find(path, &object)
         };
-        (runtime, separate, rejected)
+        (runtime, found)
     };
+    drop(header_cache);
 
     if runtime {
         let data = super::elf_file::read_all(file, len).map_err(Error::debug_info)?;
         return load_bytes(path, &data, image_id, search).map(|info| (info, false));
     }
 
-    let cache = crate::cache::current();
     alone(path, len, LoadKind::Profile, cache, || {
-        if let Some(cache) = cache {
-            let binding = Binding {
-                path: Arc::new(path.to_owned()),
-                debug_path: separate
-                    .as_ref()
-                    .or_else(|| rejected.as_ref().map(|(f, _)| f))
-                    .map(|f| Arc::new(f.path.clone())),
-                id: image_id,
-            };
-            let key = profile_cache_key(
-                &digest,
-                separate.as_ref(),
-                rejected.as_ref(),
-                search.extensions(),
-            );
-            match cache.get(key) {
-                crate::cache::Lookup::Hit { image, stamp } => match bind(&binding, image, None) {
-                    Ok(info) => {
-                        microscope_infra::count!("cache_hits", 1);
-                        return Ok((info, true));
-                    }
-                    Err(error) => {
-                        crate::cache::report(format_args!("{key} for {}: {error}", path.display()));
-                        cache.discard(key, &stamp);
-                    }
-                },
-                crate::cache::Lookup::Corrupt(error) => {
-                    crate::cache::report(format_args!("{key} for {}: {error}", path.display()));
-                }
-                crate::cache::Lookup::Miss => {}
-            }
+        if let Some(cache) = cache
+            && let Some(info) =
+                try_profile_cache_hit(cache, path, &digest, image_id, &found, search)
+        {
+            return Ok((info, true));
         }
-        drop((separate, rejected));
+        drop(found);
         let data = super::elf_file::read_all(file, len).map_err(Error::debug_info)?;
         microscope_infra::pool::install(|| {
             load_debug_info_kind(

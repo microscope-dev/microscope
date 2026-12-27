@@ -571,6 +571,17 @@ pub fn mapped_module_load_bias(mapping: &ModuleMapping) -> Result<LoadBias> {
     debug_assert!(page_size.is_power_of_two(), "a page is {page_size} bytes");
     let page_mask = !(page_size - 1);
     let file = object::ReadCache::new(fs::File::open(&mapping.path)?);
+    if let Some(result) = crate::debug_info::elf::elf_load_bias(
+        &file,
+        mapping.start,
+        mapping.file_offset,
+        mapping.executable,
+        page_mask,
+    ) {
+        return result
+            .map(LoadBias::new)
+            .map_err(|()| backend_error(TargetError::LoadBias(mapping.path.clone())));
+    }
     let object =
         object::File::parse(&file).map_err(|error| Error::backend(TargetError::Object(error)))?;
 

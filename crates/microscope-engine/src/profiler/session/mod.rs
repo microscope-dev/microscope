@@ -1056,11 +1056,11 @@ fn processor(
         processor.set_label_period_ns(Some(1_000_000_000 / hz));
     }
     processor.cuts(options.cuts);
-    if defer_debug
-        && options.snapshots.is_none()
-        && !options.walk.tried()
-        && options.cuts == Cuts::Whole
-    {
+    // Runtime binaries (Python, `_asyncio`, Node/V8, Go) are detected inside
+    // `load_profile_file` / `load_profile_bytes` and still load full metadata,
+    // so native libraries like `libtorch_cpu.so` can safely defer unit DWARF
+    // even when interpreter walking is active.
+    if defer_debug && options.snapshots.is_none() && options.cuts == Cuts::Whole {
         processor.defer_debug_information();
     }
     if options.symbols_later {

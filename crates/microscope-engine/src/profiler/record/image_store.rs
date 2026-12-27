@@ -361,6 +361,12 @@ impl Processor {
                     (None, None, [0; 16], 0, true),
                     |digest| {
                         let cache = crate::debug_info::elf_file::read_cache(opened, *len);
+                        if let Some(meta) = crate::debug_info::elf::parse_elf_header_meta(&cache)
+                            && !meta.has_probes
+                        {
+                            let build_id = meta.build_id.as_deref().map(hex);
+                            return (build_id, Some(Ok(None)), digest, *len, false);
+                        }
                         let parsed = crate::debug_info::macho::parse_native_read_ref(&cache).ok();
                         let build_id = parsed.as_ref().and_then(|file| {
                             object::Object::build_id(file).ok().flatten().map(hex)

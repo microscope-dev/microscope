@@ -716,9 +716,12 @@ pub fn load_symbols_for_pcs<'data, R: object::ReadRef<'data>>(
 pub use crate::debug_info::tls::{accessor_thread_local, load_thread_locals};
 
 mod fuzz;
+mod headers;
 mod sections;
 #[cfg(test)]
 mod tests;
+
+pub use headers::{ElfHeaderMeta, elf_load_bias, parse_elf_header_meta};
 
 pub(in crate::debug_info) use fuzz::fuzz;
 use sections::{

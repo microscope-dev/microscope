@@ -138,10 +138,39 @@ impl DebugFileSearch {
         if has_dwarf(object) {
             return Search::default();
         }
-
         let build_id_owned = super::macho::object_build_id(object).filter(|id| id.len() > 1);
-        let build_id = build_id_owned.as_deref();
-        let describes = |data: &[u8]| mismatch(object, data, build_id, None).is_none();
+        let debuglink = object.gnu_debuglink().ok().flatten();
+        self.find_by_header(
+            path,
+            object.format() == object::BinaryFormat::MachO,
+            object.architecture(),
+            build_id_owned.as_deref(),
+            debuglink,
+        )
+    }
+
+    #[must_use]
+    pub fn find_elf_meta(&self, path: &Path, meta: &super::elf::ElfHeaderMeta) -> Search {
+        if meta.has_dwarf {
+            return Search::default();
+        }
+        let build_id = meta.build_id.as_deref().filter(|id| id.len() > 1);
+        let debuglink = meta
+            .gnu_debuglink
+            .as_ref()
+            .map(|(name, crc)| (name.as_slice(), *crc));
+        self.find_by_header(path, false, meta.architecture, build_id, debuglink)
+    }
+
+    fn find_by_header(
+        &self,
+        path: &Path,
+        is_macho: bool,
+        arch: object::Architecture,
+        build_id: Option<&[u8]>,
+        debuglink: Option<(&[u8], u32)>,
+    ) -> Search {
+        let describes = |data: &[u8]| mismatch(arch, data, build_id, None).is_none();
         let rejected = std::cell::RefCell::new(None);
 
         let consider = |candidate: &Path, checksum: Option<u32>| {
@@ -151,7 +180,7 @@ impl DebugFileSearch {
                 data,
             };
 
-            match mismatch(object, &file.data, build_id, checksum) {
+            match mismatch(arch, &file.data, build_id, checksum) {
                 None => Some(file),
                 Some(reason) => {
                     rejected.borrow_mut().get_or_insert((file, reason));
@@ -160,7 +189,7 @@ impl DebugFileSearch {
             }
         };
 
-        let found = self.find_named(path, object, build_id, consider);
+        let found = self.find_named(path, is_macho, build_id, debuglink, consider);
         let found = found.or_else(|| build_id.and_then(|id| self.download(id, describes)));
 
         Search {
@@ -187,16 +216,15 @@ impl DebugFileSearch {
             .or_else(|| self.download(build_id, describes))
     }
 
-    fn find_named<'data, R: object::ReadRef<'data>>(
+    fn find_named(
         &self,
         path: &Path,
-        object: &object::File<'data, R>,
+        is_macho: bool,
         build_id: Option<&[u8]>,
+        debuglink: Option<(&[u8], u32)>,
         consider: impl Fn(&Path, Option<u32>) -> Option<DebugFile>,
     ) -> Option<DebugFile> {
-        if object.format() == object::BinaryFormat::MachO
-            && let Some(found) = self.find_dsym(path, build_id, &consider)
-        {
+        if is_macho && let Some(found) = self.find_dsym(path, build_id, &consider) {
             return Some(found);
         }
 
@@ -216,7 +244,7 @@ impl DebugFileSearch {
             }
         }
 
-        if let Ok(Some((name, checksum))) = object.gnu_debuglink() {
+        if let Some((name, checksum)) = debuglink {
             let name = Path::new(OsStr::from_bytes(name));
 
             if name.file_name() == Some(name.as_os_str())
@@ -615,8 +643,8 @@ fn parse_debug_object(data: &[u8]) -> Result<object::File<'_>, String> {
     object::File::parse(slice).map_err(|_| "it is not an ELF or Mach-O file".to_owned())
 }
 
-fn mismatch<'data, R: object::ReadRef<'data>>(
-    object: &object::File<'data, R>,
+fn mismatch(
+    arch: object::Architecture,
     data: &[u8],
     build_id: Option<&[u8]>,
     checksum: Option<u32>,
@@ -636,7 +664,7 @@ fn mismatch<'data, R: object::ReadRef<'data>>(
         Err(reason) => return Some(reason),
     };
 
-    if debug.architecture() != object.architecture() {
+    if debug.architecture() != arch {
         return Some("it describes another architecture's code".to_owned());
     }
 
