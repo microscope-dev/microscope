@@ -163,10 +163,12 @@ entries! {
         FrameLocalsplus = "interpreter_frame.localsplus",
         FrameOwner = "interpreter_frame.owner",
 
-        /// The globals and the builtins the frame's code reads, each a
-        /// dict.
+        /// The globals, builtins, and locals dictionary the frame's code
+        /// reads. `f_locals` may be NULL in optimized function frames, or hold
+        /// a mapping in class bodies, `exec`, and module frames.
         FrameGlobals = "interpreter_frame.globals",
         FrameBuiltins = "interpreter_frame.builtins",
+        FrameLocals = "interpreter_frame.locals",
 
         /// The function object whose code the frame runs, held as its
         /// code is.

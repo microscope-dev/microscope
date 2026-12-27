@@ -518,3 +518,182 @@ pub fn local<'v>(variables: &'v [Variable], name: &str, stop: &Stop<'_>) -> &'v 
         .find(|variable| &*variable.name == name)
         .unwrap_or_else(|| panic!("{}: no local {name}", stop.context))
 }
+
+#[tokio::test]
+async fn scopes_read_frame_locals_hidden_slots_and_refuse_native_fallback() {
+    let find_thread = |truth: &[Vec<String>]| -> u64 {
+        truth
+            .iter()
+            .find(|fields| fields[0] == "thread" && fields[3] == "printer")
+            .and_then(|fields| fields[1].parse().ok())
+            .expect("the main thread")
+    };
+
+    for interpreter in VERSIONS {
+        let mut session = PythonSession::launch(interpreter, "scopes.py", &[]).await;
+
+        // 1. Class body: f_locals shadows module-level timeout = 30.
+        let truth = session.stop_at("class_body").await;
+        let thread = find_thread(&truth);
+        let stop = Stop {
+            id: session.stop().await,
+            scenario: &session.scenario,
+            context: session.context(),
+        };
+        let at = stop.frame(thread, "Config").await;
+        assert_eq!(
+            outcome(&stop, at, "timeout").await,
+            Outcome::Value("5".into()),
+            "{}: class body timeout should come from f_locals, not module globals",
+            stop.context
+        );
+        assert_eq!(
+            outcome(&stop, at, "retries").await,
+            Outcome::Value("3".into()),
+            "{}: class body retries",
+            stop.context
+        );
+        let vars = stop.variables(thread, "Config").await;
+        assert_eq!(
+            presented(&local(&vars, "timeout", &stop).state),
+            Some("5"),
+            "{}: class body locals should include timeout",
+            stop.context
+        );
+
+        // 2. exec() with separate locals dict: timeout = 99 shadows globals timeout = 1.
+        session.go_on().await;
+        let truth = session.stop_at("exec_body").await;
+        let thread = find_thread(&truth);
+        let stop = Stop {
+            id: session.stop().await,
+            scenario: &session.scenario,
+            context: session.context(),
+        };
+        let at = stop.frame(thread, "<module>").await;
+        assert_eq!(
+            outcome(&stop, at, "timeout").await,
+            Outcome::Value("99".into()),
+            "{}: exec timeout should come from f_locals, not exec globals",
+            stop.context
+        );
+        assert_eq!(
+            outcome(&stop, at, "result").await,
+            Outcome::Value("100".into()),
+            "{}: exec result",
+            stop.context
+        );
+        let vars = stop.variables(thread, "<module>").await;
+        assert_eq!(
+            presented(&local(&vars, "timeout", &stop).state),
+            Some("99"),
+            "{}: exec locals should include timeout",
+            stop.context
+        );
+
+        // 3. Module-level comprehension: populated hidden slot v = 0 shadows global v = 100.
+        session.go_on().await;
+        let truth = session.stop_at("mod_comp").await;
+        let thread = find_thread(&truth);
+        let stop = Stop {
+            id: session.stop().await,
+            scenario: &session.scenario,
+            context: session.context(),
+        };
+        let at = stop.frame(thread, "<module>").await;
+        assert_eq!(
+            outcome(&stop, at, "v").await,
+            Outcome::Value("0".into()),
+            "{}: module comprehension hidden slot v should shadow global v = 100",
+            stop.context
+        );
+        let vars = stop.variables(thread, "<module>").await;
+        assert_eq!(
+            presented(&local(&vars, "v", &stop).state),
+            Some("0"),
+            "{}: module comprehension locals should show populated hidden slot v",
+            stop.context
+        );
+
+        // 4. After comprehension finishes: cleared hidden slot falls back to global v = 100.
+        session.go_on().await;
+        let truth = session.stop_at("mod_after").await;
+        let thread = find_thread(&truth);
+        let stop = Stop {
+            id: session.stop().await,
+            scenario: &session.scenario,
+            context: session.context(),
+        };
+        let at = stop.frame(thread, "<module>").await;
+        assert_eq!(
+            outcome(&stop, at, "v").await,
+            Outcome::Value("100".into()),
+            "{}: after comprehension, cleared hidden slot should resolve to global v = 100",
+            stop.context
+        );
+        let vars = stop.variables(thread, "<module>").await;
+        assert!(
+            !vars.iter().any(|var| &*var.name == "v"),
+            "{}: cleared hidden slot v should not appear in locals",
+            stop.context
+        );
+
+        // 5. Python frame never falls back to native C globals (neither read nor write),
+        //    unless explicitly requested with `::name`.
+        session.go_on().await;
+        let truth = session.stop_at("func_body").await;
+        let thread = find_thread(&truth);
+        let stop = Stop {
+            id: session.stop().await,
+            scenario: &session.scenario,
+            context: session.context(),
+        };
+        let at = stop.frame(thread, "unknown_name").await;
+        assert_eq!(
+            outcome(&stop, at, "greeting").await,
+            Outcome::Value("'hi'".into()),
+            "{}: Python local greeting",
+            stop.context
+        );
+        for native_name in ["_PyRuntime", "data", "Py_Version"] {
+            assert_eq!(
+                outcome(&stop, at, native_name).await,
+                Outcome::Error(ExpressionErrorKind::UnknownName),
+                "{}: bare `{native_name}` in a Python frame must not fall back to C globals",
+                stop.context
+            );
+            let assign = Expression::parse(&format!("{native_name} = 0x1234")).expect("parse");
+            let err = session
+                .scenario
+                .handle()
+                .at(at)
+                .evaluate_with(
+                    &assign,
+                    microscope::EvaluationMode::Assign,
+                    microscope::InspectionLimits::default(),
+                )
+                .await
+                .expect_err("assigning an unknown Python name must fail");
+            assert!(
+                matches!(
+                    err,
+                    microscope::Error::Expression(ref expr)
+                        if expr.kind == ExpressionErrorKind::UnknownName
+                ),
+                "{}: assigning `{native_name}` must fail with UnknownName, got {err:?}",
+                stop.context
+            );
+        }
+        // Explicit `::_PyRuntime` still resolves native C global when debuginfo is present.
+        if crate::support::python::debug_directory(interpreter).is_some() {
+            let explicit = outcome(&stop, at, "&::_PyRuntime").await;
+            assert!(
+                !matches!(explicit, Outcome::Error(ExpressionErrorKind::UnknownName)),
+                "{}: explicit `::_PyRuntime` should resolve native global, got {explicit:?}",
+                stop.context
+            );
+        }
+
+        session.shutdown().await;
+    }
+}

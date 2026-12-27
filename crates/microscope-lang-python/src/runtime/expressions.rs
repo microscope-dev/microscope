@@ -76,8 +76,8 @@ impl Values<'_, '_> {
         name: &str,
     ) -> Result<Option<InterpretedName>, InterpretedFailure> {
         let hidden = self.reader.layout.constant(Constant::FastHidden);
-        let variable = table
-            .locals(code)
+        let locals = table.locals(code);
+        let variable = locals
             .iter()
             .position(|local| local.kind & hidden == 0 && **table.name(local.name) == *name);
         if let Some(slot) = variable {
@@ -86,21 +86,60 @@ impl Values<'_, '_> {
             return Ok(Some(InterpretedName::Variable(slot)));
         }
 
-        let key = InterpretedKey::Text(name.as_bytes().to_vec());
+        // Inlined comprehensions (PEP 709) keep their loop target in a CO_FAST_HIDDEN
+        // slot that is populated while the comprehension runs and cleared back to NULL after.
+        for (index, local) in locals.iter().enumerate() {
+            if local.kind & hidden == 0 || **table.name(local.name) != *name {
+                continue;
+            }
+            let slot = u32::try_from(index)
+                .map_err(|_| self.unavailable(malformed(frame.address, "frame")))?;
+            match self.variable(table, code, frame, slot) {
+                Ok(_) => return Ok(Some(InterpretedName::Variable(slot))),
+                Err(InterpretedFailure::Unavailable(VariableUnavailableReason::Unbound)) => {}
+                Err(error) => return Err(error),
+            }
+        }
 
-        for field in [Field::FrameGlobals, Field::FrameBuiltins] {
+        let key = InterpretedKey::Text(name.as_bytes().to_vec());
+        let mut seen = [None; 2];
+        let mut checked = 0;
+
+        for field in [
+            Field::FrameLocals,
+            Field::FrameGlobals,
+            Field::FrameBuiltins,
+        ] {
+            if field == Field::FrameLocals && !self.reader.layout.has(field) {
+                continue;
+            }
             let namespace = frame
                 .pointer(field)
                 .map_err(|problem| self.unavailable(problem))?;
             let Some(namespace) = namespace else {
                 continue;
             };
+            if seen.iter().flatten().any(|&prior| prior == namespace) {
+                continue;
+            }
+            if let Some(slot) = seen.get_mut(checked) {
+                *slot = Some(namespace);
+                checked += 1;
+            }
 
-            let Object::Dict(dict) = self.read(namespace)? else {
-                return Err(self.unavailable(malformed(namespace, "frame's namespace")));
+            let dict = if field == Field::FrameLocals {
+                self.namespace_dict(namespace)
+                    .map_err(|problem| self.unavailable(problem))?
+            } else {
+                let Object::Dict(dict) = self.read(namespace)? else {
+                    return Err(self.unavailable(malformed(namespace, "frame's namespace")));
+                };
+                Some(dict)
             };
 
-            if let Some(object) = self.lookup(dict, &key)? {
+            if let Some(dict) = dict
+                && let Some(object) = self.lookup(dict, &key)?
+            {
                 return Ok(Some(InterpretedName::Object(handle(object))));
             }
         }

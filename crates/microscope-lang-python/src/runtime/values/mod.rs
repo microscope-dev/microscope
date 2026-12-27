@@ -236,10 +236,7 @@ impl Values<'_, '_> {
         let mut variables = Vec::with_capacity(locals.len());
 
         for (index, (local, slot)) in locals.iter().zip(slots.as_chunks::<8>().0).enumerate() {
-            if local.kind & hidden != 0 {
-                continue;
-            }
-
+            let is_hidden = local.kind & hidden != 0;
             let bits = u64::from_le_bytes(*slot);
             let slot = if local.kind & shared != 0 {
                 match self.reference(bits).and_then(|object| self.cell(object)) {
@@ -251,9 +248,13 @@ impl Values<'_, '_> {
                 self.local(bits)
             };
 
+            if is_hidden && matches!(slot, InterpretedSlot::Unbound) {
+                continue;
+            }
+
             variables.push(InterpretedLocal {
                 name: Arc::clone(table.name(local.name)),
-                kind: if index < parameters {
+                kind: if !is_hidden && index < parameters {
                     microscope_core::VariableKind::Parameter
                 } else {
                     microscope_core::VariableKind::Local
@@ -263,7 +264,47 @@ impl Values<'_, '_> {
             });
         }
 
+        if layout.has(Field::FrameLocals)
+            && let Some(locals_addr) = frame.pointer(Field::FrameLocals)?
+            && Some(locals_addr) != frame.pointer(Field::FrameGlobals)?
+            && let Some(dict) = self.namespace_dict(locals_addr)?
+        {
+            self.entries(dict, 0..1024, |entry| {
+                if self.budget.exhaustion().is_some() {
+                    return Ok(());
+                }
+                let Some(name) = self.str_text(entry.key) else {
+                    return Ok(());
+                };
+                if variables.iter().any(|existing| existing.name == name) {
+                    return Ok(());
+                }
+                variables.push(InterpretedLocal {
+                    name,
+                    kind: microscope_core::VariableKind::Local,
+                    unnamed: None,
+                    slot: self.value(entry.value),
+                });
+                Ok(())
+            })?;
+        }
+
         Ok(variables)
+    }
+
+    pub(super) fn namespace_dict(&self, address: VirtualAddress) -> Result<Option<Dict>, Problem> {
+        Ok(match self.object(address)? {
+            Object::Dict(dict) => Some(dict),
+            Object::Library { value, .. } => value.dict(),
+            Object::Instance {
+                base: Some(base), ..
+            } => match *base {
+                Object::Dict(dict) => Some(dict),
+                Object::Library { value, .. } => value.dict(),
+                _ => None,
+            },
+            _ => None,
+        })
     }
 
     fn local(&self, bits: u64) -> InterpretedSlot {

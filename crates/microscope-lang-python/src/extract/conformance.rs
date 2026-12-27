@@ -57,6 +57,7 @@ const fn member(field: Field, minor: u32) -> Option<Member> {
         Field::FrameOwner => ("_PyInterpreterFrame", &["owner"]),
         Field::FrameGlobals => ("_PyInterpreterFrame", &["f_globals"]),
         Field::FrameBuiltins => ("_PyInterpreterFrame", &["f_builtins"]),
+        Field::FrameLocals => ("_PyInterpreterFrame", &["f_locals"]),
         Field::FrameFunction => ("_PyInterpreterFrame", &["f_funcobj"]),
         Field::FrameTlbcIndex => ("_PyInterpreterFrame", &["tlbc_index"]),
         Field::CodeSize => ("PyCodeObject", &[]),

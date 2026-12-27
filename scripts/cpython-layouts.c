@@ -259,6 +259,7 @@ int main(int argc, char **argv) {
     FIELD(FrameOwner, offsetof(_PyInterpreterFrame, owner));
     FIELD(FrameGlobals, offsetof(_PyInterpreterFrame, f_globals));
     FIELD(FrameBuiltins, offsetof(_PyInterpreterFrame, f_builtins));
+    FIELD(FrameLocals, offsetof(_PyInterpreterFrame, f_locals));
     FIELD(FrameFunction, offsetof(_PyInterpreterFrame, f_funcobj));
 #if PY_VERSION_HEX >= 0x030e0000
     FIELD(FrameStackpointer, offsetof(_PyInterpreterFrame, stackpointer));

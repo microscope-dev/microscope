@@ -607,6 +607,15 @@ impl<P: TargetRead> Scope for Frame<'_, P> {
             return Ok(found);
         }
 
+        // In an interpreted frame, never fall back to native C globals or
+        // enumerators unless explicitly requested via `::name` or `module::name`.
+        if !outermost
+            && !name.contains("::")
+            && matches!(self.resolved().scope, FrameScope::Interpreted { .. })
+        {
+            return Ok(Lookup::NotFound);
+        }
+
         if let Some(global) = self.lookup_global(name)? {
             return Ok(global);
         }
