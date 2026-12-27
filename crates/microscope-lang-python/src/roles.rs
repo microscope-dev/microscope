@@ -136,6 +136,8 @@ mod tests {
             "_TAIL_CALL_CALL",
             "_TAIL_CALL_CALL_BUILTIN_FAST.warm",
             "PyGen_am_send.lto_priv.0",
+            "call_one_instrument.llvm.4202081695392425352",
+            "_Py_call_instrumentation_line.llvm.99",
         ] {
             assert_eq!(cpython_role(name), Some(CodeRole::Interpreter), "{name}");
         }

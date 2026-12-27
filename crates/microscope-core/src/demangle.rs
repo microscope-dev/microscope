@@ -428,7 +428,15 @@ fn split_parameters(name: &str) -> (&str, &str) {
         .map_or((name, ""), |at| name.split_at(scope + at))
 }
 
-const SPLIT_SUFFIXES: [&str; 6] = ["cold", "warm", "part", "isra", "constprop", "lto_priv"];
+const SPLIT_SUFFIXES: [&str; 7] = [
+    "cold",
+    "warm",
+    "part",
+    "isra",
+    "constprop",
+    "lto_priv",
+    "llvm",
+];
 
 #[must_use]
 pub fn split_from(name: &str) -> &str {
@@ -459,7 +467,21 @@ pub fn split_from(name: &str) -> &str {
 mod tests {
     use proptest::prelude::*;
 
-    use super::{ada_name, demangle, rust_path, spells};
+    use super::{ada_name, demangle, rust_path, spells, split_from};
+
+    #[test]
+    fn split_from_strips_compiler_and_llvm_suffixes() {
+        assert_eq!(
+            split_from("call_one_instrument.llvm.4202081695392425352"),
+            "call_one_instrument"
+        );
+        assert_eq!(
+            split_from("_Py_call_instrumentation_line.llvm.12345.cold"),
+            "_Py_call_instrumentation_line"
+        );
+        assert_eq!(split_from("PyGen_am_send.lto_priv.0"), "PyGen_am_send");
+        assert_eq!(split_from("plain_function"), "plain_function");
+    }
 
     #[test]
     fn cpp20_constraints_requires_clauses_and_generic_lambdas_demangle() {

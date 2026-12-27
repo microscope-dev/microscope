@@ -51,7 +51,9 @@ pub(super) struct Spliced {
 
 impl Spliced {
     /// Marks ordinary/wrapper frames inside an interpreter's debug agent as
-    /// `CodeRole::Interpreter` so agent internals stay hidden behind user frames.
+    /// `CodeRole::Interpreter` so agent internals stay hidden behind user frames,
+    /// and hides unnamed stripped native frames between the agent and the first
+    /// user interpreted frame (such as stripped CPython `sys.monitoring` helpers).
     pub(super) fn hide_inside_agent(&mut self) {
         let Some(agent) = self.frames.iter().position(|frame| {
             matches!(frame.kind, FrameKind::Interpreted { .. })
@@ -63,6 +65,20 @@ impl Spliced {
         for frame in self.frames.iter_mut().take(agent) {
             if matches!(frame.role, CodeRole::Ordinary | CodeRole::Wrapper) {
                 frame.role = CodeRole::Interpreter;
+            }
+        }
+
+        if let Some(user_offset) = self.frames.iter().skip(agent).position(|frame| {
+            matches!(frame.kind, FrameKind::Interpreted { .. }) && frame.role == CodeRole::Ordinary
+        }) {
+            for frame in self.frames.iter_mut().skip(agent).take(user_offset) {
+                if !matches!(frame.kind, FrameKind::Interpreted { .. })
+                    && frame.function.is_none()
+                    && frame.symbol.is_none()
+                    && matches!(frame.role, CodeRole::Ordinary | CodeRole::Wrapper)
+                {
+                    frame.role = CodeRole::Interpreter;
+                }
             }
         }
     }
@@ -642,6 +658,37 @@ mod tests {
                 CodeRole::Ordinary,
                 CodeRole::Interpreter,
                 CodeRole::Ordinary
+            ]
+        );
+
+        // Unnamed stripped native frames between the agent and the first user Python frame
+        // are hidden as `CodeRole::Interpreter`, while named native frames are left alone.
+        let mut named = frame(5, CodeRole::Ordinary, false);
+        named.symbol = Some(crate::SymbolLocation {
+            symbol: crate::SymbolId::new(1),
+            name: "custom_c_frame".into(),
+            kind: crate::SymbolKind::Function,
+            offset: 0,
+            provenance: crate::SymbolExtentProvenance::Declared,
+        });
+        assert_eq!(
+            roles(vec![
+                frame(0, CodeRole::Ordinary, false),
+                interpreted(1, CodeRole::Interpreter),
+                frame(2, CodeRole::Ordinary, false),
+                frame(3, CodeRole::Wrapper, false),
+                named,
+                interpreted(6, CodeRole::Ordinary),
+                frame(7, CodeRole::Ordinary, false),
+            ]),
+            [
+                CodeRole::Interpreter,
+                CodeRole::Interpreter,
+                CodeRole::Interpreter,
+                CodeRole::Interpreter,
+                CodeRole::Ordinary,
+                CodeRole::Ordinary,
+                CodeRole::Ordinary,
             ]
         );
     }

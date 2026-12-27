@@ -433,15 +433,26 @@ pub(super) fn blamed_frame<P: TargetRead>(
             .map(|frame| frame.id);
     }
 
-    let runtime = trace
+    let hook = trace
         .frames
         .first()
-        .and_then(|frame| inferior.runtimes.hooks.get(&frame.instruction?))
-        .and_then(|site| {
-            crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
-                .into_iter()
-                .find(|runtime| runtime.id == site.runtime)
-        });
+        .and_then(|frame| inferior.runtimes.hooks.get(&frame.instruction?));
+
+    if hook
+        .is_some_and(|site| matches!(site.purpose, HookPurpose::Internal(HookPlace::Companion(_))))
+        && let Some(frame) = trace.frames.iter().find(|frame| {
+            matches!(frame.kind, crate::FrameKind::Interpreted { .. })
+                && frame.role == crate::CodeRole::Ordinary
+        })
+    {
+        return Some(frame.id);
+    }
+
+    let runtime = hook.and_then(|site| {
+        crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
+            .into_iter()
+            .find(|runtime| runtime.id == site.runtime)
+    });
     let own = |frame: &crate::StackFrame| {
         let (Some(runtime), Some(module), Some(source)) = (&runtime, frame.module, &frame.source)
         else {

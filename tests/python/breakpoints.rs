@@ -569,3 +569,136 @@ fn relative_breakpoint_prefers_file_in_cwd_over_library_with_same_name() {
         );
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn stripped_monitoring_symbols_still_select_user_python_frame_and_hide_unnamed_helpers() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let scratch = crate::support::ScratchDir::new("python-stripped-stop");
+    let src = std::fs::canonicalize(python::interpreter("standalone-3.14"))
+        .expect("canonicalize standalone-3.14");
+    let src_root = src
+        .parent()
+        .and_then(std::path::Path::parent)
+        .expect("python root");
+    let dst_root = scratch.path().join("py");
+    std::fs::create_dir_all(dst_root.join("bin")).expect("create bin");
+    for entry in ["lib", "include"] {
+        let from = src_root.join(entry);
+        if from.exists() {
+            std::os::unix::fs::symlink(&from, dst_root.join(entry)).expect("symlink support dir");
+        }
+    }
+    let copied = dst_root.join("bin/python3.14");
+    std::fs::copy(&src, &copied).expect("copy python binary");
+    std::fs::set_permissions(&copied, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    // Blank the 4 internal monitoring helpers in `.symtab`, mirroring stripped Docker/Debian/Ubuntu builds.
+    let mut elf = std::fs::read(&copied).expect("read copied python");
+    let shoff = usize::try_from(u64::from_le_bytes(elf[40..48].try_into().unwrap())).unwrap();
+    let shentsize = usize::from(u16::from_le_bytes(elf[58..60].try_into().unwrap()));
+    let shnum = usize::from(u16::from_le_bytes(elf[60..62].try_into().unwrap()));
+    let symtab = (0..shnum)
+        .map(|i| shoff + i * shentsize)
+        .find(|&h| u32::from_le_bytes(elf[h + 4..h + 8].try_into().unwrap()) == 2)
+        .expect("standalone-3.14 has .symtab");
+    let sym_off = usize::try_from(u64::from_le_bytes(
+        elf[symtab + 24..symtab + 32].try_into().unwrap(),
+    ))
+    .unwrap();
+    let sym_len = usize::try_from(u64::from_le_bytes(
+        elf[symtab + 32..symtab + 40].try_into().unwrap(),
+    ))
+    .unwrap();
+    let strtab_idx = usize::try_from(u32::from_le_bytes(
+        elf[symtab + 40..symtab + 44].try_into().unwrap(),
+    ))
+    .unwrap();
+    let strtab_hdr = shoff + strtab_idx * shentsize;
+    let str_off = usize::try_from(u64::from_le_bytes(
+        elf[strtab_hdr + 24..strtab_hdr + 32].try_into().unwrap(),
+    ))
+    .unwrap();
+
+    let hide = [
+        b"call_one_instrument".as_slice(),
+        b"_Py_call_instrumentation_line",
+        b"_PyFunction_Vectorcall",
+        b"call_instrumentation_vector",
+    ];
+    let mut hidden = 0_usize;
+    for entry in (sym_off..sym_off + sym_len).step_by(24) {
+        let name_idx = usize::try_from(u32::from_le_bytes(
+            elf[entry..entry + 4].try_into().unwrap(),
+        ))
+        .unwrap();
+        let start = str_off + name_idx;
+        let end = elf[start..]
+            .iter()
+            .position(|&b| b == 0)
+            .map_or(elf.len(), |n| start + n);
+        let base = elf[start..end].split(|&b| b == b'.').next().unwrap_or(&[]);
+        if hide.contains(&base) {
+            elf[entry..entry + 5].fill(0);
+            hidden += 1;
+        }
+    }
+    assert!(
+        hidden > 0,
+        "expected to blank monitoring helpers in .symtab"
+    );
+    std::fs::write(&copied, &elf).expect("write stripped python");
+
+    let script = scratch.path().join("target.py");
+    std::fs::write(
+        &script,
+        "\
+def compute(n):
+    answer = n * 2
+    return answer
+
+print(compute(21))
+",
+    )
+    .expect("write script");
+
+    let cache = scratch.path().join("cache");
+    let output = std::process::Command::new(crate::support::microscope_bin())
+        .env_remove(python::SYSCONFIGDATA_NAME)
+        .env("MICROSCOPE_CACHE_DIR", &cache)
+        .args([
+            "debug",
+            "--batch",
+            "-e",
+            "break target.py:3",
+            "-e",
+            "run",
+            "-e",
+            "print answer",
+            "-e",
+            "bt",
+        ])
+        .arg(&copied)
+        .arg("--")
+        .arg(&script)
+        .output()
+        .expect("run microscope debug");
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        text.contains("stopped at breakpoint 1") && text.contains("in compute at"),
+        "expected stop in user Python frame compute, got:\n{text}"
+    );
+    assert!(
+        text.contains("answer = 42"),
+        "expected locals readable at stopped user frame, got:\n{text}"
+    );
+    assert!(
+        !text.contains("in <unknown>"),
+        "stripped monitoring frames must not become the selected frame:\n{text}"
+    );
+}
