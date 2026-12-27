@@ -1115,6 +1115,7 @@ pub async fn expanded(
             let short = type_info.name.rsplit('.').next().unwrap_or(&type_info.name);
             let is_namedtuple = shape == PresentedShape::Sequence
                 && presentation.view.header.as_ref() == "Python objects"
+                && short != "frozenset"
                 && presentation
                     .summary
                     .strip_prefix(short)
