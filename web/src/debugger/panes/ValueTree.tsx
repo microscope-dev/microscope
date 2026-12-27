@@ -27,9 +27,12 @@ export interface TreeHost {
   /** Assigns a value; rejects with the debugger's reason. */
   set?: ((row: Value, parentRef: number, text: string) => Promise<unknown>) | undefined;
   showMemory?: ((address: string) => void) | undefined;
+  /** Show the Plot & actions column (defaults to true). */
+  plot?: boolean | undefined;
 }
 
 interface Tree extends TreeHost {
+  readonly showPlot: boolean;
   isOpen(key: string): boolean;
   toggle(key: string): void;
 }
@@ -60,6 +63,9 @@ export function ValueTree(props: TreeHost & { label: string; children: JSX.Eleme
     get showMemory() {
       return props.showMemory;
     },
+    get showPlot() {
+      return props.plot !== false;
+    },
     isOpen: (key) => open().has(key),
     toggle: (key) =>
       setOpen((now) => {
@@ -72,12 +78,18 @@ export function ValueTree(props: TreeHost & { label: string; children: JSX.Eleme
   };
   return (
     <TreeContext value={tree}>
-      <div class={own.tree} role="group" aria-label={props.label}>
+      <div
+        class={[own.tree, { [own.noPlot ?? ""]: !tree.showPlot }]}
+        role="group"
+        aria-label={props.label}
+      >
         <div class={[own.row, own.head]} aria-hidden="true">
           <span>Name</span>
           <span>Type</span>
           <span>Value</span>
-          <span>Plot</span>
+          <Show when={tree.showPlot}>
+            <span>Plot</span>
+          </Show>
         </div>
         {props.children}
       </div>
@@ -137,7 +149,7 @@ export function ValueRow(props: {
   // The history grows when the row is noted, so it is read after `was`.
   const points = createMemo(() => {
     was();
-    return tree.recall.points(props.id);
+    return tree.showPlot ? tree.recall.points(props.id) : [];
   });
   const indent = () => ({ "padding-left": `calc(${props.depth} * var(--space-3))` });
   const editable = () =>
@@ -186,23 +198,25 @@ export function ValueRow(props: {
             was={was()}
           />
         </Show>
-        <span class={own.plot}>
-          <Sparkline points={points()} />
-          <span class={own.actions}>
-            <Show when={props.row.memory !== null && tree.showMemory}>
-              <button
-                type="button"
-                class={own.action}
-                aria-label={`Memory of ${props.row.name}`}
-                title="Show in Memory"
-                onClick={() => tree.showMemory?.(props.row.memory ?? "")}
-              >
-                Memory
-              </button>
-            </Show>
-            {props.actions}
+        <Show when={tree.showPlot}>
+          <span class={own.plot}>
+            <Sparkline points={points()} />
+            <span class={own.actions}>
+              <Show when={props.row.memory !== null && tree.showMemory}>
+                <button
+                  type="button"
+                  class={own.action}
+                  aria-label={`Memory of ${props.row.name}`}
+                  title="Show in Memory"
+                  onClick={() => tree.showMemory?.(props.row.memory ?? "")}
+                >
+                  Memory
+                </button>
+              </Show>
+              {props.actions}
+            </span>
           </span>
-        </span>
+        </Show>
       </div>
       <Show when={open()}>
         <Children parent={props.row} id={props.id} depth={props.depth + 1} />

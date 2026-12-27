@@ -180,7 +180,10 @@ test.describe("debugger values", () => {
     try {
       await stopInRecords(page, app.control);
       await tab(page, "Registers");
-      await expect(page.getByRole("group", { name: "Registers" })).toContainText("rsp");
+      const registers = page.getByRole("group", { name: "Registers" });
+      await expect(registers).toContainText("rsp");
+      await expect(registers).not.toContainText("Plot");
+      await expect(registers.locator("svg")).toHaveCount(0);
       await tab(page, "Modules");
       await expect(page.getByRole("grid", { name: "Modules" })).toContainText("libc.so.6");
       await tab(page, "Signals");

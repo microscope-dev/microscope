@@ -19,6 +19,10 @@
   padding: 0 var(--space-2);
 }
 
+.noPlot .row {
+  grid-template-columns: minmax(8ch, 2fr) minmax(4ch, 1fr) minmax(8ch, 3fr);
+}
+
 .row > * {
   min-width: 0;
 }
