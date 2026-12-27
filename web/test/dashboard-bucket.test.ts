@@ -38,7 +38,9 @@ describe("dynamic local dashboard bucket width", () => {
     expect(requests?.sql).toContain("time_bucket(ts, '1 second')");
     expect(errors?.title).toBe("Errors per second");
     expect(errors?.sql).toContain("time_bucket(ts, '1 second')");
+    expect(errors?.sql).toContain("kind = 'server'");
     expect(duration?.sql).toContain("time_bucket(ts, '1 second')");
+    expect(duration?.sql).toContain("kind = 'server'");
     // Non-bucket panels stay untouched.
     expect(adapted.panels.find((panel) => panel.id === "logs")?.sql).toBe(
       (health as Dashboard).panels.find((panel) => panel.id === "logs")?.sql,

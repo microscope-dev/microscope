@@ -918,6 +918,130 @@ fn appender_staging_handles_repeated_large_batches_without_leftovers() {
     assert_eq!(staged, 0, "staging table must be cleared after ingest");
 }
 
+fn make_test_span(
+    trace_id: [u8; 16],
+    span_id: u64,
+    parent_span_id: u64,
+    name: &str,
+    kind: SpanKind,
+    status: SpanStatus,
+    duration_ns: u64,
+) -> SpanRecord {
+    SpanRecord {
+        ts_ns: NOW_NS - 30 * Interval::SECOND,
+        duration_ns,
+        trace_id,
+        span_id,
+        parent_span_id,
+        pid: 42,
+        tid: 43,
+        name: name.to_owned(),
+        kind: kind as u8,
+        status: status as u8,
+        status_message: String::new(),
+        service: "api".to_owned(),
+        env: "prod".to_owned(),
+        version: "1.0".to_owned(),
+        process: "python".to_owned(),
+        container: String::new(),
+        namespace: String::new(),
+        scope: String::new(),
+        resource: resource_for("h1", "api-0"),
+        attrs: BTreeMap::new(),
+        events: Vec::new(),
+        links: Vec::new(),
+    }
+}
+
+#[test]
+fn service_health_dashboard_counts_only_server_spans_for_errors_and_p95() {
+    let store = LocalStore::open_in_memory().unwrap();
+    let trace_a = hex_trace("4bf92f3577b34da6a3ce929d0e0e4736");
+    let mut spans = Vec::new();
+    for (idx, (name, status, dur)) in [
+        ("GET /ok", SpanStatus::Ok, 100_000_000_u64),
+        ("GET /ok", SpanStatus::Ok, 120_000_000),
+        ("GET /raise", SpanStatus::Error, 130_000_000),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let root_id = (idx as u64) * 3 + 1;
+        spans.push(make_test_span(
+            trace_a,
+            root_id,
+            0,
+            name,
+            SpanKind::Server,
+            status,
+            dur,
+        ));
+        spans.push(make_test_span(
+            trace_a,
+            root_id + 1,
+            root_id,
+            &format!("{name} http send"),
+            SpanKind::Internal,
+            status,
+            50_000,
+        ));
+        spans.push(make_test_span(
+            trace_a,
+            root_id + 2,
+            root_id,
+            "SELECT 1",
+            SpanKind::Client,
+            SpanStatus::Ok,
+            1_000_000,
+        ));
+    }
+    let batch = NormalizedBatch {
+        project: Some("local".to_owned()),
+        traces: Some(TracesChunk {
+            meta: TelemetryMeta::default(),
+            spans,
+        }),
+        ..NormalizedBatch::default()
+    };
+    store.ingest_batch(&batch, DEFAULT_HOST).unwrap();
+
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/dashboards/service-health.json");
+    let dashboard: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let eval_panel = |id: &str| {
+        let sql = dashboard["panels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"].as_str() == Some(id))
+            .unwrap()["sql"]
+            .as_str()
+            .unwrap();
+        let planned = plan(
+            check(parse(sql).unwrap()).unwrap(),
+            PlanOptions {
+                now_ns: NOW_NS,
+                window: None,
+                enforce_raw_retention: false,
+            },
+        )
+        .unwrap();
+        store.execute_plan(&planned).unwrap()
+    };
+
+    let errors = eval_panel("errors");
+    assert_eq!(errors.rows.len(), 1);
+    assert_eq!(errors.rows[0][1], Value::Int(1));
+
+    let duration = eval_panel("duration");
+    assert_eq!(duration.rows.len(), 1);
+    let Value::Duration(p95_ns) = duration.rows[0][1] else {
+        panic!("expected duration value, got {:?}", duration.rows[0][1]);
+    };
+    assert!(p95_ns >= 120_000_000, "expected >= 120ms, got {p95_ns}ns");
+}
+
 #[test]
 #[ignore = "stress: 100k differential queries run under just stress"]
 fn duckdb_matches_interpreter_on_100k_generated_queries() {

@@ -13,14 +13,14 @@
       "id": "errors",
       "title": "Errors per minute",
       "width": 6,
-      "sql": "SELECT time_bucket(ts, '1 minute') AS t, count(*) AS value FROM spans WHERE status = 'error' GROUP BY t ORDER BY t",
+      "sql": "SELECT time_bucket(ts, '1 minute') AS t, count(*) AS value FROM spans WHERE kind = 'server' AND status = 'error' GROUP BY t ORDER BY t",
       "view": "bars"
     },
     {
       "id": "duration",
       "title": "95th percentile duration",
       "width": 6,
-      "sql": "SELECT time_bucket(ts, '1 minute') AS t, quantile(0.95, duration) AS value FROM spans GROUP BY t ORDER BY t",
+      "sql": "SELECT time_bucket(ts, '1 minute') AS t, quantile(0.95, duration) AS value FROM spans WHERE kind = 'server' GROUP BY t ORDER BY t",
       "view": "line"
     },
     {
