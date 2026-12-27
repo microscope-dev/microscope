@@ -639,6 +639,10 @@ async fn run_local_inner(
         None
     };
 
+    let post_exit_signals = web_server
+        .as_ref()
+        .map(|_| super::run_extra::TerminationSignals::register());
+
     let child_result = run_target_or_wait(args, collect, &run_dir, &rt).await;
 
     // Always stop runtime on a blocking thread first so final chunks flush to
@@ -706,7 +710,9 @@ async fn run_local_inner(
             eprintln!(
                 "microscope: target exited ({status_note}); web UI still open — press Ctrl-C to quit"
             );
-            super::run_extra::wait_termination_signal().await;
+            if let Some(signals) = post_exit_signals {
+                signals.wait().await;
+            }
         }
         if let Err(err) = server.stop().await {
             eprintln!("warning: web server shutdown error: {err:#}");

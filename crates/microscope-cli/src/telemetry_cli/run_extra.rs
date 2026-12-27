@@ -364,27 +364,44 @@ pub(super) fn stream_child_pipe<W: std::io::Write>(
     }
 }
 
-pub(super) async fn wait_termination_signal() {
-    let mut sigterm =
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
-    let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok();
-    match (&mut sigterm, &mut sigint) {
-        (Some(term), Some(int)) => {
-            tokio::select! {
-                _ = term.recv() => {}
-                _ = int.recv() => {}
-            }
-        }
-        (Some(term), None) => {
-            let _ = term.recv().await;
-        }
-        (None, Some(int)) => {
-            let _ = int.recv().await;
-        }
-        (None, None) => {
-            std::future::pending::<()>().await;
+pub(super) struct TerminationSignals {
+    sigterm: Option<tokio::signal::unix::Signal>,
+    sigint: Option<tokio::signal::unix::Signal>,
+}
+
+impl TerminationSignals {
+    /// Registers `SIGTERM` and `SIGINT` receivers before any readiness banner
+    /// is printed so a signal sent immediately after the banner is never lost.
+    pub(super) fn register() -> Self {
+        Self {
+            sigterm: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok(),
+            sigint: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok(),
         }
     }
+
+    pub(super) async fn wait(mut self) {
+        match (&mut self.sigterm, &mut self.sigint) {
+            (Some(term), Some(int)) => {
+                tokio::select! {
+                    _ = term.recv() => {}
+                    _ = int.recv() => {}
+                }
+            }
+            (Some(term), None) => {
+                let _ = term.recv().await;
+            }
+            (None, Some(int)) => {
+                let _ = int.recv().await;
+            }
+            (None, None) => {
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+}
+
+pub(super) async fn wait_termination_signal() {
+    TerminationSignals::register().wait().await;
 }
 
 #[cfg(test)]
