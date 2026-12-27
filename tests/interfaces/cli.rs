@@ -1305,3 +1305,27 @@ fn cli_post_exit_message_locals_alias_and_record_rate() {
         String::from_utf8_lossy(&rate_out.stderr)
     );
 }
+
+#[test]
+fn detach_alone_detaches_the_sole_process() {
+    let mut cmd = support::python::command("3.14");
+    cmd.args([
+        "-c",
+        "import sys; print('READY', flush=True); sys.stdin.read(1)",
+    ]);
+    let mut process = support::ExternalProcess::spawn_command(&mut cmd);
+    let pid = process.process_id().get().to_string();
+    let stdout = assert_success(microscope(&[
+        "debug",
+        "--batch",
+        "--no-config",
+        "-p",
+        &pid,
+        "-e",
+        "detach",
+    ]));
+    assert!(stdout.contains("detached"), "{stdout}");
+
+    process.release();
+    assert_eq!(process.wait().code(), Some(0));
+}

@@ -624,7 +624,11 @@ impl Cli {
             }
             Command::Edit => code::edit(&self.session).await?,
             Command::Clear => return Ok(Control::ClearScreen),
-            Command::Quit => return Ok(Control::Quit),
+            Command::Quit => return Ok(Control::Quit(None)),
+            Command::Detach if arguments.is_empty() => {
+                let output = self.session.detach_sole_process().await?;
+                return Ok(Control::Quit(Some(output)));
+            }
             _ => {
                 self.session
                     .execute_shared(line, spec, format, rest, &arguments, Some(&self.ui))

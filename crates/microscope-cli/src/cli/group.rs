@@ -82,6 +82,32 @@ impl CommandSession {
         Ok(join_lines(&selected, &place))
     }
 
+    pub(super) async fn detach_sole_process(&self) -> Result<String> {
+        if let Some(group) = &self.group {
+            let live_count = group
+                .handle
+                .members()
+                .iter()
+                .filter(|member| live(&member.state))
+                .count();
+            if live_count > 1 {
+                bail!("multiple processes are attached; specify `detach process <number>`");
+            }
+        }
+
+        let snapshot = self.debugger().snapshot().await?;
+        match snapshot.inferior {
+            InferiorState::Stopped { .. } | InferiorState::Running { .. } => {}
+            InferiorState::NotStarted => bail!("no process is running"),
+            InferiorState::Exited { .. } => bail!("the process has already exited"),
+            InferiorState::Detached { .. } => bail!("the process is already detached"),
+        }
+
+        self.debugger().release_on_shutdown().await?;
+        let renderer = self.renderers.stdout();
+        Ok(renderer.paint(Role::Success, "detached").to_string())
+    }
+
     pub(super) async fn detach_member(
         &self,
         arguments: &[&str],

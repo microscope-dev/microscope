@@ -1084,6 +1084,13 @@ impl DebuggerHandle {
         .await
     }
 
+    pub async fn release_on_shutdown(&self) -> Result<()> {
+        self.request(|reply| {
+            Request::Control(protocol::ControlRequest::ReleaseOnShutdown { reply })
+        })
+        .await
+    }
+
     pub async fn set_step_into_runtime(&self, enter: bool) -> Result<bool> {
         self.request(|reply| {
             Request::SessionConfig(protocol::ConfigRequest::SetStepIntoRuntime { enter, reply })

@@ -504,8 +504,8 @@ pub const COMMANDS: &[CommandSpec] = &[
         Detach,
         "detach",
         [],
-        "detach process <number>",
-        "Stop debugging a stopped process and let it run; the others stay attached"
+        "detach [process <number>]",
+        "Stop debugging the process (or a stopped process in a multi-process session) and let it run"
     ),
     command!(
         Save,

@@ -186,7 +186,7 @@ impl From<AssemblySyntax> for DisassemblySyntax {
 enum Control {
     Continue(String),
     ClearScreen,
-    Quit,
+    Quit(Option<String>),
 }
 
 #[derive(Clone, Copy)]
@@ -857,8 +857,8 @@ impl Cli {
                 emit(&outcome(true, "output", ""))?;
                 Ok(true)
             }
-            Ok(Control::Quit) => {
-                emit(&outcome(true, "output", ""))?;
+            Ok(Control::Quit(output)) => {
+                emit(&outcome(true, "output", output.as_deref().unwrap_or("")))?;
                 Ok(false)
             }
             Err(error) => {
@@ -898,7 +898,14 @@ impl Cli {
                 stdout.flush()?;
                 Ok(true)
             }
-            Control::Quit => Ok(false),
+            Control::Quit(output) => {
+                if let Some(output) = output
+                    && !output.is_empty()
+                {
+                    self.show(&output).await?;
+                }
+                Ok(false)
+            }
         }
     }
 
