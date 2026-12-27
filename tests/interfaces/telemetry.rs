@@ -942,3 +942,129 @@ sys.exit(code)
 
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+#[test]
+fn run_parses_python_log_levels_joins_tracebacks_and_leaves_unleveled_stderr_unspecified() {
+    let scratch = unique_temp_dir("log-levels");
+    let run_dir = scratch.join("run");
+    let script = r#"import json, logging, sys
+logging.basicConfig(level=logging.DEBUG)
+log = logging.getLogger("shop")
+for level in ("debug", "info", "warning", "error", "critical"):
+    getattr(log, level)(f"a {level} message")
+print("plain stderr note", file=sys.stderr, flush=True)
+print("plain stdout note", flush=True)
+print("[2026-12-27 10:00:00 +0000] [1234] [INFO] Starting gunicorn", file=sys.stderr, flush=True)
+print("2026-12-27 10:00:00,123 - shop - WARNING - slow query", file=sys.stderr, flush=True)
+print(json.dumps({"event": "order placed", "level": "warning", "order_id": 7}), flush=True)
+print(json.dumps({"message": "json logger warn", "levelname": "WARNING", "name": "shop"}), flush=True)
+print(json.dumps({"text": "x", "record": {"level": {"name": "ERROR", "no": 40}, "message": "from loguru"}}), flush=True)
+try:
+    {}["missing"]
+except KeyError:
+    log.exception("lookup failed")
+"#;
+
+    let run_out = Command::new(microscope_bin())
+        .args(["run", "--collect", "logs,output", "-o"])
+        .arg(&run_dir)
+        .args(["--", "python3", "-c", script])
+        .output()
+        .unwrap();
+    assert!(
+        run_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+
+    let all_out = Command::new(microscope_bin())
+        .args([
+            "sql",
+            "--run",
+            &run_dir.display().to_string(),
+            "--format",
+            "json",
+            "SELECT severity, attrs['log.iostream'] AS stream, body FROM logs ORDER BY ts",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(all_out.status.code(), Some(0));
+    let all_rows = serde_json::from_slice::<Value>(&all_out.stdout).unwrap()["rows"]
+        .as_array()
+        .unwrap()
+        .clone();
+
+    let find_sev = |needle: &str| {
+        all_rows
+            .iter()
+            .find(|r| r["body"].as_str().unwrap_or("").contains(needle))
+            .unwrap_or_else(|| panic!("missing row containing {needle:?} in {all_rows:?}"))
+            ["severity"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+
+    assert_eq!(find_sev("DEBUG:shop:a debug message"), "debug");
+    assert_eq!(find_sev("INFO:shop:a info message"), "info");
+    assert_eq!(find_sev("WARNING:shop:a warning message"), "warn");
+    assert_eq!(find_sev("ERROR:shop:a error message"), "error");
+    assert_eq!(find_sev("CRITICAL:shop:a critical message"), "fatal");
+    assert_eq!(find_sev("plain stderr note"), "unspecified");
+    assert_eq!(find_sev("plain stdout note"), "unspecified");
+    assert_eq!(find_sev("Starting gunicorn"), "info");
+    assert_eq!(find_sev("slow query"), "warn");
+    assert_eq!(find_sev("order placed"), "warn");
+    assert_eq!(find_sev("json logger warn"), "warn");
+    assert_eq!(find_sev("from loguru"), "error");
+
+    // Traceback must be joined into one single record with severity=error.
+    let tb_rows: Vec<&Value> = all_rows
+        .iter()
+        .filter(|r| {
+            let body = r["body"].as_str().unwrap_or("");
+            body.contains("lookup failed")
+                || body.contains("Traceback (most recent call last):")
+                || body.contains("KeyError: 'missing'")
+        })
+        .collect();
+    assert_eq!(
+        tb_rows.len(),
+        1,
+        "expected traceback to be joined into 1 log record, got: {tb_rows:#?}"
+    );
+    let tb_body = tb_rows[0]["body"].as_str().unwrap();
+    assert_eq!(tb_rows[0]["severity"], "error");
+    assert!(tb_body.contains("ERROR:shop:lookup failed"), "{tb_body}");
+    assert!(
+        tb_body.contains("Traceback (most recent call last):"),
+        "{tb_body}"
+    );
+    assert!(tb_body.contains("KeyError: 'missing'"), "{tb_body}");
+
+    // `microscope logs --level error` must exclude debug/info/warn/unspecified lines.
+    let err_out = Command::new(microscope_bin())
+        .args([
+            "logs",
+            "--run",
+            &run_dir.display().to_string(),
+            "--level",
+            "error",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(err_out.status.code(), Some(0));
+    let err_rows = serde_json::from_slice::<Value>(&err_out.stdout).unwrap()["rows"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        err_rows.len(),
+        4,
+        "expected only ERROR, CRITICAL, loguru ERROR, and joined traceback, got: {err_rows:#?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&scratch);
+}

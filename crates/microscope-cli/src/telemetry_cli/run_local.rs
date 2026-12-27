@@ -8,7 +8,7 @@
 use std::{
     collections::BTreeSet,
     ffi::OsString,
-    io::{BufRead as _, BufReader, BufWriter, Read, Write},
+    io::BufWriter,
     net::SocketAddr,
     os::unix::fs::OpenOptionsExt as _,
     path::{Path, PathBuf},
@@ -31,11 +31,7 @@ use microscope_engine::profiler::{
 };
 use microscope_telemetry::{
     BoundReceivers, TelemetryConfig, TelemetryRuntime,
-    logs_tail::line_to_raw_log,
-    normalizer::{
-        NormalizedBatch, NormalizerConfig, RawSenderContext, TelemetryEvent, TelemetrySink,
-        unix_now_ns,
-    },
+    normalizer::{NormalizedBatch, NormalizerConfig, RawSenderContext, TelemetrySink, unix_now_ns},
     prometheus::{DynamicScrapeTargets, ScrapeTarget, parse_prometheus_text},
 };
 use nix::sys::time::TimeValLike as _;
@@ -507,18 +503,6 @@ fn run_and_record_child(
     };
     write_shifted_profile(recording.profile, offset_ns, path).map_err(RecordChildError::Other)?;
     Ok(recording.status)
-}
-
-/// Copies everything it reads to the writer at once, so a prompt shows before its line ends.
-struct Tee<R, W>(R, W);
-
-impl<R: Read, W: Write> Read for Tee<R, W> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let n = self.0.read(buf)?;
-        let _ = self.1.write_all(buf.get(..n).unwrap_or_default());
-        let _ = self.1.flush();
-        Ok(n)
-    }
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1212,30 +1196,14 @@ async fn run_target_or_wait(
             thread::Builder::new()
                 .name("microscope-child-stdout".to_owned())
                 .spawn(move || {
-                    let mut reader = BufReader::new(Tee(out_rx, std::io::stdout()));
-                    let mut line = Vec::new();
-                    loop {
-                        line.clear();
-                        match reader.read_until(b'\n', &mut line) {
-                            Ok(0) | Err(_) => break,
-                            Ok(_) => {
-                                if capture {
-                                    let trimmed = String::from_utf8_lossy(&line)
-                                        .trim_end_matches(['\r', '\n'])
-                                        .to_owned();
-                                    if !trimmed.is_empty() {
-                                        let log = line_to_raw_log(
-                                            unix_now_ns(),
-                                            "stdout",
-                                            trimmed,
-                                            &sender,
-                                        );
-                                        let _ = tx.blocking_send(TelemetryEvent::Log(log));
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    super::run_extra::stream_child_pipe(
+                        out_rx,
+                        std::io::stdout(),
+                        "stdout",
+                        capture,
+                        &tx,
+                        &sender,
+                    );
                 }),
         )
     };
@@ -1248,30 +1216,14 @@ async fn run_target_or_wait(
             thread::Builder::new()
                 .name("microscope-child-stderr".to_owned())
                 .spawn(move || {
-                    let mut reader = BufReader::new(Tee(err_rx, std::io::stderr()));
-                    let mut line = Vec::new();
-                    loop {
-                        line.clear();
-                        match reader.read_until(b'\n', &mut line) {
-                            Ok(0) | Err(_) => break,
-                            Ok(_) => {
-                                if capture {
-                                    let trimmed = String::from_utf8_lossy(&line)
-                                        .trim_end_matches(['\r', '\n'])
-                                        .to_owned();
-                                    if !trimmed.is_empty() {
-                                        let log = line_to_raw_log(
-                                            unix_now_ns(),
-                                            "stderr",
-                                            trimmed,
-                                            &sender,
-                                        );
-                                        let _ = tx.blocking_send(TelemetryEvent::Log(log));
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    super::run_extra::stream_child_pipe(
+                        err_rx,
+                        std::io::stderr(),
+                        "stderr",
+                        capture,
+                        &tx,
+                        &sender,
+                    );
                 }),
         )
     };

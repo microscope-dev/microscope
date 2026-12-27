@@ -21,7 +21,12 @@ use nix::{
 };
 use regex::Regex;
 
+pub use super::logs_parse::is_stack_continuation;
 use super::{
+    logs_parse::{
+        is_python_exception_line, is_python_traceback_chain, is_python_traceback_header,
+        parse_level_value, parse_text_level,
+    },
     normalizer::{RawLog, RawSenderContext, TelemetryEvent, unix_now_ns},
     otlp_json::{parse_hex_16, parse_hex_u64},
 };
@@ -217,39 +222,6 @@ const fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-/// Checks whether a line looks like a continuation of a Java, Python, Go, or Rust stack trace.
-#[must_use]
-pub fn is_stack_continuation(line: &str) -> bool {
-    // Java: "\tat ...", "Caused by: ...", "    ... 12 more"
-    if line.starts_with("\tat ")
-        || line.starts_with("    at ")
-        || line.starts_with("Caused by:")
-        || (line.trim_start().starts_with("... ") && line.trim_end().ends_with(" more"))
-    {
-        return true;
-    }
-    // Python: "  File \"...", "    <code line>" inside traceback
-    if line.starts_with("  File \"") {
-        return true;
-    }
-    // Go: "\t/path/file.go:123", "goroutine N [...]"
-    if line.starts_with('\t') && line.contains(".go:") {
-        return true;
-    }
-    // Rust: "stack backtrace:", "   0: 0x...", "             at /..."
-    if line.starts_with("stack backtrace:")
-        || line.starts_with("             at ")
-        || (line.starts_with("   ")
-            && line
-                .trim_start()
-                .split_once(": ")
-                .is_some_and(|(num, _)| !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit())))
-    {
-        return true;
-    }
-    false
-}
-
 /// Stateful multi-line stack-trace joiner (Java/Python/Go/Rust + optional regex).
 #[derive(Debug)]
 pub struct MultilineJoiner {
@@ -258,6 +230,7 @@ pub struct MultilineJoiner {
     pending_stream: &'static str,
     pending_buf: String,
     last_append_ns: i64,
+    in_python_tb: bool,
 }
 
 impl Default for MultilineJoiner {
@@ -275,7 +248,15 @@ impl MultilineJoiner {
             pending_stream: "stdout",
             pending_buf: String::new(),
             last_append_ns: 0,
+            in_python_tb: false,
         }
+    }
+
+    /// Returns true if a log record is currently buffered waiting for possible
+    /// continuation lines.
+    #[must_use]
+    pub const fn has_pending(&self) -> bool {
+        !self.pending_buf.is_empty()
     }
 
     /// Feeds one complete line (after partial-line rejoining). Returns any
@@ -287,10 +268,31 @@ impl MultilineJoiner {
         line: &str,
         now_ns: i64,
     ) -> Option<(i64, &'static str, String)> {
+        let mut next_in_python_tb = self.in_python_tb;
         let is_cont = if self.pending_buf.is_empty() {
             false
         } else if let Some(re) = &self.start_regex {
             !re.is_match(line)
+        } else if self.in_python_tb {
+            if line.starts_with("  ") || line.starts_with('\t') || is_python_traceback_header(line)
+            {
+                true
+            } else if is_python_exception_line(line) {
+                next_in_python_tb = false;
+                true
+            } else {
+                false
+            }
+        } else if is_python_traceback_chain(line) {
+            next_in_python_tb = true;
+            true
+        } else if is_python_traceback_header(line) {
+            if parse_text_level(&self.pending_buf).is_some_and(|(sev, _)| sev >= 13) {
+                next_in_python_tb = true;
+                true
+            } else {
+                false
+            }
         } else {
             is_stack_continuation(line)
         };
@@ -299,6 +301,7 @@ impl MultilineJoiner {
             self.pending_buf.push('\n');
             self.pending_buf.push_str(line);
             self.last_append_ns = now_ns;
+            self.in_python_tb = next_in_python_tb;
             return None;
         }
 
@@ -316,6 +319,7 @@ impl MultilineJoiner {
         self.pending_stream = stream;
         self.pending_buf.push_str(line);
         self.last_append_ns = now_ns;
+        self.in_python_tb = is_python_traceback_header(line);
         flushed
     }
 
@@ -326,6 +330,7 @@ impl MultilineJoiner {
             return None;
         }
         if force || now_ns.saturating_sub(self.last_append_ns) >= MULTILINE_IDLE_NS {
+            self.in_python_tb = false;
             Some((
                 self.pending_ts_ns,
                 self.pending_stream,
@@ -337,9 +342,13 @@ impl MultilineJoiner {
     }
 }
 
-/// Converts a finalized log line into a `RawLog`, extracting JSON object fields
-/// (`level`, `msg`, `trace_id`, `span_id`, `ts`, and top-level `attrs`) when present.
+/// Converts a finalized log line into a `RawLog`.
+///
+/// Extracts structured JSON fields (`level`, `levelname`, `record.level.name`,
+/// `msg`, `message`, `trace_id`, `span_id`, `ts`, and top-level `attrs`) or a
+/// leading plain-text level when present.
 #[must_use]
+#[allow(clippy::too_many_lines)]
 pub fn line_to_raw_log(
     ts_ns: i64,
     stream: &'static str,
@@ -348,8 +357,8 @@ pub fn line_to_raw_log(
 ) -> RawLog {
     let mut attrs = BTreeMap::new();
     attrs.insert("log.iostream".to_owned(), stream.to_owned());
-    let mut severity = if stream == "stderr" { 17_u8 } else { 9_u8 };
-    let mut severity_text = if stream == "stderr" { "ERROR" } else { "INFO" }.to_owned();
+    let mut severity = 0_u8;
+    let mut severity_text = String::new();
     let mut body = line;
     let mut trace_id = [0_u8; 16];
     let mut span_id = 0_u64;
@@ -364,13 +373,20 @@ pub fn line_to_raw_log(
         if let Some(msg) = map
             .get("msg")
             .or_else(|| map.get("message"))
+            .or_else(|| map.get("record").and_then(|r| r.get("message")))
             .and_then(serde_json::Value::as_str)
         {
             msg.clone_into(&mut body);
         }
+        let nested_level = map
+            .get("record")
+            .and_then(|r| r.get("level"))
+            .and_then(|l| l.get("name").or(Some(l)));
         if let Some((num, txt)) = map
             .get("level")
             .or_else(|| map.get("severity"))
+            .or_else(|| map.get("levelname"))
+            .or(nested_level)
             .and_then(parse_level_value)
         {
             severity = num;
@@ -407,6 +423,7 @@ pub fn line_to_raw_log(
                     | "message"
                     | "level"
                     | "severity"
+                    | "levelname"
                     | "trace_id"
                     | "traceId"
                     | "span_id"
@@ -423,6 +440,9 @@ pub fn line_to_raw_log(
             };
             attrs.insert(k, rendered);
         }
+    } else if let Some((num, txt)) = parse_text_level(&body) {
+        severity = num;
+        txt.clone_into(&mut severity_text);
     }
 
     let now = unix_now_ns();
@@ -483,36 +503,6 @@ pub fn parse_json_timestamp_ns(val: &serde_json::Value) -> Option<i64> {
             .checked_add((frac * 1_000.0).round() as i64)
     } else {
         Some(f.round() as i64)
-    }
-}
-
-fn parse_level_value(val: &serde_json::Value) -> Option<(u8, &'static str)> {
-    if let Some(s) = val.as_str() {
-        return Some(parse_level_str(s));
-    }
-    val.as_i64().and_then(parse_pino_level)
-}
-
-const fn parse_pino_level(level: i64) -> Option<(u8, &'static str)> {
-    match level {
-        10..=19 => Some((1, "TRACE")),
-        20..=29 => Some((5, "DEBUG")),
-        30..=39 => Some((9, "INFO")),
-        40..=49 => Some((13, "WARN")),
-        50..=59 => Some((17, "ERROR")),
-        60.. => Some((21, "FATAL")),
-        _ => None,
-    }
-}
-
-fn parse_level_str(lvl: &str) -> (u8, &'static str) {
-    match lvl.trim().to_ascii_lowercase().as_str() {
-        "trace" | "trc" => (1, "TRACE"),
-        "debug" | "dbg" => (5, "DEBUG"),
-        "warn" | "warning" | "wrn" => (13, "WARN"),
-        "error" | "err" => (17, "ERROR"),
-        "fatal" | "crit" | "critical" | "panic" | "dpanic" => (21, "FATAL"),
-        _ => (9, "INFO"),
     }
 }
 

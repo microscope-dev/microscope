@@ -18,6 +18,7 @@ pub mod host_metrics;
 pub mod identity;
 pub mod journald;
 pub mod kmsg;
+mod logs_parse;
 pub mod logs_tail;
 pub mod normalizer;
 pub mod otlp;

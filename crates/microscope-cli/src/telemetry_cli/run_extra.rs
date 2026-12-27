@@ -273,6 +273,95 @@ pub(super) async fn wait_for_child_with_signals(
     }
 }
 
+pub(super) fn stream_child_pipe<W: std::io::Write>(
+    mut rx: std::io::PipeReader,
+    mut passthrough: W,
+    stream: &'static str,
+    capture: bool,
+    tx: &tokio::sync::mpsc::Sender<microscope_telemetry::normalizer::TelemetryEvent>,
+    sender: &microscope_telemetry::normalizer::RawSenderContext,
+) {
+    use std::io::Read as _;
+    use std::os::fd::AsFd as _;
+
+    use microscope_telemetry::{
+        logs_tail::{MultilineJoiner, line_to_raw_log},
+        normalizer::TelemetryEvent,
+    };
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+
+    let emit = |ts_ns: i64, st: &'static str, body: String| {
+        let log = line_to_raw_log(ts_ns, st, body, sender);
+        let _ = tx.blocking_send(TelemetryEvent::Log(log));
+    };
+
+    let mut ml = MultilineJoiner::default();
+    let mut line_buf: Vec<u8> = Vec::new();
+    let mut chunk = [0_u8; 4096];
+
+    loop {
+        let timeout = if capture && ml.has_pending() {
+            PollTimeout::from(200_u16)
+        } else {
+            PollTimeout::NONE
+        };
+        let mut pfd = [PollFd::new(rx.as_fd(), PollFlags::POLLIN)];
+        match poll(&mut pfd, timeout) {
+            Ok(0) => {
+                if let Some((ts_ns, st, body)) = ml.flush_idle(unix_now_ns(), true) {
+                    emit(ts_ns, st, body);
+                }
+                continue;
+            }
+            Err(nix::errno::Errno::EINTR) => continue,
+            Err(_) => break,
+            Ok(_) => {}
+        }
+
+        let n = match rx.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        let bytes = &chunk[..n];
+        let _ = passthrough.write_all(bytes);
+        let _ = passthrough.flush();
+
+        if !capture {
+            continue;
+        }
+        line_buf.extend_from_slice(bytes);
+        while let Some(nl) = line_buf.iter().position(|&b| b == b'\n') {
+            let raw_line: Vec<u8> = line_buf.drain(..=nl).collect();
+            let trimmed = String::from_utf8_lossy(&raw_line)
+                .trim_end_matches(['\r', '\n'])
+                .to_owned();
+            if !trimmed.is_empty() {
+                let now = unix_now_ns();
+                if let Some((ts_ns, st, body)) = ml.push(now, stream, &trimmed, now) {
+                    emit(ts_ns, st, body);
+                }
+            }
+        }
+    }
+
+    if capture {
+        if !line_buf.is_empty() {
+            let trimmed = String::from_utf8_lossy(&line_buf)
+                .trim_end_matches(['\r', '\n'])
+                .to_owned();
+            if !trimmed.is_empty() {
+                let now = unix_now_ns();
+                if let Some((ts_ns, st, body)) = ml.push(now, stream, &trimmed, now) {
+                    emit(ts_ns, st, body);
+                }
+            }
+        }
+        if let Some((ts_ns, st, body)) = ml.flush_idle(unix_now_ns(), true) {
+            emit(ts_ns, st, body);
+        }
+    }
+}
+
 pub(super) async fn wait_termination_signal() {
     let mut sigterm =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
