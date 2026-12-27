@@ -428,7 +428,7 @@ int main(void) {
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline {
         let scan = scan_process_stubs(&task);
-        if !scan.stubs.is_empty() {
+        if scan.stubs.iter().any(|s| s.kind == StubKind::BsdDirect(39)) {
             initial_stubs = scan.stubs;
             break;
         }

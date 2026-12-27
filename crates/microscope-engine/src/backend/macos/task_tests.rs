@@ -378,3 +378,31 @@ fn dyld_snapshot_reads_main_executable_under_minimal_environment() {
         snap.images
     );
 }
+
+#[test]
+fn dyld_snapshot_includes_dyld_loader_image() {
+    let dir = temp_dir("dyld-self");
+    let bin = compile_c(&dir, "dyld_self_app", "int main(void) { return 0; }\n");
+    let handoff_port = ReceiveRight::allocate().expect("allocate handoff port");
+    let mut launched =
+        MacosTask::spawn_command_with_preload(Command::new(&bin), &bin, &handoff_port, &[], true)
+            .expect("spawn_command_with_preload");
+    let snap = read_dyld_snapshot(&launched.task, false).expect("read_dyld_snapshot");
+    let has_dyld = snap.images.iter().any(|img| {
+        img.load_address != 0
+            && img
+                .path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n == "dyld")
+    });
+    let _ = launched.task.release_preload();
+    let status = launched.child.wait().expect("wait child");
+    assert!(status.success(), "child exited with {status:?}");
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        has_dyld,
+        "dyld snapshot must include dyld itself so outermost start frames symbolize; got {:?}",
+        snap.images
+    );
+}

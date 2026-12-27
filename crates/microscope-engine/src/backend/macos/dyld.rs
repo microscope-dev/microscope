@@ -15,9 +15,11 @@ use super::task::{MacosTask, PRELOAD_DYLIB_BASENAME};
 const OFF_INFO_ARRAY_COUNT: u64 = 4;
 const OFF_INFO_ARRAY: u64 = 8;
 const OFF_NOTIFICATION: u64 = 16;
+const OFF_DYLD_LOAD_ADDRESS: u64 = 32;
 const OFF_SHARED_CACHE_SLIDE: u64 = 152;
 const OFF_CHANGE_TIMESTAMP: u64 = 184;
-const DYLD_HEADER_BYTES: usize = 192;
+const OFF_DYLD_PATH: u64 = 192;
+const DYLD_HEADER_BYTES: usize = 200;
 const DYLD_IMAGE_INFO_SIZE: usize = 24;
 const MAX_DYLD_IMAGES: usize = 8192;
 
@@ -48,7 +50,7 @@ pub fn read_dyld_header_key(task: &MacosTask) -> Result<Option<DyldHeaderKey>> {
         })?;
     let info_array_count = read_u32(&header, OFF_INFO_ARRAY_COUNT).unwrap_or(0);
     let info_array_ptr = read_u64(&header, OFF_INFO_ARRAY).unwrap_or(0);
-    let change_timestamp = if read_len >= DYLD_HEADER_BYTES {
+    let change_timestamp = if read_len >= usize::try_from(OFF_CHANGE_TIMESTAMP).unwrap_or(184) + 8 {
         read_u64(&header, OFF_CHANGE_TIMESTAMP).unwrap_or(0)
     } else {
         0
@@ -129,6 +131,22 @@ pub fn read_dyld_snapshot(task: &MacosTask, include_preload: bool) -> Result<Dyl
                 images.push(DyldImage { load_address, path });
             }
         }
+    }
+
+    // dyld does not list itself in `infoArray`, and its `start` is the
+    // outermost frame of every main thread.
+    if let Some(load_address) = read_u64(&header, OFF_DYLD_LOAD_ADDRESS).filter(|&a| a != 0)
+        && !images.iter().any(|img| img.load_address == load_address)
+    {
+        let dyld_path = (read_len >= DYLD_HEADER_BYTES)
+            .then(|| read_u64(&header, OFF_DYLD_PATH).filter(|&a| a != 0))
+            .flatten()
+            .and_then(|addr| read_c_path(task, addr))
+            .unwrap_or_else(|| PathBuf::from("/usr/lib/dyld"));
+        images.push(DyldImage {
+            load_address,
+            path: dyld_path,
+        });
     }
 
     Ok(DyldSnapshot {
