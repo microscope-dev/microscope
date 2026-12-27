@@ -265,3 +265,27 @@ fn failed_launch_removes_empty_run_dir_and_preserves_previous_latest_run() {
     );
     let _ = std::fs::remove_dir_all(&runs_root);
 }
+
+#[test]
+fn prom_retry_backoff_doubles_and_caps_at_30_seconds() {
+    let mut delay = None;
+    let mut seen = Vec::new();
+    for _ in 0..8 {
+        let next = next_prom_retry_delay(delay);
+        seen.push(next);
+        delay = Some(next);
+    }
+    assert_eq!(
+        seen,
+        vec![
+            Duration::from_millis(500),
+            Duration::from_secs(1),
+            Duration::from_secs(2),
+            Duration::from_secs(4),
+            Duration::from_secs(8),
+            Duration::from_secs(16),
+            Duration::from_secs(30),
+            Duration::from_secs(30),
+        ]
+    );
+}

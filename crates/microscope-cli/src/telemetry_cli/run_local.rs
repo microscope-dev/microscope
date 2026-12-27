@@ -6,7 +6,7 @@
 //! machine-wide when no command is given).
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     io::BufWriter,
     net::SocketAddr,
@@ -18,7 +18,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context as _, Result, bail};
@@ -1309,20 +1309,39 @@ fn probe_prometheus_metrics(port: u16) -> bool {
     !parsed.events.is_empty()
 }
 
+const PROM_RETRY_INITIAL: Duration = Duration::from_millis(500);
+const PROM_RETRY_MAX: Duration = Duration::from_secs(30);
+
+fn next_prom_retry_delay(prev: Option<Duration>) -> Duration {
+    prev.map_or(PROM_RETRY_INITIAL, |d| {
+        d.saturating_mul(2).min(PROM_RETRY_MAX)
+    })
+}
+
+enum PortProbeState {
+    Registered,
+    Retry { next_at: Instant, delay: Duration },
+}
+
 fn discover_and_probe_loop(
     child_pid: u32,
     service: &str,
     dynamic_scrapes: &DynamicScrapeTargets,
     stop: &AtomicBool,
 ) {
-    let mut probed_ports: BTreeSet<u16> = BTreeSet::new();
+    let mut port_states: BTreeMap<u16, PortProbeState> = BTreeMap::new();
     while !stop.load(Ordering::Relaxed) {
         let pids = collect_descendant_pids(child_pid);
         let ports = find_listening_tcp_ports(&pids);
+        port_states.retain(|port, _| ports.contains(port));
+        let now = Instant::now();
         for port in ports {
-            if !probed_ports.insert(port) {
-                continue;
-            }
+            let prev_delay = match port_states.get(&port) {
+                Some(PortProbeState::Registered) => continue,
+                Some(PortProbeState::Retry { next_at, .. }) if now < *next_at => continue,
+                Some(PortProbeState::Retry { delay, .. }) => Some(*delay),
+                None => None,
+            };
             if probe_prometheus_metrics(port) {
                 let target = ScrapeTarget {
                     url: format!("http://127.0.0.1:{port}/metrics"),
@@ -1339,6 +1358,17 @@ fn discover_and_probe_loop(
                 if !guard.iter().any(|t| t.url == target.url) {
                     guard.push(target);
                 }
+                drop(guard);
+                port_states.insert(port, PortProbeState::Registered);
+            } else {
+                let delay = next_prom_retry_delay(prev_delay);
+                port_states.insert(
+                    port,
+                    PortProbeState::Retry {
+                        next_at: Instant::now() + delay,
+                        delay,
+                    },
+                );
             }
         }
         for _ in 0..5 {

@@ -1068,3 +1068,90 @@ except KeyError:
 
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+#[test]
+fn run_retries_prometheus_metrics_probe_with_backoff_until_server_answers() {
+    let scratch = unique_temp_dir("prom-retry");
+    let run_dir = scratch.join("run");
+    // Binds and listens immediately (like gunicorn master) but delays accepting
+    // HTTP requests for 1.2s so the first /metrics probe times out; retries must
+    // discover and scrape the endpoint once the app finishes starting.
+    let script = r##"import socket, sys, threading, time
+srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+srv.bind(("127.0.0.1", 0))
+srv.listen(8)
+print("listening", flush=True)
+time.sleep(1.2)  # sleep-ok: workload
+stop = threading.Event()
+def serve():
+    srv.settimeout(0.2)
+    body = b"# TYPE shop_requests_total counter\nshop_requests_total 42\n"
+    resp = (
+        b"HTTP/1.1 200 OK\r\n"
+        b"Content-Type: text/plain; version=0.0.4\r\n"
+        + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
+        + body
+    )
+    while not stop.is_set():
+        try:
+            conn, _ = srv.accept()
+        except TimeoutError:
+            continue
+        except OSError:
+            break
+        try:
+            conn.recv(4096)
+            conn.sendall(resp)
+        finally:
+            conn.close()
+t = threading.Thread(target=serve, daemon=True)
+t.start()
+sys.stdin.read(1)
+stop.set()
+srv.close()
+"##;
+
+    let mut child = Command::new(microscope_bin())
+        .args(["run", "--collect", "metrics,output", "-o"])
+        .arg(&run_dir)
+        .args(["--", "python3", "-c", script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+
+    let sock_path = run_dir.join("query.sock");
+    let run_arg = run_dir.display().to_string();
+    let has_metric = || {
+        sock_path.exists() && {
+            let out = Command::new(microscope_bin())
+                .args(["metrics", "--run", &run_arg, "--format", "json"])
+                .output()
+                .unwrap();
+            out.status.code() == Some(0)
+                && String::from_utf8_lossy(&out.stdout).contains("shop_requests_total")
+        }
+    };
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let mut scraped = false;
+    while Instant::now() < deadline {
+        if has_metric() {
+            scraped = true;
+            break;
+        }
+        // sleep-ok: poll
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    drop(child.stdin.take());
+    let status = child.wait().unwrap();
+    assert!(status.success(), "child status: {status:?}");
+    assert!(
+        scraped,
+        "expected `microscope run` to keep retrying /metrics until the server answered"
+    );
+
+    let _ = std::fs::remove_dir_all(&scratch);
+}
