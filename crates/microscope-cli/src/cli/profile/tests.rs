@@ -1685,3 +1685,113 @@ fn chain_limit_truncation_does_not_suggest_larger_stack_bytes() {
         "chain-limit note must not suggest stack-bytes:\n{text}"
     );
 }
+
+#[test]
+fn base_diff_warns_on_single_runs_and_shows_spread_for_repeated_runs() {
+    use microscope_data::capture::builder::{CaptureBuilder, LineInput};
+    use microscope_data::capture::records::{FrameKind, NONE};
+    use microscope_engine::model::{Pid, Tid};
+    use microscope_engine::profiler::Profile;
+
+    let make_run = |pid: u32, weight_ns: u64| -> Profile {
+        let mut builder = CaptureBuilder::new();
+        builder.setting("weight", "nanoseconds");
+        let module = builder.module("/usr/bin/app", None, [0; 16], 0x1000);
+        let thread = builder.thread(Pid::new(pid), Tid::new(pid), 0);
+        let frame = builder.frame(FrameKind::Native, module, 0x100, 0);
+        builder.symbolize(
+            frame,
+            module,
+            &[LineInput {
+                function: "work",
+                file: None,
+                line: 0,
+                column: 0,
+                declared: None,
+                role: 0,
+            }],
+        );
+        let stack = builder.stack(&[frame]);
+        builder.sample(thread, 10, weight_ns, stack, NONE);
+        let mut bytes = Vec::new();
+        microscope_data::capture::file::write(&builder.finish(), &mut bytes).unwrap();
+        Profile::from_bytes(&bytes).unwrap().profile
+    };
+
+    let render_diff = |base: &Profile, current: &Profile| -> String {
+        let mut out = Vec::new();
+        super::report::write(
+            current,
+            Some(base),
+            &super::report::Options {
+                tree: false,
+                limit: 20,
+                min_percent: 0.0,
+                max_depth: None,
+                granularity: microscope_engine::profiler::Granularity::Function,
+                source: microscope_engine::profiler::Source::Samples,
+                look: microscope_engine::profiler::Look::default(),
+                focus: None,
+                invert: false,
+                reshapes: &[],
+                threads: None,
+                base_threads: None,
+                metric: None,
+                event: None,
+                base_event: None,
+                normalize_symbols: true,
+            },
+            &mut out,
+        )
+        .expect("write diff");
+        String::from_utf8(out).unwrap()
+    };
+
+    // 1. Single runs warn that there is no noise estimate.
+    let single = render_diff(&make_run(1, 1_000_000_000), &make_run(2, 900_000_000));
+    assert!(
+        single.contains("comparing single runs with no run-to-run noise estimate"),
+        "expected single-run noise warning:\n{single}"
+    );
+
+    // 2. Repeated runs with noisy overlapping distributions report spread AND warn within variance.
+    let noisy_base = Profile::merge_runs(&[
+        make_run(1, 900_000_000),
+        make_run(2, 1_000_000_000),
+        make_run(3, 1_100_000_000),
+    ])
+    .expect("merge noisy base");
+    let noisy_after = Profile::merge_runs(&[
+        make_run(4, 880_000_000),
+        make_run(5, 980_000_000),
+        make_run(6, 1_080_000_000),
+    ])
+    .expect("merge noisy after");
+    let noisy_diff = render_diff(&noisy_base, &noisy_after);
+    assert!(
+        noisy_diff.contains("Spread across runs: before 3 runs")
+            && noisy_diff.contains("after 3 runs")
+            && noisy_diff.contains("within run-to-run variance"),
+        "expected spread and within-variance note:\n{noisy_diff}"
+    );
+
+    // 3. Repeated runs with clearly separated means report spread WITHOUT the within-variance note.
+    let clean_base = Profile::merge_runs(&[
+        make_run(1, 990_000_000),
+        make_run(2, 1_000_000_000),
+        make_run(3, 1_010_000_000),
+    ])
+    .expect("merge clean base");
+    let clean_after = Profile::merge_runs(&[
+        make_run(4, 490_000_000),
+        make_run(5, 500_000_000),
+        make_run(6, 510_000_000),
+    ])
+    .expect("merge clean after");
+    let clean_diff = render_diff(&clean_base, &clean_after);
+    assert!(
+        clean_diff.contains("Spread across runs: before 3 runs")
+            && !clean_diff.contains("within run-to-run variance"),
+        "expected spread without within-variance note:\n{clean_diff}"
+    );
+}

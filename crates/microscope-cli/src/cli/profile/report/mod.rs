@@ -323,6 +323,7 @@ pub fn write(
         )?;
     }
     total(base_costs.weight, costs.weight, unit, out)?;
+    write_comparison_spread(base, current, options, unit, out)?;
     writeln!(out)?;
 
     if options.tree {
@@ -358,6 +359,126 @@ pub(super) fn total(before: u64, after: u64, unit: &str, out: &mut impl Write) -
         weight(after.into(), unit, false),
         relative(before, after)
     )?;
+    Ok(())
+}
+
+fn parse_run_weights(profile: &Profile) -> Option<Vec<u64>> {
+    let raw = profile.setting("run weights")?;
+    let parsed: Option<Vec<u64>> = raw
+        .split(',')
+        .filter(|part| !part.is_empty())
+        .map(|part| part.parse::<u64>().ok())
+        .collect();
+    parsed.filter(|weights| weights.len() >= 2)
+}
+
+fn run_count(profile: &Profile) -> usize {
+    parse_run_weights(profile)
+        .map(|w| w.len())
+        .or_else(|| {
+            profile
+                .setting("runs")
+                .and_then(|r| r.parse::<usize>().ok())
+                .filter(|&r| r >= 1)
+        })
+        .unwrap_or(1)
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "spread statistics format summary mean/stddev from u64 weights"
+)]
+fn run_spread_stats(weights: &[u64]) -> (f64, f64, u64, u64) {
+    let n = weights.len() as f64;
+    let sum: f64 = weights.iter().map(|&w| w as f64).sum();
+    let mean = sum / n;
+    let variance = if weights.len() > 1 {
+        weights
+            .iter()
+            .map(|&w| {
+                let d = w as f64 - mean;
+                d * d
+            })
+            .sum::<f64>()
+            / (n - 1.0)
+    } else {
+        0.0
+    };
+    let min = weights.iter().copied().min().unwrap_or(0);
+    let max = weights.iter().copied().max().unwrap_or(0);
+    (mean, variance.sqrt(), min, max)
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "summary spread values are non-negative display approximations"
+)]
+fn write_comparison_spread(
+    base: &Profile,
+    current: &Profile,
+    options: &Options<'_>,
+    unit: &str,
+    out: &mut impl Write,
+) -> Result<()> {
+    let primary_unfiltered = options.source == Source::Samples
+        && options.event.is_none()
+        && options.base_event.is_none()
+        && options.metric.is_none()
+        && options.threads.is_none()
+        && options.base_threads.is_none();
+
+    let base_runs = run_count(base);
+    let current_runs = run_count(current);
+
+    if primary_unfiltered
+        && let (Some(base_weights), Some(current_weights)) =
+            (parse_run_weights(base), parse_run_weights(current))
+    {
+        let (mean_b, sd_b, min_b, max_b) = run_spread_stats(&base_weights);
+        let (mean_a, sd_a, min_a, max_a) = run_spread_stats(&current_weights);
+        let fmt = |v: f64| weight((v.round() as u64).into(), unit, false);
+        writeln!(
+            out,
+            "Spread across runs: before {} runs (mean {} ± {}, range {}..{}), \
+             after {} runs (mean {} ± {}, range {}..{}).",
+            base_weights.len(),
+            fmt(mean_b),
+            fmt(sd_b),
+            weight(min_b.into(), unit, false),
+            weight(max_b.into(), unit, false),
+            current_weights.len(),
+            fmt(mean_a),
+            fmt(sd_a),
+            weight(min_a.into(), unit, false),
+            weight(max_a.into(), unit, false),
+        )?;
+        let se = (sd_b * sd_b / base_weights.len() as f64
+            + sd_a * sd_a / current_weights.len() as f64)
+            .sqrt();
+        if se > 0.0 && (mean_a - mean_b).abs() < 2.0 * se {
+            writeln!(
+                out,
+                "Note: the change is within run-to-run variance; record more runs (--repeat N) to confirm."
+            )?;
+        }
+        return Ok(());
+    }
+
+    if base_runs <= 1 && current_runs <= 1 {
+        writeln!(
+            out,
+            "Note: comparing single runs with no run-to-run noise estimate; \
+             record with --repeat N (e.g. --repeat 5) to measure spread."
+        )?;
+    } else if base_runs <= 1 || current_runs <= 1 {
+        writeln!(
+            out,
+            "Note: only one side has repeated runs (before: {base_runs}, after: {current_runs}); \
+             record both with --repeat N to estimate noise."
+        )?;
+    }
     Ok(())
 }
 

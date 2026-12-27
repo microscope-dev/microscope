@@ -183,7 +183,28 @@ impl Profile {
             builder.setting("ring pages", &min_ring.to_string());
         }
 
-        builder.setting("runs", &profiles.len().to_string());
+        let mut run_weights: Vec<u64> = Vec::with_capacity(profiles.len());
+        for profile in profiles {
+            if let Some(existing) = profile.setting("run weights") {
+                let parsed: Option<Vec<u64>> = existing
+                    .split(',')
+                    .filter(|part| !part.is_empty())
+                    .map(|part| part.parse::<u64>().ok())
+                    .collect();
+                if let Some(weights) = parsed.filter(|w| !w.is_empty()) {
+                    run_weights.extend(weights);
+                    continue;
+                }
+            }
+            run_weights.push(profile.total_weight());
+        }
+        let weights_text: String = run_weights
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        builder.setting("run weights", &weights_text);
+        builder.setting("runs", &run_weights.len().to_string());
 
         let capture = builder.finish_read().map_err(|error| {
             ProfileFileError::Invalid(format!("the repeated runs do not merge: {error}"))
@@ -248,6 +269,7 @@ mod tests {
         assert_eq!(merged.samples(), 2);
         assert_eq!(merged.total_weight(), 4000);
         assert_eq!(merged.setting("runs"), Some("2"));
+        assert_eq!(merged.setting("run weights"), Some("1000,3000"));
         assert_eq!(merged.setting(pmu_keys::CYCLES), Some("4000"));
         assert_eq!(merged.setting(pmu_keys::INSTRUCTIONS), Some("11000"));
         assert_eq!(merged.setting(pmu_keys::TOPDOWN_RETIRING), Some("50.00"));
