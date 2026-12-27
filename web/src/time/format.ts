@@ -48,6 +48,9 @@ export function formatValue(value: number, unit = ""): string {
   if (isNanosecondUnit(unit)) {
     return formatDurationNs(value);
   }
+  if (unit === "us" || unit === "µs" || unit === "microseconds") {
+    return formatDurationNs(value * NS_PER_US);
+  }
   if (unit === "ms" || unit === "milliseconds") {
     return formatDurationNs(value * NS_PER_MS);
   }

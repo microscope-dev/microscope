@@ -47,12 +47,59 @@ describe("shared duration and number formatters", () => {
 
   test("formats values and signed deltas across units", () => {
     expect(formatValue(884_762_482_917, "nanoseconds")).toBe("14m 45s");
+    expect(formatValue(500, "us")).toBe("500 µs");
     expect(formatValue(2_065.2733, "ms")).toBe("2.07 s");
+    expect(formatValue(7_822.524624, "milliseconds")).toBe("7.82 s");
     expect(formatValue(1_234, "samples")).toBe("1,234");
     expect(formatValue(2 * 1024 * 1024, "bytes")).toBe("2 MiB");
     expect(formatSignedValue(2_065_273_300, "nanoseconds")).toBe("+2.07 s");
     expect(formatSignedValue(-8_299_784_396, "nanoseconds")).toBe("-8.3 s");
     expect(formatSignedValue(0, "nanoseconds")).toBe("0 ms");
+  });
+
+  test("profile visualizer formats millisecond, microsecond, second, and byte units", () => {
+    const drawUnit = (unit: string, self: number, inclusive: number) => {
+      const tree: Tree = {
+        kind: "tree",
+        unit,
+        truncated: false,
+        frames: [{ key: '["root"]', name: "work", parent: null, depth: 0, self, inclusive }],
+      };
+      const slice = treeSlice("flame", tree, 640, 0, 120);
+      let result: unknown;
+      runInNewContext(profileSource, {
+        microscope: {
+          theme: {
+            ink: "#111111",
+            ink2: "#555555",
+            series: ["#3366cc"],
+            heat: ["#eef", "#ccd"],
+            good: "#117733",
+            bad: "#aa2211",
+          },
+          draw(fn: (input: unknown, context: { width: number }) => unknown) {
+            result = fn({ ...slice, height: 120, projection: "flame" }, { width: 640 });
+          },
+        },
+      });
+      return validate(structuredClone(result), slice.rows.length);
+    };
+
+    const ms = drawUnit("ms", 0, 7_822.524624);
+    expect(ms.caption).toBe("Inclusive: 7.82 s");
+    const msTexts = ms.shapes.filter((shape) => shape.type === "text").map((shape) => shape.text);
+    expect(msTexts.some((text) => text.includes("0 ms self") && text.includes("7.82 s incl"))).toBe(
+      true,
+    );
+
+    const us = drawUnit("microseconds", 250, 1_500);
+    expect(us.caption).toBe("Inclusive: 1.5 ms");
+
+    const sec = drawUnit("seconds", 0.5, 2.25);
+    expect(sec.caption).toBe("Inclusive: 2.25 s");
+
+    const bytes = drawUnit("bytes", 4096, 2 * 1024 * 1024);
+    expect(bytes.caption).toBe("Inclusive: 2 MiB");
   });
 
   test("profile visualizer formats captions and row costs with clean units instead of raw ms floats", () => {
