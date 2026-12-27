@@ -74,6 +74,74 @@ pub fn interpreted_array_info(
     inspect::interpreted::interpreted_array_info(reference)
 }
 
+/// Returns the user-facing reason when `image` carries a Python runtime whose
+/// frames cannot be read in this build (for example CPython 3.9–3.11,
+/// free-threaded CPython 3.13, or `PyPy`).
+#[must_use]
+pub fn unsupported_python_layout(image: &ModuleImage) -> Option<Arc<str>> {
+    if let Some(runtime) = microscope_lang_python::runtime_from_image(image) {
+        let Err(reason) = runtime.layout else {
+            return None;
+        };
+        if runtime.version.0 == 0 {
+            if let Some(version) = python_version_from_path(image.path()) {
+                return Some(
+                    format!(
+                        "CPython {version} is not supported: microscope reads 3.12 through 3.15"
+                    )
+                    .into(),
+                );
+            }
+            return Some(
+                "CPython (< 3.11) is not supported: microscope reads 3.12 through 3.15".into(),
+            );
+        }
+        return Some(reason);
+    }
+
+    let has_symbol = |name: &str| image.symbols_named(name).next().is_some();
+    if has_symbol("PyPy_GetVersion")
+        || has_symbol("_PyPy_GetVersion")
+        || has_symbol("pypy_execute_source")
+        || has_symbol("_pypy_execute_source")
+    {
+        return Some("PyPy is not supported: microscope reads CPython 3.12 through 3.15".into());
+    }
+
+    if (has_symbol("_PyRuntime") || has_symbol("__PyRuntime"))
+        && (has_symbol("Py_GetVersion") || has_symbol("_Py_GetVersion"))
+    {
+        if let Some(version) = python_version_from_path(image.path()) {
+            return Some(
+                format!("CPython {version} is not supported: microscope reads 3.12 through 3.15")
+                    .into(),
+            );
+        }
+        return Some(
+            "CPython (< 3.11) is not supported: microscope reads 3.12 through 3.15".into(),
+        );
+    }
+
+    None
+}
+
+fn python_version_from_path(path: &std::path::Path) -> Option<String> {
+    let text = path.to_string_lossy();
+    for prefix in ["libpython", "cpython-", "python"] {
+        let mut rest = text.as_ref();
+        while let Some((_, after)) = rest.split_once(prefix) {
+            if let Some(after_major) = after.strip_prefix("3.") {
+                let minor_len = after_major.bytes().take_while(u8::is_ascii_digit).count();
+                if let Some(minor) = after_major.get(..minor_len).filter(|s| !s.is_empty()) {
+                    return Some(format!("3.{minor}"));
+                }
+            }
+            rest = after;
+        }
+    }
+    None
+}
+
 /// Returns true when `path` is a Node.js executable (or dynamically links `libnode`).
 #[must_use]
 pub fn is_node_executable(path: &std::path::Path) -> bool {
@@ -849,5 +917,29 @@ mod shutdown_tests {
             let _ = tx.send(i);
         }
         assert_eq!(rx.try_recv(), Ok(0));
+    }
+
+    #[test]
+    fn python_version_from_path_parses_legacy_python_paths() {
+        assert_eq!(
+            crate::python_version_from_path(std::path::Path::new("/usr/bin/python3.10")).as_deref(),
+            Some("3.10")
+        );
+        assert_eq!(
+            crate::python_version_from_path(std::path::Path::new("/usr/lib/libpython3.9.so.1.0"))
+                .as_deref(),
+            Some("3.9")
+        );
+        assert_eq!(
+            crate::python_version_from_path(std::path::Path::new(
+                "/opt/cpython-3.11.17-linux-x86_64-gnu/bin/python3"
+            ))
+            .as_deref(),
+            Some("3.11")
+        );
+        assert_eq!(
+            crate::python_version_from_path(std::path::Path::new("/usr/bin/python3")),
+            None
+        );
     }
 }

@@ -482,17 +482,31 @@ impl Processor {
             }
         }
 
-        for mapped in access.mappings().unwrap_or_default() {
-            self.mmap(&decode::Mmap {
-                pid,
-                start: mapped.start,
-                length: mapped.end - mapped.start,
-                file_offset: mapped.file_offset,
-                inode: Some(mapped.inode),
-                executable: mapped.executable,
-                path: &mapped.path,
-                time,
-            });
+        match access.mappings() {
+            Ok(mappings) => {
+                for mapped in mappings {
+                    self.mmap(&decode::Mmap {
+                        pid,
+                        start: mapped.start,
+                        length: mapped.end - mapped.start,
+                        file_offset: mapped.file_offset,
+                        inode: Some(mapped.inode),
+                        executable: mapped.executable,
+                        path: &mapped.path,
+                        time,
+                    });
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                self.sink.builder.setting(
+                    &format!("process {} mappings", pid.get()),
+                    &format!(
+                        "not read: permission denied reading /proc/{}/maps (container or user/group isolation)",
+                        pid.get()
+                    ),
+                );
+            }
+            Err(_) => {}
         }
     }
 

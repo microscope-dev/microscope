@@ -249,10 +249,21 @@ impl Processor {
             image
         } else {
             let _span = crate::span!("record image", "{}", file.display());
-            let source = (!crate::backend::in_system_cache(file))
-                .then(|| crate::debug_info::elf_file::open_checked(file).ok())
-                .flatten()
-                .map(|(opened, len)| PendingSource::File(opened, len));
+            let source = if crate::backend::in_system_cache(file) {
+                None
+            } else {
+                match crate::debug_info::elf_file::open_checked(file) {
+                    Ok((opened, len)) => Some(PendingSource::File(opened, len)),
+                    Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                        self.sink.builder.setting(
+                            &format!("image {}", key.0.display()),
+                            &format!("not read: permission denied reading {}", key.0.display()),
+                        );
+                        None
+                    }
+                    Err(_) => None,
+                }
+            };
             let image = self.register_image(&key.0, source);
             self.modules.image_index.insert(key, image);
             image
@@ -527,6 +538,12 @@ impl Processor {
         if let Some(reason) = crate::unsupported_v8_layout(&info.image) {
             self.sink.builder.setting(
                 &format!("v8 runtime {}", path.display()),
+                &format!("unsupported: {reason}"),
+            );
+        }
+        if let Some(reason) = crate::unsupported_python_layout(&info.image) {
+            self.sink.builder.setting(
+                &format!("python runtime {}", path.display()),
                 &format!("unsupported: {reason}"),
             );
         }

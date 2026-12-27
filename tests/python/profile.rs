@@ -1555,3 +1555,118 @@ time.sleep(0.1)  # sleep-ok: workload
         );
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn record_and_profile_json_report_why_python_cannot_be_read() {
+    use object::{Object as _, ObjectSection as _, ObjectSymbol as _};
+    use std::os::unix::fs::PermissionsExt as _;
+
+    // Create a hermetic copy of standalone-3.14 whose embedded `_Py_DebugOffsets`
+    // advertises an unsupported version (3.11.4), exercising the full
+    // `microscope record` -> `.usprof` -> `microscope profile --json` pipeline.
+    let scratch = crate::support::ScratchDir::new("python-unreadable-record");
+    let src = std::fs::canonicalize(python::interpreter("standalone-3.14"))
+        .expect("canonicalize standalone-3.14");
+    let src_root = src
+        .parent()
+        .and_then(std::path::Path::parent)
+        .expect("python root");
+    let dst_root = scratch.path().join("py");
+    std::fs::create_dir_all(dst_root.join("bin")).expect("create bin");
+    for entry in ["lib", "include"] {
+        let from = src_root.join(entry);
+        if from.exists() {
+            std::os::unix::fs::symlink(&from, dst_root.join(entry)).expect("symlink support dir");
+        }
+    }
+    let copied = dst_root.join("bin/python3.11");
+    std::fs::copy(&src, &copied).expect("copy python binary");
+    std::fs::set_permissions(&copied, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    let mut elf = std::fs::read(&copied).expect("read copied python");
+    let (pyruntime_off, py_version_off) = {
+        let object = object::File::parse(elf.as_slice()).expect("parse ELF");
+        let pyruntime = object
+            .section_by_name(".PyRuntime")
+            .and_then(|s| s.file_range())
+            .map(|(off, _)| usize::try_from(off).unwrap())
+            .expect("standalone-3.14 has .PyRuntime");
+        let py_version = object
+            .dynamic_symbols()
+            .chain(object.symbols())
+            .find(|s| matches!(s.name(), Ok("Py_Version")))
+            .and_then(|sym| {
+                let section = object.section_by_index(sym.section_index()?).ok()?;
+                let (file_off, _) = section.file_range()?;
+                let within = sym.address().checked_sub(section.address())?;
+                usize::try_from(file_off + within).ok()
+            });
+        (pyruntime, py_version)
+    };
+    assert_eq!(&elf[pyruntime_off..pyruntime_off + 8], b"xdebugpy");
+    let old_ver = u64::from_le_bytes(
+        elf[pyruntime_off + 8..pyruntime_off + 16]
+            .try_into()
+            .unwrap(),
+    );
+    let old_ver32 = u32::try_from(old_ver).unwrap().to_le_bytes();
+    let new_ver32 = 0x030b_04f0_u32.to_le_bytes();
+    elf[pyruntime_off + 8..pyruntime_off + 16].copy_from_slice(&0x030b_04f0_u64.to_le_bytes());
+    if let Some(offset) = py_version_off
+        && elf.get(offset..offset + 4) == Some(old_ver32.as_slice())
+    {
+        elf[offset..offset + 4].copy_from_slice(&new_ver32);
+    }
+    std::fs::write(&copied, &elf).expect("write patched python");
+
+    let out_prof = scratch.path().join("unreadable.usprof");
+    let cache = scratch.path().join("cache");
+    let rec = std::process::Command::new(crate::support::microscope_bin())
+        .env_remove(python::SYSCONFIGDATA_NAME)
+        .env("MICROSCOPE_CACHE_DIR", &cache)
+        .args(["record", "-o"])
+        .arg(&out_prof)
+        .arg("--")
+        .arg(&copied)
+        .args(["-c", "sum(i * i for i in range(400000))"])
+        .output()
+        .expect("run microscope record");
+    let rec_stderr = String::from_utf8_lossy(&rec.stderr);
+    assert!(
+        rec.status.success(),
+        "record failed: status={:?}\n{rec_stderr}",
+        rec.status
+    );
+    assert!(
+        rec_stderr.contains("CPython 3.11.4 is not supported")
+            && rec_stderr.contains("% of samples have no Python names"),
+        "expected clear one-line unsupported Python warning at end of record, got:\n{rec_stderr}"
+    );
+
+    let json_out = std::process::Command::new(crate::support::microscope_bin())
+        .env_remove(python::SYSCONFIGDATA_NAME)
+        .args(["profile", "--json"])
+        .arg(&out_prof)
+        .output()
+        .expect("run microscope profile --json");
+    assert!(
+        json_out.status.success(),
+        "profile --json failed: {}",
+        String::from_utf8_lossy(&json_out.stderr)
+    );
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&json_out.stdout).expect("valid JSON report");
+    let warnings = parsed["warnings"]
+        .as_array()
+        .expect("warnings array in JSON report");
+    assert!(
+        warnings.iter().any(|w| {
+            w.as_str().is_some_and(|s| {
+                s.contains("CPython 3.11.4 is not supported")
+                    && s.contains("% of samples have no Python names")
+            })
+        }),
+        "expected unsupported Python reason in profile --json warnings, got: {warnings:?}"
+    );
+}

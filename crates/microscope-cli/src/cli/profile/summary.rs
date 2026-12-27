@@ -216,75 +216,7 @@ pub(super) fn syscall_overhead_note(
     Ok(())
 }
 
-fn clean_unwalked_reason(why: &str) -> &str {
-    let trimmed = why.trim_end_matches('.');
-    for suffix in [
-        " or record with --snapshots 10ms to read them as the program runs",
-        ", or record with --snapshots 10ms",
-        "; record with --snapshots 10ms",
-        ", or pass --snapshots 10ms to read frames without privilege",
-    ] {
-        if let Some(stripped) = trimmed.strip_suffix(suffix) {
-            return stripped;
-        }
-    }
-    trimmed
-}
-
-pub(super) fn recording_notes(profile: &Profile) -> Vec<String> {
-    let settings = profile.settings();
-    let unwalked = profile
-        .setting("interpreted frames")
-        .and_then(|value| value.strip_prefix("not walked: "))
-        .map(clean_unwalked_reason)
-        .map(|why| format!("Python and JavaScript functions are unnamed: {why}."));
-    let mut notes = unwalked.into_iter().collect::<Vec<_>>();
-    notes.extend(settings.iter().filter_map(|(key, value)| {
-        let module = key.strip_prefix("debug information ")?;
-        let reason = value.strip_prefix("incomplete: ")?;
-        Some(format!(
-            "{module}'s debug information is incomplete: {reason}."
-        ))
-    }));
-
-    let v8_entries: Vec<(&str, &str)> = settings
-        .iter()
-        .filter_map(|(key, value)| {
-            let module = key.strip_prefix("v8 runtime ")?;
-            let reason = value.strip_prefix("unsupported: ")?;
-            Some((module, reason))
-        })
-        .collect();
-    let mut seen_v8 = std::collections::BTreeSet::new();
-    for &(module, reason) in v8_entries
-        .iter()
-        .filter(|(module, _)| !module.starts_with("pid "))
-        .chain(
-            v8_entries
-                .iter()
-                .filter(|(module, _)| module.starts_with("pid ")),
-        )
-    {
-        if seen_v8.insert(reason) {
-            notes.push(format!(
-                "{module}: JavaScript frames cannot be read: {reason}."
-            ));
-        }
-    }
-
-    let unkept = settings.iter().filter_map(|(key, value)| {
-        let module = key.strip_prefix("image cache ")?;
-        let (location, error) = value.split_once(": ").unwrap_or((value, "unknown"));
-        Some((module, location, error))
-    });
-    notes.extend(
-        crate::present::debug_information::unkept_notes(unkept, "recording")
-            .into_iter()
-            .map(|note| format!("{note}.")),
-    );
-
-    notes
-}
+pub(super) use super::notes::recording_notes;
 
 #[expect(
     clippy::cast_precision_loss,
@@ -1339,29 +1271,4 @@ fn thread_zones(
     }
 
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use microscope_engine::profiler::Profile;
-
-    #[test]
-    fn recording_notes_surfaces_and_deduplicates_unsupported_v8_layout_warnings() {
-        let reason =
-            "V8 11.3 has no layout in this build of microscope (supported: Node 22, 24, 26)";
-        let profile = Profile::of_stacks("nanoseconds", &[]).with_settings(&[
-            ("v8 runtime pid 4242", &format!("unsupported: {reason}")),
-            (
-                "v8 runtime /usr/bin/node",
-                &format!("unsupported: {reason}"),
-            ),
-        ]);
-        let notes = super::recording_notes(&profile);
-        assert_eq!(
-            notes,
-            vec![format!(
-                "/usr/bin/node: JavaScript frames cannot be read: {reason}."
-            )]
-        );
-    }
 }

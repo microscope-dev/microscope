@@ -1,6 +1,7 @@
 mod args;
 mod calls;
 pub(super) mod json;
+mod notes;
 mod record;
 mod render;
 mod repl;
