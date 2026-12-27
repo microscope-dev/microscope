@@ -3,7 +3,7 @@
 
 mod assets;
 mod auth;
-mod frame;
+pub mod frame;
 mod hub;
 mod processes;
 mod runs;

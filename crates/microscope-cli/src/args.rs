@@ -23,7 +23,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[
     ("Observe & Debug", &["run", "record", "debug", "web", "dap"]),
     ("Query", &["logs", "traces", "metrics", "profile", "sql"]),
     ("Cloud", &["auth", "upload", "agent"]),
-    ("Setup", &["config", "help"]),
+    ("Setup", &["visualizer", "config", "help"]),
 ];
 
 #[derive(Parser)]
@@ -91,6 +91,9 @@ pub enum Tool {
 
     /// Run the agent that registers this host with a Microscope server.
     Agent(microscope_cloud_wire::AgentArgs),
+
+    /// Scaffold, build, and watch WebAssembly visualizers.
+    Visualizer(crate::visualizer::VisualizerArgs),
 
     /// Show, check, and create settings files, and trust projects.
     Config(ConfigArgs),

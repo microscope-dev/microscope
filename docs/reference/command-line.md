@@ -32,6 +32,7 @@
 
 **Setup**
 
+- [`visualizer`](#microscope-visualizer): Scaffold, build, and watch WebAssembly visualizers.
 - [`config`](#microscope-config): Show, check, and create settings files, and trust projects.
 - [`help`](#microscope-help): Show a command's help, or every command and option as JSON.
 
@@ -1173,6 +1174,75 @@ microscope agent status [OPTIONS]
 
 - `--config <FILE>`: Read FILE instead of /etc/microscope/agent.toml.
 - `--json`: Print JSON.
+
+## microscope visualizer
+
+Scaffold, build, and watch WebAssembly visualizers.
+
+```text
+microscope visualizer [OPTIONS] <COMMAND>
+```
+
+- [`new`](#microscope-visualizer-new): Scaffold a new WebAssembly visualizer in Rust, C, or Zig.
+- [`build`](#microscope-visualizer-build): Compile a visualizer to `.wasm` and verify it has zero imports.
+- [`watch`](#microscope-visualizer-watch): Rebuild on save, print a `wasmi` draw summary, and live-reload a browser preview.
+
+### microscope visualizer new
+
+Scaffold a new WebAssembly visualizer in Rust, C, or Zig.
+
+```text
+microscope visualizer new [OPTIONS] <NAME>
+```
+
+**Arguments**
+
+- `NAME`: Visualizer name, such as `pool` or `team/routes`.
+
+**Options**
+
+- `--lang <LANG>`: Source language for the starter template. One of `rust`, `c`, `zig`. Default: `rust`.
+- `--dir <DIR>`: Directory to write the visualizer into (defaults to `.microscope/views`). Default: `.microscope/views`.
+- `--sdk <SDK>`: Path to `sdk/rust-visualizer` for offline/in-repo Rust builds.
+
+### microscope visualizer build
+
+Compile a visualizer to `.wasm` and verify it has zero imports.
+
+```text
+microscope visualizer build [OPTIONS] [PATH]
+```
+
+**Arguments**
+
+- `PATH`: Visualizer directory (with `Cargo.toml`) or `.c`/`.zig` source file. Default: `.`.
+
+**Options**
+
+- `-o`, `--out <OUT>`: Destination `.wasm` path (defaults to `<name>.wasm` beside the source).
+- `--check`: Rebuild and verify the output matches the existing `.wasm` file byte-for-byte.
+
+### microscope visualizer watch
+
+Rebuild on save, print a `wasmi` draw summary, and live-reload a browser preview.
+
+```text
+microscope visualizer watch [OPTIONS] [PATH]
+```
+
+**Arguments**
+
+- `PATH`: Visualizer directory (with `Cargo.toml`) or `.c`/`.zig` source file. Default: `.`.
+
+**Options**
+
+- `-o`, `--out <OUT>`: Destination `.wasm` path (defaults to `<name>.wasm` beside the source).
+- `--name <NAME>`: Exported visualizer name to draw (defaults to the first exported name).
+- `--input <INPUT>`: Optional JSON file providing the `input` object for preview draws.
+- `--width <WIDTH>`: Preview width in pixels. Default: `640`.
+- `--height <HEIGHT>`: Preview height in pixels. Default: `240`.
+- `--port <PORT>`: Port for the live-reloading preview server (`0` chooses any open port). Default: `0`.
+- `--once`: Build, validate, draw once under `wasmi`, print the summary, and exit.
 
 ## microscope config
 

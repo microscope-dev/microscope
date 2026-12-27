@@ -24,6 +24,7 @@ mod target;
 pub mod telemetry_cli;
 mod termination;
 mod views;
+pub mod visualizer;
 mod web;
 
 use std::process::ExitCode;
@@ -345,6 +346,10 @@ async fn async_main() -> ExitCode {
             eprintln!("error: internal: the agent runs before the async runtime starts");
             ExitCode::FAILURE
         }
+        Tool::Visualizer(vis) => match visualizer::run(vis).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => cli::failed(&error),
+        },
         Tool::Config(config) => outcome(run_config(config)),
         Tool::Help(help) => outcome(run_help(help, color)),
     }
