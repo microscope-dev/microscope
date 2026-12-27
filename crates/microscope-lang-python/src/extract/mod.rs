@@ -1203,6 +1203,39 @@ mod tests {
         bad_post_gil.set_field(Field::InterpreterAsyncioTasksHead, 7792);
         let err = validated(PyVersion(mac_ver), false, bad_post_gil).expect_err("post-_gil check");
         assert!(err.contains("post-_gil"), "{err}");
+
+        // Every supported macOS arm64 CPython table (3.12–3.15 + free-threaded 3.14t/3.15t)
+        // resolves and validates cleanly for PythonPlatform::MACOS_ARM64.
+        for (name, schema, free_threaded) in [
+            ("macos-arm64-3.12", None, false),
+            ("macos-arm64-3.13", Some(schemas::V3_13), false),
+            ("macos-arm64-3.14", Some(schemas::V3_14), false),
+            ("macos-arm64-3.14t", Some(schemas::V3_14), true),
+            ("macos-arm64-3.15", Some(schemas::V3_15), false),
+            ("macos-arm64-3.15t", Some(schemas::V3_15), true),
+        ] {
+            let entry = layouts::GENERATED
+                .iter()
+                .find(|g| g.name == name)
+                .unwrap_or_else(|| panic!("missing generated layout {name}"));
+            assert_eq!(entry.free_threaded, free_threaded, "{name} free_threaded");
+            let bytes = schema.map(|s| table_of(name, s).1);
+            let table_slice = bytes.as_deref().or(Some(&[1, 0, 0, 0]));
+            let (ver, flags, layout) = describe(
+                table_slice,
+                Some(entry.version),
+                PythonPlatform::MACOS_ARM64,
+            );
+            assert_eq!(ver.0, entry.version, "{name} version");
+            assert_eq!(
+                flags & FREE_THREADED != 0,
+                free_threaded,
+                "{name} free_threaded flag"
+            );
+            let layout = layout.unwrap_or_else(|e| panic!("{name}: {e}"));
+            validated(ver, free_threaded, layout)
+                .unwrap_or_else(|e| panic!("{name} validation failed: {e}"));
+        }
     }
 
     #[test]

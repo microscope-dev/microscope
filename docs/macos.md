@@ -36,7 +36,7 @@ Microscope checks its own `com.apple.security.cs.debugger` entitlement at startu
 | Feature | macOS arm64 behavior |
 | --- | --- |
 | Interactive debugging (`debug`, `dap`, `web`) | 4-byte `brk #0` traps, hardware single-step (`MDSCR_EL1.SS`) with `ldxr`/`stxr` atomic step-over, 6 hardware breakpoints & 4 watchpoints per thread, signals via `PT_ATTACHEXC` + `PT_THUPDATE`, multi-process `posix_spawn`/`fork`/`exec` following. |
-| Language runtimes | C, C++, Rust (panics + Tokio async tasks), Zig, Go (goroutines + panics + `.gopclntab`), Python 3.14 (live breakpoints + userspace profiler stack walks), and Node.js 24 / V8 (live CDP breakpoints, locals, mixed stacks, async timer handles, and userspace V8 profiler walks). |
+| Language runtimes | C, C++, Rust (panics + Tokio async tasks), Zig, Go (goroutines + panics + `.gopclntab`), Python 3.12–3.15 including free-threaded 3.14t/3.15t (live breakpoints + userspace profiler stack walks), and Node.js 24 / V8 (live CDP breakpoints, locals, mixed stacks, async timer handles, and userspace V8 profiler walks). |
 | Sampling profiler (`record`) | 100% `ptrace`-free `task_suspend2`/`task_resume2` suspend-and-copy clock sampler (default `--syscalls off`). Safe under `--preset prod` (99 Hz) and `SIGKILL`-safe for the target. |
 | Syscall tracing (`record --syscalls calls\|full`) | Opt-in Mach `brk #0` stub tracing across `libsystem_kernel.dylib` (`@bsd`, 452 BSD syscalls; `@mach`, 64 Mach traps) and `/usr/lib/dyld`. Supports `--syscall-filter @bsd`, `--syscall-filter @mach`, and concurrent CPU sampling. Rejected under `--preset prod`. |
 | Core dumps (`debug --core`) | Reads Mach-O `MH_CORE` (`LC_SEGMENT_64` + `LC_THREAD`) and ELF core dumps cross-platform. |
