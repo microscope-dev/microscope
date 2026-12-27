@@ -140,6 +140,7 @@ pub fn prepare(
         (None, Some(executable)) => Target::Program(executable),
         (None, None) => explicit_target(args)?,
     };
+    let target = resolve_target_script(target, &mut launch.arguments)?;
 
     views.extend(args.views.iter().cloned());
 
@@ -328,6 +329,89 @@ fn explicit_target(args: &DebugArgs) -> Result<Target> {
     };
 
     Ok(Target::Program(executable))
+}
+
+fn resolve_target_script(target: Target, arguments: &mut Vec<OsString>) -> Result<Target> {
+    match target {
+        Target::Program(executable) => Ok(Target::Program(resolve_python_script(
+            executable, arguments,
+        )?)),
+        other => Ok(other),
+    }
+}
+
+/// If `executable` is a `.py` script rather than a native binary, resolves the
+/// Python interpreter (honoring any `#!` shebang, otherwise `python3` / `python`
+/// on `PATH`) and prepends the script path to `arguments`.
+pub fn resolve_python_script(
+    executable: PathBuf,
+    arguments: &mut Vec<OsString>,
+) -> Result<PathBuf> {
+    if !executable
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("py"))
+    {
+        return Ok(executable);
+    }
+
+    if !executable.is_file() {
+        bail!("Python script '{}' was not found", executable.display());
+    }
+
+    let interpreter = shebang_python(&executable)
+        .or_else(|| find_on_path("python3"))
+        .or_else(|| find_on_path("python"))
+        .ok_or_else(|| {
+            anyhow!(
+                "'{}' is a Python script, not a native executable; run `microscope debug <python> -- {}`",
+                executable.display(),
+                executable.display()
+            )
+        })?;
+
+    arguments.insert(0, executable.into_os_string());
+    Ok(interpreter)
+}
+
+fn shebang_python(script: &Path) -> Option<PathBuf> {
+    let bytes = std::fs::read(script).ok()?;
+    let first_line = bytes.split(|&byte| byte == b'\n').next()?;
+    let line = std::str::from_utf8(first_line)
+        .ok()?
+        .strip_prefix("#!")?
+        .trim();
+    let mut parts = line.split_whitespace();
+    let head = parts.next()?;
+    if Path::new(head).file_name().and_then(|n| n.to_str()) == Some("env") {
+        let candidate = parts.find(|part| !part.starts_with('-'))?;
+        return find_on_path(candidate);
+    }
+    let path = PathBuf::from(head);
+    path.is_file().then_some(path)
+}
+
+fn find_on_path(program: &str) -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&paths) {
+        let candidate = dir.join(program);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::metadata(path)
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
 }
 
 pub fn attached(attach: &str) -> Result<ProcessId> {

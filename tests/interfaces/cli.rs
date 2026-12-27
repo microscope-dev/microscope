@@ -1307,6 +1307,52 @@ fn cli_post_exit_message_locals_alias_and_record_rate() {
 }
 
 #[test]
+fn debug_runs_python_script_directly() {
+    let scratch = support::ScratchDir::new("cli-py-script");
+    let script = scratch.path().join("app.py");
+    let py = support::python::interpreter("3.14");
+    std::fs::write(
+        &script,
+        format!(
+            "#!{}\nimport sys\nval = len(sys.argv)\nprint(val)\n",
+            py.display()
+        ),
+    )
+    .expect("write app.py");
+    let stdout = assert_success(microscope(&[
+        "debug",
+        "--batch",
+        "--no-config",
+        "-e",
+        &format!("break {}:4", script.display()),
+        "-e",
+        "run",
+        "-e",
+        "print val",
+        &script.to_string_lossy(),
+        "extra-arg",
+    ]));
+    assert!(stdout.contains("= 2"), "{stdout}");
+
+    // Also works for a plain .py script with no shebang (resolves python3 on PATH).
+    let plain = scratch.path().join("plain.py");
+    std::fs::write(&plain, "answer = 77\nprint(answer)\n").expect("write plain.py");
+    let stdout_plain = assert_success(microscope(&[
+        "debug",
+        "--batch",
+        "--no-config",
+        "-e",
+        &format!("break {}:2", plain.display()),
+        "-e",
+        "run",
+        "-e",
+        "print answer",
+        &plain.to_string_lossy(),
+    ]));
+    assert!(stdout_plain.contains("= 77"), "{stdout_plain}");
+}
+
+#[test]
 fn debug_accepts_program_and_arguments_without_double_dash() {
     let scratch = support::ScratchDir::new("cli-no-double-dash");
     let script = scratch.path().join("hello.py");

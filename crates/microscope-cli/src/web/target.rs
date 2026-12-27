@@ -161,7 +161,7 @@ impl Target {
             return Ok(Self::Attach(pid));
         }
 
-        let (program, args) = if let Some(program) = executable {
+        let (program, mut args) = if let Some(program) = executable {
             (program, arguments)
         } else {
             let mut iter = arguments.into_iter();
@@ -171,6 +171,8 @@ impl Target {
             };
             (PathBuf::from(first), iter.collect())
         };
+        let program = crate::cli::session::resolve_python_script(program, &mut args)
+            .map_err(|error| format!("{error:#}"))?;
 
         if kind(&program)? != Kind::Program {
             return Err(format!(
