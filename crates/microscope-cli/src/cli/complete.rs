@@ -382,6 +382,7 @@ pub fn complete(
 
         Command::Print
         | Command::Pp
+        | Command::Call
         | Command::Display
         | Command::Whatis
         | Command::Ptype

@@ -1847,3 +1847,96 @@ print(total)
         "dunder internals should not clutter module variables:\n{stdout}"
     );
 }
+
+#[test]
+fn python_call_command_evaluates_in_frame_without_running_code_on_print_or_locals() {
+    let scratch = support::ScratchDir::new("cli-py-call");
+    let script = scratch.path().join("call_demo.py");
+    let py = support::python::interpreter("3.14");
+    std::fs::write(
+        &script,
+        "\
+repr_calls = 0
+
+class Table:
+    def __init__(self, rows):
+        self.rows = rows
+    @property
+    def summary(self):
+        return f'Table({len(self.rows)} rows)'
+    def __repr__(self):
+        global repr_calls
+        repr_calls += 1
+        return '   a  b\\n0  1  2'
+
+def inspect_table(tbl, nums):
+    marker = len(nums)
+    return marker
+
+inspect_table(Table([(1, 2)]), [10, 20, 30])
+",
+    )
+    .expect("write script");
+    let bp = format!("break {}:15", script.display());
+    let (stdout, stderr) = piped(
+        &[
+            "--no-config",
+            "--",
+            &py.to_string_lossy(),
+            &script.to_string_lossy(),
+        ],
+        &[
+            &bp,
+            "run",
+            "locals",
+            "print tbl",
+            "print repr_calls",
+            "call tbl",
+            "print repr_calls",
+            "call repr(tbl)",
+            "call tbl.summary",
+            "call sum(nums)",
+            "call 1 / 0",
+            "call",
+            "print nums",
+            "quit",
+        ],
+    );
+    assert!(
+        stdout.contains("(int) repr_calls = 0"),
+        "locals and print must not trigger __repr__:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stdout.contains("(Table) tbl =\n   a  b\n0  1  2"),
+        "expected multi-line call result:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stdout.contains("(int) repr_calls = 1"),
+        "call tbl should have run __repr__ once:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stdout.contains("(str) repr(tbl) = '   a  b\\n0  1  2'"),
+        "expected call repr(tbl) string result:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stdout.contains("(str) tbl.summary = 'Table(1 rows)'"),
+        "expected @property evaluation:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stdout.contains("(int) sum(nums) = 60"),
+        "expected builtin evaluation:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("ZeroDivisionError") || stdout.contains("ZeroDivisionError"),
+        "expected clean Python exception from call 1 / 0:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("usage: call <expression...>")
+            || stdout.contains("usage: call <expression...>"),
+        "expected usage error for bare call:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stdout.contains("(list) nums = len=3 [10, 20, 30]"),
+        "session should stay usable after failed call:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+}

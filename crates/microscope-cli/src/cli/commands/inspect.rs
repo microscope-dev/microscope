@@ -177,6 +177,27 @@ pub(super) async fn print(
     Ok(output)
 }
 
+pub(super) async fn call(session: &CommandSession, text: &str) -> Result<String> {
+    let result = session.debugger().evaluate_call(text).await?;
+    if !result.ok {
+        bail!("{}", result.text);
+    }
+
+    let renderer = session.renderers.stdout();
+    let separator = if result.text.contains('\n') {
+        " =\n"
+    } else {
+        " = "
+    };
+
+    Ok(format!(
+        "({}) {}{separator}{}",
+        renderer.paint(Role::Type, &result.type_name),
+        renderer.paint(Role::Name, text),
+        renderer.paint(Role::Value, &result.text)
+    ))
+}
+
 pub(super) async fn explain_view(session: &CommandSession, text: &str) -> Result<String> {
     let expression = parse_expression(text)?;
     let explanation = session

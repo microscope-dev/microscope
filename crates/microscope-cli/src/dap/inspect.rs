@@ -1034,9 +1034,13 @@ impl Session {
             .map_err(|error| ErrorBody::new(format!("{error:#}")))?
             .ok_or_else(|| ErrorBody::new(format!("'{line}' is not a command")))?;
 
-        if crate::present::command_specs::line_command(line)
-            .is_some_and(|(spec, _)| spec.command == crate::present::command_specs::Command::Set)
-        {
+        if crate::present::command_specs::line_command(line).is_some_and(|(spec, _)| {
+            matches!(
+                spec.command,
+                crate::present::command_specs::Command::Set
+                    | crate::present::command_specs::Command::Call
+            )
+        }) {
             self.forget_reads();
             self.invalidate_values().await;
         }

@@ -28,6 +28,7 @@ pub enum Command {
     Continue,
     Print,
     Pp,
+    Call,
     Display,
     Undisplay,
     Whatis,
@@ -292,6 +293,13 @@ pub const COMMANDS: &[CommandSpec] = &[
         [],
         "pp [expression...]",
         "Print an expression's value laid out to the width, or every local expanded; pp takes print's formats"
+    ),
+    command!(
+        Call,
+        "call",
+        [],
+        "call <expression...>",
+        "Evaluate an expression in the stopped Python frame, running Python code and methods"
     ),
     command!(
         Display,

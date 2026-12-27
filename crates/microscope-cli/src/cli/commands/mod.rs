@@ -147,6 +147,7 @@ impl CommandSession {
                     inspect::print_locals(self, layout).await?
                 }
             }
+            Command::Call => inspect::call(self, rest).await?,
             Command::Whatis => inspect::whatis(self, rest).await?,
             Command::Ptype => inspect::ptype(self, format, rest).await?,
             Command::Globals => inspect::globals(self, first).await?,

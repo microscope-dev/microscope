@@ -209,3 +209,95 @@ fn an_attached_python_program_breaks_and_steps() {
     dap.finish();
     assert_eq!(process.wait().code(), Some(0));
 }
+
+#[test]
+fn dap_call_evaluates_in_repl_and_never_runs_on_hover() {
+    let scratch = crate::support::ScratchDir::new("dap-py-call");
+    let script = scratch.path().join("dap_call.py");
+    std::fs::write(
+        &script,
+        "\
+hits = 0
+
+class Box:
+    def label(self):
+        return f'ok:{hits}'
+    def __repr__(self):
+        global hits
+        hits += 1
+        return 'line1\\nline2'
+
+def work():
+    obj = Box()
+    marker = 1
+    return marker
+
+work()
+",
+    )
+    .expect("write script");
+
+    let mut dap = Dap::start("python call");
+    let started = dap.launch(
+        Profile::VsCode,
+        &python::interpreter("3.14"),
+        json!({
+            "args": [&script],
+            "env": {(python::SYSCONFIGDATA_NAME): null},
+        }),
+        &Configuration {
+            sources: vec![(script, vec![13])],
+            ..Configuration::default()
+        },
+    );
+
+    let stop = dap.stopped(started.mark);
+    assert_eq!(stop.reason, "breakpoint", "{stop:?}");
+    let frame = focused(&mut dap, &stop);
+    let frame_id = frame["id"].clone();
+
+    // Hover and watch must never execute Python code or dispatch `call`.
+    let _ = dap.request(
+        "evaluate",
+        json!({"expression": "obj", "frameId": frame_id, "context": "hover"}),
+    );
+    let watch_err = dap.request_error(
+        "evaluate",
+        json!({"expression": "call obj.label()", "frameId": frame_id, "context": "watch"}),
+    );
+    assert!(!watch_err.is_empty(), "watch must reject `call` command");
+    assert_eq!(variable(&mut dap, &frame, "Globals", "hits"), "0");
+
+    // Explicit `call` in the debug console (context = "repl") runs Python in the stopped frame.
+    let mark = dap.mark();
+    let label = dap.request(
+        "evaluate",
+        json!({"expression": "call obj.label()", "frameId": frame_id, "context": "repl"}),
+    );
+    assert_eq!(label["result"], "(str) obj.label() = 'ok:0'");
+    let stop = dap.stopped(mark);
+    let frame = focused(&mut dap, &stop);
+
+    let mark = dap.mark();
+    let repr = dap.request(
+        "evaluate",
+        json!({"expression": "call obj", "frameId": frame["id"], "context": "repl"}),
+    );
+    assert_eq!(repr["result"], "(Box) obj =\nline1\nline2");
+    let stop = dap.stopped(mark);
+    let frame = focused(&mut dap, &stop);
+    assert_eq!(variable(&mut dap, &frame, "Globals", "hits"), "1");
+
+    let mark = dap.mark();
+    let div_err = dap.request_error(
+        "evaluate",
+        json!({"expression": "call 1 / 0", "frameId": frame["id"], "context": "repl"}),
+    );
+    assert!(
+        div_err.contains("ZeroDivisionError"),
+        "expected ZeroDivisionError, got: {div_err}"
+    );
+    let _ = dap.stopped(mark);
+
+    dap.finish();
+}
