@@ -1638,10 +1638,137 @@ fn missing_ctypes_reports_clean_init_error_instead_of_crashing_target() {
     );
 }
 
+fn spawn_line_reader(
+    stream: std::process::ChildStdout,
+) -> (
+    std::sync::mpsc::Receiver<String>,
+    std::thread::JoinHandle<String>,
+) {
+    use std::io::BufRead as _;
+
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let handle = std::thread::spawn(move || {
+        let mut br = std::io::BufReader::new(stream);
+        let mut all = String::new();
+        let mut line = String::new();
+        while br.read_line(&mut line).unwrap_or(0) > 0 {
+            all.push_str(&line);
+            let _ = tx.send(line.clone());
+            line.clear();
+        }
+        all
+    });
+    (rx, handle)
+}
+
+fn run_kill9_attached_python_case(
+    ms_bin: &std::path::Path,
+    fixture: &std::path::Path,
+    tick_line: usize,
+    mode: &str,
+) {
+    use std::io::{Read as _, Write as _};
+
+    let mut target_cmd = Command::new(python::interpreter("3.14"));
+    target_cmd
+        .arg(fixture)
+        .arg(mode)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (key, value) in python::environment() {
+        if let Some(value) = value {
+            target_cmd.env(key, value);
+        } else {
+            target_cmd.env_remove(key);
+        }
+    }
+    let mut target = target_cmd.spawn().expect("spawn kill9_target");
+    let mut target_stdin = target.stdin.take().expect("target stdin");
+    let mut target_stderr = target.stderr.take().expect("target stderr");
+    let (target_rx, target_thread) =
+        spawn_line_reader(target.stdout.take().expect("target stdout"));
+    let ready = target_rx
+        .recv_timeout(crate::support::DEADLINE)
+        .expect("read READY");
+    assert!(ready.contains("READY"), "{mode}: {ready}");
+
+    let mut dbg_cmd = Command::new(ms_bin);
+    dbg_cmd
+        .args(["debug", "-p", &target.id().to_string()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(dir) = python::debug_directory("3.14") {
+        dbg_cmd.arg("--debug-dir").arg(dir);
+    }
+    let mut dbg = dbg_cmd.spawn().expect("spawn microscope debug");
+    let mut dbg_stdin = dbg.stdin.take().expect("dbg stdin");
+    let (rx, reader_thread) = spawn_line_reader(dbg.stdout.take().expect("dbg stdout"));
+
+    let wait_for = |needle: &str| {
+        let deadline = Instant::now() + crate::support::DEADLINE;
+        let mut seen = String::new();
+        while Instant::now() < deadline {
+            if let Ok(line) = rx.recv_timeout(Duration::from_millis(100)) {
+                seen.push_str(&line);
+                if seen.contains(needle) {
+                    return seen;
+                }
+            }
+        }
+        panic!("{mode}: timed out waiting for `{needle}` in debugger output:\n{seen}");
+    };
+
+    let _ = wait_for("attached");
+    writeln!(dbg_stdin, "break {}:{tick_line}", fixture.display()).unwrap();
+    if mode == "stopped" {
+        writeln!(dbg_stdin, "continue").unwrap();
+        let _ = dbg_stdin.flush();
+        writeln!(target_stdin, "go").unwrap();
+        let _ = target_stdin.flush();
+        let _ = wait_for("tick");
+    } else {
+        // Confirm the Python agent is fully loaded, monitoring is armed, and
+        // `_dl_debug_state` is disarmed before sending SIGKILL while running.
+        writeln!(dbg_stdin, "break nosuch_kill9.py:1").unwrap();
+        writeln!(dbg_stdin, "continue").unwrap();
+        let _ = dbg_stdin.flush();
+        let _ = wait_for("tick");
+        while target_rx.try_recv().is_ok() {}
+        writeln!(dbg_stdin, "delete 1").unwrap();
+        writeln!(dbg_stdin, "continue").unwrap();
+        let _ = dbg_stdin.flush();
+        let post_resume = target_rx
+            .recv_timeout(crate::support::DEADLINE)
+            .expect("wait for post-resume TICK before SIGKILL");
+        assert!(
+            post_resume.starts_with("TICK "),
+            "{mode}: unexpected target output before SIGKILL: {post_resume}"
+        );
+    }
+
+    dbg.kill().expect("SIGKILL debugger");
+    let _ = dbg.wait();
+    let _ = reader_thread.join();
+    drop(target_stdin);
+
+    let status = target.wait().expect("wait for target");
+    let out = target_thread.join().expect("join target stdout reader");
+    let mut err = String::new();
+    let _ = target_stderr.read_to_string(&mut err);
+    assert!(
+        status.success(),
+        "{mode}: target died after debugger SIGKILL! status={status}\nstdout: {out}\nstderr: {err}"
+    );
+    assert!(
+        out.contains("CLEAN_EXIT 100000"),
+        "{mode}: target did not reach CLEAN_EXIT!\nstdout: {out}\nstderr: {err}"
+    );
+}
+
 #[test]
 fn killing_debugger_with_sigkill_leaves_attached_python_program_running_at_native_speed() {
-    use std::io::{BufRead as _, Read as _, Write as _};
-
     let ms_bin = std::path::PathBuf::from(env!("CARGO_BIN_EXE_microscope"));
     let fixture = python::fixture("kill9_target.py");
     let tick_line = {
@@ -1654,97 +1781,6 @@ fn killing_debugger_with_sigkill_leaves_attached_python_program_running_at_nativ
     };
 
     for mode in ["stopped", "running"] {
-        let mut target_cmd = Command::new(python::interpreter("3.14"));
-        target_cmd
-            .arg(&fixture)
-            .arg(mode)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for (key, value) in python::environment() {
-            if let Some(value) = value {
-                target_cmd.env(key, value);
-            } else {
-                target_cmd.env_remove(key);
-            }
-        }
-        let mut target = target_cmd.spawn().expect("spawn kill9_target");
-        let mut target_stdin = target.stdin.take().expect("target stdin");
-        let target_stdout = target.stdout.take().expect("target stdout");
-        let mut target_stderr = target.stderr.take().expect("target stderr");
-        let mut target_reader = std::io::BufReader::new(target_stdout);
-        let mut ready = String::new();
-        target_reader.read_line(&mut ready).expect("read READY");
-        assert!(ready.contains("READY"), "{mode}: {ready}");
-
-        let mut dbg_cmd = Command::new(&ms_bin);
-        dbg_cmd
-            .args(["debug", "-p", &target.id().to_string()])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if let Some(dir) = python::debug_directory("3.14") {
-            dbg_cmd.arg("--debug-dir").arg(dir);
-        }
-        let mut dbg = dbg_cmd.spawn().expect("spawn microscope debug");
-        let mut dbg_stdin = dbg.stdin.take().expect("dbg stdin");
-        let dbg_stdout = dbg.stdout.take().expect("dbg stdout");
-        let (tx, rx) = std::sync::mpsc::channel::<String>();
-        let reader_thread = std::thread::spawn(move || {
-            let mut br = std::io::BufReader::new(dbg_stdout);
-            let mut line = String::new();
-            while br.read_line(&mut line).unwrap_or(0) > 0 {
-                let _ = tx.send(line.clone());
-                line.clear();
-            }
-        });
-
-        let wait_for = |needle: &str| {
-            let deadline = Instant::now() + crate::support::DEADLINE;
-            let mut seen = String::new();
-            while Instant::now() < deadline {
-                if let Ok(line) = rx.recv_timeout(Duration::from_millis(100)) {
-                    seen.push_str(&line);
-                    if seen.contains(needle) {
-                        return seen;
-                    }
-                }
-            }
-            panic!("{mode}: timed out waiting for `{needle}` in debugger output:\n{seen}");
-        };
-
-        let _ = wait_for("attached");
-        if mode == "stopped" {
-            writeln!(dbg_stdin, "break {}:{tick_line}", fixture.display()).unwrap();
-            writeln!(dbg_stdin, "continue").unwrap();
-            let _ = dbg_stdin.flush();
-            writeln!(target_stdin, "go").unwrap();
-            let _ = target_stdin.flush();
-            let _ = wait_for("tick");
-        } else {
-            writeln!(dbg_stdin, "break nosuch_kill9.py:1").unwrap();
-            writeln!(dbg_stdin, "continue").unwrap();
-            let _ = dbg_stdin.flush();
-            std::thread::sleep(Duration::from_millis(500)); // sleep-ok: workload
-        }
-
-        dbg.kill().expect("SIGKILL debugger");
-        let _ = dbg.wait();
-        let _ = reader_thread.join();
-        drop(target_stdin);
-
-        let status = target.wait().expect("wait for target");
-        let mut out = String::new();
-        let _ = target_reader.read_to_string(&mut out);
-        let mut err = String::new();
-        let _ = target_stderr.read_to_string(&mut err);
-        assert!(
-            status.success(),
-            "{mode}: target died after debugger SIGKILL! status={status}\nstdout: {out}\nstderr: {err}"
-        );
-        assert!(
-            out.contains("CLEAN_EXIT 100000"),
-            "{mode}: target did not reach CLEAN_EXIT!\nstdout: {out}\nstderr: {err}"
-        );
+        run_kill9_attached_python_case(&ms_bin, &fixture, tick_line, mode);
     }
 }

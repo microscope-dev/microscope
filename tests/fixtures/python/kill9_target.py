@@ -1,4 +1,5 @@
 import os
+import select
 import sys
 import time
 
@@ -15,13 +16,22 @@ if mode == "stopped":
     sys.stdin.readline()
     tick(1)
 else:
-    # Run ticks while debugger attaches and gets SIGKILLed.
-    deadline = time.monotonic() + 8.0
+    # Run ticks until the test closes stdin right after SIGKILLing the debugger.
+    deadline = time.monotonic() + 30.0
     hits = 0
-    while hits < 30 and time.monotonic() < deadline:
+    while time.monotonic() < deadline:
         tick(hits)
+        print(f"TICK {hits}", flush=True)
         hits += 1
-        time.sleep(0.05)  # sleep-ok: workload
+        ready, _, _ = select.select([sys.stdin], [], [], 0.05)
+        if ready:
+            break
+
+# Post-kill dlopen check: proves `_dl_debug_state` was disarmed on attached Python.
+import _json  # noqa: E402, F401
+import ctypes  # noqa: E402
+
+ctypes.CDLL(None)
 
 # Post-kill tight loop: proves monitoring was disarmed and speed is native.
 t0 = time.monotonic()
