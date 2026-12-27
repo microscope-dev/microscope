@@ -266,9 +266,19 @@ except Exception:
 
 _microscope_self = _sys.modules.pop('sitecustomize', None)
 try:
-    import sitecustomize  # noqa: E402, F401
+    _microscope_has_sitecustomize = any(
+        getattr(_finder, 'find_spec', None) is not None
+        and _finder.find_spec('sitecustomize', None) is not None
+        for _finder in _sys.meta_path
+    )
+    if _microscope_has_sitecustomize:
+        import sitecustomize  # noqa: E402, F401
+    elif _microscope_self is not None:
+        _sys.modules.setdefault('sitecustomize', _microscope_self)
 except ImportError as _error:
     if _microscope_self is not None:
         _sys.modules.setdefault('sitecustomize', _microscope_self)
     if _error.name != 'sitecustomize':
         raise
+finally:
+    globals().pop('_microscope_has_sitecustomize', None)

@@ -1103,3 +1103,34 @@ fn user_uncaught_filter_stops_before_framework_swallows_exception() {
         "expected python-user-uncaught to stop in user_view with req_id=77:\n{text_user}"
     );
 }
+
+#[test]
+fn catch_python_raised_before_run_skips_bootstrap_and_stdlib() {
+    let out = std::process::Command::new(crate::support::microscope_bin())
+        .args([
+            "debug",
+            "--batch",
+            "--no-config",
+            "-e",
+            "catch python-raised",
+            "-e",
+            "run",
+            "--",
+        ])
+        .arg(python::interpreter("3.14"))
+        .args([
+            "-c",
+            "import json, urllib.request; print('STDLIB_CLEAN', flush=True)",
+        ])
+        .output()
+        .expect("run catch python-raised before run");
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        text.contains("STDLIB_CLEAN") && !text.contains("exception was raised"),
+        "expected 0 spurious stops from bootstrap/stdlib when catch python-raised is set before run:\n{text}"
+    );
+}

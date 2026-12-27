@@ -1410,8 +1410,16 @@ def _safe_primitive_repr(val):
     return f'<{_qualname(t)}>'
 
 
+def _is_microscope_file(filename):
+    if not filename:
+        return False
+    return '/.microscope-' in filename or filename.startswith('<microscope ')
+
+
 def _is_stdlib_file(filename):
     if not filename:
+        return True
+    if _is_microscope_file(filename):
         return True
     if filename.startswith('<frozen '):
         return True
@@ -1428,7 +1436,7 @@ def _is_stdlib_file(filename):
 
 
 def _is_user_file(filename):
-    if not filename:
+    if not filename or _is_microscope_file(filename):
         return False
     if filename in ('<string>', '<stdin>'):
         return True
@@ -1671,6 +1679,8 @@ def exception_event(event, frame, exc):
             _mark_seen_exc('seen_raised', exc)
             return _pack_exception(USER_UNCAUGHT, described(exc), exc)
         if not (raising & RAISED):
+            return []
+        if _is_microscope_file(frame.f_code.co_filename):
             return []
         if _exc_filter != '*' and _is_stdlib_file(frame.f_code.co_filename):
             return []
