@@ -1700,7 +1700,7 @@ fn killing_debugger_with_sigkill_leaves_attached_python_program_running_at_nativ
         });
 
         let wait_for = |needle: &str| {
-            let deadline = Instant::now() + Duration::from_secs(15);
+            let deadline = Instant::now() + crate::support::DEADLINE;
             let mut seen = String::new();
             while Instant::now() < deadline {
                 if let Ok(line) = rx.recv_timeout(Duration::from_millis(100)) {
