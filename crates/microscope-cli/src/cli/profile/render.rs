@@ -722,8 +722,7 @@ fn truncations(profile: &Profile, out: &mut impl std::io::Write) -> Result<()> {
     if limited > 0 {
         writeln!(
             out,
-            "{} went past the {} addresses the kernel's call chain holds; a larger \
-             [record] stack-bytes unwinds them further.",
+            "{} went past the {} addresses the kernel's call chain holds.",
             plural(limited, "stack"),
             microscope_engine::profiler::CHAIN_LIMIT
         )?;

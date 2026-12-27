@@ -1645,3 +1645,43 @@ fn record_and_report_papercuts_cover_layout_brief_hints_and_json_completeness() 
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn chain_limit_truncation_does_not_suggest_larger_stack_bytes() {
+    use microscope_data::capture::builder::CaptureBuilder;
+    use microscope_data::capture::records::{AccountKind, FrameKind, NONE, Truncation};
+    use microscope_engine::model::{Pid, Tid};
+    use microscope_engine::profiler::Profile;
+
+    let mut builder = CaptureBuilder::new();
+    builder.setting("program", "python3");
+    builder.setting("weight", "nanoseconds");
+    let thread = builder.thread(Pid::new(1), Tid::new(1), 0);
+    let frame = builder.frame(FrameKind::Native, NONE, 0x1000, 0);
+    let stack = builder.stack(&[frame]);
+    builder.sample(thread, 100, 1_000_000, stack, NONE);
+    builder.count(
+        AccountKind::Truncated as u32 + Truncation::ChainLimit as u32,
+        7,
+    );
+    let mut bytes = Vec::new();
+    microscope_data::capture::file::write(&builder.finish(), &mut bytes).unwrap();
+    let profile = Profile::from_bytes(&bytes).unwrap().profile;
+
+    let mut out = Vec::new();
+    super::render::ordinary_report(
+        &profile,
+        &super::args::ReportArgs::default_for(std::path::PathBuf::new()),
+        &mut out,
+    )
+    .expect("report");
+    let text = String::from_utf8(out).unwrap();
+    assert!(
+        text.contains("7 stacks went past the"),
+        "expected chain-limit note:\n{text}"
+    );
+    assert!(
+        !text.contains("stack-bytes"),
+        "chain-limit note must not suggest stack-bytes:\n{text}"
+    );
+}
