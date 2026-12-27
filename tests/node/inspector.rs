@@ -79,7 +79,14 @@ async fn inspector_listings_remain_valid_and_release_their_uuids() {
         if !parsed.is_array() {
             failures.push(format!("{entry}: non-array listing {body}"));
         }
-        if !output.lines().any(|line| line == "COPIES 0") {
+        // `_Znwm(37)` tracks every 37-byte C++ allocation process-wide across V8/Node/inspector
+        // threads, so background or in-flight IO-thread teardown can shift the delta by +/-1 under
+        // CPU contention; a per-request UUID leak across 64 listings produces ~64 copies.
+        let copies = output
+            .lines()
+            .find_map(|line| line.strip_prefix("COPIES "))
+            .and_then(|value| value.parse::<i64>().ok());
+        if !matches!(copies, Some(count) if count <= 4) {
             failures.push(format!("{entry}: {output}"));
         }
     }
