@@ -1307,6 +1307,44 @@ fn cli_post_exit_message_locals_alias_and_record_rate() {
 }
 
 #[test]
+fn debug_accepts_program_and_arguments_without_double_dash() {
+    let scratch = support::ScratchDir::new("cli-no-double-dash");
+    let script = scratch.path().join("hello.py");
+    std::fs::write(&script, "x = 42\nprint(x)\n").expect("write script");
+    let py = support::python::interpreter("3.14");
+    let stdout = assert_success(microscope(&[
+        "debug",
+        "--batch",
+        "--no-config",
+        "-e",
+        &format!("break {}:2", script.display()),
+        "-e",
+        "run",
+        "-e",
+        "print x",
+        &py.to_string_lossy(),
+        &script.to_string_lossy(),
+    ]));
+    assert!(stdout.contains("= 42"), "{stdout}");
+
+    let stdout_dd = assert_success(microscope(&[
+        "debug",
+        "--batch",
+        "--no-config",
+        "-e",
+        &format!("break {}:2", script.display()),
+        "-e",
+        "run",
+        "-e",
+        "print x",
+        "--",
+        &py.to_string_lossy(),
+        &script.to_string_lossy(),
+    ]));
+    assert!(stdout_dd.contains("= 42"), "{stdout_dd}");
+}
+
+#[test]
 fn detach_alone_detaches_the_sole_process() {
     let mut cmd = support::python::command("3.14");
     cmd.args([

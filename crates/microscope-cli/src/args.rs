@@ -175,7 +175,7 @@ pub struct DebugArgs {
         short = 'l',
         long,
         value_name = "NAME",
-        conflicts_with_all = ["executable", "attach", "core"],
+        conflicts_with_all = ["attach", "core"],
         help_heading = "Target"
     )]
     pub launch: Option<String>,
@@ -332,11 +332,10 @@ pub struct DebugArgs {
     )]
     pub environment: Vec<(OsString, OsString)>,
 
-    /// Arguments passed to the launched program. With no PROGRAM and no
-    /// launch configuration, the first is the program, as `record` and
-    /// `run` take it.
+    /// Arguments passed to the launched program. Accepted with or without
+    /// `--`; pass `--` when a program argument begins with `-` or when
+    /// overriding a launch configuration's arguments.
     #[arg(
-        last = true,
         value_name = "ARGS",
         conflicts_with_all = ["attach", "core"],
         help_heading = "Launch environment"
@@ -1096,5 +1095,50 @@ mod tests {
             parsed.tool,
             Tool::Sql(s) if matches!(s.subcommand, Some(crate::telemetry_cli::commands::SqlCommand::Schema(_)))
         ));
+    }
+
+    #[test]
+    fn debug_accepts_program_arguments_with_or_without_double_dash() {
+        let parsed = Args::try_parse_from(["microscope", "debug", "python", "app.py", "arg1"])
+            .expect("debug without -- parses");
+        let Tool::Debug(dbg) = parsed.tool else {
+            panic!("expected debug");
+        };
+        assert_eq!(dbg.executable, Some(PathBuf::from("python")));
+        assert_eq!(dbg.arguments, os(&["app.py", "arg1"]));
+
+        let parsed = Args::try_parse_from(["microscope", "debug", "python", "--", "app.py", "-v"])
+            .expect("debug with -- after program parses");
+        let Tool::Debug(dbg) = parsed.tool else {
+            panic!("expected debug");
+        };
+        assert_eq!(dbg.executable, Some(PathBuf::from("python")));
+        assert_eq!(dbg.arguments, os(&["app.py", "-v"]));
+
+        let parsed = Args::try_parse_from(["microscope", "debug", "--", "python", "app.py", "-v"])
+            .expect("debug with -- before program parses");
+        let Tool::Debug(dbg) = parsed.tool else {
+            panic!("expected debug");
+        };
+        assert_eq!(dbg.executable, Some(PathBuf::from("python")));
+        assert_eq!(dbg.arguments, os(&["app.py", "-v"]));
+
+        let parsed = Args::try_parse_from([
+            "microscope",
+            "debug",
+            "--batch",
+            "./basic",
+            "-e",
+            "run",
+            "-e",
+            "bt",
+        ])
+        .expect("flags after program still parse");
+        let Tool::Debug(dbg) = parsed.tool else {
+            panic!("expected debug");
+        };
+        assert_eq!(dbg.executable, Some(PathBuf::from("./basic")));
+        assert_eq!(dbg.commands, vec!["run", "bt"]);
+        assert!(dbg.arguments.is_empty());
     }
 }

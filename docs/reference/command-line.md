@@ -216,7 +216,7 @@ The rarer knobs are [record] settings, set in the settings file or as --set reco
 Debug a program, a running process, or a core dump.
 
 ```text
-microscope debug [OPTIONS] [PROGRAM] [-- <ARGS>...]
+microscope debug [OPTIONS] [PROGRAM] [ARGS]...
        microscope debug <COMMAND>
 ```
 
@@ -225,7 +225,7 @@ microscope debug [OPTIONS] [PROGRAM] [-- <ARGS>...]
 **Arguments**
 
 - `PROGRAM`: Native program to launch. With --attach or --core, the program is normally discovered but can be supplied when automatic discovery is unavailable.
-- `ARGS`: Arguments passed to the launched program. With no PROGRAM and no launch configuration, the first is the program, as `record` and `run` take it.
+- `ARGS`: Arguments passed to the launched program. Accepted with or without `--`; pass `--` when a program argument begins with `-` or when overriding a launch configuration's arguments.
 
 **Target**
 

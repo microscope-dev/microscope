@@ -66,6 +66,18 @@ fn flagged_settings(
     settings
 }
 
+fn initial_arguments(args: &DebugArgs) -> Vec<OsString> {
+    if args.launch.is_some() {
+        args.executable
+            .iter()
+            .map(|path| path.as_os_str().to_os_string())
+            .chain(args.arguments.iter().cloned())
+            .collect()
+    } else {
+        args.arguments.clone()
+    }
+}
+
 pub fn prepare(
     args: &DebugArgs,
     color: Option<ColorChoice>,
@@ -80,7 +92,7 @@ pub fn prepare(
     let mut startup = settings.startup.clone();
     let mut views = Vec::new();
     let mut launch = LaunchSettings {
-        arguments: args.arguments.clone(),
+        arguments: initial_arguments(args),
         environment: args
             .environment
             .iter()
@@ -219,7 +231,7 @@ fn launch_target(
 
     Ok(match chosen.target(root)? {
         LaunchTarget::Program(program) => {
-            if args.arguments.is_empty() {
+            if launch.arguments.is_empty() {
                 launch.arguments = chosen.args.iter().map(OsString::from).collect();
             }
 
@@ -243,7 +255,7 @@ fn launch_target(
             Target::Program(program)
         }
         other => {
-            if !args.arguments.is_empty() {
+            if !launch.arguments.is_empty() {
                 launched("an argument after --")?;
             }
 
