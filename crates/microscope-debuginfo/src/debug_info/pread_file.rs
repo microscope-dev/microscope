@@ -73,6 +73,38 @@ pub fn read_all(file: &File, len: u64) -> io::Result<Vec<u8>> {
     Ok(out)
 }
 
+/// Read-only view of an object file backed by a private read-only `mmap` when
+/// permissions permit (`AlignedBytes::map`), falling back to a heap `Vec<u8>`.
+pub enum FileBytes {
+    Mapped(crate::image::backing::AlignedBytes),
+    Owned(Vec<u8>),
+}
+
+impl std::ops::Deref for FileBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Mapped(mapped) => mapped.as_bytes(),
+            Self::Owned(bytes) => bytes.as_slice(),
+        }
+    }
+}
+
+/// Maps `file` read-only via [`crate::image::backing::AlignedBytes::map`],
+/// falling back to [`read_all`] when `mmap` is disallowed by permissions.
+///
+/// Avoids allocating a full-file heap copy for large uncached binaries (such as
+/// `libtorch_cpu.so` or `libLLVM.so`) so only parsed sections are faulted in.
+pub fn map_or_read(file: &File, len: u64) -> io::Result<FileBytes> {
+    if let Ok(size) = usize::try_from(len)
+        && let Ok(mapped) = crate::image::backing::AlignedBytes::map(file, size)
+    {
+        return Ok(FileBytes::Mapped(mapped));
+    }
+    read_all(file, len).map(FileBytes::Owned)
+}
+
 /// `ReadCacheOps` implementation backed by `FileExt::read_at` on a borrowed
 /// `&File` (zero `lseek` syscalls, does not mutate the file cursor).
 #[derive(Debug)]

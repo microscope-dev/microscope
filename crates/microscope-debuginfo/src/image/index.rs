@@ -120,7 +120,7 @@ const fn key(entry: &NameEntry) -> (u32, u32, u32) {
 }
 
 pub fn names<'s>(entries: impl IntoIterator<Item = (&'s str, StrId, u32)>) -> Vec<NameEntry> {
-    let mut names = entries
+    let names = entries
         .into_iter()
         .map(|(text, name, value)| NameEntry {
             hash: hash(text.as_bytes()).into(),
@@ -128,6 +128,10 @@ pub fn names<'s>(entries: impl IntoIterator<Item = (&'s str, StrId, u32)>) -> Ve
             value: value.into(),
         })
         .collect::<Vec<_>>();
+    sort_names(names)
+}
+
+pub fn sort_names(mut names: Vec<NameEntry>) -> Vec<NameEntry> {
     names.par_sort_unstable_by_key(key);
     names.dedup_by_key(|entry| key(entry));
     names

@@ -4,8 +4,6 @@
 //! baked at build time so `code_at` and `data_at` can pick the best symbol
 //! among overlapping ranges with a single `min_by_key`.
 
-use std::sync::Arc;
-
 use zerocopy::little_endian::{U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
@@ -166,39 +164,65 @@ pub fn add_to(
     add_got(builder, strings, slots)
 }
 
+fn cmp_extent_rank(left: &SymbolInfo, right: &SymbolInfo) -> std::cmp::Ordering {
+    let (Some(left_ext), Some(right_ext)) = (left.extent, right.extent) else {
+        return std::cmp::Ordering::Equal;
+    };
+    (
+        left_ext.provenance,
+        std::cmp::Reverse(left_ext.range.start),
+        left_ext.range.end.get() - left_ext.range.start.get(),
+        left.kind,
+        left.binding,
+        !left.exported,
+        leading_underscores(&left.name),
+        &*left.name,
+        left.id,
+    )
+        .cmp(&(
+            right_ext.provenance,
+            std::cmp::Reverse(right_ext.range.start),
+            right_ext.range.end.get() - right_ext.range.start.get(),
+            right.kind,
+            right.binding,
+            !right.exported,
+            leading_underscores(&right.name),
+            &*right.name,
+            right.id,
+        ))
+}
+
+fn cmp_storage_rank(left: &SymbolInfo, right: &SymbolInfo) -> std::cmp::Ordering {
+    let (Some(left_st), Some(right_st)) = (left.storage, right.storage) else {
+        return std::cmp::Ordering::Equal;
+    };
+    (
+        std::cmp::Reverse(left_st.start),
+        left_st.end.get() - left_st.start.get(),
+        left.binding,
+        !left.exported,
+        leading_underscores(&left.name),
+        &*left.name,
+        left.id,
+    )
+        .cmp(&(
+            std::cmp::Reverse(right_st.start),
+            right_st.end.get() - right_st.start.get(),
+            right.binding,
+            !right.exported,
+            leading_underscores(&right.name),
+            &*right.name,
+            right.id,
+        ))
+}
+
 fn add_symbols(
     builder: &mut Builder<'_>,
     strings: &mut StringsBuilder,
     symbols: &[SymbolInfo],
 ) -> Result<(), BadName> {
-    let extent_ranks = ranks(symbols, |symbol| {
-        symbol.extent.map(|extent| {
-            (
-                extent.provenance,
-                std::cmp::Reverse(extent.range.start),
-                extent.range.end.get() - extent.range.start.get(),
-                symbol.kind,
-                symbol.binding,
-                !symbol.exported,
-                leading_underscores(&symbol.name),
-                Arc::clone(&symbol.name),
-                symbol.id,
-            )
-        })
-    });
-    let storage_ranks = ranks(symbols, |symbol| {
-        symbol.storage.map(|storage| {
-            (
-                std::cmp::Reverse(storage.start),
-                storage.end.get() - storage.start.get(),
-                symbol.binding,
-                !symbol.exported,
-                leading_underscores(&symbol.name),
-                Arc::clone(&symbol.name),
-                symbol.id,
-            )
-        })
-    });
+    let extent_ranks = rank_indices(symbols, |symbol| symbol.extent.is_some(), cmp_extent_rank);
+    let storage_ranks = rank_indices(symbols, |symbol| symbol.storage.is_some(), cmp_storage_rank);
     let mut records = Vec::with_capacity(symbols.len());
     let mut names = Vec::with_capacity(symbols.len());
 
@@ -206,7 +230,11 @@ fn add_symbols(
         symbols.iter().zip(&extent_ranks).zip(&storage_ranks)
     {
         let name = strings.push(&symbol.name).ok_or(BadName)?;
-        names.push((&*symbol.name, name, symbol.id.get()));
+        names.push(NameEntry {
+            hash: index::hash(symbol.name.as_bytes()).into(),
+            name: name.0.into(),
+            value: symbol.id.get().into(),
+        });
         let mut flags = 0;
         if symbol.exported {
             flags |= symbol_flags::EXPORTED;
@@ -241,7 +269,7 @@ fn add_symbols(
         });
     }
 
-    let names = index::names(names);
+    let names = index::sort_names(names);
     let extents = index::intervals(
         symbols
             .iter()
@@ -341,16 +369,25 @@ fn leading_underscores(name: &str) -> usize {
     name.bytes().take_while(|byte| *byte == b'_').count()
 }
 
-fn ranks<K: Ord>(symbols: &[SymbolInfo], key: impl Fn(&SymbolInfo) -> Option<K>) -> Vec<u32> {
-    let mut keyed = symbols
+fn rank_indices(
+    symbols: &[SymbolInfo],
+    include: impl Fn(&SymbolInfo) -> bool,
+    cmp: impl Fn(&SymbolInfo, &SymbolInfo) -> std::cmp::Ordering,
+) -> Vec<u32> {
+    let mut indices: Vec<u32> = symbols
         .iter()
         .enumerate()
-        .filter_map(|(index, symbol)| Some((key(symbol)?, index)))
-        .collect::<Vec<_>>();
-    keyed.sort_unstable();
+        .filter_map(|(index, symbol)| include(symbol).then(|| u32::try_from(index).ok()).flatten())
+        .collect();
+    indices.sort_unstable_by(
+        |&a, &b| match (symbols.get(a as usize), symbols.get(b as usize)) {
+            (Some(left), Some(right)) => cmp(left, right),
+            _ => std::cmp::Ordering::Equal,
+        },
+    );
     let mut ranks = vec![NONE; symbols.len()];
-    for (rank, (_, index)) in (0u32..).zip(keyed) {
-        if let Some(slot) = ranks.get_mut(index) {
+    for (rank, index) in (0u32..).zip(indices) {
+        if let Some(slot) = ranks.get_mut(index as usize) {
             *slot = rank;
         }
     }

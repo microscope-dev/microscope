@@ -1210,7 +1210,7 @@ pub fn load_profile_file(
     drop(header_cache);
 
     if runtime {
-        let data = super::elf_file::read_all(file, len).map_err(Error::debug_info)?;
+        let data = super::elf_file::map_or_read(file, len).map_err(Error::debug_info)?;
         return load_bytes(path, &data, image_id, search).map(|info| (info, false));
     }
 
@@ -1222,7 +1222,7 @@ pub fn load_profile_file(
             return Ok((info, true));
         }
         drop(found);
-        let data = super::elf_file::read_all(file, len).map_err(Error::debug_info)?;
+        let data = super::elf_file::map_or_read(file, len).map_err(Error::debug_info)?;
         microscope_infra::pool::install(|| {
             load_debug_info_kind(
                 path,

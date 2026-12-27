@@ -29,7 +29,7 @@ pub(super) fn collect_embedded<'data, R: object::ReadRef<'data>>(
     object: &object::File<'data, R>,
     section: &object::Section<'data, '_, R>,
     sections: &ImageSections<'_>,
-    raw: &mut BTreeMap<(Box<[u8]>, u64), RawSymbol>,
+    raw: &mut RawTable<'data>,
 ) -> EmbeddedSymbolTable {
     let data = match section
         .data()
@@ -42,7 +42,14 @@ pub(super) fn collect_embedded<'data, R: object::ReadRef<'data>>(
 
     match object::File::parse(data.as_slice()) {
         Ok(embedded) if embedded.architecture() == object.architecture() => {
-            collect(&embedded, embedded.symbols(), sections, false, raw);
+            collect_with(
+                &embedded,
+                embedded.symbols(),
+                sections,
+                false,
+                raw,
+                |name| SymbolName::Owned(Box::from(name)),
+            );
             EmbeddedSymbolTable::Loaded
         }
         Ok(_) => unusable("the embedded object targets another architecture"),
@@ -330,14 +337,48 @@ pub(super) fn decompress(compressed: &[u8], limit: usize) -> Result<Vec<u8>, Arc
     Ok(output.data)
 }
 
-pub(super) fn collect<'data, R: object::ReadRef<'data>, S>(
+pub(super) fn collect_borrowed<'data, R: object::ReadRef<'data>, S>(
     source: &object::File<'data, R>,
     symbols: impl Iterator<Item = S>,
     image_sections: &ImageSections<'_>,
     exported: bool,
-    raw: &mut BTreeMap<(Box<[u8]>, u64), RawSymbol>,
+    raw: &mut RawTable<'data>,
 ) where
     S: ObjectSymbol<'data>,
+{
+    collect_with(
+        source,
+        symbols,
+        image_sections,
+        exported,
+        raw,
+        SymbolName::Borrowed,
+    );
+}
+
+pub(super) fn collect_owned<'src, R: object::ReadRef<'src>, S>(
+    source: &object::File<'src, R>,
+    symbols: impl Iterator<Item = S>,
+    image_sections: &ImageSections<'_>,
+    exported: bool,
+    raw: &mut RawTable<'_>,
+) where
+    S: ObjectSymbol<'src>,
+{
+    collect_with(source, symbols, image_sections, exported, raw, |name| {
+        SymbolName::Owned(Box::from(name))
+    });
+}
+
+fn collect_with<'data, 'src, R: object::ReadRef<'src>, S>(
+    source: &object::File<'src, R>,
+    symbols: impl Iterator<Item = S>,
+    image_sections: &ImageSections<'_>,
+    exported: bool,
+    raw: &mut RawTable<'data>,
+    make_name: impl Fn(&'src [u8]) -> SymbolName<'data>,
+) where
+    S: ObjectSymbol<'src>,
 {
     for symbol in symbols {
         let SymbolSection::Section(index) = symbol.section() else {
@@ -374,27 +415,26 @@ pub(super) fn collect<'data, R: object::ReadRef<'data>, S>(
             .map(|section| (section.start, section.end));
         let symbol_exported = exported || (is_macho && binding == SymbolBinding::Global);
 
-        let entry = raw
-            .entry((Box::from(name), symbol.address()))
-            .or_insert_with(|| RawSymbol {
+        raw.push(
+            make_name(name),
+            symbol.address(),
+            RawSymbol {
                 kind,
                 binding,
                 exported: symbol_exported,
                 size: symbol.size(),
                 code_section,
                 storage_section,
-                unversioned: false,
-                versions: Vec::new(),
-            });
-        entry.exported |= symbol_exported;
-
-        entry.unversioned |= !exported;
+                unversioned: !exported,
+                versions: None,
+            },
+        );
     }
 }
 
 pub(super) fn collect_versions<'data, R: object::ReadRef<'data>>(
     object: &object::File<'data, R>,
-    raw: &mut BTreeMap<(Box<[u8]>, u64), RawSymbol>,
+    raw: &mut RawTable<'data>,
 ) {
     let versions = match object {
         object::File::Elf64(elf) => elf
@@ -411,7 +451,7 @@ pub(super) fn collect_versions<'data, R: object::ReadRef<'data>>(
             continue;
         };
 
-        let Some(entry) = raw.get_mut(&(Box::from(name), symbol.address())) else {
+        let Some(entry) = raw.get_mut(name, symbol.address()) else {
             continue;
         };
 
@@ -422,84 +462,108 @@ pub(super) fn collect_versions<'data, R: object::ReadRef<'data>>(
             }
 
             let version = versions.version(index).ok().flatten()?;
-            Some((Box::from(version.name()), !index.is_hidden()))
+            Some((SymbolName::Borrowed(version.name()), !index.is_hidden()))
         });
 
         match version {
-            Some(version) => entry.versions.push(version),
+            Some(version) => {
+                entry
+                    .versions
+                    .get_or_insert_with(|| Box::new(Vec::new()))
+                    .push(version);
+            }
             None => entry.unversioned = true,
         }
     }
 }
 
-type Spelled = Vec<((Box<[u8]>, u64), RawSymbol)>;
-
-pub(super) fn distinguish_versions(
-    raw: BTreeMap<(Box<[u8]>, u64), RawSymbol>,
-) -> BTreeMap<(Box<[u8]>, u64), RawSymbol> {
-    fn respell(raw: Spelled, default: bool) -> Spelled {
-        let next = raw
-            .windows(2)
-            .map(|pair| matches!(pair, [((left, _), _), ((right, _), _)] if left == right))
-            .chain([false])
-            .collect::<Vec<_>>();
-        let shared = std::iter::once(false)
-            .chain(next.iter().copied())
-            .zip(&next)
-            .map(|(before, after)| before || *after)
-            .collect::<Vec<_>>();
-        if !shared.contains(&true) {
+pub(super) fn distinguish_versions(raw: Vec<RawEntry<'_>>) -> Vec<RawEntry<'_>> {
+    fn respell(raw: Vec<RawEntry<'_>>, default: bool) -> Vec<RawEntry<'_>> {
+        let has_shared = raw.windows(2).any(
+            |pair| matches!(pair, [left, right] if left.name.as_bytes() == right.name.as_bytes()),
+        );
+        if !has_shared {
             return raw;
         }
 
+        let mut shared = vec![false; raw.len()];
+        for (index, pair) in raw.windows(2).enumerate() {
+            if let [left, right] = pair
+                && left.name.as_bytes() == right.name.as_bytes()
+            {
+                if let Some(slot) = shared.get_mut(index) {
+                    *slot = true;
+                }
+                if let Some(slot) = shared.get_mut(index + 1) {
+                    *slot = true;
+                }
+            }
+        }
+
         let mut spelled = Vec::with_capacity(raw.len());
-        for (((name, address), mut symbol), shared) in raw.into_iter().zip(shared) {
-            if !shared {
-                spelled.push(((name, address), symbol));
+        for (mut entry, is_shared) in raw.into_iter().zip(shared) {
+            if !is_shared {
+                spelled.push(entry);
                 continue;
             }
 
             let separator: &[u8] = if default { b"@@" } else { b"@" };
-            let (respelled, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut symbol.versions)
+            let (respelled, kept): (Vec<_>, Vec<_>) = entry
+                .symbol
+                .versions
+                .take()
+                .map(|boxed| *boxed)
+                .unwrap_or_default()
                 .into_iter()
                 .partition(|(_, is_default)| *is_default == default);
 
             for (version, _) in respelled {
-                let spelling = [&name[..], separator, &version].concat().into_boxed_slice();
-                spelled.push((
-                    (spelling, address),
-                    RawSymbol {
+                let spelling = [entry.name.as_bytes(), separator, version.as_bytes()]
+                    .concat()
+                    .into_boxed_slice();
+                spelled.push(RawEntry {
+                    name: SymbolName::Owned(spelling),
+                    address: entry.address,
+                    order: entry.order,
+                    symbol: RawSymbol {
                         exported: true,
                         unversioned: true,
-                        versions: Vec::new(),
-                        ..symbol
+                        versions: None,
+                        ..entry.symbol
                     },
-                ));
+                });
             }
 
-            symbol.versions = kept;
-            if symbol.unversioned || !symbol.versions.is_empty() {
-                spelled.push(((name, address), symbol));
+            if !kept.is_empty() {
+                entry.symbol.versions = Some(Box::new(kept));
+            }
+            if entry.symbol.unversioned || entry.symbol.versions.is_some() {
+                spelled.push(entry);
             }
         }
 
-        spelled.sort_by(|(left, _), (right, _)| left.cmp(right));
-        spelled.dedup_by(|(key, later), (kept_key, kept)| {
-            if key != kept_key {
+        spelled.sort_by(|left, right| {
+            (left.name.as_bytes(), left.address).cmp(&(right.name.as_bytes(), right.address))
+        });
+        spelled.dedup_by(|later, kept| {
+            if later.name.as_bytes() != kept.name.as_bytes() || later.address != kept.address {
                 return false;
             }
 
-            kept.exported |= later.exported;
-            kept.unversioned |= later.unversioned;
-            kept.versions.append(&mut later.versions);
+            kept.symbol.exported |= later.symbol.exported;
+            kept.symbol.unversioned |= later.symbol.unversioned;
+            if let Some(mut extra) = later.symbol.versions.take() {
+                match &mut kept.symbol.versions {
+                    Some(existing) => existing.append(&mut extra),
+                    None => kept.symbol.versions = Some(extra),
+                }
+            }
             true
         });
         spelled
     }
 
-    respell(respell(raw.into_iter().collect(), false), true)
-        .into_iter()
-        .collect()
+    respell(respell(raw, false), true)
 }
 
 pub(super) fn got_slots<'data, R: object::ReadRef<'data>>(
@@ -546,7 +610,7 @@ pub(super) fn got_slots<'data, R: object::ReadRef<'data>>(
 pub(super) fn collect_plt<'data, R: object::ReadRef<'data>>(
     object: &object::File<'data, R>,
     slots: &[GotSlot],
-    raw: &mut BTreeMap<(Box<[u8]>, u64), RawSymbol>,
+    raw: &mut RawTable<'data>,
 ) {
     let object::File::Elf64(elf) = object else {
         return;
@@ -556,14 +620,14 @@ pub(super) fn collect_plt<'data, R: object::ReadRef<'data>>(
 
     let mut resolvers = BTreeMap::<u64, (bool, &[u8])>::new();
 
-    for ((name, address), symbol) in raw.iter() {
-        if symbol.kind != SymbolKind::IndirectFunction {
+    for entry in &raw.entries {
+        if entry.symbol.kind != SymbolKind::IndirectFunction {
             continue;
         }
 
-        let candidate = (!symbol.exported, &name[..]);
+        let candidate = (!entry.symbol.exported, entry.name.as_bytes());
         resolvers
-            .entry(*address)
+            .entry(entry.address)
             .and_modify(|best| *best = (*best).min(candidate))
             .or_insert(candidate);
     }
@@ -625,16 +689,20 @@ pub(super) fn collect_plt<'data, R: object::ReadRef<'data>>(
 
             let mut stub = name.to_vec();
             stub.extend_from_slice(b"@plt");
-            raw.entry((stub.into(), address)).or_insert(RawSymbol {
-                kind: SymbolKind::Function,
-                binding: SymbolBinding::Local,
-                exported: false,
-                size: entry_size,
-                code_section: Some((start, end)),
-                storage_section: None,
-                unversioned: true,
-                versions: Vec::new(),
-            });
+            raw.push(
+                SymbolName::Owned(stub.into()),
+                address,
+                RawSymbol {
+                    kind: SymbolKind::Function,
+                    binding: SymbolBinding::Local,
+                    exported: false,
+                    size: entry_size,
+                    code_section: Some((start, end)),
+                    storage_section: None,
+                    unversioned: true,
+                    versions: None,
+                },
+            );
         }
     }
 }
@@ -784,65 +852,73 @@ fn got_slot(code: &[u8], address: u64) -> Option<u64> {
 }
 
 pub(super) fn normalize(
-    raw: BTreeMap<(Box<[u8]>, u64), RawSymbol>,
+    raw: Vec<RawEntry<'_>>,
     unwind_functions: &[AddressRange<ImageAddress>],
 ) -> Vec<SymbolInfo> {
-    let code_starts = raw
+    let mut code_starts: Vec<u64> = raw
         .iter()
-        .filter(|(_, symbol)| symbol.code_section.is_some())
-        .map(|((_, address), _)| *address)
-        .collect::<BTreeSet<_>>();
+        .filter(|entry| entry.symbol.code_section.is_some())
+        .map(|entry| entry.address)
+        .collect();
+    code_starts.sort_unstable();
+    code_starts.dedup();
     normalize_with_code_starts(raw, &code_starts, unwind_functions)
 }
 
+fn cmp_lossy_name(left: &[u8], right: &[u8]) -> std::cmp::Ordering {
+    if left.is_ascii() && right.is_ascii() {
+        return left.cmp(right);
+    }
+    (String::from_utf8_lossy(left), left).cmp(&(String::from_utf8_lossy(right), right))
+}
+
 pub(super) fn normalize_with_code_starts(
-    raw: BTreeMap<(Box<[u8]>, u64), RawSymbol>,
-    code_starts: &BTreeSet<u64>,
+    mut raw: Vec<RawEntry<'_>>,
+    code_starts: &[u64],
     unwind_functions: &[AddressRange<ImageAddress>],
 ) -> Vec<SymbolInfo> {
-    let mut unwind_ends = BTreeMap::<u64, u64>::new();
-    for range in unwind_functions {
-        let end = unwind_ends
-            .entry(range.start.get())
-            .or_insert_with(|| range.end.get());
-        *end = (*end).min(range.end.get());
-    }
-
-    let mut symbols = raw
-        .into_iter()
-        .map(|((name, address), symbol)| {
-            let spelling = Arc::<str>::from(String::from_utf8_lossy(&name));
-            (address, spelling, name, symbol)
-        })
-        .collect::<Vec<_>>();
-
-    symbols.sort_unstable_by(|left, right| {
-        (left.0, &left.1, &left.2).cmp(&(right.0, &right.1, &right.2))
+    let mut unwind_ends: Vec<(u64, u64)> = unwind_functions
+        .iter()
+        .map(|range| (range.start.get(), range.end.get()))
+        .collect();
+    unwind_ends.sort_unstable_by_key(|&(start, _)| start);
+    unwind_ends.dedup_by(|later, kept| {
+        if later.0 != kept.0 {
+            return false;
+        }
+        kept.1 = kept.1.min(later.1);
+        true
     });
 
-    debug_assert!(
-        u32::try_from(symbols.len()).is_ok(),
-        "{} symbols",
-        symbols.len()
-    );
+    raw.sort_unstable_by(|left, right| {
+        left.address
+            .cmp(&right.address)
+            .then_with(|| cmp_lossy_name(left.name.as_bytes(), right.name.as_bytes()))
+    });
 
-    symbols
-        .into_iter()
+    debug_assert!(u32::try_from(raw.len()).is_ok(), "{} symbols", raw.len());
+
+    raw.into_iter()
         .zip(0..=u32::MAX)
-        .map(|((address, name, _, symbol), index)| SymbolInfo {
-            id: SymbolId::new(index),
-            address: ImageAddress::new(address),
-            kind: symbol.kind,
-            binding: symbol.binding,
-            exported: symbol.exported,
-            role: crate::debug_info::roles::symbol_role(&name),
-            name,
-            extent: symbol.code_section.and_then(|section| {
-                extent(address, symbol.size, section, code_starts, &unwind_ends)
-            }),
-            storage: symbol
-                .storage_section
-                .and_then(|section| storage(address, symbol.size, section)),
+        .map(|(entry, index)| {
+            let name = Arc::<str>::from(String::from_utf8_lossy(entry.name.as_bytes()));
+            let address = entry.address;
+            let symbol = entry.symbol;
+            SymbolInfo {
+                id: SymbolId::new(index),
+                address: ImageAddress::new(address),
+                kind: symbol.kind,
+                binding: symbol.binding,
+                exported: symbol.exported,
+                role: crate::debug_info::roles::symbol_role(&name),
+                name,
+                extent: symbol.code_section.and_then(|section| {
+                    extent(address, symbol.size, section, code_starts, &unwind_ends)
+                }),
+                storage: symbol
+                    .storage_section
+                    .and_then(|section| storage(address, symbol.size, section)),
+            }
         })
         .collect()
 }
@@ -870,24 +946,33 @@ fn extent(
     address: u64,
     size: u64,
     (section_start, section_end): (u64, u64),
-    code_starts: &BTreeSet<u64>,
-    unwind_ends: &BTreeMap<u64, u64>,
+    code_starts: &[u64],
+    unwind_ends: &[(u64, u64)],
 ) -> Option<SymbolExtent> {
     if address < section_start || address >= section_end {
         return None;
     }
 
     let (end, provenance) = if size == 0 {
-        let after = address.checked_add(1)?;
+        let _ = address.checked_add(1)?;
         let mut end = section_end;
-        end = end.min(code_starts.range(after..).next().copied().unwrap_or(end));
-        end = end.min(
-            unwind_ends
-                .range(after..)
-                .next()
-                .map_or(end, |(start, _)| *start),
-        );
-        end = end.min(unwind_ends.get(&address).copied().unwrap_or(end));
+        let next_code = code_starts.partition_point(|&start| start <= address);
+        if let Some(&start) = code_starts.get(next_code) {
+            end = end.min(start);
+        }
+        let unwind_idx = unwind_ends.partition_point(|&(start, _)| start < address);
+        match unwind_ends.get(unwind_idx) {
+            Some(&(start, u_end)) if start == address => {
+                end = end.min(u_end);
+                if let Some(&(next_start, _)) = unwind_ends.get(unwind_idx + 1) {
+                    end = end.min(next_start);
+                }
+            }
+            Some(&(next_start, _)) => {
+                end = end.min(next_start);
+            }
+            None => {}
+        }
         (end, SymbolExtentProvenance::Inferred)
     } else {
         let end = address.checked_add(size)?;
