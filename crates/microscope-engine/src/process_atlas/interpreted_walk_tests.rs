@@ -316,3 +316,97 @@ fn walk_v8_captures_deep_js_recursion_past_64_frames_and_bounds_at_cap() {
     assert_eq!(parsed_cap.end, V8End::Bounded);
     assert_eq!(parsed_cap.frames.len(), 256);
 }
+
+#[test]
+fn walk_python_walks_deep_chains_up_to_256_frames_and_marks_bounded_beyond() {
+    use super::super::sampler_wire::{StackEnd as PyEnd, decode as decode_py};
+
+    let layout = RawPyLayout {
+        thread_native_id: 0,
+        thread_current_frame: 8,
+        cframe_current_frame: ABSENT,
+        thread_base_frame: ABSENT,
+        thread_running_task: ABSENT,
+        thread_holds_gil: ABSENT,
+        thread_gil_requested: ABSENT,
+        thread_interp: ABSENT,
+        interp_ceval_gil: ABSENT,
+        gil_locked: ABSENT,
+        gil_holder: ABSENT,
+        gil_enabled: ABSENT,
+        frame_executable: 0,
+        frame_previous: 8,
+        frame_instruction: 16,
+        frame_owner: 24,
+        frame_tlbc_index: ABSENT,
+        code_qualname: 0,
+        code_firstlineno: 8,
+        code_linetable: 16,
+        code_code_adaptive: 24,
+        code_tlbc: ABSENT,
+        code_array_size: ABSENT,
+        code_array_entries: ABSENT,
+        stack_refs: 0,
+        owner_entry: 3,
+        runtime_interpreters_head: ABSENT,
+        interp_next: ABSENT,
+        interp_threads_head: ABSENT,
+        thread_next: ABSENT,
+        frame_function: ABSENT,
+        pad: 0,
+        runtime: 0,
+        ns_dev: 0,
+        ns_ino: 0,
+    };
+
+    let walk_depth = |depth: usize| -> Vec<u8> {
+        let mut mem: BTreeMap<u64, u64> = BTreeMap::new();
+        let state = 0x10_0000_u64;
+        let code = 0x20_0000_u64;
+        let base_frame = 0x30_0000_u64;
+
+        mem.insert(state, 42); // native_id
+        mem.insert(state + 8, base_frame); // current_frame
+        mem.insert(code, 0x9001); // qualname
+        mem.insert(code + 8, 10); // firstlineno
+        mem.insert(code + 16, 0x9002); // linetable
+
+        for i in 0..depth {
+            let f = base_frame + (i as u64) * 32;
+            let prev = if i + 1 < depth { f + 32 } else { 0 };
+            mem.insert(f, code);
+            mem.insert(f + 8, prev);
+            mem.insert(f + 16, code + 24);
+            mem.insert(f + 24, 0); // owner = thread frame (not entry)
+        }
+
+        let read = |addr: u64, out: &mut [u8]| {
+            let aligned = addr & !7;
+            let shift = (addr & 7) as usize;
+            let Some(&word) = mem.get(&aligned) else {
+                return false;
+            };
+            let bytes = word.to_le_bytes();
+            let Some(slice) = bytes.get(shift..shift + out.len()) else {
+                return false;
+            };
+            out.copy_from_slice(slice);
+            true
+        };
+        let mut out = Vec::new();
+        walk_python(&layout, 8, 7, 42, state, &read, &mut out);
+        out
+    };
+
+    // 200-deep recursion completes cleanly without truncating at the old 128-frame cap.
+    let deep = walk_depth(200);
+    let parsed = decode_py(&deep).expect("decode deep py stack");
+    assert_eq!(parsed.end, PyEnd::Complete);
+    assert_eq!(parsed.frames.len(), 200);
+
+    // 300-deep recursion caps cleanly at PY_FRAMES (256) with PyEnd::Bounded.
+    let capped = walk_depth(300);
+    let parsed_cap = decode_py(&capped).expect("decode capped py stack");
+    assert_eq!(parsed_cap.end, PyEnd::Bounded);
+    assert_eq!(parsed_cap.frames.len(), 256);
+}

@@ -283,6 +283,14 @@ impl Processor {
             self.sink
                 .builder
                 .count(AccountKind::Truncated as u32 + reason as u32, 1);
+            if let Some(m) = marker
+                && m == Truncation::InterpretedEnded
+                && m != reason
+            {
+                self.sink
+                    .builder
+                    .count(AccountKind::Truncated as u32 + m as u32, 1);
+            }
         }
 
         if let Some(leaf) = kernel {

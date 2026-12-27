@@ -17,7 +17,7 @@ use super::sampler_wire::{
     V8_ISOLATE_SLOT,
 };
 
-const PY_FRAMES: usize = 128;
+const PY_FRAMES: usize = 256;
 const PY_SEARCH: usize = 1024;
 
 const PY_END_COMPLETE: u8 = 0;

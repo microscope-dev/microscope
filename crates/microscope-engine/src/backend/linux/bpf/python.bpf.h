@@ -4,7 +4,7 @@
 
 #include "records.h"
 
-#define PY_FRAMES 128
+#define PY_FRAMES 256
 
 #define PY_SEARCH 1024
 
@@ -40,10 +40,10 @@ static __always_inline u8 py_gil(const struct py_layout *layout, u64 state)
 	    layout->gil_locked == PY_ABSENT || layout->gil_holder == PY_ABSENT)
 		return PY_GIL_UNKNOWN;
 
-	u64 interp = 0, gil = 0, holder = 0;
-	if (py_word(state + layout->thread_interp, &interp) || !interp)
+	u64 tmp = 0, gil = 0;
+	if (py_word(state + layout->thread_interp, &tmp) || !tmp)
 		return PY_GIL_UNKNOWN;
-	if (py_word(interp + layout->interp_ceval_gil, &gil) || !gil)
+	if (py_word(tmp + layout->interp_ceval_gil, &gil) || !gil)
 		return PY_GIL_UNKNOWN;
 	if (layout->gil_enabled != PY_ABSENT) {
 		if (py_int(gil + layout->gil_enabled, &flag))
@@ -52,9 +52,9 @@ static __always_inline u8 py_gil(const struct py_layout *layout, u64 state)
 			return PY_GIL_OFF;
 	}
 
-	if (py_int(gil + layout->gil_locked, &flag) || py_word(gil + layout->gil_holder, &holder))
+	if (py_int(gil + layout->gil_locked, &flag) || py_word(gil + layout->gil_holder, &tmp))
 		return PY_GIL_UNKNOWN;
-	return flag == 1 && holder == state ? PY_GIL_HELD : PY_GIL_RELEASED;
+	return flag == 1 && tmp == state ? PY_GIL_HELD : PY_GIL_RELEASED;
 }
 
 static __always_inline u64 py_bytecode(const struct py_layout *layout, u64 frame, u64 code)
@@ -66,16 +66,17 @@ static __always_inline u64 py_bytecode(const struct py_layout *layout, u64 frame
 		return 0;
 
 	s32 index = 0;
-	u64 copies = 0, count = 0, bytecode = 0;
+	u64 tmp = 0;
 	if (py_int(frame + layout->frame_tlbc_index, &index) || index < 0)
 		return 0;
-	if (py_word(code + layout->code_tlbc, &copies) || !copies)
+	if (py_word(code + layout->code_tlbc, &tmp) || !tmp)
 		return 0;
-	if (py_word(copies + layout->code_array_size, &count) || (u64)index >= count)
+	u64 copies = tmp;
+	if (py_word(copies + layout->code_array_size, &tmp) || (u64)index >= tmp)
 		return 0;
-	if (py_word(copies + layout->code_array_entries + (u64)index * 8, &bytecode))
+	if (py_word(copies + layout->code_array_entries + (u64)index * 8, &tmp))
 		return 0;
-	return bytecode;
+	return tmp;
 }
 
 static __always_inline u64 py_code(const struct py_layout *layout, u64 executable)
@@ -184,6 +185,95 @@ static __always_inline u64 py_resolve_state(const struct py_layout *layout, u64 
 	return py_find(layout, native);
 }
 
+struct py_walk_ctx {
+	const struct py_layout *layout;
+	struct py_stack *stack;
+	u64 frame;
+	u64 base;
+};
+
+static __always_inline long py_walk_step(u32 i, struct py_walk_ctx *ctx)
+{
+	if (i >= PY_FRAMES)
+		return 1;
+	const struct py_layout *layout = ctx->layout;
+	struct py_stack *stack = ctx->stack;
+	struct py_stack_record *header = &stack->header;
+	u64 frame = ctx->frame;
+	u64 base = ctx->base;
+
+	if (!frame) {
+		header->end = base && i ? PY_END_BEFORE_BASE : PY_END_COMPLETE;
+		return 1;
+	}
+	if (base && frame == base) {
+		header->end = PY_END_COMPLETE;
+		return 1;
+	}
+
+	struct py_frame *out = &stack->frames[i];
+	out->owner = 0;
+	out->pad = 0;
+	out->code = 0;
+	out->qualname = 0;
+	out->linetable = 0;
+	out->function = 0;
+	out->first_line = 0;
+	out->offset = PY_NO_OFFSET;
+
+	u64 tmp = 0;
+	if (py_word(frame + layout->frame_executable, &tmp)) {
+		header->end = PY_END_UNREADABLE;
+		return 1;
+	}
+	u64 executable = tmp;
+	if (py_word(frame + layout->frame_instruction, &tmp)) {
+		header->end = PY_END_UNREADABLE;
+		return 1;
+	}
+	u64 instruction = tmp;
+	if (py_word(frame + layout->frame_previous, &tmp)) {
+		header->end = PY_END_UNREADABLE;
+		return 1;
+	}
+	u64 previous = tmp;
+	u8 owner = 0;
+	if (bpf_probe_read_user(&owner, sizeof(owner),
+				(const void *)(frame + layout->frame_owner))) {
+		header->end = PY_END_UNREADABLE;
+		return 1;
+	}
+	out->owner = owner;
+
+	if (owner != layout->owner_entry) {
+		u64 code = py_code(layout, executable);
+		if (!code || py_word(code + layout->code_qualname, &out->qualname) ||
+		    py_word(code + layout->code_linetable, &out->linetable) ||
+		    py_int(code + layout->code_firstlineno, &out->first_line)) {
+			header->end = PY_END_UNREADABLE;
+			return 1;
+		}
+
+		out->code = code;
+
+		if (layout->frame_function != PY_ABSENT)
+			py_word(frame + layout->frame_function, &out->function);
+		u64 bytecode = py_bytecode(layout, frame, code);
+		s64 offset = (s64)(instruction - bytecode);
+		if (bytecode && offset >= -(s64)0x7fffffff && offset <= (s64)0x7fffffff)
+			out->offset = (s32)offset;
+	}
+
+	header->frames = i + 1;
+	ctx->frame = previous;
+	return 0;
+}
+
+static long py_walk_callback(u32 index, void *context)
+{
+	return py_walk_step(index, context);
+}
+
 __noinline int py_walk(const struct py_layout *layout, struct py_stack *stack, u64 state)
 {
 	if (!layout || !stack)
@@ -206,82 +296,38 @@ __noinline int py_walk(const struct py_layout *layout, struct py_stack *stack, u
 	if (layout->thread_running_task != PY_ABSENT)
 		py_word(state + layout->thread_running_task, &header->running_task);
 
-	u64 frame = 0, base = 0;
-	if (py_word(state + layout->thread_current_frame, &frame)) {
+	struct py_walk_ctx ctx = {
+		.layout = layout,
+		.stack = stack,
+		.frame = 0,
+		.base = 0,
+	};
+	if (py_word(state + layout->thread_current_frame, &ctx.frame)) {
 		header->end = PY_END_UNREADABLE;
 		return 0;
 	}
-	if (layout->cframe_current_frame != PY_ABSENT && frame &&
-	    py_word(frame + layout->cframe_current_frame, &frame)) {
+	if (layout->cframe_current_frame != PY_ABSENT && ctx.frame &&
+	    py_word(ctx.frame + layout->cframe_current_frame, &ctx.frame)) {
 		header->end = PY_END_UNREADABLE;
 		return 0;
 	}
 	if (layout->thread_base_frame != PY_ABSENT &&
-	    py_word(state + layout->thread_base_frame, &base)) {
+	    py_word(state + layout->thread_base_frame, &ctx.base)) {
 		header->end = PY_END_UNREADABLE;
 		return 0;
 	}
 
 	header->end = PY_END_BOUNDED;
-	u32 count = 0;
-	for (u32 i = 0; i < PY_FRAMES; i++) {
-
-		if (!frame) {
-			header->end = base && i ? PY_END_BEFORE_BASE : PY_END_COMPLETE;
-			break;
-		}
-		if (base && frame == base) {
-			header->end = PY_END_COMPLETE;
-			break;
-		}
-
-		struct py_frame *out = &stack->frames[i];
-		u64 executable = 0, instruction = 0, previous = 0;
-		u8 owner = 0;
-		if (py_word(frame + layout->frame_executable, &executable) ||
-		    py_word(frame + layout->frame_instruction, &instruction) ||
-		    py_word(frame + layout->frame_previous, &previous) ||
-		    bpf_probe_read_user(&owner, sizeof(owner),
-					(const void *)(frame + layout->frame_owner))) {
-			header->end = PY_END_UNREADABLE;
-			break;
-		}
-
-		out->owner = owner;
-		out->pad = 0;
-		out->code = 0;
-		out->qualname = 0;
-		out->linetable = 0;
-		out->function = 0;
-		out->first_line = 0;
-		out->offset = PY_NO_OFFSET;
-
-		if (owner != layout->owner_entry) {
-			u64 code = py_code(layout, executable);
-			if (!code || py_word(code + layout->code_qualname, &out->qualname) ||
-			    py_word(code + layout->code_linetable, &out->linetable) ||
-			    py_int(code + layout->code_firstlineno, &out->first_line)) {
-				header->end = PY_END_UNREADABLE;
+	if (loop_helper) {
+		bpf_loop(PY_FRAMES, py_walk_callback, &ctx, 0);
+	} else {
+		for (u32 i = 0; i < PY_FRAMES; i++)
+			if (py_walk_step(i, &ctx))
 				break;
-			}
-
-			out->code = code;
-
-			if (layout->frame_function != PY_ABSENT)
-				py_word(frame + layout->frame_function, &out->function);
-			u64 bytecode = py_bytecode(layout, frame, code);
-			s64 offset = (s64)(instruction - bytecode);
-			if (bytecode && offset >= -(s64)0x7fffffff && offset <= (s64)0x7fffffff)
-				out->offset = (s32)offset;
-		}
-
-		count = i + 1;
-		frame = previous;
 	}
 
-	if (header->end == PY_END_BOUNDED && (!frame || (base && frame == base)))
-		header->end = !frame && base ? PY_END_BEFORE_BASE : PY_END_COMPLETE;
+	if (header->end == PY_END_BOUNDED && (!ctx.frame || (ctx.base && ctx.frame == ctx.base)))
+		header->end = !ctx.frame && ctx.base ? PY_END_BEFORE_BASE : PY_END_COMPLETE;
 
-	header->frames = count;
-	return count;
+	return header->frames;
 }

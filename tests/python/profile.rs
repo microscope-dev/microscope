@@ -1701,6 +1701,90 @@ while time.process_time() < end:
             "expected noline.py location on closure.<locals>.inner: {inner_rows:?}"
         );
     }
+
+    #[test]
+    #[ignore = "needs CAP_BPF and CAP_PERFMON: run with `just test-bpf`"]
+    fn deep_python_recursion_walks_200_frames_and_warns_past_256() {
+        let scratch = crate::support::ScratchDir::new("python-bpf-deep");
+        let script_path = scratch.path().join("deep.py");
+        std::fs::write(
+            &script_path,
+            r#"import sys, time
+sys.setrecursionlimit(5000)
+def burn(s):
+    end = time.thread_time() + s
+    x = 0
+    while time.thread_time() < end:
+        for i in range(500):
+            x = (x * 31 + i) & 0xffff
+def rec(n):
+    if n == 0:
+        return burn(0.02)
+    return rec(n - 1)
+def outer(depth):
+    rec(depth)
+depth = int(sys.argv[1])
+end = time.process_time() + 0.4
+while time.process_time() < end:
+    outer(depth)
+"#,
+        )
+        .expect("write deep.py");
+
+        let run = |depth: &str| -> (Profile, String) {
+            let out = scratch.path().join(format!("deep-{depth}.usprof"));
+            let finished = Command::new(held::launcher())
+                .arg(crate::support::microscope_bin())
+                .args(["record", "--syscalls", "off", "--output"])
+                .arg(&out)
+                .env_remove(python::SYSCONFIGDATA_NAME)
+                .arg("--")
+                .arg(python::interpreter("3.14"))
+                .args(["-I", "-B"])
+                .arg(&script_path)
+                .arg(depth)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .output()
+                .expect("run deep record");
+            assert!(
+                finished.status.success(),
+                "deep {depth} record failed: {}",
+                String::from_utf8_lossy(&finished.stderr)
+            );
+            (
+                Profile::read(&out).expect("read deep profile").profile,
+                String::from_utf8_lossy(&finished.stderr).into_owned(),
+            )
+        };
+
+        // 200-deep recursion fits within PY_FRAMES=256: outer() holds almost all CPU,
+        // and no interpreted-truncation warning fires.
+        let (prof200, err200) = run("200");
+        assert!(
+            !err200.contains("hit the interpreted stack frame limit"),
+            "unexpected truncation warning at depth 200:\n{err200}"
+        );
+        let paths200 = paths(&prof200, Source::Samples, Look::Code);
+        let total200: u64 = paths200.values().sum();
+        let outer200: u64 = paths200
+            .iter()
+            .filter(|(p, _)| p.iter().any(|f| f.starts_with("outer ")))
+            .map(|(_, w)| *w)
+            .sum();
+        assert!(
+            total200 > 0 && outer200 * 10 > total200 * 7,
+            "expected outer() to hold >70% of CPU at depth 200, got {outer200}/{total200}"
+        );
+
+        // 300-deep recursion exceeds PY_FRAMES=256 and warns clearly.
+        let (_prof300, err300) = run("300");
+        assert!(
+            err300.contains("hit the interpreted stack frame limit"),
+            "expected truncation warning at depth 300:\n{err300}"
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]
