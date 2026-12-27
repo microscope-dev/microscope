@@ -70,7 +70,7 @@ impl std::fmt::Display for RecordNote {
             ),
             Self::SyscallsBreakpoints => write!(
                 f,
-                "system calls are traced via stub breakpoints (~12-14 us per traced call; use --syscall-filter to leave untraced calls at zero overhead; SIGKILL of microscope will terminate the target)"
+                "system calls are traced via stub breakpoints (~45-50 us per traced call; use --syscall-filter to leave untraced calls at zero overhead; SIGKILL of microscope will terminate the target)"
             ),
             Self::CyclesFallback { why } => f.write_str(why),
             Self::RateLimited { asked, limit } => write!(

@@ -661,6 +661,11 @@ fn macos_record_options_resolution_matches_platform_contract() {
         super::super::syscall_trace::SyscallEngine::Breakpoints
     );
     assert!(notes.contains(&super::RecordNote::SyscallsBreakpoints));
+    let breakpoint_note = super::RecordNote::SyscallsBreakpoints.to_string();
+    assert!(
+        breakpoint_note.contains("~45-50 us per traced call"),
+        "unexpected macOS syscall overhead note: {breakpoint_note}"
+    );
 
     // 5. --preset prod allows 99 Hz sampling, rejects explicit --syscalls.
     assert_eq!(Preset::Production.rate_for(crate::TargetOs::Macos), 99);

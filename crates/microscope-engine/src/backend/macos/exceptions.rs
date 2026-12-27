@@ -1,6 +1,6 @@
 //! Shared [`MachExceptionSession`] primitive powering both Phase 4 debugging
 //! (`SuspendAndBatch` + `ReplyNow` signal pass-through) and Phase 8 syscall
-//! tracing (`ReplyNow` 100% inline at ~12–14 µs/call).
+//! tracing (`ReplyNow` 100% inline at ~45–50 µs/call).
 //!
 //! Manages dual-mask Mach exception ports (MIG 2407/2507 with inline arm64
 //! state for `EXC_MASK_BREAKPOINT`, MIG 2405/2505 for remaining masks),

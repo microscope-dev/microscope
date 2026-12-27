@@ -3,7 +3,7 @@
 //!
 //! Patches `brk #0` onto selected `svc #0x80` stub entry/exit instructions in
 //! `libsystem_kernel.dylib` and `/usr/lib/dyld`, emulates each replaced
-//! instruction inline via MIG 2407/2507 `ReplyNow` (~12–14 µs/call), forwards
+//! instruction inline via MIG 2407/2507 `ReplyNow` (~45–50 µs/call), forwards
 //! BSD signals via `PT_THUPDATE`, tracks `fork`/`execve`/`siglongjmp`, and
 //! restores all modified bytes and exception ports on clean detach.
 
@@ -223,6 +223,40 @@ impl RateLimiter {
     }
 }
 
+/// Raw stack snapshot captured while a thread is stopped on syscall exit,
+/// unwound asynchronously on the consumer thread so target threads resume
+/// immediately after `ReplyNow`.
+pub(super) struct RawSyscallStack {
+    pub pid: u32,
+    pub state: ArmThreadState64,
+    pub bytes: Vec<u8>,
+}
+
+/// Event queued from the Mach exception thread to the consumer drain loop.
+pub(super) struct QueuedEvent {
+    pub event: TraceEvent,
+    pub raw_stack: Option<RawSyscallStack>,
+}
+
+/// Unwinds a [`RawSyscallStack`] on the consumer thread using `stacks`.
+pub(super) fn unwind_raw_stack(
+    stacks: &super::stacks::SharedStacks,
+    raw: &RawSyscallStack,
+) -> crate::syscalls::CallStack {
+    let regs_obj = crate::arch::Registers::Aarch64(raw.state.to_registers(0));
+    let registers: Vec<_> = regs_obj.register_file().iter().collect();
+    let sample = crate::unwind::sample::SampledState {
+        registers: &registers,
+        stack: &raw.bytes,
+        chain: &[],
+        others: None,
+    };
+    let mut guard = stacks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.unwind_sampled(Pid::new(raw.pid), sample, None)
+}
+
 /// Inline Mach exception handler for macOS arm64 syscall tracing.
 pub(super) struct SyscallBreakerHandler {
     root_pid: u32,
@@ -232,7 +266,7 @@ pub(super) struct SyscallBreakerHandler {
     in_flight: HashMap<(u32, u64), Vec<InFlightCall>>,
     config: BreakerConfig,
     limiter: Option<RateLimiter>,
-    events: Sender<TraceEvent>,
+    events: Sender<QueuedEvent>,
     detached: bool,
 }
 
@@ -243,7 +277,7 @@ impl SyscallBreakerHandler {
         initial: TracedProcess,
         access_table: ProcessAccessTable,
         config: BreakerConfig,
-        events: Sender<TraceEvent>,
+        events: Sender<QueuedEvent>,
     ) -> Self {
         let limiter = config.kept_per_second.map(RateLimiter::new);
         let mut processes = BTreeMap::new();
@@ -268,27 +302,21 @@ impl SyscallBreakerHandler {
         )
     }
 
-    fn unwind_syscall_stack(
+    fn capture_raw_stack(
         &self,
         pid: u32,
         task_port: &SendRight,
         state: &ArmThreadState64,
-    ) -> Option<crate::syscalls::CallStack> {
-        let stacks = self.config.stacks.as_ref()?;
-        let regs_obj = crate::arch::Registers::Aarch64(state.to_registers(0));
-        let registers: Vec<_> = regs_obj.register_file().iter().collect();
+    ) -> Option<RawSyscallStack> {
+        self.config.stacks.as_ref()?;
         let mut stack_buf = [0_u8; 4096];
         let copied = MacosTask::read_stack_from_port(task_port, state.sp, &mut stack_buf);
-        let sample = crate::unwind::sample::SampledState {
-            registers: &registers,
-            stack: stack_buf.get(..copied).unwrap_or_default(),
-            chain: &[],
-            others: None,
-        };
-        let mut guard = stacks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Some(guard.unwind_sampled(Pid::new(pid), sample, None))
+        let bytes = stack_buf.get(..copied).unwrap_or_default().to_vec();
+        Some(RawSyscallStack {
+            pid,
+            state: *state,
+            bytes,
+        })
     }
 
     fn try_follow_spawned_child(&mut self, child_pid: u32, now: u64) {
@@ -343,11 +371,13 @@ impl SyscallBreakerHandler {
     }
 
     fn emit(&self, event: TraceEvent) {
-        let _ = self.events.send(event);
+        let _ = self.events.send(QueuedEvent {
+            event,
+            raw_stack: None,
+        });
     }
 
-    fn emit_call(&mut self, event: SyscallEvent) {
-        let now = event.time();
+    fn allow_call(&mut self, now: u64) -> bool {
         if let Some(ref mut limiter) = self.limiter {
             let (keep, flushed) = limiter.allow(now);
             if flushed > 0 {
@@ -357,11 +387,15 @@ impl SyscallBreakerHandler {
                     why: Loss::Capped,
                 });
             }
-            if !keep {
-                return;
-            }
+            return keep;
         }
-        self.emit(TraceEvent::Call(event));
+        true
+    }
+
+    fn emit_call(&mut self, event: SyscallEvent) {
+        if self.allow_call(event.time()) {
+            self.emit(TraceEvent::Call(event));
+        }
     }
 
     fn handle_unknown_child_breakpoint(
@@ -679,20 +713,24 @@ impl SyscallBreakerHandler {
                     }
                 }
 
-                let stack = self.unwind_syscall_stack(pid, &exc.task_port, state);
-
-                self.emit_call(SyscallEvent {
-                    thread,
-                    process,
-                    call: frame.call,
-                    args: frame.args,
-                    captured: frame.captured,
-                    outcome,
-                    entered: Some(frame.entered_ns),
-                    exited: Some(now),
-                    stack,
-                    flags: EventFlags::default(),
-                });
+                if self.allow_call(now) {
+                    let raw_stack = self.capture_raw_stack(pid, &exc.task_port, state);
+                    let _ = self.events.send(QueuedEvent {
+                        event: TraceEvent::Call(SyscallEvent {
+                            thread,
+                            process,
+                            call: frame.call,
+                            args: frame.args,
+                            captured: frame.captured,
+                            outcome,
+                            entered: Some(frame.entered_ns),
+                            exited: Some(now),
+                            stack: None,
+                            flags: EventFlags::default(),
+                        }),
+                        raw_stack,
+                    });
+                }
 
                 ExcDisposition::ReplyNow {
                     kern_return: REPLY_HANDLED,

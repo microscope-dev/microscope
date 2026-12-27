@@ -150,7 +150,7 @@ impl PlatformCapabilities {
                     "--syscalls counts is not supported on macOS: low-overhead syscall counting requires Linux eBPF; use --syscalls calls (or --syscall-filter) instead",
                 ),
                 syscall_calls: Support::Limited(
-                    "uses stub breakpoints on libsystem_kernel and dyld (~12–14 us per traced call; 0 ns when filtered out)",
+                    "uses stub breakpoints on libsystem_kernel and dyld (~45–50 us per traced call; 0 ns when filtered out)",
                 ),
                 syscall_default_on_record: false,
                 requires_allow_stopping_for_syscalls: false,

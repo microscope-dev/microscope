@@ -28,7 +28,8 @@ pub mod breakpoints {
     use super::super::sys::{self, ReceiveRight};
     use super::super::task::{MacosTask, classify_pid_refusal};
     use super::handler::{
-        BreakerConfig, SyscallBreakerHandler, TracedProcess, scan_and_patch_stubs,
+        BreakerConfig, QueuedEvent, SyscallBreakerHandler, TracedProcess, scan_and_patch_stubs,
+        unwind_raw_stack,
     };
     use super::{Finished, Sink, TraceOptions};
 
@@ -50,7 +51,7 @@ pub mod breakpoints {
         held: bool,
         options: &TraceOptions,
         access_table: &ProcessAccessTable,
-        events: mpsc::Sender<TraceEvent>,
+        events: mpsc::Sender<QueuedEvent>,
     ) -> Result<(ActiveTarget, u64), BreakpointError> {
         let task = if let Some(live) = access_table.lookup_task(pid) {
             live
@@ -131,6 +132,15 @@ pub mod breakpoints {
         };
         traced.seed_leader_thread();
 
+        // Pre-warm module mappings while the target is guaranteed alive so
+        // async stack unwinding on the drain thread never races process exit.
+        if let Some(ref stacks) = options.stacks {
+            let mut guard = stacks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _ = guard.unwinding(crate::model::Pid::new(pid), None);
+        }
+
         drop(suspend);
 
         let config = BreakerConfig {
@@ -149,9 +159,35 @@ pub mod breakpoints {
         Ok((ActiveTarget { pid, session }, unmatched))
     }
 
+    fn deliver_queued(
+        mut queued: QueuedEvent,
+        stacks: Option<&super::stacks::SharedStacks>,
+        root_pid: Option<u32>,
+        end: &mut Option<ProcessEnd>,
+        sink: &mut impl Sink,
+    ) {
+        if let Some(raw) = queued.raw_stack.as_ref()
+            && let Some(stacks) = stacks
+            && let TraceEvent::Call(ref mut call) = queued.event
+        {
+            call.stack = Some(unwind_raw_stack(stacks, raw));
+        }
+        if let TraceEvent::Exit {
+            process,
+            end: proc_end,
+            ..
+        } = &queued.event
+            && Some(process.get()) == root_pid
+        {
+            *end = Some(*proc_end);
+        }
+        sink.event(queued.event);
+    }
+
     fn drain_loop(
         targets: Vec<ActiveTarget>,
-        rx: &mpsc::Receiver<TraceEvent>,
+        rx: &mpsc::Receiver<QueuedEvent>,
+        stacks: Option<&super::stacks::SharedStacks>,
         stop: &AtomicBool,
         sink: &mut impl Sink,
     ) -> Finished {
@@ -160,18 +196,7 @@ pub mod breakpoints {
 
         while !stop.load(Ordering::Relaxed) {
             match rx.recv_timeout(Duration::from_millis(20)) {
-                Ok(event) => {
-                    if let TraceEvent::Exit {
-                        process,
-                        end: proc_end,
-                        ..
-                    } = &event
-                        && Some(process.get()) == root_pid
-                    {
-                        end = Some(*proc_end);
-                    }
-                    sink.event(event);
-                }
+                Ok(queued) => deliver_queued(queued, stacks, root_pid, &mut end, sink),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
@@ -181,17 +206,8 @@ pub mod breakpoints {
             target.session.stop_and_join();
         }
 
-        while let Ok(event) = rx.try_recv() {
-            if let TraceEvent::Exit {
-                process,
-                end: proc_end,
-                ..
-            } = &event
-                && Some(process.get()) == root_pid
-            {
-                end = Some(*proc_end);
-            }
-            sink.event(event);
+        while let Ok(queued) = rx.try_recv() {
+            deliver_queued(queued, stacks, root_pid, &mut end, sink);
         }
 
         Finished { end }
@@ -228,7 +244,13 @@ pub mod breakpoints {
             });
         }
         sink.attached(pid);
-        Ok(drain_loop(vec![active], &rx, stop, sink))
+        Ok(drain_loop(
+            vec![active],
+            &rx,
+            options.stacks.as_ref(),
+            stop,
+            sink,
+        ))
     }
 
     /// Attaches to an already-running macOS process via `PT_ATTACHEXC` and traces
@@ -261,7 +283,13 @@ pub mod breakpoints {
             });
         }
         sink.attached(pid);
-        Ok(drain_loop(vec![active], &rx, stop, sink))
+        Ok(drain_loop(
+            vec![active],
+            &rx,
+            options.stacks.as_ref(),
+            stop,
+            sink,
+        ))
     }
 
     /// Attaches to multiple already-running macOS processes and merges their
@@ -317,7 +345,7 @@ pub mod breakpoints {
         if let Some(&first) = pids.first() {
             sink.attached(first);
         }
-        Ok(drain_loop(active, &rx, stop, sink))
+        Ok(drain_loop(active, &rx, options.stacks.as_ref(), stop, sink))
     }
 }
 
