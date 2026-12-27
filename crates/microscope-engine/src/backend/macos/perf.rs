@@ -377,7 +377,7 @@ fn sampler_config(options: &EventOptions, follow_children: bool) -> SamplerConfi
     SamplerConfig {
         period,
         stack_bytes: usize::try_from(options.stack_bytes)
-            .unwrap_or(16 * 1024)
+            .unwrap_or(32 * 1024)
             .clamp(512, 65_120),
         switches: options.switches,
         follow_children,

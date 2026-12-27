@@ -152,9 +152,8 @@ impl Preset {
     pub const fn stack_copy_for(self, os: crate::TargetOs) -> StackCopy {
         match (os, self) {
             (_, Self::Production) => StackCopy::Auto,
-            (crate::TargetOs::Macos, Self::Development) | (_, Self::Maximum) => {
-                StackCopy::Bytes(MAX_RATE_STACK_COPY)
-            }
+            (crate::TargetOs::Macos, Self::Development) => StackCopy::Bytes(DEEP_STACK_COPY),
+            (_, Self::Maximum) => StackCopy::Bytes(MAX_RATE_STACK_COPY),
             (_, Self::Development) => StackCopy::Bytes(DEV_STACK_COPY),
         }
     }
