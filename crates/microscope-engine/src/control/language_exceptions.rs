@@ -442,7 +442,22 @@ fn managed_log_batch<P: LiveTraceOps>(
                         |_| crate::LogPart::Text(value.to_string().into()),
                         |expr| crate::LogPart::Value {
                             expression: expr,
-                            type_info: None,
+                            type_info: Some(crate::TypeInfo {
+                                reference: crate::TypeReference {
+                                    image: crate::ModuleImageId::new(0),
+                                    id: crate::TypeId::new(0),
+                                },
+                                name: "int".into(),
+                                byte_size: Some(8),
+                                kind: crate::TypeKind::Base(crate::BaseType {
+                                    name: "int".into(),
+                                    base_name: "int".into(),
+                                    encoding: crate::BaseTypeEncoding::Signed,
+                                    byte_size: 8,
+                                    bit_size: None,
+                                }),
+                                identity: None,
+                            }),
                             state: crate::VariableState::Available {
                                 source: crate::VariableValueSource::Computed,
                                 raw: None,

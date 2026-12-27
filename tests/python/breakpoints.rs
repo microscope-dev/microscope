@@ -959,3 +959,41 @@ async fn false_condition_in_tight_loop_evaluates_in_process_without_trapping() {
         "100k false condition hits took {elapsed_ms:.2} ms (expected in-process eval << 1500 ms)"
     );
 }
+
+#[test]
+fn python_logpoint_formats_integers_and_expressions_in_cli() {
+    let scratch = crate::support::ScratchDir::new("python-logpoint-cli");
+    let script = scratch.path().join("log_ints.py");
+    std::fs::write(
+        &script,
+        "def run():\n    total = 0\n    for i in range(100):\n        total += i\n    return total\n\nprint('DONE', run(), flush=True)\n",
+    )
+    .expect("write log_ints.py");
+
+    let output = std::process::Command::new(crate::support::microscope_bin())
+        .current_dir(scratch.path())
+        .args([
+            "debug",
+            "--batch",
+            "-e",
+            "break log_ints.py:4 if i >= 98 log 'i={i}, sq={i*i}'",
+            "-e",
+            "run",
+        ])
+        .arg(python::interpreter("3.14"))
+        .arg("--")
+        .arg(&script)
+        .output()
+        .expect("run microscope debug with Python logpoint");
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        combined.contains("i=98, sq=9604")
+            && combined.contains("i=99, sq=9801")
+            && !combined.contains("<unknown value>"),
+        "expected formatted integer logpoint output without <unknown value>:\n{combined}"
+    );
+}
