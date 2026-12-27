@@ -452,3 +452,47 @@ async fn attach_names_holding_debugger_when_already_traced() {
     debugger.shutdown().await.expect("detach first debugger");
     assert_eq!(exit_code(child), Some(23));
 }
+
+#[tokio::test]
+async fn attach_warns_about_unattached_child_processes() {
+    let mut parent = std::process::Command::new("sh")
+        .args([
+            "-c",
+            "exec 3<&0; cat <&3 & c1=$!; cat <&3 & c2=$!; trap 'kill $c1 $c2 2>/dev/null' EXIT TERM INT; echo READY; wait",
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn parent with two children");
+
+    let mut reader = std::io::BufReader::new(parent.stdout.take().expect("parent stdout"));
+    let mut ready = String::new();
+    std::io::BufRead::read_line(&mut reader, &mut ready).expect("read READY");
+    assert!(ready.contains("READY"), "unexpected stdout: {ready}");
+
+    let parent_pid = parent.id();
+    let output = std::process::Command::new(support::microscope_bin())
+        .args([
+            "debug",
+            "--batch",
+            "-p",
+            &parent_pid.to_string(),
+            "-e",
+            "detach",
+        ])
+        .output()
+        .expect("run microscope attach on parent");
+
+    let _ = parent.kill();
+    let _ = parent.wait();
+
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        combined.contains("2 child processes are not attached"),
+        "expected unattached child processes notice, got:\n{combined}"
+    );
+}

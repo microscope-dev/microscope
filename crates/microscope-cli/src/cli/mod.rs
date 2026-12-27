@@ -747,21 +747,40 @@ impl Cli {
             for warning in format::core_module_warnings(core) {
                 self.warn(&warning);
             }
-        } else if !args.batch {
-            let action = if args.attached().is_some() {
-                "attached to"
-            } else {
-                "debugging"
-            };
+        } else {
+            if !args.batch {
+                let action = if args.attached().is_some() {
+                    "attached to"
+                } else {
+                    "debugging"
+                };
 
-            emit(&format!(
-                "{} {}{}",
-                stdout.paint(Role::Success, action),
-                stdout.paint(Role::Metadata, self.debugger().executable().display()),
-                args.attached()
-                    .map(|pid| format!(" (process {pid})"))
-                    .unwrap_or_default()
-            ))?;
+                emit(&format!(
+                    "{} {}{}",
+                    stdout.paint(Role::Success, action),
+                    stdout.paint(Role::Metadata, self.debugger().executable().display()),
+                    args.attached()
+                        .map(|pid| format!(" (process {pid})"))
+                        .unwrap_or_default()
+                ))?;
+            }
+
+            if let Some(pid) = args.attached()
+                && let Ok(root) = u32::try_from(pid.get())
+            {
+                let descendants = microscope_engine::backend::descendant_pids(root);
+                let unattached = descendants.iter().filter(|&&child| child != root).count();
+                if unattached > 0 {
+                    let noun = if unattached == 1 {
+                        "child process is"
+                    } else {
+                        "child processes are"
+                    };
+                    self.warn(&format!(
+                        "{unattached} {noun} not attached (breakpoints in existing workers will not fire; attach to a worker PID directly or launch under microscope)"
+                    ));
+                }
+            }
         }
 
         Ok(())
