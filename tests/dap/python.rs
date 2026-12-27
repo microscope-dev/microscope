@@ -111,11 +111,23 @@ fn a_launched_python_program_breaks_steps_and_stops_at_an_uncaught_exception() {
     assert_eq!(stop.reason, "breakpoint", "{stop:?}");
     assert_eq!(stop.body["hitBreakpointIds"], json!([1]), "{stop:?}");
     let frame = assert_focused(&mut dap, &stop, "caller", "CALLER_CALL");
+    let caller_scopes = dap.request("scopes", json!({"frameId": frame["id"]}));
+    assert_eq!(
+        caller_scopes["scopes"][0]["line"],
+        line_of(&source("python/stepping.py"), "def caller():"),
+        "scopes should report function first line: {caller_scopes}"
+    );
     assert_eq!(variable(&mut dap, &frame, "Locals", "start"), "1");
 
     let stop = resume(&mut dap, "stepIn", &stop);
     assert_eq!(stop.reason, "step", "{stop:?}");
     let frame = assert_focused(&mut dap, &stop, "callee", "CALLEE_FIRST");
+    let callee_scopes = dap.request("scopes", json!({"frameId": frame["id"]}));
+    assert_eq!(
+        callee_scopes["scopes"][0]["line"],
+        line_of(&source("python/stepping.py"), "def callee(value):"),
+        "scopes should report callee first line: {callee_scopes}"
+    );
     assert_eq!(variable(&mut dap, &frame, "Arguments", "value"), "1");
     let stop = resume(&mut dap, "stepOut", &stop);
     assert_focused(&mut dap, &stop, "caller", "CALLER_CALL");

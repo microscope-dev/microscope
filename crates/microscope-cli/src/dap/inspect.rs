@@ -563,6 +563,25 @@ impl Session {
         let arguments = parse::<ScopesArguments>(arguments, "scopes arguments")?;
         let context = self.frame_context(arguments.frame_id)?;
         let mut scopes = Vec::new();
+        let frame = self.frame_of(context).await;
+        let scope_line = frame.as_ref().and_then(|frame| {
+            if let Some(first_line) = frame
+                .recorded
+                .as_ref()
+                .and_then(|recorded| recorded.first_line)
+                .filter(|&line| line > 0)
+            {
+                return Some(u64::from(first_line));
+            }
+            let declaration = frame.function.as_ref()?.declaration.as_ref()?;
+            if let Some(source) = frame.source.as_ref()
+                && declaration.file != source.file
+            {
+                return None;
+            }
+            let line = declaration.line.get();
+            (line > 0).then_some(line)
+        });
 
         match self.frame_variables(context).await {
             Ok(snapshot) => {
@@ -588,6 +607,9 @@ impl Session {
                         "namedVariables": variables,
                         "expensive": false,
                     });
+                    if let Some(line) = scope_line {
+                        scope["line"] = self.line_to_client(line).into();
+                    }
                     let hint = match kind {
                         VariableKind::Parameter => Some("arguments"),
                         VariableKind::Local => Some("locals"),
@@ -606,7 +628,6 @@ impl Session {
             })),
         }
 
-        let frame = self.frame_of(context).await;
         if let Some((module, file)) = frame
             .as_ref()
             .and_then(|frame| Some((frame.module?, frame.source.as_ref()?.file)))

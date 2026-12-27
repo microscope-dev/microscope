@@ -40,10 +40,12 @@ export function inlineValues(
   lines: readonly string[],
   pc: number,
   locals: ReadonlyMap<string, string>,
+  startLine: number | null = null,
   reach = 15,
 ): Map<number, string> {
+  const floor = startLine !== null && startLine > 0 && startLine <= pc ? startLine : 1;
   const hints = new Map<number, string>();
-  for (let line = Math.max(1, pc - reach); line <= Math.min(pc, lines.length); line += 1) {
+  for (let line = Math.max(floor, pc - reach); line <= Math.min(pc, lines.length); line += 1) {
     const seen = new Set<string>();
     const parts: string[] = [];
     for (const [name] of (lines[line - 1] ?? "").matchAll(IDENTIFIER)) {
@@ -83,6 +85,7 @@ export function SourcePane(props: {
   const [text, setText] = createSignal<{ path: string; text: string } | null>(null);
   const [failure, setFailure] = createSignal("");
   const [locals, setLocals] = createSignal<ReadonlyMap<string, string>>(new Map());
+  const [startLine, setStartLine] = createSignal<number | null>(null);
   const [showRuntime, setShowRuntime] = createSignal(false);
   let host: HTMLDivElement | undefined;
   // The line a click or the keyboard put the cursor on; the view is already there.
@@ -184,31 +187,53 @@ export function SourcePane(props: {
 
   // Locals of the selected frame, for the inline hints.
   createEffect(
-    () => [s.frame(), s.epoch()] as const,
-    ([frame]) => {
+    () => [s.frame(), s.status(), s.epoch()] as const,
+    ([frame, status]) => {
       setLocals(new Map());
-      if (!frame || s.status() !== "stopped") {
+      setStartLine(null);
+      if (!frame || status !== "stopped") {
         return;
       }
       const load = async () => {
         const reply = await s.request("scopes", { frameId: frame.id });
         const scopes =
           isRecord(reply.body) && Array.isArray(reply.body.scopes) ? reply.body.scopes : [];
-        const first = scopes.find((scope) => isRecord(scope) && scope.expensive !== true);
-        if (!isRecord(first) || typeof first.variablesReference !== "number") {
+        const localScopes = scopes.filter(
+          (scope): scope is Record<string, unknown> =>
+            isRecord(scope) &&
+            scope.expensive !== true &&
+            typeof scope.variablesReference === "number" &&
+            scope.variablesReference > 0,
+        );
+        if (localScopes.length === 0) {
           return;
         }
-        const vars = await s.request("variables", { variablesReference: first.variablesReference });
-        const list =
-          isRecord(vars.body) && Array.isArray(vars.body.variables) ? vars.body.variables : [];
+        const scopeLine = localScopes.find(
+          (scope) => typeof scope.line === "number" && scope.line > 0,
+        )?.line;
+        const replies = await Promise.all(
+          localScopes.map((scope) =>
+            s.request("variables", { variablesReference: scope.variablesReference }),
+          ),
+        );
         const found = new Map<string, string>();
-        for (const each of list) {
-          if (isRecord(each) && typeof each.name === "string" && typeof each.value === "string") {
-            found.set(each.name, each.value);
+        for (const vars of replies) {
+          const list =
+            isRecord(vars.body) && Array.isArray(vars.body.variables) ? vars.body.variables : [];
+          for (const each of list) {
+            if (
+              isRecord(each) &&
+              typeof each.name === "string" &&
+              typeof each.value === "string" &&
+              !found.has(each.name)
+            ) {
+              found.set(each.name, each.value);
+            }
           }
         }
         if (s.frame() === frame) {
           setLocals(found);
+          setStartLine(typeof scopeLine === "number" ? scopeLine : null);
         }
       };
       // No hints is fine when locals cannot be read.
@@ -251,7 +276,7 @@ export function SourcePane(props: {
         focus.src === path() && focus.line > 0 && focus.line !== stopped ? focus.line : null;
       const values =
         loaded && stopped !== null
-          ? inlineValues(loaded.text.split("\n"), stopped, locals())
+          ? inlineValues(loaded.text.split("\n"), stopped, locals(), startLine())
           : new Map<number, string>();
       return { view: editor(), loaded, state: { pc: stopped, target, marks: marks(), values } };
     },
