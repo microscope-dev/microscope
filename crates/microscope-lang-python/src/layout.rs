@@ -594,6 +594,14 @@ impl PythonLayout {
         clippy::indexing_slicing,
         reason = "an entry's index is its place in `ALL`, which `COUNT` is the length of"
     )]
+    pub const fn clear_field(&mut self, field: Field) {
+        self.offsets[field.index()] = ABSENT;
+    }
+
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "an entry's index is its place in `ALL`, which `COUNT` is the length of"
+    )]
     pub fn set_field(&mut self, field: Field, offset: u64) {
         self.offsets[field.index()] = u32::try_from(offset)
             .ok()

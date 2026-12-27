@@ -447,10 +447,65 @@ fn matches_platform(name: &str, platform: PythonPlatform) -> bool {
     generated_platform(name) == platform
 }
 
-/// Distro and standalone builds can differ in compile-time options that shift
-/// fields not present in `_Py_DebugOffsets`, so we reject the binary if no
-/// generated build agrees with the table or if agreeing builds disagree on the
-/// remaining fields.
+fn structure(field: Field) -> &'static str {
+    match field {
+        Field::DebugEnabled => "interpreter_state",
+        Field::DebugEvalBreaker | Field::DebugSupport => "thread_state",
+        Field::DebugPending | Field::DebugScript | Field::DebugScriptSize => "debugger_support",
+        _ => match field.name().split_once('.') {
+            Some(("thread_state_impl", _)) => "thread_state",
+            Some((name, _)) => name,
+            None => "",
+        },
+    }
+}
+
+/// Trusts generated layouts one structure at a time. For each structure,
+/// unpublished fields are kept only when every generated build for this
+/// `(minor, free_threaded, platform)` that agrees with `_Py_DebugOffsets` on
+/// that structure's published fields also agrees on the unpublished field.
+/// Every offset published by `_Py_DebugOffsets` is always used verbatim.
+fn by_structure(
+    candidates: &[(&str, PythonLayout)],
+    named: &[(Field, u64)],
+) -> Option<PythonLayout> {
+    let mut layout = candidates.first()?.1.clone();
+    for &field in Field::ALL {
+        layout.clear_field(field);
+    }
+
+    for &field in Field::ALL {
+        let group = structure(field);
+        let mut agreeing = candidates.iter().filter(|(_, candidate)| {
+            named
+                .iter()
+                .filter(|&&(other, _)| structure(other) == group)
+                .all(|&(other, offset)| candidate.field(other).is_none_or(|own| own == offset))
+        });
+        let Some((_, first)) = agreeing.next() else {
+            continue;
+        };
+        let Some(offset) = first.field(field) else {
+            continue;
+        };
+        if agreeing.all(|(_, other)| other.field(field) == Some(offset)) {
+            layout.set_field(field, offset);
+        }
+    }
+
+    for &(field, offset) in named {
+        layout.set_field(field, offset);
+    }
+
+    Some(layout)
+}
+
+/// Merges CPython's embedded `_Py_DebugOffsets` table with checked generated
+/// layouts for the same `(minor, free_threaded, platform)`. Prefers an exact
+/// whole-layout match; when patch releases shift fields in one or more structs
+/// (such as 3.14.0–3.14.4 vs 3.14.5+), falls back to per-structure merging so
+/// published offsets are trusted and unpublished fields of shifted structs are
+/// dropped rather than guessed.
 fn from_table(
     version: PyVersion,
     free_threaded: bool,
@@ -528,36 +583,28 @@ fn from_table(
         vec![("", generated_exactly(version, free_threaded, platform)?)]
     };
 
-    let builds = candidates
-        .iter()
-        .map(|(name, _)| *name)
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut agreeing = candidates.into_iter().filter(|(_, layout)| {
+    let mut agreeing = candidates.iter().filter(|(_, layout)| {
         named
             .iter()
             .all(|&(field, offset)| layout.field(field).is_none_or(|own| own == offset))
     });
-    let Some((_, mut layout)) = agreeing.next() else {
-        return Err(format!(
-            "its offsets table disagrees with the layout of each build of {build}CPython 3.{} \
-             microscope has checked ({builds})",
-            version.minor()
-        )
-        .into());
+    let layout = match agreeing.next() {
+        Some((_, first)) if agreeing.all(|(_, other)| other == first) => {
+            let mut layout = first.clone();
+            for &(field, offset) in &named {
+                layout.set_field(field, offset);
+            }
+            layout
+        }
+        _ => by_structure(&candidates, &named).ok_or_else(|| -> Arc<str> {
+            format!(
+                "microscope has no layout of {build}CPython 3.{} on {}",
+                version.minor(),
+                platform.label()
+            )
+            .into()
+        })?,
     };
-    if agreeing.any(|(_, other)| other != layout) {
-        return Err(format!(
-            "builds of {build}CPython 3.{} that agree with its offsets table lay out what \
-             the table leaves out differently ({builds})",
-            version.minor()
-        )
-        .into());
-    }
-
-    for (field, offset) in named {
-        layout.set_field(field, offset);
-    }
 
     Ok(layout)
 }
@@ -984,13 +1031,34 @@ mod tests {
                 .expect("3.14's table places the GIL");
         bytes[at..at + 8].copy_from_slice(&1u64.to_le_bytes());
 
-        let refused = describe(Some(&bytes), Some(version), PythonPlatform::LINUX_X86_64)
+        // When one structure's published offset differs from checked builds (as in 3.14.0–3.14.4),
+        // trust the published table, drop unpublished fields of that structure, and keep
+        // unpublished fields of structures whose published offsets still agree.
+        let shifted = describe(Some(&bytes), Some(version), PythonPlatform::LINUX_X86_64)
             .2
-            .expect_err("no build agrees");
-        assert!(
-            refused.contains("disagrees with the layout of each build"),
-            "{refused}"
+            .expect("per-structure fallback reads shifted patch releases");
+        let shifted = validated(PyVersion(version), false, shifted).expect("shifted layout valid");
+        assert_eq!(shifted.field(Field::InterpreterGil), Some(1));
+        assert_eq!(
+            shifted.field(Field::InterpreterCevalGil),
+            older.field(Field::InterpreterCevalGil)
         );
+        assert_eq!(shifted.field(Field::InterpreterStaticTypes), None);
+        assert_eq!(shifted.field(Field::InterpreterStaticExtensionTypes), None);
+        assert_eq!(shifted.field(Field::DictUsed), older.field(Field::DictUsed));
+        assert_eq!(
+            shifted.field(Field::FrameSize),
+            older.field(Field::FrameSize)
+        );
+        assert_eq!(shifted.field(Field::CodeSize), older.field(Field::CodeSize));
+
+        // Free-threaded 3.13 has no generated layout and must still be refused rather than guessed.
+        let (py313_ver, mut ft313) = table_of("3.13", schemas::V3_13);
+        ft313[16..24].copy_from_slice(&1u64.to_le_bytes());
+        let refused = describe(Some(&ft313), Some(py313_ver), PythonPlatform::LINUX_X86_64)
+            .2
+            .expect_err("free-threaded 3.13 has no layout");
+        assert!(refused.contains("free-threaded CPython 3.13"), "{refused}");
     }
 
     #[test]
