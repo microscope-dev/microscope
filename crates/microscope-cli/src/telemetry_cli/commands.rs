@@ -20,9 +20,9 @@ use super::uds_server::SCHEMA_VERSION;
 use super::{
     CliNdjsonHeader, CliNdjsonRow, EXIT_EMPTY, EXIT_ERR, EXIT_OK, EXIT_USAGE, ExecutedQuery,
     FollowStreamEvent, OutputFormat, QueryTarget, QueryTargetArgs, WindowRfc3339, execute_query,
-    exit_code_for_rows, explain_query, follow_query, format_cell, format_duration_human,
-    format_rfc3339_ns, render_explain, render_query_result, resolve_query_target,
-    resolve_time_window, row_to_object, sql_quote, validate_field_expr,
+    exit_code_for_rows, explain_query, follow_query, format_cell, render_explain,
+    render_query_result, resolve_query_target, resolve_time_window, row_to_object, sql_quote,
+    validate_field_expr,
 };
 use crate::cli::{
     auth::http_agent,
@@ -567,6 +567,12 @@ pub struct TraceViewOutput {
     pub profile_samples: Vec<TraceProfileSample>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TraceSpanException {
+    pub exception_type: String,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct TraceSpanNode {
     pub span_id: String,
@@ -578,6 +584,8 @@ pub struct TraceSpanNode {
     pub duration_ns: i64,
     pub status: String,
     pub status_message: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exceptions: Vec<TraceSpanException>,
     pub pid: i64,
     pub tid: i64,
     #[serde(skip)]
@@ -602,7 +610,7 @@ fn run_trace(trace_id: &str, target: &QueryTargetArgs) -> ExitCode {
     }
 
     let spans_sql = format!(
-        "SELECT ts, duration, service, name, status, status_message, span_id, parent_id, pid, tid, host \
+        "SELECT ts, duration, service, name, status, status_message, events, span_id, parent_id, pid, tid, host \
          FROM spans WHERE trace_id = {} ORDER BY ts ASC LIMIT 1000",
         sql_quote(tid_clean)
     );
@@ -725,6 +733,7 @@ fn build_span_tree(res: &ExecutedQuery) -> Vec<TraceSpanNode> {
             duration_ns: get_i64("duration"),
             status: get_str("status"),
             status_message: get_str("status_message"),
+            exceptions: super::format::extract_span_exceptions(obj.get("events")),
             pid: get_i64("pid"),
             tid: get_i64("tid"),
             host: get_str("host"),
@@ -1126,60 +1135,7 @@ pub(crate) fn correlate_capture_samples(
     out
 }
 
-pub(crate) fn render_trace_text<W: Write>(
-    view: &TraceViewOutput,
-    is_remote: bool,
-    out: &mut W,
-) -> Result<()> {
-    writeln!(
-        out,
-        "Trace {} ({} spans, {} logs, {} profile hotspots)",
-        view.trace_id,
-        view.span_count,
-        view.log_count,
-        view.profile_samples.len()
-    )?;
-    if !view.spans.is_empty() {
-        writeln!(out, "\nSpans:")?;
-        for sp in &view.spans {
-            let indent = "  ".repeat(sp.depth.min(16));
-            let err_tag = if sp.status == "error" { " [ERROR]" } else { "" };
-            writeln!(
-                out,
-                "  {indent}{} {} ({}){}  [{}]",
-                sp.service,
-                sp.name,
-                format_duration_human(sp.duration_ns),
-                err_tag,
-                sp.span_id
-            )?;
-        }
-    }
-    if !view.logs.is_empty() {
-        writeln!(out, "\nLogs:")?;
-        for log in &view.logs {
-            let ts = log
-                .get("ts")
-                .and_then(serde_json::Value::as_i64)
-                .map_or_else(|| "-".to_owned(), format_rfc3339_ns);
-            let svc = log
-                .get("service")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("-");
-            let sev = log
-                .get("severity")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("-");
-            let body = log
-                .get("body")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("");
-            writeln!(out, "  {ts}  {svc}  {sev}  {body}")?;
-        }
-    }
-    super::format::render_trace_profile_samples(&view.profile_samples, is_remote, out)?;
-    Ok(())
-}
+pub(crate) use super::format::render_trace_text;
 
 /// Structured output for `microscope sql schema` (`schemas/schema-output.schema.json`).
 pub type SchemaOutput = catalog::SchemaOutput<BTreeMap<String, serde_json::Value>>;

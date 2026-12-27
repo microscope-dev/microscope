@@ -1155,3 +1155,103 @@ srv.close()
 
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+#[test]
+fn traces_command_prints_exception_type_and_message_under_error_span() {
+    const TRACE_ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let scratch = unique_temp_dir("trace-exception");
+    let run_dir = scratch.join("run");
+
+    let py_script = r#"import json, os, time, urllib.request
+now_ns = time.time_ns()
+payload = {
+  "resourceSpans": [{
+    "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "uvicorn"}}]},
+    "scopeSpans": [{
+      "spans": [
+        {
+          "traceId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "spanId": "1111111111111111",
+          "name": "GET /raise",
+          "kind": 2,
+          "startTimeUnixNano": str(now_ns - 5_000_000),
+          "endTimeUnixNano": str(now_ns),
+          "status": {"code": 2, "message": "PaymentDeclined: payment of 4200 cents declined for moa"},
+          "events": [{
+            "timeUnixNano": str(now_ns - 1_000_000),
+            "name": "exception",
+            "attributes": [
+              {"key": "exception.type", "value": {"stringValue": "PaymentDeclined"}},
+              {"key": "exception.message", "value": {"stringValue": "payment of 4200 cents declined for moa"}}
+            ]
+          }]
+        },
+        {
+          "traceId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "spanId": "2222222222222222",
+          "parentSpanId": "1111111111111111",
+          "name": "charge_card",
+          "kind": 3,
+          "startTimeUnixNano": str(now_ns - 4_000_000),
+          "endTimeUnixNano": str(now_ns - 2_000_000),
+          "status": {"code": 2, "message": "gateway timeout"}
+        }
+      ]
+    }]
+  }]
+}
+ep = os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"].rstrip("/") + "/v1/traces"
+req = urllib.request.Request(ep, data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"})
+with urllib.request.urlopen(req, timeout=5) as resp:
+    assert resp.status == 200, resp.status
+"#;
+
+    let run_out = Command::new(microscope_bin())
+        .args(["run", "--collect", "traces", "-o"])
+        .arg(&run_dir)
+        .args(["--", "python3", "-c", py_script])
+        .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT")
+        .output()
+        .unwrap();
+    assert!(
+        run_out.status.success(),
+        "microscope run failed: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+
+    let text_out = Command::new(microscope_bin())
+        .args(["traces", "--run"])
+        .arg(&run_dir)
+        .args(["--format", "table", TRACE_ID])
+        .output()
+        .unwrap();
+    assert_eq!(text_out.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&text_out.stdout);
+    assert!(
+        text.contains("PaymentDeclined: payment of 4200 cents declined for moa"),
+        "expected exception type and message under failed span, got:\n{text}"
+    );
+    assert!(
+        text.contains("gateway timeout"),
+        "expected status_message under error span without exception event, got:\n{text}"
+    );
+
+    let json_out = Command::new(microscope_bin())
+        .args(["traces", "--run"])
+        .arg(&run_dir)
+        .args(["--format", "json", TRACE_ID])
+        .output()
+        .unwrap();
+    assert_eq!(json_out.status.code(), Some(0));
+    let payload: Value = serde_json::from_slice(&json_out.stdout).unwrap();
+    assert_eq!(
+        payload["spans"][0]["exceptions"][0]["exception_type"],
+        "PaymentDeclined"
+    );
+    assert_eq!(
+        payload["spans"][0]["exceptions"][0]["message"],
+        "payment of 4200 cents declined for moa"
+    );
+
+    let _ = std::fs::remove_dir_all(&scratch);
+}

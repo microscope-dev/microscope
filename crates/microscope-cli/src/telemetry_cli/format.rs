@@ -397,3 +397,115 @@ pub(crate) fn render_trace_profile_samples<W: Write>(
     }
     Ok(())
 }
+
+pub(crate) fn extract_span_exceptions(
+    events_val: Option<&serde_json::Value>,
+) -> Vec<super::commands::TraceSpanException> {
+    let Some(events) = events_val.and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for ev in events {
+        let name = ev
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let attrs = ev.get("attrs").and_then(serde_json::Value::as_object);
+        let exc_type = attrs
+            .and_then(|a| a.get("exception.type"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let exc_msg = attrs
+            .and_then(|a| a.get("exception.message"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if (name == "exception" || !exc_type.is_empty() || !exc_msg.is_empty())
+            && (!exc_type.is_empty() || !exc_msg.is_empty())
+        {
+            out.push(super::commands::TraceSpanException {
+                exception_type: exc_type.to_owned(),
+                message: exc_msg.to_owned(),
+            });
+        }
+    }
+    out
+}
+
+pub(crate) fn render_trace_text<W: Write>(
+    view: &super::commands::TraceViewOutput,
+    is_remote: bool,
+    out: &mut W,
+) -> Result<()> {
+    writeln!(
+        out,
+        "Trace {} ({} spans, {} logs, {} profile hotspots)",
+        view.trace_id,
+        view.span_count,
+        view.log_count,
+        view.profile_samples.len()
+    )?;
+    if !view.spans.is_empty() {
+        writeln!(out, "\nSpans:")?;
+        for sp in &view.spans {
+            let indent = "  ".repeat(sp.depth.min(16));
+            let err_tag = if sp.status == "error" { " [ERROR]" } else { "" };
+            writeln!(
+                out,
+                "  {indent}{} {} ({}){}  [{}]",
+                sp.service,
+                sp.name,
+                format_duration_human(sp.duration_ns),
+                err_tag,
+                sp.span_id
+            )?;
+            if !sp.exceptions.is_empty() {
+                for exc in &sp.exceptions {
+                    match (exc.exception_type.is_empty(), exc.message.is_empty()) {
+                        (false, false) => {
+                            writeln!(
+                                out,
+                                "    {indent}exception: {}: {}",
+                                exc.exception_type, exc.message
+                            )?;
+                        }
+                        (false, true) => {
+                            writeln!(out, "    {indent}exception: {}", exc.exception_type)?;
+                        }
+                        (true, false) => {
+                            writeln!(out, "    {indent}exception: {}", exc.message)?;
+                        }
+                        (true, true) => {}
+                    }
+                }
+            } else if sp.status == "error" && !sp.status_message.trim().is_empty() {
+                writeln!(out, "    {indent}error: {}", sp.status_message.trim())?;
+            }
+        }
+    }
+    if !view.logs.is_empty() {
+        writeln!(out, "\nLogs:")?;
+        for log in &view.logs {
+            let ts = log
+                .get("ts")
+                .and_then(serde_json::Value::as_i64)
+                .map_or_else(|| "-".to_owned(), format_rfc3339_ns);
+            let svc = log
+                .get("service")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("-");
+            let sev = log
+                .get("severity")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("-");
+            let body = log
+                .get("body")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            writeln!(out, "  {ts}  {svc}  {sev}  {body}")?;
+        }
+    }
+    render_trace_profile_samples(&view.profile_samples, is_remote, out)?;
+    Ok(())
+}
