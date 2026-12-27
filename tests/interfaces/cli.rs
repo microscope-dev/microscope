@@ -1701,107 +1701,59 @@ check()
 ",
     )
     .expect("write script");
-    let stdout = assert_success(microscope(&[
-        "debug",
-        "--batch",
-        "--no-config",
-        "-e",
-        &format!("break {}:22", script.display()),
-        "-e",
-        "run",
-        "-e",
-        "print basket",
-        "-e",
-        "print pt",
-        "-e",
-        "print pt.x",
-        "-e",
-        "print rng",
-        "-e",
-        "print len(rng)",
-        "-e",
-        "print rng.step",
-        "-e",
-        "print z",
-        "-e",
-        "print z.real",
-        "-e",
-        "print z.imag",
-        "-e",
-        "print m",
-        "-e",
-        "print p",
-        "-e",
-        "print val_err",
-        "-e",
-        "print val_err.args",
-        "-e",
-        "print os_err",
-        "-e",
-        "print os_err.errno",
-        "-e",
-        "print os_err.filename",
-        "--",
-        &py.to_string_lossy(),
-        &script.to_string_lossy(),
-    ]));
-    assert!(
-        stdout.contains("Basket(owner='ann', total=12.5)"),
-        "expected dataclass fields:\n{stdout}"
+    let bp = format!("break {}:22", script.display());
+    let (stdout, _) = piped(
+        &[
+            "--no-config",
+            "--",
+            &py.to_string_lossy(),
+            &script.to_string_lossy(),
+        ],
+        &[
+            &bp,
+            "run",
+            "print basket",
+            "print pt",
+            "print pt.x",
+            "print rng",
+            "print len(rng)",
+            "print rng.step",
+            "print z",
+            "print z.real",
+            "print z.imag",
+            "print m",
+            "print p",
+            "print val_err",
+            "print val_err.args",
+            "print os_err",
+            "print os_err.errno",
+            "print os_err.filename",
+            "quit",
+        ],
     );
-    assert!(
-        stdout.contains("Point(x=3, y=4)"),
-        "expected namedtuple fields:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("(int) pt.x = 3"),
-        "expected namedtuple attribute lookup:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("range(2, 10, 2)"),
-        "expected range summary:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("len(rng) = 4"),
-        "expected len(rng) == 4:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("rng.step = 2"),
-        "expected rng.step == 2:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("(1.5-2.5j)"),
-        "expected complex summary:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("z.real = 1.5") && stdout.contains("z.imag = -2.5"),
-        "expected complex real/imag:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("<re.Match object; span=(3, 6), match='123'>"),
-        "expected re.Match summary:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("'/tmp/demo/file.py'"),
-        "expected fresh Path summary without str():\n{stdout}"
-    );
-    assert!(
-        stdout.contains("ValueError('bad input')"),
-        "expected ValueError summary:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("val_err.args = len=1 ('bad input',)"),
-        "expected val_err.args:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("FileNotFoundError(2, 'No such file', '/tmp/missing.txt')"),
-        "expected OSError summary:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("os_err.errno = 2")
-            && stdout.contains("os_err.filename = '/tmp/missing.txt'"),
-        "expected os_err.errno and os_err.filename:\n{stdout}"
-    );
+    for expected in [
+        "Basket(owner='ann', total=12.5)",
+        "Point(x=3, y=4)",
+        "(int) pt.x = 3",
+        "range(2, 10, 2)",
+        "len(rng) = 4",
+        "rng.step = 2",
+        "(1.5-2.5j)",
+        "z.real = 1.5",
+        "z.imag = -2.5",
+        "<re.Match object; span=(3, 6), match='123'>",
+        "'/tmp/demo/file.py'",
+        "ValueError('bad input')",
+        "val_err.args = len=1 ('bad input',)",
+        "FileNotFoundError(2, 'No such file', '/tmp/missing.txt')",
+        "os_err.errno = 2",
+        "os_err.filename = '/tmp/missing.txt'",
+    ] {
+        assert!(
+            stdout.contains(expected),
+            "expected `{expected}` in:\n{stdout}"
+        );
+    }
 }
 
 #[test]
@@ -1939,4 +1891,59 @@ inspect_table(Table([(1, 2)]), [10, 20, 30])
         stdout.contains("(list) nums = len=3 [10, 20, 30]"),
         "session should stay usable after failed call:\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
+}
+
+#[test]
+fn python_finish_displays_returned_values() {
+    let scratch = support::ScratchDir::new("cli-py-finish-ret");
+    let script = scratch.path().join("ret.py");
+    let py = support::python::interpreter("3.14");
+    std::fs::write(
+        &script,
+        "\
+def make_int():
+    x = 42
+    return x
+
+def make_str():
+    s = 'hello'
+    return s
+
+def make_none():
+    y = 1
+
+def main():
+    a = make_int()
+    b = make_str()
+    c = make_none()
+    return a, b, c
+
+main()
+",
+    )
+    .expect("write script");
+    let bp1 = format!("break {}:2", script.display());
+    let bp2 = format!("break {}:6", script.display());
+    let bp3 = format!("break {}:10", script.display());
+    let (stdout, _) = piped(
+        &[
+            "--no-config",
+            "--",
+            &py.to_string_lossy(),
+            &script.to_string_lossy(),
+        ],
+        &[
+            &bp1, &bp2, &bp3, "run", "finish", "continue", "finish", "continue", "finish", "quit",
+        ],
+    );
+    for expected in [
+        "returned (int) make_int = 42",
+        "returned (str) make_str = 'hello'",
+        "returned (NoneType) make_none = None",
+    ] {
+        assert!(
+            stdout.contains(expected),
+            "expected `{expected}` after finish:\n{stdout}"
+        );
+    }
 }

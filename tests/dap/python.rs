@@ -149,7 +149,8 @@ fn a_launched_python_program_breaks_steps_and_stops_at_an_uncaught_exception() {
     );
     assert_eq!(variable(&mut dap, &frame, "Arguments", "value"), "1");
     let stop = resume(&mut dap, "stepOut", &stop);
-    assert_focused(&mut dap, &stop, "caller", "CALLER_CALL");
+    let frame = assert_focused(&mut dap, &stop, "caller", "CALLER_CALL");
+    assert_eq!(variable(&mut dap, &frame, "Locals", "returned callee"), "3");
     let stop = resume(&mut dap, "next", &stop);
     assert_focused(&mut dap, &stop, "caller", "CALLER_AFTER");
 

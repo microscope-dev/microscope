@@ -524,7 +524,7 @@ async fn numpy_scalars_extended_dtypes_and_array_expressions_work() {
         let variables = stop.variables(printer, "inspect_numpy").await;
         let at = stop.frame(printer, "inspect_numpy").await;
 
-        // NumPy scalars decode cleanly by type (never `<numpy.float64 object at 0x...>`).
+        // NumPy scalars and extended array dtypes decode cleanly.
         for (name, expected) in [
             ("s_bool", "True"),
             ("s_i8", "-7"),
@@ -539,17 +539,6 @@ async fn numpy_scalars_extended_dtypes_and_array_expressions_work() {
             ("s_dt", "2025-01-15"),
             ("s_td", "5 days"),
             ("s_nat", "NaT"),
-        ] {
-            assert_eq!(
-                presented(&local(&variables, name, &stop).state),
-                Some(expected),
-                "{}: scalar {name}",
-                stop.context
-            );
-        }
-
-        // Extended array dtypes decode their elements cleanly.
-        for (name, expected) in [
             ("f16_arr", "array([1.5, -2.0], dtype=float16)"),
             ("c64_arr", "array([(1+2j), (-0-3j)], dtype=complex64)"),
             ("c128_arr", "array([(1.5-2.5j), (4+0j)], dtype=complex128)"),
@@ -565,7 +554,7 @@ async fn numpy_scalars_extended_dtypes_and_array_expressions_work() {
             assert_eq!(
                 presented(&local(&variables, name, &stop).state),
                 Some(expected),
-                "{}: extended dtype array {name}",
+                "{}: {name}",
                 stop.context
             );
         }
