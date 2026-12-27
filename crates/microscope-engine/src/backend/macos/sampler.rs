@@ -401,6 +401,9 @@ fn run_sampler(
     let mut processes: BTreeMap<u32, SampledProcess> = BTreeMap::new();
     let mut scratch: Vec<ScratchThread> = Vec::with_capacity(64);
     let mut handoff_buf = [0_u8; 256];
+    let root_pids: Vec<u32> = initial_tasks.iter().map(|t| t.pid()).collect();
+    let mut denied_descendants: BTreeSet<u32> = BTreeSet::new();
+    let mut last_descendant_scan = Instant::now();
 
     for task in initial_tasks {
         let pid = task.pid();
@@ -437,7 +440,8 @@ fn run_sampler(
     let mut ticks_since_cpu_update = 0_u32;
 
     while !shared.stop.load(Ordering::Acquire) {
-        // 1. Drain any newly spawned children from preload handoff_port.
+        // 1. Drain any newly spawned children from preload handoff_port, or
+        //    poll descendants via `task_for_pid` when attached without preload.
         if let Some(hport) = handoff_port {
             drain_child_handoffs(
                 hport,
@@ -446,6 +450,11 @@ fn run_sampler(
                 shared,
                 &mut processes,
             );
+        } else if config.follow_children
+            && last_descendant_scan.elapsed() >= Duration::from_millis(50)
+        {
+            last_descendant_scan = Instant::now();
+            adopt_attached_descendants(&root_pids, &mut denied_descendants, shared, &mut processes);
         }
         // Drain dynamically registered tasks.
         if let Ok(mut pending) = shared.pending_tasks.lock() {
@@ -626,6 +635,51 @@ fn release_reply(reply_port: Option<SendOnceRight>) {
         let msg = encode_preload_go_ahead(reply.as_raw());
         if sys::mach_msg_send(&msg).is_ok() {
             let _ = reply.into_raw();
+        }
+    }
+}
+
+/// Discovers and attaches to descendants spawned while profiling an attached
+/// process (`record -p`) where `libmicroscope_preload.dylib` is not loaded.
+fn adopt_attached_descendants(
+    root_pids: &[u32],
+    denied: &mut BTreeSet<u32>,
+    shared: &Arc<SamplerShared>,
+    processes: &mut BTreeMap<u32, SampledProcess>,
+) {
+    let mut skip: BTreeSet<u32> = processes.keys().copied().collect();
+    skip.extend(denied.iter().copied());
+    for &root in root_pids {
+        if !processes.contains_key(&root) {
+            continue;
+        }
+        for kid in super::perf::descendants_except(root, &skip) {
+            skip.insert(kid);
+            let Ok(raw_task) = MacosTask::attach_pid(kid) else {
+                denied.insert(kid);
+                continue;
+            };
+            let task = Arc::new(raw_task);
+            shared.access_table.register_task(&task);
+            let ppid = sys::proc_bsd_summary(kid).map_or(root, |s| s.ppid);
+            let mut out = shared.take_empty_buf();
+            let t = sys::monotonic_ns();
+            encode_fork(&mut out, CLOCK_EVENT_ID, kid, ppid, kid, ppid, t);
+            let mut proc = SampledProcess {
+                pid: kid,
+                task,
+                dyld_key: None,
+                dyld_ticks: 0,
+                emitted_images: BTreeSet::new(),
+                emitted_image_ranges: Vec::new(),
+                emitted_anon_exec: BTreeSet::new(),
+                threads: BTreeMap::new(),
+                comm_emitted: false,
+                memory: RefCell::default(),
+            };
+            emit_comm_and_mmaps(&mut proc, &mut out, t, true);
+            shared.push_block(out);
+            processes.insert(kid, proc);
         }
     }
 }

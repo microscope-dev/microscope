@@ -447,7 +447,16 @@ impl Events {
     pub fn attach(pid: u32, options: &EventOptions, _budget: usize) -> Result<Self, OpenError> {
         let task =
             Arc::new(MacosTask::attach_pid(pid).map_err(|e| OpenError::Denied(e.to_string()))?);
-        Self::from_tasks(vec![task], None, options, true, true)
+        let mut tasks = vec![task];
+        let mut seen = BTreeSet::from([pid]);
+        for kid in descendants_except(pid, &seen) {
+            if seen.insert(kid)
+                && let Ok(kid_task) = MacosTask::attach_pid(kid)
+            {
+                tasks.push(Arc::new(kid_task));
+            }
+        }
+        Self::from_tasks(tasks, None, options, true, true)
     }
 
     pub fn attach_many(
@@ -457,10 +466,25 @@ impl Events {
         _budget: usize,
     ) -> Result<Self, OpenError> {
         let mut tasks = Vec::with_capacity(pids.len());
+        let mut seen = BTreeSet::new();
         for &pid in pids {
+            if !seen.insert(pid) {
+                continue;
+            }
             let task =
                 Arc::new(MacosTask::attach_pid(pid).map_err(|e| OpenError::Denied(e.to_string()))?);
             tasks.push(task);
+        }
+        if inherit {
+            for &pid in pids {
+                for kid in descendants_except(pid, &seen) {
+                    if seen.insert(kid)
+                        && let Ok(kid_task) = MacosTask::attach_pid(kid)
+                    {
+                        tasks.push(Arc::new(kid_task));
+                    }
+                }
+            }
         }
         Self::from_tasks(tasks, None, options, inherit, true)
     }

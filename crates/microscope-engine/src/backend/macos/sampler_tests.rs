@@ -1088,3 +1088,103 @@ int main(void) {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn live_macos_record_attach_samples_busy_forked_child() {
+    use crate::profiler::{Watch, record_attached};
+    use std::sync::atomic::AtomicBool;
+
+    let dir = temp_dir("attach_fork_child");
+    let bin = compile_c(
+        &dir,
+        "parent_with_busy_child",
+        r#"
+#include <stdint.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+static volatile uint64_t sink = 0;
+
+__attribute__((noinline))
+void child_busy_work(void) {
+    struct timespec start, now;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    uint64_t acc = 1;
+    for (;;) {
+        for (int i = 0; i < 4096; i++) {
+            acc = acc * 6364136223846793005ULL + 1442695040888963407ULL;
+            __asm__ volatile("" : "+r"(acc));
+        }
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if ((now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000 >= 1200) {
+            break;
+        }
+    }
+    sink ^= acc;
+}
+
+int main(void) {
+    // Sleep briefly so the parent is already attached before forking a child,
+    // exercising dynamic descendant discovery as well as initial attach.
+    usleep(150000); // sleep-ok: workload
+    pid_t pid = fork();
+    if (pid == 0) {
+        child_busy_work();
+        _exit(0);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    return 0;
+}
+"#,
+        &[],
+    );
+    let plist_path = bin.with_extension("entitlements.plist");
+    fs::write(
+        &plist_path,
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+         <plist version=\"1.0\"><dict><key>com.apple.security.get-task-allow</key><true/></dict></plist>\n",
+    )
+    .expect("write entitlements plist");
+    assert!(
+        Command::new("rcodesign")
+            .args(["sign", "--entitlements-xml-file"])
+            .arg(&plist_path)
+            .arg(&bin)
+            .status()
+            .expect("rcodesign")
+            .success(),
+        "rcodesign get-task-allow failed"
+    );
+
+    let mut parent = Command::new(&bin).spawn().expect("spawn parent");
+    let parent_pid = parent.id();
+
+    let stop = AtomicBool::new(false);
+    let options = default_clock_options(999);
+    let mut publish = |_profile: Profile| {};
+    let mut watch = Watch {
+        every: Duration::from_secs(60),
+        publish: &mut publish,
+        stop: &stop,
+        save: None,
+    };
+    let attached = record_attached(parent_pid, &options, &mut watch).expect("record_attached");
+
+    let _ = parent.kill();
+    let _ = parent.wait();
+    let _ = fs::remove_dir_all(&dir);
+
+    let top = attached.profile.top(StackView::Code);
+    let child_cpu = top
+        .iter()
+        .find(|f| f.name.contains("child_busy_work"))
+        .map_or(0, |f| f.total);
+    assert!(
+        attached.profile.samples() >= 20 && child_cpu > 0,
+        "record -p on parent must sample busy forked child; samples={} top={top:?}",
+        attached.profile.samples()
+    );
+}
