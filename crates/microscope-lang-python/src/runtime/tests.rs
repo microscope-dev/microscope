@@ -813,7 +813,7 @@ fn a_frame_at_unreadable_memory_ends_the_walk_and_names_the_memory() {
 }
 
 #[test]
-fn a_chain_that_ends_before_its_base_frame_says_so() {
+fn a_chain_ending_at_null_before_the_threads_base_frame_is_accepted_like_a_greenlet() {
     let mut process = Process::new(layout());
     let a = process.code("a", 10, &[(1, 0)]);
     let base = process.frame(0, a, process.instruction(a, 0));
@@ -826,9 +826,21 @@ fn a_chain_that_ends_before_its_base_frame_says_so() {
     };
     let (frames, end) = walk(&process, &mut CodeTable::default(), &state);
     assert_eq!(frames.len(), 1);
+    assert!(frames[0].outermost);
+    assert_eq!(end, None);
+
+    // Without an entry frame beneath it, a chain ending at null still reports the missing entry.
+    let without_entry = process.frame(0, a, process.instruction(a, 0));
+    let state = ThreadState {
+        base: Some(VirtualAddress::new(base)),
+        ..innermost(without_entry)
+    };
+    let (frames, end) = walk(&process, &mut CodeTable::default(), &state);
+    assert_eq!(frames.len(), 1);
+    assert!(frames[0].outermost);
     assert_eq!(
         end.as_deref(),
-        Some("the thread's frames end before its base frame")
+        Some("the outermost frames have no entry frame beneath them")
     );
 
     let idle = ThreadState {

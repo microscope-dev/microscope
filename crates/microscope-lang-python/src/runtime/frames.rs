@@ -66,8 +66,7 @@ impl Walk<'_, '_> {
         let mut next = state.frame;
         let end = loop {
             let Some(address) = next else {
-                break (state.base.is_some() && !seen.is_empty())
-                    .then(|| "the thread's frames end before its base frame".into());
+                break None;
             };
 
             if Some(address) == state.base {
