@@ -216,11 +216,20 @@ impl Values<'_, '_> {
 
         let mut ty = class.address;
         for _ in 0..MAX_BASES {
-            ty = VirtualAddress::new(reader.field_word(ty, Field::TypeBase)?);
-            if ty == VirtualAddress::new(0) {
+            let base = VirtualAddress::new(reader.field_word(ty, Field::TypeBase)?);
+            if base == VirtualAddress::new(0) {
                 return Err(malformed(class.address, "class"));
             }
 
+            // A heap type that grows tp_basicsize beyond what Python's own slots
+            // and __dict__ account for (such as Cython 3+ subclasses of datetime
+            // like pandas NaTType, Timestamp, and Timedelta) carries C fields we
+            // do not know how to decode; never print a bogus base-class value.
+            if self.adds_c_fields(ty, base)? {
+                return Ok(None);
+            }
+
+            ty = base;
             let flags = reader.field_word(ty, Field::TypeFlags)?;
             if self.defined_in_c(flags) {
                 return Ok(Some(ty));
@@ -232,6 +241,67 @@ impl Values<'_, '_> {
             class.address
         )
         .into())
+    }
+
+    fn adds_c_fields(&self, child: VirtualAddress, base: VirtualAddress) -> Result<bool, Problem> {
+        let reader = &self.reader;
+        let child_size = reader.field_word(child, Field::TypeBasicsize)?;
+        let base_size = reader.field_word(base, Field::TypeBasicsize)?;
+        if child_size <= base_size {
+            return Ok(false);
+        }
+
+        let child_flags = reader.field_word(child, Field::TypeFlags)?;
+        let slot_count = if self.flagged(child_flags, Constant::TypeHeapBit) {
+            let names = reader.field_word(child, Field::HeapTypeSlots)?;
+            if names == 0 {
+                0
+            } else {
+                match self.object(VirtualAddress::new(names))? {
+                    Object::Tuple { length, .. } => length,
+                    _ => return Err(malformed(child, "class")),
+                }
+            }
+        } else {
+            0
+        };
+
+        let child_dict = reader
+            .field_word(child, Field::TypeDictoffset)?
+            .cast_signed();
+        let base_dict = reader
+            .field_word(base, Field::TypeDictoffset)?
+            .cast_signed();
+        let dict_bytes = if child_dict > 0 && base_dict == 0 {
+            8_u64
+        } else {
+            0
+        };
+
+        let aligned_base = if slot_count > 0 || dict_bytes > 0 {
+            (base_size.saturating_add(7)) & !7
+        } else {
+            base_size
+        };
+        let expected = aligned_base
+            .saturating_add(slot_count.saturating_mul(8))
+            .saturating_add(dict_bytes);
+        Ok(child_size > expected)
+    }
+
+    pub(super) fn is_masked_array(&self, class: &Class) -> Result<bool, Problem> {
+        for ty in self.mro(class)? {
+            let ancestor = self.class(ty)?;
+            if &*ancestor.name == "MaskedArray"
+                && ancestor
+                    .module
+                    .as_deref()
+                    .is_some_and(|module| module == "numpy.ma" || module.starts_with("numpy.ma."))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub(super) fn derives(

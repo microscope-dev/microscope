@@ -300,3 +300,197 @@ async fn drawn(stop: &Stop<'_>, printer: u64, lies: &mut Vec<String>) {
         lies.push("the drawing's values are not read at once".to_owned());
     }
 }
+
+const C_SUBCLASSES_SOURCE: &str = r#"
+#define PY_SSIZE_T_CLEAN
+#include <Python.h>
+#include <datetime.h>
+#include <stdint.h>
+
+typedef struct {
+    PyDateTime_DateTime base;
+    int64_t extra_ns;
+} CDateTimeObject;
+
+typedef struct {
+    PyDateTime_Delta base;
+    int64_t extra_ns;
+} CTimeDeltaObject;
+
+static PyType_Slot empty_slots[] = { {0, NULL} };
+
+static PyType_Spec cdatetime_spec = {
+    .name = "c_subclasses.CDateTime",
+    .basicsize = (int)sizeof(CDateTimeObject),
+    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .slots = empty_slots,
+};
+
+static PyType_Spec ctimedelta_spec = {
+    .name = "c_subclasses.CTimeDelta",
+    .basicsize = (int)sizeof(CTimeDeltaObject),
+    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .slots = empty_slots,
+};
+
+static struct PyModuleDef module_def = {
+    PyModuleDef_HEAD_INIT,
+    .m_name = "c_subclasses",
+    .m_size = -1,
+};
+
+PyMODINIT_FUNC PyInit_c_subclasses(void) {
+    PyDateTime_IMPORT;
+    if (!PyDateTimeAPI) return NULL;
+    PyObject *m = PyModule_Create(&module_def);
+    if (!m) return NULL;
+    PyObject *dt_bases = PyTuple_Pack(1, (PyObject *)PyDateTimeAPI->DateTimeType);
+    PyObject *dt_type = PyType_FromSpecWithBases(&cdatetime_spec, dt_bases);
+    Py_DECREF(dt_bases);
+    if (!dt_type) { Py_DECREF(m); return NULL; }
+    PyObject *td_bases = PyTuple_Pack(1, (PyObject *)PyDateTimeAPI->DeltaType);
+    PyObject *td_type = PyType_FromSpecWithBases(&ctimedelta_spec, td_bases);
+    Py_DECREF(td_bases);
+    if (!td_type) { Py_DECREF(dt_type); Py_DECREF(m); return NULL; }
+    if (PyModule_AddObject(m, "CDateTime", dt_type) < 0
+        || PyModule_AddObject(m, "CTimeDelta", td_type) < 0) {
+        Py_DECREF(dt_type);
+        Py_DECREF(td_type);
+        Py_DECREF(m);
+        return NULL;
+    }
+    return m;
+}
+"#;
+
+fn compile_c_subclasses(interpreter: &str, dir: &std::path::Path) {
+    let source = dir.join("c_subclasses.c");
+    std::fs::write(&source, C_SUBCLASSES_SOURCE).expect("write c_subclasses.c");
+    let info = python::command(interpreter)
+        .args([
+            "-c",
+            "import sysconfig; print(sysconfig.get_path('include'))",
+        ])
+        .output()
+        .expect("query python include path");
+    assert!(info.status.success(), "query sysconfig failed");
+    let text = String::from_utf8(info.stdout).expect("utf-8 sysconfig");
+    let include = text.trim();
+    let output = dir.join("c_subclasses.so");
+    let status = std::process::Command::new("cc")
+        .args(["-shared", "-fPIC", "-O2", "-I", include])
+        .arg(&source)
+        .arg("-o")
+        .arg(&output)
+        .status()
+        .expect("run cc");
+    assert!(
+        status.success(),
+        "{interpreter}: compiling c_subclasses failed"
+    );
+}
+
+#[tokio::test]
+async fn masked_arrays_and_c_field_subclasses_never_print_wrong_values() {
+    for interpreter in NUMPY {
+        let site = numpy_directory(interpreter);
+        let scratch = crate::support::ScratchDir::new("py-subclasses");
+        compile_c_subclasses(interpreter, scratch.path());
+        let args = [
+            site.to_str().expect("utf-8 site"),
+            scratch.path().to_str().expect("utf-8 scratch"),
+        ];
+        let mut session =
+            PythonSession::launch(interpreter, "masked_and_subclasses.py", &args).await;
+        let truth = session.stop_at("parked").await;
+        let printer = truth
+            .iter()
+            .find(|fields| fields[0] == "thread" && fields[3] == "printer")
+            .and_then(|fields| fields[1].parse().ok())
+            .expect("the printer's thread");
+        let stop = Stop {
+            id: session.stop().await,
+            scenario: &session.scenario,
+            context: session.context(),
+        };
+        let variables = stop.variables(printer, "values").await;
+
+        // Masked arrays indicate masked items with `--` instead of leaking unmasked numbers.
+        assert_eq!(
+            presented(&local(&variables, "ma", &stop).state),
+            Some("masked_array([1, --, 3], dtype=int64)"),
+            "{}: 1D masked_array summary",
+            stop.context
+        );
+        let ma_children: Vec<String> = all_children(&stop, &local(&variables, "ma", &stop).state)
+            .await
+            .iter()
+            .filter(|child| matches!(child.relationship, ValueChildRelationship::Element { .. }))
+            .map(|child| {
+                presented(&child.state).map_or_else(|| format!("{:?}", child.state), str::to_owned)
+            })
+            .collect();
+        assert_eq!(
+            ma_children,
+            vec!["1", "--", "3"],
+            "{}: 1D masked_array children",
+            stop.context
+        );
+        assert!(
+            numbers(&stop, children_of(&local(&variables, "ma", &stop).state))
+                .await
+                .is_none(),
+            "{}: masked array must not expose raw unmasked bulk numbers",
+            stop.context
+        );
+        assert_eq!(
+            presented(&local(&variables, "ma2", &stop).state),
+            Some("masked_array([[1, --], [--, 4]], dtype=int64)"),
+            "{}: 2D masked_array summary",
+            stop.context
+        );
+        assert_eq!(
+            presented(&local(&variables, "ma_all", &stop).state),
+            Some("masked_array([--, --, --], dtype=int64)"),
+            "{}: all-masked masked_array summary",
+            stop.context
+        );
+        assert_eq!(
+            presented(&local(&variables, "ma_none", &stop).state),
+            Some("masked_array([1, 2, 3], dtype=int64)"),
+            "{}: nomask masked_array summary",
+            stop.context
+        );
+
+        // Heap types adding C fields (like Cython/pandas NaTType/Timestamp/Timedelta)
+        // print their type & address rather than bogus base-class values.
+        for (name, type_prefix) in [
+            ("c_dt", "<c_subclasses.CDateTime object at 0x"),
+            ("c_dt_sub", "<__main__.PySubCDateTime object at 0x"),
+            ("c_td", "<c_subclasses.CTimeDelta object at 0x"),
+        ] {
+            let shown = presented(&local(&variables, name, &stop).state)
+                .unwrap_or_else(|| panic!("{}: {name} not presented", stop.context));
+            assert!(
+                shown.starts_with(type_prefix) && shown.ends_with('>'),
+                "{}: {name} should print type & address starting with `{type_prefix}`, got `{shown}`",
+                stop.context
+            );
+        }
+
+        // Pure-Python subclasses (with or without __slots__) still decode their base cleanly.
+        for (name, expected) in [
+            ("py_dt", "PyDate(2024, 1, 2, 3, 4, 5)"),
+            ("py_dt_slots", "PyDateSlots(2024, 1, 2, 3, 4, 5)"),
+        ] {
+            assert_eq!(
+                presented(&local(&variables, name, &stop).state),
+                Some(expected),
+                "{}: pure-Python subclass {name} should still format as datetime",
+                stop.context
+            );
+        }
+
+        session.shutdown().await;
+    }
+}

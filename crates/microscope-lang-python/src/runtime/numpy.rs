@@ -34,11 +34,23 @@ const _: () = assert!(BYTE_ORDER < TYPE_NUMBER);
 const MAX_AXES: u64 = 64;
 
 #[derive(Debug, Clone)]
+pub(super) enum Mask {
+    None,
+    All,
+    Array {
+        data: VirtualAddress,
+        strides: Vec<i64>,
+    },
+    Unknown,
+}
+
+#[derive(Debug, Clone)]
 pub(super) struct Array {
     pub(super) data: VirtualAddress,
     pub(super) shape: Vec<u64>,
     pub(super) strides: Vec<i64>,
     pub(super) element: Element,
+    pub(super) mask: Option<Mask>,
 }
 
 #[derive(Debug, Clone)]
@@ -81,6 +93,9 @@ impl Number {
 
 impl Array {
     pub(super) fn kind(&self) -> InterpretedKind {
+        if matches!(self.mask, Some(Mask::Unknown)) {
+            return InterpretedKind::Other;
+        }
         match (self.shape.first(), &self.element) {
             (Some(&length), Element::Read(..)) => InterpretedKind::Sequence { length },
             _ => InterpretedKind::Other,
@@ -88,6 +103,12 @@ impl Array {
     }
 
     pub(super) fn interpreted(&self) -> Option<Arc<InterpretedArray>> {
+        if matches!(
+            self.mask,
+            Some(Mask::All | Mask::Array { .. } | Mask::Unknown)
+        ) {
+            return None;
+        }
         let Element::Read(element, name) = self.element else {
             return None;
         };
@@ -116,11 +137,34 @@ impl Array {
             "the axes and strides of the array at virtual {:#x} differ in count",
             self.data,
         );
+        let mask = self.mask.as_ref().map(|mask| match mask {
+            Mask::None => Mask::None,
+            Mask::All => Mask::All,
+            Mask::Unknown => Mask::Unknown,
+            Mask::Array { data, strides } => Mask::Array {
+                data: offset(*data, index, strides.first().copied().unwrap_or(0)),
+                strides: strides.get(1..).unwrap_or_default().to_vec(),
+            },
+        });
         Self {
             data: offset(self.data, index, self.strides.first().copied().unwrap_or(0)),
             shape: self.shape.get(1..).unwrap_or_default().to_vec(),
             strides: self.strides.get(1..).unwrap_or_default().to_vec(),
             element: self.element.clone(),
+            mask,
+        }
+    }
+
+    fn element_masked(&self, values: &Values<'_, '_>) -> Result<bool, Problem> {
+        match &self.mask {
+            None | Some(Mask::None) => Ok(false),
+            Some(Mask::All | Mask::Unknown) => Ok(true),
+            Some(Mask::Array { data, .. }) => Ok(values
+                .reader
+                .bytes(*data, 1)?
+                .first()
+                .copied()
+                .is_some_and(|byte| byte != 0)),
         }
     }
 
@@ -269,7 +313,76 @@ pub(super) fn array(values: &Values<'_, '_>, head: &Head<'_, '_>) -> Result<Arra
         shape,
         strides,
         element: element(number, order),
+        mask: None,
     })
+}
+
+pub(super) fn read_mask(
+    values: &Values<'_, '_>,
+    address: VirtualAddress,
+    class: &Class,
+    array: &Array,
+) -> Result<Mask, Problem> {
+    let Some(dict) = values.instance_dict(address, class)? else {
+        return Ok(Mask::Unknown);
+    };
+    let found = values
+        .lookup(
+            dict,
+            &microscope_runtimes::runtime_model::InterpretedKey::Text(b"_mask".to_vec()),
+        )
+        .map_err(super::instances::problem)?;
+    let Some(mask_addr) = found else {
+        return Ok(Mask::Unknown);
+    };
+
+    let object = values.object(mask_addr)?;
+    let mask_array = match object {
+        super::values::Object::Bool(false) => return Ok(Mask::None),
+        super::values::Object::Bool(true) => return Ok(Mask::All),
+        super::values::Object::Instance {
+            class: mask_class,
+            base: None,
+        } if mask_class.module.as_deref() == Some("numpy")
+            && matches!(&*mask_class.name, "bool" | "bool_") =>
+        {
+            let offset = values.reader.offset(Field::ObjectSize)?;
+            let byte = values
+                .reader
+                .bytes(mask_addr.wrapping_add(offset), 1)?
+                .first()
+                .copied()
+                .unwrap_or(0);
+            return Ok(if byte == 0 { Mask::None } else { Mask::All });
+        }
+        super::values::Object::Library {
+            value: super::library::Library::Array(mask_array),
+            ..
+        } => Some(mask_array),
+        super::values::Object::Instance {
+            base: Some(base), ..
+        } => match *base {
+            super::values::Object::Library {
+                value: super::library::Library::Array(mask_array),
+                ..
+            } => Some(mask_array),
+            _ => None,
+        },
+        _ => None,
+    };
+
+    match mask_array {
+        Some(mask_array)
+            if matches!(mask_array.element, Element::Read(ArrayElement::Bool, _))
+                && mask_array.shape == array.shape =>
+        {
+            Ok(Mask::Array {
+                data: mask_array.data,
+                strides: mask_array.strides,
+            })
+        }
+        _ => Ok(Mask::Unknown),
+    }
 }
 
 fn number(
@@ -312,20 +425,46 @@ fn number(
     })
 }
 
+fn shape_text(shape: &[u64]) -> String {
+    let shape: Vec<String> = shape.iter().map(u64::to_string).collect();
+    match shape.as_slice() {
+        [one] => format!("({one},)"),
+        shape => format!("({})", shape.join(", ")),
+    }
+}
+
 pub(super) fn array_text(values: &Values<'_, '_>, array: &Array, summary: &mut Summary) -> String {
+    if matches!(array.mask, Some(Mask::Unknown)) {
+        let name = match &array.element {
+            Element::Read(_, name) => (*name).to_owned(),
+            Element::Unread(name, _) => name.clone(),
+        };
+        return format!(
+            "<masked_array of shape {}, dtype {name}>",
+            shape_text(&array.shape)
+        );
+    }
+
     match array.element {
         Element::Read(element, name) => {
             let elements = nested(values, array, element, 0, summary);
-            format!("array({elements}, dtype={name})")
+            if array.mask.is_some() {
+                format!("masked_array({elements}, dtype={name})")
+            } else {
+                format!("array({elements}, dtype={name})")
+            }
         }
         Element::Unread(ref name, why) => {
             note(summary, why.to_owned());
-            let shape: Vec<String> = array.shape.iter().map(u64::to_string).collect();
-            let shape = match shape.as_slice() {
-                [one] => format!("({one},)"),
-                shape => format!("({})", shape.join(", ")),
+            let prefix = if array.mask.is_some() {
+                "masked_array"
+            } else {
+                "numpy.ndarray"
             };
-            format!("<numpy.ndarray of shape {shape}, dtype {name}>")
+            format!(
+                "<{prefix} of shape {}, dtype {name}>",
+                shape_text(&array.shape)
+            )
         }
     }
 }
@@ -338,7 +477,17 @@ fn nested(
     summary: &mut Summary,
 ) -> String {
     let Some(&length) = array.shape.first() else {
-        return element_text(values, array.data, element, summary);
+        match array.element_masked(values) {
+            Ok(true) => {
+                summary.objects += 1;
+                return "--".to_owned();
+            }
+            Ok(false) => return element_text(values, array.data, element, summary),
+            Err(problem) => {
+                note(summary, problem.to_string());
+                return "...".to_owned();
+            }
+        }
     };
 
     if depth >= SUMMARY_DEPTH {
@@ -405,6 +554,9 @@ pub(super) fn array_children(
     part: &[u64],
     range: std::ops::Range<u64>,
 ) -> Result<Vec<InterpretedChild>, Problem> {
+    if matches!(array.mask, Some(Mask::Unknown)) {
+        return Err(format!("the masked array at {object:#x} has an unread mask").into());
+    }
     let array = array
         .part(part)
         .ok_or_else(|| malformed(object, "numpy array"))?;
@@ -421,15 +573,32 @@ pub(super) fn array_children(
     for index in start..end {
         let row = array.row(index);
         let slot = if row.shape.is_empty() {
-            match number(values, row.data, element) {
-                Ok(number) => InterpretedSlot::Number(InterpretedNumber {
-                    address: row.data,
-                    summary: number.text().into(),
-                    value: number.scalar(),
-                    element,
-                    module: Some("numpy".into()),
-                    type_name: name.into(),
+            match row.element_masked(values) {
+                Ok(true) => InterpretedSlot::Value(InterpretedValue {
+                    object: super::handle(object),
+                    address: None,
+                    class: super::handle(class.address),
+                    module: Some("numpy.ma".into()),
+                    type_name: "MaskedConstant".into(),
+                    kind: InterpretedKind::Other,
+                    attributes: 0,
+                    summary: "--".into(),
+                    detail: None,
+                    problem: None,
+                    part: Arc::from([]),
+                    array: None,
                 }),
+                Ok(false) => match number(values, row.data, element) {
+                    Ok(number) => InterpretedSlot::Number(InterpretedNumber {
+                        address: row.data,
+                        summary: number.text().into(),
+                        value: number.scalar(),
+                        element,
+                        module: Some("numpy".into()),
+                        type_name: name.into(),
+                    }),
+                    Err(problem) => values.failed(problem),
+                },
                 Err(problem) => values.failed(problem),
             }
         } else {

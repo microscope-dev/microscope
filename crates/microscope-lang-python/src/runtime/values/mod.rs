@@ -603,13 +603,21 @@ impl Values<'_, '_> {
             return Ok(object);
         }
 
-        let base = match self.static_base(&class)? {
+        let mut base = match self.static_base(&class)? {
             Some(base) => match self.built_in(&head, base)? {
                 Some(base) => Some(base),
                 None => self.library(&head, &self.class(base)?, ty)?,
             },
             None => None,
         };
+        if let Some(Object::Library {
+            value: Library::Array(array),
+            ..
+        }) = base.as_mut()
+            && self.is_masked_array(&class)?
+        {
+            array.mask = Some(super::numpy::read_mask(self, address, &class, array)?);
+        }
         Ok(Object::Instance {
             class,
             base: base.map(Box::new),
