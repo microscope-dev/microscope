@@ -418,15 +418,18 @@ pub(super) fn parse_watch_location(
     }))
 }
 
-pub fn python_name_hint(name: &str, program: &microscope_engine::ModuleImage) -> Option<String> {
-    let dotted = name.split('.').all(|part| {
-        !part.is_empty()
-            && part
-                .chars()
-                .all(|character| character == '_' || character.is_alphanumeric())
-    });
+pub fn is_python_function_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.split('.').all(|part| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|character| character == '_' || character.is_alphanumeric())
+        })
+}
 
-    (dotted && crate::present::debug_information::interprets_python(program))
+pub fn python_name_hint(name: &str, program: &microscope_engine::ModuleImage) -> Option<String> {
+    (is_python_function_name(name) && crate::present::debug_information::interprets_python(program))
         .then(|| format!("write a Python function with `py:`, as in `py:{name}`"))
 }
 

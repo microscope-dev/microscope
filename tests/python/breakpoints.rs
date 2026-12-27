@@ -496,3 +496,34 @@ async fn ignored_signals_do_not_stop_debugger() {
     assert_eq!(exit, StopReason::Exited(ExitStatus::Code(0)));
     scenario.shutdown().await;
 }
+
+#[test]
+fn break_bare_python_function_name_without_py_prefix() {
+    let output = std::process::Command::new(crate::support::microscope_bin())
+        .args([
+            "debug",
+            "--batch",
+            "-e",
+            "break accumulate",
+            "-e",
+            "run",
+            "-e",
+            "where",
+            "-e",
+            "continue",
+        ])
+        .arg(python::interpreter("3.14"))
+        .arg("--")
+        .arg(python::fixture("breakpoints.py"))
+        .output()
+        .expect("run microscope debug with bare Python function breakpoint");
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        combined.contains("accumulate") && combined.contains("stopped"),
+        "expected bare `break accumulate` to stop in Python function accumulate:\n{combined}"
+    );
+}

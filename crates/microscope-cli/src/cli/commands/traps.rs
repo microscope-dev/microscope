@@ -7,8 +7,9 @@ use super::super::CommandSession;
 use super::super::format::{self, plural};
 use super::super::terminal::{Renderer, Role};
 use super::parse::{
-    CountedId, FrameLine, describe_ids, expression_error, frame_line, known_ids, parse_break,
-    parse_count, parse_counted_id, parse_expression, parse_watch_location, python_name_hint,
+    CountedId, FrameLine, describe_ids, expression_error, frame_line, is_python_function_name,
+    known_ids, parse_break, parse_count, parse_counted_id, parse_expression, parse_watch_location,
+    python_name_hint,
 };
 use super::{
     CommandSpec, MAX_RBREAK, apply_signal_action, executes_programs, is_javascript, is_python,
@@ -119,28 +120,46 @@ pub(super) async fn add_breakpoint(
     let address = matches!(location, BreakpointSpec::Address(_));
 
     let mut waits_for_exec = false;
-    let breakpoint = match session
-        .group_debugger()
-        .add_breakpoint_with(location.clone(), options.clone())
-        .await
-    {
-        Ok(breakpoint) => breakpoint,
-        Err(error) => {
-            if !may_wait_for_exec(session, &error).await {
-                return Err(suggest(session, error).await);
+    let breakpoint =
+        match session
+            .group_debugger()
+            .add_breakpoint_with(location.clone(), options.clone())
+            .await
+        {
+            Ok(breakpoint) => breakpoint,
+            Err(microscope_engine::Error::FunctionNotFound(ref missing))
+                if matches!(location, BreakpointSpec::Function(_))
+                    && is_python_function_name(missing)
+                    && session.loaded_images().await.iter().any(|image| {
+                        crate::present::debug_information::interprets_python(image)
+                    }) =>
+            {
+                let python_location = BreakpointSpec::Function(format!("py:{missing}"));
+                let options = microscope_engine::BreakpointOptions {
+                    pending: true,
+                    ..options
+                };
+                session
+                    .group_debugger()
+                    .add_breakpoint_with(python_location, options)
+                    .await?
             }
+            Err(error) => {
+                if !may_wait_for_exec(session, &error).await {
+                    return Err(suggest(session, error).await);
+                }
 
-            waits_for_exec = true;
-            let options = microscope_engine::BreakpointOptions {
-                pending: true,
-                ..options
-            };
-            session
-                .group_debugger()
-                .add_breakpoint_with(location, options)
-                .await?
-        }
-    };
+                waits_for_exec = true;
+                let options = microscope_engine::BreakpointOptions {
+                    pending: true,
+                    ..options
+                };
+                session
+                    .group_debugger()
+                    .add_breakpoint_with(location, options)
+                    .await?
+            }
+        };
 
     let placed = placed(session, &breakpoint).await;
     let renderer = session.renderers.stdout();
