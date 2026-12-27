@@ -3,11 +3,11 @@ set script-interpreter := ["scripts/hermetic.sh", "bash", "--norc", "-euo", "pip
 set positional-arguments := true
 
 max_test_threads := "32"
-decoding_fuzz_targets := "elf-symbols dwarf-load gopclntab js-source-map image core-dump perf-records capture chunk telemetry-ingest sql-parse macho-image macho-signature debug-map compact-unwind dyld-cache mach-exception macho-core"
+decoding_fuzz_targets := "elf-symbols dwarf-load gopclntab js-source-map image core-dump perf-records capture chunk telemetry-ingest sql-parse macho-image macho-signature debug-map compact-unwind dyld-cache mach-exception macho-core visual-decode"
 js_files := "web/src web/test web/e2e web/*.ts web/*.json editors/vscode views/visualizers"
 dev_enroll_key := "mse_nvuwg4tponrw64dffvsgk5rnmvxhe33mnrwwk3tufvvwk6jb2nwhedoh"
 miri_seeds := "0..8"
-darwin_pure_rust_crates := "microscope-primitives microscope-core microscope-syscalls microscope-sql microscope-expr microscope-view-dsl"
+darwin_pure_rust_crates := "microscope-primitives microscope-core microscope-syscalls microscope-sql microscope-expr microscope-view-dsl microscope-visual"
 
 [private]
 default: check
@@ -427,7 +427,7 @@ lint:
     ./scripts/advisory-db.sh >/dev/null
     cargo fetch --locked --quiet
     cargo deny --frozen --config deny.toml check -D warnings
-    for manifest in fuzz/Cargo.toml sdk/rust/Cargo.toml sdk/rust-probes/Cargo.toml; do
+    for manifest in fuzz/Cargo.toml sdk/rust/Cargo.toml sdk/rust-probes/Cargo.toml sdk/rust-visualizer/Cargo.toml; do
         cargo fetch --locked --quiet --manifest-path "$manifest"
         cargo deny --frozen --manifest-path "$manifest" --config deny.toml check -D warnings \
             --allow advisory-not-detected --allow unmatched-skip --allow unnecessary-skip --allow unused-wrapper

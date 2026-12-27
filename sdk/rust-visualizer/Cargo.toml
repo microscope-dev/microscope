@@ -1,0 +1,10 @@
+[package]
+name = "microscope-visualizer"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Guest SDK for Microscope WebAssembly visualizers (microscope_visual_v1)"
+repository = "https://github.com/microscope-dev/microscope"
+publish = false
+
+[dependencies]

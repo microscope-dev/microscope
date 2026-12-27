@@ -2213,6 +2213,7 @@ dependencies = [
  "microscope-cli",
  "microscope-data",
  "microscope-telemetry",
+ "microscope-visual",
  "serde",
  "serde_json",
  "thiserror",
@@ -2399,6 +2400,14 @@ dependencies = [
  "microscope-core",
  "microscope-expr",
  "microscope-primitives",
+ "wasmi",
+]
+
+[[package]]
+name = "microscope-visual"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
  "wasmi",
 ]
 

@@ -21,6 +21,7 @@ microscope = { path = ".." }
 microscope-cli = { path = "../crates/microscope-cli" }
 microscope-data = { path = "../crates/microscope-data" }
 microscope-telemetry = { path = "../crates/microscope-telemetry" }
+microscope-visual = { path = "../crates/microscope-visual" }
 
 [[bin]]
 name = "capture"
@@ -172,6 +173,13 @@ bench = false
 [[bin]]
 name = "macho-core"
 path = "fuzz_targets/macho_core.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "visual-decode"
+path = "fuzz_targets/visual_decode.rs"
 test = false
 doc = false
 bench = false

@@ -23,6 +23,7 @@ members = [
     "crates/microscope-syscalls",
     "crates/microscope-telemetry",
     "crates/microscope-tools",
+    "crates/microscope-visual",
     "crates/microscope-wasm",
 ]
 default-members = [
@@ -48,6 +49,7 @@ default-members = [
     "crates/microscope-syscalls",
     "crates/microscope-telemetry",
     "crates/microscope-tools",
+    "crates/microscope-visual",
     "crates/microscope-wasm",
 ]
 exclude = ["fuzz", "sdk", "target", "tests/fixtures"]
@@ -218,6 +220,10 @@ debug = 0
 
 [profile.test.package.microscope-tools]
 opt-level = 0
+debug = 0
+
+[profile.test.package.microscope-visual]
+opt-level = 1
 debug = 0
 
 [profile.test.package.microscope-data]

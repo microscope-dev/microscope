@@ -1,0 +1,18 @@
+[package]
+name = "microscope-visual"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "microscope_visual_v1 host codec, validator, and wasmi visualizer runner"
+repository = "https://github.com/microscope-dev/microscope"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror = "2.0"
+wasmi = { version = "2.0.3", default-features = false, features = ["std", "validate"] }
+
+[dev-dependencies]
+proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
