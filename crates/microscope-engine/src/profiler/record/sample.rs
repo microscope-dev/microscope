@@ -254,12 +254,14 @@ impl Processor {
         } else {
             Vec::new()
         };
-        let cut = interpreted::v8_cut(&interpreted, matches!(end, StackEnd::Complete), &native_v8);
+        let native_complete = matches!(end, StackEnd::Complete);
+        let cut = interpreted::v8_cut(&interpreted, native_complete, &native_v8);
         let marker = if let Sampled::Placed { frames: placed, .. } = interpreted {
             self.splice_placed(native, (frames, &scratch.keys), &placed);
             cut
         } else {
-            self.splice_interpreted(native, interpreted).or(cut)
+            self.splice_interpreted(native, interpreted, native_complete)
+                .or(cut)
         };
 
         let truncation = match end {
@@ -561,6 +563,7 @@ impl Processor {
         &mut self,
         native: &[(u32, bool)],
         interpreted: Sampled,
+        native_complete: bool,
     ) -> Option<Truncation> {
         self.unwind.frames.clear();
         let natives = native.iter().map(|&(frame, _)| frame);
@@ -594,14 +597,13 @@ impl Processor {
             segments.pop();
         }
 
-        if let Some(spliced) = interpreted::splice(native, &segments) {
-            self.unwind.frames = spliced;
-            return ended.then_some(Truncation::InterpretedEnded);
+        let (spliced, exact) = interpreted::splice(native, &segments, native_complete);
+        self.unwind.frames = spliced;
+        if exact {
+            ended.then_some(Truncation::InterpretedEnded)
+        } else {
+            Some(Truncation::InterpretedUnplaced)
         }
-
-        self.unwind.frames.extend(natives);
-        self.unwind.frames.extend(segments.into_iter().flatten());
-        Some(Truncation::InterpretedUnplaced)
     }
 
     pub(super) fn splice_placed(

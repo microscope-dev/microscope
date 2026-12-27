@@ -1313,25 +1313,49 @@ fn mapped_threads_with(
         .collect()
 }
 
-pub(super) fn splice(native: &[(u32, bool)], segments: &[Vec<u32>]) -> Option<Vec<u32>> {
+/// Splices interpreted `segments` (innermost-first) into `native` frames
+/// (innermost-first, flagged where an interpreter activation sits).
+///
+/// Returns `(frames, exact)`. When activation count matches `segments.len()`,
+/// each segment goes before its matching activation (`exact == true`).
+/// Otherwise (`exact == false`), both stacks share the same innermost moment:
+/// - More activations than segments (e.g. a greenlet hiding parent frames):
+///   pair from the innermost end so outer activations stay bare.
+/// - More segments than activations on a truncated native stack (e.g. deep
+///   recursion through C): pair from the innermost end and append remaining
+///   outer segments past the truncated native stack.
+/// - More segments than activations on a complete native stack (e.g. a sample
+///   in an entry/exit wrapper after pushing or before popping a frame): place
+///   the extra innermost segments before the native frames and pair the outer
+///   segments with the activations so Python never appears above `_start`.
+pub(super) fn splice(
+    native: &[(u32, bool)],
+    segments: &[Vec<u32>],
+    native_complete: bool,
+) -> (Vec<u32>, bool) {
     let activations = native.iter().filter(|(_, activation)| *activation).count();
-    if activations != segments.len() {
-        return None;
-    }
+    let total = native.len() + segments.iter().map(Vec::len).sum::<usize>();
+    let mut spliced = Vec::with_capacity(total);
+    let exact = activations == segments.len();
 
-    let mut spliced =
-        Vec::with_capacity(native.len() + segments.iter().map(Vec::len).sum::<usize>());
-    let mut segments = segments.iter();
+    let (leading, paired) = if segments.len() > activations && native_complete {
+        segments.split_at(segments.len() - activations)
+    } else {
+        (&[][..], segments)
+    };
+    spliced.extend(leading.iter().flatten().copied());
 
+    let mut paired = paired.iter();
     for &(frame, activation) in native {
         if activation {
-            spliced.extend(segments.next().into_iter().flatten());
+            spliced.extend(paired.next().into_iter().flatten().copied());
         }
 
         spliced.push(frame);
     }
+    spliced.extend(paired.flatten().copied());
 
-    Some(spliced)
+    (spliced, exact)
 }
 
 pub(super) fn unknown_cuts(native: &[(u32, bool)]) -> bool {

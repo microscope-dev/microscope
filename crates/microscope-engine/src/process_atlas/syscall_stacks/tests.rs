@@ -43,33 +43,46 @@ fn placed(placed: &(Vec<InterpretedCall>, Option<Truncation>)) -> Vec<(&str, u32
 fn interpreted_frames_go_before_their_activations_or_say_why_not() {
     let thread = crate::ThreadId::new(5);
     let stacks = interpreted(5, &[("inner", false), ("middle", true), ("outer", true)]);
-    let found = place(&stacks, thread, &[2, 6], 9);
+    let found = place(&stacks, thread, &[2, 6], 9, true);
     assert_eq!(placed(&found), [("inner", 2), ("middle", 2), ("outer", 6)]);
     assert_eq!(found.1, None);
 
-    let found = place(&stacks, thread, &[2], 9);
-    assert_eq!(placed(&found), [("inner", 9), ("middle", 9), ("outer", 9)]);
+    // Truncated native stack with more segments than activations: pair from the
+    // innermost end, place leftover outer callers past the truncated native end.
+    let found = place(&stacks, thread, &[2], 9, false);
+    assert_eq!(placed(&found), [("inner", 2), ("middle", 2), ("outer", 9)]);
+    assert_eq!(found.1, Some(Truncation::InterpretedUnplaced));
+
+    // Complete native stack with more segments than activations: extra innermost
+    // segment sits at the leaf, outer segment pairs with the activation.
+    let found = place(&stacks, thread, &[2], 9, true);
+    assert_eq!(placed(&found), [("inner", 0), ("middle", 0), ("outer", 2)]);
+    assert_eq!(found.1, Some(Truncation::InterpretedUnplaced));
+
+    // More activations than segments: pair from the innermost end.
+    let found = place(&stacks, thread, &[2, 6, 8], 9, true);
+    assert_eq!(placed(&found), [("inner", 2), ("middle", 2), ("outer", 6)]);
     assert_eq!(found.1, Some(Truncation::InterpretedUnplaced));
 
     let mut ended = stacks.clone();
     ended.threads[0].end = Some("unreadable".into());
     assert_eq!(
-        place(&ended, thread, &[2, 6], 9).1,
+        place(&ended, thread, &[2, 6], 9, true).1,
         Some(Truncation::InterpretedEnded)
     );
 
     let mut doubled = stacks.clone();
     doubled.threads.push(doubled.threads[0].clone());
-    let found = place(&doubled, thread, &[2, 6], 9);
+    let found = place(&doubled, thread, &[2, 6], 9, true);
     assert_eq!(found.0.len(), 6);
     assert_eq!(found.1, Some(Truncation::InterpretedUnplaced));
 
     let other = crate::ThreadId::new(6);
     assert_eq!(
-        place(&stacks, other, &[2], 9),
+        place(&stacks, other, &[2], 9, true),
         (Vec::new(), Some(Truncation::InterpretedUnknown))
     );
-    assert_eq!(place(&stacks, other, &[], 9), (Vec::new(), None));
+    assert_eq!(place(&stacks, other, &[], 9, true), (Vec::new(), None));
 }
 
 #[cfg(target_os = "linux")]

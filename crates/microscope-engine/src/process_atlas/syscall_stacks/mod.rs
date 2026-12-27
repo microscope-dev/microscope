@@ -525,8 +525,13 @@ impl Stacks {
         {
             let activations = activations(model.as_ref(), &modules, &frames);
             let thread = crate::ThreadId::new(thread);
-            let (interpreted, truncation) =
-                place(&read.value, thread, &activations, stack.addresses.len());
+            let (interpreted, truncation) = place(
+                &read.value,
+                thread,
+                &activations,
+                stack.addresses.len(),
+                stack.truncated.is_none(),
+            );
             stack.interpreted = interpreted.into();
             stack.truncated = stack
                 .truncated
@@ -886,8 +891,13 @@ impl Stacks {
                     InterpretedStacks::default()
                 }
             };
-            let (interpreted, truncation) =
-                place(&read, thread, &activations, stack.addresses.len());
+            let (interpreted, truncation) = place(
+                &read,
+                thread,
+                &activations,
+                stack.addresses.len(),
+                stack.truncated.is_none(),
+            );
             stack.interpreted = interpreted.into();
             stack.truncated = stack
                 .truncated
@@ -1317,6 +1327,7 @@ fn place(
     thread: crate::ThreadId,
     activations: &[usize],
     natives: usize,
+    native_complete: bool,
 ) -> (Vec<InterpretedCall>, Option<Truncation>) {
     let call = |frame, before: usize| {
         let wait = InterpretedWait::of_frame(frame);
@@ -1351,24 +1362,36 @@ fn place(
 
     let frames = stacks.frames_of(interpreted);
     let segments: Vec<_> = frames.split_inclusive(|frame| frame.outermost).collect();
-    if segments.len() != activations.len() {
-        let frames = frames.iter().map(|frame| call(frame, natives)).collect();
-        return (frames, Some(Truncation::InterpretedUnplaced));
+    let exact = segments.len() == activations.len();
+    let (leading, paired) = if segments.len() > activations.len() && native_complete {
+        segments.split_at(segments.len() - activations.len())
+    } else {
+        (&[][..], segments.as_slice())
+    };
+
+    let mut placed = Vec::with_capacity(frames.len());
+    for segment in leading {
+        placed.extend(segment.iter().map(|frame| call(frame, 0)));
+    }
+    let mut paired = paired.iter();
+    for &activation in activations {
+        if let Some(segment) = paired.next() {
+            placed.extend(segment.iter().map(|frame| call(frame, activation)));
+        }
+    }
+    for segment in paired {
+        placed.extend(segment.iter().map(|frame| call(frame, natives)));
     }
 
-    let placed = activations
-        .iter()
-        .zip(segments)
-        .flat_map(|(&activation, segment)| segment.iter().map(move |frame| call(frame, activation)))
-        .collect();
-
-    (
-        placed,
+    let truncation = if exact {
         interpreted
             .end
             .is_some()
-            .then_some(Truncation::InterpretedEnded),
-    )
+            .then_some(Truncation::InterpretedEnded)
+    } else {
+        Some(Truncation::InterpretedUnplaced)
+    };
+    (placed, truncation)
 }
 
 #[cfg(test)]

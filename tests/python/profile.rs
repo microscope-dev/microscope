@@ -1185,4 +1185,114 @@ mod bpf {
             }
         }
     }
+
+    #[test]
+    #[ignore = "needs CAP_BPF and CAP_PERFMON: run with `just test-bpf`"]
+    fn spliced_stacks_keep_innermost_python_leaf_and_never_place_python_above_start() {
+        let scratch = crate::support::ScratchDir::new("python-bpf-splice");
+
+        // 1. Deep recursion through C (`sorted(key=...)`): the native stack
+        // truncates while Python frames continue. `spin` must still receive
+        // the dominant inclusive time rather than `list_sort_impl` taking it.
+        let deep_out = scratch.path().join("deep.usprof");
+        let deep_script = r#"
+import sys, time
+sys.setrecursionlimit(100000)
+def spin(until):
+    x = 0
+    while time.thread_time() < until:
+        for i in range(2000):
+            x = (x * 31 + i) & 0xFFFF
+    return x
+def down_c(n, s):
+    if n == 0:
+        return spin(time.thread_time() + s)
+    return sorted([n], key=lambda _: down_c(n - 1, s) or 0)
+end = time.process_time() + 0.6
+while time.process_time() < end:
+    down_c(40, 0.05)
+"#;
+        let finished = Command::new(held::launcher())
+            .arg(crate::support::microscope_bin())
+            .args(["record", "--syscalls", "off", "--output"])
+            .arg(&deep_out)
+            .env_remove(python::SYSCONFIGDATA_NAME)
+            .arg("--")
+            .arg(python::interpreter("3.14"))
+            .args(["-I", "-B", "-c", deep_script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .expect("run microscope for deep recursion");
+        assert!(
+            finished.status.success(),
+            "deep recursion record failed: {}",
+            String::from_utf8_lossy(&finished.stderr)
+        );
+        let deep = Profile::read(&deep_out).expect("read deep profile").profile;
+        let deep_paths = paths(&deep, Source::Samples, Look::Code);
+        let deep_total: u64 = deep_paths.values().sum();
+        let spin_incl: u64 = deep_paths
+            .iter()
+            .filter(|(path, _)| path.iter().any(|frame| frame.starts_with("spin ")))
+            .map(|(_, weight)| *weight)
+            .sum();
+        assert!(
+            deep_total > 0 && spin_incl * 10 > deep_total * 6,
+            "expected spin to hold >60% inclusive time in deep C recursion, got {spin_incl}/{deep_total}: {deep_paths:#?}"
+        );
+
+        // 2. Frequent short Python callbacks from C (`map`, `sorted`, `__hash__`):
+        // samples during frame entry/exit must never place Python frames above `_start`.
+        let window_out = scratch.path().join("window.usprof");
+        let window_script = r#"
+import time
+class A:
+    def __init__(self, x): self.x = x
+class H:
+    def __hash__(self): return 1
+    def __eq__(self, o): return True
+def key(x): return -x
+def loop(n):
+    r = range(n); h = H(); s = {h}
+    for _ in map(A, r): pass
+    sorted(r, key=key)
+    for _ in r: h in s
+end = time.process_time() + 0.6
+while time.process_time() < end:
+    loop(10000)
+"#;
+        let finished = Command::new(held::launcher())
+            .arg(crate::support::microscope_bin())
+            .args(["record", "--syscalls", "off", "--output"])
+            .arg(&window_out)
+            .env_remove(python::SYSCONFIGDATA_NAME)
+            .arg("--")
+            .arg(python::interpreter("3.14"))
+            .args(["-I", "-B", "-c", window_script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .expect("run microscope for callback window");
+        assert!(
+            finished.status.success(),
+            "callback window record failed: {}",
+            String::from_utf8_lossy(&finished.stderr)
+        );
+        let window = Profile::read(&window_out)
+            .expect("read window profile")
+            .profile;
+        for stack in window.stacks() {
+            if let Some(start_idx) = stack.functions.iter().position(|f| f == "_start") {
+                let above_start = &stack.functions[start_idx + 1..];
+                assert!(
+                    !above_start.iter().any(|f| f == "loop" || f == "<module>"),
+                    "Python frame placed above `_start`: {:?}",
+                    stack.functions
+                );
+            }
+        }
+    }
 }

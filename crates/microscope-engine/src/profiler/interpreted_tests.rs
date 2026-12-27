@@ -32,12 +32,31 @@ fn segments_go_before_their_activations_in_order() {
     let native = [(1, false), (2, true), (3, false), (4, true), (5, false)];
     let segments = [vec![10, 11], vec![20]];
     assert_eq!(
-        splice(&native, &segments),
-        Some(vec![1, 10, 11, 2, 3, 20, 4, 5])
+        splice(&native, &segments, true),
+        (vec![1, 10, 11, 2, 3, 20, 4, 5], true)
     );
-    assert_eq!(splice(&native, &segments[..1]), None);
-    assert_eq!(splice(&[(1, false)], &[]), Some(vec![1]));
-    assert_eq!(splice(&[(1, true)], &[vec![]]), Some(vec![1]));
+    // Fewer segments than activations (e.g. greenlet hiding parent frames):
+    // pair from the innermost end so the leaf Python frame stays innermost.
+    assert_eq!(
+        splice(&native, &segments[..1], true),
+        (vec![1, 10, 11, 2, 3, 4, 5], false)
+    );
+    // More segments than activations on a truncated native stack (e.g. deep C
+    // recursion): pair from the innermost end, append outer callers past the cut.
+    let deep_segments = [vec![10, 11], vec![20], vec![30, 31]];
+    assert_eq!(
+        splice(&native, &deep_segments, false),
+        (vec![1, 10, 11, 2, 3, 20, 4, 5, 30, 31], false)
+    );
+    // More segments than activations on a complete native stack (e.g. transient
+    // entry/exit wrapper): extra innermost segments sit at the leaf, outer
+    // segments stay under the outermost activation (never above `_start`).
+    assert_eq!(
+        splice(&native, &deep_segments, true),
+        (vec![10, 11, 1, 20, 2, 3, 30, 31, 4, 5], false)
+    );
+    assert_eq!(splice(&[(1, false)], &[], true), (vec![1], true));
+    assert_eq!(splice(&[(1, true)], &[vec![]], true), (vec![1], true));
 }
 
 #[test]
