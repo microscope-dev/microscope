@@ -1413,3 +1413,45 @@ fn detach_alone_detaches_the_sole_process() {
     process.release();
     assert_eq!(process.wait().code(), Some(0));
 }
+
+#[test]
+fn locals_omit_unassigned_python_variables() {
+    let scratch = support::ScratchDir::new("cli-omit-unbound");
+    let script = scratch.path().join("unbound.py");
+    std::fs::write(
+        &script,
+        "def work(assigned):\n    step = assigned + 1\n    later = step * 2\n    return later\n\nwork(10)\n",
+    )
+    .expect("write script");
+    let py = support::python::interpreter("3.14");
+    let stdout = assert_success(microscope(&[
+        "debug",
+        "--batch",
+        "--no-config",
+        "-e",
+        &format!("break {}:2", script.display()),
+        "-e",
+        "run",
+        "-e",
+        "locals",
+        "-e",
+        "print later",
+        "--",
+        &py.to_string_lossy(),
+        &script.to_string_lossy(),
+    ]));
+    assert!(stdout.contains("(int) assigned = 10"), "{stdout}");
+    assert!(
+        !stdout.contains(") step ="),
+        "unassigned local `step` should be omitted from `locals`:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("(<unknown type>)"),
+        "unassigned locals should not appear as `<unknown type>` in `locals`:\n{stdout}"
+    );
+    // Explicit `print later` still reports why it is unavailable.
+    assert!(
+        stdout.contains("the variable is unbound"),
+        "explicit `print later` should report unbound:\n{stdout}"
+    );
+}

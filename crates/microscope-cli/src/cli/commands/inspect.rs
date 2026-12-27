@@ -77,7 +77,13 @@ pub(super) async fn print_locals(
     let renderer = session.renderers.stdout();
     let snapshot = session.debugger().variables().await?;
 
-    if snapshot.variables.is_empty() && snapshot.completion.exhaustion().is_none() {
+    let visible: Vec<_> = snapshot
+        .variables
+        .iter()
+        .filter(|variable| !value::is_unbound(variable))
+        .collect();
+
+    if visible.is_empty() && snapshot.completion.exhaustion().is_none() {
         return Ok("no variables in scope".to_owned());
     }
 
@@ -88,7 +94,7 @@ pub(super) async fn print_locals(
     let mut lines = Vec::new();
     let mut length = 0;
 
-    for variable in snapshot.variables.iter() {
+    for variable in visible {
         if length > value::OUTPUT_LIMIT {
             break;
         }

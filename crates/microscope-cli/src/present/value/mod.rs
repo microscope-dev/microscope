@@ -5,7 +5,7 @@ use microscope_engine::{
     InspectionLimit, InspectionLimits, IntegerValue, ModuleImage, Presentation, PresentedCount,
     PresentedShape, ScalarValue, TypeInfo, TypeKind, ValueChildPage, ValueChildQuery,
     ValueChildRelationship, ValueChildren, ValueChildrenReference, Variable, VariableKind,
-    VariableSnapshot, VariableState, VariableValue,
+    VariableSnapshot, VariableState, VariableUnavailableReason, VariableValue,
 };
 
 use super::format::register_bytes;
@@ -180,6 +180,13 @@ fn assignment(type_name: &str, name: &str, value: &str, renderer: Renderer<'_>) 
     ))
 }
 
+pub const fn is_unbound(variable: &Variable) -> bool {
+    matches!(
+        variable.state,
+        VariableState::Unavailable(VariableUnavailableReason::Unbound)
+    )
+}
+
 pub fn variables(snapshot: &VariableSnapshot, renderer: Renderer<'_>) -> String {
     variables_marked(snapshot, renderer, &mut |_, _| false)
 }
@@ -194,6 +201,7 @@ pub fn variables_marked(
     let mut lines = snapshot
         .variables
         .iter()
+        .filter(|variable| !is_unbound(variable))
         .flat_map(|variable| {
             let note = variable
                 .unnamed

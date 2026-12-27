@@ -589,7 +589,10 @@ impl Session {
                     snapshot
                         .variables
                         .iter()
-                        .filter(|variable| present::in_scope(kind, variable.kind))
+                        .filter(|variable| {
+                            !crate::present::value::is_unbound(variable)
+                                && present::in_scope(kind, variable.kind)
+                        })
                         .count()
                 };
 

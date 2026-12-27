@@ -286,7 +286,9 @@ impl Presenter<'_> {
                 .variables
                 .iter()
                 .enumerate()
-                .filter(|(_, variable)| in_scope(kind, variable.kind)),
+                .filter(|(_, variable)| {
+                    !value::is_unbound(variable) && in_scope(kind, variable.kind)
+                }),
         ) {
             let returned = variable.kind == VariableKind::Returned;
             let path = if unnamed.contains(&index) || returned {
