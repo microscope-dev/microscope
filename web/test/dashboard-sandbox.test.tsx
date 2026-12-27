@@ -1,15 +1,31 @@
-import { expect, test } from "vitest";
+import { afterEach, expect, test } from "vitest";
 
 import type { Rows } from "../src/dashboards/model";
-import { prepare, refresh } from "../src/dashboards/packages";
-import budget from "../src/dashboards/packages/latency-budget.js?raw";
+import { prepare, refresh, resolveVisualModule } from "../src/dashboards/packages";
 import { clock, setUtc, zoneName } from "../src/time/zone";
-import { validate } from "../src/visualize/visualization";
+import { zonesFor } from "../src/visualize/protocol";
 import { context, framed } from "./sandboxes";
+import { encodeSimpleAnswer, staticVisualizerWasm } from "./wasm-fixtures";
 
-test("switches from a bundled line to a copied budget plugin in the same sandbox card", async () => {
+afterEach(() => {
+  refresh([]);
+});
+
+test("switches from a bundled line to a custom Wasm visualizer in the same sandbox card", async () => {
   const sandbox = framed();
-  refresh([{ name: "budget", source: budget }]);
+  const customWasm = staticVisualizerWasm(
+    "team/latency-budget",
+    encodeSimpleAnswer({
+      width: 400,
+      height: 216,
+      caption: "1 over 200 ms",
+      marks: [
+        { kind: "rect", x: 0, y: 0, w: 100, h: 20, select: "rows[0]" },
+        { kind: "rect", x: 100, y: 0, w: 100, h: 20, select: "rows[2]" },
+      ],
+    }),
+  );
+  expect(refresh([{ file: "latency-budget.wasm", wasm: customWasm }])).toEqual([]);
   const result: Rows = {
     kind: "rows",
     truncated: false,
@@ -23,13 +39,25 @@ test("switches from a bundled line to a copied budget plugin in the same sandbox
       [2, 30],
     ],
   };
-  for (const view of ["line", { mark: "team/latency-budget@1" }]) {
-    const { code, input, indices } = prepare(view, result, context.width, 0, 216);
-    const outcome = await sandbox.draw("latency", code, input, context);
+  for (const view of ["line", { mark: "team/latency-budget" }] as const) {
+    const {
+      plugin: pkg,
+      input,
+      rowCount,
+      paths,
+      times,
+    } = prepare(view, result, context.width, 0, 216);
+    const mod = await resolveVisualModule(pkg);
+    const outcome = await sandbox.draw(
+      "latency",
+      mod,
+      input,
+      { ...context, paths, zones: zonesFor(times, true) },
+      { rowCount },
+    );
     if (outcome.kind !== "visualization") throw new Error(JSON.stringify(outcome));
-    const visualization = validate(outcome.visualization, indices.length);
-    expect(visualization.bands?.[0]?.spans.map((s) => s[2])).toEqual([0, 2]);
-    if (view !== "line") expect(visualization.caption).toBe("1 over 200 ms");
+    expect(outcome.visualization.bands?.[0]?.spans.map((s) => s[2])).toEqual([0, 2]);
+    if (view !== "line") expect(outcome.visualization.caption).toBe("1 over 200 ms");
   }
 });
 
@@ -37,7 +65,12 @@ test.each([true, false])("charts tell the time as the page does, with UTC %s", a
   setUtc(utc);
   for (const at of [Date.UTC(2026, 0, 15, 6, 7), Date.UTC(2026, 6, 15, 6, 7)]) {
     const ns = BigInt(at) * 1_000_000n;
-    const { code, input } = prepare(
+    const {
+      plugin: pkg,
+      input,
+      rowCount,
+      times,
+    } = prepare(
       "logs",
       {
         kind: "rows",
@@ -53,9 +86,16 @@ test.each([true, false])("charts tell the time as the page does, with UTC %s", a
       0,
       90,
     );
-    const outcome = await framed().draw("logs", code, input, { ...context, width: 600, utc });
+    const mod = await resolveVisualModule(pkg);
+    const outcome = await framed().draw(
+      "logs",
+      mod,
+      input,
+      { ...context, width: 600, utc, zones: zonesFor(times, utc) },
+      { rowCount },
+    );
     if (outcome.kind !== "visualization") throw new Error(JSON.stringify(outcome));
-    const { caption, shapes } = validate(outcome.visualization, 1);
+    const { caption, shapes } = outcome.visualization;
     expect(caption).toBe(`1 log, ${zoneName(ns)}`);
     expect(shapes).toContainEqual(expect.objectContaining({ text: clock(ns, 12) }));
   }

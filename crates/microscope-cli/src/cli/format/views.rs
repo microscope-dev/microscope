@@ -371,16 +371,15 @@ pub fn view_check(check: &microscope_engine::ViewCheck, renderer: Renderer<'_>) 
     }
 
     if !check.renderers.is_empty() {
-        lines.push("renderers, which only the web page runs:".to_owned());
+        lines.push("visualizers (WebAssembly):".to_owned());
         for renderer in check.renderers.iter() {
-            lines.push(format!("  {} ({}):", renderer.name, renderer.origin));
-            lines.extend(renderer.source.lines().map(|line| {
-                if line.is_empty() {
-                    String::new()
-                } else {
-                    format!("    {line}")
-                }
-            }));
+            lines.push(format!(
+                "  {} ({}, {} bytes, digest {})",
+                renderer.name,
+                renderer.origin,
+                renderer.wasm.len(),
+                renderer.digest
+            ));
         }
     }
 

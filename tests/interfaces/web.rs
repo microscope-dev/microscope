@@ -419,11 +419,12 @@ fn a_drawing_brings_its_buffer_as_one_binary_frame() {
         .find(|renderer| renderer["name"] == "heatmap")
         .expect("the built-in heatmap")
         .clone();
-    let source = page.ok("microscope/renderer", json!({"digest": heatmap["digest"]}));
-    assert!(
-        source["source"]
-            .as_str()
-            .is_some_and(|source| source.contains("microscope.draw"))
+    let renderer_req = page.send("microscope/renderer", json!({"digest": heatmap["digest"]}));
+    let renderer_reply = page.answer(renderer_req);
+    assert_eq!(renderer_reply["binary"], "wasm", "{renderer_reply}");
+    assert_eq!(
+        renderer_reply["body"]["renderer"]["digest"],
+        heatmap["digest"]
     );
 
     let draw = page.send(
@@ -1122,26 +1123,23 @@ fn repository_views_reload_and_only_dashboard_sources_are_listed() {
     let staging = root.join("staging");
     fs::create_dir(&staging).unwrap();
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/c/life");
-    for file in ["life.views", "life.js"] {
+    for file in ["life.views", "life.wasm"] {
         fs::copy(fixtures.join(file), staging.join(file)).unwrap();
     }
-    let source = "// microscope: {\"name\":\"ignored\"}\nexport default 1;";
-    fs::write(staging.join("plot.js"), source).unwrap();
-    fs::write(staging.join("bad.js"), "// microscope: not JSON").unwrap();
-    fs::write(staging.join("big.js"), source.repeat(10_000)).unwrap();
-    fs::write(root.join("outside.js"), source).unwrap();
-    symlink(root.join("outside.js"), staging.join("escape.js")).unwrap();
+    let life_wasm = fs::read(fixtures.join("life.wasm")).unwrap();
+    fs::write(staging.join("not-wasm.wasm"), b"not a wasm module").unwrap();
+    fs::write(staging.join("big.wasm"), vec![0u8; 5 * 1024 * 1024]).unwrap();
+    fs::write(root.join("outside.wasm"), &life_wasm).unwrap();
+    symlink(root.join("outside.wasm"), staging.join("escape.wasm")).unwrap();
     let views = root.join(".microscope/views");
     fs::create_dir(root.join(".microscope")).unwrap();
     fs::rename(&staging, &views).unwrap();
-    // The editor reports header errors alongside working plugins.
-    assert_eq!(
-        list(),
-        json!([
-            {"name":"bad", "source":"// microscope: not JSON"},
-            {"name":"plot", "source":source}
-        ])
-    );
+    let listed = list();
+    let entries = listed.as_array().expect("visualizer list");
+    assert_eq!(entries.len(), 1, "{listed}");
+    assert_eq!(entries[0]["file"], "life.wasm");
+    assert_eq!(entries[0]["names"], json!(["life"]));
+    assert!(entries[0]["wasm"].as_str().is_some_and(|s| !s.is_empty()));
     page.event("microscope/viewsChanged", |_| true);
     let renderers = page.ok("microscope/renderers", json!({}));
     assert!(
@@ -1152,8 +1150,8 @@ fn repository_views_reload_and_only_dashboard_sources_are_listed() {
             .any(|r| r["name"] == "life")
     );
 
-    symlink(root.join("outside.js"), root.join("link")).unwrap();
-    fs::rename(root.join("link"), views.join("life.js")).unwrap();
+    symlink(root.join("outside.wasm"), root.join("link")).unwrap();
+    fs::rename(root.join("link"), views.join("life.wasm")).unwrap();
     page.event("microscope/viewsChanged", |_| true);
     let renderers = page.ok("microscope/renderers", json!({}));
     assert!(
@@ -1173,7 +1171,7 @@ fn repository_views_reload_and_only_dashboard_sources_are_listed() {
 fn views_given_on_the_command_line_draw_and_reload_when_their_files_change() {
     let scratch = ScratchDir::new("web-views");
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/c/life");
-    for file in ["life.views", "life.js"] {
+    for file in ["life.views", "life.wasm"] {
         std::fs::copy(fixtures.join(file), scratch.path().join(file)).expect("copy");
     }
     let views = scratch.path().display().to_string();
@@ -1186,10 +1184,12 @@ fn views_given_on_the_command_line_draw_and_reload_when_their_files_change() {
     for directive in [
         "sandbox allow-scripts",
         "default-src 'none'",
+        "'wasm-unsafe-eval'",
         "worker-src blob:",
     ] {
         assert!(policy.contains(directive), "{policy}");
     }
+    assert!(!policy.contains("'unsafe-eval'"), "{policy}");
     assert!(frame.contains("const WORKER_SOURCE = \""), "{frame}");
 
     let mut page = web.control();
@@ -1215,7 +1215,7 @@ fn views_given_on_the_command_line_draw_and_reload_when_their_files_change() {
         assert!(
             life["origin"]
                 .as_str()
-                .is_some_and(|origin| origin.ends_with("life.js")),
+                .is_some_and(|origin| origin.ends_with("life.wasm")),
             "{life}"
         );
         life["digest"].as_str().expect("a digest").to_owned()
@@ -1227,24 +1227,18 @@ fn views_given_on_the_command_line_draw_and_reload_when_their_files_change() {
     );
     assert_eq!(draw["offered"], true, "{draw}");
 
-    let source = std::fs::read_to_string(scratch.path().join("life.js")).expect("read");
-    std::fs::write(
-        scratch.path().join("life.js"),
-        format!("{source}\n// edited\n"),
-    )
-    .expect("write");
+    // Append a benign custom Wasm section ("note") so the module stays valid with a new digest.
+    let mut wasm = std::fs::read(scratch.path().join("life.wasm")).expect("read");
+    wasm.extend_from_slice(&[0, 6, 4, b'n', b'o', b't', b'e', 1]);
+    std::fs::write(scratch.path().join("life.wasm"), &wasm).expect("write");
     let changed = page.event("microscope/viewsChanged", |_| true);
     assert_eq!(changed["body"]["warnings"], json!([]), "{changed}");
 
     let after = digest(&mut page);
     assert_ne!(after, before);
-    let reloaded = page.ok("microscope/renderer", json!({"digest": after}));
-    assert!(
-        reloaded["source"]
-            .as_str()
-            .is_some_and(|source| source.ends_with("// edited\n")),
-        "{reloaded}"
-    );
+    let reloaded_req = page.send("microscope/renderer", json!({"digest": after}));
+    let reloaded = page.answer(reloaded_req);
+    assert_eq!(reloaded["binary"], "wasm", "{reloaded}");
 
     // A broken view is reported, not fatal, and the session goes on.
     std::fs::write(
@@ -1426,17 +1420,12 @@ fn web_without_args_and_profile_without_args_open_latest_local_run() {
     assert!(web_run.stop().success());
 }
 
-#[test]
-fn visualize_rules_slice_arrays_in_cpp_rust_and_go() {
-    let scratch = ScratchDir::new("visualize-slices");
-    let views_dir = scratch.path().join("views");
+fn setup_cpp_slice_views(scratch: &Path) -> std::path::PathBuf {
+    let views_dir = scratch.join("views");
     std::fs::create_dir_all(&views_dir).expect("create views dir");
-
-    // 1. C++ Tree fixture: tree.views passes `nodes = pool[0..count]` without `count`, plus custom
-    // slice spellings, start > 0, empty, out-of-bounds, and negative bounds.
     let tree_src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cpp/tree");
     std::fs::copy(tree_src.join("tree.views"), views_dir.join("tree.views")).expect("copy views");
-    std::fs::copy(tree_src.join("tree.js"), views_dir.join("tree.js")).expect("copy tree.js");
+    std::fs::copy(tree_src.join("tree.wasm"), views_dir.join("tree.wasm")).expect("copy tree.wasm");
     std::fs::write(
         views_dir.join("extra.views"),
         "\
@@ -1458,7 +1447,11 @@ extend c++ Tree {
 ",
     )
     .expect("write extra.views");
+    views_dir
+}
 
+fn assert_cpp_slice_draw(scratch: &Path) {
+    let views_dir = setup_cpp_slice_views(scratch);
     let web = Web::start_debug(&["--views-dir", views_dir.to_str().unwrap(), &fixture("tree")]);
     let mut page = web.control();
     let bp = page.ok(
@@ -1470,7 +1463,6 @@ extend c++ Tree {
     );
     assert_eq!(bp["breakpoints"][0]["verified"], true, "tree bp: {bp}");
     page.ok("configurationDone", json!({}));
-    // Run until 3 nodes are inserted so count == 3.
     let (thread, _) = page.top_frame();
     for _ in 0..2 {
         page.ok("continue", json!({"threadId": thread}));
@@ -1478,86 +1470,64 @@ extend c++ Tree {
     }
     let (_, frame) = page.top_frame_after_stop();
 
-    // `tree` visualizer gets only the 3 active nodes, with `path: "pool"` and no `count` input.
-    let draw = page.send(
-        "microscope/draw",
-        json!({"frameId": frame, "expression": "tree", "renderer": "tree"}),
-    );
-    let reply = page.answer(draw);
-    assert_eq!(reply["body"]["problem"], Value::Null, "{reply}");
-    let inputs = reply["body"]["inputs"].as_array().expect("inputs");
+    let mut draw_ok = |renderer: &str| {
+        let req = page.send(
+            "microscope/draw",
+            json!({"frameId": frame, "expression": "tree", "renderer": renderer}),
+        );
+        let reply = page.answer(req);
+        assert_eq!(reply["body"]["problem"], Value::Null, "{reply}");
+        reply["body"]["inputs"].as_array().expect("inputs").clone()
+    };
+
+    let inputs = draw_ok("tree");
     assert_eq!(
         inputs.len(),
         2,
         "tree.views should pass only nodes and root"
     );
-    assert_eq!(inputs[0]["name"], "nodes");
-    assert_eq!(inputs[0]["path"], "pool");
+    assert_eq!(
+        (&inputs[0]["name"], &inputs[0]["path"]),
+        (&json!("nodes"), &json!("pool"))
+    );
     assert_eq!(
         inputs[0]["value"]["items"].as_array().map(Vec::len),
         Some(3)
     );
 
-    // Check `[:count]`, `[62:]`, `[1..3]` (path must be null when start > 0), and empty `[0..0]`.
-    let draw = page.send(
-        "microscope/draw",
-        json!({"frameId": frame, "expression": "tree", "renderer": "bar-chart"}),
-    );
-    let reply = page.answer(draw);
-    assert_eq!(reply["body"]["problem"], Value::Null, "{reply}");
-    let inputs = reply["body"]["inputs"].as_array().expect("inputs");
-    assert_eq!(inputs[0]["name"], "prefix");
-    assert_eq!(inputs[0]["path"], "pool");
-    assert_eq!(
-        inputs[0]["value"]["items"].as_array().map(Vec::len),
-        Some(3)
-    );
-    assert_eq!(inputs[1]["name"], "suffix");
-    assert_eq!(inputs[1]["path"], Value::Null);
-    assert_eq!(
-        inputs[1]["value"]["items"].as_array().map(Vec::len),
-        Some(2)
-    );
-    assert_eq!(inputs[2]["name"], "mid");
-    assert_eq!(inputs[2]["path"], Value::Null);
-    assert_eq!(
-        inputs[2]["value"]["items"].as_array().map(Vec::len),
-        Some(2)
-    );
-    assert_eq!(inputs[3]["name"], "empty");
-    assert_eq!(inputs[3]["path"], "pool");
-    assert_eq!(
-        inputs[3]["value"]["items"].as_array().map(Vec::len),
-        Some(0)
-    );
+    let inputs = draw_ok("bar-chart");
+    let expected: &[(&str, Option<u64>, usize)] = &[
+        ("prefix", None, 3),
+        ("suffix", Some(62), 2),
+        ("mid", Some(1), 2),
+        ("empty", None, 0),
+    ];
+    for (idx, &(name, offset, len)) in expected.iter().enumerate() {
+        assert_eq!(inputs[idx]["name"], name);
+        assert_eq!(inputs[idx]["path"], "pool");
+        assert_eq!(inputs[idx]["pathOffset"].as_u64(), offset);
+        assert_eq!(
+            inputs[idx]["value"]["items"].as_array().map(Vec::len),
+            Some(len)
+        );
+    }
 
-    // Out-of-bounds slice reports both numbers.
-    let draw = page.send(
-        "microscope/draw",
-        json!({"frameId": frame, "expression": "tree", "renderer": "line-plot"}),
-    );
-    let reply = page.answer(draw);
-    let problem = reply["body"]["problem"].as_str().expect("bounds problem");
-    assert!(
-        problem.contains("100") && problem.contains("64"),
-        "{problem}"
-    );
-
-    // Negative bound reports both numbers.
-    let draw = page.send(
-        "microscope/draw",
-        json!({"frameId": frame, "expression": "tree", "renderer": "histogram"}),
-    );
-    let reply = page.answer(draw);
-    let problem = reply["body"]["problem"].as_str().expect("negative problem");
-    assert!(
-        problem.contains("-1") && problem.contains("64"),
-        "{problem}"
-    );
+    for (renderer, a, b) in [("line-plot", "100", "64"), ("histogram", "-1", "64")] {
+        let req = page.send(
+            "microscope/draw",
+            json!({"frameId": frame, "expression": "tree", "renderer": renderer}),
+        );
+        let problem = page.answer(req)["body"]["problem"]
+            .as_str()
+            .expect("slice problem")
+            .to_owned();
+        assert!(problem.contains(a) && problem.contains(b), "{problem}");
+    }
     assert!(web.stop().success());
+}
 
-    // 2. Rust fixture: `Outer { values: [i32; 2] }` — numeric array slice arrives as typed array.
-    let rust_views = scratch.path().join("rust-views");
+fn assert_rust_slice_draw(scratch: &Path) {
+    let rust_views = scratch.join("rust-views");
     std::fs::create_dir_all(&rust_views).expect("create rust views dir");
     std::fs::write(
         rust_views.join("outer.views"),
@@ -1590,12 +1560,23 @@ extend rust **::Outer {
     let reply = page.answer(draw);
     assert_eq!(reply["body"]["problem"], Value::Null, "{reply}");
     let inputs = reply["body"]["inputs"].as_array().expect("rust inputs");
-    assert_eq!(inputs[0]["value"]["t"], "numbers");
-    assert_eq!(inputs[0]["value"]["count"], 1);
-    assert_eq!(inputs[0]["path"], "values");
-    assert_eq!(inputs[1]["value"]["t"], "numbers");
-    assert_eq!(inputs[1]["value"]["count"], 1);
-    assert_eq!(inputs[1]["path"], Value::Null);
+    assert_eq!(
+        (
+            &inputs[0]["value"]["t"],
+            &inputs[0]["value"]["count"],
+            &inputs[0]["path"]
+        ),
+        (&json!("numbers"), &json!(1), &json!("values"))
+    );
+    assert_eq!(
+        (
+            &inputs[1]["value"]["t"],
+            &inputs[1]["value"]["count"],
+            &inputs[1]["path"],
+            &inputs[1]["pathOffset"]
+        ),
+        (&json!("numbers"), &json!(1), &json!("values"), &json!(1))
+    );
     assert_eq!(inputs[2]["value"]["count"], 0);
     let bytes = page.binaries.remove(&draw).expect("rust binary frame");
     let first = i32::from_le_bytes(bytes[0..4].try_into().unwrap());
@@ -1606,15 +1587,16 @@ extend rust **::Outer {
         "microscope/draw",
         json!({"frameId": frame, "expression": "record", "renderer": "line-plot"}),
     );
-    let reply = page.answer(draw);
-    let problem = reply["body"]["problem"]
+    let problem = page.answer(draw)["body"]["problem"]
         .as_str()
-        .expect("rust over problem");
+        .expect("rust over problem")
+        .to_owned();
     assert!(problem.contains('5') && problem.contains('2'), "{problem}");
     assert!(web.stop().success());
+}
 
-    // 3. Go fixture: `Hours [24]int` — numeric array slice arrives as typed array.
-    let go_views = scratch.path().join("go-views");
+fn assert_go_slice_draw(scratch: &Path) {
+    let go_views = scratch.join("go-views");
     std::fs::create_dir_all(&go_views).expect("create go views dir");
     std::fs::write(
         go_views.join("hours.views"),
@@ -1657,26 +1639,53 @@ extend go **::Hours {
     let reply = page.answer(draw);
     assert_eq!(reply["body"]["problem"], Value::Null, "{reply}");
     let inputs = reply["body"]["inputs"].as_array().expect("go inputs");
-    assert_eq!(inputs[0]["value"]["t"], "numbers");
-    assert_eq!(inputs[0]["value"]["count"], 6);
-    assert_eq!(inputs[0]["path"], "");
-    assert_eq!(inputs[1]["value"]["t"], "numbers");
-    assert_eq!(inputs[1]["value"]["count"], 4);
-    assert_eq!(inputs[1]["path"], Value::Null);
-    assert_eq!(inputs[2]["value"]["t"], "numbers");
-    assert_eq!(inputs[2]["value"]["count"], 3);
-    assert_eq!(inputs[2]["path"], Value::Null);
+    assert_eq!(
+        (
+            &inputs[0]["value"]["t"],
+            &inputs[0]["value"]["count"],
+            &inputs[0]["path"]
+        ),
+        (&json!("numbers"), &json!(6), &json!(""))
+    );
+    assert_eq!(
+        (
+            &inputs[1]["value"]["t"],
+            &inputs[1]["value"]["count"],
+            &inputs[1]["path"],
+            &inputs[1]["pathOffset"]
+        ),
+        (&json!("numbers"), &json!(4), &json!(""), &json!(20))
+    );
+    assert_eq!(
+        (
+            &inputs[2]["value"]["t"],
+            &inputs[2]["value"]["count"],
+            &inputs[2]["path"],
+            &inputs[2]["pathOffset"]
+        ),
+        (&json!("numbers"), &json!(3), &json!(""), &json!(2))
+    );
     assert_eq!(inputs[3]["value"]["count"], 0);
 
     let draw = page.send(
         "microscope/draw",
         json!({"frameId": frame, "expression": "hours", "renderer": "line-plot"}),
     );
-    let reply = page.answer(draw);
-    let problem = reply["body"]["problem"].as_str().expect("go over problem");
+    let problem = page.answer(draw)["body"]["problem"]
+        .as_str()
+        .expect("go over problem")
+        .to_owned();
     assert!(
         problem.contains("30") && problem.contains("24"),
         "{problem}"
     );
     assert!(web.stop().success());
+}
+
+#[test]
+fn visualize_rules_slice_arrays_in_cpp_rust_and_go() {
+    let scratch = ScratchDir::new("visualize-slices");
+    assert_cpp_slice_draw(scratch.path());
+    assert_rust_slice_draw(scratch.path());
+    assert_go_slice_draw(scratch.path());
 }

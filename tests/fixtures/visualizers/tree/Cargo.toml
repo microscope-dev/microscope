@@ -1,0 +1,12 @@
+[package]
+name = "fixture-tree"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "../../cpp/tree/tree.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+microscope-visualizer = { path = "../../../../sdk/rust-visualizer" }

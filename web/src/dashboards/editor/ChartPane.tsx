@@ -144,15 +144,18 @@ function Types(props: {
       <legend class="visually-hidden">Chart</legend>
       <For each={ids()}>
         {(id) => {
-          const projection = () => plugin(id)?.projection;
+          const item = () => plugin(id);
+          const projection = () => item()?.projection;
           const about = () => {
-            const kind = projection();
-            return misfits().get(id) ?? (kind ? guides[kind].about : "This visualizer is missing");
+            const found = item();
+            if (!found) return "This visualizer is missing";
+            if (found.kind === "custom") return `Custom WebAssembly visualizer (${found.file})`;
+            return misfits().get(id) ?? guides[found.projection].about;
           };
           return (
             <label
               title={about()}
-              data-custom={id.includes("/") ? "" : undefined}
+              data-custom={item()?.kind === "custom" ? "" : undefined}
               data-misfit={misfits().has(id) ? "" : undefined}
             >
               <input

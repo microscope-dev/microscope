@@ -2071,6 +2071,7 @@ dependencies = [
  "microscope-engine",
  "microscope-sql",
  "microscope-telemetry",
+ "microscope-visual",
  "nix",
  "regex",
  "rustix 1.1.6",
@@ -2400,6 +2401,7 @@ dependencies = [
  "microscope-core",
  "microscope-expr",
  "microscope-primitives",
+ "microscope-visual",
  "wasmi",
 ]
 

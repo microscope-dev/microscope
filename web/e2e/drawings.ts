@@ -54,11 +54,14 @@ export const continueButton = (page: Page) =>
   toolbar(page).getByRole("button", { name: "Continue", exact: true });
 
 /** A views directory of its own for one test, holding the given files. */
-export async function viewsDir(info: TestInfo, files: Record<string, string>): Promise<string> {
+export async function viewsDir(
+  info: TestInfo,
+  files: Record<string, string | Uint8Array>,
+): Promise<string> {
   const directory = info.outputPath("views");
   await mkdir(directory, { recursive: true });
-  for (const [name, text] of Object.entries(files)) {
-    await writeFile(path.join(directory, name), text);
+  for (const [name, content] of Object.entries(files)) {
+    await writeFile(path.join(directory, name), content);
   }
   return directory;
 }

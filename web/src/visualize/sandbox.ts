@@ -1,21 +1,20 @@
 import { untrack } from "solid-js";
 
-import ses from "../../node_modules/ses/dist/ses.umd.min.js?raw";
 import { rgbOf } from "../charts/rgb";
 import { utc } from "../time/zone";
 import { assert } from "./assert";
-import { closeImages } from "./visualization";
+import { type Control, decodeAnswer, encodeValue } from "./protocol";
+import type { Visualization } from "./visualization";
+import { VisualizationError } from "./visualization";
 
-export interface RendererCode {
+export interface VisualModule {
   name: string;
-  source: string;
+  digest: string;
+  wasm: Uint8Array;
 }
 
 export interface RendererFailure {
   message: string;
-  file: string | null;
-  line: number | null;
-  column: number | null;
 }
 
 export interface Palette {
@@ -36,25 +35,36 @@ export interface Palette {
 
 export interface DrawContext {
   previous: unknown;
-
   paths: Record<string, string | null>;
+  pathOffsets?: Record<string, number>;
   width: number;
+  height?: number;
   theme: "light" | "dark";
   palette: Palette;
-  /** Whether to show times in UTC, instead of the zone the browser and its workers are in. */
+  /** Whether to show times in UTC, instead of the zone the browser is in. */
   utc: boolean;
+  /** Precomputed local time-zone transitions for Wasm guests. */
+  zones?: readonly (readonly [bigint, bigint, string])[];
+}
+
+export interface DrawState {
+  controls: Record<string, number | boolean | string>;
+  selected: string | null;
+}
+
+export interface DrawOptions {
+  signal?: AbortSignal;
+  state?: DrawState;
+  rowCount?: number;
 }
 
 export type Outcome =
-  | { kind: "visualization"; visualization: unknown }
-  | { kind: "failed"; failure: RendererFailure }
+  | { kind: "visualization"; visualization: Visualization; controls: Control[] }
+  | { kind: "failed"; failure: RendererFailure; controls: Control[] }
   | { kind: "timeout" };
 
 export function failureText(failure: RendererFailure): string {
-  const column = failure.column === null ? "" : `:${failure.column}`;
-  const line = failure.line === null ? "" : `:${failure.line}${column}`;
-  const where = failure.file ? `${failure.file}${line}: ` : "";
-  return `${where}${failure.message}`;
+  return failure.message;
 }
 
 export const DRAW_TIMEOUT = 2_000;
@@ -69,36 +79,30 @@ type FrameState =
   | { kind: "failed"; failure: RendererFailure }
   | { kind: "closed" };
 
-const problem = (message: string): RendererFailure => ({
-  message,
-  file: null,
-  line: null,
-  column: null,
-});
+const problem = (message: string): RendererFailure => ({ message });
 
-const NOT_STARTED = "the renderer frame did not start";
-const LOST = "the renderer frame was lost";
+const NOT_STARTED = "the visualizer frame did not start";
+const LOST = "the visualizer frame was lost";
 const CLOSED = "the page closed the sandbox";
 
 interface Pending {
   card: string;
+  rowCount: number | undefined;
   resolve: (outcome: Outcome) => void;
   timer: ReturnType<typeof setTimeout> | null;
 }
 
 type FrameMessage =
   | { type: "ready" }
-  | { type: "loaded"; card: string; error: RendererFailure | null }
-  | { type: "visualization"; card: string; id: number; visualization: unknown }
-  | { type: "error"; card: string; id: number | null; error: RendererFailure };
+  | { type: "drawn"; card: string; id: number; bytes: Uint8Array }
+  | { type: "error"; card: string; id: number | null; message: string };
 
 /**
- * Runs renderers, which are untrusted code, in a hidden `sandbox="allow-scripts"` iframe: an
- * opaque origin with no way to the page's DOM, cookies, or storage. The page talks to it over a
- * MessageChannel it hands over once; the frame runs each draw in a worker of its own, ended once
- * the draw settles or runs past DRAW_TIMEOUT. At most PARALLEL draw at once, and the rest queue.
- *
- * A second load event means the frame navigated, so the sandbox is lost.
+ * Runs Wasm visualizers in a hidden `sandbox="allow-scripts"` iframe: an opaque
+ * origin with `'wasm-unsafe-eval'`, no network, cookies, or storage. The frame
+ * keeps a small warm worker pool so repeated draws reuse compiled modules while
+ * running every draw in a fresh `WebAssembly.Instance`, and terminates any
+ * worker that traps, errors, cancels, or runs past `DRAW_TIMEOUT`.
  */
 export class Sandbox {
   private readonly frame: HTMLIFrameElement;
@@ -108,6 +112,7 @@ export class Sandbox {
   private settle: () => void = () => {};
   private readonly readyTimer: ReturnType<typeof setTimeout>;
   private readonly pending = new Map<number, Pending>();
+  private readonly sentDigests = new Set<string>();
 
   private readonly waiting: ((go: boolean) => void)[] = [];
   private running = 0;
@@ -143,7 +148,7 @@ export class Sandbox {
       });
       channel.port1.start();
 
-      this.frame.contentWindow?.postMessage({ type: "hello", ses }, "*", [channel.port2]);
+      this.frame.contentWindow?.postMessage({ type: "hello" }, "*", [channel.port2]);
     });
     this.frame.src = url;
     document.body.append(this.frame);
@@ -155,31 +160,64 @@ export class Sandbox {
 
   async draw(
     card: string,
-    renderer: RendererCode,
+    module: VisualModule,
     input: unknown,
     context: DrawContext,
-    signal?: AbortSignal,
+    options?: DrawOptions | AbortSignal,
   ): Promise<Outcome> {
+    const resolved: DrawOptions =
+      options instanceof AbortSignal ? { signal: options } : (options ?? {});
+    const { signal, state: drawState, rowCount } = resolved;
     if (signal?.aborted || !(await this.turn(signal))) {
-      return { kind: "failed", failure: problem(CLOSED) };
+      return { kind: "failed", failure: problem(CLOSED), controls: [] };
     }
     assert(
       this.running >= 1 && this.running <= PARALLEL,
       `${this.running} draws run, not 1 to ${PARALLEL}`,
     );
-    const state = await this.opened();
-    if (state.kind !== "ready" || signal?.aborted) {
+    const frameState = await this.opened();
+    if (frameState.kind !== "ready" || signal?.aborted) {
       this.leave();
-      return { kind: "failed", failure: this.failure(state) };
+      return { kind: "failed", failure: this.failure(frameState), controls: [] };
     }
-    const { port } = state;
+    let encoded: Uint8Array;
+    try {
+      encoded = encodeValue({
+        input,
+        context: {
+          previous: context.previous,
+          paths: context.paths,
+          ...(context.pathOffsets && { path_offsets: context.pathOffsets }),
+          width: context.width,
+          ...(context.height !== undefined && { height: context.height }),
+          theme: context.theme,
+          palette: context.palette,
+          zones: context.zones ?? [],
+        },
+        state: drawState ?? { controls: {}, selected: null },
+      });
+    } catch (error) {
+      this.leave();
+      return {
+        kind: "failed",
+        failure: problem(error instanceof Error ? error.message : String(error)),
+        controls: [],
+      };
+    }
+
+    const { port } = frameState;
     const id = this.next++;
     assert(!this.pending.has(id), `draw ${id} is already pending`);
     const cancel = () => this.release(card);
     signal?.addEventListener("abort", cancel);
+    const firstSend = !this.sentDigests.has(module.digest);
+    if (firstSend) {
+      this.sentDigests.add(module.digest);
+    }
     return new Promise<Outcome>((resolve) => {
       const pending: Pending = {
         card,
+        rowCount,
         resolve,
         timer: setTimeout(() => {
           if (!this.frame.isConnected) {
@@ -192,17 +230,30 @@ export class Sandbox {
       };
       this.pending.set(id, pending);
       try {
-        port.postMessage({ type: "draw", card, id, renderer, input, context });
+        port.postMessage(
+          {
+            type: "draw",
+            card,
+            id,
+            name: module.name,
+            digest: module.digest,
+            wasm: firstSend ? module.wasm : null,
+            input: encoded,
+          },
+          [encoded.buffer],
+        );
       } catch (error) {
-        this.finish(id, { kind: "failed", failure: problem(String(error)) });
+        this.finish(id, {
+          kind: "failed",
+          failure: problem(error instanceof Error ? error.message : String(error)),
+          controls: [],
+        });
       }
     }).finally(() => signal?.removeEventListener("abort", cancel));
   }
 
   release(card: string): void {
     this.fail(card, problem("the drawing was cancelled"));
-    // Posted at once when the frame is up, so a draw for the card that follows cannot reach the
-    // frame first and lose its new worker to this release.
     if (this.state.kind === "ready") {
       const { port } = this.state;
       port.postMessage({ type: "release", card });
@@ -228,7 +279,7 @@ export class Sandbox {
       waiting(false);
     }
     for (const id of this.pending.keys()) {
-      this.finish(id, { kind: "failed", failure: problem(CLOSED) });
+      this.finish(id, { kind: "failed", failure: problem(CLOSED), controls: [] });
     }
     assert(this.pending.size === 0, `${this.pending.size} draws outlive the sandbox`);
     this.frame.remove();
@@ -259,32 +310,56 @@ export class Sandbox {
     this.settle();
     this.frame.remove();
     for (const id of this.pending.keys()) {
-      this.finish(id, { kind: "failed", failure });
+      this.finish(id, { kind: "failed", failure, controls: [] });
     }
   }
 
   private receive(message: Exclude<FrameMessage, { type: "ready" }>): void {
     switch (message.type) {
-      case "visualization":
-        if (this.pending.has(message.id)) {
-          this.finish(message.id, { kind: "visualization", visualization: message.visualization });
-        } else {
-          // Its draw was cancelled or timed out; nothing will show its images.
-          closeImages(message.visualization);
+      case "drawn": {
+        const pending = this.pending.get(message.id);
+        if (pending === undefined) {
+          return;
+        }
+        try {
+          const answer = decodeAnswer(message.bytes, pending.rowCount);
+          if (answer.kind === "error") {
+            this.finish(message.id, {
+              kind: "failed",
+              failure: problem(answer.message),
+              controls: answer.controls,
+            });
+          } else {
+            this.finish(message.id, {
+              kind: "visualization",
+              visualization: answer.visualization,
+              controls: answer.controls,
+            });
+          }
+        } catch (error) {
+          const text =
+            error instanceof VisualizationError
+              ? `returned a visualization the page cannot show: ${error.message}`
+              : error instanceof Error
+                ? error.message
+                : String(error);
+          this.finish(message.id, {
+            kind: "failed",
+            failure: problem(text),
+            controls: [],
+          });
         }
         break;
+      }
       case "error":
         if (message.id === null) {
-          this.fail(message.card, message.error);
+          this.fail(message.card, problem(message.message));
         } else {
-          this.finish(message.id, { kind: "failed", failure: message.error });
-        }
-        this.release(message.card);
-        break;
-      case "loaded":
-        if (message.error !== null) {
-          this.fail(message.card, message.error);
-          this.release(message.card);
+          this.finish(message.id, {
+            kind: "failed",
+            failure: problem(message.message),
+            controls: [],
+          });
         }
         break;
     }
@@ -293,7 +368,7 @@ export class Sandbox {
   private fail(card: string, failure: RendererFailure): void {
     for (const [id, pending] of this.pending) {
       if (pending.card === card) {
-        this.finish(id, { kind: "failed", failure });
+        this.finish(id, { kind: "failed", failure, controls: [] });
       }
     }
   }
@@ -346,10 +421,18 @@ export function contextFor(
   previous: unknown,
   paths: Record<string, string | null>,
   width: number,
+  extra?: Pick<DrawContext, "height" | "pathOffsets" | "zones">,
 ): DrawContext {
   const theme = currentTheme();
-  // Whoever draws decides when a change of zone draws again.
-  return { previous, paths, width, theme, palette: palette(), utc: untrack(utc) };
+  return {
+    previous,
+    paths,
+    width,
+    theme,
+    palette: palette(),
+    utc: untrack(utc),
+    ...extra,
+  };
 }
 
 export function currentTheme(): "light" | "dark" {
@@ -360,15 +443,15 @@ export function currentTheme(): "light" | "dark" {
   return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
-/** A color as #rrggbb, which microscope.color.scale reads. */
+/** A color as #rrggbb, which visualizers parse. */
 const sixDigits = (color: string): string =>
   `#${rgbOf(color)
     .map((part) => part.toString(16).padStart(2, "0"))
     .join("")}`;
 
 /**
- * The page's colors, named as renderers know them (see views/visualizers). Read fresh each
- * time, since a draw that follows a theme change must not see the old colors.
+ * The page's colors, named as visualizers know them. Read fresh each time, since
+ * a draw that follows a theme change must not see the old colors.
  */
 export function palette(): Palette {
   const probe = document.createElement("span");

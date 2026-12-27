@@ -44,11 +44,11 @@ pub fn num(v: f64) -> String {
     }
 }
 
-fn even_tie<'t>(v: f64, shortest: &'t str) -> Option<(String, &'t str)> {
+fn even_tie(v: f64, shortest: &str) -> Option<(String, &str)> {
     let (mantissa, exponent) = shortest.split_once('e')?;
     let places = mantissa.len() - mantissa.find('.')? - 1;
     let last = mantissa.bytes().last()?;
-    if places < 14 || (last - b'0') % 2 == 0 {
+    if places < 14 || (last - b'0').is_multiple_of(2) {
         return None;
     }
     let bits = v.to_bits();

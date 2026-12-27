@@ -10,9 +10,10 @@ test.each([true, false])("gallery thumbnails and details prepare with spike=%s",
       [240, 95],
       [760, 360],
     ] as const) {
-      const { input, indices } = prepare(id, result, width, 0, height);
-      expect(input.rows.length, id).toBeGreaterThan(0);
-      expect(indices, id).toHaveLength(input.rows.length);
+      const { input, indices, rowCount } = prepare(id, result, width, 0, height);
+      expect(rowCount, id).toBeGreaterThan(0);
+      expect(indices, id).toHaveLength(rowCount);
+      expect(Array.isArray(input.rows), id).toBe(true);
     }
   }
 });

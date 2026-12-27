@@ -1,7 +1,12 @@
 import { afterEach } from "vitest";
 
 import frameSource from "../src/visualize/frame.js?raw";
-import { type DrawContext, type Palette, Sandbox } from "../src/visualize/sandbox";
+import {
+  type DrawContext,
+  type Palette,
+  Sandbox,
+  type VisualModule,
+} from "../src/visualize/sandbox";
 import workerSource from "../src/visualize/worker.js?raw";
 
 /** Fixed colors, so tests never depend on the stylesheet. */
@@ -73,4 +78,9 @@ export function settled<T>(promise: Promise<T>): { value: T | undefined } {
 
 export const SILENT_PAGE = "<!doctype html><title>silent</title>";
 
-export const renderer = (name: string, source: string) => ({ name, source });
+let nextDigest = 1;
+export const wasmModule = (name: string, wasm: Uint8Array, digest?: string): VisualModule => ({
+  name,
+  digest: digest ?? `test-digest-${nextDigest++}`,
+  wasm,
+});

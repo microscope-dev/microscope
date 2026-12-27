@@ -2254,6 +2254,7 @@ dependencies = [
  "microscope-engine",
  "microscope-sql",
  "microscope-telemetry",
+ "microscope-visual",
  "nix 0.31.3",
  "proptest",
  "regex",
@@ -2593,6 +2594,7 @@ dependencies = [
  "microscope-core",
  "microscope-expr",
  "microscope-primitives",
+ "microscope-visual",
  "proptest",
  "wasmi",
 ]

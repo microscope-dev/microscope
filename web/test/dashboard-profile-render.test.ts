@@ -1,11 +1,65 @@
-import { runInNewContext } from "node:vm";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 
 import { expect, test } from "vitest";
 
 import type { Tree } from "../src/dashboards/model";
-import source from "../src/dashboards/packages/profile.js?raw";
 import { treeSlice } from "../src/dashboards/packages/tree";
+import { decodeAnswer, encodeValue, visualizerNames } from "../src/visualize/protocol";
+import type { Palette } from "../src/visualize/sandbox";
 import { validate } from "../src/visualize/visualization";
+
+const WASM_BYTES = readFileSync(path.join(import.meta.dirname, "../generated/visualizers.wasm"));
+const WASM_MODULE = new WebAssembly.Module(WASM_BYTES);
+const PROFILE_INDEX = visualizerNames(WASM_MODULE).indexOf("profile");
+
+const BASE_PALETTE: Palette = {
+  ink: "#111111",
+  ink2: "#555555",
+  ink3: "#777777",
+  paper: "#ffffff",
+  surface: "#ffffff",
+  line: "#cccccc",
+  accent: "#3366cc",
+  changed: "#ff8800",
+  good: "#117733",
+  bad: "#aa2211",
+  series: ["#3366cc", "#d97b1c", "#3b8f4e", "#c9a21b", "#8a54c2", "#1c97a0", "#d977a8", "#6a5a3a"],
+  heat: ["#eeeeff", "#ccccdd"],
+};
+
+function runProfile(input: unknown, width: number, rowCount: number, palette: Palette) {
+  const encoded = encodeValue({
+    input,
+    context: {
+      previous: null,
+      paths: { rows: "rows" },
+      width,
+      height: 88,
+      theme: "light",
+      palette,
+      zones: [],
+    },
+    state: { controls: {}, selected: null },
+  });
+  const instance = new WebAssembly.Instance(WASM_MODULE, {});
+  const exports = instance.exports as {
+    memory: WebAssembly.Memory;
+    reserve: (n: number) => number;
+    draw: (which: number) => bigint;
+  };
+  const ptr = exports.reserve(encoded.byteLength) >>> 0;
+  new Uint8Array(exports.memory.buffer, ptr, encoded.byteLength).set(encoded);
+  const packed = BigInt.asUintN(64, exports.draw(PROFILE_INDEX));
+  const outPtr = Number(packed >> 32n);
+  const outLen = Number(packed & 0xffff_ffffn);
+  const answer = decodeAnswer(
+    new Uint8Array(exports.memory.buffer, outPtr, outLen).slice(),
+    rowCount,
+  );
+  if (answer.kind === "error") throw new Error(answer.message);
+  return validate(answer.visualization, rowCount);
+}
 
 const tree: Tree = {
   kind: "tree",
@@ -48,21 +102,16 @@ test("dense differential pixels retain theme colors and selectable one-pixel fra
     baseline: 1 - (i % 2),
   }));
   const slice = treeSlice("differential", { ...tree, frames }, 1200, 0, 88);
-  const theme = { good: "#115522", bad: "#aa2211" };
-  let result: unknown;
-  runInNewContext(source, {
-    microscope: {
-      theme,
-      draw(fn: (input: unknown, context: { width: number }) => unknown) {
-        result = fn({ ...slice, height: 88, projection: "differential" }, { width: 1200 });
-      },
-    },
-  });
-  const viz = validate(structuredClone(result), frames.length);
+  const viz = runProfile(
+    { ...slice, height: 88, projection: "differential" },
+    1200,
+    frames.length,
+    { ...BASE_PALETTE, good: "#115522", bad: "#aa2211" },
+  );
   const image = viz.shapes[0];
-  if (image?.type !== "image" || !("pixels" in image)) throw new Error("Expected dense pixels");
-  expect(image.pixels.slice(0, 3)).toEqual(new Uint8ClampedArray([17, 85, 34]));
-  expect(image.pixels.slice(4, 7)).toEqual(new Uint8ClampedArray([170, 34, 17]));
+  if (image?.type !== "image") throw new Error("Expected dense pixels");
+  expect(image.pixels.slice(0, 3)).toEqual(new Uint8Array([17, 85, 34]));
+  expect(image.pixels.slice(4, 7)).toEqual(new Uint8Array([170, 34, 17]));
   expect(viz.bands?.[0]?.spans.at(-1)).toEqual([1199, 1200, 1199]);
 });
 
@@ -94,23 +143,12 @@ test("comparison view gives symbol names width and strips namespaces/arguments b
   };
   const renderAt = (width: number) => {
     const slice = treeSlice("comparison", symbols, width, 0, 88);
-    let result: unknown;
-    runInNewContext(source, {
-      microscope: {
-        theme: {
-          ink: "#111111",
-          ink2: "#555555",
-          series: ["#3366cc"],
-          heat: ["#eef", "#ccd"],
-          good: "#117733",
-          bad: "#aa2211",
-        },
-        draw(fn: (input: unknown, context: { width: number }) => unknown) {
-          result = fn({ ...slice, height: 88, projection: "comparison" }, { width });
-        },
-      },
-    });
-    const viz = validate(structuredClone(result), slice.rows.length);
+    const viz = runProfile(
+      { ...slice, height: 88, projection: "comparison" },
+      width,
+      slice.rows.length,
+      BASE_PALETTE,
+    );
     return viz.shapes.flatMap((shape) =>
       shape.type === "text" && shape.anchor === "start" ? [shape.text] : [],
     );

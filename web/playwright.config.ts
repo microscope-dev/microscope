@@ -15,7 +15,7 @@ export default defineConfig({
   reporter: [["list"]],
   use: { trace: "retain-on-failure" },
   projects: [
-    { name: "chromium", use: { ...devices["Desktop Chrome"] } },
+    { name: "chromium", use: { ...devices["Desktop Chrome"], channel: "chromium" } },
     ...(process.env.PLAYWRIGHT_FIREFOX === "1"
       ? [{ name: "firefox", use: { ...devices["Desktop Firefox"] } }]
       : []),

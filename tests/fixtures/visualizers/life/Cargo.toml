@@ -1,0 +1,12 @@
+[package]
+name = "fixture-life"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "../../c/life/life.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+microscope-visualizer = { path = "../../../../sdk/rust-visualizer" }

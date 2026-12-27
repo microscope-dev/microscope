@@ -22,6 +22,7 @@ microscope-data = { path = "../microscope-data" }
 microscope-engine = { path = "../microscope-engine" }
 microscope-sql = { path = "../microscope-sql" }
 microscope-telemetry = { path = "../microscope-telemetry" }
+microscope-visual = { path = "../microscope-visual" }
 nix = { version = "0.31", features = ["feature", "fs", "net", "poll", "process", "resource", "signal", "term", "time"] }
 regex = "1.13"
 rustix = { version = "1.1", features = ["event", "net", "param", "process", "thread"] }

@@ -322,7 +322,7 @@ impl Session {
                 traps::remove_console_breakpoint(self, arguments).await?
             }
             "microscope/renderers" => self.renderers().await?,
-            "microscope/renderer" => self.renderer(arguments).await?,
+            "microscope/renderer" => return self.renderer(arguments).await.map(Some),
             "microscope/draw" => return self.draw(arguments).await.map(Some),
             "source" => {
                 return Err(ErrorBody::new(

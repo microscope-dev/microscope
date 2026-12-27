@@ -35,7 +35,7 @@
           "width": 1,
           "sql": "select ms from metrics",
           "view": {
-            "mark": "team/streak@1",
+            "mark": "team/streak",
             "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
             "above": 200,
             "colors": ["red", "green"]
@@ -214,26 +214,7 @@
           "title": "A",
           "width": 3,
           "sql": "select 1",
-          "view": { "mark": "team/streak@1" }
-        }
-      ]
-    },
-    "error": "/panels/0/view/digest"
-  },
-  {
-    "file": {
-      "version": 1,
-      "title": "A",
-      "panels": [
-        {
-          "id": "a",
-          "title": "A",
-          "width": 3,
-          "sql": "select 1",
-          "view": {
-            "mark": "table",
-            "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-          }
+          "view": { "mark": "team/streak", "digest": "not-a-digest" }
         }
       ]
     },

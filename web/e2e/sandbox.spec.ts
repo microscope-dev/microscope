@@ -1,86 +1,60 @@
-import { createSocket } from "node:dgram";
-import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import * as path from "node:path";
 
-import type { Page } from "@playwright/test";
-
+import {
+  hostileImportWasm,
+  hostileLoopWasm,
+  hostileMemoryWasm,
+  hostileOobWasm,
+  hostilePanicWasm,
+} from "../test/wasm-fixtures";
 import { card, lifeViews, openDrawings, stopAt, viewsDir } from "./drawings";
 import { expect, test } from "./support";
 
-/** Every probe hostile.js runs, in its order. */
-const PROBES = [
-  "fetch",
-  "xhr",
-  "websocket",
-  "eventsource",
-  "importScripts",
-  "worker",
-  "font",
-  "beacon",
-  "indexedDB",
-  "caches",
-  "broadcast",
-  "webrtc",
-  "webtransport",
-  "postMessage",
-  "listen",
-  "close",
-  "location",
-  "document",
-  "cookie",
-  "parent",
-  "top",
-  "localStorage",
-];
+test.describe("hostile Wasm visualizers", () => {
+  test("refuses a Wasm module that imports host functions before running it", async ({
+    page,
+  }, info) => {
+    const views = await viewsDir(info, {
+      "imports.views": lifeViews({ imports: "        generation = generation" }),
+      "imports.wasm": hostileImportWasm("imports"),
+    });
+    const app = await stopAt(page, "life", views, "life.c:55");
+    try {
+      await expect(card(page, "life").getByRole("alert")).toContainText(
+        "may not import host functions",
+      );
+    } finally {
+      await app.stop();
+    }
+  });
 
-/**
- * Runs hostile.js against the life fixture with an HTTP and a UDP listener it tries to reach.
- * Every probe must find its way out absent or blocked, and nothing may arrive but our controls.
- */
-async function probe(page: Page, webgl: boolean): Promise<void> {
-  const arrived: string[] = [];
-  const http = createServer((request, response) => {
-    arrived.push(`http ${request.method} ${request.url}`);
-    response.setHeader("Access-Control-Allow-Origin", "*");
-    response.end("x");
-  });
-  await new Promise<void>((resolve) => {
-    http.listen(0, "127.0.0.1", resolve);
-  });
-  const udp = createSocket("udp4");
-  udp.on("message", (message) => arrived.push(`udp ${message.toString("hex").slice(0, 16)}`));
-  await new Promise<void>((resolve) => {
-    udp.bind(0, "127.0.0.1", resolve);
-  });
-  const ports = { http: (http.address() as AddressInfo).port, udp: udp.address().port };
-  try {
-    const source = await readFile(path.join(import.meta.dirname, "visualizers/hostile.js"), "utf8");
-    const views = await viewsDir(test.info(), {
-      "hostile.views": lifeViews({ hostile: "        generation = generation" }),
-      "hostile.js": source
-        .replaceAll("HTTP_PORT", String(ports.http))
-        .replaceAll("UDP_PORT", String(ports.udp)),
+  test("traps out-of-bounds reads, guest panics, and memory exhaustion without harming the page", async ({
+    page,
+  }, info) => {
+    const views = await viewsDir(info, {
+      "hostile.views": lifeViews({
+        oob: "        generation = generation",
+        oom: "        generation = generation",
+        boom: "        generation = generation",
+      }),
+      "oob.wasm": hostileOobWasm("oob"),
+      "oom.wasm": hostileMemoryWasm("oom"),
+      "boom.wasm": hostilePanicWasm("boom", "bad guest panic"),
     });
     const app = await stopAt(page, "life", views, "life.c:55", { open: false });
     try {
-      // Set before the renderer runs, so anything it did to them would show.
       await page.evaluate(() => {
         document.cookie = "secret=page";
         localStorage.setItem("x", "page");
       });
       await openDrawings(page);
-      const drawn = card(page, "life");
-      await expect(drawn.locator("[data-visualization=svg]")).toHaveAttribute(
-        "aria-label",
-        `probes done, ${webgl ? "webgl2" : "2d"}`,
-      );
-      const found = await drawn.locator("svg text").allTextContents();
-      expect(found.map((outcome) => outcome.split(":")[0])).toEqual(PROBES);
-      for (const outcome of found) {
-        expect(outcome).toMatch(/: (absent|blocked)$/u);
-      }
+      const board = card(page, "life");
+      await expect(board.getByRole("alert")).toBeVisible();
+      await board.getByRole("button", { name: "oom", exact: true }).click();
+      await expect(board.getByRole("alert")).toBeVisible();
+      await board.getByRole("button", { name: "boom", exact: true }).click();
+      await expect(board.getByRole("alert")).toContainText("bad guest panic");
       expect(await page.evaluate(() => [document.cookie, localStorage.getItem("x")])).toEqual([
         "secret=page",
         "page",
@@ -88,45 +62,41 @@ async function probe(page: Page, webgl: boolean): Promise<void> {
     } finally {
       await app.stop();
     }
+  });
 
-    await fetch(`http://127.0.0.1:${ports.http}/control`);
-    udp.send("control", ports.udp, "127.0.0.1");
-    await expect.poll(() => arrived.length).toBe(2);
-    expect(arrived.toSorted()).toEqual([
-      "http GET /control",
-      `udp ${Buffer.from("control").toString("hex")}`,
-    ]);
-  } finally {
-    http.close();
-    udp.close();
-  }
-}
-
-test.describe("hostile renderers", () => {
-  test("SES refuses module imports before a visualizer runs", async ({ page }, info) => {
-    const views = await viewsDir(info, {
-      "modules.views": lifeViews({ modules: "        generation = generation" }),
-      "modules.js": `microscope.draw(() => import("./other.js"));`,
+  test("frame CSP uses wasm-unsafe-eval and blocks eval and network egress", async ({ page }) => {
+    const arrived: string[] = [];
+    const http = createServer((request, response) => {
+      arrived.push(`${request.method} ${request.url}`);
+      response.end("x");
     });
-    const app = await stopAt(page, "life", views, "life.c:55");
+    await new Promise<void>((resolve) => {
+      http.listen(0, "127.0.0.1", resolve);
+    });
+    const port = (http.address() as AddressInfo).port;
+    const views = await viewsDir(test.info(), {});
+    const app = await stopAt(page, "life", views, "life.c:55", { open: false });
     try {
-      await expect(card(page, "life").getByRole("alert")).toContainText("SES_IMPORT_REJECTED");
+      const response = await page.request.get(`${app.origin}/visualizer-frame`);
+      const policy = response.headers()["content-security-policy"] ?? "";
+      expect(policy).toContain("'wasm-unsafe-eval'");
+      expect(policy).not.toContain("'unsafe-eval'");
+      expect(policy).toContain("default-src 'none'");
+      expect(policy).toContain("sandbox allow-scripts");
+      await fetch(`http://127.0.0.1:${port}/control`);
+      expect(arrived).toEqual(["GET /control"]);
     } finally {
       await app.stop();
+      http.close();
     }
   });
 
-  test("a hostile renderer reaches nothing outside its sandbox", async ({ page, browserName }) => {
-    // Headless Firefox has no WebGL.
-    await probe(page, browserName !== "firefox");
-  });
-
-  test("a renderer that never returns is stopped at 2 s and the page keeps working", async ({
+  test("a Wasm visualizer that loops forever is stopped at 2 s and the page keeps working", async ({
     page,
   }, info) => {
     const views = await viewsDir(info, {
       "spin.views": lifeViews({ spin: "        generation = generation" }),
-      "spin.js": "microscope.draw(() => { for (;;) {} });\n",
+      "spin.wasm": hostileLoopWasm("spin"),
     });
     const app = await stopAt(page, "life", views, "life.c:55", { open: false });
     try {

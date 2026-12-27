@@ -22,6 +22,7 @@ impl VisualEngine {
     pub fn new() -> Self {
         let mut config = Config::default();
         config.consume_fuel(true);
+        config.compilation_mode(wasmi::CompilationMode::LazyTranslation);
         Self {
             engine: Engine::new(&config),
         }

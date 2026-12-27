@@ -15,6 +15,10 @@
   },
   "$defs": {
     "text": { "type": "string", "pattern": "\\S" },
+    "mark": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}(?:/[a-z0-9][a-z0-9_-]{0,63})?$"
+    },
     "panel": {
       "type": "object",
       "additionalProperties": false,
@@ -26,26 +30,22 @@
         "width": { "type": "integer", "minimum": 1, "maximum": 12 },
         "sql": { "$ref": "#/$defs/text" },
         "profile": { "const": "cpu" },
-        "view": { "oneOf": [{ "$ref": "#/$defs/bundled" }, { "$ref": "#/$defs/view" }] }
+        "view": { "oneOf": [{ "$ref": "#/$defs/mark" }, { "$ref": "#/$defs/view" }] }
       }
     },
-    "bundled": { "$ref": "#/$defs/text", "not": { "pattern": "/" } },
     "view": {
       "type": "object",
-      "description": "Additional settings belong to the plugin and are preserved even when it is unavailable.",
+      "description": "Additional settings belong to the visualizer and are preserved even when it is unavailable.",
       "required": ["mark"],
       "properties": {
-        "mark": { "$ref": "#/$defs/text" },
+        "mark": { "$ref": "#/$defs/mark" },
         "digest": { "type": "string", "pattern": "^sha256:[a-fA-F0-9]{64}$" },
         "fields": {
           "type": "object",
           "propertyNames": { "$ref": "#/$defs/text" },
           "additionalProperties": { "$ref": "#/$defs/text" }
         }
-      },
-      "if": { "required": ["digest"] },
-      "then": { "properties": { "mark": { "pattern": "^[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+@[0-9]+$" } } },
-      "else": { "properties": { "mark": { "$ref": "#/$defs/bundled" } } }
+      }
     }
   }
 }

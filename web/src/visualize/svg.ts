@@ -1,5 +1,5 @@
 import { assert } from "./assert";
-import { type OnSelect, pixelIndex, pixelName, type Tip } from "./draw";
+import { type OnHover, type OnSelect, pixelIndex, pixelName, type Tip } from "./draw";
 import { isLine, type Visualization, type Shape, type Style } from "./visualization";
 
 import styles from "./visualization.module.css";
@@ -12,6 +12,7 @@ export function buildSvg(
   onSelect?: OnSelect,
   tip?: Tip,
   singleFocus = false,
+  onHover?: OnHover,
 ): SVGSVGElement {
   assert(
     visualization.width > 0 && Number.isFinite(visualization.width),
@@ -35,7 +36,7 @@ export function buildSvg(
   svg.style.stroke = "none";
   svg.style.fontSize = "12px";
   for (const shape of visualization.shapes) {
-    svg.append(element(shape, { onSelect, tip, owned: false, singleFocus }));
+    svg.append(element(shape, { onSelect, onHover, tip, owned: false, singleFocus }));
   }
   // An image holds nothing to press; a visualization whose parts open is a group of buttons.
   if (svg.querySelector("[role=button]") !== null) {
@@ -47,6 +48,7 @@ export function buildSvg(
 interface Building {
   singleFocus: boolean;
   onSelect: OnSelect | undefined;
+  onHover: OnHover | undefined;
   tip: Tip | undefined;
   owned: boolean;
 }
@@ -126,26 +128,34 @@ function element(shape: Shape, building: Building): SVGElement {
   if (shape.type !== "group" && !owned) {
     node.style.pointerEvents = "none";
   }
-  if (shape.select !== undefined && onSelect !== undefined) {
+  if (shape.select !== undefined) {
     const path = shape.select;
-    node.setAttribute("class", styles.selectable ?? "");
-    if (building.singleFocus) {
-      node.addEventListener("click", (event) => {
-        event.stopPropagation();
-        onSelect(path);
-      });
-      return node;
+    node.dataset.shows = path;
+    if (building.onHover !== undefined) {
+      const hover = building.onHover;
+      node.addEventListener("pointerenter", () => hover(path));
+      node.addEventListener("pointerleave", () => hover(null));
     }
-    node.addEventListener("click", () => onSelect(path));
-    node.setAttribute("tabindex", "0");
-    node.setAttribute("role", "button");
-    node.addEventListener("keydown", (event) => {
-      const { key } = event as KeyboardEvent;
-      if (key === "Enter" || key === " ") {
-        event.preventDefault();
-        onSelect(path);
+    if (onSelect !== undefined) {
+      node.setAttribute("class", styles.selectable ?? "");
+      if (building.singleFocus) {
+        node.addEventListener("click", (event) => {
+          event.stopPropagation();
+          onSelect(path);
+        });
+        return node;
       }
-    });
+      node.addEventListener("click", () => onSelect(path));
+      node.setAttribute("tabindex", "0");
+      node.setAttribute("role", "button");
+      node.addEventListener("keydown", (event) => {
+        const { key } = event as KeyboardEvent;
+        if (key === "Enter" || key === " ") {
+          event.preventDefault();
+          onSelect(path);
+        }
+      });
+    }
   }
   return node;
 }
@@ -195,20 +205,14 @@ function image(shape: Extract<Shape, { type: "image" }>, tip: Tip | undefined): 
   canvas.style.width = "100%";
   canvas.style.height = "100%";
   canvas.style.imageRendering = shape.smooth === true ? "auto" : "pixelated";
-  if ("rendered" in shape) {
-    canvas.width = shape.rendered.width;
-    canvas.height = shape.rendered.height;
-    canvas.getContext("2d")?.drawImage(shape.rendered, 0, 0);
-  } else {
-    assert(
-      shape.pixels.length === shape.columns * shape.rows * 4,
-      "image pixels hold 4 bytes per column and row",
-    );
-    canvas.width = shape.columns;
-    canvas.height = shape.rows;
-    const pixels = new Uint8ClampedArray(shape.pixels);
-    canvas.getContext("2d")?.putImageData(new ImageData(pixels, shape.columns, shape.rows), 0, 0);
-  }
+  assert(
+    shape.pixels.length === shape.columns * shape.rows * 4,
+    "image pixels hold 4 bytes per column and row",
+  );
+  canvas.width = shape.columns;
+  canvas.height = shape.rows;
+  const pixels = new Uint8ClampedArray(shape.pixels);
+  canvas.getContext("2d")?.putImageData(new ImageData(pixels, shape.columns, shape.rows), 0, 0);
   if (shape.title !== undefined) {
     canvas.setAttribute("aria-label", shape.title);
   }

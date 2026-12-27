@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 
 import type { Locator, Page } from "@playwright/test";
 
+import { encodeSimpleAnswer, staticVisualizerWasm } from "../test/wasm-fixtures";
 import { capture, drop, expect, localApp, microscopeBinary, root, test } from "./support";
 
 const head = capture("shop-head.usprof");
@@ -167,12 +168,31 @@ test("a recorded checkout stays offline from bucket to trace to stack and JSON e
   try {
     const views = path.join(dir, ".microscope/views");
     await mkdir(views, { recursive: true });
-    const budget = await readFile(
-      path.join(root, "web/src/dashboards/packages/latency-budget.js"),
-      "utf8",
-    );
-    const file = path.join(views, "budget.js");
-    await writeFile(file, budget);
+    const makeBudgetWasm = (caption: string, range: [bigint, bigint]) =>
+      staticVisualizerWasm(
+        "team/latency-budget",
+        encodeSimpleAnswer({
+          width: 400,
+          height: 216,
+          caption,
+          marks: [
+            {
+              kind: "rect",
+              x: 0,
+              y: 0,
+              w: 400,
+              h: 216,
+              showsTime: range,
+            },
+            { kind: "rect", x: 0, y: 0, w: 130, h: 100, select: "rows[0]" },
+            { kind: "rect", x: 130, y: 0, w: 130, h: 100, select: "rows[1]" },
+            { kind: "rect", x: 260, y: 0, w: 140, h: 100, select: "rows[2]" },
+          ],
+        }),
+      );
+    const nowMin = BigInt(Math.floor(Date.now() / 60_000) * 60_000 - 120_000) * 1_000_000n;
+    const file = path.join(views, "budget.wasm");
+    await writeFile(file, makeBudgetWasm("1 over 200 ms", [nowMin, nowMin + 180_000_000_000n]));
     const app = await localApp(
       ["--run", dir, "--dashboard", path.join(root, "web/test/fixtures/checkout.json")],
       { cwd: dir },
@@ -234,11 +254,15 @@ test("a recorded checkout stays offline from bucket to trace to stack and JSON e
       await expect(page.getByText(/^Trace 012345/u)).toBeVisible();
       await latency.getByRole("button", { name: "Edit panel" }).click();
       const direct = page.getByRole("dialog", { name: "Edit panel" });
-      await direct.getByText("team/latency-budget@1", { exact: true }).click();
+      await direct.getByText("team/latency-budget", { exact: true }).click();
       await direct.getByRole("button", { name: "Apply" }).click();
       await expect(direct).toHaveCount(0);
       await expect(latency.getByRole("listbox")).toHaveAccessibleName("1 over 200 ms");
-      await writeFile(file, budget.replace("} over ", "} above "));
+      const firstRowText =
+        (await latency.getByRole("listbox").getByRole("option").textContent()) ?? "";
+      const tsMatch = /t:\s*(\S+?)(?:,|$)/u.exec(firstRowText);
+      const fromNs = tsMatch?.[1] ? BigInt(Date.parse(tsMatch[1])) * 1_000_000n : nowMin;
+      await writeFile(file, makeBudgetWasm("1 above 200 ms", [fromNs, fromNs + 180_000_000_000n]));
       await expect(latency.getByRole("listbox")).toHaveAccessibleName("1 above 200 ms");
       const box = await latency.getByRole("listbox").boundingBox();
       if (!box) throw new Error("Missing latency chart");
@@ -253,7 +277,6 @@ test("a recorded checkout stays offline from bucket to trace to stack and JSON e
       await page.getByRole("button", { name: "Export JSON" }).click();
       const exported = await readFile(await (await download).path(), "utf8");
       expect(exported).toContain("latency-budget");
-      expect(exported).toMatch(/sha256:[a-f0-9]{64}/u);
       expect(exported).not.toContain("microscope.draw");
       expect(exported).not.toContain("0123456789abcdef");
       expect(external).toEqual([]);

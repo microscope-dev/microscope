@@ -1,0 +1,20 @@
+[package]
+name = "microscope-builtins-wasm"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Built-in Microscope visualizers compiled to a single WebAssembly module"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+microscope-visualizer = { path = "../../sdk/rust-visualizer" }
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

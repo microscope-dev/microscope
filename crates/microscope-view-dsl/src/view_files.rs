@@ -16,7 +16,7 @@ pub struct ViewFile {
 pub struct RendererFile {
     pub name: String,
     pub path: String,
-    pub source: String,
+    pub module: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,18 +94,16 @@ pub fn read_with(
     let mut renderers = Vec::new();
 
     for renderer in drawn {
-        let path = directory.join(format!("{renderer}.js"));
-        let source = match load(&path, crate::view::MAX_RENDERER_BYTES) {
+        let path = directory.join(format!("{renderer}.wasm"));
+        let module = match load(&path, crate::view::MAX_RENDERER_BYTES) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(format!("{}: {error}", path.display())),
         };
-        let name = path.display().to_string();
         renderers.push(RendererFile {
             name: renderer,
-            source: String::from_utf8(source)
-                .map_err(|_| format!("{name}: the file is not UTF-8"))?,
-            path: name,
+            path: path.display().to_string(),
+            module,
         });
     }
 

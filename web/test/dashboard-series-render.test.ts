@@ -1,11 +1,31 @@
-import { runInNewContext } from "node:vm";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 
 import { expect, test } from "vitest";
 
 import type { Rows } from "../src/dashboards/model";
 import { project, type Projection } from "../src/dashboards/packages/project";
-import source from "../src/dashboards/packages/series.js?raw";
+import { decodeAnswer, encodeValue, visualizerNames } from "../src/visualize/protocol";
 import { validate } from "../src/visualize/visualization";
+
+const WASM_BYTES = readFileSync(path.join(import.meta.dirname, "../generated/visualizers.wasm"));
+const WASM_MODULE = new WebAssembly.Module(WASM_BYTES);
+const SERIES_INDEX = visualizerNames(WASM_MODULE).indexOf("series");
+
+const PALETTE = {
+  ink: "#000000",
+  ink2: "#333333",
+  ink3: "#666666",
+  paper: "#ffffff",
+  surface: "#ffffff",
+  line: "#cccccc",
+  accent: "#0000ff",
+  changed: "#ffa500",
+  good: "#008000",
+  bad: "#ff0000",
+  series: ["#0000ff", "#ffa500", "#008000", "#ff0000", "#800080", "#008080", "#ff69b4", "#8b4513"],
+  heat: ["#ffffff", "#808080", "#000000"],
+};
 
 function draw(mark: Projection, names: string[], rows: Rows["rows"], height = 216) {
   const columns = names.map((name) => ({
@@ -21,18 +41,36 @@ function draw(mark: Projection, names: string[], rows: Rows["rows"], height = 21
     0,
     height,
   );
-  let result: unknown;
-  runInNewContext(source, {
-    microscope: {
-      zone: () => "UTC",
-      wall: (ns: bigint) => ns,
-      theme: { ink: "black", accent: "blue", changed: "orange" },
-      draw(fn: (data: unknown, context: { width: number }) => unknown) {
-        result = fn({ ...input, projection: mark, height }, { width });
-      },
+  const encoded = encodeValue({
+    input: { ...input, projection: mark, height },
+    context: {
+      previous: null,
+      paths: { rows: "rows" },
+      width,
+      height,
+      theme: "light",
+      palette: PALETTE,
+      zones: [],
     },
+    state: { controls: {}, selected: null },
   });
-  return validate(structuredClone(result), input.rows.length);
+  const instance = new WebAssembly.Instance(WASM_MODULE, {});
+  const exports = instance.exports as {
+    memory: WebAssembly.Memory;
+    reserve: (n: number) => number;
+    draw: (which: number) => bigint;
+  };
+  const ptr = exports.reserve(encoded.byteLength) >>> 0;
+  new Uint8Array(exports.memory.buffer, ptr, encoded.byteLength).set(encoded);
+  const packed = BigInt.asUintN(64, exports.draw(SERIES_INDEX));
+  const outPtr = Number(packed >> 32n);
+  const outLen = Number(packed & 0xffff_ffffn);
+  const answer = decodeAnswer(
+    new Uint8Array(exports.memory.buffer, outPtr, outLen).slice(),
+    input.rows.length,
+  );
+  if (answer.kind === "error") throw new Error(answer.message);
+  return validate(answer.visualization, input.rows.length);
 }
 
 test("missing time buckets and null samples split strokes without moving the cursor", () => {
@@ -48,7 +86,12 @@ test("missing time buckets and null samples split strokes without moving the cur
       [7, 1e9],
     ],
   );
-  expect(plot.shapes.filter((shape) => shape.type === "polyline")).toHaveLength(2);
+  expect(
+    plot.shapes.filter(
+      (shape) =>
+        (shape.type === "polyline" || shape.type === "line") && shape.stroke === PALETTE.accent,
+    ),
+  ).toHaveLength(2);
   expect(plot.timeAxis).toEqual({ fromNs: "0", toNs: "8" });
   expect(plot.bands?.[0]?.spans).toEqual([
     [0, 50, 0],
@@ -92,5 +135,5 @@ test("dense bars retain both signed extremes per pixel and all keyboard targets"
   const bars = plot.shapes.filter(
     (shape) => shape.type === "rect" && shape.x === 0 && shape.width === 1,
   );
-  expect(bars.map((bar) => bar.fill)).toEqual(["blue", "orange"]);
+  expect(bars.map((bar) => bar.fill)).toEqual(["#0000ff", "#ffa500"]);
 });

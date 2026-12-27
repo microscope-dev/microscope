@@ -4,7 +4,13 @@ import { afterEach, expect, it, vi } from "vitest";
 import { drawRows } from "../src/visualize/draw";
 import { Sandbox } from "../src/visualize/sandbox";
 import { validate } from "../src/visualize/visualization";
-import { context, framed, renderer } from "./sandboxes";
+import { context, framed, wasmModule } from "./sandboxes";
+import {
+  encodeSimpleAnswer,
+  hostileLoopWasm,
+  type SimpleMark,
+  staticVisualizerWasm,
+} from "./wasm-fixtures";
 
 const mounted: HTMLElement[] = [];
 afterEach(() => {
@@ -14,35 +20,43 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const code = renderer(
-  "rows",
-  `microscope.draw(({rows, dense}, {width, theme}) => {
-  if (typeof fetch !== 'undefined' || typeof WebSocket !== 'undefined') throw Error('network access');
-  return microscope.visualization({width, height: 40, caption: theme + ' ' + width,
-    shapes: Array(dense ? 2001 : 1).fill(microscope.rect({x:0,y:0,width,height:40,select:'rows[0]'})),
-    bands: [
-      {top:0,end:16,spans:[[0,width,0]]},
-      {top:20,end:40,spans:[[0,width/4,1],[width/4,width*0.7,2],[width*0.8,width,3]]}
-    ]});
-});`,
-);
+function rowsModule(width: number, dense: boolean, caption: string) {
+  const marks: SimpleMark[] = [
+    { kind: "rect", x: 0, y: 0, w: width, h: 16, select: "rows[0]" },
+    { kind: "rect", x: 0, y: 20, w: width / 4, h: 20, select: "rows[1]" },
+    { kind: "rect", x: width / 4, y: 20, w: width * 0.45, h: 20, select: "rows[2]" },
+    { kind: "rect", x: width * 0.8, y: 20, w: width * 0.2, h: 20, select: "rows[3]" },
+  ];
+  if (dense) {
+    for (let i = 0; i < 2001; i++) {
+      marks.push({ kind: "rect", x: 0, y: 0, w: 1, h: 1, fill: [10, 20, 30, 255] });
+    }
+  } else {
+    marks.push({ kind: "rect", x: 0, y: 0, w: width, h: 40, fill: [10, 20, 30, 255] });
+  }
+  return wasmModule(
+    "rows",
+    staticVisualizerWasm("rows", encodeSimpleAnswer({ width, height: 40, caption, marks })),
+  );
+}
 
 function key(element: HTMLElement, value: string): void {
   element.dispatchEvent(new KeyboardEvent("keydown", { key: value, bubbles: true }));
 }
 
-it("loads a worker in the opaque frame served by Vite", async () => {
+it("loads a worker in the opaque frame served by Vite with wasm-unsafe-eval CSP", async () => {
   const url = "/visualizer-frame";
   const response = await fetch(url);
   expect(response.headers.get("content-security-policy")).toBe(
-    "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; worker-src blob:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'",
+    "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; worker-src blob:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'",
   );
   expect((await response.text()).match(/<\/script>/gu)).toHaveLength(1);
   const sandbox = new Sandbox(url);
   try {
-    expect((await sandbox.draw("rows", code, { rows: [0, 1, 2, 3] }, context)).kind).toBe(
-      "visualization",
-    );
+    const mod = rowsModule(400, false, "light 400");
+    expect(
+      (await sandbox.draw("rows", mod, { rows: [0, 1, 2, 3] }, context, { rowCount: 4 })).kind,
+    ).toBe("visualization");
   } finally {
     sandbox.dispose();
   }
@@ -59,8 +73,10 @@ it.each([false, true])(
     for (const width of [200, 400]) {
       const theme = width === 200 ? "light" : "dark";
       document.documentElement.dataset.mode = theme;
-      const frame = await drawRows(box, code, { rows, dense }, width, {
+      const mod = rowsModule(width, dense, `${theme} ${width}`);
+      const frame = await drawRows(box, mod, { rows, dense }, width, {
         signal: controller.signal,
+        rowCount: rows.length,
         label: (row) => `Event ${rows[row]}`,
         onSelect: (row) => selected.push(row),
       });
@@ -110,16 +126,25 @@ it.each([false, true])(
 
 it("resolves a shape selection against its original rows and restores by host key", async () => {
   const box = framed();
-  const script = renderer(
-    "events",
-    `microscope.draw(({rows}) => microscope.visualization({width:100,height:60,
-    shapes:rows.map((_,i)=>microscope.rect({x:0,y:i*20,width:100,height:20,select:'rows['+i+']'}))}));`,
-  );
   const host: { id: number | null } = { id: null };
   for (const rows of [[102, 103], [101, 102, 103], [101]]) {
     const controller = new AbortController();
-    const frame = await drawRows(box, script, { rows }, 100, {
+    const marks: SimpleMark[] = rows.map((_, i) => ({
+      kind: "rect",
+      x: 0,
+      y: i * 20,
+      w: 100,
+      h: 20,
+      fill: [50, 100, 150, 255],
+      select: `rows[${i}]`,
+    }));
+    const mod = wasmModule(
+      "events",
+      staticVisualizerWasm("events", encodeSimpleAnswer({ width: 100, height: 60, marks })),
+    );
+    const frame = await drawRows(box, mod, { rows }, 100, {
       signal: controller.signal,
+      rowCount: rows.length,
       label: (i) => String(rows[i]),
       selected: host.id === null ? null : rows.indexOf(host.id),
       onSelect: (i) => {
@@ -143,41 +168,22 @@ it("resolves a shape selection against its original rows and restores by host ke
   }
 });
 
-it("rejects malformed bands on both sides, using the pre-draw row count", async () => {
+it("rejects out-of-range row references using the pre-draw row count", async () => {
   const box = framed();
-  const script = renderer(
+  const badMod = wasmModule(
     "invalid",
-    `microscope.draw(({rows,bands}) => {
-    rows.push(2);
-    return microscope.visualization({width:10,height:10,shapes:[],bands});
-  });`,
+    staticVisualizerWasm(
+      "invalid",
+      encodeSimpleAnswer({
+        width: 10,
+        height: 10,
+        marks: [{ kind: "rect", x: 0, y: 0, w: 10, h: 10, select: "rows[1]" }],
+      }),
+    ),
   );
-  const band = { top: 0, end: 10, spans: [[0, 10, 0]] };
-  for (const bands of [
-    [band, band],
-    [{ ...band, top: NaN }],
-    [{ ...band, end: 11 }],
-    [{ ...band, spans: [] }],
-    [
-      {
-        ...band,
-        spans: [
-          [0, 3, 0],
-          [2, 4, 0],
-        ],
-      },
-    ],
-    [{ ...band, spans: [[0, 11, 0]] }],
-    [{ ...band, spans: [[0, Infinity, 0]] }],
-    [{ ...band, spans: [[0, 1, 1]] }],
-    [{ ...band, spans: [[0, 1, 0.5]] }],
-    [{ ...band, spans: Array.from({ length: 100001 }) }],
-  ]) {
-    expect(() =>
-      validate({ type: "visualization", width: 10, height: 10, shapes: [], bands }, 1),
-    ).toThrow();
-    expect((await box.draw("invalid", script, { rows: [1], bands }, context)).kind).toBe("failed");
-  }
+  expect((await box.draw("invalid", badMod, { rows: [1] }, context, { rowCount: 1 })).kind).toBe(
+    "failed",
+  );
   for (const select of ["x", "rows[1]", "rows[00]", "rows[0].x"]) {
     expect(() =>
       validate(
@@ -196,10 +202,11 @@ it("rejects malformed bands on both sides, using the pre-draw row count", async 
 it("discards superseded work both in flight and in the queue", async () => {
   const box = framed();
   const controller = new AbortController();
-  const hung = renderer("hang", "microscope.draw(() => new Promise(() => {}));");
+  const hung = wasmModule("loop", hostileLoopWasm("loop"));
   const pending = Array.from({ length: 6 }, () =>
     drawRows(box, hung, { rows: [] }, 100, {
       signal: controller.signal,
+      rowCount: 0,
       label: String,
       onSelect: () => {},
     }),
@@ -207,7 +214,8 @@ it("discards superseded work both in flight and in the queue", async () => {
   await new Promise(requestAnimationFrame);
   controller.abort();
   expect(await Promise.all(pending)).toEqual(pending.map(() => null));
-  expect((await box.draw("fresh", code, { rows: [0, 1, 2, 3] }, context)).kind).toBe(
-    "visualization",
-  );
+  const fresh = rowsModule(400, false, "ok");
+  expect(
+    (await box.draw("fresh", fresh, { rows: [0, 1, 2, 3] }, context, { rowCount: 4 })).kind,
+  ).toBe("visualization");
 });

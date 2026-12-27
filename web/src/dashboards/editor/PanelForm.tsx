@@ -23,11 +23,12 @@ function invalidOption(view: View) {
   return "";
 }
 
-/** Record the source used for this edit, without pinning future redraws to it. */
+/** Record the module used for this edit, without pinning future redraws to it. */
 async function withDigest(view: View): Promise<View> {
   const item = plugin(markOf(view));
-  if (!item || typeof view === "string" || !view.mark.includes("/")) return view;
-  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(item.source));
+  if (!item || item.kind !== "custom" || typeof view === "string") return view;
+  const bytes = new Uint8Array(item.wasm);
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
   const hex = Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0"));
   return { ...view, digest: `sha256:${hex.join("")}` };
 }

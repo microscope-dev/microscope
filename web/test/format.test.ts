@@ -1,12 +1,32 @@
-import { runInNewContext } from "node:vm";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 
 import { describe, expect, test } from "vitest";
 
 import type { Tree } from "../src/dashboards/model";
-import profileSource from "../src/dashboards/packages/profile.js?raw";
 import { treeSlice } from "../src/dashboards/packages/tree";
 import { formatDurationNs, formatSignedValue, formatValue } from "../src/time/format";
+import { decodeAnswer, encodeValue, visualizerNames } from "../src/visualize/protocol";
 import { validate } from "../src/visualize/visualization";
+
+const WASM_BYTES = readFileSync(path.join(import.meta.dirname, "../generated/visualizers.wasm"));
+const WASM_MODULE = new WebAssembly.Module(WASM_BYTES);
+const PROFILE_INDEX = visualizerNames(WASM_MODULE).indexOf("profile");
+
+const PALETTE = {
+  ink: "#111111",
+  ink2: "#555555",
+  ink3: "#777777",
+  paper: "#ffffff",
+  surface: "#ffffff",
+  line: "#cccccc",
+  accent: "#3366cc",
+  changed: "#ff8800",
+  good: "#117733",
+  bad: "#aa2211",
+  series: ["#3366cc", "#d97b1c", "#3b8f4e", "#c9a21b", "#8a54c2", "#1c97a0", "#d977a8", "#6a5a3a"],
+  heat: ["#eeeeff", "#ccccdd"],
+};
 
 describe("shared duration and number formatters", () => {
   test("formats nanosecond durations with human-readable units", () => {
@@ -55,23 +75,36 @@ describe("shared duration and number formatters", () => {
 
     const draw = (mark: "flame" | "functions" | "comparison") => {
       const slice = treeSlice(mark, tree, 640, 0, 120);
-      let result: unknown;
-      runInNewContext(profileSource, {
-        microscope: {
-          theme: {
-            ink: "#111111",
-            ink2: "#555555",
-            series: ["#3366cc"],
-            heat: ["#eef", "#ccd"],
-            good: "#117733",
-            bad: "#aa2211",
-          },
-          draw(fn: (input: unknown, context: { width: number }) => unknown) {
-            result = fn({ ...slice, height: 120, projection: mark }, { width: 640 });
-          },
+      const encoded = encodeValue({
+        input: { ...slice, height: 120, projection: mark },
+        context: {
+          previous: null,
+          paths: { rows: "rows" },
+          width: 640,
+          height: 120,
+          theme: "light",
+          palette: PALETTE,
+          zones: [],
         },
+        state: { controls: {}, selected: null },
       });
-      return validate(structuredClone(result), slice.rows.length);
+      const instance = new WebAssembly.Instance(WASM_MODULE, {});
+      const exports = instance.exports as {
+        memory: WebAssembly.Memory;
+        reserve: (n: number) => number;
+        draw: (which: number) => bigint;
+      };
+      const ptr = exports.reserve(encoded.byteLength) >>> 0;
+      new Uint8Array(exports.memory.buffer, ptr, encoded.byteLength).set(encoded);
+      const packed = BigInt.asUintN(64, exports.draw(PROFILE_INDEX));
+      const outPtr = Number(packed >> 32n);
+      const outLen = Number(packed & 0xffff_ffffn);
+      const answer = decodeAnswer(
+        new Uint8Array(exports.memory.buffer, outPtr, outLen).slice(),
+        slice.rows.length,
+      );
+      if (answer.kind === "error") throw new Error(answer.message);
+      return validate(answer.visualization, slice.rows.length);
     };
 
     const flame = draw("flame");

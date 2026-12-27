@@ -4,7 +4,7 @@ set positional-arguments := true
 
 max_test_threads := "32"
 decoding_fuzz_targets := "elf-symbols dwarf-load gopclntab js-source-map image core-dump perf-records capture chunk telemetry-ingest sql-parse macho-image macho-signature debug-map compact-unwind dyld-cache mach-exception macho-core visual-decode"
-js_files := "web/src web/test web/e2e web/*.ts web/*.json editors/vscode views/visualizers"
+js_files := "web/src web/test web/e2e web/*.ts web/*.json editors/vscode"
 dev_enroll_key := "mse_nvuwg4tponrw64dffvsgk5rnmvxhe33mnrwwk3tufvvwk6jb2nwhedoh"
 miri_seeds := "0..8"
 darwin_pure_rust_crates := "microscope-primitives microscope-core microscope-syscalls microscope-sql microscope-expr microscope-view-dsl microscope-visual"
@@ -29,9 +29,11 @@ check *args:
             out="target/wasm32-unknown-unknown/wasm-dev/microscope_wasm.wasm"
             cmp -s "$out" web/generated/microscope.wasm 2>/dev/null || cp "$out" web/generated/microscope.wasm
         fi
+        mkdir -p web/generated
+        cmp -s views/visualizers.wasm web/generated/visualizers.wasm 2>/dev/null || cp views/visualizers.wasm web/generated/visualizers.wasm
         web/node_modules/.bin/oxlint {{ js_files }}
         web/node_modules/.bin/oxfmt --check {{ js_files }}
-        (cd web && ./node_modules/.bin/tsc && ./node_modules/.bin/tsc -p ../sdk/web)
+        (cd web && ./node_modules/.bin/tsc)
         (cd web && ./node_modules/.bin/vitest run --project unit --silent=passed-only)
     ) >"$web_log" 2>&1 &
     web_pid=$!
@@ -142,6 +144,8 @@ fmt:
     cargo fmt
     cargo fmt --manifest-path fuzz/Cargo.toml
     cargo fmt --manifest-path sdk/rust-probes/Cargo.toml
+    cargo fmt --manifest-path sdk/rust-visualizer/Cargo.toml
+    cargo fmt --manifest-path views/visualizers-wasm/Cargo.toml
     mapfile -t changed_fixtures < <(git status --porcelain -- "tests/fixtures/rust/*.rs" | awk '$1 !~ /D/ { print $NF }' | while read -r f; do [[ -f "$f" ]] && printf "%s\n" "$f"; done)
     if (( ${#changed_fixtures[@]} > 0 )); then
         rustfmt --edition 2024 "${changed_fixtures[@]}"
@@ -456,6 +460,10 @@ lint:
     cargo check --quiet --manifest-path fuzz/Cargo.toml
     cargo fmt --check --manifest-path sdk/rust-probes/Cargo.toml
     CARGO_TARGET_DIR="$PWD/target/sdk-probes" cargo clippy --quiet --manifest-path sdk/rust-probes/Cargo.toml --all-targets --features c -- -D warnings
+    cargo fmt --check --manifest-path sdk/rust-visualizer/Cargo.toml
+    env -u RUSTFLAGS cargo clippy --quiet --manifest-path sdk/rust-visualizer/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
+    cargo fmt --check --manifest-path views/visualizers-wasm/Cargo.toml
+    env -u RUSTFLAGS cargo clippy --quiet --manifest-path views/visualizers-wasm/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
 
 [private]
 props CASES="10000" *ARGS: cache-warm
@@ -587,12 +595,22 @@ agent-dev PROFILE="test" SERVER="http://127.0.0.1:3000" LAUNCHER="/run/wrappers/
 
 [private]
 [script]
+visualizers-wasm:
+    RUSTFLAGS="--remap-path-prefix=$PWD=/microscope" cargo build --quiet --locked --manifest-path views/visualizers-wasm/Cargo.toml --target wasm32-unknown-unknown --release
+    out="views/visualizers-wasm/target/wasm32-unknown-unknown/release/microscope_builtins_wasm.wasm"
+    cmp -s "$out" views/visualizers.wasm 2>/dev/null || cp "$out" views/visualizers.wasm
+    mkdir -p web/generated
+    cmp -s views/visualizers.wasm web/generated/visualizers.wasm 2>/dev/null || cp views/visualizers.wasm web/generated/visualizers.wasm
+
+[private]
+[script]
 wasm PROFILE="wasm":
     unset RUSTFLAGS
     cargo build --quiet --locked -p microscope-wasm --target wasm32-unknown-unknown --profile "$1"
     mkdir -p web/generated
     out="target/wasm32-unknown-unknown/$1/microscope_wasm.wasm"
     cmp -s "$out" web/generated/microscope.wasm 2>/dev/null || cp "$out" web/generated/microscope.wasm
+    cmp -s views/visualizers.wasm web/generated/visualizers.wasm 2>/dev/null || cp views/visualizers.wasm web/generated/visualizers.wasm
 
 [private]
 [script]
@@ -610,7 +628,7 @@ web-lint:
     fi
     web/node_modules/.bin/oxlint {{ js_files }}
     web/node_modules/.bin/oxfmt --check {{ js_files }}
-    cd web && ./node_modules/.bin/tsc && ./node_modules/.bin/tsc -p ../sdk/web
+    cd web && ./node_modules/.bin/tsc
 
 [private]
 [script]

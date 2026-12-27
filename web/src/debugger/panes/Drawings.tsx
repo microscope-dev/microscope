@@ -4,9 +4,12 @@ import { isRecord } from "../../api";
 import { Button } from "../../ui/Button";
 import { useQuery } from "../../useQuery";
 import { cardsFor, type Offer, offersOf } from "../../visualize/cards";
+import { mergeControls, VisualControls } from "../../visualize/Controls";
 import { readRenderer, type RendererInfo } from "../../visualize/decode";
 import { type Pin, pinKey, pins } from "../../visualize/pins";
-import type { RendererCode } from "../../visualize/sandbox";
+import type { Control } from "../../visualize/protocol";
+import type { VisualModule } from "../../visualize/sandbox";
+import { createSharedVisualState } from "../../visualize/shared";
 import type { DebugSession } from "../session";
 import { type At, History } from "./drawController";
 import { type CardContext, DrawingCard } from "./DrawingCard";
@@ -29,7 +32,11 @@ export function DrawingsPane(props: { session: DebugSession }) {
   const [views, setViews] = createSignal(0);
   const [renderers, setRenderers] = createSignal<readonly RendererInfo[]>([]);
   const history = new History();
-  const sources = new Map<string, Promise<RendererCode>>();
+  const modules = new Map<string, Promise<Uint8Array>>();
+  const shared = createSharedVisualState();
+  const [cardControls, setCardControls] = createSignal<ReadonlyMap<string, readonly Control[]>>(
+    new Map(),
+  );
 
   // Views edited on disk draw again; a new session forgets what the last one drew.
   createEffect(s.connection.transport, (transport) => {
@@ -41,6 +48,8 @@ export function DrawingsPane(props: { session: DebugSession }) {
         setViews((now) => now + 1);
       } else if (event === "microscope/sessionEnded") {
         history.clear();
+        shared.reset();
+        setCardControls(new Map());
         setOffers([]);
       }
     });
@@ -128,6 +137,15 @@ export function DrawingsPane(props: { session: DebugSession }) {
   );
 
   const cards = createMemo(() => cardsFor(offers(), query().draw));
+  const mergedControls = createMemo(() => {
+    const ordered: (readonly Control[])[] = [];
+    const byCard = cardControls();
+    for (const card of cards()) {
+      const list = byCard.get(card.key);
+      if (list && list.length > 0) ordered.push(list);
+    }
+    return mergeControls(ordered);
+  });
 
   // A card pinned here scrolls into view when it mounts, or it may sit unseen below the fold.
   let reveal: string | null = null;
@@ -151,21 +169,39 @@ export function DrawingsPane(props: { session: DebugSession }) {
       { replace: true },
     );
 
-  const source = (renderer: RendererInfo): Promise<RendererCode> => {
-    let found = sources.get(renderer.digest);
+  const source = async (renderer: RendererInfo): Promise<VisualModule> => {
+    let found = modules.get(renderer.digest);
     if (!found) {
       found = (async () => {
         const reply = await s.request("microscope/renderer", { digest: renderer.digest });
-        if (!isRecord(reply.body) || typeof reply.body.source !== "string") {
-          throw new Error(`the server sent no source for ${renderer.name}`);
+        if (reply.bytes && reply.bytes.byteLength > 0) {
+          return reply.bytes;
         }
-        return { name: renderer.name, source: reply.body.source };
+        if (isRecord(reply.body) && typeof reply.body.wasm === "string") {
+          const binary = atob(reply.body.wasm);
+          const bytes = new Uint8Array(binary.length);
+          for (let i = 0; i < binary.length; i++) {
+            bytes[i] = binary.codePointAt(i) ?? 0;
+          }
+          return bytes;
+        }
+        throw new Error(`the server sent no WebAssembly module for ${renderer.name}`);
       })();
       // A failed load is tried again on the next draw.
-      found.catch(() => sources.delete(renderer.digest));
-      sources.set(renderer.digest, found);
+      found.catch(() => modules.delete(renderer.digest));
+      modules.set(renderer.digest, found);
     }
-    return found;
+    const wasm = await found;
+    return { name: renderer.name, digest: renderer.digest, wasm };
+  };
+
+  const reportControls = (key: string, controls: readonly Control[]) => {
+    setCardControls((prev) => {
+      const next = new Map(prev);
+      if (controls.length === 0) next.delete(key);
+      else next.set(key, controls);
+      return next;
+    });
   };
 
   const context: CardContext = {
@@ -183,11 +219,14 @@ export function DrawingsPane(props: { session: DebugSession }) {
     pin,
     unpin,
     repin,
+    shared,
+    reportControls,
   };
 
   return (
     <div class={panes.pane}>
       <DrawForm renderers={renderers()} onDraw={pin} />
+      <VisualControls controls={mergedControls()} onChange={shared.setControl} />
       <div class={[panes.scroll, styles.cards]}>
         <Show
           when={cards().length > 0}

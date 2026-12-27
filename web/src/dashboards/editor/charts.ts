@@ -22,11 +22,13 @@ function words(sql: string) {
 /** Whether a query's text means the same, however it is laid out. */
 export const sameQuery = (a: string, b: string) => a === b || words(a) === words(b);
 
-/** Charts for query results, or for CPU profiles. */
+/** Charts for query results, or for CPU profiles. Custom Wasm visualizers accept either. */
 export const chartsFor = (profile: boolean) =>
   marks().filter((id) => {
     const item = plugin(id);
-    return item && (roles[item.projection] === null) === profile;
+    if (!item) return false;
+    if (item.kind === "custom") return true;
+    return (roles[item.projection] === null) === profile;
   });
 
 /** What stops a column from filling a role. */
@@ -100,10 +102,12 @@ export function mapField(view: View, role: string, name: string, columns: Column
 
 /** Change the chart, keeping the columns the next one also uses. */
 export function withMark(view: View, id: string): View {
-  const projection = plugin(id)?.projection;
-  if (!projection) return view;
+  const item = plugin(id);
+  if (!item) return view;
+  if (item.kind === "custom") return id;
+  const projection = item.projection;
   const allowed = new Set((roles[projection] ?? []).map((role) => role.replace(/\?$/u, "")));
   const kept = Object.entries(fields(view)).filter(([role]) => allowed.has(role));
   if (kept.length > 0) return { mark: id, fields: Object.fromEntries(kept) };
-  return id.includes("/") ? { mark: id } : id;
+  return id;
 }

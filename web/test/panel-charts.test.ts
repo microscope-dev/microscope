@@ -13,6 +13,7 @@ import { guides } from "../src/dashboards/editor/guide";
 import { origins } from "../src/dashboards/editor/Schema";
 import type { Rows } from "../src/dashboards/model";
 import { refresh } from "../src/dashboards/packages";
+import { encodeSimpleAnswer, staticVisualizerWasm } from "./wasm-fixtures";
 
 /** Columns are written `name:type`. */
 function rows(schema: string, values: Rows["rows"] = []): Rows {
@@ -88,11 +89,12 @@ test("the best chart uses the most columns", () => {
 });
 
 test("someone's own visualizer is offered but never chosen for them", () => {
-  const manifest = { id: "team/mine@1", projection: "waterfall" };
-  refresh([{ name: "mine", source: `// microscope: ${JSON.stringify(manifest)}` }]);
-  expect(chartsFor(false)).toContain("team/mine@1");
-  expect(chartsFor(true)).not.toContain("team/mine@1");
+  const wasm = staticVisualizerWasm("team/mine", encodeSimpleAnswer({ width: 10, height: 10 }));
+  refresh([{ file: "mine.wasm", wasm }]);
+  expect(chartsFor(false)).toContain("team/mine");
+  expect(chartsFor(true)).toContain("team/mine");
   expect(best(rows("ts:timestamp trace_id:trace_id name:string duration:duration"))).toBe("traces");
+  refresh([]);
 });
 
 test("choosing the column a role finds by itself leaves it unmapped", () => {

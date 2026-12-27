@@ -5,7 +5,9 @@ import type { TimeSelection } from "../time/drag";
 import { formatDurationNs, formatSignedValue, formatValue } from "../time/format";
 import { exact, utc } from "../time/zone";
 import { Button } from "../ui/Button";
+import { type ControlValues, VisualControls } from "../visualize/Controls";
 import { drawRows } from "../visualize/draw";
+import { type Control, zonesFor } from "../visualize/protocol";
 import type { Sandbox } from "../visualize/sandbox";
 import type { Band, Visualization as Plot } from "../visualize/visualization";
 import {
@@ -17,7 +19,7 @@ import {
   type Result,
   type View,
 } from "./model";
-import { plugin, prepare } from "./packages";
+import { plugin, prepare, resolveVisualModule } from "./packages";
 import { isFlame, rowHeight, scrollBlock } from "./packages/project";
 
 import styles from "./board.module.css";
@@ -91,7 +93,6 @@ export function createTimeCursor() {
       value.hidden = true;
       if (line.hidden) return;
       line.style.left = `${100 * fraction}%`;
-      // The source already has a tooltip for the exact band under the pointer.
       if (position?.source === holder) return;
       const top = Math.max(0, viewport.scrollTop - start);
       value.style.top = `${top}px`;
@@ -158,6 +159,8 @@ export function Visualization(props: {
   const [retry, setRetry] = createSignal(0);
   const [zoom, setZoom] = createSignal<string>();
   const [notice, announce] = createSignal("");
+  const [controls, setControls] = createSignal<readonly Control[]>([]);
+  const [controlValues, setControlValues] = createSignal<ControlValues>({});
   const renderer = createMemo(() => plugin(markOf(props.view)));
   const block = createMemo(() => {
     const projection = renderer()?.projection;
@@ -203,8 +206,9 @@ export function Visualization(props: {
         block(),
         viewportHeight(),
         utc(),
+        controlValues(),
       ] as const,
-    ([data, view, w, y, , , focus, visualizer, size, pixels]) => {
+    ([data, view, w, y, , , focus, visualizer, size, pixels, isUtc, heldControls]) => {
       const target = mount;
       const container = viewport;
       if (!target || !container || !w) return;
@@ -212,27 +216,47 @@ export function Visualization(props: {
       const { signal } = controller;
       const render = async (element: HTMLDivElement) => {
         const mark = markOf(view);
-        const zoomable = visualizer && isFlame(visualizer.projection);
+        const zoomable = visualizer?.kind === "builtin" && isFlame(visualizer.projection);
         const settings =
           focus && zoomable ? { ...(typeof view === "string" ? { mark } : view), focus } : view;
         const slice = prepare(settings, data, w, y, 3 * size || pixels);
-        slice.input.height = Math.max(pixels, Math.min(slice.input.height, slice.height - y));
+        if (slice.plugin.kind === "builtin" && typeof slice.input.height === "number") {
+          slice.input.height = Math.max(pixels, Math.min(slice.input.height, slice.height - y));
+        }
+        const module = await resolveVisualModule(slice.plugin);
+        if (signal.aborted) return;
         const key = (i: number) =>
           data.kind === "tree" ? data.frames[i]?.key : JSON.stringify(data.rows[i]);
         const label = (i: number) => {
           if (data.kind === "rows") return describe(data, slice.indices[i] ?? -1);
-          // Function rows aggregate multiple stacks. Their source index only identifies one of them.
-          const frame = "profile" in slice.input && slice.input.rows[i];
+          const profileRows =
+            "profile" in slice.input && Array.isArray(slice.input.rows)
+              ? slice.input.rows
+              : undefined;
+          const frame = profileRows
+            ? (profileRows[i] as
+                | { name: string; self: number; inclusive: number; baseline?: number }
+                | undefined)
+            : data.frames[slice.indices[i] ?? -1];
           if (!frame) return "";
           const selfText = formatValue(frame.self, data.unit);
           const inclText = formatValue(frame.inclusive, data.unit);
           const cost = `${frame.name}, self ${selfText}, inclusive ${inclText}`;
-          if (!("baseline" in frame) || frame.baseline === undefined) return cost;
+          if (frame.baseline === undefined) return cost;
           const delta = frame.inclusive - frame.baseline;
           return `${cost}, baseline ${formatValue(frame.baseline, data.unit)}, change ${formatSignedValue(delta, data.unit)}`;
         };
-        const drawn = await drawRows(props.sandbox, slice.code, slice.input, w, {
+        const zones = zonesFor(slice.times, isUtc);
+        const drawn = await drawRows(props.sandbox, module, slice.input, w, {
           signal,
+          rowCount: slice.rowCount,
+          height: pixels,
+          paths: slice.paths,
+          zones,
+          state: { controls: heldControls, selected: null },
+          onControls: (next) => {
+            if (!signal.aborted) setControls(next);
+          },
           scroll: { viewport: container, signal },
           get active() {
             return active !== undefined &&
@@ -315,6 +339,10 @@ export function Visualization(props: {
   );
   return (
     <>
+      <VisualControls
+        controls={controls()}
+        onChange={(name, value) => setControlValues((prev) => ({ ...prev, [name]: value }))}
+      />
       <Show when={zoom()}>
         <Button onClick={clear}>Reset zoom</Button>
       </Show>

@@ -1,8 +1,8 @@
 use proptest::prelude::*;
 
 use crate::{
-    Anchor, Color, Control, Drawing, Error, Payload, ShapeBody, TimeAxis, decode_answer,
-    is_path_data, is_select_path, is_visualizer_name, visualizer_names,
+    Anchor, Color, Control, Drawing, Error, HostValue, Payload, ShapeBody, TimeAxis, decode_answer,
+    encode_value, is_path_data, is_select_path, is_visualizer_name, visualizer_names,
 };
 
 const FIXTURES: &str = include_str!("../fixtures/visual-v1.txt");
@@ -371,6 +371,96 @@ export fn draw(which: u32) u64 {
     assert_eq!(d.shapes.len(), 2);
     assert_eq!(d.bands.as_ref().map(Vec::len), Some(1));
     let _ = std::fs::remove_dir_all(&scratch);
+}
+
+#[test]
+fn builtins_wasm_compiles_and_draws_under_wasmi() {
+    let wasm = include_bytes!("../../../views/visualizers.wasm");
+    let engine = crate::VisualEngine::new();
+    let compiled = engine
+        .compile(wasm)
+        .expect("compile views/visualizers.wasm");
+    assert_eq!(
+        compiled.names(),
+        &[
+            "bar-chart",
+            "bitmap",
+            "bits",
+            "box-plot",
+            "donut-chart",
+            "flame-graph",
+            "heatmap",
+            "histogram",
+            "line-plot",
+            "scatter-plot",
+            "series",
+            "latency-budget",
+            "events",
+            "profile",
+            "summary",
+        ]
+    );
+    let palette = HostValue::Record(vec![
+        ("ink".into(), HostValue::Str("#1b2230".into())),
+        ("ink2".into(), HostValue::Str("#3f4756".into())),
+        ("ink3".into(), HostValue::Str("#565e6d".into())),
+        ("paper".into(), HostValue::Str("#f6f7f9".into())),
+        ("surface".into(), HostValue::Str("#ffffff".into())),
+        ("line".into(), HostValue::Str("#d8dce3".into())),
+        ("accent".into(), HostValue::Str("#2463c4".into())),
+        ("changed".into(), HostValue::Str("#a85b00".into())),
+        ("good".into(), HostValue::Str("#1f7a4d".into())),
+        ("bad".into(), HostValue::Str("#c0322b".into())),
+        (
+            "series".into(),
+            HostValue::List(vec![HostValue::Str("#2463c4".into()); 8]),
+        ),
+        (
+            "heat".into(),
+            HostValue::List(vec![HostValue::Str("#2463c4".into()); 7]),
+        ),
+    ]);
+    let request = HostValue::Record(vec![
+        (
+            "input".into(),
+            HostValue::Record(vec![(
+                "values".into(),
+                HostValue::List(vec![
+                    HostValue::Num(10.0),
+                    HostValue::Num(40.0),
+                    HostValue::Num(25.0),
+                ]),
+            )]),
+        ),
+        (
+            "context".into(),
+            HostValue::Record(vec![
+                ("previous".into(), HostValue::Null),
+                ("paths".into(), HostValue::Record(vec![])),
+                ("width".into(), HostValue::Num(480.0)),
+                ("height".into(), HostValue::Num(240.0)),
+                ("theme".into(), HostValue::Str("light".into())),
+                ("palette".into(), palette),
+                ("zones".into(), HostValue::List(vec![])),
+            ]),
+        ),
+        (
+            "state".into(),
+            HostValue::Record(vec![
+                ("controls".into(), HostValue::Record(vec![])),
+                ("selected".into(), HostValue::Null),
+            ]),
+        ),
+    ]);
+    let encoded = encode_value(&request);
+    for name in ["bar-chart", "histogram", "line-plot", "donut-chart"] {
+        let which = compiled.index_of(name).expect("index");
+        let Payload::Drawing(d) = compiled.draw(which, &encoded, None).expect("draw").payload
+        else {
+            panic!("expected drawing from {name}");
+        };
+        assert!(!d.shapes.is_empty(), "{name} drew empty shapes");
+    }
 }
 
 proptest! {

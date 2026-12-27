@@ -1,6 +1,6 @@
 //! Decoder for `.debug_microscope_views` ELF sections embedded in binaries.
 //!
-//! Lets libraries ship `.views` definitions, Wasm kernels, and JS renderers
+//! Lets libraries ship `.views` definitions, Wasm kernels, and Wasm visualizers
 //! alongside debug info in a simple length-prefixed binary record stream.
 
 use std::sync::Arc;
@@ -34,7 +34,7 @@ struct KernelRecord<'a> {
 struct RendererRecord<'a> {
     origin: String,
     name: &'a str,
-    source: &'a str,
+    module: &'a [u8],
 }
 
 #[must_use]
@@ -59,7 +59,7 @@ pub fn view_set(module: &str, bytes: &[u8]) -> ViewSet {
     }
 
     for renderer in &renderers {
-        set.add_renderers(&renderer.origin, [(renderer.name, renderer.source)]);
+        set.add_renderers(&renderer.origin, [(renderer.name, renderer.module)]);
     }
 
     set.errors.splice(0..0, errors);
@@ -82,17 +82,15 @@ fn kernel(payload: &[u8]) -> Result<(&str, &str, &[u8]), String> {
     Ok((name, source, module))
 }
 
-fn renderer(payload: &[u8]) -> Result<(&str, &str), String> {
+fn renderer(payload: &[u8]) -> Result<(&str, &[u8]), String> {
     let cut = || "the renderer's record is cut short".to_owned();
     let (length, rest) = payload.split_first_chunk::<2>().ok_or_else(cut)?;
-    let (name, source) = rest
+    let (name, module) = rest
         .split_at_checked(usize::from(u16::from_le_bytes(*length)))
         .ok_or_else(cut)?;
     let name =
         std::str::from_utf8(name).map_err(|_| "the renderer's name is not UTF-8".to_owned())?;
-    let source = std::str::from_utf8(source)
-        .map_err(|_| "the renderer's JavaScript is not UTF-8".to_owned())?;
-    Ok((name, source))
+    Ok((name, module))
 }
 
 struct Records<'a> {
@@ -185,10 +183,10 @@ fn records<'a>(module: &str, bytes: &'a [u8]) -> Records<'a> {
                 format!("the kernel is in format {format}, and this microscope reads format {KERNEL_FORMAT}"),
             )),
             (RENDERER, RENDERER_FORMAT) => match renderer(payload) {
-                Ok((name, source)) => renderers.push(RendererRecord {
+                Ok((name, wasm_module)) => renderers.push(RendererRecord {
                     origin: format!("{module}.views[{index}]"),
                     name,
-                    source,
+                    module: wasm_module,
                 }),
                 Err(message) => errors.push(error(index, message)),
             },
@@ -236,14 +234,27 @@ mod tests {
         bytes
     }
 
-    fn renderer_payload(name: &str, source: &str) -> Vec<u8> {
+    fn renderer_payload(name: &str, module: &[u8]) -> Vec<u8> {
         let mut bytes = u16::try_from(name.len())
             .expect("short")
             .to_le_bytes()
             .to_vec();
         bytes.extend(name.as_bytes());
-        bytes.extend(source.as_bytes());
+        bytes.extend(module);
         bytes
+    }
+
+    fn make_visualizer_wasm(name: &str) -> Vec<u8> {
+        let mut out = b"\0asm\x01\0\0\0".to_vec();
+        let sec = microscope_visual::SECTION_NAME.as_bytes();
+        let payload = format!("{name}\n");
+        let body_len = 1 + sec.len() + payload.len();
+        out.push(0); // custom section id
+        out.push(u8::try_from(body_len).expect("small"));
+        out.push(u8::try_from(sec.len()).expect("small"));
+        out.extend_from_slice(sec);
+        out.extend_from_slice(payload.as_bytes());
+        out
     }
 
     #[test]
@@ -278,19 +289,18 @@ mod tests {
             KERNEL_FORMAT,
             &kernel_payload("../tree", "", module),
         ));
-        let board =
-            "microscope.draw(() => microscope.visualization({ width: 8, height: 8, shapes: [] }));";
+        let board = make_visualizer_wasm("board");
         bytes.extend(record(
             RENDERER,
             RENDERER_FORMAT,
-            &renderer_payload("board", board),
+            &renderer_payload("board", &board),
         ));
-        bytes.extend(record(RENDERER, 2, &renderer_payload("later", board)));
+        bytes.extend(record(RENDERER, 2, &renderer_payload("later", &board)));
         bytes.extend(record(RENDERER, RENDERER_FORMAT, &[9, 0, b'b']));
         bytes.extend(record(
             RENDERER,
             RENDERER_FORMAT,
-            &renderer_payload("../board", board),
+            &renderer_payload("../board", &board),
         ));
         bytes.extend([VIEW_TEXT, VIEW_TEXT_FORMAT, 200, 0, 0, 0, b'u']);
         let set = view_set("app", &bytes);
@@ -301,7 +311,7 @@ mod tests {
         assert_eq!(tree.source(), "tree.zig");
         assert!(set.kernel("junk").is_none());
         let renderer = set.renderer("board").expect("a renderer");
-        assert_eq!(&*renderer.source, board);
+        assert_eq!(&*renderer.wasm, board.as_slice());
         assert_eq!(&*renderer.origin, "app.views[10]");
         assert_eq!(set.renderers().count(), 1);
         let errors = set

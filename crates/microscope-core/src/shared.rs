@@ -257,20 +257,30 @@ pub struct Renderer {
 
     pub origin: Arc<str>,
 
-    pub source: Arc<str>,
+    pub wasm: Arc<[u8]>,
 
     pub digest: Arc<str>,
 }
 
 impl Renderer {
     #[must_use]
-    pub fn new(name: &str, origin: &str, source: &str) -> Self {
-        let digest = twox_hash::XxHash3_128::oneshot(source.as_bytes());
+    pub fn new(name: &str, origin: &str, wasm: &[u8]) -> Self {
+        let digest = twox_hash::XxHash3_128::oneshot(wasm);
         Self {
             name: name.into(),
             origin: origin.into(),
-            source: source.into(),
+            wasm: Arc::from(wasm),
             digest: format!("{digest:032x}").into(),
+        }
+    }
+
+    #[must_use]
+    pub fn from_shared(name: &str, origin: &str, wasm: Arc<[u8]>, digest: Arc<str>) -> Self {
+        Self {
+            name: name.into(),
+            origin: origin.into(),
+            wasm,
+            digest,
         }
     }
 }

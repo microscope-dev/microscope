@@ -3,6 +3,7 @@ import * as path from "node:path";
 
 import type { Locator } from "@playwright/test";
 
+import { encodeSimpleAnswer, staticVisualizerWasm } from "../test/wasm-fixtures";
 import {
   card,
   continueButton,
@@ -175,7 +176,7 @@ test.describe("drawing any expression", () => {
       // A renderer given the wrong inputs fails where it reads them. A card only draws on screen.
       const misfit = card(page, "m.tick as heatmap");
       await misfit.scrollIntoViewIfNeeded();
-      await expect(misfit.getByRole("alert")).toContainText(/^heatmap\.js:\d+:\d+: /u);
+      await expect(misfit.getByRole("alert")).toContainText(/values|matrix|number/iu);
     } finally {
       await app.stop();
     }
@@ -214,8 +215,8 @@ test.describe("drawing any expression", () => {
       // Views edited on disk ask for the renderers again.
       mode = "hold";
       await writeFile(
-        path.join(views, "gen.js"),
-        "microscope.draw(() => microscope.visualization({ width: 1, height: 1, shapes: [] }));\n",
+        path.join(views, "gen.wasm"),
+        staticVisualizerWasm("gen", encodeSimpleAnswer({ width: 1, height: 1 })),
       );
       await writeFile(
         path.join(views, "gen.views"),
@@ -274,29 +275,6 @@ test.describe("drawing any expression", () => {
   });
 });
 
-/** 3,072 cells: past the SVG limit, so the visualization is drawn on a canvas. */
-const CELLS = `microscope.draw(({ cells, columns }) => microscope.visualization({
-  width: columns * 6,
-  height: (cells.length / columns) * 6,
-  shapes: [
-    ...Array.from(cells, (alive, index) => {
-      const column = index % columns;
-      const row = Math.floor(index / columns);
-      return microscope.rect({
-        x: column * 6, y: row * 6, width: 6, height: 6,
-        fill: alive ? "#1a2230" : "#f4f6f9", stroke: "#c0c8d4", strokeWidth: 0.5,
-        title: \`\${column},\${row}: \${alive ? "alive" : "dead"}\`,
-        select: \`cells[\${index}]\`,
-      });
-    }),
-    microscope.group({ x: 300, y: 40, rotate: 30, shapes: [
-      microscope.rect({ x: 0, y: 0, width: 50, height: 20, fill: "#e15759", opacity: 0.7, title: "marker" }),
-    ] }),
-    microscope.circle({ x: 340, y: 240, r: 24, fill: "none", stroke: "#4e79a7", strokeWidth: 3 }),
-  ],
-}));
-`;
-
 test.describe("canvas visualizations", () => {
   // Fixed size and pixel ratio, so the goldens are exact.
   // Wide enough that the panes, which scale drawings to fit, are 1440px beside the sidebar.
@@ -313,11 +291,12 @@ test.describe("canvas visualizations", () => {
   test("thousands of shapes draw crisply at 2× and are named and opened by the pointer", async ({
     page,
   }, info) => {
+    const cellsWasm = await readFile(path.join(import.meta.dirname, "visualizers/cells.wasm"));
     const views = await viewsDir(info, {
       "cells.views": lifeViews({
         cells: "        cells = bytes(&cells[0][0], sizeof(cells))\n        columns = 64",
       }),
-      "cells.js": CELLS,
+      "cells.wasm": cellsWasm,
     });
     const app = await stopAt(page, "life", views, "life.c:55");
     try {

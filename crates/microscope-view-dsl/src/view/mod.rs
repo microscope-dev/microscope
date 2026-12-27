@@ -1,4 +1,4 @@
-//! Type visualizer DSL (`.views`), built-in visualizers, Wasm kernels, and JS renderers.
+//! Type visualizer DSL (`.views`), built-in visualizers, Wasm kernels, and Wasm visualizers.
 //!
 //! Views are indexed by base type name in [`ViewSet`], matched against
 //! normalized `TypeIdentity`s in `pattern`, compiled once per type into typed
@@ -17,6 +17,8 @@ pub mod syntax;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_slices;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -97,50 +99,22 @@ const BUILT_IN_KERNELS: [(&str, &str, &[u8]); 1] = [(
     include_bytes!("../../../../views/kernels/rust-btree.wasm"),
 )];
 
-const BUILT_IN_RENDERERS: [(&str, &str); 10] = [
-    (
-        "line-plot",
-        include_str!("../../../../views/visualizers/line-plot.js"),
-    ),
-    (
-        "bar-chart",
-        include_str!("../../../../views/visualizers/bar-chart.js"),
-    ),
-    (
-        "scatter-plot",
-        include_str!("../../../../views/visualizers/scatter-plot.js"),
-    ),
-    (
-        "histogram",
-        include_str!("../../../../views/visualizers/histogram.js"),
-    ),
-    (
-        "box-plot",
-        include_str!("../../../../views/visualizers/box-plot.js"),
-    ),
-    (
-        "donut-chart",
-        include_str!("../../../../views/visualizers/donut-chart.js"),
-    ),
-    (
-        "heatmap",
-        include_str!("../../../../views/visualizers/heatmap.js"),
-    ),
-    (
-        "flame-graph",
-        include_str!("../../../../views/visualizers/flame-graph.js"),
-    ),
-    (
-        "bitmap",
-        include_str!("../../../../views/visualizers/bitmap.js"),
-    ),
-    (
-        "bits",
-        include_str!("../../../../views/visualizers/bits.js"),
-    ),
+const BUILT_IN_VISUALIZERS_WASM: &[u8] = include_bytes!("../../../../views/visualizers.wasm");
+
+const BUILT_IN_RENDERER_NAMES: [&str; 10] = [
+    "line-plot",
+    "bar-chart",
+    "scatter-plot",
+    "histogram",
+    "box-plot",
+    "donut-chart",
+    "heatmap",
+    "flame-graph",
+    "bitmap",
+    "bits",
 ];
 
-pub const MAX_RENDERER_BYTES: usize = 256 * 1024;
+pub const MAX_RENDERER_BYTES: usize = microscope_visual::MAX_MODULE_BYTES;
 
 #[derive(Debug)]
 pub struct ViewSet {
@@ -187,9 +161,9 @@ impl ViewSet {
     pub fn add_renderers<'a>(
         &mut self,
         origin: &str,
-        renderers: impl IntoIterator<Item = (&'a str, &'a str)>,
+        renderers: impl IntoIterator<Item = (&'a str, &'a [u8])>,
     ) {
-        for (name, source) in renderers {
+        for (name, wasm) in renderers {
             let error = |message: String| syntax::Error {
                 source: Arc::from(origin),
                 line: 0,
@@ -202,7 +176,7 @@ impl ViewSet {
                 continue;
             }
 
-            if source.len() > MAX_RENDERER_BYTES {
+            if wasm.len() > MAX_RENDERER_BYTES {
                 self.errors.push(error(format!(
                     "a renderer may be at most {MAX_RENDERER_BYTES} bytes long"
                 )));
@@ -215,9 +189,44 @@ impl ViewSet {
                 continue;
             }
 
+            match microscope_visual::visualizer_names(wasm) {
+                Ok(names) if names.iter().any(|found| found == name) => {}
+                Ok(_) => {
+                    self.errors.push(error(format!(
+                        "WebAssembly module does not list `{name}` in its `{}` section",
+                        microscope_visual::SECTION_NAME
+                    )));
+                    continue;
+                }
+                Err(reason) => {
+                    self.errors.push(error(reason.to_string()));
+                    continue;
+                }
+            }
+
             self.renderers.insert(
                 name.to_owned(),
-                Arc::new(microscope_core::Renderer::new(name, origin, source)),
+                Arc::new(microscope_core::Renderer::new(name, origin, wasm)),
+            );
+        }
+    }
+
+    fn add_shared_wasm_renderers(&mut self, origin: &str, names: &[&str], wasm: &[u8]) {
+        let Some((&first_name, rest)) = names.split_first() else {
+            return;
+        };
+        let first = Arc::new(microscope_core::Renderer::new(first_name, origin, wasm));
+        self.renderers
+            .insert(first_name.to_owned(), Arc::clone(&first));
+        for &name in rest {
+            self.renderers.insert(
+                name.to_owned(),
+                Arc::new(microscope_core::Renderer::from_shared(
+                    name,
+                    origin,
+                    Arc::clone(&first.wasm),
+                    Arc::clone(&first.digest),
+                )),
             );
         }
     }
@@ -286,7 +295,11 @@ impl ViewSet {
         Arc::clone(BUILT_IN_SET.get_or_init(|| {
             let mut set = Self::new(BUILT_IN);
             set.add_kernels("built-in", BUILT_IN_KERNELS);
-            set.add_renderers("built-in", BUILT_IN_RENDERERS);
+            set.add_shared_wasm_renderers(
+                "built-in",
+                &BUILT_IN_RENDERER_NAMES,
+                BUILT_IN_VISUALIZERS_WASM,
+            );
             Arc::new(set)
         }))
     }

@@ -2,9 +2,10 @@ import { createSignal } from "solid-js";
 import { expect, test, vi } from "vitest";
 
 import type { Rows, Tree } from "../src/dashboards/model";
-import { bundled, prepare, refresh } from "../src/dashboards/packages";
+import { prepare, resolveVisualModule } from "../src/dashboards/packages";
 import { createTimeCursor, Visualization } from "../src/dashboards/Visualization";
 import { setUtc } from "../src/time/zone";
+import { zonesFor } from "../src/visualize/protocol";
 import { validate } from "../src/visualize/visualization";
 import { render } from "./render";
 import { context, framed } from "./sandboxes";
@@ -38,103 +39,91 @@ test.for([
   "waterfall",
   "ranked",
   "breakdown",
-  "team/events@1",
-])(
-  "%s scrolls natively and selects the right record across windows",
-  async (mark, { onTestFinished }) => {
-    if (mark === "team/events@1") {
-      const source = bundled.get("logs")?.source.replace("team/logs@1", mark);
-      if (!source) throw new Error("missing logs example");
-      expect(refresh([{ name: "events", source }])).toEqual([]);
-      onTestFinished(() => {
-        refresh([]);
-      });
-    }
-    const flame = mark === "flame" || mark === "differential";
-    const tree = flame || ["tree", "functions", "comparison"].includes(mark);
-    const ranked = mark === "ranked" || mark === "breakdown";
-    const view = ranked ? { mark, fields: { label: "label", value: "value" } } : mark;
-    const sandbox = framed();
-    const draw = vi.spyOn(sandbox, "draw");
-    const select = vi.fn();
-    const profile: Tree = {
-      kind: "tree",
-      unit: "samples",
-      truncated: false,
-      frames: Array.from({ length: 500 }, (_, depth) => ({
-        depth: flame ? depth : 0,
-        key: String(depth),
-        name: `frame ${depth}`,
-        parent: flame && depth ? depth - 1 : null,
-        self: flame ? (depth === 499 ? 501 : 1) : 1000 - depth,
-        inclusive: 1000 - depth,
-        baseline: 1000 - depth,
-      })),
-    };
-    const records: Rows = {
-      kind: "rows",
-      truncated: false,
-      columns: [
-        { name: "time", type: "timestamp" },
-        { name: "duration", type: "duration" },
-        { name: "label", type: "string" },
-        { name: "severity", type: "string" },
-        { name: "message", type: "string" },
-        { name: "trace", type: "string" },
-        { name: "value", type: "int" },
-      ],
-      rows: Array.from({ length: 10000 }, (_, i) => [
-        String(epoch),
-        1000,
-        `event ${i}`,
-        "info",
-        `event ${i}`,
-        String(i),
-        i,
-      ]),
-    };
-    const root = render(() => (
-      <div style={{ width: "400px" }}>
-        <Visualization
-          sandbox={sandbox}
-          data={tree ? profile : records}
-          view={view}
-          select={select}
-        />
-      </div>
-    ));
-    const viewport = root.querySelector<HTMLElement>(`.${styles.viewport}`);
-    if (!viewport) throw new Error("no viewport");
-    const plot = () => viewport.querySelector<HTMLElement>('[role="listbox"]');
-    await expect.poll(plot).toBeTruthy();
-    const first = plot();
-    if (!first) throw new Error("no graph");
-    const top = first.getBoundingClientRect().top;
-    const initial = draw.mock.calls.length;
-    for (const y of [12, 83, 244, 720]) {
-      viewport.scrollTop = y;
-      await new Promise(requestAnimationFrame);
-      expect(first.getBoundingClientRect().top).toBe(top - y);
-    }
+])("%s scrolls natively and selects the right record across windows", async (mark) => {
+  const flame = mark === "flame" || mark === "differential";
+  const tree = flame || ["tree", "functions", "comparison"].includes(mark);
+  const ranked = mark === "ranked" || mark === "breakdown";
+  const view = ranked ? { mark, fields: { label: "label", value: "value" } } : mark;
+  const sandbox = framed();
+  const draw = vi.spyOn(sandbox, "draw");
+  const select = vi.fn();
+  const profile: Tree = {
+    kind: "tree",
+    unit: "samples",
+    truncated: false,
+    frames: Array.from({ length: 500 }, (_, depth) => ({
+      depth: flame ? depth : 0,
+      key: String(depth),
+      name: `frame ${depth}`,
+      parent: flame && depth ? depth - 1 : null,
+      self: flame ? (depth === 499 ? 501 : 1) : 1000 - depth,
+      inclusive: 1000 - depth,
+      baseline: 1000 - depth,
+    })),
+  };
+  const records: Rows = {
+    kind: "rows",
+    truncated: false,
+    columns: [
+      { name: "time", type: "timestamp" },
+      { name: "duration", type: "duration" },
+      { name: "label", type: "string" },
+      { name: "severity", type: "string" },
+      { name: "message", type: "string" },
+      { name: "trace", type: "string" },
+      { name: "value", type: "int" },
+    ],
+    rows: Array.from({ length: 10000 }, (_, i) => [
+      String(epoch),
+      1000,
+      `event ${i}`,
+      "info",
+      `event ${i}`,
+      String(i),
+      i,
+    ]),
+  };
+  const root = render(() => (
+    <div style={{ width: "400px" }}>
+      <Visualization
+        sandbox={sandbox}
+        data={tree ? profile : records}
+        view={view}
+        select={select}
+      />
+    </div>
+  ));
+  const viewport = root.querySelector<HTMLElement>(`.${styles.viewport}`);
+  if (!viewport) throw new Error("no viewport");
+  const plot = () => viewport.querySelector<HTMLElement>('[role="listbox"]');
+  await expect.poll(plot).toBeTruthy();
+  const first = plot();
+  if (!first) throw new Error("no graph");
+  const top = first.getBoundingClientRect().top;
+  const initial = draw.mock.calls.length;
+  for (const y of [12, 83, 244, 720]) {
+    viewport.scrollTop = y;
     await new Promise(requestAnimationFrame);
-    expect(draw).toHaveBeenCalledTimes(initial);
-    expect(first.clientHeight).toBeLessThan(viewport.scrollHeight);
-    viewport.scrollTop = viewport.scrollHeight;
-    await expect.poll(() => first.isConnected).toBe(false);
-    const box = viewport.getBoundingClientRect();
-    expect(plot()?.getBoundingClientRect().bottom).toBe(box.bottom);
-    const point = { clientX: box.left + 10, clientY: box.bottom - 8 };
-    plot()?.dispatchEvent(new MouseEvent("mousemove", point));
-    const tip = viewport.querySelector('[role="tooltip"]');
-    const last = tree ? 499 : ranked ? 0 : 9999;
-    expect(tip?.textContent).toContain(tree ? "frame 499," : `event ${last},`);
-    expect(tip?.getBoundingClientRect().bottom).toBeLessThanOrEqual(box.bottom);
-    plot()?.dispatchEvent(new MouseEvent("click", point));
-    expect(select).toHaveBeenCalledWith(last, tip?.textContent);
-    if (flame) await expect.poll(() => viewport.scrollTop).toBe(0);
-    else expect(viewport.scrollTop).toBe(viewport.scrollHeight - viewport.clientHeight);
-  },
-);
+    expect(first.getBoundingClientRect().top).toBe(top - y);
+  }
+  await new Promise(requestAnimationFrame);
+  expect(draw).toHaveBeenCalledTimes(initial);
+  expect(first.clientHeight).toBeLessThan(viewport.scrollHeight);
+  viewport.scrollTop = viewport.scrollHeight;
+  await expect.poll(() => first.isConnected).toBe(false);
+  const box = viewport.getBoundingClientRect();
+  expect(plot()?.getBoundingClientRect().bottom).toBe(box.bottom);
+  const point = { clientX: box.left + 10, clientY: box.bottom - 8 };
+  plot()?.dispatchEvent(new MouseEvent("mousemove", point));
+  const tip = viewport.querySelector('[role="tooltip"]');
+  const last = tree ? 499 : ranked ? 0 : 9999;
+  expect(tip?.textContent).toContain(tree ? "frame 499," : `event ${last},`);
+  expect(tip?.getBoundingClientRect().bottom).toBeLessThanOrEqual(box.bottom);
+  plot()?.dispatchEvent(new MouseEvent("click", point));
+  expect(select).toHaveBeenCalledWith(last, tip?.textContent);
+  if (flame) await expect.poll(() => viewport.scrollTop).toBe(0);
+  else expect(viewport.scrollTop).toBe(viewport.scrollHeight - viewport.clientHeight);
+});
 
 test("resizing only the viewport height redraws the chart", async () => {
   const [height, resize] = createSignal(320);
@@ -208,10 +197,17 @@ test("keyboard navigation and synchronized readouts follow the visible window", 
 });
 
 test("a bundled chart sends exact epoch boundaries through the worker", async () => {
-  const { code, input } = prepare("bars", data, context.width, 0, 216);
-  const outcome = await framed().draw("bars", code, input, context);
+  const { plugin: pkg, input, rowCount, times } = prepare("bars", data, context.width, 0, 216);
+  const mod = await resolveVisualModule(pkg);
+  const outcome = await framed().draw(
+    "bars",
+    mod,
+    input,
+    { ...context, zones: zonesFor(times, true) },
+    { rowCount },
+  );
   if (outcome.kind !== "visualization") throw new Error(JSON.stringify(outcome));
-  expect(validate(outcome.visualization, 2).timeAxis).toEqual({
+  expect(outcome.visualization.timeAxis).toEqual({
     fromNs: String(epoch),
     toNs: String(epoch + 4n),
   });

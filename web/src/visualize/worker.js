@@ -1,606 +1,138 @@
 (() => {
-  globalThis.lockdown({ errorTrapping: "none", unhandledRejectionTrapping: "none" });
-  const post = self.postMessage.bind(self);
-  const listen = self.addEventListener.bind(self);
-  const { defineProperty, freeze, getOwnPropertyDescriptor, getPrototypeOf, keys } = Object;
-  const { apply } = Reflect;
-  const { isArray } = Array;
-  const { isFinite: finite, isInteger: integer } = Number;
-  const { slice } = String.prototype;
-  const Collection = Set;
-  const { add: setAdd, has: setHas } = Set.prototype;
-  const typedArray = getPrototypeOf(Uint8Array.prototype);
-  const kindOf = getOwnPropertyDescriptor(typedArray, Symbol.toStringTag).get;
-  const lengthOf = getOwnPropertyDescriptor(typedArray, "length").get;
-  const widthOf = getOwnPropertyDescriptor(ImageBitmap.prototype, "width").get;
-  const heightOf = getOwnPropertyDescriptor(ImageBitmap.prototype, "height").get;
+  const SECTION = "microscope.visualizers";
+  const MAX_MODULE_BYTES = 4 * 1024 * 1024;
+  const MAX_ANSWER_BYTES = 64 * 1024 * 1024;
+  const MAX_TEXT = 4096;
+  const MAX_CACHED = 64;
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const lossy = new TextDecoder("utf-8");
+  const cache = new Map();
 
-  function place(error, file) {
-    const stack = error instanceof Error ? globalThis.getStackString(error) : "";
-    const escaped = file.replaceAll(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-    const found = new RegExp(`${escaped}:(\\d+):(\\d+)`, "u").exec(stack);
-    if (found) {
-      return { file, line: Number(found[1]), column: Number(found[2]) };
-    }
-    const line = error?.lineNumber;
-    const column = error?.columnNumber;
-    if (integer(line) && integer(column)) return { file, line, column: column + 1 };
-    return { file, line: null, column: null };
+  function isName(name) {
+    if (name.length === 0 || name.length > 128) return false;
+    const parts = name.split("/");
+    if (parts.length > 2) return false;
+    return parts.every((part) => /^[a-z0-9][a-z0-9_-]{0,63}$/u.test(part));
   }
 
-  function failure(error, file) {
-    let message;
-    try {
-      message =
-        error instanceof Error ? `${error.name}: ${error.message}` : `threw ${String(error)}`;
-    } catch {
-      message = "threw a value that cannot be shown";
+  function readNames(module) {
+    const sections = WebAssembly.Module.customSections(module, SECTION);
+    if (sections.length === 0) {
+      throw new Error(`module has no \`${SECTION}\` custom section`);
     }
-    // A renderer's message could be any length, and the page shows it whole.
-    let location = { file, line: null, column: null };
-    try {
-      location = place(error, file);
-    } catch {
-      // A guest may throw an object that refuses inspection.
+    if (sections.length > 1) {
+      throw new Error(`module has more than one \`${SECTION}\` custom section`);
     }
-    return { message: apply(slice, message, [0, MOST_TEXT]), ...location };
+    const text = decoder.decode(sections[0]);
+    const names = [];
+    const seen = new Set();
+    for (const line of text.split("\n")) {
+      const name = line.endsWith("\r") ? line.slice(0, -1) : line;
+      if (name.length === 0) continue;
+      if (!isName(name)) throw new Error(`invalid visualizer name \`${name}\``);
+      if (seen.has(name)) throw new Error(`duplicate visualizer name \`${name}\``);
+      seen.add(name);
+      names.push(name);
+    }
+    if (names.length === 0) {
+      throw new Error(`\`${SECTION}\` custom section lists no visualizers`);
+    }
+    return names;
   }
 
-  let drawer = null;
-  let theme = freeze({});
-  let utc = true;
-  const zones = new Intl.DateTimeFormat("en-US", { timeZoneName: "short" });
-
-  function shape(type) {
-    return (properties) => ({ ...properties, type });
-  }
-
-  function same(a, b) {
-    if (Object.is(a, b)) {
-      return true;
+  function compiled(digest, wasm) {
+    const hit = cache.get(digest);
+    if (hit !== undefined) {
+      cache.delete(digest);
+      cache.set(digest, hit);
+      return hit;
     }
-    if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) {
-      return false;
+    if (!(wasm instanceof Uint8Array)) {
+      throw new TypeError("missing WebAssembly module bytes");
     }
-    if (ArrayBuffer.isView(a) || ArrayBuffer.isView(b)) {
-      if (!ArrayBuffer.isView(a) || !ArrayBuffer.isView(b)) {
-        return false;
-      }
-      if (getPrototypeOf(a) !== getPrototypeOf(b) || a.length !== b.length) {
-        return false;
-      }
-      for (let i = 0; i < a.length; i++) {
-        if (!Object.is(a[i], b[i])) {
-          return false;
-        }
-      }
-      return true;
+    if (wasm.byteLength === 0 || wasm.byteLength > MAX_MODULE_BYTES) {
+      throw new Error(`WebAssembly module exceeds ${MAX_MODULE_BYTES} bytes`);
     }
-    if (Array.isArray(a) !== Array.isArray(b)) {
-      return false;
-    }
-    const names = keys(a);
-    if (names.length !== keys(b).length) {
-      return false;
-    }
-    return names.every((name) => Object.hasOwn(b, name) && same(a[name], b[name]));
-  }
-
-  function oklab(color) {
-    const digits = /^#([0-9a-f]{3}|[0-9a-f]{6})$/iu.exec(color)?.[1];
-    if (digits === undefined) {
-      throw new TypeError(`microscope.color.scale takes #rgb or #rrggbb colors, not ${color}`);
-    }
-    const full = digits.length === 3 ? [...digits].map((digit) => digit + digit).join("") : digits;
-    const [r, g, b] = [0, 2, 4].map((at) => {
-      const value = Number.parseInt(full.slice(at, at + 2), 16) / 255;
-      return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
-    });
-    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
-    const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
-    const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
-    return [
-      0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
-      1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
-      0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
-    ];
-  }
-
-  function hex([L, a, b]) {
-    const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
-    const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
-    const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
-    const linear = [
-      4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
-      -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
-      -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
-    ];
-    return `#${linear
-      .map((value) => {
-        const clamped = Math.min(1, Math.max(0, value));
-        const encoded =
-          clamped <= 0.0031308 ? clamped * 12.92 : 1.055 * clamped ** (1 / 2.4) - 0.055;
-        return Math.round(encoded * 255)
-          .toString(16)
-          .padStart(2, "0");
-      })
-      .join("")}`;
-  }
-
-  function scale(t, from, to) {
-    const amount = Number.isFinite(t) ? Math.min(1, Math.max(0, t)) : 0;
-    const start = oklab(from);
-    const end = oklab(to);
-    return hex(start.map((value, index) => value + (end[index] - value) * amount));
-  }
-
-  function image(properties) {
-    const { canvas, ...rest } = properties ?? {};
-    if (canvas === undefined) {
-      return { ...rest, type: "image" };
-    }
-    if (!(canvas instanceof OffscreenCanvas)) {
-      throw new TypeError("microscope.image's canvas must be an OffscreenCanvas");
-    }
-    return { ...rest, type: "image", rendered: canvas.transferToImageBitmap() };
-  }
-
-  const MOST_TEXT = 4096;
-
-  const microscope = freeze({
-    draw(render) {
-      if (typeof render !== "function") {
-        throw new TypeError("microscope.draw takes a function");
-      }
-      if (drawer !== null) {
-        throw new Error("a renderer calls microscope.draw once");
-      }
-      drawer = render;
-    },
-    visualization: shape("visualization"),
-    rect: shape("rect"),
-    circle: shape("circle"),
-    line: shape("line"),
-    polyline: shape("polyline"),
-    polygon: shape("polygon"),
-    path: shape("path"),
-    text: shape("text"),
-    group: shape("group"),
-    image,
-    canvas: (width, height) => new OffscreenCanvas(width, height),
-    format: {
-      grouped: new Intl.NumberFormat("en-US").format,
-      compact: new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 2 })
-        .format,
-    },
-    get theme() {
-      return theme;
-    },
-    zone(ns) {
-      const parts = utc ? [] : zones.formatToParts(Number(ns / 1_000_000n));
-      return parts.find((part) => part.type === "timeZoneName")?.value ?? "UTC";
-    },
-    wall(ns) {
-      if (utc) {
-        return ns;
-      }
-      const behind = new Date(Number(ns / 1_000_000n)).getTimezoneOffset();
-      return ns - BigInt(Math.round(behind * 60_000)) * 1_000_000n;
-    },
-    same,
-    color: freeze({ scale }),
-  });
-
-  let file = "renderer.js";
-
-  function load(source, name) {
-    file = `${name}.js`;
-    try {
-      const compartment = new globalThis.Compartment({
-        microscope: globalThis.harden(microscope),
-        // Chart points use private, non-shared buffers.
-        Float32Array,
-        Float64Array,
-      });
-      compartment.evaluate(`${source}\n//# sourceURL=${file.replaceAll(/[^\w./@-]/gu, "_")}`);
-    } catch (error) {
-      return failure(error, file);
-    }
-    if (drawer === null) {
-      return {
-        message: "the renderer never calls microscope.draw",
-        file,
-        line: null,
-        column: null,
-      };
-    }
-    return null;
-  }
-
-  function given(context) {
-    const { series, heat } = context.palette;
-    theme = freeze({
-      ...context.palette,
-      series: freeze([...series]),
-      heat: freeze([...heat]),
-    });
-    ({ utc } = context);
-    const { palette: _, utc: __, ...rest } = context;
-    return freeze(rest);
-  }
-
-  const MOST_SHAPES = 100_000;
-  const MOST_POINTS = 4_000_000;
-  const MOST_PIXELS = 16 * 1024 * 1024;
-  const MOST_CHARACTERS = 8 * 1024 * 1024;
-  const MOST_DEPTH = 32;
-  const MOST_SIDE = 32_768;
-  const MOST_KEYS = 64;
-  const MOST_DASHES = 32;
-  const MOST_BIGINT = 2n ** 64n;
-
-  // Every property a visualization or a shape may have; the page names any other, so the copy keeps
-  // its name but not its value.
-  const KNOWN = freeze({
-    __proto__: null,
-    ...Object.fromEntries(
-      (
-        "type width height shapes caption bands timeAxis x y radius r x1 y1 x2 y2 points d text size weight " +
-        "family anchor baseline scale rotate pixels columns rows rendered smooth " +
-        "fill stroke strokeWidth opacity dash title select"
-      )
-        .split(" ")
-        .map((name) => [name, true]),
-    ),
-  });
-  const FLOATS = freeze({ __proto__: null, Float32Array, Float64Array });
-  const BYTES = freeze({ __proto__: null, Uint8Array, Uint8ClampedArray });
-
-  // Thrown, never by a renderer, when a visualization breaks a budget; the reason is in refusal.
-  const REFUSE = freeze({});
-  let refusal = "";
-
-  function refuse(message) {
-    refusal = message;
-    throw REFUSE;
-  }
-
-  /** Sets an array's element as its own, past any setter a renderer put on Array.prototype. */
-  function put(list, index, value) {
-    defineProperty(list, index, {
-      __proto__: null,
-      value,
-      writable: true,
-      enumerable: true,
-      configurable: true,
-    });
-  }
-
-  /** A list's length as a whole number, however the renderer made it. */
-  function sizeOf(list) {
-    const length = list.length;
-    return typeof length === "number" && length >= 0 ? length - (length % 1) : 0;
-  }
-
-  function typedOf(value, allowed) {
-    const kind = apply(kindOf, value, []);
-    return kind === undefined ? undefined : allowed[kind];
-  }
-
-  /**
-   * Copies a visualization into fresh plain objects and arrays, reading each property once, under the
-   * page's budgets. The page checks the copy again, but a visualization this big would hold up its
-   * thread just to arrive, and a getter could hand structured clone something other than what
-   * was checked. Only the copy leaves the worker; its images move rather than copy.
-   */
-  function sanitize(value, rowCount) {
-    const totals = { __proto__: null, shapes: 0, points: 0, pixels: 0, characters: 0 };
-    const images = [];
-    const moved = new Collection();
-
-    const characters = (count) => {
-      totals.characters += count;
-      if (totals.characters > MOST_CHARACTERS) {
-        refuse(`the visualization holds more than ${MOST_CHARACTERS} characters of text`);
-      }
-    };
-    const pixels = (count) => {
-      totals.pixels += count;
-      if (totals.pixels > MOST_PIXELS) {
-        refuse(`the visualization's images hold more than ${MOST_PIXELS} pixels`);
-      }
-    };
-    const points = (count) => {
-      totals.points += count;
-      if (totals.points > MOST_POINTS) {
-        refuse(`the visualization has more than ${MOST_POINTS / 2} points`);
-      }
-    };
-
-    // Anything else stands in as an empty object or array, which the page names as wrong.
-    const scalar = (item) => {
-      switch (typeof item) {
-        case "string":
-          characters(item.length);
-          return item;
-        case "number":
-        case "boolean":
-        case "undefined":
-          return item;
-        case "bigint":
-          return item >= -MOST_BIGINT && item <= MOST_BIGINT ? item : {};
-        default:
-          return item === null ? null : isArray(item) ? [] : {};
-      }
-    };
-    const numbers = (item, most, where) => {
-      const length = sizeOf(item);
-      if (length > most) {
-        refuse(`${where}: \`dash\` must be an array of at most ${MOST_DASHES} lengths`);
-      }
-      const copy = [];
-      for (let index = 0; index < length; index++) {
-        put(copy, index, scalar(item[index]));
-      }
-      return copy;
-    };
-    const coordinates = (item) => {
-      const Kind = typedOf(item, FLOATS);
-      if (Kind !== undefined) {
-        points(apply(lengthOf, item, []));
-        return new Kind(item);
-      }
-      if (!isArray(item)) {
-        return scalar(item);
-      }
-      const length = sizeOf(item);
-      points(length);
-      return numbers(item, length, "");
-    };
-    const bytes = (item) => {
-      const Kind = typedOf(item, BYTES);
-      if (Kind === undefined) {
-        return scalar(item);
-      }
-      pixels(apply(lengthOf, item, []) / 4);
-      return new Kind(item);
-    };
-    const bitmap = (item, where) => {
-      let width;
-      let height;
-      try {
-        width = apply(widthOf, item, []);
-        height = apply(heightOf, item, []);
-      } catch {
-        return scalar(item);
-      }
-      if (width > MOST_SIDE || height > MOST_SIDE) {
-        refuse(`${where}: the image is ${width} × ${height}, past ${MOST_SIDE} pixels a side`);
-      }
-      pixels(width * height);
-      if (!apply(setHas, moved, [item])) {
-        apply(setAdd, moved, [item]);
-        put(images, images.length, item);
-      }
-      return item;
-    };
-
-    const bands = (items, width, height) => {
-      const length = isArray(items) ? items.length : null;
-      if (
-        !integer(length) ||
-        length < 0 ||
-        length > MOST_SHAPES ||
-        !finite(width) ||
-        !finite(height)
-      ) {
-        refuse("invalid bands");
-      }
-      const copy = [];
-      let bottom = 0;
-      let count = 0;
-      for (let i = 0; i < length; i++) {
-        const band = items[i];
-        if (!band || typeof band !== "object" || isArray(band) || keys(band).length !== 3) {
-          refuse("invalid band");
-        }
-        const { top, end, spans } = band;
-        const size = isArray(spans) ? spans.length : null;
-        if (
-          !finite(top) ||
-          !finite(end) ||
-          top < bottom ||
-          top >= end ||
-          end > height ||
-          !integer(size) ||
-          size < 1
-        ) {
-          refuse("invalid band");
-        }
-        bottom = end;
-        count += size;
-        if (count > MOST_SHAPES) {
-          refuse(`more than ${MOST_SHAPES} spans`);
-        }
-        const line = [];
-        let edge = 0;
-        for (let j = 0; j < size; j++) {
-          const span = spans[j];
-          if (!isArray(span) || span.length !== 3) {
-            refuse("expected a span [left, right, row]");
-          }
-          const left = span[0];
-          const right = span[1];
-          const row = span[2];
-          if (
-            !finite(left) ||
-            !finite(right) ||
-            left < edge ||
-            left >= right ||
-            right > width ||
-            !integer(row) ||
-            row < 0 ||
-            row >= rowCount
-          ) {
-            refuse("invalid span");
-          }
-          edge = right;
-          put(line, j, [left, right, row]);
-        }
-        put(copy, i, { __proto__: null, top, end, spans: line });
-      }
-      return copy;
-    };
-
-    let object = null;
-    const list = (item, within, depth) => {
-      if (!isArray(item)) {
-        return scalar(item);
-      }
-      if (depth > MOST_DEPTH) {
-        refuse(`${within}: groups nest more than ${MOST_DEPTH} deep`);
-      }
-      const length = sizeOf(item);
-      totals.shapes += length;
-      if (totals.shapes > MOST_SHAPES) {
-        refuse(`the visualization has more than ${MOST_SHAPES} shapes`);
-      }
-      const copy = [];
-      for (let index = 0; index < length; index++) {
-        const at = `${within ? `${within} › ` : ""}shape ${index}`;
-        put(copy, index, object(item[index], at, at, depth));
-      }
-      return copy;
-    };
-    object = (item, at, within, depth) => {
-      if (typeof item !== "object" || item === null || isArray(item)) {
-        return scalar(item);
-      }
-      const names = keys(item);
-      if (names.length > MOST_KEYS) {
-        refuse(`${at} has more than ${MOST_KEYS} properties`);
-      }
-      const read = { __proto__: null };
-      for (let index = 0; index < names.length; index++) {
-        const name = names[index];
-        characters(name.length);
-        read[name] = item[name];
-      }
-
-      const type = read.type;
-      const where = typeof type === "string" && type.length <= 16 ? `${at} (${type})` : at;
-      const inner = within === "" ? "" : where;
-      const copy = { __proto__: null };
-      for (let index = 0; index < names.length; index++) {
-        const name = names[index];
-        const found = read[name];
-        if (KNOWN[name] !== true) {
-          copy[name] = null;
-          continue;
-        }
-        switch (name) {
-          case "timeAxis":
-            if (
-              depth !== 0 ||
-              !found ||
-              typeof found !== "object" ||
-              keys(found).some((key) => key !== "fromNs" && key !== "toNs")
-            )
-              refuse("invalid time axis");
-            copy[name] = { fromNs: scalar(found.fromNs), toNs: scalar(found.toNs) };
-            break;
-          case "bands":
-            if (depth !== 0) {
-              refuse("only a visualization can have bands");
-            }
-            copy[name] = bands(found, read.width, read.height);
-            break;
-          case "shapes":
-            copy[name] = list(found, inner, depth + 1);
-            break;
-          case "points":
-            copy[name] = coordinates(found);
-            break;
-          case "pixels":
-            copy[name] = bytes(found);
-            break;
-          case "rendered":
-            copy[name] = bitmap(found, where);
-            break;
-          case "dash":
-            copy[name] = isArray(found) ? numbers(found, MOST_DASHES, where) : scalar(found);
-            break;
-          default:
-            copy[name] = scalar(found);
-        }
-      }
-      return copy;
-    };
-
-    return { visualization: object(value, "the visualization", "", 0), images };
-  }
-
-  async function draw(id, input, context) {
-    let visualization;
-    let rowCount;
-    try {
-      rowCount = isArray(input?.rows) ? input.rows.length : 0;
-      visualization = await drawer(input, given(context));
-    } catch (error) {
-      post({ type: "error", id, error: failure(error, file) });
-      return;
-    }
-    let sent;
-    try {
-      sent = sanitize(visualization, rowCount);
-    } catch (error) {
-      const message = error === REFUSE ? refusal : failure(error, file).message;
-      post({ type: "error", id, error: { message, file, line: null, column: null } });
-      return;
-    }
-    try {
-      post(
-        { type: "visualization", id, visualization: sent.visualization, images: sent.images },
-        sent.images,
+    const module = new WebAssembly.Module(wasm);
+    const imports = WebAssembly.Module.imports(module);
+    if (imports.length > 0) {
+      throw new Error(
+        `visualizer modules may not import host functions (found \`${imports[0].module}.${imports[0].name}\`)`,
       );
+    }
+    const names = readNames(module);
+    const entry = { module, names };
+    if (cache.size >= MAX_CACHED) {
+      cache.delete(cache.keys().next().value);
+    }
+    cache.set(digest, entry);
+    return entry;
+  }
+
+  function readPanic(instance, memory) {
+    if (typeof instance.exports.last_panic !== "function") return null;
+    try {
+      const packed = BigInt.asUintN(64, instance.exports.last_panic());
+      const ptr = Number(packed >> 32n);
+      const len = Math.min(Number(packed & 0xffff_ffffn), MAX_TEXT);
+      if (len === 0 || ptr + len > memory.buffer.byteLength) return null;
+      const text = lossy.decode(new Uint8Array(memory.buffer, ptr, len)).trim();
+      return text.length === 0 ? null : text;
+    } catch {
+      return null;
+    }
+  }
+
+  function runDraw(id, name, digest, wasm, input) {
+    const { module, names } = compiled(digest, wasm);
+    const which = names.indexOf(name);
+    if (which === -1) {
+      throw new Error(`module does not export visualizer \`${name}\``);
+    }
+    const instance = new WebAssembly.Instance(module, {});
+    const { memory, reserve, draw } = instance.exports;
+    if (!(memory instanceof WebAssembly.Memory)) {
+      throw new TypeError("module does not export `memory`");
+    }
+    if (typeof reserve !== "function") {
+      throw new TypeError("module does not export `reserve`");
+    }
+    if (typeof draw !== "function") {
+      throw new TypeError("module does not export `draw`");
+    }
+    const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+    const ptr = reserve(bytes.byteLength) >>> 0;
+    if (ptr + bytes.byteLength > memory.buffer.byteLength) {
+      throw new Error("`reserve` returned a slice outside guest memory");
+    }
+    new Uint8Array(memory.buffer, ptr, bytes.byteLength).set(bytes);
+    let packed;
+    try {
+      packed = BigInt.asUintN(64, draw(which));
     } catch (error) {
-      post({
-        type: "error",
-        id,
-        error: {
-          message: `the visualization cannot be sent: ${error.message}`,
-          file,
-          line: null,
-          column: null,
-        },
+      const panic = readPanic(instance, memory);
+      throw new Error(panic ?? (error instanceof Error ? error.message : String(error)), {
+        cause: error,
       });
     }
-  }
-
-  let reported = false;
-  function uncaught(error) {
-    if (!reported) {
-      reported = true;
-      post({ type: "error", id: null, error: failure(error, file) });
+    const outPtr = Number(packed >> 32n);
+    const outLen = Number(packed & 0xffff_ffffn);
+    if (outLen > MAX_ANSWER_BYTES || outPtr + outLen > memory.buffer.byteLength) {
+      throw new Error("answer slice lies outside guest memory");
     }
+    const out = new Uint8Array(memory.buffer, outPtr, outLen).slice();
+    self.postMessage({ type: "drawn", id, bytes: out }, [out.buffer]);
   }
-  listen("error", (event) => {
-    event.preventDefault();
-    uncaught(event.error ?? event.message);
-  });
-  listen("unhandledrejection", (event) => {
-    event.preventDefault();
-    uncaught(event.reason);
-  });
 
-  let loaded = false;
-  listen("message", (event) => {
+  self.addEventListener("message", (event) => {
     const message = event.data;
-    if (message?.type === "load" && !loaded) {
-      loaded = true;
-      post({ type: "loaded", error: load(message.source, message.name) });
-    } else if (message?.type === "draw" && loaded && drawer !== null) {
-      draw(message.id, message.input, message.context);
+    if (message?.type !== "draw") return;
+    try {
+      runDraw(message.id, message.name, message.digest, message.wasm, message.input);
+    } catch (error) {
+      const text = error instanceof Error ? error.message : String(error);
+      // oxlint-disable-next-line unicorn/require-post-message-target-origin -- worker postMessage has no targetOrigin
+      self.postMessage({ type: "error", id: message.id, message: text.slice(0, MAX_TEXT) });
     }
   });
 })();

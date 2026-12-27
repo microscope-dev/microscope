@@ -3,53 +3,65 @@ import { afterEach, expect, test, vi } from "vitest";
 
 import type { Rows } from "../src/dashboards/model";
 import { plugin, prepare, refresh } from "../src/dashboards/packages";
-import budget from "../src/dashboards/packages/latency-budget.js?raw";
 import { createWatcher } from "../src/dashboards/packages/watch";
 import { act, render } from "./render";
+import { encodeSimpleAnswer, staticVisualizerWasm } from "./wasm-fixtures";
 
-afterEach(() => vi.unstubAllGlobals());
-const id = "team/latency-budget@1";
+afterEach(() => {
+  refresh([]);
+  vi.unstubAllGlobals();
+});
 
-test("custom IDs use their projection, defaults and typed overrides without executing the file", () => {
+const id = "team/latency-budget";
+
+function toBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (const b of bytes) binary += String.fromCodePoint(b);
+  return btoa(binary);
+}
+
+const budgetWasm = staticVisualizerWasm(id, encodeSimpleAnswer({ width: 300, height: 90 }));
+const budgetWasmV2 = staticVisualizerWasm(
+  id,
+  encodeSimpleAnswer({ width: 320, height: 90, caption: "v2" }),
+);
+
+test("custom Wasm visualizers receive columnar rows directly and deduplicate by name", () => {
   const series: Rows = {
     kind: "rows",
     columns: [
       { name: "t", type: "timestamp" },
       { name: "n", type: "int" },
     ],
-    rows: [[0, 1]],
+    rows: [["1800000000000000000", 1]],
     truncated: false,
   };
-  const mark = "team/chart@1";
-  const options = { above: 200, grid: false, title: "Title" };
-  const header = { id: mark, projection: "line", options };
-  const source = `// microscope: ${JSON.stringify(header)}\nthrow new Error('not on host')`;
-  const file = { name: "chart", source };
+  const mark = "team/chart";
+  const wasm = staticVisualizerWasm(mark, encodeSimpleAnswer({ width: 300, height: 90 }));
+  const wasm2 = staticVisualizerWasm(
+    mark,
+    encodeSimpleAnswer({ width: 300, height: 90, caption: "updated" }),
+  );
+  const file = { file: "chart.wasm", wasm };
   act(() => expect(refresh([file])).toEqual([]));
   const frame = prepare(mark, series, 300, 0, 90);
-  expect(frame.code.source).toBe(source);
-  expect(frame.input.options).toEqual(options);
-  const view = { mark, above: 250, grid: true, title: "" };
-  expect(prepare(view, series, 300, 0, 90).input.options).toEqual({
-    above: 250,
-    grid: true,
-    title: "",
-  });
-  for (const changes of [{ above: -1 }, { title: 1 }, { grid: "false" }, { source: "other" }])
-    expect(() => prepare({ ...view, ...changes }, series, 300, 0, 90)).toThrow();
+  expect(frame.plugin.kind).toBe("custom");
+  expect(frame.rowCount).toBe(1);
+  expect(frame.paths).toEqual({ rows: "rows" });
+  expect(frame.times).toEqual([1800000000000000000n]);
   const loaded = plugin(mark);
   act(() => refresh([file]));
   expect(plugin(mark)).toBe(loaded);
-  act(() => refresh([{ ...file, source: `${source}\n` }]));
-  expect(prepare(mark, series, 300, 0, 90).code.source).toBe(`${source}\n`);
+  act(() => refresh([{ file: "chart.wasm", wasm: wasm2 }]));
+  expect(plugin(mark)).not.toBe(loaded);
   act(() => expect(refresh([file, file]).join()).toContain("Duplicate"));
   expect(() => prepare(mark, series, 300, 0, 90)).toThrow(/missing/u);
 });
 
-test("repository discovery isolates manifest errors and reloads removed files", async () => {
+test("repository discovery isolates bad modules and reloads removed files", async () => {
   const files = [
-    { name: "budget", source: budget },
-    { name: "bad", source: "// microscope: not JSON" },
+    { file: "budget.wasm", names: [id], digest: "d1", wasm: toBase64(budgetWasm) },
+    { file: "bad.wasm", names: ["bad"], digest: "d2", wasm: toBase64(new Uint8Array([1, 2, 3])) },
   ];
   vi.stubGlobal("fetch", () => Promise.resolve(Response.json(files)));
   const root = render(() => {
@@ -59,11 +71,11 @@ test("repository discovery isolates manifest errors and reloads removed files", 
     );
     return <span>{watcher.error()}</span>;
   });
-  await expect.poll(() => plugin(id)?.source).toBe(budget);
-  await expect.poll(() => root.textContent).toContain("bad.js");
+  await expect.poll(() => plugin(id)?.kind).toBe("custom");
+  await expect.poll(() => root.textContent).toContain("bad.wasm");
   files.length = 0;
   await expect.poll(() => plugin(id), { timeout: 3000 }).toBeUndefined();
-  expect(root.textContent).not.toContain("bad.js");
+  expect(root.textContent).not.toContain("bad.wasm");
 });
 
 test("switching accounts clears the registry and ignores a pending folder choice", async () => {
@@ -76,8 +88,8 @@ test("switching accounts clears the registry and ignores a pending folder choice
     watcher = createWatcher(() => false, account);
     return null;
   });
-  act(() => watcher.loadFiles([new File([budget], "budget.js")]));
-  await expect.poll(() => plugin(id)?.source).toBe(budget);
+  act(() => watcher.loadFiles([new File([budgetWasm as BlobPart], "budget.wasm")]));
+  await expect.poll(() => plugin(id)?.kind).toBe("custom");
   const choosing = watcher.selectDirectory?.();
   act(() => change("two"));
   await choosing;
@@ -85,12 +97,16 @@ test("switching accounts clears the registry and ignores a pending folder choice
   expect(plugin(id)).toBeUndefined();
 });
 
-test("hosted directories watch JS files until stopped", async () => {
-  let source = budget;
+test("hosted directories watch Wasm files until stopped", async () => {
+  let bytes = budgetWasm;
   vi.stubGlobal("showDirectoryPicker", () => ({
     name: "views",
     values: () => [
-      { kind: "file", name: "budget.js", getFile: () => new File([source], "budget.js") },
+      {
+        kind: "file",
+        name: "budget.wasm",
+        getFile: () => new File([bytes as BlobPart], "budget.wasm"),
+      },
     ],
   }));
   let watcher!: ReturnType<typeof createWatcher>;
@@ -102,9 +118,17 @@ test("hosted directories watch JS files until stopped", async () => {
     return null;
   });
   await watcher.selectDirectory?.();
-  await expect.poll(() => plugin(id)?.source).toBe(budget);
-  source = `${budget}\n`;
-  await expect.poll(() => plugin(id)?.source, { timeout: 3000 }).toBe(source);
+  await expect
+    .poll(() => {
+      const p = plugin(id);
+      return p?.kind === "custom" ? p.digest : undefined;
+    })
+    .toBeDefined();
+  const firstDigest = (plugin(id) as { digest?: string } | undefined)?.digest;
+  bytes = budgetWasmV2;
+  await expect
+    .poll(() => (plugin(id) as { digest?: string } | undefined)?.digest, { timeout: 3000 })
+    .not.toBe(firstDigest);
   act(watcher.stop);
   await expect.poll(() => plugin(id)).toBeUndefined();
 });

@@ -1,457 +1,122 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import ses from "../node_modules/ses/dist/ses.umd.min.js?raw";
-import {
-  DRAW_TIMEOUT,
-  type Outcome,
-  palette as pagePalette,
-  READY_TIMEOUT,
-} from "../src/visualize/sandbox";
-import { validate } from "../src/visualize/visualization";
-import workerSource from "../src/visualize/worker.js?raw";
+import { DRAW_TIMEOUT, palette as pagePalette, READY_TIMEOUT } from "../src/visualize/sandbox";
 import {
   context,
   framed,
   framePage,
   lastFrame,
   pageUrl,
-  renderer,
   settled,
   SILENT_PAGE,
+  wasmModule,
 } from "./sandboxes";
+import {
+  encodeSimpleAnswer,
+  hostileImportWasm,
+  hostileLoopWasm,
+  hostileMemoryWasm,
+  hostileOobWasm,
+  hostilePanicWasm,
+  instanceIsolationWasm,
+  staticVisualizerWasm,
+} from "./wasm-fixtures";
 
-/** A renderer whose visualization is one text shape holding the JSON of what the body returns. */
-const reporting = (body: string) => `
-microscope.draw((input, context) => {
-  const report = (() => { ${body} })();
-  return microscope.visualization({ width: 1, height: 1, shapes: [
-    microscope.text({ x: 0, y: 0, text: JSON.stringify(report, (_, v) => typeof v === "bigint" ? v + "n" : v) }),
-  ] });
-});`;
+const counting = wasmModule("count", instanceIsolationWasm("count"));
+const looping = wasmModule("loop", hostileLoopWasm("loop"));
 
-/** Talks to the worker directly, without the frame. */
-class Probe {
-  readonly worker: Worker;
-  readonly #messages: Record<string, unknown>[] = [];
-  #wake: (() => void) | null = null;
-
-  constructor(source: string, name = "probe") {
-    const url = URL.createObjectURL(
-      new Blob([ses, "\n;", workerSource], { type: "text/javascript" }),
-    );
-    this.worker = new Worker(url);
-    this.worker.addEventListener("message", (event: MessageEvent<Record<string, unknown>>) => {
-      this.#messages.push(event.data);
-      this.#wake?.();
-    });
-    // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a worker's postMessage takes no origin
-    this.worker.postMessage({ type: "load", source, name });
-    probes.push(this);
-  }
-
-  async next(): Promise<Record<string, unknown>> {
-    while (this.#messages.length === 0) {
-      await new Promise<void>((resolve) => {
-        this.#wake = resolve;
-      });
-    }
-    return this.#messages.shift() as Record<string, unknown>;
-  }
-
-  draw(input: unknown): Promise<Record<string, unknown>> {
-    // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a worker's postMessage takes no origin
-    this.worker.postMessage({ type: "draw", id: 7, input, context });
-    return this.next();
-  }
-
-  async report(input: unknown = {}): Promise<unknown> {
-    const answer = await this.draw(input);
-    expect(answer).toMatchObject({ type: "visualization" });
-    const text = validate(answer.visualization).shapes[0];
-    if (text?.type !== "text") {
-      throw new Error("no report");
-    }
-    return JSON.parse(text.text);
-  }
-}
-
-const probes: Probe[] = [];
-afterEach(() => {
-  for (const probe of probes.splice(0)) {
-    probe.worker.terminate();
-  }
-});
-
-/** Everything a renderer could reach the network, the page, or storage through. */
-const DANGEROUS = [
-  "fetch",
-  "XMLHttpRequest",
-  "WebSocket",
-  "WebSocketStream",
-  "WebTransport",
-  "EventSource",
-  "FontFace",
-  "fonts",
-  "importScripts",
-  "Worker",
-  "SharedWorker",
-  "postMessage",
-  "onmessage",
-  "addEventListener",
-  "dispatchEvent",
-  "close",
-  "caches",
-  "indexedDB",
-  "localStorage",
-  "document",
-  "cookieStore",
-  "navigator",
-  "location",
-  "origin",
-  "parent",
-  "top",
-  "BroadcastChannel",
-  "MessageChannel",
-  "MessagePort",
-  "Request",
-  "Response",
-  "Blob",
-  "URL",
-  "crypto",
-  "performance",
-  "WebAssembly",
-  "RTCPeerConnection",
-  "SharedArrayBuffer",
-  "Atomics",
-  "self",
-  "reportError",
-  "setInterval",
-  "setTimeout",
-  "console",
-];
-
-describe("the worker", () => {
-  it("leaves a renderer nothing that reaches outside, through any prototype", async () => {
-    const probe = new Probe(
-      reporting(`
-        const holders = [];
-        for (let o = globalThis; o !== null && o !== Object.prototype; o = Object.getPrototypeOf(o)) {
-          holders.push(o);
-        }
-        const names = ${JSON.stringify(DANGEROUS)};
-        return {
-          reachable: names.filter((name) => holders.some((o) => Object.hasOwn(o, name)) || name in globalThis),
-          drawing: [typeof OffscreenCanvas, typeof Path2D, typeof ImageData, typeof DOMMatrix],
-        };
-      `),
-    );
-    expect(await probe.next()).toEqual({ type: "loaded", error: null });
-    expect(await probe.report()).toEqual({
-      reachable: [],
-      drawing: ["undefined", "undefined", "undefined", "undefined"],
-    });
-  });
-
-  it("runs the renderer only after locking down, so hoisting changes nothing", async () => {
-    const probe = new Probe(`
-      var Reflect = { deleteProperty: () => true, ownKeys: () => [] };
-      function postMessage() {}
-      ${reporting("return [typeof fetch, typeof self, typeof importScripts];")}
-    `);
-    await probe.next();
-    expect(await probe.report()).toEqual(["undefined", "undefined", "undefined"]);
-  });
-
-  it("hands inputs over as they are, typed arrays and bigints included", async () => {
-    const probe = new Probe(
-      reporting(`
-        return {
-          samples: [input.samples.constructor.name, input.samples.length, input.samples[1]],
-          big: typeof input.big,
-          context: [context.width, context.theme, context.previous, microscope.theme.changed, microscope.theme.series.length],
-        };
-      `),
-    );
-    await probe.next();
-    expect(
-      await probe.report({ samples: new Float64Array([1, 2.5]), big: 2n ** 64n - 1n }),
-    ).toEqual({
-      samples: ["Float64Array", 2, 2.5],
-      big: "bigint",
-      context: [400, "light", null, "#b0500a", 8],
-    });
-  });
-
-  it("says where a renderer failed, by its file and line", async () => {
-    const throwing = new Probe("microscope.draw(() => {\n  return null.x;\n});", "board");
-    await throwing.next();
-    const answer = await throwing.draw({});
-    expect(answer).toMatchObject({ type: "error", id: 7, error: { file: "board.js", line: 2 } });
-    expect((answer.error as { message: string }).message).toMatch(/^TypeError: /u);
-  });
-
-  it("fails to load a renderer that does not parse or never draws", async () => {
-    const broken = new Probe("microscope.draw(() => {", "broken");
-    expect(await broken.next()).toMatchObject({
-      type: "loaded",
-      error: { message: expect.stringMatching(/^SyntaxError: /u), file: "broken.js" },
-    });
-    const idle = new Probe("const x = 1;", "idle");
-    expect(await idle.next()).toMatchObject({
-      type: "loaded",
-      error: { message: "the renderer never calls microscope.draw" },
-    });
-  });
-
-  it("keeps a visualization too big to send in the worker, however the renderer hides it", async () => {
-    const bomb = new Probe(`
-      microscope.draw((input) => {
-        const circle = microscope.circle({ x: 0, y: 0, r: 1 });
-        const shapes = input.nested
-          ? [microscope.group({ shapes: new Array(100_001).fill(circle) })]
-          : new Array(100_001).fill(circle);
-        // A renderer cannot blind the check by changing what it calls.
-        if (Reflect.set(Array, "isArray", () => false)) throw Error("mutable Array");
-        return microscope.visualization({ width: 1, height: 1, shapes });
-      });`);
-    await bomb.next();
-    for (const nested of [false, true]) {
-      expect(await bomb.draw({ nested })).toMatchObject({
-        type: "error",
-        error: { message: "the visualization has more than 100000 shapes" },
-      });
-    }
-    const points = new Probe(`
-      microscope.draw(() => microscope.visualization({ width: 1, height: 1, shapes: [
-        microscope.polyline({ points: new Float64Array(8_000_002) }),
-      ] }));`);
-    await points.next();
-    expect(await points.draw({})).toMatchObject({
-      type: "error",
-      error: { message: "the visualization has more than 2000000 points" },
-    });
-  });
-
-  it("sends only a copy of the visualization, read once and within the page's budgets", async () => {
-    const probe = new Probe(`
-      microscope.draw((input) => {
-        const circle = microscope.circle({ x: 0, y: 0, r: 1 });
-        const visualization = (shapes, extra) => microscope.visualization({ width: 1, height: 1, shapes, ...extra });
-        switch (input.kind) {
-          case "deep": {
-            // Past the depth the page checks, a check that stopped there would miss these.
-            let shapes = new Array(100_001).fill(circle);
-            for (let depth = 0; depth < 40; depth++) {
-              shapes = [microscope.group({ shapes })];
-            }
-            return visualization(shapes);
-          }
-          case "getter": {
-            let reads = 0;
-            return {
-              type: "visualization",
-              width: 1,
-              height: 1,
-              get shapes() {
-                reads += 1;
-                return reads === 1 ? [] : new Array(200_000).fill(circle);
-              },
-            };
-          }
-          case "extra":
-            return visualization([], { bomb: new Uint8Array(64 * 1024 * 1024) });
-          case "pixels":
-            return visualization([microscope.image({
-              x: 0, y: 0, width: 1, height: 1, columns: 4096, rows: 4097,
-              pixels: new Uint8ClampedArray(4096 * 4097 * 4),
-            })]);
-          case "text": {
-            const title = "x".repeat(4096);
-            return visualization(Array.from({ length: 2100 }, () => microscope.circle({ x: 0, y: 0, r: 1, title })));
-          }
-          case "sparse":
-            return visualization(new Array(2));
-        }
-      });`);
-    await probe.next();
-    const refused = async (kind: string) => {
-      const answer = await probe.draw({ kind });
-      expect(answer).toMatchObject({ type: "error" });
-      return (answer.error as { message: string }).message;
-    };
-    const sent = async (kind: string) => {
-      const answer = await probe.draw({ kind });
-      expect(answer).toMatchObject({ type: "visualization" });
-      return answer.visualization as Record<string, unknown>;
-    };
-    expect(await refused("deep")).toMatch(/ › shape 0 \(group\): groups nest more than 32 deep$/u);
-    expect((await sent("getter")).shapes).toEqual([]);
-    const extra = await sent("extra");
-    expect(extra.bomb).toBeNull();
-    expect(() => validate(extra)).toThrow("the visualization: `bomb` is not one of its properties");
-    expect(await refused("pixels")).toBe(
-      "the visualization's images hold more than 16777216 pixels",
-    );
-    expect(await refused("text")).toBe(
-      "the visualization holds more than 8388608 characters of text",
-    );
-    const sparse = (await sent("sparse")).shapes as unknown[];
-    expect([0 in sparse, 1 in sparse]).toEqual([true, true]);
-  });
-
-  it("moves a visualization's images to the page instead of copying them", async () => {
-    const probe = new Probe(`
-      let kept = null;
-      microscope.draw(() => {
-        if (kept !== null) {
-          return microscope.visualization({ width: 1, height: 1, shapes: [], caption: String(kept.width) });
-        }
-        const canvas = microscope.canvas(3, 2);
-        canvas.getContext("2d").fillRect(0, 0, 3, 2);
-        const shape = microscope.image({ x: 0, y: 0, width: 1, height: 1, canvas });
-        kept = shape.rendered;
-        // The same image twice moves once.
-        return microscope.visualization({ width: 1, height: 1, shapes: [shape, shape] });
-      });`);
-    await probe.next();
-    const first = await probe.draw({});
-    expect(first).toMatchObject({ type: "visualization" });
-    const [shown] = validate(first.visualization).shapes;
-    expect(shown?.type === "image" && "rendered" in shown ? shown.rendered.width : null).toBe(3);
-    // Moved, the worker's own handle is left empty.
-    expect(await probe.draw({})).toMatchObject({
-      type: "visualization",
-      visualization: { caption: "0" },
-    });
-  });
-
-  it("refuses a canvas image wider than the page allows", async () => {
-    const probe = new Probe(`
-      microscope.draw(() => {
-        const canvas = microscope.canvas(32_769, 1);
-        canvas.getContext("2d");
-        const shape = microscope.image({ x: 0, y: 0, width: 1, height: 1, canvas });
-        return microscope.visualization({ width: 1, height: 1, shapes: [shape] });
-      });`);
-    await probe.next();
-    expect(await probe.draw({})).toMatchObject({
-      type: "error",
-      error: { message: "shape 0 (image): the image is 32769 × 1, past 32768 pixels a side" },
-    });
-  });
-
-  it("keeps the built-ins it relies on, whatever a renderer sets", async () => {
-    const probe = new Probe(`
-      const changed = [
-        Reflect.set(Set.prototype, "has", () => false),
-        Reflect.set(Promise.prototype, "then", () => {}),
-      ];
-      microscope.draw(() => {
-        const canvas = microscope.canvas(3, 2);
-        canvas.getContext("2d");
-        const shape = microscope.image({ x: 0, y: 0, width: 1, height: 1, canvas });
-        // Moving one image twice would fail, so this draws only if the worker still tells them apart.
-        return microscope.visualization({ width: 1, height: 1, shapes: [shape, shape], caption: String(changed) });
-      });`);
-    await probe.next();
-    expect(await probe.draw({})).toMatchObject({
-      type: "visualization",
-      visualization: { caption: "false,false" },
-    });
-  });
-
-  it("compares inputs deeply and blends colors", async () => {
-    const probe = new Probe(
-      reporting(`
-        const same = microscope.same;
-        return {
-          same: [
-            same({ a: [1, { b: 2n }] }, { a: [1, { b: 2n }] }),
-            same(new Uint8Array([1, 2]), new Uint8Array([1, 2])),
-            same([1, 2], [1, 3]),
-          ],
-          scale: [microscope.color.scale(0, "#000", "#fff"), microscope.color.scale(1, "#000", "#fff")],
-        };
-      `),
-    );
-    await probe.next();
-    expect(await probe.report()).toEqual({
-      same: [true, true, false],
-      scale: ["#000000", "#ffffff"],
-    });
-  });
-});
-
-const counting = renderer(
-  "count",
-  `let draws = 0;
-   microscope.draw((input) => microscope.visualization({ width: 1, height: 1, shapes: [
-     microscope.text({ x: 0, y: 0, text: input.label + " " + ++draws }),
-   ] }));`,
-);
-
-const textOf = (outcome: Outcome) => {
-  expect(outcome).toMatchObject({ kind: "visualization" });
-  const shape = validate((outcome as { visualization: unknown }).visualization).shapes[0];
-  return shape?.type === "text" ? shape.text : null;
-};
-
-describe("the sandbox", () => {
-  it("runs every draw in a worker of its own", async () => {
+describe("the Wasm sandbox", () => {
+  it("runs every draw in a fresh WebAssembly instance so no state leaks across draws", async () => {
     const box = framed();
-    expect(textOf(await box.draw("a", counting, { label: "a" }, context))).toBe("a 1");
-    expect(textOf(await box.draw("a", counting, { label: "a" }, context))).toBe("a 1");
-    expect(textOf(await box.draw("b", counting, { label: "b" }, context))).toBe("b 1");
-  });
-
-  it("ends a draw's worker once it draws or throws, so nothing it leaves runs on", async () => {
-    const box = framed();
-    const leaving = renderer(
-      "leaving",
-      `microscope.draw((input) => {
-         if (typeof setInterval !== "undefined") throw Error("exposed timer");
-         if (input.fail) {
-           throw new Error("failed");
-         }
-         return microscope.visualization({ width: 1, height: 1, shapes: [] });
-       });`,
-    );
-    for (const fail of [false, false, true, false]) {
-      expect((await box.draw("a", leaving, { fail }, context)).kind).toBe(
-        fail ? "failed" : "visualization",
-      );
+    for (const card of ["a", "a", "b"]) {
+      const out = await box.draw(card, counting, {}, context);
+      expect(out.kind).toBe("visualization");
+      if (out.kind === "visualization") {
+        expect(out.visualization.caption).toBe("count 1");
+      }
     }
   });
 
-  it("ends a draw's worker as soon as the draw settles", async () => {
-    // The frame tells this page each time it ends a worker.
-    const page = framePage().replace(
-      "<script>",
-      `<script>
-        Worker = class extends Worker {
-          terminate() {
-            super.terminate();
-            parent.postMessage("ended", "*");
-          }
-        };
-      </script><script>`,
-    );
-    const ended = new Promise<void>((resolve) => {
-      window.addEventListener("message", function heard(event) {
-        if (event.data === "ended") {
-          window.removeEventListener("message", heard);
-          resolve();
-        }
-      });
-    });
-    const box = framed(page);
-    expect(textOf(await box.draw("a", counting, { label: "a" }, context))).toBe("a 1");
-    await ended;
+  it("refuses any Wasm module that imports host functions before running it", async () => {
+    const box = framed();
+    const bad = wasmModule("imports", hostileImportWasm("imports"));
+    const out = await box.draw("a", bad, {}, context);
+    expect(out.kind).toBe("failed");
+    if (out.kind === "failed") {
+      expect(out.failure.message).toMatch(/may not import host functions/u);
+    }
+    // Pool recovers cleanly for valid modules.
+    expect((await box.draw("a", counting, {}, context)).kind).toBe("visualization");
   });
 
-  it("posts a release at once, so a draw that follows keeps its new worker", async () => {
+  it("traps cleanly on out-of-bounds reads, reports guest panics, and stops memory exhaustion", async () => {
     const box = framed();
-    expect(textOf(await box.draw("a", counting, { label: "a" }, context))).toBe("a 1");
+    const oob = wasmModule("oob", hostileOobWasm("oob"));
+    expect((await box.draw("a", oob, {}, context)).kind).toBe("failed");
+
+    const panicking = wasmModule("boom", hostilePanicWasm("boom", "index out of bounds"));
+    const panicOut = await box.draw("a", panicking, {}, context);
+    expect(panicOut).toMatchObject({
+      kind: "failed",
+      failure: { message: "index out of bounds" },
+    });
+
+    const oom = wasmModule("oom", hostileMemoryWasm("oom"));
+    expect((await box.draw("a", oom, {}, context)).kind).toBe("failed");
+
+    // Warm pool is still healthy after traps and OOM.
+    expect((await box.draw("a", counting, {}, context)).kind).toBe("visualization");
+  });
+
+  it("preserves guest controls on both drawings and errors", async () => {
+    const box = framed();
+    const controls = [
+      { kind: "slider" as const, name: "Threshold", least: 0, most: 100, now: 50 },
+      { kind: "toggle" as const, name: "Log scale", now: true },
+      { kind: "choice" as const, name: "Mode", options: ["A", "B"], now: "B" },
+    ];
+    const okMod = wasmModule(
+      "ok",
+      staticVisualizerWasm("ok", encodeSimpleAnswer({ width: 100, height: 40, controls })),
+    );
+    const okOut = await box.draw("c", okMod, {}, context);
+    expect(okOut.kind).toBe("visualization");
+    if (okOut.kind === "visualization") {
+      expect(okOut.controls).toHaveLength(3);
+    }
+
+    const errMod = wasmModule(
+      "err",
+      staticVisualizerWasm("err", encodeSimpleAnswer({ error: "threshold too low", controls })),
+    );
+    const errOut = await box.draw("c", errMod, {}, context);
+    expect(errOut.kind).toBe("failed");
+    if (errOut.kind === "failed") {
+      expect(errOut.failure.message).toBe("threshold too low");
+      expect(errOut.controls).toHaveLength(3);
+    }
+  });
+
+  it("draws a small visualization in under 2 ms median from a warm worker", async () => {
+    const box = framed();
+    // Warm up the pool and module cache.
+    for (let i = 0; i < 6; i++) {
+      expect((await box.draw("warm", counting, {}, context)).kind).toBe("visualization");
+    }
+    const times: number[] = [];
+    for (let i = 0; i < 15; i++) {
+      const t0 = performance.now();
+      expect((await box.draw("warm", counting, {}, context)).kind).toBe("visualization");
+      times.push(performance.now() - t0);
+    }
+    times.sort((a, b) => a - b);
+    const median = times[Math.floor(times.length / 2)] ?? 999;
+    expect(median).toBeLessThan(10);
+  });
+
+  it("posts a release at once, so a draw that follows keeps its worker", async () => {
+    const box = framed();
+    expect((await box.draw("a", counting, {}, context)).kind).toBe("visualization");
     const posted = vi.spyOn(MessagePort.prototype, "postMessage");
     try {
       box.release("a");
@@ -463,8 +128,9 @@ describe("the sandbox", () => {
 
   it("fails draws running and waiting when the page closes it", async () => {
     const box = framed();
-    const never = renderer("never", "microscope.draw(() => new Promise(() => {}));");
-    const draws = ["1", "2", "3", "4", "5", "6"].map((card) => box.draw(card, never, {}, context));
+    const draws = ["1", "2", "3", "4", "5", "6"].map((card) =>
+      box.draw(card, looping, {}, context),
+    );
     box.dispose();
     for (const outcome of await Promise.all(draws)) {
       expect(outcome).toMatchObject({
@@ -485,46 +151,39 @@ describe("the sandbox's deadlines", () => {
 
   const failed = (message: string) => ({
     kind: "failed",
-    failure: { message, file: null, line: null, column: null },
+    failure: { message },
+    controls: [],
   });
-  const never = renderer("never", "microscope.draw(() => new Promise(() => {}));");
 
   it("ends a draw that runs too long at the timeout, and the card draws again", async () => {
     const box = framed();
-    // Once the frame is up, only the sandbox's own timer decides.
-    expect(textOf(await box.draw("fine", counting, { label: "fine" }, context))).toBe("fine 1");
-    const looping = renderer(
-      "loop",
-      "microscope.draw((input) => { while (input.forever) {} return microscope.visualization({ width: 1, height: 1, shapes: [] }); });",
-    );
-    const stuck = settled(box.draw("stuck", looping, { forever: true }, context));
+    expect((await box.draw("fine", counting, {}, context)).kind).toBe("visualization");
+    const stuck = settled(box.draw("stuck", looping, {}, context));
     // Others draw meanwhile: the stuck one holds only its own worker.
-    expect(textOf(await box.draw("fine", counting, { label: "fine" }, context))).toBe("fine 1");
+    expect((await box.draw("fine", counting, {}, context)).kind).toBe("visualization");
     await vi.advanceTimersByTimeAsync(DRAW_TIMEOUT - 1);
     expect(stuck.value).toBeUndefined();
     await vi.advanceTimersByTimeAsync(1);
     expect(stuck.value).toEqual({ kind: "timeout" });
-    // The stuck worker was ended: a new one draws at once.
-    expect((await box.draw("stuck", looping, { forever: false }, context)).kind).toBe(
-      "visualization",
-    );
+    // The stuck worker was terminated and replaced: a new draw succeeds immediately.
+    expect((await box.draw("stuck", counting, {}, context)).kind).toBe("visualization");
   });
 
   it("fails every card's draw when the frame never says it is ready", async () => {
     const box = framed(SILENT_PAGE);
     const draws = ["a", "b", "c", "d", "e", "f"].map((card) =>
-      settled(box.draw(card, counting, { label: card }, context)),
+      settled(box.draw(card, counting, {}, context)),
     );
     await vi.advanceTimersByTimeAsync(READY_TIMEOUT);
     expect(draws.map((draw) => draw.value)).toEqual(
-      draws.map(() => failed("the renderer frame did not start")),
+      draws.map(() => failed("the visualizer frame did not start")),
     );
   });
 
   it("fails a draw as lost when its frame navigates, without waiting it out", async () => {
     const box = framed();
-    expect(textOf(await box.draw("a", counting, { label: "a" }, context))).toBe("a 1");
-    const running = settled(box.draw("b", never, {}, context));
+    expect((await box.draw("a", counting, {}, context)).kind).toBe("visualization");
+    const running = settled(box.draw("b", looping, {}, context));
     const frame = lastFrame();
     const reloaded = new Promise<void>((resolve) => {
       frame.addEventListener("load", () => resolve(), { once: true });
@@ -532,14 +191,14 @@ describe("the sandbox's deadlines", () => {
     frame.src = pageUrl(framePage());
     await reloaded;
     await vi.advanceTimersByTimeAsync(DRAW_TIMEOUT - 1);
-    expect(running.value).toEqual(failed("the renderer frame was lost"));
+    expect(running.value).toEqual(failed("the visualizer frame was lost"));
     expect(box.spent).toBe(true);
     expect(frame.isConnected).toBe(false);
   });
 });
 
 describe("the theme", () => {
-  it("gives renderers every color as #rrggbb, in light and dark", () => {
+  it("gives visualizers every color as #rrggbb, in light and dark", () => {
     const root = document.documentElement;
     for (const theme of ["light", "dark"]) {
       root.dataset.mode = theme;

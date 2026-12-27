@@ -1,0 +1,64 @@
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.choice legend {
+  float: left;
+  margin-right: 6px;
+  padding: 0;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.set {
+  display: inline-flex;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.set button {
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  padding: 2px 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.set button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--bg-canvas);
+}
+
+.slider input[type="range"] {
+  width: 110px;
+  accent-color: var(--accent);
+}
+
+.slider output {
+  min-width: 36px;
+  font-variant-numeric: tabular-nums;
+  font-family: var(--font-mono);
+  color: var(--ink-primary);
+}
+
+.toggle input {
+  accent-color: var(--accent);
+}

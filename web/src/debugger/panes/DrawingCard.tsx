@@ -10,9 +10,10 @@ import { type Card, partPath } from "../../visualize/cards";
 import { DecodeError, type DrawReply, readDraw, type RendererInfo } from "../../visualize/decode";
 import { buildVisualization } from "../../visualize/draw";
 import type { Pin } from "../../visualize/pins";
-import type { Outcome, RendererCode } from "../../visualize/sandbox";
+import type { Control } from "../../visualize/protocol";
+import type { Outcome, VisualModule } from "../../visualize/sandbox";
+import { type createSharedVisualState, enrichTooltips } from "../../visualize/shared";
 import { type InputRows, inputRows } from "../../visualize/table";
-import { closeImages, VisualizationError, validate } from "../../visualize/visualization";
 import type { DebugSession } from "../session";
 import {
   type At,
@@ -37,10 +38,12 @@ export interface CardContext {
   session: DebugSession;
   at: () => At | null;
   history: History;
-  source: (renderer: RendererInfo) => Promise<RendererCode>;
+  source: (renderer: RendererInfo) => Promise<VisualModule>;
   pin: (pin: Pin) => void;
   unpin: (pin: Pin) => void;
   repin: (pin: Pin, renderer: string) => void;
+  shared: ReturnType<typeof createSharedVisualState>;
+  reportControls: (key: string, controls: readonly Control[]) => void;
 }
 
 export function DrawingCard(props: { card: Card; context: CardContext }) {
@@ -72,24 +75,29 @@ export function DrawingCard(props: { card: Card; context: CardContext }) {
     const { epoch, inputs } = job;
     const failed = outcomeProblem(outcome);
     if (failed !== null) {
-      return { epoch, problem: failed, inputs };
+      const controls = outcome.kind === "failed" ? outcome.controls : [];
+      context.reportControls(
+        untrack(() => props.card.key),
+        controls,
+      );
+      return { epoch, problem: failed, inputs, controls };
     }
     assert(outcome.kind === "visualization", `draw outcome ${outcome.kind} unhandled`);
-    try {
-      const visualization = validate(outcome.visualization);
-      context.history.remember(job.key, epoch, inputs);
-      return { epoch, visualization, renderer: job.renderer, inputs, paths: job.paths };
-    } catch (error) {
-      closeImages(outcome.visualization);
-      return {
-        epoch,
-        problem:
-          error instanceof VisualizationError
-            ? `${job.renderer.name}.js returned a visualization the page cannot show: ${error.message}`
-            : String(error),
-        inputs,
-      };
-    }
+    const visualization = enrichTooltips(outcome.visualization, inputs, job.paths);
+    context.history.remember(job.key, epoch, inputs);
+    context.reportControls(
+      untrack(() => props.card.key),
+      outcome.controls,
+    );
+    return {
+      epoch,
+      visualization,
+      renderer: job.renderer,
+      inputs,
+      paths: job.paths,
+      pathOffsets: job.pathOffsets,
+      controls: outcome.controls,
+    };
   };
 
   const { shown, busy, draw, fail } = useDrawQueue({
@@ -104,14 +112,20 @@ export function DrawingCard(props: { card: Card; context: CardContext }) {
     const now = context.at();
     const name = renderer();
     return now !== null && name !== null
-      ? { now, name, path: props.card.path, theme: themeVersion() }
+      ? {
+          now,
+          name,
+          path: props.card.path,
+          theme: themeVersion(),
+          controls: context.shared.controls(),
+          selected: context.shared.selected(),
+        }
       : null;
   });
   let asked: ReturnType<typeof ask> = null;
 
   // Asks the server for the inputs, then the sandbox for the drawing, whenever the stop, the
-  // renderer, the views, or the theme change while the card is on screen. A card that scrolls
-  // away keeps the drawing it already asked for.
+  // renderer, the views, the theme, or shared controls/selection change while the card is on screen.
   createEffect(
     () => {
       const wanted = ask();
@@ -122,7 +136,7 @@ export function DrawingCard(props: { card: Card; context: CardContext }) {
         return;
       }
       asked = wanted;
-      const { now, name, path } = wanted;
+      const { now, name, path, controls, selected: selectedPath } = wanted;
       let gone = false;
       const run = async () => {
         let reply: DrawReply;
@@ -149,7 +163,7 @@ export function DrawingCard(props: { card: Card; context: CardContext }) {
           fail(now.epoch, `Cannot draw: ${reply.problem}`);
           return;
         }
-        let code: RendererCode;
+        let code: VisualModule;
         try {
           code = await context.source(reply.renderer);
         } catch (error) {
@@ -166,6 +180,8 @@ export function DrawingCard(props: { card: Card; context: CardContext }) {
             renderer: reply.renderer,
             inputs: reply.inputs,
             paths: reply.paths,
+            pathOffsets: reply.pathOffsets,
+            state: { controls, selected: selectedPath },
           });
         }
       };
@@ -178,15 +194,17 @@ export function DrawingCard(props: { card: Card; context: CardContext }) {
 
   onSettled(() => {
     const element = holder;
+    const key = untrack(() => props.card.key);
     assert(element !== undefined, "a drawing card mounted without its element");
     const observer = new IntersectionObserver((entries) => {
       setVisible(entries.some((entry) => entry.isIntersecting));
     });
     observer.observe(element);
-    const release = context.revealed(untrack(() => props.card.key)) ? keepInView(element) : null;
+    const release = context.revealed(key) ? keepInView(element) : null;
     return () => {
       release?.();
       observer.disconnect();
+      context.reportControls(key, []);
       releaseSandbox(id);
     };
   });
@@ -201,14 +219,37 @@ export function DrawingCard(props: { card: Card; context: CardContext }) {
     assert(element !== undefined, "a drawing card mounted without its body");
     element.replaceChildren();
     if (now) {
-      element.append(buildVisualization(now, (path) => select(path)));
+      element.append(
+        buildVisualization(
+          now,
+          (path) => select(path),
+          undefined,
+          (path) => context.shared.setHovered(path),
+        ),
+      );
     }
   });
+
+  // Light up marks whose `data-shows` matches the hovered or selected path across sibling cards.
+  createEffect(
+    () => [visualization(), context.shared.hovered(), context.shared.selected()] as const,
+    ([, hovered, selectedPath]) => {
+      const element = body;
+      if (!element) return;
+      for (const node of element.querySelectorAll<SVGElement | HTMLElement>("[data-shows]")) {
+        const shows = node.dataset.shows;
+        const lit = shows !== undefined && (shows === hovered || shows === selectedPath);
+        if (lit) node.dataset.lit = "true";
+        else delete node.dataset.lit;
+      }
+    },
+  );
 
   const select = (part: string) => {
     const current = shown();
     if (!current || "problem" in current || current.epoch !== context.at()?.epoch) return;
-    const text = selectedInput(current.inputs, current.paths, part);
+    context.shared.toggleSelect(part);
+    const text = selectedInput(current.inputs, current.paths, part, current.pathOffsets);
     if (text !== undefined)
       setSelected({ path: partPath(props.card.path, part), text, epoch: current.epoch });
   };

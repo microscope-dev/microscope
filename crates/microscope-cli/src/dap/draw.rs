@@ -54,10 +54,13 @@ struct RendererInfo {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct DrawInput {
     name: String,
     value: Datum,
     path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path_offset: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -138,7 +141,7 @@ impl Session {
         Ok(json!({"renderers": list}))
     }
 
-    pub(super) async fn renderer(&self, arguments: Value) -> Result<Value, ErrorBody> {
+    pub(super) async fn renderer(&self, arguments: Value) -> Result<Answer, ErrorBody> {
         let arguments = parse::<RendererArguments>(arguments, "microscope/renderer arguments")?;
         let handle = self.target_handle()?;
         let renderers = handle.renderers().await.map_err(error)?;
@@ -149,7 +152,13 @@ impl Session {
                 ErrorBody::new("no renderer has that digest any longer; the views were reloaded")
             })?;
 
-        Ok(json!({"renderer": info(renderer), "source": &*renderer.source}))
+        Ok(Answer {
+            body: json!({"renderer": info(renderer)}),
+            binary: Some(Binary {
+                field: "wasm",
+                bytes: renderer.wasm.to_vec(),
+            }),
+        })
     }
 
     pub(super) async fn draw(&self, arguments: Value) -> Result<Answer, ErrorBody> {
@@ -212,15 +221,20 @@ impl Session {
 
             (
                 renderer,
-                vec![("values".to_owned(), datum, Some(String::new()))],
+                vec![("values".to_owned(), datum, Some(String::new()), None)],
             )
         };
 
         let mut problem = None;
         let mut drawn = Vec::new();
-        for (name, datum, path) in inputs {
+        for (name, datum, path, path_offset) in inputs {
             match datum {
-                Ok(value) => drawn.push(DrawInput { name, value, path }),
+                Ok(value) => drawn.push(DrawInput {
+                    name,
+                    value,
+                    path,
+                    path_offset,
+                }),
                 Err(reason) => {
                     problem = Some(reason);
                     break;
@@ -326,18 +340,19 @@ impl Walk<'_> {
     async fn inputs(
         &mut self,
         inputs: &microscope_engine::VisualizerInputs,
-    ) -> Vec<(String, Walked, Option<String>)> {
+    ) -> Vec<(String, Walked, Option<String>, Option<u64>)> {
         let mut read = Vec::new();
         for input in inputs.inputs.iter() {
-            let mut path = input.path.as_deref().map(str::to_owned);
+            let path = input.path.as_deref().map(str::to_owned);
+            let mut path_offset = None;
             let datum = match &input.value {
                 microscope_engine::VisualizerValue::Value(value) => {
                     self.value(value.type_info.as_ref(), &value.state, &input.name, 0)
                         .await
                 }
                 microscope_engine::VisualizerValue::Range { base, start, count } => {
-                    if *start != 0 {
-                        path = None;
+                    if *start > 0 {
+                        path_offset = Some(*start);
                     }
                     self.range(&base.state, *start, *count, &input.name, 0)
                         .await
@@ -351,7 +366,7 @@ impl Walk<'_> {
                 }
             };
 
-            read.push((input.name.to_string(), datum, path));
+            read.push((input.name.to_string(), datum, path, path_offset));
         }
 
         read

@@ -49,6 +49,8 @@ export type DrawReply =
       inputs: Record<string, Value>;
       /** Where each input came from in the program, for select paths. */
       paths: Record<string, string | null>;
+      /** Starting index offset for sliced array inputs, so item 0 of `pool[1..3]` maps to `pool[1]`. */
+      pathOffsets: Record<string, number>;
     }
   | { kind: "problem"; renderer: RendererInfo; problem: string };
 
@@ -93,6 +95,7 @@ export function readDraw(body: unknown, bytes: Uint8Array): DrawReply {
   }
   const inputs: Record<string, Value> = {};
   const paths: Record<string, string | null> = {};
+  const pathOffsets: Record<string, number> = {};
   for (const input of body.inputs) {
     if (!isRecord(input) || typeof input.name !== "string") {
       throw new DecodeError("an input has no name");
@@ -104,8 +107,15 @@ export function readDraw(body: unknown, bytes: Uint8Array): DrawReply {
       throw error instanceof DecodeError ? new DecodeError(`${name}: ${error.message}`) : error;
     }
     paths[name] = typeof input.path === "string" ? input.path : null;
+    if (
+      typeof input.pathOffset === "number" &&
+      Number.isSafeInteger(input.pathOffset) &&
+      input.pathOffset > 0
+    ) {
+      pathOffsets[name] = input.pathOffset;
+    }
   }
-  return { kind: "inputs", renderer, inputs, paths };
+  return { kind: "inputs", renderer, inputs, paths, pathOffsets };
 }
 
 function within(bytes: Uint8Array, offset: unknown, length: number, what: string): number {

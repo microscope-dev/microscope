@@ -1,71 +1,95 @@
 import { assert } from "./assert";
 import { buildCanvas } from "./canvas";
-import { contextFor, failureText, type RendererCode, type Sandbox } from "./sandbox";
+import type { Control } from "./protocol";
+import {
+  contextFor,
+  type DrawState,
+  failureText,
+  type Sandbox,
+  type VisualModule,
+} from "./sandbox";
 import { interact, type RowSelection } from "./selection";
 import { buildSvg } from "./svg";
-import {
-  closeImages,
-  MOST_SHAPES,
-  type Visualization,
-  rowIndex,
-  type Shape,
-  validate,
-} from "./visualization";
+import { MOST_SHAPES, type Visualization, rowIndex, type Shape } from "./visualization";
 
 import styles from "./visualization.module.css";
 
 export type OnSelect = (path: string) => void;
+export type OnHover = (path: string | null) => void;
 
 export const MOST_SVG_SHAPES = 2_000;
 
 let generation = 0;
 
+export interface RowDrawOptions extends RowSelection {
+  signal: AbortSignal;
+  rowCount: number;
+  height?: number;
+  paths?: Record<string, string | null>;
+  zones?: readonly (readonly [bigint, bigint, string])[];
+  state?: DrawState;
+  onControls?: (controls: Control[]) => void;
+  onHover?: OnHover;
+}
+
 /** Abort on replacement or unmount. Only input and the drawing context reach the worker. */
-export async function drawRows<T extends { rows: readonly unknown[] }>(
+export async function drawRows(
   sandbox: Sandbox,
-  renderer: RendererCode,
-  input: T,
+  module: VisualModule,
+  input: unknown,
   width: number,
-  selection: RowSelection & { signal: AbortSignal },
+  selection: RowDrawOptions,
 ): Promise<{
   element: HTMLElement;
   caption: string;
+  controls: Control[];
   plot: Pick<Visualization, "timeAxis" | "bands" | "width">;
 } | null> {
-  const { signal } = selection;
+  const { signal, rowCount, height, paths, zones, state, onControls, onHover } = selection;
   const card = `rows:${++generation}`;
-  const count = input.rows.length;
-  const result = await sandbox.draw(card, renderer, input, contextFor(null, {}, width), signal);
-  try {
-    if (signal.aborted) {
-      return null;
-    }
-    switch (result.kind) {
-      case "failed":
-        throw new Error(failureText(result.failure));
-      case "timeout":
-        throw new Error("Drawing timed out");
-    }
-    const visualization = validate(result.visualization, count);
-    const element = buildVisualization(visualization, undefined, {
+  const context = contextFor(null, paths ?? {}, width, {
+    ...(height !== undefined && { height }),
+    ...(zones !== undefined && { zones }),
+  });
+  const result = await sandbox.draw(card, module, input, context, {
+    signal,
+    ...(state !== undefined && { state }),
+    rowCount,
+  });
+  if (signal.aborted) {
+    return null;
+  }
+  switch (result.kind) {
+    case "failed":
+      if (result.controls.length > 0) {
+        onControls?.(result.controls);
+      }
+      throw new Error(failureText(result.failure));
+    case "timeout":
+      throw new Error("Drawing timed out");
+  }
+  onControls?.(result.controls);
+  const { visualization } = result;
+  const element = buildVisualization(
+    visualization,
+    undefined,
+    {
       ...selection,
       onSelect: (row) => {
         if (!signal.aborted) {
           selection.onSelect(row);
         }
       },
-    });
-    const { timeAxis, bands, width: plotWidth } = visualization;
-    return {
-      element,
-      caption: visualization.caption ?? "",
-      plot: { ...(timeAxis && { timeAxis }), ...(bands && { bands }), width: plotWidth },
-    };
-  } finally {
-    if (result.kind === "visualization") {
-      closeImages(result.visualization);
-    }
-  }
+    },
+    onHover,
+  );
+  const { timeAxis, bands, width: plotWidth } = visualization;
+  return {
+    element,
+    caption: visualization.caption ?? "",
+    controls: result.controls,
+    plot: { ...(timeAxis && { timeAxis }), ...(bands && { bands }), width: plotWidth },
+  };
 }
 
 export function countShapes(shapes: Shape[]): number {
@@ -87,6 +111,7 @@ export function buildVisualization(
   visualization: Visualization,
   onSelect?: OnSelect,
   rows?: RowSelection,
+  onHover?: OnHover,
 ): HTMLElement {
   const holder = document.createElement("div");
   holder.className = styles.holder ?? "";
@@ -114,12 +139,13 @@ export function buildVisualization(
       : onSelect;
   const surface =
     count > MOST_SVG_SHAPES
-      ? buildCanvas(visualization, tip, select)
+      ? buildCanvas(visualization, tip, select, onHover)
       : buildSvg(
           visualization,
           select,
           visualization.bands ? undefined : tip,
           selection !== undefined,
+          onHover,
         );
   holder.append(surface, tip.element);
   if (selection) {

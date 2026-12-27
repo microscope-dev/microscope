@@ -56,18 +56,30 @@ const catalog = {
 const ids = Object.keys(catalog) as Projection[];
 const builtIns = ids.flatMap((id) => bundled.get(id) ?? []);
 const origins = ["All visualizers", "Built-in", "Custom"];
+
 function entry(item: Plugin) {
+  if (item.kind === "custom") {
+    return {
+      mark: item.id,
+      title: item.id,
+      description: `Custom WebAssembly visualizer from ${item.file}.`,
+      origin: "Custom" as const,
+      category: "Custom",
+      previewProjection: "table" as Projection,
+    };
+  }
   const [name, category, about] = catalog[item.projection];
-  const custom = bundled.get(item.projection) !== item;
   return {
-    mark: custom ? item.id : item.projection,
-    title: custom ? item.id : name,
-    description: custom ? `Uses ${name} data.` : about,
-    origin: custom ? "Custom" : "Built-in",
+    mark: item.projection,
+    title: name,
+    description: about,
+    origin: "Built-in" as const,
     category,
+    previewProjection: item.projection,
   };
 }
-const categories = ["All categories", ...new Set(ids.map((id) => catalog[id][1]))];
+
+const categories = ["All categories", ...new Set(ids.map((id) => catalog[id][1])), "Custom"];
 const scenarios = ["Traffic spike", "Steady traffic"];
 const filters = {
   ...ownerFilter,
@@ -116,13 +128,14 @@ function Gallery() {
     const term = q.trim().toLowerCase();
     return [...customPlugins().values(), ...builtIns].filter((item) => {
       const info = entry(item);
+      const searchable =
+        item.kind === "custom"
+          ? [info.mark, item.file, info.description]
+          : [info.mark, ...catalog[item.projection], guides[item.projection].about];
       return (
         (origin === "All visualizers" || origin === info.origin) &&
         (category === "All categories" || category === info.category) &&
-        [info.mark, ...catalog[item.projection], guides[item.projection].about]
-          .join(" ")
-          .toLowerCase()
-          .includes(term)
+        searchable.join(" ").toLowerCase().includes(term)
       );
     });
   });
@@ -145,7 +158,7 @@ function Gallery() {
               hidden
               type="file"
               multiple
-              accept=".js"
+              accept=".wasm"
               ref={(el) => {
                 files = el;
               }}
@@ -223,9 +236,8 @@ function Gallery() {
         <div class={styles.grid}>
           <For each={visible()}>
             {(item) => {
-              const id = item.projection;
-              const { mark, title, description, origin } = entry(item);
-              const data = createMemo(() => example(id, spike()));
+              const { mark, title, description, origin, previewProjection } = entry(item);
+              const data = createMemo(() => example(previewProjection, spike()));
               return (
                 <a
                   class={styles.tile}
@@ -237,7 +249,11 @@ function Gallery() {
                       view={mark}
                       data={data()}
                       viewportHeight={
-                        data().kind === "tree" ? 4 * levelHeight : id === "line" ? 80 : 96
+                        data().kind === "tree"
+                          ? 4 * levelHeight
+                          : previewProjection === "line"
+                            ? 80
+                            : 96
                       }
                       select={() => {}}
                     />
@@ -290,7 +306,7 @@ function asRows(result: Result): Rows {
   };
 }
 
-function Overview(props: { mark: string; id: Projection; data: Result }) {
+function Overview(props: { item: Plugin; mark: string; data: Result }) {
   const sandbox = new Sandbox("/visualizer-frame");
   onCleanup(() => sandbox.dispose());
   const cursor = createTimeCursor();
@@ -323,7 +339,11 @@ function Overview(props: { mark: string; id: Projection; data: Result }) {
           </label>
         </Show>
       </div>
-      <p>{guides[props.id].about}</p>
+      <p>
+        {props.item.kind === "custom"
+          ? `WebAssembly visualizer loaded from ${props.item.file} (${props.item.wasm.byteLength.toLocaleString()} bytes).`
+          : guides[props.item.projection].about}
+      </p>
       <div class={styles.row}>
         <For each={asRows(props.data).columns}>
           {(column) => (
@@ -341,9 +361,7 @@ function Overview(props: { mark: string; id: Projection; data: Result }) {
 }
 
 function Detail(props: { item: Plugin }) {
-  const id = props.item.projection;
-  const { title, description, origin, mark } = entry(props.item);
-  const filename = `${mark.replace("/", "-")}.js`;
+  const { title, description, origin, mark, previewProjection } = entry(props.item);
   const [query, set] = useQuery({
     ...filters,
     tab: oneOf(
@@ -353,7 +371,7 @@ function Detail(props: { item: Plugin }) {
   });
   const back = () => sections.Visualizers + encode(filters, query());
   const spike = createMemo(() => query().scenario === "Traffic spike");
-  const data = createMemo(() => example(id, spike()));
+  const data = createMemo(() => example(previewProjection, spike()));
   return (
     <Page
       parents={[{ label: "Visualizers", href: back() }]}
@@ -371,14 +389,14 @@ function Detail(props: { item: Plugin }) {
         <div class={styles.details}>
           <Switch>
             <Match when={query().tab === "overview"}>
-              <Overview mark={mark} id={id} data={data()} />
+              <Overview item={props.item} mark={mark} data={data()} />
             </Match>
             <Match when={query().tab === "data"}>
               <div class={styles.data}>
                 <Sample data={asRows(data())} />
               </div>
               <Show
-                when={guides[id].sql}
+                when={props.item.kind === "builtin" ? guides[props.item.projection].sql : undefined}
                 fallback={<p>CPU profiles use sampled call stacks. Costs are in samples.</p>}
               >
                 {(sql) => (
@@ -393,19 +411,40 @@ function Detail(props: { item: Plugin }) {
               </Show>
             </Match>
             <Match when={query().tab === "source"}>
-              <div class={styles.pager}>
-                <strong>{filename}</strong>
-                <div class={styles.row}>
-                  <Button onClick={() => copy("source", props.item.source)}>Copy source</Button>
-                  <a
-                    href={`data:text/javascript;charset=utf-8,${encodeURIComponent(props.item.source)}`}
-                    download={filename}
-                  >
-                    Download {filename}
-                  </a>
-                </div>
-              </div>
-              <Source source={props.item.source} />
+              <Show
+                when={props.item.kind === "builtin" ? props.item : undefined}
+                fallback={
+                  props.item.kind === "custom" ? (
+                    <div class={styles.pager}>
+                      <strong>{props.item.file}</strong>
+                      <span>
+                        {props.item.wasm.byteLength.toLocaleString()} bytes (digest{" "}
+                        {props.item.digest.slice(0, 12)})
+                      </span>
+                    </div>
+                  ) : null
+                }
+              >
+                {(builtin) => (
+                  <>
+                    <div class={styles.pager}>
+                      <strong>{builtin().sourceFile}</strong>
+                      <div class={styles.row}>
+                        <Button onClick={() => copy("source", builtin().source)}>
+                          Copy source
+                        </Button>
+                        <a
+                          href={`data:text/plain;charset=utf-8,${encodeURIComponent(builtin().source)}`}
+                          download={builtin().sourceFile}
+                        >
+                          Download {builtin().sourceFile}
+                        </a>
+                      </div>
+                    </div>
+                    <Source source={builtin().source} />
+                  </>
+                )}
+              </Show>
             </Match>
           </Switch>
         </div>
@@ -426,17 +465,24 @@ function Library() {
 
 function ExamplePage() {
   const params = useParams<{ id: string }>();
+  const decoded = () => {
+    try {
+      return decodeURIComponent(params.id);
+    } catch {
+      return params.id;
+    }
+  };
   const content = () => (
     <Show
-      when={plugin(params.id)}
+      when={plugin(decoded())}
       keyed
       fallback={
-        params.id.includes("/") ? (
+        decoded().includes("/") ? (
           <Page
             parents={[{ label: "Visualizers", href: sections.Visualizers }]}
             title="Visualizer not loaded"
           >
-            <p>Load {params.id} in this tab to view it.</p>
+            <p>Load {decoded()} in this tab to view it.</p>
           </Page>
         ) : (
           <NotFound />

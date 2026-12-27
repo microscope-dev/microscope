@@ -80,38 +80,50 @@ fn text<'a>(value: &'a Value, path: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("{path}: expected a nonblank string"))
 }
 
+fn is_visualizer_part(part: &str) -> bool {
+    !part.is_empty()
+        && part.len() <= 64
+        && part
+            .as_bytes()
+            .first()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && part
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+}
+
+fn is_visualizer_mark(mark: &str) -> bool {
+    if mark.is_empty() || mark.len() > 128 {
+        return false;
+    }
+    match mark.split_once('/') {
+        Some((ns, name)) => {
+            !name.contains('/') && is_visualizer_part(ns) && is_visualizer_part(name)
+        }
+        None => is_visualizer_part(mark),
+    }
+}
+
 fn validate_view(view: &Value, path: &str) -> Result<(), String> {
     if !view.is_object() {
-        if text(view, path)?.contains('/') {
-            return Err(format!("{path}: external views require a mark and digest"));
+        let mark = text(view, path)?;
+        if !is_visualizer_mark(mark) {
+            return Err(format!("{path}: invalid visualizer name"));
         }
         return Ok(());
     }
 
-    // Only the owning plugin knows the rest of the settings, and it may not be installed.
     let mark = text(&view["mark"], &format!("{path}/mark"))?;
-    if let Some((namespace, package)) = mark.split_once('/') {
-        let valid_name = |s: &str| {
-            !s.is_empty()
-                && s.bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-        };
-        if !package.split_once('@').is_some_and(|(name, version)| {
-            valid_name(namespace)
-                && valid_name(name)
-                && !version.is_empty()
-                && version.bytes().all(|c| c.is_ascii_digit())
-        }) {
-            return Err(format!("{path}/mark: expected namespace/name@version"));
-        }
-        let hash = view["digest"]
-            .as_str()
-            .and_then(|s| s.strip_prefix("sha256:"));
+    if !is_visualizer_mark(mark) {
+        return Err(format!(
+            "{path}/mark: expected a visualizer name like line or team/chart"
+        ));
+    }
+    if let Some(digest) = view.get("digest") {
+        let hash = digest.as_str().and_then(|s| s.strip_prefix("sha256:"));
         if !hash.is_some_and(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit())) {
             return Err(format!("{path}/digest: expected a SHA-256 digest"));
         }
-    } else if view.get("digest").is_some() {
-        return Err(format!("{path}/digest: only external views have a digest"));
     }
     if let Some(fields) = view.get("fields") {
         let roles = fields

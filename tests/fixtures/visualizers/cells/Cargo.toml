@@ -1,0 +1,12 @@
+[package]
+name = "fixture-cells"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "../../../../web/e2e/visualizers/cells.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+microscope-visualizer = { path = "../../../../sdk/rust-visualizer" }

@@ -2,16 +2,18 @@ import { createSignal, onSettled } from "solid-js";
 
 import { assert } from "../../visualize/assert";
 import type { RendererInfo, Value } from "../../visualize/decode";
+import type { Control } from "../../visualize/protocol";
 import {
   contextFor,
   DRAW_TIMEOUT,
+  type DrawState,
   failureText,
   type Outcome,
-  type RendererCode,
   Sandbox,
+  type VisualModule,
 } from "../../visualize/sandbox";
 import { inputRows } from "../../visualize/table";
-import { closeImages, type Visualization } from "../../visualize/visualization";
+import type { Visualization } from "../../visualize/visualization";
 
 /** Where cards draw from: the selected frame at one stop, with the views as they are now. */
 export interface At {
@@ -25,10 +27,12 @@ export type Inputs = Record<string, Value>;
 export interface Job {
   epoch: number;
   key: string;
-  source: RendererCode;
+  source: VisualModule;
   renderer: RendererInfo;
   inputs: Inputs;
   paths: Record<string, string | null>;
+  pathOffsets: Record<string, number>;
+  state: DrawState;
 }
 
 export type Shown =
@@ -38,8 +42,10 @@ export type Shown =
       renderer: RendererInfo;
       inputs: Inputs;
       paths: Job["paths"];
+      pathOffsets: Job["pathOffsets"];
+      controls: Control[];
     }
-  | { epoch: number; problem: string; inputs: Inputs | null };
+  | { epoch: number; problem: string; inputs: Inputs | null; controls: Control[] };
 
 let shared: Sandbox | null = null;
 
@@ -61,7 +67,7 @@ export const errorMessage = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
 /**
- * What a card last drew, so a renderer can mark what changed since the stop before. Keyed by
+ * What a card last drew, so a visualizer can mark what changed since the stop before. Keyed by
  * path and renderer; a new session starts with none.
  */
 export class History {
@@ -107,14 +113,27 @@ export function selectedInput(
   inputs: Inputs,
   paths: Job["paths"],
   part: string,
+  pathOffsets: Record<string, number> = {},
 ): string | undefined {
   for (const [name, input] of Object.entries(inputs)) {
     const base = paths[name] ?? name;
     if (part !== base && !part.startsWith(`${base}.`) && !part.startsWith(`${base}[`)) continue;
     let value: Value = input;
-    for (const key of part.slice(base.length).match(/\w+/gu) ?? []) {
-      if (typeof value !== "object" || value === null || !Object.hasOwn(value, key)) return;
-      value = (value as Inputs)[key] as Value;
+    let firstOffset = pathOffsets[name] ?? 0;
+    for (const match of part.slice(base.length).matchAll(/([A-Za-z_]\w*)|\[(\d+)\]/gu)) {
+      const member = match[1];
+      const index = match[2];
+      if (typeof value !== "object" || value === null) return undefined;
+      if (index !== undefined) {
+        const idx = Number(index) - firstOffset;
+        firstOffset = 0;
+        if (idx < 0 || !Object.hasOwn(value, String(idx))) return undefined;
+        value = (value as Record<string, Value>)[String(idx)] as Value;
+      } else if (member !== undefined) {
+        firstOffset = 0;
+        if (!Object.hasOwn(value, member)) return undefined;
+        value = (value as Inputs)[member] as Value;
+      }
     }
     if (typeof value !== "object" || value === null) return String(value);
     const rows = inputRows({ [name]: value });
@@ -129,8 +148,7 @@ export function selectedInput(
 
 /**
  * Keeps at most one sandbox draw in flight per card and draws only the latest job, at most once
- * a frame. A result from an older stop than the one shown is dropped, and visualizations no longer
- * shown free their images.
+ * a frame. A result from an older stop than the one shown is dropped.
  */
 export function useDrawQueue(options: {
   id: string;
@@ -154,18 +172,13 @@ export function useDrawQueue(options: {
   let mounted = true;
   let started: Job | null = null;
   let startedWidth = 0;
-  // Counts what the card asked for. A result shows only if nothing was asked since its draw
-  // was, so a slow draw for one renderer tab cannot cover what a newer one shows.
   let generation = 0;
   let wantedGeneration = 0;
 
   const show = (next: Shown, asked: number) => {
     if (mounted && asked === generation) {
-      free(current);
       current = next;
       setShown(next);
-    } else {
-      free(next);
     }
   };
 
@@ -191,9 +204,14 @@ export function useDrawQueue(options: {
         options.history.before(job.key, job.epoch),
         job.paths,
         startedWidth,
+        {
+          ...(Object.keys(job.pathOffsets).length > 0 && { pathOffsets: job.pathOffsets }),
+        },
       );
       const finish = async () => {
-        const outcome = await sandbox().draw(options.id, job.source, job.inputs, context);
+        const outcome = await sandbox().draw(options.id, job.source, job.inputs, context, {
+          state: job.state,
+        });
         assert(busy, `card ${options.id} finished a draw it did not start`);
         busy = false;
         show(options.shownFor(job, outcome), asked);
@@ -217,7 +235,7 @@ export function useDrawQueue(options: {
     generation += 1;
     wanted = null;
     started = null;
-    show({ epoch, problem, inputs: null }, generation);
+    show({ epoch, problem, inputs: null, controls: current?.controls ?? [] }, generation);
   };
 
   onSettled(() => {
@@ -228,7 +246,6 @@ export function useDrawQueue(options: {
       const job = started;
       const width = offeredWidth(options.holder(), options.body());
       if (job !== null && wanted === null && Math.abs(width - startedWidth) >= RESIZED) {
-        // Redraws what was asked for last, so it counts as that ask.
         wanted = job;
         wantedGeneration = generation;
         pump();
@@ -242,18 +259,11 @@ export function useDrawQueue(options: {
         cancelAnimationFrame(frame);
         frame = null;
       }
-      free(current);
       current = null;
     };
   });
 
   return { shown, busy: drawing, draw, fail };
-}
-
-function free(shown: Shown | null): void {
-  if (shown !== null && "visualization" in shown) {
-    closeImages(shown.visualization);
-  }
 }
 
 function offeredWidth(card: HTMLElement | null, body: HTMLElement | null): number {

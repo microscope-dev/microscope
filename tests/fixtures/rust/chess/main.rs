@@ -1,7 +1,7 @@
 use std::hint::black_box;
 
 microscope_views::microscope_views_file!("tests/fixtures/rust/chess/chess.views");
-microscope_views::microscope_visualizer!("chess-board", "tests/fixtures/rust/chess/chess-board.js");
+microscope_views::microscope_visualizer!("chess-board", "tests/fixtures/rust/chess/chess-board.wasm");
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Color {

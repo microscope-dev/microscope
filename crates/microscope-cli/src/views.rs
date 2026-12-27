@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use anyhow::{Context as _, Result, bail};
+use base64::Engine as _;
 use microscope_engine::{view, view_files};
 use serde_json::{Value, json};
 
 const MAX_ENTRIES: usize = 1024;
-const MAX_BYTES: usize = 4 * 1024 * 1024;
+const MAX_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct ViewsDir(PathBuf);
@@ -62,8 +63,9 @@ impl ViewsDir {
         let mut remaining = MAX_BYTES;
         let mut files = Vec::new();
         let mut warnings = Vec::new();
+        let mut wasm_files = Vec::new();
         for (name, _, _) in entries {
-            let path = self.0.join(name);
+            let path = self.0.join(&name);
             if path
                 .extension()
                 .is_some_and(|extension| extension == "views")
@@ -75,6 +77,48 @@ impl ViewsDir {
                     Ok(file) => files.push(file),
                     Err(error) => warnings.push(error),
                 }
+            } else if path
+                .extension()
+                .is_some_and(|extension| extension == "wasm")
+            {
+                wasm_files.push(name);
+            }
+        }
+        // Also discover multi-export `.wasm` visualizer modules whose filename does
+        // not match one of their exported visualizer names.
+        for file_name in wasm_files {
+            let rel = Path::new(&file_name);
+            let Ok(bytes) = read(&directory, rel, view::MAX_RENDERER_BYTES, &mut remaining) else {
+                continue;
+            };
+            let Ok(names) = microscope_visual::visualizer_names(&bytes) else {
+                continue;
+            };
+            let full_path = self.0.join(&file_name).display().to_string();
+            let extra = names
+                .into_iter()
+                .filter(|vname| {
+                    !files
+                        .iter()
+                        .any(|f| f.renderers.iter().any(|r| r.name == *vname))
+                })
+                .map(|vname| view_files::RendererFile {
+                    name: vname,
+                    path: full_path.clone(),
+                    module: bytes.clone(),
+                })
+                .collect::<Vec<_>>();
+            if !extra.is_empty() {
+                if let Some(first) = files.first_mut() {
+                    first.renderers.extend(extra);
+                } else {
+                    files.push(view_files::ViewFile {
+                        name: full_path,
+                        text: String::new(),
+                        kernels: Vec::new(),
+                        renderers: extra,
+                    });
+                }
             }
         }
         (files, warnings)
@@ -85,22 +129,28 @@ impl ViewsDir {
             return json!([]);
         };
         let mut remaining = MAX_BYTES;
-        let sources = entries
+        let modules = entries
             .into_iter()
             .filter_map(|(file, _, _)| {
                 let path = Path::new(&file);
-                if path.extension()? != "js" {
+                if path.extension()? != "wasm" {
                     return None;
                 }
-                let name = path.file_stem()?.to_str()?;
                 let bytes =
                     read(&directory, path, view::MAX_RENDERER_BYTES, &mut remaining).ok()?;
-                let source = String::from_utf8(bytes).ok()?;
-                source.strip_prefix("// microscope:")?;
-                Some(json!({"name": name, "source": source}))
+                let names = microscope_visual::visualizer_names(&bytes).ok()?;
+                let renderer =
+                    microscope_engine::Renderer::new(names.first()?, path.to_str()?, &bytes);
+                let wasm = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                Some(json!({
+                    "file": path.to_str()?,
+                    "names": names,
+                    "digest": renderer.digest,
+                    "wasm": wasm,
+                }))
             })
             .collect();
-        Value::Array(sources)
+        Value::Array(modules)
     }
 }
 

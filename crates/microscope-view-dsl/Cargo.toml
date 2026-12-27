@@ -14,7 +14,8 @@ workspace = true
 microscope-core = { path = "../microscope-core" }
 microscope-expr = { path = "../microscope-expr" }
 microscope-primitives = { path = "../microscope-primitives" }
-wasmi = { version = "2.0.3", default-features = false, features = ["std", "validate"] }
+microscope-visual = { path = "../microscope-visual" }
+wasmi = { version = "2.0.3", default-features = false, features = ["std", "validate", "portable-dispatch"] }
 
 [dev-dependencies]
 microscope-expr = { path = "../microscope-expr", features = ["test-doubles"] }

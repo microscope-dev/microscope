@@ -51,15 +51,17 @@ export type Shape =
       scale?: number;
       rotate?: number;
     })
-  | (Style & { type: "image"; x: number; y: number; width: number; height: number } & (
-        | {
-            pixels: Uint8Array | Uint8ClampedArray;
-            columns: number;
-            rows: number;
-            smooth?: boolean;
-          }
-        | { rendered: ImageBitmap; smooth?: boolean }
-      ));
+  | (Style & {
+      type: "image";
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      pixels: Uint8Array | Uint8ClampedArray;
+      columns: number;
+      rows: number;
+      smooth?: boolean;
+    });
 
 type Baseline = "auto" | "alphabetic" | "middle" | "central" | "hanging" | "ideographic";
 
@@ -103,7 +105,7 @@ const PROPERTIES: Record<Shape["type"], { required: string[]; optional: string[]
   group: { required: ["shapes"], optional: ["x", "y", "scale", "rotate"] },
   image: {
     required: ["x", "y", "width", "height"],
-    optional: ["pixels", "columns", "rows", "rendered", "smooth"],
+    optional: ["pixels", "columns", "rows", "smooth"],
   },
 };
 
@@ -577,45 +579,28 @@ function image(item: Record<string, unknown>, where: string, totals: Totals): vo
   if (item.smooth !== undefined && typeof item.smooth !== "boolean") {
     throw new VisualizationError(`${where}: \`smooth\` must be true or false`);
   }
-  if (item.rendered === undefined) {
-    const { pixels, columns, rows } = item;
-    for (const [name, count] of [
-      ["columns", columns],
-      ["rows", rows],
-    ] as const) {
-      if (typeof count !== "number" || !Number.isInteger(count) || count < 1) {
-        throw new VisualizationError(`${where}: \`${name}\` must be a positive whole number`);
-      }
-      if (count > MOST_SIDE) {
-        throw new VisualizationError(`${where}: \`${name}\` must be at most ${MOST_SIDE}`);
-      }
+  const { pixels, columns, rows } = item;
+  for (const [name, count] of [
+    ["columns", columns],
+    ["rows", rows],
+  ] as const) {
+    if (typeof count !== "number" || !Number.isInteger(count) || count < 1) {
+      throw new VisualizationError(`${where}: \`${name}\` must be a positive whole number`);
     }
-    if (!(pixels instanceof Uint8ClampedArray || pixels instanceof Uint8Array)) {
-      throw new VisualizationError(
-        `${where}: \`pixels\` must be a Uint8ClampedArray of RGBA bytes`,
-      );
+    if (count > MOST_SIDE) {
+      throw new VisualizationError(`${where}: \`${name}\` must be at most ${MOST_SIDE}`);
     }
-    const count = (columns as number) * (rows as number);
-    if (pixels.length !== count * 4) {
-      throw new VisualizationError(
-        `${where}: \`pixels\` holds ${pixels.length} bytes, not ${count * 4} for ${columns}×${rows} RGBA pixels`,
-      );
-    }
-    totals.pixels += count;
-  } else {
-    if (item.pixels !== undefined || item.columns !== undefined || item.rows !== undefined) {
-      throw new VisualizationError(`${where}: an image has either a canvas or pixels`);
-    }
-    if (typeof ImageBitmap === "undefined" || !(item.rendered instanceof ImageBitmap)) {
-      throw new VisualizationError(`${where}: \`rendered\` is not an image`);
-    }
-    if (item.rendered.width > MOST_SIDE || item.rendered.height > MOST_SIDE) {
-      throw new VisualizationError(
-        `${where}: \`rendered\` must be at most ${MOST_SIDE} pixels a side`,
-      );
-    }
-    totals.pixels += item.rendered.width * item.rendered.height;
   }
+  if (!(pixels instanceof Uint8ClampedArray || pixels instanceof Uint8Array)) {
+    throw new VisualizationError(`${where}: \`pixels\` must be a Uint8ClampedArray of RGBA bytes`);
+  }
+  const count = (columns as number) * (rows as number);
+  if (pixels.length !== count * 4) {
+    throw new VisualizationError(
+      `${where}: \`pixels\` holds ${pixels.length} bytes, not ${count * 4} for ${columns}×${rows} RGBA pixels`,
+    );
+  }
+  totals.pixels += count;
   if (totals.pixels > MOST_PIXELS) {
     throw new VisualizationError(`the visualization's images hold more than ${MOST_PIXELS} pixels`);
   }
@@ -623,34 +608,6 @@ function image(item: Record<string, unknown>, where: string, totals: Totals): vo
 
 export function isLine(item: Shape): boolean {
   return item.type === "line" || item.type === "polyline";
-}
-
-/** Releases GPU memory for any transferred `ImageBitmap`s in a visualization when it is discarded or fails validation. */
-export function closeImages(visualization: unknown): void {
-  if (typeof ImageBitmap === "undefined") {
-    return;
-  }
-  let budget = MOST_SHAPES;
-  const walk = (list: unknown, depth: number) => {
-    if (!Array.isArray(list) || depth > MOST_DEPTH) {
-      return;
-    }
-    for (const item of list) {
-      if (budget-- <= 0) {
-        return;
-      }
-      if (typeof item === "object" && item !== null) {
-        const { rendered, shapes: inner } = item as Record<string, unknown>;
-        if (rendered instanceof ImageBitmap) {
-          rendered.close();
-        }
-        walk(inner, depth + 1);
-      }
-    }
-  };
-  if (typeof visualization === "object" && visualization !== null) {
-    walk((visualization as Record<string, unknown>).shapes, 1);
-  }
 }
 
 function describe(value: unknown): string {

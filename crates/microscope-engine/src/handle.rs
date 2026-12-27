@@ -1038,7 +1038,7 @@ impl DebuggerHandle {
         for renderer in renderers {
             views.add_renderers(
                 &renderer.path,
-                [(renderer.name.as_str(), renderer.source.as_str())],
+                [(renderer.name.as_str(), renderer.module.as_slice())],
             );
         }
 

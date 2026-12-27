@@ -1,0 +1,12 @@
+[package]
+name = "fixture-chess-board"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "../../rust/chess/chess-board.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+microscope-visualizer = { path = "../../../../sdk/rust-visualizer" }

@@ -202,6 +202,10 @@ impl<'a> Input<'a> {
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.len().unwrap_or(0) == 0
+    }
+
     pub fn each(&self) -> impl Iterator<Item = Input<'a>> + '_ {
         (0..self.len().unwrap_or(0)).filter_map(|i| self.at(i))
     }

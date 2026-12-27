@@ -43,6 +43,12 @@
   outline-offset: 1px;
 }
 
+[data-shows][data-lit="true"] {
+  filter: brightness(1.18);
+  stroke: var(--focus-ring);
+  stroke-width: 2px;
+}
+
 .tip {
   position: absolute;
   z-index: 1;

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { buildVisualization } from "../src/visualize/draw";
 import { buildSvg } from "../src/visualize/svg";
-import { closeImages, type Visualization, validate } from "../src/visualize/visualization";
+import { type Visualization, validate } from "../src/visualize/visualization";
 
 const shown: HTMLElement[] = [];
 
@@ -194,16 +194,5 @@ describe("a visualization", () => {
     } finally {
       svg.remove();
     }
-  });
-
-  it("frees the images of a visualization it refused", async () => {
-    const rendered = await createImageBitmap(new ImageData(1, 1));
-    const image = { type: "image", x: 0, y: 0, width: 1, height: 1, rendered };
-    const looping: unknown[] = [{ type: "group", shapes: [] }, image];
-    (looping[0] as { shapes: unknown[] }).shapes = looping;
-    const refused = { type: "visualization", width: 1, height: 1, shapes: looping };
-    expect(() => validate(refused)).toThrow("groups nest more than 32 deep");
-    closeImages(refused);
-    expect(rendered.width).toBe(0);
   });
 });

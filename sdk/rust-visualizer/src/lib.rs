@@ -37,40 +37,41 @@ pub type Result<T> = std::result::Result<T, String>;
 #[macro_export]
 macro_rules! visualizers {
     ($($name:literal => $draw:path),+ $(,)?) => {
-        const __MICROSCOPE_VISUALIZER_LIST: &str = concat!($($name, "\n"),+);
-
         #[cfg(target_arch = "wasm32")]
-        #[used]
-        #[unsafe(link_section = "microscope.visualizers")]
-        static __MICROSCOPE_VISUALIZER_NAMES: [u8; __MICROSCOPE_VISUALIZER_LIST.len()] = {
-            let mut a = [0; __MICROSCOPE_VISUALIZER_LIST.len()];
-            let mut i = 0;
-            while i < a.len() {
-                a[i] = __MICROSCOPE_VISUALIZER_LIST.as_bytes()[i];
-                i += 1;
+        mod __microscope_visualizer_exports {
+            use super::*;
+
+            const LIST: &str = concat!($($name, "\n"),+);
+
+            #[used]
+            #[unsafe(link_section = "microscope.visualizers")]
+            static NAMES: [u8; LIST.len()] = {
+                let mut a = [0; LIST.len()];
+                let mut i = 0;
+                while i < a.len() {
+                    a[i] = LIST.as_bytes()[i];
+                    i += 1;
+                }
+                a
+            };
+
+            #[unsafe(export_name = "reserve")]
+            pub extern "C" fn __reserve(bytes: usize) -> usize {
+                $crate::reserve(bytes)
             }
-            a
-        };
 
-        #[cfg(target_arch = "wasm32")]
-        #[unsafe(no_mangle)]
-        pub extern "C" fn reserve(bytes: usize) -> usize {
-            $crate::reserve(bytes)
-        }
+            #[unsafe(export_name = "draw")]
+            pub extern "C" fn __draw(which: usize) -> u64 {
+                $crate::answer(
+                    &[$(|input, context| $crate::run($draw, input, context)),+],
+                    which,
+                )
+            }
 
-        #[cfg(target_arch = "wasm32")]
-        #[unsafe(no_mangle)]
-        pub extern "C" fn draw(which: usize) -> u64 {
-            $crate::answer(
-                &[$(|input, context| $crate::run($draw, input, context)),+],
-                which,
-            )
-        }
-
-        #[cfg(target_arch = "wasm32")]
-        #[unsafe(no_mangle)]
-        pub extern "C" fn last_panic() -> u64 {
-            $crate::last_panic()
+            #[unsafe(export_name = "last_panic")]
+            pub extern "C" fn __last_panic() -> u64 {
+                $crate::last_panic()
+            }
         }
     };
 }

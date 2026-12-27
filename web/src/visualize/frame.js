@@ -1,71 +1,107 @@
 (() => {
-  let url;
-
-  const cards = new Map();
+  const POOL = 4;
+  const MAX_MODULES = 64;
+  let url = null;
   let port = null;
+  const pool = [];
+  const modules = new Map();
 
-  function assert(condition, message) {
-    if (!condition) {
-      throw new Error(`assertion failed: ${message}`);
-    }
-  }
-
-  function release(card) {
-    cards.get(card)?.terminate();
-    cards.delete(card);
-  }
-
-  function start(card, renderer) {
-    assert(!cards.has(card), "a card's worker starts once it has none");
+  function spawn() {
     const worker = new Worker(url);
+    const entry = { worker, digests: new Set(), busy: false, card: null, id: null, digest: null };
     worker.addEventListener("message", (event) => {
-      if (cards.get(card) !== worker) {
-        return;
-      }
       const data = event.data;
-      port.postMessage({ ...data, card }, moving(data));
-      // A draw's worker lives for that draw alone, so nothing it left behind runs on.
-      if (data?.type === "visualization" || (data?.type === "error" && data.id !== null)) {
-        release(card);
+      if (!pool.includes(entry)) return;
+      const card = entry.card;
+      const id = entry.id;
+      const digest = entry.digest;
+      if (data?.type === "drawn" && data.bytes instanceof Uint8Array) {
+        if (digest !== null) entry.digests.add(digest);
+        entry.busy = false;
+        entry.card = null;
+        entry.id = null;
+        entry.digest = null;
+        port.postMessage({ type: "drawn", card, id, bytes: data.bytes }, [data.bytes.buffer]);
+      } else {
+        const message = typeof data?.message === "string" ? data.message : "the visualizer failed";
+        recycle(entry);
+        port.postMessage({ type: "error", card, id, message });
       }
     });
     worker.addEventListener("error", (event) => {
       event.preventDefault();
-      if (cards.get(card) === worker) {
-        port.postMessage({
-          type: "error",
-          card,
-          id: null,
-          error: {
-            message: event.message || "the worker failed",
-            file: null,
-            line: null,
-            column: null,
-          },
-        });
+      if (!pool.includes(entry)) return;
+      const card = entry.card;
+      const id = entry.id;
+      const message = event.message || "the worker failed";
+      recycle(entry);
+      if (card !== null) {
+        port.postMessage({ type: "error", card, id, message });
       }
     });
-    // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a worker's postMessage takes no target origin
-    worker.postMessage({ type: "load", source: renderer.source, name: renderer.name });
-    cards.set(card, worker);
-    return worker;
+    pool.push(entry);
+    return entry;
   }
 
-  /** The images a message carries, which move to the page rather than copy. */
-  function moving(data) {
-    return Array.isArray(data?.images)
-      ? data.images.filter((image) => image instanceof ImageBitmap)
-      : [];
+  function recycle(entry) {
+    const at = pool.indexOf(entry);
+    if (at !== -1) pool.splice(at, 1);
+    entry.worker.terminate();
+    if (url !== null && POOL > pool.length) spawn();
+  }
+
+  function release(card) {
+    for (const entry of pool.slice()) {
+      if (entry.busy && entry.card === card) {
+        recycle(entry);
+      }
+    }
+  }
+
+  function pick(digest) {
+    const warm = pool.find((entry) => !entry.busy && entry.digests.has(digest));
+    if (warm !== undefined) return warm;
+    const idle = pool.find((entry) => !entry.busy);
+    return idle === undefined ? spawn() : idle;
+  }
+
+  function remember(digest, wasm) {
+    if (wasm instanceof Uint8Array) {
+      if (modules.has(digest)) {
+        modules.delete(digest);
+      } else if (modules.size >= MAX_MODULES) {
+        modules.delete(modules.keys().next().value);
+      }
+      modules.set(digest, wasm);
+      return wasm;
+    }
+    return modules.get(digest) ?? null;
   }
 
   function receive(event) {
     const message = event.data;
     if (message?.type === "draw") {
       release(message.card);
-      const worker = start(message.card, message.renderer);
-      const { id, input, context } = message;
-      // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a worker's postMessage takes no target origin
-      worker.postMessage({ type: "draw", id, input, context });
+      const bytes = remember(message.digest, message.wasm);
+      const entry = pick(message.digest);
+      entry.busy = true;
+      entry.card = message.card;
+      entry.id = message.id;
+      entry.digest = message.digest;
+      const needsWasm = !entry.digests.has(message.digest);
+      const wasm = needsWasm ? bytes : null;
+      const transfer = message.input instanceof Uint8Array ? [message.input.buffer] : [];
+      entry.worker.postMessage(
+        {
+          type: "draw",
+          id: message.id,
+          name: message.name,
+          digest: message.digest,
+          wasm,
+          input: message.input,
+        },
+        transfer,
+      );
     } else if (message?.type === "release") {
       release(message.card);
     }
@@ -80,10 +116,8 @@
       return;
     }
     window.removeEventListener("message", hello);
-    // Keep the SES distribution intact and out of the application's realm.
-    url = URL.createObjectURL(
-      new Blob([event.data.ses, "\n;", WORKER_SOURCE], { type: "text/javascript" }),
-    );
+    url = URL.createObjectURL(new Blob([WORKER_SOURCE], { type: "text/javascript" }));
+    while (POOL > pool.length) spawn();
     port = event.ports[0];
     port.addEventListener("message", receive);
     port.start();

@@ -1,6 +1,6 @@
 import { chartColors } from "../charts/theme";
 import { assert } from "./assert";
-import type { OnSelect, Tip } from "./draw";
+import type { OnHover, OnSelect, Tip } from "./draw";
 import { pixelIndex, pixelName } from "./draw";
 import { isLine, type Visualization, type Shape } from "./visualization";
 
@@ -63,6 +63,7 @@ export function buildCanvas(
   visualization: Visualization,
   tip: Tip,
   onSelect?: OnSelect,
+  onHover?: OnHover,
 ): HTMLCanvasElement {
   const canvas = document.createElement("canvas");
   canvas.className = styles.visualization ?? "";
@@ -144,8 +145,14 @@ export function buildCanvas(
     return null;
   };
 
+  let lastHovered: string | null = null;
   canvas.addEventListener("mousemove", (event) => {
     const found = find(event);
+    const nextHover = found?.hit.select ?? null;
+    if (onHover && nextHover !== lastHovered) {
+      lastHovered = nextHover;
+      onHover(nextHover);
+    }
     canvas.style.cursor = found?.hit.select !== undefined && onSelect ? "pointer" : "";
     if (found === null) {
       tip.hide();
@@ -165,6 +172,10 @@ export function buildCanvas(
     }
   });
   canvas.addEventListener("mouseleave", () => {
+    if (onHover && lastHovered !== null) {
+      lastHovered = null;
+      onHover(null);
+    }
     canvas.style.cursor = "";
     tip.hide();
   });
@@ -398,9 +409,6 @@ function paint(
 function imageSource(
   shape: Extract<Shape, { type: "image" }>,
 ): { image: CanvasImageSource; columns: number; rows: number } | null {
-  if ("rendered" in shape) {
-    return { image: shape.rendered, columns: shape.rendered.width, rows: shape.rendered.height };
-  }
   assert(
     shape.pixels.length === shape.columns * shape.rows * 4,
     "image pixels hold 4 bytes per column and row",

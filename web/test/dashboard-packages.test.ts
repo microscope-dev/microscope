@@ -1,4 +1,5 @@
-import { runInNewContext } from "node:vm";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 
 import { expect, test } from "vitest";
 
@@ -10,9 +11,15 @@ import {
   type View,
   withPanelHeight,
 } from "../src/dashboards/model";
-import { marks, parsePlugin, prepare } from "../src/dashboards/packages";
+import { marks, parseWasmPluginFile, prepare } from "../src/dashboards/packages";
 import { fit } from "../src/dashboards/packages/project";
+import { decodeAnswer, encodeValue, visualizerNames } from "../src/visualize/protocol";
 import { validate } from "../src/visualize/visualization";
+import { encodeSimpleAnswer, hostileImportWasm, staticVisualizerWasm } from "./wasm-fixtures";
+
+const WASM_BYTES = readFileSync(path.join(import.meta.dirname, "../generated/visualizers.wasm"));
+const WASM_MODULE = new WebAssembly.Module(WASM_BYTES);
+const WASM_NAMES = visualizerNames(WASM_MODULE);
 
 function data(schema: string, rows: Rows["rows"]): Rows {
   const columns = schema.split(" ").map((key) => {
@@ -72,41 +79,65 @@ const spans = data("ts:timestamp duration:duration name span_id parent_id trace_
   ["1800000000000000003", "2", "orphan", "o", "absent", "t"],
 ]);
 
-const utc = { zone: () => "UTC", wall: (ns: bigint) => ns };
+const PALETTE = {
+  ink: "#000000",
+  ink2: "#333333",
+  ink3: "#666666",
+  paper: "#ffffff",
+  surface: "#ffffff",
+  line: "#cccccc",
+  accent: "#0000ff",
+  changed: "#ff8800",
+  good: "#008000",
+  bad: "#ff0000",
+  series: ["#ffa500", "#0000ff", "#008000", "#ff0000", "#800080", "#008080", "#ff69b4", "#8b4513"],
+  heat: ["#ffffff", "#808080", "#000000"],
+};
 
-// Execute only the scripts shipped with the test build. Clone across realms like postMessage.
 function draw(
   view: View,
   result: Result,
   width = 300,
   offset = 0,
   height = 90,
-  { zone, wall } = utc,
+  zones: readonly (readonly [bigint, bigint, string])[] = [],
 ) {
   const frame = prepare(view, result, width, offset, height);
-  let visualization: unknown;
-  const theme = {
-    ink: "black",
-    bad: "red",
-    good: "green",
-    accent: "blue",
-    series: ["orange"],
-    heat: ["white", "gray", "black"],
-  };
-  runInNewContext(frame.code.source, {
-    microscope: {
-      theme,
-      zone,
-      wall,
-      draw(fn: (input: unknown, context: { width: number }) => unknown) {
-        visualization = fn(frame.input, { width });
-      },
+  const which = WASM_NAMES.indexOf(frame.plugin.wasmName);
+  expect(which).toBeGreaterThanOrEqual(0);
+  const encoded = encodeValue({
+    input: frame.input,
+    context: {
+      previous: null,
+      paths: frame.paths,
+      width,
+      height,
+      theme: "light",
+      palette: PALETTE,
+      zones,
     },
+    state: { controls: {}, selected: null },
   });
-  expect(frame.indices.length).toBe(frame.input.rows.length);
+  const instance = new WebAssembly.Instance(WASM_MODULE, {});
+  const exports = instance.exports as {
+    memory: WebAssembly.Memory;
+    reserve: (n: number) => number;
+    draw: (idx: number) => bigint;
+  };
+  const ptr = exports.reserve(encoded.byteLength) >>> 0;
+  new Uint8Array(exports.memory.buffer, ptr, encoded.byteLength).set(encoded);
+  const packed = BigInt.asUintN(64, exports.draw(which));
+  const outPtr = Number(packed >> 32n);
+  const outLen = Number(packed & 0xffff_ffffn);
+  const raw = new Uint8Array(exports.memory.buffer, outPtr, outLen).slice();
+  const answer = decodeAnswer(raw, frame.indices.length);
+  if (answer.kind === "error") {
+    throw new Error(answer.message);
+  }
+  expect(frame.indices.length).toBe(frame.rowCount);
   return {
     ...frame,
-    visualization: validate(structuredClone(visualization), frame.indices.length),
+    visualization: validate(answer.visualization, frame.indices.length),
   };
 }
 
@@ -142,8 +173,8 @@ test("every package emits a validated, selectable visualization", () => {
   };
   expect(Object.keys(fixtures).toSorted()).toEqual(marks().toSorted());
   for (const [mark, result] of Object.entries(fixtures)) {
-    const { visualization, code } = draw(mark, result);
-    expect(parsePlugin(code.source).projection).toBe(mark);
+    const { visualization, plugin: pkg } = draw(mark, result);
+    expect(pkg.projection).toBe(mark);
     expect(visualization.bands?.length, mark).toBeGreaterThan(0);
     expect(visualization.caption, mark).toBeTruthy();
   }
@@ -155,7 +186,7 @@ test("heatmap colors run from the first of the ramp to the last", () => {
     [2, 5, 99],
   ]);
   const { visualization } = draw("heatmap", bins);
-  expect(visualization.shapes.map((shape) => shape.fill)).toEqual(["white", "black"]);
+  expect(visualization.shapes.map((shape) => shape.fill)).toEqual(["#ffffff", "#000000"]);
 });
 
 test.each(["ranked", "breakdown", "timeline", "waterfall"])(
@@ -254,7 +285,7 @@ test("latency uses real bucket positions, leaves gaps and counts only strict bre
     [200, 300, 2],
     [500, 600, 3],
   ]);
-  expect(visualization.shapes.filter((s) => s.fill === "red")).toHaveLength(1);
+  expect(visualization.shapes.filter((s) => s.fill === "#ff0000")).toHaveLength(1);
 });
 
 test("a latency column that is not in ms is reported before drawing", () => {
@@ -275,7 +306,7 @@ test("trace duration bars keep the same scale across windows", () => {
   const frame = draw("traces", result, 500, 24, 24);
   expect(frame.visualization.caption).toContain("max 100 ns");
   expect(frame.visualization.shapes).toContainEqual(
-    expect.objectContaining({ width: 22.5, fill: "blue" }),
+    expect.objectContaining({ width: 22.5, fill: "#0000ff" }),
   );
 });
 
@@ -330,7 +361,9 @@ test("functions merge matching identities across callers, not names or recursive
 });
 
 test("charts read time on the chosen zone's clock", () => {
-  const kolkata = { zone: () => "IST", wall: (ns: bigint) => ns + 19_800_000_000_000n };
+  const kolkata: [bigint, bigint, string][] = [
+    [-1_000_000_000_000_000n, 19_800_000_000_000n, "IST"],
+  ];
   const texts = (view: View, result: Result) =>
     draw(view, result, 600, 0, 216, kolkata).visualization.shapes.flatMap((shape) =>
       shape.type === "text" ? [shape.text] : [],
@@ -355,12 +388,15 @@ test("daily ticks stay at midnight when the clocks change", () => {
   const hour = 3_600_000_000_000n;
   const day = 24n * hour;
   // Clocks go back an hour halfway through the third day.
-  const wall = (ns: bigint) => ns - (ns < 2n * day + 12n * hour ? 4n : 5n) * hour;
+  const zones: [bigint, bigint, string][] = [
+    [-day, -4n * hour, "EDT"],
+    [2n * day + 12n * hour, -5n * hour, "EST"],
+  ];
   const week = data(
     "ts:timestamp n:int",
     Array.from({ length: 6 }, (_, i) => [String(4n * hour + BigInt(i) * day), i]),
   );
-  const { shapes } = draw("line", week, 700, 0, 216, { zone: () => "EST", wall }).visualization;
+  const { shapes } = draw("line", week, 700, 0, 216, zones).visualization;
   const ticks = shapes.flatMap((shape) =>
     shape.type === "text" && shape.text.startsWith("1970-") ? [shape.text] : [],
   );
@@ -397,9 +433,9 @@ test("formats UTC, milliseconds and trace labels without exposing full IDs", () 
   const waterfall = draw("waterfall", requests, 700);
   expect(waterfall.visualization.shapes).toEqual(
     expect.arrayContaining([
-      expect.objectContaining({ text: "ERROR checkout: charge", fill: "red" }),
+      expect.objectContaining({ text: "ERROR checkout: charge", fill: "#ff0000" }),
       expect.objectContaining({ text: "200 ms" }),
-      expect.objectContaining({ text: "checkout: charge retry", fill: "green" }),
+      expect.objectContaining({ text: "checkout: charge retry", fill: "#008000" }),
       expect.objectContaining({ text: "100 ms" }),
     ]),
   );
@@ -433,18 +469,20 @@ test("ranked includes losses and shares keep the full denominator when scrolled"
   );
 });
 
-test("the manifest must be the first line and declare valid options", () => {
-  const header = { id: "team/chart@1", projection: "line" };
-  expect(() => parsePlugin(`\n// microscope: ${JSON.stringify(header)}`)).toThrow();
-  for (const changes of [
-    { id: "line" },
-    { projection: "constructor" },
-    { options: { mark: 1 } },
-    { options: { panelHeight: 300 } },
-    { options: { bad: 0 } },
-    { options: { bad: [] } },
-  ])
-    expect(() =>
-      parsePlugin(`// microscope: ${JSON.stringify({ ...header, ...changes })}`),
-    ).toThrow();
+test("custom Wasm plugin files refuse imports, empty modules, and invalid names", () => {
+  expect(() => parseWasmPluginFile({ file: "empty.wasm", wasm: new Uint8Array() })).toThrow();
+  expect(() => parseWasmPluginFile({ file: "imp.wasm", wasm: hostileImportWasm("imp") })).toThrow(
+    /may not import/u,
+  );
+  expect(() =>
+    parseWasmPluginFile({
+      file: "bad.wasm",
+      wasm: staticVisualizerWasm("Bad Name!", encodeSimpleAnswer({})),
+    }),
+  ).toThrow(/invalid visualizer name/u);
+  const ok = parseWasmPluginFile({
+    file: "multi.wasm",
+    wasm: staticVisualizerWasm(["pool", "team/routes"], encodeSimpleAnswer({})),
+  });
+  expect(ok.map((p) => p.id)).toEqual(["pool", "team/routes"]);
 });

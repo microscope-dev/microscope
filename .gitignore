@@ -3,6 +3,9 @@
 /result
 /target/
 /sdk/rust-probes/target/
+/sdk/rust-visualizer/target/
+/views/visualizers-wasm/target/
+/tests/fixtures/visualizers/target/
 __pycache__/
 
 !/.claude/

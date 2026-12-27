@@ -1,6 +1,6 @@
-//! The page that runs renderers. Its CSP sandboxes it into an opaque origin
-//! with no network, cookies, or storage; each renderer then runs in a worker
-//! with an SES compartment that receives only the visualization API and numeric arrays.
+//! The page that runs visualizers. Its CSP sandboxes it into an opaque origin
+//! with no network, cookies, or storage; each visualizer runs in a worker as a
+//! zero-import WebAssembly module with a fresh instance per draw.
 
 use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse as _, Response};
@@ -9,9 +9,9 @@ const FRAME: &str = include_str!("../../../../web/src/visualize/frame.js");
 
 const WORKER: &str = include_str!("../../../../web/src/visualize/worker.js");
 
-/// Only the isolated frame and its workers need dynamic evaluation for SES.
+/// Only the isolated frame and its workers compile WebAssembly visualizers.
 const POLICY: &str = "sandbox allow-scripts; default-src 'none'; \
-    script-src 'unsafe-inline' 'unsafe-eval'; worker-src blob:; \
+    script-src 'unsafe-inline' 'wasm-unsafe-eval'; worker-src blob:; \
     frame-ancestors 'self'; base-uri 'none'; form-action 'none'";
 
 pub fn response() -> Response {
