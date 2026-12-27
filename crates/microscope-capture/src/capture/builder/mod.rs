@@ -485,6 +485,9 @@ impl CaptureRecorder {
         if !timed || sampled == 0 || total == 0 {
             return None;
         }
+        if sampled > total {
+            return self.fit_samples(total);
+        }
 
         let missing = total.saturating_sub(sampled);
         if missing > 0 && u128::from(sampled) * 1000 < u128::from(total) * 995 {

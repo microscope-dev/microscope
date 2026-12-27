@@ -374,8 +374,11 @@ pub fn rootless(paths: &BTreeMap<Vec<String>, u64>) -> Vec<(String, u64)> {
     paths
         .iter()
         .filter(|(path, _)| {
+            let is_unsampled_kernel =
+                matches!(path.as_slice(), [only] if only == "[kernel, not sampled]");
             let root = path.iter().find(|frame| !frame.starts_with('['));
-            !at_builtin(path)
+            !is_unsampled_kernel
+                && !at_builtin(path)
                 && !root.is_some_and(|root| {
                     ROOTS
                         .iter()

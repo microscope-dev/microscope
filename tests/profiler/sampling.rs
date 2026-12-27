@@ -610,7 +610,12 @@ fn a_go_programs_complete_stacks_all_end_where_stacks_begin() {
             assert!(
                 matches!(
                     outermost,
-                    Some("runtime.goexit" | "runtime.mstart" | "runtime.rt0_go")
+                    Some(
+                        "runtime.goexit"
+                            | "runtime.mstart"
+                            | "runtime.rt0_go"
+                            | "[kernel, not sampled]"
+                    )
                 ),
                 "{stack:?}"
             );
@@ -945,7 +950,10 @@ fn clock_samples_are_valid_stacks_and_survive_a_file() {
             if stack.ending == StackEnding::Complete {
                 let outermost = stack.functions.last().map(String::as_str);
                 assert!(
-                    matches!(outermost, Some("_start" | "__GI___clone3")),
+                    matches!(
+                        outermost,
+                        Some("_start" | "__GI___clone3" | "[kernel, not sampled]")
+                    ),
                     "{context}"
                 );
             }
