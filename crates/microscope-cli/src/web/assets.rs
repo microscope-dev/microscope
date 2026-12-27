@@ -133,4 +133,69 @@ mod tests {
         );
         assert!(find_in("/assets/index-1.js", |_| None).is_none());
     }
+
+    mod freshness {
+        include!("../../web_freshness.rs");
+
+        #[test]
+        fn warns_when_build_web_is_missing_or_older_than_web_src() {
+            struct Cleanup(PathBuf);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    let _ = std::fs::remove_dir_all(&self.0);
+                }
+            }
+            let root = std::env::temp_dir().join(format!(
+                "microscope-web-freshness-{}-{}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos())
+            ));
+            let _cleanup = Cleanup(root.clone());
+            let web_dir = root.join("web");
+            let built_dir = root.join("build/web");
+            std::fs::create_dir_all(web_dir.join("src/app")).expect("mkdir web/src");
+
+            // Missing build/web warns.
+            let missing = stale_web_source(&web_dir, &built_dir).expect("missing warning");
+            assert!(missing.contains("just web-build"), "{missing}");
+
+            // Fresh build/web (newer than web/src) produces no warning.
+            std::fs::create_dir_all(&built_dir).expect("mkdir build/web");
+            let now = SystemTime::now();
+            let older = now - std::time::Duration::from_secs(60);
+            let src_file = web_dir.join("src/app/main.ts");
+            std::fs::write(&src_file, "export const x = 1;").expect("write src");
+            std::fs::File::options()
+                .write(true)
+                .open(&src_file)
+                .expect("open src")
+                .set_modified(older)
+                .expect("set src mtime");
+            let built_file = built_dir.join("index.html");
+            std::fs::write(&built_file, "<html></html>").expect("write built");
+            std::fs::File::options()
+                .write(true)
+                .open(&built_file)
+                .expect("open built")
+                .set_modified(now)
+                .expect("set built mtime");
+            assert_eq!(stale_web_source(&web_dir, &built_dir), None);
+
+            // Editing web/src after build/web triggers a stale-assets warning naming the file.
+            let newer = now + std::time::Duration::from_secs(60);
+            std::fs::File::options()
+                .write(true)
+                .open(&src_file)
+                .expect("open src")
+                .set_modified(newer)
+                .expect("set newer src mtime");
+            let stale = stale_web_source(&web_dir, &built_dir).expect("stale warning");
+            assert!(
+                stale.contains("web/src/app/main.ts") && stale.contains("just web-build"),
+                "{stale}"
+            );
+        }
+    }
 }

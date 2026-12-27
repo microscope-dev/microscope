@@ -1,8 +1,13 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+mod freshness {
+    include!("web_freshness.rs");
+}
+
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
+    println!("cargo::rerun-if-changed=web_freshness.rs");
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it"));
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets it"));
     web_assets(&manifest, &out);
@@ -22,9 +27,16 @@ fn main() {
 /// keys on the same cfg.
 fn web_assets(manifest: &Path, out: &Path) {
     let root = manifest.join("../../build/web");
+    let web_dir = manifest.join("../../web");
     let mut files = Vec::new();
     if std::env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_none() {
         println!("cargo::rerun-if-changed={}", root.display());
+        for input in ["src", "index.html", "package.json", "vite.config.ts"] {
+            println!("cargo::rerun-if-changed={}", web_dir.join(input).display());
+        }
+        if let Some(warning) = freshness::stale_web_source(&web_dir, &root) {
+            println!("cargo::warning={warning}");
+        }
         collect(&root, &root, &mut files);
         files.sort();
     }
