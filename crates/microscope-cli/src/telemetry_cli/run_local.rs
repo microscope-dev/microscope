@@ -941,6 +941,9 @@ fn build_auto_env(
     if let Some(sock) = &bound.statsd_uds {
         auto_env.push(("DD_DOGSTATSD_SOCKET", sock.display().to_string()));
     }
+    // Python block-buffers stdout on a pipe; unbuffer by default so print()
+    // streams live and reaches `microscope logs` even if the process is killed.
+    auto_env.push(("PYTHONUNBUFFERED", "1".to_owned()));
     (service_name, auto_env)
 }
 

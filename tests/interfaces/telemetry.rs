@@ -587,3 +587,75 @@ with urllib.request.urlopen(req, timeout=5) as resp:
 
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+#[test]
+fn run_unbuffers_python_stdout_by_default_and_respects_user_override() {
+    use std::io::{BufRead as _, BufReader};
+
+    let scratch = unique_temp_dir("python-unbuffered");
+    let run_dir = scratch.join("unbuffered");
+
+    // Child prints without flush and then blocks on stdin; without PYTHONUNBUFFERED=1,
+    // Python block-buffers stdout on a pipe so the line never arrives while running.
+    let mut child = Command::new(microscope_bin())
+        .args(["run", "--collect", "output", "-o"])
+        .arg(&run_dir)
+        .args([
+            "--",
+            "python3",
+            "-c",
+            "import sys; print('tick 0'); sys.stdin.read(1)",
+        ])
+        .env_remove("PYTHONUNBUFFERED")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut line = String::new();
+        let mut buf = BufReader::new(stdout);
+        let _ = buf.read_line(&mut line);
+        let _ = tx.send(line);
+    });
+
+    let got = rx.recv_timeout(Duration::from_secs(3));
+    drop(child.stdin.take());
+    let status = child.wait().unwrap();
+    let _ = reader.join();
+
+    let line = got.expect("python print() should stream immediately under `microscope run`");
+    assert_eq!(line.trim(), "tick 0");
+    assert!(status.success());
+
+    // Respect explicit PYTHONUNBUFFERED in the caller's environment and via --env.
+    for (name, extra_args, env_val) in [
+        ("caller-env", &[][..], Some("0")),
+        ("cli-env", &["--env", "PYTHONUNBUFFERED=0"][..], None),
+    ] {
+        let dir = scratch.join(name);
+        let mut cmd = Command::new(microscope_bin());
+        cmd.args(["run", "--collect", "output", "-o"])
+            .arg(&dir)
+            .args(extra_args)
+            .args([
+                "--",
+                "python3",
+                "-c",
+                "import os; print(os.environ.get('PYTHONUNBUFFERED', ''), flush=True)",
+            ]);
+        if let Some(val) = env_val {
+            cmd.env("PYTHONUNBUFFERED", val);
+        } else {
+            cmd.env_remove("PYTHONUNBUFFERED");
+        }
+        let out = cmd.output().unwrap();
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "0");
+    }
+
+    let _ = std::fs::remove_dir_all(&scratch);
+}
