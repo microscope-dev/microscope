@@ -555,6 +555,20 @@ pub fn interpreted_children<'a, P: TargetRead>(
     })
 }
 
+#[must_use]
+pub fn interpreted_array_info(
+    reference: &ValueChildrenReference,
+) -> Option<(Arc<[u64]>, Arc<str>)> {
+    let bound = reference
+        .view
+        .as_ref()?
+        .bound
+        .as_deref()?
+        .downcast_ref::<InterpretedChildren>()?;
+    let array = bound.array.as_ref()?;
+    Some((Arc::clone(&array.shape), Arc::clone(&array.element_name)))
+}
+
 pub fn present_slot(
     (stop, context, frame): (StopId, ExecutionContext, StackFrameId),
     runtime: &BoundRuntime,

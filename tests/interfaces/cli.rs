@@ -1521,3 +1521,69 @@ inspect()
         "{stdout}"
     );
 }
+
+#[test]
+fn numpy_arrays_show_shape_dtype_and_clean_omission() {
+    let scratch = support::ScratchDir::new("cli-np-shape");
+    let script = scratch.path().join("arr.py");
+    let py = support::python::interpreter("3.14");
+    let site = py.with_file_name("site");
+    std::fs::write(
+        &script,
+        format!(
+            "\
+import sys
+sys.path.insert(0, {site:?})
+import numpy as np
+
+def check():
+    empty = np.zeros((0, 3))
+    grid = np.arange(12, dtype=np.int32).reshape(3, 4)
+    big = np.arange(10000).reshape(100, 100)
+    return empty, grid, big
+
+check()
+",
+            site = site.to_string_lossy()
+        ),
+    )
+    .expect("write script");
+    let stdout = assert_success(microscope(&[
+        "debug",
+        "--batch",
+        "--no-config",
+        "-e",
+        &format!("break {}:9", script.display()),
+        "-e",
+        "run",
+        "-e",
+        "print empty",
+        "-e",
+        "print grid",
+        "-e",
+        "print big",
+        "--",
+        &py.to_string_lossy(),
+        &script.to_string_lossy(),
+    ]));
+    assert!(
+        stdout.contains("array([], shape=(0, 3), dtype=float64)"),
+        "empty array lost its shape:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("shape=(3, 4) dtype=int32 [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]]"),
+        "grid should show shape and dtype first:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("shape=(100, 100) dtype=int64 ["),
+        "large array should show shape and dtype first:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("omitted>"),
+        "large array should indicate omitted elements:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("ValueNodes"),
+        "internal ValueNodes limit name must not leak to user:\n{stdout}"
+    );
+}

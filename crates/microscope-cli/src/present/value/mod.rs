@@ -743,7 +743,6 @@ fn finish_truncated_sequence(
     remaining: &mut InspectionLimits,
     budget_stack: &mut Vec<InspectionLimits>,
     depth: u64,
-    resource: InspectionLimit,
 ) {
     let mut skipped = 1_u64;
     while let Some(item) = work.pop() {
@@ -755,7 +754,7 @@ fn finish_truncated_sequence(
                 ..
             } if seq_depth == depth => {
                 let total_omitted = skipped.saturating_add(omitted);
-                output.text(format!("<{total_omitted} omitted ({resource:?} limit)>"));
+                output.text(format!("<{total_omitted} omitted>"));
                 output.close(closing);
                 return;
             }
@@ -770,7 +769,7 @@ fn finish_truncated_sequence(
             _ => {}
         }
     }
-    output.text(format!("<truncated: {resource:?}>"));
+    output.text("<truncated>".to_owned());
 }
 
 fn has_expandable_children(child: &microscope_engine::ValueChild, raw: bool) -> bool {
@@ -845,6 +844,19 @@ fn hexadecimal_text(type_info: &TypeInfo, state: &VariableState) -> Option<Strin
         }
         (IntegerValue::Signed(value), None) => Some(format!("{value:#x}")),
         (IntegerValue::Unsigned(value), _) => Some(format!("{value:#x}")),
+    }
+}
+
+fn array_shape_text(shape: &[u64]) -> String {
+    match shape {
+        [one] => format!("({one},)"),
+        many => format!(
+            "({})",
+            many.iter()
+                .map(u64::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
     }
 }
 
@@ -1025,8 +1037,9 @@ pub async fn expanded(
                         &mut remaining,
                         &mut budget_stack,
                         depth,
-                        resource,
                     );
+                } else if resource == InspectionLimit::ValueNodes {
+                    output.text("<truncated>".to_owned());
                 } else {
                     output.text(format!("<truncated: {resource:?}>"));
                 }
@@ -1042,7 +1055,18 @@ pub async fn expanded(
             let has_items = page.as_ref().is_some_and(|page| {
                 !page.children.is_empty() || page.completion.exhaustion().is_some()
             });
-            output.open(format!("{length} {opening}"));
+            let header = if let Some((shape, dtype)) =
+                microscope_engine::interpreted_array_info(reference)
+            {
+                if depth == 0 {
+                    format!("shape={} dtype={dtype} {opening}", array_shape_text(&shape))
+                } else {
+                    opening.to_owned()
+                }
+            } else {
+                format!("{length} {opening}")
+            };
+            output.open(header);
             work.push(Work::CloseSequence {
                 closing: closing.to_owned(),
                 depth: depth + 1,
@@ -1084,8 +1108,9 @@ pub async fn expanded(
                     &mut remaining,
                     &mut budget_stack,
                     depth,
-                    resource,
                 );
+            } else if resource == InspectionLimit::ValueNodes {
+                output.text("<truncated>".to_owned());
             } else {
                 output.text(format!("<truncated: {resource:?}>"));
             }

@@ -447,12 +447,19 @@ pub(super) fn array_text(values: &Values<'_, '_>, array: &Array, summary: &mut S
 
     match array.element {
         Element::Read(element, name) => {
-            let elements = nested(values, array, element, 0, summary);
-            if array.mask.is_some() {
-                format!("masked_array({elements}, dtype={name})")
+            let prefix = if array.mask.is_some() {
+                "masked_array"
             } else {
-                format!("array({elements}, dtype={name})")
+                "array"
+            };
+            if array.shape.contains(&0) {
+                return format!(
+                    "{prefix}([], shape={}, dtype={name})",
+                    shape_text(&array.shape)
+                );
             }
+            let elements = nested(values, array, element, 0, summary);
+            format!("{prefix}({elements}, dtype={name})")
         }
         Element::Unread(ref name, why) => {
             note(summary, why.to_owned());

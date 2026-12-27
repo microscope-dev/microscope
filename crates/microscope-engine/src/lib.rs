@@ -65,6 +65,15 @@ pub fn unsupported_v8_layout(image: &ModuleImage) -> Option<Arc<str>> {
     microscope_lang_node::runtime_from_image(image).and_then(|runtime| runtime.layout.err())
 }
 
+/// Returns `(shape, dtype_name)` when `reference` points to an interpreted
+/// multidimensional array (such as a `numpy.ndarray`).
+#[must_use]
+pub fn interpreted_array_info(
+    reference: &ValueChildrenReference,
+) -> Option<(Arc<[u64]>, Arc<str>)> {
+    inspect::interpreted::interpreted_array_info(reference)
+}
+
 /// Returns true when `path` is a Node.js executable (or dynamically links `libnode`).
 #[must_use]
 pub fn is_node_executable(path: &std::path::Path) -> bool {

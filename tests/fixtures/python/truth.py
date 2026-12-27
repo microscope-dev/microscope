@@ -115,6 +115,8 @@ def array_text(value):
         if array.dtype.byteorder == ">":
             name += " (big-endian)"
         return "<numpy.ndarray of shape %r, dtype %s>" % (tuple(array.shape), name)
+    if 0 in array.shape:
+        return "array([], shape=%r, dtype=%s)" % (tuple(array.shape), _ARRAY_ELEMENTS[number])
     counted = [1]
 
     def nested(part, depth):
