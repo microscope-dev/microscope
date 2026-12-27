@@ -276,8 +276,17 @@ static uint64_t now_ns(void) {
     return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
 }
 
+static volatile uint64_t nap_sink = 0;
+
 __attribute__((noinline)) static void nap(void) {
-    usleep(4000); // sleep-ok: workload
+    uint64_t end = now_ns() + 1000000ULL;
+    uint64_t acc = 1;
+    while (now_ns() < end) {
+        acc = acc * 6364136223846793005ULL + 1442695040888963407ULL;
+        __asm__ volatile("" : "+r"(acc));
+    }
+    nap_sink ^= acc;
+    usleep(3000); // sleep-ok: workload
     __asm__ volatile("");
 }
 
@@ -981,5 +990,101 @@ int main(void) {
 
     let _ = child.kill();
     let _ = child.wait();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn live_macos_short_bursts_attribute_cpu_to_work_not_sleep() {
+    let dir = temp_dir("short_bursts");
+    let bin = compile_c(
+        &dir,
+        "short_bursts",
+        r#"
+#include <stdint.h>
+#include <time.h>
+#include <unistd.h>
+
+static volatile uint64_t sink = 0;
+
+static uint64_t thread_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+__attribute__((noinline))
+void burn_work(uint64_t dur_ns) {
+    uint64_t end = thread_ns() + dur_ns;
+    uint64_t acc = 1;
+    while (thread_ns() < end) {
+        for (int i = 0; i < 128; i++) {
+            acc = acc * 6364136223846793005ULL + 1442695040888963407ULL;
+            __asm__ volatile("" : "+r"(acc));
+        }
+    }
+    sink ^= acc;
+}
+
+__attribute__((noinline))
+void rest_sleep(useconds_t us) {
+    usleep(us); // sleep-ok: workload
+    sink += 1;
+}
+
+int main(void) {
+    struct timespec start, now;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    for (;;) {
+        burn_work(300000ULL);
+        rest_sleep(1500);
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        int64_t elapsed_ms = (now.tv_sec - start.tv_sec) * 1000
+            + (now.tv_nsec - start.tv_nsec) / 1000000;
+        if (elapsed_ms >= 1500) {
+            break;
+        }
+    }
+    return 0;
+}
+"#,
+        &[],
+    );
+
+    let options = default_clock_options(999);
+    let recording = record(Command::new(&bin), &options).expect("record short bursts fixture");
+    assert!(recording.status.success(), "target exited non-zero");
+
+    let top = recording.profile.top(StackView::Code);
+    let total: u64 = top.iter().map(|f| f.own).sum();
+    let burn = top
+        .iter()
+        .find(|f| f.name.contains("burn_work"))
+        .map_or(0, |f| f.total);
+    let rest = top
+        .iter()
+        .filter(|f| {
+            f.name.contains("rest_sleep")
+                || f.name.contains("usleep")
+                || f.name.contains("semwait_signal")
+        })
+        .map(|f| f.total)
+        .max()
+        .unwrap_or(0);
+    assert!(total > 0, "expected non-zero sampled CPU for short bursts");
+    let burn_share = burn as f64 / total as f64;
+    let rest_share = rest as f64 / total as f64;
+    assert!(
+        burn_share >= 0.70,
+        "short bursts should charge CPU to burn_work (>= 70%), got burn={:.1}% rest={:.1}% (top={top:?})",
+        burn_share * 100.0,
+        rest_share * 100.0,
+    );
+    assert!(
+        rest_share <= 0.25,
+        "short bursts should not charge CPU to rest_sleep (<= 25%), got burn={:.1}% rest={:.1}%",
+        burn_share * 100.0,
+        rest_share * 100.0,
+    );
+
     let _ = fs::remove_dir_all(&dir);
 }

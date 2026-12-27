@@ -89,8 +89,8 @@ struct ScratchThread {
     tsd_base: u64,
     captured: bool,
 
-    /// Whether the thread was running when it was first seen, before it was suspended.
-    first_running: bool,
+    /// Whether the thread was `TH_STATE_RUNNING` before the task was suspended.
+    running: bool,
     cpu_us: u64,
     regs: [u64; AARCH64_DWARF_REGISTERS.len()],
     sp: u64,
@@ -871,7 +871,7 @@ fn sample_process(
                 darwin_tid: 0,
                 tsd_base: 0,
                 captured: false,
-                first_running: false,
+                running: false,
                 cpu_us: 0,
                 regs: [0; AARCH64_DWARF_REGISTERS.len()],
                 sp: 0,
@@ -889,8 +889,8 @@ fn sample_process(
         slot.darwin_tid = darwin_tid;
         slot.tsd_base = thread_handle & !7;
         slot.captured = false;
-        slot.first_running = !proc.threads.contains_key(&darwin_tid)
-            && sys::thread_basic_info(port).is_ok_and(|info| info.run_state == TH_STATE_RUNNING);
+        slot.running =
+            sys::thread_basic_info(port).is_ok_and(|info| info.run_state == TH_STATE_RUNNING);
         slot.interpreted_record.clear();
         slot.resolved_py_state = 0;
         slot.discovered_stack_end = None;
@@ -916,8 +916,10 @@ fn sample_process(
             };
             slot.cpu_us = basic.user_time_us.saturating_add(basic.system_time_us);
             let prev = proc.threads.get(&slot.darwin_tid);
-            if prev.is_some_and(|p| p.prev_cpu_us == slot.cpu_us) {
-                // It has not run since the last tick, so there is nothing to sample.
+            if !slot.running || prev.is_some_and(|p| p.prev_cpu_us == slot.cpu_us) {
+                // Either the thread is not running right now (leave its CPU delta
+                // banked for the next tick that catches it on-CPU), or it has not
+                // accumulated any CPU time since its last sample.
                 slot.captured = true;
                 continue;
             }
@@ -1028,6 +1030,19 @@ fn sample_process(
         // `_suspend` drops right here -> `task_resume2` BEFORE port metadata & deallocation!
     });
     let suspend_ns = u64::try_from(suspend_start.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    // Re-check `run_state` immediately after `task_resume2`: if a thread slipped
+    // into a blocking wait (e.g. `__semwait_signal` / `kevent`) in the gap
+    // between the pre-suspend check and `task_suspend2`, it resumes
+    // `TH_STATE_WAITING`, so leave its CPU delta banked for the next on-CPU hit.
+    for slot in scratch.iter_mut().take(live_count) {
+        if slot.running
+            && slot.captured
+            && let Some(port) = ports.get(slot.port_idx)
+        {
+            slot.running =
+                sys::thread_basic_info(port).is_ok_and(|info| info.run_state == TH_STATE_RUNNING);
+        }
+    }
     if let Ok(mut samples) = shared.suspend_ns_samples.lock()
         && samples.len() < 4096
     {
@@ -1063,7 +1078,7 @@ fn sample_process(
             .or_insert_with(|| ThreadState {
                 capture_tid,
                 prev_cpu_us: cpu_us,
-                was_running: item.first_running,
+                was_running: item.running,
                 ..ThreadState::default()
             });
         if !entry.name_emitted {
@@ -1084,8 +1099,10 @@ fn sample_process(
         }
 
         let cpu_delta_us = cpu_us.saturating_sub(entry.prev_cpu_us);
-        entry.prev_cpu_us = cpu_us;
-        let on_cpu = cpu_delta_us > 0 || item.first_running;
+        let on_cpu = item.running && (first_sample || cpu_delta_us > 0);
+        if on_cpu {
+            entry.prev_cpu_us = cpu_us;
+        }
 
         if item.resolved_py_state != 0 {
             entry.py_state = item.resolved_py_state;
