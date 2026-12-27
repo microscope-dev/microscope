@@ -67,7 +67,8 @@ static __always_inline int sampled_in(u32 every)
 	u64 *count = bpf_map_lookup_elem(&SAMPLED, &key);
 	if (!count)
 		return 1;
-	u64 next = __sync_fetch_and_add(count, 1) + 1;
+	u64 next = *count + 1;
+	*count = next;
 	return next % every == 0;
 }
 
@@ -209,7 +210,7 @@ static __always_inline void lost_as(u32 why)
 {
 	u64 *count = bpf_map_lookup_elem(&LOST, &why);
 	if (count)
-		__sync_fetch_and_add(count, 1);
+		*count += 1;
 }
 
 static __always_inline void lost(void)
@@ -520,15 +521,16 @@ static __always_inline void mark_stat_dirty(u32 generation, u32 stat_row)
 
 static __always_inline struct stat_value *stats_of(const struct config *settings, u32 *tid,
 						   u32 *tgid, u32 generation, u32 stat_row,
-						   u32 row)
+						   u32 row, int *percpu)
 {
-	// Single-process `counts` mode writes directly into per-CPU `STATS` with zero hash lookups
-	// or cross-CPU cacheline sharing; multi-process `counts` mode keys by `(0, tgid)` so
-	// map cardinality scales with processes rather than threads.
+	// Single-process `counts` mode writes directly into per-CPU `STATS` with zero hash lookups,
+	// zero atomics, and zero cross-CPU cacheline sharing; multi-process `counts` mode keys by
+	// `(0, tgid)` so map cardinality scales with processes rather than threads.
 	if (!(settings->flags & CONFIG_THREAD_STATS)) {
 		if (settings->single_tgid == *tgid) {
 			*tid = 0;
 			*tgid = 0;
+			*percpu = 1;
 			mark_stat_dirty(generation, stat_row);
 			return bpf_map_lookup_elem(&STATS, &row);
 		}
@@ -536,17 +538,22 @@ static __always_inline struct stat_value *stats_of(const struct config *settings
 	}
 	struct stat_key key = { .tid = *tid, .tgid = *tgid, .row = row };
 	struct stat_value *value = bpf_map_lookup_elem(&THREAD_STATS, &key);
-	if (value)
+	if (value) {
+		*percpu = 0;
 		return value;
+	}
 	u32 zero = 0;
 	struct stat_value *blank = bpf_map_lookup_elem(&BLANK, &zero);
 	if (blank && !bpf_map_update_elem(&THREAD_STATS, &key, blank, BPF_NOEXIST)) {
 		value = bpf_map_lookup_elem(&THREAD_STATS, &key);
-		if (value)
+		if (value) {
+			*percpu = 0;
 			return value;
+		}
 	}
 	*tid = 0;
 	*tgid = 0;
+	*percpu = 1;
 	mark_stat_dirty(generation, stat_row);
 	return bpf_map_lookup_elem(&STATS, &row);
 }
@@ -565,12 +572,20 @@ __noinline int count(u32 slot_and_returned, u64 ids, u64 entered, u64 exited, s6
 	u32 generation = (settings->flags & CONFIG_GENERATION) ? 1 : 0;
 	u32 stat_row = spec->stat;
 	u32 row = stat_row + generation * settings->rows;
-	struct stat_value *value = stats_of(settings, &tid, &tgid, generation, stat_row, row);
+	int percpu = 0;
+	struct stat_value *value =
+		stats_of(settings, &tid, &tgid, generation, stat_row, row, &percpu);
 	if (!value)
 		return 0;
-	__sync_fetch_and_add(&value->calls, 1);
+	if (percpu)
+		value->calls += 1;
+	else
+		__sync_fetch_and_add(&value->calls, 1);
 	if (returned && failed(ret)) {
-		__sync_fetch_and_add(&value->errors, 1);
+		if (percpu)
+			value->errors += 1;
+		else
+			__sync_fetch_and_add(&value->errors, 1);
 		struct errno_key which = {
 			.tid = tid,
 			.tgid = tgid,
@@ -580,34 +595,49 @@ __noinline int count(u32 slot_and_returned, u64 ids, u64 entered, u64 exited, s6
 		u64 one = 1;
 		u64 *errors = bpf_map_lookup_elem(&ERRNOS, &which);
 		if (errors) {
-			__sync_fetch_and_add(errors, 1);
+			*errors += 1;
 		} else if (bpf_map_update_elem(&ERRNOS, &which, &one, BPF_NOEXIST)) {
 			errors = bpf_map_lookup_elem(&ERRNOS, &which);
 			if (errors)
-				__sync_fetch_and_add(errors, 1);
+				*errors += 1;
 		}
 	}
 	if (entered && exited) {
 		u64 duration = exited - entered;
-		u64 min_cur = *(volatile u64 *)&value->min_ns;
-		if (!duration)
-			*(volatile u64 *)&value->min_ns = 0;
-		else if (!min_cur || duration < min_cur)
-			__sync_val_compare_and_swap(&value->min_ns, min_cur, duration);
-		u64 max_cur = *(volatile u64 *)&value->max_ns;
-		if (duration > max_cur)
-			__sync_val_compare_and_swap(&value->max_ns, max_cur, duration);
-		__sync_fetch_and_add(&value->timed, 1);
-		__sync_fetch_and_add(&value->total_ns, duration);
 		u64 bucket = duration ? 64 - __builtin_clzll(duration) : 0;
 		asm volatile("" : "+r"(bucket));
 		if (bucket > 39)
 			bucket = 39;
 		asm volatile("" : "+r"(bucket));
-		__sync_fetch_and_add(&value->log2_ns[bucket], 1);
+		if (percpu) {
+			u64 min_cur = value->min_ns;
+			if (!duration || !min_cur || duration < min_cur)
+				value->min_ns = duration;
+			if (duration > value->max_ns)
+				value->max_ns = duration;
+			value->timed += 1;
+			value->total_ns += duration;
+			value->log2_ns[bucket] += 1;
+		} else {
+			u64 min_cur = *(volatile u64 *)&value->min_ns;
+			if (!duration)
+				*(volatile u64 *)&value->min_ns = 0;
+			else if (!min_cur || duration < min_cur)
+				__sync_val_compare_and_swap(&value->min_ns, min_cur, duration);
+			u64 max_cur = *(volatile u64 *)&value->max_ns;
+			if (duration > max_cur)
+				__sync_val_compare_and_swap(&value->max_ns, max_cur, duration);
+			__sync_fetch_and_add(&value->timed, 1);
+			__sync_fetch_and_add(&value->total_ns, duration);
+			__sync_fetch_and_add(&value->log2_ns[bucket], 1);
+		}
 	}
-	if (returned && spec->moves && ret > 0)
-		__sync_fetch_and_add(&value->bytes, (u64)ret);
+	if (returned && spec->moves && ret > 0) {
+		if (percpu)
+			value->bytes += (u64)ret;
+		else
+			__sync_fetch_and_add(&value->bytes, (u64)ret);
+	}
 	return 0;
 }
 
@@ -820,12 +850,19 @@ static __always_inline int on_enter(void *ctx, const struct pt_regs *regs, u64 i
 		send_unreturned(settings, tid, tgid, held);
 	}
 
-	__builtin_memset(held, 0, sizeof(*held));
+	// In `counts` mode (without `CONFIG_STREAM`), skip reading syscall arguments on entry;
+	// Linux preserves all 6 syscall argument registers in `pt_regs` until `sys_exit`, so we
+	// read them lazily in `on_exit` only for the rare slow/failed calls actually kept.
+	if (settings->flags & CONFIG_STREAM) {
+		__builtin_memset(held, 0, sizeof(*held));
+		read_args(regs, abi, held->args);
+	} else {
+		held->capped = 0;
+		held->stacked = 0;
+	}
 	held->abi = abi;
 	held->nr = nr;
 	held->flags = flags;
-	if (settings->flags & (CONFIG_STREAM | CONFIG_EXCEPTIONS))
-		read_args(regs, abi, held->args);
 	held->tgid = tgid;
 	held->exec_tid = spec->execs ? tid : 0;
 	held->known = 1;
@@ -833,7 +870,8 @@ static __always_inline int on_enter(void *ctx, const struct pt_regs *regs, u64 i
 	held->session = settings->session;
 	u64 entered = bpf_ktime_get_ns();
 	held->entered = entered;
-	streamed(settings, tgid, held, entered);
+	if (settings->flags & CONFIG_STREAM)
+		streamed(settings, tgid, held, entered);
 	if (!sent(settings, held->flags))
 		return 0;
 
@@ -951,14 +989,17 @@ static __always_inline int on_exit(void *ctx, const struct pt_regs *regs, s64 re
 	u32 zero = 0;
 	u64 *runs = bpf_map_lookup_elem(&RUNS, &zero);
 	if (runs)
-		__sync_fetch_and_add(runs, 1);
+		*runs += 1;
 	int send = sent(settings, found->flags);
 	if ((settings->flags & CONFIG_COUNT) && !send) {
 		count(slot | RETURNED_BIT, ((u64)tgid << 32) | tid, found->entered, now, ret);
-		u8 kept = (found->capped || found->launching) ?
-			0 :
-			keep_exception(tgid, slot, found->entered, now, ret);
+		u8 kept = (!found->capped && !found->launching &&
+			   exception(settings, found->entered, now, ret, 1)) ?
+			keep_exception(tgid, slot, found->entered, now, ret) :
+			0;
 		if (kept) {
+			if (!(settings->flags & CONFIG_STREAM))
+				read_args(regs, found->abi, found->args);
 			found->flags |= kept;
 			send = 1;
 		}
