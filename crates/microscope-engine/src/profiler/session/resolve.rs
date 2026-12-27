@@ -225,17 +225,17 @@ impl RecordOptions {
                 rate,
                 ..
             } if !caps.hardware_pmu_cycles.is_supported() => {
-                let reason = caps
-                    .hardware_pmu_cycles
-                    .unsupported_reason()
-                    .unwrap_or("hardware PMU cycle sampling is not supported on macOS");
                 if self.fallback_to_clock {
-                    let why = format!("{reason}; fell back to cpu-clock (software-clock)");
+                    // Default recording on macOS uses software cpu-clock; do not
+                    // emit a hardware PMU warning unless the user explicitly
+                    // requested `--event cycles`.
                     self.source = SampleSource::Clock { rate };
                     self.fallback_to_clock = false;
-                    self.cycles_fallback_reason = Some(why.clone());
-                    notes.push(RecordNote::CyclesFallback { why });
                 } else {
+                    let reason = caps
+                        .hardware_pmu_cycles
+                        .unsupported_reason()
+                        .unwrap_or("hardware PMU cycle sampling is not supported on macOS");
                     return Err(RecordError::Unsupported(reason.to_owned()));
                 }
             }

@@ -571,7 +571,8 @@ fn macos_record_options_resolution_matches_platform_contract() {
 
     let macos = PlatformCapabilities::for_os(crate::TargetOs::Macos);
 
-    // 1. Default record on macOS: cycles falls back to clock, syscalls default off, walk unable.
+    // 1. Default record on macOS: opportunistic cycles silently switches to clock
+    //    without printing a hardware PMU warning; explicit `--event cycles` fails.
     let mut default_opts = RecordOptions {
         source: SampleSource::Event {
             event: ProfileEvent::Cycles,
@@ -588,10 +589,30 @@ fn macos_record_options_resolution_matches_platform_contract() {
     assert_eq!(default_opts.source, SampleSource::Clock { rate: 999 });
     assert_eq!(default_opts.syscalls.level, SyscallLevel::Off);
     assert_eq!(default_opts.walk, Walk::IfAble);
+    assert_eq!(default_opts.cycles_fallback_reason, None);
     assert!(
-        notes
+        !notes
             .iter()
-            .any(|n| matches!(n, super::RecordNote::CyclesFallback { .. }))
+            .any(|n| matches!(n, super::RecordNote::CyclesFallback { .. })),
+        "default macOS record must not emit hardware PMU cycle warning: {notes:?}"
+    );
+
+    let mut explicit_cycles = RecordOptions {
+        source: SampleSource::Event {
+            event: ProfileEvent::Cycles,
+            period: None,
+            rate: 999,
+        },
+        fallback_to_clock: false,
+        ..RecordOptions::preset(Preset::Development)
+    };
+    let cycles_err = explicit_cycles
+        .resolve_for(&macos)
+        .expect_err("explicit --event cycles rejected on macOS")
+        .to_string();
+    assert!(
+        cycles_err.contains("hardware PMU cycle sampling is not supported on macOS"),
+        "unexpected error: {cycles_err}"
     );
 
     // 2. Explicit --syscalls counts fails with exact Section 2 wording.
