@@ -1627,6 +1627,80 @@ for t in threads:
             "expected waits in both work_locked and hold: {waits:#?}"
         );
     }
+
+    #[test]
+    #[ignore = "needs CAP_BPF and CAP_PERFMON: run with `just test-bpf`"]
+    fn closures_with_lineless_bytecode_merge_into_one_function() {
+        let scratch = crate::support::ScratchDir::new("python-bpf-noline");
+        let script_path = scratch.path().join("noline.py");
+        let output = scratch.path().join("noline.usprof");
+        std::fs::write(
+            &script_path,
+            r#"import time
+def closure():
+    z = 1
+    def inner(a):
+        return z + a
+    return inner
+inner = closure()
+def loop(n):
+    for i in range(n):
+        inner(i)
+end = time.process_time() + 0.4
+while time.process_time() < end:
+    loop(20000)
+"#,
+        )
+        .expect("write noline.py");
+        let finished = Command::new(held::launcher())
+            .arg(crate::support::microscope_bin())
+            .args(["record", "--syscalls", "off", "--output"])
+            .arg(&output)
+            .env_remove(python::SYSCONFIGDATA_NAME)
+            .arg("--")
+            .arg(python::interpreter("3.14"))
+            .args(["-I", "-B"])
+            .arg(&script_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .expect("run noline record");
+        assert!(
+            finished.status.success(),
+            "noline record failed: {}",
+            String::from_utf8_lossy(&finished.stderr)
+        );
+        let profile = Profile::read(&output).expect("read noline profile").profile;
+        let keys = profile.keys(microscope::profiler::Granularity::Function);
+        let costs = keys.functions(&microscope::profiler::Query {
+            look: Look::Code,
+            ..microscope::profiler::Query::default()
+        });
+        let inner_rows: Vec<(String, Option<(&str, u32)>)> = costs
+            .rows
+            .iter()
+            .filter(|row| row.total > 0 && keys.name(row.key).contains("inner"))
+            .map(|row| (keys.exact_name(row.key), keys.location(row.key)))
+            .collect();
+        let sample_names: Vec<String> = costs
+            .rows
+            .iter()
+            .take(15)
+            .map(|row| keys.exact_name(row.key))
+            .collect();
+        assert_eq!(
+            inner_rows.len(),
+            1,
+            "expected closure.<locals>.inner as a single row without lineless duplicate: {inner_rows:?}; top={sample_names:?}"
+        );
+        assert!(
+            inner_rows[0]
+                .1
+                .is_some_and(|(file, line)| file.ends_with("noline.py") && line > 0),
+            "expected noline.py location on closure.<locals>.inner: {inner_rows:?}"
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]

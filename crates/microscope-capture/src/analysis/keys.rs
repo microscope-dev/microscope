@@ -138,20 +138,98 @@ impl Keys<'_> {
     }
 }
 
-/// Maps duplicate function records (e.g. from reloaded modules) to a single canonical row.
+/// Strips compiler hot/cold section split suffixes (`.cold`, `.warm`, with an
+/// optional `.N` numeric suffix, e.g. `gc_collect_main.warm`, `foo.cold.0`) so
+/// split fragments of one native function group and display as a single entry.
+fn strip_split_section(mut name: &str) -> &str {
+    loop {
+        let candidate = name
+            .rsplit_once('.')
+            .filter(|(_, digits)| {
+                !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+            })
+            .map_or(name, |(base, _)| base);
+        let Some((base, suffix)) = candidate.rsplit_once('.') else {
+            return name;
+        };
+        if base.is_empty() || base.ends_with('.') || !matches!(suffix, "cold" | "warm") {
+            return name;
+        }
+        name = base;
+    }
+}
+
+/// Maps duplicate function records (e.g. from reloaded modules or `.warm`/`.cold`
+/// hot/cold splits of the same native function) to a single canonical row.
 fn canonical_functions(capture: &Capture) -> Vec<u32> {
-    let mut first = HashMap::with_capacity_and_hasher(
+    #[derive(Clone, Copy)]
+    struct UnsplitEntry {
+        canonical: u32,
+        file: u32,
+        line: u32,
+    }
+
+    let mut first: HashMap<(&str, u32, u32, u32, u8), u32> = HashMap::with_capacity_and_hasher(
         capture.functions.len(),
         foldhash::fast::RandomState::default(),
     );
-    (0..)
+    // Maps `(base_name, module_path, role)` to a unique non-split canonical row
+    // (or `None` if multiple distinct declared locations share that name in the
+    // same module) so a location-less `.cold`/`.warm` fragment merges cleanly.
+    let mut unsplit_by_name: HashMap<(&str, u32, u8), Option<UnsplitEntry>> =
+        HashMap::with_capacity_and_hasher(
+            capture.functions.len(),
+            foldhash::fast::RandomState::default(),
+        );
+
+    for (function, record) in (0_u32..).zip(&capture.functions) {
+        let raw = capture.string(record.name);
+        let base = strip_split_section(raw);
+        if base.len() != raw.len() {
+            continue;
+        }
+        let path = match record.module {
+            NONE => NONE,
+            module => capture.module(module).path,
+        };
+        let identity = (base, path, record.file, record.line, record.role);
+        let canonical = *first.entry(identity).or_insert(function);
+        unsplit_by_name
+            .entry((base, path, record.role))
+            .and_modify(|existing| {
+                if let Some(entry) = *existing
+                    && (entry.file, entry.line) != (record.file, record.line)
+                {
+                    *existing = None;
+                }
+            })
+            .or_insert(Some(UnsplitEntry {
+                canonical,
+                file: record.file,
+                line: record.line,
+            }));
+    }
+
+    (0_u32..)
         .zip(&capture.functions)
         .map(|(function, record)| {
+            let raw = capture.string(record.name);
+            let base = strip_split_section(raw);
             let path = match record.module {
                 NONE => NONE,
                 module => capture.module(module).path,
             };
-            let identity = (record.name, path, record.file, record.line, record.role);
+            let identity = (base, path, record.file, record.line, record.role);
+            if let Some(&canonical) = first.get(&identity) {
+                return canonical;
+            }
+            if base.len() < raw.len()
+                && record.file == NONE
+                && record.line == 0
+                && let Some(&Some(entry)) = unsplit_by_name.get(&(base, path, record.role))
+            {
+                return entry.canonical;
+            }
             *first.entry(identity).or_insert(function)
         })
         .collect()
@@ -856,7 +934,7 @@ impl<'a> Keys<'a> {
 
     #[must_use]
     pub fn same_function(&self, keys: &[u32]) -> bool {
-        let mut identity: Option<(u32, u32)> = None;
+        let mut identity: Option<(&str, u32)> = None;
         let mut declared: Option<(u32, u32)> = None;
         for &key in keys {
             let (KeyKind::Function { function } | KeyKind::Line { function, .. }) = self.kind(key)
@@ -868,7 +946,10 @@ impl<'a> Keys<'a> {
                 NONE => NONE,
                 module => self.capture.module(module).path,
             };
-            let key_identity = (record.name, module_path);
+            let key_identity = (
+                strip_split_section(self.capture.string(record.name)),
+                module_path,
+            );
             match identity {
                 None => identity = Some(key_identity),
                 Some(first) if first != key_identity => return false,
@@ -1056,7 +1137,7 @@ impl<'a> Keys<'a> {
         let record = capture.function(function);
         let name = capture.string(record.name);
         if !name.is_empty() || record.module != NONE {
-            return Cow::Borrowed(name);
+            return Cow::Borrowed(strip_split_section(name));
         }
 
         match (record.file, record.line) {
@@ -1263,4 +1344,110 @@ fn labels(capture: &Capture) -> Found {
     }
 
     found
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::*;
+    use crate::capture::builder::{CaptureBuilder, LineInput};
+    use crate::capture::records::FrameKind;
+    use microscope_primitives::{Pid, Tid};
+
+    #[test]
+    fn strip_split_section_handles_warm_cold_and_edge_cases() {
+        assert_eq!(strip_split_section("gc_collect_main"), "gc_collect_main");
+        assert_eq!(
+            strip_split_section("gc_collect_main.warm"),
+            "gc_collect_main"
+        );
+        assert_eq!(
+            strip_split_section("gc_collect_main.cold"),
+            "gc_collect_main"
+        );
+        assert_eq!(
+            strip_split_section("gc_collect_main.cold.0"),
+            "gc_collect_main"
+        );
+        assert_eq!(
+            strip_split_section("gc_collect_main.warm.12"),
+            "gc_collect_main"
+        );
+        assert_eq!(
+            strip_split_section("gc_collect_main.isra.0.cold"),
+            "gc_collect_main.isra.0"
+        );
+        assert_eq!(
+            strip_split_section("gc_collect_main.lto_priv.0"),
+            "gc_collect_main.lto_priv.0"
+        );
+        assert_eq!(strip_split_section(".cold"), ".cold");
+        assert_eq!(strip_split_section("foo..cold"), "foo..cold");
+        assert_eq!(strip_split_section("foo.cold.x"), "foo.cold.x");
+    }
+
+    #[test]
+    fn warm_and_cold_splits_merge_into_one_function_row() {
+        let mut builder = CaptureBuilder::new();
+        let module = builder.module("/usr/lib/libpython3.14.so", None, [0; 16], 0x1000);
+        let thread = builder.thread(Pid::new(1), Tid::new(1), 0);
+
+        // Register `.warm` BEFORE the main body and `.cold.0` without file/line
+        // to verify order-independence and location-less split merging.
+        let f_warm = builder.frame(FrameKind::Native, module, 0x100, 0);
+        builder.symbolize(
+            f_warm,
+            module,
+            &[LineInput {
+                function: "gc_collect_main.warm",
+                file: None,
+                line: 0,
+                column: 0,
+                declared: None,
+                role: 0,
+            }],
+        );
+        let f_main = builder.frame(FrameKind::Native, module, 0x200, 0);
+        builder.symbolize(
+            f_main,
+            module,
+            &[LineInput {
+                function: "gc_collect_main",
+                file: Some("gcmodule.c"),
+                line: 1200,
+                column: 0,
+                declared: Some(("gcmodule.c", 1200)),
+                role: 0,
+            }],
+        );
+        let f_cold = builder.frame(FrameKind::Native, module, 0x300, 0);
+        builder.symbolize(
+            f_cold,
+            module,
+            &[LineInput {
+                function: "gc_collect_main.cold.0",
+                file: None,
+                line: 0,
+                column: 0,
+                declared: None,
+                role: 0,
+            }],
+        );
+
+        let s_warm = builder.stack(&[f_warm]);
+        let s_main = builder.stack(&[f_main]);
+        let s_cold = builder.stack(&[f_cold]);
+        builder.sample(thread, 1, 60, s_warm, NONE);
+        builder.sample(thread, 2, 100, s_main, NONE);
+        builder.sample(thread, 3, 40, s_cold, NONE);
+
+        let capture = builder.finish();
+        let keys = Keys::new(&capture, Granularity::Function);
+        let costs = keys.functions(&Query::default());
+        let rows: Vec<(String, u64)> = costs
+            .rows
+            .iter()
+            .map(|r| (keys.name(r.key), r.own))
+            .collect();
+        assert_eq!(rows, vec![("gc_collect_main".to_owned(), 200)]);
+    }
 }

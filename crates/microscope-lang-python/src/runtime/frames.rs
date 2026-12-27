@@ -246,8 +246,12 @@ impl Walk<'_, '_> {
             })?
         };
 
+        // Instructions like `COPY_FREE_VARS` and `RESUME` legitimately carry no
+        // PEP 626 line entry (`None` / 0); fall back to `co_firstlineno` so the
+        // frame keeps its source file and merges with the rest of the function.
         line.and_then(|line| u32::try_from(line).ok())
-            .filter(|line| *line != 0)
+            .filter(|&line| line != 0)
+            .or_else(|| u32::try_from(row.first_line).ok().filter(|&line| line != 0))
             .ok_or_else(|| "is at no line".into())
     }
 
