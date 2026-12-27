@@ -49,6 +49,30 @@ fn sys_err(error: Errno) -> Error {
     backend_error(TargetError::System(errno_from_nix(error)))
 }
 
+fn seize_eperm_error(pid: Pid) -> Error {
+    if let Ok(status) = super::proc_status::read_path(format!("/proc/{pid}/status"))
+        && let Some(tracer_tid) = super::proc_status::tracer_pid(&status)
+        && tracer_tid != 0
+    {
+        // Linux reports the tracer's thread ID in TracerPid; resolve to its
+        // thread group leader (PID) so users see the actual process name/PID.
+        let tracer_pid = super::proc_status::read_path(format!("/proc/{tracer_tid}/status"))
+            .ok()
+            .and_then(|tracer_status| super::proc_status::tgid(&tracer_status))
+            .unwrap_or(tracer_tid);
+        let tracer_name = fs::read_to_string(format!("/proc/{tracer_pid}/comm"))
+            .ok()
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty());
+        return backend_error(TargetError::AlreadyTraced {
+            process: u64::try_from(pid.as_raw()).unwrap_or(0),
+            tracer_pid,
+            tracer_name,
+        });
+    }
+    sys_err(Errno::EPERM)
+}
+
 pub fn process_program(pid: Pid) -> Result<ProcessProgram> {
     use std::os::unix::ffi::OsStrExt as _;
 
@@ -237,6 +261,7 @@ impl ControlOps for LinuxPtrace {
             Ok(()) => Ok(true),
             Err(Errno::ESRCH) => Ok(false),
             Err(Errno::EPERM) if thread_has_exited(pid) => Ok(false),
+            Err(Errno::EPERM) => Err(seize_eperm_error(pid)),
             Err(error) => Err(sys_err(error)),
         }
     }

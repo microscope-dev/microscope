@@ -736,6 +736,13 @@ pub enum TargetError {
     #[error("system tracing operation failed: {0}")]
     System(#[from] crate::target::errno::TargetErrno),
 
+    #[error("{}", format_already_traced(*process, *tracer_pid, tracer_name.as_deref()))]
+    AlreadyTraced {
+        process: u64,
+        tracer_pid: u32,
+        tracer_name: Option<String>,
+    },
+
     #[error("failed to parse executable object: {0}")]
     Object(#[from] object::Error),
 
@@ -836,6 +843,15 @@ pub enum TargetError {
         path.display()
     )]
     ProgramUnreadable { path: PathBuf, reason: String },
+}
+
+fn format_already_traced(process: u64, tracer_pid: u32, tracer_name: Option<&str>) -> String {
+    match tracer_name {
+        Some(name) if !name.is_empty() => {
+            format!("process {process} is already being debugged by {name} (pid {tracer_pid})")
+        }
+        _ => format!("process {process} is already being debugged by pid {tracer_pid}"),
+    }
 }
 
 pub struct MessageInbox {

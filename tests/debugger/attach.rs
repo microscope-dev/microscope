@@ -420,3 +420,35 @@ async fn attached_stacks_moved_into_unused_stack_do_not_end_whole(fixture: &str)
     scenario.shutdown().await;
     assert_eq!(exit_code(child), Some(0));
 }
+
+#[tokio::test]
+async fn attach_names_holding_debugger_when_already_traced() {
+    let fixture = Scenario::fixture("attach");
+    let mut child = support::ExternalProcess::spawn(&fixture);
+    let pid = child.process_id().get();
+    let debugger = child.attach().await;
+
+    let output = std::process::Command::new(support::microscope_bin())
+        .args(["debug", "--batch", "-p", &pid.to_string(), "-e", "quit"])
+        .output()
+        .expect("run second microscope attach");
+    assert!(
+        !output.status.success(),
+        "second attach should fail while already traced"
+    );
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let our_pid = std::process::id();
+    assert!(
+        combined.contains("already being debugged by")
+            && combined.contains(&format!("pid {our_pid}")),
+        "expected error naming tracer pid {our_pid}, got:\n{combined}"
+    );
+
+    child.release();
+    debugger.shutdown().await.expect("detach first debugger");
+    assert_eq!(exit_code(child), Some(23));
+}
