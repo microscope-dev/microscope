@@ -754,7 +754,7 @@ pub fn launch(
     let resolved_prog = resolve_program_path(&program).unwrap_or(program);
 
     let handoff_port = Arc::new(
-        ReceiveRight::allocate()
+        ReceiveRight::allocate_handoff()
             .map_err(|e| LaunchError::Spawn(io::Error::other(format!("handoff port: {e}"))))?,
     );
     let tracer_ppid = std::process::id().to_string();

@@ -575,6 +575,7 @@ fn drain_child_handoffs(
             task_port,
             pid,
             ppid,
+            ..
         })) = decode_message(slice)
         else {
             continue;

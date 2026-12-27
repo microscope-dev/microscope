@@ -796,6 +796,157 @@ int main(void) {{
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
+    reason = "exercises both FollowMode::All (fork and fork+exec) and FollowMode::None (COW trap cleanup)"
+)]
+async fn live_macos_process_group_follows_fork_and_unfollowed_fork_cleans_traps() {
+    let dir = temp_dir("group_fork");
+    let exec_worker = compile_c(
+        &dir,
+        "exec_worker",
+        r"
+__attribute__((noinline)) int exec_worker_fn(int x) { return x + 1; }
+int main(void) { return (exec_worker_fn(41) == 42) ? 0 : 1; }
+",
+        &[],
+    );
+    let forker_src = format!(
+        r#"
+#include <sys/wait.h>
+#include <unistd.h>
+__attribute__((noinline)) int fork_child_fn(int x) {{ return x * 2; }}
+int main(void) {{
+    pid_t p1 = fork();
+    if (p1 == 0) {{ _exit((fork_child_fn(21) == 42) ? 0 : 1); }}
+    int s1 = 0;
+    waitpid(p1, &s1, 0);
+    if (!WIFEXITED(s1) || WEXITSTATUS(s1) != 0) {{ return 10; }}
+    pid_t p2 = fork();
+    if (p2 == 0) {{
+        char *argv[] = {{ "{}", NULL }};
+        execv("{}", argv);
+        _exit(99);
+    }}
+    int s2 = 0;
+    waitpid(p2, &s2, 0);
+    return (WIFEXITED(s2) && WEXITSTATUS(s2) == 0) ? 0 : 11;
+}}
+"#,
+        exec_worker.display(),
+        exec_worker.display(),
+    );
+    let forker_bin = compile_c(&dir, "forker", &forker_src, &[]);
+
+    // 1. FollowMode::All hits breakpoints in both the pure fork child and the fork+exec child.
+    let program = Program::load(&forker_bin, &DebugFileOptions::default()).expect("load forker");
+    let group = ProcessGroup::new(
+        program,
+        FollowPolicy {
+            mode: FollowMode::All,
+            ..FollowPolicy::default()
+        },
+    )
+    .expect("create macOS ProcessGroup for fork");
+    let mut events = group.subscribe();
+    let pending = BreakpointOptions {
+        pending: true,
+        ..BreakpointOptions::default()
+    };
+    group
+        .root()
+        .add_breakpoint_with(
+            BreakpointSpec::Function("fork_child_fn".into()),
+            pending.clone(),
+        )
+        .await
+        .expect("bp fork_child_fn");
+    group
+        .root()
+        .add_breakpoint_with(
+            BreakpointSpec::Function("exec_worker_fn".into()),
+            pending.clone(),
+        )
+        .await
+        .expect("bp exec_worker_fn");
+    group.root().launch().await.expect("launch forker");
+
+    let mut child_hits = std::collections::BTreeSet::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let ev = tokio::time::timeout_at(deadline, events.recv())
+            .await
+            .expect("timed out waiting for GroupEvent")
+            .expect("group event channel closed");
+        match ev {
+            GroupEvent::GroupStopped {
+                member,
+                reason: StopReason::Breakpoint { .. },
+                ..
+            } => {
+                assert!(member > 1, "expected child breakpoint (>1), got {member}");
+                child_hits.insert(member);
+                group.continue_all().await.expect("continue after child bp");
+            }
+            GroupEvent::GroupExited => break,
+            _ => {}
+        }
+    }
+    assert!(
+        child_hits.len() >= 2,
+        "expected breakpoint hits in both fork and fork+exec children, got members {child_hits:?}"
+    );
+    group.shutdown().await.expect("shutdown follow-all group");
+
+    // 2. FollowMode::None must restore COW-inherited traps in the unfollowed fork child
+    //    so it runs `fork_child_fn` without dying from SIGTRAP and the parent exits 0.
+    let program = Program::load(&forker_bin, &DebugFileOptions::default()).expect("load forker 2");
+    let group = ProcessGroup::new(
+        program,
+        FollowPolicy {
+            mode: FollowMode::None,
+            ..FollowPolicy::default()
+        },
+    )
+    .expect("create macOS FollowMode::None ProcessGroup");
+    let mut events = group.subscribe();
+    group
+        .root()
+        .add_breakpoint_with(BreakpointSpec::Function("fork_child_fn".into()), pending)
+        .await
+        .expect("bp fork_child_fn for follow-none");
+    group
+        .root()
+        .launch()
+        .await
+        .expect("launch follow-none forker");
+
+    let mut root_exit = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let ev = tokio::time::timeout_at(deadline, events.recv())
+            .await
+            .expect("timed out waiting for follow-none exit")
+            .expect("follow-none event channel closed");
+        match ev {
+            GroupEvent::MemberExited { member: 1, status } => root_exit = Some(status),
+            GroupEvent::GroupStopped { member, reason, .. } => {
+                panic!("unexpected stop in follow-none member {member}: {reason:?}");
+            }
+            GroupEvent::GroupExited => break,
+            _ => {}
+        }
+    }
+    assert_eq!(
+        root_exit,
+        Some(ExitStatus::Code(0)),
+        "follow-none parent should exit 0 without child SIGTRAP"
+    );
+    group.shutdown().await.expect("shutdown follow-none group");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
     reason = "exercises arm64 stxr exclusive watchpoints, wide stp watchpoints, PID attach, and zero-sleep detach end-to-end"
 )]
 async fn live_macos_debugger_watchpoint_handles_atomic_stxr_and_wide_stp_and_detach() {

@@ -337,10 +337,6 @@ impl MacosTask {
         let dylib = stage_preload_dylib()
             .map_err(|e| Error::internal(format!("failed to stage macOS preload dylib: {e}")))?;
 
-        let send_right = handoff_port
-            .make_send_right()
-            .map_err(|e| Error::internal(format!("make_send_right failed: {e}")))?;
-
         let existing_insert = cmd
             .get_envs()
             .find_map(|(k, v)| (k == "DYLD_INSERT_LIBRARIES").then_some(v.map(ToOwned::to_owned)))
@@ -358,19 +354,7 @@ impl MacosTask {
         }
         cmd.env("DYLD_INSERT_LIBRARIES", &dyld_insert);
 
-        let mut child = {
-            let _guard = SPAWN_LOCK
-                .lock()
-                .map_err(|_| Error::internal("macOS spawn lock poisoned"))?;
-            sys::mach_ports_register_self(&[send_right.as_raw()])
-                .map_err(|e| Error::internal(format!("mach_ports_register failed: {e}")))?;
-            let spawned = cmd.spawn();
-            let _ = sys::mach_ports_register_self(&[]);
-            spawned.map_err(|e| {
-                Error::internal(format!("failed to spawn {}: {e}", spawn_program.display()))
-            })?
-        };
-        drop(send_right);
+        let mut child = spawn_with_handoff_port(cmd, spawn_program, handoff_port)?;
 
         let child_pid = child.id();
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -776,4 +760,34 @@ impl MacosTask {
         self.with_port(|port| Self::read_stack_from_port(port, sp, out))
             .unwrap_or(0)
     }
+}
+
+fn spawn_with_handoff_port(
+    mut cmd: Command,
+    spawn_program: &Path,
+    handoff_port: &ReceiveRight,
+) -> Result<Child> {
+    if let Some(service_name) = handoff_port.service_name() {
+        cmd.env("MICROSCOPE_PRELOAD_PORT", service_name);
+        return cmd.spawn().map_err(|e| {
+            Error::internal(format!("failed to spawn {}: {e}", spawn_program.display()))
+        });
+    }
+    let send_right = handoff_port
+        .make_send_right()
+        .map_err(|e| Error::internal(format!("make_send_right failed: {e}")))?;
+    let spawned = {
+        let _guard = SPAWN_LOCK
+            .lock()
+            .map_err(|_| Error::internal("macOS spawn lock poisoned"))?;
+        sys::mach_ports_register_self(&[send_right.as_raw()])
+            .map_err(|e| Error::internal(format!("mach_ports_register failed: {e}")))?;
+        let spawned = cmd.spawn();
+        let _ = sys::mach_ports_register_self(&[]);
+        spawned.map_err(|e| {
+            Error::internal(format!("failed to spawn {}: {e}", spawn_program.display()))
+        })?
+    };
+    drop(send_right);
+    Ok(spawned)
 }

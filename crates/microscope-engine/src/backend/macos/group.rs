@@ -2,10 +2,11 @@
 //! `posix_spawn` child handoffs into the shared OS-neutral `ProcessGroup`
 //! (`crate::group::following`).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
@@ -20,20 +21,26 @@ use crate::target::signals::Signal;
 use crate::{Error, ProcessId, Result};
 
 use super::debug::MacosDebugBackend;
+use super::debug_handler::{
+    ProcessState, cleanup_unfollowed_fork_child, deliver_exec_handoff,
+    restore_traps_in_forked_child,
+};
 use super::sys::{self, ReceiveRight, SendOnceRight, SendRight};
 use super::task::MacosTask;
 use super::wire::{PreloadHandoff, encode_preload_go_ahead};
 
 /// Shared multi-process coordinator for a macOS `ProcessGroup`.
 ///
-/// All descendants spawned via `posix_spawn` inherit both `DYLD_INSERT_LIBRARIES`
-/// and the `mach_ports_register` send right pointing to `handoff_port`.
+/// All descendants spawned via `posix_spawn`, `fork`, or `fork+exec` inherit
+/// `DYLD_INSERT_LIBRARIES` and `MICROSCOPE_PRELOAD_PORT`, looking up
+/// `handoff_port` in the user bootstrap namespace.
 pub struct MacosGroupHub {
     pub(super) following: Arc<Following>,
     pub(super) notices: mpsc::UnboundedSender<GroupNotice>,
     pub(super) capacity: Capacity,
     pub(super) debug_files: DebugFileSearch,
     pub(super) handoff_port: Arc<ReceiveRight>,
+    members: Mutex<BTreeMap<u32, Arc<Mutex<Option<ProcessState>>>>>,
 }
 
 impl MacosGroupHub {
@@ -44,7 +51,7 @@ impl MacosGroupHub {
         debug_files: DebugFileSearch,
     ) -> Result<Arc<Self>> {
         let handoff_port =
-            Arc::new(ReceiveRight::allocate().map_err(|e| {
+            Arc::new(ReceiveRight::allocate_handoff().map_err(|e| {
                 Error::internal(format!("allocate group handoff port failed: {e}"))
             })?);
         Ok(Arc::new(Self {
@@ -53,7 +60,35 @@ impl MacosGroupHub {
             capacity,
             debug_files,
             handoff_port,
+            members: Mutex::new(BTreeMap::new()),
         }))
+    }
+
+    pub(super) fn register_member(&self, pid: u32, state: Arc<Mutex<Option<ProcessState>>>) {
+        if let Ok(mut members) = self.members.lock() {
+            members.insert(pid, state);
+        }
+    }
+
+    pub(super) fn unregister_member(&self, pid: u32) {
+        if let Ok(mut members) = self.members.lock() {
+            members.remove(&pid);
+        }
+    }
+
+    fn member_state(&self, pid: u32) -> Option<Arc<Mutex<Option<ProcessState>>>> {
+        self.members.lock().ok()?.get(&pid).cloned()
+    }
+
+    fn parent_installed_traps(&self, ppid: u32) -> BTreeMap<u64, [u8; 4]> {
+        self.member_state(ppid)
+            .and_then(|state| {
+                state
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|s| s.installed_traps.clone()))
+            })
+            .unwrap_or_default()
     }
 
     /// Evaluates an incoming child preload handoff against `FollowPolicy` and
@@ -69,12 +104,24 @@ impl MacosGroupHub {
         task_port: SendRight,
         reply_port: Option<SendOnceRight>,
     ) {
+        // If `handoff.pid` is already an adopted group member (for example, a
+        // `fork()` child that just called `execve()`), route the handoff to
+        // that member's `EVENT_EXEC` handler rather than spawning a duplicate.
+        if let Some(existing) = self.member_state(handoff.pid) {
+            deliver_exec_handoff(&existing, task_port, reply_port);
+            return;
+        }
+
         let process = ProcessId::new(u64::from(handoff.pid));
         let parent = (handoff.ppid > 0).then(|| ProcessId::new(u64::from(handoff.ppid)));
         let path = sys::process_path(handoff.pid).unwrap_or_default();
         let inode = fs::metadata(&path).ok().map(|m| m.ino());
 
         if self.following.policy.decide(&path, inode) != Decision::Debug {
+            if handoff.is_fork {
+                let traps = self.parent_installed_traps(handoff.ppid);
+                cleanup_unfollowed_fork_child(handoff.pid, task_port, &traps);
+            }
             let _ = self.notices.send(GroupNotice::Watched {
                 process,
                 parent,
@@ -97,6 +144,10 @@ impl MacosGroupHub {
         let (executable, debug_info) = match loaded {
             Ok(pair) => pair,
             Err(error) => {
+                if handoff.is_fork {
+                    let traps = self.parent_installed_traps(handoff.ppid);
+                    cleanup_unfollowed_fork_child(handoff.pid, task_port, &traps);
+                }
                 let _ = self.notices.send(GroupNotice::Unfollowed {
                     process,
                     program: path,
@@ -108,6 +159,10 @@ impl MacosGroupHub {
         };
 
         let task = MacosTask::from_handoff(handoff.pid, task_port, reply_port, None);
+        if handoff.is_fork {
+            let traps = self.parent_installed_traps(handoff.ppid);
+            restore_traps_in_forked_child(&task, &traps);
+        }
         let (backend, main_tid) =
             match MacosDebugBackend::from_adopted_handoff(task, Some(Arc::clone(self))) {
                 Ok(pair) => pair,
@@ -126,60 +181,109 @@ impl MacosGroupHub {
         let program = watch::Sender::new(Arc::clone(&debug_info.image));
         let current = program.subscribe();
         let launched = Arc::clone(&executable.launch_path);
-        let executed = Some(executable.display_path.to_path_buf());
+        let executed = (!handoff.is_fork).then(|| executable.display_path.to_path_buf());
         let following = Arc::clone(&self.following);
         let req_sender = requests.clone();
         let ev_sender = events.clone();
+        let is_fork = handoff.is_fork;
 
-        let (reply, started) = oneshot::channel();
-        let spawned = std::thread::Builder::new()
-            .name(format!("microscope-macos-child-{}", handoff.pid))
-            .spawn(move || {
-                let mut controller = Controller::new(
-                    SessionLease::detached(),
-                    executable,
-                    debug_info,
-                    ControllerChannels {
-                        sender: req_sender.clone(),
-                        receiver,
-                        events: ev_sender.into(),
-                    },
-                    program,
-                    backend,
-                );
-                join_group(
-                    &mut controller,
-                    Membership {
-                        following,
-                        root: false,
-                        parent,
-                        settings_taken: 0,
-                    },
-                );
-                crate::control::lifecycle::start(
-                    &mut controller,
-                    Start::AdoptExec {
-                        pid: process,
-                        launched: true,
-                        reply,
-                    },
-                );
-                let _ = req_sender.try_send(ControllerMessage::Wait(WaitEvent::PtraceEvent(
-                    main_tid,
-                    Signal::SIGTRAP,
-                    EVENT_EXEC,
-                )));
-                let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    while let Some(message) = controller.next_message(true) {
-                        if !controller.handle_message(message) {
-                            break;
+        let (started_notice, spawned) = if is_fork {
+            let (reply, started) = oneshot::channel();
+            let spawned = std::thread::Builder::new()
+                .name(format!("microscope-macos-child-{}", handoff.pid))
+                .spawn(move || {
+                    let mut controller = Controller::new(
+                        SessionLease::detached(),
+                        executable,
+                        debug_info,
+                        ControllerChannels {
+                            sender: req_sender,
+                            receiver,
+                            events: ev_sender.into(),
+                        },
+                        program,
+                        backend,
+                    );
+                    join_group(
+                        &mut controller,
+                        Membership {
+                            following,
+                            root: false,
+                            parent,
+                            settings_taken: 0,
+                        },
+                    );
+                    crate::control::lifecycle::start(
+                        &mut controller,
+                        Start::Adopt {
+                            pid: process,
+                            launched: true,
+                            reply,
+                        },
+                    );
+                    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        while let Some(message) = controller.next_message(true) {
+                            if !controller.handle_message(message) {
+                                break;
+                            }
                         }
+                    }));
+                    if run.is_err() {
+                        controller.release_after_panic();
                     }
-                }));
-                if run.is_err() {
-                    controller.release_after_panic();
-                }
-            });
+                });
+            (Started::Fork(started), spawned)
+        } else {
+            let (reply, started) = oneshot::channel();
+            let spawned =
+                std::thread::Builder::new()
+                    .name(format!("microscope-macos-child-{}", handoff.pid))
+                    .spawn(move || {
+                        let mut controller = Controller::new(
+                            SessionLease::detached(),
+                            executable,
+                            debug_info,
+                            ControllerChannels {
+                                sender: req_sender.clone(),
+                                receiver,
+                                events: ev_sender.into(),
+                            },
+                            program,
+                            backend,
+                        );
+                        join_group(
+                            &mut controller,
+                            Membership {
+                                following,
+                                root: false,
+                                parent,
+                                settings_taken: 0,
+                            },
+                        );
+                        crate::control::lifecycle::start(
+                            &mut controller,
+                            Start::AdoptExec {
+                                pid: process,
+                                launched: true,
+                                reply,
+                            },
+                        );
+                        let _ = req_sender.try_send(ControllerMessage::Wait(
+                            WaitEvent::PtraceEvent(main_tid, Signal::SIGTRAP, EVENT_EXEC),
+                        ));
+                        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            while let Some(message) = controller.next_message(true) {
+                                if !controller.handle_message(message) {
+                                    break;
+                                }
+                            }
+                        }));
+                        if run.is_err() {
+                            controller.release_after_panic();
+                        }
+                    });
+            (Started::Exec(started), spawned)
+        };
 
         match spawned {
             Ok(thread) => {
@@ -192,7 +296,7 @@ impl MacosGroupHub {
                     program: current,
                     launched,
                     controller: ControllerJoin::Thread(thread),
-                    started: Started::Exec(started),
+                    started: started_notice,
                 }));
             }
             Err(error) => {

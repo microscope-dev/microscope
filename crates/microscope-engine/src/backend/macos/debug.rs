@@ -128,6 +128,7 @@ impl MacosDebugBackend {
             atomic_step: BTreeMap::new(),
             watch_step: BTreeMap::new(),
             debug_regs: BTreeMap::new(),
+            installed_traps: BTreeMap::new(),
             dyld_mappings_cache: None,
             shared_cache_slide: slide,
             pending_forward_sig: BTreeMap::new(),
@@ -228,6 +229,7 @@ impl MacosDebugBackend {
             atomic_step: BTreeMap::new(),
             watch_step: BTreeMap::new(),
             debug_regs: BTreeMap::new(),
+            installed_traps: BTreeMap::new(),
             dyld_mappings_cache: None,
             shared_cache_slide: slide,
             pending_forward_sig: BTreeMap::new(),
@@ -805,17 +807,19 @@ impl ControlOps for MacosDebugBackend {
             site.owners.insert(owner);
             return Ok(());
         }
-        self.with_state(|st| {
+        self.with_state_mut(|st| {
             let orig = st
                 .task
                 .read_u32(address.get())
                 .map_err(|_| backend_error(TargetError::System(TargetErrno::EIO)))?;
             st.task
                 .patch_instructions(&[(address.get(), &BREAKPOINT_OPCODE_BYTES)])?;
+            let saved_bytes = orig.to_le_bytes();
+            st.installed_traps.insert(address.get(), saved_bytes);
             sites.insert(
                 address,
                 BreakpointSite {
-                    saved: SavedTrap::from_bytes_4(orig.to_le_bytes()),
+                    saved: SavedTrap::from_bytes_4(saved_bytes),
                     trap: Trap::Installed,
                     owners: BTreeSet::from([owner]),
                 },
@@ -831,12 +835,13 @@ impl ControlOps for MacosDebugBackend {
         address: VirtualAddress,
         lift: Lift,
     ) -> Result<()> {
-        self.with_state(|st| {
+        self.with_state_mut(|st| {
             let site = sites
                 .get_mut(&address)
                 .ok_or_else(|| Error::internal("lift unknown breakpoint site"))?;
             st.task
                 .patch_instructions(&[(address.get(), site.saved.as_slice())])?;
+            st.installed_traps.remove(&address.get());
             site.trap = Trap::Lifted(lift);
             Ok(())
         })
@@ -848,12 +853,15 @@ impl ControlOps for MacosDebugBackend {
         sites: &mut BTreeMap<VirtualAddress, BreakpointSite>,
         address: VirtualAddress,
     ) -> Result<()> {
-        self.with_state(|st| {
+        self.with_state_mut(|st| {
             let site = sites
                 .get_mut(&address)
                 .ok_or_else(|| Error::internal("reinstall unknown breakpoint site"))?;
             st.task
                 .patch_instructions(&[(address.get(), &BREAKPOINT_OPCODE_BYTES)])?;
+            if let Ok(saved_bytes) = <[u8; 4]>::try_from(site.saved.as_slice()) {
+                st.installed_traps.insert(address.get(), saved_bytes);
+            }
             site.trap = Trap::Installed;
             Ok(())
         })
@@ -865,7 +873,7 @@ impl ControlOps for MacosDebugBackend {
         sites: &mut BTreeMap<VirtualAddress, BreakpointSite>,
         address: VirtualAddress,
     ) -> Result<BreakpointSite> {
-        self.with_state(|st| {
+        self.with_state_mut(|st| {
             let site = sites
                 .remove(&address)
                 .ok_or_else(|| Error::internal("remove unknown breakpoint site"))?;
@@ -873,6 +881,7 @@ impl ControlOps for MacosDebugBackend {
                 st.task
                     .patch_instructions(&[(address.get(), site.saved.as_slice())])?;
             }
+            st.installed_traps.remove(&address.get());
             Ok(site)
         })
     }
@@ -901,7 +910,7 @@ impl ProcessDiscovery for MacosDebugBackend {
             (Arc::clone(&hub.handoff_port), false)
         } else {
             (
-                Arc::new(ReceiveRight::allocate().map_err(|e| {
+                Arc::new(ReceiveRight::allocate_handoff().map_err(|e| {
                     Error::internal(format!("allocate preload handoff port failed: {e}"))
                 })?),
                 true,
@@ -975,6 +984,7 @@ impl ProcessDiscovery for MacosDebugBackend {
                 atomic_step: BTreeMap::new(),
                 watch_step: BTreeMap::new(),
                 debug_regs: BTreeMap::new(),
+                installed_traps: BTreeMap::new(),
                 dyld_mappings_cache: None,
                 shared_cache_slide: slide,
                 pending_forward_sig: BTreeMap::new(),
@@ -1026,6 +1036,9 @@ impl ProcessDiscovery for MacosDebugBackend {
                 st.launched,
             ))
         })?;
+        if let Some(ref hub) = self.group_hub {
+            hub.register_member(pid, Arc::clone(&self.state));
+        }
         let handler = DebugExceptionHandler {
             state: Arc::clone(&self.state),
             messages: wait_tx,

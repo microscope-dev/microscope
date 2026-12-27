@@ -156,6 +156,9 @@ pub(super) struct ProcessState {
     pub(super) watch_step: BTreeMap<ThreadId, WatchStep>,
     /// Per-thread watchpoint shadow state.
     pub(super) debug_regs: BTreeMap<ThreadId, DebugRegShadow>,
+    /// Currently installed 4-byte `brk #0` software traps: `address -> original_bytes`.
+    /// Used to restore COW-inherited traps when a `fork()` child reports in.
+    pub(super) installed_traps: BTreeMap<u64, [u8; 4]>,
     /// Cached `dyld_all_image_infos` header key + converted mappings so hot
     /// single-step stops avoid re-reading unchanged dyld entries.
     pub(super) dyld_mappings_cache: Option<(DyldHeaderKey, crate::target::traits::ProcessMappings)>,
@@ -922,9 +925,6 @@ impl ExceptionHandler for DebugExceptionHandler {
         task_port: SendRight,
         reply_port: Option<SendOnceRight>,
     ) {
-        // Same PID -> target called `execve(2)` and XNU replaced its Mach task!
-        // Atomically swap the task port, re-install dual-mask exception ports,
-        // keep the new image paused at the preload barrier, and emit EVENT_EXEC.
         let is_same_pid = self
             .state
             .lock()
@@ -932,63 +932,7 @@ impl ExceptionHandler for DebugExceptionHandler {
             .and_then(|g| g.as_ref().map(|s| s.pid))
             == Some(handoff.pid);
         if is_same_pid {
-            let exec_event = {
-                if let Ok(mut guard) = self.state.lock()
-                    && let Some(st) = guard.as_mut()
-                {
-                    let old_main = st.main_tid;
-                    let _ = st.task.swap_exec_handoff(task_port, reply_port);
-                    st.dyld_mappings_cache = None;
-                    st.held.clear();
-                    st.stepping.clear();
-                    st.last_step_pc.clear();
-                    st.atomic_step.clear();
-                    st.watch_step.clear();
-                    st.debug_regs.clear();
-                    st.forwarding_hw_fault.clear();
-                    st.sibling_guards.clear();
-                    st.suspend = None;
-                    st.stopped.clear();
-                    st.starting_threads.clear();
-                    st.threads.clear();
-                    if let Some(ref send) = st.exc_send_right
-                        && let Ok(saved) = install_dual_mask_send_right(&st.task, send)
-                    {
-                        st.saved_exc_ports = Some(saved);
-                    }
-                    let _ = st.refresh_threads_locked();
-                    let new_main = st
-                        .threads
-                        .keys()
-                        .next()
-                        .copied()
-                        .unwrap_or_else(|| ThreadId::new(u64::from(st.pid)));
-                    st.main_tid = new_main;
-                    st.stopped.insert(new_main);
-                    st.siginfo.insert(
-                        new_main,
-                        SignalMetadata {
-                            code: SI_KERNEL,
-                            sender: None,
-                            fault_address: None,
-                        },
-                    );
-                    st.event_messages
-                        .entry(new_main)
-                        .or_default()
-                        .push_back(old_main.get().cast_signed());
-                    Some(WaitEvent::PtraceEvent(
-                        new_main,
-                        Signal::SIGTRAP,
-                        EVENT_EXEC,
-                    ))
-                } else {
-                    None
-                }
-            };
-            if let Some(ev) = exec_event {
-                self.emit(ev);
-            }
+            deliver_exec_handoff(&self.state, task_port, reply_port);
             return;
         }
 
@@ -996,7 +940,18 @@ impl ExceptionHandler for DebugExceptionHandler {
             hub.handle_handoff(handoff, task_port, reply_port);
             return;
         }
-        // Non-followed spawned child: immediately let it proceed cleanly.
+        // Non-followed child (`--follow none`): if it came from `fork()`, clear
+        // inherited Mach task exception ports and restore any COW-inherited
+        // `brk #0` traps so it runs cleanly without trapping.
+        if handoff.is_fork {
+            let traps = self
+                .state
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|s| s.installed_traps.clone()))
+                .unwrap_or_default();
+            cleanup_unfollowed_fork_child(handoff.pid, task_port, &traps);
+        }
         if let Some(reply) = reply_port {
             let msg = encode_preload_go_ahead(reply.as_raw());
             if sys::mach_msg_send(&msg).is_ok() {
@@ -1022,7 +977,10 @@ impl ExceptionHandler for DebugExceptionHandler {
         }
     }
 
-    fn on_process_exit(&mut self, _pid: u32, exit: ProcessExit) {
+    fn on_process_exit(&mut self, pid: u32, exit: ProcessExit) {
+        if let Some(ref hub) = self.group_hub {
+            hub.unregister_member(pid);
+        }
         let (main_tid, other_tids) = self
             .state
             .lock()
@@ -1054,6 +1012,101 @@ impl ExceptionHandler for DebugExceptionHandler {
         };
         self.emit(event);
     }
+}
+
+/// Swaps in a post-`execve` task port on an existing debugged process,
+/// re-installs its dual-mask Mach exception ports, and emits `EVENT_EXEC`.
+pub(super) fn deliver_exec_handoff(
+    state: &Arc<Mutex<Option<ProcessState>>>,
+    task_port: SendRight,
+    reply_port: Option<SendOnceRight>,
+) {
+    let delivered = {
+        if let Ok(mut guard) = state.lock()
+            && let Some(st) = guard.as_mut()
+        {
+            let old_main = st.main_tid;
+            let _ = st.task.swap_exec_handoff(task_port, reply_port);
+            st.dyld_mappings_cache = None;
+            st.installed_traps.clear();
+            st.held.clear();
+            st.stepping.clear();
+            st.last_step_pc.clear();
+            st.atomic_step.clear();
+            st.watch_step.clear();
+            st.debug_regs.clear();
+            st.forwarding_hw_fault.clear();
+            st.sibling_guards.clear();
+            st.suspend = None;
+            st.stopped.clear();
+            st.starting_threads.clear();
+            st.threads.clear();
+            if let Some(ref send) = st.exc_send_right
+                && let Ok(saved) = install_dual_mask_send_right(&st.task, send)
+            {
+                st.saved_exc_ports = Some(saved);
+            }
+            let _ = st.refresh_threads_locked();
+            let new_main = st
+                .threads
+                .keys()
+                .next()
+                .copied()
+                .unwrap_or_else(|| ThreadId::new(u64::from(st.pid)));
+            st.main_tid = new_main;
+            st.stopped.insert(new_main);
+            st.siginfo.insert(
+                new_main,
+                SignalMetadata {
+                    code: SI_KERNEL,
+                    sender: None,
+                    fault_address: None,
+                },
+            );
+            st.event_messages
+                .entry(new_main)
+                .or_default()
+                .push_back(old_main.get().cast_signed());
+            st.messages.clone().map(|tx| {
+                (
+                    tx,
+                    WaitEvent::PtraceEvent(new_main, Signal::SIGTRAP, EVENT_EXEC),
+                )
+            })
+        } else {
+            None
+        }
+    };
+    if let Some((tx, ev)) = delivered {
+        let _ = tx.send(ev);
+    }
+}
+
+/// Restores all software `brk #0` traps inherited via COW into a `fork()` child.
+pub(super) fn restore_traps_in_forked_child(
+    child_task: &MacosTask,
+    traps: &BTreeMap<u64, [u8; 4]>,
+) {
+    if traps.is_empty() {
+        return;
+    }
+    let patches: Vec<(u64, &[u8])> = traps
+        .iter()
+        .map(|(&addr, bytes)| (addr, bytes.as_slice()))
+        .collect();
+    let _ = child_task.patch_instructions(&patches);
+}
+
+/// Clears inherited Mach exception ports and restores COW-inherited software
+/// breakpoints on an unfollowed `fork()` child before releasing it.
+pub(super) fn cleanup_unfollowed_fork_child(
+    pid: u32,
+    task_port: SendRight,
+    traps: &BTreeMap<u64, [u8; 4]>,
+) {
+    let child_task = MacosTask::from_handoff(pid, task_port, None, None);
+    restore_traps_in_forked_child(&child_task, traps);
+    super::exceptions::clear_exception_ports(&child_task);
 }
 
 /// Maps a Darwin Mach hardware exception `(exception, codes)` to `(Signal, si_code, fault_addr)`

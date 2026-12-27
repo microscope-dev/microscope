@@ -158,6 +158,8 @@ unsafe extern "C" {
     ) -> i32;
     fn thread_info(target_act: u32, flavor: u32, info_out: *mut i32, info_cnt: *mut u32) -> i32;
     fn mach_ports_register(target_task: u32, init_port_set: *const u32, cnt: u32) -> i32;
+    fn task_get_special_port(task: u32, which_port: i32, special_port: *mut u32) -> i32;
+    fn bootstrap_check_in(bp: u32, service_name: *const c_char, sp: *mut u32) -> i32;
     #[cfg(test)]
     fn mach_port_names(
         task: u32,
@@ -556,9 +558,19 @@ impl Drop for SendRight {
     }
 }
 
-/// Non-`Clone` RAII wrapper owning a Mach receive right.
+/// `TASK_BOOTSTRAP_PORT` from `<mach/task_special_ports.h>`.
+const TASK_BOOTSTRAP_PORT: i32 = 4;
+
+static HANDOFF_PORT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Non-`Clone` RAII wrapper owning a Mach receive right (optionally registered
+/// in the user's bootstrap namespace so `fork` and `fork+exec` descendants can
+/// look it up by name).
 #[derive(Debug)]
-pub struct ReceiveRight(u32);
+pub struct ReceiveRight {
+    port: u32,
+    service_name: Option<String>,
+}
 
 impl ReceiveRight {
     pub fn allocate() -> Result<Self, KernError> {
@@ -572,15 +584,61 @@ impl ReceiveRight {
             )
         };
         if kr == KERN_SUCCESS {
-            Ok(Self(name))
+            Ok(Self {
+                port: name,
+                service_name: None,
+            })
         } else {
             Err(KernError(kr))
         }
     }
 
+    /// Allocates a receive right registered under `service_name` in this
+    /// task's bootstrap namespace via `bootstrap_check_in`.
+    pub fn allocate_named(service_name: &str) -> Result<Self, KernError> {
+        let Ok(c_name) = std::ffi::CString::new(service_name) else {
+            return Err(KernError(4));
+        };
+        // SAFETY: Reads the immutable `mach_task_self_` task port global.
+        let self_task = unsafe { mach2::traps::mach_task_self() };
+        let mut bp: u32 = 0;
+        // SAFETY: Queries this task's bootstrap send right (`TASK_BOOTSTRAP_PORT`).
+        let kr = unsafe { task_get_special_port(self_task, TASK_BOOTSTRAP_PORT, &raw mut bp) };
+        if kr != KERN_SUCCESS {
+            return Err(KernError(kr));
+        }
+        let mut port: u32 = 0;
+        // SAFETY: `bp` is a valid bootstrap send right and `c_name` is NUL-terminated.
+        let kr = unsafe { bootstrap_check_in(bp, c_name.as_ptr(), &raw mut port) };
+        // SAFETY: Releases the send-right reference obtained from `task_get_special_port`.
+        let _ = unsafe { mach2::mach_port::mach_port_deallocate(self_task, bp) };
+        if kr == KERN_SUCCESS && port != 0 {
+            Ok(Self {
+                port,
+                service_name: Some(service_name.to_owned()),
+            })
+        } else {
+            Err(KernError(kr))
+        }
+    }
+
+    /// Allocates a uniquely named handoff receive right for child preload
+    /// discovery across `posix_spawn`, `fork`, and `fork+exec`, falling back
+    /// to an anonymous receive right if bootstrap registration is unavailable.
+    pub fn allocate_handoff() -> Result<Self, KernError> {
+        let seq = HANDOFF_PORT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("dev.microscope.handoff.{}.{seq}", std::process::id());
+        Self::allocate_named(&name).or_else(|_| Self::allocate())
+    }
+
     #[must_use]
     pub const fn as_raw(&self) -> u32 {
-        self.0
+        self.port
+    }
+
+    #[must_use]
+    pub fn service_name(&self) -> Option<&str> {
+        self.service_name.as_deref()
     }
 
     pub fn make_send_right(&self) -> Result<SendRight, KernError> {
@@ -588,13 +646,13 @@ impl ReceiveRight {
         let kr = unsafe {
             mach2::mach_port::mach_port_insert_right(
                 mach2::traps::mach_task_self(),
-                self.0,
-                self.0,
+                self.port,
+                self.port,
                 mach2::message::MACH_MSG_TYPE_MAKE_SEND,
             )
         };
         if kr == KERN_SUCCESS {
-            Ok(SendRight(self.0))
+            Ok(SendRight(self.port))
         } else {
             Err(KernError(kr))
         }
@@ -603,12 +661,13 @@ impl ReceiveRight {
 
 impl Drop for ReceiveRight {
     fn drop(&mut self) {
-        if self.0 != 0 && self.0 != u32::MAX {
-            // SAFETY: Destroys our owned receive right.
+        if self.port != 0 && self.port != u32::MAX {
+            // SAFETY: Destroys our owned receive right (and unregisters any
+            // checked-in bootstrap service name with launchd).
             let _ = unsafe {
                 mach2::mach_port::mach_port_mod_refs(
                     mach2::traps::mach_task_self(),
-                    self.0,
+                    self.port,
                     mach2::port::MACH_PORT_RIGHT_RECEIVE,
                     -1,
                 )

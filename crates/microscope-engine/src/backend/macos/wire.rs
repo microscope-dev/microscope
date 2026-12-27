@@ -47,6 +47,7 @@ pub const MSG_ID_EXCEPTION_RAISE_STATE_IDENTITY_REPLY: i32 = 2507;
 pub const MSG_ID_PRELOAD_HANDOFF: i32 = 0x4d53_0001;
 pub const MSG_ID_PRELOAD_GO_AHEAD: i32 = 0x4d53_0002;
 pub const MSG_ID_PRELOAD_GO_AHEAD_STOP: i32 = 0x4d53_0003;
+pub const MSG_ID_PRELOAD_FORK_HANDOFF: i32 = 0x4d53_0004;
 
 /// Default little-endian `NDR_record` verified against Apple SDK 14.4 (`<mach/ndr.h>`).
 pub const NDR_RECORD: [u8; 8] = [0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00];
@@ -160,6 +161,7 @@ pub struct PreloadHandoff {
     pub task_port: u32,
     pub pid: u32,
     pub ppid: u32,
+    pub is_fork: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,7 +184,9 @@ pub fn decode_message(bytes: &[u8]) -> Result<DecodedMessage, WireError> {
         MSG_ID_EXCEPTION_RAISE | MSG_ID_EXCEPTION_RAISE_STATE_IDENTITY => {
             decode_exception(bytes).map(DecodedMessage::Exception)
         }
-        MSG_ID_PRELOAD_HANDOFF => decode_preload_handoff(bytes).map(DecodedMessage::PreloadHandoff),
+        MSG_ID_PRELOAD_HANDOFF | MSG_ID_PRELOAD_FORK_HANDOFF => {
+            decode_preload_handoff(bytes).map(DecodedMessage::PreloadHandoff)
+        }
         other => Err(WireError::UnknownMessageId(other)),
     }
 }
@@ -313,9 +317,11 @@ pub fn decode_preload_handoff(bytes: &[u8]) -> Result<PreloadHandoff, WireError>
     }
     let reply_port = read_u32_le(bytes, 8)?;
     let msg_id = read_i32_le(bytes, 20)?;
-    if msg_id != MSG_ID_PRELOAD_HANDOFF {
-        return Err(WireError::UnknownMessageId(msg_id));
-    }
+    let is_fork = match msg_id {
+        MSG_ID_PRELOAD_HANDOFF => false,
+        MSG_ID_PRELOAD_FORK_HANDOFF => true,
+        _ => return Err(WireError::UnknownMessageId(msg_id)),
+    };
     let descriptor_count = read_u32_le(bytes, 24)?;
     if descriptor_count < 1 {
         return Err(WireError::InvalidComplexHeader);
@@ -328,6 +334,7 @@ pub fn decode_preload_handoff(bytes: &[u8]) -> Result<PreloadHandoff, WireError>
         task_port,
         pid: child_pid,
         ppid: parent_pid,
+        is_fork,
     })
 }
 
@@ -542,8 +549,14 @@ mod tests {
                 task_port: 0x888,
                 pid: 4242,
                 ppid: 1234,
+                is_fork: false,
             }
         );
+
+        write_i32_le(&mut buf, 20, MSG_ID_PRELOAD_FORK_HANDOFF);
+        let fork_handoff = decode_preload_handoff(&buf).expect("decode fork preload");
+        assert!(fork_handoff.is_fork);
+        assert_eq!(fork_handoff.pid, 4242);
 
         let go = encode_preload_go_ahead(0x777);
         assert_eq!(go.len(), 24);

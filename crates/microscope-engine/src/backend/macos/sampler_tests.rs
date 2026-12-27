@@ -1188,3 +1188,119 @@ int main(void) {
         attached.profile.samples()
     );
 }
+
+#[test]
+fn live_macos_profiler_fork_and_fork_exec_child_following() {
+    let dir = temp_dir("fork_follow");
+    let worker_bin = compile_c(
+        &dir,
+        "exec_worker",
+        r#"
+#include <stdint.h>
+#include <time.h>
+
+static volatile uint64_t sink = 0;
+
+__attribute__((noinline))
+void exec_child_burn(void) {
+    struct timespec start, now;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    uint64_t acc = 1;
+    for (;;) {
+        for (int i = 0; i < 4096; i++) {
+            acc = acc * 6364136223846793005ULL + 1442695040888963407ULL;
+            __asm__ volatile("" : "+r"(acc));
+        }
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if ((now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000 >= 600) {
+            break;
+        }
+    }
+    sink ^= acc;
+}
+
+int main(void) {
+    exec_child_burn();
+    return 0;
+}
+"#,
+        &[],
+    );
+    let parent_bin = compile_c(
+        &dir,
+        "fork_parent",
+        r#"
+#include <stdint.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+static volatile uint64_t sink = 0;
+
+__attribute__((noinline))
+void fork_child_burn(void) {
+    struct timespec start, now;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    uint64_t acc = 2;
+    for (;;) {
+        for (int i = 0; i < 4096; i++) {
+            acc = acc * 6364136223846793005ULL + 1442695040888963407ULL;
+            __asm__ volatile("" : "+r"(acc));
+        }
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if ((now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000 >= 600) {
+            break;
+        }
+    }
+    sink ^= acc;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 2) return 2;
+    pid_t p1 = fork();
+    if (p1 == 0) {
+        fork_child_burn();
+        _exit(0);
+    }
+    int st = 0;
+    waitpid(p1, &st, 0);
+
+    pid_t p2 = fork();
+    if (p2 == 0) {
+        char *args[] = { argv[1], NULL };
+        execv(argv[1], args);
+        _exit(127);
+    }
+    waitpid(p2, &st, 0);
+    return 0;
+}
+"#,
+        &[],
+    );
+
+    let mut cmd = Command::new(&parent_bin);
+    cmd.arg(&worker_bin);
+    let recording = record(cmd, &default_clock_options(999)).expect("record fork+exec parent");
+    assert!(recording.status.success(), "target exited non-zero");
+
+    let top = recording.profile.top(StackView::Code);
+    let fork_cpu = top
+        .iter()
+        .find(|f| f.name.contains("fork_child_burn"))
+        .map_or(0, |f| f.total);
+    let exec_cpu = top
+        .iter()
+        .find(|f| f.name.contains("exec_child_burn"))
+        .map_or(0, |f| f.total);
+
+    let _ = fs::remove_dir_all(&dir);
+
+    assert!(
+        fork_cpu > 0,
+        "expected non-zero samples from pure fork() child; top={top:?}"
+    );
+    assert!(
+        exec_cpu > 0,
+        "expected non-zero samples from fork()+execv() child; top={top:?}"
+    );
+}

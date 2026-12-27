@@ -3,23 +3,28 @@
  * `DYLD_INSERT_LIBRARIES` for launched targets.
  *
  * Before user dylib constructors or `main()` run, looks up the parent's
- * registered handoff receive port via `mach_ports_lookup(mach_task_self())`,
- * sends `mach_task_self()` + `pid` + `ppid` + a send-once reply port in a
- * 48-byte complex Mach message (MSG_ID_PRELOAD_HANDOFF = 0x4d530001), and
- * blocks until the parent replies with MSG_ID_PRELOAD_GO_AHEAD (0x4d530002)
- * or closes the send-once right.
+ * handoff receive port by bootstrap service name (`MICROSCOPE_PRELOAD_PORT`,
+ * falling back to `mach_ports_lookup` for legacy unnamed ports), installs a
+ * `pthread_atfork` child handler so `fork()` children report back too, sends
+ * `mach_task_self()` + `pid` + `ppid` + a send-once reply port in a 48-byte
+ * complex Mach message, and blocks until the parent replies with
+ * MSG_ID_PRELOAD_GO_AHEAD (0x4d530002) or closes the send-once right.
  */
 
 #include <mach/mach.h>
+#include <pthread.h>
+#include <servers/bootstrap.h>
 #include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/ptrace.h>
 #include <unistd.h>
 
 #define MICROSCOPE_MSG_ID_PRELOAD_HANDOFF 0x4d530001u
 #define MICROSCOPE_MSG_ID_PRELOAD_GO_AHEAD_STOP 0x4d530003u
+#define MICROSCOPE_MSG_ID_PRELOAD_FORK_HANDOFF 0x4d530004u
 
 struct microscope_preload_handoff_msg {
     mach_msg_header_t header;
@@ -41,6 +46,9 @@ _Static_assert(offsetof(struct microscope_preload_handoff_msg, pid) == 40,
 _Static_assert(offsetof(struct microscope_preload_handoff_msg, ppid) == 44,
                "handoff ppid offset must match wire.rs");
 
+static char g_service_name[128];
+static int g_atfork_installed = 0;
+
 static int should_self_trace(void) {
     const char *env = getenv("MICROSCOPE_PRELOAD_TRACE_PPID");
     if (env == NULL || *env == '\0') {
@@ -56,36 +64,51 @@ static int should_self_trace(void) {
     return val > 0 && (pid_t)val == getppid();
 }
 
-__attribute__((constructor, visibility("hidden")))
-static void microscope_preload_handoff(void) {
-    int trace_me = should_self_trace();
-    if (trace_me) {
-        (void)ptrace(PT_TRACE_ME, 0, (caddr_t)0, 0);
-        (void)ptrace(PT_SIGEXC, 0, (caddr_t)0, 0);
+static mach_port_t lookup_parent_port(int allow_registered_fallback) {
+    mach_port_t parent_port = MACH_PORT_NULL;
+    if (g_service_name[0] != '\0') {
+        mach_port_t bp = MACH_PORT_NULL;
+        if (task_get_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, &bp) ==
+                KERN_SUCCESS &&
+            MACH_PORT_VALID(bp)) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+            kern_return_t kr =
+                bootstrap_look_up(bp, g_service_name, &parent_port);
+#pragma clang diagnostic pop
+            (void)mach_port_deallocate(mach_task_self(), bp);
+            if (kr == KERN_SUCCESS && MACH_PORT_VALID(parent_port)) {
+                return parent_port;
+            }
+        }
+        return MACH_PORT_NULL;
+    }
+
+    if (!allow_registered_fallback) {
+        return MACH_PORT_NULL;
     }
 
     mach_port_t self = mach_task_self();
     mach_port_array_t ports = NULL;
     mach_msg_type_number_t count = 0;
-
     if (mach_ports_lookup(self, &ports, &count) != KERN_SUCCESS ||
         ports == NULL || count == 0) {
-        return;
+        return MACH_PORT_NULL;
     }
 
-    mach_port_t parent_port = ports[0];
+    parent_port = ports[0];
     vm_deallocate(self, (vm_address_t)ports,
                   (vm_size_t)(count * sizeof(mach_port_t)));
+    return MACH_PORT_VALID(parent_port) ? parent_port : MACH_PORT_NULL;
+}
 
-    if (!MACH_PORT_VALID(parent_port)) {
-        return;
-    }
-
+static int send_handoff(mach_port_t parent_port, uint32_t msg_id) {
+    mach_port_t self = mach_task_self();
     mach_port_t reply_port = MACH_PORT_NULL;
     if (mach_port_allocate(self, MACH_PORT_RIGHT_RECEIVE, &reply_port) !=
         KERN_SUCCESS) {
-        mach_port_deallocate(self, parent_port);
-        return;
+        (void)mach_port_deallocate(self, parent_port);
+        return 0;
     }
 
     struct microscope_preload_handoff_msg msg;
@@ -96,7 +119,7 @@ static void microscope_preload_handoff(void) {
     msg.header.msgh_remote_port = parent_port;
     msg.header.msgh_local_port = reply_port;
     msg.header.msgh_voucher_port = MACH_PORT_NULL;
-    msg.header.msgh_id = (mach_msg_id_t)MICROSCOPE_MSG_ID_PRELOAD_HANDOFF;
+    msg.header.msgh_id = (mach_msg_id_t)msg_id;
 
     msg.body.msgh_descriptor_count = 1;
     msg.task_port.name = self;
@@ -125,7 +148,47 @@ static void microscope_preload_handoff(void) {
 
     (void)mach_port_destruct(self, reply_port, 0, 0);
     (void)mach_port_deallocate(self, parent_port);
+    return stop_after;
+}
 
+static void microscope_preload_after_fork(void) {
+    if (g_service_name[0] == '\0') {
+        return;
+    }
+    mach_port_t parent_port = lookup_parent_port(0);
+    if (!MACH_PORT_VALID(parent_port)) {
+        return;
+    }
+    (void)send_handoff(parent_port, MICROSCOPE_MSG_ID_PRELOAD_FORK_HANDOFF);
+}
+
+__attribute__((constructor, visibility("hidden")))
+static void microscope_preload_handoff(void) {
+    const char *service = getenv("MICROSCOPE_PRELOAD_PORT");
+    if (service != NULL && *service != '\0') {
+        size_t len = strlen(service);
+        if (len < sizeof(g_service_name)) {
+            memcpy(g_service_name, service, len + 1u);
+        }
+    }
+
+    if (!g_atfork_installed && g_service_name[0] != '\0') {
+        g_atfork_installed = 1;
+        (void)pthread_atfork(NULL, NULL, microscope_preload_after_fork);
+    }
+
+    int trace_me = should_self_trace();
+    if (trace_me) {
+        (void)ptrace(PT_TRACE_ME, 0, (caddr_t)0, 0);
+        (void)ptrace(PT_SIGEXC, 0, (caddr_t)0, 0);
+    }
+
+    mach_port_t parent_port = lookup_parent_port(1);
+    if (!MACH_PORT_VALID(parent_port)) {
+        return;
+    }
+
+    int stop_after = send_handoff(parent_port, MICROSCOPE_MSG_ID_PRELOAD_HANDOFF);
     if (trace_me && stop_after) {
         (void)kill(getpid(), SIGSTOP);
     }
