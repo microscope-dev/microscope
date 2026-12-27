@@ -47,6 +47,7 @@ events = monitoring.events
 _DISABLE = monitoring.DISABLE
 tool = None
 generation = -1
+_acked_gen = -1
 probes = ()
 hook = None
 _library = None
@@ -1285,12 +1286,23 @@ def pending():
 
 def emit(report, report_hook, report_owner, report_generation):
 
+    global _acked_gen
     changed = False
     while report is not None:
         assert len(report) in (3, 4), f"a report of kind {report[0]} has {len(report)} fields"
+        if report[0] not in (0, 3) and report_generation > _acked_gen:
+            ack_tool = tool
+            if ack_tool is not None and report_owner == _owner and report_hook is hook:
+                report_hook(0, report_generation, ack_tool)
+                if report_generation > _acked_gen:
+                    _acked_gen = report_generation
         if _binding_queue:
             _flush_bindings()
-        report_hook(report[0], report[1], report[2])
+        if not (report[0] == 0 and report[1] <= _acked_gen
+                and report_owner == _owner and report_hook is hook):
+            report_hook(report[0], report[1], report[2])
+            if report[0] == 0 and report[1] > _acked_gen:
+                _acked_gen = report[1]
         with lock:
             if (report_owner != _owner or report_hook is not hook
                     or report_generation != generation):
@@ -1606,6 +1618,39 @@ def _pack_exception(bit, message, exc):
     return [(4, bit, ctypes.addressof(record), (record, text, exc))]
 
 
+_C_CAUGHT_DUNDERS = frozenset((
+    '__getitem__', '__getattr__', '__getattribute__', '__get__',
+    '__next__', '__anext__', '__iter__', '__aiter__',
+    '__contains__', '__len__', '__length_hint__',
+    '__index__', '__int__', '__float__', '__bool__', '__hash__',
+    '__eq__', '__ne__', '__lt__', '__le__', '__gt__', '__ge__',
+    '__copy__', '__deepcopy__', '__reduce__', '__reduce_ex__',
+    '__getstate__', '__fspath__', '__buffer__',
+    '__subclasscheck__', '__instancecheck__', '__dir__', '__missing__',
+))
+
+
+def _may_be_caught_by_c(frame, exc):
+    if issubclass(type(exc), (StopIteration, StopAsyncIteration)):
+        return True
+    if issubclass(type(exc), AttributeError) and not outermost(frame):
+        return True
+    if (issubclass(type(exc), (IndexError, KeyError, LookupError))
+            and _is_stdlib_file(frame.f_code.co_filename)):
+        return True
+    cur = frame
+    for _ in range(4096):
+        if cur is None:
+            break
+        is_outer = outermost(cur)
+        if cur.f_code.co_name in _C_CAUGHT_DUNDERS:
+            return True
+        if is_outer:
+            break
+        cur = cur.f_back
+    return False
+
+
 def exception_event(event, frame, exc):
 
     assert event in ('RAISE', 'PY_UNWIND'), f"exception report at {event}"
@@ -1613,12 +1658,14 @@ def exception_event(event, frame, exc):
         return []
     if event == 'RAISE':
         if (raising & UNCAUGHT and not issubclass(type(exc), SystemExit)
+                and not _may_be_caught_by_c(frame, exc)
                 and not _has_handler_to_outermost(frame)
                 and not _mark_seen_exc('seen_uncaught', exc)):
             _mark_seen_exc('seen_raised', exc)
             return _pack_exception(UNCAUGHT, described(exc), exc)
         if (raising & USER_UNCAUGHT and not issubclass(type(exc), SystemExit)
                 and _is_user_file(frame.f_code.co_filename)
+                and not _may_be_caught_by_c(frame, exc)
                 and _leaves_user_code(frame)
                 and not _mark_seen_exc('seen_user_uncaught', exc)):
             _mark_seen_exc('seen_raised', exc)
@@ -2228,7 +2275,7 @@ def _stop_command_thread(detach_bootstrap=False):
 
 def configure(library, wanted_generation, wanted_probes, replacement=None,
               wanted_step=None, wanted_exceptions=0, wanted_assignment=None, wanted_eval=None):
-    global _library, hook, generation, tool, probes, _owner, _control, _sequence, _state, _wake_fd
+    global _library, hook, generation, _acked_gen, tool, probes, _owner, _control, _sequence, _state, _wake_fd
     global _configured_in, step, stepping, stepped, step_generation, raising, assignment, eval_req
     global _exc_filter, _exc_filter_names, _pause_requested, _step_return
     if type(wanted_generation) is not int or not 0 <= wanted_generation < 2**64:
@@ -2334,6 +2381,7 @@ def configure(library, wanted_generation, wanted_probes, replacement=None,
         _complete_files.clear()
         _library, hook, _control, _sequence, _state, _wake_fd = replacement
         _owner = library
+        _acked_gen = -1
         if _state is not None:
             _state[0] = 0 if _wake_fd is None else (_wake_fd + 1)
     _configured_in = _getpid()
@@ -2521,9 +2569,10 @@ def forked_parent():
 
 def forked():
     global _cmd_stop_r, _cmd_stop_w, _cmd_done, _hits_lock, _log_lock, _binding_lock
-    global eval_req, _step_return
+    global eval_req, _step_return, _acked_gen
     eval_req = None
     _step_return = None
+    _acked_gen = -1
     lock._at_fork_reinit()
     _hits_lock = _thread.allocate_lock()
     _log_lock = _thread.allocate_lock()

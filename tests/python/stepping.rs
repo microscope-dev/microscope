@@ -921,6 +921,57 @@ fn uncaught_python_exceptions_stop_at_raising_frame_by_default_with_full_message
 }
 
 #[test]
+fn c_caught_protocol_exceptions_do_not_false_stop_uncaught_filter() {
+    let scratch = crate::support::ScratchDir::new("python-exc-c-caught");
+    let script = scratch.path().join("c_caught.py");
+    std::fs::write(
+        &script,
+        "\
+import re
+
+class Seq:
+    def __getitem__(self, i):
+        if i < 2:
+            return i
+        raise IndexError(i)
+
+class Prop:
+    @property
+    def missing(self):
+        raise AttributeError('nope')
+
+def gen():
+    yield 1
+
+m = re.search(r'(\\d+)', 'abc123def')
+items = list(Seq())
+has = hasattr(Prop(), 'missing')
+val = getattr(Prop(), 'missing', 42)
+nxt = next(iter(gen()), None)
+print('ALL_OK', m.group(1), items, has, val, nxt)
+",
+    )
+    .expect("write c_caught.py");
+
+    let out = std::process::Command::new(crate::support::microscope_bin())
+        .args(["debug", "--batch", "-e", "run"])
+        .arg(python::interpreter("3.14"))
+        .arg("--")
+        .arg(&script)
+        .output()
+        .expect("run c_caught.py");
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        text.contains("ALL_OK 123 [0, 1] False 42 1") && !text.contains("unhandled exception"),
+        "expected C-caught protocol exceptions not to stop under default python-uncaught:\n{text}"
+    );
+}
+
+#[test]
 fn raised_python_exceptions_filter_by_type_exclude_stdlib_and_dedup_async() {
     let scratch = crate::support::ScratchDir::new("python-exc-raised");
     let async_script = scratch.path().join("raise_async.py");
