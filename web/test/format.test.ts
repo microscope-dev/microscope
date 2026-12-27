@@ -28,6 +28,40 @@ const PALETTE = {
   heat: ["#eeeeff", "#ccccdd"],
 };
 
+function drawProfile(tree: Tree, mark: "flame" | "functions" | "comparison") {
+  const slice = treeSlice(mark, tree, 640, 0, 120);
+  const encoded = encodeValue({
+    input: { ...slice, height: 120, projection: mark },
+    context: {
+      previous: null,
+      paths: { rows: "rows" },
+      width: 640,
+      height: 120,
+      theme: "light",
+      palette: PALETTE,
+      zones: [],
+    },
+    state: { controls: {}, selected: null },
+  });
+  const instance = new WebAssembly.Instance(WASM_MODULE, {});
+  const exports = instance.exports as {
+    memory: WebAssembly.Memory;
+    reserve: (n: number) => number;
+    draw: (which: number) => bigint;
+  };
+  const ptr = exports.reserve(encoded.byteLength) >>> 0;
+  new Uint8Array(exports.memory.buffer, ptr, encoded.byteLength).set(encoded);
+  const packed = BigInt.asUintN(64, exports.draw(PROFILE_INDEX));
+  const outPtr = Number(packed >> 32n);
+  const outLen = Number(packed & 0xffff_ffffn);
+  const answer = decodeAnswer(
+    new Uint8Array(exports.memory.buffer, outPtr, outLen).slice(),
+    slice.rows.length,
+  );
+  if (answer.kind === "error") throw new Error(answer.message);
+  return validate(answer.visualization, slice.rows.length);
+}
+
 describe("shared duration and number formatters", () => {
   test("formats nanosecond durations with human-readable units", () => {
     expect(formatDurationNs(0)).toBe("0 ms");
@@ -58,32 +92,16 @@ describe("shared duration and number formatters", () => {
   });
 
   test("profile visualizer formats millisecond, microsecond, second, and byte units", () => {
-    const drawUnit = (unit: string, self: number, inclusive: number) => {
-      const tree: Tree = {
-        kind: "tree",
-        unit,
-        truncated: false,
-        frames: [{ key: '["root"]', name: "work", parent: null, depth: 0, self, inclusive }],
-      };
-      const slice = treeSlice("flame", tree, 640, 0, 120);
-      let result: unknown;
-      runInNewContext(profileSource, {
-        microscope: {
-          theme: {
-            ink: "#111111",
-            ink2: "#555555",
-            series: ["#3366cc"],
-            heat: ["#eef", "#ccd"],
-            good: "#117733",
-            bad: "#aa2211",
-          },
-          draw(fn: (input: unknown, context: { width: number }) => unknown) {
-            result = fn({ ...slice, height: 120, projection: "flame" }, { width: 640 });
-          },
+    const drawUnit = (unit: string, self: number, inclusive: number) =>
+      drawProfile(
+        {
+          kind: "tree",
+          unit,
+          truncated: false,
+          frames: [{ key: '["root"]', name: "work", parent: null, depth: 0, self, inclusive }],
         },
-      });
-      return validate(structuredClone(result), slice.rows.length);
-    };
+        "flame",
+      );
 
     const ms = drawUnit("ms", 0, 7_822.524624);
     expect(ms.caption).toBe("Inclusive: 7.82 s");
@@ -120,41 +138,7 @@ describe("shared duration and number formatters", () => {
       ],
     };
 
-    const draw = (mark: "flame" | "functions" | "comparison") => {
-      const slice = treeSlice(mark, tree, 640, 0, 120);
-      const encoded = encodeValue({
-        input: { ...slice, height: 120, projection: mark },
-        context: {
-          previous: null,
-          paths: { rows: "rows" },
-          width: 640,
-          height: 120,
-          theme: "light",
-          palette: PALETTE,
-          zones: [],
-        },
-        state: { controls: {}, selected: null },
-      });
-      const instance = new WebAssembly.Instance(WASM_MODULE, {});
-      const exports = instance.exports as {
-        memory: WebAssembly.Memory;
-        reserve: (n: number) => number;
-        draw: (which: number) => bigint;
-      };
-      const ptr = exports.reserve(encoded.byteLength) >>> 0;
-      new Uint8Array(exports.memory.buffer, ptr, encoded.byteLength).set(encoded);
-      const packed = BigInt.asUintN(64, exports.draw(PROFILE_INDEX));
-      const outPtr = Number(packed >> 32n);
-      const outLen = Number(packed & 0xffff_ffffn);
-      const answer = decodeAnswer(
-        new Uint8Array(exports.memory.buffer, outPtr, outLen).slice(),
-        slice.rows.length,
-      );
-      if (answer.kind === "error") throw new Error(answer.message);
-      return validate(answer.visualization, slice.rows.length);
-    };
-
-    const flame = draw("flame");
+    const flame = drawProfile(tree, "flame");
     expect(flame.caption).toBe("Inclusive: 14m 45s");
     const flameTexts = flame.shapes
       .filter((shape) => shape.type === "text")
@@ -163,12 +147,12 @@ describe("shared duration and number formatters", () => {
     expect(flameTexts.some((text) => text.includes("14m 45s incl"))).toBe(true);
     expect(flameTexts.join(" ")).not.toContain("884762");
 
-    const fns = draw("functions");
+    const fns = drawProfile(tree, "functions");
     expect(fns.caption).toBe("Self / inclusive: 14m 45s");
     const fnTexts = fns.shapes.filter((shape) => shape.type === "text").map((shape) => shape.text);
     expect(fnTexts.some((text) => text.includes("2.07 s"))).toBe(true);
 
-    const cmp = draw("comparison");
+    const cmp = drawProfile(tree, "comparison");
     expect(cmp.caption).toBe("Inclusive Δ: 8.3 s → 14m 45s");
   });
 });
