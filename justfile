@@ -596,7 +596,7 @@ agent-dev PROFILE="test" SERVER="http://127.0.0.1:3000" LAUNCHER="/run/wrappers/
 [private]
 [script]
 visualizers-wasm:
-    RUSTFLAGS="--remap-path-prefix=$PWD=/microscope" cargo build --quiet --locked --manifest-path views/visualizers-wasm/Cargo.toml --target wasm32-unknown-unknown --release
+    RUSTFLAGS="--remap-path-prefix=$(pwd -P)=/microscope" cargo build --quiet --locked --manifest-path views/visualizers-wasm/Cargo.toml --target wasm32-unknown-unknown --release
     out="views/visualizers-wasm/target/wasm32-unknown-unknown/release/microscope_builtins_wasm.wasm"
     cmp -s "$out" views/visualizers.wasm 2>/dev/null || cp "$out" views/visualizers.wasm
     mkdir -p web/generated
