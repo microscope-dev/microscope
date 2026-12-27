@@ -249,7 +249,7 @@ const CASES: &[Case] = &[
     refuses("len(Color)", ExpressionErrorKind::Unsupported),
     refuses("list[0]", ExpressionErrorKind::Unsupported),
     refuses("text[0]", ExpressionErrorKind::Unsupported),
-    refuses("pair_nt.left", ExpressionErrorKind::Unsupported),
+    agrees("pair_nt.left"),
     refuses("tagged + 1", ExpressionErrorKind::Unsupported),
     refuses("-point", ExpressionErrorKind::Unsupported),
     refuses("labels[data]", ExpressionErrorKind::Unsupported),
@@ -267,7 +267,7 @@ const CASES: &[Case] = &[
     refuses("Described.__name__", ExpressionErrorKind::Unsupported),
     refuses("fallback.other", ExpressionErrorKind::Unsupported),
     refuses("custom.anything", ExpressionErrorKind::Unsupported),
-    refuses("failure.args", ExpressionErrorKind::Unsupported),
+    agrees("failure.args"),
     refuses("numbers.append", ExpressionErrorKind::Unsupported),
     refuses("count.real", ExpressionErrorKind::Unsupported),
 ];

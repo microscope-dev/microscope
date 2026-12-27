@@ -54,6 +54,13 @@ def canonical(value, _depth=0, _seen=None):
         return _number_text(value)
     if base in (bool, int, float, bytes):
         return base.__repr__(value)
+    if base is complex:
+        return complex.__repr__(value)
+    if base is range:
+        return range.__repr__(value)
+    if isinstance(value, BaseException):
+        parts = [canonical(item, _depth + 1, seen) for item in value.args]
+        return "%s(%s)" % (kind.__name__, ", ".join(parts))
     if base is str:
         return _string(str.__str__(value))
     if isinstance(value, type):
@@ -87,6 +94,12 @@ def canonical(value, _depth=0, _seen=None):
         if base is list:
             return "[" + ", ".join(map(inner, items)) + "]"
         if base is tuple:
+            fields = type.__getattribute__(kind, "__dict__").get("_fields")
+            if isinstance(fields, tuple) and len(fields) == len(items) and all(type(f) is str for f in fields):
+                return "%s(%s)" % (
+                    kind.__name__,
+                    ", ".join("%s=%s" % (f, inner(v)) for f, v in zip(fields, items)),
+                )
             return "(" + ", ".join(map(inner, items)) + ("," if len(items) == 1 else "") + ")"
         if base is dict:
             return "{" + ", ".join(inner(k) + ": " + inner(v) for k, v in items) + "}"
@@ -223,11 +236,24 @@ def _dataclass_fields(kind):
 
 
 def attributes(value):
-
+    kind = type(value)
+    if isinstance(value, tuple):
+        fields = type.__getattribute__(kind, "__dict__").get("_fields")
+        if isinstance(fields, tuple) and len(fields) == len(value) and all(type(f) is str for f in fields):
+            return list(zip(fields, tuple.__getitem__(value, slice(None))))
     try:
         found = list(object.__getattribute__(value, "__dict__").items())
     except AttributeError:
         found = []
+    if isinstance(value, BaseException):
+        prefix = [("args", value.args)]
+        if isinstance(value, OSError):
+            for name in ("errno", "strerror", "filename", "filename2"):
+                attr = getattr(value, name, None)
+                if attr is not None:
+                    prefix.append((name, attr))
+        found = prefix + found
+        return found
     taken = set()
     for klass in type(value).__mro__:
         if not klass.__flags__ & _HEAPTYPE:

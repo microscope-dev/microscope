@@ -1665,3 +1665,141 @@ asyncio.run(main())
         "expected grouped tasks to truncate >8 IDs:\n{stdout}"
     );
 }
+
+#[test]
+fn python_objects_exceptions_and_stdlib_types_print_fields_and_values() {
+    let scratch = support::ScratchDir::new("cli-py-objects");
+    let script = scratch.path().join("objects.py");
+    let py = support::python::interpreter("3.14");
+    std::fs::write(
+        &script,
+        "\
+import collections
+import dataclasses
+import pathlib
+import re
+
+@dataclasses.dataclass
+class Basket:
+    owner: str
+    total: float
+
+Point = collections.namedtuple('Point', ['x', 'y'])
+
+def check():
+    basket = Basket(owner='ann', total=12.5)
+    pt = Point(3, 4)
+    rng = range(2, 10, 2)
+    z = 1.5 - 2.5j
+    m = re.search(r'(\\d+)', 'abc123def')
+    p = pathlib.Path('/tmp/demo/file.py')
+    val_err = ValueError('bad input')
+    os_err = FileNotFoundError(2, 'No such file', '/tmp/missing.txt')
+    return basket, pt, rng, z, m, p, val_err, os_err
+
+check()
+",
+    )
+    .expect("write script");
+    let stdout = assert_success(microscope(&[
+        "debug",
+        "--batch",
+        "--no-config",
+        "-e",
+        &format!("break {}:22", script.display()),
+        "-e",
+        "run",
+        "-e",
+        "print basket",
+        "-e",
+        "print pt",
+        "-e",
+        "print pt.x",
+        "-e",
+        "print rng",
+        "-e",
+        "print len(rng)",
+        "-e",
+        "print rng.step",
+        "-e",
+        "print z",
+        "-e",
+        "print z.real",
+        "-e",
+        "print z.imag",
+        "-e",
+        "print m",
+        "-e",
+        "print p",
+        "-e",
+        "print val_err",
+        "-e",
+        "print val_err.args",
+        "-e",
+        "print os_err",
+        "-e",
+        "print os_err.errno",
+        "-e",
+        "print os_err.filename",
+        "--",
+        &py.to_string_lossy(),
+        &script.to_string_lossy(),
+    ]));
+    assert!(
+        stdout.contains("Basket(owner='ann', total=12.5)"),
+        "expected dataclass fields:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("Point(x=3, y=4)"),
+        "expected namedtuple fields:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("(int) pt.x = 3"),
+        "expected namedtuple attribute lookup:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("range(2, 10, 2)"),
+        "expected range summary:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("len(rng) = 4"),
+        "expected len(rng) == 4:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("rng.step = 2"),
+        "expected rng.step == 2:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("(1.5-2.5j)"),
+        "expected complex summary:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("z.real = 1.5") && stdout.contains("z.imag = -2.5"),
+        "expected complex real/imag:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("<re.Match object; span=(3, 6), match='123'>"),
+        "expected re.Match summary:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("'/tmp/demo/file.py'"),
+        "expected fresh Path summary without str():\n{stdout}"
+    );
+    assert!(
+        stdout.contains("ValueError('bad input')"),
+        "expected ValueError summary:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("val_err.args = len=1 ('bad input',)"),
+        "expected val_err.args:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("FileNotFoundError(2, 'No such file', '/tmp/missing.txt')"),
+        "expected OSError summary:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("os_err.errno = 2")
+            && stdout.contains("os_err.filename = '/tmp/missing.txt'"),
+        "expected os_err.errno and os_err.filename:\n{stdout}"
+    );
+}

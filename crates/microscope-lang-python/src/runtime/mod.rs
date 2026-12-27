@@ -23,6 +23,7 @@ mod linetable;
 mod numpy;
 mod numpy_extra;
 mod objects;
+mod stdlib;
 mod text;
 mod threads;
 mod values;

@@ -96,6 +96,31 @@ pub(super) fn step_outcome(
         }
     }
 
+    if let InterpretedStep::Attribute(attr) = step {
+        match &read {
+            Object::Library {
+                value: Library::Stdlib(stdlib),
+                ..
+            } => {
+                if let Some(result) = super::stdlib::stdlib_attribute(values, stdlib, attr) {
+                    return result;
+                }
+            }
+            Object::Instance {
+                class,
+                base: Some(base),
+            } => {
+                if let Object::Tuple { items, length } = &**base
+                    && let Some(result) =
+                        super::stdlib::namedtuple_attribute(values, class, *items, *length, attr)
+                {
+                    return result;
+                }
+            }
+            _ => {}
+        }
+    }
+
     values
         .step(object, step)
         .map(|addr| InterpretedStepOutcome::Object(handle(addr)))

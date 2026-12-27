@@ -1029,6 +1029,18 @@ impl Values<'_, '_> {
             | Object::Dict(Dict { length, .. })
             | Object::Set { used: length, .. } => Ok(length),
             Object::Library {
+                value: Library::Stdlib(ref stdlib),
+                ..
+            } => {
+                if let Some(len) = super::stdlib::stdlib_length(self, stdlib) {
+                    return len;
+                }
+                Err(refused(
+                    ErrorKind::Type,
+                    format!("a `{}` has no length", type_text(&read)),
+                ))
+            }
+            Object::Library {
                 value: Library::Array(ref array),
                 ..
             } => array.shape.first().copied().ok_or_else(|| {

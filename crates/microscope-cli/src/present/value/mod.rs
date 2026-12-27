@@ -1,14 +1,13 @@
 use std::sync::Arc;
 
 use microscope_engine::{
-    ArrayDimension, BaseTypeEncoding, ByteOrder, DebuggerHandle, InspectionExhaustion,
-    InspectionLimit, InspectionLimits, IntegerValue, ModuleImage, Presentation, PresentedCount,
-    PresentedShape, ScalarValue, TypeInfo, TypeKind, ValueChildPage, ValueChildQuery,
-    ValueChildRelationship, ValueChildren, ValueChildrenReference, Variable, VariableKind,
-    VariableSnapshot, VariableState, VariableUnavailableReason, VariableValue,
+    ArrayDimension, DebuggerHandle, InspectionExhaustion, InspectionLimit, InspectionLimits,
+    IntegerValue, Presentation, PresentedCount, PresentedShape, ScalarValue, TypeInfo,
+    ValueChildPage, ValueChildQuery, ValueChildRelationship, ValueChildren, ValueChildrenReference,
+    Variable, VariableKind, VariableSnapshot, VariableState, VariableUnavailableReason,
+    VariableValue,
 };
 
-use super::format::register_bytes;
 use super::terminal::{Renderer, Role, escape_length};
 
 pub const OUTPUT_LIMIT: usize = 64 * 1024;
@@ -772,6 +771,16 @@ fn finish_truncated_sequence(
     output.text("<truncated>".to_owned());
 }
 
+fn is_expandable_python_record(presentation: &Presentation) -> bool {
+    presentation.shape == PresentedShape::Record
+        && presentation.view.header.as_ref() == "Python objects"
+        && presentation.summary.contains(" object at 0x")
+        && matches!(
+            &presentation.children,
+            ValueChildren::Available(reference) if reference.total() > 0
+        )
+}
+
 fn has_expandable_children(child: &microscope_engine::ValueChild, raw: bool) -> bool {
     let VariableState::Available {
         value,
@@ -787,6 +796,9 @@ fn has_expandable_children(child: &microscope_engine::ValueChild, raw: bool) -> 
         && let Some(presentation) = presentation.as_deref()
         && presentation.shape != PresentedShape::Raw
     {
+        if is_expandable_python_record(presentation) {
+            return true;
+        }
         return matches!(
             (
                 presentation.shape,
@@ -1000,6 +1012,51 @@ pub async fn expanded(
                 continue;
             }
 
+            if is_expandable_python_record(presentation)
+                && depth < remaining.aggregate_depth.min(layout.max_depth)
+                && let ValueChildren::Available(reference) = &presentation.children
+            {
+                if let Some(resource) = exhausted_resource(&remaining) {
+                    if is_direct_sequence_element(&work, depth) {
+                        finish_truncated_sequence(
+                            &mut work,
+                            &mut output,
+                            &mut remaining,
+                            &mut budget_stack,
+                            depth,
+                        );
+                    } else if resource == InspectionLimit::ValueNodes {
+                        output.text("<truncated>".to_owned());
+                    } else {
+                        output.text(format!("<truncated: {resource:?}>"));
+                    }
+                    continue;
+                }
+
+                let page = first_children(
+                    debugger,
+                    reference,
+                    reference.total(),
+                    layout,
+                    &mut remaining,
+                )
+                .await?;
+                let short = type_info.name.rsplit('.').next().unwrap_or(&type_info.name);
+                output.open(format!("{short}("));
+                work.push(Work::Close(")".to_owned()));
+                schedule_children(
+                    &mut work,
+                    reference.total(),
+                    page.as_ref(),
+                    depth + 1,
+                    raw,
+                    &[],
+                    false,
+                    true,
+                );
+                continue;
+            }
+
             let (
                 shape @ (PresentedShape::Sequence | PresentedShape::Map),
                 ValueChildren::Available(reference),
@@ -1055,16 +1112,26 @@ pub async fn expanded(
             let has_items = page.as_ref().is_some_and(|page| {
                 !page.children.is_empty() || page.completion.exhaustion().is_some()
             });
-            let header = if let Some((shape, dtype)) =
+            let short = type_info.name.rsplit('.').next().unwrap_or(&type_info.name);
+            let is_namedtuple = shape == PresentedShape::Sequence
+                && presentation.view.header.as_ref() == "Python objects"
+                && presentation
+                    .summary
+                    .strip_prefix(short)
+                    .is_some_and(|rest| rest.starts_with('('));
+            let (header, closing) = if is_namedtuple {
+                (format!("{short}("), ")")
+            } else if let Some((shape, dtype)) =
                 microscope_engine::interpreted_array_info(reference)
             {
-                if depth == 0 {
+                let h = if depth == 0 {
                     format!("shape={} dtype={dtype} {opening}", array_shape_text(&shape))
                 } else {
                     opening.to_owned()
-                }
+                };
+                (h, closing)
             } else {
-                format!("{length} {opening}")
+                (format!("{length} {opening}"), closing)
             };
             output.open(header);
             work.push(Work::CloseSequence {
@@ -1073,7 +1140,16 @@ pub async fn expanded(
                 omitted,
                 has_items,
             });
-            schedule_children(&mut work, count, page.as_ref(), depth + 1, raw, &[], true);
+            schedule_children(
+                &mut work,
+                count,
+                page.as_ref(),
+                depth + 1,
+                raw,
+                &[],
+                true,
+                is_namedtuple,
+            );
             continue;
         }
 
@@ -1182,6 +1258,7 @@ pub async fn expanded(
             raw,
             dimensions,
             is_sequence,
+            false,
         );
     }
 
@@ -1230,6 +1307,10 @@ async fn first_children(
     Ok(Some(page))
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "schedules bounded child work items from one page"
+)]
 fn schedule_children(
     work: &mut Vec<Work>,
     total: u64,
@@ -1238,6 +1319,7 @@ fn schedule_children(
     raw: bool,
     dimensions: &[ArrayDimension],
     is_sequence: bool,
+    compact_fields: bool,
 ) {
     let children = page.map_or(&[][..], |page| page.children.as_ref());
     let omitted = if is_sequence {
@@ -1276,7 +1358,13 @@ fn schedule_children(
                 ValueChildRelationship::ArrayElement { .. }
                 | ValueChildRelationship::SliceElement { .. }
                 | ValueChildRelationship::Element { .. } => String::new(),
-                ValueChildRelationship::Field { name } => format!("{name} = "),
+                ValueChildRelationship::Field { name } => {
+                    if compact_fields {
+                        format!("{name}=")
+                    } else {
+                        format!("{name} = ")
+                    }
+                }
                 ValueChildRelationship::Entry { key, .. } => {
                     format!("{}: ", state_summary(&key.type_info, &key.state))
                 }
@@ -1365,121 +1453,12 @@ fn rows(dimensions: &[ArrayDimension], indices: &[i128]) -> (usize, usize) {
     (edge(false), edge(true))
 }
 
-enum WatchedScalar {
-    Integer { signed: bool },
-    Boolean,
-    Float,
-    Address,
-}
-
-pub fn hit_values(
-    hit: &microscope_engine::WatchpointHit,
-    type_info: Option<&TypeInfo>,
-    image: Option<&ModuleImage>,
-) -> (String, String) {
-    let shown = |value: Option<&str>, bytes: Option<&[u8]>| {
-        value.map_or_else(|| watched_bytes(bytes, type_info, image), str::to_owned)
-    };
-    (
-        shown(hit.previous_value.as_deref(), hit.previous.as_deref()),
-        shown(hit.current_value.as_deref(), hit.current.as_deref()),
-    )
-}
-
-pub fn watched_bytes(
-    bytes: Option<&[u8]>,
-    type_info: Option<&TypeInfo>,
-    image: Option<&ModuleImage>,
-) -> String {
-    let Some(bytes) = bytes else {
-        return "<unreadable>".to_owned();
-    };
-
-    #[expect(clippy::indexing_slicing, reason = "callers pass at most 16 bytes")]
-    let little_endian = |bytes: &[u8]| {
-        debug_assert!(bytes.len() <= 16, "{} bytes do not fit a u128", bytes.len());
-        let mut word = [0_u8; 16];
-        word[..bytes.len()].copy_from_slice(bytes);
-        u128::from_le_bytes(word)
-    };
-
-    match (
-        type_info.and_then(|info| watched_scalar(info, image)),
-        bytes.len(),
-    ) {
-        (Some(WatchedScalar::Integer { signed }), length @ 1..=16) => {
-            let value = little_endian(bytes);
-            if signed {
-                let shift = 128 - 8 * length;
-                ((value.cast_signed() << shift) >> shift).to_string()
-            } else {
-                value.to_string()
-            }
-        }
-        (Some(WatchedScalar::Boolean), 1) => bytes.iter().any(|&byte| byte != 0).to_string(),
-        (Some(WatchedScalar::Float), 4) => bytes.first_chunk::<4>().map_or_else(
-            || register_bytes(bytes, ByteOrder::Little),
-            |chunk| {
-                microscope_engine::float_text(microscope_engine::FloatValue::Binary32(
-                    u32::from_le_bytes(*chunk),
-                ))
-            },
-        ),
-        (Some(WatchedScalar::Float), 8) => bytes.first_chunk::<8>().map_or_else(
-            || register_bytes(bytes, ByteOrder::Little),
-            |chunk| {
-                microscope_engine::float_text(microscope_engine::FloatValue::Binary64(
-                    u64::from_le_bytes(*chunk),
-                ))
-            },
-        ),
-        (Some(WatchedScalar::Address), 8) => format!("{:#x}", little_endian(bytes)),
-        _ => register_bytes(bytes, ByteOrder::Little),
-    }
-}
-
-fn watched_scalar(type_info: &TypeInfo, image: Option<&ModuleImage>) -> Option<WatchedScalar> {
-    const MAX_TYPE_CHAIN: usize = 16;
-    let mut current = type_info;
-
-    for _ in 0..MAX_TYPE_CHAIN {
-        let next = match &current.kind {
-            TypeKind::Base(base)
-            | TypeKind::Enumeration {
-                representation: base,
-                ..
-            } => {
-                return Some(match base.encoding {
-                    BaseTypeEncoding::Boolean => WatchedScalar::Boolean,
-                    BaseTypeEncoding::Floating => WatchedScalar::Float,
-                    BaseTypeEncoding::ComplexFloating => return None,
-                    BaseTypeEncoding::Signed | BaseTypeEncoding::SignedCharacter => {
-                        WatchedScalar::Integer { signed: true }
-                    }
-                    _ => WatchedScalar::Integer { signed: false },
-                });
-            }
-            TypeKind::Pointer { .. } | TypeKind::Reference { .. } => {
-                return Some(WatchedScalar::Address);
-            }
-
-            TypeKind::Modified { target, .. }
-            | TypeKind::Named {
-                target: Some(target),
-                ..
-            } => *target,
-            _ => return None,
-        };
-
-        current = image
-            .filter(|image| image.id() == next.image)?
-            .type_info(next)?;
-    }
-
-    None
-}
+mod watched;
 
 pub use super::ptype::type_definition;
+pub use watched::hit_values;
+#[cfg(test)]
+use watched::watched_bytes;
 
 #[cfg(test)]
 mod tests;

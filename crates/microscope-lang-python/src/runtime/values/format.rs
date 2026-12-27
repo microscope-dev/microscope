@@ -119,11 +119,27 @@ impl Values<'_, '_> {
             Object::Code { name, file, line } => {
                 format!("<code object {name} at {address:#x}, file \"{file}\", line {line}>")
             }
-            Object::Library { name, value, .. } => self.library_text(name, value, depth, summary),
+            Object::Library {
+                class, name, value, ..
+            } => self.library_text(class, name, value, depth, summary),
             Object::Instance {
-                base: Some(base), ..
-            } => self.text(address, base, depth, summary),
+                class,
+                base: Some(base),
+            } => {
+                if let Object::Tuple { items, length } = &**base
+                    && let Some(fields) =
+                        crate::runtime::stdlib::namedtuple_fields(self, class, *length)
+                {
+                    return crate::runtime::stdlib::namedtuple_text(
+                        self, class, *items, &fields, depth, summary,
+                    );
+                }
+                self.text(address, base, depth, summary)
+            }
             Object::Instance { class, base: None } => {
+                if let Some(path) = crate::runtime::stdlib::path_summary(self, address, class) {
+                    return path;
+                }
                 format!("<{} object at {address:#x}>", class.qualified())
             }
         }

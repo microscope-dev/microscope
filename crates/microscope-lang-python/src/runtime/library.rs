@@ -10,6 +10,7 @@ use super::instances::Class;
 use super::numpy::Array;
 use super::numpy_extra::{Scalar, ScalarKind, read_scalar, scalar_kind, scalar_text};
 use super::objects::{Head, Problem, malformed};
+use super::stdlib::{self, Stdlib};
 use super::values::{Dict, Entry, Object, Summary, Values, note};
 use crate::layout::{Constant, Field};
 use microscope_core::VirtualAddress;
@@ -55,6 +56,9 @@ pub(super) enum LibraryType {
     Decimal,
     NdArray,
     NumpyScalar(ScalarKind),
+    Complex,
+    Range,
+    Match,
 }
 
 #[derive(Clone, Copy)]
@@ -63,7 +67,7 @@ pub(super) enum Size {
     AtLeast(u64),
 }
 
-const LIBRARY: [(&str, &str, LibraryType, Size); 10] = [
+const LIBRARY: [(&str, &str, LibraryType, Size); 13] = [
     (
         "collections",
         "deque",
@@ -123,6 +127,24 @@ const LIBRARY: [(&str, &str, LibraryType, Size); 10] = [
         "ndarray",
         LibraryType::NdArray,
         Size::AtLeast(super::numpy::FIELDS),
+    ),
+    (
+        "builtins",
+        "complex",
+        LibraryType::Complex,
+        Size::AtLeast(stdlib::COMPLEX_PAYLOAD),
+    ),
+    (
+        "builtins",
+        "range",
+        LibraryType::Range,
+        Size::AtLeast(stdlib::RANGE_PAYLOAD),
+    ),
+    (
+        "re",
+        "Match",
+        LibraryType::Match,
+        Size::AtLeast(stdlib::RE_MATCH_PAYLOAD),
     ),
 ];
 
@@ -185,6 +207,7 @@ pub(super) enum Library {
     Decimal(Decimal),
     Array(Array),
     NumpyScalar(Scalar),
+    Stdlib(Stdlib),
 }
 
 #[derive(Clone, Copy)]
@@ -228,7 +251,8 @@ impl Library {
             | Self::DateTime { .. }
             | Self::Delta { .. }
             | Self::TimeZone { .. }
-            | Self::Decimal(_) => InterpretedKind::Other,
+            | Self::Decimal(_)
+            | Self::Stdlib(_) => InterpretedKind::Other,
             Self::Array(array) => array.kind(),
             Self::NumpyScalar(scalar) => scalar_kind(scalar),
         }
@@ -368,6 +392,9 @@ impl Values<'_, '_> {
             LibraryType::Decimal => Library::Decimal(self.decimal(head)?),
             LibraryType::NdArray => Library::Array(super::numpy::array(self, head)?),
             LibraryType::NumpyScalar(kind) => Library::NumpyScalar(read_scalar(self, head, kind)?),
+            LibraryType::Complex => Library::Stdlib(stdlib::read_complex(self, head)?),
+            LibraryType::Range => Library::Stdlib(stdlib::read_range(self, head)?),
+            LibraryType::Match => Library::Stdlib(stdlib::read_match(self, head)?),
         };
 
         let name = reader.c_string(VirtualAddress::new(reader.field_word(ty, Field::TypeName)?))?;
@@ -536,6 +563,7 @@ impl Values<'_, '_> {
 
     pub(super) fn library_text(
         &self,
+        class: &Class,
         name: &str,
         value: &Library,
         depth: usize,
@@ -631,6 +659,7 @@ impl Values<'_, '_> {
             }) => format!("Decimal('{}')", scientific(*flags, *exponent, words)),
             Library::Array(array) => super::numpy::array_text(self, array, summary),
             Library::NumpyScalar(scalar) => scalar_text(scalar, summary),
+            Library::Stdlib(s) => stdlib::stdlib_text(self, class, s, depth, summary),
             Library::Decimal(Decimal::Large { digits }) => {
                 note(
                     summary,

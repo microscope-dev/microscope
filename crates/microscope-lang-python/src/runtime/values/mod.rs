@@ -362,6 +362,13 @@ impl Values<'_, '_> {
                     .map_or(InterpretedKind::Instance, |base| self.kind(base)),
                 self.attribute_count(address, class)?,
             ),
+            Object::Library {
+                value: Library::Stdlib(stdlib),
+                ..
+            } => (
+                self.kind(&object),
+                super::stdlib::stdlib_attribute_count(self, stdlib),
+            ),
             object => (self.kind(object), 0),
         };
 
@@ -470,19 +477,37 @@ impl Values<'_, '_> {
 
         let (mut children, elements) = match base {
             Some(base) => {
-                let elements = match self.kind(&base) {
-                    InterpretedKind::Sequence { length } | InterpretedKind::Map { length } => {
-                        length
-                    }
-                    _ => 0,
-                };
-                let held = range.start.min(elements)..range.end.min(elements);
-                let children = if held.is_empty() {
-                    Vec::new()
+                if let Object::Tuple { items, length } = *base
+                    && let Some(fields) = super::stdlib::namedtuple_fields(self, &class, length)
+                {
+                    let end = range.end.min(length);
+                    let start = range.start.min(end);
+                    let addrs = self.items(items, start, end)?;
+                    let named = fields
+                        .into_iter()
+                        .skip(usize::try_from(start).unwrap_or(usize::MAX))
+                        .zip(addrs)
+                        .map(|(name, addr)| InterpretedChild::Attribute {
+                            name,
+                            value: self.value(addr),
+                        })
+                        .collect();
+                    (named, length)
                 } else {
-                    self.contents(object, &base, held)?
-                };
-                (children, elements)
+                    let elements = match self.kind(&base) {
+                        InterpretedKind::Sequence { length } | InterpretedKind::Map { length } => {
+                            length
+                        }
+                        _ => 0,
+                    };
+                    let held = range.start.min(elements)..range.end.min(elements);
+                    let children = if held.is_empty() {
+                        Vec::new()
+                    } else {
+                        self.contents(object, &base, held)?
+                    };
+                    (children, elements)
+                }
             }
             None => (Vec::new(), 0),
         };
@@ -576,6 +601,10 @@ impl Values<'_, '_> {
                 })?;
                 Ok(children)
             }
+            Object::Library {
+                value: Library::Stdlib(ref stdlib),
+                ..
+            } => Ok(super::stdlib::stdlib_children(self, stdlib, range)),
             _ => Err(format!("the object at {object:#x} holds no items").into()),
         }
     }
@@ -601,6 +630,9 @@ impl Values<'_, '_> {
         let class = self.class(ty)?;
         if let Some(object) = self.library(&head, &class, ty)? {
             return Ok(object);
+        }
+        if let Some(exception) = super::stdlib::try_exception(self, &head, &class)? {
+            return Ok(exception);
         }
 
         let mut base = match self.static_base(&class)? {

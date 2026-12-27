@@ -13,7 +13,3 @@ view python fractions::Fraction {
     field numerator = self._numerator
     field denominator = self._denominator
 }
-
-view python pathlib::**::PurePath {
-    show value(self._str)
-}

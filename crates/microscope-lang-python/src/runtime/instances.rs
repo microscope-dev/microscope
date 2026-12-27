@@ -144,6 +144,12 @@ impl Values<'_, '_> {
         self.own_dict(class.address, class.flags)
     }
 
+    pub(super) fn type_class_attr(&self, class: &Class, name: &str) -> Option<VirtualAddress> {
+        let dict = self.type_dict(class).ok()??;
+        let key = InterpretedKey::Text(name.as_bytes().to_vec());
+        self.lookup(dict, &key).ok().flatten()
+    }
+
     fn own_dict(&self, ty: VirtualAddress, flags: u64) -> Result<Option<Dict>, Problem> {
         let reader = &self.reader;
         let dict = if self.flagged(flags, Constant::TypeStaticBuiltinBit) {
@@ -375,7 +381,7 @@ impl Values<'_, '_> {
             .collect()
     }
 
-    fn mro(&self, class: &Class) -> Result<Vec<VirtualAddress>, Problem> {
+    pub(super) fn mro(&self, class: &Class) -> Result<Vec<VirtualAddress>, Problem> {
         let mro = VirtualAddress::new(self.reader.field_word(class.address, Field::TypeMro)?);
         match self.object(mro)? {
             Object::Tuple { items, length } => self.items(items, 0, length),
