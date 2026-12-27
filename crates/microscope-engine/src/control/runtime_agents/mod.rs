@@ -1042,7 +1042,10 @@ pub(super) fn agent_entry_hooks<P: LiveTraceOps>(
     let Some(agent) = bound.model.agent() else {
         return Vec::new();
     };
-    let breakpoints = inferior.traps.managed.arms(bound.id);
+    let breakpoints = inferior
+        .traps
+        .managed
+        .arms(bound.id, &ctrl.traps.breakpoints);
     let arming = Arming {
         breakpoints: &breakpoints,
         step: inferior

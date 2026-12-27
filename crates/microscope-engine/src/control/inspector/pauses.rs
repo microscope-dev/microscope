@@ -622,7 +622,7 @@ fn pause_reason<P: LiveTraceOps>(
     let owners = numbers
         .iter()
         .filter_map(|&number| inferior.traps.managed.site(*runtime, number))
-        .flat_map(|(_, owners)| owners.iter().copied())
+        .map(|(_, owner)| owner)
         .collect::<BTreeSet<_>>();
     let depth = paused.frames.len();
     let answers = paused.answers;

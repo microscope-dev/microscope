@@ -15,7 +15,7 @@ fn slot(sequence: u64) -> (Memory, VirtualAddress) {
 #[test]
 fn command_publication_is_bounded_expected_and_last() {
     let (memory, address) = slot(7);
-    let probes = [("LINE", 1, 42, "quote\"\\\n.py", 13, "")];
+    let probes = [("LINE", 1, 42, "quote\"\\\n.py", 13, "", None, None, None, 0)];
     let writes =
         control::command(&memory, address, (7, 8), &probes, None, 0, None).expect("command");
     assert_eq!(writes.len(), 3);
@@ -92,7 +92,7 @@ fn oversized_configuration_is_refused_without_truncation() {
             &memory,
             address,
             (0, 1),
-            &[("LINE", 1, 1, &path, 1, "")],
+            &[("LINE", 1, 1, &path, 1, "", None, None, None, 0)],
             None,
             0,
             None

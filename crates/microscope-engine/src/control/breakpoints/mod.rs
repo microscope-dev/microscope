@@ -146,7 +146,7 @@ pub fn describe_breakpoint<P: TargetRead>(
                 let confirmed = inferior
                     .traps
                     .managed
-                    .number(location)
+                    .number(location, breakpoint.id)
                     .is_some_and(|number| {
                         inferior
                             .runtimes
@@ -158,8 +158,11 @@ pub fn describe_breakpoint<P: TargetRead>(
                     return None;
                 }
 
-                if let Some(readiness) =
-                    inferior.traps.managed.number(location).and_then(|number| {
+                if let Some(readiness) = inferior
+                    .traps
+                    .managed
+                    .number(location, breakpoint.id)
+                    .and_then(|number| {
                         super::inspector::arming::inspector_readiness(
                             ctrl,
                             location.runtime,
@@ -771,6 +774,9 @@ fn edit_breakpoint<P: LiveTraceOps>(
         .ok_or(Error::BreakpointNotFound(id.get()))?;
     edit(breakpoint);
     let breakpoint = breakpoint.clone();
+    if managed_locations(&breakpoint).next().is_some() {
+        super::managed::rearm_reporting_runtimes(ctrl);
+    }
     publish_breakpoints_changed(ctrl);
     Ok(describe_breakpoint(ctrl, &breakpoint))
 }
@@ -901,7 +907,12 @@ fn condition_met<P: LiveTraceOps>(
     condition: &crate::Condition,
     reason: &StopReason,
 ) -> std::result::Result<bool, Option<String>> {
-    let expression = condition.expression();
+    let Some(expression) = condition.expression() else {
+        return Err(Some(format!(
+            "condition `{}` requires a runtime evaluator",
+            condition.text()
+        )));
+    };
     match super::evaluation::evaluate_at_hit(ctrl, pid, expression, true, reason) {
         Ok(crate::Evaluation::Value { value, cause }) => match value.state {
             crate::VariableState::Available {
@@ -935,6 +946,7 @@ fn log_parts<P: LiveTraceOps>(
         .iter()
         .map(|segment| match segment {
             crate::LogSegment::Text(text) => crate::LogPart::Text(Arc::clone(text)),
+            crate::LogSegment::Raw(raw) => crate::LogPart::Text(Arc::clone(raw)),
             crate::LogSegment::Value(expression) => {
                 match super::evaluation::evaluate_at_hit(ctrl, pid, expression, false, reason) {
                     Ok(crate::Evaluation::Value { value, .. }) => crate::LogPart::Value {
@@ -955,7 +967,7 @@ fn log_parts<P: LiveTraceOps>(
         })
         .collect()
 }
-fn publish_hit_event<P: LiveTraceOps>(
+pub(crate) fn publish_hit_event<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
     pid: Pid,
     event: impl FnOnce(u64, crate::ProcessId, crate::ThreadId) -> DebuggerEvent,

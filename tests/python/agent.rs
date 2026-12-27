@@ -1593,7 +1593,7 @@ fn missing_ctypes_reports_clean_init_error_instead_of_crashing_target() {
     let source = python_agent::script(
         library.to_str().expect("library path"),
         1,
-        &[("LINE", 1, 1, "app.py", 1, "")],
+        &[("LINE", 1, 1, "app.py", 1, "", None, None, None, 0)],
         None,
         0,
     )

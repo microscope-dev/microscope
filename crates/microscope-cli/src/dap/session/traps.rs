@@ -621,7 +621,12 @@ impl super::super::breakpoints::Debugger for Session {
             return failed(message.clone());
         }
 
-        let options = match breakpoint_options(want) {
+        let runtime_syntax = match (group, &want.key) {
+            (Group::Source(path), _) => path.extension().and_then(|ext| ext.to_str()) == Some("py"),
+            (_, Key::Function(name)) => name.starts_with("py:"),
+            _ => false,
+        };
+        let options = match breakpoint_options(want, runtime_syntax) {
             Ok(options) => options,
             Err(error) => return failed(error.to_string()),
         };

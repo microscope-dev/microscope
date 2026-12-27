@@ -3,6 +3,7 @@ import sys
 if sys.version_info < (3, 12):
     raise RuntimeError("microscope's monitoring transport requires CPython 3.12 or later")
 
+import atexit as _atexit
 import builtins as _builtins
 import ctypes
 import gc
@@ -59,7 +60,15 @@ _cmd_stop_w = None
 _cmd_done = None
 _cmd_tid = [0]
 _recursion_skips = 0
-_snap = (-1, None, (), False, 0, False, {}, (), (), False)
+_compiled = {}
+_hit_counts = {}
+_probe_keys = {}
+_hits_lock = _thread.allocate_lock()
+_log_lock = _thread.allocate_lock()
+_log_queue = []
+_line_tables = {}
+_LOG_BATCH_LIMIT = 32
+_snap = (-1, None, (), False, 0, False, {}, (), (), False, {})
 _local = _thread._local()
 CONTROL_HEADER = 32
 CONTROL_CAPACITY = 65536
@@ -80,7 +89,7 @@ LOCAL = ("LINE", "PY_START", "PY_RESUME", "PY_RETURN", "PY_YIELD")
 OTHER = ("RAISE", "PY_UNWIND", "PY_THROW")
 
 
-STEPPING = ("INSTRUCTION", "CALL")
+STEPPING = ("INSTRUCTION", "CALL", "JUMP")
 
 step = None
 
@@ -184,6 +193,207 @@ def same_file(path, filename):
     return same
 
 
+def _find_placeholder_end(text, start):
+    i = start + 1
+    n = len(text)
+    depth = 0
+    quote = None
+    while i < n:
+        ch = text[i]
+        if quote is not None:
+            if ch == '\\' and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        else:
+            if ch in ('"', "'"):
+                quote = ch
+            elif ch == '{':
+                depth += 1
+            elif ch == '}':
+                if depth == 0:
+                    return i
+                depth -= 1
+        i += 1
+    return -1
+
+
+def _parse_log_template(text):
+    segments = []
+    literal = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == '{':
+            if i + 1 < n and text[i + 1] == '{':
+                literal.append('{')
+                i += 2
+                continue
+            end = _find_placeholder_end(text, i)
+            if end < 0:
+                literal.append(text[i:])
+                break
+            if literal:
+                segments.append(('t', ''.join(literal)))
+                literal.clear()
+            expr = text[i + 1:end].strip()
+            try:
+                code = compile(expr, '<logpoint>', 'eval')
+                segments.append(('v', expr, code, None))
+            except SyntaxError as exc:
+                segments.append(('v', expr, None, f'{type(exc).__name__}: {exc}'))
+            i = end + 1
+        elif ch == '}' and i + 1 < n and text[i + 1] == '}':
+            literal.append('}')
+            i += 2
+        else:
+            literal.append(ch)
+            i += 1
+    if literal:
+        segments.append(('t', ''.join(literal)))
+    return tuple(segments)
+
+
+def _offset_line(code, offset):
+    cid = id(code)
+    table = _line_tables.get(cid)
+    if table is None:
+        table = tuple((start, end, ln) for start, end, ln in code.co_lines() if ln is not None)
+        if len(_line_tables) > 2048:
+            _line_tables.clear()
+        _line_tables[cid] = table
+    for start, end, ln in table:
+        if start <= offset < end:
+            return ln
+    return None
+
+
+def _flush_logs():
+    with _log_lock:
+        if not _log_queue:
+            return
+        batch = _log_queue[:]
+        _log_queue.clear()
+    report_hook = hook
+    if report_hook is None or (_state is not None and _state[0] == 0xffffffff):
+        return
+    try:
+        data = json.dumps(batch).encode('utf-8', 'backslashreplace')
+        if not data:
+            return
+        buf = (ctypes.c_char * len(data)).from_buffer_copy(data)
+        report_hook(9, len(data), ctypes.addressof(buf))
+    except Exception:
+        pass
+
+
+def _eval_condition(code_obj, cond_err, code, frame):
+    if cond_err is not None:
+        return True, cond_err
+    if code_obj is None:
+        return True, None
+    was_eval = getattr(_local, 'evaluating', False)
+    _local.evaluating = True
+    try:
+        result = eval(code_obj, frame.f_globals, frame.f_locals)
+        return bool(result), None
+    except NameError as exc:
+        if getattr(exc, 'name', None) in code.co_varnames:
+            return False, None
+        return True, f'{type(exc).__name__}: {exc}'
+    except Exception as exc:
+        return True, f'{type(exc).__name__}: {exc}'
+    finally:
+        _local.evaluating = was_eval
+
+
+def _format_log_segments(segments, frame):
+    parts = []
+    was_eval = getattr(_local, 'evaluating', False)
+    _local.evaluating = True
+    try:
+        f_globals = frame.f_globals
+        f_locals = frame.f_locals
+        for seg in segments:
+            if seg[0] == 't':
+                parts.append(['t', seg[1]])
+            else:
+                _, expr_text, compiled, err = seg
+                if err is not None:
+                    parts.append(['e', expr_text, err])
+                    continue
+                try:
+                    val = eval(compiled, f_globals, f_locals)
+                    if type(val) is int and -9223372036854775808 <= val <= 9223372036854775807:
+                        parts.append(['i', expr_text, val])
+                    else:
+                        text = repr(val)
+                        if len(text) > 500:
+                            text = text[:500] + '…'
+                        parts.append(['v', expr_text, type(val).__name__, text])
+                except Exception as exc:
+                    parts.append(['e', expr_text, f'{type(exc).__name__}: {exc}'])
+    finally:
+        _local.evaluating = was_eval
+    return parts
+
+
+def _eval_extended_probes(probes_list, code, frame, compiled_map):
+    managed_hits = []
+    should_flush = False
+    for probe in probes_list:
+        number = probe[2]
+        entry = compiled_map.get(number)
+        if entry is None:
+            continue
+        cond_code, cond_err, hit_cond, log_segments = entry
+        passed, err = _eval_condition(cond_code, cond_err, code, frame)
+        if not passed:
+            continue
+        with _hits_lock:
+            count = _hit_counts.get(number, 0) + 1
+            _hit_counts[number] = count
+        if err is not None:
+            managed_hits.append([number, count, err])
+            continue
+        if hit_cond is not None:
+            op, target = hit_cond
+            if op == '==':
+                met = count == target
+            elif op == '!=':
+                met = count != target
+            elif op == '<':
+                met = count < target
+            elif op == '<=':
+                met = count <= target
+            elif op == '>':
+                met = count > target
+            elif op == '>=':
+                met = count >= target
+            else:
+                met = target > 0 and count % target == 0
+            if not met:
+                continue
+        if log_segments is not None:
+            formatted = _format_log_segments(log_segments, frame)
+            with _log_lock:
+                _log_queue.append([number, count, formatted])
+                if len(_log_queue) >= _LOG_BATCH_LIMIT:
+                    should_flush = True
+        else:
+            managed_hits.append([number, count, None])
+    return managed_hits, should_flush
+
+
+def _pack_managed_hits(managed_hits):
+    data = json.dumps(managed_hits).encode('utf-8', 'backslashreplace')
+    buf = (ctypes.c_char * len(data)).from_buffer_copy(data)
+    numbers = tuple(hit[0] for hit in managed_hits)
+    return (10, len(data), ctypes.addressof(buf), (buf, numbers))
+
+
 def _refresh_snap():
     global _snap
     line_by_num = {}
@@ -215,6 +425,7 @@ def _refresh_snap():
         tuple(func_probes),
         tuple(other_probes),
         has_local,
+        dict(_compiled),
     )
 
 
@@ -258,14 +469,24 @@ def clear():
     discovered.clear()
     resolved.clear()
     _cwd_paths.clear()
+    _compiled.clear()
+    _line_tables.clear()
     _refresh_snap()
     assert tool is None, f"tool {tool} is still held after clearing"
 
 
 def dispatch(event, code, location):
     return tuple((probe[1], probe[2], 0) for probe in probes
-                 if probe[0] == event and matches(probe, code)
+                 if len(probe) == 6 and probe[0] == event and matches(probe, code)
                  and (not probe[4] or (event == "LINE" and probe[4] == location)))
+
+
+def _matching_extended(event, code, location):
+    target_event = "LINE" if event == "JUMP" else event
+    return tuple(probe for probe in probes
+                 if len(probe) == 10 and probe[0] == target_event and matches(probe, code)
+                 and (not probe[4] or (target_event == "LINE" and probe[4] == location))
+                 and (event != "JUMP" or probe[6] is not None))
 
 
 def together(hits):
@@ -283,7 +504,11 @@ def reported(notice):
 
     assert len(notice) in (3, 4), f"a notice of kind {notice[0]} has {len(notice)} fields"
     if len(notice) == 4:
-        return [(1, number) for number in notice[3]] if notice[0] == 1 else []
+        if notice[0] == 1:
+            return [(1, number) for number in notice[3]]
+        if notice[0] == 10:
+            return [(1, number) for number in notice[3][1]]
+        return []
     if notice[0] in (1, 2):
         return [notice[:2]]
     return []
@@ -296,6 +521,8 @@ def local_mask(code):
     for probe in probes:
         if probe[0] in LOCAL and matches(probe, code):
             mask |= getattr(events, probe[0])
+            if probe[0] == "LINE" and len(probe) == 10 and probe[6] is not None:
+                mask |= events.JUMP
     if stepped is not None and stepped[0] is code:
         mask |= stepped[1]
     return mask
@@ -855,6 +1082,8 @@ def callback(event):
         global _recursion_skips
         if id(code) in INTERNAL:
             return None
+        if getattr(_local, 'evaluating', False):
+            return None
         if getattr(_local, 'busy', False):
             with lock:
                 try:
@@ -868,12 +1097,57 @@ def callback(event):
 
         # Lock-free fast path (safe on 3.14t): return DISABLE for code/lines
         # without breakpoints when no step, assignment, or pending command is
-        # active. Re-check `_snap is snap` inline right before returning DISABLE
-        # so a racing `configure()` + `restart_events()` can never be masked.
+        # active, and evaluate extended Python conditions/hit-counts/logpoints
+        # directly in-callback without trapping or acquiring `lock`.
         snap = _snap
         seq = _sequence
         if (snap[1] is not None and not snap[3] and not snap[5]
                 and (seq is None or seq() <= snap[0])):
+            if event == 'JUMP':
+                dst_off = unused[0] if unused else -1
+                if dst_off > location:
+                    if _snap is snap and (seq is None or seq() <= snap[0]):
+                        return _DISABLE
+                    return None
+                dst_line = _offset_line(code, dst_off)
+                src_line = _offset_line(code, location)
+                if dst_line is None or dst_line != src_line:
+                    if _snap is snap and (seq is None or seq() <= snap[0]):
+                        return _DISABLE
+                    return None
+                bucket = snap[6].get(dst_line)
+                matched_ext = []
+                if bucket is not None:
+                    for probe in bucket:
+                        if len(probe) == 10 and probe[6] is not None and matches(probe, code):
+                            matched_ext.append(probe)
+                if not matched_ext:
+                    if _snap is snap and (seq is None or seq() <= snap[0]):
+                        return _DISABLE
+                    return None
+                managed_hits, should_flush = _eval_extended_probes(
+                    matched_ext, code, _getframe(1), snap[10])
+                if not managed_hits:
+                    if should_flush:
+                        _flush_logs()
+                    return None
+                _flush_logs()
+                _record_stop_frame(_getframe(1))
+                notice = _pack_managed_hits(managed_hits)
+                emit(notice, hook, _owner, snap[0])
+                with lock:
+                    notices = waiting(_getframe(1), snap[0], 'LINE')
+                    report_hook, report_owner, report_generation = hook, _owner, generation
+                while notices:
+                    n = notices.pop(0)
+                    if n[0] in (1, 2, 4, 10):
+                        _flush_logs()
+                        _record_stop_frame(_getframe(1))
+                    if emit(n, report_hook, report_owner, report_generation):
+                        with lock:
+                            notices = waiting(_getframe(1), snap[0], 'LINE')
+                            report_hook, report_owner, report_generation = hook, _owner, generation
+                return None
             if event == 'LINE':
                 bucket = snap[6].get(location)
                 wildcard = snap[6].get(0)
@@ -881,20 +1155,49 @@ def callback(event):
                     if _snap is snap and (seq is None or seq() <= snap[0]):
                         return _DISABLE
                     return None
-                matched = False
+                matched_ext = []
+                has_legacy = False
                 if bucket is not None:
                     for probe in bucket:
                         if matches(probe, code):
-                            matched = True
-                            break
-                if not matched and wildcard is not None:
+                            if len(probe) == 10:
+                                matched_ext.append(probe)
+                            else:
+                                has_legacy = True
+                if wildcard is not None:
                     for probe in wildcard:
                         if matches(probe, code):
-                            matched = True
-                            break
-                if not matched:
+                            if len(probe) == 10:
+                                matched_ext.append(probe)
+                            else:
+                                has_legacy = True
+                if not matched_ext and not has_legacy:
                     if _snap is snap and (seq is None or seq() <= snap[0]):
                         return _DISABLE
+                    return None
+                if not has_legacy:
+                    managed_hits, should_flush = _eval_extended_probes(
+                        matched_ext, code, _getframe(1), snap[10])
+                    if not managed_hits:
+                        if should_flush:
+                            _flush_logs()
+                        return None
+                    _flush_logs()
+                    _record_stop_frame(_getframe(1))
+                    notice = _pack_managed_hits(managed_hits)
+                    emit(notice, hook, _owner, snap[0])
+                    with lock:
+                        notices = waiting(_getframe(1), snap[0], event)
+                        report_hook, report_owner, report_generation = hook, _owner, generation
+                    while notices:
+                        n = notices.pop(0)
+                        if n[0] in (1, 2, 4, 10):
+                            _flush_logs()
+                            _record_stop_frame(_getframe(1))
+                        if emit(n, report_hook, report_owner, report_generation):
+                            with lock:
+                                notices = waiting(_getframe(1), snap[0], event)
+                                report_hook, report_owner, report_generation = hook, _owner, generation
                     return None
             elif event in ('PY_START', 'PY_RESUME'):
                 if not snap[9] and not snap[7]:
@@ -912,14 +1215,42 @@ def callback(event):
                     return None
                 prev = discovered.get(id(code))
                 if prev is not None and prev() is code:
-                    has_func = False
+                    matched_ext = []
+                    has_legacy = False
                     for probe in snap[7]:
                         if probe[0] == event and matches(probe, code):
-                            has_func = True
-                            break
-                    if not has_func:
+                            if len(probe) == 10:
+                                matched_ext.append(probe)
+                            else:
+                                has_legacy = True
+                    if not matched_ext and not has_legacy:
                         if _snap is snap and (seq is None or seq() <= snap[0]):
                             return _DISABLE
+                        return None
+                    if not has_legacy:
+                        managed_hits, should_flush = _eval_extended_probes(
+                            matched_ext, code, _getframe(1), snap[10])
+                        if not managed_hits:
+                            if should_flush:
+                                _flush_logs()
+                            return None
+                        _flush_logs()
+                        _record_stop_frame(_getframe(1))
+                        notice = _pack_managed_hits(managed_hits)
+                        emit(notice, hook, _owner, snap[0])
+                        with lock:
+                            notices = waiting(_getframe(1), snap[0], event)
+                            report_hook, report_owner, report_generation = hook, _owner, generation
+                        while notices:
+                            n = notices.pop(0)
+                            if n[0] in (1, 2, 4, 10):
+                                _flush_logs()
+                                _record_stop_frame(_getframe(1))
+                            if emit(n, report_hook, report_owner, report_generation):
+                                with lock:
+                                    notices = waiting(_getframe(1), snap[0], event)
+                                    report_hook, report_owner, report_generation = (
+                                        hook, _owner, generation)
                         return None
             elif event == 'PY_THROW':
                 if not snap[8]:
@@ -941,6 +1272,9 @@ def callback(event):
         _local.interruption = None
         _local.context = None
         try:
+            ext_to_eval = ()
+            compiled_map = None
+            eval_location = location
             with lock:
                 started = generation
                 notices = []
@@ -954,7 +1288,20 @@ def callback(event):
                             _local.context = (hook, _owner, generation)
                             discover(code)
                             _local.context = None
-                        notices.extend(together(dispatch(event, code, location)))
+                        if event == 'JUMP':
+                            dst_off = unused[0] if unused else -1
+                            if dst_off <= location:
+                                dst_line = _offset_line(code, dst_off)
+                                src_line = _offset_line(code, location)
+                                if dst_line is not None and dst_line == src_line:
+                                    eval_location = dst_line
+                                    ext_to_eval = _matching_extended(event, code, dst_line)
+                                    compiled_map = dict(_compiled)
+                        else:
+                            notices.extend(together(dispatch(event, code, location)))
+                            ext_to_eval = _matching_extended(event, code, location)
+                            if ext_to_eval:
+                                compiled_map = dict(_compiled)
                         if stepping is not None and stepping[0] != DONE:
                             notices.extend(step_event(event, code, _getframe(1), unused))
                         if raising and event in ('RAISE', 'PY_UNWIND'):
@@ -978,12 +1325,21 @@ def callback(event):
                 missed = interference()
                 if missed is not None:
                     notices = [missed]
+                    ext_to_eval = ()
                 report_hook, report_owner, report_generation = hook, _owner, generation
                 snap_after = _snap
+            if ext_to_eval and compiled_map is not None:
+                managed_hits, should_flush = _eval_extended_probes(
+                    ext_to_eval, code, _getframe(1), compiled_map)
+                if managed_hits:
+                    notices.append(_pack_managed_hits(managed_hits))
+                elif should_flush:
+                    _flush_logs()
             emitted = set()
             while notices:
                 notice = notices.pop(0)
-                if notice[0] in (1, 2, 4):
+                if notice[0] in (1, 2, 4, 10):
+                    _flush_logs()
                     _record_stop_frame(_getframe(1))
                 superseded = emit(notice, report_hook, report_owner, report_generation)
                 emitted.update(reported(notice))
@@ -998,23 +1354,24 @@ def callback(event):
                         snap_after = _snap
 
             with lock:
-                notices = waiting(_getframe(1), started, event)
+                notices = waiting(_getframe(1), started, 'LINE' if event == 'JUMP' else event)
                 report_hook, report_owner, report_generation = hook, _owner, generation
                 snap_after = _snap
             while notices:
                 notice = notices.pop(0)
-                if notice[0] in (1, 2, 4):
+                if notice[0] in (1, 2, 4, 10):
+                    _flush_logs()
                     _record_stop_frame(_getframe(1))
                 if emit(notice, report_hook, report_owner, report_generation):
 
                     with lock:
-                        notices = waiting(_getframe(1), started, event)
+                        notices = waiting(_getframe(1), started, 'LINE' if event == 'JUMP' else event)
                         report_hook, report_owner, report_generation = (
                             hook, _owner, generation)
                         snap_after = _snap
-            if (event in ('PY_START', 'PY_RESUME', 'LINE')
+            if (event in ('PY_START', 'PY_RESUME', 'LINE', 'JUMP')
                     and snap_after[1] is not None and not snap_after[3] and not snap_after[5]
-                    and not emitted):
+                    and not emitted and not ext_to_eval):
                 seq = _sequence
                 if _snap is snap_after and (seq is None or seq() <= snap_after[0]):
                     return _DISABLE
@@ -1119,6 +1476,10 @@ def _command_loop(wake_fd, stop_r, owner_lib, done, started):
                 continue
             except (OSError, ValueError):
                 return
+            if not ready:
+                if _log_queue:
+                    _flush_logs()
+                continue
             if stop_r in ready:
                 return
             if wake_fd in ready:
@@ -1147,7 +1508,12 @@ def _start_command_thread():
     watch_agent = getattr(boot, 'watch_agent', None)
     if watch_agent is not None:
         owner_lib = _owner
-        watch_agent(_wake_fd, lambda: _drain_pending(owner_lib), lambda: _on_debugger_gone(owner_lib))
+        watch_agent(
+            _wake_fd,
+            lambda: _drain_pending(owner_lib),
+            lambda: _on_debugger_gone(owner_lib),
+            _flush_logs,
+        )
         return
     stop_r, stop_w = _os_pipe()
     _os_set_blocking(stop_r, False)
@@ -1212,7 +1578,7 @@ def configure(library, wanted_generation, wanted_probes, replacement=None,
         raise CommandError("invalid microscope monitoring probe collection")
     wanted_probes = tuple(tuple(probe) for probe in wanted_probes)
     for probe in wanted_probes:
-        if (len(probe) != 6 or probe[0] not in LOCAL + OTHER
+        if (len(probe) not in (6, 10) or probe[0] not in LOCAL + OTHER
                 or type(probe[1]) is not int or probe[1] not in (1, 2)
                 or type(probe[2]) is not int or not 0 < probe[2] < 2**64
                 or not isinstance(probe[3], str)
@@ -1220,6 +1586,19 @@ def configure(library, wanted_generation, wanted_probes, replacement=None,
                 or (probe[4] and probe[0] != "LINE")
                 or not isinstance(probe[5], str)):
             raise CommandError("invalid microscope monitoring probe")
+        if len(probe) == 10:
+            cond, hc, log_msg, init_hits = probe[6], probe[7], probe[8], probe[9]
+            if (cond is not None and not isinstance(cond, str)):
+                raise CommandError("invalid microscope monitoring probe condition")
+            if hc is not None:
+                if (type(hc) not in (list, tuple) or len(hc) != 2
+                        or hc[0] not in ('==', '!=', '<', '<=', '>', '>=', '%')
+                        or type(hc[1]) is not int or not 0 <= hc[1] < 2**64):
+                    raise CommandError("invalid microscope monitoring probe hit condition")
+            if log_msg is not None and not isinstance(log_msg, str):
+                raise CommandError("invalid microscope monitoring probe log message")
+            if type(init_hits) is not int or not 0 <= init_hits < 2**64:
+                raise CommandError("invalid microscope monitoring probe hit count")
     if wanted_step is not None:
         if (type(wanted_step) not in (list, tuple) or len(wanted_step) != 5
                 or any(type(field) is not int for field in wanted_step)
@@ -1268,6 +1647,31 @@ def configure(library, wanted_generation, wanted_probes, replacement=None,
     try:
         probes = wanted_probes
         raising = wanted_exceptions
+        active_numbers = set()
+        for probe in probes:
+            if len(probe) == 10:
+                number = probe[2]
+                active_numbers.add(number)
+                cond, hc, log_msg, init_hits = probe[6], probe[7], probe[8], probe[9]
+                cond_code = None
+                cond_err = None
+                if cond is not None:
+                    try:
+                        cond_code = compile(cond, '<breakpoint condition>', 'eval')
+                    except SyntaxError as exc:
+                        cond_err = f'{type(exc).__name__}: {exc}'
+                hc_norm = (hc[0], hc[1]) if hc is not None else None
+                log_segs = _parse_log_template(log_msg) if log_msg is not None else None
+                _compiled[number] = (cond_code, cond_err, hc_norm, log_segs)
+                pkey = (probe[0], probe[3], probe[4], probe[5], cond, hc_norm, log_msg)
+                with _hits_lock:
+                    if _probe_keys.get(number) != pkey or init_hits > _hit_counts.get(number, 0):
+                        _hit_counts[number] = init_hits
+                    _probe_keys[number] = pkey
+        with _hits_lock:
+            for stale in [n for n in _hit_counts if n not in active_numbers]:
+                _hit_counts.pop(stale, None)
+                _probe_keys.pop(stale, None)
         for event in LOCAL + OTHER + STEPPING:
             monitoring.register_callback(tool, getattr(events, event), callback(event))
         monitoring.set_events(tool, global_mask())
@@ -1384,9 +1788,14 @@ def forked_parent():
 
 
 def forked():
-    global _cmd_stop_r, _cmd_stop_w, _cmd_done
+    global _cmd_stop_r, _cmd_stop_w, _cmd_done, _hits_lock, _log_lock
     lock._at_fork_reinit()
-    _local.forking = _local.busy = False
+    _hits_lock = _thread.allocate_lock()
+    _log_lock = _thread.allocate_lock()
+    _log_queue.clear()
+    _hit_counts.clear()
+    _probe_keys.clear()
+    _local.forking = _local.busy = _local.evaluating = False
     if _configured_in == _getpid():
         return
     if _state is not None:
@@ -1407,6 +1816,7 @@ def forked():
 
 
 _register_at_fork(before=forking, after_in_parent=forked_parent, after_in_child=forked)
+_atexit.register(_flush_logs)
 
 
 _pending = [value.__code__ for value in tuple(globals().values())

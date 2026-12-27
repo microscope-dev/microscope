@@ -1007,17 +1007,33 @@ impl Cli {
         let spec = commands::parse_breakpoint_location(&entry.location)?
             .ok_or_else(|| anyhow!("'{}' is not a location", entry.location))?;
 
+        let is_py = matches!(
+            &spec,
+            microscope_engine::BreakpointSpec::Source { path, .. }
+                if path.extension().and_then(|e| e.to_str()) == Some("py")
+        ) || matches!(
+            &spec,
+            microscope_engine::BreakpointSpec::Function(name) if name.starts_with("py:")
+        );
         let options = microscope_engine::BreakpointOptions {
             hit_condition: entry.hits.as_deref().map(str::parse).transpose()?,
             condition: entry
                 .condition
                 .as_deref()
-                .map(microscope_engine::Condition::parse)
+                .map(if is_py {
+                    microscope_engine::Condition::parse_runtime
+                } else {
+                    microscope_engine::Condition::parse
+                })
                 .transpose()?,
             log_message: entry
                 .log
                 .as_deref()
-                .map(microscope_engine::LogMessage::parse)
+                .map(if is_py {
+                    microscope_engine::LogMessage::parse_runtime
+                } else {
+                    microscope_engine::LogMessage::parse
+                })
                 .transpose()?,
             enabled: entry.enabled,
             pending: true,

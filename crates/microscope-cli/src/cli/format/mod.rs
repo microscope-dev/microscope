@@ -129,7 +129,7 @@ fn catchpoint_line(catchpoint: &microscope_engine::Catchpoint, renderer: Rendere
     let condition = catchpoint
         .condition
         .as_ref()
-        .map(|condition| format!(", if {}", condition.expression().text()))
+        .map(|condition| format!(", if {}", condition.text()))
         .unwrap_or_default();
 
     format!(

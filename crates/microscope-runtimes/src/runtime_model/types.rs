@@ -185,6 +185,13 @@ pub enum HookEvent {
     /// One or more managed breakpoints hit together at a single thread event.
     Breakpoint { numbers: Vec<u64> },
 
+    /// One or more managed breakpoints evaluated in-process by the agent,
+    /// carrying exact agent-tracked hit counts and optional condition errors.
+    ManagedHits(Vec<ManagedHitReport>),
+
+    /// A batch of logpoint messages evaluated in-process by the agent.
+    LogBatch(Vec<ManagedLogEntry>),
+
     /// The armed runtime step finished at its target location.
     StepEnded { number: u64 },
 
@@ -245,9 +252,62 @@ pub struct RuntimeStep {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManagedHitReport {
+    pub number: u64,
+    pub hit_count: u64,
+    pub condition_error: Option<Arc<str>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManagedLogEntry {
+    pub number: u64,
+    pub hit_count: u64,
+    pub parts: Vec<ManagedLogPart>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ManagedLogPart {
+    Text(Arc<str>),
+    Integer {
+        expression: Arc<str>,
+        value: i64,
+    },
+    Value {
+        expression: Arc<str>,
+        type_name: Arc<str>,
+        value: Arc<str>,
+    },
+    Error {
+        expression: Arc<str>,
+        error: Arc<str>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManagedHitComparison {
+    Equal,
+    NotEqual,
+    Less,
+    LessOrEqual,
+    Greater,
+    GreaterOrEqual,
+    Multiple,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ManagedHitCondition {
+    pub comparison: ManagedHitComparison,
+    pub target: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManagedArm {
     pub number: u64,
     pub place: microscope_core::ManagedPlace,
+    pub condition: Option<Arc<str>>,
+    pub hit_condition: Option<ManagedHitCondition>,
+    pub log_message: Option<Arc<str>>,
+    pub hit_count: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -84,6 +84,39 @@ async fn existing_ids(
     known_ids(words, watches, &known, spec)
 }
 
+async fn build_breakpoint_options(
+    session: &CommandSession,
+    location: &BreakpointSpec,
+    parsed: &super::parse::BreakLine<'_>,
+    temporary: bool,
+) -> Result<microscope_engine::BreakpointOptions> {
+    let py_syntax = is_python(location)
+        || (matches!(location, BreakpointSpec::Function(_))
+            && session
+                .loaded_images()
+                .await
+                .iter()
+                .any(|image| crate::present::debug_information::interprets_python(image)));
+    let parse_cond = if py_syntax {
+        microscope_engine::Condition::parse_runtime
+    } else {
+        microscope_engine::Condition::parse
+    };
+    let parse_log = if py_syntax {
+        microscope_engine::LogMessage::parse_runtime
+    } else {
+        microscope_engine::LogMessage::parse
+    };
+    Ok(microscope_engine::BreakpointOptions {
+        hit_condition: parsed.hits.map(str::parse).transpose()?,
+        condition: parsed.condition.map(parse_cond).transpose()?,
+        log_message: parsed.log.as_deref().map(parse_log).transpose()?,
+        enabled: !parsed.disabled,
+        temporary,
+        pending: is_python(location) || is_javascript(location),
+    })
+}
+
 pub(super) async fn add_breakpoint(
     session: &CommandSession,
     line: &str,
@@ -101,21 +134,7 @@ pub(super) async fn add_breakpoint(
         None => frame_source(session, FrameLine::Offset(0)).await?,
     };
 
-    let options = microscope_engine::BreakpointOptions {
-        hit_condition: parsed.hits.map(str::parse).transpose()?,
-        condition: parsed
-            .condition
-            .map(microscope_engine::Condition::parse)
-            .transpose()?,
-        log_message: parsed
-            .log
-            .as_deref()
-            .map(microscope_engine::LogMessage::parse)
-            .transpose()?,
-        enabled: !parsed.disabled,
-        temporary,
-        pending: is_python(&location) || is_javascript(&location),
-    };
+    let options = build_breakpoint_options(session, &location, &parsed, temporary).await?;
 
     let address = matches!(location, BreakpointSpec::Address(_));
 
@@ -696,17 +715,16 @@ pub(super) async fn condition(
     spec: &CommandSpec,
 ) -> Result<String> {
     let id = parse_counted_id(id, spec)?;
-    let condition = if words.is_empty() {
-        None
-    } else {
-        Some(microscope_engine::Condition::parse(&words.join(" "))?)
-    };
-
     let renderer = session.renderers.stdout();
 
     let id = match id {
         CountedId::Breakpoint(id) => id,
         CountedId::Watchpoint(id) => {
+            let condition = if words.is_empty() {
+                None
+            } else {
+                Some(microscope_engine::Condition::parse(&words.join(" "))?)
+            };
             return Ok(format::watchpoint_condition(
                 &session
                     .debugger()
@@ -715,6 +733,24 @@ pub(super) async fn condition(
                 renderer,
             ));
         }
+    };
+
+    let py_syntax = session
+        .group_debugger()
+        .snapshot()
+        .await?
+        .breakpoints
+        .iter()
+        .find(|bp| bp.id == id)
+        .is_some_and(|bp| is_python(&bp.spec));
+    let condition = if words.is_empty() {
+        None
+    } else if py_syntax {
+        Some(microscope_engine::Condition::parse_runtime(
+            &words.join(" "),
+        )?)
+    } else {
+        Some(microscope_engine::Condition::parse(&words.join(" "))?)
     };
 
     let breakpoint = session

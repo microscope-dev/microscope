@@ -292,7 +292,7 @@ async fn every_kind_of_breakpoint(build: &str) {
     let (mut run, reason) = Run::launch(build).await;
     let context = run.session.context();
 
-    run.assert_hits(&reason, &[(Planted::Condition, 4)]);
+    run.assert_hits(&reason, &[(Planted::Condition, 1)]);
     run.assert_frame("accumulate", main("LOOP_LINE")).await;
     assert_eq!(run.integer("index").await, 3, "{context}");
     assert_eq!(run.integer("total").await, 3, "{context}");
@@ -701,5 +701,261 @@ print(compute(21))
     assert!(
         !text.contains("in <unknown>"),
         "stripped monitoring frames must not become the selected frame:\n{text}"
+    );
+}
+
+const VALID_COND_CASES: &[(&str, &[i128])] = &[
+    ("i == 3", &[3]),
+    ("i == 3 and name == \"ann\"", &[3]),
+    ("name == 'ann'", &[3]),
+    ("name == \"ann\"", &[3]),
+    ("name != \"bob\"", &[3]),
+    ("not maybe", &[0, 1, 2, 4, 5]),
+    ("maybe is None", &[0, 1, 2, 4, 5]),
+    ("maybe is not None", &[3]),
+    ("maybe == None", &[0, 1, 2, 4, 5]),
+    ("i in (1, 3)", &[1, 3]),
+    ("i in [1, 3]", &[1, 3]),
+    ("3 in items", &[4, 5]),
+    ("\"admin\" in user.tags", &[3]),
+    ("len(items) > 3", &[4, 5]),
+    ("len(items) == i", &[0, 1, 2, 3, 4, 5]),
+    ("user.name == \"u3\"", &[3]),
+    ("user.is_admin()", &[3]),
+    ("user.name.startswith(\"u3\")", &[3]),
+    ("user.upper == \"U3\"", &[3]),
+    ("user.manager is None", &[0, 1, 2, 3, 4, 5]),
+    ("items[0] == 0", &[1, 2, 3, 4, 5]),
+    ("items[-1] == 2", &[3]),
+    ("i % 2 == 0", &[0, 2, 4]),
+    ("i % 2", &[1, 3, 5]),
+    ("i // 2 == 1", &[2, 3]),
+    ("i ** 2 == 9", &[3]),
+    ("1 < i < 4", &[2, 3]),
+    ("i > 2 or i < 1", &[0, 3, 4, 5]),
+    ("price > 3.0", &[3, 4, 5]),
+    ("price == 4.5", &[3]),
+    ("isinstance(maybe, str)", &[3]),
+    ("type(maybe) == str", &[3]),
+    ("any(x > 3 for x in items)", &[5]),
+    ("f\"{name}\" == \"ann\"", &[3]),
+    ("color == Color.RED", &[0, 1, 2, 3, 4, 5]),
+    ("color is Color.RED", &[0, 1, 2, 3, 4, 5]),
+    ("color.name == \"RED\"", &[0, 1, 2, 3, 4, 5]),
+    ("abs(i) == 3", &[3]),
+    ("str(i) == \"3\"", &[3]),
+    ("sum(items) == 3", &[3]),
+    ("name[0] == \"a\"", &[3]),
+    ("name in (\"ann\", \"x\")", &[3]),
+    ("items == [0, 1, 2]", &[3]),
+];
+
+#[tokio::test]
+async fn python_conditions_match_cpython_across_all_48_expressions() {
+    use std::collections::BTreeMap;
+
+    let valid_cases = VALID_COND_CASES;
+
+    let spec = BreakpointSpec::Source {
+        path: python::fixture("cond_matrix.py"),
+        line: line_of("cond_matrix.py", "HERE"),
+    };
+    let requests: Vec<_> = valid_cases
+        .iter()
+        .map(|(expr, _)| {
+            (
+                spec.clone(),
+                BreakpointOptions {
+                    condition: Some(Condition::parse_runtime(expr).expect(expr)),
+                    ..pending()
+                },
+            )
+        })
+        .collect();
+
+    let (mut session, mut reason, mut events) =
+        PythonSession::launch_to_stop("3.14", "cond_matrix.py", &[], requests).await;
+    let snapshot = session.scenario.snapshot().await;
+    let mut bp_to_expr: BTreeMap<BreakpointId, &str> = BTreeMap::new();
+    for (bp, (expr, _)) in snapshot.breakpoints.iter().zip(valid_cases.iter()) {
+        bp_to_expr.insert(bp.id, *expr);
+    }
+
+    let mut observed: BTreeMap<&str, Vec<i128>> = BTreeMap::new();
+    let mut failed_bps: Vec<(BreakpointId, String)> = Vec::new();
+    while let StopReason::Breakpoint { ref hits, .. } = reason {
+        while let Ok(event) = events.try_recv() {
+            if let DebuggerEvent::ConditionFailed {
+                owner: ConditionOwner::Breakpoint(bp_id),
+                error,
+                ..
+            } = event
+            {
+                failed_bps.push((bp_id, error.to_string()));
+            }
+        }
+        let current_i = session.integer("i").await;
+        for hit in hits.iter() {
+            let expr = bp_to_expr[&hit.breakpoint];
+            observed.entry(expr).or_default().push(current_i);
+        }
+        reason = session.scenario.resume_to_stop().await;
+    }
+    assert_eq!(reason, StopReason::Exited(ExitStatus::Code(0)));
+    session.shutdown().await;
+
+    for &(expr, expected) in valid_cases {
+        let got = observed.get(expr).map_or(&[][..], Vec::as_slice);
+        if expr == "items[0] == 0" || expr == "items[-1] == 2" {
+            let mut with_err = vec![0];
+            with_err.extend_from_slice(expected);
+            assert_eq!(got, with_err.as_slice(), "condition `{expr}`");
+            assert!(
+                failed_bps
+                    .iter()
+                    .any(|(id, err)| bp_to_expr[id] == expr && err.contains("IndexError")),
+                "expected IndexError for `{expr}` at i=0, got {failed_bps:?}"
+            );
+        } else {
+            assert_eq!(got, expected, "condition `{expr}`");
+        }
+    }
+
+    let ms_bin = std::path::PathBuf::from(env!("CARGO_BIN_EXE_microscope"));
+    let fixture = python::fixture("cond_matrix.py");
+    let here_line = line_of("cond_matrix.py", "HERE").get();
+    for (expr, expected_err) in [
+        ("undefined_name == 1", "NameError"),
+        ("i == 3 && name == \"ann\"", "SyntaxError"),
+        ("!maybe", "SyntaxError"),
+        ("i > 2 || i < 1", "SyntaxError"),
+        ("i = 3", "SyntaxError"),
+    ] {
+        let mut cmd = std::process::Command::new(&ms_bin);
+        cmd.args([
+            "debug",
+            "--batch",
+            "-e",
+            &format!("break {}:{here_line} if {expr}", fixture.display()),
+            "-e",
+            "run",
+        ]);
+        if let Some(dir) = python::debug_directory("3.14") {
+            cmd.arg("--debug-dir").arg(dir);
+        }
+        cmd.arg(python::interpreter("3.14")).arg("--").arg(&fixture);
+        let out = cmd
+            .output()
+            .expect("run microscope CLI for error condition");
+        let combined = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            combined.contains(expected_err),
+            "condition `{expr}` should report {expected_err}, got:\n{combined}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn condition_on_oneline_loop_and_comprehension_stops_at_matching_iteration() {
+    let requests = ["FOR_LINE", "COMP_LINE", "TWO_LINE"]
+        .into_iter()
+        .map(|marker| {
+            (
+                BreakpointSpec::Source {
+                    path: python::fixture("oneline_loop.py"),
+                    line: line_of("oneline_loop.py", marker),
+                },
+                BreakpointOptions {
+                    condition: Some(Condition::parse_runtime("i == 50").expect("condition")),
+                    ..pending()
+                },
+            )
+        })
+        .collect();
+
+    let (mut session, mut reason, mut events) =
+        PythonSession::launch_to_stop("3.14", "oneline_loop.py", &[], requests).await;
+
+    let mut stopped_at = Vec::new();
+    while let StopReason::Breakpoint { ref hits, .. } = reason {
+        while let Ok(event) = events.try_recv() {
+            assert!(
+                !matches!(event, DebuggerEvent::ConditionFailed { .. }),
+                "unbound loop variable must not emit ConditionFailed: {event:?}"
+            );
+        }
+        let val = session.integer("i").await;
+        stopped_at.push((val, hits[0].hit_count));
+        reason = session.scenario.resume_to_stop().await;
+    }
+    assert_eq!(reason, StopReason::Exited(ExitStatus::Code(0)));
+    assert!(session.output().contains("ONELINE_DONE"));
+    session.shutdown().await;
+
+    assert_eq!(
+        stopped_at,
+        vec![(50, 1), (50, 1), (50, 1)],
+        "for_loop, comprehension, and two_lines must each stop once at i == 50 with hit_count 1"
+    );
+}
+
+#[tokio::test]
+async fn false_condition_in_tight_loop_evaluates_in_process_without_trapping() {
+    let requests = vec![
+        (
+            BreakpointSpec::Source {
+                path: python::fixture("false_cond_cost.py"),
+                line: line_of("false_cond_cost.py", "FALSE_COND_LINE"),
+            },
+            BreakpointOptions {
+                condition: Some(Condition::parse_runtime("i == -1").expect("condition")),
+                ..pending()
+            },
+        ),
+        (
+            BreakpointSpec::Source {
+                path: python::fixture("false_cond_cost.py"),
+                line: line_of("false_cond_cost.py", "DONE_LINE"),
+            },
+            pending(),
+        ),
+    ];
+
+    let (mut session, reason, _) =
+        PythonSession::launch_to_stop("3.14", "false_cond_cost.py", &[], requests).await;
+    assert!(
+        matches!(reason, StopReason::Breakpoint { .. }),
+        "expected DONE_LINE breakpoint, got {reason:?}"
+    );
+    let snapshot = session.scenario.snapshot().await;
+    let false_bp = snapshot
+        .breakpoints
+        .iter()
+        .find(|bp| bp.condition.is_some())
+        .expect("false-condition breakpoint");
+    assert_eq!(
+        false_bp.hit_count, 0,
+        "false conditions must not increment hit_count"
+    );
+    assert_eq!(
+        session.scenario.resume_to_stop().await,
+        StopReason::Exited(ExitStatus::Code(0))
+    );
+    let output = session.output();
+    session.shutdown().await;
+
+    let elapsed_ms: f64 = output
+        .lines()
+        .find_map(|line| line.strip_prefix("FALSE_COND_MS "))
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|ms| ms.parse().ok())
+        .unwrap_or_else(|| panic!("missing FALSE_COND_MS in output:\n{output}"));
+    assert!(
+        elapsed_ms < 1500.0,
+        "100k false condition hits took {elapsed_ms:.2} ms (expected in-process eval << 1500 ms)"
     );
 }

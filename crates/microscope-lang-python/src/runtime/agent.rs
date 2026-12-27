@@ -104,7 +104,20 @@ except BaseException as _exc:
     ))
 }
 
-pub type Probe<'a> = (&'a str, u8, u64, &'a str, u32, &'a str);
+pub type ProbeHitCondition = (&'static str, u64);
+
+pub type Probe<'a> = (
+    &'a str,
+    u8,
+    u64,
+    &'a str,
+    u32,
+    &'a str,
+    Option<&'a str>,
+    Option<ProbeHitCondition>,
+    Option<&'a str>,
+    u64,
+);
 
 pub type Step = (u64, u8, u64, u32, u64);
 
@@ -151,7 +164,7 @@ pub fn script(
         "generation {generation}'s script has a probe numbered 0, which the hook reserves"
     );
     let library = serde_json::to_string(library)?;
-    let probes = serde_json::to_string(probes)?;
+    let probes_json = serde_json::to_string(&serde_json::to_string(probes)?)?;
     let step = step.map_or_else(
         || Ok("None".to_owned()),
         |step| serde_json::to_string(&step),
@@ -160,7 +173,7 @@ pub fn script(
     Ok(format!(
         "__microscope_library = {library}\n\
          __microscope_generation = {generation}\n\
-         __microscope_probes = {probes}\n\
+         __microscope_probes = __import__('json').loads({probes_json})\n\
          __microscope_step = {step}\n\
          __microscope_exceptions = {exceptions}\n{}",
         bootstrap()?
@@ -201,6 +214,14 @@ pub enum Report {
     Assigned {
         number: u64,
         failure: Option<AssignmentFailure>,
+    },
+    LogBatch {
+        len: usize,
+        address: u64,
+    },
+    ManagedHits {
+        len: usize,
+        address: u64,
     },
 }
 
@@ -268,6 +289,7 @@ impl Failure {
 }
 
 pub const MAX_HITS: u64 = 4096;
+pub const MAX_REPORT_BYTES: u64 = 256 * 1024;
 
 const _: () = assert!(MAX_HITS >= 2, "a report of several hits can carry two");
 const _: () = assert!(
@@ -318,6 +340,14 @@ pub fn decode(event: u64, number: u64, argument: u64) -> Result<Report, std::syn
                 _ => Failure::Interrupted,
             },
         }),
+        (9, len @ 1..=MAX_REPORT_BYTES, address) if address != 0 => Ok(Report::LogBatch {
+            len: usize::try_from(len).unwrap_or(usize::MAX),
+            address,
+        }),
+        (10, len @ 1..=MAX_REPORT_BYTES, address) if address != 0 => Ok(Report::ManagedHits {
+            len: usize::try_from(len).unwrap_or(usize::MAX),
+            address,
+        }),
         _ => Err("invalid Python agent hook report".into()),
     }
 }
@@ -332,7 +362,18 @@ mod tests {
         let script = super::script(
             library,
             u64::MAX,
-            &[("LINE", 1, 42, "quoted\".py", 7, "")],
+            &[(
+                "LINE",
+                1,
+                42,
+                "quoted\".py",
+                7,
+                "",
+                Some("x == 1"),
+                Some(("%", 2)),
+                Some("hit {x}"),
+                0,
+            )],
             Some((5, super::OVER, 7, 2, 0x1000)),
             3,
         )
@@ -367,7 +408,18 @@ mod tests {
             serde_json::json!([
                 library,
                 u64::MAX,
-                [["LINE", 1, 42, "quoted\".py", 7, ""]],
+                [[
+                    "LINE",
+                    1,
+                    42,
+                    "quoted\".py",
+                    7,
+                    "",
+                    "x == 1",
+                    ["%", 2],
+                    "hit {x}",
+                    0
+                ]],
                 [5, super::OVER, 7, 2, 0x1000],
                 3
             ])

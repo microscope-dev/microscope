@@ -48,19 +48,16 @@ fn check_managed<P: TargetRead>(ctrl: &Controller<P>, inferior: &Inferior) {
         super::breakpoints::managed_locations(breakpoint).any(|listed| listed == location)
     };
 
-    for (location, owners) in inferior.traps.managed.owned() {
-        debug_assert!(!owners.is_empty(), "a managed location has no owners");
-        for &owner in owners {
-            debug_assert!(
-                ctrl.traps
-                    .breakpoints
-                    .iter()
-                    .any(|breakpoint| breakpoint.id == owner
-                        && breakpoint.enabled
-                        && lists(breakpoint, location)),
-                "breakpoint {owner} owns a managed location it does not list while enabled"
-            );
-        }
+    for (location, owner) in inferior.traps.managed.owned() {
+        debug_assert!(
+            ctrl.traps
+                .breakpoints
+                .iter()
+                .any(|breakpoint| breakpoint.id == owner
+                    && breakpoint.enabled
+                    && lists(breakpoint, location)),
+            "breakpoint {owner} owns a managed location it does not list while enabled"
+        );
     }
 
     let sites_live = !ctrl.session.starting()

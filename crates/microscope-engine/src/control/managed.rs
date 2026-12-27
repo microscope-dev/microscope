@@ -10,7 +10,7 @@ use crate::target::traits::LiveTraceOps;
 
 #[derive(Debug, Default)]
 pub(super) struct ManagedSites {
-    sites: BTreeMap<ManagedLocation, ManagedSite>,
+    sites: BTreeMap<(ManagedLocation, BreakpointId), u64>,
 
     next: u64,
 
@@ -19,38 +19,20 @@ pub(super) struct ManagedSites {
     pub(super) unarmed: BTreeMap<RuntimeId, Arc<str>>,
 }
 
-#[derive(Debug)]
-struct ManagedSite {
-    number: u64,
-    owners: BTreeSet<BreakpointId>,
-}
-
 impl ManagedSites {
     pub(super) fn own(&mut self, location: &ManagedLocation, owner: BreakpointId) {
-        if let Some(site) = self.sites.get_mut(location) {
-            site.owners.insert(owner);
+        let key = (location.clone(), owner);
+        if self.sites.contains_key(&key) {
             return;
         }
 
-        self.sites.insert(
-            location.clone(),
-            ManagedSite {
-                number: self.next,
-                owners: BTreeSet::from([owner]),
-            },
-        );
+        self.sites.insert(key, self.next);
         self.next = self.next.saturating_add(1);
         self.stale.insert(location.runtime);
     }
 
     pub(super) fn release(&mut self, location: &ManagedLocation, owner: BreakpointId) {
-        let Some(site) = self.sites.get_mut(location) else {
-            return;
-        };
-
-        site.owners.remove(&owner);
-        if site.owners.is_empty() {
-            self.sites.remove(location);
+        if self.sites.remove(&(location.clone(), owner)).is_some() {
             self.stale.insert(location.runtime);
         }
     }
@@ -59,24 +41,67 @@ impl ManagedSites {
         &self,
         runtime: RuntimeId,
         number: u64,
-    ) -> Option<(&ManagedLocation, &BTreeSet<BreakpointId>)> {
+    ) -> Option<(&ManagedLocation, BreakpointId)> {
         self.sites
             .iter()
-            .find(|(location, site)| location.runtime == runtime && site.number == number)
-            .map(|(location, site)| (location, &site.owners))
+            .find(|((location, _), site)| location.runtime == runtime && **site == number)
+            .map(|((location, owner), _)| (location, *owner))
     }
 
-    pub(super) fn number(&self, location: &ManagedLocation) -> Option<u64> {
-        self.sites.get(location).map(|site| site.number)
+    pub(super) fn number(&self, location: &ManagedLocation, owner: BreakpointId) -> Option<u64> {
+        self.sites.get(&(location.clone(), owner)).copied()
     }
 
-    pub(super) fn arms(&self, runtime: RuntimeId) -> Vec<ManagedArm> {
+    pub(super) fn arms(
+        &self,
+        runtime: RuntimeId,
+        breakpoints: &[crate::protocol::Breakpoint],
+    ) -> Vec<ManagedArm> {
         self.sites
             .iter()
-            .filter(|(location, _)| location.runtime == runtime)
-            .map(|(location, site)| ManagedArm {
-                number: site.number,
-                place: location.place.clone(),
+            .filter(|((location, _), _)| location.runtime == runtime)
+            .map(|((location, owner), &number)| {
+                let bp = breakpoints.iter().find(|bp| bp.id == *owner);
+                ManagedArm {
+                    number,
+                    place: location.place.clone(),
+                    condition: bp
+                        .and_then(|bp| bp.condition.as_ref())
+                        .map(|c| Arc::from(c.text())),
+                    hit_condition: bp.and_then(|bp| bp.hit_condition).map(|hc| {
+                        let comparison = match hc.comparison() {
+                            crate::protocol::HitComparison::Equal => {
+                                crate::runtime_model::ManagedHitComparison::Equal
+                            }
+                            crate::protocol::HitComparison::NotEqual => {
+                                crate::runtime_model::ManagedHitComparison::NotEqual
+                            }
+                            crate::protocol::HitComparison::Less => {
+                                crate::runtime_model::ManagedHitComparison::Less
+                            }
+                            crate::protocol::HitComparison::LessOrEqual => {
+                                crate::runtime_model::ManagedHitComparison::LessOrEqual
+                            }
+                            crate::protocol::HitComparison::Greater => {
+                                crate::runtime_model::ManagedHitComparison::Greater
+                            }
+                            crate::protocol::HitComparison::GreaterOrEqual => {
+                                crate::runtime_model::ManagedHitComparison::GreaterOrEqual
+                            }
+                            crate::protocol::HitComparison::Multiple => {
+                                crate::runtime_model::ManagedHitComparison::Multiple
+                            }
+                        };
+                        crate::runtime_model::ManagedHitCondition {
+                            comparison,
+                            target: hc.count(),
+                        }
+                    }),
+                    log_message: bp
+                        .and_then(|bp| bp.log_message.as_ref())
+                        .map(|m| Arc::from(m.raw_text())),
+                    hit_count: bp.map_or(0, |bp| bp.hit_count),
+                }
             })
             .collect()
     }
@@ -94,17 +119,13 @@ impl ManagedSites {
     }
 
     pub(super) fn owns(&self, location: &ManagedLocation, owner: BreakpointId) -> bool {
-        self.sites
-            .get(location)
-            .is_some_and(|site| site.owners.contains(&owner))
+        self.sites.contains_key(&(location.clone(), owner))
     }
 
-    pub(super) fn owned(
-        &self,
-    ) -> impl Iterator<Item = (&ManagedLocation, &BTreeSet<BreakpointId>)> {
+    pub(super) fn owned(&self) -> impl Iterator<Item = (&ManagedLocation, BreakpointId)> {
         self.sites
-            .iter()
-            .map(|(location, site)| (location, &site.owners))
+            .keys()
+            .map(|(location, owner)| (location, *owner))
     }
 }
 
@@ -175,7 +196,10 @@ fn prepare_runtime_arming<P: LiveTraceOps>(
         .session
         .inferior()
         .ok_or_else(|| Arc::<str>::from("the process is gone"))?;
-    let breakpoints = inferior.traps.managed.arms(runtime);
+    let breakpoints = inferior
+        .traps
+        .managed
+        .arms(runtime, &ctrl.traps.breakpoints);
     let step = inferior
         .steps
         .runtime_step

@@ -404,6 +404,10 @@ fn function_arm(number: u64, name: &str) -> crate::runtime_model::ManagedArm {
     crate::runtime_model::ManagedArm {
         number,
         place: crate::ManagedPlace::Function { name: name.into() },
+        condition: None,
+        hit_condition: None,
+        log_message: None,
+        hit_count: 0,
     }
 }
 

@@ -131,13 +131,48 @@ fn probes<'a>(arming: &Arming<'a>) -> Result<Vec<agent::Probe<'a>>, Arc<str>> {
                 .number
                 .checked_add(1)
                 .ok_or_else(|| Arc::<str>::from("Python breakpoint identifiers are exhausted"))?;
+            let condition = arm.condition.as_deref();
+            let hit_condition = arm.hit_condition.map(|hc| {
+                let op = match hc.comparison {
+                    microscope_runtimes::runtime_model::ManagedHitComparison::Equal => "==",
+                    microscope_runtimes::runtime_model::ManagedHitComparison::NotEqual => "!=",
+                    microscope_runtimes::runtime_model::ManagedHitComparison::Less => "<",
+                    microscope_runtimes::runtime_model::ManagedHitComparison::LessOrEqual => "<=",
+                    microscope_runtimes::runtime_model::ManagedHitComparison::Greater => ">",
+                    microscope_runtimes::runtime_model::ManagedHitComparison::GreaterOrEqual => {
+                        ">="
+                    }
+                    microscope_runtimes::runtime_model::ManagedHitComparison::Multiple => "%",
+                };
+                (op, hc.target)
+            });
+            let log_message = arm.log_message.as_deref();
+            let hit_count = arm.hit_count;
             match &arm.place {
-                microscope_core::ManagedPlace::Line { path, line } => {
-                    Ok(("LINE", 1, number, path.as_ref(), *line, ""))
-                }
-                microscope_core::ManagedPlace::Function { name } => {
-                    Ok(("PY_START", 1, number, "", 0, name.as_ref()))
-                }
+                microscope_core::ManagedPlace::Line { path, line } => Ok((
+                    "LINE",
+                    1,
+                    number,
+                    path.as_ref(),
+                    *line,
+                    "",
+                    condition,
+                    hit_condition,
+                    log_message,
+                    hit_count,
+                )),
+                microscope_core::ManagedPlace::Function { name } => Ok((
+                    "PY_START",
+                    1,
+                    number,
+                    "",
+                    0,
+                    name.as_ref(),
+                    condition,
+                    hit_condition,
+                    log_message,
+                    hit_count,
+                )),
             }
         })
         .collect()
@@ -505,15 +540,11 @@ impl RuntimeAgent for PythonRuntime {
         hook: microscope_runtimes::runtime_model::HookPlace,
         registers: &microscope_debuginfo::unwind::RegisterFile,
     ) -> Result<microscope_runtimes::runtime_model::HookEvent, Arc<str>> {
-        if matches!(hook, microscope_runtimes::runtime_model::HookPlace::Own(address) if self.entries.contains(&address))
-        {
-            return Ok(microscope_runtimes::runtime_model::HookEvent::AgentEntry);
+        use microscope_runtimes::runtime_model::{HookEvent, HookPlace};
+        if matches!(hook, HookPlace::Own(address) if self.entries.contains(&address)) {
+            return Ok(HookEvent::AgentEntry);
         }
-        if hook
-            != microscope_runtimes::runtime_model::HookPlace::Companion(
-                super::hook_abi::TRAP_SYMBOL,
-            )
-        {
+        if hook != HookPlace::Companion(super::hook_abi::TRAP_SYMBOL) {
             return Err("not Python's agent hook".into());
         }
         let args = microscope_debuginfo::unwind::arguments(self.target.architecture);
@@ -528,13 +559,11 @@ impl RuntimeAgent for PythonRuntime {
         let report = agent::decode(argument(first)?, argument(second)?, argument(third)?)?;
 
         Ok(match report {
-            agent::Report::Armed { generation } => {
-                microscope_runtimes::runtime_model::HookEvent::Armed { generation }
-            }
+            agent::Report::Armed { generation } => HookEvent::Armed { generation },
             agent::Report::Failed {
                 generation,
                 failure,
-            } => microscope_runtimes::runtime_model::HookEvent::AgentFailed {
+            } => HookEvent::AgentFailed {
                 generation,
                 description: format!(
                     "Python agent generation {generation}: {}",
@@ -542,11 +571,9 @@ impl RuntimeAgent for PythonRuntime {
                 )
                 .into(),
             },
-            agent::Report::Breakpoint { number } => {
-                microscope_runtimes::runtime_model::HookEvent::Breakpoint {
-                    numbers: vec![number - 1],
-                }
-            }
+            agent::Report::Breakpoint { number } => HookEvent::Breakpoint {
+                numbers: vec![number - 1],
+            },
             agent::Report::Breakpoints { count, address } => {
                 let mut bytes = vec![0; count * 8];
                 if !stop.read(VirtualAddress::new(address), &mut bytes) {
@@ -565,42 +592,116 @@ impl RuntimeAgent for PythonRuntime {
                         Arc::<str>::from("the Python agent reported breakpoint hit zero")
                     })?;
 
-                microscope_runtimes::runtime_model::HookEvent::Breakpoint { numbers }
+                HookEvent::Breakpoint { numbers }
             }
-            agent::Report::StepEnded { number } => {
-                microscope_runtimes::runtime_model::HookEvent::StepEnded { number: number - 1 }
-            }
-            agent::Report::StepLost { number, reason } => {
-                microscope_runtimes::runtime_model::HookEvent::StepIncomplete {
-                    number: number - 1,
-                    description: reason.description().into(),
-                }
-            }
+            agent::Report::StepEnded { number } => HookEvent::StepEnded { number: number - 1 },
+            agent::Report::StepLost { number, reason } => HookEvent::StepIncomplete {
+                number: number - 1,
+                description: reason.description().into(),
+            },
             agent::Report::StepCalls { number, callable } => self
                 .reading()?
                 .native_callee(stop, VirtualAddress::new(callable))?
-                .map_or(
-                    microscope_runtimes::runtime_model::HookEvent::Continue,
-                    |target| microscope_runtimes::runtime_model::HookEvent::StepCalls {
-                        number: number - 1,
-                        target,
-                    },
-                ),
-            agent::Report::Assigned { number, failure } => {
-                microscope_runtimes::runtime_model::HookEvent::Assigned {
+                .map_or(HookEvent::Continue, |target| HookEvent::StepCalls {
                     number: number - 1,
-                    failure: failure.map(|failure| failure.description().into()),
-                }
+                    target,
+                }),
+            agent::Report::Assigned { number, failure } => HookEvent::Assigned {
+                number: number - 1,
+                failure: failure.map(|failure| failure.description().into()),
+            },
+            agent::Report::Exception { bit, address } => HookEvent::Exception {
+                filter: exceptions::filter(bit)
+                    .ok_or_else(|| Arc::<str>::from("invalid Python agent exception report"))?,
+                report: exceptions::read(stop, address)?,
+            },
+            agent::Report::ManagedHits { len, address } => {
+                HookEvent::ManagedHits(read_managed_hits(stop, address, len)?)
             }
-            agent::Report::Exception { bit, address } => {
-                microscope_runtimes::runtime_model::HookEvent::Exception {
-                    filter: exceptions::filter(bit)
-                        .ok_or_else(|| Arc::<str>::from("invalid Python agent exception report"))?,
-                    report: exceptions::read(stop, address)?,
-                }
+            agent::Report::LogBatch { len, address } => {
+                HookEvent::LogBatch(read_log_batch(stop, address, len)?)
             }
         })
     }
+}
+
+fn read_managed_hits(
+    stop: &dyn RuntimeStop,
+    address: u64,
+    len: usize,
+) -> Result<Vec<microscope_runtimes::runtime_model::ManagedHitReport>, Arc<str>> {
+    let mut bytes = vec![0; len];
+    if !stop.read(VirtualAddress::new(address), &mut bytes) {
+        return Err(
+            format!("the Python agent's managed hit report at {address:#x} is unreadable").into(),
+        );
+    }
+    let raw: Vec<(u64, u64, Option<String>)> = serde_json::from_slice(&bytes)
+        .map_err(|error| Arc::<str>::from(format!("malformed Python hit report: {error}")))?;
+    raw.into_iter()
+        .map(|(number, hit_count, cond_error)| {
+            let number = number
+                .checked_sub(1)
+                .ok_or_else(|| Arc::<str>::from("the Python agent reported breakpoint hit zero"))?;
+            Ok(microscope_runtimes::runtime_model::ManagedHitReport {
+                number,
+                hit_count,
+                condition_error: cond_error.map(Arc::from),
+            })
+        })
+        .collect()
+}
+
+fn read_log_batch(
+    stop: &dyn RuntimeStop,
+    address: u64,
+    len: usize,
+) -> Result<Vec<microscope_runtimes::runtime_model::ManagedLogEntry>, Arc<str>> {
+    let mut bytes = vec![0; len];
+    if !stop.read(VirtualAddress::new(address), &mut bytes) {
+        return Err(format!("the Python agent's log batch at {address:#x} is unreadable").into());
+    }
+    let raw: Vec<(u64, u64, Vec<Vec<serde_json::Value>>)> = serde_json::from_slice(&bytes)
+        .map_err(|error| Arc::<str>::from(format!("malformed Python log batch: {error}")))?;
+    raw.into_iter()
+        .map(|(number, hit_count, parts)| {
+            let number = number
+                .checked_sub(1)
+                .ok_or_else(|| Arc::<str>::from("the Python agent reported logpoint zero"))?;
+            let parts = parts
+                .into_iter()
+                .filter_map(|item| {
+                    let kind = item.first()?.as_str()?;
+                    match kind {
+                        "t" => Some(microscope_runtimes::runtime_model::ManagedLogPart::Text(
+                            Arc::from(item.get(1)?.as_str()?),
+                        )),
+                        "i" => Some(
+                            microscope_runtimes::runtime_model::ManagedLogPart::Integer {
+                                expression: Arc::from(item.get(1)?.as_str()?),
+                                value: item.get(2)?.as_i64()?,
+                            },
+                        ),
+                        "v" => Some(microscope_runtimes::runtime_model::ManagedLogPart::Value {
+                            expression: Arc::from(item.get(1)?.as_str()?),
+                            type_name: Arc::from(item.get(2)?.as_str()?),
+                            value: Arc::from(item.get(3)?.as_str()?),
+                        }),
+                        "e" => Some(microscope_runtimes::runtime_model::ManagedLogPart::Error {
+                            expression: Arc::from(item.get(1)?.as_str()?),
+                            error: Arc::from(item.get(2)?.as_str()?),
+                        }),
+                        _ => None,
+                    }
+                })
+                .collect();
+            Ok(microscope_runtimes::runtime_model::ManagedLogEntry {
+                number,
+                hit_count,
+                parts,
+            })
+        })
+        .collect()
 }
 
 pub(super) fn command(

@@ -8,7 +8,8 @@ const MAX_TEXT_BYTES: usize = 4096;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Condition {
-    expression: Expression,
+    text: Arc<str>,
+    expression: Option<Expression>,
 }
 
 /// Parses an expression and rejects assignments so conditions cannot mutate
@@ -33,20 +34,47 @@ impl Condition {
             ));
         }
 
+        let expression = read_only(text, Error::InvalidCondition)?;
         Ok(Self {
-            expression: read_only(text, Error::InvalidCondition)?,
+            text: Arc::from(expression.text()),
+            expression: Some(expression),
+        })
+    }
+
+    /// Parses a breakpoint condition for a managed runtime (e.g. Python) whose
+    /// native expression syntax extends beyond the C/Rust/Go parser.
+    pub fn parse_runtime(text: &str) -> Result<Self> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(Error::InvalidCondition(
+                "a condition must not be empty".into(),
+            ));
+        }
+        if text.len() > MAX_TEXT_BYTES {
+            return Err(Error::InvalidCondition("the condition is too long".into()));
+        }
+
+        let expression = read_only(text, Error::InvalidCondition).ok();
+        Ok(Self {
+            text: Arc::from(text),
+            expression,
         })
     }
 
     #[must_use]
-    pub const fn expression(&self) -> &Expression {
-        &self.expression
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    #[must_use]
+    pub const fn expression(&self) -> Option<&Expression> {
+        self.expression.as_ref()
     }
 }
 
 impl fmt::Display for Condition {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.expression.text())
+        formatter.write_str(&self.text)
     }
 }
 
@@ -61,10 +89,22 @@ pub enum LogSegment {
     Text(Arc<str>),
 
     Value(Expression),
+
+    Raw(Arc<str>),
 }
 
 impl LogMessage {
     pub fn parse(text: &str) -> Result<Self> {
+        Self::parse_inner(text, false)
+    }
+
+    /// Parses a log message for a managed runtime (e.g. Python), preserving
+    /// placeholders that use runtime-specific syntax as `LogSegment::Raw`.
+    pub fn parse_runtime(text: &str) -> Result<Self> {
+        Self::parse_inner(text, true)
+    }
+
+    fn parse_inner(text: &str, allow_runtime: bool) -> Result<Self> {
         let invalid = |description: &str| Error::InvalidLogMessage(description.to_owned());
         if text.len() > MAX_TEXT_BYTES {
             return Err(invalid("the message is too long"));
@@ -91,13 +131,18 @@ impl LogMessage {
                 return Err(invalid("a '{' has no '}'; write '{{' for a brace"));
             };
 
-            let expression = read_only(brace[1..end].trim(), Error::InvalidLogMessage)?;
+            let raw = brace[1..end].trim();
+            let segment = match read_only(raw, Error::InvalidLogMessage) {
+                Ok(expression) => LogSegment::Value(expression),
+                Err(_) if allow_runtime && !raw.is_empty() => LogSegment::Raw(Arc::from(raw)),
+                Err(error) => return Err(error),
+            };
 
             if !literal.is_empty() {
                 segments.push(LogSegment::Text(std::mem::take(&mut literal).into()));
             }
 
-            segments.push(LogSegment::Value(expression));
+            segments.push(segment);
             rest = &brace[end + 1..];
         }
 
@@ -110,6 +155,11 @@ impl LogMessage {
             text: text.into(),
             segments: segments.into(),
         })
+    }
+
+    #[must_use]
+    pub fn raw_text(&self) -> &str {
+        &self.text
     }
 
     #[must_use]
@@ -179,6 +229,7 @@ mod tests {
             .map(|segment| match segment {
                 LogSegment::Text(text) => format!("text {text}"),
                 LogSegment::Value(expression) => format!("value {}", expression.text()),
+                LogSegment::Raw(raw) => format!("raw {raw}"),
             })
             .collect();
         assert_eq!(
@@ -201,6 +252,7 @@ mod tests {
             .map(|segment| match segment {
                 LogSegment::Text(text) => format!("text {text}"),
                 LogSegment::Value(expression) => format!("value {}", expression.text()),
+                LogSegment::Raw(raw) => format!("raw {raw}"),
             })
             .collect();
         assert_eq!(

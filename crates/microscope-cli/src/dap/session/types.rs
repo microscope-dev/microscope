@@ -462,18 +462,27 @@ pub(super) async fn step_settings(
 
 pub(super) fn breakpoint_options(
     want: &Want,
+    runtime_syntax: bool,
 ) -> microscope_engine::Result<microscope_engine::BreakpointOptions> {
     Ok(microscope_engine::BreakpointOptions {
         hit_condition: want.hit_condition.as_deref().map(str::parse).transpose()?,
         condition: want
             .condition
             .as_deref()
-            .map(microscope_engine::Condition::parse)
+            .map(if runtime_syntax {
+                microscope_engine::Condition::parse_runtime
+            } else {
+                microscope_engine::Condition::parse
+            })
             .transpose()?,
         log_message: want
             .log_message
             .as_deref()
-            .map(microscope_engine::LogMessage::parse)
+            .map(if runtime_syntax {
+                microscope_engine::LogMessage::parse_runtime
+            } else {
+                microscope_engine::LogMessage::parse
+            })
             .transpose()?,
 
         pending: true,

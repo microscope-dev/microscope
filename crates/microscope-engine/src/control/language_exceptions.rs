@@ -162,8 +162,6 @@ pub(super) fn runtime_hook_stop<P: LiveTraceOps>(
     pid: Pid,
     address: VirtualAddress,
 ) -> Option<StopReason> {
-    use super::{assignments, runtime_agents, runtime_steps};
-
     let inferior = ctrl.session.inferior()?;
     let site = *inferior.runtimes.hooks.get(&address)?;
 
@@ -191,76 +189,80 @@ pub(super) fn runtime_hook_stop<P: LiveTraceOps>(
                 value,
             }))
         }
-        HookPurpose::Internal(hook) => {
-            let event = read_hook(ctrl, pid, site.runtime, |model, stop, registers| {
-                model
-                    .agent()
-                    .ok_or_else(|| Arc::<str>::from("the runtime has no internal hooks"))?
-                    .hook_event(stop, hook, registers)
-            });
+        HookPurpose::Internal(hook) => internal_hook_stop(ctrl, pid, site.runtime, hook),
+    }
+}
 
-            match event {
-                Ok(HookEvent::Continue) => None,
-                Ok(HookEvent::AgentEntry) => runtime_agents::agent_entry(ctrl, site.runtime)
-                    .err()
-                    .map(|description| StopReason::RuntimeEvent { description }),
-                Ok(HookEvent::Armed { generation }) => {
-                    runtime_agents::queue_agent_report(ctrl, site.runtime, generation, None)
-                        .err()
-                        .map(|description| StopReason::RuntimeEvent { description })
-                }
-                Ok(HookEvent::AgentFailed {
-                    generation,
-                    description,
-                }) => match runtime_agents::queue_agent_report(
-                    ctrl,
-                    site.runtime,
-                    generation,
-                    Some(Arc::clone(&description)),
-                ) {
-                    Ok(true) => Some(StopReason::RuntimeEvent { description }),
-                    Ok(false) => None,
-                    Err(cleanup) => Some(StopReason::RuntimeEvent {
-                        description: format!("{description}; source cleanup failed: {cleanup}")
-                            .into(),
-                    }),
-                },
-                Ok(HookEvent::Exception { filter, report }) => {
-                    ctrl.runtimes.exception_stops.stops(filter.id).then_some(
-                        StopReason::LanguageException(LanguageException {
-                            kind: filter.kind,
-                            message: report.message,
-                            value: report.value,
-                        }),
-                    )
-                }
-                Ok(HookEvent::Breakpoint { numbers }) => {
-                    managed_hit(ctrl, pid, site.runtime, &numbers)
-                }
-                Ok(HookEvent::StepEnded { number }) => {
-                    runtime_steps::runtime_step_end(ctrl, pid, site.runtime, number, None)
-                }
-                Ok(HookEvent::StepIncomplete {
-                    number,
-                    description,
-                }) => runtime_steps::runtime_step_end(
-                    ctrl,
-                    pid,
-                    site.runtime,
-                    number,
-                    Some(description),
-                ),
-                Ok(HookEvent::Assigned { number, failure }) => {
-                    assignments::runtime_assignment_end(ctrl, pid, site.runtime, number, failure)
-                }
-                Ok(HookEvent::StepCalls { number, target }) => {
-                    let _ =
-                        runtime_steps::step_into_native(ctrl, pid, site.runtime, number, target);
-                    None
-                }
-                Err(description) => Some(StopReason::RuntimeEvent { description }),
-            }
+fn internal_hook_stop<P: LiveTraceOps>(
+    ctrl: &mut Controller<P>,
+    pid: Pid,
+    runtime: RuntimeId,
+    hook: HookPlace,
+) -> Option<StopReason> {
+    use super::{assignments, runtime_agents, runtime_steps};
+
+    let event = read_hook(ctrl, pid, runtime, |model, stop, registers| {
+        model
+            .agent()
+            .ok_or_else(|| Arc::<str>::from("the runtime has no internal hooks"))?
+            .hook_event(stop, hook, registers)
+    });
+
+    match event {
+        Ok(HookEvent::Continue) => None,
+        Ok(HookEvent::AgentEntry) => runtime_agents::agent_entry(ctrl, runtime)
+            .err()
+            .map(|description| StopReason::RuntimeEvent { description }),
+        Ok(HookEvent::Armed { generation }) => {
+            runtime_agents::queue_agent_report(ctrl, runtime, generation, None)
+                .err()
+                .map(|description| StopReason::RuntimeEvent { description })
         }
+        Ok(HookEvent::AgentFailed {
+            generation,
+            description,
+        }) => match runtime_agents::queue_agent_report(
+            ctrl,
+            runtime,
+            generation,
+            Some(Arc::clone(&description)),
+        ) {
+            Ok(true) => Some(StopReason::RuntimeEvent { description }),
+            Ok(false) => None,
+            Err(cleanup) => Some(StopReason::RuntimeEvent {
+                description: format!("{description}; source cleanup failed: {cleanup}").into(),
+            }),
+        },
+        Ok(HookEvent::Exception { filter, report }) => ctrl
+            .runtimes
+            .exception_stops
+            .stops(filter.id)
+            .then_some(StopReason::LanguageException(LanguageException {
+                kind: filter.kind,
+                message: report.message,
+                value: report.value,
+            })),
+        Ok(HookEvent::Breakpoint { numbers }) => managed_hit(ctrl, pid, runtime, &numbers),
+        Ok(HookEvent::ManagedHits(hits)) => managed_evaluated_hits(ctrl, pid, runtime, &hits),
+        Ok(HookEvent::LogBatch(entries)) => {
+            managed_log_batch(ctrl, pid, runtime, &entries);
+            None
+        }
+        Ok(HookEvent::StepEnded { number }) => {
+            runtime_steps::runtime_step_end(ctrl, pid, runtime, number, None)
+        }
+        Ok(HookEvent::StepIncomplete {
+            number,
+            description,
+        }) => runtime_steps::runtime_step_end(ctrl, pid, runtime, number, Some(description)),
+        Ok(HookEvent::Assigned { number, failure }) => {
+            assignments::runtime_assignment_end(ctrl, pid, runtime, number, failure)
+        }
+        Ok(HookEvent::StepCalls { number, target }) => {
+            let _ = runtime_steps::step_into_native(ctrl, pid, runtime, number, target);
+            None
+        }
+        Err(description) => Some(StopReason::RuntimeEvent { description }),
     }
 }
 pub(super) fn reported_frame<P: LiveTraceOps>(
@@ -348,7 +350,7 @@ fn managed_hit<P: LiveTraceOps>(
     let owners: BTreeSet<_> = numbers
         .iter()
         .filter_map(|&number| managed.site(runtime, number))
-        .flat_map(|(_, owners)| owners.iter().copied())
+        .map(|(_, owner)| owner)
         .collect();
     if owners.is_empty() {
         return None;
@@ -359,6 +361,126 @@ fn managed_hit<P: LiveTraceOps>(
         address: None,
         hits,
     })
+}
+
+fn managed_evaluated_hits<P: LiveTraceOps>(
+    ctrl: &mut Controller<P>,
+    pid: Pid,
+    runtime: RuntimeId,
+    reports: &[crate::runtime_model::ManagedHitReport],
+) -> Option<StopReason> {
+    let resolved: Vec<_> = {
+        let managed = &ctrl.session.inferior()?.traps.managed;
+        reports
+            .iter()
+            .filter_map(|report| {
+                let (_, owner) = managed.site(runtime, report.number)?;
+                Some((owner, report.hit_count, report.condition_error.clone()))
+            })
+            .collect()
+    };
+    if resolved.is_empty() {
+        return None;
+    }
+
+    let mut hits = Vec::new();
+    for (bp_id, hit_count, cond_error) in resolved {
+        if let Some(bp) = ctrl.traps.breakpoints.iter_mut().find(|bp| bp.id == bp_id) {
+            bp.hit_count = hit_count;
+        }
+        if let Some(error) = cond_error {
+            super::breakpoints::publish_hit_event(ctrl, pid, |revision, process_id, thread_id| {
+                crate::protocol::DebuggerEvent::ConditionFailed {
+                    revision,
+                    process_id,
+                    thread_id,
+                    owner: crate::protocol::ConditionOwner::Breakpoint(bp_id),
+                    error,
+                }
+            });
+        }
+        hits.push(crate::protocol::BreakpointHit {
+            breakpoint: bp_id,
+            hit_count,
+        });
+    }
+    hits.sort_unstable_by_key(|hit| hit.breakpoint);
+    (!hits.is_empty()).then_some(StopReason::Breakpoint {
+        address: None,
+        hits: hits.into(),
+    })
+}
+
+fn managed_log_batch<P: LiveTraceOps>(
+    ctrl: &mut Controller<P>,
+    pid: Pid,
+    runtime: RuntimeId,
+    entries: &[crate::runtime_model::ManagedLogEntry],
+) {
+    let resolved: Vec<_> = {
+        let Some(inferior) = ctrl.session.inferior() else {
+            return;
+        };
+        entries
+            .iter()
+            .filter_map(|entry| {
+                let (_, owner) = inferior.traps.managed.site(runtime, entry.number)?;
+                Some((owner, entry.hit_count, entry.parts.clone()))
+            })
+            .collect()
+    };
+    for (bp_id, hit_count, raw_parts) in resolved {
+        if let Some(bp) = ctrl.traps.breakpoints.iter_mut().find(|bp| bp.id == bp_id) {
+            bp.hit_count = hit_count;
+        }
+        let parts: Arc<[crate::LogPart]> = raw_parts
+            .into_iter()
+            .map(|part| match part {
+                crate::runtime_model::ManagedLogPart::Text(text) => crate::LogPart::Text(text),
+                crate::runtime_model::ManagedLogPart::Integer { expression, value } => {
+                    crate::Expression::parse(&expression).map_or_else(
+                        |_| crate::LogPart::Text(value.to_string().into()),
+                        |expr| crate::LogPart::Value {
+                            expression: expr,
+                            type_info: None,
+                            state: crate::VariableState::Available {
+                                source: crate::VariableValueSource::Computed,
+                                raw: None,
+                                value: crate::VariableValue::Scalar(crate::ScalarValue::Signed(
+                                    i128::from(value),
+                                )),
+                                dereference: crate::DereferenceState::NotApplicable,
+                                children: crate::ValueChildren::NotApplicable,
+                                text: None,
+                                presentation: None,
+                            },
+                        },
+                    )
+                }
+                crate::runtime_model::ManagedLogPart::Value { value, .. } => {
+                    crate::LogPart::Text(value)
+                }
+                crate::runtime_model::ManagedLogPart::Error { expression, error } => {
+                    match crate::Expression::parse(&expression) {
+                        Ok(expr) => crate::LogPart::Error {
+                            expression: expr,
+                            error,
+                        },
+                        Err(_) => crate::LogPart::Text(format!("<{expression}: {error}>").into()),
+                    }
+                }
+            })
+            .collect();
+        super::breakpoints::publish_hit_event(ctrl, pid, |revision, process_id, thread_id| {
+            crate::protocol::DebuggerEvent::LogMessage {
+                revision,
+                process_id,
+                thread_id,
+                breakpoint: bp_id,
+                parts,
+            }
+        });
+    }
 }
 pub(super) fn read_hook<P: LiveTraceOps, T>(
     ctrl: &Controller<P>,

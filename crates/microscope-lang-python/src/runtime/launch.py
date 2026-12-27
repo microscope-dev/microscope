@@ -54,6 +54,7 @@ def _microscope_bootstrap(wake, here):
         'agent_fd': None,
         'agent_on_wake': None,
         'agent_on_eof': None,
+        'agent_on_tick': None,
     }
 
     def run(path):
@@ -89,10 +90,11 @@ def _microscope_bootstrap(wake, here):
         _thread.start_new_thread(waiting, (channel, stop_r, done, started))
         started.acquire()
 
-    def watch_agent(wake_fd, on_wake, on_eof):
+    def watch_agent(wake_fd, on_wake, on_eof, on_tick=None):
         state['agent_fd'] = wake_fd
         state['agent_on_wake'] = on_wake
         state['agent_on_eof'] = on_eof
+        state['agent_on_tick'] = on_tick
         stop_w = state['stop_w']
         if stop_w is not None:
             try:
@@ -139,6 +141,11 @@ def _microscope_bootstrap(wake, here):
                     continue
                 except (OSError, ValueError):
                     return
+                if not ready:
+                    on_tick = state['agent_on_tick']
+                    if on_tick is not None:
+                        on_tick()
+                    continue
                 if stop_r in ready:
                     try:
                         sig = os.read(stop_r, 64)
@@ -179,6 +186,7 @@ def _microscope_bootstrap(wake, here):
                         state['agent_fd'] = None
                         state['agent_on_wake'] = None
                         state['agent_on_eof'] = None
+                        state['agent_on_tick'] = None
                         if on_eof is not None:
                             on_eof()
                         if channel is None:
@@ -238,6 +246,7 @@ def _microscope_bootstrap(wake, here):
         state['agent_fd'] = None
         state['agent_on_wake'] = None
         state['agent_on_eof'] = None
+        state['agent_on_tick'] = None
         channel = own_channel()
         if channel is not None:
             serve(channel)
