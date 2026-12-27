@@ -130,6 +130,7 @@ impl PythonLaunch {
 
     pub(super) fn create() -> Result<Self, Arc<str>> {
         let parent = Path::new("/tmp");
+        crate::backend::cleanup_stale_microscope_dirs(parent);
         let mut random = [0; 16];
 
         std::fs::File::open("/dev/urandom")
@@ -151,6 +152,11 @@ impl PythonLaunch {
                 return Err("the Python launch directory is not private to the debugger".into());
             }
 
+            std::fs::write(
+                directory.join(crate::backend::OWNER_PID_FILE),
+                std::process::id().to_string(),
+            )
+            .map_err(problem)?;
             std::fs::write(directory.join("sitecustomize.py"), SITECUSTOMIZE).map_err(problem)?;
             let wake = directory.join("wake");
             crate::backend::mkfifo_0600(&wake).map_err(problem)?;

@@ -67,8 +67,13 @@ const DIRECTORY: OFlag = OFlag::O_DIRECTORY.union(OFlag::O_CLOEXEC);
 
 impl Files {
     fn new(pid: Pid, library: &[u8]) -> Result<Self, Arc<str>> {
+        crate::backend::cleanup_stale_microscope_dirs(std::path::Path::new("/tmp"));
         let mut files = Self::new_directory(pid)?;
-        if let Err(reason) = files.write("hook.so", library) {
+        let owner_pid = std::process::id().to_string();
+        if let Err(reason) = files
+            .write(crate::backend::OWNER_PID_FILE, owner_pid.as_bytes())
+            .and_then(|()| files.write("hook.so", library))
+        {
             return Err(match files.close() {
                 Ok(()) => reason,
                 Err(cleanup) => {
@@ -294,7 +299,7 @@ impl AgentFiles for Files {
             .owned
             .clone()
             .into_keys()
-            .filter(|name| name != "hook.so")
+            .filter(|name| name != "hook.so" && name != crate::backend::OWNER_PID_FILE)
         {
             self.remove_owned(&name)?;
         }
@@ -561,6 +566,7 @@ mod tests {
         let retained = (script.exists(), library.exists());
         let _ = std::fs::remove_file(script);
         let _ = std::fs::remove_file(library);
+        let _ = std::fs::remove_file(directory.join(crate::backend::OWNER_PID_FILE));
         let _ = std::fs::remove_dir(&directory);
         assert!(!directory.exists(), "test artifacts were removed");
         assert_eq!(
@@ -586,6 +592,7 @@ mod tests {
         let replacement_retained = directory.is_dir();
         drop(files);
         let _ = std::fs::remove_file(moved.join("hook.so"));
+        let _ = std::fs::remove_file(moved.join(crate::backend::OWNER_PID_FILE));
         let _ = std::fs::remove_dir(&moved);
         let _ = std::fs::remove_dir(&directory);
         assert!(

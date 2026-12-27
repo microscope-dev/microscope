@@ -79,10 +79,10 @@ pub use executable::{
 
 #[cfg(unix)]
 pub use unix::{
-    access_executable, connect_nonblocking_socket, esrch_error, host_kernel_release, hostname,
-    is_esrch, mkfifo_0600, open_fifo_rdwr_nonblock_nofollow, open_nonblock_no_follow,
-    open_nonblock_read, page_size, poll_socket, socket_error, sparse_file_holes,
-    validate_private_dir,
+    OWNER_PID_FILE, access_executable, cleanup_stale_microscope_dirs, connect_nonblocking_socket,
+    esrch_error, host_kernel_release, hostname, is_esrch, mkfifo_0600,
+    open_fifo_rdwr_nonblock_nofollow, open_nonblock_no_follow, open_nonblock_read, page_size,
+    poll_socket, socket_error, sparse_file_holes, validate_private_dir,
 };
 
 pub(crate) use os::process_exe_link;

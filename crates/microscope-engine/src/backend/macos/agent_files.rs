@@ -42,6 +42,7 @@ fn random_hex_128() -> Result<String, Arc<str>> {
 
 pub(super) fn create(library: &[u8]) -> Result<Box<dyn AgentFiles>, Arc<str>> {
     let tmp_root = fs::canonicalize("/tmp").unwrap_or_else(|_| PathBuf::from("/tmp"));
+    crate::backend::cleanup_stale_microscope_dirs(&tmp_root);
     let mut directory = PathBuf::new();
     let mut created = false;
     for _ in 0..8 {
@@ -68,7 +69,14 @@ pub(super) fn create(library: &[u8]) -> Result<Box<dyn AgentFiles>, Arc<str>> {
     }
 
     let lib_path = directory.join("hook.dylib");
+    let owner_path = directory.join(crate::backend::OWNER_PID_FILE);
     let write_res = (|| -> std::io::Result<()> {
+        let mut owner = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&owner_path)?;
+        owner.write_all(std::process::id().to_string().as_bytes())?;
         let mut f = fs::OpenOptions::new()
             .write(true)
             .create_new(true)

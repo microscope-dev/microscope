@@ -2,7 +2,7 @@
 //! via `nix` and `rustix` (zero `unsafe`).
 
 use std::fs;
-use std::io;
+use std::io::{self, Read as _};
 use std::net::SocketAddr;
 use std::ops::Range;
 use std::os::fd::{AsFd as _, AsRawFd as _, BorrowedFd, OwnedFd};
@@ -131,6 +131,123 @@ pub fn validate_private_dir(path: &Path) -> io::Result<bool> {
     Ok(stat.st_uid == effective_uid() && mode == 0o700)
 }
 
+pub const OWNER_PID_FILE: &str = "owner.pid";
+
+fn is_microscope_temp_dir_name(name: &str) -> bool {
+    let hex = name
+        .strip_prefix(microscope_lang_python::BOOTSTRAP_DIRECTORY_PREFIX)
+        .or_else(|| name.strip_prefix(microscope_lang_python::SCRIPT_DIRECTORY_PREFIX));
+    hex.is_some_and(|rest| {
+        rest.len() == 32
+            && rest
+                .as_bytes()
+                .iter()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+fn is_known_microscope_artifact(name: &str) -> bool {
+    matches!(
+        name,
+        "hook.so"
+            | "hook.dylib"
+            | "owner.pid"
+            | "wake"
+            | "sitecustomize.py"
+            | "pid"
+            | "pid.new"
+            | "init-error.txt"
+    ) || name
+        .strip_prefix("agent-")
+        .and_then(|rest| rest.strip_suffix(".py"))
+        .is_some_and(|generation| {
+            !generation.is_empty() && generation.bytes().all(|b| b.is_ascii_digit())
+        })
+        || name
+            .strip_prefix("wake-")
+            .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn process_absent(pid: u32) -> bool {
+    let Ok(raw) = i32::try_from(pid) else {
+        return false;
+    };
+    if raw <= 0 {
+        return false;
+    }
+    matches!(
+        nix::sys::signal::kill(nix::unistd::Pid::from_raw(raw), None),
+        Err(Errno::ESRCH)
+    )
+}
+
+/// Removes stale `.microscope-*` directories under `parent` whose recorded owner
+/// debugger PID is no longer alive (e.g. left behind after `kill -9`).
+pub fn cleanup_stale_microscope_dirs(parent: &Path) {
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    let own_pid = std::process::id();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if !is_microscope_temp_dir_name(name_str) {
+            continue;
+        }
+        let dir_path = entry.path();
+        if !validate_private_dir(&dir_path).unwrap_or(false) {
+            continue;
+        }
+        let Ok(mut owner_file) = open_nonblock_no_follow(&dir_path.join(OWNER_PID_FILE)) else {
+            continue;
+        };
+        let mut buf = [0_u8; 32];
+        let Ok(read) = owner_file.read(&mut buf) else {
+            continue;
+        };
+        let Some(owner_pid) = std::str::from_utf8(buf.get(..read).unwrap_or_default())
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if owner_pid == own_pid || !process_absent(owner_pid) {
+            continue;
+        }
+        let Ok(children) = fs::read_dir(&dir_path) else {
+            continue;
+        };
+        let mut all_known = true;
+        let mut to_remove = Vec::new();
+        for child in children.flatten() {
+            let child_name = child.file_name();
+            let Some(child_str) = child_name.to_str() else {
+                all_known = false;
+                break;
+            };
+            if !is_known_microscope_artifact(child_str) {
+                all_known = false;
+                break;
+            }
+            let child_path = child.path();
+            if fs::symlink_metadata(&child_path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+                all_known = false;
+                break;
+            }
+            to_remove.push(child_path);
+        }
+        if !all_known {
+            continue;
+        }
+        for file in to_remove {
+            let _ = fs::remove_file(file);
+        }
+        let _ = fs::remove_dir(&dir_path);
+    }
+}
+
 pub fn set_nonblocking(fd: BorrowedFd<'_>) -> io::Result<()> {
     let flags = fcntl(fd, FcntlArg::F_GETFL).map_err(io::Error::from)?;
     let next = OFlag::from_bits_retain(flags) | OFlag::O_NONBLOCK;
@@ -226,4 +343,76 @@ pub fn connect_nonblocking_socket(address: SocketAddr) -> io::Result<OwnedFd> {
 pub fn socket_error(fd: BorrowedFd<'_>) -> io::Result<Option<io::Error>> {
     let code = getsockopt(&fd, SocketError).map_err(io::Error::from)?;
     Ok((code != 0).then(|| io::Error::from_raw_os_error(code)))
+}
+
+#[cfg(test)]
+mod stale_cleanup_tests {
+    use super::*;
+    use std::os::unix::fs::DirBuilderExt as _;
+
+    #[test]
+    fn cleanup_stale_microscope_dirs_removes_only_dead_owner_dirs() {
+        let root = std::env::temp_dir().join(format!(
+            "microscope-stale-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        fs::create_dir_all(&root).expect("create test root");
+
+        // Spawn a short-lived child and reap it so its PID is guaranteed absent.
+        let mut exited = std::process::Command::new("true")
+            .spawn()
+            .expect("spawn true");
+        let dead_pid = exited.id();
+        let _ = exited.wait();
+
+        let make_dir = |name: &str, pid: u32, extra: Option<(&str, &str)>| {
+            let dir = root.join(name);
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&dir)
+                .expect("create private dir");
+            fs::write(dir.join(OWNER_PID_FILE), pid.to_string()).expect("write owner.pid");
+            fs::write(dir.join("hook.so"), b"fake").expect("write hook.so");
+            if let Some((file, contents)) = extra {
+                fs::write(dir.join(file), contents).expect("write extra");
+            }
+            dir
+        };
+
+        let stale_agent = make_dir(
+            ".microscope-0123456789abcdef0123456789abcdef",
+            dead_pid,
+            None,
+        );
+        let stale_launch = make_dir(
+            ".microscope-python-fedcba9876543210fedcba9876543210",
+            dead_pid,
+            Some(("sitecustomize.py", "pass")),
+        );
+        let live_agent = make_dir(
+            ".microscope-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            std::process::id(),
+            None,
+        );
+        let foreign_file = make_dir(
+            ".microscope-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            dead_pid,
+            Some(("keep-me.txt", "foreign")),
+        );
+
+        cleanup_stale_microscope_dirs(&root);
+
+        assert!(!stale_agent.exists(), "stale agent dir should be removed");
+        assert!(!stale_launch.exists(), "stale launch dir should be removed");
+        assert!(live_agent.exists(), "live owner dir must be preserved");
+        assert!(
+            foreign_file.exists(),
+            "dir with unknown file must be preserved"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }
