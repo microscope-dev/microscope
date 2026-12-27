@@ -501,11 +501,15 @@ function nice(lo, hi, count = 5) {
   const magnitude = 10 ** Math.floor(Math.log10(raw));
   const r = raw / magnitude;
   const step = (r >= 7.5 ? 10 : r >= 3.5 ? 5 : r >= 1.5 ? 2 : 1) * magnitude;
-  const start = Math.floor(lo / step) * step;
-  const end = Math.ceil(hi / step) * step;
+  let start = Math.floor(lo / step) * step;
+  let end = Math.ceil(hi / step) * step;
+  if (end <= start) [start, end] = [lo, hi];
   const ticks = [];
-  for (let k = 0; start + k * step <= end + step / 2; k++)
-    ticks.push(Number((start + k * step).toPrecision(12)));
+  for (let k = 0; Number.isFinite(end) && start + k * step <= end + step / 2; k++) {
+    const at = start + k * step;
+    const round = Number(at.toPrecision(12));
+    ticks.push(Math.abs(round - at) > step / 100 ? at : round);
+  }
   return { lo: start, hi: end, ticks };
 }
 
