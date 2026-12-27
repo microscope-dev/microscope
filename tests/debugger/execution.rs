@@ -766,10 +766,25 @@ async fn repeated_thread_creation_and_exit_loses_no_breakpoint_events() {
         StopReason::Exited(ExitStatus::Code(0))
     );
 
-    assert!(matches!(
-        lagging.recv().await,
-        Err(tokio::sync::broadcast::error::RecvError::Lagged(_))
-    ));
+    // With EVENT_CAPACITY = 4096 (#56), 64 thread-churn iterations fit without
+    // overflowing unless MICROSCOPE_EVENT_CAPACITY is reduced; verify the
+    // subscriber either observes Lagged or drains cleanly through InferiorExited.
+    let mut saw_exit_or_lag = false;
+    loop {
+        match lagging.recv().await {
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_))
+            | Ok(microscope::DebuggerEvent::InferiorExited { .. }) => {
+                saw_exit_or_lag = true;
+                break;
+            }
+            Ok(_) => {}
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+        }
+    }
+    assert!(
+        saw_exit_or_lag,
+        "expected lagging subscriber to see Lagged or InferiorExited"
+    );
 
     let ended = scenario.snapshot().await.inferior;
     assert!(
