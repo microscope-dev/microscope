@@ -6,7 +6,6 @@ import {
   type Outcome,
   palette as pagePalette,
   READY_TIMEOUT,
-  UNRESPONSIVE,
 } from "../src/visualize/sandbox";
 import { validate } from "../src/visualize/visualization";
 import workerSource from "../src/visualize/worker.js?raw";
@@ -19,7 +18,6 @@ import {
   renderer,
   settled,
   SILENT_PAGE,
-  Watched,
 } from "./sandboxes";
 
 /** A renderer whose visualization is one text shape holding the JSON of what the body returns. */
@@ -201,7 +199,7 @@ describe("the worker", () => {
     const idle = new Probe("const x = 1;", "idle");
     expect(await idle.next()).toMatchObject({
       type: "loaded",
-      error: { message: "the renderer never calls microscope.draw or microscope.live" },
+      error: { message: "the renderer never calls microscope.draw" },
     });
   });
 
@@ -327,6 +325,41 @@ describe("the worker", () => {
     });
   });
 
+  it("refuses a canvas image wider than the page allows", async () => {
+    const probe = new Probe(`
+      microscope.draw(() => {
+        const canvas = microscope.canvas(32_769, 1);
+        canvas.getContext("2d");
+        const shape = microscope.image({ x: 0, y: 0, width: 1, height: 1, canvas });
+        return microscope.visualization({ width: 1, height: 1, shapes: [shape] });
+      });`);
+    await probe.next();
+    expect(await probe.draw({})).toMatchObject({
+      type: "error",
+      error: { message: "shape 0 (image): the image is 32769 × 1, past 32768 pixels a side" },
+    });
+  });
+
+  it("keeps the built-ins it relies on, whatever a renderer sets", async () => {
+    const probe = new Probe(`
+      const changed = [
+        Reflect.set(Set.prototype, "has", () => false),
+        Reflect.set(Promise.prototype, "then", () => {}),
+      ];
+      microscope.draw(() => {
+        const canvas = microscope.canvas(3, 2);
+        canvas.getContext("2d");
+        const shape = microscope.image({ x: 0, y: 0, width: 1, height: 1, canvas });
+        // Moving one image twice would fail, so this draws only if the worker still tells them apart.
+        return microscope.visualization({ width: 1, height: 1, shapes: [shape, shape], caption: String(changed) });
+      });`);
+    await probe.next();
+    expect(await probe.draw({})).toMatchObject({
+      type: "visualization",
+      visualization: { caption: "false,false" },
+    });
+  });
+
   it("compares inputs deeply and blends colors", async () => {
     const probe = new Probe(
       reporting(`
@@ -428,43 +461,6 @@ describe("the sandbox", () => {
     }
   });
 
-  it("ends a live drawing whose canvas grows past what the page shows", async () => {
-    const box = framed();
-    const live = new Watched(
-      box,
-      "card",
-      `microscope.live((canvas) => {
-         canvas.width = 5000;
-         canvas.getContext("2d");
-         return { frame() {} };
-       });`,
-    );
-    expect(await live.next()).toEqual({ type: "started" });
-    live.session.frame(0);
-    expect(await live.next()).toMatchObject({
-      type: "failed",
-      failure: {
-        kind: "failed",
-        failure: {
-          message: "the canvas is 5000 × 40; a live drawing is at most 4096 pixels a side",
-        },
-      },
-    });
-  });
-
-  it("hands a live renderer its messages however it changes Set", async () => {
-    const box = framed();
-    const live = new Watched(
-      box,
-      "card",
-      `if (Reflect.set(Set.prototype, "has", () => false)) throw Error("mutable Set");
-       microscope.live(() => ({ frame() { microscope.caption("drew"); } }));`,
-    );
-    expect(await live.next()).toEqual({ type: "started" });
-    live.session.frame(0);
-    expect(await live.next()).toEqual({ type: "caption", text: "drew" });
-  });
-
   it("fails draws running and waiting when the page closes it", async () => {
     const box = framed();
     const never = renderer("never", "microscope.draw(() => new Promise(() => {}));");
@@ -481,9 +477,7 @@ describe("the sandbox", () => {
 
 describe("the sandbox's deadlines", () => {
   beforeEach(() => {
-    vi.useFakeTimers({
-      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"],
-    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -516,45 +510,10 @@ describe("the sandbox's deadlines", () => {
     );
   });
 
-  it("ends a live renderer that stops answering", async () => {
-    const box = framed();
-    const live = new Watched(
-      box,
-      "card",
-      "microscope.live((canvas) => ({ frame() {}, key() { for (;;) {} } }));",
-    );
-    expect(await live.next()).toEqual({ type: "started" });
-    live.session.key({ key: "h", shift: false, ctrl: false, alt: false });
-    await vi.advanceTimersByTimeAsync(UNRESPONSIVE + 1_100);
-    expect(await live.next()).toEqual({ type: "failed", failure: { kind: "unresponsive" } });
-  });
-
-  it("ends a hung live renderer even when it hooks Promise.prototype.then", async () => {
-    const box = framed();
-    // The hook would answer the ping at once, though the frame before it never ends.
-    const live = new Watched(
-      box,
-      "card",
-      `const then = Promise.prototype.then;
-       if (Reflect.set(Promise.prototype, "then", function (done, failed) {
-         if (String(done).includes("pong")) {
-           done();
-           return this;
-         }
-         return then.call(this, done, failed);
-       })) throw Error("mutable Promise");
-       microscope.live(() => ({ frame: () => new Promise(() => {}) }));`,
-    );
-    expect(await live.next()).toEqual({ type: "started" });
-    live.session.frame(0);
-    await vi.advanceTimersByTimeAsync(UNRESPONSIVE + 1_100);
-    expect(await live.next()).toEqual({ type: "failed", failure: { kind: "unresponsive" } });
-  });
-
   it("fails every card's draw when the frame never says it is ready", async () => {
     const box = framed(SILENT_PAGE);
     const draws = ["a", "b", "c", "d", "e", "f"].map((card) =>
-      settled(box.draw(card, { ...counting, digest: `count-${card}` }, { label: card }, context)),
+      settled(box.draw(card, counting, { label: card }, context)),
     );
     await vi.advanceTimersByTimeAsync(READY_TIMEOUT);
     expect(draws.map((draw) => draw.value)).toEqual(

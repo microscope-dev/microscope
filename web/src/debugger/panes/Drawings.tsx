@@ -47,8 +47,8 @@ export function DrawingsPane(props: { session: DebugSession }) {
   });
 
   // A new stop bumps the epoch before its frames load, and asking about the last stop's frame
-  // then fails. That failure would clear every card and restart live renderers, losing their
-  // camera, so wait for a frame first seen at the latest stop.
+  // then fails. That failure would clear every card, so wait for a frame first seen at the
+  // latest stop.
   const seenAt = new WeakMap<object, number>();
   const at = createMemo((): At | null => {
     const frame = s.frame();
@@ -159,7 +159,7 @@ export function DrawingsPane(props: { session: DebugSession }) {
         if (!isRecord(reply.body) || typeof reply.body.source !== "string") {
           throw new Error(`the server sent no source for ${renderer.name}`);
         }
-        return { name: renderer.name, digest: renderer.digest, source: reply.body.source };
+        return { name: renderer.name, source: reply.body.source };
       })();
       // A failed load is tried again on the next draw.
       found.catch(() => sources.delete(renderer.digest));

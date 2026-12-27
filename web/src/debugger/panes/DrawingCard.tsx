@@ -22,13 +22,11 @@ import {
   originLabel,
   outcomeProblem,
   releaseSandbox,
-  sandbox,
   selectedInput,
   type Shown,
   useDrawQueue,
 } from "./drawController";
 import { keepInView } from "./keepInView";
-import { LiveDrawing, type LiveJob } from "./LiveDrawing";
 
 import panes from "../panes.module.css";
 import styles from "./Drawings.module.css";
@@ -59,7 +57,6 @@ export function DrawingCard(props: { card: Card; context: CardContext }) {
     epoch: number;
   } | null>(null);
   const [table, setTable] = createSignal(false);
-  const liveJobs = new WeakMap<Job, LiveJob>();
 
   const renderer = createMemo(() => {
     const { offered, pin } = props.card;
@@ -76,21 +73,6 @@ export function DrawingCard(props: { card: Card; context: CardContext }) {
     const failed = outcomeProblem(outcome);
     if (failed !== null) {
       return { epoch, problem: failed, inputs };
-    }
-    if (outcome.kind === "live") {
-      let live = liveJobs.get(job);
-      if (live === undefined) {
-        live = {
-          stop: epoch,
-          source: job.source,
-          inputs,
-          paths: job.paths,
-          previous: context.history.before(job.key, epoch),
-        };
-        liveJobs.set(job, live);
-      }
-      context.history.remember(job.key, epoch, inputs);
-      return { epoch, live, renderer: job.renderer, inputs };
     }
     assert(outcome.kind === "visualization", `draw outcome ${outcome.kind} unhandled`);
     try {
@@ -226,8 +208,7 @@ export function DrawingCard(props: { card: Card; context: CardContext }) {
   const select = (part: string) => {
     const current = shown();
     if (!current || "problem" in current || current.epoch !== context.at()?.epoch) return;
-    const paths = "live" in current ? current.live.paths : current.paths;
-    const text = selectedInput(current.inputs, paths, part);
+    const text = selectedInput(current.inputs, current.paths, part);
     if (text !== undefined)
       setSelected({ path: partPath(props.card.path, part), text, epoch: current.epoch });
   };
@@ -246,11 +227,6 @@ export function DrawingCard(props: { card: Card; context: CardContext }) {
     const current = shown();
     return current && "problem" in current ? current.problem : null;
   });
-  const liveJob = createMemo(() => {
-    const current = shown();
-    return current && "live" in current ? current.live : null;
-  });
-  const liveDigest = createMemo(() => liveJob()?.source.digest ?? null);
   const origin = createMemo(() => {
     const current = shown();
     return current && "renderer" in current ? current.renderer.origin : null;
@@ -363,21 +339,6 @@ export function DrawingCard(props: { card: Card; context: CardContext }) {
         class={styles.body}
         hidden={!visualization()}
       />
-      <Show when={liveDigest()} keyed>
-        {(_digest) => (
-          <Show when={liveJob()}>
-            {(job) => (
-              <LiveDrawing
-                card={id}
-                job={job()}
-                active={visible()}
-                sandbox={sandbox}
-                onSelect={select}
-              />
-            )}
-          </Show>
-        )}
-      </Show>
       <Show when={visualization()?.caption}>
         {(caption) => <p class={styles.caption}>{caption()}</p>}
       </Show>

@@ -1320,7 +1320,6 @@ def build_all() -> None:
                 task(build_cpp_dir, "clang++", CPP_DIR / "keys", OUT / "keys-cpp-clang-o2", "-O2", "-g3", "-gdwarf-5", "-fPIE", "-pie"),
                 task(build_cpp_dir, "clang++-libc++", CPP_DIR / "keys", OUT / "keys-cpp-libcxx-o0", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie"),
                 task(build_cpp_dir, "g++", CPP_DIR / "tree", OUT / "tree", *O0_PIE),
-                task(build_cpp_dir, "g++", CPP_DIR / "mesh", OUT / "mesh", *O0_PIE),
             ])
 
             # Rust standalone fixtures

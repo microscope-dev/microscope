@@ -175,67 +175,6 @@ declare namespace microscope {
   type Visualizer<I = Inputs> = (input: I, context: Context<I>) => Visualization | Promise<Visualization>;
   function draw<I = Inputs>(render: Visualizer<I>): void;
 
-  interface LiveContext<I = Inputs> {
-    previous: I | null;
-    paths: { readonly [K in keyof I]: string | null };
-
-    width: number;
-    height: number;
-    theme: "light" | "dark";
-  }
-
-  interface Pointer {
-    readonly type: "down" | "move" | "up" | "wheel" | "leave";
-    readonly x: number;
-    readonly y: number;
-
-    readonly dx: number;
-    readonly dy: number;
-
-    readonly buttons: number;
-
-    readonly wheel: number;
-    readonly shift: boolean;
-    readonly ctrl: boolean;
-    readonly alt: boolean;
-  }
-
-  interface Key {
-
-    readonly key: string;
-    readonly shift: boolean;
-    readonly ctrl: boolean;
-    readonly alt: boolean;
-  }
-
-  interface Live<I = Inputs> {
-    frame?(time: number): void | Promise<void>;
-
-    update?(input: I, context: LiveContext<I>): void | Promise<void>;
-    pointer?(event: Pointer): void | Promise<void>;
-    key?(event: Key): void | Promise<void>;
-
-    resize?(width: number, height: number): void | Promise<void>;
-  }
-
-  function live<I = Inputs>(
-    start: (
-      canvas: OffscreenCanvas,
-      input: I,
-      context: LiveContext<I>,
-    ) => Live<I> | undefined | Promise<Live<I> | undefined>,
-  ): void;
-
-  function redraw(): void;
-
-  function animate(on: boolean): void;
-
-  function caption(text: string): void;
-
-  function hint(text: string | null): void;
-
-  function select(path: string): void;
-
   function visualization(visualization: Omit<Visualization, "type">): Visualization;
   function canvas(width: number, height: number): OffscreenCanvas;
   const format: { compact(value: number): string; grouped(value: number): string };

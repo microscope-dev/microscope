@@ -1,15 +1,7 @@
 import { afterEach } from "vitest";
 
 import frameSource from "../src/visualize/frame.js?raw";
-import {
-  type DrawContext,
-  type LiveContext,
-  type LiveFailure,
-  type LiveListener,
-  type LiveSession,
-  type Palette,
-  Sandbox,
-} from "../src/visualize/sandbox";
+import { type DrawContext, type Palette, Sandbox } from "../src/visualize/sandbox";
 import workerSource from "../src/visualize/worker.js?raw";
 
 /** Fixed colors, so tests never depend on the stylesheet. */
@@ -36,8 +28,6 @@ export const context: DrawContext = {
   palette,
   utc: true,
 };
-
-export const liveContext: LiveContext = { ...context, width: 40, height: 20 };
 
 const sandboxes: Sandbox[] = [];
 afterEach(() => {
@@ -83,58 +73,4 @@ export function settled<T>(promise: Promise<T>): { value: T | undefined } {
 
 export const SILENT_PAGE = "<!doctype html><title>silent</title>";
 
-export const renderer = (name: string, source: string) => ({ name, digest: name, source });
-
-type Heard =
-  | { type: "waiting" | "started" | "redraw" }
-  | { type: "frame"; bitmap: ImageBitmap | null }
-  | { type: "animate"; on: boolean }
-  | { type: "caption"; text: string }
-  | { type: "hint"; text: string | null }
-  | { type: "select"; path: string }
-  | { type: "failed"; failure: LiveFailure };
-
-/** A live session whose listener calls a test reads one at a time. */
-export class Watched {
-  readonly session: LiveSession;
-  readonly #heard: Heard[] = [];
-  #wake: (() => void) | null = null;
-
-  constructor(box: Sandbox, card: string, source: string, input: unknown = {}) {
-    const hear = (message: Heard) => {
-      this.#heard.push(message);
-      this.#wake?.();
-    };
-    const listener: LiveListener = {
-      waiting: () => hear({ type: "waiting" }),
-      started: () => hear({ type: "started" }),
-      frame: (bitmap) => hear({ type: "frame", bitmap }),
-      redraw: () => hear({ type: "redraw" }),
-      animate: (on) => hear({ type: "animate", on }),
-      caption: (text) => hear({ type: "caption", text }),
-      hint: (text) => hear({ type: "hint", text }),
-      select: (path) => hear({ type: "select", path }),
-      failed: (failure) => hear({ type: "failed", failure }),
-    };
-    this.session = box.live(
-      card,
-      renderer("live", source),
-      input,
-      liveContext,
-      {
-        width: 80,
-        height: 40,
-      },
-      listener,
-    );
-  }
-
-  async next(): Promise<Heard> {
-    while (this.#heard.length === 0) {
-      await new Promise<void>((resolve) => {
-        this.#wake = resolve;
-      });
-    }
-    return this.#heard.shift() as Heard;
-  }
-}
+export const renderer = (name: string, source: string) => ({ name, source });

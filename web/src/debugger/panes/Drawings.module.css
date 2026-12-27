@@ -11,8 +11,7 @@
   border-bottom: 1px solid var(--border-subtle);
 }
 
-.stale .body,
-.stale .live {
+.stale .body {
   opacity: 0.55;
 }
 
@@ -76,23 +75,6 @@
 .body {
   min-width: 0;
   overflow-x: auto;
-}
-
-.live {
-  min-width: 0;
-}
-
-.liveCanvas {
-  display: block;
-  width: 100%;
-  border-radius: var(--radius-sm);
-  background: var(--bg-sunken);
-  touch-action: none;
-}
-
-.liveCanvas:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
 }
 
 .problem {

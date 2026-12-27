@@ -97,7 +97,7 @@ const BUILT_IN_KERNELS: [(&str, &str, &[u8]); 1] = [(
     include_bytes!("../../../../views/kernels/rust-btree.wasm"),
 )];
 
-const BUILT_IN_RENDERERS: [(&str, &str); 11] = [
+const BUILT_IN_RENDERERS: [(&str, &str); 10] = [
     (
         "line-plot",
         include_str!("../../../../views/visualizers/line-plot.js"),
@@ -137,10 +137,6 @@ const BUILT_IN_RENDERERS: [(&str, &str); 11] = [
     (
         "bits",
         include_str!("../../../../views/visualizers/bits.js"),
-    ),
-    (
-        "mesh",
-        include_str!("../../../../views/visualizers/mesh.js"),
     ),
 ];
 

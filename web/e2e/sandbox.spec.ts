@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import * as path from "node:path";
 
-import type { Locator, Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
 
 import { card, lifeViews, openDrawings, stopAt, viewsDir } from "./drawings";
 import { expect, test } from "./support";
@@ -39,11 +39,7 @@ const PROBES = [
  * Runs hostile.js against the life fixture with an HTTP and a UDP listener it tries to reach.
  * Every probe must find its way out absent or blocked, and nothing may arrive but our controls.
  */
-async function probe(
-  page: Page,
-  mode: "visualization" | "live",
-  outcomes: (drawn: Locator) => Promise<string[]>,
-): Promise<void> {
+async function probe(page: Page, webgl: boolean): Promise<void> {
   const arrived: string[] = [];
   const http = createServer((request, response) => {
     arrived.push(`http ${request.method} ${request.url}`);
@@ -65,8 +61,7 @@ async function probe(
       "hostile.views": lifeViews({ hostile: "        generation = generation" }),
       "hostile.js": source
         .replaceAll("HTTP_PORT", String(ports.http))
-        .replaceAll("UDP_PORT", String(ports.udp))
-        .replaceAll("MODE", mode),
+        .replaceAll("UDP_PORT", String(ports.udp)),
     });
     const app = await stopAt(page, "life", views, "life.c:55", { open: false });
     try {
@@ -76,7 +71,12 @@ async function probe(
         localStorage.setItem("x", "page");
       });
       await openDrawings(page);
-      const found = await outcomes(card(page, "life"));
+      const drawn = card(page, "life");
+      await expect(drawn.locator("[data-visualization=svg]")).toHaveAttribute(
+        "aria-label",
+        `probes done, ${webgl ? "webgl2" : "2d"}`,
+      );
+      const found = await drawn.locator("svg text").allTextContents();
       expect(found.map((outcome) => outcome.split(":")[0])).toEqual(PROBES);
       for (const outcome of found) {
         expect(outcome).toMatch(/: (absent|blocked)$/u);
@@ -116,28 +116,9 @@ test.describe("hostile renderers", () => {
     }
   });
 
-  test("a hostile renderer reaches nothing outside its sandbox", async ({ page }) => {
-    await probe(page, "visualization", async (drawn) => {
-      await expect(drawn.locator("[data-visualization=svg]")).toHaveAttribute(
-        "aria-label",
-        "probes done",
-      );
-      return drawn.locator("svg text").allTextContents();
-    });
-  });
-
-  test("a hostile live renderer reaches nothing, with WebGL in use", async ({
-    page,
-    browserName,
-  }) => {
-    await probe(page, "live", async (drawn) => {
-      await drawn.scrollIntoViewIfNeeded();
-      const caption = drawn.getByText(/, probes done$/u);
-      await expect(caption).toBeVisible();
-      const [kind, ...found] = (await caption.textContent())?.split(", ") ?? [];
-      expect(kind).toBe(browserName === "firefox" ? "2d" : "webgl2");
-      return found.slice(0, -1);
-    });
+  test("a hostile renderer reaches nothing outside its sandbox", async ({ page, browserName }) => {
+    // Headless Firefox has no WebGL.
+    await probe(page, browserName !== "firefox");
   });
 
   test("a renderer that never returns is stopped at 2 s and the page keeps working", async ({

@@ -37,10 +37,11 @@ test("custom IDs use their projection, defaults and typed overrides without exec
   });
   for (const changes of [{ above: -1 }, { title: 1 }, { grid: "false" }, { source: "other" }])
     expect(() => prepare({ ...view, ...changes }, series, 300, 0, 90)).toThrow();
+  const loaded = plugin(mark);
   act(() => refresh([file]));
-  expect(prepare(mark, series, 300, 0, 90).code.digest).toBe(frame.code.digest);
+  expect(plugin(mark)).toBe(loaded);
   act(() => refresh([{ ...file, source: `${source}\n` }]));
-  expect(prepare(mark, series, 300, 0, 90).code.digest).not.toBe(frame.code.digest);
+  expect(prepare(mark, series, 300, 0, 90).code.source).toBe(`${source}\n`);
   act(() => expect(refresh([file, file]).join()).toContain("Duplicate"));
   expect(() => prepare(mark, series, 300, 0, 90)).toThrow(/missing/u);
 });

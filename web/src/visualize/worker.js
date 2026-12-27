@@ -2,14 +2,10 @@
   globalThis.lockdown({ errorTrapping: "none", unhandledRejectionTrapping: "none" });
   const post = self.postMessage.bind(self);
   const listen = self.addEventListener.bind(self);
-  const later = self.setTimeout.bind(self);
-  const { addEventListener } = EventTarget.prototype;
   const { defineProperty, freeze, getOwnPropertyDescriptor, getPrototypeOf, keys } = Object;
   const { apply } = Reflect;
-  const Failure = Error;
   const { isArray } = Array;
   const { isFinite: finite, isInteger: integer } = Number;
-  const { then } = Promise.prototype;
   const { slice } = String.prototype;
   const Collection = Set;
   const { add: setAdd, has: setHas } = Set.prototype;
@@ -18,13 +14,6 @@
   const lengthOf = getOwnPropertyDescriptor(typedArray, "length").get;
   const widthOf = getOwnPropertyDescriptor(ImageBitmap.prototype, "width").get;
   const heightOf = getOwnPropertyDescriptor(ImageBitmap.prototype, "height").get;
-  const { close: closeBitmap } = ImageBitmap.prototype;
-
-  function assert(condition, message) {
-    if (!condition) {
-      throw new Failure(`assertion failed: ${message}`);
-    }
-  }
 
   function place(error, file) {
     const stack = error instanceof Error ? globalThis.getStackString(error) : "";
@@ -58,7 +47,6 @@
   }
 
   let drawer = null;
-  let starter = null;
   let theme = freeze({});
   let utc = true;
   const zones = new Intl.DateTimeFormat("en-US", { timeZoneName: "short" });
@@ -158,83 +146,16 @@
   }
 
   const MOST_TEXT = 4096;
-  const text = (value) => String(value).slice(0, MOST_TEXT);
-
-  const asked = {
-    __proto__: null,
-    caption: null,
-    hint: null,
-    select: null,
-    redraw: null,
-    animate: null,
-  };
-  let handling = false;
-  let flushLater = false;
-
-  /** Coalesces outbound live messages per kind so rapid renderer calls do not trip Sandbox's rate watchdog. */
-  function ask(kind, message) {
-    assert(kind in asked, "asked for a known kind");
-    if (starter === null) {
-      return;
-    }
-    asked[kind] = message;
-    if (!handling && !flushLater) {
-      flushLater = true;
-      later(flush, 0);
-    }
-  }
-
-  const KINDS = freeze(["caption", "hint", "select", "redraw", "animate"]);
-
-  function flush() {
-    flushLater = false;
-
-    for (let index = 0; index < KINDS.length; index++) {
-      const kind = KINDS[index];
-      const message = asked[kind];
-      if (message !== null) {
-        asked[kind] = null;
-        post(message);
-      }
-    }
-  }
 
   const microscope = freeze({
     draw(render) {
       if (typeof render !== "function") {
         throw new TypeError("microscope.draw takes a function");
       }
-      if (drawer !== null || starter !== null) {
-        throw new Error("a renderer calls microscope.draw or microscope.live once");
+      if (drawer !== null) {
+        throw new Error("a renderer calls microscope.draw once");
       }
       drawer = render;
-    },
-    live(start) {
-      if (typeof start !== "function") {
-        throw new TypeError("microscope.live takes a function");
-      }
-      if (drawer !== null || starter !== null) {
-        throw new Error("a renderer calls microscope.draw or microscope.live once");
-      }
-      starter = start;
-    },
-    redraw() {
-      ask("redraw", { type: "redraw" });
-    },
-    animate(on) {
-      ask("animate", { type: "animate", on: on === true });
-    },
-    caption(value) {
-      ask("caption", { type: "caption", text: text(value) });
-    },
-    hint(value) {
-      ask("hint", {
-        type: "hint",
-        text: value === null || value === undefined ? null : text(value),
-      });
-    },
-    select(path) {
-      ask("select", { type: "select", path: text(path) });
     },
     visualization: shape("visualization"),
     rect: shape("rect"),
@@ -277,7 +198,7 @@
     try {
       const compartment = new globalThis.Compartment({
         microscope: globalThis.harden(microscope),
-        // Mesh vertices and chart points use private, non-shared buffers.
+        // Chart points use private, non-shared buffers.
         Float32Array,
         Float64Array,
       });
@@ -285,9 +206,9 @@
     } catch (error) {
       return failure(error, file);
     }
-    if (drawer === null && starter === null) {
+    if (drawer === null) {
       return {
-        message: "the renderer never calls microscope.draw or microscope.live",
+        message: "the renderer never calls microscope.draw",
         file,
         line: null,
         column: null,
@@ -307,75 +228,6 @@
     const { palette: _, utc: __, ...rest } = context;
     return freeze(rest);
   }
-
-  let canvas = null;
-  let handlers = null;
-
-  // The page shows frames no bigger, as LiveDrawing sizes them.
-  const MOST_LIVE_SIDE = 4096;
-
-  let queue = Promise.resolve();
-
-  function lost(event) {
-    event.preventDefault?.();
-    post({ type: "lost" });
-  }
-
-  async function live(message) {
-    assert(starter !== null, "live message without microscope.live");
-    assert(drawer === null, "live renderer also has microscope.draw");
-    switch (message.type) {
-      case "live-start": {
-        canvas = new OffscreenCanvas(message.size.width, message.size.height);
-
-        addEventListener.call(canvas, "webglcontextlost", lost);
-        addEventListener.call(canvas, "contextlost", lost);
-        handlers = (await starter(canvas, message.input, given(message.context))) ?? {};
-        return;
-      }
-      case "update":
-        await handlers?.update?.(message.input, given(message.context));
-        return;
-      case "resize":
-        canvas.width = message.width;
-        canvas.height = message.height;
-        await handlers?.resize?.(message.width, message.height);
-        return;
-      case "pointer":
-        await handlers?.pointer?.(freeze({ ...message.event }));
-        return;
-      case "key":
-        await handlers?.key?.(freeze({ ...message.event }));
-        return;
-      case "frame": {
-        await handlers?.frame?.(message.time);
-
-        flush();
-        let bitmap;
-        try {
-          bitmap = canvas.transferToImageBitmap();
-        } catch {
-          post({ type: "frame", bitmap: null });
-          return;
-        }
-        const width = apply(widthOf, bitmap, []);
-        const height = apply(heightOf, bitmap, []);
-        if (width > MOST_LIVE_SIDE || height > MOST_LIVE_SIDE) {
-          apply(closeBitmap, bitmap, []);
-          const refused = `the canvas is ${width} × ${height}; a live drawing is at most ${MOST_LIVE_SIDE} pixels a side`;
-          post({
-            type: "error",
-            id: null,
-            error: { message: refused, file, line: null, column: null },
-          });
-          return;
-        }
-        post({ type: "frame", bitmap }, [bitmap]);
-      }
-    }
-  }
-
-  const LIVE = new Set(["live-start", "update", "resize", "pointer", "key", "frame"]);
 
   const MOST_SHAPES = 100_000;
   const MOST_POINTS = 4_000_000;
@@ -689,12 +541,6 @@
   }
 
   async function draw(id, input, context) {
-    if (drawer === null) {
-      assert(starter !== null, "draw without microscope.draw or microscope.live");
-
-      post({ type: "live", id });
-      return;
-    }
     let visualization;
     let rowCount;
     try {
@@ -750,29 +596,11 @@
   let loaded = false;
   listen("message", (event) => {
     const message = event.data;
-    reported = false;
     if (message?.type === "load" && !loaded) {
       loaded = true;
       post({ type: "loaded", error: load(message.source, message.name) });
-    } else if (message?.type === "draw" && loaded && (drawer !== null || starter !== null)) {
+    } else if (message?.type === "draw" && loaded && drawer !== null) {
       draw(message.id, message.input, message.context);
-    } else if (message?.type === "ping") {
-      // Chain pong onto queue so a hung async live handler trips the ping watchdog.
-      queue = apply(then, queue, [() => post({ type: "pong" })]);
-    } else if (apply(setHas, LIVE, [message?.type]) && loaded && starter !== null) {
-      queue = apply(then, queue, [
-        async () => {
-          handling = true;
-          try {
-            await live(message);
-          } catch (error) {
-            post({ type: "error", id: null, error: failure(error, file) });
-          } finally {
-            handling = false;
-            flush();
-          }
-        },
-      ]);
     }
   });
 })();

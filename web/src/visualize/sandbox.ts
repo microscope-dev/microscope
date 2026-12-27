@@ -8,7 +8,6 @@ import { closeImages } from "./visualization";
 
 export interface RendererCode {
   name: string;
-  digest: string;
   source: string;
 }
 
@@ -46,40 +45,10 @@ export interface DrawContext {
   utc: boolean;
 }
 
-export interface LiveContext extends DrawContext {
-  height: number;
-}
-
 export type Outcome =
   | { kind: "visualization"; visualization: unknown }
-  | { kind: "live" }
   | { kind: "failed"; failure: RendererFailure }
   | { kind: "timeout" };
-
-export interface LivePointer {
-  type: "down" | "move" | "up" | "wheel" | "leave";
-  x: number;
-  y: number;
-  dx: number;
-  dy: number;
-  buttons: number;
-  wheel: number;
-  shift: boolean;
-  ctrl: boolean;
-  alt: boolean;
-}
-
-interface LiveKey {
-  key: string;
-  shift: boolean;
-  ctrl: boolean;
-  alt: boolean;
-}
-
-export type LiveFailure =
-  | { kind: "failed"; failure: RendererFailure }
-  | { kind: "unresponsive" }
-  | { kind: "lost" };
 
 export function failureText(failure: RendererFailure): string {
   const column = failure.column === null ? "" : `:${failure.column}`;
@@ -88,49 +57,11 @@ export function failureText(failure: RendererFailure): string {
   return `${where}${failure.message}`;
 }
 
-export interface LiveListener {
-  waiting(): void;
-
-  started(): void;
-
-  frame(bitmap: ImageBitmap | null): void;
-  redraw(): void;
-  animate(on: boolean): void;
-  caption(text: string): void;
-  hint(text: string | null): void;
-  select(path: string): void;
-
-  failed(failure: LiveFailure): void;
-}
-
-export interface LiveSession {
-  frame(time: number): void;
-  update(input: unknown, context: LiveContext): void;
-
-  resize(width: number, height: number): void;
-  pointer(event: LivePointer): void;
-  key(event: LiveKey): void;
-
-  stop(): void;
-}
-
 export const DRAW_TIMEOUT = 2_000;
 
 export const READY_TIMEOUT = 5_000;
 
 const PARALLEL = 4;
-
-const LIVE_PARALLEL = 4;
-
-const PING_EVERY = 1_000;
-
-export const UNRESPONSIVE = 2_000;
-
-const MOST_EARLY = 256;
-
-const WATCH_EVERY = 100;
-
-const MOST_TOLD = 1_000;
 
 type FrameState =
   | { kind: "loading" }
@@ -151,7 +82,6 @@ const CLOSED = "the page closed the sandbox";
 
 interface Pending {
   card: string;
-  digest: string;
   resolve: (outcome: Outcome) => void;
   timer: ReturnType<typeof setTimeout> | null;
 }
@@ -160,34 +90,15 @@ type FrameMessage =
   | { type: "ready" }
   | { type: "loaded"; card: string; error: RendererFailure | null }
   | { type: "visualization"; card: string; id: number; visualization: unknown }
-  | { type: "live"; card: string; id: number }
-  | { type: "error"; card: string; id: number | null; error: RendererFailure }
-  | { type: "frame"; card: string; bitmap: ImageBitmap | null }
-  | { type: "redraw"; card: string }
-  | { type: "animate"; card: string; on: boolean }
-  | { type: "caption"; card: string; text: string }
-  | { type: "hint"; card: string; text: string | null }
-  | { type: "select"; card: string; path: string }
-  | { type: "lost"; card: string }
-  | { type: "pong"; card: string };
-
-interface Live {
-  listener: LiveListener;
-  pong(): void;
-
-  told(): void;
-  end(failure: LiveFailure): void;
-}
+  | { type: "error"; card: string; id: number | null; error: RendererFailure };
 
 /**
  * Runs renderers, which are untrusted code, in a hidden `sandbox="allow-scripts"` iframe: an
  * opaque origin with no way to the page's DOM, cookies, or storage. The page talks to it over a
  * MessageChannel it hands over once; the frame runs each draw in a worker of its own, ended once
- * the draw settles or runs past DRAW_TIMEOUT, and each live drawing in one it keeps.
+ * the draw settles or runs past DRAW_TIMEOUT. At most PARALLEL draw at once, and the rest queue.
  *
- * A second load event means the frame navigated, so the sandbox is lost. Visualizations and live
- * drawings queue separately, at most PARALLEL and LIVE_PARALLEL at once, and a live drawing that
- * stops answering pings or floods the page with messages is ended.
+ * A second load event means the frame navigated, so the sandbox is lost.
  */
 export class Sandbox {
   private readonly frame: HTMLIFrameElement;
@@ -201,15 +112,6 @@ export class Sandbox {
   private readonly waiting: ((go: boolean) => void)[] = [];
   private running = 0;
   private next = 1;
-
-  // Cache digests that returned `{ type: "live" }` so subsequent `draw()` calls short-circuit without round-tripping.
-  private readonly liveDigests = new Set<string>();
-
-  private readonly lives = new Map<string, Live>();
-
-  private readonly liveWaiting: ((go: boolean) => void)[] = [];
-  private liveRunning = 0;
-  private nextLive = 1;
 
   constructor(url: string) {
     this.frame = document.createElement("iframe");
@@ -258,9 +160,6 @@ export class Sandbox {
     context: DrawContext,
     signal?: AbortSignal,
   ): Promise<Outcome> {
-    if (this.liveDigests.has(renderer.digest)) {
-      return { kind: "live" };
-    }
     if (signal?.aborted || !(await this.turn(signal))) {
       return { kind: "failed", failure: problem(CLOSED) };
     }
@@ -281,7 +180,6 @@ export class Sandbox {
     return new Promise<Outcome>((resolve) => {
       const pending: Pending = {
         card,
-        digest: renderer.digest,
         resolve,
         timer: setTimeout(() => {
           if (!this.frame.isConnected) {
@@ -301,145 +199,8 @@ export class Sandbox {
     }).finally(() => signal?.removeEventListener("abort", cancel));
   }
 
-  live(
-    card: string,
-    renderer: RendererCode,
-    input: unknown,
-    context: LiveContext,
-    size: { width: number; height: number },
-    listener: LiveListener,
-  ): LiveSession {
-    const key = `${card}~live${this.nextLive++}`;
-    let current = { input, context, size };
-    let port: MessagePort | null = null;
-    let ended = false;
-    let asked: number | null = null;
-    let pinged = 0;
-    let told = 0;
-    let watchdog: ReturnType<typeof setInterval> | null = null;
-
-    const early: Record<string, unknown>[] = [];
-    const send = (message: Record<string, unknown>, transfer: Transferable[] = []) => {
-      port?.postMessage({ ...message, card: key }, transfer);
-    };
-    const given = (message: Record<string, unknown>) => {
-      if (port !== null) {
-        send(message);
-      } else if (!ended && early.length < MOST_EARLY) {
-        early.push(message);
-      }
-    };
-    const finish = () => {
-      if (ended) {
-        return false;
-      }
-      ended = true;
-      if (watchdog !== null) {
-        clearInterval(watchdog);
-      }
-      if (port !== null) {
-        assert(this.lives.get(key) === live, `live session ${key} is not in lives`);
-        this.lives.delete(key);
-        send({ type: "release" });
-        this.liveRunning -= 1;
-        assert(this.liveRunning >= 0, `${this.liveRunning} live sessions run`);
-        this.liveWaiting.shift()?.(true);
-      }
-      return true;
-    };
-    const live: Live = {
-      listener,
-      pong: () => {
-        asked = null;
-      },
-      told: () => {
-        told += 1;
-      },
-      end: (failure) => {
-        if (finish()) {
-          listener.failed(failure);
-        }
-      },
-    };
-    if (this.liveRunning >= LIVE_PARALLEL) {
-      listener.waiting();
-    }
-    void (async () => {
-      if (!(await this.liveTurn())) {
-        return;
-      }
-      assert(
-        this.liveRunning >= 1 && this.liveRunning <= LIVE_PARALLEL,
-        `${this.liveRunning} live sessions run, not 1 to ${LIVE_PARALLEL}`,
-      );
-      const opened = await this.opened();
-      if (opened.kind !== "ready" || ended) {
-        this.liveRunning -= 1;
-        assert(this.liveRunning >= 0, `${this.liveRunning} live sessions run`);
-        this.liveWaiting.shift()?.(true);
-        if (opened.kind === "failed" && finish()) {
-          listener.failed({ kind: "failed", failure: opened.failure });
-        }
-        return;
-      }
-      port = opened.port;
-      assert(!this.lives.has(key), `live session ${key} is already in lives`);
-      this.lives.set(key, live);
-      send({ type: "live-start", renderer, ...current });
-      for (const message of early.splice(0)) {
-        send(message);
-      }
-      pinged = performance.now();
-      watchdog = setInterval(() => {
-        const now = performance.now();
-        if (told > MOST_TOLD) {
-          live.end({
-            kind: "failed",
-            failure: {
-              message: `the renderer sent more than ${MOST_TOLD} messages in ${WATCH_EVERY} ms`,
-              file: null,
-              line: null,
-              column: null,
-            },
-          });
-          return;
-        }
-        told = 0;
-        if (asked !== null && now - asked >= UNRESPONSIVE) {
-          live.end({ kind: "unresponsive" });
-        } else if (asked === null && now - pinged >= PING_EVERY) {
-          asked = now;
-          pinged = now;
-          send({ type: "ping" });
-        }
-      }, WATCH_EVERY);
-      listener.started();
-    })();
-    return {
-      frame: (time) => send({ type: "frame", time }),
-      update: (next, nextContext) => {
-        current = { ...current, input: next, context: nextContext };
-        send({ type: "update", input: next, context: nextContext });
-      },
-      resize: (width, height) => {
-        current = { ...current, size: { width, height } };
-        send({ type: "resize", width, height });
-      },
-      pointer: (event) => given({ type: "pointer", event }),
-      key: (event) => given({ type: "key", event }),
-      stop: () => {
-        finish();
-      },
-    };
-  }
-
   release(card: string): void {
-    this.fail(card, {
-      message: "the drawing was cancelled",
-      file: null,
-      line: null,
-      column: null,
-    });
+    this.fail(card, problem("the drawing was cancelled"));
     // Posted at once when the frame is up, so a draw for the card that follows cannot reach the
     // frame first and lose its new worker to this release.
     if (this.state.kind === "ready") {
@@ -463,22 +224,12 @@ export class Sandbox {
     }
     this.state = { kind: "closed" };
     this.settle();
-    for (const waiting of [...this.waiting.splice(0), ...this.liveWaiting.splice(0)]) {
+    for (const waiting of this.waiting.splice(0)) {
       waiting(false);
     }
-    for (const live of this.lives.values()) {
-      live.end({
-        kind: "failed",
-        failure: problem(CLOSED),
-      });
-    }
     for (const id of this.pending.keys()) {
-      this.finish(id, {
-        kind: "failed",
-        failure: problem(CLOSED),
-      });
+      this.finish(id, { kind: "failed", failure: problem(CLOSED) });
     }
-    assert(this.lives.size === 0, `${this.lives.size} live sessions outlive the sandbox`);
     assert(this.pending.size === 0, `${this.pending.size} draws outlive the sandbox`);
     this.frame.remove();
   }
@@ -507,20 +258,12 @@ export class Sandbox {
     this.state = { kind: "failed", failure };
     this.settle();
     this.frame.remove();
-
-    for (const live of this.lives.values()) {
-      live.end({ kind: "failed", failure });
-    }
     for (const id of this.pending.keys()) {
       this.finish(id, { kind: "failed", failure });
     }
   }
 
-  private receive(message: FrameMessage): void {
-    if (message.type !== "ready" && this.lives.has(message.card)) {
-      this.receiveLive(this.lives.get(message.card) as Live, message);
-      return;
-    }
+  private receive(message: Exclude<FrameMessage, { type: "ready" }>): void {
     switch (message.type) {
       case "visualization":
         if (this.pending.has(message.id)) {
@@ -530,19 +273,6 @@ export class Sandbox {
           closeImages(message.visualization);
         }
         break;
-      case "frame":
-        // Sent before its live drawing ended.
-        message.bitmap?.close();
-        break;
-      case "live": {
-        const digest = this.pending.get(message.id)?.digest;
-        if (digest !== undefined) {
-          this.liveDigests.add(digest);
-        }
-        this.finish(message.id, { kind: "live" });
-        this.release(message.card);
-        break;
-      }
       case "error":
         if (message.id === null) {
           this.fail(message.card, message.error);
@@ -556,51 +286,6 @@ export class Sandbox {
           this.fail(message.card, message.error);
           this.release(message.card);
         }
-        break;
-      default:
-        break;
-    }
-  }
-
-  private receiveLive(live: Live, message: FrameMessage): void {
-    const { listener } = live;
-    if (message.type !== "frame") {
-      live.told();
-    }
-    switch (message.type) {
-      case "frame":
-        listener.frame(message.bitmap);
-        break;
-      case "redraw":
-        listener.redraw();
-        break;
-      case "animate":
-        listener.animate(message.on);
-        break;
-      case "caption":
-        listener.caption(message.text);
-        break;
-      case "hint":
-        listener.hint(message.text);
-        break;
-      case "select":
-        listener.select(message.path);
-        break;
-      case "pong":
-        live.pong();
-        break;
-      case "lost":
-        live.end({ kind: "lost" });
-        break;
-      case "loaded":
-        if (message.error !== null) {
-          live.end({ kind: "failed", failure: message.error });
-        }
-        break;
-      case "error":
-        live.end({ kind: "failed", failure: message.error });
-        break;
-      default:
         break;
     }
   }
@@ -629,24 +314,6 @@ export class Sandbox {
     this.running -= 1;
     assert(this.running >= 0, `${this.running} draws run`);
     this.waiting.shift()?.(true);
-  }
-
-  private liveTurn(): Promise<boolean> {
-    if (this.state.kind === "closed") {
-      return Promise.resolve(false);
-    }
-    if (this.liveRunning < LIVE_PARALLEL) {
-      this.liveRunning += 1;
-      return Promise.resolve(true);
-    }
-    return new Promise((resolve) => {
-      this.liveWaiting.push((go) => {
-        if (go) {
-          this.liveRunning += 1;
-        }
-        resolve(go);
-      });
-    });
   }
 
   private turn(signal?: AbortSignal): Promise<boolean> {

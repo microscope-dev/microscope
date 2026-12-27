@@ -16,7 +16,6 @@ export interface Plugin {
   projection: Projection;
   options: Record<string, Option>;
   source: string;
-  revision: number;
 }
 
 function positive(n: unknown): n is number {
@@ -30,7 +29,6 @@ export function validOption(value: unknown, fallback?: Option): value is Option 
   );
 }
 
-let revision = 0;
 export function parsePlugin(source: string): Plugin {
   const header = /^\/\/ microscope:(.+)/u.exec(source)?.[1];
   if (!header) throw new Error("Expected // microscope: {…} on the first line");
@@ -59,7 +57,6 @@ export function parsePlugin(source: string): Plugin {
     projection: projection as Projection,
     options: defaults,
     source,
-    revision: ++revision,
   };
 }
 
@@ -158,7 +155,6 @@ export function prepare(view: View, result: Result, width: number, offset: numbe
   }
   const code: RendererCode = {
     name: id,
-    digest: `dashboard:${pkg.revision}`,
     source: pkg.source,
   };
   const { indices, total, ...slice } = project(

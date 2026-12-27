@@ -149,7 +149,7 @@ function isColor(value: unknown): value is string {
   );
 }
 
-export function isSelect(value: unknown): value is string {
+function isSelect(value: unknown): value is string {
   return (
     typeof value === "string" &&
     value.length <= 1024 &&

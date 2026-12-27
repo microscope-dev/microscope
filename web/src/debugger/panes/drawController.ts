@@ -12,7 +12,6 @@ import {
 } from "../../visualize/sandbox";
 import { inputRows } from "../../visualize/table";
 import { closeImages, type Visualization } from "../../visualize/visualization";
-import type { LiveJob } from "./LiveDrawing";
 
 /** Where cards draw from: the selected frame at one stop, with the views as they are now. */
 export interface At {
@@ -40,13 +39,12 @@ export type Shown =
       inputs: Inputs;
       paths: Job["paths"];
     }
-  | { epoch: number; live: LiveJob; renderer: RendererInfo; inputs: Inputs }
   | { epoch: number; problem: string; inputs: Inputs | null };
 
 let shared: Sandbox | null = null;
 
 /** The page's one sandbox, made again if its frame was lost. */
-export function sandbox(): Sandbox {
+function sandbox(): Sandbox {
   if (shared?.spent) {
     shared.dispose();
     shared = null;
@@ -96,7 +94,6 @@ export function outcomeProblem(outcome: Outcome): string | null {
     case "failed":
       return failureText(outcome.failure);
     case "visualization":
-    case "live":
       return null;
   }
 }

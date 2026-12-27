@@ -1,7 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 
-import type { Locator, Page } from "@playwright/test";
+import type { Locator } from "@playwright/test";
 
 import {
   card,
@@ -118,152 +118,6 @@ test.describe("built-in visualizers", () => {
   });
 });
 
-const liveCanvas = (board: Locator) => board.locator("canvas[data-live]");
-
-/** 32 × 20 colors sampled across a live canvas, as #rrggbb. */
-function sample(canvas: Locator): Promise<string[]> {
-  return canvas.evaluate((source: HTMLCanvasElement) => {
-    const copy = document.createElement("canvas");
-    copy.width = source.width;
-    copy.height = source.height;
-    const pen = copy.getContext("2d") as CanvasRenderingContext2D;
-    pen.drawImage(source, 0, 0);
-    const colors: string[] = [];
-    for (let row = 0; row < 20; row++) {
-      for (let column = 0; column < 32; column++) {
-        const x = Math.floor(((column + 0.5) * source.width) / 32);
-        const y = Math.floor(((row + 0.5) * source.height) / 20);
-        const [r = 0, g = 0, b = 0] = pen.getImageData(x, y, 1, 1).data;
-        colors.push(`#${[r, g, b].map((part) => part.toString(16).padStart(2, "0")).join("")}`);
-      }
-    }
-    return colors;
-  });
-}
-
-const coverage = (colors: string[]) =>
-  colors.filter((color) => color !== colors[0]).length / colors.length;
-
-const difference = (a: string[], b: string[]) =>
-  a.filter((color, index) => color !== b[index]).length / a.length;
-
-/** Waits until the renderer has drawn a frame after every event sent so far. */
-async function caughtUp(canvas: Locator, events?: number): Promise<void> {
-  const sent = events ?? Number(await canvas.getAttribute("data-sent"));
-  await expect
-    .poll(async () => Number(await canvas.getAttribute("data-seen")))
-    .toBeGreaterThanOrEqual(sent);
-}
-
-async function centre(canvas: Locator): Promise<[number, number]> {
-  const box = await canvas.boundingBox();
-  if (box === null) {
-    throw new Error("the canvas is not on screen");
-  }
-  return [box.x + box.width / 2, box.y + box.height / 2];
-}
-
-function openMesh(page: Page) {
-  return stopAt(page, "mesh", fixtureViews("cpp/mesh"), "mesh.cpp:129");
-}
-
-test.describe("live drawings", () => {
-  test("the WebGL mesh turns, zooms, and keeps its camera across a step", async ({
-    page,
-    browserName,
-  }) => {
-    const app = await openMesh(page);
-    try {
-      const board = card(page, "torus");
-      const canvas = liveCanvas(board);
-      const webgl = await page.evaluate(
-        () => new OffscreenCanvas(1, 1).getContext("webgl2") !== null,
-      );
-      if (!webgl) {
-        // Headless Firefox has no WebGL; the card says so and offers a restart.
-        expect(browserName).toBe("firefox");
-        await expect(board.getByRole("alert")).toContainText("WebGL is unavailable");
-        await expect(board.getByRole("button", { name: "Restart" })).toBeVisible();
-        return;
-      }
-      await expect(board.getByText("1,920 vertices, 3,840 triangles")).toBeVisible();
-      await expect(canvas).toHaveAttribute("data-stop", /\d+/u);
-      const stop = Number(await canvas.getAttribute("data-stop"));
-      const first = await sample(canvas);
-      const surface = first[0] as string;
-      expect(first.filter((color) => color !== surface).length / first.length).toBeGreaterThan(0.1);
-
-      const [x, y] = await centre(canvas);
-      await page.mouse.move(x - 100, y);
-      await page.mouse.down();
-      await page.mouse.move(x + 200, y + 60, { steps: 4 });
-      // Letting go draws nothing new, so wait for the moves, not the release.
-      const moved = Number(await canvas.getAttribute("data-sent"));
-      await page.mouse.up();
-      await caughtUp(canvas, moved);
-      const turned = await sample(canvas);
-      expect(difference(turned, first)).toBeGreaterThan(0.1);
-
-      // Keys go to the renderer while the canvas has focus: W shows the wireframe.
-      await expect(canvas).toBeFocused();
-      await page.keyboard.press("w");
-      await caughtUp(canvas);
-      const wired = await sample(canvas);
-      expect(difference(wired, turned)).toBeGreaterThan(0.05);
-      // A blank canvas differs too; the edges must be drawn.
-      expect(coverage(wired)).toBeGreaterThan(0.05);
-      await page.keyboard.press("w");
-
-      await page.mouse.move(x, y);
-      await page.mouse.wheel(0, -200);
-      await caughtUp(canvas);
-      const zoomed = await sample(canvas);
-      expect(coverage(zoomed) - coverage(turned)).toBeGreaterThan(0.05);
-
-      // F5 still reaches the page; the next stop redraws in the same session and camera.
-      const drawn = await canvas.elementHandle();
-      await page.keyboard.press("F5");
-      await expect(canvas).toHaveAttribute("data-stop", String(stop + 1));
-      await expect(canvas).toHaveAttribute("data-session", "1");
-      expect(await drawn?.evaluate((element) => element.isConnected)).toBe(true);
-      // The torus changes shape each tick, so compare how much of the canvas it fills.
-      const stepped = await sample(canvas);
-      const near = Math.abs(coverage(stepped) - coverage(zoomed));
-      expect(near).toBeLessThan(Math.abs(coverage(stepped) - coverage(first)));
-
-      await canvas.focus();
-      await page.keyboard.press("Escape");
-      await expect(canvas).not.toBeFocused();
-    } finally {
-      await app.stop();
-    }
-  });
-
-  test("a live 2-D renderer names a joint and opens it", async ({ page }) => {
-    const app = await openMesh(page);
-    try {
-      const board = card(page, "skeleton");
-      const canvas = liveCanvas(board);
-      // Cards above may grow as they draw or fail and push this one away, even mid-hover.
-      await expect(async () => {
-        await board.scrollIntoViewIfNeeded();
-        await expect(board.getByText("7 bones, zoom 1.00")).toBeVisible({ timeout: 1_000 });
-        await expect(canvas).toHaveAttribute("data-stop", /\d+/u, { timeout: 1_000 });
-        const [x, y] = await centre(canvas);
-        await page.mouse.move(x, y);
-        await expect(board.getByRole("tooltip")).toHaveText("hips: (0, 0)", { timeout: 1_000 });
-      }).toPass();
-      await page.mouse.down();
-      await page.mouse.up();
-      await expect(board.getByRole("region", { name: "Part skeleton.bones[0]" })).toBeVisible();
-      await page.mouse.wheel(0, 400);
-      await expect(board.getByText("7 bones, zoom 0.67")).toBeVisible();
-    } finally {
-      await app.stop();
-    }
-  });
-});
-
 test.describe("drawing any expression", () => {
   test("a pinned drawing lives in the link, opens for a viewer, and goes when removed", async ({
     page,
@@ -314,19 +168,14 @@ test.describe("drawing any expression", () => {
     const app = await stopAt(page, "metrics", fixtureViews("c/metrics"), "metrics.c:109");
     try {
       const url = new URL(page.url());
-      url.searchParams.set("draw", "m~nowhere,m.tick~mesh");
+      url.searchParams.set("draw", "m~nowhere,m.tick~heatmap");
       await page.goto(url.href);
       await page.getByRole("tab", { name: "Drawings" }).click();
       await expect(card(page, "m as nowhere").getByRole("alert")).toContainText("nowhere");
-      // A live renderer given the wrong inputs fails where it reads them. It only runs on screen,
-      // and a visualization landing above can push the card off and stop it, so scroll back each try.
-      const misfit = card(page, "m.tick as mesh");
-      await expect(async () => {
-        await misfit.scrollIntoViewIfNeeded();
-        await expect(misfit.getByRole("alert")).toContainText(/^mesh\.js:\d+:\d+: /u, {
-          timeout: 1_000,
-        });
-      }).toPass();
+      // A renderer given the wrong inputs fails where it reads them. A card only draws on screen.
+      const misfit = card(page, "m.tick as heatmap");
+      await misfit.scrollIntoViewIfNeeded();
+      await expect(misfit.getByRole("alert")).toContainText(/^heatmap\.js:\d+:\d+: /u);
     } finally {
       await app.stop();
     }

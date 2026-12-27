@@ -75,9 +75,8 @@ Each draw runs in a new SES compartment in a dedicated worker inside a sandboxed
 frame. Scripts receive copies of the inputs, drawing helpers and the theme.
 They have no page, cookies, storage, network, module loader or logging API.
 The host validates returned shapes and owns the DOM. Use `microscope.canvas`
-for offscreen drawing. A debugger `microscope.live` card keeps its own worker
-for updates, frames and card interactions. A visualizer can display anything
-in its inputs, including sensitive values. Treat its captions as untrusted.
+for offscreen drawing. A visualizer can display anything in its inputs, including
+sensitive values. Treat its captions as untrusted.
 
 ## Debugger
 
@@ -178,40 +177,4 @@ microscope.draw(({ cells }, { previous }) => {
 });
 ---
 ({ cells: new Uint8Array([0, 128, 255]) })
-```
-
-```microscope-live-example
-// A bar per value that follows the pointer: the bar under it is lit,
-// and named beside it.
-microscope.live((canvas, { values }) => {
-  const draw = canvas.getContext("2d");
-  let shown = values;
-  let lit = -1;
-  const width = () => canvas.width / Math.max(1, shown.length);
-  return {
-    frame() {
-      draw.fillStyle = microscope.theme.surface;
-      draw.fillRect(0, 0, canvas.width, canvas.height);
-      const most = Math.max(1, ...Array.from(shown, Math.abs));
-      shown.forEach((value, index) => {
-        const height = (Math.abs(value) / most) * canvas.height;
-        draw.fillStyle = index === lit ? microscope.theme.accent : microscope.theme.series[0];
-        draw.fillRect(index * width(), canvas.height - height, width() - 2, height);
-      });
-    },
-    update(next) {
-      shown = next.values;
-    },
-    pointer({ type, x }) {
-      const at = type === "leave" ? -1 : Math.floor(x / width());
-      if (at !== lit) {
-        lit = at;
-        microscope.hint(at >= 0 && at < shown.length ? `[${at}] = ${shown[at]}` : null);
-        microscope.redraw();
-      }
-    },
-  };
-});
----
-({ values: new Float64Array([3, 1, 4, 1, 5]) })
 ```

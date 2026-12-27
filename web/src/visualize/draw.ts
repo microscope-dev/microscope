@@ -45,8 +45,6 @@ export async function drawRows<T extends { rows: readonly unknown[] }>(
         throw new Error(failureText(result.failure));
       case "timeout":
         throw new Error("Drawing timed out");
-      case "live":
-        throw new Error("Expected microscope.draw, not microscope.live");
     }
     const visualization = validate(result.visualization, count);
     const element = buildVisualization(visualization, undefined, {

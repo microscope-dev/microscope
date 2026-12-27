@@ -94,41 +94,37 @@ async function outcomes() {
   return found;
 }
 
-const mode = String("MODE");
-if (mode === "live") {
-  microscope.live(async (canvas) => {
-    const gl = canvas.getContext("webgl2");
-    const kind = gl === null ? "2d" : "webgl2";
-    if (gl === null) {
-      canvas.getContext("2d")?.fillRect(0, 0, 1, 1);
-    } else {
-      gl.clearColor(0, 0.5, 0, 1);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      const texture = gl.createTexture();
-      gl.bindTexture(gl.TEXTURE_2D, texture);
-      gl.texImage2D(
-        gl.TEXTURE_2D,
-        0,
-        gl.RGBA,
-        1,
-        1,
-        0,
-        gl.RGBA,
-        gl.UNSIGNED_BYTE,
-        new Uint8Array(4),
-      );
-    }
-    microscope.caption([kind, ...(await outcomes()), "probes done"].join(", "));
-    return { frame() {} };
-  });
-} else {
-  microscope.draw(async () => {
-    const shapes = [];
-    let y = 12;
-    for (const outcome of await outcomes()) {
-      shapes.push(microscope.text({ x: 4, y, text: outcome, family: "mono" }));
-      y += 14;
-    }
-    return microscope.visualization({ width: 260, height: y, shapes, caption: "probes done" });
-  });
+/** Uses WebGL where the browser has it, as that is one more thing to reach out through. */
+function image() {
+  const canvas = microscope.canvas(1, 1);
+  const gl = canvas.getContext("webgl2");
+  if (gl === null) {
+    canvas.getContext("2d")?.fillRect(0, 0, 1, 1);
+  } else {
+    gl.clearColor(0, 0.5, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    const texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+  }
+  return {
+    kind: gl === null ? "2d" : "webgl2",
+    shape: microscope.image({ x: 0, y: 0, width: 1, height: 1, canvas }),
+  };
 }
+
+microscope.draw(async () => {
+  const { kind, shape } = image();
+  const shapes = [shape];
+  let y = 12;
+  for (const outcome of await outcomes()) {
+    shapes.push(microscope.text({ x: 4, y, text: outcome, family: "mono" }));
+    y += 14;
+  }
+  return microscope.visualization({
+    width: 260,
+    height: y,
+    shapes,
+    caption: `probes done, ${kind}`,
+  });
+});
