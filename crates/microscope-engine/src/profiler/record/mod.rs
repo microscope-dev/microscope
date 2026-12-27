@@ -403,6 +403,29 @@ impl Processor {
         }
     }
 
+    /// Updates early runtime layout state from `Mmap` and `Comm { exec: true }`
+    /// records before the full reorder pass finishes.
+    pub(super) fn observe_early(&mut self, record: &decode::Record<'_>) {
+        match record {
+            decode::Record::Mmap(mmap) => self.mapped_early(mmap),
+            decode::Record::Comm {
+                pid,
+                exec: true,
+                time,
+                ..
+            } => self.executed_early(*pid, *time),
+            _ => {}
+        }
+    }
+
+    /// An `exec` replaces the runtime, so the early layout from before it must
+    /// not hide the new image's layout.
+    fn executed_early(&mut self, pid: Pid, time: u64) {
+        if let Some(interpreted) = &mut self.probes.interpreted {
+            interpreted.forget_early(pid, time);
+        }
+    }
+
     pub fn walked(&mut self) -> Vec<Walked> {
         let Some(interpreted) = &mut self.probes.interpreted else {
             return Vec::new();

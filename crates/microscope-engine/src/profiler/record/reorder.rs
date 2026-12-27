@@ -66,9 +66,7 @@ impl Processor {
                     break;
                 };
                 offset += length;
-                if let decode::Record::Mmap(mmap) = record {
-                    self.mapped_early(&mmap);
-                }
+                self.observe_early(&record);
             }
         }
         for block in blocks {
@@ -246,11 +244,10 @@ impl Processor {
                         pairs.insert(index, pair);
                     }
                 }
-                decode::Record::Mmap(mmap) => {
-                    self.mapped_early(&mmap);
+                decode::Record::Mmap(_) | decode::Record::Comm { exec: true, .. } => {
+                    self.observe_early(&record);
                     mappings.push((time, index));
                 }
-                decode::Record::Comm { exec: true, .. } => mappings.push((time, index)),
                 _ => {}
             }
 

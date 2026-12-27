@@ -682,3 +682,98 @@ fn attached_events_are_only_held_on_linux() {
         &plain
     ));
 }
+
+#[test]
+fn exec_forgets_pre_exec_early_python_layout_and_picks_up_new_image() {
+    use crate::debug_info::DebugFileSearch;
+    use crate::profiler::record::Processor;
+    use crate::target::perf_encode::{encode_comm, encode_mmap2};
+    use object::{Object as _, ObjectSegment as _};
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::fs::MetadataExt as _;
+
+    let lib = std::env::var_os("MICROSCOPE_CPYTHON")
+        .and_then(|dir| {
+            std::fs::canonicalize(std::path::PathBuf::from(dir).join("3.12/python")).ok()
+        })
+        .and_then(|py| {
+            py.parent()?
+                .parent()
+                .map(|root| root.join("lib/libpython3.12.so.1.0"))
+        })
+        .filter(|path| path.is_file());
+    let Some(lib) = lib else {
+        return;
+    };
+    let Ok(meta) = std::fs::metadata(&lib) else {
+        return;
+    };
+    let bytes = std::fs::read(&lib).expect("read libpython");
+    let elf = object::File::parse(bytes.as_slice()).expect("parse libpython");
+    let text_offset = elf
+        .segments()
+        .find(
+            |seg| matches!(seg.flags(), object::SegmentFlags::Elf { p_flags } if p_flags & 1 != 0),
+        )
+        .expect("executable segment")
+        .file_range()
+        .0;
+
+    let mut processor = Processor::new(DebugFileSearch::default(), 64);
+    processor.interpret(vec![42]);
+    let pid = std::process::id();
+    let path_bytes = lib.as_os_str().as_bytes();
+    let len = meta.len().saturating_sub(text_offset);
+
+    // Pre-exec Python image mapped at t = 1_000.
+    let mut batch1 = Vec::new();
+    encode_mmap2(
+        &mut batch1,
+        1,
+        pid,
+        pid,
+        0x7f00_0000_0000 + text_offset,
+        len,
+        text_offset,
+        meta.ino(),
+        true,
+        path_bytes,
+        1_000,
+    );
+    processor.ingest(&batch1, None);
+    let first = processor.walked_early();
+    assert_eq!(first.len(), 1, "expected pre-exec early Python layout");
+
+    // Process calls exec at t = 2_000 and maps Python at a new base address.
+    let mut batch2 = Vec::new();
+    encode_comm(&mut batch2, 1, pid, pid, b"python3.12", true, 2_000);
+    encode_mmap2(
+        &mut batch2,
+        1,
+        pid,
+        pid,
+        0x7f01_0000_0000 + text_offset,
+        len,
+        text_offset,
+        meta.ino(),
+        true,
+        path_bytes,
+        2_000,
+    );
+    processor.ingest(&batch2, None);
+    let second = processor.walked_early();
+    assert_eq!(
+        second.len(),
+        1,
+        "exec must forget pre-exec early layout so post-exec mmap emits a new layout"
+    );
+    let runtime_addr = |walked: &crate::profiler::interpreted::Walked| match &walked.layout {
+        Ok(crate::profiler::interpreted::Layout::Python(layout)) => layout.runtime,
+        other => panic!("expected Python layout, got {other:?}"),
+    };
+    assert_ne!(
+        runtime_addr(&first[0]),
+        runtime_addr(&second[0]),
+        "post-exec layout must reflect the new image load address"
+    );
+}

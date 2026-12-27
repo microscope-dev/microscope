@@ -846,9 +846,7 @@ impl Walker {
 
     fn refresh_early(&mut self, processor: &mut record::Processor) {
         for walked in processor.walked_early() {
-            if !self.laid_out.contains_key(&walked.pid) {
-                self.lay_out(processor, &walked);
-            }
+            self.lay_out(processor, &walked);
         }
     }
 
