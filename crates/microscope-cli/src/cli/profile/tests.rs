@@ -1579,6 +1579,23 @@ fn record_and_report_papercuts_cover_layout_brief_hints_and_json_completeness() 
         "{full_sys}"
     );
 
+    // 3b'. In default `counts` mode, the call-site header clarifies that only slow or failed
+    //      calls were captured with stacks (not all calls).
+    let counts_profile = Profile::read(&path)
+        .expect("read profile")
+        .profile
+        .with_settings(&[("syscalls", "counts")]);
+    let mut counts_out = Vec::new();
+    super::calls::summary(&counts_profile, None, Some(5), 10, &mut counts_out)
+        .expect("counts summary");
+    let counts_report = String::from_utf8(counts_out).unwrap();
+    assert!(
+        counts_report.contains(
+            "By call site (2 slow or failed calls of 102; --syscalls calls attributes every call):"
+        ),
+        "expected counts-mode call-site header:\n{counts_report}"
+    );
+
     // 3c. --json includes syscalls, off_cpu, labels, plots, truncations, and warnings.
     let doc: serde_json::Value = serde_json::from_str(&run(&["--json"])).expect("valid json");
     assert_eq!(doc["metadata"]["throttles"], 3);

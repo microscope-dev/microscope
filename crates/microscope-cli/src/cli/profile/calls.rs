@@ -353,12 +353,20 @@ pub fn summary(
     let sampled_calls: u64 = sites.values().map(|stats| stats.calls).sum();
     writeln!(out)?;
     if made > 0 && sampled_calls < made {
-        writeln!(
-            out,
-            "By call site ({} of {} calls sampled):",
-            report::grouped(u128::from(sampled_calls)),
-            report::grouped(u128::from(made)),
-        )?;
+        let sampled_label = report::grouped(u128::from(sampled_calls));
+        let made_label = report::grouped(u128::from(made));
+        if profile.setting("syscalls") == Some("counts") {
+            let noun = if sampled_calls == 1 { "call" } else { "calls" };
+            writeln!(
+                out,
+                "By call site ({sampled_label} slow or failed {noun} of {made_label}; --syscalls calls attributes every call):",
+            )?;
+        } else {
+            writeln!(
+                out,
+                "By call site ({sampled_label} of {made_label} calls sampled):",
+            )?;
+        }
     } else {
         writeln!(out, "By call site:")?;
     }
