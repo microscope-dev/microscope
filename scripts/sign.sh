@@ -95,24 +95,30 @@ cleanup() {
 trap cleanup EXIT
 
 write_entitlement_plist() {
-    local key="$1"
     tmp_plist="$(mktemp "${TMPDIR:-/tmp}/microscope-entitlements.XXXXXX.plist")"
-    cat > "$tmp_plist" <<EOF
+    {
+        cat <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>${key}</key>
-    <true/>
+EOF
+        for key in "$@"; do
+            printf '    <key>%s</key>\n    <true/>\n' "$key"
+        done
+        cat <<'EOF'
 </dict>
 </plist>
 EOF
+    } > "$tmp_plist"
 }
 
 effective_plist=""
 case "$mode" in
     debugger)
-        write_entitlement_plist "com.apple.security.cs.debugger"
+        write_entitlement_plist \
+            "com.apple.security.cs.debugger" \
+            "com.apple.security.cs.allow-dyld-environment-variables"
         effective_plist="$tmp_plist"
         ;;
     get-task-allow)

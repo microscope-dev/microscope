@@ -73,6 +73,8 @@ if [[ "$(uname -s)" == Darwin ]]; then
 <dict>
     <key>com.apple.security.cs.debugger</key>
     <true/>
+    <key>com.apple.security.cs.allow-dyld-environment-variables</key>
+    <true/>
     <key>com.apple.security.get-task-allow</key>
     <true/>
 </dict>

@@ -406,3 +406,41 @@ fn dyld_snapshot_includes_dyld_loader_image() {
         snap.images
     );
 }
+
+#[test]
+fn sign_sh_debugger_hardened_preserves_dyld_environment_variables() {
+    let dir = temp_dir("dyld-env");
+    let bin = compile_c(
+        &dir,
+        "print_dyld_env",
+        r#"
+#include <stdio.h>
+#include <stdlib.h>
+int main(void) {
+    const char *v = getenv("DYLD_LIBRARY_PATH");
+    printf("%s\n", v ? v : "");
+    return 0;
+}
+"#,
+    );
+    let sign_sh = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/sign.sh");
+    let sign_status = Command::new(&sign_sh)
+        .args(["--debugger", "--hardened"])
+        .arg(&bin)
+        .status()
+        .expect("run scripts/sign.sh --debugger --hardened");
+    assert!(sign_status.success(), "scripts/sign.sh failed");
+
+    let output = Command::new(&bin)
+        .env("DYLD_LIBRARY_PATH", "/tmp/microscope-dyld-test")
+        .output()
+        .expect("run signed hardened binary");
+    assert!(output.status.success(), "signed binary failed");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(
+        stdout.trim(),
+        "/tmp/microscope-dyld-test",
+        "hardened binary signed with --debugger must preserve DYLD_* env vars"
+    );
+}

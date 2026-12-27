@@ -13,7 +13,7 @@ just build-release-macos
 `just build-release-macos` runs four steps:
 1. Builds and embeds the web UI (`build/web`) and `libmicroscope_preload.dylib`.
 2. Links DuckDB statically (`DUCKDB_STATIC=1`) so the binary has no `/nix/store`, `/opt/homebrew`, or `/usr/local` dynamic dependencies.
-3. Strips the binary (`llvm-strip -x`) and signs it with `com.apple.security.cs.debugger` and hardened runtime (`./scripts/sign.sh --debugger --hardened`).
+3. Strips the binary (`llvm-strip -x`) and signs it with `com.apple.security.cs.debugger`, `com.apple.security.cs.allow-dyld-environment-variables`, and hardened runtime (`./scripts/sign.sh --debugger --hardened`).
 4. Audits `llvm-objdump --macho --dylibs-used` to guarantee only `/usr/lib/*` and `/System/Library/Frameworks/*` are linked.
 
 To build a release tarball and `.pkg` installer:
