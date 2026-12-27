@@ -370,6 +370,22 @@ pub(super) fn into_rings_with_precision(
 
 /// Probes whether hardware `cycles` sampling (IBS / PEBS / imprecise PMU) can
 /// be opened by this process on `first_cpu` (or the first allowed CPU).
+/// Returns whether this process may open a `perf_event` covering kernel CPU time
+/// (`exclude_kernel == 0`), which succeeds under `CAP_PERFMON`/`CAP_SYS_ADMIN` even
+/// when `kernel.perf_event_paranoid > 1`.
+#[must_use]
+pub fn can_sample_kernel() -> bool {
+    let attr = sys::Attr {
+        size: sys::ATTR_SIZE,
+        kind: sys::TYPE_SOFTWARE,
+        config: sys::COUNT_SW_CPU_CLOCK,
+        sample_period: 1_000_000_000,
+        flags: sys::flag::DISABLED | sys::flag::EXCLUDE_HV,
+        ..sys::Attr::default()
+    };
+    sys::open(&attr, 0, -1).is_ok()
+}
+
 pub fn probe_hardware_cycles(
     kernel: bool,
     first_cpu: Option<u32>,

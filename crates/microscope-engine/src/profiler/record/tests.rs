@@ -1467,8 +1467,9 @@ fn samples_stand_for_the_samples_their_period_dropped_once_per_capture() {
 
 #[test]
 fn samples_add_up_to_the_cpu_time_the_events_counted() {
-    let recorded = |weight: Option<&str>| {
+    let recorded = |weight: Option<&str>, kernel_stacks: bool| {
         let mut processor = Processor::new(DebugFileSearch::default(), 64);
+        processor.set_kernel_stacks(kernel_stacks);
         let builder = processor.builder();
         if let Some(weight) = weight {
             builder.setting("weight", weight);
@@ -1491,14 +1492,17 @@ fn samples_add_up_to_the_cpu_time_the_events_counted() {
     };
     let weights = |capture: &crate::capture::Capture| capture.samples.weight.clone();
 
-    let mut processor = recorded(None);
-    assert_eq!(weights(&processor.snapshot()), [75, 175, 250]);
+    let mut processor = recorded(None, true);
     assert_eq!(weights(&processor.snapshot()), [75, 175, 250]);
     let capture = processor.finish();
     assert_eq!(weights(&capture), [75, 175, 250]);
     assert_eq!(capture.account(AccountKind::SampledCpu as u32), 200);
 
-    let capture = recorded(Some("executions")).finish();
+    let capture = recorded(None, false).finish();
+    assert_eq!(weights(&capture), [30, 70, 300, 100]);
+    assert_eq!(capture.account(AccountKind::SampledCpu as u32), 200);
+
+    let capture = recorded(Some("executions"), true).finish();
     assert_eq!(weights(&capture), [30, 70, 100]);
     assert_eq!(capture.account(AccountKind::SampledCpu as u32), 0);
 }

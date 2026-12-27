@@ -290,7 +290,7 @@ pub fn record_watched_with_pid(
     let mut thin = None;
     let mut refused = None;
     let mut pmu = perf::PmuCounters::default();
-    let exclude_kernel = !options.kernel_stacks;
+    let exclude_kernel = !options.kernel_stacks.enabled();
     let topdown = options.topdown;
     let launched_cwd = command.get_current_dir().map(Path::to_path_buf);
     let launched = perf::launch(command, &events, &launch, |pid, events| {
@@ -445,7 +445,7 @@ fn build_event_options(
         extra_sources: extra_perf_sources(options),
         stack_bytes,
         bpf_stacks,
-        kernel: options.kernel_stacks,
+        kernel: options.kernel_stacks.enabled(),
         ring_pages: options.ring_pages,
         switches: options.off_cpu,
     }
@@ -639,7 +639,11 @@ fn run_attached(
     apply_queue_limit(attached.events_mut(), &options);
 
     let pmu = matches!(mode, AttachMode::Single).then(|| {
-        perf::PmuCounters::open_for_process(lead_pid, !options.kernel_stacks, options.topdown)
+        perf::PmuCounters::open_for_process(
+            lead_pid,
+            !options.kernel_stacks.enabled(),
+            options.topdown,
+        )
     });
     let mut walker = loaded
         .map(|loaded| Walker::attach(loaded, attached.events(), &mut processor))
@@ -807,17 +811,17 @@ impl Walker {
         stack_bytes: u32,
         unwalked: &mut Option<String>,
     ) -> Result<Option<Loaded>, SamplerError> {
-        if !options.kernel_stacks && !options.walk.tried() {
+        if !options.kernel_stacks.enabled() && !options.walk.tried() {
             return Ok(None);
         }
 
         let _span = crate::span!("record bpf load");
         match Sampler::load(Sampled {
-            kernel: options.kernel_stacks,
+            kernel: options.kernel_stacks.enabled(),
             stack_bytes,
         }) {
             Ok(loaded) => Ok(Some(loaded)),
-            Err(error) if !options.kernel_stacks && options.walk == Walk::IfAble => {
+            Err(error) if !options.kernel_stacks.enabled() && options.walk == Walk::IfAble => {
                 *unwalked = Some(error.to_string());
                 Ok(None)
             }
@@ -1001,7 +1005,7 @@ fn processor(
         ..crate::DebugFileOptions::default()
     });
     let mut processor = record::Processor::new(search, options.max_frames);
-    processor.set_kernel_stacks(options.kernel_stacks);
+    processor.set_kernel_stacks(options.kernel_stacks.enabled());
     if let SampleSource::Event { event, rate, .. } = &options.source
         && event.unit() != "nanoseconds"
     {
@@ -1095,7 +1099,12 @@ fn settings(
         ("requested ring pages", options.ring_pages.to_string()),
         (
             "kernel stacks",
-            if options.kernel_stacks { "on" } else { "off" }.into(),
+            if options.kernel_stacks.enabled() {
+                "on"
+            } else {
+                "off"
+            }
+            .into(),
         ),
         ("source", options.source.to_string()),
         ("recorder", microscope_debuginfo::SOURCES_DIGEST.to_owned()),
@@ -1183,7 +1192,7 @@ pub use resolve::RecordNote;
 fn resolved(options: &RecordOptions) -> Result<RecordOptions, RecordError> {
     let mut options = options.clone();
     options.resolve()?;
-    if options.walk == Walk::Always || options.kernel_stacks {
+    if options.walk == Walk::Always || options.kernel_stacks.enabled() {
         crate::backend::bpf::sampler::check_namespace()?;
     }
 
@@ -1416,7 +1425,8 @@ pub(super) const fn should_hold_attached_events_for(
     os: crate::TargetOs,
     options: &RecordOptions,
 ) -> bool {
-    matches!(os, crate::TargetOs::Linux) && (options.kernel_stacks || options.walk.tried())
+    matches!(os, crate::TargetOs::Linux)
+        && (options.kernel_stacks.enabled() || options.walk.tried())
 }
 
 #[cfg(test)]

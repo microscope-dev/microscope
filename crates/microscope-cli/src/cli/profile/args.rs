@@ -341,10 +341,20 @@ pub struct RecordArgs {
     pub(super) period: Option<u64>,
 
     /// Include kernel CPU time in samples, naming the system call on its
-    /// calling user stack. Requires `CAP_PERFMON` and `CAP_BPF` (or
-    /// `CAP_SYS_ADMIN`).
-    #[arg(long, conflicts_with = "function", help_heading = "Sampling")]
+    /// calling user stack. On by default on Linux when BPF capabilities are
+    /// available; pass explicitly to require it, or `--no-kernel-stacks` to
+    /// sample user space only.
+    #[arg(
+        long,
+        conflicts_with_all = ["function", "no_kernel_stacks"],
+        help_heading = "Sampling"
+    )]
     pub(super) kernel_stacks: bool,
+
+    /// Sample user space only, excluding kernel CPU time (the default when BPF
+    /// capabilities are unavailable).
+    #[arg(long, conflicts_with = "kernel_stacks", help_heading = "Sampling")]
+    pub(super) no_kernel_stacks: bool,
 
     /// Record each interval a thread spends off its CPU, blocked or
     /// preempted, over the preset's choice: on except in production.

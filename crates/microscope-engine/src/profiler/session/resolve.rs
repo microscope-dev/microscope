@@ -4,7 +4,9 @@ use crate::target::capability::PlatformCapabilities;
 use crate::target::perf_types::SamplingPrecision;
 
 use super::super::syscall_trace::SyscallLevel;
-use super::super::{ProfileEvent, RecordError, RecordOptions, SampleSource, Stopping, Walk};
+use super::super::{
+    KernelStacks, ProfileEvent, RecordError, RecordOptions, SampleSource, Stopping, Walk,
+};
 
 /// Advisory note emitted while resolving recording options.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -129,8 +131,30 @@ impl RecordOptions {
             notes.push(note);
         }
 
+        if self.kernel_stacks == KernelStacks::IfAble {
+            let allow = !matches!(self.source, SampleSource::Function { .. })
+                && crate::backend::bpf::sampler::unwalkable().is_none()
+                && crate::backend::perf::can_sample_kernel();
+            self.kernel_stacks = if allow {
+                KernelStacks::Always
+            } else {
+                KernelStacks::Off
+            };
+        }
+        if self.kernel_stacks.enabled()
+            && self.fallback_to_clock
+            && let SampleSource::Event {
+                event: ProfileEvent::Cycles,
+                period: None,
+                rate,
+            } = self.source
+        {
+            self.source = SampleSource::Clock { rate };
+            self.fallback_to_clock = false;
+        }
+
         if self.walk == Walk::IfAble
-            && !self.kernel_stacks
+            && !self.kernel_stacks.enabled()
             && let Some(why) = crate::backend::bpf::sampler::unwalkable()
         {
             self.walk = Walk::Unable(why);
@@ -180,7 +204,7 @@ impl RecordOptions {
         caps: &PlatformCapabilities,
     ) -> Result<Vec<RecordNote>, RecordError> {
         let mut notes = Vec::new();
-        if self.kernel_stacks {
+        if self.kernel_stacks == KernelStacks::Always {
             return Err(RecordError::Unsupported(
                 caps.kernel_stacks
                     .unsupported_reason()
@@ -188,6 +212,7 @@ impl RecordOptions {
                     .to_owned(),
             ));
         }
+        self.kernel_stacks = KernelStacks::Off;
 
         if matches!(self.source, SampleSource::Function { .. })
             && let Some(reason) = caps.function_entry_sampling.unsupported_reason()
@@ -268,7 +293,7 @@ impl RecordOptions {
         else {
             return None;
         };
-        match probe(self.kernel_stacks) {
+        match probe(self.kernel_stacks.enabled()) {
             Err(error) if crate::backend::perf::is_hardware_fallback_error(&error) => {
                 let detail = crate::backend::hardware_cycles_error_detail(&error);
                 let why = format!(

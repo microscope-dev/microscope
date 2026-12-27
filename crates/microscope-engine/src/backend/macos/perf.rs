@@ -933,6 +933,11 @@ pub fn own_vdso() -> Option<(Vec<u8>, u64)> {
     None
 }
 
+#[must_use]
+pub const fn can_sample_kernel() -> bool {
+    false
+}
+
 pub fn probe_hardware_cycles(_kernel: bool, _cpu: Option<u32>) -> io::Result<SamplingPrecision> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,

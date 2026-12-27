@@ -410,7 +410,12 @@ impl Processor {
         }
 
         let counted = builder.account(AccountKind::Counted as u32);
-        if let Some(sampled) = builder.fit_samples(counted) {
+        let sampled = if self.unwind.kernel_stacks {
+            builder.fit_samples(counted)
+        } else {
+            builder.attribute_unsampled(counted, "[kernel, not sampled]")
+        };
+        if let Some(sampled) = sampled {
             builder.count(AccountKind::SampledCpu as u32, sampled);
         }
     }

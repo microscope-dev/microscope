@@ -471,6 +471,59 @@ impl CaptureRecorder {
         Some(sampled)
     }
 
+    /// Attributes unsampled CPU time (`total - sampled`) to a synthetic kernel
+    /// frame (`label`) instead of scaling user samples up over missing kernel time.
+    ///
+    /// Returns the original sampled CPU weight when nanosecond-weighted samples
+    /// exist; adds the synthetic sample whenever the gap exceeds 0.5% of `total`.
+    pub fn attribute_unsampled(&mut self, total: u64, label: &str) -> Option<u64> {
+        let timed = self
+            .settings
+            .get("weight")
+            .is_none_or(|unit| unit == "nanoseconds");
+        let sampled = self.sample_weight();
+        if !timed || sampled == 0 || total == 0 {
+            return None;
+        }
+
+        let missing = total.saturating_sub(sampled);
+        if missing > 0 && u128::from(sampled) * 1000 < u128::from(total) * 995 {
+            let target = self
+                .samples
+                .iter()
+                .enumerate()
+                .find_map(|(thread, samples)| {
+                    samples
+                        .iter()
+                        .rev()
+                        .find(|(_, event)| *event == 0)
+                        .map(|(sample, _)| (thread, sample.time))
+                });
+            if let Some((thread, time)) = target {
+                let name = self.string(label);
+                let frame = self.frame(FrameKind::Kernel, NONE, u64::from(name), 0);
+                if !self.symbolized(frame) {
+                    self.symbolize(
+                        frame,
+                        NONE,
+                        &[LineInput {
+                            function: label,
+                            file: None,
+                            line: 0,
+                            column: 0,
+                            declared: None,
+                            role: 0,
+                        }],
+                    );
+                }
+                let stack = self.stack(&[frame]);
+                let thread = u32::try_from(thread).unwrap_or(0);
+                self.sample_with_event(thread, time, missing, stack, NONE, 0);
+            }
+        }
+        Some(sampled)
+    }
+
     pub fn claim(&mut self, thread: u32, time: i64, task: u32) -> u64 {
         let mut claimed = 0;
 

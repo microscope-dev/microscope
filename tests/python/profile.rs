@@ -1295,4 +1295,113 @@ while time.process_time() < end:
             }
         }
     }
+
+    #[test]
+    #[ignore = "needs CAP_BPF and CAP_PERFMON: run with `just test-bpf`"]
+    fn kernel_time_is_attributed_by_default_and_not_stretched_without_kernel_stacks() {
+        let scratch = crate::support::ScratchDir::new("python-bpf-kernel-time");
+        let script = r#"
+import time
+cpu = time.thread_time
+def alloc(s):
+    end = cpu() + s
+    while cpu() < end:
+        bytearray(40_000_000)
+def compute(s):
+    end = cpu() + s
+    x = 0
+    while cpu() < end:
+        for i in range(2000):
+            x = (x * 31 + i) & 0xFFFF
+alloc(0.5)
+compute(0.5)
+"#;
+
+        // 1. Default record with BPF rights samples kernel stacks by default:
+        // alloc() (mostly kernel page faults) and compute() (pure user) each
+        // get ~50% inclusive CPU time.
+        let default_out = scratch.path().join("default.usprof");
+        let finished = Command::new(held::launcher())
+            .arg(crate::support::microscope_bin())
+            .args(["record", "--syscalls", "off", "--output"])
+            .arg(&default_out)
+            .env_remove(python::SYSCONFIGDATA_NAME)
+            .arg("--")
+            .arg(python::interpreter("3.14"))
+            .args(["-I", "-B", "-c", script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .expect("run default record");
+        assert!(
+            finished.status.success(),
+            "default record failed: {}",
+            String::from_utf8_lossy(&finished.stderr)
+        );
+        let default = Profile::read(&default_out)
+            .expect("read default profile")
+            .profile;
+        assert_eq!(default.setting("kernel stacks"), Some("on"));
+        let default_paths = paths(&default, Source::Samples, Look::Code);
+        let total: u64 = default_paths.values().sum();
+        let incl = |paths_map: &BTreeMap<Vec<String>, u64>, name: &str| -> u64 {
+            paths_map
+                .iter()
+                .filter(|(path, _)| path.iter().any(|frame| frame.starts_with(name)))
+                .map(|(_, weight)| *weight)
+                .sum()
+        };
+        let alloc_share = incl(&default_paths, "alloc ") as f64 / total as f64;
+        let compute_share = incl(&default_paths, "compute ") as f64 / total as f64;
+        assert!(
+            (0.35..=0.65).contains(&alloc_share) && (0.35..=0.65).contains(&compute_share),
+            "expected ~50/50 split with default kernel sampling, got alloc={alloc_share:.2} compute={compute_share:.2}"
+        );
+
+        // 2. Without kernel stacks (--no-kernel-stacks), compute() must NOT be
+        // stretched over alloc()'s missing kernel time; the missing time goes
+        // to `[kernel, not sampled]`.
+        let no_kern_out = scratch.path().join("no-kernel.usprof");
+        let finished = Command::new(held::launcher())
+            .arg(crate::support::microscope_bin())
+            .args([
+                "record",
+                "--no-kernel-stacks",
+                "--syscalls",
+                "off",
+                "--output",
+            ])
+            .arg(&no_kern_out)
+            .env_remove(python::SYSCONFIGDATA_NAME)
+            .arg("--")
+            .arg(python::interpreter("3.14"))
+            .args(["-I", "-B", "-c", script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .expect("run --no-kernel-stacks record");
+        assert!(
+            finished.status.success(),
+            "no-kernel-stacks record failed: {}",
+            String::from_utf8_lossy(&finished.stderr)
+        );
+        let no_kern = Profile::read(&no_kern_out)
+            .expect("read no-kernel profile")
+            .profile;
+        assert_eq!(no_kern.setting("kernel stacks"), Some("off"));
+        let no_kern_paths = paths(&no_kern, Source::Samples, Look::Code);
+        let nk_total: u64 = no_kern_paths.values().sum();
+        let nk_compute = incl(&no_kern_paths, "compute ") as f64 / nk_total as f64;
+        let nk_unsampled = incl(&no_kern_paths, "[kernel, not sampled]") as f64 / nk_total as f64;
+        assert!(
+            (0.35..=0.65).contains(&nk_compute),
+            "compute() was stretched over missing kernel time: compute={nk_compute:.2} unsampled={nk_unsampled:.2}"
+        );
+        assert!(
+            nk_unsampled >= 0.25,
+            "expected >=25% in [kernel, not sampled], got {nk_unsampled:.2}"
+        );
+    }
 }

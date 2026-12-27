@@ -317,6 +317,33 @@ impl std::fmt::Display for SampleSource {
     }
 }
 
+/// Whether to include kernel CPU time in samples, attributing it to the calling user stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KernelStacks {
+    /// Sample user space only (`EXCLUDE_KERNEL`).
+    Off,
+
+    /// Sample kernel CPU time when BPF and perf privileges allow it; otherwise
+    /// fall back quietly to user-only sampling.
+    #[default]
+    IfAble,
+
+    /// Require kernel stack sampling (fail if unavailable or unsupported).
+    Always,
+}
+
+impl KernelStacks {
+    #[must_use]
+    pub const fn enabled(self) -> bool {
+        matches!(self, Self::Always)
+    }
+
+    #[must_use]
+    pub const fn tried(self) -> bool {
+        matches!(self, Self::IfAble | Self::Always)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Walk {
     IfAble,
@@ -353,7 +380,7 @@ pub enum Cuts {
 
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "independent recording feature toggles (kernel_stacks, off_cpu, symbols_later, topdown)"
+    reason = "independent recording feature toggles (off_cpu, symbols_later, topdown, fallback_to_clock)"
 )]
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecordOptions {
@@ -362,7 +389,7 @@ pub struct RecordOptions {
 
     pub function_period: u64,
 
-    pub kernel_stacks: bool,
+    pub kernel_stacks: KernelStacks,
 
     pub max_frames: usize,
 
@@ -423,7 +450,7 @@ impl RecordOptions {
             },
             stack: preset.stack_copy(),
             function_period: 1024,
-            kernel_stacks: false,
+            kernel_stacks: KernelStacks::IfAble,
             max_frames: 512,
             ring_pages: preset.ring_pages(),
             max_queue_bytes: None,

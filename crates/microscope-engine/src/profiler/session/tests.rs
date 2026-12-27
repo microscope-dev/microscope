@@ -696,7 +696,7 @@ fn attached_events_are_only_held_on_linux() {
     ));
 
     let plain = RecordOptions {
-        kernel_stacks: false,
+        kernel_stacks: super::super::KernelStacks::Off,
         walk: Walk::Never,
         ..RecordOptions::default()
     };

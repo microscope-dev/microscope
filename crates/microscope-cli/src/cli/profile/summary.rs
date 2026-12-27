@@ -61,23 +61,34 @@ pub(super) fn coverage(
             )?;
         }
     } else if unit == "nanoseconds" && total < counted / 1000 * 995 {
-        writeln!(
-            out,
-            "Sampled {:.0}% of {} CPU time{}. Totals are scaled up.",
-            total as f64 * 100.0 / counted as f64,
-            seconds(counted),
-            if paused { " while sampling was on" } else { "" }
-        )?;
-        if profile.setting("kernel stacks") != Some("on")
+        let sampled_pct = total as f64 * 100.0 / counted as f64;
+        if profile.setting("kernel stacks") == Some("off") {
+            writeln!(
+                out,
+                "Sampled {:.0}% of {} CPU time{}; the remaining {:.0}% is shown as [kernel, not sampled].",
+                sampled_pct,
+                seconds(counted),
+                if paused { " while sampling was on" } else { "" },
+                100.0 - sampled_pct,
+            )?;
+        } else {
+            writeln!(
+                out,
+                "Sampled {:.0}% of {} CPU time{}. Totals are scaled up.",
+                sampled_pct,
+                seconds(counted),
+                if paused { " while sampling was on" } else { "" }
+            )?;
+        }
+        if profile.setting("kernel stacks") == Some("off")
             && total < counted / 2
             && !paused
             && lost == 0
         {
             writeln!(
                 out,
-                "A thread is sampled each time it runs a full period on one CPU, so threads \
-                 that move between CPUs, exit early, or run in the kernel are sampled less; \
-                 raise --rate, or record with --kernel-stacks."
+                "Grant BPF capabilities (CAP_BPF, CAP_PERFMON) or record with --kernel-stacks \
+                 to attribute kernel time to its calling user stack."
             )?;
         }
     }

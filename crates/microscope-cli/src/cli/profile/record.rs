@@ -156,7 +156,13 @@ fn options(
         PresetArg::Dev => Preset::Development,
         PresetArg::Max => Preset::Maximum,
     });
-    options.kernel_stacks = args.kernel_stacks;
+    options.kernel_stacks = if args.kernel_stacks {
+        microscope_engine::profiler::KernelStacks::Always
+    } else if args.no_kernel_stacks {
+        microscope_engine::profiler::KernelStacks::Off
+    } else {
+        microscope_engine::profiler::KernelStacks::IfAble
+    };
     options.topdown = args.event.contains(&EventArg::Topdown);
 
     let sampled = args.sampled_events();
@@ -198,7 +204,7 @@ fn options(
         options.extra_events = rest.to_vec();
         options.fallback_to_clock =
             !explicit_sampled && primary == microscope_engine::profiler::ProfileEvent::Cycles;
-    } else if options.budget.is_none() && !options.kernel_stacks {
+    } else if options.budget.is_none() && !options.kernel_stacks.enabled() {
         // Default CPU profiling opportunistically uses hardware `cycles`
         // (enabling AMD IBS / Intel PEBS) and falls back cleanly to
         // `cpu-clock` when hardware PMU access is unavailable.

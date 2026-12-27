@@ -130,8 +130,8 @@ fn kernel_read_samples_cover_cpu_time_and_keep_the_calling_user_stack() {
             .arg(crate::support::microscope_bin())
             .args(["record", "--preset", "dev", "-o"])
             .arg(&path);
-        if kernel {
-            command.arg("--kernel-stacks");
+        if !kernel {
+            command.arg("--no-kernel-stacks");
         }
         let output = command
             .arg("--")
@@ -150,13 +150,22 @@ fn kernel_read_samples_cover_cpu_time_and_keep_the_calling_user_stack() {
         profiles.push(profile);
     }
 
-    let default = &profiles[0];
-    assert!(default.stacks().iter().all(|stack| {
+    let without_kernel = &profiles[0];
+    assert!(without_kernel.stacks().iter().all(|stack| {
         stack
             .functions
             .iter()
-            .all(|name| !name.starts_with("[kernel"))
+            .all(|name| !name.starts_with("[kernel:"))
     }));
+    assert!(
+        without_kernel.stacks().iter().any(|stack| {
+            stack
+                .functions
+                .iter()
+                .any(|name| name == "[kernel, not sampled]")
+        }),
+        "missing kernel time must be attributed to [kernel, not sampled]"
+    );
     let kernel = &profiles[1];
     let stacks = kernel.stacks();
     let reads: Vec<_> = stacks
