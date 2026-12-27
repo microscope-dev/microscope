@@ -531,6 +531,12 @@ fn assigned_value(runtime: RuntimeId, value: Assigned<Place>, span: Span) -> Res
         Assigned::Object(Place::Interpreted { .. }) => {
             return Err(refused(span, "the object belongs to another interpreter"));
         }
+        Assigned::Object(Place::Computed { .. }) => {
+            return Err(refused(
+                span,
+                "only an object in memory can be assigned directly",
+            ));
+        }
         Assigned::Object(Place::Native(_)) => {
             return Err(refused(
                 span,

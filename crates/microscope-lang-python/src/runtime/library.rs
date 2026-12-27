@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use super::instances::Class;
 use super::numpy::Array;
+use super::numpy_extra::{Scalar, ScalarKind, read_scalar, scalar_kind, scalar_text};
 use super::objects::{Head, Problem, malformed};
 use super::values::{Dict, Entry, Object, Summary, Values, note};
 use crate::layout::{Constant, Field};
@@ -53,6 +54,7 @@ pub(super) enum LibraryType {
     TimeZone,
     Decimal,
     NdArray,
+    NumpyScalar(ScalarKind),
 }
 
 #[derive(Clone, Copy)]
@@ -126,10 +128,20 @@ const LIBRARY: [(&str, &str, LibraryType, Size); 10] = [
 
 impl LibraryType {
     pub(super) fn named(module: Option<&str>, name: &str) -> Option<(Self, Size)> {
-        LIBRARY
+        if let Some(found) = LIBRARY
             .iter()
             .find(|(owner, named, ..)| Some(*owner) == module && *named == name)
             .map(|&(_, _, ty, size)| (ty, size))
+        {
+            return Some(found);
+        }
+
+        ScalarKind::named(module, name).map(|kind| {
+            (
+                Self::NumpyScalar(kind),
+                Size::AtLeast(kind.min_payload_bytes()),
+            )
+        })
     }
 }
 
@@ -172,6 +184,7 @@ pub(super) enum Library {
     },
     Decimal(Decimal),
     Array(Array),
+    NumpyScalar(Scalar),
 }
 
 #[derive(Clone, Copy)]
@@ -217,6 +230,7 @@ impl Library {
             | Self::TimeZone { .. }
             | Self::Decimal(_) => InterpretedKind::Other,
             Self::Array(array) => array.kind(),
+            Self::NumpyScalar(scalar) => scalar_kind(scalar),
         }
     }
 
@@ -353,6 +367,7 @@ impl Values<'_, '_> {
             },
             LibraryType::Decimal => Library::Decimal(self.decimal(head)?),
             LibraryType::NdArray => Library::Array(super::numpy::array(self, head)?),
+            LibraryType::NumpyScalar(kind) => Library::NumpyScalar(read_scalar(self, head, kind)?),
         };
 
         let name = reader.c_string(VirtualAddress::new(reader.field_word(ty, Field::TypeName)?))?;
@@ -615,6 +630,7 @@ impl Values<'_, '_> {
                 words,
             }) => format!("Decimal('{}')", scientific(*flags, *exponent, words)),
             Library::Array(array) => super::numpy::array_text(self, array, summary),
+            Library::NumpyScalar(scalar) => scalar_text(scalar, summary),
             Library::Decimal(Decimal::Large { digits }) => {
                 note(
                     summary,

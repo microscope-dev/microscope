@@ -16,12 +16,13 @@ use microscope_debuginfo::unwind::RegisterFile;
 
 use super::{
     AssignedBinding, CodeFrame, Crossing, DescribedFrame, Driven, DrivenFuture, DynamicValue,
-    FrameReplacer, InterpretedChild, InterpretedFailure, InterpretedFrame, InterpretedFrameRef,
-    InterpretedHandle, InterpretedLocal, InterpretedName, InterpretedOperand, InterpretedPlace,
-    InterpretedSlot, InterpretedStacks, InterpretedStep, InterpretedWatch, LiveFrames, LiveThread,
-    ObjectTypes, Partial, RuntimeAgent, RuntimeException, RuntimeHook, RuntimeSignals, RuntimeStop,
-    SampledCodeFrame, SampledFrame, StartedTask, StoredValue, TaskContext, TaskEnd, TaskEntries,
-    TaskPage, TaskRef, TaskStarter, ThreadActivity, ThreadHolding, ThreadLabels, WalkedThread,
+    FrameReplacer, InterpretedChild, InterpretedComputed, InterpretedFailure, InterpretedFrame,
+    InterpretedFrameRef, InterpretedHandle, InterpretedLocal, InterpretedName, InterpretedOperand,
+    InterpretedPlace, InterpretedSlot, InterpretedStacks, InterpretedStep, InterpretedStepOutcome,
+    InterpretedWatch, LiveFrames, LiveThread, ObjectTypes, Partial, RuntimeAgent, RuntimeException,
+    RuntimeHook, RuntimeSignals, RuntimeStop, SampledCodeFrame, SampledFrame, StartedTask,
+    StoredValue, TaskContext, TaskEnd, TaskEntries, TaskPage, TaskRef, TaskStarter, ThreadActivity,
+    ThreadHolding, ThreadLabels, WalkedThread,
 };
 
 /// Runtime-specific inspection and control interface implemented per detected
@@ -348,6 +349,54 @@ pub trait InterpretedRuntime: Send + Sync + std::fmt::Debug {
         taken: InterpretedStep<'_>,
         budget: &mut InspectionBudget,
     ) -> Result<InterpretedHandle, InterpretedFailure>;
+
+    fn interpreted_step_outcome(
+        &self,
+        stop: &dyn RuntimeStop,
+        object: InterpretedHandle,
+        taken: InterpretedStep<'_>,
+        budget: &mut InspectionBudget,
+    ) -> Result<InterpretedStepOutcome, InterpretedFailure> {
+        self.interpreted_step(stop, object, taken, budget)
+            .map(InterpretedStepOutcome::Object)
+    }
+
+    fn interpreted_computed_step(
+        &self,
+        _stop: &dyn RuntimeStop,
+        _value: &InterpretedComputed,
+        _taken: InterpretedStep<'_>,
+        _budget: &mut InspectionBudget,
+    ) -> Result<InterpretedStepOutcome, InterpretedFailure> {
+        Err(InterpretedFailure::interprets_nothing())
+    }
+
+    fn interpreted_computed_value(
+        &self,
+        _stop: &dyn RuntimeStop,
+        _value: &InterpretedComputed,
+        _budget: &mut InspectionBudget,
+    ) -> InterpretedSlot {
+        InterpretedSlot::Unreadable("the runtime interprets no computed values".into())
+    }
+
+    fn interpreted_computed_length(
+        &self,
+        _stop: &dyn RuntimeStop,
+        _value: &InterpretedComputed,
+        _budget: &mut InspectionBudget,
+    ) -> Result<u64, InterpretedFailure> {
+        Err(InterpretedFailure::interprets_nothing())
+    }
+
+    fn interpreted_computed_operand(
+        &self,
+        _stop: &dyn RuntimeStop,
+        _value: &InterpretedComputed,
+        _budget: &mut InspectionBudget,
+    ) -> Result<InterpretedOperand, InterpretedFailure> {
+        Err(InterpretedFailure::interprets_nothing())
+    }
 
     fn interpreted_operand(
         &self,

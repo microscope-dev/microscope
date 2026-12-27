@@ -737,6 +737,32 @@ pub enum InterpretedStep<'a> {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum InterpretedComputed {
+    Number(InterpretedNumber),
+    Int(i128),
+    Float(f64),
+    Bool(bool),
+    Text(Arc<str>),
+    Bytes(Arc<[u8]>),
+    Tuple(Arc<[Self]>),
+    ArraySlice {
+        object: InterpretedHandle,
+        part: Arc<[u64]>,
+    },
+    Other {
+        module: Option<Arc<str>>,
+        type_name: Arc<str>,
+        summary: Arc<str>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum InterpretedStepOutcome {
+    Object(InterpretedHandle),
+    Computed(InterpretedComputed),
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum InterpretedKey {
     Int(i128),
     Float(f64),

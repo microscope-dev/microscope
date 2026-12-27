@@ -46,6 +46,12 @@ def canonical(value, _depth=0, _seen=None):
         return "None"
     if (base.__module__, base.__qualname__) == ("numpy", "ndarray") and _defined_in_c(base):
         return array_text(value)
+    if kind.__module__ == "numpy" and kind.__qualname__ in (
+        "bool", "bool_", "int8", "int16", "int32", "int64", "intc", "longlong",
+        "uint8", "uint16", "uint32", "uint64", "uintc", "ulonglong",
+        "float16", "float32", "float64",
+    ):
+        return _number_text(value)
     if base in (bool, int, float, bytes):
         return base.__repr__(value)
     if base is str:
@@ -95,9 +101,10 @@ def canonical(value, _depth=0, _seen=None):
 _ARRAY_ELEMENTS = {
     0: "bool", 1: "int8", 2: "uint8", 3: "int16", 4: "uint16", 5: "int32", 6: "uint32",
     7: "int64", 8: "uint64", 9: "int64", 10: "uint64", 11: "float32", 12: "float64",
+    14: "complex64", 15: "complex128",
 }
 _ARRAY_UNREAD = {
-    13: "longdouble", 14: "complex64", 15: "complex128", 16: "clongdouble", 17: "object",
+    13: "longdouble", 16: "clongdouble", 17: "object",
     18: "bytes", 19: "str", 20: "void", 21: "datetime64", 22: "timedelta64", 23: "float16",
 }
 
@@ -148,6 +155,8 @@ def _number_text(number):
         return str(int(number))
     if isinstance(number, numpy.float32):
         return _float32_text(number)
+    if isinstance(number, (numpy.complex64, numpy.complex128)):
+        return repr(complex(number))
     return repr(float(number))
 
 

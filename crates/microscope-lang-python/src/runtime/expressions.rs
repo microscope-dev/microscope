@@ -8,6 +8,7 @@ use std::sync::Arc;
 use super::code::{CodeId, CodeTable};
 use super::instances::Class;
 use super::library::Library;
+use super::numpy_extra::{Scalar, f16_to_f64};
 use super::objects::{Problem, Record, malformed};
 use super::text;
 use super::values::{Dict, Object, Values, exact};
@@ -456,6 +457,26 @@ impl Values<'_, '_> {
             },
             Object::LargeInt { .. } => return Err(beyond_128_bits()),
             Object::Float(value) => InterpretedKey::Float(*value),
+            Object::Library {
+                value: Library::NumpyScalar(scalar),
+                ..
+            } => match scalar {
+                Scalar::Bool(v) => InterpretedKey::Bool(*v),
+                Scalar::Signed(v) => InterpretedKey::Int(i128::from(*v)),
+                Scalar::Unsigned(v) => InterpretedKey::Int(i128::from(*v)),
+                Scalar::Float16(bits) => InterpretedKey::Float(f16_to_f64(*bits)),
+                Scalar::Float32(v) => InterpretedKey::Float(f64::from(*v)),
+                Scalar::Float64(v) => InterpretedKey::Float(*v),
+                Scalar::Str { points, length } if points.len() as u64 == *length => {
+                    InterpretedKey::Text(text::utf8(points))
+                }
+                _ => {
+                    return Err(refused(
+                        ErrorKind::Unsupported,
+                        format!("a `{}` is no key microscope compares", type_text(&read)),
+                    ));
+                }
+            },
             Object::Str { .. } => {
                 let (points, length) = self.code_points(object)?;
                 if points.len() as u64 != length {
@@ -516,7 +537,10 @@ impl Values<'_, '_> {
         })
     }
 
-    fn resolved(&self, key: &InterpretedKey) -> Result<InterpretedKey, InterpretedFailure> {
+    pub(super) fn resolved(
+        &self,
+        key: &InterpretedKey,
+    ) -> Result<InterpretedKey, InterpretedFailure> {
         match key {
             InterpretedKey::Object(object) => self.held(address(*object), 0),
             key => Ok(key.clone()),
@@ -894,6 +918,38 @@ impl Values<'_, '_> {
                 (InterpretedKind::Sequence { length: *length }, None)
             }
             Object::Dict(Dict { length, .. }) => (InterpretedKind::Map { length: *length }, None),
+            Object::Library {
+                value: Library::NumpyScalar(Scalar::Str { points, length }),
+                ..
+            } => (
+                InterpretedKind::Text,
+                Some(TextSummary {
+                    extent: None,
+                    bytes: text::utf8(points).into(),
+                    completion: if points.len() as u64 == *length {
+                        TextCompletion::Complete
+                    } else {
+                        TextCompletion::Truncated { length: None }
+                    },
+                }),
+            ),
+            Object::Library {
+                value: Library::NumpyScalar(Scalar::Bytes { contents, length }),
+                ..
+            } => (
+                InterpretedKind::Bytes,
+                Some(TextSummary {
+                    extent: None,
+                    bytes: contents.clone().into(),
+                    completion: if contents.len() as u64 == *length {
+                        TextCompletion::Complete
+                    } else {
+                        TextCompletion::Truncated {
+                            length: Some(*length),
+                        }
+                    },
+                }),
+            ),
             Object::Library { value, .. } => (value.kind(), None),
             Object::Instance { .. }
             | Object::Class { .. }
@@ -972,6 +1028,15 @@ impl Values<'_, '_> {
             | Object::Tuple { length, .. }
             | Object::Dict(Dict { length, .. })
             | Object::Set { used: length, .. } => Ok(length),
+            Object::Library {
+                value: Library::Array(ref array),
+                ..
+            } => array.shape.first().copied().ok_or_else(|| {
+                refused(
+                    ErrorKind::Type,
+                    format!("a `{}` has no length", type_text(&read)),
+                )
+            }),
             Object::Library { ref value, .. } => match value.kind() {
                 InterpretedKind::Sequence { length } | InterpretedKind::Map { length } => {
                     Ok(length)

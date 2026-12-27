@@ -290,6 +290,9 @@ fn given_value(
         Assigned::Object(Place::Interpreted { .. }) => {
             return Err("the object belongs to another runtime".into());
         }
+        Assigned::Object(Place::Computed { .. }) => {
+            return Err("only an object in memory can be assigned directly".into());
+        }
         Assigned::Object(Place::Native(_)) => {
             return Err(
                 "a value of a program's native type cannot be given to a JavaScript variable"

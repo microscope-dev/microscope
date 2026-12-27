@@ -6,6 +6,7 @@
 mod agent;
 mod asyncio;
 mod code;
+mod computed;
 mod control;
 mod exceptions;
 mod expressions;
@@ -20,6 +21,7 @@ mod instances;
 mod library;
 mod linetable;
 mod numpy;
+mod numpy_extra;
 mod objects;
 mod text;
 mod threads;
@@ -41,11 +43,11 @@ use microscope_core::{
     AddressRange, CodeRole, ImageAddress, StackFrame, StackSegment, ThreadId, VirtualAddress,
 };
 use microscope_runtimes::runtime_model::{
-    Driven, InterpretedChild, InterpretedFailure, InterpretedFrame, InterpretedFrameRef,
-    InterpretedHandle, InterpretedLocal, InterpretedName, InterpretedOperand, InterpretedSlot,
-    InterpretedStacks, InterpretedStep, InterpretedThread, InterpretedWatch, Partial, RuntimeImage,
-    RuntimeModel, RuntimeStop, SampledFrame, StopMemory, TaskContext, TaskPage, TaskRef,
-    ThreadActivity, ThreadLabels, Unbound, WalkedThread,
+    Driven, InterpretedChild, InterpretedComputed, InterpretedFailure, InterpretedFrame,
+    InterpretedFrameRef, InterpretedHandle, InterpretedLocal, InterpretedName, InterpretedOperand,
+    InterpretedSlot, InterpretedStacks, InterpretedStep, InterpretedStepOutcome, InterpretedThread,
+    InterpretedWatch, Partial, RuntimeImage, RuntimeModel, RuntimeStop, SampledFrame, StopMemory,
+    TaskContext, TaskPage, TaskRef, ThreadActivity, ThreadLabels, Unbound, WalkedThread,
 };
 
 pub(super) const fn address(object: InterpretedHandle) -> VirtualAddress {
@@ -1256,6 +1258,68 @@ impl microscope_runtimes::runtime_model::InterpretedRuntime for PythonRuntime {
                 values.step(address(object), taken)
             })
             .map(handle)
+    }
+
+    fn interpreted_step_outcome(
+        &self,
+        stop: &dyn RuntimeStop,
+        object: InterpretedHandle,
+        taken: InterpretedStep<'_>,
+        budget: &mut InspectionBudget,
+    ) -> Result<InterpretedStepOutcome, InterpretedFailure> {
+        self.expressions()?.interpreted(stop, budget, |values, _| {
+            computed::step_outcome(values, address(object), taken)
+        })
+    }
+
+    fn interpreted_computed_step(
+        &self,
+        stop: &dyn RuntimeStop,
+        value: &InterpretedComputed,
+        taken: InterpretedStep<'_>,
+        budget: &mut InspectionBudget,
+    ) -> Result<InterpretedStepOutcome, InterpretedFailure> {
+        self.expressions()?.interpreted(stop, budget, |values, _| {
+            computed::computed_step(values, value, taken)
+        })
+    }
+
+    fn interpreted_computed_value(
+        &self,
+        stop: &dyn RuntimeStop,
+        value: &InterpretedComputed,
+        budget: &mut InspectionBudget,
+    ) -> InterpretedSlot {
+        match self.reading() {
+            Ok(reading) => reading
+                .values(stop, budget, |values, _| {
+                    Ok(computed::computed_value(values, value))
+                })
+                .unwrap_or_else(InterpretedSlot::Unreadable),
+            Err(reason) => InterpretedSlot::Unreadable(reason),
+        }
+    }
+
+    fn interpreted_computed_length(
+        &self,
+        stop: &dyn RuntimeStop,
+        value: &InterpretedComputed,
+        budget: &mut InspectionBudget,
+    ) -> Result<u64, InterpretedFailure> {
+        self.expressions()?.interpreted(stop, budget, |values, _| {
+            computed::computed_length(values, value)
+        })
+    }
+
+    fn interpreted_computed_operand(
+        &self,
+        stop: &dyn RuntimeStop,
+        value: &InterpretedComputed,
+        budget: &mut InspectionBudget,
+    ) -> Result<InterpretedOperand, InterpretedFailure> {
+        self.expressions()?.interpreted(stop, budget, |values, _| {
+            computed::computed_operand(values, value)
+        })
     }
 
     fn interpreted_operand(

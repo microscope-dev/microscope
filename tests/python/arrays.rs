@@ -22,11 +22,20 @@ const CASES: &[Case] = &[
     agrees("len(empty)"),
     agrees("len(tagged)"),
     agrees("len(scalar)"),
+    agrees("len(complex_numbers)"),
     agrees("floats"),
     agrees("grid"),
-    refuses("floats[0]", ExpressionErrorKind::Unsupported),
-    refuses("grid[1]", ExpressionErrorKind::Unsupported),
-    refuses("floats.shape", ExpressionErrorKind::Unsupported),
+    agrees("floats[0]"),
+    agrees("floats[-1]"),
+    agrees("grid[1]"),
+    agrees("grid[1, 2]"),
+    agrees("grid[1][2]"),
+    agrees("floats.shape"),
+    agrees("grid.shape"),
+    agrees("grid.ndim"),
+    agrees("grid.size"),
+    agrees("floats[0] + 1"),
+    agrees("grid[1, 2] > 5"),
     refuses("floats == floats", ExpressionErrorKind::Unsupported),
 ];
 
@@ -487,6 +496,120 @@ async fn masked_arrays_and_c_field_subclasses_never_print_wrong_values() {
                 presented(&local(&variables, name, &stop).state),
                 Some(expected),
                 "{}: pure-Python subclass {name} should still format as datetime",
+                stop.context
+            );
+        }
+
+        session.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn numpy_scalars_extended_dtypes_and_array_expressions_work() {
+    for interpreter in NUMPY {
+        let site = numpy_directory(interpreter);
+        let args = [site.to_str().expect("utf-8 site")];
+        let mut session = PythonSession::launch(interpreter, "numpy_exprs.py", &args).await;
+        let truth = session.stop_at("parked").await;
+        let printer = truth
+            .iter()
+            .find(|fields| fields[0] == "thread" && fields[3] == "printer")
+            .and_then(|fields| fields[1].parse().ok())
+            .expect("the printer's thread");
+        let stop = Stop {
+            id: session.stop().await,
+            scenario: &session.scenario,
+            context: session.context(),
+        };
+        let variables = stop.variables(printer, "inspect_numpy").await;
+        let at = stop.frame(printer, "inspect_numpy").await;
+
+        // NumPy scalars decode cleanly by type (never `<numpy.float64 object at 0x...>`).
+        for (name, expected) in [
+            ("s_bool", "True"),
+            ("s_i8", "-7"),
+            ("s_u64", "99"),
+            ("s_f16", "1.5"),
+            ("s_f32", "2.5"),
+            ("s_f64", "3.5"),
+            ("s_c64", "(1+2j)"),
+            ("s_c128", "(1.5-2.5j)"),
+            ("s_str", "'hello'"),
+            ("s_bytes", "b'abc'"),
+            ("s_dt", "2025-01-15"),
+            ("s_td", "5 days"),
+            ("s_nat", "NaT"),
+        ] {
+            assert_eq!(
+                presented(&local(&variables, name, &stop).state),
+                Some(expected),
+                "{}: scalar {name}",
+                stop.context
+            );
+        }
+
+        // Extended array dtypes decode their elements cleanly.
+        for (name, expected) in [
+            ("f16_arr", "array([1.5, -2.0], dtype=float16)"),
+            ("c64_arr", "array([(1+2j), (-0-3j)], dtype=complex64)"),
+            ("c128_arr", "array([(1.5-2.5j), (4+0j)], dtype=complex128)"),
+            ("str_arr", "array(['alpha', 'beta'], dtype=<U5)"),
+            ("bytes_arr", "array([b'hi', b'xyz'], dtype=|S3)"),
+            ("dt_arr", "array([2025-01-15, NaT], dtype=datetime64[D])"),
+            (
+                "td_arr",
+                "array([5 milliseconds, -2 milliseconds], dtype=timedelta64[ms])",
+            ),
+            ("obj_arr", "array(['item', 42, None], dtype=object)"),
+        ] {
+            assert_eq!(
+                presented(&local(&variables, name, &stop).state),
+                Some(expected),
+                "{}: extended dtype array {name}",
+                stop.context
+            );
+        }
+
+        // Expressions: indexing, attributes, len(), and scalar comparisons.
+        let eval_summary = |expr: &'static str| {
+            let stop = &stop;
+            async move {
+                let parsed = microscope::Expression::parse(expr).expect("parse expr");
+                let eval = stop
+                    .scenario
+                    .operation(expr, stop.scenario.handle().at(at).evaluate(&parsed))
+                    .await;
+                let microscope::Evaluation::Value { value, .. } = eval else {
+                    panic!("{expr}: expected value");
+                };
+                presented(&value.state).map(str::to_owned)
+            }
+        };
+
+        for (expr, expected) in [
+            ("m[1, 2]", "6"),
+            ("m[-1, -1]", "11"),
+            ("m[1][2]", "6"),
+            ("m.shape", "(3, 4)"),
+            ("m.shape[0]", "3"),
+            ("m.ndim", "2"),
+            ("m.size", "12"),
+            ("m.dtype", "dtype('int64')"),
+            ("m.dtype.name", "'int64'"),
+            ("len(m)", "3"),
+            ("len(str_arr)", "2"),
+            ("str_arr[0]", "'alpha'"),
+            ("bytes_arr[1]", "b'xyz'"),
+            ("dt_arr[0]", "2025-01-15"),
+            ("obj_arr[1]", "42"),
+            ("loss > 0", "True"),
+            ("s_i8 + 10", "3"),
+            ("m[1, 2] * 2", "12"),
+        ] {
+            assert_eq!(
+                eval_summary(expr).await.as_deref(),
+                Some(expected),
+                "{}: expression `{expr}`",
                 stop.context
             );
         }

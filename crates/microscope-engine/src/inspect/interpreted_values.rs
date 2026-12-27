@@ -9,8 +9,8 @@ use crate::eval::number::{Exact, Float, FloatFormat};
 use crate::eval::target::{Key, Loaded, LoadedValue, Lookup, Refusal, Rules, Stop};
 use crate::inspection::InspectionBudget;
 use crate::runtime_model::{
-    InterpretedFailure, InterpretedHandle, InterpretedKey, InterpretedKind, InterpretedName,
-    InterpretedStep, RuntimeStop,
+    InterpretedComputed, InterpretedFailure, InterpretedHandle, InterpretedKey, InterpretedKind,
+    InterpretedName, InterpretedOperand, InterpretedStep, InterpretedStepOutcome, RuntimeStop,
 };
 use crate::target::traits::TargetRead;
 use crate::{Error, InspectedValue, Presentation, RuntimeId, VariableState, VirtualAddress};
@@ -146,29 +146,54 @@ impl<P: TargetRead> StopMachine<'_, '_, P> {
         from: &Place,
         step: InterpretedStep<'_>,
     ) -> Result<Place, Stop> {
-        let Place::Interpreted { runtime, object } = *from else {
-            return Err(Stop::Failed(Error::internal(
-                "the binder steps through attributes and items of interpreters' objects only",
-            )));
+        let (runtime, reached) = match from {
+            Place::Interpreted { runtime, object } => {
+                let runtime = *runtime;
+                let object = *object;
+                let reached = self
+                    .interpreted(runtime, |bound, stop, budget| {
+                        bound
+                            .model
+                            .interpreted_runtime()
+                            .ok_or_else(|| {
+                                InterpretedFailure::Refused(
+                                    crate::ExpressionErrorKind::Unsupported,
+                                    "the runtime interprets no code".into(),
+                                )
+                            })?
+                            .interpreted_step_outcome(stop, object, step, budget)
+                    })?
+                    .map_err(stop)?;
+                (runtime, reached)
+            }
+            Place::Computed { runtime, value } => {
+                let runtime = *runtime;
+                let reached = self
+                    .interpreted(runtime, |bound, stop, budget| {
+                        bound
+                            .model
+                            .interpreted_runtime()
+                            .ok_or_else(|| {
+                                InterpretedFailure::Refused(
+                                    crate::ExpressionErrorKind::Unsupported,
+                                    "the runtime interprets no code".into(),
+                                )
+                            })?
+                            .interpreted_computed_step(stop, value, step, budget)
+                    })?
+                    .map_err(stop)?;
+                (runtime, reached)
+            }
+            Place::Native(_) => {
+                return Err(Stop::Failed(Error::internal(
+                    "the binder steps through attributes and items of interpreters' objects only",
+                )));
+            }
         };
 
-        let reached = self
-            .interpreted(runtime, |bound, stop, budget| {
-                bound
-                    .model
-                    .interpreted_runtime()
-                    .ok_or_else(|| {
-                        InterpretedFailure::Refused(
-                            crate::ExpressionErrorKind::Unsupported,
-                            "the runtime interprets no code".into(),
-                        )
-                    })?
-                    .interpreted_step(stop, object, step, budget)
-            })?
-            .map_err(stop)?;
-        Ok(Place::Interpreted {
-            runtime,
-            object: reached,
+        Ok(match reached {
+            InterpretedStepOutcome::Object(object) => Place::Interpreted { runtime, object },
+            InterpretedStepOutcome::Computed(value) => Place::Computed { runtime, value },
         })
     }
 
@@ -233,6 +258,26 @@ impl<P: TargetRead> StopMachine<'_, '_, P> {
         .map_err(stop)
     }
 
+    pub fn interpreted_computed_length(
+        &mut self,
+        runtime: RuntimeId,
+        value: &InterpretedComputed,
+    ) -> Result<u64, Stop> {
+        self.interpreted(runtime, |bound, stop, budget| {
+            bound
+                .model
+                .interpreted_runtime()
+                .ok_or_else(|| {
+                    InterpretedFailure::Refused(
+                        crate::ExpressionErrorKind::Unsupported,
+                        "the runtime interprets no code".into(),
+                    )
+                })?
+                .interpreted_computed_length(stop, value, budget)
+        })?
+        .map_err(stop)
+    }
+
     pub fn interpreted_operand(
         &mut self,
         runtime: RuntimeId,
@@ -253,51 +298,30 @@ impl<P: TargetRead> StopMachine<'_, '_, P> {
                 interp.interpreted_language(),
             )
         })?;
-        let operand = operand.map_err(stop)?;
-        let language = match language {
-            crate::SourceLanguage::Python => Rules::Python,
-            crate::SourceLanguage::JavaScript => Rules::JavaScript,
-            other => {
-                return Err(Stop::Refused(Refusal::new(
-                    ErrorKind::Unsupported,
-                    format!("microscope has no rules for operations on {other:?} values"),
-                )));
-            }
-        };
-        let text = || {
-            operand.text.clone().ok_or_else(|| {
-                Stop::Failed(Error::internal("the runtime reads text with its operand"))
-            })
-        };
+        operand_to_loaded(&operand.map_err(stop)?, language)
+    }
 
-        let value = match operand.kind {
-            InterpretedKind::Nothing => LoadedValue::Nothing,
-            InterpretedKind::Undefined => LoadedValue::Undefined,
-            InterpretedKind::Bool(value) => LoadedValue::Bool(value),
-            InterpretedKind::Int(Some(value)) => LoadedValue::Int(Exact::from(value)),
-            InterpretedKind::Int(None) => {
-                return Err(Stop::Refused(Refusal::new(
-                    ErrorKind::Arithmetic,
-                    format!(
-                        "the `{}` is beyond the 128 bits microscope computes with",
-                        operand.type_name
-                    ),
-                )));
-            }
-            InterpretedKind::Float(value) => LoadedValue::Float(Float::from_f64(value)),
-            InterpretedKind::Text => LoadedValue::Text(text()?),
-            InterpretedKind::Bytes => LoadedValue::Bytes(text()?),
-            InterpretedKind::Sequence { length } | InterpretedKind::Map { length } => {
-                LoadedValue::Collection { length }
-            }
-            InterpretedKind::Instance | InterpretedKind::Other => LoadedValue::Object,
-        };
-
-        Ok(Loaded {
-            type_name: Arc::clone(&operand.type_name),
-            language: Some(language),
-            value,
-        })
+    pub fn interpreted_computed_operand(
+        &mut self,
+        runtime: RuntimeId,
+        value: &InterpretedComputed,
+    ) -> Result<Loaded, Stop> {
+        let (operand, language) = self.interpreted(runtime, |bound, stop, budget| {
+            let Some(interp) = bound.model.interpreted_runtime() else {
+                return (
+                    Err(InterpretedFailure::Refused(
+                        crate::ExpressionErrorKind::Unsupported,
+                        "the runtime interprets no code".into(),
+                    )),
+                    crate::SourceLanguage::Python,
+                );
+            };
+            (
+                interp.interpreted_computed_operand(stop, value, budget),
+                interp.interpreted_language(),
+            )
+        })?;
+        operand_to_loaded(&operand.map_err(stop)?, language)
     }
 
     pub fn interpreted_object(
@@ -384,6 +408,102 @@ impl<P: TargetRead> StopMachine<'_, '_, P> {
         })?;
         Ok(crate::eval::target::Machine::finish(self, type_info, state))
     }
+
+    pub fn interpreted_computed_present(
+        &mut self,
+        runtime: RuntimeId,
+        value: &InterpretedComputed,
+    ) -> Result<InspectedValue, Stop> {
+        let bound = self.frame.bound(runtime).map_err(Stop::Failed)?;
+        let slot = self.interpreted(runtime, |bound, stop, budget| {
+            bound.model.interpreted_runtime().map_or_else(
+                || {
+                    crate::runtime_model::InterpretedSlot::Unreadable(
+                        "the runtime interprets no computed values".into(),
+                    )
+                },
+                |interp| interp.interpreted_computed_value(stop, value, budget),
+            )
+        })?;
+
+        let (type_info, state) = self.present_interpreted(&bound, slot)?;
+        Ok(crate::eval::target::Machine::finish(self, type_info, state))
+    }
+
+    pub fn interpreted_computed_present_stored(
+        &mut self,
+        runtime: RuntimeId,
+        value: &InterpretedComputed,
+    ) -> Result<InspectedValue, Stop> {
+        let frame = self.frame;
+        let (type_info, state) = self.interpreted(runtime, |bound, stop, budget| {
+            let slot = bound.model.interpreted_runtime().map_or_else(
+                || {
+                    crate::runtime_model::InterpretedSlot::Unreadable(
+                        "the runtime interprets no computed values".into(),
+                    )
+                },
+                |interp| interp.interpreted_computed_value(stop, value, budget),
+            );
+            super::interpreted::present_slot(
+                (frame.stop_id, frame.root().context, frame.resolved().id),
+                bound,
+                slot,
+            )
+        })?;
+        Ok(crate::eval::target::Machine::finish(self, type_info, state))
+    }
+}
+
+fn operand_to_loaded(
+    operand: &InterpretedOperand,
+    language: crate::SourceLanguage,
+) -> Result<Loaded, Stop> {
+    let language = match language {
+        crate::SourceLanguage::Python => Rules::Python,
+        crate::SourceLanguage::JavaScript => Rules::JavaScript,
+        other => {
+            return Err(Stop::Refused(Refusal::new(
+                ErrorKind::Unsupported,
+                format!("microscope has no rules for operations on {other:?} values"),
+            )));
+        }
+    };
+    let text = || {
+        operand
+            .text
+            .clone()
+            .ok_or_else(|| Stop::Failed(Error::internal("the runtime reads text with its operand")))
+    };
+
+    let value = match operand.kind {
+        InterpretedKind::Nothing => LoadedValue::Nothing,
+        InterpretedKind::Undefined => LoadedValue::Undefined,
+        InterpretedKind::Bool(value) => LoadedValue::Bool(value),
+        InterpretedKind::Int(Some(value)) => LoadedValue::Int(Exact::from(value)),
+        InterpretedKind::Int(None) => {
+            return Err(Stop::Refused(Refusal::new(
+                ErrorKind::Arithmetic,
+                format!(
+                    "the `{}` is beyond the 128 bits microscope computes with",
+                    operand.type_name
+                ),
+            )));
+        }
+        InterpretedKind::Float(value) => LoadedValue::Float(Float::from_f64(value)),
+        InterpretedKind::Text => LoadedValue::Text(text()?),
+        InterpretedKind::Bytes => LoadedValue::Bytes(text()?),
+        InterpretedKind::Sequence { length } | InterpretedKind::Map { length } => {
+            LoadedValue::Collection { length }
+        }
+        InterpretedKind::Instance | InterpretedKind::Other => LoadedValue::Object,
+    };
+
+    Ok(Loaded {
+        type_name: Arc::clone(&operand.type_name),
+        language: Some(language),
+        value,
+    })
 }
 
 pub fn interpreted_key(key: &Key) -> Result<InterpretedKey, Stop> {

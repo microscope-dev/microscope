@@ -155,6 +155,11 @@ pub enum Place {
         runtime: crate::RuntimeId,
         object: crate::runtime_model::InterpretedHandle,
     },
+
+    Computed {
+        runtime: crate::RuntimeId,
+        value: crate::runtime_model::InterpretedComputed,
+    },
 }
 
 impl From<StopPlace> for Place {
@@ -167,7 +172,7 @@ impl Place {
     pub fn native(&self) -> std::result::Result<&StopPlace, Stop> {
         match self {
             Self::Native(place) => Ok(place),
-            Self::Interpreted { .. } => Err(Stop::Failed(Error::internal(
+            Self::Interpreted { .. } | Self::Computed { .. } => Err(Stop::Failed(Error::internal(
                 "the binder gives an interpreter's object no native operation",
             ))),
         }
@@ -268,7 +273,7 @@ pub fn run_expression<P: TargetRead>(
         } => Evaluated::Write {
             target: match target {
                 Place::Native(target) => target,
-                Place::Interpreted { .. } => {
+                Place::Interpreted { .. } | Place::Computed { .. } => {
                     return Err(Error::internal("an interpreter's object is assigned"));
                 }
             },

@@ -283,6 +283,16 @@ impl<P: TargetRead> Machine for StopMachine<'_, '_, P> {
             Place::Interpreted { runtime, object } => {
                 return self.interpreted_address(*runtime, *object);
             }
+            Place::Computed {
+                value: crate::runtime_model::InterpretedComputed::Number(number),
+                ..
+            } => return Ok(number.address.get()),
+            Place::Computed { .. } => {
+                return Err(Stop::Refused(Refusal::new(
+                    ErrorKind::NotAnLvalue,
+                    "the computed value has no address",
+                )));
+            }
         };
 
         let not_in_memory = |where_: &str| {
@@ -381,6 +391,9 @@ impl<P: TargetRead> Machine for StopMachine<'_, '_, P> {
             Place::Native(at) => self.view_length(at),
             Place::Interpreted { runtime, object } => {
                 self.interpreted_length(*runtime, *object).map(Some)
+            }
+            Place::Computed { runtime, value } => {
+                self.interpreted_computed_length(*runtime, value).map(Some)
             }
         }
     }
@@ -554,23 +567,28 @@ impl<P: TargetRead> Machine for StopMachine<'_, '_, P> {
     }
 
     fn dynamic_key(&mut self, at: &Place) -> std::result::Result<u64, Stop> {
-        let Place::Interpreted { object, .. } = at else {
-            return Err(Stop::Failed(Error::internal(
+        match at {
+            Place::Interpreted { object, .. } => Ok(object.get()),
+            Place::Computed { .. } => Err(Stop::Refused(Refusal::new(
+                ErrorKind::Unsupported,
+                "a computed value is not an object key",
+            ))),
+            Place::Native(_) => Err(Stop::Failed(Error::internal(
                 "only an interpreter's object has a dynamic type",
-            )));
-        };
-
-        Ok(object.get())
+            ))),
+        }
     }
 
     fn load_dynamic(&mut self, at: &Place) -> std::result::Result<Loaded, Stop> {
-        let Place::Interpreted { runtime, object } = at else {
-            return Err(Stop::Failed(Error::internal(
+        match at {
+            Place::Interpreted { runtime, object } => self.interpreted_operand(*runtime, *object),
+            Place::Computed { runtime, value } => {
+                self.interpreted_computed_operand(*runtime, value)
+            }
+            Place::Native(_) => Err(Stop::Failed(Error::internal(
                 "only an interpreter's object has a dynamic type",
-            )));
-        };
-
-        self.interpreted_operand(*runtime, *object)
+            ))),
+        }
     }
 
     fn function_generics(
@@ -700,6 +718,9 @@ impl<P: TargetRead> Machine for StopMachine<'_, '_, P> {
             Place::Interpreted { runtime, object } => {
                 return self.interpreted_present(*runtime, *object);
             }
+            Place::Computed { runtime, value } => {
+                return self.interpreted_computed_present(*runtime, value);
+            }
         };
 
         let module = self.module(at.module)?;
@@ -712,6 +733,9 @@ impl<P: TargetRead> Machine for StopMachine<'_, '_, P> {
             Place::Native(_) => self.present(at),
             Place::Interpreted { runtime, object } => {
                 self.interpreted_present_stored(*runtime, *object)
+            }
+            Place::Computed { runtime, value } => {
+                self.interpreted_computed_present_stored(*runtime, value)
             }
         }
     }
