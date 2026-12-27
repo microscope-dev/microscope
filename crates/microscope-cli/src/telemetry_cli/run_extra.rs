@@ -174,6 +174,128 @@ pub(super) fn attach_and_record(pid: u32, path: &Path, stop: &Arc<AtomicBool>) -
     Ok(())
 }
 
+fn is_foreground_terminal_group() -> bool {
+    use std::io::IsTerminal as _;
+    use std::os::fd::AsFd as _;
+
+    let pgrp = nix::unistd::getpgrp();
+    let check_fd = |fd: std::os::fd::BorrowedFd<'_>, is_tty: bool| -> bool {
+        is_tty && nix::unistd::tcgetpgrp(fd).is_ok_and(|fg| fg == pgrp)
+    };
+    check_fd(std::io::stdin().as_fd(), std::io::stdin().is_terminal())
+        || check_fd(std::io::stdout().as_fd(), std::io::stdout().is_terminal())
+        || check_fd(std::io::stderr().as_fd(), std::io::stderr().is_terminal())
+}
+
+async fn recv_optional_signal(sig: Option<&mut tokio::signal::unix::Signal>) {
+    match sig {
+        Some(s) => {
+            if s.recv().await.is_none() {
+                std::future::pending::<()>().await;
+            }
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
+
+pub(super) async fn wait_for_child_with_signals(
+    child_pid: u32,
+    mut wait_task: tokio::task::JoinHandle<
+        std::result::Result<std::process::ExitStatus, super::run_local::RunLocalError>,
+    >,
+) -> std::result::Result<
+    (
+        std::result::Result<std::process::ExitStatus, super::run_local::RunLocalError>,
+        bool,
+    ),
+    super::run_local::RunLocalError,
+> {
+    use nix::sys::signal::Signal;
+
+    let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok();
+    let mut sigterm =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+    let mut sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok();
+    let mut sigint_count: u32 = 0;
+    let mut interrupted = false;
+
+    loop {
+        enum WaitEvent {
+            Exited(std::result::Result<std::process::ExitStatus, super::run_local::RunLocalError>),
+            SigInt,
+            SigTerm,
+            SigHup,
+        }
+
+        let event = tokio::select! {
+            res = &mut wait_task => WaitEvent::Exited(res.context("child wait task panicked")?),
+            () = recv_optional_signal(sigint.as_mut()) => WaitEvent::SigInt,
+            () = recv_optional_signal(sigterm.as_mut()) => WaitEvent::SigTerm,
+            () = recv_optional_signal(sighup.as_mut()) => WaitEvent::SigHup,
+        };
+
+        match event {
+            WaitEvent::Exited(res) => return Ok((res, interrupted)),
+            WaitEvent::SigInt => {
+                interrupted = true;
+                sigint_count = sigint_count.saturating_add(1);
+                if let Ok(pid_i32) = i32::try_from(child_pid) {
+                    let pid = nix::unistd::Pid::from_raw(pid_i32);
+                    if sigint_count == 1 {
+                        // On a controlling terminal, Ctrl-C already delivered SIGINT to
+                        // the foreground process group; only forward SIGINT when not in it.
+                        if !is_foreground_terminal_group() {
+                            let _ = nix::sys::signal::kill(pid, Signal::SIGINT);
+                        }
+                    } else {
+                        // A second Ctrl-C escalates to SIGTERM so a stuck child terminates.
+                        let _ = nix::sys::signal::kill(pid, Signal::SIGTERM);
+                    }
+                }
+            }
+            WaitEvent::SigTerm => {
+                interrupted = true;
+                if let Ok(pid_i32) = i32::try_from(child_pid) {
+                    let _ = nix::sys::signal::kill(
+                        nix::unistd::Pid::from_raw(pid_i32),
+                        Signal::SIGTERM,
+                    );
+                }
+            }
+            WaitEvent::SigHup => {
+                interrupted = true;
+                if let Ok(pid_i32) = i32::try_from(child_pid) {
+                    let _ =
+                        nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid_i32), Signal::SIGHUP);
+                }
+            }
+        }
+    }
+}
+
+pub(super) async fn wait_termination_signal() {
+    let mut sigterm =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+    let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok();
+    match (&mut sigterm, &mut sigint) {
+        (Some(term), Some(int)) => {
+            tokio::select! {
+                _ = term.recv() => {}
+                _ = int.recv() => {}
+            }
+        }
+        (Some(term), None) => {
+            let _ = term.recv().await;
+        }
+        (None, Some(int)) => {
+            let _ = int.recv().await;
+        }
+        (None, None) => {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

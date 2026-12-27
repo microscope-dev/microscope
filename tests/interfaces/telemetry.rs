@@ -772,3 +772,173 @@ fn run_record_and_debug_batch_preserve_exit_codes_and_signal_status() {
 
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+#[test]
+fn run_ctrlc_lets_child_clean_up_and_second_ctrlc_sends_sigterm() {
+    let scratch = unique_temp_dir("ctrlc");
+    let signals_script = scratch.join("signals_seen.py");
+    std::fs::write(
+        &signals_script,
+        r#"import signal, time
+seen = []
+for s in (signal.SIGINT, signal.SIGTERM):
+    signal.signal(s, lambda n, f: seen.append(signal.Signals(n).name))
+print("ready", flush=True)
+end = time.time() + 1.0
+while time.time() < end:
+    time.sleep(0.05)  # sleep-ok: workload
+print("SEEN=" + ",".join(seen), flush=True)
+"#,
+    )
+    .unwrap();
+
+    let cleanup_script = scratch.join("ctrlc_cleanup.py");
+    std::fs::write(
+        &cleanup_script,
+        r#"import asyncio, sys
+async def main():
+    print("ready", flush=True)
+    try:
+        await asyncio.sleep(60)  # sleep-ok: parked
+    finally:
+        print("cleanup started", flush=True)
+        await asyncio.sleep(0.3)  # sleep-ok: workload
+        print("cleanup finished", flush=True)
+try:
+    asyncio.run(main())
+except KeyboardInterrupt:
+    print("bye", flush=True)
+    sys.exit(3)
+"#,
+    )
+    .unwrap();
+
+    let ignore_int_script = scratch.join("ignore_int.py");
+    std::fs::write(
+        &ignore_int_script,
+        r#"import signal, time
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+print("ready", flush=True)
+time.sleep(60)  # sleep-ok: parked
+"#,
+    )
+    .unwrap();
+
+    let pty_driver = r#"import os, pty, select, signal, sys, time
+presses = int(sys.argv[1])
+argv = sys.argv[2:]
+pid, fd = pty.fork()
+if pid == 0:
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    os.execvp(argv[0], argv)
+buf = b""
+sent = 0
+deadline = time.time() + 15
+t0 = None
+while time.time() < deadline:
+    r, _, _ = select.select([fd], [], [], 0.05)
+    if r:
+        try:
+            d = os.read(fd, 65536)
+        except OSError:
+            break
+        if not d:
+            break
+        buf += d
+    if sent < presses and b"ready" in buf and (t0 is None or time.time() - t0 > 0.25):
+        if t0 is None:
+            time.sleep(0.15)  # sleep-ok: race
+        os.write(fd, b"\x03")
+        sent += 1
+        t0 = time.time()
+_, st = os.waitpid(pid, 0)
+sys.stdout.write(buf.decode(errors="replace").replace("\r\n", "\n"))
+code = 128 + os.WTERMSIG(st) if os.WIFSIGNALED(st) else os.WEXITSTATUS(st)
+sys.exit(code)
+"#;
+
+    let run_pty = |name: &str, presses: &str, script: &Path| {
+        let dir = scratch.join(name);
+        Command::new("python3")
+            .args(["-c", pty_driver, presses])
+            .arg(microscope_bin())
+            .args(["run", "--collect", "output", "-o"])
+            .arg(&dir)
+            .args(["--", "python3"])
+            .arg(script)
+            .output()
+            .unwrap()
+    };
+
+    // 1. One Ctrl-C delivers only SIGINT (no extra SIGTERM).
+    let out1 = run_pty("signals", "1", &signals_script);
+    let stdout1 = String::from_utf8_lossy(&out1.stdout);
+    assert_eq!(out1.status.code(), Some(0), "stdout:\n{stdout1}");
+    assert!(
+        stdout1.contains("SEEN=SIGINT\n"),
+        "expected only SIGINT on first Ctrl-C, got:\n{stdout1}"
+    );
+
+    // 2. One Ctrl-C lets async finally cleanup complete and propagates exit 3.
+    let out2 = run_pty("cleanup", "1", &cleanup_script);
+    let stdout2 = String::from_utf8_lossy(&out2.stdout);
+    assert_eq!(
+        out2.status.code(),
+        Some(3),
+        "expected exit 3 after cleanup, got {:?}\nstdout:\n{stdout2}",
+        out2.status.code()
+    );
+    assert!(stdout2.contains("cleanup started"), "{stdout2}");
+    assert!(stdout2.contains("cleanup finished"), "{stdout2}");
+    assert!(stdout2.contains("bye"), "{stdout2}");
+
+    // 3. Two Ctrl-Cs escalate to SIGTERM (exit 143) even when child ignores SIGINT.
+    let out3 = run_pty("double-ctrlc", "2", &ignore_int_script);
+    let stdout3 = String::from_utf8_lossy(&out3.stdout);
+    assert_eq!(
+        out3.status.code(),
+        Some(128 + 15),
+        "expected SIGTERM (143) on second Ctrl-C, got {:?}\nstdout:\n{stdout3}",
+        out3.status.code()
+    );
+
+    // 4. Non-TTY SIGINT sent to `microscope run` forwards SIGINT (not SIGTERM) to child.
+    let nontty_dir = scratch.join("nontty");
+    let mut child = Command::new(microscope_bin())
+        .args(["run", "--collect", "output", "-o"])
+        .arg(&nontty_dir)
+        .args(["--", "python3"])
+        .arg(&cleanup_script)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        use std::io::{BufRead as _, BufReader};
+        let mut all = String::new();
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if line.trim() == "ready" {
+                let _ = tx.send(());
+            }
+            all.push_str(&line);
+            all.push('\n');
+        }
+        all
+    });
+    rx.recv_timeout(Duration::from_secs(5))
+        .expect("child prints ready");
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(i32::try_from(child.id()).unwrap()),
+        nix::sys::signal::Signal::SIGINT,
+    )
+    .unwrap();
+    let status = child.wait().unwrap();
+    let out4 = reader.join().unwrap();
+    assert_eq!(status.code(), Some(3), "non-TTY SIGINT stdout:\n{out4}");
+    assert!(out4.contains("cleanup finished"), "{out4}");
+
+    let _ = std::fs::remove_dir_all(&scratch);
+}

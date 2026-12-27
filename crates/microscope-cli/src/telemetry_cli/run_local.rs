@@ -312,7 +312,7 @@ fn format_run_summary(
 }
 
 #[derive(Debug)]
-enum RunLocalError {
+pub(super) enum RunLocalError {
     Launch {
         program: String,
         source: std::io::Error,
@@ -722,7 +722,7 @@ async fn run_local_inner(
             eprintln!(
                 "microscope: target exited ({status_note}); web UI still open — press Ctrl-C to quit"
             );
-            wait_termination_signal().await;
+            super::run_extra::wait_termination_signal().await;
         }
         if let Err(err) = server.stop().await {
             eprintln!("warning: web server shutdown error: {err:#}");
@@ -1022,7 +1022,7 @@ async fn run_target_or_wait(
                     }
                     false
                 }
-                () = wait_termination_signal() => {
+                () = super::run_extra::wait_termination_signal() => {
                     stop_bg.store(true, Ordering::Relaxed);
                     if let Ok(Err(err)) = handle.await {
                         eprintln!("warning: could not record {}: {err:#}", profile_path.display());
@@ -1031,7 +1031,7 @@ async fn run_target_or_wait(
                 }
             }
         } else {
-            wait_termination_signal().await;
+            super::run_extra::wait_termination_signal().await;
             true
         };
 
@@ -1047,7 +1047,7 @@ async fn run_target_or_wait(
     }
 
     let Some(program) = args.command.first() else {
-        wait_termination_signal().await;
+        super::run_extra::wait_termination_signal().await;
         stop_bg.store(true, Ordering::Relaxed);
         return Ok(RunOutcome {
             exit_code: None,
@@ -1112,7 +1112,7 @@ async fn run_target_or_wait(
     let (mut err_rx, err_tx) = std::io::pipe()?;
     let profile_path = run_dir.join("profile.usprof");
 
-    let (child_pid, mut wait_task): (
+    let (child_pid, wait_task): (
         u32,
         tokio::task::JoinHandle<std::result::Result<std::process::ExitStatus, RunLocalError>>,
     ) = if collect.profile {
@@ -1292,23 +1292,9 @@ async fn run_target_or_wait(
         None
     };
 
-    // Wait for child exit OR Ctrl-C / SIGTERM (forwarding signal to child).
-    let (wait_result, interrupted) = tokio::select! {
-        res = &mut wait_task => {
-            (res.context("child wait task panicked")?, false)
-        }
-        () = wait_termination_signal() => {
-            if let Ok(pid_i32) = i32::try_from(child_pid) {
-                let _ = nix::sys::signal::kill(
-                    nix::unistd::Pid::from_raw(pid_i32),
-                    nix::sys::signal::Signal::SIGTERM,
-                );
-            }
-            (wait_task
-                .await
-                .context("child wait task panicked")?, true)
-        }
-    };
+    // Wait for child exit while handling Ctrl-C / SIGTERM / SIGHUP cleanly.
+    let (wait_result, interrupted) =
+        super::run_extra::wait_for_child_with_signals(child_pid, wait_task).await?;
 
     stop_bg.store(true, Ordering::Relaxed);
     if let Some(Ok(h)) = out_handle {
@@ -1330,29 +1316,6 @@ async fn run_target_or_wait(
         signal: exit_status_signal(status),
         interrupted,
     })
-}
-
-async fn wait_termination_signal() {
-    let mut sigterm =
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
-    let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok();
-    match (&mut sigterm, &mut sigint) {
-        (Some(term), Some(int)) => {
-            tokio::select! {
-                _ = term.recv() => {}
-                _ = int.recv() => {}
-            }
-        }
-        (Some(term), None) => {
-            let _ = term.recv().await;
-        }
-        (None, Some(int)) => {
-            let _ = int.recv().await;
-        }
-        (None, None) => {
-            std::future::pending::<()>().await;
-        }
-    }
 }
 
 /// Collects `root_pid` and all recursive descendant PIDs.
