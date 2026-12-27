@@ -76,12 +76,23 @@ pub fn filters() -> Value {
         })
     });
     let exceptions = ExceptionStops::filters().iter().map(|filter| {
-        json!({
-            "filter": filter.id,
-            "label": filter.label,
-            "description": filter.description,
-            "default": filter.default,
-        })
+        if filter.id == "python-raised" {
+            json!({
+                "filter": filter.id,
+                "label": filter.label,
+                "description": filter.description,
+                "default": filter.default,
+                "supportsCondition": true,
+                "conditionDescription": "Comma-separated exception types (e.g. ValueError,KeyError) or '*' for stdlib too",
+            })
+        } else {
+            json!({
+                "filter": filter.id,
+                "label": filter.label,
+                "description": filter.description,
+                "default": filter.default,
+            })
+        }
     });
     let syscalls = json!({
         "filter": SYSCALLS,
@@ -152,8 +163,8 @@ impl Selection {
         self.stopping_for(os).contains(&code)
     }
 
-    pub const fn exceptions(&self) -> ExceptionStops {
-        self.exceptions
+    pub fn exceptions(&self) -> ExceptionStops {
+        self.exceptions.clone()
     }
 
     pub const fn syscalls(&self) -> Option<&Arc<[microscope_engine::syscalls::SyscallId]>> {
@@ -201,8 +212,13 @@ impl Selection {
                 continue;
             }
 
-            if let Some(chosen) = exceptions.with(id, true) {
-                if condition.is_some() {
+            if let Some(chosen) = exceptions.clone().with(id, true) {
+                if let Some(cond) = condition {
+                    if id == "python-raised" {
+                        exceptions = chosen.with_raised_filter(Some(Arc::from(cond)));
+                        breakpoints.push(json!({"verified": true}));
+                        continue;
+                    }
                     breakpoints.push(unverified(&format!(
                         "exception filter '{id}' takes no condition"
                     )));

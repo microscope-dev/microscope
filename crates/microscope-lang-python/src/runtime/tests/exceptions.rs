@@ -31,23 +31,27 @@ fn an_exception_report_reads_its_object_and_message_or_is_refused() {
 fn python_exception_filters_are_bits_the_agent_shares() {
     let raised = exceptions::filter(agent::RAISED).expect("raised");
     let uncaught = exceptions::filter(agent::UNCAUGHT).expect("uncaught");
+    let user_uncaught = exceptions::filter(agent::USER_UNCAUGHT).expect("user-uncaught");
     assert_eq!(
-        (raised.id, uncaught.id),
-        ("python-raised", "python-uncaught")
+        (raised.id, uncaught.id, user_uncaught.id),
+        ("python-raised", "python-uncaught", "python-user-uncaught")
     );
     assert_eq!(exceptions::filter(0), None);
     assert_eq!(exceptions::filter(agent::RAISED | agent::UNCAUGHT), None);
 
-    assert!(!raised.default && !uncaught.default);
-    assert_eq!(exceptions::bits(crate::ExceptionStops::default()), 0);
-    assert_eq!(exceptions::bits(crate::ExceptionStops::NONE), 0);
+    assert!(!raised.default && uncaught.default && !user_uncaught.default);
+    assert_eq!(
+        exceptions::bits(&crate::ExceptionStops::default()),
+        agent::UNCAUGHT
+    );
+    assert_eq!(exceptions::bits(&crate::ExceptionStops::NONE), 0);
     let chosen = crate::ExceptionStops::NONE
         .with("python-uncaught", true)
         .and_then(|stops| stops.with("rust-panic", true))
         .expect("known filters");
-    assert_eq!(exceptions::bits(chosen), agent::UNCAUGHT);
+    assert_eq!(exceptions::bits(&chosen), agent::UNCAUGHT);
     let raised = crate::ExceptionStops::NONE
         .with("python-raised", true)
         .expect("a known filter");
-    assert_eq!(exceptions::bits(raised), agent::RAISED);
+    assert_eq!(exceptions::bits(&raised), agent::RAISED);
 }

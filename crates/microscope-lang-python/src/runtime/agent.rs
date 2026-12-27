@@ -127,6 +127,7 @@ pub type Eval = (u64, u64, u32, u64, String);
 
 pub const RAISED: u64 = 1;
 pub const UNCAUGHT: u64 = 2;
+pub const USER_UNCAUGHT: u64 = 4;
 
 pub const INTO: u8 = 0;
 pub const OVER: u8 = 1;
@@ -138,6 +139,10 @@ pub const NATIVE_OUT: u8 = 6;
 
 const _: () = assert!(RAISED.is_power_of_two(), "the raised filter is one bit");
 const _: () = assert!(UNCAUGHT.is_power_of_two(), "the uncaught filter is one bit");
+const _: () = assert!(
+    USER_UNCAUGHT.is_power_of_two(),
+    "the user-uncaught filter is one bit"
+);
 const _: () = assert!(RAISED != UNCAUGHT, "the exception filters' bits differ");
 const _: () = assert!(
     INTO != OVER && INTO != OUT && INTO != BACK && OVER != OUT && OVER != BACK && OUT != BACK,
@@ -151,8 +156,19 @@ pub fn script(
     step: Option<Step>,
     exceptions: u64,
 ) -> Result<String, serde_json::Error> {
+    script_with_filter(library, generation, probes, step, exceptions, None)
+}
+
+pub fn script_with_filter(
+    library: &str,
+    generation: u64,
+    probes: &[Probe<'_>],
+    step: Option<Step>,
+    exceptions: u64,
+    raised_filter: Option<&str>,
+) -> Result<String, serde_json::Error> {
     debug_assert!(
-        exceptions & !(RAISED | UNCAUGHT) == 0,
+        exceptions & !(RAISED | UNCAUGHT | USER_UNCAUGHT) == 0,
         "generation {generation}'s script stops at exceptions {exceptions:#b}, which no filter is"
     );
     debug_assert!(
@@ -177,13 +193,20 @@ pub fn script(
         || Ok("None".to_owned()),
         |step| serde_json::to_string(&step),
     )?;
+    let exc_expr = match raised_filter {
+        Some(filter) => {
+            let encoded = serde_json::to_string(&serde_json::to_string(&(exceptions, filter))?)?;
+            format!("__import__('json').loads({encoded})")
+        }
+        None => exceptions.to_string(),
+    };
 
     Ok(format!(
         "__microscope_library = {library}\n\
          __microscope_generation = {generation}\n\
          __microscope_probes = __import__('json').loads({probes_json})\n\
          __microscope_step = {step}\n\
-         __microscope_exceptions = {exceptions}\n{}",
+         __microscope_exceptions = {exc_expr}\n{}",
         bootstrap()?
     ))
 }
@@ -335,7 +358,7 @@ pub fn decode(event: u64, number: u64, argument: u64) -> Result<Report, std::syn
                 StepLoss::Late
             },
         }),
-        (4, bit @ (RAISED | UNCAUGHT), address) if address != 0 => {
+        (4, bit @ (RAISED | UNCAUGHT | USER_UNCAUGHT), address) if address != 0 => {
             Ok(Report::Exception { bit, address })
         }
         (5, number, callable) if number != 0 && callable != 0 => {

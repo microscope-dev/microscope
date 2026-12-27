@@ -521,14 +521,14 @@ pub const NODE_TASK_NOUN: (&str, &str) = ("handle", "handles");
 
 pub const TASK_NOUNS: [(&str, &str); 3] = [go::TASK_NOUN, self::tokio::TASK_NOUN, NODE_TASK_NOUN];
 
-pub const PYTHON_EXCEPTION_FILTERS: [ExceptionFilter; 2] = [
+pub const PYTHON_EXCEPTION_FILTERS: [ExceptionFilter; 3] = [
     ExceptionFilter {
         id: "python-raised",
         language: "Python",
         kind: microscope_core::LanguageExceptionKind::Raised,
-        label: "Every Python exception",
-        description: "Stop wherever Python code raises an exception, or one reaches Python code, \
-                      whether or not the program then catches it",
+        label: "Raised Python exceptions (non-stdlib, optional type filter)",
+        description: "Stop wherever non-stdlib Python code raises an exception (optionally \
+                      filtered by exception type, e.g. ValueError, or '*' for all files)",
         default: false,
     },
     ExceptionFilter {
@@ -536,8 +536,17 @@ pub const PYTHON_EXCEPTION_FILTERS: [ExceptionFilter; 2] = [
         language: "Python",
         kind: microscope_core::LanguageExceptionKind::Unhandled,
         label: "Uncaught Python exceptions",
-        description: "Stop where an exception leaves a thread's outermost Python frame, before \
-                      Python prints its traceback",
+        description: "Stop at the raising frame when an exception has no handler up to the \
+                      thread's outermost Python frame",
+        default: true,
+    },
+    ExceptionFilter {
+        id: "python-user-uncaught",
+        language: "Python",
+        kind: microscope_core::LanguageExceptionKind::Unhandled,
+        label: "Exceptions leaving user Python code",
+        description: "Stop when an exception raised in your Python files is not caught by your \
+                      code and is about to enter a library or framework",
         default: false,
     },
 ];
@@ -563,13 +572,14 @@ pub const NODE_EXCEPTION_FILTERS: [ExceptionFilter; 2] = [
     },
 ];
 
-pub const EXCEPTION_FILTERS: [ExceptionFilter; 8] = [
+pub const EXCEPTION_FILTERS: [ExceptionFilter; 9] = [
     go::EXCEPTION_FILTERS[0],
     go::EXCEPTION_FILTERS[1],
     go::EXCEPTION_FILTERS[2],
     rust::EXCEPTION_FILTERS[0],
     PYTHON_EXCEPTION_FILTERS[0],
     PYTHON_EXCEPTION_FILTERS[1],
+    PYTHON_EXCEPTION_FILTERS[2],
     NODE_EXCEPTION_FILTERS[0],
     NODE_EXCEPTION_FILTERS[1],
 ];

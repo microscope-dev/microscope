@@ -32,7 +32,7 @@ const UNCAUGHT: ExceptionFilter = ExceptionFilter {
 };
 
 #[must_use]
-pub fn pause_state(stops: ExceptionStops) -> &'static str {
+pub fn pause_state(stops: &ExceptionStops) -> &'static str {
     if stops.stops(THROWN.id) {
         "all"
     } else if stops.stops(UNCAUGHT.id) {
@@ -43,7 +43,7 @@ pub fn pause_state(stops: ExceptionStops) -> &'static str {
 }
 
 #[must_use]
-pub fn filter(stops: ExceptionStops, uncaught: bool) -> Option<&'static ExceptionFilter> {
+pub fn filter(stops: &ExceptionStops, uncaught: bool) -> Option<&'static ExceptionFilter> {
     [&EXCEPTION_FILTERS[1], &EXCEPTION_FILTERS[0]]
         .into_iter()
         .filter(|filter| uncaught || filter.kind == LanguageExceptionKind::Raised)

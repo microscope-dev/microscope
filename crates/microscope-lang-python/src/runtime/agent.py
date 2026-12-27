@@ -37,6 +37,7 @@ from types import FunctionType as _FUNCTION, ModuleType as _MODULE
 from types import TracebackType as _TRACEBACK
 
 _getframe = sys._getframe
+_is_finalizing = sys.is_finalizing
 _select = _select_mod.select
 _sleep = _time_mod.sleep
 _monotonic = _time_mod.monotonic
@@ -129,7 +130,45 @@ _SINGLETONS = (None, True, False)
 _MISSING = object()
 
 raising = 0
-RAISED, UNCAUGHT = 1, 2
+_exc_filter = None
+_exc_filter_names = None
+_exc_tables = {}
+RAISED, UNCAUGHT, USER_UNCAUGHT = 1, 2, 4
+
+def _build_stdlib_dirs():
+    dirs = set()
+    os_mod = sys.modules.get('os')
+    os_file = dict.get(os_mod.__dict__, '__file__') if type(os_mod) is _MODULE else None
+    if type(os_file) is str and os_file:
+        d = _dirname(os_file)
+        if d:
+            dirs.add(d.rstrip('/') + '/')
+            try:
+                dirs.add(_realpath(d).rstrip('/') + '/')
+            except (OSError, ValueError):
+                pass
+    for prefix in (getattr(sys, 'base_prefix', None), getattr(sys, 'prefix', None)):
+        if type(prefix) is str and prefix:
+            ver = f'python{sys.version_info[0]}.{sys.version_info[1]}'
+            for sub in (f'lib/{ver}', f'lib/{ver}t', 'Lib'):
+                cand = _join(prefix, sub)
+                if _exists(cand):
+                    dirs.add(cand.rstrip('/') + '/')
+                    try:
+                        dirs.add(_realpath(cand).rstrip('/') + '/')
+                    except (OSError, ValueError):
+                        pass
+    return tuple(dirs)
+
+_STDLIB_DIRS = _build_stdlib_dirs()
+
+_os_errno = OSError.__dict__.get('errno')
+_os_strerror = OSError.__dict__.get('strerror')
+_os_filename = OSError.__dict__.get('filename')
+_os_filename2 = OSError.__dict__.get('filename2')
+_eg_cls = getattr(_builtins, 'BaseExceptionGroup', None)
+_eg_message = _eg_cls.__dict__.get('message') if _eg_cls is not None else None
+_eg_exceptions = _eg_cls.__dict__.get('exceptions') if _eg_cls is not None else None
 
 MAX_TEXT = 1000
 
@@ -687,6 +726,7 @@ def _record_stop_frame(frame):
 
 def clear():
     global tool, probes, step, stepping, stepped, raising, _pause_requested, _step_return
+    global _exc_filter, _exc_filter_names
     if tool is not None:
         if not hasattr(monitoring, 'clear_tool_id'):
 
@@ -704,6 +744,8 @@ def clear():
     probes = ()
     step = stepping = stepped = None
     raising = 0
+    _exc_filter = None
+    _exc_filter_names = None
     _pause_requested = False
     _step_return = None
     discovered.clear()
@@ -792,9 +834,9 @@ def global_mask():
             mask |= events.CALL
     if _pause_requested:
         mask |= events.LINE
-    if raising & RAISED:
+    if raising & (RAISED | UNCAUGHT | USER_UNCAUGHT):
         mask |= events.RAISE
-    if raising & UNCAUGHT:
+    if raising & (UNCAUGHT | USER_UNCAUGHT):
         mask |= events.PY_UNWIND
     return mask
 
@@ -1130,9 +1172,13 @@ def discover(code):
         monitoring.set_local_events(tool, code, mask)
 
     def expired(reference):
-        with lock:
+        if _is_finalizing() or not lock.acquire(blocking=False):
+            return
+        try:
             if discovered.get(identity) is reference:
                 discovered.pop(identity, None)
+        finally:
+            lock.release()
     discovered[identity] = _weakref.ref(code, expired)
     assert discovered[identity]() is code, "discovered code is not the code it names"
 
@@ -1341,6 +1387,161 @@ def main_module(frame, caller):
     return False
 
 
+def _safe_primitive_repr(val):
+    t = type(val)
+    if t is str:
+        r = repr(val)
+        return r[:200] + '…' if len(r) > 200 else r
+    if t in (int, float, bool, bytes) or val is None:
+        r = repr(val)
+        return r[:200] + '…' if len(r) > 200 else r
+    return f'<{_qualname(t)}>'
+
+
+def _is_stdlib_file(filename):
+    if not filename:
+        return True
+    if filename.startswith('<frozen '):
+        return True
+    if filename in ('<string>', '<stdin>'):
+        return False
+    if filename.startswith('<'):
+        return True
+    if '/site-packages/' in filename or '/dist-packages/' in filename:
+        return False
+    for d in _STDLIB_DIRS:
+        if filename.startswith(d):
+            return True
+    return False
+
+
+def _is_user_file(filename):
+    if not filename:
+        return False
+    if filename in ('<string>', '<stdin>'):
+        return True
+    if filename.startswith('<'):
+        return False
+    if '/site-packages/' in filename or '/dist-packages/' in filename:
+        return False
+    return not _is_stdlib_file(filename)
+
+
+def _matches_exc_type(exc, names):
+    if names is None:
+        return True
+    for cls in _mro(type(exc)):
+        q = _qualname(cls)
+        if q in names:
+            return True
+        m = _module(cls)
+        if type(m) is str and (m + '.' + q) in names:
+            return True
+    return False
+
+
+def _mark_seen_exc(attr, exc):
+    ring = getattr(_local, attr, None)
+    if ring is None:
+        ring = []
+        setattr(_local, attr, ring)
+    for prev in ring:
+        if prev is exc:
+            return True
+    ring.append(exc)
+    if len(ring) > 16:
+        del ring[0]
+    return False
+
+
+def _parse_exc_table(code):
+    cid = id(code)
+    cached = _exc_tables.get(cid)
+    if cached is not None:
+        return cached
+    table = code.co_exceptiontable
+    entries = []
+    i = 0
+    n = len(table)
+    while i < n:
+        b = table[i]
+        i += 1
+        start = b & 0x3f
+        while b & 0x40 and i < n:
+            b = table[i]
+            i += 1
+            start = (start << 6) | (b & 0x3f)
+        if i >= n:
+            break
+        b = table[i]
+        i += 1
+        length = b & 0x3f
+        while b & 0x40 and i < n:
+            b = table[i]
+            i += 1
+            length = (length << 6) | (b & 0x3f)
+        if i >= n:
+            break
+        b = table[i]
+        i += 1
+        target = b & 0x3f
+        while b & 0x40 and i < n:
+            b = table[i]
+            i += 1
+            target = (target << 6) | (b & 0x3f)
+        if i >= n:
+            break
+        b = table[i]
+        i += 1
+        while b & 0x40 and i < n:
+            b = table[i]
+            i += 1
+        entries.append((start * 2, (start + length) * 2, target * 2))
+    result = tuple(entries)
+    if len(_exc_tables) > 2048:
+        _exc_tables.clear()
+    _exc_tables[cid] = result
+    return result
+
+
+def _has_handler_at(code, lasti):
+    if type(lasti) is not int or lasti < 0:
+        return False
+    for start, end, _ in _parse_exc_table(code):
+        if start <= lasti < end:
+            return True
+    return False
+
+
+def _has_handler_to_outermost(frame):
+    cur = frame
+    for _ in range(4096):
+        if cur is None:
+            return True
+        is_outer = outermost(cur)
+        if is_outer and _bootstrap is not None and cur.f_back is not None and cur.f_back.f_code is _bootstrap:
+            # Thread.run wraps target() in `try: ... finally: del self._target`
+            # which always re-raises; treat it as having no catching handler.
+            return False
+        if _has_handler_at(cur.f_code, cur.f_lasti):
+            return True
+        if is_outer:
+            return False
+        cur = cur.f_back
+    return True
+
+
+def _leaves_user_code(frame):
+    cur = frame
+    for _ in range(4096):
+        if cur is None or not _is_user_file(cur.f_code.co_filename):
+            return True
+        if _has_handler_at(cur.f_code, cur.f_lasti):
+            return False
+        cur = cur.f_back
+    return False
+
+
 def described(exc):
 
     cls = type(exc)
@@ -1348,21 +1549,33 @@ def described(exc):
     module = _module(cls)
     if type(module) is str and module not in ('builtins', '__main__'):
         name = module + '.' + name
-    method = None
-    for klass in _mro(cls):
-        method = _namespace(klass).get('__str__')
-        if method is not None:
-            break
-    args = _args(exc)
     text = None
-    if type(args) is tuple:
-        if method is _BASE_STR:
-            if not args:
-                text = ''
-            elif len(args) == 1 and type(args[0]) is str:
-                text = args[0]
-        elif method is _KEY_STR and len(args) == 1 and type(args[0]) is str:
-            text = repr(args[0])
+    if issubclass(cls, OSError):
+        errno = _os_errno.__get__(exc) if _os_errno is not None else None
+        strerror = _os_strerror.__get__(exc) if _os_strerror is not None else None
+        filename = _os_filename.__get__(exc) if _os_filename is not None else None
+        filename2 = _os_filename2.__get__(exc) if _os_filename2 is not None else None
+        if type(errno) is int and type(strerror) is str:
+            text = f'[Errno {errno}] {strerror}'
+            if filename is not None:
+                text += ': ' + _safe_primitive_repr(filename)
+                if filename2 is not None:
+                    text += ' -> ' + _safe_primitive_repr(filename2)
+    elif _eg_cls is not None and issubclass(cls, _eg_cls):
+        msg = _eg_message.__get__(exc) if _eg_message is not None else None
+        subs = _eg_exceptions.__get__(exc) if _eg_exceptions is not None else None
+        if type(msg) is str and type(subs) is tuple:
+            sub_word = 'sub-exception' if len(subs) == 1 else 'sub-exceptions'
+            text = f'{msg} ({len(subs)} {sub_word})'
+    if text is None:
+        args = _args(exc)
+        if type(args) is tuple and args:
+            if issubclass(cls, KeyError) and len(args) == 1:
+                text = _safe_primitive_repr(args[0])
+            elif len(args) == 1:
+                text = args[0] if type(args[0]) is str else _safe_primitive_repr(args[0])
+            else:
+                text = '(' + ', '.join(_safe_primitive_repr(a) for a in args) + ')'
     if not text:
         return name
     if len(text) > MAX_TEXT:
@@ -1386,31 +1599,52 @@ def origin(exc):
     return f', raised in {code.co_qualname} at {place}'
 
 
+def _pack_exception(bit, message, exc):
+    encoded = message.encode('utf-8', 'backslashreplace')
+    text = (ctypes.c_char * len(encoded)).from_buffer_copy(encoded)
+    record = (ctypes.c_uint64 * 3)(id(exc), ctypes.addressof(text), len(encoded))
+    return [(4, bit, ctypes.addressof(record), (record, text, exc))]
+
+
 def exception_event(event, frame, exc):
 
     assert event in ('RAISE', 'PY_UNWIND'), f"exception report at {event}"
     if not issubclass(type(exc), BaseException):
         return []
     if event == 'RAISE':
-        if not raising & RAISED:
+        if (raising & UNCAUGHT and not issubclass(type(exc), SystemExit)
+                and not _has_handler_to_outermost(frame)
+                and not _mark_seen_exc('seen_uncaught', exc)):
+            _mark_seen_exc('seen_raised', exc)
+            return _pack_exception(UNCAUGHT, described(exc), exc)
+        if (raising & USER_UNCAUGHT and not issubclass(type(exc), SystemExit)
+                and _is_user_file(frame.f_code.co_filename)
+                and _leaves_user_code(frame)
+                and not _mark_seen_exc('seen_user_uncaught', exc)):
+            _mark_seen_exc('seen_raised', exc)
+            return _pack_exception(USER_UNCAUGHT, described(exc), exc)
+        if not (raising & RAISED):
             return []
-
-        entry = _traceback(exc)
-        following = entry.tb_next if type(entry) is _TRACEBACK else None
-        if type(following) is _TRACEBACK and following.tb_frame.f_back is frame:
+        if _exc_filter != '*' and _is_stdlib_file(frame.f_code.co_filename):
             return []
-        bit, message = RAISED, described(exc)
+        if not _matches_exc_type(exc, _exc_filter_names):
+            return []
+        if _mark_seen_exc('seen_raised', exc):
+            return []
+        return _pack_exception(RAISED, described(exc), exc)
     else:
-
-        if (not raising & UNCAUGHT or not outermost(frame)
-                or issubclass(type(exc), SystemExit)):
-            return []
-        bit, message = UNCAUGHT, described(exc) + origin(exc)
-    encoded = message.encode('utf-8', 'backslashreplace')
-    text = (ctypes.c_char * len(encoded)).from_buffer_copy(encoded)
-    record = (ctypes.c_uint64 * 3)(id(exc), ctypes.addressof(text), len(encoded))
-
-    return [(4, bit, ctypes.addressof(record), (record, text, exc))]
+        if (raising & UNCAUGHT and outermost(frame)
+                and not issubclass(type(exc), SystemExit)
+                and not _mark_seen_exc('seen_uncaught', exc)):
+            return _pack_exception(UNCAUGHT, described(exc) + origin(exc), exc)
+        if (raising & USER_UNCAUGHT
+                and not issubclass(type(exc), SystemExit)
+                and _is_user_file(frame.f_code.co_filename)
+                and frame.f_back is not None
+                and not _is_user_file(frame.f_back.f_code.co_filename)
+                and not _mark_seen_exc('seen_user_uncaught', exc)):
+            return _pack_exception(USER_UNCAUGHT, described(exc) + origin(exc), exc)
+        return []
 
 
 def _is_own_error(exc):
@@ -1965,7 +2199,7 @@ def _stop_command_thread(detach_bootstrap=False):
         if watch_agent is not None:
             watch_agent(None, None, None)
     done = _cmd_done
-    if done is None:
+    if done is None or _thread.get_native_id() == _cmd_tid[0]:
         return
     tid = _cmd_tid[0]
     stop_w = _cmd_stop_w
@@ -1995,7 +2229,8 @@ def _stop_command_thread(detach_bootstrap=False):
 def configure(library, wanted_generation, wanted_probes, replacement=None,
               wanted_step=None, wanted_exceptions=0, wanted_assignment=None, wanted_eval=None):
     global _library, hook, generation, tool, probes, _owner, _control, _sequence, _state, _wake_fd
-    global _configured_in, step, stepping, step_generation, raising, assignment, eval_req
+    global _configured_in, step, stepping, stepped, step_generation, raising, assignment, eval_req
+    global _exc_filter, _exc_filter_names, _pause_requested, _step_return
     if type(wanted_generation) is not int or not 0 <= wanted_generation < 2**64:
         raise CommandError("invalid microscope generation")
     if library == _owner and wanted_generation <= generation:
@@ -2036,7 +2271,17 @@ def configure(library, wanted_generation, wanted_probes, replacement=None,
                 or not 0 < wanted_step[4] < 2**64):
             raise CommandError("invalid microscope step")
         wanted_step = tuple(wanted_step)
-    if type(wanted_exceptions) is not int or not 0 <= wanted_exceptions <= RAISED | UNCAUGHT:
+    wanted_exc_filter = None
+    if type(wanted_exceptions) in (list, tuple) and len(wanted_exceptions) == 2:
+        exc_bits, exc_filt = wanted_exceptions
+        if (type(exc_bits) is not int
+                or not 0 <= exc_bits <= (RAISED | UNCAUGHT | USER_UNCAUGHT)
+                or (exc_filt is not None and type(exc_filt) is not str)):
+            raise CommandError("invalid microscope exceptions")
+        wanted_exceptions = exc_bits
+        wanted_exc_filter = exc_filt
+    elif (type(wanted_exceptions) is not int
+            or not 0 <= wanted_exceptions <= (RAISED | UNCAUGHT | USER_UNCAUGHT)):
         raise CommandError("invalid microscope exceptions")
     if wanted_assignment is not None:
         wanted_assignment = valid_assignment(wanted_assignment)
@@ -2048,6 +2293,40 @@ def configure(library, wanted_generation, wanted_probes, replacement=None,
 
     kept = (step, stepping, step_generation) if (
         wanted_step is not None and step is not None and step[0] == wanted_step[0]) else None
+    if (library == _owner and tool is not None
+            and monitoring.get_tool(tool) == "microscope"
+            and wanted_probes == probes
+            and (wanted_probes or wanted_step is not None or wanted_exceptions)):
+        try:
+            _configured_in = _getpid()
+            generation = wanted_generation
+            assignment = wanted_assignment
+            eval_req = wanted_eval
+            raising = wanted_exceptions
+            _exc_filter = wanted_exc_filter
+            if wanted_exc_filter and wanted_exc_filter != '*':
+                parts = tuple(p.strip() for p in wanted_exc_filter.split(',') if p.strip())
+                _exc_filter_names = frozenset(parts) if parts else None
+            else:
+                _exc_filter_names = None
+            _pause_requested = False
+            _step_return = None
+            if kept is None:
+                if stepped is not None:
+                    prev_code = stepped[0]
+                    stepped = None
+                    monitoring.set_local_events(tool, prev_code, local_mask(prev_code))
+                step, stepping, step_generation = wanted_step, None, generation
+            monitoring.set_events(tool, global_mask())
+            monitoring.restart_events()
+            _refresh_snap()
+        except Exception:
+            return failed(generation)
+        except BaseException:
+            interrupted(generation)
+            raise
+        return (0, generation, tool)
+
     clear()
     if library != _owner:
         _close_wake_locked()
@@ -2081,6 +2360,12 @@ def configure(library, wanted_generation, wanted_probes, replacement=None,
     try:
         probes = wanted_probes
         raising = wanted_exceptions
+        _exc_filter = wanted_exc_filter
+        if wanted_exc_filter and wanted_exc_filter != '*':
+            parts = tuple(p.strip() for p in wanted_exc_filter.split(',') if p.strip())
+            _exc_filter_names = frozenset(parts) if parts else None
+        else:
+            _exc_filter_names = None
         active_numbers = set()
         for probe in probes:
             if len(probe) == 10:
@@ -2269,8 +2554,13 @@ def forked():
         pass
 
 
+def _on_exit():
+    _flush_logs()
+    _stop_command_thread(detach_bootstrap=True)
+
+
 _register_at_fork(before=forking, after_in_parent=forked_parent, after_in_child=forked)
-_atexit.register(_flush_logs)
+_atexit.register(_on_exit)
 
 
 _pending = [value.__code__ for value in tuple(globals().values())

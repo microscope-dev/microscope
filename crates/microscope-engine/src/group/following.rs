@@ -170,7 +170,9 @@ pub(crate) fn share<P: TargetRead>(ctrl: &mut Controller<P>, setting: Setting) {
     let mut settings = membership.following.settings();
     let changed = match setting {
         Setting::Signal(signal, policy) => settings.signals.insert(signal, policy) != Some(policy),
-        Setting::ExceptionStops(stops) => settings.exception_stops.replace(stops) != Some(stops),
+        Setting::ExceptionStops(stops) => {
+            settings.exception_stops.replace(stops.clone()) != Some(stops)
+        }
         Setting::ExecStops(stops) => settings.exec_stops.replace(stops) != Some(stops),
         Setting::StepIntoRuntime(enter) => settings.step_into_runtime.replace(enter) != Some(enter),
         Setting::StepSkips(skips) => settings.step_skips.replace(skips.clone()) != Some(skips),

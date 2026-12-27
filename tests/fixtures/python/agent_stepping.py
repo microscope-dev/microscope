@@ -1,5 +1,6 @@
 import _thread
 import asyncio
+import ctypes
 import json
 import sys
 import threading
@@ -62,6 +63,9 @@ class Debugger:
         agent._control[8:16] = self.generation.to_bytes(8, 'little')
 
     def report(self, event, number, argument):
+        if event == 8:
+            decoded = json.loads(ctypes.string_at(argument, number))
+            event, number, argument = 2, decoded[0], 0
         if event not in (1, 2):
             return
         frame = program_frame()
@@ -438,7 +442,7 @@ for mode in sys.argv[2].split(','):
         assert debugger.kinds()[2] == (2, 1, 0), debugger.kinds()
     elif mode == 'malformed':
         good = [1, OVER, 1, 0, 1]
-        for bad in ([0, OVER, 1, 0, 1], [1, 4, 1, 0, 1], [1, OVER, 0, 0, 1],
+        for bad in ([0, OVER, 1, 0, 1], [1, 7, 1, 0, 1], [1, OVER, 0, 0, 1],
                     [1, OVER, 1, -1, 1], [1, OVER, 1, 0, 0], [1, OVER, 1, 0],
                     [1, OVER, 1, 0, 1, 2], [1, OVER, 1, 0, True], {'step': 1},
                     [1, OVER, 1, 0, 2**64], [1.0, OVER, 1, 0, 1]):

@@ -135,11 +135,36 @@ impl PythonSession {
         Self::launch_with(interpreter, fixture, arguments, &[]).await
     }
 
+    pub async fn launch_without_exceptions(
+        interpreter: &str,
+        fixture: &str,
+        arguments: &[&str],
+    ) -> Self {
+        Self::launch_with_exceptions(
+            interpreter,
+            fixture,
+            arguments,
+            &[],
+            Some(microscope::ExceptionStops::NONE),
+        )
+        .await
+    }
+
     pub async fn launch_with(
         interpreter: &str,
         fixture: &str,
         arguments: &[&str],
         environment: &[(&str, &str)],
+    ) -> Self {
+        Self::launch_with_exceptions(interpreter, fixture, arguments, environment, None).await
+    }
+
+    async fn launch_with_exceptions(
+        interpreter: &str,
+        fixture: &str,
+        arguments: &[&str],
+        environment: &[(&str, &str)],
+        exceptions: Option<microscope::ExceptionStops>,
     ) -> Self {
         let streams = Streams::new();
         let debug_files = DebugFileOptions {
@@ -151,6 +176,14 @@ impl PythonSession {
             python::interpreter(interpreter),
             &debug_files,
         );
+        if let Some(stops) = exceptions {
+            scenario
+                .operation(
+                    "set exception stops",
+                    scenario.handle().set_exception_stops(stops),
+                )
+                .await;
+        }
 
         let running = scenario
             .start_running_with(LaunchOptions {
@@ -185,6 +218,17 @@ impl PythonSession {
         arguments: &[&str],
         breakpoints: Vec<(BreakpointSpec, BreakpointOptions)>,
     ) -> (Self, StopReason, broadcast::Receiver<DebuggerEvent>) {
+        Self::launch_to_stop_with_exceptions(interpreter, fixture, arguments, breakpoints, None)
+            .await
+    }
+
+    pub async fn launch_to_stop_with_exceptions(
+        interpreter: &str,
+        fixture: &str,
+        arguments: &[&str],
+        breakpoints: Vec<(BreakpointSpec, BreakpointOptions)>,
+        exceptions: Option<microscope::ExceptionStops>,
+    ) -> (Self, StopReason, broadcast::Receiver<DebuggerEvent>) {
         let streams = Streams::new();
         let debug_files = DebugFileOptions {
             directories: python::debug_directory(interpreter).into_iter().collect(),
@@ -195,6 +239,14 @@ impl PythonSession {
             python::interpreter(interpreter),
             &debug_files,
         );
+        if let Some(stops) = exceptions {
+            scenario
+                .operation(
+                    "set exception stops",
+                    scenario.handle().set_exception_stops(stops),
+                )
+                .await;
+        }
         for (spec, options) in breakpoints {
             scenario
                 .operation(

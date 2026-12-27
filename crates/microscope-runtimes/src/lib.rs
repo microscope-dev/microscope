@@ -14,6 +14,7 @@
 )]
 
 use std::fmt;
+use std::sync::Arc;
 
 use microscope_core::ExceptionFilter;
 pub(crate) use microscope_primitives::span;
@@ -28,9 +29,10 @@ pub mod protocol {
     pub use microscope_core::{ExceptionFilter, LanguageExceptionKind};
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ExceptionStops {
     stopping: u64,
+    raised_filter: Option<Arc<str>>,
 }
 
 const _: () = assert!(runtime_model::EXCEPTION_FILTERS.len() <= 64);
@@ -43,6 +45,7 @@ impl Default for ExceptionStops {
             .filter(|(_, filter)| filter.default)
             .fold(Self::NONE, |stops, (index, _)| Self {
                 stopping: stops.stopping | Self::bit_at(index),
+                raised_filter: None,
             })
     }
 }
@@ -62,7 +65,10 @@ impl fmt::Debug for ExceptionStops {
 }
 
 impl ExceptionStops {
-    pub const NONE: Self = Self { stopping: 0 };
+    pub const NONE: Self = Self {
+        stopping: 0,
+        raised_filter: None,
+    };
 
     #[must_use]
     pub const fn filters() -> &'static [ExceptionFilter] {
@@ -81,19 +87,36 @@ impl ExceptionStops {
     }
 
     #[must_use]
-    pub fn stops(self, filter: &str) -> bool {
+    pub fn stops(&self, filter: &str) -> bool {
         Self::bit(filter).is_some_and(|bit| self.stopping & bit != 0)
+    }
+
+    #[must_use]
+    pub fn raised_filter(&self) -> Option<&str> {
+        self.raised_filter.as_deref()
     }
 
     #[must_use]
     pub fn with(self, filter: &str, stops: bool) -> Option<Self> {
         let bit = Self::bit(filter)?;
+        let raised_filter = if filter == "python-raised" && !stops {
+            None
+        } else {
+            self.raised_filter
+        };
         Some(Self {
             stopping: if stops {
                 self.stopping | bit
             } else {
                 self.stopping & !bit
             },
+            raised_filter,
         })
+    }
+
+    #[must_use]
+    pub fn with_raised_filter(mut self, filter: Option<Arc<str>>) -> Self {
+        self.raised_filter = filter;
+        self
     }
 }

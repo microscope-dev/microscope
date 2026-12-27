@@ -157,17 +157,14 @@ fn a_launched_python_program_breaks_steps_and_stops_at_an_uncaught_exception() {
     let stop = resume(&mut dap, "continue", &stop);
     assert_eq!(stop.reason, "exception", "{stop:?}");
     assert_eq!(stop.body["text"], "unhandled exception", "{stop:?}");
-    let raised = format!(
-        "RuntimeError: worker failed, raised in worker at {}:{}",
-        python::fixture("stepping.py").display(),
-        line("WORKER_RAISE")
+    assert_eq!(
+        stop.body["description"], "RuntimeError: worker failed",
+        "{stop:?}"
     );
-    assert_eq!(stop.body["description"], raised, "{stop:?}");
     let info = dap.request("exceptionInfo", json!({"threadId": stop.thread}));
     assert_eq!(info["breakMode"], "unhandled", "{info}");
-    assert_eq!(info["description"], raised, "{info}");
-    let frame = focused(&mut dap, &stop);
-    assert_eq!(frame["name"], "Thread.run", "{frame}");
+    assert_eq!(info["description"], "RuntimeError: worker failed", "{info}");
+    assert_focused(&mut dap, &stop, "worker", "WORKER_RAISE");
 
     assert_verified_once_confirmed(&mut dap, started.mark);
 

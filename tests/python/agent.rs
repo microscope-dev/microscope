@@ -336,7 +336,7 @@ async fn native_reports_cross_the_public_debugger_boundary() {
     std::fs::write(&script, python_agent::bootstrap().expect("bootstrap")).expect("write agent");
 
     for interpreter in PEP_768 {
-        let (mut session, reason, _) = PythonSession::launch_to_stop(
+        let (mut session, reason, _) = PythonSession::launch_to_stop_with_exceptions(
             interpreter,
             "agent.py",
             &[
@@ -352,6 +352,7 @@ async fn native_reports_cross_the_public_debugger_boundary() {
                     ..BreakpointOptions::default()
                 },
             )],
+            Some(microscope::ExceptionStops::NONE),
         )
         .await;
         assert!(
@@ -421,7 +422,7 @@ async fn bootstrap_failure_reports_its_generation_through_the_owned_library() {
         .expect("write script");
 
     for interpreter in PEP_768 {
-        let (mut session, reason, _) = PythonSession::launch_to_stop(
+        let (mut session, reason, _) = PythonSession::launch_to_stop_with_exceptions(
             interpreter,
             "agent.py",
             &[
@@ -430,6 +431,7 @@ async fn bootstrap_failure_reports_its_generation_through_the_owned_library() {
                 "--failed-bootstrap",
             ],
             Vec::new(),
+            Some(microscope::ExceptionStops::NONE),
         )
         .await;
         assert!(
@@ -469,7 +471,7 @@ async fn user_reentry_and_interruptions_are_visible_at_the_native_boundary(inter
             ("reentry", "monitoring coverage is unconfirmed"),
             ("keyboard", "interruption is preserved"),
         ] {
-            let (mut session, reason, _) = PythonSession::launch_to_stop(
+            let (mut session, reason, _) = PythonSession::launch_to_stop_with_exceptions(
                 interpreter,
                 "agent_safety.py",
                 &[
@@ -479,6 +481,7 @@ async fn user_reentry_and_interruptions_are_visible_at_the_native_boundary(inter
                     "--native",
                 ],
                 Vec::new(),
+                Some(microscope::ExceptionStops::NONE),
             )
             .await;
             assert!(
@@ -805,7 +808,8 @@ async fn an_agent_installs_from_a_thread_paused_among_the_loops_instructions() {
     use crate::session::PythonSession;
     use microscope::StopReason;
     for interpreter in ["3.14", "standalone-3.14", "3.15t"] {
-        let mut session = PythonSession::launch(interpreter, "control_spin.py", &[]).await;
+        let mut session =
+            PythonSession::launch_without_exceptions(interpreter, "control_spin.py", &[]).await;
         let truth = session.stop_at("initial").await;
         let main = main_thread(&truth);
         session.go_on().await;

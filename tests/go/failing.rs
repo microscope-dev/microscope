@@ -249,7 +249,7 @@ async fn exceptions_stop_as_chosen() {
         .with("raised", true)
         .expect("Go declares its panics");
     for fixture in BUILDS {
-        let (mut scenario, reason) = launched(fixture, "recovered", raised).await;
+        let (mut scenario, reason) = launched(fixture, "recovered", raised.clone()).await;
         let (kind, message) = exception(&reason, fixture);
         assert_eq!(kind, LanguageExceptionKind::Raised, "{fixture}");
         assert_eq!(
@@ -267,7 +267,7 @@ async fn exceptions_stop_as_chosen() {
         assert_eq!(reason, StopReason::Exited(ExitStatus::Code(0)), "{fixture}");
         scenario.shutdown().await;
 
-        let (mut scenario, reason) = launched(fixture, "float", raised).await;
+        let (mut scenario, reason) = launched(fixture, "float", raised.clone()).await;
         let first = exception(&reason, fixture);
         assert_eq!(
             first,
@@ -298,7 +298,7 @@ async fn a_panic_preempted_as_it_begins_stops_once() {
         .with("raised", true)
         .expect("Go declares its panics");
     for fixture in BUILDS {
-        let (mut scenario, reason) = launched(fixture, "recovered", raised).await;
+        let (mut scenario, reason) = launched(fixture, "recovered", raised.clone()).await;
         let (kind, _) = exception(&reason, fixture);
         assert_eq!(kind, LanguageExceptionKind::Raised, "{fixture}");
 

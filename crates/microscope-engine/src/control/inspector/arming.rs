@@ -177,7 +177,7 @@ pub(in crate::control) fn arm_inspector<P: LiveTraceOps>(
         });
     }
     inspector.desired = arming.breakpoints.to_vec();
-    inspector.pausing = inspector_protocol::pause_state(arming.exceptions);
+    inspector.pausing = inspector_protocol::pause_state(&arming.exceptions);
     super::steps::sync_step_gates(ctrl, true)
         .map_err(|error| Arc::<str>::from(error.to_string()))?;
     sync_inspector(ctrl, runtime);

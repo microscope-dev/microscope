@@ -109,7 +109,7 @@ impl From<&Arming<'_>> for Desired {
             step: arming.step.cloned(),
             assignment: arming.assignment.cloned(),
             eval: arming.eval.cloned(),
-            exceptions: arming.exceptions,
+            exceptions: arming.exceptions.clone(),
         }
     }
 }
@@ -481,7 +481,7 @@ fn disarm_agent<P: LiveTraceOps>(
             step: None,
             assignment: None,
             eval: None,
-            exceptions: crate::ExceptionStops::default(),
+            exceptions: crate::ExceptionStops::NONE,
         };
 
         let writes = crate::inspect::runtimes::with_runtime_stop(
@@ -590,8 +590,12 @@ pub(super) fn arm_agent<P: LiveTraceOps>(
             }
             Err(AgentFailure::Initializing | AgentFailure::NoThread) => {
                 installation.sent = Some(wanted);
-                installation.state = State::Waiting;
-                Err("waiting for an initialized interpreter thread outside the agent".into())
+                if let State::Refused(existing) = &installation.state {
+                    Err(Arc::clone(existing))
+                } else {
+                    installation.state = State::Waiting;
+                    Err("waiting for an initialized interpreter thread outside the agent".into())
+                }
             }
             Err(reason) => {
                 let reason: Arc<str> = reason.to_string().into();
@@ -1163,7 +1167,7 @@ pub(super) fn agent_entry_hooks<P: LiveTraceOps>(
             .as_ref()
             .filter(|(runtime, _)| *runtime == bound.id)
             .map(|(_, eval)| eval),
-        exceptions: ctrl.runtimes.exception_stops,
+        exceptions: ctrl.runtimes.exception_stops.clone(),
     };
 
     if !agent.wanted(&arming) {

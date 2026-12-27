@@ -98,6 +98,15 @@ pub(super) fn step<P: LiveTraceOps>(
 ) {
     use super::{awaits, new_task, runtime_steps, step_targets, stepping};
 
+    let frame = if matches!(kind, StepKind::Instruction | StepKind::OverInstruction)
+        && frame != StackFrameId::INNERMOST
+        && runtime_steps::interpreted_frame(ctrl, stop_id, pid, frame).is_some()
+    {
+        StackFrameId::INNERMOST
+    } else {
+        frame
+    };
+
     let valid = match (kind, call) {
         (StepKind::Advance, _) => Err(Error::AdvanceWithoutLocation),
         (StepKind::IntoSource, _) | (_, None) => {

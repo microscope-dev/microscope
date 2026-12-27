@@ -36,7 +36,7 @@ pub(super) fn set_exception_stops<P: LiveTraceOps>(
     let previous = std::mem::replace(&mut ctrl.runtimes.exception_stops, stops);
     if super::internal_stops::sites_live(ctrl) {
         sync_runtime_hooks(ctrl)?;
-        if previous != stops {
+        if previous != ctrl.runtimes.exception_stops {
             super::managed::rearm_reporting_runtimes(ctrl);
         }
     }
@@ -58,7 +58,7 @@ pub(super) fn sync_runtime_hooks<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> R
     if inferior.observer {
         return Ok(());
     }
-    let stops = ctrl.runtimes.exception_stops;
+    let stops = ctrl.runtimes.exception_stops.clone();
     let wanted = runtimes
         .iter()
         .flat_map(|runtime| {

@@ -440,9 +440,16 @@ impl RuntimeAgent for PythonRuntime {
         arming: &Arming<'_>,
     ) -> Result<String, Arc<str>> {
         let stepping = self.reading()?.step(stop, arming)?;
-        let exceptions = exceptions::bits(arming.exceptions);
-        let source = agent::script(library, generation, &probes(arming)?, stepping, exceptions)
-            .map_err(|failure| Arc::<str>::from(failure.to_string()))?;
+        let exceptions = exceptions::bits(&arming.exceptions);
+        let source = agent::script_with_filter(
+            library,
+            generation,
+            &probes(arming)?,
+            stepping,
+            exceptions,
+            arming.exceptions.raised_filter(),
+        )
+        .map_err(|failure| Arc::<str>::from(failure.to_string()))?;
         let claim_key = serde_json::to_string(&format!("_microscope_asked_{library}_{generation}"))
             .map_err(|failure| Arc::<str>::from(failure.to_string()))?;
         let mut script = format!(
@@ -524,14 +531,14 @@ impl RuntimeAgent for PythonRuntime {
         let stepping = reading.step(stop, arming)?;
         let assignment = reading.assignment(stop, arming)?;
         let eval = reading.eval_request(stop, arming)?;
-        let exceptions = exceptions::bits(arming.exceptions);
+        let exceptions = exceptions::bits(&arming.exceptions);
         command_with_eval(
             stop,
             control,
             (previous, generation),
             &probes(arming)?,
             stepping,
-            exceptions,
+            (exceptions, arming.exceptions.raised_filter()),
             (assignment, eval),
         )
     }
@@ -560,7 +567,7 @@ impl RuntimeAgent for PythonRuntime {
             || arming.step.is_some()
             || arming.assignment.is_some()
             || arming.eval.is_some()
-            || exceptions::bits(arming.exceptions) != 0
+            || exceptions::bits(&arming.exceptions) != 0
     }
 
     fn internal_hooks(&self) -> &[microscope_runtimes::runtime_model::HookPlace] {
@@ -858,7 +865,7 @@ pub(super) fn command(
         generations,
         probes,
         stepping,
-        exceptions,
+        (exceptions, None),
         (assignment, None),
     )
 }
@@ -869,11 +876,11 @@ fn command_with_eval(
     (previous, generation): (u64, u64),
     probes: &[agent::Probe<'_>],
     stepping: Option<agent::Step>,
-    exceptions: u64,
+    (exceptions, raised_filter): (u64, Option<&str>),
     (assignment, eval): (Option<agent::Assignment>, Option<agent::Eval>),
 ) -> Result<Vec<RuntimeWrite>, Arc<str>> {
     debug_assert!(
-        exceptions & !(agent::RAISED | agent::UNCAUGHT) == 0,
+        exceptions & !(agent::RAISED | agent::UNCAUGHT | agent::USER_UNCAUGHT) == 0,
         "generation {generation}'s command stops at exceptions {exceptions:#b}, which no filter is"
     );
     debug_assert!(
@@ -918,14 +925,18 @@ fn command_with_eval(
         return Err("the Python command header or acknowledged sequence changed".into());
     }
 
+    let exc_value = raised_filter.map_or_else(
+        || serde_json::json!(exceptions),
+        |filter| serde_json::json!([exceptions, filter]),
+    );
     let payload = match (assignment, eval) {
         (assignment, Some(eval)) => {
-            serde_json::to_vec(&(generation, probes, stepping, exceptions, assignment, eval))
+            serde_json::to_vec(&(generation, probes, stepping, exc_value, assignment, eval))
         }
         (Some(assignment), None) => {
-            serde_json::to_vec(&(generation, probes, stepping, exceptions, assignment))
+            serde_json::to_vec(&(generation, probes, stepping, exc_value, assignment))
         }
-        (None, None) => serde_json::to_vec(&(generation, probes, stepping, exceptions)),
+        (None, None) => serde_json::to_vec(&(generation, probes, stepping, exc_value)),
     }
     .map_err(|failure| Arc::<str>::from(failure.to_string()))?;
     let length = u32::try_from(payload.len())

@@ -176,7 +176,7 @@ impl<P: LiveTraceOps> Controller<P> {
     fn handle_live_config_request(&mut self, config: ConfigRequest) {
         match config {
             ConfigRequest::SetExceptionStops { stops, reply } => {
-                follow::share(self, follow::Setting::ExceptionStops(stops));
+                follow::share(self, follow::Setting::ExceptionStops(stops.clone()));
                 internal_stops::edit(self, Edit::SetExceptionStops { stops, reply });
             }
             ConfigRequest::SetExecStops { stops, reply } => {

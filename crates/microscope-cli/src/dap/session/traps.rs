@@ -482,7 +482,7 @@ pub(super) async fn apply_signal_policies(session: &mut Session) -> Result<(), E
     if target.applied_exceptions != exceptions {
         target
             .handle
-            .set_exception_stops(exceptions)
+            .set_exception_stops(exceptions.clone())
             .await
             .map_err(error)?;
         target.applied_exceptions = exceptions;

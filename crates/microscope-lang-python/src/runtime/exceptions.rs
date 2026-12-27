@@ -25,12 +25,13 @@ pub const fn filter(bit: u64) -> Option<&'static ExceptionFilter> {
     match bit {
         agent::RAISED => Some(&EXCEPTION_FILTERS[0]),
         agent::UNCAUGHT => Some(&EXCEPTION_FILTERS[1]),
+        agent::USER_UNCAUGHT => Some(&EXCEPTION_FILTERS[2]),
         _ => None,
     }
 }
 
-pub fn bits(stops: ExceptionStops) -> u64 {
-    [agent::RAISED, agent::UNCAUGHT]
+pub fn bits(stops: &ExceptionStops) -> u64 {
+    [agent::RAISED, agent::UNCAUGHT, agent::USER_UNCAUGHT]
         .into_iter()
         .filter(|&bit| filter(bit).is_some_and(|filter| stops.stops(filter.id)))
         .fold(0, |bits, bit| bits | bit)

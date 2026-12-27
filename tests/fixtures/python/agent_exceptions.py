@@ -133,7 +133,7 @@ for mode in sys.argv[2].split(','):
         check(got[1][1:] == (id(again), 'ValueError: again', 'raises', line('RAISES')), got[1])
         check(got[2][1:] == (id(missing), "KeyError: 'missing'", 'lookup', line('LOOKUP')),
               got[2])
-        check(got[3][1:] == (id(loud), 'Loud', '<module>', line('LOUD')) and not Loud.ran,
+        check(got[3][1:] == (id(loud), 'Loud: quiet', '<module>', line('LOUD')) and not Loud.ran,
               got[3], Loud.ran)
         check(got[4][1] == id(long) and got[4][2] == 'ValueError: ' + 'x' * 1000 + '…', got[4][2:])
         check(got[5][1:] == (id(parsed), "ValueError: invalid literal for int() with base 10: "
@@ -167,9 +167,8 @@ for mode in sys.argv[2].split(','):
         threading.excepthook = quiet
         check(len(debugger.exceptions) == 1, debugger.exceptions)
         bit, _, message, function, _ = debugger.exceptions[0]
-        check((bit, function) == (UNCAUGHT, 'Thread.run'), debugger.exceptions)
-        check(message == f'ValueError: worker, raised in raises at {__file__}:{line("RAISES")}',
-              message)
+        check((bit, function) == (UNCAUGHT, 'raises'), debugger.exceptions)
+        check(message == 'ValueError: worker', message)
 
         def bare():
             raises('bare')
@@ -179,17 +178,16 @@ for mode in sys.argv[2].split(','):
         _thread.start_new_thread(bare, ())
         check(debugger.reported.wait(10), 'no report from a bare thread')
         bit, _, message, function, at = debugger.exceptions[1]
-        check((bit, function) == (UNCAUGHT, 'bare'), debugger.exceptions)
-        check(message.startswith('ValueError: bare, raised in raises at '), message)
+        check((bit, function) == (UNCAUGHT, 'raises'), debugger.exceptions)
+        check(message == 'ValueError: bare', message)
 
         def finished(source=__file__):
             sys.unraisablehook = sys.__unraisablehook__
             check(len(debugger.exceptions) == 3, debugger.exceptions)
             bit, _, message, function, at = debugger.exceptions[2]
-            check((bit, function, at) == (UNCAUGHT, '<module>', line('LEAVES')),
+            check((bit, function, at) == (UNCAUGHT, 'raises', line('RAISES')),
                   debugger.exceptions)
-            check(message == f'ValueError: leaves, raised in raises at {source}:'
-                  f'{line("RAISES")}', message)
+            check(message == 'ValueError: leaves', message)
             debugger.configure(0)
             check(not debugger.failures(), debugger.reports)
             print('EXCEPTIONS AGENT OK', mode, flush=True)
@@ -232,7 +230,7 @@ for mode in sys.argv[2].split(','):
         debugger.configure(0)
 
     elif mode == 'malformed':
-        for wanted in (4, -1, '1', 1.0, None, True):
+        for wanted in (8, -1, '1', 1.0, None, True):
             before = agent.generation
             try:
                 agent.configure(agent._owner, before + 1, [], wanted_exceptions=wanted)

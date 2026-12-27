@@ -1041,10 +1041,11 @@ async fn delete_catchpoints<'a>(
 }
 
 pub fn exception_stops(session: &CommandSession) -> microscope_engine::ExceptionStops {
-    *session
+    session
         .exceptions
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
 }
 
 pub async fn set_exception_stop(
@@ -1052,15 +1053,30 @@ pub async fn set_exception_stop(
     id: &str,
     stops: bool,
 ) -> Result<microscope_engine::ExceptionStops> {
-    let chosen = exception_stops(session)
+    set_exception_stop_with_filter(session, id, stops, None).await
+}
+
+async fn set_exception_stop_with_filter(
+    session: &CommandSession,
+    id: &str,
+    stops: bool,
+    raised_filter: Option<std::sync::Arc<str>>,
+) -> Result<microscope_engine::ExceptionStops> {
+    let mut chosen = exception_stops(session)
         .with(id, stops)
         .ok_or_else(|| anyhow!("no runtime reports exceptions as '{id}'"))?;
-    session.debugger().set_exception_stops(chosen).await?;
+    if id == "python-raised" && stops {
+        chosen = chosen.with_raised_filter(raised_filter);
+    }
+    session
+        .debugger()
+        .set_exception_stops(chosen.clone())
+        .await?;
 
     *session
         .exceptions
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = chosen;
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = chosen.clone();
 
     Ok(chosen)
 }
@@ -1107,9 +1123,23 @@ pub(super) async fn catch(
                 })?;
 
             let stops = match choice {
-                [] => current,
+                [] => set_exception_stop(session, filter.id, true).await?,
                 [choice @ ("on" | "off")] => {
                     set_exception_stop(session, filter.id, *choice == "on").await?
+                }
+                [type_filter] if filter.id == "python-raised" => {
+                    let normalized = if *type_filter == "all" {
+                        "*"
+                    } else {
+                        *type_filter
+                    };
+                    set_exception_stop_with_filter(
+                        session,
+                        filter.id,
+                        true,
+                        Some(std::sync::Arc::from(normalized)),
+                    )
+                    .await?
                 }
                 _ => return Err(spec.usage_error()),
             };
@@ -1127,12 +1157,18 @@ pub(super) async fn catch(
     let mut out = shown
         .iter()
         .map(|filter| {
-            format!(
-                "{:width$}  {:3}  {}",
-                filter.id,
-                if stops.stops(filter.id) { "on" } else { "off" },
-                filter.label,
-            )
+            let state = if stops.stops(filter.id) {
+                if filter.id == "python-raised"
+                    && let Some(type_filter) = stops.raised_filter()
+                {
+                    format!("on ({type_filter})")
+                } else {
+                    "on".to_owned()
+                }
+            } else {
+                "off".to_owned()
+            };
+            format!("{:width$}  {:3}  {}", filter.id, state, filter.label)
         })
         .collect::<Vec<_>>()
         .join("\n");

@@ -65,6 +65,12 @@ pub(super) fn runtime_step_origin<P: TargetRead>(
     frame: StackFrameId,
     kind: StepKind,
 ) -> Option<(RuntimeId, Option<VirtualAddress>)> {
+    if !matches!(
+        kind,
+        StepKind::IntoSource | StepKind::OverSource | StepKind::Out
+    ) {
+        return None;
+    }
     interpreted_frame(ctrl, stop_id, pid, frame)
         .map(|(runtime, frame)| (runtime, Some(frame)))
         .or_else(|| {
