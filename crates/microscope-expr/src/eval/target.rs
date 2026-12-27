@@ -511,6 +511,10 @@ pub trait Machine: TypeSource {
 
     fn finish(&self, type_info: Option<TypeInfo>, state: VariableState) -> InspectedValue;
 
+    fn language(&self) -> Option<Rules> {
+        None
+    }
+
     fn presented_length(&mut self, at: &Self::Place) -> Result<Option<u64>, Stop> {
         let _ = at;
         Ok(None)

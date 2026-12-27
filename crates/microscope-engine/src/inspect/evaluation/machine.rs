@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use crate::debug_info::Located;
 use crate::eval::error::ErrorKind;
-use crate::eval::target::{Key, Loaded, Machine, Refusal, Register, StepKind, Stop, TextSpan};
+use crate::eval::target::{
+    Key, Loaded, Machine, Refusal, Register, Rules, StepKind, Stop, TextSpan,
+};
 
 use crate::eval::types::TypeSource;
 use crate::inspection::InspectionBudget;
@@ -801,6 +803,20 @@ impl<P: TargetRead> Machine for StopMachine<'_, '_, P> {
             state,
             completion: self.budget.completion(),
             usage: self.budget.usage(),
+        }
+    }
+
+    fn language(&self) -> Option<Rules> {
+        let crate::inspect::frames::FrameScope::Interpreted { runtime, .. } =
+            self.frame.resolved().scope
+        else {
+            return None;
+        };
+        let bound = self.frame.bound(runtime).ok()?;
+        match bound.model.interpreted_runtime()?.interpreted_language() {
+            crate::SourceLanguage::Python => Some(Rules::Python),
+            crate::SourceLanguage::JavaScript => Some(Rules::JavaScript),
+            _ => None,
         }
     }
 }

@@ -848,6 +848,53 @@ fn hexadecimal_text(type_info: &TypeInfo, state: &VariableState) -> Option<Strin
     }
 }
 
+fn sequence_delimiters(
+    type_info: &TypeInfo,
+    presentation: &Presentation,
+    shape: PresentedShape,
+    count: u64,
+    omitted: u64,
+) -> (&'static str, &'static str) {
+    if shape == PresentedShape::Map {
+        return ("{", "}");
+    }
+    if presentation.view.header.as_ref() == "Python objects" {
+        match type_info.name.as_ref() {
+            "tuple" => {
+                return (
+                    "(",
+                    if count == 1 && omitted == 0 {
+                        ",)"
+                    } else {
+                        ")"
+                    },
+                );
+            }
+            "set" => return ("{", "}"),
+            "frozenset" => return ("frozenset({", "})"),
+            _ => {
+                if presentation.summary.starts_with('(') {
+                    return (
+                        "(",
+                        if count == 1 && omitted == 0 {
+                            ",)"
+                        } else {
+                            ")"
+                        },
+                    );
+                }
+                if presentation.summary.starts_with("frozenset({") {
+                    return ("frozenset({", "})");
+                }
+                if presentation.summary.starts_with('{') {
+                    return ("{", "}");
+                }
+            }
+        }
+    }
+    ("[", "]")
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "values as stored and as presented are expanded in one bounded walk"
@@ -988,14 +1035,10 @@ pub async fn expanded(
 
             let count = count.known();
             let page = first_children(debugger, reference, count, layout, &mut remaining).await?;
-            let (opening, closing) = if shape == PresentedShape::Map {
-                ("{", "}")
-            } else {
-                ("[", "]")
-            };
-
             let omitted =
                 count.saturating_sub(page.as_ref().map_or(0, |page| page.children.len() as u64));
+            let (opening, closing) =
+                sequence_delimiters(type_info, presentation, shape, count, omitted);
             let has_items = page.as_ref().is_some_and(|page| {
                 !page.children.is_empty() || page.completion.exhaustion().is_some()
             });

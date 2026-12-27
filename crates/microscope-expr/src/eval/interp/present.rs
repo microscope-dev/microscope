@@ -423,6 +423,30 @@ impl<M: Machine> Interpreter<'_, M> {
             value => scalar(value),
         };
 
+        if !matches!(ty, Ty::Program(_)) && self.machine.language() == Some(Rules::Python) {
+            let loaded = match &value {
+                Value::Bool(v) => Some(Loaded {
+                    type_name: "bool".into(),
+                    language: Some(Rules::Python),
+                    value: LoadedValue::Bool(*v),
+                }),
+                Value::Int(v) => Some(Loaded {
+                    type_name: "int".into(),
+                    language: Some(Rules::Python),
+                    value: LoadedValue::Int(v.value()),
+                }),
+                Value::Float(v) => Some(Loaded {
+                    type_name: "float".into(),
+                    language: Some(Rules::Python),
+                    value: LoadedValue::Float(*v),
+                }),
+                _ => None,
+            };
+            if let Some(loaded) = loaded {
+                return self.present_loaded(ty, loaded, span);
+            }
+        }
+
         let ty = match (ty, &value) {
             (Ty::Dynamic, Value::Int(_)) => &Ty::Exact,
             (Ty::Dynamic, Value::Float(value)) => &Ty::Float(value.format()),

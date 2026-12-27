@@ -1455,3 +1455,69 @@ fn locals_omit_unassigned_python_variables() {
         "explicit `print later` should report unbound:\n{stdout}"
     );
 }
+
+#[test]
+fn python_print_formats_floats_bools_tuples_and_sets() {
+    let scratch = support::ScratchDir::new("cli-py-format");
+    let script = scratch.path().join("fmt.py");
+    std::fs::write(
+        &script,
+        "\
+def inspect():
+    pair = (1, 2)
+    single = (7,)
+    empty_tuple = ()
+    items = {42}
+    empty_set = set()
+    frozen = frozenset({9})
+    x = 5
+    return pair, single, empty_tuple, items, empty_set, frozen, x
+
+inspect()
+",
+    )
+    .expect("write script");
+    let py = support::python::interpreter("3.14");
+    let stdout = assert_success(microscope(&[
+        "debug",
+        "--batch",
+        "--no-config",
+        "-e",
+        &format!("break {}:9", script.display()),
+        "-e",
+        "run",
+        "-e",
+        "print 1.0",
+        "-e",
+        "print x == 5",
+        "-e",
+        "print x == 0",
+        "-e",
+        "print pair",
+        "-e",
+        "print single",
+        "-e",
+        "print empty_tuple",
+        "-e",
+        "print items",
+        "-e",
+        "print empty_set",
+        "-e",
+        "print frozen",
+        "--",
+        &py.to_string_lossy(),
+        &script.to_string_lossy(),
+    ]));
+    assert!(stdout.contains("(float) 1.0 = 1.0"), "{stdout}");
+    assert!(stdout.contains("(bool) x == 5 = True"), "{stdout}");
+    assert!(stdout.contains("(bool) x == 0 = False"), "{stdout}");
+    assert!(stdout.contains("(tuple) pair = len=2 (1, 2)"), "{stdout}");
+    assert!(stdout.contains("(tuple) single = len=1 (7,)"), "{stdout}");
+    assert!(stdout.contains("(tuple) empty_tuple = ()"), "{stdout}");
+    assert!(stdout.contains("(set) items = len=1 {42}"), "{stdout}");
+    assert!(stdout.contains("(set) empty_set = set()"), "{stdout}");
+    assert!(
+        stdout.contains("(frozenset) frozen = len=1 frozenset({9})"),
+        "{stdout}"
+    );
+}
