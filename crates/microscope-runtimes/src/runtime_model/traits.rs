@@ -95,6 +95,12 @@ pub trait RuntimeModel: Send + Sync + std::fmt::Debug {
 pub trait TaskRuntime: Send + Sync + std::fmt::Debug {
     fn task_noun(&self) -> &'static str;
 
+    /// If this runtime cannot enumerate tasks (for example, CPython before 3.14),
+    /// returns the user-facing reason.
+    fn tasks_unsupported(&self) -> Option<&'static str> {
+        None
+    }
+
     fn tasks(
         &self,
         stop: &dyn RuntimeStop,

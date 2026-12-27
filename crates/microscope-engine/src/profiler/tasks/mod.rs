@@ -353,11 +353,13 @@ async fn read_tasks(
     let mut images = BTreeMap::new();
     let mut cursor = None;
     let mut seen = 0;
+    let mut notes = Vec::new();
     loop {
         let page = handle.tasks(cursor, 256).await?;
         snapshot
             .problems
             .extend(page.gaps.iter().map(ToString::to_string));
+        notes.extend(page.notes.iter().map(ToString::to_string));
         snapshot
             .located
             .extend(page.tasks.iter().filter_map(|task| {
@@ -410,6 +412,9 @@ async fn read_tasks(
             }
             None => {
                 if alone {
+                    if seen == 0 && snapshot.problems.is_empty() && !notes.is_empty() {
+                        snapshot.notes.extend(notes);
+                    }
                     snapshot.note_empty_tasks(seen);
                 }
                 return Ok(());
@@ -660,7 +665,7 @@ impl Snapshotter {
                         };
 
                         if reads.tasks {
-                            seen += live.read(&mut snapshot);
+                            seen += live.read(&mut snapshot, !reads.threads);
                         }
 
                         if reads.threads {
@@ -858,10 +863,16 @@ struct LiveRuntime<'a> {
 }
 
 impl LiveRuntime<'_> {
-    fn read(&self, snapshot: &mut Snapshot) -> usize {
+    fn read(&self, snapshot: &mut Snapshot, alone: bool) -> usize {
         let Some(task_rt) = self.model.task_runtime() else {
             return 0;
         };
+        if let Some(reason) = task_rt.tasks_unsupported() {
+            if alone && snapshot.problems.is_empty() {
+                snapshot.notes.push(reason.to_owned());
+            }
+            return 0;
+        }
         let noun = task_rt.task_noun();
         let mut start = 0;
         let mut seen = 0;

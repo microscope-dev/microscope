@@ -480,6 +480,7 @@ pub(super) struct TaskTraces {
     pub(super) tasks: Vec<(TaskSnapshot, microscope_engine::Result<Backtrace>)>,
 
     pub(super) gaps: Vec<Arc<str>>,
+    pub(super) notes: Vec<Arc<str>>,
     pub(super) images: BTreeMap<ModuleId, Arc<ModuleImage>>,
 }
 

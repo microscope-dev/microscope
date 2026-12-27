@@ -794,6 +794,11 @@ impl microscope_runtimes::runtime_model::TaskRuntime for PythonRuntime {
         "task"
     }
 
+    fn tasks_unsupported(&self) -> Option<&'static str> {
+        (self.version.major() == 3 && self.version.minor() < 14)
+            .then_some("asyncio tasks need Python 3.14 or later")
+    }
+
     fn tasks(
         &self,
         stop: &dyn RuntimeStop,

@@ -663,6 +663,7 @@ pub fn tasks<P: TargetRead>(
     } else {
         Vec::new()
     };
+    let mut notes = Vec::new();
 
     let usage = Cell::new(InspectionUsage::default());
 
@@ -674,6 +675,16 @@ pub fn tasks<P: TargetRead>(
             };
             continue;
         };
+        if let Some(reason) = task_rt.tasks_unsupported() {
+            if from.is_none() {
+                notes.push(Arc::from(reason));
+            }
+            cursor = TaskCursor {
+                runtime: cursor.runtime + 1,
+                position: 0,
+            };
+            continue;
+        }
         let page =
             with_counted_runtime_stop(view, process, runtime, reader, Some(&usage), |stop| {
                 task_rt.tasks(stop, cursor.position, limit - tasks.len(), program_only)
@@ -731,6 +742,7 @@ pub fn tasks<P: TargetRead>(
         tasks: tasks.into(),
         next: (cursor.runtime < runtimes.len()).then_some(cursor),
         gaps: gaps.into(),
+        notes: notes.into(),
         usage: usage.get(),
     })
 }

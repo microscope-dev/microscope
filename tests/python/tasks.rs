@@ -294,3 +294,80 @@ async fn task_stack(
         }
     }
 }
+
+#[tokio::test]
+async fn tasks_on_cpython_312_and_313_explain_that_314_is_required() {
+    let scratch = crate::support::ScratchDir::new("python-tasks-312");
+    let script = scratch.path().join("parked.py");
+    std::fs::write(
+        &script,
+        "\
+import asyncio
+
+async def sleeper():
+    await asyncio.sleep(3600)  # sleep-ok: parked
+
+def parked():
+    return 1
+
+async def main():
+    t = asyncio.create_task(sleeper())
+    await asyncio.sleep(0)
+    parked()
+    t.cancel()
+
+asyncio.run(main())
+",
+    )
+    .expect("write script");
+
+    for interpreter in ["3.12", "3.13"] {
+        let mut session = PythonSession::launch(interpreter, "bootstrap.py", &[]).await;
+        session.wait_for_output("READY").await;
+        session.pause().await;
+        let page = session
+            .scenario
+            .operation("tasks", session.scenario.handle().tasks(None, 256))
+            .await;
+        assert!(page.tasks.is_empty(), "{interpreter}: {:?}", page.tasks);
+        assert!(page.gaps.is_empty(), "{interpreter}: {:?}", page.gaps);
+        assert_eq!(
+            page.notes.iter().map(AsRef::as_ref).collect::<Vec<_>>(),
+            vec!["asyncio tasks need Python 3.14 or later"],
+            "{interpreter}: {:?}",
+            page.notes
+        );
+        session.shutdown().await;
+
+        let output = std::process::Command::new(crate::support::microscope_bin())
+            .env_remove(crate::support::python::SYSCONFIGDATA_NAME)
+            .args([
+                "debug",
+                "--batch",
+                "-e",
+                "break py:parked",
+                "-e",
+                "run",
+                "-e",
+                "tasks",
+            ])
+            .arg(crate::support::python::interpreter(interpreter))
+            .arg("--")
+            .arg(&script)
+            .output()
+            .expect("run microscope debug");
+        let combined = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            combined.contains("asyncio tasks need Python 3.14 or later"),
+            "{interpreter}: expected 3.14 requirement message, got:\n{combined}"
+        );
+        assert!(
+            !combined.contains("the program has no tasks"),
+            "{interpreter}: should not say 'the program has no tasks':\n{combined}"
+        );
+    }
+}

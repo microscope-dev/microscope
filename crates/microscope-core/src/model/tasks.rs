@@ -151,6 +151,8 @@ pub struct TaskPage {
 
     pub gaps: Arc<[Arc<str>]>,
 
+    pub notes: Arc<[Arc<str>]>,
+
     pub usage: crate::InspectionUsage,
 }
 

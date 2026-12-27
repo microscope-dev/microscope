@@ -35,31 +35,36 @@ pub(super) async fn select_thread(session: &CommandSession, argument: &str) -> R
     ))
 }
 
-async fn task_list(session: &CommandSession) -> Result<(Vec<TaskSnapshot>, Vec<Arc<str>>)> {
+async fn task_list(
+    session: &CommandSession,
+) -> Result<(Vec<TaskSnapshot>, Vec<Arc<str>>, Vec<Arc<str>>)> {
     let mut tasks = Vec::new();
     let mut gaps = Vec::new();
+    let mut notes = Vec::new();
     let mut from = None;
 
     loop {
         let page = session.debugger().tasks(from, TASK_PAGE).await?;
         tasks.extend(page.tasks.iter().cloned());
         gaps.extend(page.gaps.iter().cloned());
+        notes.extend(page.notes.iter().cloned());
         match page.next {
             Some(next) => from = Some(next),
-            None => return Ok((tasks, gaps)),
+            None => return Ok((tasks, gaps, notes)),
         }
     }
 }
 
 async fn task_traces(session: &CommandSession) -> Result<TaskTraces> {
-    let (tasks, gaps) = task_list(session).await?;
-    traced(session, tasks, gaps).await
+    let (tasks, gaps, notes) = task_list(session).await?;
+    traced(session, tasks, gaps, notes).await
 }
 
 async fn traced(
     session: &CommandSession,
     tasks: Vec<TaskSnapshot>,
     gaps: Vec<Arc<str>>,
+    notes: Vec<Arc<str>>,
 ) -> Result<TaskTraces> {
     let snapshot = session.debugger().snapshot().await?;
     let stop = snapshot
@@ -100,6 +105,7 @@ async fn traced(
         selected: snapshot.selected,
         tasks: traced,
         gaps,
+        notes,
         images,
     })
 }
@@ -134,9 +140,10 @@ pub(super) async fn tasks(
     shown.sort_by_key(|(task, _)| task.id);
 
     if traces.tasks.is_empty() {
-        match traces.gaps.as_slice() {
-            [] => bail!("the program has no {name}"),
-            gaps => bail!("{name} could not be read: {}", gaps.join("; ")),
+        match (traces.gaps.as_slice(), traces.notes.as_slice()) {
+            ([], []) => bail!("the program has no {name}"),
+            ([], notes) => bail!("{}", notes.join("; ")),
+            (gaps, _) => bail!("{name} could not be read: {}", gaps.join("; ")),
         }
     }
 
@@ -218,7 +225,7 @@ pub(super) async fn task(
 ) -> Result<String> {
     let name = line_command(line).map_or("task", |(_, name)| name);
     let renderer = session.renderers.stdout();
-    let (tasks, _) = task_list(session).await?;
+    let (tasks, _, _) = task_list(session).await?;
     let Some(&argument) = arguments.first() else {
         let selected = session.debugger().snapshot().await?.selected;
         let task = tasks
@@ -226,7 +233,7 @@ pub(super) async fn task(
             .find(|task| selects(selected, task))
             .ok_or_else(|| anyhow!("no {name} is selected"))?;
 
-        let traces = traced(session, vec![task], Vec::new()).await?;
+        let traces = traced(session, vec![task], Vec::new(), Vec::new()).await?;
         let (task, trace) = traces
             .tasks
             .first()
