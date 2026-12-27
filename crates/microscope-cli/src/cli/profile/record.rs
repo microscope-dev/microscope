@@ -16,7 +16,8 @@ use super::super::config::{Config, DebugInfo, Files as ConfigFiles, Percent, Rec
 use super::super::format::plural;
 use super::super::terminal::ColorChoice;
 use super::args::{
-    EventArg, OnOff, PresetArg, RecordArgs, Repeat, ReportArgs, SymbolizeArgs, SymbolsArg,
+    EventArg, HwCountersArg, OnOff, PresetArg, RecordArgs, Repeat, ReportArgs, SymbolizeArgs,
+    SymbolsArg,
 };
 use super::calls;
 use super::render::ordinary_report;
@@ -228,6 +229,14 @@ fn options(
 
     if let Some(off_cpu) = args.off_cpu {
         options.off_cpu = matches!(off_cpu, OnOff::On);
+    }
+
+    if let Some(hw_counters) = args.hw_counters {
+        options.hw_counters = match hw_counters {
+            HwCountersArg::Off => microscope_engine::profiler::HwCounters::Off,
+            HwCountersArg::Basic => microscope_engine::profiler::HwCounters::Basic,
+            HwCountersArg::All => microscope_engine::profiler::HwCounters::All,
+        };
     }
 
     // Dynamic CPU budgeting (`Pacer`) starts at the preset's nominal rate and

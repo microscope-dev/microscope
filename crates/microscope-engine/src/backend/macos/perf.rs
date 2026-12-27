@@ -280,8 +280,12 @@ impl PmuCounters {
         pid: u32,
         _enable_on_exec: bool,
         _exclude_kernel: bool,
+        hw_counters: crate::target::perf_types::HwCounters,
         _topdown: bool,
     ) -> Self {
+        if hw_counters == crate::target::perf_types::HwCounters::Off {
+            return Self::default();
+        }
         Self {
             pid,
             baseline: mac_sys::proc_rusage(pid),
@@ -290,7 +294,15 @@ impl PmuCounters {
     }
 
     #[must_use]
-    pub fn open_for_process(pid: u32, _exclude_kernel: bool, _topdown: bool) -> Self {
+    pub fn open_for_process(
+        pid: u32,
+        _exclude_kernel: bool,
+        hw_counters: crate::target::perf_types::HwCounters,
+        _topdown: bool,
+    ) -> Self {
+        if hw_counters == crate::target::perf_types::HwCounters::Off {
+            return Self::default();
+        }
         Self {
             pid,
             baseline: mac_sys::proc_rusage(pid),

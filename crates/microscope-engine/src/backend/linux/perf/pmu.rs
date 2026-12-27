@@ -2,7 +2,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::time::Duration;
 
 use super::{descendants, sys, threads};
-pub use crate::target::perf_types::{PmuCounts, TopDown};
+pub use crate::target::perf_types::{HwCounters, PmuCounts, TopDown};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
@@ -70,9 +70,13 @@ impl PmuCounters {
         pid: u32,
         enable_on_exec: bool,
         exclude_kernel: bool,
+        hw_counters: HwCounters,
         topdown: bool,
     ) -> Self {
-        Self::open_for_tids(&[pid], enable_on_exec, exclude_kernel, topdown)
+        if hw_counters == HwCounters::Off && !topdown {
+            return Self::default();
+        }
+        Self::open_for_tids(&[pid], enable_on_exec, exclude_kernel, hw_counters, topdown)
     }
 
     /// Opens PMU counters across every existing thread of `pid` and its
@@ -80,8 +84,16 @@ impl PmuCounters {
     /// Skips opening per-thread PMU counters if the process exceeds 128 threads
     /// to avoid exhausting file descriptors before BPF/syscall setup.
     #[must_use]
-    pub fn open_for_process(pid: u32, exclude_kernel: bool, topdown: bool) -> Self {
+    pub fn open_for_process(
+        pid: u32,
+        exclude_kernel: bool,
+        hw_counters: HwCounters,
+        topdown: bool,
+    ) -> Self {
         const MAX_PMU_ATTACH_THREADS: usize = 128;
+        if hw_counters == HwCounters::Off && !topdown {
+            return Self::default();
+        }
         let mut tids = Vec::new();
         for proc_pid in std::iter::once(pid).chain(descendants(pid)) {
             if let Ok(found) = threads(proc_pid) {
@@ -101,13 +113,14 @@ impl PmuCounters {
                 ..Self::default()
             };
         }
-        Self::open_for_tids(&tids, false, exclude_kernel, topdown)
+        Self::open_for_tids(&tids, false, exclude_kernel, hw_counters, topdown)
     }
 
     fn open_for_tids(
         tids: &[u32],
         enable_on_exec: bool,
         exclude_kernel: bool,
+        hw_counters: HwCounters,
         topdown: bool,
     ) -> Self {
         let open_hw = |config: u64| -> Vec<OwnedFd> {
@@ -124,19 +137,38 @@ impl PmuCounters {
                 })
                 .collect()
         };
-        let task_clock: Vec<OwnedFd> = tids
-            .iter()
-            .filter_map(|&tid| {
-                sys::open_counter(
-                    tid,
-                    sys::TYPE_SOFTWARE,
-                    sys::COUNT_SW_TASK_CLOCK,
-                    enable_on_exec,
-                    exclude_kernel,
-                )
-                .ok()
-            })
-            .collect();
+        let (cycles, instructions) = match hw_counters {
+            HwCounters::Off => (Vec::new(), Vec::new()),
+            HwCounters::Basic | HwCounters::All => (
+                open_hw(sys::COUNT_HW_CPU_CYCLES),
+                open_hw(sys::COUNT_HW_INSTRUCTIONS),
+            ),
+        };
+        let (branches, branch_misses, cache_references, cache_misses) = match hw_counters {
+            HwCounters::All => (
+                open_hw(sys::COUNT_HW_BRANCH_INSTRUCTIONS),
+                open_hw(sys::COUNT_HW_BRANCH_MISSES),
+                open_hw(sys::COUNT_HW_CACHE_REFERENCES),
+                open_hw(sys::COUNT_HW_CACHE_MISSES),
+            ),
+            HwCounters::Off | HwCounters::Basic => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+        };
+        let task_clock: Vec<OwnedFd> = if hw_counters == HwCounters::Off {
+            Vec::new()
+        } else {
+            tids.iter()
+                .filter_map(|&tid| {
+                    sys::open_counter(
+                        tid,
+                        sys::TYPE_SOFTWARE,
+                        sys::COUNT_SW_TASK_CLOCK,
+                        enable_on_exec,
+                        exclude_kernel,
+                    )
+                    .ok()
+                })
+                .collect()
+        };
         let (td, topdown_note) = if topdown {
             match open_topdown_for_tids(tids, enable_on_exec, exclude_kernel) {
                 Ok(backend) => (Some(backend), None),
@@ -146,12 +178,12 @@ impl PmuCounters {
             (None, None)
         };
         Self {
-            cycles: open_hw(sys::COUNT_HW_CPU_CYCLES),
-            instructions: open_hw(sys::COUNT_HW_INSTRUCTIONS),
-            branches: open_hw(sys::COUNT_HW_BRANCH_INSTRUCTIONS),
-            branch_misses: open_hw(sys::COUNT_HW_BRANCH_MISSES),
-            cache_references: open_hw(sys::COUNT_HW_CACHE_REFERENCES),
-            cache_misses: open_hw(sys::COUNT_HW_CACHE_MISSES),
+            cycles,
+            instructions,
+            branches,
+            branch_misses,
+            cache_references,
+            cache_misses,
             task_clock,
             topdown: td,
             topdown_note,

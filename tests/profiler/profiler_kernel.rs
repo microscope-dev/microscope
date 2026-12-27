@@ -661,3 +661,53 @@ fn bpf_launched_children_do_not_inherit_ambient_capabilities() {
     let launcher = std::env::var_os("MICROSCOPE_BPF_LAUNCHER").expect("the BPF launcher");
     assert_children_clear_ambient_caps(Some(std::path::Path::new(&launcher)));
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn hw_counters_follow_preset_defaults_and_flag_override() {
+    use microscope::profiler::pmu_keys;
+    let scratch = ScratchDir::new("profiler-hw-counters");
+
+    let run = |name: &str, extra: &[&str]| -> Profile {
+        let out = scratch.path().join(format!("{name}.usprof"));
+        let output = Command::new(crate::support::microscope_bin())
+            .args(["record", "--syscalls", "off", "-o"])
+            .arg(&out)
+            .args(extra)
+            .args([
+                "--",
+                "sh",
+                "-c",
+                "i=0; while [ $i -lt 2000 ]; do i=$((i+1)); done",
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .expect("run record");
+        assert!(
+            output.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Profile::read(&out).expect("read profile").profile
+    };
+
+    // prod disables hardware PMU counters by default (zero context-switch overhead).
+    let prod = run("prod", &["--preset", "prod"]);
+    assert_eq!(prod.setting(pmu_keys::CYCLES), None);
+    assert_eq!(prod.setting(pmu_keys::INSTRUCTIONS), None);
+    assert_eq!(prod.setting(pmu_keys::BRANCH_MISSES), None);
+    assert_eq!(prod.setting(pmu_keys::CACHE_MISSES), None);
+
+    // dev opens only minimal basic counters (cycles + instructions) when available,
+    // never branch/cache counters unless `--hw-counters all` or `--preset max`.
+    let dev = run("dev", &["--preset", "dev"]);
+    assert_eq!(dev.setting(pmu_keys::BRANCH_MISSES), None);
+    assert_eq!(dev.setting(pmu_keys::CACHE_MISSES), None);
+
+    // Explicit `--hw-counters off` disables all PMU counters in dev too.
+    let dev_off = run("dev-off", &["--preset", "dev", "--hw-counters", "off"]);
+    assert_eq!(dev_off.setting(pmu_keys::CYCLES), None);
+    assert_eq!(dev_off.setting(pmu_keys::INSTRUCTIONS), None);
+    assert_eq!(dev_off.setting(pmu_keys::BRANCH_MISSES), None);
+    assert_eq!(dev_off.setting(pmu_keys::CACHE_MISSES), None);
+}

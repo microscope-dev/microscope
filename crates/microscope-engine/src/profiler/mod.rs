@@ -27,7 +27,7 @@ mod zones;
 
 pub use crate::analysis::{Metric, MetricScale, symbol_norm};
 pub use crate::capture::records::GapReason;
-pub use crate::target::perf_types::{CpuList, PreciseLevel, SamplingPrecision};
+pub use crate::target::perf_types::{CpuList, HwCounters, PreciseLevel, SamplingPrecision};
 
 /// Shared `Capture::settings` keys for opportunistic PMU and `TopDown` counters,
 /// used by both the recorder (`session.rs`) and report renderers (`text` & `json`).
@@ -133,6 +133,15 @@ impl Preset {
     #[must_use]
     pub const fn off_cpu(self) -> bool {
         !matches!(self, Self::Production)
+    }
+
+    #[must_use]
+    pub const fn hw_counters(self) -> HwCounters {
+        match self {
+            Self::Production => HwCounters::Off,
+            Self::Development => HwCounters::Basic,
+            Self::Maximum => HwCounters::All,
+        }
     }
 
     #[must_use]
@@ -401,6 +410,8 @@ pub struct RecordOptions {
 
     pub off_cpu: bool,
 
+    pub hw_counters: HwCounters,
+
     pub budget: Option<budget::Budget>,
 
     pub cuts: Cuts,
@@ -456,6 +467,7 @@ impl RecordOptions {
             max_queue_bytes: None,
             max_events: 65_536,
             off_cpu: preset.off_cpu(),
+            hw_counters: preset.hw_counters(),
             budget: preset.budget(),
             cuts: Cuts::Whole,
             snapshots: None,

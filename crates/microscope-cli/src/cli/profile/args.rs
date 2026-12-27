@@ -44,6 +44,13 @@ pub enum StacksArg {
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub enum HwCountersArg {
+    Off,
+    Basic,
+    All,
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
 pub enum OnOff {
     On,
     Off,
@@ -360,6 +367,12 @@ pub struct RecordArgs {
     /// preempted, over the preset's choice: on except in production.
     #[arg(long, value_enum, help_heading = "Sampling")]
     pub(super) off_cpu: Option<OnOff>,
+
+    /// Hardware PMU counters to open alongside a recording over the preset's
+    /// choice: `off` in prod, `basic` (cycles and instructions) in dev, `all`
+    /// (cycles, instructions, branches, and cache) in max.
+    #[arg(long, value_enum, help_heading = "Sampling")]
+    pub(super) hw_counters: Option<HwCountersArg>,
 
     /// Read where the program's tasks wait, such as goroutines and tokio
     /// tasks, and where its threads are, Python and JavaScript functions

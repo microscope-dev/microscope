@@ -291,12 +291,14 @@ pub fn record_watched_with_pid(
     let mut refused = None;
     let mut pmu = perf::PmuCounters::default();
     let exclude_kernel = !options.kernel_stacks.enabled();
+    let hw_counters = options.hw_counters;
     let topdown = options.topdown;
     let launched_cwd = command.get_current_dir().map(Path::to_path_buf);
     let launched = perf::launch(command, &events, &launch, |pid, events| {
         processor.set_access_table(events.access_table());
         register_perf_events(&mut processor, events, &options);
-        pmu = perf::PmuCounters::open_opportunistic(pid, true, exclude_kernel, topdown);
+        pmu =
+            perf::PmuCounters::open_opportunistic(pid, true, exclude_kernel, hw_counters, topdown);
         let initial_go_layout = which(&program)
             .and_then(|path| std::fs::canonicalize(path).ok())
             .and_then(|path| {
@@ -647,6 +649,7 @@ fn run_attached(
         perf::PmuCounters::open_for_process(
             lead_pid,
             !options.kernel_stacks.enabled(),
+            options.hw_counters,
             options.topdown,
         )
     });

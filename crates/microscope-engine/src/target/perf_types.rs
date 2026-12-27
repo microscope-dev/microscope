@@ -4,6 +4,22 @@
 /// How much of a stack copy a reader that fell behind keeps.
 pub const SHORT_STACK_BYTES: u32 = 512;
 
+/// Which opportunistic hardware PMU counters to open alongside a recording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HwCounters {
+    /// Open no hardware PMU counters (default for `--preset prod`).
+    Off,
+
+    /// Open only `cycles` and `instructions` (default for `--preset dev`),
+    /// preserving IPC and effective clock without 6-counter PMU save/restore
+    /// overhead or counter multiplexing on context switches.
+    Basic,
+
+    /// Open all six counters (`cycles`, `instructions`, `branches`,
+    /// `branch-misses`, `cache-references`, `cache-misses`; default for `--preset max`).
+    All,
+}
+
 /// Hardware `perf_event_attr.precise_ip` level (`1..=3`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PreciseLevel {
