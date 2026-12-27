@@ -383,6 +383,7 @@ pub struct Sampler {
     layouts: PythonLayouts,
     v8_layouts: V8Layouts,
     go_layouts: GoLayouts,
+    unexeced: Array<MapData, u32>,
     threads: HashMap<MapData, u32, Bytes<THREAD_BYTES>>,
     lost: PerCpuArray<MapData, u64>,
 
@@ -560,6 +561,7 @@ impl Sampler {
         let layouts = PythonLayouts(HashMap::try_from(take("LAYOUTS")?).map_err(load_error)?);
         let v8_layouts = V8Layouts(HashMap::try_from(take("V8_LAYOUTS")?).map_err(load_error)?);
         let go_layouts = GoLayouts(HashMap::try_from(take("GO_LAYOUTS")?).map_err(load_error)?);
+        let unexeced = Array::try_from(take("UNEXECED")?).map_err(load_error)?;
         let threads = HashMap::try_from(take("THREADS")?).map_err(load_error)?;
         let lost = PerCpuArray::try_from(take("LOST")?).map_err(load_error)?;
         let unsent = PerCpuArray::try_from(take("UNSENT")?).map_err(load_error)?;
@@ -575,6 +577,7 @@ impl Sampler {
                 layouts,
                 v8_layouts,
                 go_layouts,
+                unexeced,
                 threads,
                 lost,
                 _outputs: outputs,
@@ -602,6 +605,12 @@ impl Sampler {
 
     pub fn set_go_layout(&mut self, tgid: u32, layout: &RawGoLayout) -> Result<(), SamplerError> {
         self.go_layouts.set(tgid, layout)
+    }
+
+    /// Marks `tgid` as having a pre-exec layout loaded so `sampler_exec` keeps
+    /// it across the launched process's initial `execve`.
+    pub fn preserve_first_exec(&mut self, tgid: u32) {
+        let _ = self.unexeced.set(0, tgid, 0);
     }
 
     pub fn set_threads(

@@ -965,7 +965,7 @@ impl Walker {
             return;
         };
         match result {
-            Ok(()) => {}
+            Ok(()) => self.sampler.preserve_first_exec(pid),
             #[cfg_attr(
                 not(debug_assertions),
                 expect(unused_variables, reason = "only recorded")

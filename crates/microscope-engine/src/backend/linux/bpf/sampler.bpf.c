@@ -115,6 +115,13 @@ struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
 	__uint(max_entries, 1);
 	__type(key, u32);
+	__type(value, u32);
+} UNEXECED SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, u32);
 	__type(value, struct share_config);
 } SHARE SEC(".maps");
 
@@ -452,7 +459,9 @@ int sampler_fork(u64 *ctx)
 }
 
 // Clear inherited layouts when a process execs a new image so stale offsets
-// from the parent are never read against the replacement binary.
+// from the parent are never read against the replacement binary. Skip clearing
+// the launched root's initial execve when `lay_out_before` pre-loaded its new
+// V8/Go layout before exec.
 SEC("tp_btf/sched_process_exec")
 int sampler_exec(u64 *ctx)
 {
@@ -460,6 +469,12 @@ int sampler_exec(u64 *ctx)
 	u32 tgid = 0;
 	if (bpf_core_read(&tgid, sizeof(tgid), &task->tgid))
 		return 0;
+	u32 zero = 0;
+	u32 *unexeced = bpf_map_lookup_elem(&UNEXECED, &zero);
+	if (unexeced && *unexeced == tgid) {
+		*unexeced = 0;
+		return 0;
+	}
 	bpf_map_delete_elem(&LAYOUTS, &tgid);
 	bpf_map_delete_elem(&V8_LAYOUTS, &tgid);
 	bpf_map_delete_elem(&GO_LAYOUTS, &tgid);

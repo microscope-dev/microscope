@@ -1207,11 +1207,13 @@ int process_exec(u64 *ctx)
 		return 0;
 	u32 first = 0;
 	u32 *unexeced = bpf_map_lookup_elem(&UNEXECED, &first);
-	if (unexeced && *unexeced == tgid)
+	if (unexeced && *unexeced == tgid) {
 		*unexeced = 0;
-	bpf_map_delete_elem(&LAYOUTS, &tgid);
-	bpf_map_delete_elem(&V8_LAYOUTS, &tgid);
-	bpf_map_delete_elem(&GO_LAYOUTS, &tgid);
+	} else {
+		bpf_map_delete_elem(&LAYOUTS, &tgid);
+		bpf_map_delete_elem(&V8_LAYOUTS, &tgid);
+		bpf_map_delete_elem(&GO_LAYOUTS, &tgid);
+	}
 
 	know(task, settings->session);
 	if (!(settings->flags & CONFIG_STREAM))

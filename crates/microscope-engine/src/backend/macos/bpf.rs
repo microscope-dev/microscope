@@ -192,6 +192,8 @@ pub mod sampler {
             Ok(())
         }
 
+        pub const fn preserve_first_exec(&mut self, _tgid: u32) {}
+
         pub fn set_threads(
             &mut self,
             _tgid: u32,
