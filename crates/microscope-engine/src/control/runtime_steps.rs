@@ -154,26 +154,34 @@ pub(super) fn begin_runtime_step<P: LiveTraceOps>(
     })
 }
 pub(super) fn runtime_step_end<P: LiveTraceOps>(
-    ctrl: &Controller<P>,
+    ctrl: &mut Controller<P>,
     pid: Pid,
     runtime: RuntimeId,
     number: u64,
     incomplete: Option<Arc<str>>,
+    returned: Option<crate::runtime_model::RuntimeReturned>,
 ) -> Option<StopReason> {
-    let active = ctrl.session.inferior()?.run.execution()?;
-    match active.kind {
-        ActiveKind::RuntimeStep {
-            owner,
-            kind,
-            runtime: stepping,
-            number: step,
-        } if stepping == runtime && step == number && ctrl.runs_step(owner, pid) => {
-            Some(incomplete.map_or(StopReason::Step { kind }, |description| {
-                StopReason::StepIncomplete { kind, description }
-            }))
+    let reason = {
+        let active = ctrl.session.inferior()?.run.execution()?;
+        match active.kind {
+            ActiveKind::RuntimeStep {
+                owner,
+                kind,
+                runtime: stepping,
+                number: step,
+            } if stepping == runtime && step == number && ctrl.runs_step(owner, pid) => incomplete
+                .map_or(StopReason::Step { kind }, |description| {
+                    StopReason::StepIncomplete { kind, description }
+                }),
+            _ => return None,
         }
-        _ => None,
+    };
+    if let Some(returned) = returned
+        && let Some(inferior) = ctrl.session.inferior_mut()
+    {
+        inferior.steps.pending_returned = Some((runtime, pid, returned));
     }
+    Some(reason)
 }
 #[cfg_attr(
     not(debug_assertions),

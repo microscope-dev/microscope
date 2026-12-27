@@ -233,6 +233,22 @@ impl StopView<'_> {
             .await
     }
 
+    pub async fn evaluate_call(&self, expression: &str) -> Result<crate::RuntimeEvalResult> {
+        let context = self.context;
+        let expression: Arc<str> = Arc::from(expression);
+        self.handle
+            .request(|reply| {
+                Request::Control(protocol::ControlRequest::EvaluateCall {
+                    stop_id: context.stop,
+                    context: context.execution,
+                    frame: context.frame,
+                    expression,
+                    reply,
+                })
+            })
+            .await
+    }
+
     pub async fn explain_view(&self, expression: &Expression) -> Result<ViewExplanation> {
         let context = self.context;
         let expression = expression.clone();

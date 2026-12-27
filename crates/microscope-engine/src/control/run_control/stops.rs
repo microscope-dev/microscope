@@ -1117,6 +1117,7 @@ pub(crate) fn finish_barrier_if_ready<P: LiveTraceOps>(ctrl: &mut Controller<P>)
 
     super::super::runtime_steps::end_runtime_step(ctrl);
     super::super::assignments::end_runtime_assignment(ctrl);
+    super::super::eval_call::end_runtime_eval(ctrl);
 
     let exec_replaced = ctrl
         .session
@@ -1236,6 +1237,7 @@ fn publish_stop<P: LiveTraceOps>(
     select_published_stop_frame(ctrl, stop_id, triggering_thread, &reason);
 
     super::super::assignments::select_assigned_frame(ctrl, &reason);
+    super::super::eval_call::select_eval_frame(ctrl, &reason);
 
     ctrl.bump_revision();
 
@@ -1265,6 +1267,7 @@ fn publish_stop<P: LiveTraceOps>(
     }
 
     super::super::assignments::answer_assignment(ctrl, stop_id, &reason_published);
+    super::super::eval_call::answer_eval_call(ctrl, &reason_published);
 
     Ok(())
 }

@@ -603,7 +603,8 @@ pub(super) fn advance_execution<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Re
         ActiveKind::Launch
         | ActiveKind::Continue
         | ActiveKind::RuntimeStep { .. }
-        | ActiveKind::RuntimeAssignment { .. } => {
+        | ActiveKind::RuntimeAssignment { .. }
+        | ActiveKind::RuntimeEval { .. } => {
             for &pid in &resume_threads {
                 continue_thread(ctrl, pid)?;
             }

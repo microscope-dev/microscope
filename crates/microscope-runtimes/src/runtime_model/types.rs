@@ -200,7 +200,16 @@ pub enum HookEvent {
     Paused,
 
     /// The armed runtime step finished at its target location.
-    StepEnded { number: u64 },
+    StepEnded {
+        number: u64,
+        returned: Option<RuntimeReturned>,
+    },
+
+    /// An explicit runtime call/expression evaluation finished in a stopped frame.
+    Evaluated {
+        number: u64,
+        result: RuntimeEvalResult,
+    },
 
     /// The armed runtime step stopped before reaching its target location.
     StepIncomplete { number: u64, description: Arc<str> },
@@ -222,7 +231,31 @@ pub struct Arming<'a> {
 
     pub assignment: Option<&'a RuntimeAssignment>,
 
+    pub eval: Option<&'a RuntimeEval>,
+
     pub exceptions: crate::protocol::ExceptionStops,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeEval {
+    pub number: u64,
+    pub thread: ThreadId,
+    pub frame: VirtualAddress,
+    pub expression: Arc<str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeEvalResult {
+    pub ok: bool,
+    pub object: Option<InterpretedHandle>,
+    pub text: Arc<str>,
+    pub type_name: Arc<str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeReturned {
+    pub function: Arc<str>,
+    pub object: InterpretedHandle,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

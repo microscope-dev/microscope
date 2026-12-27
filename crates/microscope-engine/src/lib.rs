@@ -148,6 +148,7 @@ pub fn is_node_executable(path: &std::path::Path) -> bool {
     control::node_launch::launches_node(path)
 }
 pub use microscope_runtimes::runtime_model;
+pub use protocol::RuntimeEvalResult;
 
 #[doc(hidden)]
 pub mod agent_hooks {

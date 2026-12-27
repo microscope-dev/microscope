@@ -257,15 +257,18 @@ fn internal_hook_stop<P: LiveTraceOps>(
             .inferior_mut()
             .and_then(|inferior| inferior.runtimes.agent_pause.take())
             .map(|_| StopReason::Pause),
-        Ok(HookEvent::StepEnded { number }) => {
-            runtime_steps::runtime_step_end(ctrl, pid, runtime, number, None)
+        Ok(HookEvent::StepEnded { number, returned }) => {
+            runtime_steps::runtime_step_end(ctrl, pid, runtime, number, None, returned)
         }
         Ok(HookEvent::StepIncomplete {
             number,
             description,
-        }) => runtime_steps::runtime_step_end(ctrl, pid, runtime, number, Some(description)),
+        }) => runtime_steps::runtime_step_end(ctrl, pid, runtime, number, Some(description), None),
         Ok(HookEvent::Assigned { number, failure }) => {
             assignments::runtime_assignment_end(ctrl, pid, runtime, number, failure)
+        }
+        Ok(HookEvent::Evaluated { number, result }) => {
+            super::eval_call::runtime_eval_end(ctrl, pid, runtime, number, result)
         }
         Ok(HookEvent::StepCalls { number, target }) => {
             let _ = runtime_steps::step_into_native(ctrl, pid, runtime, number, target);

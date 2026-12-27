@@ -43,6 +43,7 @@ mod cdp;
 pub(crate) mod classify;
 pub(crate) mod code_copies;
 mod dispatch;
+mod eval_call;
 mod evaluation;
 mod exceptions;
 mod indirect;

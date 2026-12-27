@@ -110,6 +110,7 @@ pub use microscope_core::{
     NumberKind, PresentedFrame, Renderer, StepKind, StopId, VariableQuery, WatchAccess,
 };
 pub use microscope_runtimes::ExceptionStops;
+pub use microscope_runtimes::runtime_model::RuntimeEvalResult;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VisualizerInputs {

@@ -426,6 +426,7 @@ pub(crate) fn handle_terminal<P: LiveTraceOps>(
             .take_traced(|_| ended.clone())
             .ok_or(Error::NotRunning)?;
         super::super::assignments::abandon_assignment(&mut inferior);
+        super::super::eval_call::abandon_eval_call(&mut inferior);
         let mut cleanup_error = inferior.retire_agents_after_exit().err();
         let edits = inferior.take_pending_edits();
 

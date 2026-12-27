@@ -470,6 +470,15 @@ impl<P: LiveTraceOps> Controller<P> {
                     self, process_id, stop_id, address, &bytes,
                 ));
             }
+            ControlRequest::EvaluateCall {
+                stop_id,
+                context,
+                frame,
+                expression,
+                reply,
+            } => {
+                super::eval_call::begin_eval_call(self, stop_id, context, frame, expression, reply);
+            }
             ControlRequest::Kill { reply } => lifecycle::kill(self, reply),
             ControlRequest::Terminate { reply } => {
                 let _ = reply.send(lifecycle::terminate(self));

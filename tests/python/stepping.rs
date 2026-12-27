@@ -677,3 +677,156 @@ async fn pause_inside_callee_and_step_out_returns_to_caller() {
 
     session.shutdown().await;
 }
+
+#[tokio::test]
+async fn finish_reports_python_return_value() {
+    let scratch = crate::support::ScratchDir::new("python-finish-return");
+    let script = scratch.path().join("ret_val.py");
+    std::fs::write(
+        &script,
+        "def answer(x):\n    res = x * 6\n    return res\n\ndef main():\n    v = answer(7)\n    print('GOT', v, flush=True)\n\nmain()\n",
+    )
+    .expect("write ret_val.py");
+    let script_str = script.to_str().expect("script utf-8");
+
+    let requests = vec![(
+        BreakpointSpec::Source {
+            path: script.clone(),
+            line: LineNumber::new(2).expect("line 2"),
+        },
+        BreakpointOptions {
+            pending: true,
+            ..BreakpointOptions::default()
+        },
+    )];
+    let (mut session, reason, _) =
+        PythonSession::launch_to_stop("3.14", script_str, &[], requests).await;
+    assert!(
+        matches!(reason, StopReason::Breakpoint { .. }),
+        "{reason:?}"
+    );
+
+    let reason = step(&mut session, StepKind::Out).await;
+    assert_eq!(reason, stepped(StepKind::Out));
+
+    let vars = session
+        .scenario
+        .operation("variables", session.scenario.handle().variables())
+        .await;
+    let returned = vars
+        .variables
+        .iter()
+        .find(|var| var.kind == microscope::VariableKind::Returned)
+        .unwrap_or_else(|| panic!("expected VariableKind::Returned after finish: {vars:?}"));
+    assert_eq!(&*returned.name, "answer");
+    assert!(
+        format!("{returned:?}").contains("42"),
+        "expected returned value 42, got {returned:?}"
+    );
+    assert_eq!(
+        session.scenario.resume_to_stop().await,
+        StopReason::Exited(ExitStatus::Code(0))
+    );
+    assert!(session.output().contains("GOT 42"));
+    session.shutdown().await;
+}
+
+#[tokio::test]
+async fn evaluate_call_runs_python_expressions_and_methods_in_frame() {
+    let scratch = crate::support::ScratchDir::new("python-eval-call");
+    let script = scratch.path().join("call_expr.py");
+    std::fs::write(
+        &script,
+        "class User:\n    def __init__(self, name, role):\n        self.name = name\n        self.role = role\n    def is_admin(self):\n        return self.role == 'admin'\n    @property\n    def upper(self):\n        return self.name.upper()\n\ndef inner(user, items):\n    marker = 1\n    return marker\n\ndef outer(scale):\n    u = User('alice', 'admin')\n    return inner(u, [10, 20, 30]) + scale\n\nprint('CALL_DONE', outer(3), flush=True)\n",
+    )
+    .expect("write call_expr.py");
+    let script_str = script.to_str().expect("script utf-8");
+
+    let requests = vec![(
+        BreakpointSpec::Source {
+            path: script.clone(),
+            line: LineNumber::new(12).expect("line 12"),
+        },
+        BreakpointOptions {
+            pending: true,
+            ..BreakpointOptions::default()
+        },
+    )];
+    let (mut session, reason, _) =
+        PythonSession::launch_to_stop("3.14", script_str, &[], requests).await;
+    assert!(
+        matches!(reason, StopReason::Breakpoint { .. }),
+        "{reason:?}"
+    );
+
+    let is_admin = session
+        .scenario
+        .operation(
+            "call is_admin",
+            session.scenario.handle().evaluate_call("user.is_admin()"),
+        )
+        .await;
+    assert!(
+        is_admin.ok
+            && &*is_admin.text == "True"
+            && &*is_admin.type_name == "bool"
+            && is_admin.object.is_some(),
+        "{is_admin:?}"
+    );
+
+    let upper = session
+        .scenario
+        .operation(
+            "call upper",
+            session.scenario.handle().evaluate_call("user.upper"),
+        )
+        .await;
+    assert!(
+        upper.ok && &*upper.text == "'ALICE'" && &*upper.type_name == "str",
+        "{upper:?}"
+    );
+
+    let len_expr = session
+        .scenario
+        .operation(
+            "call len",
+            session.scenario.handle().evaluate_call("len(items) + 100"),
+        )
+        .await;
+    assert!(
+        len_expr.ok && &*len_expr.text == "103" && &*len_expr.type_name == "int",
+        "{len_expr:?}"
+    );
+
+    let err_expr = session
+        .scenario
+        .operation(
+            "call div0",
+            session.scenario.handle().evaluate_call("1 / 0"),
+        )
+        .await;
+    assert!(
+        !err_expr.ok && err_expr.text.contains("ZeroDivisionError"),
+        "{err_expr:?}"
+    );
+
+    session.select_python_frame("outer").await;
+    let caller_expr = session
+        .scenario
+        .operation(
+            "call caller",
+            session.scenario.handle().evaluate_call("scale * 7"),
+        )
+        .await;
+    assert!(
+        caller_expr.ok && &*caller_expr.text == "21" && &*caller_expr.type_name == "int",
+        "{caller_expr:?}"
+    );
+
+    assert_eq!(
+        session.scenario.resume_to_stop().await,
+        StopReason::Exited(ExitStatus::Code(0))
+    );
+    assert!(session.output().contains("CALL_DONE 4"));
+    session.shutdown().await;
+}

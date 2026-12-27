@@ -204,7 +204,7 @@ pub(super) fn inspector_step_end<P: LiveTraceOps>(
             "the step went through {MAX_SKIPPED} statements of Node's own scripts and stopped there"
         ))
     });
-    super::super::runtime_steps::runtime_step_end(ctrl, pid, *runtime, number, incomplete)
+    super::super::runtime_steps::runtime_step_end(ctrl, pid, *runtime, number, incomplete, None)
 }
 
 pub(in crate::control) fn javascript_step_from_native<P: TargetRead>(

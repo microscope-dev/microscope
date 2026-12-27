@@ -6,10 +6,14 @@ use crate::target::traits::TargetRead;
 use crate::{StepKind, StopReason};
 
 pub(super) fn capture_returned<P: TargetRead>(
-    ctrl: &Controller<P>,
+    ctrl: &mut Controller<P>,
     pid: Pid,
     reason: &StopReason,
 ) -> Option<Returned> {
+    let pending_interpreted = ctrl
+        .session
+        .inferior_mut()
+        .and_then(|inferior| inferior.steps.pending_returned.take());
     if !matches!(
         reason,
         StopReason::Step {
@@ -20,6 +24,17 @@ pub(super) fn capture_returned<P: TargetRead>(
         }
     ) {
         return None;
+    }
+
+    if let Some((runtime, thread, returned)) = pending_interpreted
+        && thread == pid
+    {
+        return Some(Returned::Interpreted {
+            runtime,
+            thread,
+            function: returned.function,
+            object: returned.object,
+        });
     }
 
     let inferior = ctrl.session.inferior()?;

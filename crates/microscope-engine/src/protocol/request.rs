@@ -366,6 +366,13 @@ pub enum ControlRequest {
         bytes: Arc<[u8]>,
         reply: Reply<u64>,
     },
+    EvaluateCall {
+        stop_id: StopId,
+        context: ExecutionContext,
+        frame: StackFrameId,
+        expression: Arc<str>,
+        reply: Reply<crate::RuntimeEvalResult>,
+    },
     Kill {
         reply: Reply<()>,
     },
@@ -411,6 +418,7 @@ impl ControlRequest {
             | Self::Pause { reply, .. } => reject(reply),
             Self::Attach { reply, .. } => reject(reply),
             Self::WriteMemory { reply, .. } => reject(reply),
+            Self::EvaluateCall { reply, .. } => reject(reply),
             Self::Kill { reply }
             | Self::Terminate { reply }
             | Self::ReleaseOnShutdown { reply } => reject(reply),
@@ -498,6 +506,7 @@ impl ControlRequest {
             Self::RemoveCatchpoint { id, .. } => format!("remove catchpoint {id:?}"),
             Self::Kill { .. } => "kill".to_owned(),
             Self::Terminate { .. } => "terminate".to_owned(),
+            Self::EvaluateCall { expression, .. } => format!("evaluate call `{expression}`"),
         }
     }
 }

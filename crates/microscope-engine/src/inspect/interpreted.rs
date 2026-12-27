@@ -468,6 +468,53 @@ pub fn interpreted_variables<'a, P: TargetRead>(
     Ok(variables)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "materializing an interpreted return value needs the stop, root, frame, runtime, handle, and budget"
+)]
+pub fn interpreted_returned_variable<'a, P: TargetRead>(
+    view: &TargetView<'a, P>,
+    process: &ProcessView<'a>,
+    stop: StopId,
+    root: &StackRoot,
+    resolved: StackFrameId,
+    runtime: RuntimeId,
+    function: Arc<str>,
+    object: InterpretedHandle,
+    budget: &mut InspectionBudget,
+) -> Result<Option<Variable>> {
+    let bound = bound_runtime(view, process, runtime)?;
+    let slot = crate::inspect::runtimes::with_runtime_stop(
+        view,
+        process,
+        &bound,
+        root.reader(),
+        |runtime_stop| {
+            bound
+                .model
+                .interpreted_runtime()
+                .map(|interpreted| interpreted.interpreted_value(runtime_stop, object, budget))
+        },
+    );
+    let Some(slot) = slot else {
+        return Ok(None);
+    };
+    let frame = crate::inspect::frames::resolve_frame(view, process, root, resolved)?;
+    let scope = crate::inspect::evaluation::frame_for(view, process, stop, root, &frame);
+    let mut machine = StopMachine::new(&scope, budget, true);
+    let (type_info, state) = machine.interpreted_state(&bound, slot)?;
+    Ok(Some(Variable {
+        kind: crate::VariableKind::Returned,
+        unnamed: None,
+        global: None,
+        name: function,
+        declaration: None,
+        type_info,
+        unresolved_shape: None,
+        state,
+    }))
+}
+
 pub fn interpreted_children<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,

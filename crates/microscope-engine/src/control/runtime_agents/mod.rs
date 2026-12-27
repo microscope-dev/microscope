@@ -98,6 +98,7 @@ struct Desired {
     breakpoints: Vec<crate::runtime_model::ManagedArm>,
     step: Option<crate::runtime_model::RuntimeStep>,
     assignment: Option<crate::runtime_model::RuntimeAssignment>,
+    eval: Option<crate::runtime_model::RuntimeEval>,
     exceptions: crate::ExceptionStops,
 }
 
@@ -107,6 +108,7 @@ impl From<&Arming<'_>> for Desired {
             breakpoints: arming.breakpoints.to_vec(),
             step: arming.step.cloned(),
             assignment: arming.assignment.cloned(),
+            eval: arming.eval.cloned(),
             exceptions: arming.exceptions,
         }
     }
@@ -478,6 +480,7 @@ fn disarm_agent<P: LiveTraceOps>(
             breakpoints: &[],
             step: None,
             assignment: None,
+            eval: None,
             exceptions: crate::ExceptionStops::default(),
         };
 
@@ -1022,6 +1025,35 @@ pub(super) fn agent_takes_commands<P: LiveTraceOps>(
                 && (matches!(installation.state, State::Ready) || installation.replaceable())
         })
 }
+pub(super) fn agent_eval_sent<P: LiveTraceOps>(ctrl: &Controller<P>, runtime: RuntimeId) -> bool {
+    let Some(inferior) = ctrl.session.inferior() else {
+        return false;
+    };
+    let eval = inferior
+        .steps
+        .runtime_eval
+        .as_ref()
+        .filter(|(evaluating, _)| *evaluating == runtime)
+        .map(|(_, eval)| eval);
+
+    inferior
+        .runtimes
+        .agents
+        .get(&runtime)
+        .is_some_and(|installation| {
+            matches!(
+                installation.state,
+                State::Awaiting(Request { source: None, .. })
+            ) && !installation.expired()
+                && eval.is_some()
+                && installation
+                    .sent
+                    .as_ref()
+                    .and_then(|sent| sent.eval.as_ref())
+                    == eval
+        })
+}
+
 pub(super) fn agent_assignment_sent<P: LiveTraceOps>(
     ctrl: &Controller<P>,
     runtime: RuntimeId,
@@ -1126,6 +1158,12 @@ pub(super) fn agent_entry_hooks<P: LiveTraceOps>(
             .as_ref()
             .filter(|(runtime, _)| *runtime == bound.id)
             .map(|(_, assignment)| assignment),
+        eval: inferior
+            .steps
+            .runtime_eval
+            .as_ref()
+            .filter(|(runtime, _)| *runtime == bound.id)
+            .map(|(_, eval)| eval),
         exceptions: ctrl.runtimes.exception_stops,
     };
 

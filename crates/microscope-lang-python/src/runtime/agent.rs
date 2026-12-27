@@ -123,6 +123,8 @@ pub type Step = (u64, u8, u64, u32, u64);
 
 pub type Assignment = (u64, u64, u32, u64, String, serde_json::Value);
 
+pub type Eval = (u64, u64, u32, u64, String);
+
 pub const RAISED: u64 = 1;
 pub const UNCAUGHT: u64 = 2;
 
@@ -220,6 +222,14 @@ pub enum Report {
     Assigned {
         number: u64,
         failure: Option<AssignmentFailure>,
+    },
+    Evaluated {
+        len: usize,
+        address: u64,
+    },
+    StepReturned {
+        len: usize,
+        address: u64,
     },
     LogBatch {
         len: usize,
@@ -350,6 +360,14 @@ pub fn decode(event: u64, number: u64, argument: u64) -> Result<Report, std::syn
                 5 => Failure::Reentry,
                 _ => Failure::Interrupted,
             },
+        }),
+        (7, len @ 1..=MAX_REPORT_BYTES, address) if address != 0 => Ok(Report::Evaluated {
+            len: usize::try_from(len).unwrap_or(usize::MAX),
+            address,
+        }),
+        (8, len @ 1..=MAX_REPORT_BYTES, address) if address != 0 => Ok(Report::StepReturned {
+            len: usize::try_from(len).unwrap_or(usize::MAX),
+            address,
         }),
         (9, len @ 1..=MAX_REPORT_BYTES, address) if address != 0 => Ok(Report::LogBatch {
             len: usize::try_from(len).unwrap_or(usize::MAX),

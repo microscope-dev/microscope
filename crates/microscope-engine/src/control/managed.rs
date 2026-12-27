@@ -239,13 +239,20 @@ fn prepare_runtime_arming<P: LiveTraceOps>(
         .as_ref()
         .filter(|(assigning, _)| *assigning == runtime)
         .map(|(_, assignment)| assignment.clone());
+    let eval = inferior
+        .steps
+        .runtime_eval
+        .as_ref()
+        .filter(|(evaluating, _)| *evaluating == runtime)
+        .map(|(_, eval)| eval.clone());
 
     let Some(bound) =
         crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
             .into_iter()
             .find(|bound| bound.id == runtime)
     else {
-        return if breakpoints.is_empty() && step.is_none() && assignment.is_none() {
+        return if breakpoints.is_empty() && step.is_none() && assignment.is_none() && eval.is_none()
+        {
             Ok(())
         } else {
             Err("the runtime is no longer loaded".into())
@@ -256,6 +263,7 @@ fn prepare_runtime_arming<P: LiveTraceOps>(
         breakpoints: &breakpoints,
         step: step.as_ref(),
         assignment: assignment.as_ref(),
+        eval: eval.as_ref(),
         exceptions: ctrl.runtimes.exception_stops,
     };
 

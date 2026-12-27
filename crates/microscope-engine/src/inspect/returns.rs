@@ -25,10 +25,18 @@ pub struct Returning {
 }
 
 #[derive(Debug, Clone)]
-pub struct Returned {
-    module: ModuleId,
-    thread: Pid,
-    values: Arc<[ReturnedValue]>,
+pub enum Returned {
+    Native {
+        module: ModuleId,
+        thread: Pid,
+        values: Arc<[ReturnedValue]>,
+    },
+    Interpreted {
+        runtime: crate::RuntimeId,
+        thread: Pid,
+        function: Arc<str>,
+        object: crate::runtime_model::InterpretedHandle,
+    },
 }
 
 pub fn read_returned<P: TargetRead>(
@@ -71,7 +79,7 @@ pub fn read_returned<P: TargetRead>(
                 }
             }
 
-            Some(Returned {
+            Some(Returned::Native {
                 module: module.loaded.id,
                 thread: pid,
                 values: values.into(),
@@ -98,56 +106,99 @@ pub fn returned_variables<P: TargetRead>(
     frame: StackFrameId,
     budget: &mut InspectionBudget,
 ) -> Result<Vec<Variable>> {
-    if frame != StackFrameId::INNERMOST || root.thread() != Some(returned.thread) {
-        return Ok(Vec::new());
-    }
-
-    let Some(module) = view.modules.get(&returned.module) else {
-        return Ok(Vec::new());
-    };
-
-    let process = view.process.as_ref().ok_or(crate::Error::NotRunning)?;
-    let registers = FrameRegisters::Thread(view.ptrace.registers(returned.thread)?);
-    let mut runtime = thread_runtime(view, process, module, returned.thread, &registers);
-    let context = variable_context(stop_id, root.context, frame, module, None);
-    let mut variables = Vec::with_capacity(returned.values.len());
-
-    for value in returned.values.iter() {
-        let (type_info, state) = match &value.value {
-            Ok(located) => {
-                let inspected =
-                    module
-                        .variables
-                        .materialize(located, context, &mut runtime, budget)?;
-                (inspected.type_info, inspected.state)
+    match returned {
+        Returned::Interpreted {
+            runtime,
+            thread,
+            function,
+            object,
+        } => {
+            if root.thread() != Some(*thread) {
+                return Ok(Vec::new());
             }
-            Err(state) => (
-                value.ty.and_then(|id| {
-                    module
-                        .image
-                        .type_info(crate::TypeReference {
-                            image: module.loaded.image,
-                            id,
-                        })
-                        .cloned()
-                }),
-                state.clone(),
-            ),
-        };
+            let process = view.process.as_ref().ok_or(crate::Error::NotRunning)?;
+            let trace = crate::inspect::frames::backtrace(view, stop_id, root)?;
+            let innermost_interpreted = trace
+                .frames
+                .iter()
+                .find(|candidate| {
+                    candidate.role == crate::CodeRole::Ordinary
+                        && matches!(candidate.kind, crate::FrameKind::Interpreted { .. })
+                })
+                .map(|candidate| candidate.id);
+            if innermost_interpreted != Some(frame) {
+                return Ok(Vec::new());
+            }
+            let variable = crate::inspect::interpreted::interpreted_returned_variable(
+                view,
+                process,
+                stop_id,
+                root,
+                frame,
+                *runtime,
+                Arc::clone(function),
+                *object,
+                budget,
+            )?;
+            Ok(variable.into_iter().collect())
+        }
+        Returned::Native {
+            module,
+            thread,
+            values,
+        } => {
+            if frame != StackFrameId::INNERMOST || root.thread() != Some(*thread) {
+                return Ok(Vec::new());
+            }
 
-        variables.push(Variable {
-            kind: VariableKind::Returned,
-            global: None,
-            name: Arc::clone(&value.name),
-            declaration: None,
-            type_info,
-            unresolved_shape: value.unresolved_shape.clone(),
-            unnamed: None,
-            state,
-        });
+            let Some(module) = view.modules.get(module) else {
+                return Ok(Vec::new());
+            };
+
+            let process = view.process.as_ref().ok_or(crate::Error::NotRunning)?;
+            let registers = FrameRegisters::Thread(view.ptrace.registers(*thread)?);
+            let mut runtime = thread_runtime(view, process, module, *thread, &registers);
+            let context = variable_context(stop_id, root.context, frame, module, None);
+            let mut variables = Vec::with_capacity(values.len());
+
+            for value in values.iter() {
+                let (type_info, state) = match &value.value {
+                    Ok(located) => {
+                        let inspected =
+                            module
+                                .variables
+                                .materialize(located, context, &mut runtime, budget)?;
+                        (inspected.type_info, inspected.state)
+                    }
+                    Err(state) => (
+                        value.ty.and_then(|id| {
+                            module
+                                .image
+                                .type_info(crate::TypeReference {
+                                    image: module.loaded.image,
+                                    id,
+                                })
+                                .cloned()
+                        }),
+                        state.clone(),
+                    ),
+                };
+
+                variables.push(Variable {
+                    kind: VariableKind::Returned,
+                    global: None,
+                    name: Arc::clone(&value.name),
+                    declaration: None,
+                    type_info,
+                    unresolved_shape: value.unresolved_shape.clone(),
+                    unnamed: None,
+                    state,
+                });
+            }
+
+            Ok(variables)
+        }
     }
-
-    Ok(variables)
 }
 
 fn thread_runtime<'a, P: TargetRead>(

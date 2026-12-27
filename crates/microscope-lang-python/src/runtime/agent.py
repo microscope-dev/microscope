@@ -119,6 +119,9 @@ SUSPENDS = 0x80 | 0x100 | 0x200
 
 assignment = None
 assigned = 0
+eval_req = None
+eval_done = 0
+_step_return = None
 _kept = []
 
 ASSIGNED = ("int", "float", "bool", "str", "none", "object")
@@ -645,7 +648,10 @@ def _refresh_snap():
         _pause_requested
         or (step is not None and (stepping is None or stepping[0] != DONE))
     )
-    has_assign = assignment is not None and assignment[0] > assigned
+    has_assign = (
+        (assignment is not None and assignment[0] > assigned)
+        or (eval_req is not None and eval_req[0] > eval_done)
+    )
     _snap = (
         generation,
         tool,
@@ -680,7 +686,7 @@ def _record_stop_frame(frame):
 
 
 def clear():
-    global tool, probes, step, stepping, stepped, raising, _pause_requested
+    global tool, probes, step, stepping, stepped, raising, _pause_requested, _step_return
     if tool is not None:
         if not hasattr(monitoring, 'clear_tool_id'):
 
@@ -699,6 +705,7 @@ def clear():
     step = stepping = stepped = None
     raising = 0
     _pause_requested = False
+    _step_return = None
     discovered.clear()
     resolved.clear()
     _cwd_paths.clear()
@@ -836,7 +843,47 @@ def bind(frame):
 
 def waiting(frame, started, event=None):
 
-    return assigning(frame) + step_waiting(frame, started, event)
+    return assigning(frame) + evaluating_call(frame) + step_waiting(frame, started, event)
+
+
+def evaluating_call(frame):
+    global eval_done
+    if (eval_req is None or eval_req[0] <= eval_done
+            or eval_req[1] != _thread.get_native_id()):
+        return []
+    number, _, depth, code_id, expr = eval_req
+    eval_done = number
+    _refresh_snap()
+    chain = []
+    cur = frame
+    while cur is not None:
+        chain.append(cur)
+        cur = cur.f_back
+    index = len(chain) - 1 - depth
+    if not 0 <= index < len(chain) or id(chain[index].f_code) != code_id:
+        payload = [number, 0, 0, 'the frame is no longer where microscope found it', 'RuntimeError']
+    else:
+        target = chain[index]
+        was_eval = getattr(_local, 'evaluating', False)
+        _local.evaluating = True
+        try:
+            compiled = compile(expr, '<call>', 'eval')
+            val = eval(compiled, target.f_globals, target.f_locals)
+            _kept.append(val)
+            try:
+                text = repr(val)
+            except Exception as repr_exc:
+                text = f'<repr failed: {type(repr_exc).__name__}: {repr_exc}>'
+            if len(text) > 2000:
+                text = text[:2000] + '…'
+            payload = [number, 1, id(val), text, type(val).__name__]
+        except Exception as exc:
+            payload = [number, 0, 0, f'{type(exc).__name__}: {exc}', type(exc).__name__]
+        finally:
+            _local.evaluating = was_eval
+    data = json.dumps(payload).encode('utf-8', 'backslashreplace')
+    buf = (ctypes.c_char * len(data)).from_buffer_copy(data)
+    return [(7, len(data), ctypes.addressof(buf), buf)]
 
 
 def assigning(frame):
@@ -1003,8 +1050,17 @@ def builtin_type(cls):
 
 def finish():
 
+    global _step_return
     number = step[0]
+    kind = step[1]
+    ret = _step_return
+    _step_return = None
     watch(DONE, None)
+    if kind == OUT and ret is not None:
+        func_name, retval = ret
+        data = json.dumps([number, id(retval), func_name]).encode('utf-8', 'backslashreplace')
+        buf = (ctypes.c_char * len(data)).from_buffer_copy(data)
+        return [(8, len(data), ctypes.addressof(buf), (buf, retval))]
     return [(2, number, 0)]
 
 
@@ -1021,7 +1077,7 @@ def leave(frame):
 
 def step_event(event, code, frame, arguments):
 
-    global step
+    global step, _step_return
     phase, target = stepping
     assert phase != DONE, f"step {step[0]} takes an event after it ended"
     kind = step[1]
@@ -1040,6 +1096,10 @@ def step_event(event, code, frame, arguments):
                     step = (step[0], OVER) + step[2:]
                     watch(FRAME, target)
                 return []
+            if event == 'PY_RETURN' and arguments:
+                _step_return = (code.co_qualname, arguments[0])
+                _kept.append(arguments[0])
+                return leave(target)
             if event in ('PY_RETURN', 'PY_YIELD', 'PY_UNWIND'):
                 return leave(target)
         elif phase == CALLER:
@@ -1159,15 +1219,17 @@ def pending():
         if not 0 < length <= CONTROL_CAPACITY:
             raise CommandError('invalid microscope command length')
         decoded = request(bytes(_control[CONTROL_HEADER:CONTROL_HEADER + length]))
-        if (type(decoded) is not list or len(decoded) not in (2, 3, 4, 5)
+        if (type(decoded) is not list or len(decoded) not in (2, 3, 4, 5, 6)
                 or type(decoded[0]) is not int or decoded[0] != wanted_generation):
             raise CommandError('invalid microscope command generation')
         wanted_step = decoded[2] if len(decoded) >= 3 else None
         wanted_exceptions = decoded[3] if len(decoded) >= 4 else 0
-        wanted_assignment = decoded[4] if len(decoded) == 5 else None
+        wanted_assignment = decoded[4] if len(decoded) >= 5 else None
+        wanted_eval = decoded[5] if len(decoded) == 6 else None
         return configure(_owner, wanted_generation, decoded[1], wanted_step=wanted_step,
                          wanted_exceptions=wanted_exceptions,
-                         wanted_assignment=wanted_assignment)
+                         wanted_assignment=wanted_assignment,
+                         wanted_eval=wanted_eval)
     except (CommandError, json.JSONDecodeError, UnicodeDecodeError):
         return failed(wanted_generation)
     except BaseException:
@@ -1637,7 +1699,7 @@ def callback(event):
             emitted = set()
             while notices:
                 notice = notices.pop(0)
-                if notice[0] in (1, 2, 4, 10, 12):
+                if notice[0] in (1, 2, 4, 8, 10, 12):
                     _flush_logs()
                     _record_stop_frame(_getframe(1))
                 superseded = emit(notice, report_hook, report_owner, report_generation)
@@ -1658,7 +1720,7 @@ def callback(event):
                 snap_after = _snap
             while notices:
                 notice = notices.pop(0)
-                if notice[0] in (1, 2, 4, 10, 12):
+                if notice[0] in (1, 2, 4, 8, 10, 12):
                     _flush_logs()
                     _record_stop_frame(_getframe(1))
                 if emit(notice, report_hook, report_owner, report_generation):
@@ -1931,9 +1993,9 @@ def _stop_command_thread(detach_bootstrap=False):
 
 
 def configure(library, wanted_generation, wanted_probes, replacement=None,
-              wanted_step=None, wanted_exceptions=0, wanted_assignment=None):
+              wanted_step=None, wanted_exceptions=0, wanted_assignment=None, wanted_eval=None):
     global _library, hook, generation, tool, probes, _owner, _control, _sequence, _state, _wake_fd
-    global _configured_in, step, stepping, step_generation, raising, assignment
+    global _configured_in, step, stepping, step_generation, raising, assignment, eval_req
     if type(wanted_generation) is not int or not 0 <= wanted_generation < 2**64:
         raise CommandError("invalid microscope generation")
     if library == _owner and wanted_generation <= generation:
@@ -1978,6 +2040,8 @@ def configure(library, wanted_generation, wanted_probes, replacement=None,
         raise CommandError("invalid microscope exceptions")
     if wanted_assignment is not None:
         wanted_assignment = valid_assignment(wanted_assignment)
+    if wanted_eval is not None:
+        wanted_eval = valid_eval(wanted_eval)
 
     if library != _owner and replacement is None:
         raise RuntimeError("microscope transport owner changed during preparation")
@@ -1996,6 +2060,7 @@ def configure(library, wanted_generation, wanted_probes, replacement=None,
     _configured_in = _getpid()
     generation = wanted_generation
     assignment = wanted_assignment
+    eval_req = wanted_eval
     if not wanted_probes and wanted_step is None and not wanted_exceptions:
         _refresh_snap()
         return (0, generation, 6)
@@ -2065,6 +2130,16 @@ def configure(library, wanted_generation, wanted_probes, replacement=None,
         interrupted(generation)
         raise
     return (0, generation, tool)
+
+
+def valid_eval(wanted):
+    if (type(wanted) not in (list, tuple) or len(wanted) != 5
+            or any(type(field) is not int for field in wanted[:4])
+            or not 0 < wanted[0] < 2**64 or not 0 < wanted[1] < 2**64
+            or not 0 <= wanted[2] < 2**32 or not 0 < wanted[3] < 2**64
+            or type(wanted[4]) is not str):
+        raise CommandError("invalid microscope eval request")
+    return tuple(wanted)
 
 
 def valid_assignment(wanted):
@@ -2161,6 +2236,9 @@ def forked_parent():
 
 def forked():
     global _cmd_stop_r, _cmd_stop_w, _cmd_done, _hits_lock, _log_lock, _binding_lock
+    global eval_req, _step_return
+    eval_req = None
+    _step_return = None
     lock._at_fork_reinit()
     _hits_lock = _thread.allocate_lock()
     _log_lock = _thread.allocate_lock()

@@ -1004,6 +1004,10 @@ impl DebuggerHandle {
         self.selected().await?.evaluate(expression).await
     }
 
+    pub async fn evaluate_call(&self, expression: &str) -> Result<crate::RuntimeEvalResult> {
+        self.selected().await?.evaluate_call(expression).await
+    }
+
     pub async fn evaluate_with(
         &self,
         expression: &Expression,

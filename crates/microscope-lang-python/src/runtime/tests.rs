@@ -1293,7 +1293,10 @@ fn agent_reports_are_read_from_the_calling_threads_registers() {
     registers.set(ARGUMENTS[0], 2);
     assert_eq!(
         model.hook_event(&stop, hook, &registers),
-        Ok(HookEvent::StepEnded { number: 41 })
+        Ok(HookEvent::StepEnded {
+            number: 41,
+            returned: None,
+        })
     );
     registers.set(ARGUMENTS[2], 1);
     assert!(matches!(
@@ -1416,6 +1419,7 @@ fn unreadable_runtime_reports_breakpoint_problem_and_refuses_arming() {
             breakpoints: &[],
             step: None,
             assignment: None,
+            eval: None,
             exceptions: crate::ExceptionStops::default(),
         },
     );

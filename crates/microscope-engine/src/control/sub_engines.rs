@@ -160,9 +160,17 @@ pub(crate) struct StepEngine {
 pub(crate) struct ProcessSteps {
     pub(crate) next_runtime_step: u64,
     pub(crate) runtime_step: Option<(RuntimeId, crate::runtime_model::RuntimeStep)>,
+    pub(crate) pending_returned: Option<(
+        RuntimeId,
+        crate::ThreadId,
+        crate::runtime_model::RuntimeReturned,
+    )>,
     pub(crate) next_runtime_assignment: u64,
     pub(crate) runtime_assignment: Option<(RuntimeId, crate::runtime_model::RuntimeAssignment)>,
     pub(super) assignment: Option<assignments::PendingAssignment>,
+    pub(crate) next_runtime_eval: u64,
+    pub(crate) runtime_eval: Option<(RuntimeId, crate::runtime_model::RuntimeEval)>,
+    pub(super) eval_call: Option<super::eval_call::PendingEval>,
     pub(super) indirect: indirect::IndirectFunctions,
 }
 

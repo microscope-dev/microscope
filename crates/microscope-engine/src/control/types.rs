@@ -370,6 +370,12 @@ pub(crate) enum ActiveKind {
         runtime: crate::RuntimeId,
         number: u64,
     },
+
+    RuntimeEval {
+        thread: Pid,
+        runtime: crate::RuntimeId,
+        number: u64,
+    },
 }
 
 pub struct ActiveExecution {

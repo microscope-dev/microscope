@@ -285,6 +285,28 @@ impl super::Reading {
         )))
     }
 
+    fn eval_request(
+        &self,
+        stop: &dyn RuntimeStop,
+        arming: &Arming<'_>,
+    ) -> Result<Option<agent::Eval>, Arc<str>> {
+        let Some(asked) = arming.eval else {
+            return Ok(None);
+        };
+        let number = asked
+            .number
+            .checked_add(1)
+            .ok_or_else(|| Arc::<str>::from("Python evaluation identifiers are exhausted"))?;
+        let origin = self.step_origin(stop, asked.thread, asked.frame, None)?;
+        Ok(Some((
+            number,
+            origin.native,
+            origin.depth,
+            origin.code.get(),
+            asked.expression.to_string(),
+        )))
+    }
+
     pub(super) fn native_callee(
         &self,
         stop: &dyn RuntimeStop,
@@ -501,15 +523,16 @@ impl RuntimeAgent for PythonRuntime {
         let reading = self.reading()?;
         let stepping = reading.step(stop, arming)?;
         let assignment = reading.assignment(stop, arming)?;
+        let eval = reading.eval_request(stop, arming)?;
         let exceptions = exceptions::bits(arming.exceptions);
-        command(
+        command_with_eval(
             stop,
             control,
             (previous, generation),
             &probes(arming)?,
             stepping,
             exceptions,
-            assignment,
+            (assignment, eval),
         )
     }
 
@@ -536,6 +559,7 @@ impl RuntimeAgent for PythonRuntime {
         !arming.breakpoints.is_empty()
             || arming.step.is_some()
             || arming.assignment.is_some()
+            || arming.eval.is_some()
             || exceptions::bits(arming.exceptions) != 0
     }
 
@@ -605,7 +629,21 @@ impl RuntimeAgent for PythonRuntime {
 
                 HookEvent::Breakpoint { numbers }
             }
-            agent::Report::StepEnded { number } => HookEvent::StepEnded { number: number - 1 },
+            agent::Report::StepEnded { number } => HookEvent::StepEnded {
+                number: number - 1,
+                returned: None,
+            },
+            agent::Report::StepReturned { len, address } => {
+                let (number, returned) = read_step_returned(stop, address, len)?;
+                HookEvent::StepEnded {
+                    number,
+                    returned: Some(returned),
+                }
+            }
+            agent::Report::Evaluated { len, address } => {
+                let (number, result) = read_evaluated(stop, address, len)?;
+                HookEvent::Evaluated { number, result }
+            }
             agent::Report::StepLost { number, reason } => HookEvent::StepIncomplete {
                 number: number - 1,
                 description: reason.description().into(),
@@ -638,6 +676,63 @@ impl RuntimeAgent for PythonRuntime {
             agent::Report::Paused => HookEvent::Paused,
         })
     }
+}
+
+fn read_evaluated(
+    stop: &dyn RuntimeStop,
+    address: u64,
+    len: usize,
+) -> Result<(u64, microscope_runtimes::runtime_model::RuntimeEvalResult), Arc<str>> {
+    let mut bytes = vec![0; len];
+    if !stop.read(VirtualAddress::new(address), &mut bytes) {
+        return Err(format!("the Python agent's eval result at {address:#x} is unreadable").into());
+    }
+    let (number, ok, obj_id, text, type_name): (u64, u8, u64, String, String) =
+        serde_json::from_slice(&bytes)
+            .map_err(|error| Arc::<str>::from(format!("malformed Python eval result: {error}")))?;
+    let number = number
+        .checked_sub(1)
+        .ok_or_else(|| Arc::<str>::from("the Python agent reported eval zero"))?;
+    Ok((
+        number,
+        microscope_runtimes::runtime_model::RuntimeEvalResult {
+            ok: ok != 0,
+            object: (obj_id != 0).then_some(
+                microscope_runtimes::runtime_model::InterpretedHandle::new(obj_id),
+            ),
+            text: Arc::from(text),
+            type_name: Arc::from(type_name),
+        },
+    ))
+}
+
+fn read_step_returned(
+    stop: &dyn RuntimeStop,
+    address: u64,
+    len: usize,
+) -> Result<(u64, microscope_runtimes::runtime_model::RuntimeReturned), Arc<str>> {
+    let mut bytes = vec![0; len];
+    if !stop.read(VirtualAddress::new(address), &mut bytes) {
+        return Err(format!(
+            "the Python agent's return value report at {address:#x} is unreadable"
+        )
+        .into());
+    }
+    let (number, obj_id, function): (u64, u64, String) = serde_json::from_slice(&bytes)
+        .map_err(|error| Arc::<str>::from(format!("malformed Python return report: {error}")))?;
+    let number = number
+        .checked_sub(1)
+        .ok_or_else(|| Arc::<str>::from("the Python agent reported step return zero"))?;
+    if obj_id == 0 {
+        return Err("the Python agent reported a null return object".into());
+    }
+    Ok((
+        number,
+        microscope_runtimes::runtime_model::RuntimeReturned {
+            function: Arc::from(function),
+            object: microscope_runtimes::runtime_model::InterpretedHandle::new(obj_id),
+        },
+    ))
 }
 
 fn read_bindings(
@@ -747,14 +842,35 @@ fn read_log_batch(
         .collect()
 }
 
+#[cfg(test)]
 pub(super) fn command(
+    stop: &dyn RuntimeStop,
+    control: VirtualAddress,
+    generations: (u64, u64),
+    probes: &[agent::Probe<'_>],
+    stepping: Option<agent::Step>,
+    exceptions: u64,
+    assignment: Option<agent::Assignment>,
+) -> Result<Vec<RuntimeWrite>, Arc<str>> {
+    command_with_eval(
+        stop,
+        control,
+        generations,
+        probes,
+        stepping,
+        exceptions,
+        (assignment, None),
+    )
+}
+
+fn command_with_eval(
     stop: &dyn RuntimeStop,
     control: VirtualAddress,
     (previous, generation): (u64, u64),
     probes: &[agent::Probe<'_>],
     stepping: Option<agent::Step>,
     exceptions: u64,
-    assignment: Option<agent::Assignment>,
+    (assignment, eval): (Option<agent::Assignment>, Option<agent::Eval>),
 ) -> Result<Vec<RuntimeWrite>, Arc<str>> {
     debug_assert!(
         exceptions & !(agent::RAISED | agent::UNCAUGHT) == 0,
@@ -802,14 +918,16 @@ pub(super) fn command(
         return Err("the Python command header or acknowledged sequence changed".into());
     }
 
-    let payload = assignment
-        .map_or_else(
-            || serde_json::to_vec(&(generation, probes, stepping, exceptions)),
-            |assignment| {
-                serde_json::to_vec(&(generation, probes, stepping, exceptions, assignment))
-            },
-        )
-        .map_err(|failure| Arc::<str>::from(failure.to_string()))?;
+    let payload = match (assignment, eval) {
+        (assignment, Some(eval)) => {
+            serde_json::to_vec(&(generation, probes, stepping, exceptions, assignment, eval))
+        }
+        (Some(assignment), None) => {
+            serde_json::to_vec(&(generation, probes, stepping, exceptions, assignment))
+        }
+        (None, None) => serde_json::to_vec(&(generation, probes, stepping, exceptions)),
+    }
+    .map_err(|failure| Arc::<str>::from(failure.to_string()))?;
     let length = u32::try_from(payload.len())
         .ok()
         .filter(|length| *length <= super::hook_abi::CONTROL_CAPACITY)
