@@ -1400,7 +1400,7 @@ def _wave_a_rust_go_zig_gallery() -> list[tuple]:
         ("crash.rs", "crash-rust-o0", R_O0), ("crash.rs", "crash-rust-nodebug", ("-C", "opt-level=0", "-C", "debuginfo=0", "-C", "strip=debuginfo")),
     ]:
         wave_a.append(task(build_rust, RUST_DIR / src, OUT / name, *fl))
-    for base in ("containers", "returns", "keys"):
+    for base in ("containers", "returns", "keys", "traits"):
         for lvl in ("0", "2"):
             wave_a.append(task(build_rust_plain, RUST_DIR / f"{base}.rs", OUT / f"{base}-rust-o{lvl}", "-C", f"opt-level={lvl}"))
     for base, level in (("caught", "0"), ("names", "0"), ("pointers", "0"), ("std-steps", "0"), ("wrapped", "2")):

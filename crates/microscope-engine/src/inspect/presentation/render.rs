@@ -293,7 +293,7 @@ impl<'a, P: TargetRead> StopMachine<'a, '_, P> {
 
         match language {
             Some(crate::SourceLanguage::Cpp) => self.cpp_dynamic(type_info, &place),
-            Some(crate::SourceLanguage::Rust) => self.rust_dynamic(type_info, &place),
+            Some(crate::SourceLanguage::Rust) => self.rust_dynamic(type_info, &this),
             Some(crate::SourceLanguage::Go) => Ok(self.go_dynamic(type_info, &place)),
             _ => Ok(None),
         }
@@ -379,24 +379,16 @@ impl<'a, P: TargetRead> StopMachine<'a, '_, P> {
     fn rust_dynamic(
         &mut self,
         type_info: &TypeInfo,
-        place: &StopPlace,
+        this: &ValueChildrenReference,
     ) -> std::result::Result<Option<Dynamic>, Stop> {
         let TypeKind::Record { members, .. } = &type_info.kind else {
             return Ok(None);
         };
 
-        let member = |name: &str| {
-            members
-                .iter()
-                .find(|member| member.name.as_deref() == Some(name))
-        };
-
-        let (Some(pointer), Some(vtable)) = (member("pointer"), member("vtable")) else {
-            return Ok(None);
-        };
-
-        let points_to_dyn = self
-            .type_info(pointer.type_ref)
+        let points_to_dyn = members
+            .iter()
+            .find(|member| member.name.as_deref() == Some("pointer"))
+            .and_then(|pointer| self.type_info(pointer.type_ref))
             .and_then(|info| match info.kind {
                 TypeKind::Pointer {
                     target: Some(target),
@@ -405,24 +397,27 @@ impl<'a, P: TargetRead> StopMachine<'a, '_, P> {
                 _ => None,
             })
             .is_some_and(|target| target.name.trim_start_matches('(').starts_with("dyn "));
-        let (
-            true,
-            ValueStorage::Memory(address),
-            crate::RecordMemberLayout::ByteOffset(pointer_offset),
-            crate::RecordMemberLayout::ByteOffset(vtable_offset),
-        ) = (
-            points_to_dyn,
-            &place.located.storage,
-            pointer.layout,
-            vtable.layout,
-        )
-        else {
+        if !points_to_dyn {
+            return Ok(None);
+        }
+
+        let children = self.stored_children(this)?;
+        let address = |name: &str| {
+            children
+                .iter()
+                .filter(|child| member_name(child) == Some(name))
+                .find_map(|child| match &child.state {
+                    VariableState::Available {
+                        value: crate::VariableValue::Address(value),
+                        ..
+                    } => Some(value.address.get()),
+                    _ => None,
+                })
+        };
+        let (Some(data), Some(table)) = (address("pointer"), address("vtable")) else {
             return Ok(None);
         };
 
-        let address = address.get();
-        let data = self.word(address + pointer_offset)?;
-        let table = self.word(address + vtable_offset)?;
         let Some((module, image)) = self.module_at(table) else {
             return Ok(None);
         };
@@ -865,7 +860,7 @@ impl<'a, P: TargetRead> StopMachine<'a, '_, P> {
         Ok(())
     }
 
-    pub(super) fn children_of(
+    fn stored_children(
         &mut self,
         reference: &ValueChildrenReference,
     ) -> std::result::Result<Vec<ValueChild>, Stop> {
@@ -882,8 +877,15 @@ impl<'a, P: TargetRead> StopMachine<'a, '_, P> {
             .value_children(reference, 0, limit, &mut runtime, self.budget)
             .map_err(Stop::Failed)?;
 
+        Ok(page.children.to_vec())
+    }
+
+    pub(super) fn children_of(
+        &mut self,
+        reference: &ValueChildrenReference,
+    ) -> std::result::Result<Vec<ValueChild>, Stop> {
+        let mut children = self.stored_children(reference)?;
         let mut machine = self.nested(self.depth + 1);
-        let mut children = page.children.to_vec();
 
         for child in &mut children {
             let state = std::mem::replace(

@@ -1289,3 +1289,27 @@ async fn the_rust_sdk_embeds_a_programs_views_and_kernels() {
 async fn the_tutorials_program_presents_as_its_markers_say() {
     check_containers("tutorial", "c/tutorial/tutorial.c", "barrier", false).await;
 }
+
+#[tokio::test]
+async fn trait_objects_show_their_value_in_memory_and_in_registers() {
+    let markers = markers("rust/traits.rs");
+    assert_eq!(markers.len(), 2);
+
+    for fixture in ["traits-rust-o0", "traits-rust-o2"] {
+        let mut scenario = Scenario::launch(fixture);
+        scenario.add_breakpoint("stop").await;
+        scenario.run_to_stop().await;
+
+        let mut failures = Vec::new();
+        check_markers(
+            &scenario,
+            &markers,
+            false,
+            &mut BTreeSet::new(),
+            &mut failures,
+        )
+        .await;
+        assert!(failures.is_empty(), "{fixture}: {failures:?}");
+        scenario.shutdown().await;
+    }
+}
