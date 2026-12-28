@@ -56,6 +56,10 @@ priority = 50
 [profile.ci]
 fail-fast = false
 
+[profile.darwin-ci]
+inherits = "darwin"
+fail-fast = false
+
 [profile.stress]
 fail-fast = false
 slow-timeout = { period = "60s", terminate-after = 5 }

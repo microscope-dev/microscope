@@ -180,7 +180,11 @@ test *ARGS:
         fi
         profile_args=()
         if (( ! has_profile )); then
-            profile_args+=(--profile darwin)
+            if [[ "${NEXTEST_PROFILE:-}" == "ci" ]]; then
+                profile_args+=(--profile darwin-ci)
+            elif [[ -z "${NEXTEST_PROFILE:-}" ]]; then
+                profile_args+=(--profile darwin)
+            fi
         fi
         if (( $# == 0 )); then
             ./scripts/nextest.sh "${profile_args[@]}" --workspace --exclude microscope --lib --tests --test-threads "$test_threads"

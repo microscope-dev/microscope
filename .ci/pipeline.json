@@ -3,7 +3,7 @@
   "jobs": {
     "build": {
       "labels": ["x86_64-linux"],
-      "run": "NEXTEST_PROFILE=ci just lint && NEXTEST_PROFILE=ci just web-test && NEXTEST_PROFILE=ci just miri && NEXTEST_PROFILE=ci just docs && ./scripts/hermetic.sh cargo nextest archive --archive-file target/nextest-archive.tar.zst",
+      "run": "NEXTEST_PROFILE=ci just lint && NEXTEST_PROFILE=ci just web-test && NEXTEST_PROFILE=ci just miri && NEXTEST_PROFILE=ci just docs && ./scripts/hermetic.sh cargo nextest archive --archive-file target/nextest-archive.tar.zst && just build-test-programs && just web-e2e",
       "on": ["push", "pull_request", "nightly"],
       "kernel": "lts-6.12",
       "timeout_minutes": 90,
@@ -59,11 +59,11 @@
       "exclusive": true,
       "timeout_minutes": 360
     },
-    "macos-check": {
+    "macos-verify": {
       "labels": ["aarch64-darwin"],
-      "run": "NEXTEST_PROFILE=ci just check",
+      "run": "NEXTEST_PROFILE=ci just verify",
       "on": ["push", "pull_request", "nightly"],
-      "timeout_minutes": 45
+      "timeout_minutes": 90
     }
   }
 }
