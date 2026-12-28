@@ -660,11 +660,19 @@ impl ModuleImage {
     }
 
     pub fn source_file_matching(&self, path: &Path) -> Result<&SourceFile> {
-        let matches = self
+        let mut matches = self
             .source_files
             .iter()
             .filter(|source| path_matches(source.path.as_path(), path))
             .collect::<Vec<_>>();
+
+        // `lib.rs` is the user's own file before it is a dependency's.
+        if matches.len() > 1
+            && let Ok(here) = std::env::current_dir()
+            && matches.iter().any(|source| source.path.starts_with(&here))
+        {
+            matches.retain(|source| source.path.starts_with(&here));
+        }
 
         match matches.as_slice() {
             [source] => Ok(source),

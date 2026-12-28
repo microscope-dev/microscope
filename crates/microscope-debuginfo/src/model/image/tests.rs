@@ -243,6 +243,42 @@ fn source_path_matching_uses_whole_trailing_components() {
     assert!(!path_matches(candidate, Path::new("other/main.c")));
 }
 
+#[test]
+fn a_file_under_the_current_directory_wins_over_one_elsewhere() {
+    let here = std::env::current_dir().expect("a current directory");
+    let own = here.join("src/lib.rs");
+    let second = here.join("crates/inner/src/lib.rs");
+    let elsewhere = ["/registry/serde/src/lib.rs", "/registry/tokio/src/lib.rs"];
+    let image = |paths: &[&Path]| {
+        let mut files = crate::image::lines::Files::default();
+        for path in paths {
+            files.intern(path.to_path_buf());
+        }
+        test_image(
+            16,
+            ModuleMetadata {
+                files,
+                ..ModuleMetadata::default()
+            },
+        )
+    };
+    let [serde, tokio] = elsewhere.map(Path::new);
+
+    let found = image(&[serde, &own, tokio]);
+    let found = found.source_file_matching(Path::new("lib.rs"));
+    assert_eq!(found.expect("our own file").path.as_path(), own);
+
+    for paths in [&[serde, &own, &second][..], &[serde, tokio]] {
+        let error = image(paths)
+            .source_file_matching(Path::new("lib.rs"))
+            .expect_err("two files match equally well");
+        assert!(
+            matches!(&error, Error::AmbiguousSourceFile { matches, .. } if matches.len() == 2),
+            "{error}"
+        );
+    }
+}
+
 fn source(line: u64) -> SourceLocation {
     SourceLocation {
         file: SourceFileId::new(0),
