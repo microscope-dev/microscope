@@ -40,12 +40,12 @@ not (
 '''
 
 [[profile.darwin.overrides]]
-filter = 'package(microscope-engine) & test(/^backend::macos::(sampler_tests::live_macos_profiler_8_threads_overhead_and_suspend_p99|debug_tests::live_macos_debugger_breakpoints_unwind_locals_tls_stepping_and_port_hygiene)$/)'
+filter = 'package(microscope-engine) & test(/^backend::macos::(sampler_tests::(live_macos_profiler_8_threads_overhead_and_suspend_p99|live_macos_short_bursts_attribute_cpu_to_work_not_sleep)|debug_tests::live_macos_debugger_breakpoints_unwind_locals_tls_stepping_and_port_hygiene)$/)'
 threads-required = 'num-test-threads'
 priority = 100
 
 [[profile.check.overrides]]
-filter = 'package(microscope-engine) & test(/^backend::macos::(sampler_tests::live_macos_profiler_8_threads_overhead_and_suspend_p99|debug_tests::live_macos_debugger_breakpoints_unwind_locals_tls_stepping_and_port_hygiene)$/)'
+filter = 'package(microscope-engine) & test(/^backend::macos::(sampler_tests::(live_macos_profiler_8_threads_overhead_and_suspend_p99|live_macos_short_bursts_attribute_cpu_to_work_not_sleep)|debug_tests::live_macos_debugger_breakpoints_unwind_locals_tls_stepping_and_port_hygiene)$/)'
 threads-required = 'num-test-threads'
 priority = 100
 
@@ -89,7 +89,7 @@ threads-required = 'num-test-threads'
 priority = 100
 
 [[profile.default.overrides]]
-filter = 'package(microscope-engine) & test(/^backend::macos::(sampler_tests::live_macos_profiler_8_threads_overhead_and_suspend_p99|debug_tests::live_macos_debugger_breakpoints_unwind_locals_tls_stepping_and_port_hygiene)$/)'
+filter = 'package(microscope-engine) & test(/^backend::macos::(sampler_tests::(live_macos_profiler_8_threads_overhead_and_suspend_p99|live_macos_short_bursts_attribute_cpu_to_work_not_sleep)|debug_tests::live_macos_debugger_breakpoints_unwind_locals_tls_stepping_and_port_hygiene)$/)'
 threads-required = 'num-test-threads'
 priority = 100
 
