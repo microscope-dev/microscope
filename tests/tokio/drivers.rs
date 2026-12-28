@@ -9,19 +9,11 @@ use microscope::{
 };
 
 use crate::invariants::checked;
-use crate::stops::line;
+use crate::stops::{builds, line};
 use crate::support::truth::Report;
 use crate::support::{Scenario, ScratchDir};
 use crate::workers::check_saved_local;
 
-const BUILDS: [&str; 6] = [
-    "tokio-drivers-o0",
-    "tokio-drivers-o3",
-    "tokio-drivers-1.51-o0",
-    "tokio-drivers-1.51-o3",
-    "tokio-drivers-1.53-o0",
-    "tokio-drivers-1.53-o3",
-];
 const SOURCE: &str = "drivers/src/main.rs";
 
 #[derive(Debug, Clone, Copy)]
@@ -151,7 +143,7 @@ fn spliced(trace: &Backtrace) -> Option<(&[microscope::StackFrame], &microscope:
 }
 
 async fn driven_futures_show_their_awaits(mode: Mode) {
-    for fixture in BUILDS {
+    for fixture in &builds("drivers") {
         let context = format!("{fixture} {mode:?}");
         let mut stopped = Driven::parked(fixture, mode).await;
         let InferiorState::Stopped { stop_id, .. } = stopped.scenario.snapshot().await.inferior

@@ -6,18 +6,10 @@ use microscope::{
 };
 
 use crate::invariants::checked;
-use crate::stops::line;
+use crate::stops::{builds, line};
 use crate::support::Scenario;
 use crate::workers::tasks;
 
-const BUILDS: [&str; 6] = [
-    "tokio-deadlock-o0",
-    "tokio-deadlock-o3",
-    "tokio-deadlock-1.51-o0",
-    "tokio-deadlock-1.51-o3",
-    "tokio-deadlock-1.53-o0",
-    "tokio-deadlock-1.53-o3",
-];
 const SOURCE: &str = "deadlock/src/main.rs";
 
 async fn address(
@@ -56,7 +48,7 @@ async fn address(
 
 #[tokio::test]
 async fn each_deadlocked_task_waits_for_the_mutex_the_other_holds() {
-    for fixture in BUILDS {
+    for fixture in &builds("deadlock") {
         let mut scenario = checked(fixture);
         scenario.add_breakpoint("truth_reached").await;
 

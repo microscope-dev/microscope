@@ -9,18 +9,10 @@ use microscope::{
 };
 
 use crate::invariants::checked;
+use crate::stops::builds;
 use crate::support::truth::Report;
 use crate::support::{Scenario, ScratchDir, register_u64};
 use crate::workers::{activities, tasks};
-
-const BUILDS: [&str; 6] = [
-    "tokio-runtimes-o0",
-    "tokio-runtimes-o3",
-    "tokio-runtimes-1.51-o0",
-    "tokio-runtimes-1.51-o3",
-    "tokio-runtimes-1.53-o0",
-    "tokio-runtimes-1.53-o3",
-];
 
 #[derive(Debug, Default)]
 struct Truth {
@@ -180,7 +172,7 @@ fn check_parked_threads(
 
 #[tokio::test]
 async fn every_runtimes_and_sets_tasks_are_listed() {
-    for fixture in BUILDS {
+    for fixture in &builds("runtimes") {
         let (mut scenario, truth, _scratch) = stopped_at(fixture, "truth_reached").await;
         assert_eq!(truth.tasks.len(), 8, "{fixture}: {truth:?}");
 
@@ -194,7 +186,7 @@ async fn every_runtimes_and_sets_tasks_are_listed() {
 
 #[tokio::test]
 async fn a_cores_runtimes_and_sets_are_listed() {
-    for fixture in BUILDS {
+    for fixture in &builds("runtimes") {
         let core = format!("{fixture}.core");
         let log = std::fs::read_to_string(Scenario::fixture(&format!("{core}.log")))
             .expect("the core's log");
@@ -213,7 +205,7 @@ async fn a_cores_runtimes_and_sets_are_listed() {
 
 #[tokio::test]
 async fn a_running_sets_task_runs_on_its_thread() {
-    for fixture in BUILDS {
+    for fixture in &builds("runtimes") {
         let (mut scenario, truth, _scratch) = stopped_at(fixture, "task_reached").await;
         let shared = truth.threads["shared"];
         let (tasks, gaps) = tasks(&scenario, 4096).await;
@@ -347,11 +339,10 @@ async fn a_thread_stopped_in_clone_still_shows_the_set_it_runs() {
     use microscope::CatchPhase;
     use microscope::syscalls::{Abi, SyscallId};
 
-    for fixture in [
-        "tokio-runtimes-o0",
-        "tokio-runtimes-1.51-o0",
-        "tokio-runtimes-1.53-o0",
-    ] {
+    for fixture in builds("runtimes")
+        .iter()
+        .filter(|build| build.ends_with("-o0"))
+    {
         let mut scenario = Scenario::launch(fixture);
         let clone3 = SyscallId::named(Abi::X86_64, "clone3").expect("x86-64 names clone3");
         scenario
@@ -426,7 +417,7 @@ async fn a_thread_stopped_in_clone_still_shows_the_set_it_runs() {
 
 #[tokio::test]
 async fn a_set_a_join_holds_is_listed_while_its_sibling_runs() {
-    for fixture in BUILDS {
+    for fixture in &builds("runtimes") {
         let mut scenario = Scenario::launch(fixture);
         scenario
             .add_breakpoint_spec(BreakpointSpec::Function("join_sibling".into()))

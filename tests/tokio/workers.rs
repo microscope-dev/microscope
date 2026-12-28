@@ -11,18 +11,9 @@ use microscope::{
 };
 
 use crate::invariants::checked;
-use crate::stops::{backtrace, integer, line};
+use crate::stops::{backtrace, builds, integer, line};
 use crate::support::truth::Report;
 use crate::support::{Scenario, ScratchDir};
-
-const BUILDS: [&str; 6] = [
-    "tokio-workers-o0",
-    "tokio-workers-o3",
-    "tokio-workers-1.51-o0",
-    "tokio-workers-1.51-o3",
-    "tokio-workers-1.53-o0",
-    "tokio-workers-1.53-o3",
-];
 
 const LEGACY: &str = "tokio-workers-legacy";
 
@@ -317,9 +308,9 @@ impl Truth {
 }
 
 async fn tasks_are_listed_exactly(current: bool) {
-    for fixture in BUILDS
-        .into_iter()
-        .chain([LEGACY, UNSTABLE, TRACED, PARKING_LOT, WRAPPED])
+    let builds = builds("workers");
+    for fixture in
+        (builds.iter().map(String::as_str)).chain([LEGACY, UNSTABLE, TRACED, PARKING_LOT, WRAPPED])
     {
         let mut workers = Workers::parked(fixture, current).await;
         let truth = workers.truth();
@@ -436,7 +427,7 @@ async fn a_current_thread_runtimes_tasks_are_listed_exactly() {
 
 async fn a_task_at_a_breakpoint_runs_on_its_thread(current: bool) {
     let at = BreakpointSpec::Function("task_reached".into());
-    for fixture in BUILDS {
+    for fixture in &builds("workers") {
         let mut workers = Workers::stopped_at(fixture, current, at.clone()).await;
         let me = integer(&workers.scenario, "me")
             .await
@@ -529,7 +520,7 @@ async fn check_machinery(workers: &Workers, fixture: &str) {
 
 #[tokio::test]
 async fn before_any_runtime_there_are_no_tasks() {
-    for fixture in BUILDS {
+    for fixture in &builds("workers") {
         let workers =
             Workers::stopped_at(fixture, false, BreakpointSpec::Function("main".into())).await;
         let (tasks, gaps) = workers.tasks(4096).await;
@@ -745,7 +736,7 @@ async fn a_program_that_hides_its_tokio_version_shows_all_its_tasks() {
 
 #[tokio::test]
 async fn a_cores_tasks_are_those_the_program_reported() {
-    for fixture in BUILDS {
+    for fixture in &builds("workers") {
         for current in [false, true] {
             let core = if current {
                 format!("{fixture}-current.core")
@@ -774,7 +765,7 @@ async fn a_cores_tasks_are_those_the_program_reported() {
 
 #[tokio::test]
 async fn every_type_of_a_large_program_is_read_and_named_once() {
-    for fixture in BUILDS {
+    for fixture in &builds("workers") {
         let workers = Workers::parked(fixture, false).await;
         let shared = match release(fixture) {
             "1.51.6" => 296,
@@ -804,7 +795,7 @@ async fn every_type_of_a_large_program_is_read_and_named_once() {
 #[tokio::test]
 async fn next_over_a_spawn_does_not_enter_the_new_task() {
     const SOURCE: &str = "workers/src/main.rs";
-    for fixture in BUILDS {
+    for fixture in &builds("workers") {
         for current in [false, true] {
             let context = format!("{fixture} current={current}");
             let mut workers = Workers::stopped_at(

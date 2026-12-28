@@ -8,19 +8,11 @@ use microscope::{
 
 use crate::invariants::checked;
 use crate::steps::stopped_task;
-use crate::stops::{integer, line, place};
+use crate::stops::{builds, integer, line, place};
 use crate::support::truth::Report;
 use crate::support::{Scenario, ScratchDir};
 use crate::workers::{activities, tasks};
 
-const BUILDS: [&str; 6] = [
-    "tokio-migrate-o0",
-    "tokio-migrate-o3",
-    "tokio-migrate-1.51-o0",
-    "tokio-migrate-1.51-o3",
-    "tokio-migrate-1.53-o0",
-    "tokio-migrate-1.53-o3",
-];
 const SOURCE: &str = "migrate/src/main.rs";
 
 async fn stopped_thread(scenario: &mut Scenario) -> ThreadId {
@@ -49,7 +41,7 @@ fn reported(text: &str, kind: &str) -> Vec<u64> {
 
 #[tokio::test]
 async fn next_over_an_await_follows_its_task_to_another_thread() {
-    for fixture in BUILDS {
+    for fixture in &builds("migrate") {
         let scratch = ScratchDir::new("migrate");
         let output = scratch.path().join("stdout");
         let mut scenario = checked(fixture);

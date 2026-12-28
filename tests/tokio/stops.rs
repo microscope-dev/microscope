@@ -4,6 +4,14 @@ use microscope::{
 
 use crate::support::Scenario;
 
+/// The debug and release builds of a program, with the newest Tokio and with older ones.
+pub fn builds(program: &str) -> Vec<String> {
+    ["", "1.51-", "1.53-"]
+        .iter()
+        .flat_map(|tokio| ["o0", "o3"].map(|level| format!("tokio-{program}-{tokio}{level}")))
+        .collect()
+}
+
 pub fn source(path: &str) -> String {
     format!("tests/fixtures/rust/tokio/{path}")
 }

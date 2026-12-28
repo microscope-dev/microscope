@@ -7,18 +7,10 @@ use microscope::{ExecutionContext, StackFrameId, StopContext, StopReason, TaskSt
 
 use crate::invariants::check_tokio_stop;
 use crate::steps::stopped_task;
-use crate::stops::{integer, line};
+use crate::stops::{builds, integer, line};
 use crate::support::{ExternalProcess, Scenario};
 use crate::workers::tasks;
 
-const BUILDS: [&str; 6] = [
-    "tokio-server-o0",
-    "tokio-server-o3",
-    "tokio-server-1.51-o0",
-    "tokio-server-1.51-o3",
-    "tokio-server-1.53-o0",
-    "tokio-server-1.53-o3",
-];
 const SOURCE: &str = "server/src/main.rs";
 
 const ANSWER_TIMEOUT: Duration = Duration::from_mins(1);
@@ -59,7 +51,7 @@ impl Client {
 
 #[tokio::test]
 async fn an_attached_servers_task_is_listed_and_it_serves_once_detached() {
-    for fixture in BUILDS {
+    for fixture in &builds("server") {
         let server = ExternalProcess::spawn(&Scenario::fixture(fixture));
         let mut client = Client::connect(&server);
         client.send("first");

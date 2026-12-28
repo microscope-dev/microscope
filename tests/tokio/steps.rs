@@ -6,18 +6,10 @@ use microscope::{
 };
 
 use crate::invariants::checked;
-use crate::stops::{integer, line, place};
+use crate::stops::{builds, integer, line, place};
 use crate::support::Scenario;
 use crate::workers::tasks;
 
-const ALL_BUILDS: [&str; 6] = [
-    "tokio-steps-o0",
-    "tokio-steps-o3",
-    "tokio-steps-1.51-o0",
-    "tokio-steps-1.51-o3",
-    "tokio-steps-1.53-o0",
-    "tokio-steps-1.53-o3",
-];
 const LATEST_BUILDS: [&str; 2] = ["tokio-steps-o0", "tokio-steps-o3"];
 const SOURCE: &str = "steps/src/main.rs";
 
@@ -83,7 +75,7 @@ async fn step(scenario: &mut Scenario, kind: StepKind) -> (String, u64) {
 
 #[tokio::test]
 async fn next_over_a_pending_await_ends_on_the_next_line_of_its_task() {
-    for fixture in ALL_BUILDS {
+    for fixture in &builds("steps") {
         for mode in modes(fixture) {
             for (marker, function, after) in [
                 ("// AWAIT: inner", "inner", "// STEP: inner-after"),
@@ -479,7 +471,7 @@ async fn instruction_steps_and_advance_in_an_async_function() {
 
 #[tokio::test]
 async fn step_task_on_a_spawn_line_stops_at_the_new_tasks_first_line() {
-    for fixture in ALL_BUILDS {
+    for fixture in &builds("steps") {
         for mode in modes(fixture) {
             let context = format!("{fixture} {mode:?}");
             let spawn = if mode == Some("local") {

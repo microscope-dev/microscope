@@ -5,19 +5,11 @@ use microscope::{InferiorState, LaunchOptions, StopReason, TaskState, ThreadActi
 
 use crate::invariants::checked;
 use crate::steps::stopped_task;
-use crate::stops::line;
+use crate::stops::{builds, line};
 use crate::support::truth::Report;
 use crate::support::{Scenario, ScratchDir};
 use crate::workers::{activities, tasks};
 
-const BUILDS: [&str; 6] = [
-    "tokio-blocking-o0",
-    "tokio-blocking-o3",
-    "tokio-blocking-1.51-o0",
-    "tokio-blocking-1.51-o3",
-    "tokio-blocking-1.53-o0",
-    "tokio-blocking-1.53-o3",
-];
 const SOURCE: &str = "blocking/src/main.rs";
 
 #[derive(Debug, Default)]
@@ -52,7 +44,7 @@ async fn stopped_thread(scenario: &mut Scenario) -> ThreadId {
 
 #[tokio::test]
 async fn the_running_and_queued_closures_are_the_pools_tasks() {
-    for fixture in BUILDS {
+    for fixture in &builds("blocking") {
         let scratch = ScratchDir::new("blocking");
         let output = scratch.path().join("stdout");
         let mut scenario = checked(fixture);
