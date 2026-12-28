@@ -6,14 +6,12 @@
 use std::borrow::Cow;
 use std::io::Read as _;
 
+use microscope_symbols::compressed::{
+    DEFAULT_MAX_DECOMPRESSION_RATIO as MOST_RATIO, DecompressError,
+    SMALL_DECOMPRESS_CLAIM as SMALL_CLAIM, check_decompression_ratio, decompress_section_data,
+};
 use object::{CompressedData, CompressionFormat, ObjectSection as _};
 use rayon::prelude::*;
-
-/// Small sections compress very well (e.g. mostly zeros), so ratio checks only
-/// apply above this threshold.
-const SMALL_CLAIM: u64 = 1 << 20;
-
-const MOST_RATIO: u64 = 64;
 
 pub(super) const MOST_PER_FILE: u64 = 16 << 30;
 
@@ -72,18 +70,14 @@ pub(super) fn read<'data, R: object::ReadRef<'data>>(
         };
 
         let compressed = data.data.len() as u64;
-        if data.format != CompressionFormat::None
-            && data.uncompressed_size > SMALL_CLAIM
-            && data.uncompressed_size > compressed.saturating_mul(MOST_RATIO)
-        {
-            return Err(SectionError::Ratio {
-                section: name,
-                claimed: data.uncompressed_size,
-                compressed,
-            });
-        }
-
         if data.format != CompressionFormat::None {
+            if check_decompression_ratio(compressed, data.uncompressed_size, MOST_RATIO).is_err() {
+                return Err(SectionError::Ratio {
+                    section: name,
+                    claimed: data.uncompressed_size,
+                    compressed,
+                });
+            }
             claimed = claimed.saturating_add(data.uncompressed_size);
         }
         claims.push(Some((name, data)));
@@ -126,22 +120,20 @@ fn validate_section<'data, R: object::ReadRef<'data>>(
     };
 
     let compressed = data.data.len() as u64;
-    if data.format != CompressionFormat::None
-        && data.uncompressed_size > SMALL_CLAIM
-        && data.uncompressed_size > compressed.saturating_mul(MOST_RATIO)
-    {
-        return Err(SectionError::Ratio {
-            section: name,
-            claimed: data.uncompressed_size,
-            compressed,
-        });
-    }
-
-    if data.format != CompressionFormat::None && data.uncompressed_size > most {
-        return Err(SectionError::Total {
-            claimed: data.uncompressed_size,
-            limit: most,
-        });
+    if data.format != CompressionFormat::None {
+        if check_decompression_ratio(compressed, data.uncompressed_size, MOST_RATIO).is_err() {
+            return Err(SectionError::Ratio {
+                section: name,
+                claimed: data.uncompressed_size,
+                compressed,
+            });
+        }
+        if data.uncompressed_size > most {
+            return Err(SectionError::Total {
+                claimed: data.uncompressed_size,
+                limit: most,
+            });
+        }
     }
 
     Ok((name, data))
@@ -474,70 +466,28 @@ fn decompress<'data>(
     name: &str,
     data: CompressedData<'data>,
 ) -> Result<Cow<'data, [u8]>, SectionError> {
-    let claimed = data.uncompressed_size;
-    let format = match data.format {
-        CompressionFormat::None => return Ok(Cow::Borrowed(data.data)),
-        CompressionFormat::Zlib => "zlib",
-        CompressionFormat::Zstandard => "zstd",
-        _ => {
-            return Err(SectionError::Format {
-                section: name.to_owned(),
-            });
-        }
-    };
-    let wrong = || SectionError::Data {
-        section: name.to_owned(),
-        format,
-        claimed,
-    };
-    let size = usize::try_from(claimed).map_err(|_| wrong())?;
-    let mut decompressed = Vec::new();
-    decompressed
-        .try_reserve_exact(size)
-        .map_err(|_| SectionError::NoMemory {
+    decompress_section_data(data).map_err(|err| match err {
+        DecompressError::Ratio {
+            claimed,
+            compressed,
+        } => SectionError::Ratio {
             section: name.to_owned(),
             claimed,
-        })?;
-
-    if data.format == CompressionFormat::Zlib {
-        let mut zlib = flate2::Decompress::new(true);
-        let status = zlib
-            .decompress_vec(
-                data.data,
-                &mut decompressed,
-                flate2::FlushDecompress::Finish,
-            )
-            .map_err(|_| wrong())?;
-        if status != flate2::Status::StreamEnd
-            || zlib.total_in() != data.data.len() as u64
-            || decompressed.len() != size
-        {
-            return Err(wrong());
-        }
-        return Ok(Cow::Owned(decompressed));
-    }
-
-    if data.data.is_empty() {
-        return if size == 0 {
-            Ok(Cow::Owned(decompressed))
-        } else {
-            Err(wrong())
-        };
-    }
-
-    let decoder = zstd::stream::read::Decoder::with_buffer(data.data).map_err(|_| wrong())?;
-    // Read at most one byte past the claimed length so overlong streams are
-    // detected without allocating unbounded output.
-    decoder
-        .take(claimed.saturating_add(1))
-        .read_to_end(&mut decompressed)
-        .map_err(|_| wrong())?;
-
-    if decompressed.len() != size {
-        return Err(wrong());
-    }
-
-    Ok(Cow::Owned(decompressed))
+            compressed,
+        },
+        DecompressError::NoMemory { claimed } => SectionError::NoMemory {
+            section: name.to_owned(),
+            claimed,
+        },
+        DecompressError::Data { format, claimed } => SectionError::Data {
+            section: name.to_owned(),
+            format,
+            claimed,
+        },
+        DecompressError::UnsupportedFormat => SectionError::Format {
+            section: name.to_owned(),
+        },
+    })
 }
 
 #[cfg(test)]

@@ -1132,6 +1132,7 @@ impl DwarfVariableInfo {
     }
 }
 
+mod children;
 mod locate;
 mod materialize;
 

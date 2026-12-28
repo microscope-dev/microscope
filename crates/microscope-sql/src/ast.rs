@@ -312,6 +312,10 @@ impl Interval {
     }
 
     /// Formats a duration compactly for human display (e.g. `512ms`, `1.25s`, `420us`).
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "human-readable duration formatting rounds to two decimal places"
+    )]
     #[must_use]
     pub fn format_human(nanos: i64) -> String {
         let sign = if nanos < 0 { "-" } else { "" };

@@ -155,28 +155,136 @@ fn write_tight(out: &mut String, expr: &Expr, left_of: Option<BinaryOp>) {
     }
 }
 
+fn write_literal(out: &mut String, lit: &Literal) {
+    match lit {
+        Literal::Null => out.push_str("NULL"),
+        Literal::Bool(true) => out.push_str("TRUE"),
+        Literal::Bool(false) => out.push_str("FALSE"),
+        Literal::Int(v) => {
+            let _ = write!(out, "{v}");
+        }
+        Literal::Float(f) => {
+            let s = f.to_string();
+            out.push_str(&s);
+            if !s.contains('.') && !s.contains('e') && !s.contains('E') {
+                out.push_str(".0");
+            }
+        }
+        Literal::String(s) => write_string(out, s),
+        Literal::Interval(iv) => {
+            out.push_str("INTERVAL ");
+            write_string(out, &iv.format_sql());
+        }
+    }
+}
+
+fn write_binary(
+    out: &mut String,
+    left: &Expr,
+    op: BinaryOp,
+    right: &Expr,
+    left_of: Option<BinaryOp>,
+) {
+    // A flat left-associative chain must not turn into one nesting level per term.
+    use BinaryOp::{Add, And, Div, Mul, Or, Sub};
+    let flat = matches!(
+        (left_of, op),
+        (Some(And), And)
+            | (Some(Or), Or)
+            | (Some(Add | Sub), Add | Sub)
+            | (Some(Mul | Div), Mul | Div)
+    );
+    if !flat {
+        out.push('(');
+    }
+    let write_child = if matches!(op, And | Or) {
+        write_operand
+    } else {
+        write_tight
+    };
+    write_child(out, left, Some(op));
+    out.push(' ');
+    out.push_str(match op {
+        BinaryOp::Or => "OR",
+        BinaryOp::And => "AND",
+        BinaryOp::Eq => "=",
+        BinaryOp::Neq => "!=",
+        BinaryOp::Lt => "<",
+        BinaryOp::Lte => "<=",
+        BinaryOp::Gt => ">",
+        BinaryOp::Gte => ">=",
+        BinaryOp::Add => "+",
+        BinaryOp::Sub => "-",
+        BinaryOp::Mul => "*",
+        BinaryOp::Div => "/",
+        BinaryOp::Like => "LIKE",
+        BinaryOp::ILike => "ILIKE",
+    });
+    out.push(' ');
+    write_child(out, right, None);
+    if !flat {
+        out.push(')');
+    }
+}
+
+fn write_function(
+    out: &mut String,
+    name: &str,
+    distinct: bool,
+    star: bool,
+    args: &[Expr],
+    filter: Option<&Expr>,
+) {
+    write_ident(out, name);
+    out.push('(');
+    if star {
+        out.push('*');
+    } else {
+        if distinct {
+            out.push_str("DISTINCT ");
+        }
+        for (i, arg) in args.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            write_expr(out, arg);
+        }
+    }
+    out.push(')');
+    if let Some(pred) = filter {
+        out.push_str(" FILTER (WHERE ");
+        write_expr(out, pred);
+        out.push(')');
+    }
+}
+
+fn write_case(
+    out: &mut String,
+    operand: Option<&Expr>,
+    branches: &[crate::ast::CaseBranch],
+    else_expr: Option<&Expr>,
+) {
+    out.push_str("CASE");
+    if let Some(op) = operand {
+        out.push(' ');
+        write_expr(out, op);
+    }
+    for b in branches {
+        out.push_str(" WHEN ");
+        write_expr(out, &b.when);
+        out.push_str(" THEN ");
+        write_expr(out, &b.then);
+    }
+    if let Some(e) = else_expr {
+        out.push_str(" ELSE ");
+        write_expr(out, e);
+    }
+    out.push_str(" END");
+}
+
 fn write_operand(out: &mut String, expr: &Expr, left_of: Option<BinaryOp>) {
     match &expr.kind {
-        ExprKind::Literal(lit) => match lit {
-            Literal::Null => out.push_str("NULL"),
-            Literal::Bool(true) => out.push_str("TRUE"),
-            Literal::Bool(false) => out.push_str("FALSE"),
-            Literal::Int(v) => {
-                let _ = write!(out, "{v}");
-            }
-            Literal::Float(f) => {
-                let s = f.to_string();
-                out.push_str(&s);
-                if !s.contains('.') && !s.contains('e') && !s.contains('E') {
-                    out.push_str(".0");
-                }
-            }
-            Literal::String(s) => write_string(out, s),
-            Literal::Interval(iv) => {
-                out.push_str("INTERVAL ");
-                write_string(out, &iv.format_sql());
-            }
-        },
+        ExprKind::Literal(lit) => write_literal(out, lit),
         ExprKind::Column(c) => write_ident(out, c),
         ExprKind::MapIndex { map, key } => {
             write_ident(out, map);
@@ -195,48 +303,7 @@ fn write_operand(out: &mut String, expr: &Expr, left_of: Option<BinaryOp>) {
                 write_expr(out, expr);
             }
         }
-        ExprKind::Binary { left, op, right } => {
-            // A flat left-associative chain must not turn into one nesting level per term.
-            use BinaryOp::{Add, And, Div, Mul, Or, Sub};
-            let flat = matches!(
-                (left_of, op),
-                (Some(And), And)
-                    | (Some(Or), Or)
-                    | (Some(Add | Sub), Add | Sub)
-                    | (Some(Mul | Div), Mul | Div)
-            );
-            if !flat {
-                out.push('(');
-            }
-            let write_child = if matches!(op, And | Or) {
-                write_operand
-            } else {
-                write_tight
-            };
-            write_child(out, left, Some(*op));
-            out.push(' ');
-            out.push_str(match op {
-                BinaryOp::Or => "OR",
-                BinaryOp::And => "AND",
-                BinaryOp::Eq => "=",
-                BinaryOp::Neq => "!=",
-                BinaryOp::Lt => "<",
-                BinaryOp::Lte => "<=",
-                BinaryOp::Gt => ">",
-                BinaryOp::Gte => ">=",
-                BinaryOp::Add => "+",
-                BinaryOp::Sub => "-",
-                BinaryOp::Mul => "*",
-                BinaryOp::Div => "/",
-                BinaryOp::Like => "LIKE",
-                BinaryOp::ILike => "ILIKE",
-            });
-            out.push(' ');
-            write_child(out, right, None);
-            if !flat {
-                out.push(')');
-            }
-        }
+        ExprKind::Binary { left, op, right } => write_binary(out, left, *op, right, left_of),
         ExprKind::IsNull { expr, negated } => {
             out.push('(');
             write_tight(out, expr, None);
@@ -284,24 +351,7 @@ fn write_operand(out: &mut String, expr: &Expr, left_of: Option<BinaryOp>) {
             operand,
             branches,
             else_expr,
-        } => {
-            out.push_str("CASE");
-            if let Some(op) = operand {
-                out.push(' ');
-                write_expr(out, op);
-            }
-            for b in branches {
-                out.push_str(" WHEN ");
-                write_expr(out, &b.when);
-                out.push_str(" THEN ");
-                write_expr(out, &b.then);
-            }
-            if let Some(e) = else_expr {
-                out.push_str(" ELSE ");
-                write_expr(out, e);
-            }
-            out.push_str(" END");
-        }
+        } => write_case(out, operand.as_deref(), branches, else_expr.as_deref()),
         ExprKind::Cast { expr, target } => {
             out.push_str("CAST(");
             write_expr(out, expr);
@@ -315,28 +365,6 @@ fn write_operand(out: &mut String, expr: &Expr, left_of: Option<BinaryOp>) {
             star,
             args,
             filter,
-        } => {
-            write_ident(out, name);
-            out.push('(');
-            if *star {
-                out.push('*');
-            } else {
-                if *distinct {
-                    out.push_str("DISTINCT ");
-                }
-                for (i, arg) in args.iter().enumerate() {
-                    if i > 0 {
-                        out.push_str(", ");
-                    }
-                    write_expr(out, arg);
-                }
-            }
-            out.push(')');
-            if let Some(pred) = filter {
-                out.push_str(" FILTER (WHERE ");
-                write_expr(out, pred);
-                out.push(')');
-            }
-        }
+        } => write_function(out, name, *distinct, *star, args, filter.as_deref()),
     }
 }

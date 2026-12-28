@@ -1,8 +1,26 @@
-//! Minimal D (`_D`) demangler: extracts qualified names, walking trailing type
-//! encodings only to reject malformed or partial symbols.
+//! Minimal D (`_D`) demangler and shared mangling helpers used by both
+//! `microscope-core` and `microscope-symbols`.
+//!
+//! Extracts qualified D names while walking trailing type encodings only to
+//! reject malformed or partial symbols.
+
+/// Maximum recursion depth passed to `cpp_demangle` so crafted symbols cannot
+/// exhaust the stack.
+pub const CPP_RECURSION_LIMIT: u32 = 96;
+
+/// Strips Mach-O's single leading `'_'` prefix when followed by an Itanium C++
+/// (`_Z`), Rust v0 (`_R`), or D (`_D`) mangled prefix so Mach-O symbols
+/// demangle identically to ELF.
+#[must_use]
+pub fn strip_macho_mangled_prefix(name: &str) -> &str {
+    name.strip_prefix('_')
+        .filter(|rest| rest.starts_with("_Z") || rest.starts_with("_R") || rest.starts_with("_D"))
+        .unwrap_or(name)
+}
 
 const DEPTH_LIMIT: u32 = 64;
 
+#[must_use]
 pub fn qualified_name(mangled: &str) -> Option<String> {
     if mangled == "_Dmain" {
         return Some("D main".to_owned());

@@ -1,9 +1,8 @@
 use super::*;
 use crate::object::ObjectReader;
 
-#[test]
-fn logs_traces_metrics_round_trip_in_multipart_post() {
-    let mut logs = LogsChunk {
+fn sample_logs_chunk() -> LogsChunk {
+    LogsChunk {
         meta: TelemetryMeta {
             agent: 7,
             number: 1,
@@ -38,11 +37,11 @@ fn logs_traces_metrics_round_trip_in_multipart_post() {
             resource: BTreeMap::from([("k8s.pod.name".into(), "checkout-0".into())]),
             attrs: BTreeMap::from([("user.id".into(), "8812".into())]),
         }],
-    };
-    let trunc = logs.enforce_limits();
-    assert_eq!(trunc.total(), 0);
+    }
+}
 
-    let traces = TracesChunk {
+fn sample_traces_chunk() -> TracesChunk {
+    TracesChunk {
         meta: TelemetryMeta {
             agent: 7,
             number: 1,
@@ -84,23 +83,11 @@ fn logs_traces_metrics_round_trip_in_multipart_post() {
                 attrs: BTreeMap::from([("link.kind".into(), "retry".into())]),
             }],
         }],
-    };
+    }
+}
 
-    let s_hash = compute_series_hash(
-        "http_requests_total",
-        "api",
-        "prod",
-        "v1",
-        7,
-        101,
-        "counter",
-        &[],
-        &BTreeMap::new(),
-        &BTreeMap::from([("code".into(), "200".into())]),
-    );
-    assert!(s_hash > 0);
-
-    let metrics = MetricsChunk {
+fn sample_metrics_chunk(s_hash: u64) -> MetricsChunk {
+    MetricsChunk {
         meta: TelemetryMeta {
             agent: 7,
             number: 1,
@@ -148,7 +135,32 @@ fn logs_traces_metrics_round_trip_in_multipart_post() {
             negative_offset: 0,
             negative_counts_increase: Vec::new(),
         }],
-    };
+    }
+}
+
+#[test]
+fn logs_traces_metrics_round_trip_in_multipart_post() {
+    let mut logs = sample_logs_chunk();
+    let trunc = logs.enforce_limits();
+    assert_eq!(trunc.total(), 0);
+
+    let traces = sample_traces_chunk();
+
+    let s_hash = compute_series_hash(
+        "http_requests_total",
+        "api",
+        "prod",
+        "v1",
+        7,
+        101,
+        "counter",
+        &[],
+        &BTreeMap::new(),
+        &BTreeMap::from([("code".into(), "200".into())]),
+    );
+    assert!(s_hash > 0);
+
+    let metrics = sample_metrics_chunk(s_hash);
 
     let log_secs = encode_logs_sections(&logs, 1, DEFAULT_ZSTD_LEVEL).unwrap();
     let trace_secs = encode_traces_sections(&traces, 1, DEFAULT_ZSTD_LEVEL).unwrap();

@@ -280,11 +280,39 @@ pub fn seal(
     Ok(tables)
 }
 
-/// Offloads dropping large temporary structures to a background thread so
-/// sealing or unloading a big binary does not stall the caller.
+const DROP_QUEUE_CAPACITY: usize = 64;
+
+fn drop_queue() -> Option<&'static std::sync::mpsc::SyncSender<Box<dyn Send>>> {
+    static QUEUE: std::sync::OnceLock<Option<std::sync::mpsc::SyncSender<Box<dyn Send>>>> =
+        std::sync::OnceLock::new();
+    QUEUE
+        .get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<Box<dyn Send>>(DROP_QUEUE_CAPACITY);
+            std::thread::Builder::new()
+                .name("microscope-drop-worker".to_owned())
+                .spawn(move || {
+                    while let Ok(item) = rx.recv() {
+                        drop(item);
+                    }
+                })
+                .ok()
+                .map(|_| tx)
+        })
+        .as_ref()
+}
+
+/// Offloads dropping large temporary structures to a single bounded background worker.
+///
+/// Prevents big binary unloads from stalling the caller while ensuring heavy
+/// image churn never spawns unbounded OS threads. Falls back to dropping
+/// synchronously on the calling thread when the queue is full or unavailable.
 pub fn free<T: Send + 'static>(sealed: T, records: usize) {
-    if records > 1_000 {
-        std::thread::spawn(move || drop(sealed));
+    if records > 1_000
+        && let Some(queue) = drop_queue()
+    {
+        // `TrySendError` owns the boxed value, so discarding it drops `sealed`
+        // synchronously on the calling thread when the queue is full.
+        let _ = queue.try_send(Box::new(sealed));
     }
 }
 

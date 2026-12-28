@@ -16,10 +16,12 @@
     )
 )]
 
+pub mod compressed;
 mod dwarf;
 mod extract;
+pub mod gopclntab;
 mod index;
-mod macho;
+pub mod macho;
 mod parse;
 mod shard;
 #[cfg(test)]
@@ -44,7 +46,6 @@ pub use index::{
 pub use macho::has_unpacked_debug_map as has_macho_unpacked_debug_map;
 pub use parse::{parse_elf, parse_object};
 
-const CPP_RECURSION_LIMIT: u32 = 96;
 const MIN_BUILD_ID_HEX_LEN: usize = 4;
 const MAX_BUILD_ID_HEX_LEN: usize = 128;
 
@@ -249,10 +250,14 @@ pub fn has_debug_or_symtab(bytes: &[u8]) -> bool {
     {
         return true;
     }
-    file.section_by_name(".gopclntab")
-        .or_else(|| file.section_by_name(".data.rel.ro.gopclntab"))
-        .or_else(|| file.section_by_name("__gopclntab"))
-        .is_some_and(|s| s.size() > 0)
+    gopclntab::may_have_gopclntab(&file)
+        && file
+            .section_by_name(".gopclntab")
+            .or_else(|| file.section_by_name(".data.rel.ro.gopclntab"))
+            .or_else(|| file.section_by_name("__gopclntab"))
+            .or_else(|| file.section_by_name(".go.buildinfo"))
+            .or_else(|| file.section_by_name("__go_buildinfo"))
+            .is_some_and(|s| s.size() > 0)
 }
 
 #[must_use]
@@ -515,24 +520,24 @@ const fn align_up_note(value: usize, align: usize) -> Option<usize> {
 
 #[must_use]
 pub fn demangle_symbol_cow(raw: &str) -> std::borrow::Cow<'_, str> {
-    let normalized = raw
-        .strip_prefix('_')
-        .filter(|rest| rest.starts_with("_Z") || rest.starts_with("_R"))
-        .unwrap_or(raw);
-    if (normalized.starts_with("_ZN")
-        || normalized.starts_with("_R")
-        || normalized.starts_with("ZN"))
-        && let Ok(demangled) = rustc_demangle::try_demangle(normalized)
-    {
+    let candidate = microscope_primitives::dlang::strip_macho_mangled_prefix(raw);
+    if let Ok(demangled) = rustc_demangle::try_demangle(candidate) {
         return std::borrow::Cow::Owned(format!("{demangled:#}"));
     }
-    if normalized.starts_with("_Z")
+    if candidate.starts_with("_D")
+        && let Some(demangled) = microscope_primitives::dlang::qualified_name(candidate)
+    {
+        return std::borrow::Cow::Owned(demangled);
+    }
+    if candidate.starts_with("_Z")
         && let Ok(sym) = cpp_demangle::Symbol::new_with_options(
-            normalized,
-            &cpp_demangle::ParseOptions::default().recursion_limit(CPP_RECURSION_LIMIT),
+            candidate,
+            &cpp_demangle::ParseOptions::default()
+                .recursion_limit(microscope_primitives::dlang::CPP_RECURSION_LIMIT),
         )
         && let Ok(demangled) = sym.demangle_with_options(
-            &cpp_demangle::DemangleOptions::new().recursion_limit(CPP_RECURSION_LIMIT),
+            &cpp_demangle::DemangleOptions::new()
+                .recursion_limit(microscope_primitives::dlang::CPP_RECURSION_LIMIT),
         )
     {
         return std::borrow::Cow::Owned(demangled);

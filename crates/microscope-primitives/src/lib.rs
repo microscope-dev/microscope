@@ -1,7 +1,6 @@
 //! Layer-0 shared primitives, string pools, span hooks, and static SQL/telemetry
 //! catalog metadata shared across native and `wasm32` Microscope crates.
 
-#![allow(clippy::doc_markdown)]
 #![cfg_attr(
     not(test),
     deny(
@@ -15,6 +14,8 @@
 )]
 
 pub mod catalog;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod dlang;
 pub mod model;
 pub mod rust_std;
 pub mod spans;

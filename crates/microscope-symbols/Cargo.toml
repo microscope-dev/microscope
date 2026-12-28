@@ -13,6 +13,7 @@ cpp_demangle.workspace = true
 flate2.workspace = true
 foldhash.workspace = true
 gimli.workspace = true
+microscope-primitives.workspace = true
 object.workspace = true
 rayon.workspace = true
 rustc-demangle.workspace = true

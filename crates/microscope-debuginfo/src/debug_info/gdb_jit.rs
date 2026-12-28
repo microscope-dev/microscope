@@ -217,9 +217,9 @@ pub(super) fn allocated_range(
     Ok(held)
 }
 
-#[allow(clippy::expect_used, clippy::unwrap_used)]
+#[cfg(test)]
 #[must_use]
-pub fn test_image(address: u64, size: usize) -> Vec<u8> {
+pub(crate) fn test_image(address: u64, size: usize) -> Vec<u8> {
     let mut bytes = Vec::new();
     let mut writer = object::write::elf::Writer::new(object::Endianness::Little, true, &mut bytes);
     let text = writer.add_section_name(b".text");

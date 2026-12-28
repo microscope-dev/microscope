@@ -27,6 +27,7 @@ microscope-core.workspace = true
 microscope-infra.workspace = true
 microscope-primitives.workspace = true
 microscope-probes.workspace = true
+microscope-symbols.workspace = true
 object = { workspace = true, features = ["write"] }
 rayon.workspace = true
 regex.workspace = true

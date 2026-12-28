@@ -42,11 +42,7 @@ fn hex_trace(hex: &str) -> [u8; 16] {
     out
 }
 
-fn catalog_dataset() -> Dataset {
-    let mut ds = Dataset::default();
-    let trace_a = hex_trace("4bf92f3577b34da6a3ce929d0e0e4736");
-
-    // Logs
+fn add_catalog_logs(ds: &mut Dataset, trace_a: [u8; 16]) {
     let mut attrs_user = BTreeMap::new();
     attrs_user.insert("user.id".to_owned(), "8812".to_owned());
     let mut res_pod_a = BTreeMap::new();
@@ -122,7 +118,9 @@ fn catalog_dataset() -> Dataset {
         attrs: BTreeMap::from([("reason".to_owned(), "OOMKilled".to_owned())]),
         resource: res_pod_a,
     });
+}
 
+fn add_catalog_spans(ds: &mut Dataset, trace_a: [u8; 16]) {
     // Spans: 105 POST /orders spans (so HAVING count(*) > 100 passes), plus 2 client spans.
     for i in 0..105_i64 {
         let is_err = i < 21; // 20% error rate
@@ -175,8 +173,9 @@ fn catalog_dataset() -> Dataset {
         }],
         resource: BTreeMap::from([("k8s.pod.name".to_owned(), "checkout-0".to_owned())]),
     });
+}
 
-    // Metrics
+fn add_catalog_metrics(ds: &mut Dataset) {
     ds.metrics.push(MetricRow {
         id: id("api", "v1", "h1", "shop", "api-0"),
         ts_ns: NOW_NS - 30 * Interval::SECOND,
@@ -237,6 +236,14 @@ fn catalog_dataset() -> Dataset {
         increase: 0.0,
         labels: BTreeMap::new(),
     });
+}
+
+fn catalog_dataset() -> Dataset {
+    let mut ds = Dataset::default();
+    let trace_a = hex_trace("4bf92f3577b34da6a3ce929d0e0e4736");
+    add_catalog_logs(&mut ds, trace_a);
+    add_catalog_spans(&mut ds, trace_a);
+    add_catalog_metrics(&mut ds);
 
     // Histograms
     ds.histograms.push(HistogramRow {
@@ -881,7 +888,7 @@ proptest! {
         for (i, sev) in severities.iter().enumerate() {
             ds.logs.push(LogRow {
                 id: id("svc", "v1", "h1", "ns", "p0"),
-                ts_ns: NOW_NS - (i as i64) * Interval::SECOND,
+                ts_ns: NOW_NS - i64::try_from(i).unwrap() * Interval::SECOND,
                 observed_ts_ns: NOW_NS,
                 severity: *sev,
                 body: format!("msg {i}"),

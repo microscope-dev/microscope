@@ -25,11 +25,15 @@ impl Rng {
         x
     }
 
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "modulo upper is strictly less than upper and fits in usize"
+    )]
     const fn range(&mut self, upper: usize) -> usize {
         if upper <= 1 {
             return 0;
         }
-        (self.next_u64() as usize) % upper
+        (self.next_u64() % (upper as u64)) as usize
     }
 
     const fn choose<'a, T>(&mut self, items: &'a [T]) -> &'a T {
