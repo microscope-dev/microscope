@@ -397,3 +397,58 @@ fn otlp_http_payload_too_large_is_counted_as_drop() {
         let _ = stop_tx.send(true);
     });
 }
+
+/// `microscope run` gives a program one address, the HTTP one. An exporter that
+/// the program set up for gRPC, as Rust's `with_tonic()`, sends there too.
+#[tokio::test]
+async fn the_http_address_takes_grpc_as_well() {
+    use opentelemetry_proto::tonic::{
+        collector::trace::v1::trace_service_client::TraceServiceClient,
+        trace::v1::{ResourceSpans, ScopeSpans, Span},
+    };
+
+    let (tx, mut rx) = mpsc::channel(16);
+    let stats = Arc::new(TelemetryStats::default());
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let bind = "127.0.0.1:0".parse().unwrap();
+    let tx = Arc::new(Mutex::new(tx));
+    let addr = spawn_otlp_http(bind, true, tx, stats, None, stop_rx)
+        .await
+        .unwrap();
+
+    let request = ExportTraceServiceRequest {
+        resource_spans: vec![ResourceSpans {
+            scope_spans: vec![ScopeSpans {
+                spans: vec![Span {
+                    name: "over grpc".to_owned(),
+                    ..Span::default()
+                }],
+                ..ScopeSpans::default()
+            }],
+            ..ResourceSpans::default()
+        }],
+    };
+    TraceServiceClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap()
+        .export(request)
+        .await
+        .unwrap();
+    let Some(TelemetryEvent::Span(span)) = rx.recv().await else {
+        panic!("expected a span");
+    };
+    assert_eq!(span.name, "over grpc");
+    assert_eq!(span.sender.local_port, Some(addr.port()));
+    assert!(span.sender.peer_addr.is_some(), "{:?}", span.sender);
+
+    let unknown = tokio::task::spawn_blocking(move || {
+        let agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .new_agent();
+        let url = format!("http://{addr}/v1/unknown");
+        agent.post(&url).send("{}").unwrap().status().as_u16()
+    });
+    assert_eq!(unknown.await.unwrap(), 404);
+    let _ = stop_tx.send(true);
+}

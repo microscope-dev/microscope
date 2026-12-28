@@ -40,15 +40,16 @@ use crate::{
 use super::{
     MAX_DECOMPRESSED_BYTES, MAX_HTTP_BODY_BYTES, PushOutcome, RequestSender, apply_peer_context,
     convert::{decode_otlp_logs_proto, decode_otlp_metrics_proto, decode_otlp_traces_proto},
+    grpc::{self, OtlpGrpcSvc},
     try_push_events,
 };
 
 static NEXT_HTTP_CONN_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug)]
-struct PeerConnInfo {
-    addr: SocketAddr,
-    conn_id: u64,
+pub(super) struct PeerConnInfo {
+    pub(super) addr: SocketAddr,
+    pub(super) conn_id: u64,
 }
 
 impl Connected<IncomingStream<'_, TcpListener>> for PeerConnInfo {
@@ -390,6 +391,13 @@ pub async fn spawn_otlp_http(
 ) -> Result<SocketAddr> {
     let listener = TcpListener::bind(bind_addr).await?;
     let local_addr = listener.local_addr()?;
+    // Exporters set up for gRPC may be given this address too.
+    let grpc = grpc::routes(OtlpGrpcSvc {
+        tx: Arc::clone(&tx),
+        stats: Arc::clone(&stats),
+        pid_resolver: pid_resolver.clone(),
+        local_port: local_addr.port(),
+    });
     let http_state = OtlpHttpState {
         tx,
         stats: Arc::clone(&stats),
@@ -407,7 +415,8 @@ pub async fn spawn_otlp_http(
             stats,
             count_payload_too_large,
         ))
-        .with_state(http_state);
+        .with_state(http_state)
+        .merge(grpc.into_axum_router().reset_fallback());
 
     tokio::spawn(async move {
         let _ = axum::serve(

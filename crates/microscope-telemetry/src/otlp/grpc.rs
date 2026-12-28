@@ -2,6 +2,7 @@
 
 use std::{net::SocketAddr, sync::Arc};
 
+use axum::extract::ConnectInfo;
 use opentelemetry_proto::tonic::collector::{
     logs::v1::{
         ExportLogsPartialSuccess, ExportLogsServiceRequest, ExportLogsServiceResponse,
@@ -17,13 +18,16 @@ use opentelemetry_proto::tonic::collector::{
     },
 };
 use tokio::{net::TcpListener, sync::watch};
-use tonic::{Request, Response as TonicResponse, Status, codec::CompressionEncoding};
+use tonic::{
+    Request, Response as TonicResponse, Status, codec::CompressionEncoding, service::Routes,
+};
 
 use crate::{Result, identity::PidIdentityResolver, normalizer::TelemetryStats};
 
 use super::{
     MAX_HTTP_BODY_BYTES, PushOutcome, RequestSender, apply_peer_context,
     convert::{convert_otlp_logs, convert_otlp_metrics, convert_otlp_traces},
+    http::PeerConnInfo,
     try_push_events,
 };
 
@@ -35,18 +39,27 @@ pub(super) struct OtlpGrpcSvc {
     pub(super) local_port: u16,
 }
 
+/// Who sent a request, on the HTTP server or on the one below.
+fn peer<T>(request: &Request<T>) -> (Option<SocketAddr>, u64) {
+    let http = request.extensions().get::<ConnectInfo<PeerConnInfo>>();
+    http.map_or_else(
+        || (request.remote_addr(), 0),
+        |ConnectInfo(peer)| (Some(peer.addr), peer.conn_id),
+    )
+}
+
 #[tonic::async_trait]
 impl LogsService for OtlpGrpcSvc {
     async fn export(
         &self,
         request: Request<ExportLogsServiceRequest>,
     ) -> std::result::Result<TonicResponse<ExportLogsServiceResponse>, Status> {
-        let peer_addr = request.remote_addr();
+        let (peer_addr, conn_id) = peer(&request);
         let mut events = convert_otlp_logs(request.into_inner());
         apply_peer_context(
             &mut events,
             peer_addr,
-            0,
+            conn_id,
             self.local_port,
             self.pid_resolver.as_ref(),
         );
@@ -72,12 +85,12 @@ impl TraceService for OtlpGrpcSvc {
         &self,
         request: Request<ExportTraceServiceRequest>,
     ) -> std::result::Result<TonicResponse<ExportTraceServiceResponse>, Status> {
-        let peer_addr = request.remote_addr();
+        let (peer_addr, conn_id) = peer(&request);
         let mut events = convert_otlp_traces(request.into_inner());
         apply_peer_context(
             &mut events,
             peer_addr,
-            0,
+            conn_id,
             self.local_port,
             self.pid_resolver.as_ref(),
         );
@@ -103,12 +116,12 @@ impl MetricsService for OtlpGrpcSvc {
         &self,
         request: Request<ExportMetricsServiceRequest>,
     ) -> std::result::Result<TonicResponse<ExportMetricsServiceResponse>, Status> {
-        let peer_addr = request.remote_addr();
+        let (peer_addr, conn_id) = peer(&request);
         let mut events = convert_otlp_metrics(request.into_inner());
         apply_peer_context(
             &mut events,
             peer_addr,
-            0,
+            conn_id,
             self.local_port,
             self.pid_resolver.as_ref(),
         );
@@ -126,6 +139,25 @@ impl MetricsService for OtlpGrpcSvc {
             partial_success: partial,
         }))
     }
+}
+
+pub(super) fn routes(svc: OtlpGrpcSvc) -> Routes {
+    let logs_svc = LogsServiceServer::new(svc.clone())
+        .accept_compressed(CompressionEncoding::Gzip)
+        .accept_compressed(CompressionEncoding::Zstd)
+        .max_decoding_message_size(MAX_HTTP_BODY_BYTES);
+    let traces_svc = TraceServiceServer::new(svc.clone())
+        .accept_compressed(CompressionEncoding::Gzip)
+        .accept_compressed(CompressionEncoding::Zstd)
+        .max_decoding_message_size(MAX_HTTP_BODY_BYTES);
+    let metrics_svc = MetricsServiceServer::new(svc)
+        .accept_compressed(CompressionEncoding::Gzip)
+        .accept_compressed(CompressionEncoding::Zstd)
+        .max_decoding_message_size(MAX_HTTP_BODY_BYTES);
+
+    Routes::new(logs_svc)
+        .add_service(traces_svc)
+        .add_service(metrics_svc)
 }
 
 /// Starts the OTLP gRPC server on `bind_addr` and returns its bound `SocketAddr`.
@@ -146,24 +178,9 @@ pub async fn spawn_otlp_grpc(
         local_port: local_addr.port(),
     };
 
-    let logs_svc = LogsServiceServer::new(svc.clone())
-        .accept_compressed(CompressionEncoding::Gzip)
-        .accept_compressed(CompressionEncoding::Zstd)
-        .max_decoding_message_size(MAX_HTTP_BODY_BYTES);
-    let traces_svc = TraceServiceServer::new(svc.clone())
-        .accept_compressed(CompressionEncoding::Gzip)
-        .accept_compressed(CompressionEncoding::Zstd)
-        .max_decoding_message_size(MAX_HTTP_BODY_BYTES);
-    let metrics_svc = MetricsServiceServer::new(svc)
-        .accept_compressed(CompressionEncoding::Gzip)
-        .accept_compressed(CompressionEncoding::Zstd)
-        .max_decoding_message_size(MAX_HTTP_BODY_BYTES);
-
     tokio::spawn(async move {
         let _ = tonic::transport::Server::builder()
-            .add_service(logs_svc)
-            .add_service(traces_svc)
-            .add_service(metrics_svc)
+            .add_routes(routes(svc))
             .serve_with_incoming_shutdown(incoming, async move {
                 while !*stop.borrow() {
                     if stop.changed().await.is_err() {
