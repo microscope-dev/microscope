@@ -662,7 +662,7 @@ microscope profile [OPTIONS] [FILE]
   - `tasks`: Each async task's own stack, with the interpreter's frames.
   - `native`: The native frames each thread ran.
 - `--lines`: Tell frames apart by their lines, not only their functions.
-- `--fold-inlines`: Count each inlined function as part of the function it was inlined into.
+- `--fold-inlines`: Count each inlined function as part of the function it was inlined into. On by default for code with line tables only, unless --focus is given.
 - `--invert`: With --tree, nest each function's callers under it, out to the outermost frame: with --focus, the callers of that function only.
 - `--rewrite-symbol <FROM=TO>`: Rewrite symbol names with FROM=TO regex substitution before aggregating, focusing, disassembling, or diffing (repeatable; escape `=` in FROM as `\=`; `$1`/`${name}` expand captures, `$$` is a literal `$`), e.g. `--rewrite-symbol 'N_AVX2::=N_AVX3_DL::'`.
 - `--exact-symbols`: Disable automatic pairing of compiler-generated anonymous symbol suffixes (Zig `__anon_*`/`__struct_*`, Rust `::h*`, LLVM `.llvm.*`) in `--base` diffs.

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use super::record::{duration, positive_duration};
 use super::report;
-use microscope_engine::profiler::{CpuList, Granularity, StackView, SyscallLevel};
+use microscope_engine::profiler::{CpuList, Granularity, Profile, StackView, SyscallLevel};
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 pub enum PresetArg {
@@ -623,6 +623,7 @@ pub struct ReportArgs {
     pub(super) lines: bool,
 
     /// Count each inlined function as part of the function it was inlined into.
+    /// On by default for code with line tables only, unless --focus is given.
     #[arg(long, conflicts_with = "lines", help_heading = "Stack shaping")]
     pub(super) fold_inlines: bool,
 
@@ -900,10 +901,10 @@ impl ReportArgs {
             .or_else(|| self.syscalls.then_some(""))
     }
 
-    pub(super) const fn granularity(&self) -> Granularity {
+    pub(super) fn granularity(&self, profile: &Profile) -> Granularity {
         if self.lines {
             Granularity::Line
-        } else if self.fold_inlines {
+        } else if self.fold_inlines || self.focus.is_none() && profile.has_line_tables_only() {
             Granularity::PhysicalFunction
         } else {
             Granularity::Function

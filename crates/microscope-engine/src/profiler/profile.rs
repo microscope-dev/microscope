@@ -545,6 +545,34 @@ impl Profile {
         u64::try_from(count).unwrap_or(u64::MAX)
     }
 
+    /// Whether some code was compiled with line tables and no more. An inlined
+    /// function then has neither a path in its name nor a declaration.
+    #[must_use]
+    pub fn has_line_tables_only(&self) -> bool {
+        let capture = &self.capture;
+        let bare = |function: u32| {
+            capture
+                .functions
+                .get(function as usize)
+                .is_some_and(|function| {
+                    let name = capture.string(function.name);
+                    let path = name.split('<').next().unwrap_or_default();
+                    function.file == NONE
+                        && !path.is_empty()
+                        && !path.contains("::")
+                        && !path.contains('.')
+                })
+        };
+
+        (0..capture.frames.len())
+            .filter_map(|frame| u32::try_from(frame).ok())
+            .map(|frame| capture.frame_lines(frame))
+            .any(|lines| {
+                let inlined = lines.len().saturating_sub(1);
+                lines.iter().take(inlined).any(|line| bare(line.function))
+            })
+    }
+
     #[must_use]
     pub fn kept_share(&self) -> Option<(u64, u64)> {
         use crate::capture::records::AccountKind;

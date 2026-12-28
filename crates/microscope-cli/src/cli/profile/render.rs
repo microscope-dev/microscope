@@ -276,7 +276,7 @@ fn json_report(
         .map(|base| resolve_report_event(base, args.event.as_deref(), true))
         .transpose()?
         .flatten();
-    let granularity = args.granularity();
+    let granularity = args.granularity(profile);
     let view = look(args.look.view());
     let keys = profile.keys(granularity);
     let selection = select_threads(profile, args, false)?;
@@ -449,7 +449,7 @@ pub(super) fn ordinary_report(
 
     processes(profile, selection.as_ref(), args.limit, out)?;
 
-    let granularity = args.granularity();
+    let granularity = args.granularity(profile);
     let keys = profile.keys(granularity);
     let threads = selection.as_ref().map(|sel| sel.rows.clone());
     let base_query = microscope_engine::profiler::Query {
@@ -1178,7 +1178,7 @@ fn selected_report(
             limit: args.limit,
             min_percent: args.min_percent,
             max_depth: args.max_depth,
-            granularity: args.granularity(),
+            granularity: args.granularity(profile),
             source: if args.waits {
                 Source::Waits
             } else {

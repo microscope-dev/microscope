@@ -201,6 +201,14 @@ fn parse_profile_setting<'a>(key: &'a str, value: &'a str) -> Option<ProfileSett
     None
 }
 
+fn line_tables_note(profile: &Profile) -> Option<String> {
+    profile.has_line_tables_only().then(|| {
+        "Some code has line tables only, so inlined functions count as part of their callers. \
+         --lines shows them, and building with full debug information names them."
+            .to_owned()
+    })
+}
+
 pub(super) fn recording_notes(profile: &Profile) -> Vec<String> {
     let settings = profile.settings();
     let parsed: Vec<ProfileSetting<'_>> = settings
@@ -220,6 +228,8 @@ pub(super) fn recording_notes(profile: &Profile) -> Vec<String> {
         )),
         _ => None,
     }));
+
+    notes.extend(line_tables_note(profile));
 
     let v8_entries: Vec<(&str, &str)> = parsed
         .iter()

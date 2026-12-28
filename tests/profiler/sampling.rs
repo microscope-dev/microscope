@@ -719,6 +719,12 @@ fn line_tables_only_functions_keep_their_qualified_names() {
     );
     assert_eq!(named("spin"), 0);
     assert!(named("next") > 0, "{:?}", stacks.first());
+    assert!(recording.profile.has_line_tables_only());
+
+    let mut full = Command::new(Scenario::fixture("profile-inline"));
+    full.arg("300").stdout(Stdio::null());
+    let recording = record(full, &RecordOptions::default()).expect("record");
+    assert!(!recording.profile.has_line_tables_only());
 }
 
 #[test]

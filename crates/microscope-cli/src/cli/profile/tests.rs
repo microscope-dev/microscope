@@ -558,6 +558,72 @@ fn a_report_ends_with_what_the_recording_cost() {
     );
 }
 
+/// With line tables only, an inlined function has neither a path nor a place
+/// where it is declared, and std's look like the program's own.
+#[test]
+fn inlined_functions_fold_when_the_program_has_line_tables_only() {
+    use clap::Parser as _;
+    use microscope_data::capture::CaptureBuilder;
+    use microscope_data::capture::builder::LineInput;
+    use microscope_data::capture::records::{FrameKind, NONE};
+    use microscope_data::model::{Pid, Tid};
+    use microscope_engine::profiler::Profile;
+
+    #[derive(clap::Parser)]
+    struct Wrapper {
+        #[command(flatten)]
+        args: super::ReportArgs,
+    }
+
+    let report = |inlined: &str, declared: Option<(&str, u32)>, options: &[&str]| {
+        let line = |function, declared| LineInput {
+            function,
+            file: Some("app.rs"),
+            line: 7,
+            column: 0,
+            declared,
+            role: 0,
+        };
+        let mut builder = CaptureBuilder::new();
+        let thread = builder.thread(Pid::new(1), Tid::new(1), 0);
+        let frame = builder.frame(FrameKind::Native, NONE, 0x1000, 0);
+        let lines = [line(inlined, declared), line("app::step", None)];
+        builder.symbolize(frame, NONE, &lines);
+        let stack = builder.stack(&[frame]);
+        builder.sample(thread, 100, 1_000, stack, NONE);
+        let mut bytes = Vec::new();
+        microscope_data::capture::file::write(&builder.finish(), &mut bytes).unwrap();
+        let profile = Profile::from_bytes(&bytes).unwrap().profile;
+
+        let args = Wrapper::try_parse_from([&["microscope", "a.usprof"], options].concat())
+            .unwrap()
+            .args;
+        let mut out = Vec::new();
+        super::render::ordinary_report(&profile, &args, &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+
+    let folded = report("rotate_left<core::Wide>", None, &[]);
+    assert!(folded.contains("100.00% 100.00%  app::step\n"), "{folded}");
+    assert!(!folded.contains("rotate_left"), "{folded}");
+    assert!(folded.contains("line tables only"), "{folded}");
+
+    // Asking for a place shows what is inlined there.
+    for options in [&["--lines"][..], &["--focus", "rotate_left<core::Wide>"]] {
+        let asked = report("rotate_left<core::Wide>", None, options);
+        assert!(asked.contains("rotate_left"), "{options:?}: {asked}");
+    }
+
+    // Full debug information says where a function is declared, and Go's tables
+    // its package.
+    for (inlined, declared) in [("next", Some(("app.c", 3))), ("main.next", None)] {
+        let whole = report(inlined, declared, &[]);
+        let row = format!("100.00% 100.00%  {inlined}\n");
+        assert!(whole.contains(&row), "{whole}");
+        assert!(!whole.contains("line tables only"), "{whole}");
+    }
+}
+
 /// Writes a profile with one sample of each event listed in `events`, and reports it
 /// against another, both with the settings given.
 fn compared(
