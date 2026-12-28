@@ -14,12 +14,12 @@ self-probes = ["microscope-core/self-probes", "microscope-debuginfo/self-probes"
 workspace = true
 
 [dependencies]
-microscope-core = { path = "../microscope-core" }
-microscope-debuginfo = { path = "../microscope-debuginfo" }
-microscope-primitives = { path = "../microscope-primitives" }
-thiserror = "2.0"
+microscope-core.workspace = true
+microscope-debuginfo.workspace = true
+microscope-primitives.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
-microscope-primitives = { path = "../microscope-primitives", features = ["test-strategies"] }
-object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
-proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
+microscope-primitives = { workspace = true, features = ["test-strategies"] }
+object = { workspace = true, features = ["write"] }
+proptest.workspace = true

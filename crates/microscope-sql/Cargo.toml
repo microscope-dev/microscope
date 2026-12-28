@@ -14,8 +14,8 @@ querygen = []
 workspace = true
 
 [dependencies]
-microscope-primitives = { path = "../microscope-primitives" }
-serde = { version = "1.0", features = ["derive"] }
+microscope-primitives.workspace = true
+serde.workspace = true
 
 [dev-dependencies]
-proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
+proptest.workspace = true

@@ -11,13 +11,13 @@ publish = false
 workspace = true
 
 [dependencies]
-microscope-core = { path = "../microscope-core" }
-microscope-expr = { path = "../microscope-expr" }
-microscope-primitives = { path = "../microscope-primitives" }
-microscope-visual = { path = "../microscope-visual" }
-wasmi = { version = "2.0.3", default-features = false, features = ["std", "validate", "portable-dispatch"] }
+microscope-core.workspace = true
+microscope-expr.workspace = true
+microscope-primitives.workspace = true
+microscope-visual.workspace = true
+wasmi.workspace = true
 
 [dev-dependencies]
-microscope-expr = { path = "../microscope-expr", features = ["test-doubles"] }
-microscope-primitives = { path = "../microscope-primitives", features = ["test-strategies"] }
-proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
+microscope-expr = { workspace = true, features = ["test-doubles"] }
+microscope-primitives = { workspace = true, features = ["test-strategies"] }
+proptest.workspace = true

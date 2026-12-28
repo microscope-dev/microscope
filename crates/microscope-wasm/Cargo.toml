@@ -14,15 +14,15 @@ categories = ["development-tools::profiling"]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-microscope-data = { path = "../microscope-data" }
-microscope-primitives = { path = "../microscope-primitives" }
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-thiserror = "2.0"
+microscope-data.workspace = true
+microscope-primitives.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
-microscope-probes = { path = "../../sdk/rust-probes" }
-aws-lc-rs = "1.19"
+microscope-probes.workspace = true
+aws-lc-rs.workspace = true
 
 [lints]
 workspace = true

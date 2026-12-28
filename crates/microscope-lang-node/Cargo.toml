@@ -18,20 +18,20 @@ self-probes = [
 workspace = true
 
 [dependencies]
-iced-x86 = { version = "1.22", default-features = false, features = ["decoder", "gas", "instr_info", "intel", "std"] }
-microscope-core = { path = "../microscope-core" }
-microscope-debuginfo = { path = "../microscope-debuginfo" }
-microscope-primitives = { path = "../microscope-primitives" }
-microscope-runtimes = { path = "../microscope-runtimes" }
-object = { version = "0.39", default-features = false, features = ["read", "std"] }
-serde_json = "1.0"
-thiserror = "2.0"
-twox-hash = { version = "2.1", default-features = false, features = ["std", "xxhash3_64", "xxhash3_128"] }
-zerocopy = { version = "0.8", features = ["alloc", "derive"] }
+iced-x86.workspace = true
+microscope-core.workspace = true
+microscope-debuginfo.workspace = true
+microscope-primitives.workspace = true
+microscope-runtimes.workspace = true
+object.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+twox-hash.workspace = true
+zerocopy.workspace = true
 
 [dev-dependencies]
-memchr = "2.8"
-microscope-primitives = { path = "../microscope-primitives", features = ["test-strategies"] }
-object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
-proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
-regex = "1.13"
+memchr.workspace = true
+microscope-primitives = { workspace = true, features = ["test-strategies"] }
+object = { workspace = true, features = ["write"] }
+proptest.workspace = true
+regex.workspace = true

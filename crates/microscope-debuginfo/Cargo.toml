@@ -14,35 +14,35 @@ self-probes = ["microscope-core/self-probes", "microscope-infra/self-probes", "m
 workspace = true
 
 [dependencies]
-anyhow = "1.0"
-aws-lc-rs = "1.19"
-crc32fast = "1.5"
-flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
-foldhash = "0.2"
-gimli = "0.34"
-iced-x86 = { version = "1.22", default-features = false, features = ["decoder", "gas", "instr_info", "intel", "std"] }
-lzma-rs = "0.3"
-memchr = "2.8"
-microscope-core = { path = "../microscope-core" }
-microscope-infra = { path = "../microscope-infra" }
-microscope-primitives = { path = "../microscope-primitives" }
-microscope-probes = { path = "../../sdk/rust-probes" }
-object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
-rayon = "1.11"
-regex = "1.13"
-rustls = { version = "0.23.48", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std"] }
-serde = { version = "1.0", features = ["derive", "rc"] }
-serde_json = "1.0"
-thiserror = "2.0"
-twox-hash = { version = "2.1", default-features = false, features = ["std", "xxhash3_64", "xxhash3_128"] }
-ureq = { version = "3.6", default-features = false, features = ["rustls"] }
-zerocopy = { version = "0.8", features = ["alloc", "derive"] }
-zstd = "0.14"
+anyhow.workspace = true
+aws-lc-rs.workspace = true
+crc32fast.workspace = true
+flate2.workspace = true
+foldhash.workspace = true
+gimli.workspace = true
+iced-x86.workspace = true
+lzma-rs.workspace = true
+memchr.workspace = true
+microscope-core.workspace = true
+microscope-infra.workspace = true
+microscope-primitives.workspace = true
+microscope-probes.workspace = true
+object = { workspace = true, features = ["write"] }
+rayon.workspace = true
+regex.workspace = true
+rustls.workspace = true
+serde = { workspace = true, features = ["rc"] }
+serde_json.workspace = true
+thiserror.workspace = true
+twox-hash.workspace = true
+ureq.workspace = true
+zerocopy.workspace = true
+zstd.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31", features = ["fs", "mman", "time", "user"] }
+nix = { workspace = true, features = ["fs", "mman", "time", "user"] }
 
 [dev-dependencies]
-microscope-primitives = { path = "../microscope-primitives", features = ["test-strategies"] }
-mimalloc = { version = "0.1", default-features = false }
-proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
+microscope-primitives = { workspace = true, features = ["test-strategies"] }
+mimalloc.workspace = true
+proptest.workspace = true

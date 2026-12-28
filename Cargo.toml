@@ -78,6 +78,91 @@ module_name_repetitions = "allow"
 multiple_crate_versions = "allow"
 undocumented_unsafe_blocks = "deny"
 
+[workspace.dependencies]
+# Workspace crates
+microscope-agent = { path = "crates/microscope-agent" }
+microscope-capture = { path = "crates/microscope-capture" }
+microscope-cli = { path = "crates/microscope-cli" }
+microscope-cloud-wire = { path = "crates/microscope-cloud-wire" }
+microscope-core = { path = "crates/microscope-core" }
+microscope-data = { path = "crates/microscope-data" }
+microscope-debuginfo = { path = "crates/microscope-debuginfo" }
+microscope-engine = { path = "crates/microscope-engine" }
+microscope-expr = { path = "crates/microscope-expr" }
+microscope-infra = { path = "crates/microscope-infra" }
+microscope-lang-node = { path = "crates/microscope-lang-node" }
+microscope-lang-python = { path = "crates/microscope-lang-python" }
+microscope-primitives = { path = "crates/microscope-primitives" }
+microscope-probes = { path = "sdk/rust-probes" }
+microscope-runtimes = { path = "crates/microscope-runtimes" }
+microscope-sanitize = { path = "crates/microscope-sanitize" }
+microscope-sql = { path = "crates/microscope-sql" }
+microscope-symbols = { path = "crates/microscope-symbols" }
+microscope-syscalls = { path = "crates/microscope-syscalls" }
+microscope-telemetry = { path = "crates/microscope-telemetry" }
+microscope-tools = { path = "crates/microscope-tools" }
+microscope-view-dsl = { path = "crates/microscope-view-dsl" }
+microscope-visual = { path = "crates/microscope-visual" }
+
+# External dependencies
+anstyle = "1.0"
+anstyle-query = "1.1"
+anyhow = "1.0"
+aws-lc-rs = "1.19"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
+aya = "0.14"
+aya-obj = "0.3"
+base64 = "0.22"
+clap = { version = "4.6", features = ["derive", "wrap_help"] }
+cpp_demangle = { git = "https://github.com/microscope-dev/cpp_demangle", rev = "3f6f357479cd8b7ffea785d8dace50e2bf974b5b" }
+crc32fast = "1.5"
+duckdb = { version = "=1.10505.0", default-features = false }
+expectrl = "0.9"
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+foldhash = "0.2"
+getrandom = "0.3"
+gimli = "0.34"
+http-body = "1"
+iced-x86 = { version = "1.22", default-features = false, features = ["decoder", "gas", "instr_info", "intel", "std"] }
+jsonschema = { version = "0.58", default-features = false }
+k8s-openapi = { version = "0.29", default-features = false, features = ["latest"] }
+kube = { version = "5.3", default-features = false, features = ["client", "config", "runtime", "rustls-tls", "aws-lc-rs"] }
+lz4_flex = { version = "0.12", default-features = false }
+lzma-rs = "0.3"
+mach2 = "0.8"
+memchr = "2.8"
+mimalloc = { version = "0.1", default-features = false }
+nix = { version = "0.31", default-features = false }
+notify = { version = "8.2", default-features = false }
+object = { version = "0.39", default-features = false, features = ["read", "std"] }
+opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic", "logs", "metrics", "trace"] }
+perf-event = "0.4"
+proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
+proptest-state-machine = "0.6"
+prost = "0.14"
+rayon = "1.11"
+regex = "1.13"
+rustc-demangle = "0.1"
+rustc_apfloat = "=0.2.3"
+rustix = { version = "1.1", features = ["event", "net", "param", "process", "thread"] }
+rustls = { version = "0.23.48", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std"] }
+rustyline = "18.0"
+ruzstd = "0.9.1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_path_to_error = "0.1"
+snap = "1.1"
+thiserror = "2.0"
+tokio = { version = "1.52", features = ["fs", "io-std", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+toml = "1.1"
+tonic = { version = "0.14", default-features = false, features = ["codegen", "gzip", "router", "server", "transport", "zstd"] }
+tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+twox-hash = { version = "2.1", default-features = false, features = ["std", "xxhash3_64", "xxhash3_128"] }
+ureq = { version = "3.6", default-features = false, features = ["rustls"] }
+wasmi = { version = "2.0.3", default-features = false, features = ["std", "validate", "portable-dispatch"] }
+zerocopy = { version = "0.8", features = ["alloc", "derive"] }
+zstd = "0.14"
+
 [package]
 name = "microscope"
 version = "0.1.0"
@@ -102,41 +187,41 @@ path = "src/bin/microscope-tools.rs"
 workspace = true
 
 [dependencies]
-anyhow = "1.0"
-clap = { version = "4.6", features = ["derive", "wrap_help"] }
-microscope-cli = { path = "crates/microscope-cli" }
-microscope-data = { path = "crates/microscope-data" }
-microscope-engine = { path = "crates/microscope-engine" }
-microscope-probes = { path = "sdk/rust-probes" }
-microscope-sql = { path = "crates/microscope-sql" }
-microscope-tools = { path = "crates/microscope-tools" }
-aws-lc-rs = "1.19"
-serde = { version = "1.0", features = ["derive", "rc"] }
-serde_json = "1.0"
-twox-hash = { version = "2.1", default-features = false, features = ["std", "xxhash3_64", "xxhash3_128"] }
+anyhow.workspace = true
+clap.workspace = true
+microscope-cli.workspace = true
+microscope-data.workspace = true
+microscope-engine.workspace = true
+microscope-probes.workspace = true
+microscope-sql.workspace = true
+microscope-tools.workspace = true
+aws-lc-rs.workspace = true
+serde = { workspace = true, features = ["rc"] }
+serde_json.workspace = true
+twox-hash.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-microscope-agent = { path = "crates/microscope-agent" }
+microscope-agent.workspace = true
 
 [dev-dependencies]
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
-base64 = "0.22"
-expectrl = "0.9"
-getrandom = "0.3"
-jsonschema = { version = "0.58", default-features = false }
-mimalloc = { version = "0.1", default-features = false }
-nix = { version = "0.31", features = ["feature", "fs", "net", "poll", "process", "resource", "signal", "term", "time"] }
-object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
-regex = "1.13"
-tokio = { version = "1.52", features = ["fs", "io-std", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
-toml = "1.1"
-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
-ureq = { version = "3.6", default-features = false, features = ["rustls"] }
-zstd = "0.14"
+axum.workspace = true
+base64.workspace = true
+expectrl.workspace = true
+getrandom.workspace = true
+jsonschema.workspace = true
+mimalloc.workspace = true
+nix = { workspace = true, features = ["feature", "fs", "net", "poll", "process", "resource", "signal", "term", "time"] }
+object = { workspace = true, features = ["write"] }
+regex.workspace = true
+tokio.workspace = true
+toml.workspace = true
+tungstenite.workspace = true
+ureq.workspace = true
+zstd.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-iced-x86 = { version = "1.22", default-features = false, features = ["decoder", "gas", "instr_info", "intel", "std"] }
-nix = { version = "0.31", features = ["personality", "sched"] }
+iced-x86.workspace = true
+nix = { workspace = true, features = ["personality", "sched"] }
 
 [profile.test]
 opt-level = 1

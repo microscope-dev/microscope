@@ -12,30 +12,30 @@ publish = false
 self-probes = ["microscope-primitives/self-probes", "microscope-probes/enabled"]
 
 [dependencies]
-foldhash = "0.2"
-memchr = "2.8"
-microscope-primitives = { path = "../microscope-primitives" }
-microscope-probes = { path = "../../sdk/rust-probes" }
-microscope-syscalls = { path = "../microscope-syscalls" }
-serde = { version = "1.0", features = ["derive", "rc"] }
-serde_json = "1.0"
-thiserror = "2.0"
-twox-hash = { version = "2.1", default-features = false, features = ["std", "xxhash3_64", "xxhash3_128"] }
-zerocopy = { version = "0.8", features = ["alloc", "derive"] }
+foldhash.workspace = true
+memchr.workspace = true
+microscope-primitives.workspace = true
+microscope-probes.workspace = true
+microscope-syscalls.workspace = true
+serde = { workspace = true, features = ["rc"] }
+serde_json.workspace = true
+thiserror.workspace = true
+twox-hash.workspace = true
+zerocopy.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-aws-lc-rs = "1.19"
-flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
-prost = "0.14"
-zerocopy = { version = "0.8", features = ["alloc", "derive", "simd"] }
-zstd = "0.14"
+aws-lc-rs.workspace = true
+flate2.workspace = true
+prost.workspace = true
+zerocopy = { workspace = true, features = ["simd"] }
+zstd.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-ruzstd = "0.9.1"
+ruzstd.workspace = true
 
 [dev-dependencies]
-microscope-primitives = { path = "../microscope-primitives", features = ["test-strategies"] }
-proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
+microscope-primitives = { workspace = true, features = ["test-strategies"] }
+proptest.workspace = true
 
 [lints]
 workspace = true
