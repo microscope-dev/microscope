@@ -423,10 +423,36 @@ async fn attached_stacks_moved_into_unused_stack_do_not_end_whole(fixture: &str)
 
 #[tokio::test]
 async fn attach_names_holding_debugger_when_already_traced() {
+    use std::io::Write as _;
+
     let fixture = Scenario::fixture("attach");
     let mut child = support::ExternalProcess::spawn(&fixture);
     let pid = child.process_id().get();
-    let debugger = child.attach().await;
+
+    // Hold the tracee in a separate debugger process so WaitHub's `waitpid(-1)`
+    // never races with `Command::output()` reaping the second microscope child.
+    let mut holder = support::Reaped(
+        std::process::Command::new(support::microscope_bin())
+            .args(["debug", "--no-config", "-p", &pid.to_string()])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn holding microscope attach"),
+    );
+    let holder_pid = holder.0.id();
+    support::wait_until("holding microscope attaches to child", || {
+        fs::read_to_string(format!("/proc/{pid}/status")).is_ok_and(|status| {
+            status
+                .lines()
+                .find_map(|line| line.strip_prefix("TracerPid:"))
+                .map(str::trim)
+                .is_some_and(|tracer| {
+                    tracer != "0"
+                        && fs::exists(format!("/proc/{holder_pid}/task/{tracer}")).unwrap_or(false)
+                })
+        })
+    });
 
     let output = std::process::Command::new(support::microscope_bin())
         .args(["debug", "--batch", "-p", &pid.to_string(), "-e", "quit"])
@@ -441,15 +467,18 @@ async fn attach_names_holding_debugger_when_already_traced() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    let our_pid = std::process::id();
     assert!(
         combined.contains("already being debugged by")
-            && combined.contains(&format!("pid {our_pid}")),
-        "expected error naming tracer pid {our_pid}, got:\n{combined}"
+            && combined.contains(&format!("pid {holder_pid}")),
+        "expected error naming tracer pid {holder_pid}, got:\n{combined}"
     );
 
     child.release();
-    debugger.shutdown().await.expect("detach first debugger");
+    if let Some(mut stdin) = holder.0.stdin.take() {
+        let _ = writeln!(stdin, "quit");
+    }
+    let holder_status = holder.0.wait().expect("wait for holding microscope");
+    assert!(holder_status.success(), "holding debugger: {holder_status}");
     assert_eq!(exit_code(child), Some(23));
 }
 
