@@ -3,6 +3,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const childProcess = require("child_process");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -186,7 +187,7 @@ function provideDebugConfigurations(folder) {
 }
 
 /**
- * The ELF executables under a directory, nearest first: executable files
+ * The native executables under a directory, nearest first: executable files
  * that are programs rather than shared libraries, outside hidden and
  * dependency directories, within a bounded search.
  *
@@ -236,9 +237,17 @@ function programs(root) {
   return found;
 }
 
+const ELF_MAGIC_BE = 0x7f454c46;
+const MACHO_MAGIC_64 = 0xfeedfacf;
+const MACHO_FAT_MAGIC_BE = 0xcafebabe;
+const MACHO_FAT_MAGIC_64_BE = 0xcafebabf;
+const MACHO_CPU_TYPE_ARM64 = 0x0100000c;
+const MACHO_MH_EXECUTE = 2;
+const MAX_FAT_ARCHS = 16;
+
 /**
- * Whether a file is an x86-64 ELF program: an executable, or a position
- * independent one, which unlike a shared library names an interpreter.
+ * Whether a file is an x86-64 ELF executable or an arm64 Mach-O executable
+ * (single-architecture or universal binary).
  *
  * @param {string} file
  */
@@ -247,37 +256,12 @@ function isProgram(file) {
   try {
     descriptor = fs.openSync(file, "r");
     const header = Buffer.alloc(64);
-
-    if (
-      fs.readSync(descriptor, header, 0, 64, 0) < 64 ||
-      header.readUInt32BE(0) !== 0x7f454c46 ||
-      header[4] !== 2 ||
-      header[5] !== 1 ||
-      header.readUInt16LE(18) !== 62
-    ) {
-      return false;
+    const bytesRead = fs.readSync(descriptor, header, 0, 64, 0);
+    if (bytesRead >= 64 && header.readUInt32BE(0) === ELF_MAGIC_BE) {
+      return isElfProgram(descriptor, header);
     }
-    const type = header.readUInt16LE(16);
-    if (type === 2) {
-      return true;
-    }
-    if (type !== 3) {
-      return false;
-    }
-    const offset = Number(header.readBigUInt64LE(32));
-    const size = header.readUInt16LE(54);
-    const count = header.readUInt16LE(56);
-    if (size < 4 || count > 256) {
-      return false;
-    }
-    const headers = Buffer.alloc(size * count);
-    if (fs.readSync(descriptor, headers, 0, headers.length, offset) < headers.length) {
-      return false;
-    }
-    for (let index = 0; index < count; index++) {
-      if (headers.readUInt32LE(index * size) === 3) {
-        return true;
-      }
+    if (bytesRead >= 16) {
+      return isMachOProgram(descriptor, header);
     }
     return false;
   } catch {
@@ -287,6 +271,97 @@ function isProgram(file) {
       fs.closeSync(descriptor);
     }
   }
+}
+
+/**
+ * @param {number} descriptor
+ * @param {Buffer} header
+ */
+function isElfProgram(descriptor, header) {
+  if (header[4] !== 2 || header[5] !== 1 || header.readUInt16LE(18) !== 62) {
+    return false;
+  }
+  const type = header.readUInt16LE(16);
+  if (type === 2) {
+    return true;
+  }
+  if (type !== 3) {
+    return false;
+  }
+  const offset = Number(header.readBigUInt64LE(32));
+  const size = header.readUInt16LE(54);
+  const count = header.readUInt16LE(56);
+  if (size < 4 || count > 256) {
+    return false;
+  }
+  const headers = Buffer.alloc(size * count);
+  if (fs.readSync(descriptor, headers, 0, headers.length, offset) < headers.length) {
+    return false;
+  }
+  for (let index = 0; index < count; index++) {
+    if (headers.readUInt32LE(index * size) === 3) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** @param {Buffer} header */
+function isMachOArm64ExecuteHeader(header) {
+  if (header.readUInt32LE(0) === MACHO_MAGIC_64) {
+    return (
+      header.readUInt32LE(4) === MACHO_CPU_TYPE_ARM64 &&
+      header.readUInt32LE(12) === MACHO_MH_EXECUTE
+    );
+  }
+  if (header.readUInt32BE(0) === MACHO_MAGIC_64) {
+    return (
+      header.readUInt32BE(4) === MACHO_CPU_TYPE_ARM64 &&
+      header.readUInt32BE(12) === MACHO_MH_EXECUTE
+    );
+  }
+  return false;
+}
+
+/**
+ * @param {number} descriptor
+ * @param {Buffer} header
+ */
+function isMachOProgram(descriptor, header) {
+  if (header.readUInt32LE(0) === MACHO_MAGIC_64 || header.readUInt32BE(0) === MACHO_MAGIC_64) {
+    return isMachOArm64ExecuteHeader(header);
+  }
+  const fatMagic = header.readUInt32BE(0);
+  if (fatMagic !== MACHO_FAT_MAGIC_BE && fatMagic !== MACHO_FAT_MAGIC_64_BE) {
+    return false;
+  }
+  const count = header.readUInt32BE(4);
+  if (count === 0 || count > MAX_FAT_ARCHS) {
+    return false;
+  }
+  const entrySize = fatMagic === MACHO_FAT_MAGIC_64_BE ? 32 : 20;
+  const table = Buffer.alloc(count * entrySize);
+  if (fs.readSync(descriptor, table, 0, table.length, 8) < table.length) {
+    return false;
+  }
+  const slice = Buffer.alloc(16);
+  for (let index = 0; index < count; index++) {
+    const base = index * entrySize;
+    if (table.readUInt32BE(base) !== MACHO_CPU_TYPE_ARM64) {
+      continue;
+    }
+    const offset =
+      fatMagic === MACHO_FAT_MAGIC_64_BE
+        ? Number(table.readBigUInt64BE(base + 8))
+        : table.readUInt32BE(base + 8);
+    if (
+      fs.readSync(descriptor, slice, 0, slice.length, offset) === slice.length &&
+      isMachOArm64ExecuteHeader(slice)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -334,6 +409,14 @@ function realPath(file) {
  */
 function processes() {
   const uid = process.getuid?.();
+  return fs.existsSync("/proc") ? procProcesses(uid) : psProcesses(uid);
+}
+
+/**
+ * @param {number | undefined} uid
+ * @returns {{ pid: number, name: string, commandLine: string, executable?: string, started: number }[]}
+ */
+function procProcesses(uid) {
   const found = [];
   for (const entry of fs.readdirSync("/proc")) {
     const pid = Number(entry);
@@ -370,6 +453,85 @@ function processes() {
         started: Number(fields[19]),
       });
     } catch {}
+  }
+  return found.toSorted(
+    (first, second) => second.started - first.started || second.pid - first.pid,
+  );
+}
+
+/**
+ * Parses a POSIX `ps` elapsed time (`[[dd-]hh:]mm:ss`) into seconds.
+ *
+ * @param {string} etime
+ */
+function parseElapsedSeconds(etime) {
+  const [daysPart, clock] = etime.includes("-") ? etime.split("-", 2) : ["0", etime];
+  const parts = clock.split(":").map(Number);
+  const days = Number(daysPart);
+  if (!Number.isFinite(days) || parts.some((part) => !Number.isFinite(part))) {
+    return 0;
+  }
+  const [hours, minutes, seconds] =
+    parts.length === 3 ? parts : parts.length === 2 ? [0, parts[0], parts[1]] : [0, 0, parts[0]];
+  return ((days * 24 + hours) * 60 + minutes) * 60 + seconds;
+}
+
+/**
+ * Process discovery via POSIX `ps` for platforms without `/proc` (such as macOS).
+ *
+ * @param {number | undefined} uid
+ * @returns {{ pid: number, name: string, commandLine: string, executable?: string, started: number }[]}
+ */
+function psProcesses(uid) {
+  let commOutput;
+  let argsOutput;
+  try {
+    commOutput = childProcess.execFileSync("ps", ["-axo", "pid=,uid=,stat=,etime=,comm="], {
+      encoding: "utf8",
+    });
+    argsOutput = childProcess.execFileSync("ps", ["-axo", "pid=,args="], {
+      encoding: "utf8",
+    });
+  } catch {
+    return [];
+  }
+
+  const argsByPid = new Map();
+  for (const line of argsOutput.split("\n")) {
+    const match = /^\s*(\d+)\s+(.*)$/u.exec(line);
+    if (match !== null) {
+      argsByPid.set(Number(match[1]), match[2].trimEnd());
+    }
+  }
+
+  const found = [];
+  for (const line of commOutput.split("\n")) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(.*)$/u.exec(line);
+    if (match === null) {
+      continue;
+    }
+    const pid = Number(match[1]);
+    const entryUid = Number(match[2]);
+    const stat = match[3];
+    const etime = match[4];
+    const comm = match[5].trimEnd();
+    if (
+      !Number.isInteger(pid) ||
+      pid === process.pid ||
+      (uid !== undefined && entryUid !== uid) ||
+      stat.startsWith("Z")
+    ) {
+      continue;
+    }
+    const name = path.basename(comm);
+    const executable = comm.startsWith("/") ? realPath(comm) : undefined;
+    found.push({
+      pid,
+      name,
+      commandLine: argsByPid.get(pid) || comm || `[${name}]`,
+      executable,
+      started: -parseElapsedSeconds(etime),
+    });
   }
   return found.toSorted(
     (first, second) => second.started - first.started || second.pid - first.pid,

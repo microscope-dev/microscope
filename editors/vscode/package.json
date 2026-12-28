@@ -2,7 +2,7 @@
   "name": "microscope",
   "displayName": "microscope",
   "version": "0.1.0",
-  "description": "Debug native Linux programs written in C, C++, Rust, Go, and Zig, and Python and Node.js programs, with microscope",
+  "description": "Debug native Linux and macOS programs written in C, C++, Rust, Go, and Zig, and Python and Node.js programs, with microscope",
   "categories": [
     "Debuggers"
   ],
