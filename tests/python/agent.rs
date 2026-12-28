@@ -1778,7 +1778,7 @@ fn run_kill9_attached_python_case(
 
 #[test]
 fn killing_debugger_with_sigkill_leaves_attached_python_program_running_at_native_speed() {
-    let ms_bin = std::path::PathBuf::from(env!("CARGO_BIN_EXE_microscope"));
+    let ms_bin = crate::support::microscope_bin();
     let fixture = python::fixture("kill9_target.py");
     let tick_line = {
         let source = std::fs::read_to_string(&fixture).expect("read kill9_target.py");

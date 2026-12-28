@@ -2,6 +2,8 @@
 # Mechanical guardrails against test-suite bloat and Cargo feature fragmentation:
 #   1. No new test file over 2,000 lines (existing exceptions are high-water-marked).
 #   2. No banned test-only Cargo features in workspace Cargo.toml manifests.
+#   3. No direct compile-time `env!("CARGO_BIN_EXE_...")` outside `tests/support/mod.rs`
+#      (breaks nextest archive runs on separate CI runners; use `support::microscope_bin()`).
 
 set -euo pipefail
 
@@ -23,6 +25,12 @@ done < <(
     find crates -type f \( -name 'tests.rs' -o -name '*_tests.rs' -o -path '*/tests/*.rs' -o -name 'fake.rs' -o -path '*/fake/*.rs' \)
     find web/test web/e2e -type f \( -name '*.ts' -o -name '*.tsx' \) 2>/dev/null
 )
+
+bad_bin=$(grep -rn 'env!("CARGO_BIN_EXE_' tests crates src 2>/dev/null | grep -v '^tests/support/mod\.rs:' || true)
+if [[ -n "$bad_bin" ]]; then
+    printf 'error: direct compile-time env!("CARGO_BIN_EXE_...") breaks nextest archive runs (use support::microscope_bin()):\n%s\n' "$bad_bin" >&2
+    failed=1
+fi
 
 for manifest in Cargo.toml crates/*/Cargo.toml; do
     bad=$(awk '

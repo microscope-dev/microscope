@@ -703,7 +703,7 @@ async fn check_sigkill_dns_survival(
 
     let dbg_out_path = scratch.join(format!("dbg-out-{entry}"));
     let dbg_out_file = std::fs::File::create(&dbg_out_path).expect("create dbg out file");
-    let mut dbg_child = Command::new(env!("CARGO_BIN_EXE_microscope"))
+    let mut dbg_child = Command::new(crate::support::microscope_bin())
         .args(["debug", "--no-config", "--batch", "-p"])
         .arg(node_pid.to_string())
         .args(["-e", "break dns.cjs:4", "-e", "continue", "-e", "continue"])

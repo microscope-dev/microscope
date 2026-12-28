@@ -1308,8 +1308,9 @@ def compute(s):
     while cpu() < end:
         for i in range(2000):
             x = (x * 31 + i) & 0xFFFF
+t0 = cpu()
 alloc(0.5)
-compute(0.5)
+compute(cpu() - t0)
 ";
 
         // 1. Default record with BPF rights samples kernel stacks by default:

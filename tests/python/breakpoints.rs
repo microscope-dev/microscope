@@ -821,7 +821,7 @@ async fn python_conditions_match_cpython_across_all_48_expressions() {
         }
     }
 
-    let ms_bin = std::path::PathBuf::from(env!("CARGO_BIN_EXE_microscope"));
+    let ms_bin = crate::support::microscope_bin();
     let fixture = python::fixture("cond_matrix.py");
     let here_line = line_of("cond_matrix.py", "HERE").get();
     for (expr, expected_err) in [
