@@ -37,11 +37,16 @@ fn unwrapped(value: Option<u8>) -> u8 {
     black_box(value).unwrap() // PANIC: unwrap
 }
 
+fn parsed(text: &str) -> u8 {
+    text.parse().expect("a small number") // PANIC: parse
+}
+
 async fn in_task(case: &str) {
     match case {
         "str" => panic!("a static message"), // PANIC: str
         "format" => formatted(7),
         "unwrap" => _ = unwrapped(None),
+        "parse" => _ = parsed("x"),
         "any" => panic::panic_any(42_i32), // PANIC: any
         "resume" => {
             let caught = panic::catch_unwind(|| panic!("first")); // PANIC: first

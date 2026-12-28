@@ -733,7 +733,7 @@ pub(super) fn blamed_frame<P: TargetRead>(
     let own = |frame: &crate::StackFrame| {
         let (Some(runtime), Some(module), Some(source)) = (&runtime, frame.module, &frame.source)
         else {
-            return false;
+            return std_without_a_file(frame);
         };
 
         ctrl.modules
@@ -750,10 +750,59 @@ pub(super) fn blamed_frame<P: TargetRead>(
         .map(|frame| frame.id)
 }
 
+/// Newer builds of std have frames with a name and no file.
+fn std_without_a_file(frame: &crate::StackFrame) -> bool {
+    frame.source.is_none()
+        && frame
+            .symbol
+            .as_ref()
+            .and_then(|symbol| microscope_core::demangle::demangle(&symbol.name))
+            .is_some_and(|name| crate::runtime_model::rust::standard_library_function(&name))
+}
+
 const fn describe(kind: LanguageExceptionKind) -> &'static str {
     match kind {
         LanguageExceptionKind::Raised => "an exception was raised",
         LanguageExceptionKind::Unhandled => "an exception was not handled",
         LanguageExceptionKind::Fatal => "the runtime failed",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_without_a_file_is_stds_by_its_name() {
+        for (symbol, stds) in [
+            ("_ZN4core6result13unwrap_failed17h0123456789abcdefE", true),
+            ("_RNvNtCs3P5U86lA4ax_4core6result13unwrap_failed", true),
+            ("_ZN4shop6result13unwrap_failed17h0123456789abcdefE", false),
+            ("main", false),
+        ] {
+            let mut frame = crate::StackFrame::new(
+                0,
+                crate::FrameKind::Physical,
+                None,
+                VirtualAddress::new(0x1000),
+            );
+            assert!(!std_without_a_file(&frame));
+
+            frame.symbol = Some(crate::SymbolLocation {
+                symbol: crate::SymbolId::new(0),
+                name: symbol.into(),
+                kind: crate::SymbolKind::Function,
+                offset: 0,
+                provenance: crate::SymbolExtentProvenance::Declared,
+            });
+            assert_eq!(std_without_a_file(&frame), stds, "{symbol}");
+
+            frame.source = Some(crate::SourceLocation {
+                file: crate::SourceFileId::new(0),
+                line: crate::LineNumber::new(1).expect("a line"),
+                column: None,
+            });
+            assert!(!std_without_a_file(&frame), "{symbol} has a file");
+        }
     }
 }

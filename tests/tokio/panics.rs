@@ -243,6 +243,12 @@ async fn caught_and_task_panics_stop_where_they_panicked_on_o0() {
                 check_machinery: false,
             },
             CaughtCase {
+                case: "parse",
+                message: "a small number: ParseIntError { kind: InvalidDigit }",
+                ending: "joined",
+                check_machinery: false,
+            },
+            CaughtCase {
                 case: "blocking",
                 message: "blocking",
                 ending: "joined",
