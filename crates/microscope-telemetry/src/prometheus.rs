@@ -65,7 +65,10 @@ pub struct PromParseOutput {
 
 /// Parses Prometheus text (0.0.4) and `OpenMetrics` (1.0) into `TelemetryEvent`s.
 #[must_use]
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "single-pass Prometheus/OpenMetrics text exposition parser assembling histograms and summaries"
+)]
 pub fn parse_prometheus_text(
     body: &[u8],
     scrape_ts_ns: i64,
@@ -133,7 +136,11 @@ pub fn parse_prometheus_text(
                 .entry((base.to_owned(), parsed.labels))
                 .or_default();
             entry.ts_ns = ts_ns;
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "Prometheus histogram bucket counts are clamped non-negative before u64 conversion"
+            )]
             let cnt = parsed.value.max(0.0) as u64;
             if le_str == "+Inf" || le_str.eq_ignore_ascii_case("inf") {
                 entry.inf_count = Some(cnt);
@@ -160,7 +167,11 @@ pub fn parse_prometheus_text(
             let entry = histograms
                 .entry((base.to_owned(), parsed.labels))
                 .or_default();
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "Prometheus histogram total count is clamped non-negative before u64 conversion"
+            )]
             {
                 entry.count = Some(parsed.value.max(0.0) as u64);
             }
@@ -381,7 +392,10 @@ fn parse_prom_timestamp_ns(s: &str) -> Option<i64> {
                 .ok()
                 .filter(|fv| fv.is_finite() && *fv > 0.0)
                 .map(|fv| {
-                    #[allow(clippy::cast_possible_truncation)]
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        reason = "OpenMetrics fractional seconds timestamp scales to integer nanoseconds"
+                    )]
                     let ns = (fv * 1_000_000_000.0) as i64;
                     ns
                 })
@@ -448,18 +462,19 @@ pub struct PromMetricMetadata {
 pub fn decode_remote_write(
     snappy_body: &[u8],
     base_ctx: &RawSenderContext,
-) -> anyhow::Result<Vec<TelemetryEvent>> {
-    let expected_len = snap::raw::decompress_len(snappy_body)
-        .map_err(|e| anyhow::anyhow!("invalid snappy header: {e}"))?;
+) -> crate::Result<Vec<TelemetryEvent>> {
+    let expected_len =
+        snap::raw::decompress_len(snappy_body).map_err(crate::Error::SnappyHeader)?;
     if expected_len > MAX_REMOTE_WRITE_UNCOMPRESSED {
-        anyhow::bail!(
-            "remote write decompressed size {expected_len} exceeds cap {MAX_REMOTE_WRITE_UNCOMPRESSED}"
-        );
+        return Err(crate::Error::RemoteWriteTooLarge {
+            actual: expected_len,
+            max: MAX_REMOTE_WRITE_UNCOMPRESSED,
+        });
     }
     let mut decoder = snap::raw::Decoder::new();
     let proto_bytes = decoder
         .decompress_vec(snappy_body)
-        .map_err(|e| anyhow::anyhow!("snappy decompress failed: {e}"))?;
+        .map_err(crate::Error::SnappyDecompress)?;
     decode_remote_write_proto(&proto_bytes, base_ctx)
 }
 
@@ -467,9 +482,8 @@ pub fn decode_remote_write(
 pub fn decode_remote_write_proto(
     proto_bytes: &[u8],
     base_ctx: &RawSenderContext,
-) -> anyhow::Result<Vec<TelemetryEvent>> {
-    let req = PromWriteRequest::decode(proto_bytes)
-        .map_err(|e| anyhow::anyhow!("invalid Prometheus WriteRequest protobuf: {e}"))?;
+) -> crate::Result<Vec<TelemetryEvent>> {
+    let req = PromWriteRequest::decode(proto_bytes).map_err(crate::Error::PromProtobuf)?;
 
     let mut meta_types: BTreeMap<String, i32> = BTreeMap::new();
     let mut meta_units: BTreeMap<String, String> = BTreeMap::new();
@@ -540,7 +554,7 @@ pub fn decode_remote_write_proto(
 }
 
 /// Performs one bounded HTTP GET scrape of a Prometheus `/metrics` endpoint.
-pub fn scrape_once(target: &ScrapeTarget, timeout: Duration) -> anyhow::Result<PromParseOutput> {
+pub fn scrape_once(target: &ScrapeTarget, timeout: Duration) -> crate::Result<PromParseOutput> {
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
         .build();
@@ -648,7 +662,10 @@ pub fn fuzz_prom_remote_write(data: &[u8]) {
 }
 
 #[cfg(test)]
-#[allow(clippy::float_cmp)]
+#[expect(
+    clippy::float_cmp,
+    reason = "unit tests assert exact parsed f64 values from synthetic text exposition"
+)]
 mod tests {
     use super::*;
 

@@ -231,7 +231,7 @@ struct LocalDuckDbSink {
 }
 
 impl TelemetrySink for LocalDuckDbSink {
-    fn emit(&mut self, mut batch: NormalizedBatch) -> Result<()> {
+    fn emit(&mut self, mut batch: NormalizedBatch) -> microscope_telemetry::Result<()> {
         if !self.collect.logs && !self.collect.output {
             batch.logs = None;
         }
@@ -248,7 +248,9 @@ impl TelemetrySink for LocalDuckDbSink {
             .store
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let c = guard.ingest_batch(&batch, &self.host)?;
+        let c = guard
+            .ingest_batch(&batch, &self.host)
+            .map_err(microscope_telemetry::Error::sink)?;
         self.batches_written = self.batches_written.saturating_add(1);
         if self.batches_written.is_multiple_of(8) {
             let _ = guard.enforce_retention(&self.db_path, self.retain_bytes);

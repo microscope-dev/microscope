@@ -41,7 +41,7 @@ pub trait LifecycleSource: Send + 'static {
     fn drain(&mut self) -> Vec<LifecycleEvent>;
 }
 
-pub type LifecycleStarter = Box<dyn FnOnce() -> anyhow::Result<Box<dyn LifecycleSource>> + Send>;
+pub type LifecycleStarter = Box<dyn FnOnce() -> crate::Result<Box<dyn LifecycleSource>> + Send>;
 
 #[expect(
     clippy::cast_precision_loss,
@@ -104,7 +104,10 @@ pub fn collect_host_and_cgroup_metrics(
     }
 
     // Clock timestamp gauge for clock-drift / liveness checks.
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "epoch seconds gauge accepts f64 precision at sub-microsecond scale"
+    )]
     let now_secs = (ts_ns as f64) / 1_000_000_000.0;
     push_metric(
         &mut out,
@@ -120,7 +123,10 @@ pub fn collect_host_and_cgroup_metrics(
     out
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper constructing RawMetric from flat procfs collector fields"
+)]
 fn push_metric(
     out: &mut Vec<TelemetryEvent>,
     ts_ns: i64,
@@ -464,9 +470,17 @@ fn collect_filesystems(
         labels.insert("device".to_owned(), dev.to_owned());
         labels.insert("mountpoint".to_owned(), mount.to_owned());
         labels.insert("fstype".to_owned(), fstype.to_owned());
-        #[allow(clippy::cast_precision_loss, clippy::cast_lossless)]
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::cast_lossless,
+            reason = "statvfs block/fragment sizes vary in width across Unix targets and feed f64 gauges"
+        )]
         let bsize = st.fragment_size() as f64;
-        #[allow(clippy::cast_precision_loss, clippy::cast_lossless)]
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::cast_lossless,
+            reason = "statvfs block counts vary in width across Unix targets and feed f64 gauges"
+        )]
         let items = [
             (
                 "node_filesystem_size_bytes",
@@ -575,7 +589,10 @@ fn parse_psi_file(
 
 /// Walks cgroup v2 leaf directories (bounded depth/count) collecting CPU, memory,
 /// IO, and per-cgroup PSI metrics.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "linear procfs/cgroup v2 metric table walks cpu, memory, io, and PSI files"
+)]
 fn collect_cgroup_v2(
     cgroup_root: &Path,
     ts_ns: i64,
@@ -775,7 +792,10 @@ fn walk_cgroup_dirs(root: &Path, cur: &Path, depth: usize, out: &mut Vec<PathBuf
 }
 
 /// Collects per-process procfs metrics (`/proc/<pid>/{stat,status,io,fd}`) for tracked PIDs.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "linear per-PID procfs walk over stat, status, fd, and io files"
+)]
 fn collect_process_metrics(
     proc_root: &Path,
     pid: u32,
@@ -857,7 +877,10 @@ fn collect_process_metrics(
         );
     }
     if let Ok(fds) = fs::read_dir(pdir.join("fd")) {
-        #[allow(clippy::cast_precision_loss)]
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "open file descriptor count fits cleanly in f64 mantissa"
+        )]
         let fd_count = fds.count() as f64;
         push_metric(
             out,
@@ -895,7 +918,7 @@ fn collect_process_metrics(
     }
 }
 
-pub(super) fn run_lifecycle(src: &super::Source, start: LifecycleStarter) -> anyhow::Result<()> {
+pub(crate) fn run_lifecycle(src: &crate::Source, start: LifecycleStarter) -> crate::Result<()> {
     let mut bpf = start()?;
     while src.running() {
         for ev in bpf.drain() {

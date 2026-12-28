@@ -148,7 +148,7 @@ pub fn read_kmsg_once(file: &mut File, buf: &mut [u8]) -> io::Result<Option<Kmsg
     }
 }
 
-pub(super) fn run(src: &super::Source) -> anyhow::Result<()> {
+pub(crate) fn run(src: &crate::Source) -> crate::Result<()> {
     let mut file = open_kmsg(Path::new("/dev/kmsg"))?;
     let mut buf = vec![0; 64 * 1024];
     while src.running() {
