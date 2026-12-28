@@ -1216,6 +1216,8 @@
                 ./src
                 ./crates
                 ./sdk/rust-probes
+                ./sdk/rust-visualizer
+                ./views/visualizers-wasm
               ];
             };
             inherit cargoDeps;
@@ -1229,12 +1231,17 @@
               cargo build --offline --locked -p microscope-wasm \
                 --target wasm32-unknown-unknown --profile wasm \
                 -j "$NIX_BUILD_CORES"
+              cargo build --offline --locked --manifest-path views/visualizers-wasm/Cargo.toml \
+                --target wasm32-unknown-unknown --release \
+                -j "$NIX_BUILD_CORES"
               runHook postBuild
             '';
             installPhase = ''
               runHook preInstall
               install -Dm644 target/wasm32-unknown-unknown/wasm/microscope_wasm.wasm \
                 "$out/microscope.wasm"
+              install -Dm644 views/visualizers-wasm/target/wasm32-unknown-unknown/release/microscope_builtins_wasm.wasm \
+                "$out/visualizers.wasm"
               runHook postInstall
             '';
           };
@@ -1272,6 +1279,7 @@
             runHook preBuild
             mkdir -p generated
             cp ${wasm}/microscope.wasm generated/microscope.wasm
+            cp ${wasm}/visualizers.wasm generated/visualizers.wasm
             ./node_modules/.bin/vite build --logLevel warn --outDir ../build/web --emptyOutDir
             node bundle-size.ts
             runHook postBuild

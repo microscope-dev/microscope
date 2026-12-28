@@ -31,6 +31,10 @@ pub use runtime::{CompiledVisualModule, VisualEngine};
 pub use section::{SECTION_NAME, is_visualizer_name, visualizer_names};
 pub use value::{ArrayKind, Column, ColumnData, HostValue, Table, encode_value};
 
+/// Built-in Microscope visualizers compiled from `views/visualizers-wasm` at build time.
+pub const BUILT_IN_VISUALIZERS_WASM: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/visualizers.wasm"));
+
 pub const MAX_MODULE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_MEMORY_BYTES: usize = 64 << 20;
 pub const DEFAULT_FUEL: u64 = 2_000_000_000;

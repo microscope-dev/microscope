@@ -29,8 +29,9 @@ check *args:
             out="target/wasm32-unknown-unknown/wasm-dev/microscope_wasm.wasm"
             cmp -s "$out" web/generated/microscope.wasm 2>/dev/null || cp "$out" web/generated/microscope.wasm
         fi
-        mkdir -p web/generated
-        cmp -s views/visualizers.wasm web/generated/visualizers.wasm 2>/dev/null || cp views/visualizers.wasm web/generated/visualizers.wasm
+        if [[ ! -f web/generated/visualizers.wasm ]] || [[ -n "$(find views/visualizers-wasm/src sdk/rust-visualizer/src -newer web/generated/visualizers.wasm -print -quit 2>/dev/null)" ]]; then
+            just visualizers-wasm
+        fi
         web/node_modules/.bin/oxlint {{ js_files }}
         web/node_modules/.bin/oxfmt --check {{ js_files }}
         (cd web && ./node_modules/.bin/tsc)
@@ -598,19 +599,17 @@ agent-dev PROFILE="test" SERVER="http://127.0.0.1:3000" LAUNCHER="/run/wrappers/
 visualizers-wasm:
     RUSTFLAGS="--remap-path-prefix=$(pwd -P)=/microscope" cargo build --quiet --locked --manifest-path views/visualizers-wasm/Cargo.toml --target wasm32-unknown-unknown --release
     out="views/visualizers-wasm/target/wasm32-unknown-unknown/release/microscope_builtins_wasm.wasm"
-    cmp -s "$out" views/visualizers.wasm 2>/dev/null || cp "$out" views/visualizers.wasm
     mkdir -p web/generated
-    cmp -s views/visualizers.wasm web/generated/visualizers.wasm 2>/dev/null || cp views/visualizers.wasm web/generated/visualizers.wasm
+    cmp -s "$out" web/generated/visualizers.wasm 2>/dev/null || cp "$out" web/generated/visualizers.wasm
 
 [private]
 [script]
-wasm PROFILE="wasm":
+wasm PROFILE="wasm": visualizers-wasm
     unset RUSTFLAGS
     cargo build --quiet --locked -p microscope-wasm --target wasm32-unknown-unknown --profile "$1"
     mkdir -p web/generated
     out="target/wasm32-unknown-unknown/$1/microscope_wasm.wasm"
     cmp -s "$out" web/generated/microscope.wasm 2>/dev/null || cp "$out" web/generated/microscope.wasm
-    cmp -s views/visualizers.wasm web/generated/visualizers.wasm 2>/dev/null || cp views/visualizers.wasm web/generated/visualizers.wasm
 
 [private]
 [script]
