@@ -582,14 +582,26 @@ fn without_templates(text: &str) -> String {
     if !text.contains('<') || !text.contains('>') {
         return text.to_owned();
     }
+    // In Rust's `<Timer as Future>::poll`, the type says the most.
+    let (rest, mut in_type) = text
+        .strip_prefix('<')
+        .map_or((text, false), |rest| (rest, true));
     let (mut out, mut depth) = (String::new(), 0);
-    for c in text.chars() {
+    for c in rest.chars() {
         match c {
             '<' => depth += 1,
             '>' if depth > 0 => depth -= 1,
+            '>' if in_type => {
+                in_type = false;
+                out.truncate(out.find(" as ").unwrap_or(out.len()));
+            }
             _ if depth == 0 => out.push(c),
             _ => {}
         }
     }
-    if depth == 0 { out } else { text.to_owned() }
+    if depth == 0 {
+        out.trim_end_matches("::").to_owned()
+    } else {
+        text.to_owned()
+    }
 }

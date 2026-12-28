@@ -115,7 +115,7 @@ test("dense differential pixels retain theme colors and selectable one-pixel fra
 });
 
 test("comparison view gives symbol names width and strips namespaces/arguments before truncating", () => {
-  const symbols: Tree = {
+  const cpp: Tree = {
     kind: "tree",
     unit: "nanoseconds",
     truncated: false,
@@ -140,7 +140,7 @@ test("comparison view gives symbol names width and strips namespaces/arguments b
       },
     ],
   };
-  const renderAt = (width: number) => {
+  const renderAt = (width: number, symbols = cpp) => {
     const slice = treeSlice("comparison", symbols, width, 0, 88);
     const viz = runProfile(
       { ...slice, height: 88, projection: "comparison" },
@@ -154,4 +154,30 @@ test("comparison view gives symbol names width and strips namespaces/arguments b
   };
   expect(renderAt(420)).toEqual(["CompileTopLevel", "std::vector::push_back"]);
   expect(renderAt(480)).toEqual(["Compiler::CompileTopLevel", "void std::vector::push_back"]);
+
+  const label = (name: string) => {
+    const frame = {
+      key: '["c"]',
+      name,
+      parent: null,
+      depth: 0,
+      self: 1,
+      inclusive: 1,
+      baseline: 1,
+    };
+    return renderAt(420, { ...cpp, frames: [frame] });
+  };
+  expect(
+    [
+      "<tokio::runtime::time::entry::TimerEntry as core::future::future::Future>::poll",
+      "<tokio::runtime::runtime::Runtime>::enter",
+      "<alloc::vec::Vec<app::prof::Row>>::extend_desugared::<core::slice::iter::Iter<app::prof::Row>>",
+      "app::prof::truth::<alloc::string::String, alloc::string::String>",
+    ].map((name) => label(name)),
+  ).toEqual([
+    ["entry::TimerEntry::poll"],
+    ["runtime::Runtime::enter"],
+    ["vec::Vec::extend_desugared"],
+    ["app::prof::truth"],
+  ]);
 });
