@@ -487,3 +487,81 @@ proptest! {
         arguments_resolve_while_merging(&types)?;
     }
 }
+
+/// `count` types `Holder<0>`, `Holder<1>` and so on, and a `Slot` for each with
+/// that type as its argument.
+fn holders_and_slots(
+    count: u32,
+) -> (
+    Vec<TypeEntry>,
+    Vec<super::super::identity::PendingArguments>,
+) {
+    let entry = |id: u32, base: &str, argument: TypeArgument| {
+        let name = format!("{base}<{}>", id % count);
+        let TypeEntry::Resolved(mut info) = record(id, &name, &[]) else {
+            unreachable!("a record is resolved");
+        };
+        info.identity = Some(Arc::new(TypeIdentity {
+            language: SourceLanguage::Rust,
+            path: Arc::from(["app".into()]),
+            inline_namespaces: Arc::from([]),
+            base: base.into(),
+            arguments: Arc::from([argument]),
+            pack: None,
+            origin: microscope_core::ArgumentOrigin::ParsedName,
+            go: None,
+        }));
+        TypeEntry::Resolved(info)
+    };
+
+    let holders = (0..count).map(|id| {
+        let value = microscope_core::IntegerValue::Unsigned(id.into());
+        entry(id, "Holder", TypeArgument::Value(value))
+    });
+    let slots = (0..count).map(|id| {
+        let held = TypeArgument::Unknown(format!("app::Holder<{id}>").into());
+        entry(count + id, "Slot", held)
+    });
+    let pending = (count..2 * count)
+        .map(|entry| super::super::identity::PendingArguments {
+            entry: entry as usize,
+            language: SourceLanguage::Rust,
+            positions: vec![0],
+        })
+        .collect();
+
+    (holders.chain(slots).collect(), pending)
+}
+
+#[test]
+fn arguments_resolve_in_proportion_to_their_number() {
+    use crate::test_memory::memory_cap::{start_totals, stop_totals, totals};
+
+    let allocated = |count: u32| {
+        let (mut entries, pending) = holders_and_slots(count);
+        start_totals();
+        let before = totals();
+        super::super::identity::resolve_parsed_arguments(
+            &mut entries,
+            ModuleImageId::new(3),
+            &pending,
+            None,
+        );
+        let used = totals().since(&before).allocated.bytes;
+        stop_totals();
+
+        for (id, slot) in (0..count).zip(&entries[count as usize..]) {
+            let TypeEntry::Resolved(info) = slot else {
+                panic!("{slot:?}");
+            };
+            let held = TypeArgument::Type(reference(id));
+            assert_eq!(*info.identity.as_ref().unwrap().arguments, [held]);
+        }
+
+        used
+    };
+
+    // Four times the types is sixteen times the work if each slot reads every holder.
+    let (few, many) = (allocated(1_000), allocated(4_000));
+    assert!(many <= few * 6, "{few} bytes, then {many}");
+}

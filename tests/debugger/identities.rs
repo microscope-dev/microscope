@@ -532,3 +532,16 @@ async fn inspect_text(
 
     value
 }
+
+#[tokio::test]
+async fn an_argument_that_holds_an_array_is_found() {
+    let image = load_fixture_image("containers-rust-o0").await;
+    let held = spelled(
+        &image,
+        "alloc::boxed::Box<alloc::rc::RcInner<[i32; 3]>, alloc::alloc::Global>",
+    );
+    assert_eq!(
+        argument_names(&image, identity(held)),
+        ["RcInner<[i32; 3]>", "Global"]
+    );
+}

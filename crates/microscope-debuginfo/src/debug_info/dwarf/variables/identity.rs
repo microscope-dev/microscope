@@ -908,10 +908,13 @@ pub(super) fn resolve_parsed_arguments(
     let (spellings, ordered) = spellings(entries, pending);
     microscope_infra::count!("type_arguments_spelled", ordered.len());
 
+    let spelled = spelled_so(entries, &spellings, &alike);
     let answers = ordered
         .par_iter()
-        .map(|(text, language)| {
-            resolve_argument(text, *language, &index, &lookup, &pointers, &alike)
+        .enumerate()
+        .map(|(spelling, (text, language))| {
+            let spelled = spelled.get(&spelling).map_or(&[][..], Vec::as_slice);
+            resolve_argument(text, *language, spelled, &index, &lookup, &pointers, &alike)
         })
         .collect::<Vec<_>>();
     index.free_in_parallel();
@@ -1128,9 +1131,38 @@ fn merge_arguments(
     }
 }
 
+/// The types whose full name is one of `spellings`. This reads each type once,
+/// where a search by name reads every `Option<…>` for each `Option<…>`.
+fn spelled_so(
+    entries: &[TypeEntry],
+    spellings: &HashMap<(Arc<str>, SourceLanguage), usize>,
+    alike: &Alike<'_>,
+) -> HashMap<usize, Vec<TypeReference>> {
+    let mut found = HashMap::<usize, Vec<TypeReference>>::new();
+    for (index, entry) in entries.iter().enumerate() {
+        if let TypeEntry::Resolved(info) = entry
+            && let Some(identity) = &info.identity
+            && alike.searchable(index)
+        {
+            let mut name = identity.path.join("::");
+            if !name.is_empty() {
+                name.push_str("::");
+            }
+            name.push_str(&info.name);
+
+            if let Some(spelling) = spellings.get(&(Arc::from(name), identity.language)) {
+                found.entry(*spelling).or_default().push(info.reference);
+            }
+        }
+    }
+
+    found
+}
+
 fn resolve_argument(
     text: &str,
     language: SourceLanguage,
+    spelled: &[TypeReference],
     index: &TypeIndex,
     lookup: &EntryLookup<'_>,
     pointers: &HashMap<Arc<str>, TypeReference>,
@@ -1141,9 +1173,15 @@ fn resolve_argument(
     }
 
     if let Some(target) = text.trim_end().strip_suffix('*') {
-        let Some(TypeArgument::Type(target)) =
-            resolve_argument(target.trim_end(), language, index, lookup, pointers, alike)
-        else {
+        let Some(TypeArgument::Type(target)) = resolve_argument(
+            target.trim_end(),
+            language,
+            &[],
+            index,
+            lookup,
+            pointers,
+            alike,
+        ) else {
             return None;
         };
 
@@ -1153,8 +1191,12 @@ fn resolve_argument(
             .map(TypeArgument::Type);
     }
 
-    let mut named = index
-        .named(text, true, lookup)
+    let found = if spelled.is_empty() {
+        index.named(text, true, lookup)
+    } else {
+        spelled.to_vec()
+    };
+    let mut named = found
         .into_iter()
         .flat_map(|reference| alike.members(reference))
         .collect::<Vec<_>>();
