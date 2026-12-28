@@ -1358,7 +1358,10 @@ fn perf_event_source(
     }
 }
 
-#[allow(clippy::missing_const_for_fn)]
+#[allow(
+    clippy::missing_const_for_fn,
+    reason = "non-const on macOS where set_queue_bytes updates an atomic"
+)]
 fn apply_queue_limit(events: &mut perf::Events, options: &RecordOptions) {
     if let Some(limit) = options.max_queue_bytes {
         events.set_queue_bytes(limit);

@@ -309,7 +309,10 @@ fn virtual_step_image_for(target: crate::TargetDescription) -> Arc<ModuleImage> 
     ))
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "table-driven matrix testing every signal and trap stop-classification branch"
+)]
 #[test]
 fn stop_classifier_preserves_signal_and_trap_provenance() {
     let metadata = |code| {

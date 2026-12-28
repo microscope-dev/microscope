@@ -47,7 +47,13 @@ pub mod macos_wire;
 #[path = "macos/syscalls/stubs.rs"]
 pub mod macos_syscall_stubs;
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(
+        dead_code,
+        reason = "Linux waitpid coordination helpers are unused on macOS, which only uses REAPED.hold"
+    )
+)]
 pub(crate) mod reaped;
 
 use std::path::PathBuf;

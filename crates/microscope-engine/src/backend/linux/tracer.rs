@@ -227,7 +227,10 @@ struct Member {
     ended: Option<oneshot::Sender<thread::Result<()>>>,
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "single select/waitpid event loop coordinating tracer commands and member sessions"
+)]
 fn serve(
     _lease: &SessionLease,
     commands: &std_mpsc::Receiver<Command>,

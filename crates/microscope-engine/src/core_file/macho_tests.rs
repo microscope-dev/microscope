@@ -4,7 +4,8 @@
     clippy::field_reassign_with_default,
     clippy::match_wildcard_for_single_variants,
     clippy::similar_names,
-    clippy::too_many_lines
+    clippy::too_many_lines,
+    reason = "synthetic Mach-O core-dump fixture tests use raw binary layouts and exhaustive test builders"
 )]
 
 use std::fs;

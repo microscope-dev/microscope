@@ -1,8 +1,6 @@
 //! macOS arm64 syscall tracing via page-batched `svc #0x80` stub breakpoints
 //! and inline `MachExceptionSession` (MIG 2407/2507) instruction emulation.
 
-#![allow(clippy::missing_const_for_fn, clippy::unused_self)]
-
 pub mod handler;
 pub mod stubs;
 

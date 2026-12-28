@@ -25,7 +25,10 @@ pub struct ProcessAccessTable(crate::backend::ProcessAccessTable);
 
 impl ProcessAccessTable {
     #[must_use]
-    #[allow(clippy::missing_const_for_fn)]
+    #[allow(
+        clippy::missing_const_for_fn,
+        reason = "non-const on macOS where ProcessAccessTable allocates a session mutex"
+    )]
     pub fn new_session() -> Self {
         Self(crate::backend::ProcessAccessTable::new_session())
     }
@@ -41,7 +44,10 @@ impl ProcessAccessTable {
     }
 
     #[must_use]
-    #[allow(clippy::missing_const_for_fn)]
+    #[allow(
+        clippy::missing_const_for_fn,
+        reason = "non-const on macOS where handle clones a session Arc"
+    )]
     pub fn access(&self, pid: u32) -> ProcessAccess {
         ProcessAccess(self.0.handle(pid))
     }
@@ -53,7 +59,10 @@ pub struct ProcessAccess(crate::backend::ProcessHandle);
 
 impl ProcessAccess {
     #[must_use]
-    #[allow(clippy::missing_const_for_fn)]
+    #[allow(
+        clippy::missing_const_for_fn,
+        reason = "non-const on macOS where ProcessHandle carries session state"
+    )]
     pub fn from_pid(pid: u32) -> Self {
         Self(crate::backend::ProcessHandle::from_pid(pid))
     }

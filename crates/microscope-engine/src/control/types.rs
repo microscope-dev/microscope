@@ -36,7 +36,10 @@ pub struct SessionLease {
 }
 
 impl SessionLease {
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "only acquired by the Linux waitpid(-1) tracer thread"
+    )]
     pub fn acquire() -> Result<Self> {
         SESSION_ACTIVE
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -736,7 +739,10 @@ pub struct RuntimeModule {
     pub(crate) tls: Option<TlsModule>,
 }
 
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "some variants are only constructed by the Linux or macOS backend"
+)]
 #[derive(Debug, thiserror::Error)]
 pub enum TargetError {
     #[error("system tracing operation failed: {0}")]

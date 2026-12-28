@@ -271,7 +271,10 @@ impl Interpreted {
         }
     }
 
-    #[allow(clippy::missing_const_for_fn)]
+    #[allow(
+        clippy::missing_const_for_fn,
+        reason = "non-const on macOS where replacing ProcessAccessTable drops an Arc"
+    )]
     pub(super) fn set_access_table(
         &mut self,
         access_table: crate::process_atlas::ProcessAccessTable,

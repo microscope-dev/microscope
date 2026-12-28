@@ -2,8 +2,6 @@
 //! (`task_suspend2`/`task_resume2`), shared [`MacosTask`] preload handoffs,
 //! `dyld_all_image_infos`, and `proc_pid_rusage(RUSAGE_INFO_V4)`.
 
-#![allow(clippy::missing_const_for_fn, clippy::unused_self)]
-
 use std::collections::BTreeSet;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -385,7 +383,10 @@ impl Events {
         Vec::new()
     }
 
-    #[allow(clippy::needless_pass_by_ref_mut)]
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "matches Linux perf::Events::set_queue_bytes(&mut self) signature"
+    )]
     pub(crate) fn set_queue_bytes(&mut self, bytes: usize) {
         self.shared.set_max_queue_bytes(bytes);
     }

@@ -440,7 +440,10 @@ impl Processor {
         (end > start).then_some(end)
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "parallel sample-run preparation and rayon unwind batching shares one scratch buffer"
+    )]
     pub(super) fn unwind_sample_run(
         &mut self,
         (run, records, pairs): Ordered<'_>,

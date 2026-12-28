@@ -4,7 +4,10 @@
 //! `kqueue` syscalls live here behind safe Rust wrappers and RAII port guards,
 //! keeping the rest of `backend::macos` `#![deny(unsafe_code)]`.
 
-#![allow(unsafe_code)]
+#![allow(
+    unsafe_code,
+    reason = "sole macOS FFI boundary wrapping Mach, libproc, sysctl, csops, ptrace, and kqueue"
+)]
 
 #[cfg(test)]
 use std::collections::BTreeMap;
@@ -14,7 +17,10 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 
-#[allow(unused_imports)]
+#[allow(
+    unused_imports,
+    reason = "re-exports shared POSIX helpers under backend::macos::sys for sibling macOS modules"
+)]
 pub use super::posix::{
     access_executable, connect_nonblocking_socket, effective_uid, hostname, is_process_ptraced,
     kill_process, kqueue_create, kqueue_poll_exit, kqueue_watch_exit,
@@ -23,7 +29,10 @@ pub use super::posix::{
     process_start_time, set_nonblocking, socket_error, sparse_file_holes, thread_cpu,
     waitpid_status,
 };
-#[allow(unused_imports)]
+#[allow(
+    unused_imports,
+    reason = "re-exports Mach wire constants under backend::macos::sys for sibling macOS modules"
+)]
 pub use super::types::{
     ARM_DEBUG_STATE64_COUNT, ARM_DEBUG_STATE64_FLAVOR, ARM_NEON_STATE64_BYTES,
     ARM_NEON_STATE64_COUNT, ARM_NEON_STATE64_FLAVOR, ArmDebugState64, EXC_MASK_ARITHMETIC,

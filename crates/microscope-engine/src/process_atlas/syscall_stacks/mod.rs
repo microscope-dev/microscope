@@ -241,7 +241,10 @@ impl Stacks {
         }
     }
 
-    #[allow(clippy::missing_const_for_fn)]
+    #[allow(
+        clippy::missing_const_for_fn,
+        reason = "non-const on macOS where replacing ProcessAccessTable drops an Arc"
+    )]
     pub fn set_access_table(&mut self, table: super::ProcessAccessTable) {
         self.access_table = table;
     }

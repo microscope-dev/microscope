@@ -2,7 +2,11 @@
 //! off-CPU synthesis, `posix_spawn` child following, SDK probes, `SIGKILL`
 //! crash safety, overhead/suspend latency, and cross-OS `.usprof` readability.
 
-#![allow(clippy::cast_precision_loss, clippy::too_many_lines)]
+#![allow(
+    clippy::cast_precision_loss,
+    clippy::too_many_lines,
+    reason = "live macOS profiler integration tests compute timing ratios and run multi-step harness assertions"
+)]
 
 use std::fs;
 use std::path::{Path, PathBuf};

@@ -107,7 +107,10 @@ impl Processor {
         self.sample_inner(sample, None);
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "sample ingestion correlates native unwind, BPF/userspace runtime stacks, and capture builder state in one pass"
+    )]
     pub(super) fn sample_inner(
         &mut self,
         sample: &decode::Sample<'_>,
