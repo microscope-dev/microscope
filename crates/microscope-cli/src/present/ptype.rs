@@ -29,6 +29,33 @@ fn format_integer_value(value: IntegerValue) -> String {
     }
 }
 
+fn sort_members_by_layout<'a, 'm>(
+    members: &'m [microscope::RecordMember],
+    base_offset: u64,
+    info_of: &impl Fn(microscope::TypeReference) -> Option<&'a TypeInfo>,
+) -> Vec<&'m microscope::RecordMember> {
+    let mut ordered: Vec<&microscope::RecordMember> = members.iter().collect();
+    // Stable sort by (byte_offset, byte_size) puts #[repr(Rust)] reordered
+    // fields in memory order while keeping ZSTs at the same offset in
+    // declaration order before non-ZST fields.
+    ordered.sort_by_key(|member| {
+        let offset = member_byte_offset(&member.layout)
+            .map_or(u64::MAX, |off| base_offset.saturating_add(off));
+        let size = info_of(member.type_ref)
+            .and_then(|info| info.byte_size)
+            .unwrap_or(u64::MAX);
+        (offset, size)
+    });
+    ordered
+}
+
+fn format_member_type_name<'a>(
+    type_ref: microscope::TypeReference,
+    info_of: &impl Fn(microscope::TypeReference) -> Option<&'a TypeInfo>,
+) -> String {
+    info_of(type_ref).map_or_else(|| "<unknown>".to_owned(), |info| info.name.to_string())
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "formats a single record definition"
@@ -46,57 +73,22 @@ fn format_record_members<'a>(
     let mut output = format!("type = {keyword} {name} {{\n");
     let mut cursor = 0_u64;
 
-    let mut ordered: Vec<&microscope::RecordMember> = members.iter().collect();
-    if show_layout && !is_union {
-        // Stable sort by (byte_offset, byte_size) puts #[repr(Rust)] reordered
-        // fields in memory order while keeping ZSTs at the same offset in
-        // declaration order before non-ZST fields.
-        ordered.sort_by_key(|member| {
-            let offset = member_byte_offset(&member.layout).unwrap_or(u64::MAX);
-            let size = info_of(member.type_ref)
-                .and_then(|info| info.byte_size)
-                .unwrap_or(u64::MAX);
-            (offset, size)
-        });
-    }
+    let ordered: Vec<&microscope::RecordMember> = if show_layout && !is_union {
+        sort_members_by_layout(members, 0, info_of)
+    } else {
+        members.iter().collect()
+    };
 
     for member in ordered {
-        let bits = match member.layout {
-            microscope::RecordMemberLayout::BitRange { bit_size, .. } => {
-                format!(" : {bit_size}")
-            }
-            _ => String::new(),
-        };
-        let type_name = info_of(member.type_ref)
-            .map_or_else(|| "<unknown>".to_owned(), |info| info.name.to_string());
-
-        if show_layout {
-            let offset = member_byte_offset(&member.layout);
-            let size = info_of(member.type_ref).and_then(|info| info.byte_size);
-            if !is_union && let Some(offset) = offset {
-                if offset > cursor {
-                    let pad = offset - cursor;
-                    let _ = writeln!(output, "    /* {cursor:#04x} ({pad}) */  /* padding */");
-                }
-                if let Some(size) = size {
-                    cursor = cursor.max(offset.saturating_add(size));
-                }
-            }
-            let prefix = format_layout_prefix(offset, size);
-            let _ = writeln!(
-                output,
-                "    {prefix}{} {}{bits};",
-                renderer.paint(Role::Type, type_name),
-                member.name.as_deref().unwrap_or("<anonymous>"),
-            );
-        } else {
-            let _ = writeln!(
-                output,
-                "    {} {}{bits};",
-                renderer.paint(Role::Type, type_name),
-                member.name.as_deref().unwrap_or("<anonymous>"),
-            );
-        }
+        write_record_member(
+            &mut output,
+            member,
+            is_union,
+            show_layout,
+            &mut cursor,
+            info_of,
+            renderer,
+        );
     }
 
     if show_layout
@@ -118,26 +110,57 @@ fn format_record_members<'a>(
     output
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "formats a Rust/Ada discriminated variant definition"
-)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "handles discriminant, common members, and variant payloads together"
-)]
-fn format_variant_type<'a>(
-    name: &str,
-    common_members: &[microscope::RecordMember],
+fn write_record_member<'a>(
+    output: &mut String,
+    member: &microscope::RecordMember,
+    is_union: bool,
+    show_layout: bool,
+    cursor: &mut u64,
+    info_of: &impl Fn(microscope::TypeReference) -> Option<&'a TypeInfo>,
+    renderer: Renderer<'_>,
+) {
+    let bits = match member.layout {
+        microscope::RecordMemberLayout::BitRange { bit_size, .. } => format!(" : {bit_size}"),
+        _ => String::new(),
+    };
+    let type_name = format_member_type_name(member.type_ref, info_of);
+    let member_name = member.name.as_deref().unwrap_or("<anonymous>");
+
+    if !show_layout {
+        let _ = writeln!(
+            output,
+            "    {} {member_name}{bits};",
+            renderer.paint(Role::Type, type_name),
+        );
+        return;
+    }
+
+    let offset = member_byte_offset(&member.layout);
+    let size = info_of(member.type_ref).and_then(|info| info.byte_size);
+    if !is_union && let Some(offset) = offset {
+        if offset > *cursor {
+            let pad = offset - *cursor;
+            let _ = writeln!(output, "    /* {cursor:#04x} ({pad}) */  /* padding */");
+        }
+        if let Some(size) = size {
+            *cursor = (*cursor).max(offset.saturating_add(size));
+        }
+    }
+    let prefix = format_layout_prefix(offset, size);
+    let _ = writeln!(
+        output,
+        "    {prefix}{} {member_name}{bits};",
+        renderer.paint(Role::Type, type_name),
+    );
+}
+
+fn write_variant_discriminant<'a>(
+    output: &mut String,
     discriminant: &microscope::VariantDiscriminant,
-    variants: &[microscope::Variant],
-    total_size: Option<u64>,
     show_layout: bool,
     info_of: &impl Fn(microscope::TypeReference) -> Option<&'a TypeInfo>,
     renderer: Renderer<'_>,
-) -> String {
-    let mut output = format!("type = enum {name} {{\n");
-
+) {
     match discriminant {
         microscope::VariantDiscriminant::Stored(member) => {
             let disc_info = info_of(member.type_ref);
@@ -158,8 +181,7 @@ fn format_variant_type<'a>(
             );
         }
         microscope::VariantDiscriminant::TagType(type_ref) => {
-            let disc_type = info_of(*type_ref)
-                .map_or_else(|| "<unknown>".to_owned(), |info| info.name.to_string());
+            let disc_type = format_member_type_name(*type_ref, info_of);
             let _ = writeln!(
                 output,
                 "    discriminant: {};",
@@ -168,18 +190,134 @@ fn format_variant_type<'a>(
         }
         microscope::VariantDiscriminant::Absent => {}
     }
+}
+
+fn format_variant_selection(
+    selection: &microscope::VariantSelection,
+    has_stored_discriminant: bool,
+) -> String {
+    match selection {
+        microscope::VariantSelection::Default => {
+            if has_stored_discriminant {
+                "default (niche)".to_owned()
+            } else {
+                "default".to_owned()
+            }
+        }
+        microscope::VariantSelection::Selectors(selectors) => {
+            let values = selectors
+                .iter()
+                .map(|selector| match selector {
+                    microscope::VariantSelector::Value(value) => format_integer_value(*value),
+                    microscope::VariantSelector::Range { low, high } => format!(
+                        "{}..={}",
+                        format_integer_value(*low),
+                        format_integer_value(*high)
+                    ),
+                })
+                .collect::<Vec<_>>()
+                .join(" | ");
+            format!("discriminant = {values}")
+        }
+    }
+}
+
+fn resolve_variant_payload<'a>(
+    variant: &'a microscope::Variant,
+    info_of: &impl Fn(microscope::TypeReference) -> Option<&'a TypeInfo>,
+) -> (&'a str, u64, &'a [microscope::RecordMember]) {
+    // Rust emits each DW_TAG_variant with a single member whose type is a
+    // DW_TAG_structure_type holding the variant's fields.
+    if let [single] = variant.members.as_ref() {
+        let vname = variant
+            .name
+            .as_deref()
+            .or(single.name.as_deref())
+            .unwrap_or("<anonymous>");
+        let base = member_byte_offset(&single.layout).unwrap_or(0);
+        if let Some(TypeInfo {
+            kind: TypeKind::Record { members, .. },
+            ..
+        }) = info_of(single.type_ref)
+        {
+            return (vname, base, members.as_ref());
+        }
+        return (vname, 0, variant.members.as_ref());
+    }
+    (
+        variant.name.as_deref().unwrap_or("<anonymous>"),
+        0,
+        variant.members.as_ref(),
+    )
+}
+
+fn write_variant_entry<'a>(
+    output: &mut String,
+    variant: &'a microscope::Variant,
+    has_stored_discriminant: bool,
+    show_layout: bool,
+    info_of: &impl Fn(microscope::TypeReference) -> Option<&'a TypeInfo>,
+    renderer: Renderer<'_>,
+) {
+    let selection = format_variant_selection(&variant.selection, has_stored_discriminant);
+    let (variant_name, base_offset, fields) = resolve_variant_payload(variant, info_of);
+
+    if fields.is_empty() {
+        let _ = writeln!(output, "    variant {variant_name} ({selection});");
+        return;
+    }
+
+    let ordered: Vec<&microscope::RecordMember> = if show_layout {
+        sort_members_by_layout(fields, base_offset, info_of)
+    } else {
+        fields.iter().collect()
+    };
+
+    let _ = writeln!(output, "    variant {variant_name} ({selection}) {{");
+    for field in ordered {
+        let info = info_of(field.type_ref);
+        let type_name = info.map_or_else(|| "<unknown>".to_owned(), |info| info.name.to_string());
+        let prefix = if show_layout {
+            let offset =
+                member_byte_offset(&field.layout).map(|off| base_offset.saturating_add(off));
+            format_layout_prefix(offset, info.and_then(|info| info.byte_size))
+        } else {
+            String::new()
+        };
+        let _ = writeln!(
+            output,
+            "        {prefix}{} {};",
+            renderer.paint(Role::Type, type_name),
+            field.name.as_deref().unwrap_or("<anonymous>"),
+        );
+    }
+    output.push_str("    }\n");
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "formats a Rust/Ada discriminated variant definition"
+)]
+fn format_variant_type<'a>(
+    name: &str,
+    common_members: &[microscope::RecordMember],
+    discriminant: &microscope::VariantDiscriminant,
+    variants: &'a [microscope::Variant],
+    total_size: Option<u64>,
+    show_layout: bool,
+    info_of: &impl Fn(microscope::TypeReference) -> Option<&'a TypeInfo>,
+    renderer: Renderer<'_>,
+) -> String {
+    let mut output = format!("type = enum {name} {{\n");
+
+    write_variant_discriminant(&mut output, discriminant, show_layout, info_of, renderer);
 
     if !common_members.is_empty() {
-        let mut ordered: Vec<&microscope::RecordMember> = common_members.iter().collect();
-        if show_layout {
-            ordered.sort_by_key(|member| {
-                let offset = member_byte_offset(&member.layout).unwrap_or(u64::MAX);
-                let size = info_of(member.type_ref)
-                    .and_then(|info| info.byte_size)
-                    .unwrap_or(u64::MAX);
-                (offset, size)
-            });
-        }
+        let ordered: Vec<&microscope::RecordMember> = if show_layout {
+            sort_members_by_layout(common_members, 0, info_of)
+        } else {
+            common_members.iter().collect()
+        };
         for member in ordered {
             let info = info_of(member.type_ref);
             let type_name =
@@ -203,97 +341,15 @@ fn format_variant_type<'a>(
 
     let has_stored_discriminant =
         matches!(discriminant, microscope::VariantDiscriminant::Stored(_));
-
     for variant in variants {
-        let selection = match &variant.selection {
-            microscope::VariantSelection::Default => {
-                if has_stored_discriminant {
-                    "default (niche)".to_owned()
-                } else {
-                    "default".to_owned()
-                }
-            }
-            microscope::VariantSelection::Selectors(selectors) => {
-                let values = selectors
-                    .iter()
-                    .map(|selector| match selector {
-                        microscope::VariantSelector::Value(value) => format_integer_value(*value),
-                        microscope::VariantSelector::Range { low, high } => format!(
-                            "{}..={}",
-                            format_integer_value(*low),
-                            format_integer_value(*high)
-                        ),
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" | ");
-                format!("discriminant = {values}")
-            }
-        };
-
-        // Rust emits each DW_TAG_variant with a single member whose type is a
-        // DW_TAG_structure_type holding the variant's fields.
-        let (variant_name, base_offset, fields): (&str, u64, &[microscope::RecordMember]) =
-            if let [single] = variant.members.as_ref() {
-                let vname = variant
-                    .name
-                    .as_deref()
-                    .or(single.name.as_deref())
-                    .unwrap_or("<anonymous>");
-                let base = member_byte_offset(&single.layout).unwrap_or(0);
-                if let Some(TypeInfo {
-                    kind: TypeKind::Record { members, .. },
-                    ..
-                }) = info_of(single.type_ref)
-                {
-                    (vname, base, members.as_ref())
-                } else {
-                    (vname, 0, variant.members.as_ref())
-                }
-            } else {
-                (
-                    variant.name.as_deref().unwrap_or("<anonymous>"),
-                    0,
-                    variant.members.as_ref(),
-                )
-            };
-
-        if fields.is_empty() {
-            let _ = writeln!(output, "    variant {variant_name} ({selection});");
-            continue;
-        }
-
-        let mut ordered: Vec<&microscope::RecordMember> = fields.iter().collect();
-        if show_layout {
-            ordered.sort_by_key(|member| {
-                let offset = member_byte_offset(&member.layout)
-                    .map_or(u64::MAX, |off| base_offset.saturating_add(off));
-                let size = info_of(member.type_ref)
-                    .and_then(|info| info.byte_size)
-                    .unwrap_or(u64::MAX);
-                (offset, size)
-            });
-        }
-
-        let _ = writeln!(output, "    variant {variant_name} ({selection}) {{");
-        for field in ordered {
-            let info = info_of(field.type_ref);
-            let type_name =
-                info.map_or_else(|| "<unknown>".to_owned(), |info| info.name.to_string());
-            let prefix = if show_layout {
-                let offset =
-                    member_byte_offset(&field.layout).map(|off| base_offset.saturating_add(off));
-                format_layout_prefix(offset, info.and_then(|info| info.byte_size))
-            } else {
-                String::new()
-            };
-            let _ = writeln!(
-                output,
-                "        {prefix}{} {};",
-                renderer.paint(Role::Type, type_name),
-                field.name.as_deref().unwrap_or("<anonymous>"),
-            );
-        }
-        output.push_str("    }\n");
+        write_variant_entry(
+            &mut output,
+            variant,
+            has_stored_discriminant,
+            show_layout,
+            info_of,
+            renderer,
+        );
     }
 
     output.push('}');

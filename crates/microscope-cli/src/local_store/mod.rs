@@ -1,17 +1,12 @@
 //! Local `DuckDB` telemetry store and Microscope SQL executor.
 
-#![allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
-    clippy::doc_markdown
-)]
+mod ingest;
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use duckdb::{AccessMode, Config, Connection, params_from_iter, types::ValueRef};
-use microscope_data::object::{MetricSeriesRecord, SpanEventRecord};
 use microscope_sql::{
     ColumnType, DUCKDB_SCHEMA_SQL, Dataset, DuckParam, EvalContext, HistogramRow, Identity, Plan,
     QueryResult, Severity, SpanEvent, SpanKind, SpanStatus, Value, duckdb as sql_duckdb,
@@ -29,7 +24,7 @@ pub struct IngestCounts {
     pub series: usize,
 }
 
-/// Explain output for a local DuckDB query.
+/// Explain output for a local `DuckDB` query.
 #[derive(Debug, Clone)]
 pub struct LocalExplain {
     pub table: String,
@@ -141,20 +136,20 @@ pub struct LocalStore {
 }
 
 impl LocalStore {
-    /// Opens (or creates) a writable local DuckDB database and initializes tables.
+    /// Opens (or creates) a writable local `DuckDB` database and initializes tables.
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path)
             .with_context(|| format!("failed to open DuckDB at {}", path.display()))?;
         Self::configure_and_init(conn)
     }
 
-    /// Opens an in-memory DuckDB database (for tests and ephemeral queries).
+    /// Opens an in-memory `DuckDB` database (for tests and ephemeral queries).
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory().context("failed to open in-memory DuckDB")?;
         Self::configure_and_init(conn)
     }
 
-    /// Opens an existing local DuckDB database in read-only mode.
+    /// Opens an existing local `DuckDB` database in read-only mode.
     pub fn open_read_only(path: &Path) -> Result<Self> {
         let config = Config::default()
             .access_mode(AccessMode::ReadOnly)
@@ -177,7 +172,7 @@ impl LocalStore {
         Ok(Self { conn })
     }
 
-    /// Returns a reference to the underlying DuckDB connection.
+    /// Returns a reference to the underlying `DuckDB` connection.
     #[must_use]
     pub const fn connection(&self) -> &Connection {
         &self.conn
@@ -197,522 +192,14 @@ impl LocalStore {
         Ok(())
     }
 
-    /// Ingests one `NormalizedBatch` from `TelemetryRuntime` into DuckDB tables
+    /// Ingests one `NormalizedBatch` from `TelemetryRuntime` into `DuckDB` tables
     /// and updates `metric_series` and `attribute_keys` metadata tables.
-    #[allow(clippy::too_many_lines)]
     pub fn ingest_batch(
         &self,
         batch: &NormalizedBatch,
         default_host: &str,
     ) -> Result<IngestCounts> {
-        type AttrAcc =
-            BTreeMap<(String, String, &'static str, &'static str, String), (u64, Vec<String>)>;
-        fn record_attrs(
-            attr_acc: &mut AttrAcc,
-            project: &str,
-            service: &str,
-            signal: &'static str,
-            scope: &'static str,
-            map: &BTreeMap<String, String>,
-        ) {
-            for (k, v) in map {
-                let entry = attr_acc
-                    .entry((
-                        project.to_owned(),
-                        service.to_owned(),
-                        signal,
-                        scope,
-                        k.clone(),
-                    ))
-                    .or_insert_with(|| (0, Vec::new()));
-                entry.0 = entry.0.saturating_add(1);
-                if entry.1.len() < 5 && !v.is_empty() && !entry.1.contains(v) {
-                    entry.1.push(v.clone());
-                }
-            }
-        }
-        if batch.is_empty() {
-            return Ok(IngestCounts::default());
-        }
-        let project = batch.project.as_deref().unwrap_or("");
-        let mut counts = IngestCounts::default();
-
-        // Accumulate attribute key occurrences across the batch:
-        // (project, service, signal, scope, key) -> (count, example_values)
-        let mut attr_acc: AttrAcc = BTreeMap::new();
-
-        self.conn.execute_batch("BEGIN TRANSACTION")?;
-        let res = (|| -> Result<()> {
-            fn map_to_json(
-                map: &BTreeMap<String, String>,
-            ) -> Result<std::borrow::Cow<'static, str>> {
-                if map.is_empty() {
-                    Ok(std::borrow::Cow::Borrowed("{}"))
-                } else {
-                    Ok(std::borrow::Cow::Owned(serde_json::to_string(map)?))
-                }
-            }
-            fn events_to_json(
-                events: &[SpanEventRecord],
-            ) -> Result<std::borrow::Cow<'static, str>> {
-                if events.is_empty() {
-                    return Ok(std::borrow::Cow::Borrowed("[]"));
-                }
-                let events: Vec<_> = events
-                    .iter()
-                    .map(|e| serde_json::json!({ "ts_ns": e.ts_ns, "name": e.name, "attrs": e.attrs }))
-                    .collect();
-                Ok(std::borrow::Cow::Owned(serde_json::to_string(&events)?))
-            }
-
-            if let Some(logs) = &batch.logs
-                && !logs.records.is_empty()
-            {
-                let any_maps_batch = logs
-                    .records
-                    .iter()
-                    .any(|r| !r.attrs.is_empty() || !r.resource.is_empty());
-                {
-                    let mut app =
-                        self.conn
-                            .appender_to_catalog_and_db("_stage_logs", "temp", "main")?;
-                    for r in &logs.records {
-                        let host = r
-                            .resource
-                            .get("host.name")
-                            .map_or(default_host, String::as_str);
-                        let pod = r.resource.get("k8s.pod.name").map_or("", String::as_str);
-                        let trace_id = microscope_sql::interp::format_trace_id(r.trace_id);
-                        let span_id = microscope_sql::interp::format_span_id(r.span_id);
-                        let (attrs_json, resource_json) = if any_maps_batch {
-                            record_attrs(
-                                &mut attr_acc,
-                                project,
-                                &r.service,
-                                "logs",
-                                "attrs",
-                                &r.attrs,
-                            );
-                            record_attrs(
-                                &mut attr_acc,
-                                project,
-                                &r.service,
-                                "logs",
-                                "resource",
-                                &r.resource,
-                            );
-                            (map_to_json(&r.attrs)?, map_to_json(&r.resource)?)
-                        } else {
-                            (
-                                std::borrow::Cow::Borrowed("{}"),
-                                std::borrow::Cow::Borrowed("{}"),
-                            )
-                        };
-                        app.append_row(duckdb::params![
-                            project,
-                            &r.service,
-                            &r.env,
-                            &r.version,
-                            host,
-                            &r.process,
-                            &r.container,
-                            &r.namespace,
-                            pod,
-                            r.ts_ns,
-                            r.observed_ts_ns,
-                            r.severity,
-                            &r.body,
-                            &r.event,
-                            &trace_id,
-                            &span_id,
-                            i64::from(r.pid),
-                            i64::from(r.tid),
-                            attrs_json.as_ref(),
-                            resource_json.as_ref(),
-                        ])?;
-                        counts.logs += 1;
-                    }
-                    app.flush()?;
-                }
-                let insert_sql = if any_maps_batch {
-                    "INSERT INTO logs SELECT project, service, env, version, host, process, \
-                     container, namespace, pod, ts_ns, observed_ts_ns, severity, body, event, \
-                     trace_id, span_id, pid, tid, \
-                     CAST(attrs_json::JSON AS MAP(VARCHAR, VARCHAR)), \
-                     CAST(resource_json::JSON AS MAP(VARCHAR, VARCHAR)) \
-                     FROM temp.main._stage_logs"
-                } else {
-                    "INSERT INTO logs SELECT project, service, env, version, host, process, \
-                     container, namespace, pod, ts_ns, observed_ts_ns, severity, body, event, \
-                     trace_id, span_id, pid, tid, MAP{}, MAP{} \
-                     FROM temp.main._stage_logs"
-                };
-                self.conn.prepare_cached(insert_sql)?.execute([])?;
-                self.conn
-                    .prepare_cached("DELETE FROM temp.main._stage_logs")?
-                    .execute([])?;
-            }
-
-            if let Some(traces) = &batch.traces
-                && !traces.spans.is_empty()
-            {
-                {
-                    let mut app =
-                        self.conn
-                            .appender_to_catalog_and_db("_stage_spans", "temp", "main")?;
-                    for r in &traces.spans {
-                        let host = r
-                            .resource
-                            .get("host.name")
-                            .map_or(default_host, String::as_str);
-                        let pod = r.resource.get("k8s.pod.name").map_or("", String::as_str);
-                        let trace_id = microscope_sql::interp::format_trace_id(r.trace_id);
-                        let span_id = microscope_sql::interp::format_span_id(r.span_id);
-                        let parent_id = microscope_sql::interp::format_span_id(r.parent_span_id);
-                        let attrs_json = map_to_json(&r.attrs)?;
-                        let events_json = events_to_json(&r.events)?;
-                        let resource_json = map_to_json(&r.resource)?;
-                        app.append_row(duckdb::params![
-                            project,
-                            &r.service,
-                            &r.env,
-                            &r.version,
-                            host,
-                            &r.process,
-                            &r.container,
-                            &r.namespace,
-                            pod,
-                            r.ts_ns,
-                            i64::try_from(r.duration_ns).unwrap_or(i64::MAX),
-                            &r.name,
-                            r.kind,
-                            r.status,
-                            &r.status_message,
-                            &trace_id,
-                            &span_id,
-                            &parent_id,
-                            i64::from(r.pid),
-                            i64::from(r.tid),
-                            attrs_json.as_ref(),
-                            events_json.as_ref(),
-                            resource_json.as_ref(),
-                        ])?;
-                        record_attrs(
-                            &mut attr_acc,
-                            project,
-                            &r.service,
-                            "spans",
-                            "attrs",
-                            &r.attrs,
-                        );
-                        record_attrs(
-                            &mut attr_acc,
-                            project,
-                            &r.service,
-                            "spans",
-                            "resource",
-                            &r.resource,
-                        );
-                        counts.spans += 1;
-                    }
-                    app.flush()?;
-                }
-                self.conn
-                    .prepare_cached(
-                        "INSERT INTO spans SELECT project, service, env, version, host, process, \
-                         container, namespace, pod, ts_ns, duration_ns, name, kind, status, \
-                         status_message, trace_id, span_id, parent_id, pid, tid, \
-                         CAST(attrs_json::JSON AS MAP(VARCHAR, VARCHAR)), \
-                         CAST(events_json::JSON AS STRUCT(ts_ns BIGINT, name VARCHAR, attrs MAP(VARCHAR, VARCHAR))[]), \
-                         CAST(resource_json::JSON AS MAP(VARCHAR, VARCHAR)) \
-                         FROM temp.main._stage_spans",
-                    )?
-                    .execute([])?;
-                self.conn
-                    .prepare_cached("DELETE FROM temp.main._stage_spans")?
-                    .execute([])?;
-            }
-
-            if let Some(metrics) = &batch.metrics {
-                let mut series_by_id: BTreeMap<u64, &MetricSeriesRecord> = BTreeMap::new();
-                for s in &metrics.series {
-                    series_by_id.insert(s.series, s);
-                }
-
-                // Compute min/max ts per series in this batch for first_seen/last_seen.
-                let mut series_ts: BTreeMap<u64, (i64, i64)> = BTreeMap::new();
-                for p in &metrics.points {
-                    let ts_ns = p.ts_ms.saturating_mul(1_000_000);
-                    series_ts
-                        .entry(p.series)
-                        .and_modify(|(lo, hi)| {
-                            *lo = (*lo).min(ts_ns);
-                            *hi = (*hi).max(ts_ns);
-                        })
-                        .or_insert((ts_ns, ts_ns));
-                }
-                for h in &metrics.histograms {
-                    let ts_ns = h.ts_ms.saturating_mul(1_000_000);
-                    series_ts
-                        .entry(h.series)
-                        .and_modify(|(lo, hi)| {
-                            *lo = (*lo).min(ts_ns);
-                            *hi = (*hi).max(ts_ns);
-                        })
-                        .or_insert((ts_ns, ts_ns));
-                }
-
-                if !metrics.series.is_empty() {
-                    let mut del_stmt = self
-                        .conn
-                        .prepare_cached("DELETE FROM metric_series WHERE series = ?")?;
-                    let mut ins_stmt = self.conn.prepare_cached(
-                        "INSERT INTO metric_series VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
-                         CAST(?::JSON AS DOUBLE[]), CAST(?::JSON AS MAP(VARCHAR, VARCHAR)), ?, ?)",
-                    )?;
-                    for s in &metrics.series {
-                        let host = s
-                            .resource
-                            .get("host.name")
-                            .map_or(default_host, String::as_str);
-                        let pod = s.resource.get("k8s.pod.name").map_or("", String::as_str);
-                        let (first_ns, last_ns) = series_ts
-                            .get(&s.series)
-                            .copied()
-                            .unwrap_or((metrics.meta.start_ns, metrics.meta.end_ns));
-                        let bounds_json = serde_json::to_string(&s.bounds)?;
-                        let labels_json = serde_json::to_string(&s.attrs)?;
-                        let _ = del_stmt.execute(duckdb::params![s.series])?;
-                        ins_stmt.execute(duckdb::params![
-                            s.series,
-                            project,
-                            s.service,
-                            s.env,
-                            s.version,
-                            host,
-                            s.process,
-                            s.container,
-                            s.namespace,
-                            pod,
-                            s.metric,
-                            s.kind,
-                            s.unit,
-                            bounds_json,
-                            labels_json,
-                            first_ns,
-                            last_ns,
-                        ])?;
-                        record_attrs(
-                            &mut attr_acc,
-                            project,
-                            &s.service,
-                            "metrics",
-                            "attrs",
-                            &s.attrs,
-                        );
-                        record_attrs(
-                            &mut attr_acc,
-                            project,
-                            &s.service,
-                            "metrics",
-                            "resource",
-                            &s.resource,
-                        );
-                        counts.series += 1;
-                    }
-                }
-
-                if !metrics.points.is_empty() {
-                    {
-                        let mut app = self.conn.appender_to_catalog_and_db(
-                            "_stage_metric_points",
-                            "temp",
-                            "main",
-                        )?;
-                        for p in &metrics.points {
-                            let s = series_by_id.get(&p.series).copied();
-                            let service = s.map_or("", |r| r.service.as_str());
-                            let env = s.map_or("", |r| r.env.as_str());
-                            let version = s.map_or("", |r| r.version.as_str());
-                            let host = s
-                                .and_then(|r| r.resource.get("host.name").map(String::as_str))
-                                .unwrap_or(default_host);
-                            let process = s.map_or("", |r| r.process.as_str());
-                            let container = s.map_or("", |r| r.container.as_str());
-                            let namespace = s.map_or("", |r| r.namespace.as_str());
-                            let pod = s
-                                .and_then(|r| r.resource.get("k8s.pod.name").map(String::as_str))
-                                .unwrap_or("");
-                            let kind = s.map_or("gauge", |r| r.kind.as_str());
-                            let unit = s.map_or("", |r| r.unit.as_str());
-                            let labels_json = match s {
-                                Some(r) => map_to_json(&r.attrs)?,
-                                None => std::borrow::Cow::Borrowed("{}"),
-                            };
-                            let ts_ns = p.ts_ms.saturating_mul(1_000_000);
-                            app.append_row(duckdb::params![
-                                p.series,
-                                project,
-                                service,
-                                env,
-                                version,
-                                host,
-                                process,
-                                container,
-                                namespace,
-                                pod,
-                                &p.metric,
-                                kind,
-                                unit,
-                                labels_json.as_ref(),
-                                ts_ns,
-                                p.value,
-                                p.increase,
-                            ])?;
-                            counts.metric_points += 1;
-                        }
-                        app.flush()?;
-                    }
-                    self.conn
-                        .prepare_cached(
-                            "INSERT INTO metric_points SELECT series, project, service, env, \
-                             version, host, process, container, namespace, pod, name, kind, unit, \
-                             CAST(labels_json::JSON AS MAP(VARCHAR, VARCHAR)), ts_ns, value, increase \
-                             FROM temp.main._stage_metric_points",
-                        )?
-                        .execute([])?;
-                    self.conn
-                        .prepare_cached("DELETE FROM temp.main._stage_metric_points")?
-                        .execute([])?;
-                }
-
-                if !metrics.histograms.is_empty() {
-                    {
-                        let mut app = self.conn.appender_to_catalog_and_db(
-                            "_stage_metric_histograms",
-                            "temp",
-                            "main",
-                        )?;
-                        for h in &metrics.histograms {
-                            let s = series_by_id.get(&h.series).copied();
-                            let service = s.map_or("", |r| r.service.as_str());
-                            let env = s.map_or("", |r| r.env.as_str());
-                            let version = s.map_or("", |r| r.version.as_str());
-                            let host = s
-                                .and_then(|r| r.resource.get("host.name").map(String::as_str))
-                                .unwrap_or(default_host);
-                            let process = s.map_or("", |r| r.process.as_str());
-                            let container = s.map_or("", |r| r.container.as_str());
-                            let namespace = s.map_or("", |r| r.namespace.as_str());
-                            let pod = s
-                                .and_then(|r| r.resource.get("k8s.pod.name").map(String::as_str))
-                                .unwrap_or("");
-                            let unit = s.map_or("", |r| r.unit.as_str());
-                            let labels_json = match s {
-                                Some(r) => map_to_json(&r.attrs)?,
-                                None => std::borrow::Cow::Borrowed("{}"),
-                            };
-                            let bounds_json = serde_json::to_string(&h.bounds)?;
-                            let counts_json = serde_json::to_string(&h.counts_increase)?;
-                            let neg_counts_json =
-                                serde_json::to_string(&h.negative_counts_increase)?;
-                            let ts_ns = h.ts_ms.saturating_mul(1_000_000);
-                            app.append_row(duckdb::params![
-                                h.series,
-                                project,
-                                service,
-                                env,
-                                version,
-                                host,
-                                process,
-                                container,
-                                namespace,
-                                pod,
-                                &h.metric,
-                                unit,
-                                labels_json.as_ref(),
-                                ts_ns,
-                                i64::try_from(h.count_increase).unwrap_or(i64::MAX),
-                                h.sum_increase,
-                                h.scale,
-                                &bounds_json,
-                                &counts_json,
-                                h.zero_count_increase,
-                                h.positive_offset,
-                                h.negative_offset,
-                                &neg_counts_json,
-                            ])?;
-                            counts.histograms += 1;
-                        }
-                        app.flush()?;
-                    }
-                    self.conn
-                        .prepare_cached(
-                            "INSERT INTO metric_histograms SELECT series, project, service, env, \
-                             version, host, process, container, namespace, pod, name, unit, \
-                             CAST(labels_json::JSON AS MAP(VARCHAR, VARCHAR)), ts_ns, count, sum, \
-                             scale, CAST(bounds_json::JSON AS DOUBLE[]), \
-                             CAST(counts_json::JSON AS UBIGINT[]), zero_count_increase, \
-                             positive_offset, negative_offset, \
-                             CAST(neg_counts_json::JSON AS UBIGINT[]) \
-                             FROM temp.main._stage_metric_histograms",
-                        )?
-                        .execute([])?;
-                    self.conn
-                        .prepare_cached("DELETE FROM temp.main._stage_metric_histograms")?
-                        .execute([])?;
-                }
-            }
-
-            if !attr_acc.is_empty() {
-                let mut sel_stmt = self.conn.prepare_cached(
-                    "SELECT count, examples FROM attribute_keys \
-                     WHERE project = ? AND service = ? AND signal = ? AND scope = ? AND key = ?",
-                )?;
-                let mut del_stmt = self.conn.prepare_cached(
-                    "DELETE FROM attribute_keys \
-                     WHERE project = ? AND service = ? AND signal = ? AND scope = ? AND key = ?",
-                )?;
-                let mut ins_stmt = self.conn.prepare_cached(
-                    "INSERT INTO attribute_keys VALUES (?, ?, ?, ?, ?, ?, CAST(?::JSON AS VARCHAR[]))",
-                )?;
-                for ((proj, svc, sig, scope, key), (add_cnt, examples)) in attr_acc {
-                    let mut existing_cnt: u64 = 0;
-                    let mut existing_ex: Vec<String> = Vec::new();
-                    {
-                        let mut rows =
-                            sel_stmt.query(duckdb::params![proj, svc, sig, scope, key])?;
-                        if let Some(row) = rows.next()? {
-                            existing_cnt = row.get::<_, u64>(0).unwrap_or(0);
-                            existing_ex = duck_str_vec(row.get_ref(1)?).unwrap_or_default();
-                        }
-                    }
-                    let total_cnt = existing_cnt.saturating_add(add_cnt);
-                    for ex in examples {
-                        if existing_ex.len() < 5 && !existing_ex.contains(&ex) {
-                            existing_ex.push(ex);
-                        }
-                    }
-                    let _ = del_stmt.execute(duckdb::params![proj, svc, sig, scope, key])?;
-                    let ex_json = serde_json::to_string(&existing_ex)?;
-                    ins_stmt.execute(duckdb::params![
-                        proj, svc, sig, scope, key, total_cnt, ex_json
-                    ])?;
-                }
-            }
-            Ok(())
-        })();
-
-        match res {
-            Ok(()) => {
-                self.conn.execute_batch("COMMIT")?;
-                Ok(counts)
-            }
-            Err(err) => {
-                let _ = self.conn.execute_batch("ROLLBACK");
-                Err(err)
-            }
-        }
+        ingest::ingest_batch(&self.conn, batch, default_host)
     }
 
     /// Returns `(min_ts_ns, max_ts_ns)` across all stored telemetry tables, or `None` if empty.
@@ -766,7 +253,7 @@ impl LocalStore {
         Ok(true)
     }
 
-    /// Explains how a planned Microscope SQL query translates to DuckDB SQL.
+    /// Explains how a planned Microscope SQL query translates to `DuckDB` SQL.
     pub fn explain_plan(&self, plan: &Plan) -> Result<LocalExplain> {
         let translated = sql_duckdb::translate(plan).map_err(|e| anyhow::anyhow!("{e}"))?;
         let param_types = translated
@@ -787,7 +274,7 @@ impl LocalStore {
         })
     }
 
-    /// Executes a planned Microscope SQL query against this DuckDB database.
+    /// Executes a planned Microscope SQL query against this `DuckDB` database.
     pub fn execute_plan(&self, plan: &Plan) -> Result<QueryResult> {
         let translated = sql_duckdb::translate(plan).map_err(|e| anyhow::anyhow!("{e}"))?;
 
@@ -965,6 +452,10 @@ fn to_duck_value(p: &DuckParam) -> duckdb::types::Value {
     }
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "DuckDB numeric coercion rounds float query results to i64 when integer column type is requested"
+)]
 fn duck_val_to_i64(v: ValueRef<'_>) -> Result<i64> {
     match v {
         ValueRef::TinyInt(n) => Ok(i64::from(n)),
@@ -982,6 +473,10 @@ fn duck_val_to_i64(v: ValueRef<'_>) -> Result<i64> {
     }
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "DuckDB numeric coercion widens 64/128-bit integers to f64 for float query columns"
+)]
 fn duck_val_to_f64(v: ValueRef<'_>) -> Result<f64> {
     match v {
         ValueRef::Float(f) => Ok(f64::from(f)),

@@ -1,4 +1,5 @@
 use super::*;
+use microscope_data::object::MetricSeriesRecord;
 use microscope_data::object::{
     LogRecord, LogsChunk, MetricHistogramRecord, MetricPointRecord, MetricsChunk, SpanEventRecord,
     SpanRecord, TelemetryMeta, TracesChunk,

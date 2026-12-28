@@ -242,10 +242,6 @@ fn displayed_instruction_count(name: &str, inlined: bool, blocks: &[CodeBlock]) 
         .sum()
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "formats single-profile and before/after diff disassembly sections"
-)]
 pub fn write_disassembly(
     name: &str,
     current: &Disassembly,
@@ -259,13 +255,50 @@ pub fn write_disassembly(
         "--min-percent must be between 0 and 100"
     );
     let collapse_cold = options.min_percent > 0.0;
+    let base_filter_name = options.base_symbol.unwrap_or(name);
+
+    write_disassembly_header(name, current, base, base_filter_name, unit, options, out)?;
+
+    if let Some(base) = base {
+        write_disassembly_diff(
+            name,
+            base_filter_name,
+            current,
+            base,
+            unit,
+            options,
+            collapse_cold,
+            out,
+        )?;
+    } else {
+        write_disassembly_single(name, current, options, collapse_cold, out)?;
+    }
+
+    if !current.unplaced.is_empty() {
+        writeln!(
+            out,
+            "\nNote: {} sampled addresses fell outside any named ELF function",
+            current.unplaced.len()
+        )?;
+    }
+    Ok(())
+}
+
+fn write_disassembly_header(
+    name: &str,
+    current: &Disassembly,
+    base: Option<&Disassembly>,
+    base_filter_name: &str,
+    unit: &str,
+    options: DisassemblyOptions<'_>,
+    out: &mut impl Write,
+) -> Result<()> {
     writeln!(out, "Module: {}", current.module)?;
     if let Some(outer) = &current.inlined_into {
         writeln!(out, "Symbol: {name} (inlined into {outer})")?;
     } else {
         writeln!(out, "Symbol: {name}")?;
     }
-    let base_filter_name = options.base_symbol.unwrap_or(name);
     if let Some(base_sym) = options.base_symbol.filter(|&sym| sym != name) {
         writeln!(out, "Base symbol: {base_sym}")?;
     }
@@ -323,273 +356,341 @@ pub fn write_disassembly(
     if let Some(note) = &current.unlined {
         writeln!(out, "Note: {note}")?;
     }
+    Ok(())
+}
 
-    if let Some(base) = base {
-        let base_blocks: BTreeMap<&str, &CodeBlock> = base
-            .blocks
-            .iter()
-            .map(|block| (block.symbol.as_str(), block))
-            .collect();
-        let renamed_base_blocks: BTreeMap<String, &CodeBlock> = options
-            .base_symbol
-            .filter(|&sym| sym != name)
-            .map(|base_sym| {
-                base.blocks
-                    .iter()
-                    .map(|block| (block.symbol.replacen(base_sym, name, 1), block))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let renamed_single_pair = options.base_symbol.is_some_and(|sym| sym != name)
-            && current.blocks.len() == 1
-            && base.blocks.len() == 1;
-        let mut seen = std::collections::BTreeSet::new();
-        let mut entries: Vec<(Option<&CodeBlock>, Option<&CodeBlock>)> = Vec::new();
+#[expect(
+    clippy::too_many_arguments,
+    reason = "renders paired before/after disassembly blocks with filtering and truncation"
+)]
+fn write_disassembly_diff(
+    name: &str,
+    base_filter_name: &str,
+    current: &Disassembly,
+    base: &Disassembly,
+    unit: &str,
+    options: DisassemblyOptions<'_>,
+    collapse_cold: bool,
+    out: &mut impl Write,
+) -> Result<()> {
+    let base_blocks: BTreeMap<&str, &CodeBlock> = base
+        .blocks
+        .iter()
+        .map(|block| (block.symbol.as_str(), block))
+        .collect();
+    let renamed_base_blocks: BTreeMap<String, &CodeBlock> = options
+        .base_symbol
+        .filter(|&sym| sym != name)
+        .map(|base_sym| {
+            base.blocks
+                .iter()
+                .map(|block| (block.symbol.replacen(base_sym, name, 1), block))
+                .collect()
+        })
+        .unwrap_or_default();
+    let renamed_single_pair = options.base_symbol.is_some_and(|sym| sym != name)
+        && current.blocks.len() == 1
+        && base.blocks.len() == 1;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut entries: Vec<(Option<&CodeBlock>, Option<&CodeBlock>)> = Vec::new();
 
-        for block in &current.blocks {
-            let matched_base = base_blocks
-                .get(block.symbol.as_str())
-                .copied()
-                .or_else(|| renamed_base_blocks.get(block.symbol.as_str()).copied())
-                .or_else(|| renamed_single_pair.then(|| base.blocks.first()).flatten());
-            if let Some(base_block) = matched_base {
-                seen.insert(base_block.symbol.as_str());
-                entries.push((Some(base_block), Some(block)));
-            } else {
-                seen.insert(block.symbol.as_str());
-                entries.push((None, Some(block)));
-            }
+    for block in &current.blocks {
+        let matched_base = base_blocks
+            .get(block.symbol.as_str())
+            .copied()
+            .or_else(|| renamed_base_blocks.get(block.symbol.as_str()).copied())
+            .or_else(|| renamed_single_pair.then(|| base.blocks.first()).flatten());
+        if let Some(base_block) = matched_base {
+            seen.insert(base_block.symbol.as_str());
+            entries.push((Some(base_block), Some(block)));
+        } else {
+            seen.insert(block.symbol.as_str());
+            entries.push((None, Some(block)));
         }
-        for base_block in &base.blocks {
-            if !seen.contains(base_block.symbol.as_str()) {
-                entries.push((Some(base_block), None));
-            }
+    }
+    for base_block in &base.blocks {
+        if !seen.contains(base_block.symbol.as_str()) {
+            entries.push((Some(base_block), None));
         }
+    }
 
-        let current_inlined = current.inlined_into.is_some();
-        let base_inlined = base.inlined_into.is_some();
-        entries.sort_by_key(|&(before, after)| {
-            let (before_w, before_own) = before.map_or((0, 0), |b| {
-                block_target_weights(base_filter_name, base_inlined, b)
-            });
-            let (after_w, after_own) =
-                after.map_or((0, 0), |b| block_target_weights(name, current_inlined, b));
-            let start = after.or(before).map_or(u64::MAX, |b| b.start_address);
-            (
-                std::cmp::Reverse(after_w.max(before_w)),
-                std::cmp::Reverse(after_own.abs_diff(before_own)),
-                start,
-            )
+    let current_inlined = current.inlined_into.is_some();
+    let base_inlined = base.inlined_into.is_some();
+    entries.sort_by_key(|&(before, after)| {
+        let (before_w, before_own) = before.map_or((0, 0), |b| {
+            block_target_weights(base_filter_name, base_inlined, b)
         });
+        let (after_w, after_own) =
+            after.map_or((0, 0), |b| block_target_weights(name, current_inlined, b));
+        let start = after.or(before).map_or(u64::MAX, |b| b.start_address);
+        (
+            std::cmp::Reverse(after_w.max(before_w)),
+            std::cmp::Reverse(after_own.abs_diff(before_own)),
+            start,
+        )
+    });
 
-        let after_sym_total = current.blocks.iter().fold(0u64, |acc, b| {
-            acc.saturating_add(block_target_weights(name, current_inlined, b).0)
+    let after_sym_total = current.blocks.iter().fold(0u64, |acc, b| {
+        acc.saturating_add(block_target_weights(name, current_inlined, b).0)
+    });
+    let before_sym_total = base.blocks.iter().fold(0u64, |acc, b| {
+        acc.saturating_add(block_target_weights(base_filter_name, base_inlined, b).0)
+    });
+    let total_entries = entries.len();
+    let mut kept: Vec<(Option<&CodeBlock>, Option<&CodeBlock>)> = Vec::new();
+    let mut hidden_by_percent = 0usize;
+    for (idx, entry) in entries.into_iter().enumerate() {
+        let (before, after) = entry;
+        let after_w = after.map_or(0, |b| block_target_weights(name, current_inlined, b).0);
+        let before_w = before.map_or(0, |b| {
+            block_target_weights(base_filter_name, base_inlined, b).0
         });
-        let before_sym_total = base.blocks.iter().fold(0u64, |acc, b| {
-            acc.saturating_add(block_target_weights(base_filter_name, base_inlined, b).0)
-        });
-        let total_entries = entries.len();
-        let mut kept: Vec<(Option<&CodeBlock>, Option<&CodeBlock>)> = Vec::new();
-        let mut hidden_by_percent = 0usize;
-        for (idx, entry) in entries.into_iter().enumerate() {
-            let (before, after) = entry;
-            let after_w = after.map_or(0, |b| block_target_weights(name, current_inlined, b).0);
-            let before_w = before.map_or(0, |b| {
-                block_target_weights(base_filter_name, base_inlined, b).0
-            });
-            let share = percent(after_w, after_sym_total).max(percent(before_w, before_sym_total));
-            if options.min_percent > 0.0 && idx > 0 && share < options.min_percent {
-                hidden_by_percent += 1;
-            } else {
-                kept.push(entry);
-            }
+        let share = percent(after_w, after_sym_total).max(percent(before_w, before_sym_total));
+        if options.min_percent > 0.0 && idx > 0 && share < options.min_percent {
+            hidden_by_percent += 1;
+        } else {
+            kept.push(entry);
         }
-        if let Some(limit) = options.limit
-            && kept.len() > limit
-        {
-            kept.truncate(limit);
-        }
-        let hidden = total_entries.saturating_sub(kept.len());
+    }
+    if let Some(limit) = options.limit
+        && kept.len() > limit
+    {
+        kept.truncate(limit);
+    }
+    let hidden = total_entries.saturating_sub(kept.len());
 
-        for (matched_base, block_opt) in kept {
-            match (matched_base, block_opt) {
-                (Some(base_block), Some(block)) => {
-                    let after_own = block_own(block);
-                    let before_own = block_own(base_block);
-                    let header_symbol = if base_block.symbol == block.symbol {
-                        block.symbol.clone()
-                    } else {
-                        format!("{} \u{2192} {}", base_block.symbol, block.symbol)
-                    };
-                    if blocks_match_code(base_block, block) {
-                        writeln!(
-                            out,
-                            "\n<{header_symbol}>: {} \u{2192} {} ({})",
-                            weight(before_own.into(), unit, false),
-                            weight(after_own.into(), unit, false),
-                            relative(before_own, after_own),
-                        )?;
-                        let costs_by_offset: BTreeMap<u64, (u64, u64)> = base_block
-                            .instructions
-                            .iter()
-                            .map(|instruction| {
-                                (
-                                    instruction.address.saturating_sub(base_block.start_address),
-                                    (instruction.own, instruction.total),
-                                )
-                            })
-                            .collect();
-                        write_disassembly_block(
-                            name,
-                            current.inlined_into.is_some(),
-                            block,
-                            current.weight,
-                            Some(BaseDisassembly {
-                                costs_by_offset: &costs_by_offset,
-                                unit,
-                            }),
-                            None,
-                            collapse_cold,
-                            out,
-                        )?;
-                    } else {
-                        writeln!(
-                            out,
-                            "\n<{header_symbol}>: {} \u{2192} {} ({}) [machine code changed]",
-                            weight(before_own.into(), unit, false),
-                            weight(after_own.into(), unit, false),
-                            relative(before_own, after_own),
-                        )?;
-                        writeln!(out, "\nBefore ({}):", base.module)?;
-                        write_disassembly_block(
-                            base_filter_name,
-                            base.inlined_into.is_some(),
-                            base_block,
-                            base.weight,
-                            None,
-                            Some(unit),
-                            collapse_cold,
-                            out,
-                        )?;
-                        writeln!(out, "\nAfter ({}):", current.module)?;
-                        write_disassembly_block(
-                            name,
-                            current.inlined_into.is_some(),
-                            block,
-                            current.weight,
-                            None,
-                            Some(unit),
-                            collapse_cold,
-                            out,
-                        )?;
-                    }
-                }
-                (None, Some(block)) => {
-                    let after_own = block_own(block);
-                    writeln!(
-                        out,
-                        "\n<{}>: {} \u{2192} {} (new)",
-                        block.symbol,
-                        weight(0, unit, false),
-                        weight(after_own.into(), unit, false),
-                    )?;
-                    writeln!(out, "\nAfter ({}):", current.module)?;
-                    write_disassembly_block(
-                        name,
-                        current.inlined_into.is_some(),
-                        block,
-                        current.weight,
-                        None,
-                        Some(unit),
-                        collapse_cold,
-                        out,
-                    )?;
-                }
-                (Some(base_block), None) => {
-                    let before_own = block_own(base_block);
-                    writeln!(
-                        out,
-                        "\n<{}>: {} \u{2192} {} (gone)",
-                        base_block.symbol,
-                        weight(before_own.into(), unit, false),
-                        weight(0, unit, false),
-                    )?;
-                    writeln!(out, "\nBefore ({}):", base.module)?;
-                    write_disassembly_block(
-                        base_filter_name,
-                        base.inlined_into.is_some(),
-                        base_block,
-                        base.weight,
-                        None,
-                        Some(unit),
-                        collapse_cold,
-                        out,
-                    )?;
-                }
-                (None, None) => {}
-            }
-        }
-        write_hidden_blocks_footer(hidden, hidden_by_percent, total_entries, out)?;
+    for (matched_base, block_opt) in kept {
+        write_diff_block_pair(
+            name,
+            base_filter_name,
+            current,
+            base,
+            matched_base,
+            block_opt,
+            unit,
+            collapse_cold,
+            out,
+        )?;
+    }
+    write_hidden_blocks_footer(hidden, hidden_by_percent, total_entries, out)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "formats a matched before/after code block pair"
+)]
+fn write_diff_matched_blocks(
+    name: &str,
+    base_filter_name: &str,
+    current: &Disassembly,
+    base: &Disassembly,
+    base_block: &CodeBlock,
+    block: &CodeBlock,
+    unit: &str,
+    collapse_cold: bool,
+    out: &mut impl Write,
+) -> Result<()> {
+    let after_own = block_own(block);
+    let before_own = block_own(base_block);
+    let header_symbol = if base_block.symbol == block.symbol {
+        block.symbol.clone()
     } else {
-        let current_inlined = current.inlined_into.is_some();
-        let mut ordered: Vec<&CodeBlock> = current.blocks.iter().collect();
-        ordered.sort_by_key(|block| {
-            let (target_total, target_own) = block_target_weights(name, current_inlined, block);
-            (
-                std::cmp::Reverse(target_total),
-                std::cmp::Reverse(target_own),
-                std::cmp::Reverse(block_total(block)),
-                block.start_address,
-            )
-        });
-        let symbol_weight = ordered.iter().fold(0u64, |acc, b| {
-            acc.saturating_add(block_target_weights(name, current_inlined, b).0)
-        });
-        let total_blocks = ordered.len();
-        let mut kept: Vec<&CodeBlock> = Vec::new();
-        let mut hidden_by_percent = 0usize;
-        for (idx, block) in ordered.into_iter().enumerate() {
-            let block_w = block_target_weights(name, current_inlined, block).0;
-            if options.min_percent > 0.0
-                && idx > 0
-                && percent(block_w, symbol_weight) < options.min_percent
-            {
-                hidden_by_percent += 1;
-            } else {
-                kept.push(block);
-            }
-        }
-        if let Some(limit) = options.limit
-            && kept.len() > limit
-        {
-            kept.truncate(limit);
-        }
-        let hidden = total_blocks.saturating_sub(kept.len());
+        format!("{} \u{2192} {}", base_block.symbol, block.symbol)
+    };
+    if blocks_match_code(base_block, block) {
+        writeln!(
+            out,
+            "\n<{header_symbol}>: {} \u{2192} {} ({})",
+            weight(before_own.into(), unit, false),
+            weight(after_own.into(), unit, false),
+            relative(before_own, after_own),
+        )?;
+        let costs_by_offset: BTreeMap<u64, (u64, u64)> = base_block
+            .instructions
+            .iter()
+            .map(|instruction| {
+                (
+                    instruction.address.saturating_sub(base_block.start_address),
+                    (instruction.own, instruction.total),
+                )
+            })
+            .collect();
+        return write_disassembly_block(
+            name,
+            current.inlined_into.is_some(),
+            block,
+            current.weight,
+            Some(BaseDisassembly {
+                costs_by_offset: &costs_by_offset,
+                unit,
+            }),
+            None,
+            collapse_cold,
+            out,
+        );
+    }
 
-        for block in kept {
-            writeln!(out, "\n<{}>:", block.symbol)?;
+    writeln!(
+        out,
+        "\n<{header_symbol}>: {} \u{2192} {} ({}) [machine code changed]",
+        weight(before_own.into(), unit, false),
+        weight(after_own.into(), unit, false),
+        relative(before_own, after_own),
+    )?;
+    writeln!(out, "\nBefore ({}):", base.module)?;
+    write_disassembly_block(
+        base_filter_name,
+        base.inlined_into.is_some(),
+        base_block,
+        base.weight,
+        None,
+        Some(unit),
+        collapse_cold,
+        out,
+    )?;
+    writeln!(out, "\nAfter ({}):", current.module)?;
+    write_disassembly_block(
+        name,
+        current.inlined_into.is_some(),
+        block,
+        current.weight,
+        None,
+        Some(unit),
+        collapse_cold,
+        out,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "formats one matched, added, or removed diff block pair"
+)]
+fn write_diff_block_pair(
+    name: &str,
+    base_filter_name: &str,
+    current: &Disassembly,
+    base: &Disassembly,
+    matched_base: Option<&CodeBlock>,
+    block_opt: Option<&CodeBlock>,
+    unit: &str,
+    collapse_cold: bool,
+    out: &mut impl Write,
+) -> Result<()> {
+    match (matched_base, block_opt) {
+        (Some(base_block), Some(block)) => write_diff_matched_blocks(
+            name,
+            base_filter_name,
+            current,
+            base,
+            base_block,
+            block,
+            unit,
+            collapse_cold,
+            out,
+        )?,
+        (None, Some(block)) => {
+            let after_own = block_own(block);
+            writeln!(
+                out,
+                "\n<{}>: {} \u{2192} {} (new)",
+                block.symbol,
+                weight(0, unit, false),
+                weight(after_own.into(), unit, false),
+            )?;
+            writeln!(out, "\nAfter ({}):", current.module)?;
             write_disassembly_block(
                 name,
                 current.inlined_into.is_some(),
                 block,
                 current.weight,
                 None,
-                None,
+                Some(unit),
                 collapse_cold,
                 out,
             )?;
         }
-        write_hidden_blocks_footer(hidden, hidden_by_percent, total_blocks, out)?;
-    }
-
-    if !current.unplaced.is_empty() {
-        writeln!(
-            out,
-            "\nNote: {} sampled addresses fell outside any named ELF function",
-            current.unplaced.len()
-        )?;
+        (Some(base_block), None) => {
+            let before_own = block_own(base_block);
+            writeln!(
+                out,
+                "\n<{}>: {} \u{2192} {} (gone)",
+                base_block.symbol,
+                weight(before_own.into(), unit, false),
+                weight(0, unit, false),
+            )?;
+            writeln!(out, "\nBefore ({}):", base.module)?;
+            write_disassembly_block(
+                base_filter_name,
+                base.inlined_into.is_some(),
+                base_block,
+                base.weight,
+                None,
+                Some(unit),
+                collapse_cold,
+                out,
+            )?;
+        }
+        (None, None) => {}
     }
     Ok(())
+}
+
+fn write_disassembly_single(
+    name: &str,
+    current: &Disassembly,
+    options: DisassemblyOptions<'_>,
+    collapse_cold: bool,
+    out: &mut impl Write,
+) -> Result<()> {
+    let current_inlined = current.inlined_into.is_some();
+    let mut ordered: Vec<&CodeBlock> = current.blocks.iter().collect();
+    ordered.sort_by_key(|block| {
+        let (target_total, target_own) = block_target_weights(name, current_inlined, block);
+        (
+            std::cmp::Reverse(target_total),
+            std::cmp::Reverse(target_own),
+            std::cmp::Reverse(block_total(block)),
+            block.start_address,
+        )
+    });
+    let symbol_weight = ordered.iter().fold(0u64, |acc, b| {
+        acc.saturating_add(block_target_weights(name, current_inlined, b).0)
+    });
+    let total_blocks = ordered.len();
+    let mut kept: Vec<&CodeBlock> = Vec::new();
+    let mut hidden_by_percent = 0usize;
+    for (idx, block) in ordered.into_iter().enumerate() {
+        let block_w = block_target_weights(name, current_inlined, block).0;
+        if options.min_percent > 0.0
+            && idx > 0
+            && percent(block_w, symbol_weight) < options.min_percent
+        {
+            hidden_by_percent += 1;
+        } else {
+            kept.push(block);
+        }
+    }
+    if let Some(limit) = options.limit
+        && kept.len() > limit
+    {
+        kept.truncate(limit);
+    }
+    let hidden = total_blocks.saturating_sub(kept.len());
+
+    for block in kept {
+        writeln!(out, "\n<{}>:", block.symbol)?;
+        write_disassembly_block(
+            name,
+            current.inlined_into.is_some(),
+            block,
+            current.weight,
+            None,
+            None,
+            collapse_cold,
+            out,
+        )?;
+    }
+    write_hidden_blocks_footer(hidden, hidden_by_percent, total_blocks, out)
 }
 
 fn write_hidden_blocks_footer(
