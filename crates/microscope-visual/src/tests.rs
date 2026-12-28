@@ -276,6 +276,50 @@ fn mark_derived_bands_and_time_axis_depend_on_host_mode() {
     );
 }
 
+#[test]
+fn extrapolate_time_axis_handles_overflow_and_fuzz_crash() {
+    // Regression input from nightly visual-decode fuzz run 306.
+    const CRASH: &[u8] = &[
+        0, 230, 110, 96, 128, 251, 65, 1, 64, 0, 0, 0, 0, 0, 0, 1, 64, 0, 70, 10, 0, 0, 0, 1, 1,
+        50, 64, 0, 0, 1, 0, 0, 0, 220, 254, 255, 249, 0, 1, 0, 0, 0, 0, 0, 0, 254, 255, 249, 0, 1,
+        0, 2, 1, 0, 230, 110, 96, 128, 251, 65, 1, 64, 0, 0, 0, 0, 0, 0, 1, 64, 0, 70, 10, 0, 0, 0,
+        1, 1, 50, 64, 0, 0, 1, 0, 0, 0, 254, 254, 255, 0, 0, 2, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 0, 0,
+        0, 0, 0, 0, 0, 96, 0, 0, 253, 0, 0, 0, 0, 245, 0, 0, 0, 0, 0, 0, 0, 0, 153, 0, 0, 0, 0, 0,
+        0, 0, 0, 1, 64, 0, 70, 10, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 0, 0, 0,
+    ];
+    let _ = decode_answer(CRASH, None);
+    let _ = decode_answer(CRASH, Some(100));
+
+    // Extreme i128 span and subnormal box width must fall back instead of overflowing.
+    for (from_ns, to_ns, x, width) in [
+        (i128::MIN, i128::MAX, 10.0_f64, 100.0_f64),
+        (i128::MAX - 10, i128::MAX, 10.0_f64, 1.0_f64),
+        (0_i128, 1_000_i128, 10.0_f64, 1e-320_f64),
+        (i128::MIN, i128::MIN + 10, 100.0_f64, 1.0_f64),
+    ] {
+        let mut b = vec![0_u8];
+        b.extend_from_slice(&200.0_f64.to_le_bytes());
+        b.extend_from_slice(&100.0_f64.to_le_bytes());
+        b.push(0);
+        b.extend_from_slice(&1_u32.to_le_bytes());
+        b.extend_from_slice(&[0, 0, 0, 0]);
+        b.extend_from_slice(&0_u32.to_le_bytes());
+        b.push(0);
+        b.push(2);
+        b.extend_from_slice(&from_ns.to_le_bytes());
+        b.extend_from_slice(&to_ns.to_le_bytes());
+        b.push(0);
+        for v in [x, 0.0, width, 100.0, 0.0] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        let answer = decode_answer(&b, Some(1)).expect("extreme time axis must decode");
+        let Payload::Drawing(drawing) = answer.payload else {
+            panic!("expected drawing");
+        };
+        assert_eq!(drawing.time_axis, Some(TimeAxis { from_ns, to_ns }));
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 fn conformance_request(blob_bytes: usize) -> Vec<u8> {
     let palette = HostValue::Record(vec![

@@ -622,6 +622,9 @@ function parseRowIndex(path: string): number | undefined {
   return Number.isSafeInteger(n) ? n : undefined;
 }
 
+const MIN_I128 = -(1n << 127n);
+const MAX_I128 = (1n << 127n) - 1n;
+
 function extrapolateTimeAxis(
   x: number,
   boxWidth: number,
@@ -629,13 +632,23 @@ function extrapolateTimeAxis(
   toNs: bigint,
   drawingWidth: number,
 ): { fromNs: string; toNs: string } {
-  if ((x === 0 && boxWidth === drawingWidth) || boxWidth <= 0) {
+  if (fromNs >= toNs || (x === 0 && boxWidth === drawingWidth) || boxWidth <= 0) {
     return { fromNs: String(fromNs), toNs: String(toNs) };
   }
   const perPx = Number(toNs - fromNs) / boxWidth;
-  const start = fromNs - BigInt(Math.trunc(x * perPx));
-  const end = toNs + BigInt(Math.trunc((drawingWidth - (x + boxWidth)) * perPx));
-  return start < end
+  const leftDelta = Math.trunc(x * perPx);
+  const rightDelta = Math.trunc((drawingWidth - (x + boxWidth)) * perPx);
+  if (!Number.isFinite(leftDelta) || !Number.isFinite(rightDelta)) {
+    return { fromNs: String(fromNs), toNs: String(toNs) };
+  }
+  const left = BigInt(leftDelta);
+  const right = BigInt(rightDelta);
+  if (left < MIN_I128 || left > MAX_I128 || right < MIN_I128 || right > MAX_I128) {
+    return { fromNs: String(fromNs), toNs: String(toNs) };
+  }
+  const start = fromNs - left;
+  const end = toNs + right;
+  return start < end && start >= MIN_I128 && end <= MAX_I128
     ? { fromNs: String(start), toNs: String(end) }
     : { fromNs: String(fromNs), toNs: String(toNs) };
 }

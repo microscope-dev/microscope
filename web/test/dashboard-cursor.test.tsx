@@ -233,6 +233,18 @@ test("time axes accept only increasing timestamps on row plots", () => {
   ] as [bigint, bigint][]) {
     expect(() => decodeAnswer(withTime(range), 2)).toThrow(VisualizationError);
   }
+  const subnormal = decodeAnswer(
+    encodeSimpleAnswer({
+      width: 200,
+      height: 100,
+      marks: [{ kind: "rect", x: 10, y: 0, w: 1e-320, h: 100, showsTime: [0n, 1000n] }],
+    }),
+    2,
+  );
+  expect(subnormal.kind === "drawing" && subnormal.visualization.timeAxis).toEqual({
+    fromNs: "0",
+    toNs: "1000",
+  });
 });
 
 test("hover at the edges keeps the tooltip inside the chart without adding scrollbars", async () => {

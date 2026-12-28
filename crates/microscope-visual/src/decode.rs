@@ -754,6 +754,26 @@ fn read_mark(
     }))
 }
 
+/// Converts a finite `f64` via truncation if it lies strictly within `i128::MIN..=i128::MAX`.
+fn trunc_f64_to_i128(value: f64) -> Option<i128> {
+    // `-2^127` (`i128::MIN`) is exact in `f64`; `i128::MAX` rounds up to `+2^127`,
+    // so exclude values `>= 2^127` to avoid saturating out-of-range casts.
+    const MIN_I128: f64 = -170_141_183_460_469_231_731_687_303_715_884_105_728.0;
+    const UPPER_EXCLUSIVE: f64 = 170_141_183_460_469_231_731_687_303_715_884_105_728.0;
+    if !value.is_finite() {
+        return None;
+    }
+    let truncated = value.trunc();
+    if !(MIN_I128..UPPER_EXCLUSIVE).contains(&truncated) {
+        return None;
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "range-checked finite f64 fits within i128::MIN..=i128::MAX"
+    )]
+    Some(truncated as i128)
+}
+
 fn extrapolate_time_axis(
     x: f64,
     box_width: f64,
@@ -761,22 +781,29 @@ fn extrapolate_time_axis(
     to_ns: i128,
     drawing_width: f64,
 ) -> TimeAxis {
-    if (x == 0.0 && box_width.to_bits() == drawing_width.to_bits()) || box_width <= 0.0 {
+    if from_ns >= to_ns
+        || (x == 0.0 && box_width.to_bits() == drawing_width.to_bits())
+        || box_width <= 0.0
+    {
         return TimeAxis { from_ns, to_ns };
     }
     #[expect(clippy::cast_precision_loss, reason = "time extrapolation matches JS")]
-    let per_px = (to_ns - from_ns) as f64 / box_width;
-    #[expect(clippy::cast_possible_truncation, reason = "finite extrapolated ns")]
-    let start = from_ns - (x * per_px) as i128;
-    #[expect(clippy::cast_possible_truncation, reason = "finite extrapolated ns")]
-    let end = to_ns + ((drawing_width - (x + box_width)) * per_px) as i128;
-    if start < end {
-        TimeAxis {
+    let per_px = to_ns.abs_diff(from_ns) as f64 / box_width;
+    let Some(left_delta) = trunc_f64_to_i128(x * per_px) else {
+        return TimeAxis { from_ns, to_ns };
+    };
+    let Some(right_delta) = trunc_f64_to_i128((drawing_width - (x + box_width)) * per_px) else {
+        return TimeAxis { from_ns, to_ns };
+    };
+    match (
+        from_ns.checked_sub(left_delta),
+        to_ns.checked_add(right_delta),
+    ) {
+        (Some(start), Some(end)) if start < end => TimeAxis {
             from_ns: start,
             to_ns: end,
-        }
-    } else {
-        TimeAxis { from_ns, to_ns }
+        },
+        _ => TimeAxis { from_ns, to_ns },
     }
 }
 
