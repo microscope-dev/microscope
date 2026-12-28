@@ -1306,9 +1306,11 @@ pub(super) fn reference(
             .map(VirtualAddress::new));
     }
 
+    if let Some(addr) = crate::untag_stack_ref(bits) {
+        return Ok(Some(VirtualAddress::new(addr)));
+    }
     match bits & 3 {
-        0 | 1 if bits & !1 == 0 => Ok(None),
-        0 | 1 => Ok(Some(VirtualAddress::new(bits & !1))),
+        0 | 1 => Ok(None),
         3 => Err("the variable holds a tagged integer, which only the interpreter uses".into()),
         _ => Err(format!("the variable holds {bits:#x}, which is no reference").into()),
     }

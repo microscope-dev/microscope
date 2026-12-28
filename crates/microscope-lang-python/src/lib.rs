@@ -43,6 +43,17 @@ pub use runtime::{
 /// Function-breakpoint prefix handled by the Python runtime.
 pub const FUNCTION_PREFIX: &str = "py:";
 
+/// Untags a CPython 3.14+ `_PyStackRef` word, clearing the low deferred-refcount
+/// bit and returning `None` for null or non-pointer tag bits (`2` or `3`).
+#[must_use]
+pub const fn untag_stack_ref(bits: u64) -> Option<u64> {
+    if (bits & 3) > 1 {
+        return None;
+    }
+    let addr = bits & !1;
+    if addr == 0 { None } else { Some(addr) }
+}
+
 /// Static runtime catalog metadata for CPython.
 pub const RUNTIME_DESCRIPTOR: RuntimeDescriptor = RuntimeDescriptor {
     exception_filters: &EXCEPTION_FILTERS,

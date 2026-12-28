@@ -48,6 +48,12 @@ pub use runtime::{
 /// Function-breakpoint prefix handled by the Node/V8 runtime.
 pub const FUNCTION_PREFIX: &str = "js:";
 
+/// Reports whether a V8 tagged pointer word refers to a non-null `HeapObject`.
+#[must_use]
+pub const fn is_heap_object(word: u64, mask: u64, tag: u64) -> bool {
+    (word & mask) == tag && word > tag
+}
+
 /// Static runtime catalog metadata for Node.js/V8.
 pub const RUNTIME_DESCRIPTOR: RuntimeDescriptor = RuntimeDescriptor {
     exception_filters: &EXCEPTION_FILTERS,

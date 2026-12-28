@@ -1,36 +1,22 @@
-//! OS-neutral zero-unsafe userspace stack walker for interpreted runtimes
-//! (CPython, V8, and Go) producing exact `sampler_wire` binary
-//! records consumed by `profiler/record::Processor` and `profiler/interpreted.rs`.
+//! OS-neutral zero-unsafe userspace stack walker for CPython, V8, and Go.
 //!
-//! Used by non-eBPF sampling backends (macOS Mach suspend-and-copy, and future
+//! Produces exact `sampler_wire` binary records consumed by
+//! `profiler/record::Processor` and `profiler/interpreted.rs`. Used by
+//! non-eBPF sampling backends (macOS Mach suspend-and-copy, and future
 //! Windows/BSD backends) so 100% of frame naming, GIL attribution, and stack
 //! splicing is shared across all operating systems.
-
-#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use zerocopy::{FromZeros as _, IntoBytes as _};
 
 use super::sampler_wire::{
-    ABSENT, GO_TLS_OFFSET, GO_TLS_SLOT, NO_OFFSET, RECORD_GO_STACK, RECORD_PY_STACK,
-    RECORD_V8_STACK, RawGoLayout, RawGoStackRecord, RawPyFrame, RawPyLayout, RawPyStackRecord,
-    RawRecord, RawV8Frame, RawV8Layout, RawV8StackRecord, V8_ISOLATE_MACHO_TLV, V8_ISOLATE_OFFSET,
-    V8_ISOLATE_SLOT,
+    ABSENT, GO_TLS_OFFSET, GO_TLS_SLOT, GO_VDSO_FRAME, NO_OFFSET, PY_END_BEFORE_BASE,
+    PY_END_BOUNDED, PY_END_COMPLETE, PY_END_NO_THREAD, PY_END_UNREADABLE, PY_FRAMES, PY_GIL_HELD,
+    PY_GIL_OFF, PY_GIL_RELEASED, PY_GIL_UNKNOWN, PY_GIL_WAITING, PY_SEARCH, RECORD_GO_STACK,
+    RECORD_PY_STACK, RECORD_V8_STACK, RawGoLayout, RawGoStackRecord, RawPyFrame, RawPyLayout,
+    RawPyStackRecord, RawRecord, RawV8Frame, RawV8Layout, RawV8StackRecord, V8_END_BOUNDED,
+    V8_END_COMPLETE, V8_END_UNREADABLE, V8_FRAMES, V8_ISOLATE_MACHO_TLV, V8_ISOLATE_NOT_READ,
+    V8_ISOLATE_OFFSET, V8_ISOLATE_READ, V8_ISOLATE_SLOT, V8_ISOLATE_UNREADABLE, V8_STEPS,
 };
-
-const PY_FRAMES: usize = 256;
-const PY_SEARCH: usize = 1024;
-
-const PY_END_COMPLETE: u8 = 0;
-const PY_END_BOUNDED: u8 = 1;
-const PY_END_UNREADABLE: u8 = 2;
-const PY_END_NO_THREAD: u8 = 4;
-const PY_END_BEFORE_BASE: u8 = 6;
-
-const PY_GIL_UNKNOWN: u8 = 0;
-const PY_GIL_HELD: u8 = 1;
-const PY_GIL_WAITING: u8 = 2;
-const PY_GIL_RELEASED: u8 = 3;
-const PY_GIL_OFF: u8 = 4;
 
 fn read_u64(read: &dyn Fn(u64, &mut [u8]) -> bool, addr: u64) -> Option<u64> {
     let mut buf = [0_u8; 8];
@@ -155,12 +141,10 @@ const fn py_code(layout: &RawPyLayout, executable: u64) -> u64 {
     if layout.stack_refs == 0 {
         return executable;
     }
-    // CPython 3.14+ stores tagged `_PyStackRef` values in `f_executable`: tag
-    // bits 0..=1 encode deferred/owned heap pointers, higher tags are non-code.
-    if (executable & 3) > 1 {
-        return 0;
+    match microscope_lang_python::untag_stack_ref(executable) {
+        Some(code) => code,
+        None => 0,
     }
-    executable & !1
 }
 
 fn py_find(layout: &RawPyLayout, native: u64, read: &dyn Fn(u64, &mut [u8]) -> bool) -> u64 {
@@ -249,14 +233,63 @@ fn py_resolve_state(
     py_find(layout, native_tid, read)
 }
 
+/// Reads one `_PyInterpreterFrame` and returns `(raw_frame, previous_frame)`.
+fn py_read_frame(
+    layout: &RawPyLayout,
+    frame: u64,
+    read: &dyn Fn(u64, &mut [u8]) -> bool,
+) -> Option<(RawPyFrame, u64)> {
+    let executable = read_u64(read, frame.wrapping_add(u64::from(layout.frame_executable)))?;
+    let instruction = read_u64(
+        read,
+        frame.wrapping_add(u64::from(layout.frame_instruction)),
+    )?;
+    let previous = read_u64(read, frame.wrapping_add(u64::from(layout.frame_previous)))?;
+    let owner = read_u8(read, frame.wrapping_add(u64::from(layout.frame_owner)))?;
+
+    let mut raw = RawPyFrame {
+        code: 0,
+        qualname: 0,
+        linetable: 0,
+        function: 0,
+        offset: NO_OFFSET,
+        first_line: 0,
+        owner: u32::from(owner),
+        pad: 0,
+    };
+
+    if u32::from(owner) != layout.owner_entry {
+        let code = py_code(layout, executable);
+        if code == 0 {
+            return None;
+        }
+        raw.code = code;
+        raw.qualname = read_u64(read, code.wrapping_add(u64::from(layout.code_qualname)))?;
+        raw.linetable = read_u64(read, code.wrapping_add(u64::from(layout.code_linetable)))?;
+        raw.first_line = read_i32(read, code.wrapping_add(u64::from(layout.code_firstlineno)))?;
+        if layout.frame_function != ABSENT
+            && let Some(func) = read_u64(read, frame.wrapping_add(u64::from(layout.frame_function)))
+        {
+            raw.function = func;
+        }
+        let bytecode = py_bytecode(layout, frame, code, read);
+        if bytecode != 0 {
+            let diff = instruction.wrapping_sub(bytecode).cast_signed();
+            if let Ok(off) = i32::try_from(diff)
+                && off != NO_OFFSET
+            {
+                raw.offset = off;
+            }
+        }
+    }
+
+    Some((raw, previous))
+}
+
 /// Walks the CPython `_PyInterpreterFrame` chain for one thread and appends an
 /// encoded `RawPyStackRecord` + `[RawPyFrame]` payload into `out`.
 ///
 /// Returns the resolved `PyThreadState*` address (for per-thread caching).
-#[expect(
-    clippy::too_many_lines,
-    reason = "single pass mirroring BPF py_walk state and frame traversal"
-)]
 pub fn walk_python(
     layout: &RawPyLayout,
     capture_tid: u32,
@@ -336,66 +369,10 @@ pub fn walk_python(
                     header.end = PY_END_COMPLETE;
                     break;
                 }
-
-                let (Some(executable), Some(instruction), Some(previous), Some(owner)) = (
-                    read_u64(read, frame.wrapping_add(u64::from(layout.frame_executable))),
-                    read_u64(
-                        read,
-                        frame.wrapping_add(u64::from(layout.frame_instruction)),
-                    ),
-                    read_u64(read, frame.wrapping_add(u64::from(layout.frame_previous))),
-                    read_u8(read, frame.wrapping_add(u64::from(layout.frame_owner))),
-                ) else {
+                let Some((raw, previous)) = py_read_frame(layout, frame, read) else {
                     header.end = PY_END_UNREADABLE;
                     break;
                 };
-
-                let mut raw = RawPyFrame {
-                    code: 0,
-                    qualname: 0,
-                    linetable: 0,
-                    function: 0,
-                    offset: NO_OFFSET,
-                    first_line: 0,
-                    owner: u32::from(owner),
-                    pad: 0,
-                };
-
-                if u32::from(owner) != layout.owner_entry {
-                    let code = py_code(layout, executable);
-                    if code == 0 {
-                        header.end = PY_END_UNREADABLE;
-                        break;
-                    }
-                    let (Some(qualname), Some(linetable), Some(first_line)) = (
-                        read_u64(read, code.wrapping_add(u64::from(layout.code_qualname))),
-                        read_u64(read, code.wrapping_add(u64::from(layout.code_linetable))),
-                        read_i32(read, code.wrapping_add(u64::from(layout.code_firstlineno))),
-                    ) else {
-                        header.end = PY_END_UNREADABLE;
-                        break;
-                    };
-                    raw.code = code;
-                    raw.qualname = qualname;
-                    raw.linetable = linetable;
-                    raw.first_line = first_line;
-                    if layout.frame_function != ABSENT
-                        && let Some(func) =
-                            read_u64(read, frame.wrapping_add(u64::from(layout.frame_function)))
-                    {
-                        raw.function = func;
-                    }
-                    let bytecode = py_bytecode(layout, frame, code, read);
-                    if bytecode != 0 {
-                        let diff = instruction.wrapping_sub(bytecode).cast_signed();
-                        if let Ok(off) = i32::try_from(diff)
-                            && off != NO_OFFSET
-                        {
-                            raw.offset = off;
-                        }
-                    }
-                }
-
                 frames.push(raw);
                 frame = previous;
             }
@@ -414,25 +391,17 @@ pub fn walk_python(
     state
 }
 
-const V8_FRAMES: usize = 256;
-const V8_STEPS: usize = 512;
-
-const V8_END_COMPLETE: u8 = 0;
-const V8_END_BOUNDED: u8 = 1;
-const V8_END_UNREADABLE: u8 = 2;
-
-const V8_ISOLATE_NOT_READ: u8 = 0;
-const V8_ISOLATE_READ: u8 = 1;
-const V8_ISOLATE_UNREADABLE: u8 = 2;
-
 fn read_u16(read: &dyn Fn(u64, &mut [u8]) -> bool, addr: u64) -> Option<u16> {
     let mut buf = [0_u8; 2];
     read(addr, &mut buf).then(|| u16::from_le_bytes(buf))
 }
 
 const fn v8_is_heap_object(layout: &RawV8Layout, word: u64) -> bool {
-    (word & layout.heap_object_tag_mask as u64) == layout.heap_object_tag as u64
-        && word > layout.heap_object_tag as u64
+    microscope_lang_node::is_heap_object(
+        word,
+        layout.heap_object_tag_mask as u64,
+        layout.heap_object_tag as u64,
+    )
 }
 
 fn v8_instance_type(
@@ -502,12 +471,89 @@ pub struct V8WalkThread {
     pub tsd_base: u64,
 }
 
+/// Validates and reads a single JS frame at `(fp, pc)`, mirroring `v8_frame` in `v8.bpf.h`.
+fn v8_read_frame(
+    layout: &RawV8Layout,
+    fp: u64,
+    pc: u64,
+    at_instruction: bool,
+    read: &dyn Fn(u64, &mut [u8]) -> bool,
+) -> Option<RawV8Frame> {
+    let tag = u64::from(layout.heap_object_tag);
+    let marker = read_u64(read, fp.wrapping_add_signed(i64::from(layout.fp_marker)))?;
+    if !v8_is_heap_object(layout, marker) {
+        return None;
+    }
+    let function = read_u64(read, fp.wrapping_add_signed(i64::from(layout.fp_function)))?;
+    if !v8_is_heap_object(layout, function) {
+        return None;
+    }
+    let ftype = v8_instance_type(layout, function, read)?;
+    if !(layout.first_function_type..=layout.last_function_type).contains(&ftype) {
+        return None;
+    }
+    let shared = read_u64(
+        read,
+        function
+            .wrapping_sub(tag)
+            .wrapping_add(u64::from(layout.function_shared)),
+    )?;
+    if !v8_is_heap_object(layout, shared)
+        || v8_instance_type(layout, shared, read) != Some(layout.shared_type)
+    {
+        return None;
+    }
+
+    let shared_base = shared.wrapping_sub(tag);
+    let literal_id = read_i32(
+        read,
+        shared_base.wrapping_add(u64::from(layout.shared_literal_id)),
+    )
+    .unwrap_or(-1);
+    let (script, script_id) = read_u64(
+        read,
+        shared_base.wrapping_add(u64::from(layout.shared_script)),
+    )
+    .filter(|&s| {
+        v8_is_heap_object(layout, s)
+            && v8_instance_type(layout, s, read) == Some(layout.script_type)
+    })
+    .map_or((0, 0), |s| {
+        let sid = read_u64(
+            read,
+            s.wrapping_sub(tag)
+                .wrapping_add(u64::from(layout.script_id)),
+        )
+        .unwrap_or(0);
+        (s, sid)
+    });
+    let bytecode = read_u64(
+        read,
+        fp.wrapping_add_signed(i64::from(layout.fp_bytecode_array)),
+    )
+    .unwrap_or(0);
+    let bytecode_offset = read_u64(
+        read,
+        fp.wrapping_add_signed(i64::from(layout.fp_bytecode_offset)),
+    )
+    .unwrap_or(0);
+
+    Some(RawV8Frame {
+        fp,
+        pc,
+        function,
+        shared,
+        script,
+        script_id,
+        bytecode,
+        bytecode_offset,
+        literal_id,
+        at_instruction: u32::from(at_instruction),
+    })
+}
+
 /// Walks the V8 frame-pointer chain for one thread and appends an encoded
 /// `RawV8StackRecord` + `[RawV8Frame]` payload into `out`.
-#[expect(
-    clippy::too_many_lines,
-    reason = "single pass mirroring BPF v8_walk frame validation and pointer chasing"
-)]
 pub fn walk_v8(
     layout: &RawV8Layout,
     thread: V8WalkThread,
@@ -531,7 +577,6 @@ pub fn walk_v8(
         isolate,
     };
 
-    let tag = u64::from(layout.heap_object_tag);
     let mut frames = Vec::with_capacity(16);
 
     for step in 0..V8_STEPS {
@@ -543,68 +588,8 @@ pub fn walk_v8(
             break;
         }
 
-        if let Some(marker) = read_u64(read, fp.wrapping_add_signed(i64::from(layout.fp_marker)))
-            && v8_is_heap_object(layout, marker)
-            && let Some(function) =
-                read_u64(read, fp.wrapping_add_signed(i64::from(layout.fp_function)))
-            && v8_is_heap_object(layout, function)
-            && let Some(ftype) = v8_instance_type(layout, function, read)
-            && (layout.first_function_type..=layout.last_function_type).contains(&ftype)
-            && let Some(shared) = read_u64(
-                read,
-                function
-                    .wrapping_sub(tag)
-                    .wrapping_add(u64::from(layout.function_shared)),
-            )
-            && v8_is_heap_object(layout, shared)
-            && v8_instance_type(layout, shared, read) == Some(layout.shared_type)
-        {
-            let shared_base = shared.wrapping_sub(tag);
-            let literal_id = read_i32(
-                read,
-                shared_base.wrapping_add(u64::from(layout.shared_literal_id)),
-            )
-            .unwrap_or(-1);
-            let (script, script_id) = read_u64(
-                read,
-                shared_base.wrapping_add(u64::from(layout.shared_script)),
-            )
-            .filter(|&s| {
-                v8_is_heap_object(layout, s)
-                    && v8_instance_type(layout, s, read) == Some(layout.script_type)
-            })
-            .map_or((0, 0), |s| {
-                let sid = read_u64(
-                    read,
-                    s.wrapping_sub(tag)
-                        .wrapping_add(u64::from(layout.script_id)),
-                )
-                .unwrap_or(0);
-                (s, sid)
-            });
-            let bytecode = read_u64(
-                read,
-                fp.wrapping_add_signed(i64::from(layout.fp_bytecode_array)),
-            )
-            .unwrap_or(0);
-            let bytecode_offset = read_u64(
-                read,
-                fp.wrapping_add_signed(i64::from(layout.fp_bytecode_offset)),
-            )
-            .unwrap_or(0);
-
-            frames.push(RawV8Frame {
-                fp,
-                pc,
-                function,
-                shared,
-                script,
-                script_id,
-                bytecode,
-                bytecode_offset,
-                literal_id,
-                at_instruction: u32::from(step == 0),
-            });
+        if let Some(frame) = v8_read_frame(layout, fp, pc, step == 0, read) {
+            frames.push(frame);
         }
 
         let (Some(caller_fp), Some(caller_pc)) =
@@ -790,14 +775,11 @@ fn copy_goroutine(
     read: &dyn Fn(u64, &mut [u8]) -> bool,
     out: &mut Vec<u8>,
 ) {
-    /// A function that calls the vDSO has its own frame this far below the stack
-    /// pointer it keeps, which is its caller's.
-    const VDSO_FRAME: u64 = 128;
     const PAGE: u64 = 4096;
 
     let stack = go.lo..go.hi;
     let from = if stack.contains(&go.vdso_sp) {
-        go.vdso_sp.saturating_sub(VDSO_FRAME).max(go.lo)
+        go.vdso_sp.saturating_sub(GO_VDSO_FRAME).max(go.lo)
     } else {
         go.sched_sp
     };

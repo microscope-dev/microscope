@@ -61,6 +61,8 @@ use macos as os;
 pub use crate::core_file::{PostMortemSession, fuzz_core_dump, open_core};
 pub use crate::group::following::{Capacity, GroupNotice, Joined, Started, program_runtime};
 pub use crate::inspect::async_frames::resume_address;
+#[doc(hidden)]
+pub use crate::process_atlas::interpreted_walk;
 
 #[cfg(target_os = "macos")]
 pub use macos::syscalls::stubs::fuzz_darwin_syscall_stubs;

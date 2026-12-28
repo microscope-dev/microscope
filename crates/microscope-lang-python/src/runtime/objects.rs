@@ -332,12 +332,7 @@ impl Record<'_> {
 /// Untags a `CPython` 3.14+ `_PyStackRef` word, clearing the low deferred-refcount bit and
 /// rejecting tagged small integers or invalid tag bits.
 pub(super) fn stack_reference(bits: u64) -> Option<VirtualAddress> {
-    match bits & 3 {
-        0 | 1 => Some(bits & !1)
-            .filter(|bits| *bits != 0)
-            .map(VirtualAddress::new),
-        _ => None,
-    }
+    crate::untag_stack_ref(bits).map(VirtualAddress::new)
 }
 
 pub(super) fn read_le(bytes: &[u8], offset: u64, width: u64) -> Option<u64> {
