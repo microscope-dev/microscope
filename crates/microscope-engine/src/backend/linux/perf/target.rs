@@ -942,7 +942,7 @@ impl AsFd for Killer {
 pub struct LaunchOptions {
     pub no_address_randomization: bool,
 
-    pub filter: Option<Vec<super::super::syscalls::seccomp::Instruction>>,
+    pub syscall_filter: Option<crate::target::syscall_types::SyscallLaunchFilter>,
 
     pub cpus: Option<CpuList>,
 }
@@ -1109,10 +1109,12 @@ fn gate(
     [pid_write, go_read, go_write]: [&OwnedFd; 3],
     launch: &LaunchOptions,
 ) {
-    let filter = launch
-        .filter
-        .as_ref()
-        .map(|program| program.iter().copied().map(Into::into).collect());
+    let filter = launch.syscall_filter.as_ref().map(|spec| {
+        super::super::syscalls::seccomp::filter_with_fd(&spec.calls, spec.single_fd)
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    });
     super::super::sys::before_exec(
         command,
         super::super::sys::BeforeExec {

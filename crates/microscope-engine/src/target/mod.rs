@@ -10,6 +10,7 @@ pub mod perf_encode;
 pub mod perf_types;
 pub mod signals;
 pub mod syscall_sink;
+pub mod syscall_types;
 pub mod tls;
 pub mod traits;
 

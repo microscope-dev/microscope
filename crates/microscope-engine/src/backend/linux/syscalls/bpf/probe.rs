@@ -226,22 +226,7 @@ pub(super) fn version(release: &str) -> Option<(u32, u32)> {
 
 const FUNCTION_SLOTS: usize = 32;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Attachment {
-    pub functions: Vec<String>,
-    pub reason: String,
-}
-
-impl Attachment {
-    #[must_use]
-    pub const fn name(&self) -> &'static str {
-        if self.functions.is_empty() {
-            "tp_btf"
-        } else {
-            "fentry"
-        }
-    }
-}
+pub use crate::target::syscall_types::Attachment;
 
 fn function_of(call: SyscallId, has: &impl Fn(&str) -> bool) -> Option<String> {
     call.kernel_function().filter(|function| has(function))

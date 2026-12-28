@@ -51,20 +51,7 @@ const GO_LAYOUT_BYTES: usize = size_of::<RawGoLayout>();
 const THREAD_BYTES: usize = size_of::<RawPyThread>();
 const SHARE_BYTES: usize = size_of::<RawShareConfig>();
 
-#[derive(Debug, thiserror::Error)]
-pub enum SamplerError {
-    #[error("{0}")]
-    Unavailable(String),
-
-    #[error("loading the BPF sampling program failed: {0}")]
-    Load(String),
-
-    #[error(transparent)]
-    Events(#[from] perf::OpenError),
-
-    #[error("attaching the BPF sampling program to the perf events failed: {0}")]
-    Attach(#[source] std::io::Error),
-}
+pub use crate::backend::bpf::sampler::{Epoch, Sampled, SamplerError, Shared};
 
 fn load_error(error: impl std::fmt::Display) -> SamplerError {
     SamplerError::Load(error.to_string())
@@ -171,13 +158,6 @@ impl GoLayouts {
 /// A record of perf's holds less than 64 KB, and a stack is not all of it.
 const MOST_STACK_BYTES: u32 = 63 << 10;
 
-/// What to record of each sample.
-#[derive(Debug, Clone, Copy)]
-pub struct Sampled {
-    pub kernel: bool,
-    pub stack_bytes: u32,
-}
-
 fn object(stack_bytes: u32) -> Result<Ebpf, SamplerError> {
     object_with_loop_helper(stack_bytes, super::loop_helper())
 }
@@ -251,27 +231,6 @@ impl std::fmt::Debug for Thin {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.debug_struct("Thin").finish_non_exhaustive()
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Epoch(u32);
-
-impl Epoch {
-    #[must_use]
-    pub const fn next(self) -> Self {
-        Self(self.0 ^ 1)
-    }
-
-    #[must_use]
-    pub const fn odd(self) -> bool {
-        self.0 == 1
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Shared {
-    pub raised: u64,
-    pub kept: u64,
 }
 
 impl Thin {

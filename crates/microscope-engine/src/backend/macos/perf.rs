@@ -46,7 +46,7 @@ pub struct EventOptions {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LaunchOptions {
     pub no_address_randomization: bool,
-    pub filter: Option<Vec<super::syscalls::seccomp::Instruction>>,
+    pub syscall_filter: Option<crate::target::syscall_types::SyscallLaunchFilter>,
     pub cpus: Option<CpuList>,
 }
 
@@ -575,7 +575,7 @@ pub fn launch(
             .map_err(|e| LaunchError::Spawn(io::Error::other(format!("handoff port: {e}"))))?,
     );
     let tracer_ppid = std::process::id().to_string();
-    let trace_env: &[(&str, &str)] = if launch.filter.is_some() {
+    let trace_env: &[(&str, &str)] = if launch.syscall_filter.is_some() {
         &[("MICROSCOPE_PRELOAD_TRACE_PPID", &tracer_ppid)]
     } else {
         &[]

@@ -5,7 +5,6 @@
 //! introducing `unsafe` outside [`sys`].
 
 mod agent_files;
-pub mod bpf;
 mod debug;
 mod debug_handler;
 pub(crate) mod debug_modules;

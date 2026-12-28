@@ -77,7 +77,7 @@ impl Caller {
             &options,
             &super::perf::LaunchOptions {
                 no_address_randomization: true,
-                filter: None,
+                syscall_filter: None,
                 cpus: None,
             },
             |pid, _| {
@@ -195,7 +195,7 @@ fn collection_at_a_low_rate_stops_at_once() {
         &options,
         &super::perf::LaunchOptions {
             no_address_randomization: true,
-            filter: None,
+            syscall_filter: None,
             cpus: None,
         },
         |_, _| Ok(()),

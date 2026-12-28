@@ -494,11 +494,9 @@ fn launch_options(options: &RecordOptions, fixed: bool) -> perf::LaunchOptions {
     ) && options.syscalls.level != SyscallLevel::Off;
     perf::LaunchOptions {
         no_address_randomization: fixed,
-        filter: ptraced.then(|| {
-            crate::backend::syscall_engines::seccomp::filter_with_fd(
-                &options.syscalls.traced(),
-                options.syscalls.single_fd(),
-            )
+        syscall_filter: ptraced.then(|| crate::target::syscall_types::SyscallLaunchFilter {
+            calls: options.syscalls.traced(),
+            single_fd: options.syscalls.single_fd(),
         }),
         cpus: options.cpus.clone(),
     }

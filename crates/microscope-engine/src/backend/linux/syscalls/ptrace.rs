@@ -2,7 +2,6 @@
 //! syscalls run at native speed without ptrace stops.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -18,32 +17,15 @@ use super::super::sys::tgkill;
 use super::info::{self, OP_ENTRY, OP_EXIT, OP_SECCOMP, SyscallInfo, call_id, syscall_info};
 use super::launch::{self, Gate, GateOptions};
 use super::{Sink, seccomp};
-use crate::syscalls::captures::{self, Limits, Memory};
+use crate::syscalls::captures::{self, Memory};
 use crate::syscalls::specs::{self, Ret};
 use crate::syscalls::{
-    self as syscalls, CallSet, Capture, Device, EventFlags, InFlight, Loss, Outcome, ProcessEnd,
-    ReadAt, SyscallEvent, SyscallId, TraceEvent,
+    self as syscalls, Capture, Device, EventFlags, InFlight, Loss, Outcome, ProcessEnd, ReadAt,
+    SyscallEvent, SyscallId, TraceEvent,
 };
-
-#[derive(Debug, Clone)]
-pub struct TraceOptions {
-    pub calls: CallSet,
-    pub limits: Limits,
-
-    pub verbose: bool,
-
-    pub follow: bool,
-
-    pub stacks: Option<super::stacks::SharedStacks>,
-
-    pub kept_per_second: Option<u32>,
-}
-
-pub enum Target {
-    Launch(Command),
-
-    Attach(Vec<u32>),
-}
+#[cfg(test)]
+use crate::syscalls::{CallSet, captures::Limits};
+pub use crate::target::syscall_types::{Finished, Target, TraceOptions};
 
 #[derive(Debug, thiserror::Error)]
 pub enum TraceError {
@@ -55,11 +37,6 @@ pub enum TraceError {
 
     #[error("tracing failed: {0}")]
     System(#[from] Errno),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Finished {
-    pub end: Option<ProcessEnd>,
 }
 
 fn siginfo(pid: Pid) -> Option<[u8; 128]> {

@@ -52,11 +52,13 @@ const _: () = assert!(
 /// Wake userspace once a per-CPU ring reaches 1/4 capacity so events batch smoothly.
 const WAKE_SHIFT: u32 = 2;
 
+pub use crate::target::syscall_types::{
+    BpfOptions, Exceptions, SMALLEST_BPF_RING as SMALLEST_RING, Shed,
+};
+
 pub const DEFAULT_RING: u32 = 2 << 20;
 
 pub const STACK_COPY_RING: u32 = 8 << 20;
-
-pub const SMALLEST_RING: u32 = 256 << 10;
 
 pub const CAPPED_BYTES: u32 = 16;
 
@@ -81,50 +83,6 @@ pub(super) const fn per_call(flags: u32, shed: Shed) -> u64 {
     } else {
         STACK_NS
     }
-}
-
-/// Progressive load-shedding flags (`STACKS` -> `STRINGS` -> `SAMPLED` -> `STREAM`) applied
-/// to keep BPF overhead bounded under high syscall rates.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Shed(pub u8);
-
-impl Shed {
-    pub const STACKS: Self = Self(1);
-
-    pub const STRINGS: Self = Self(2);
-
-    pub const SAMPLED: Self = Self(4);
-
-    pub const STREAM: Self = Self(8);
-
-    #[must_use]
-    pub const fn has(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct BpfOptions {
-    pub count_only: bool,
-
-    pub thread_stats: bool,
-
-    pub stack_copy: bool,
-
-    pub exceptions: Option<Exceptions>,
-
-    pub streamed_per_second: Option<u32>,
-
-    pub max_ring_bytes: Option<u32>,
-
-    pub initial_go_layout: Option<crate::backend::linux::bpf::sampler::RawGoLayout>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Exceptions {
-    pub slow: std::time::Duration,
-    pub per_second: u32,
-    pub examples_per_minute: Option<u32>,
 }
 
 #[repr(C)]
