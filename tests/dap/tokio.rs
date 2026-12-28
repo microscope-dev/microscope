@@ -212,3 +212,20 @@ fn step_into_runtime_stops_in_tokios_code() {
     );
     dap.finish();
 }
+
+#[test]
+fn long_type_arguments_are_elided_from_a_stack() {
+    let (mut dap, stopped, _) = at_checkpoint("tokio long names");
+    let trace = dap.request("stackTrace", json!({"threadId": stopped}));
+    let names = trace["stackFrames"]
+        .as_array()
+        .expect("frames")
+        .iter()
+        .map(|frame| frame["name"].as_str().expect("a name"))
+        .collect::<Vec<_>>();
+
+    assert!(names.iter().any(|name| name.ends_with("<…>")), "{names:#?}");
+    let longest = names.iter().map(|name| name.chars().count()).max();
+    assert!(longest < Some(100), "{names:#?}");
+    dap.finish();
+}

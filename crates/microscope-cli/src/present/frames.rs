@@ -50,11 +50,20 @@ pub const fn is_named(frame: &StackFrame) -> bool {
 
 pub fn name(frame: &StackFrame, image: Option<&ModuleImage>) -> String {
     if let Some(awaited) = format::awaited_frame(image, frame) {
-        return awaited;
+        return format::elide_arguments(&awaited);
     }
 
     if is_named(frame) {
-        return code(frame);
+        let name = code(frame);
+        let rust = frame
+            .function
+            .as_ref()
+            .is_some_and(|function| function.language == microscope_engine::SourceLanguage::Rust);
+        return if rust {
+            format::elide_arguments(&name)
+        } else {
+            name
+        };
     }
 
     let module = image
