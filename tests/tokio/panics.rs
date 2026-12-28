@@ -471,6 +471,32 @@ async fn before_the_panic(fixture: &str, case: &str, stops: ExceptionStops) -> S
 }
 
 #[tokio::test]
+async fn next_and_finish_into_a_panic_stop_at_it_with_its_message() {
+    for (case, message) in [
+        ("str", "a static message"),
+        ("format", "formatted 7 times"),
+        ("unwrap", "called `Option::unwrap()` on a `None` value"),
+        (
+            "index",
+            "index out of bounds: the len is 2 but the index is 3",
+        ),
+    ] {
+        for kind in [StepKind::OverSource, StepKind::Out] {
+            let context = format!("{kind:?} {case}");
+            let mut scenario =
+                before_the_panic("tokio-panics-o0", case, ExceptionStops::default()).await;
+
+            let reason = scenario.step_to_stop(kind).await;
+            assert_eq!(exception(&reason, &context), format!("panicked: {message}"));
+            let (path, at) = selected(&scenario).await;
+            assert!(path.ends_with(SOURCE), "{context}: {path}");
+            assert_eq!(at, line(SOURCE, &format!("// PANIC: {case}")), "{context}");
+            scenario.shutdown().await;
+        }
+    }
+}
+
+#[tokio::test]
 async fn next_over_a_catch_unwind_ends_on_the_next_line() {
     for stops in [ExceptionStops::default(), ExceptionStops::NONE] {
         let context = format!("{stops:?}");

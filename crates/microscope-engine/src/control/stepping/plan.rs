@@ -451,9 +451,14 @@ pub(in crate::control) fn innermost_step_start<P: LiveTraceOps>(
         )?;
     }
 
-    let panic_guards = matches!(kind, StepKind::OverSource | StepKind::Out)
-        .then(|| panic_entries(ctrl, inferior))
-        .unwrap_or_default();
+    // The panic stop needs no guard: it ends the step, and has the message.
+    let guards_panics = matches!(kind, StepKind::OverSource | StepKind::Out)
+        && !super::super::language_exceptions::stops_at_rust_panics(inferior);
+    let panic_guards = if guards_panics {
+        panic_entries(ctrl, inferior)
+    } else {
+        BTreeSet::new()
+    };
 
     let in_main = |located: &Located<'_>| located.module.id == inferior.loaded_module.id;
     let loops = if matches!(kind, StepKind::OverSource | StepKind::Out) {

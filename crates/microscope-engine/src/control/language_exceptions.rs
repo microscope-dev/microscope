@@ -371,6 +371,13 @@ pub(super) fn is_nop_companion_hook<P: LiveTraceOps>(
         })
 }
 
+/// Whether a Rust panic stops the program by itself.
+pub(super) fn stops_at_rust_panics(inferior: &super::Inferior) -> bool {
+    inferior.runtimes.hooks.values().any(
+        |site| matches!(site.purpose, HookPurpose::Exception(hook) if hook.filter.id == "rust-panic"),
+    )
+}
+
 fn hook_site_at(
     inferior: &super::Inferior,
     arch: crate::Architecture,
