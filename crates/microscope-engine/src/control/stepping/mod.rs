@@ -228,6 +228,10 @@ pub(super) fn start_user_step<P: LiveTraceOps>(
         return Ok(());
     }
 
+    if let Some(start) = active_step_mut(ctrl) {
+        start.instructions += 1;
+    }
+
     super::run_control::resume_native(
         ctrl,
         pid,
@@ -241,11 +245,18 @@ fn stopped_outside_described_code<P: LiveTraceOps>(ctrl: &Controller<P>, pid: Pi
     Ok(located(ctrl, registers.program_counter())
         .is_none_or(|located| undescribed(&located.location)))
 }
+
+/// A step follows a wrapper one instruction at a time, to see whom it calls.
+/// One that takes this long works on its own, such as a search in a slice.
+const MOST_FOLLOWED: u32 = 10_000;
+
 fn stopped_where_step_leaves<P: LiveTraceOps>(ctrl: &Controller<P>, pid: Pid) -> Result<bool> {
     let registers = ctrl.ptrace.registers(pid)?;
     let enters_runtime = step_enters_runtime(ctrl);
+    let followed = super::loops::active_step(ctrl).map_or(0, |start| start.instructions);
     Ok(match code_role(ctrl, registers.program_counter()) {
         Some(CodeRole::StackSwitch) => true,
+        Some(CodeRole::Wrapper) => followed > MOST_FOLLOWED,
         Some(role) => is_runtime_role(role) && !enters_runtime,
         None => false,
     })

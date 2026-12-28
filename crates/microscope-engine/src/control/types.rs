@@ -256,6 +256,9 @@ pub struct StepStart {
 
     pub(crate) following: bool,
 
+    /// How many single instructions the step has run.
+    pub(crate) instructions: u32,
+
     pub(crate) escape: BTreeSet<VirtualAddress>,
 
     pub(crate) loops: Option<loops::StepLoops>,

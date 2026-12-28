@@ -1534,6 +1534,8 @@ async fn step_runs_through_rusts_std_into_the_programs_own_code() {
         ("// STEP: question", "// INTO: question"),
         ("// STEP: print", "// INTO: print"),
         ("// STEP: sort", "// INTO: sort"),
+        // Its loop is in functions that a step follows, to see whom they call.
+        ("STEP: long loop", "// INTO: long loop"),
         // std calls these back, from deep inside.
         ("// STEP: collect", "// INTO: collect"),
         ("few.sort_by_key", "// INTO: compare"),
@@ -1548,11 +1550,13 @@ async fn step_runs_through_rusts_std_into_the_programs_own_code() {
         while lines.last() != Some(&into) {
             assert!(lines.len() < 6, "{from}: {lines:?} but not {into}");
             let kind = StepKind::IntoSource;
+            let started = std::time::Instant::now();
             assert_eq!(
                 scenario.step_to_stop(kind).await,
                 StopReason::Step { kind },
                 "{from}: {lines:?}"
             );
+            assert!(started.elapsed() < Duration::from_secs(5), "{from} is slow");
 
             let location = scenario
                 .operation("location", scenario.handle().current_location())

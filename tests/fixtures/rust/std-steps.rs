@@ -91,10 +91,11 @@ fn main() {
     let joined = std::thread::spawn(move || few[0]).join(); // STEP: thread
     assert_eq!(joined.ok(), Some(few[0])); // INTO: thread
 
-    let count = std::hint::black_box(200_000_u32);
+    let count = std::hint::black_box(400_000_u32);
     let mut numbers: Vec<u32> = (0..count)
         .map(|number| number.wrapping_mul(2_654_435_761))
         .collect();
     numbers.sort(); // STEP: sort
-    assert!(numbers.is_sorted()); // INTO: sort
+    let sorted = numbers.is_sorted(); // INTO: sort, STEP: long loop
+    assert!(sorted); // INTO: long loop
 }
