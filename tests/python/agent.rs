@@ -5,16 +5,7 @@ use object::{Object as _, ObjectSection as _, ObjectSegment as _, ObjectSymbol a
 
 use microscope::python_agent::{self, hook};
 
-use crate::support::{ScratchDir, python};
-
-struct Reaped(std::process::Child);
-
-impl Drop for Reaped {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
+use crate::support::{Reaped, ScratchDir, python};
 
 const PEP_768: [&str; 2] = ["3.14", "3.15t"];
 

@@ -15,46 +15,46 @@ self-probes = ["microscope-core/self-probes", "microscope-infra/self-probes", "m
 workspace = true
 
 [dependencies]
-anyhow = "1.0"
-foldhash = "0.2"
-getrandom = "0.3"
-iced-x86 = { version = "1.22", default-features = false, features = ["decoder", "gas", "instr_info", "intel", "std"] }
-memchr = "2.8"
-microscope-core = { path = "../microscope-core" }
-microscope-data = { path = "../microscope-data" }
-microscope-debuginfo = { path = "../microscope-debuginfo" }
-microscope-expr = { path = "../microscope-expr" }
-microscope-view-dsl = { path = "../microscope-view-dsl" }
-microscope-infra = { path = "../microscope-infra" }
-microscope-lang-node = { path = "../microscope-lang-node" }
-microscope-lang-python = { path = "../microscope-lang-python" }
-microscope-primitives = { path = "../microscope-primitives" }
-microscope-probes = { path = "../../sdk/rust-probes" }
-microscope-runtimes = { path = "../microscope-runtimes" }
-object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
-rayon = "1.11"
-regex = "1.13"
-aws-lc-rs = "1.19"
-serde_json = "1.0"
-thiserror = "2.0"
-tokio = { version = "1.52", features = ["fs", "io-std", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
-twox-hash = { version = "2.1", default-features = false, features = ["std", "xxhash3_64", "xxhash3_128"] }
-zerocopy = { version = "0.8", features = ["alloc", "derive"] }
+anyhow.workspace = true
+foldhash.workspace = true
+getrandom.workspace = true
+iced-x86.workspace = true
+memchr.workspace = true
+microscope-core.workspace = true
+microscope-data.workspace = true
+microscope-debuginfo.workspace = true
+microscope-expr.workspace = true
+microscope-view-dsl.workspace = true
+microscope-infra.workspace = true
+microscope-lang-node.workspace = true
+microscope-lang-python.workspace = true
+microscope-primitives.workspace = true
+microscope-probes.workspace = true
+microscope-runtimes.workspace = true
+object = { workspace = true, features = ["write"] }
+rayon.workspace = true
+regex.workspace = true
+aws-lc-rs.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tungstenite.workspace = true
+twox-hash.workspace = true
+zerocopy.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31", features = ["event", "feature", "fs", "hostname", "net", "poll", "process", "resource", "signal", "term", "time"] }
-rustix = { version = "1.1", features = ["event", "net", "param", "process", "thread"] }
+nix = { workspace = true, features = ["event", "feature", "fs", "hostname", "net", "poll", "process", "resource", "signal", "term", "time"] }
+rustix.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-aya = "0.14"
-aya-obj = "0.3"
-nix = { version = "0.31", features = ["personality", "ptrace", "sched", "uio"] }
+aya.workspace = true
+aya-obj.workspace = true
+nix = { workspace = true, features = ["personality", "ptrace", "sched", "uio"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-mach2 = "0.8"
+mach2.workspace = true
 
 [dev-dependencies]
-microscope-primitives = { path = "../microscope-primitives", features = ["test-strategies"] }
-proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
-proptest-state-machine = "0.6"
+microscope-primitives = { workspace = true, features = ["test-strategies"] }
+proptest.workspace = true
+proptest-state-machine.workspace = true

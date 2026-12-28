@@ -8,41 +8,39 @@ repository = "https://github.com/microscope-dev/microscope"
 publish = false
 
 [dependencies]
-anstyle = "1.0"
-anstyle-query = "1.1"
-anyhow = "1.0"
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
-http-body = "1"
-base64 = "0.22"
-clap = { version = "4.6", features = ["derive", "wrap_help"] }
-duckdb = { version = "=1.10505.0", default-features = false }
-getrandom = "0.3"
-microscope-cloud-wire = { path = "../microscope-cloud-wire" }
-microscope-data = { path = "../microscope-data" }
-microscope-engine = { path = "../microscope-engine" }
-microscope-sql = { path = "../microscope-sql" }
-microscope-telemetry = { path = "../microscope-telemetry" }
-microscope-visual = { path = "../microscope-visual" }
-nix = { version = "0.31", features = ["feature", "fs", "net", "poll", "process", "resource", "signal", "term", "time"] }
-regex = "1.13"
-rustix = { version = "1.1", features = ["event", "net", "param", "process", "thread"] }
-rustyline = "18.0"
-serde = { version = "1.0", features = ["derive", "rc"] }
-serde_json = "1.0"
-serde_path_to_error = "0.1"
-thiserror = "2.0"
-tokio = { version = "1.52", features = ["fs", "io-std", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
-toml = "1.1"
-ureq = { version = "3.6", default-features = false, features = ["rustls"] }
+anstyle.workspace = true
+anstyle-query.workspace = true
+anyhow.workspace = true
+axum.workspace = true
+http-body.workspace = true
+base64.workspace = true
+clap.workspace = true
+duckdb.workspace = true
+getrandom.workspace = true
+microscope-cloud-wire.workspace = true
+microscope-data.workspace = true
+microscope-engine.workspace = true
+microscope-sql.workspace = true
+microscope-telemetry.workspace = true
+microscope-visual.workspace = true
+nix = { workspace = true, features = ["feature", "fs", "net", "poll", "process", "resource", "signal", "term", "time"] }
+regex.workspace = true
+rustyline.workspace = true
+serde = { workspace = true, features = ["rc"] }
+serde_json.workspace = true
+serde_path_to_error.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+toml.workspace = true
+ureq.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nix = { version = "0.31", features = ["personality"] }
+nix = { workspace = true, features = ["personality"] }
 
 [dev-dependencies]
-jsonschema = { version = "0.58", default-features = false }
-microscope-sql = { path = "../microscope-sql", features = ["querygen"] }
-proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
-rustc_apfloat = "=0.2.3"
+microscope-sql = { workspace = true, features = ["querygen"] }
+proptest.workspace = true
+rustc_apfloat.workspace = true
 
 [lints]
 workspace = true

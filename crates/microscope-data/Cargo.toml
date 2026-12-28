@@ -15,13 +15,13 @@ self-probes = ["microscope-primitives/self-probes", "microscope-capture/self-pro
 test-strategies = ["microscope-primitives/test-strategies"]
 
 [dependencies]
-microscope-capture = { path = "../microscope-capture" }
-microscope-primitives = { path = "../microscope-primitives" }
-microscope-syscalls = { path = "../microscope-syscalls" }
+microscope-capture.workspace = true
+microscope-primitives.workspace = true
+microscope-syscalls.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-microscope-sanitize = { path = "../microscope-sanitize" }
-microscope-symbols = { path = "../microscope-symbols" }
+microscope-sanitize.workspace = true
+microscope-symbols.workspace = true
 
 [lints]
 workspace = true

@@ -14,10 +14,8 @@ test-doubles = []
 workspace = true
 
 [dependencies]
-microscope-core = { path = "../microscope-core" }
-microscope-primitives = { path = "../microscope-primitives" }
-rustc_apfloat = "=0.2.3"
+microscope-core.workspace = true
+rustc_apfloat.workspace = true
 
 [dev-dependencies]
-microscope-primitives = { path = "../microscope-primitives", features = ["test-strategies"] }
-proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
+proptest.workspace = true

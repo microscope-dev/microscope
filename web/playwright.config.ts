@@ -14,10 +14,5 @@ export default defineConfig({
   expect: { timeout: 5_000 },
   reporter: [["list"]],
   use: { trace: "retain-on-failure" },
-  projects: [
-    { name: "chromium", use: { ...devices["Desktop Chrome"], channel: "chromium" } },
-    ...(process.env.PLAYWRIGHT_FIREFOX === "1"
-      ? [{ name: "firefox", use: { ...devices["Desktop Firefox"] } }]
-      : []),
-  ],
+  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"], channel: "chromium" } }],
 });

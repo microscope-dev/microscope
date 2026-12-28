@@ -3,11 +3,12 @@ set script-interpreter := ["scripts/hermetic.sh", "bash", "--norc", "-euo", "pip
 set positional-arguments := true
 
 max_test_threads := "32"
-decoding_fuzz_targets := "elf-symbols dwarf-load gopclntab js-source-map image core-dump perf-records capture chunk telemetry-ingest sql-parse macho-image macho-signature debug-map compact-unwind dyld-cache mach-exception macho-core visual-decode"
+decoding_fuzz_targets := "elf-symbols dwarf-load gopclntab js-source-map image core-dump perf-records capture chunk telemetry-ingest sql-parse darwin-syscall-stubs macho-image macho-signature debug-map compact-unwind dyld-cache mach-exception macho-core visual-decode"
 js_files := "web/src web/test web/e2e web/*.ts web/*.json editors/vscode"
 dev_enroll_key := "mse_nvuwg4tponrw64dffvsgk5rnmvxhe33mnrwwk3tufvvwk6jb2nwhedoh"
 miri_seeds := "0..8"
 darwin_pure_rust_crates := "microscope-primitives microscope-core microscope-syscalls microscope-sql microscope-expr microscope-view-dsl microscope-visual"
+test_env := 'export MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config"'
 
 [private]
 default: check
@@ -19,18 +20,13 @@ check *args:
     web_log="$(mktemp)"
     trap 'rm -f "$web_log"' EXIT
     (
-        if [[ ! -f web/node_modules/.modules.yaml || web/pnpm-lock.yaml -nt web/node_modules/.modules.yaml ]]; then
-            (cd web && pnpm install --frozen-lockfile --silent)
-        fi
+        just web-deps
         if [[ ! -f web/generated/microscope.wasm ]] || [[ -n "$(find crates/microscope-primitives/src crates/microscope-syscalls/src crates/microscope-capture/src crates/microscope-data/src crates/microscope-wasm/src -newer web/generated/microscope.wasm -print -quit 2>/dev/null)" ]]; then
-            unset RUSTFLAGS
-            cargo build --quiet --locked -p microscope-wasm --target wasm32-unknown-unknown --profile wasm-dev
-            mkdir -p web/generated
-            out="target/wasm32-unknown-unknown/wasm-dev/microscope_wasm.wasm"
-            cmp -s "$out" web/generated/microscope.wasm 2>/dev/null || cp "$out" web/generated/microscope.wasm
+            just wasm-capture wasm-dev
         fi
-        mkdir -p web/generated
-        cmp -s views/visualizers.wasm web/generated/visualizers.wasm 2>/dev/null || cp views/visualizers.wasm web/generated/visualizers.wasm
+        if [[ ! -f web/generated/visualizers.wasm ]] || [[ -n "$(find views/visualizers-wasm/src sdk/rust-visualizer/src -newer web/generated/visualizers.wasm -print -quit 2>/dev/null)" ]]; then
+            just visualizers-wasm
+        fi
         web/node_modules/.bin/oxlint {{ js_files }}
         web/node_modules/.bin/oxfmt --check {{ js_files }}
         (cd web && ./node_modules/.bin/tsc)
@@ -74,9 +70,9 @@ check *args:
             fi
         fi
 
+        {{test_env}}
         if [[ -n "$pkg_filter" ]]; then
-            MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" XDG_CONFIG_HOME="$PWD/target/test-config" \
-                cargo nextest run --profile check --workspace --exclude microscope \
+            cargo nextest run --profile check --workspace --exclude microscope \
                 --test-threads "$test_threads" -E "$pkg_filter" \
                 --lib --status-level fail --final-status-level slow --failure-output immediate
             if [[ "$(uname -s)" == Darwin ]]; then
@@ -85,8 +81,7 @@ check *args:
                 cargo check --quiet --workspace --exclude microscope --lib
             fi
         else
-            MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" XDG_CONFIG_HOME="$PWD/target/test-config" \
-                cargo nextest run --profile check --workspace --exclude microscope \
+            cargo nextest run --profile check --workspace --exclude microscope \
                 --test-threads "$test_threads" --lib --status-level fail --final-status-level slow \
                 --failure-output immediate "$@"
             if [[ "$(uname -s)" == Darwin ]]; then
@@ -122,8 +117,9 @@ verify:
 stress:
     just verify
     cargo test --locked -p microscope-cli --lib duckdb_matches_interpreter_on_100k_generated_queries -- --ignored
-    ulimit -c 0; MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" \
-        ./scripts/nextest.sh --run-ignored only --test node --test go -E '(binary(node) & test(/^live::live_reads_under_/)) | (binary(go) & test(/_stress$/))'
+    ulimit -c 0
+    {{test_env}}
+    ./scripts/nextest.sh --run-ignored only --test node --test go -E '(binary(node) & test(/^live::live_reads_under_/)) | (binary(go) & test(/_stress$/))'
     MICROSCOPE_E2E_SOAK=1 just web-e2e e2e/soak.spec.ts
     just kind-if-docker
     just props
@@ -136,6 +132,7 @@ stress:
     ./target/debug/microscope-tools node-load --microscope target/debug/microscope --files 500 --runs 3
     just audit-bin "debug"
     just test-bpf-if-installed
+    just test-journald-if-available
 
 # Format all Rust and TypeScript/JSON files in place.
 [group('core')]
@@ -150,9 +147,7 @@ fmt:
     if (( ${#changed_fixtures[@]} > 0 )); then
         rustfmt --edition 2024 "${changed_fixtures[@]}"
     fi
-    if [[ ! -f web/node_modules/.modules.yaml || web/pnpm-lock.yaml -nt web/node_modules/.modules.yaml ]]; then
-        (cd web && pnpm install --frozen-lockfile --silent)
-    fi
+    just web-deps
     web/node_modules/.bin/oxfmt {{ js_files }}
 
 # Enter the hermetic Nix development shell (set MICROSCOPE_SHELL=core for the lean orb shell).
@@ -166,6 +161,7 @@ dev *ARGS="":
 [script]
 test *ARGS:
     ulimit -c 0
+    {{test_env}}
     test_threads="$(nproc)"
     if (( test_threads > {{max_test_threads}} )); then test_threads={{max_test_threads}}; fi
     if [[ "$(uname -s)" == Darwin ]]; then
@@ -186,19 +182,14 @@ test *ARGS:
             profile_args+=(--profile darwin)
         fi
         if (( $# == 0 )); then
-            MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" \
-                ./scripts/nextest.sh "${profile_args[@]}" --workspace --exclude microscope --lib --tests --test-threads "$test_threads"
-            MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" \
-                ./scripts/nextest.sh "${profile_args[@]}" -p microscope --test interfaces --test dap --test-threads "$test_threads"
+            ./scripts/nextest.sh "${profile_args[@]}" --workspace --exclude microscope --lib --tests --test-threads "$test_threads"
+            ./scripts/nextest.sh "${profile_args[@]}" -p microscope --test interfaces --test dap --test-threads "$test_threads"
             CARGO_TARGET_DIR="$PWD/target/sdk-probes" cargo test --quiet --manifest-path sdk/rust-probes/Cargo.toml --features c
         elif (( has_target_selection )); then
-            MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" \
-                ./scripts/nextest.sh "${profile_args[@]}" --test-threads "$test_threads" "$@"
+            ./scripts/nextest.sh "${profile_args[@]}" --test-threads "$test_threads" "$@"
         else
-            MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" \
-                ./scripts/nextest.sh "${profile_args[@]}" --workspace --exclude microscope --lib --tests --test-threads "$test_threads" "$@"
-            MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" \
-                ./scripts/nextest.sh "${profile_args[@]}" -p microscope --test interfaces --test dap --test-threads "$test_threads" "$@"
+            ./scripts/nextest.sh "${profile_args[@]}" --workspace --exclude microscope --lib --tests --test-threads "$test_threads" "$@"
+            ./scripts/nextest.sh "${profile_args[@]}" -p microscope --test interfaces --test dap --test-threads "$test_threads" "$@"
         fi
         exit 0
     fi
@@ -210,8 +201,7 @@ test *ARGS:
     if (( needs_fixtures )); then
         just cache-warm
     fi
-    MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" \
-        ./scripts/nextest.sh --test-threads "$test_threads" "$@"
+    ./scripts/nextest.sh --test-threads "$test_threads" "$@"
     if (( $# == 0 )); then
         CARGO_TARGET_DIR="$PWD/target/sdk-probes" cargo test --quiet --manifest-path sdk/rust-probes/Cargo.toml --features c
     fi
@@ -222,21 +212,16 @@ test *ARGS:
 web *ARGS:
     cmd="${1:-dev}"
     if (( $# > 0 )); then shift; fi
-    ensure_deps() {
-        if [[ ! -f web/node_modules/.modules.yaml || web/pnpm-lock.yaml -nt web/node_modules/.modules.yaml ]]; then
-            (cd web && pnpm install --frozen-lockfile --silent)
-        fi
-    }
     case "$cmd" in
-        dev)        ensure_deps; just wasm wasm-dev; cd web && ./node_modules/.bin/vite --host "${1:-0.0.0.0}" ;;
+        dev)        just web-deps; just wasm wasm-dev; cd web && ./node_modules/.bin/vite --host "${1:-0.0.0.0}" ;;
         lint)       just web-lint ;;
         test)       just web-test "$@" ;;
-        watch)      ensure_deps; just wasm wasm-dev; cd web && ./node_modules/.bin/vitest --project unit --project browser ;;
+        watch)      just web-deps; just wasm wasm-dev; cd web && ./node_modules/.bin/vitest --project unit --project browser ;;
         build)      just web-build ;;
         preview)    just web-build; cd web && ./node_modules/.bin/vite preview --host "${1:-0.0.0.0}" --outDir ../build/web ;;
         e2e)        just web-e2e "$@" ;;
         e2e-cloud)  MICROSCOPE_E2E_SKIP_SERVICES=0 just web-e2e "$@" ;;
-        props)      ensure_deps; cd web && PROPTEST_CASES="${1:-10000}" ./node_modules/.bin/vitest run --project unit ;;
+        props)      just web-deps; cd web && PROPTEST_CASES="${1:-10000}" ./node_modules/.bin/vitest run --project unit ;;
         wasm)       just wasm "$@" ;;
         wasm-bench)
             just wasm wasm
@@ -244,7 +229,7 @@ web *ARGS:
             cd web && ./node_modules/.bin/vitest run --project bench --silent=false
             ;;
         0.0.0.0|127.0.0.1|localhost|*:*)
-            ensure_deps; just wasm wasm-dev; cd web && ./node_modules/.bin/vite --host "$cmd" "$@"
+            just web-deps; just wasm wasm-dev; cd web && ./node_modules/.bin/vite --host "$cmd" "$@"
             ;;
         *) echo "usage: just web [dev|lint|test|watch|build|preview|e2e|e2e-cloud|props|wasm|wasm-bench]" >&2; exit 2 ;;
     esac
@@ -261,12 +246,12 @@ fuzz *ARGS:
     [[ " {{decoding_fuzz_targets}} " == *" $target "* ]] && leaks=0
     ASAN_OPTIONS="detect_leaks=$leaks" cargo fuzz run --codegen-units 16 "$target" -- -detect_leaks="$leaks" "$@"
 
-# Developer tools & benchmarks: `just tool <bench|bench-smoke|cache-push|compiler-matrix|overhead|syscall-overhead|snapshot-pause|node-load|chunk-bench|dump|timings|unwind-oracle|probe-cost|profile-instructions|profile-heap|profile-counters|bench-large> [args]`.
+# Developer tools & benchmarks: `just tool <bench|bench-smoke|cache-push|compiler-matrix|overhead|syscall-overhead|snapshot-pause|node-load|chunk-bench|dump|timings|unwind-oracle|probe-cost|profile-instructions|profile-heap|profile-counters> [args]`.
 [group('focused')]
 [script("bash", "-euo", "pipefail")]
 tool *ARGS:
     if (( $# == 0 )); then
-        echo "usage: just tool <bench|bench-smoke|cache-push|compiler-matrix|overhead|syscall-overhead|snapshot-pause|node-load|chunk-bench|dump|timings|unwind-oracle|probe-cost|profile-instructions|profile-heap|profile-counters|bench-large> [args...]" >&2
+        echo "usage: just tool <bench|bench-smoke|cache-push|compiler-matrix|overhead|syscall-overhead|snapshot-pause|node-load|chunk-bench|dump|timings|unwind-oracle|probe-cost|profile-instructions|profile-heap|profile-counters> [args...]" >&2
         exit 2
     fi
     cmd="$1"; shift
@@ -322,7 +307,7 @@ tool *ARGS:
                 ./target/release/microscope record -o /dev/null -- ./build/test-programs/probes cost-on "$count" | grep "a zone"
             ' _ "$@"
             ;;
-        profile-instructions|profile-heap|profile-counters|bench-large)
+        profile-instructions|profile-heap|profile-counters)
             exec just "$cmd" "$@"
             ;;
         *) echo "unknown tool subcommand: $cmd" >&2; exit 2 ;;
@@ -333,9 +318,7 @@ tool *ARGS:
 [script("bash", "-euo", "pipefail")]
 checkout-example ADDRESS="127.0.0.1:7329":
     scripts/hermetic.sh bash --norc -euo pipefail -c '
-        if [[ ! -f web/node_modules/.modules.yaml || web/pnpm-lock.yaml -nt web/node_modules/.modules.yaml ]]; then
-            (cd web && pnpm install --frozen-lockfile --silent)
-        fi
+        just web-deps
         just wasm wasm-dev
         cargo build --quiet --profile test --bin microscope
     '
@@ -397,26 +380,7 @@ build-release-macos *ARGS: web-build
     export DUCKDB_LIB_DIR="$static_dir"
     cargo build --release --locked --bin microscope "$@"
     binary="target/release/microscope"
-    while IFS= read -r nix_iconv; do
-        [[ -n "$nix_iconv" ]] && llvm-install-name-tool -change "$nix_iconv" /usr/lib/libiconv.2.dylib "$binary"
-    done < <(llvm-objdump --macho --dylibs-used "$binary" | awk '/\/nix\/store\/.*\/libiconv\.2\.dylib/ { print $1 }')
-    llvm-strip -x "$binary"
-    sign_args=(--debugger --hardened)
-    if [[ -n "${APPLE_DEVELOPER_ID_APP:-}" ]]; then
-        sign_args+=(--identity "$APPLE_DEVELOPER_ID_APP")
-    fi
-    ./scripts/sign.sh "${sign_args[@]}" "$binary"
-    bad_dylibs="$(
-        llvm-objdump --macho --dylibs-used "$binary" \
-            | tail -n +2 \
-            | awk '{ print $1 }' \
-            | grep -Ev '^(/usr/lib/|/System/Library/Frameworks/)' || true
-    )"
-    if [[ -n "$bad_dylibs" ]]; then
-        echo "error: $binary links non-system dylibs:" >&2
-        printf '%s\n' "$bad_dylibs" >&2
-        exit 1
-    fi
+    ./scripts/finalize-macos-binary.sh "$binary"
     echo "$binary (aarch64-apple-darwin release, signed, Apple-system dylibs only)"
 
 [private]
@@ -466,8 +430,13 @@ lint:
     env -u RUSTFLAGS cargo clippy --quiet --manifest-path views/visualizers-wasm/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
 
 [private]
+[script]
 props CASES="10000" *ARGS: cache-warm
-    ulimit -c 0; test_threads="$(nproc)"; if (( test_threads > {{max_test_threads}} )); then test_threads={{max_test_threads}}; fi; PROPTEST_CASES="$1" MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" ./scripts/nextest.sh --profile props --test-threads "$test_threads" --lib --bins "${@:2}"
+    ulimit -c 0
+    {{test_env}}
+    test_threads="$(nproc)"
+    if (( test_threads > {{max_test_threads}} )); then test_threads={{max_test_threads}}; fi
+    PROPTEST_CASES="$1" ./scripts/nextest.sh --profile props --test-threads "$test_threads" --lib --bins "${@:2}"
 
 [private]
 [script]
@@ -477,8 +446,13 @@ test-bpf LAUNCHER="/run/wrappers/bin/microscope-bpf" *ARGS: build-test-programs
         exit 1
     fi
     ulimit -c 0
-    MICROSCOPE_BPF_LAUNCHER="$1" MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" \
+    {{test_env}}
+    MICROSCOPE_BPF_LAUNCHER="$1" \
         ./scripts/nextest.sh --run-ignored only --test profiler --test python --test node -E 'test(/(^|::)bpf::/) | (binary(profiler) & test(/^profiler_kernel::/))' "${@:2}"
+    if (( $# <= 1 )); then
+        "$1" ./scripts/nextest.sh --run-ignored only -p microscope-agent --lib \
+            -E 'test(=recorder::telemetry::lifecycle_bpf_tests::live_lifecycle_records_child_exec_and_exit_status)'
+    fi
 
 [private]
 [script]
@@ -488,6 +462,27 @@ test-bpf-if-installed LAUNCHER="/run/wrappers/bin/microscope-bpf":
         exit 0
     fi
     just test-bpf "$1"
+
+[private]
+[script]
+test-journald *ARGS:
+    if [[ ! -S /run/systemd/journal/socket ]]; then
+        echo "error: /run/systemd/journal/socket is missing (systemd-journald not running)." >&2
+        exit 1
+    fi
+    ulimit -c 0
+    {{test_env}}
+    ./scripts/nextest.sh --run-ignored only -p microscope-telemetry --lib \
+        -E 'test(=journald::tests::live_journal_marker_is_read_once_across_cursor_reload)' "$@"
+
+[private]
+[script]
+test-journald-if-available:
+    if [[ ! -S /run/systemd/journal/socket ]] || ! find /var/log/journal /run/log/journal -maxdepth 3 -name '*.journal' -readable -print -quit 2>/dev/null | grep -q .; then
+        echo "WARNING: live journald test SKIPPED (systemd-journald socket or readable journal files unavailable)." >&2
+        exit 0
+    fi
+    just test-journald
 
 [private]
 [script]
@@ -566,14 +561,11 @@ stress-load COUNT="3" *ARGS: build-test-programs
         mode="burners($burner_count)"
     fi
     echo "[stress-load] cpus=$cpus quota=$cpu_quota threads=$test_threads mode=$mode"
-    MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" \
-        MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" \
-        ./scripts/contained.sh setarch "$(uname -m)" \
+    {{test_env}}
+    ./scripts/contained.sh setarch "$(uname -m)" \
         cargo nextest run --profile stress --test-threads "$test_threads" --stress-count "$1" "${@:2}"
     if (( ${SOAK_MINUTES:-0} > 0 )); then
-        MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" \
-            MICROSCOPE_SOAK_SECONDS="$(( SOAK_MINUTES * 60 ))" \
-            MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" \
+        MICROSCOPE_SOAK_SECONDS="$(( SOAK_MINUTES * 60 ))" \
             ./scripts/contained.sh setarch "$(uname -m)" \
             cargo nextest run --profile soak --no-capture --run-ignored only --test tokio -E 'test(=soak::soak)'
     fi
@@ -595,37 +587,39 @@ agent-dev PROFILE="test" SERVER="http://127.0.0.1:3000" LAUNCHER="/run/wrappers/
 
 [private]
 [script]
-visualizers-wasm:
-    RUSTFLAGS="--remap-path-prefix=$(pwd -P)=/microscope" cargo build --quiet --locked --manifest-path views/visualizers-wasm/Cargo.toml --target wasm32-unknown-unknown --release
-    out="views/visualizers-wasm/target/wasm32-unknown-unknown/release/microscope_builtins_wasm.wasm"
-    cmp -s "$out" views/visualizers.wasm 2>/dev/null || cp "$out" views/visualizers.wasm
-    mkdir -p web/generated
-    cmp -s views/visualizers.wasm web/generated/visualizers.wasm 2>/dev/null || cp views/visualizers.wasm web/generated/visualizers.wasm
+web-deps:
+    if [[ ! -f web/node_modules/.modules.yaml || web/pnpm-lock.yaml -nt web/node_modules/.modules.yaml ]]; then
+        (cd web && pnpm install --frozen-lockfile --silent)
+    fi
 
 [private]
 [script]
-wasm PROFILE="wasm":
+visualizers-wasm:
+    RUSTFLAGS="--remap-path-prefix=$(pwd -P)=/microscope" cargo build --quiet --locked --manifest-path views/visualizers-wasm/Cargo.toml --target wasm32-unknown-unknown --release
+    out="views/visualizers-wasm/target/wasm32-unknown-unknown/release/microscope_builtins_wasm.wasm"
+    mkdir -p web/generated
+    cmp -s "$out" web/generated/visualizers.wasm 2>/dev/null || cp "$out" web/generated/visualizers.wasm
+
+[private]
+[script]
+wasm-capture PROFILE="wasm":
     unset RUSTFLAGS
     cargo build --quiet --locked -p microscope-wasm --target wasm32-unknown-unknown --profile "$1"
     mkdir -p web/generated
     out="target/wasm32-unknown-unknown/$1/microscope_wasm.wasm"
     cmp -s "$out" web/generated/microscope.wasm 2>/dev/null || cp "$out" web/generated/microscope.wasm
-    cmp -s views/visualizers.wasm web/generated/visualizers.wasm 2>/dev/null || cp views/visualizers.wasm web/generated/visualizers.wasm
+
+[private]
+wasm PROFILE="wasm": visualizers-wasm (wasm-capture PROFILE)
 
 [private]
 [script]
-web-build: (wasm "wasm")
-    if [[ ! -f web/node_modules/.modules.yaml || web/pnpm-lock.yaml -nt web/node_modules/.modules.yaml ]]; then
-        (cd web && pnpm install --frozen-lockfile --silent)
-    fi
+web-build: web-deps (wasm "wasm")
     cd web && ./node_modules/.bin/vite build --logLevel warn --outDir ../build/web --emptyOutDir
 
 [private]
 [script]
-web-lint:
-    if [[ ! -f web/node_modules/.modules.yaml || web/pnpm-lock.yaml -nt web/node_modules/.modules.yaml ]]; then
-        (cd web && pnpm install --frozen-lockfile --silent)
-    fi
+web-lint: web-deps
     web/node_modules/.bin/oxlint {{ js_files }}
     web/node_modules/.bin/oxfmt --check {{ js_files }}
     cd web && ./node_modules/.bin/tsc
@@ -642,6 +636,7 @@ web-test *ARGS: web-lint (wasm "wasm-dev")
 [private]
 [script]
 web-e2e *ARGS: web-build
+    python3 ./scripts/build_fixtures.py visualizers
     cargo build --quiet --profile test --bin microscope
     if [[ "$(uname -s)" == Darwin ]]; then
         ./scripts/sign.sh --debugger ./target/debug/microscope >/dev/null
@@ -711,20 +706,6 @@ profile-heap PROGRAM:
 profile-counters PROGRAM:
     cargo build --quiet --profile profiling --bin microscope-tools
     perf stat -e instructions:u,cycles:u,cache-references:u,cache-misses:u,branch-misses:u ./target/profiling/microscope-tools load "$1" >/dev/null
-
-[private]
-[script]
-bench-large:
-    large_commit="d089093868eba621d618c059b9bb7374dd61c9fe"
-    large_digest="db849566d2cc0547bdb9c209da44075a9b6dd1b14b45b1814cadfce8ae44e480"
-    dir="$PWD/target/bench/large"
-    [[ -d "$dir/src" ]] || git worktree add --quiet --detach "$dir/src" "$large_commit"
-    git -C "$dir/src" checkout --quiet --detach "$large_commit"
-    (cd "$dir/src" && RUSTFLAGS="$RUSTFLAGS --remap-path-prefix=$dir/src=/microscope" CARGO_TARGET_DIR="$dir/target" cargo build --quiet --bin microscope)
-    cp "$dir/target/debug/microscope" "$dir/microscope"
-    digest="$(sha256sum "$dir/microscope" | cut -d' ' -f1)"
-    [[ "$digest" == "$large_digest" ]] || { echo "error: large digest is $digest, not $large_digest" >&2; exit 1; }
-    echo "$dir/microscope $digest"
 
 [private]
 [script("bash", "-euo", "pipefail")]

@@ -99,7 +99,7 @@ const BUILT_IN_KERNELS: [(&str, &str, &[u8]); 1] = [(
     include_bytes!("../../../../views/kernels/rust-btree.wasm"),
 )];
 
-const BUILT_IN_VISUALIZERS_WASM: &[u8] = include_bytes!("../../../../views/visualizers.wasm");
+const BUILT_IN_VISUALIZERS_WASM: &[u8] = microscope_visual::BUILT_IN_VISUALIZERS_WASM;
 
 const BUILT_IN_RENDERER_NAMES: [&str; 10] = [
     "line-plot",

@@ -9,33 +9,33 @@ readme = "../../README.md"
 publish = false
 
 [dependencies]
-anyhow = "1.0"
-aws-lc-rs = "1.19"
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
-base64 = "0.22"
-flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
-lz4_flex = { version = "0.12", default-features = false }
-microscope-cloud-wire = { path = "../microscope-cloud-wire" }
-microscope-data = { path = "../microscope-data" }
-nix = { version = "0.31", features = ["feature", "fs", "net", "process", "socket", "time", "uio"] }
-notify = { version = "8.2", default-features = false }
-opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic", "logs", "metrics", "trace"] }
-prost = "0.14"
-regex = "1.13"
-serde = { version = "1.0", features = ["derive", "rc"] }
-serde_json = "1.0"
-snap = "1.1"
-tokio = { version = "1.52", features = ["fs", "io-std", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
-tonic = { version = "0.14", default-features = false, features = ["codegen", "gzip", "router", "server", "transport", "zstd"] }
-ureq = { version = "3.6", default-features = false, features = ["rustls"] }
-zstd = "0.14"
+anyhow.workspace = true
+aws-lc-rs.workspace = true
+axum = { workspace = true, features = ["json"] }
+base64.workspace = true
+flate2.workspace = true
+lz4_flex.workspace = true
+microscope-cloud-wire.workspace = true
+microscope-data.workspace = true
+nix = { workspace = true, features = ["feature", "fs", "net", "process", "socket", "time", "uio"] }
+notify.workspace = true
+opentelemetry-proto.workspace = true
+prost.workspace = true
+regex.workspace = true
+serde = { workspace = true, features = ["rc"] }
+serde_json.workspace = true
+snap.workspace = true
+tokio.workspace = true
+tonic.workspace = true
+ureq.workspace = true
+zstd.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-notify = { version = "8.2", default-features = false, features = ["macos_kqueue"] }
+notify = { workspace = true, features = ["macos_kqueue"] }
 
 [dev-dependencies]
-getrandom = "0.3"
-proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
+getrandom.workspace = true
+proptest.workspace = true
 
 [lints]
 workspace = true

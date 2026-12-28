@@ -1122,11 +1122,11 @@ export fn draw(which: u32) u64 {
 
 #[test]
 fn builtins_wasm_compiles_and_draws_under_wasmi() {
-    let wasm = include_bytes!("../../../views/visualizers.wasm");
+    let wasm = crate::BUILT_IN_VISUALIZERS_WASM;
     let engine = crate::VisualEngine::new();
     let compiled = engine
         .compile(wasm)
-        .expect("compile views/visualizers.wasm");
+        .expect("compile built-in visualizers.wasm");
     assert_eq!(
         compiled.names(),
         &[

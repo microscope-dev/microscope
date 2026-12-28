@@ -9,21 +9,20 @@ readme = "../../README.md"
 publish = false
 
 [dependencies]
-aws-lc-rs = "1.19"
-base64 = "0.22"
-foldhash = "0.2"
-memchr = "2.8"
-microscope-capture = { path = "../microscope-capture" }
-microscope-primitives = { path = "../microscope-primitives" }
-microscope-syscalls = { path = "../microscope-syscalls" }
-regex = "1.13"
-serde = { version = "1.0", features = ["derive", "rc"] }
-serde_json = "1.0"
-thiserror = "2.0"
+aws-lc-rs.workspace = true
+base64.workspace = true
+foldhash.workspace = true
+memchr.workspace = true
+microscope-capture.workspace = true
+microscope-primitives.workspace = true
+microscope-syscalls.workspace = true
+regex.workspace = true
+serde = { workspace = true, features = ["rc"] }
+serde_json.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
-proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
-zerocopy = { version = "0.8", features = ["alloc", "derive"] }
+proptest.workspace = true
 
 [lints]
 workspace = true

@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::cache::{DEFAULT_CAPACITY, ImageCache, Key};
+use crate::test_scratch::ScratchDir;
 use crate::tools::dump::{Options, Section};
 
 fn fixture(name: &str) -> PathBuf {
@@ -10,39 +11,6 @@ fn fixture(name: &str) -> PathBuf {
         .join("../..")
         .join("build/test-programs")
         .join(name)
-}
-
-struct ScratchDir(PathBuf);
-
-impl ScratchDir {
-    fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("microscope-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-
-    fn join(&self, name: &str) -> PathBuf {
-        self.0.join(name)
-    }
-
-    fn copy(&self, from: &Path, name: &str) -> PathBuf {
-        let to = self.join(name);
-        let status = std::process::Command::new("cp")
-            .arg("-r")
-            .arg(from)
-            .arg(&to)
-            .status()
-            .unwrap();
-        assert!(status.success());
-        to
-    }
-}
-
-impl Drop for ScratchDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }
 
 fn search(directories: &[&Path]) -> super::super::DebugFileSearch {

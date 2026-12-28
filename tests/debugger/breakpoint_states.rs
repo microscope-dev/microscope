@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use microscope::{
     Breakpoint, BreakpointHit, BreakpointId, BreakpointLocation, BreakpointOptions, BreakpointSpec,
     DebuggerEvent, ExitStatus, HitCondition, LineNumber, StepKind, StopReason, ThreadState,
-    VirtualAddress, WatchAccess, Watchpoint, WatchpointId, WatchpointOptions,
+    VirtualAddress, WatchAccess, Watchpoint, WatchpointOptions,
 };
 use support::Scenario;
 
@@ -66,40 +66,6 @@ async fn breakpoint(scenario: &mut Scenario, id: BreakpointId) -> Option<Breakpo
         .cloned()
 }
 
-async fn wait_for_hits(scenario: &Scenario, id: BreakpointId, count: u64) {
-    wait_for(scenario, count, |snapshot| {
-        snapshot
-            .breakpoints
-            .iter()
-            .find(|breakpoint| breakpoint.id == id)
-            .expect("breakpoint exists")
-            .hit_count
-    })
-    .await;
-}
-
-async fn wait_for_watch_hits(scenario: &Scenario, id: WatchpointId, count: u64) {
-    wait_for(scenario, count, |snapshot| {
-        snapshot
-            .watchpoints
-            .iter()
-            .find(|watchpoint| watchpoint.id == id)
-            .expect("watchpoint exists")
-            .hit_count
-    })
-    .await;
-}
-
-async fn wait_for(
-    scenario: &Scenario,
-    count: u64,
-    hit_count: impl Fn(&microscope::StateSnapshot) -> u64 + Sync,
-) {
-    scenario
-        .snapshot_until(&format!("{count} hits"), hit_count, |&hits| hits >= count)
-        .await;
-}
-
 async fn global(scenario: &Scenario, name: &str) -> u64 {
     let handle = scenario.handle();
     let address = scenario.operation(name, handle.runtime_address(name)).await;
@@ -136,7 +102,7 @@ async fn a_breakpoint_disabled_while_running_keeps_its_count_until_enabled() {
     let mut scenario = Scenario::launch("hit-count-spin");
     let spun = counting(&scenario, "spun", "==1000000000").await;
     let running = scenario.start_running().await;
-    wait_for_hits(&scenario, spun.id, 100).await;
+    scenario.wait_for_breakpoint_hits(spun.id, 100).await;
 
     let disabled = set_enabled(&scenario, spun.id, false).await;
     assert!(!disabled.enabled);
@@ -164,7 +130,9 @@ async fn a_breakpoint_disabled_while_running_keeps_its_count_until_enabled() {
     assert!(enabled.enabled);
     assert_eq!(enabled.hit_count, frozen);
     let _running = scenario.start_resuming().await;
-    wait_for_hits(&scenario, spun.id, frozen + 100).await;
+    scenario
+        .wait_for_breakpoint_hits(spun.id, frozen + 100)
+        .await;
     scenario.shutdown().await;
 }
 
@@ -292,7 +260,7 @@ async fn a_watchpoint_enabled_again_reports_no_change_made_while_disabled() {
         .await;
 
     let running = scenario.start_resuming().await;
-    wait_for_watch_hits(&scenario, stores.id, 100).await;
+    scenario.wait_for_watchpoint_hits(stores.id, 100).await;
     let enabled = scenario.operation("enable", set_enabled(true)).await;
     assert!(enabled.enabled);
     let at_enable = scenario
@@ -303,7 +271,9 @@ async fn a_watchpoint_enabled_again_reports_no_change_made_while_disabled() {
         .find(|watchpoint| watchpoint.id == stores.id)
         .expect("watchpoint")
         .hit_count;
-    wait_for_watch_hits(&scenario, stores.id, at_enable + 100).await;
+    scenario
+        .wait_for_watchpoint_hits(stores.id, at_enable + 100)
+        .await;
     scenario.operation("pause", scenario.handle().pause()).await;
     assert_eq!(
         running.await.expect("resume task").expect("resume"),

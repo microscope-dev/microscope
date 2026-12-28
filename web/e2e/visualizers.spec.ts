@@ -8,6 +8,7 @@ import {
   card,
   continueButton,
   drawings,
+  fixture,
   fixtureViews,
   lifeViews,
   visualization,
@@ -291,7 +292,7 @@ test.describe("canvas visualizations", () => {
   test("thousands of shapes draw crisply at 2× and are named and opened by the pointer", async ({
     page,
   }, info) => {
-    const cellsWasm = await readFile(path.join(import.meta.dirname, "visualizers/cells.wasm"));
+    const cellsWasm = await readFile(fixture("cells.wasm"));
     const views = await viewsDir(info, {
       "cells.views": lifeViews({
         cells: "        cells = bytes(&cells[0][0], sizeof(cells))\n        columns = 64",

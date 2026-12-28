@@ -160,22 +160,12 @@ fn the_vdso_and_a_file_read_after_it_have_their_own_images() {
 #[cfg(target_os = "linux")]
 #[test]
 fn unhit_mapped_images_stay_unloaded_until_touched_and_share_cached_tables() {
-    struct TempDir(std::path::PathBuf);
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     // Use a private cache directory when possible so concurrent test processes
     // touching the shared `MICROSCOPE_CACHE_DIR` cannot bump file mtime/ctime
     // via `utimensat` between the two loads and invalidate the live-hit stamp.
-    let private_dir = TempDir(std::env::temp_dir().join(format!(
-        "microscope-syscall-stacks-cache-{}",
-        std::process::id()
-    )));
+    let private_dir = crate::test_scratch::TempDir::new("syscall-stacks-cache");
     let private_cache = crate::cache::configure(Some(crate::cache::Setting::Directory(
-        private_dir.0.clone(),
+        private_dir.path().to_path_buf(),
     )))
     .is_ok();
 

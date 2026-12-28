@@ -15,19 +15,19 @@ self-probes = ["microscope-primitives/self-probes", "microscope-probes/enabled"]
 workspace = true
 
 [dependencies]
-anyhow = "1.0"
-getrandom = "0.3"
-microscope-core = { path = "../microscope-core" }
-microscope-primitives = { path = "../microscope-primitives" }
-microscope-probes = { path = "../../sdk/rust-probes" }
-mimalloc = { version = "0.1", default-features = false }
-rayon = "1.11"
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-thiserror = "2.0"
+anyhow.workspace = true
+getrandom.workspace = true
+microscope-core.workspace = true
+microscope-primitives.workspace = true
+microscope-probes.workspace = true
+mimalloc.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31", features = ["process", "resource", "time"] }
+nix = { workspace = true, features = ["process", "resource", "time"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-perf-event = "0.4"
+perf-event.workspace = true

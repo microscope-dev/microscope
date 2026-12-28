@@ -249,6 +249,8 @@ pub use microscope_data::{object, sanitize, symbols, syscalls, view as capture_v
 
 pub use backend::syscall_engines;
 #[cfg(test)]
+mod test_scratch;
+#[cfg(test)]
 pub(crate) use microscope_primitives::test_strategies;
 
 #[doc(hidden)]

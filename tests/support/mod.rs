@@ -25,7 +25,7 @@ use microscope::{
     Backtrace, Breakpoint, BreakpointId, BreakpointSpec, CoreDumpOptions, Debugger, DebuggerEvent,
     DebuggerHandle, ExceptionDisposition, ExecutionId, ExitStatus, LaunchOptions, LineNumber,
     LoadedModuleSnapshot, ProcessId, Program, RegisterRole, RegisterSnapshot, Result, ResumeScope,
-    StackFrameId, StateSnapshot, StepKind, StopReason, ThreadId, VirtualAddress,
+    StackFrameId, StateSnapshot, StepKind, StopReason, ThreadId, VirtualAddress, WatchpointId,
 };
 #[cfg(target_os = "linux")]
 use nix::sys::personality::{self, Persona};
@@ -104,6 +104,15 @@ pub fn corrupt_section(from: &Path, to: &Path, section: &str) {
 impl Drop for ScratchDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub struct Reaped(pub Child);
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 
@@ -819,6 +828,38 @@ impl Scenario {
             }
             tokio::time::sleep(Duration::from_millis(1)).await; // sleep-ok: poll
         }
+    }
+
+    pub async fn wait_for_breakpoint_hits(&self, id: BreakpointId, count: u64) {
+        self.snapshot_until(
+            &format!("breakpoint {id} has {count} hits"),
+            |snapshot| {
+                snapshot
+                    .breakpoints
+                    .iter()
+                    .find(|breakpoint| breakpoint.id == id)
+                    .expect("breakpoint exists")
+                    .hit_count
+            },
+            |&hits| hits >= count,
+        )
+        .await;
+    }
+
+    pub async fn wait_for_watchpoint_hits(&self, id: WatchpointId, count: u64) {
+        self.snapshot_until(
+            &format!("watchpoint {id} has {count} hits"),
+            |snapshot| {
+                snapshot
+                    .watchpoints
+                    .iter()
+                    .find(|watchpoint| watchpoint.id == id)
+                    .expect("watchpoint exists")
+                    .hit_count
+            },
+            |&hits| hits >= count,
+        )
+        .await;
     }
 
     pub async fn shutdown(mut self) -> Option<ExitStatus> {

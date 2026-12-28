@@ -43,7 +43,7 @@ keep=(
 
     MICROSCOPE_SWARM_STEPS MICROSCOPE_SWARM_SEED
     MICROSCOPE_RING_LEASE_DIR MICROSCOPE_BPF_FAULTS MICROSCOPE_SHELL
-    MICROSCOPE_E2E_SKIP_SERVICES MICROSCOPE_E2E_SOAK PLAYWRIGHT_FIREFOX
+    MICROSCOPE_E2E_SKIP_SERVICES MICROSCOPE_E2E_SOAK
     SOAK_MINUTES
 
     APPLE_DEVELOPER_ID_APP APPLE_DEVELOPER_ID_INSTALLER APPLE_NOTARY_PROFILE
@@ -111,6 +111,8 @@ fi
 hash_inputs=(
     "$repo/flake.nix"
     "$repo/flake.lock"
+    "$repo/nix/debian-python-debs.nix"
+    "$repo/nix/debian-node-debs.nix"
 )
 if [[ "$shell_attr" == "default" || "$shell_attr" == "full" || "$shell_attr" == "profile" ]]; then
     hash_inputs+=(

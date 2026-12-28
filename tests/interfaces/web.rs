@@ -1131,10 +1131,9 @@ fn repository_views_reload_and_only_dashboard_sources_are_listed() {
     let staging = root.join("staging");
     fs::create_dir(&staging).unwrap();
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/c/life");
-    for file in ["life.views", "life.wasm"] {
-        fs::copy(fixtures.join(file), staging.join(file)).unwrap();
-    }
-    let life_wasm = fs::read(fixtures.join("life.wasm")).unwrap();
+    fs::copy(fixtures.join("life.views"), staging.join("life.views")).unwrap();
+    fs::copy(fixture("life.wasm"), staging.join("life.wasm")).unwrap();
+    let life_wasm = fs::read(fixture("life.wasm")).unwrap();
     fs::write(staging.join("not-wasm.wasm"), b"not a wasm module").unwrap();
     fs::write(staging.join("big.wasm"), vec![0u8; 5 * 1024 * 1024]).unwrap();
     fs::write(root.join("outside.wasm"), &life_wasm).unwrap();
@@ -1179,9 +1178,12 @@ fn repository_views_reload_and_only_dashboard_sources_are_listed() {
 fn views_given_on_the_command_line_draw_and_reload_when_their_files_change() {
     let scratch = ScratchDir::new("web-views");
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/c/life");
-    for file in ["life.views", "life.wasm"] {
-        std::fs::copy(fixtures.join(file), scratch.path().join(file)).expect("copy");
-    }
+    std::fs::copy(
+        fixtures.join("life.views"),
+        scratch.path().join("life.views"),
+    )
+    .expect("copy");
+    std::fs::copy(fixture("life.wasm"), scratch.path().join("life.wasm")).expect("copy");
     let views = scratch.path().display().to_string();
     let web = Web::start_debug(&["--views-dir", &views, &fixture("life")]);
 
@@ -1433,7 +1435,7 @@ fn setup_cpp_slice_views(scratch: &Path) -> std::path::PathBuf {
     std::fs::create_dir_all(&views_dir).expect("create views dir");
     let tree_src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cpp/tree");
     std::fs::copy(tree_src.join("tree.views"), views_dir.join("tree.views")).expect("copy views");
-    std::fs::copy(tree_src.join("tree.wasm"), views_dir.join("tree.wasm")).expect("copy tree.wasm");
+    std::fs::copy(fixture("tree.wasm"), views_dir.join("tree.wasm")).expect("copy tree.wasm");
     std::fs::write(
         views_dir.join("extra.views"),
         "\

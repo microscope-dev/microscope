@@ -9,25 +9,13 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 readonly max_lines=2000
 
-# Existing files above max_lines; caps may only shrink, never grow.
-declare -A allow_lines=(
-    ["tests/profiler/syscalls.rs"]=3263
-    ["crates/microscope-debuginfo/src/image/tests.rs"]=2836
-    ["tests/debugger/values.rs"]=2613
-    ["tests/debugger/stepping.rs"]=2439
-    ["crates/microscope-capture/src/analysis/tests.rs"]=2388
-    ["tests/debugger/watchpoints.rs"]=2299
-    ["tests/debugger/post_mortem.rs"]=2208
-)
-
 failed=0
 
 while IFS= read -r file; do
     lines=$(wc -l < "$file")
-    limit="${allow_lines[$file]:-$max_lines}"
-    if (( lines > limit )); then
+    if (( lines > max_lines )); then
         printf 'error: %s has %d lines (limit %d); split or trim instead of appending\n' \
-            "$file" "$lines" "$limit" >&2
+            "$file" "$lines" "$max_lines" >&2
         failed=1
     fi
 done < <(

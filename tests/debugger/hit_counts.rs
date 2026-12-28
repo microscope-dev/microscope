@@ -65,23 +65,6 @@ async fn breakpoint(scenario: &mut Scenario, id: BreakpointId) -> Breakpoint {
         .expect("breakpoint exists")
 }
 
-async fn wait_for_hits(scenario: &Scenario, id: BreakpointId, count: u64) {
-    scenario
-        .snapshot_until(
-            &format!("breakpoint {id} has {count} hits"),
-            |snapshot| {
-                snapshot
-                    .breakpoints
-                    .iter()
-                    .find(|breakpoint| breakpoint.id == id)
-                    .expect("breakpoint exists")
-                    .hit_count
-            },
-            |&hits| hits >= count,
-        )
-        .await;
-}
-
 async fn global(scenario: &Scenario, name: &str) -> u64 {
     let handle = scenario.handle();
     let address = scenario.operation(name, handle.runtime_address(name)).await;
@@ -698,7 +681,7 @@ async fn pause_amend_and_shutdown_interrupt_endless_skipped_hits() {
     let spun = add(&scenario, "spun", "==1000000000").await;
 
     let running = scenario.start_running().await;
-    wait_for_hits(&scenario, spun.id, 100).await;
+    scenario.wait_for_breakpoint_hits(spun.id, 100).await;
     scenario.operation("pause", scenario.handle().pause()).await;
     let paused = running.await.expect("run task").expect("run");
     assert_eq!(paused, StopReason::Pause);
@@ -742,7 +725,9 @@ async fn pause_amend_and_shutdown_interrupt_endless_skipped_hits() {
         .await;
 
     let _running = scenario.start_resuming().await;
-    wait_for_hits(&scenario, spun.id, hit.hit_count + 100).await;
+    scenario
+        .wait_for_breakpoint_hits(spun.id, hit.hit_count + 100)
+        .await;
     scenario.shutdown().await;
 }
 
@@ -771,7 +756,9 @@ async fn repeated_pauses_among_skipped_hits_each_end_their_execution_in_one_stop
     let mut hits_before = 0;
 
     for round in 0..8 {
-        wait_for_hits(&scenario, spun.id, hits_before + 50).await;
+        scenario
+            .wait_for_breakpoint_hits(spun.id, hits_before + 50)
+            .await;
         let InferiorState::Running {
             execution_id: Some(execution),
             ..
@@ -895,7 +882,7 @@ async fn attached_processes_skip_hits_and_detach_mid_run_unharmed() {
         .await;
 
     let _running = scenario.start_resuming().await;
-    wait_for_hits(&scenario, spun.id, 350).await;
+    scenario.wait_for_breakpoint_hits(spun.id, 350).await;
     scenario.shutdown().await;
 
     let mut reattached = Scenario::attached("reattached", child.attach().await);

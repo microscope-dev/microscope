@@ -2010,7 +2010,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
- "base64 0.22.1",
  "getrandom 0.3.4",
  "k8s-openapi",
  "kube",
@@ -2021,7 +2020,6 @@ dependencies = [
  "nix",
  "object",
  "rustix 1.1.6",
- "rustls",
  "serde",
  "serde_json",
  "thiserror",
@@ -2074,7 +2072,6 @@ dependencies = [
  "microscope-visual",
  "nix",
  "regex",
- "rustix 1.1.6",
  "rustyline",
  "serde",
  "serde_json",
@@ -2105,14 +2102,11 @@ dependencies = [
 name = "microscope-core"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "cpp_demangle",
  "foldhash 0.2.0",
  "microscope-primitives",
  "rayon",
  "rustc-demangle",
- "serde",
- "serde_json",
  "thiserror",
  "twox-hash",
 ]
@@ -2201,7 +2195,6 @@ name = "microscope-expr"
 version = "0.1.0"
 dependencies = [
  "microscope-core",
- "microscope-primitives",
  "rustc_apfloat",
 ]
 
@@ -2215,9 +2208,7 @@ dependencies = [
  "microscope-data",
  "microscope-telemetry",
  "microscope-visual",
- "serde",
  "serde_json",
- "thiserror",
  "tokio",
 ]
 
@@ -2265,7 +2256,6 @@ dependencies = [
  "microscope-runtimes",
  "object",
  "serde_json",
- "thiserror",
  "twox-hash",
  "zerocopy",
 ]
@@ -2291,10 +2281,7 @@ dependencies = [
  "microscope-core",
  "microscope-debuginfo",
  "microscope-primitives",
- "serde_json",
  "thiserror",
- "twox-hash",
- "zerocopy",
 ]
 
 [[package]]
