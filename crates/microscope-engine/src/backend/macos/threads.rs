@@ -104,7 +104,9 @@ pub fn write_debug_state(port: &SendRight, state: &ArmDebugState64) -> Result<()
 #[cfg(test)]
 #[must_use]
 pub fn self_has_thread_named(needle: &str) -> bool {
-    let self_task = sys::self_task_send_right();
+    let Ok(self_task) = sys::self_task_send_right() else {
+        return false;
+    };
     let Ok(ports) = sys::task_threads(&self_task) else {
         return false;
     };

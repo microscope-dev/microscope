@@ -260,6 +260,9 @@ pub(super) struct ProcFdInfo {
 #[repr(C, align(8))]
 pub(super) struct AlignedBytes<const N: usize>(pub(super) [u8; N]);
 
+#[repr(C, align(16))]
+pub(super) struct AlignedBytes16<const N: usize>(pub(super) [u8; N]);
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(super) struct SigAction {

@@ -12,7 +12,7 @@ use std::ffi::{c_char, c_int, c_uint, c_void};
 use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 
 #[allow(unused_imports)]
 pub use super::posix::{
@@ -33,8 +33,8 @@ pub use super::types::{
     VM_PROT_EXECUTE, VM_PROT_READ, VM_PROT_WRITE, VmRegionInfo,
 };
 use super::types::{
-    AlignedBytes, ProcBsdInfo, ProcFdInfo, SigAction, c_bytes_to_string, parse_proc_taskinfo,
-    parse_procargs2,
+    AlignedBytes, AlignedBytes16, ProcBsdInfo, ProcFdInfo, SigAction, c_bytes_to_string,
+    parse_proc_taskinfo, parse_procargs2,
 };
 use super::wire::{
     ARM_THREAD_STATE64_BYTES, ARM_THREAD_STATE64_COUNT, ARM_THREAD_STATE64_FLAVOR, ArmThreadState64,
@@ -179,7 +179,7 @@ unsafe extern "C" {
 #[must_use]
 pub fn current_thread_id() -> u32 {
     let mut tid = 0_u64;
-    // SAFETY: Passing NULL queries the current thread's Darwin thread ID.
+    // SAFETY: `pthread_threadid_np(NULL, &tid)` queries the current thread and writes 8 bytes to initialized `tid`.
     let _ = unsafe { pthread_threadid_np(std::ptr::null_mut(), &raw mut tid) };
     #[expect(
         clippy::cast_possible_truncation,
@@ -192,7 +192,7 @@ pub fn current_thread_id() -> u32 {
 
 fn sysctl_string(name: &std::ffi::CStr) -> Option<String> {
     let mut len: usize = 0;
-    // SAFETY: Queries byte length of `name`.
+    // SAFETY: `name` is NUL-terminated, `oldp` is NULL (size query), and `&mut len` is valid writable storage.
     if unsafe {
         sysctlbyname(
             name.as_ptr(),
@@ -207,7 +207,7 @@ fn sysctl_string(name: &std::ffi::CStr) -> Option<String> {
         return None;
     }
     let mut buf = vec![0_u8; len];
-    // SAFETY: `buf` has capacity `len`.
+    // SAFETY: `name` is NUL-terminated, `buf` is uniquely owned with `len` writable bytes, and `&mut len` holds its byte capacity.
     if unsafe {
         sysctlbyname(
             name.as_ptr(),
@@ -239,7 +239,7 @@ pub fn process_path(pid: u32) -> Option<PathBuf> {
     let raw = c_int::try_from(pid).ok()?;
     let mut buf = vec![0_u8; PROC_PIDPATHINFO_MAXSIZE];
     let cap = u32::try_from(buf.len()).ok()?;
-    // SAFETY: `buf` has capacity `PROC_PIDPATHINFO_MAXSIZE`.
+    // SAFETY: `buf` is a uniquely owned writable buffer of `cap` (`PROC_PIDPATHINFO_MAXSIZE`) bytes.
     let n = unsafe { proc_pidpath(raw, buf.as_mut_ptr().cast::<c_void>(), cap) };
     if n <= 0 {
         return None;
@@ -252,7 +252,7 @@ pub(super) fn proc_bsdinfo(pid: u32) -> Option<ProcBsdInfo> {
     let raw = c_int::try_from(pid).ok()?;
     let mut info = ProcBsdInfo::default();
     let size = c_int::try_from(size_of::<ProcBsdInfo>()).ok()?;
-    // SAFETY: `info` matches `struct proc_bsdinfo` (136 bytes).
+    // SAFETY: `info` is `#[repr(C)]` matching Darwin `struct proc_bsdinfo` (136 bytes) and `size == size_of::<ProcBsdInfo>()`.
     let n = unsafe {
         proc_pidinfo(
             raw,
@@ -267,7 +267,7 @@ pub(super) fn proc_bsdinfo(pid: u32) -> Option<ProcBsdInfo> {
 
 #[must_use]
 pub fn list_all_pids() -> Vec<u32> {
-    // SAFETY: Size query for `proc_listpids`.
+    // SAFETY: Passing NULL buffer and 0 size performs a Darwin `proc_listpids` byte-length query without writing.
     let needed = unsafe { proc_listpids(PROC_ALL_PIDS, 0, std::ptr::null_mut(), 0) };
     if needed <= 0 {
         return Vec::new();
@@ -275,7 +275,7 @@ pub fn list_all_pids() -> Vec<u32> {
     let count = (usize::try_from(needed).unwrap_or(0) / size_of::<c_int>()).saturating_add(32);
     let mut raw = vec![0_i32; count];
     let bytes = c_int::try_from(raw.len().saturating_mul(size_of::<c_int>())).unwrap_or(0);
-    // SAFETY: `raw` has capacity `bytes`.
+    // SAFETY: `raw` is a uniquely owned `Vec<i32>` of at least `bytes` writable bytes (`bytes <= raw.len() * 4`).
     let actual =
         unsafe { proc_listpids(PROC_ALL_PIDS, 0, raw.as_mut_ptr().cast::<c_void>(), bytes) };
     if actual <= 0 {
@@ -301,7 +301,7 @@ pub fn process_threads(pid: u32) -> Vec<u64> {
     loop {
         let mut tids = vec![0_u64; cap];
         let bytes = c_int::try_from(tids.len().saturating_mul(size_of::<u64>())).unwrap_or(0);
-        // SAFETY: `tids` has capacity `bytes`.
+        // SAFETY: `tids` is uniquely owned with `tids.len() * 8 >= bytes` writable bytes, 8-byte aligned for `u64` thread IDs.
         let n = unsafe {
             proc_pidinfo(
                 raw,
@@ -329,7 +329,7 @@ pub fn process_task_stats(pid: u32) -> Option<ProcessTaskStats> {
     let raw = c_int::try_from(pid).ok()?;
     let mut buf = [0_u8; 96];
     let size = c_int::try_from(buf.len()).ok()?;
-    // SAFETY: `buf` matches `sizeof(struct proc_taskinfo)` (96 bytes).
+    // SAFETY: `buf` is a 96-byte writable byte array (`size == 96`) matching `sizeof(struct proc_taskinfo)` for `PROC_PIDTASKINFO`.
     let n = unsafe {
         proc_pidinfo(
             raw,
@@ -348,7 +348,7 @@ pub(super) fn for_each_socket_fd(pid: u32, mut visit: impl FnMut(&[u8; 792])) {
     let Ok(raw) = c_int::try_from(pid) else {
         return;
     };
-    // SAFETY: Size query for `PROC_PIDLISTFDS`.
+    // SAFETY: Passing NULL buffer and 0 size queries the required byte length for `PROC_PIDLISTFDS` without writing.
     let needed = unsafe { proc_pidinfo(raw, PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
     if needed <= 0 {
         return;
@@ -356,7 +356,7 @@ pub(super) fn for_each_socket_fd(pid: u32, mut visit: impl FnMut(&[u8; 792])) {
     let count = (usize::try_from(needed).unwrap_or(0) / size_of::<ProcFdInfo>()).saturating_add(16);
     let mut fds = vec![ProcFdInfo::default(); count];
     let bytes = c_int::try_from(fds.len().saturating_mul(size_of::<ProcFdInfo>())).unwrap_or(0);
-    // SAFETY: `fds` has capacity `bytes`.
+    // SAFETY: `fds` is a uniquely owned `Vec<#[repr(C)] ProcFdInfo>` with at least `bytes` writable bytes.
     let actual = unsafe {
         proc_pidinfo(
             raw,
@@ -376,7 +376,7 @@ pub(super) fn for_each_socket_fd(pid: u32, mut visit: impl FnMut(&[u8; 792])) {
         if entry.proc_fdtype != PROX_FDTYPE_SOCKET {
             continue;
         }
-        // SAFETY: `sock_buf` matches `sizeof(struct socket_fdinfo)` (792 bytes).
+        // SAFETY: `sock_buf` is a 792-byte writable stack buffer (`sock_size == 792`) matching `sizeof(struct socket_fdinfo)`.
         let n = unsafe {
             proc_pidfdinfo(
                 raw,
@@ -396,7 +396,7 @@ fn sysctl_mib(mib: &[c_int]) -> io::Result<Vec<u8>> {
     let mib_len = c_uint::try_from(mib.len())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid sysctl mib length"))?;
     let mut size = 0_usize;
-    // SAFETY: Queries required buffer size for `mib` (`mib.as_ptr()` valid for `mib_len` elements).
+    // SAFETY: `mib` points to `mib_len` readable `c_int`s, `oldp` is NULL (size query), and `&mut size` is valid writable storage.
     if unsafe {
         sysctl(
             mib.as_ptr(),
@@ -412,7 +412,7 @@ fn sysctl_mib(mib: &[c_int]) -> io::Result<Vec<u8>> {
     }
     let mut buf = vec![0_u8; size.max(16)];
     let mut actual = buf.len();
-    // SAFETY: `buf` has capacity `actual` bytes and `mib` has `mib_len` elements.
+    // SAFETY: `mib` has `mib_len` readable elements, `buf` is uniquely owned with `actual` writable bytes, and `newp` is NULL.
     if unsafe {
         sysctl(
             mib.as_ptr(),
@@ -451,19 +451,27 @@ pub fn process_sigignore(pid: u32) -> Option<u32> {
     Some(u32::from_ne_bytes(bytes))
 }
 
-pub fn self_task_send_right() -> SendRight {
-    // SAFETY: `mach_task_self()` is always valid; we increment its uref so `SendRight::drop` is balanced.
+fn kern_ok<T>(kr: i32, value: T) -> Result<T, KernError> {
+    if kr == KERN_SUCCESS {
+        Ok(value)
+    } else {
+        Err(KernError(kr))
+    }
+}
+
+pub fn self_task_send_right() -> Result<SendRight, KernError> {
+    // SAFETY: `mach_task_self()` reads the process-global Mach task port name initialized by libSystem.
     let raw = unsafe { mach2::traps::mach_task_self() };
-    // SAFETY: Increments send-right uref on `mach_task_self()`.
-    let _ = unsafe {
+    // SAFETY: `raw` is our own valid task port; adding +1 send-right uref balances `SendRight::drop`'s deallocation.
+    let kr = unsafe {
         mach2::mach_port::mach_port_mod_refs(raw, raw, mach2::port::MACH_PORT_RIGHT_SEND, 1)
     };
-    SendRight(raw)
+    kern_ok(kr, SendRight(raw))
 }
 
 pub fn pid_for_task_port(task: &SendRight) -> Result<u32, KernError> {
     let mut pid: c_int = 0;
-    // SAFETY: Queries BSD PID associated with `task`.
+    // SAFETY: `task` owns a live Mach task send right and `&mut pid` is valid writable storage for one `c_int`.
     let kr = unsafe { pid_for_task(task.as_raw(), &raw mut pid) };
     if kr == KERN_SUCCESS {
         u32::try_from(pid).map_err(|_| KernError(4))
@@ -482,19 +490,15 @@ pub struct ThreadSuspendGuard {
 impl ThreadSuspendGuard {
     pub fn suspend(thread: &SendRight) -> Result<Self, KernError> {
         let owned = thread.try_clone()?;
-        // SAFETY: Increments suspend count on `owned` by 1; paired in `Drop`.
+        // SAFETY: `owned` is a live thread send right cloned above; `Drop` unconditionally pairs this with `thread_resume`.
         let kr = unsafe { thread_suspend(owned.as_raw()) };
-        if kr == KERN_SUCCESS {
-            Ok(Self { thread: owned })
-        } else {
-            Err(KernError(kr))
-        }
+        kern_ok(kr, Self { thread: owned })
     }
 }
 
 impl Drop for ThreadSuspendGuard {
     fn drop(&mut self) {
-        // SAFETY: Pairs the `thread_suspend` call from `Self::suspend`.
+        // SAFETY: `self.thread` is the send right suspended in `Self::suspend`; `thread_resume` balances that suspend count.
         let _ = unsafe { thread_resume(self.thread.as_raw()) };
     }
 }
@@ -530,7 +534,7 @@ impl SendRight {
     }
 
     pub fn try_clone(&self) -> Result<Self, KernError> {
-        // SAFETY: Increments send-right uref on a live port.
+        // SAFETY: `self.0` is an owned live send right; adding +1 send uref balances the new `SendRight`'s `Drop`.
         let kr = unsafe {
             mach2::mach_port::mach_port_mod_refs(
                 mach2::traps::mach_task_self(),
@@ -539,18 +543,14 @@ impl SendRight {
                 1,
             )
         };
-        if kr == KERN_SUCCESS {
-            Ok(Self(self.0))
-        } else {
-            Err(KernError(kr))
-        }
+        kern_ok(kr, Self(self.0))
     }
 }
 
 impl Drop for SendRight {
     fn drop(&mut self) {
         if self.0 != 0 && self.0 != u32::MAX {
-            // SAFETY: Releases the single send-right uref owned by this guard.
+            // SAFETY: `SendRight` uniquely owns one send-right uref for `self.0` (not MACH_PORT_NULL/DEAD); deallocate it once.
             let _ = unsafe {
                 mach2::mach_port::mach_port_deallocate(mach2::traps::mach_task_self(), self.0)
             };
@@ -575,7 +575,7 @@ pub struct ReceiveRight {
 impl ReceiveRight {
     pub fn allocate() -> Result<Self, KernError> {
         let mut name: u32 = 0;
-        // SAFETY: Allocates a fresh receive right in our task's IPC space.
+        // SAFETY: `mach_task_self()` is valid and `&mut name` is writable storage; on success kernel grants 1 receive right.
         let kr = unsafe {
             mach2::mach_port::mach_port_allocate(
                 mach2::traps::mach_task_self(),
@@ -583,14 +583,13 @@ impl ReceiveRight {
                 &raw mut name,
             )
         };
-        if kr == KERN_SUCCESS {
-            Ok(Self {
+        kern_ok(
+            kr,
+            Self {
                 port: name,
                 service_name: None,
-            })
-        } else {
-            Err(KernError(kr))
-        }
+            },
+        )
     }
 
     /// Allocates a receive right registered under `service_name` in this
@@ -602,15 +601,15 @@ impl ReceiveRight {
         // SAFETY: Reads the immutable `mach_task_self_` task port global.
         let self_task = unsafe { mach2::traps::mach_task_self() };
         let mut bp: u32 = 0;
-        // SAFETY: Queries this task's bootstrap send right (`TASK_BOOTSTRAP_PORT`).
+        // SAFETY: `self_task` is our valid task port and `&mut bp` is writable; returned send right is deallocated below.
         let kr = unsafe { task_get_special_port(self_task, TASK_BOOTSTRAP_PORT, &raw mut bp) };
         if kr != KERN_SUCCESS {
             return Err(KernError(kr));
         }
         let mut port: u32 = 0;
-        // SAFETY: `bp` is a valid bootstrap send right and `c_name` is NUL-terminated.
+        // SAFETY: `bp` is a live bootstrap send right, `c_name` is NUL-terminated, and `&mut port` is writable storage.
         let kr = unsafe { bootstrap_check_in(bp, c_name.as_ptr(), &raw mut port) };
-        // SAFETY: Releases the send-right reference obtained from `task_get_special_port`.
+        // SAFETY: `bp` is the single send-right uref returned by `task_get_special_port` above and is not used after this.
         let _ = unsafe { mach2::mach_port::mach_port_deallocate(self_task, bp) };
         if kr == KERN_SUCCESS && port != 0 {
             Ok(Self {
@@ -642,7 +641,7 @@ impl ReceiveRight {
     }
 
     pub fn make_send_right(&self) -> Result<SendRight, KernError> {
-        // SAFETY: Inserts one send right for our owned receive port.
+        // SAFETY: `self.port` is a live receive right owned by `self`; `MAKE_SEND` grants 1 send uref wrapped in `SendRight`.
         let kr = unsafe {
             mach2::mach_port::mach_port_insert_right(
                 mach2::traps::mach_task_self(),
@@ -651,19 +650,14 @@ impl ReceiveRight {
                 mach2::message::MACH_MSG_TYPE_MAKE_SEND,
             )
         };
-        if kr == KERN_SUCCESS {
-            Ok(SendRight(self.port))
-        } else {
-            Err(KernError(kr))
-        }
+        kern_ok(kr, SendRight(self.port))
     }
 }
 
 impl Drop for ReceiveRight {
     fn drop(&mut self) {
         if self.port != 0 && self.port != u32::MAX {
-            // SAFETY: Destroys our owned receive right (and unregisters any
-            // checked-in bootstrap service name with launchd).
+            // SAFETY: `ReceiveRight` uniquely owns the receive right on `self.port`; delta -1 destroys it once.
             let _ = unsafe {
                 mach2::mach_port::mach_port_mod_refs(
                     mach2::traps::mach_task_self(),
@@ -706,7 +700,7 @@ impl SendOnceRight {
 impl Drop for SendOnceRight {
     fn drop(&mut self) {
         if self.0 != 0 && self.0 != u32::MAX {
-            // SAFETY: Releases an unconsumed send-once right.
+            // SAFETY: `SendOnceRight` uniquely owns one unconsumed send-once right (`self.0` non-null/non-dead); deallocate once.
             let _ = unsafe {
                 mach2::mach_port::mach_port_deallocate(mach2::traps::mach_task_self(), self.0)
             };
@@ -724,9 +718,9 @@ pub struct SuspendToken {
 impl Drop for SuspendToken {
     fn drop(&mut self) {
         if self.token != 0 {
-            // SAFETY: Resumes the task and deallocates the suspension token right.
+            // SAFETY: `self.token` is an active suspension token from `task_suspend2`; `task_resume2` is called at most once.
             let _ = unsafe { task_resume2(self.token) };
-            // SAFETY: `self.token` is an owned send right returned by `task_suspend2`.
+            // SAFETY: `self.token` holds one send-right uref returned by `task_suspend2`; deallocate it once and zero the field.
             let _ = unsafe {
                 mach2::mach_port::mach_port_deallocate(mach2::traps::mach_task_self(), self.token)
             };
@@ -748,9 +742,9 @@ pub struct SavedExceptionPorts {
 pub fn snapshot_mach_ports() -> BTreeMap<u32, u32> {
     let (mut names_ptr, mut names_cnt) = (std::ptr::null_mut::<u32>(), 0_u32);
     let (mut types_ptr, mut types_cnt) = (std::ptr::null_mut::<u32>(), 0_u32);
-    // SAFETY: `mach_task_self()` returns our own task port name.
+    // SAFETY: `mach_task_self()` reads the process-global task port initialized by libSystem.
     let self_task = unsafe { mach2::traps::mach_task_self() };
-    // SAFETY: Queries port names in our own IPC space.
+    // SAFETY: All four out-pointers are valid writable locals; kernel-allocated arrays are freed via `mach_vm_deallocate` below.
     if unsafe {
         mach_port_names(
             self_task,
@@ -766,10 +760,10 @@ pub fn snapshot_mach_ports() -> BTreeMap<u32, u32> {
     let mut map = BTreeMap::new();
     let count = usize::try_from(names_cnt).unwrap_or(0);
     if !names_ptr.is_null() && count > 0 {
-        // SAFETY: `names_ptr` holds `count` valid `u32` port names.
+        // SAFETY: `mach_port_names` succeeded and returned a non-null VM allocation of `count` initialized `u32` names.
         for &name in unsafe { std::slice::from_raw_parts(names_ptr, count) } {
             let (mut s, mut r) = (0_u32, 0_u32);
-            // SAFETY: Queries send refcount for `name`.
+            // SAFETY: `self_task` is valid and `&mut s` is writable `u32` storage.
             let _ = unsafe {
                 mach_port_get_refs(
                     self_task,
@@ -778,7 +772,7 @@ pub fn snapshot_mach_ports() -> BTreeMap<u32, u32> {
                     &raw mut s,
                 )
             };
-            // SAFETY: Queries receive refcount for `name`.
+            // SAFETY: `self_task` is valid and `&mut r` is writable `u32` storage.
             let _ = unsafe {
                 mach_port_get_refs(
                     self_task,
@@ -789,7 +783,7 @@ pub fn snapshot_mach_ports() -> BTreeMap<u32, u32> {
             };
             map.insert(name, s.saturating_add(r));
         }
-        // SAFETY: Deallocates kernel-allocated `names_ptr`.
+        // SAFETY: `names_ptr` is the out-of-line VM allocation from `mach_port_names` of `count * 4` bytes, unused after this.
         let _ = unsafe {
             mach2::vm::mach_vm_deallocate(
                 self_task,
@@ -800,7 +794,7 @@ pub fn snapshot_mach_ports() -> BTreeMap<u32, u32> {
     }
     if !types_ptr.is_null() && types_cnt > 0 {
         let tc = usize::try_from(types_cnt).unwrap_or(0);
-        // SAFETY: Deallocates kernel-allocated `types_ptr`.
+        // SAFETY: `types_ptr` is the out-of-line VM allocation from `mach_port_names` of `tc * 4` bytes, unused after this.
         let _ = unsafe {
             mach2::vm::mach_vm_deallocate(
                 self_task,
@@ -815,7 +809,7 @@ pub fn snapshot_mach_ports() -> BTreeMap<u32, u32> {
 pub fn task_for_pid(pid: u32) -> Result<SendRight, KernError> {
     let raw = c_int::try_from(pid).map_err(|_| KernError(KERN_INVALID_TASK))?;
     let mut port: u32 = 0;
-    // SAFETY: Acquires a Mach task control send right for `pid`.
+    // SAFETY: `mach_task_self()` is valid and `&mut port` is writable; on success kernel grants 1 send right wrapped in `SendRight`.
     let kr =
         unsafe { mach2::traps::task_for_pid(mach2::traps::mach_task_self(), raw, &raw mut port) };
     if kr == KERN_SUCCESS {
@@ -829,7 +823,7 @@ pub fn task_for_pid(pid: u32) -> Result<SendRight, KernError> {
 pub fn csops_status(pid: u32) -> Option<u32> {
     let raw = c_int::try_from(pid).ok()?;
     let mut flags: u32 = 0;
-    // SAFETY: `flags` is 4 bytes matching `CS_OPS_STATUS`.
+    // SAFETY: `&mut flags` is valid 4-byte writable `u32` storage matching `CS_OPS_STATUS` output size.
     (unsafe { csops(raw, CS_OPS_STATUS, (&raw mut flags).cast::<c_void>(), 4) } == 0)
         .then_some(flags)
 }
@@ -838,7 +832,7 @@ pub fn csops_status(pid: u32) -> Option<u32> {
 pub fn csops_entitlements(pid: u32) -> Option<String> {
     let raw = c_int::try_from(pid).ok()?;
     let mut buf = vec![0_u8; 64 * 1024];
-    // SAFETY: `buf` is a writable 64 KiB buffer for `CS_OPS_ENTITLEMENTS_BLOB`.
+    // SAFETY: `buf` is a uniquely owned writable 64 KiB heap buffer matching `buf.len()` passed to `csops`.
     if unsafe {
         csops(
             raw,
@@ -857,21 +851,20 @@ pub fn csops_entitlements(pid: u32) -> Option<String> {
 pub fn suspend_task(task: &SendRight) -> Result<SuspendToken, KernError> {
     let owned = task.try_clone()?;
     let mut token: u32 = 0;
-    // SAFETY: Suspends `task` with a `SIGKILL`-safe token.
+    // SAFETY: `owned` is a live task send right and `&mut token` is writable; `SuspendToken::drop` calls `task_resume2` + dealloc.
     let kr = unsafe { task_suspend2(owned.as_raw(), &raw mut token) };
-    if kr == KERN_SUCCESS {
-        Ok(SuspendToken {
+    kern_ok(
+        kr,
+        SuspendToken {
             _task: owned,
             token,
-        })
-    } else {
-        Err(KernError(kr))
-    }
+        },
+    )
 }
 
 pub fn task_threads(task: &SendRight) -> Result<Vec<SendRight>, KernError> {
     let (mut list, mut count) = (std::ptr::null_mut::<u32>(), 0_u32);
-    // SAFETY: Queries all thread send rights for `task`.
+    // SAFETY: `task` is a live task send right and `&mut list`/`&mut count` are writable; returned VM array is freed below.
     let kr = unsafe { mach2::task::task_threads(task.as_raw(), &raw mut list, &raw mut count) };
     if kr != KERN_SUCCESS {
         return Err(KernError(kr));
@@ -879,13 +872,13 @@ pub fn task_threads(task: &SendRight) -> Result<Vec<SendRight>, KernError> {
     let n = usize::try_from(count).unwrap_or(0);
     let mut out = Vec::with_capacity(n);
     if !list.is_null() && n > 0 {
-        // SAFETY: `list` contains `n` newly-acquired thread send rights.
+        // SAFETY: `task_threads` succeeded with non-null `list` of `n` initialized `u32` thread send-right names.
         for &port in unsafe { std::slice::from_raw_parts(list, n) } {
             if let Some(right) = SendRight::from_raw(port) {
                 out.push(right);
             }
         }
-        // SAFETY: Deallocates `list` returned by `task_threads`.
+        // SAFETY: `list` is the kernel-allocated array from `task_threads` of `n * 4` bytes, unused after this deallocation.
         let _ = unsafe {
             mach2::vm::mach_vm_deallocate(
                 mach2::traps::mach_task_self(),
@@ -899,7 +892,7 @@ pub fn task_threads(task: &SendRight) -> Result<Vec<SendRight>, KernError> {
 
 pub fn task_dyld_info(task: &SendRight) -> Result<(u64, u64, u32), KernError> {
     let (mut buf, mut count) = ([0_u32; 5], TASK_DYLD_INFO_COUNT);
-    // SAFETY: `buf` matches `struct task_dyld_info` (20 bytes).
+    // SAFETY: `buf` is 4-byte aligned with 5 `u32` words (`TASK_DYLD_INFO_COUNT == 5`, 20B) matching `struct task_dyld_info`.
     let kr = unsafe {
         mach2::task::task_info(
             task.as_raw(),
@@ -923,7 +916,7 @@ pub fn get_exception_ports(task: &SendRight, mask: u32) -> Result<SavedException
     let (mut masks, mut ports, mut behaviors, mut flavors) =
         ([0_u32; MAX], [0_u32; MAX], [0_i32; MAX], [0_i32; MAX]);
     let mut count = 32_u32;
-    // SAFETY: Output arrays each have length `MAX`.
+    // SAFETY: All four output arrays have length `MAX == 32 == count` writable elements; returned send rights are wrapped in `SendRight`.
     let kr = unsafe {
         task_get_exception_ports(
             task.as_raw(),
@@ -959,7 +952,7 @@ pub fn set_exception_ports(
     behavior: u32,
     flavor: i32,
 ) -> Result<(), KernError> {
-    // SAFETY: Installs `port` (or clears when 0) for `mask` on `task`.
+    // SAFETY: `task` is a live task send right; `port` is either a valid send right (kernel takes its own ref) or `MACH_PORT_NULL` (0).
     let kr = unsafe {
         task_set_exception_ports(
             task.as_raw(),
@@ -969,15 +962,11 @@ pub fn set_exception_ports(
             flavor,
         )
     };
-    if kr == KERN_SUCCESS {
-        Ok(())
-    } else {
-        Err(KernError(kr))
-    }
+    kern_ok(kr, ())
 }
 
 pub fn task_set_debug_state64(task: &SendRight, state: &ArmDebugState64) -> Result<(), KernError> {
-    // SAFETY: `ArmDebugState64` matches `arm_debug_state64_t` (520 bytes).
+    // SAFETY: `state` is `#[repr(C)]` (520B, 8-byte aligned) matching `arm_debug_state64_t` and `ARM_DEBUG_STATE64_COUNT == 130` u32s.
     let kr = unsafe {
         task_set_state(
             task.as_raw(),
@@ -986,11 +975,7 @@ pub fn task_set_debug_state64(task: &SendRight, state: &ArmDebugState64) -> Resu
             ARM_DEBUG_STATE64_COUNT,
         )
     };
-    if kr == KERN_SUCCESS {
-        Ok(())
-    } else {
-        Err(KernError(kr))
-    }
+    kern_ok(kr, ())
 }
 
 pub fn mach_vm_read(task: &SendRight, address: u64, out: &mut [u8]) -> Result<usize, KernError> {
@@ -998,7 +983,7 @@ pub fn mach_vm_read(task: &SendRight, address: u64, out: &mut [u8]) -> Result<us
         return Ok(0);
     }
     let mut read_len: u64 = 0;
-    // SAFETY: Safely copies from `task`'s VM into `out`.
+    // SAFETY: `task` is a live send right, `out` is uniquely owned with `out.len()` writable bytes, and `&mut read_len` is writable.
     let kr = unsafe {
         mach2::vm::mach_vm_read_overwrite(
             task.as_raw(),
@@ -1022,14 +1007,10 @@ pub fn mach_vm_write(task: &SendRight, address: u64, data: &[u8]) -> Result<(), 
         return Ok(());
     }
     let cnt = u32::try_from(data.len()).map_err(|_| KernError(4))?;
-    // SAFETY: `data` is readable for `cnt` bytes.
+    // SAFETY: `task` is a live send right and `data` is readable for `cnt` bytes (`cnt == data.len()`).
     let kr =
         unsafe { mach2::vm::mach_vm_write(task.as_raw(), address, data.as_ptr() as usize, cnt) };
-    if kr == KERN_SUCCESS {
-        Ok(())
-    } else {
-        Err(KernError(kr))
-    }
+    kern_ok(kr, ())
 }
 
 pub fn mach_vm_protect(
@@ -1039,7 +1020,7 @@ pub fn mach_vm_protect(
     set_maximum: bool,
     protection: i32,
 ) -> Result<(), KernError> {
-    // SAFETY: Updates page protection on `task`.
+    // SAFETY: `task` is a live task send right; `mach_vm_protect` operates on `task`'s virtual address space with no pointer args.
     let kr = unsafe {
         mach2::vm::mach_vm_protect(
             task.as_raw(),
@@ -1049,24 +1030,16 @@ pub fn mach_vm_protect(
             protection,
         )
     };
-    if kr == KERN_SUCCESS {
-        Ok(())
-    } else {
-        Err(KernError(kr))
-    }
+    kern_ok(kr, ())
 }
 
 pub fn mach_vm_cache_flush(task: &SendRight, address: u64, size: u64) -> Result<(), KernError> {
     let mut val = MATTR_VAL_CACHE_FLUSH;
-    // SAFETY: Flushes instruction/data cache in `task`.
+    // SAFETY: `task` is a live task send right and `&mut val` is valid writable `i32` storage for `MATTR_CACHE`.
     let kr = unsafe {
         mach_vm_machine_attribute(task.as_raw(), address, size, MATTR_CACHE, &raw mut val)
     };
-    if kr == KERN_SUCCESS {
-        Ok(())
-    } else {
-        Err(KernError(kr))
-    }
+    kern_ok(kr, ())
 }
 
 pub fn mach_vm_regions(task: &SendRight) -> Result<Vec<VmRegionInfo>, KernError> {
@@ -1106,7 +1079,7 @@ fn next_vm_region(
     let mut info = [0_i32; 12];
     loop {
         let (mut size, mut count) = (0_u64, VM_REGION_SUBMAP_SHORT_INFO_COUNT_64);
-        // SAFETY: `info` matches `vm_region_submap_short_info_data_64_t` (48 bytes).
+        // SAFETY: `info` has 12 `i32`s (48B, 4-byte aligned) matching `VM_REGION_SUBMAP_SHORT_INFO_COUNT_64` and all out-ptrs are valid.
         let kr = unsafe {
             mach2::vm::mach_vm_region_recurse(
                 task.as_raw(),
@@ -1136,7 +1109,7 @@ fn next_vm_region(
 pub fn thread_get_state64(thread: &SendRight) -> Result<ArmThreadState64, KernError> {
     let mut raw = AlignedBytes([0_u8; ARM_THREAD_STATE64_BYTES]);
     let mut count = ARM_THREAD_STATE64_COUNT;
-    // SAFETY: `raw` is 8-byte aligned and matches `arm_thread_state64_t` (272 bytes).
+    // SAFETY: `raw` is 8-byte aligned and 272B (`ARM_THREAD_STATE64_COUNT == 68` u32s), matching `arm_thread_state64_t`.
     let kr = unsafe {
         mach2::thread_act::thread_get_state(
             thread.as_raw(),
@@ -1153,7 +1126,7 @@ pub fn thread_get_state64(thread: &SendRight) -> Result<ArmThreadState64, KernEr
 
 pub fn thread_set_state64(thread: &SendRight, state: &ArmThreadState64) -> Result<(), KernError> {
     let mut raw = AlignedBytes(state.encode());
-    // SAFETY: `raw` is 8-byte aligned and matches `arm_thread_state64_t` (272 bytes).
+    // SAFETY: `raw` is 8-byte aligned and 272B (`ARM_THREAD_STATE64_COUNT == 68` u32s), matching `arm_thread_state64_t`.
     let kr = unsafe {
         mach2::thread_act::thread_set_state(
             thread.as_raw(),
@@ -1162,19 +1135,15 @@ pub fn thread_set_state64(thread: &SendRight, state: &ArmThreadState64) -> Resul
             ARM_THREAD_STATE64_COUNT,
         )
     };
-    if kr == KERN_SUCCESS {
-        Ok(())
-    } else {
-        Err(KernError(kr))
-    }
+    kern_ok(kr, ())
 }
 
 pub fn thread_get_neon_state64(
     thread: &SendRight,
 ) -> Result<[u8; ARM_NEON_STATE64_BYTES], KernError> {
-    let mut raw = AlignedBytes([0_u8; ARM_NEON_STATE64_BYTES]);
+    let mut raw = AlignedBytes16([0_u8; ARM_NEON_STATE64_BYTES]);
     let mut count = ARM_NEON_STATE64_COUNT;
-    // SAFETY: `raw` is 8-byte aligned and matches `arm_neon_state64_t` (528 bytes).
+    // SAFETY: `raw` is 16-byte aligned and 528B (`ARM_NEON_STATE64_COUNT == 132` u32s), matching `arm_neon_state64_t` (`__uint128_t __v[32]`).
     let kr = unsafe {
         mach2::thread_act::thread_get_state(
             thread.as_raw(),
@@ -1183,11 +1152,7 @@ pub fn thread_get_neon_state64(
             &raw mut count,
         )
     };
-    if kr == KERN_SUCCESS {
-        Ok(raw.0)
-    } else {
-        Err(KernError(kr))
-    }
+    kern_ok(kr, raw.0)
 }
 
 pub fn thread_set_debug_state64(
@@ -1195,7 +1160,7 @@ pub fn thread_set_debug_state64(
     state: &ArmDebugState64,
 ) -> Result<(), KernError> {
     let mut copy = *state;
-    // SAFETY: `ArmDebugState64` matches `arm_debug_state64_t` (520 bytes).
+    // SAFETY: `copy` is `#[repr(C)]` (520B, 8-byte aligned) matching `arm_debug_state64_t` and `ARM_DEBUG_STATE64_COUNT == 130` u32s.
     let kr = unsafe {
         mach2::thread_act::thread_set_state(
             thread.as_raw(),
@@ -1204,16 +1169,12 @@ pub fn thread_set_debug_state64(
             ARM_DEBUG_STATE64_COUNT,
         )
     };
-    if kr == KERN_SUCCESS {
-        Ok(())
-    } else {
-        Err(KernError(kr))
-    }
+    kern_ok(kr, ())
 }
 
 pub fn thread_identifier_info(thread: &SendRight) -> Result<(u64, u64), KernError> {
     let (mut buf, mut count) = ([0_u32; 6], THREAD_IDENTIFIER_INFO_COUNT);
-    // SAFETY: `buf` matches `struct thread_identifier_info` (24 bytes).
+    // SAFETY: `buf` is 4-byte aligned with 6 `u32` words (`THREAD_IDENTIFIER_INFO_COUNT == 6`, 24B) matching `struct thread_identifier_info`.
     let kr = unsafe {
         thread_info(
             thread.as_raw(),
@@ -1233,7 +1194,7 @@ pub fn thread_identifier_info(thread: &SendRight) -> Result<(u64, u64), KernErro
 
 pub fn thread_basic_info(thread: &SendRight) -> Result<ThreadBasicInfo, KernError> {
     let (mut buf, mut count) = ([0_i32; 10], THREAD_BASIC_INFO_COUNT);
-    // SAFETY: `buf` matches `struct thread_basic_info` (40 bytes).
+    // SAFETY: `buf` is 4-byte aligned with 10 `i32` words (`THREAD_BASIC_INFO_COUNT == 10`, 40B) matching `struct thread_basic_info`.
     let kr = unsafe {
         thread_info(
             thread.as_raw(),
@@ -1265,7 +1226,7 @@ pub fn thread_basic_info(thread: &SendRight) -> Result<ThreadBasicInfo, KernErro
 pub fn thread_extended_name(thread: &SendRight) -> Option<String> {
     let mut buf = AlignedBytes([0_u8; 112]);
     let mut count = THREAD_EXTENDED_INFO_COUNT;
-    // SAFETY: `buf` is 8-byte aligned and matches `struct thread_extended_info` (112 bytes).
+    // SAFETY: `buf` is 8-byte aligned and 112B (`THREAD_EXTENDED_INFO_COUNT == 28` u32s) matching `struct thread_extended_info`.
     if unsafe {
         thread_info(
             thread.as_raw(),
@@ -1288,13 +1249,9 @@ pub fn mach_ports_register_self(ports: &[u32]) -> Result<(), KernError> {
     } else {
         ports.as_ptr()
     };
-    // SAFETY: Registers `ports` as inherited `mach_ports_lookup` table for spawned children.
+    // SAFETY: `ptr` is either NULL (when `cnt == 0`) or points to `cnt` readable Mach port names in `ports`.
     let kr = unsafe { mach_ports_register(mach2::traps::mach_task_self(), ptr, cnt) };
-    if kr == KERN_SUCCESS {
-        Ok(())
-    } else {
-        Err(KernError(kr))
-    }
+    kern_ok(kr, ())
 }
 
 pub fn mach_msg_recv(
@@ -1310,7 +1267,7 @@ pub fn mach_msg_recv(
     let mut scratch = AlignedBytes([0_u8; 2048]);
     let cap = buf.len().min(scratch.0.len());
     let rcv_size = u32::try_from(cap).map_err(|_| KernError(4))?;
-    // SAFETY: `scratch` is 8-byte aligned with capacity `rcv_size` bytes.
+    // SAFETY: `scratch` is 8-byte aligned (>= `mach_msg_header_t` align) with `rcv_size <= 2048` writable bytes; `port` is a live receive right.
     let kr = unsafe {
         mach2::message::mach_msg(
             (&raw mut scratch).cast::<mach2::message::mach_msg_header_t>(),
@@ -1342,7 +1299,7 @@ pub fn mach_msg_send(msg: &[u8]) -> Result<(), KernError> {
     let dst = scratch.0.get_mut(..msg.len()).ok_or(KernError(4))?;
     dst.copy_from_slice(msg);
     let send_size = u32::try_from(msg.len()).map_err(|_| KernError(4))?;
-    // SAFETY: `scratch` is 8-byte aligned and contains `send_size` encoded Mach message bytes.
+    // SAFETY: `scratch` is 8-byte aligned (>= `mach_msg_header_t` align) and initialized with `send_size <= 2048` readable bytes.
     let kr = unsafe {
         mach2::message::mach_msg(
             (&raw mut scratch).cast::<mach2::message::mach_msg_header_t>(),
@@ -1354,39 +1311,90 @@ pub fn mach_msg_send(msg: &[u8]) -> Result<(), KernError> {
             0,
         )
     };
-    if kr == KERN_SUCCESS {
-        Ok(())
-    } else {
-        Err(KernError(kr))
-    }
+    kern_ok(kr, ())
 }
+
+const SIG_DFL: usize = 0;
+const SIG_IGN: usize = 1;
 
 static ATTACHING_THREAD: AtomicUsize = AtomicUsize::new(0);
 static PREV_SIGSEGV_HANDLER: AtomicUsize = AtomicUsize::new(0);
+static PREV_SIGSEGV_FLAGS: AtomicI32 = AtomicI32::new(0);
 
 extern "C" fn ptrace_deny_attach_sigsegv_handler(sig: c_int, info: *mut c_void, uctx: *mut c_void) {
-    // SAFETY: Async-signal-safe atomic load + `pthread_self()`.
+    // SAFETY: `pthread_self()` is async-signal-safe on Darwin and returns the calling thread's handle.
     let me = unsafe { pthread_self() };
     if ATTACHING_THREAD.load(Ordering::Acquire) == me && me != 0 {
         return;
     }
     let prev = PREV_SIGSEGV_HANDLER.load(Ordering::Acquire);
-    if prev != 0 && prev != 1 {
-        // SAFETY: Re-invokes previous handler for unrelated faults.
+    let prev_flags = PREV_SIGSEGV_FLAGS.load(Ordering::Acquire);
+    if prev == SIG_IGN {
+        return;
+    }
+    if prev == SIG_DFL {
+        let dfl = SigAction {
+            handler: SIG_DFL,
+            mask: 0,
+            flags: 0,
+        };
+        // SAFETY: `sigaction` is async-signal-safe and `&dfl` is a valid `#[repr(C)] SigAction` restoring `SIG_DFL`.
+        unsafe {
+            let _ = sigaction(SIGSEGV, &raw const dfl, std::ptr::null_mut());
+        }
+    } else if (prev_flags & SA_SIGINFO) != 0 {
+        // SAFETY: `prev` was read from `sigaction(SIGSEGV)` with `SA_SIGINFO` set, so it is a valid 3-arg `sa_sigaction`.
         let func: extern "C" fn(c_int, *mut c_void, *mut c_void) =
             unsafe { std::mem::transmute(prev) };
         func(sig, info, uctx);
     } else {
-        let dfl = SigAction {
-            handler: 0,
-            mask: 0,
-            flags: 0,
-        };
-        // SAFETY: Restores default SIGSEGV disposition.
-        unsafe {
-            let _ = sigaction(SIGSEGV, &raw const dfl, std::ptr::null_mut());
+        // SAFETY: `prev` was read from `sigaction(SIGSEGV)` without `SA_SIGINFO`, so it is a valid 1-arg `sa_handler`.
+        let func: extern "C" fn(c_int) = unsafe { std::mem::transmute(prev) };
+        func(sig);
+    }
+}
+
+struct SigsegvRestoreGuard {
+    prev: SigAction,
+    installed: bool,
+}
+
+impl Drop for SigsegvRestoreGuard {
+    fn drop(&mut self) {
+        ATTACHING_THREAD.store(0, Ordering::Release);
+        if self.installed {
+            // SAFETY: `self.prev` was returned by `sigaction(SIGSEGV)` before installation; restoring while `GUARD_LOCK` is held.
+            unsafe {
+                let _ = sigaction(SIGSEGV, &raw const self.prev, std::ptr::null_mut());
+            }
+            PREV_SIGSEGV_HANDLER.store(0, Ordering::Release);
+            PREV_SIGSEGV_FLAGS.store(0, Ordering::Release);
         }
     }
+}
+
+#[cfg(test)]
+pub(super) fn test_dispatch_sigsegv_handler(
+    as_attaching_thread: bool,
+    prev_handler: usize,
+    prev_flags: c_int,
+    sig: c_int,
+    info: *mut c_void,
+    uctx: *mut c_void,
+) {
+    let me = if as_attaching_thread {
+        // SAFETY: `pthread_self()` returns the calling thread handle without preconditions.
+        unsafe { pthread_self() }
+    } else {
+        0
+    };
+    PREV_SIGSEGV_HANDLER.store(prev_handler, Ordering::Release);
+    PREV_SIGSEGV_FLAGS.store(prev_flags, Ordering::Release);
+    ATTACHING_THREAD.store(me, Ordering::Release);
+    ptrace_deny_attach_sigsegv_handler(sig, info, uctx);
+    ATTACHING_THREAD.store(0, Ordering::Release);
+    PREV_SIGSEGV_HANDLER.store(0, Ordering::Release);
+    PREV_SIGSEGV_FLAGS.store(0, Ordering::Release);
 }
 
 pub fn ptrace_attachexc(pid: i32) -> io::Result<()> {
@@ -1400,40 +1408,52 @@ pub fn ptrace_attachexc(pid: i32) -> io::Result<()> {
             "target process denied attachment via PT_DENY_ATTACH",
         ));
     }
-    let _guard = GUARD_LOCK.lock().ok();
+    let _guard = GUARD_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut prev = SigAction {
         handler: 0,
         mask: 0,
         flags: 0,
     };
+    // SAFETY: Querying `sigaction(SIGSEGV, NULL, &prev)` reads the current disposition without modifying it so globals are populated before install.
+    if unsafe { sigaction(SIGSEGV, std::ptr::null(), &raw mut prev) } == 0 {
+        PREV_SIGSEGV_HANDLER.store(prev.handler, Ordering::Release);
+        PREV_SIGSEGV_FLAGS.store(prev.flags, Ordering::Release);
+    }
+    // SAFETY: `pthread_self()` returns the calling thread handle without preconditions.
+    ATTACHING_THREAD.store(unsafe { pthread_self() }, Ordering::Release);
+    let mut actual_prev = prev;
     let next = SigAction {
         handler: ptrace_deny_attach_sigsegv_handler as *const () as usize,
         mask: 0,
         flags: SA_SIGINFO | SA_ONSTACK,
     };
-    // SAFETY: Temporarily guards only the calling thread during `ptrace(PT_ATTACHEXC)`.
-    let installed = unsafe { sigaction(SIGSEGV, &raw const next, &raw mut prev) } == 0;
+    // SAFETY: `&next` and `&mut actual_prev` are valid `#[repr(C)] SigAction` structs matching Darwin `struct sigaction`; serialized by `GUARD_LOCK`.
+    let installed = unsafe { sigaction(SIGSEGV, &raw const next, &raw mut actual_prev) } == 0;
     if installed {
-        PREV_SIGSEGV_HANDLER.store(prev.handler, Ordering::Release);
-        // SAFETY: `pthread_self()` returns the current thread identifier.
-        let self_tid = unsafe { pthread_self() };
-        ATTACHING_THREAD.store(self_tid, Ordering::Release);
-    }
-    // SAFETY: Attaches BSD ptrace with Mach exception delivery to `pid`.
-    let rc = unsafe { ptrace(PT_ATTACHEXC, pid, std::ptr::null_mut(), 0) };
-    let err = (rc != 0).then(io::Error::last_os_error);
-    if installed {
+        PREV_SIGSEGV_HANDLER.store(actual_prev.handler, Ordering::Release);
+        PREV_SIGSEGV_FLAGS.store(actual_prev.flags, Ordering::Release);
+    } else {
         ATTACHING_THREAD.store(0, Ordering::Release);
-        // SAFETY: Restores previous `SIGSEGV` action.
-        unsafe {
-            let _ = sigaction(SIGSEGV, &raw const prev, std::ptr::null_mut());
-        }
+        PREV_SIGSEGV_HANDLER.store(0, Ordering::Release);
+        PREV_SIGSEGV_FLAGS.store(0, Ordering::Release);
     }
-    err.map_or(Ok(()), Err)
+    let _restore = SigsegvRestoreGuard {
+        prev: actual_prev,
+        installed,
+    };
+    // SAFETY: `ptrace(PT_ATTACHEXC, pid, NULL, 0)` passes no user pointer; `SIGSEGV` guard above catches `PT_DENY_ATTACH`.
+    let rc = unsafe { ptrace(PT_ATTACHEXC, pid, std::ptr::null_mut(), 0) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 pub fn ptrace_detach(pid: i32, sig: i32) -> io::Result<()> {
-    // SAFETY: Detaches BSD ptrace from `pid`.
+    // SAFETY: `ptrace(PT_DETACH, pid, NULL, sig)` passes no user pointer; kernel validates `pid` and `sig`.
     if unsafe { ptrace(PT_DETACH, pid, std::ptr::null_mut(), sig) } == 0 {
         Ok(())
     } else {
@@ -1442,7 +1462,7 @@ pub fn ptrace_detach(pid: i32, sig: i32) -> io::Result<()> {
 }
 
 pub fn ptrace_thupdate(pid: i32, thread_port: u32, sig: i32) -> io::Result<()> {
-    // SAFETY: Sets signal delivery for `thread_port` in `pid`.
+    // SAFETY: `PT_THUPDATE` interprets `addr` as a Mach thread port name (not a dereferenced pointer); kernel validates port and `pid`.
     if unsafe { ptrace(PT_THUPDATE, pid, thread_port as usize as *mut c_void, sig) } == 0 {
         Ok(())
     } else {
@@ -1456,7 +1476,7 @@ pub fn ptrace_thupdate(pid: i32, thread_port: u32, sig: i32) -> io::Result<()> {
 pub fn proc_rusage(pid: u32) -> Option<RusageCounters> {
     let raw_pid = c_int::try_from(pid).ok()?;
     let mut buf = [0_u64; 37];
-    // SAFETY: `buf` is 8-byte aligned and 296 bytes, matching `struct rusage_info_v4`.
+    // SAFETY: `buf` is 8-byte aligned and 296 bytes (`37 * 8`), matching Darwin `sizeof(struct rusage_info_v4)`.
     let rc = unsafe { proc_pid_rusage(raw_pid, RUSAGE_INFO_V4, buf.as_mut_ptr().cast::<c_void>()) };
     (rc == 0).then_some(RusageCounters {
         instructions: buf[31],
