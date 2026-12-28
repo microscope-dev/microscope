@@ -7,6 +7,12 @@
 #   5. Intra-crate layering boundaries (backend/linux, present, dap).
 #   6. OS neutrality, backend isolation, and host-tool policy.
 #   7. No middle dots as separators in text people read.
+#   8. No leaked personal/local identifiers or host paths in tracked files.
+#   9. No plan/placeholder scar tissue (`Phase N`, `epic N`, `Placeholder` UI).
+#  10. Every fuzz target in `fuzz/Cargo.toml` has >= 1 seed in `fuzz/corpus/<target>/`.
+#  11. No production crate/module-wide `#![allow(...)]` blankets (except allowlisted
+#      `unsafe_code` with `reason`) and `reason = "..."` required on production
+#      `#[allow(...)]` / `#[expect(...)]` attributes.
 
 set -euo pipefail
 
@@ -15,6 +21,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 python3 - <<'PY'
 import collections
 import re
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -262,7 +269,9 @@ def strip_cfg_test_tail(text: str) -> str:
             out.append(text[cursor:])
             break
         out.append(text[cursor : m.start()])
-        cursor = _skip_rust_item(text, m.end())
+        end = _skip_rust_item(text, m.end())
+        out.append("\n" * text[m.start() : end].count("\n"))
+        cursor = end
     return "".join(out)
 
 linux_backend_dir = Path("crates/microscope-engine/src/backend/linux")
@@ -443,6 +452,296 @@ for path in sorted(prod_files + web_files):
     for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         if dot_pat.search(line):
             errors.append(f"separator: {path}:{number} uses a middle dot; use a comma or spacing")
+
+# ---------------------------------------------------------------------------
+# 8. No leaked personal/local identifiers or host paths in tracked files
+# ---------------------------------------------------------------------------
+PERSONAL_ID_RE = re.compile(r"\b(?:jcalabro|jlinux\d*|jmac\d*)\b", re.I)
+HOME_PATH_RE = re.compile(r"(?:^|[^A-Za-z0-9_.\-])/(?:home|Users)/([a-z][a-z0-9._-]*)")
+SYNTHETIC_USERS = frozenset({"alice", "ann", "bob", "dev", "example", "me", "u", "user"})
+
+def is_test_or_fixture_path(rel: str) -> bool:
+    p = Path(rel)
+    if (
+        rel.startswith(("tests/", "web/test/", "web/e2e/"))
+        or p.name in {"tests.rs", "properties.rs", "fake.rs"}
+        or p.name.endswith("_tests.rs")
+        or "tests" in p.parts
+        or "fixtures" in p.parts
+    ):
+        return True
+    return False
+
+tracked_files = subprocess.check_output(
+    ["git", "ls-files"], text=True
+).splitlines()
+
+for rel in tracked_files:
+    if (
+        rel.startswith("docs/")
+        or rel == "scripts/arch-hygiene.sh"
+        or rel.endswith((".lock", "pnpm-lock.yaml", ".wasm", ".png", ".jpg", ".ico"))
+    ):
+        continue
+    path = Path(rel)
+    if not path.is_file():
+        continue
+    raw_bytes = path.read_bytes()
+    if b"\x00" in raw_bytes[:8192]:
+        continue
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        continue
+
+    for number, line in enumerate(text.splitlines(), 1):
+        match = PERSONAL_ID_RE.search(line)
+        if match:
+            errors.append(
+                f"leaked-identifier: {rel}:{number} contains personal/local identifier `{match.group(0)}`"
+            )
+
+    if path.suffix == ".rs" and not is_test_or_fixture_path(rel):
+        # Production Rust: disallow any /home/<user> or /Users/<user>; inside
+        # #[cfg(test)] items allow only generic synthetic usernames.
+        prod_text = strip_cfg_test_tail(text)
+        for number, line in enumerate(prod_text.splitlines(), 1):
+            match = HOME_PATH_RE.search(line)
+            if match:
+                errors.append(
+                    f"leaked-path: {rel}:{number} contains local home path `{match.group(0).strip()}` in production code"
+                )
+        for number, line in enumerate(text.splitlines(), 1):
+            for match in HOME_PATH_RE.finditer(line):
+                if match.group(1) not in SYNTHETIC_USERS:
+                    errors.append(
+                        f"leaked-path: {rel}:{number} contains non-synthetic home path `{match.group(0).strip()}`"
+                    )
+    else:
+        in_test_file = is_test_or_fixture_path(rel)
+        for number, line in enumerate(text.splitlines(), 1):
+            for match in HOME_PATH_RE.finditer(line):
+                user = match.group(1)
+                if not (in_test_file and user in SYNTHETIC_USERS):
+                    errors.append(
+                        f"leaked-path: {rel}:{number} contains local home path `{match.group(0).strip()}`"
+                    )
+
+# ---------------------------------------------------------------------------
+# 9. No plan/placeholder scar tissue (`Phase N`, `epic N`, `Placeholder` UI)
+# ---------------------------------------------------------------------------
+PHASE_SCAR_RE = re.compile(r"\bPhase\s+[0-9]")
+for root in (Path("crates"), Path("src")):
+    if not root.exists():
+        continue
+    for path in sorted(root.rglob("*.rs")):
+        if path.name.endswith(".gen.rs"):
+            continue
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            stripped = line.lstrip()
+            if (
+                stripped.startswith("//")
+                or stripped.startswith("/*")
+                or stripped.startswith("*")
+            ) and PHASE_SCAR_RE.search(line):
+                errors.append(
+                    f"scar-tissue: {path}:{number} references plan milestone `{PHASE_SCAR_RE.search(line).group(0)}`"
+                )
+
+EPIC_SCAR_RE = re.compile(r"\bepic\s+[0-9]", re.I)
+PLACEHOLDER_UI_RE = re.compile(r"\bPlaceholder\b")
+web_src_dir = Path("web/src")
+if web_src_dir.exists():
+    for path in sorted(web_src_dir.rglob("*")):
+        if not path.is_file() or path.suffix not in {".ts", ".tsx", ".js", ".jsx", ".css"}:
+            continue
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            epic_match = EPIC_SCAR_RE.search(line)
+            if epic_match:
+                errors.append(
+                    f"scar-tissue: {path}:{number} references `{epic_match.group(0)}`"
+                )
+            if PLACEHOLDER_UI_RE.search(line) and "/Placeholder" not in line:
+                errors.append(
+                    f"scar-tissue: {path}:{number} contains `Placeholder` UI string"
+                )
+
+# ---------------------------------------------------------------------------
+# 10. Every fuzz target in fuzz/Cargo.toml has >= 1 corpus seed
+# ---------------------------------------------------------------------------
+fuzz_manifest = Path("fuzz/Cargo.toml")
+if fuzz_manifest.exists():
+    fuzz_data = tomllib.loads(fuzz_manifest.read_text(encoding="utf-8"))
+    registered_targets: set[str] = set()
+    for bin_entry in fuzz_data.get("bin", []):
+        target_name = bin_entry["name"]
+        target_path = Path("fuzz") / bin_entry["path"]
+        registered_targets.add(target_path.as_posix())
+        corpus_dir = Path("fuzz/corpus") / target_name
+        seeds = [f for f in corpus_dir.rglob("*") if f.is_file()] if corpus_dir.exists() else []
+        if not seeds:
+            errors.append(
+                f"fuzz-seeds: fuzz target `{target_name}` ({target_path}) has 0 seeds in {corpus_dir}/"
+            )
+    for target_file in sorted(Path("fuzz/fuzz_targets").glob("*.rs")):
+        if target_file.as_posix() not in registered_targets:
+            errors.append(
+                f"fuzz-seeds: {target_file} is not registered as a [[bin]] in fuzz/Cargo.toml"
+            )
+
+# ---------------------------------------------------------------------------
+# 11. Production lint-blanket & `reason = "..."` enforcement
+# ---------------------------------------------------------------------------
+def load_unsafe_allowlist() -> set[str]:
+    script = Path("scripts/unsafe-sites.sh")
+    if not script.exists():
+        return set()
+    m = re.search(r"allowed=\((.*?)\)", script.read_text(encoding="utf-8"), re.S)
+    if not m:
+        return set()
+    entries: set[str] = set()
+    for line in m.group(1).splitlines():
+        item = line.split("#", 1)[0].strip()
+        if item:
+            entries.add(item)
+    return entries
+
+def iter_rust_attributes(text: str):
+    """Yields `(line_no, is_inner, attr_text)` for Rust attributes outside strings/comments."""
+    i = 0
+    n = len(text)
+    line = 1
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if ch == "\n":
+            line += 1
+            i += 1
+            continue
+        if ch == "/" and nxt == "/":
+            nl = text.find("\n", i + 2)
+            if nl == -1:
+                break
+            line += 1
+            i = nl + 1
+            continue
+        if ch == "/" and nxt == "*":
+            # Nested block comments.
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if text[i] == "\n":
+                    line += 1
+                elif text[i] == "/" and i + 1 < n and text[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                    continue
+                elif text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                    continue
+                i += 1
+            continue
+        # Raw strings: r"...", r#"..."#, br#"..."#, cr#"..."#
+        if ch == "r" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_") or (text[i - 1] in "bc" and (i == 1 or not (text[i - 2].isalnum() or text[i - 2] == "_")))):
+            j = i + 1
+            hashes = 0
+            while j < n and text[j] == "#":
+                hashes += 1
+                j += 1
+            if j < n and text[j] == '"':
+                j += 1
+                end_seq = '"' + ("#" * hashes)
+                end_pos = text.find(end_seq, j)
+                if end_pos == -1:
+                    break
+                line += text[i : end_pos + len(end_seq)].count("\n")
+                i = end_pos + len(end_seq)
+                continue
+        if ch == '"':
+            i += 1
+            while i < n:
+                if text[i] == "\\":
+                    if i + 1 < n and text[i + 1] == "\n":
+                        line += 1
+                    i += 2
+                    continue
+                if text[i] == "\n":
+                    line += 1
+                if text[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "'" and i + 2 < n:
+            # Char literal (distinguished from lifetime by closing `'`).
+            if text[i + 1] == "\\":
+                end_q = text.find("'", i + 2)
+                if end_q != -1 and end_q - i <= 12 and "\n" not in text[i:end_q]:
+                    i = end_q + 1
+                    continue
+            elif text[i + 2] == "'":
+                i += 3
+                continue
+        if ch == "#" and (nxt == "[" or (nxt == "!" and i + 2 < n and text[i + 2] == "[")):
+            start = i
+            start_line = line
+            is_inner = nxt == "!"
+            j = i + (3 if is_inner else 2)
+            depth = 1
+            in_str = False
+            while j < n and depth > 0:
+                c = text[j]
+                if c == "\n":
+                    line += 1
+                if in_str:
+                    if c == "\\":
+                        if j + 1 < n and text[j + 1] == "\n":
+                            line += 1
+                        j += 2
+                        continue
+                    if c == '"':
+                        in_str = False
+                else:
+                    if c == '"':
+                        in_str = True
+                    elif c == "[":
+                        depth += 1
+                    elif c == "]":
+                        depth -= 1
+                j += 1
+            yield start_line, is_inner, text[start:j]
+            i = j
+            continue
+        i += 1
+
+UNSAFE_ALLOWLIST = load_unsafe_allowlist()
+INNER_ALLOW_RE = re.compile(r"^#!\[(?:cfg_attr\([^,]+,\s*)?(?:allow|expect)\s*\(")
+INNER_UNSAFE_ONLY_RE = re.compile(
+    r'^#!\[allow\(\s*unsafe_code\s*,\s*reason\s*=\s*"[^"]+"\s*,?\s*\)\]$'
+)
+OUTER_LINT_RE = re.compile(r"^#\[(?:cfg_attr\([^,]+,\s*)?(?:allow|expect)\s*\(")
+CFG_TEST_ONLY_ATTR_RE = re.compile(r"^#\[cfg_attr\(\s*(?:test|all\(\s*test\b)")
+HAS_REASON_RE = re.compile(r'\breason\s*=\s*"[^"]+"')
+
+for path in sorted(prod_files):
+    rel = path.as_posix()
+    prod_text = strip_cfg_test_tail(path.read_text(encoding="utf-8"))
+    for line_no, is_inner, attr in iter_rust_attributes(prod_text):
+        compact = " ".join(attr.split())
+        if is_inner and INNER_ALLOW_RE.match(compact):
+            if not (rel in UNSAFE_ALLOWLIST and INNER_UNSAFE_ONLY_RE.match(compact)):
+                errors.append(
+                    f"lint-blanket: {rel}:{line_no} uses crate/module-wide `{compact}`; "
+                    f"fix the lint or scope to individual items with a `reason`"
+                )
+        elif not is_inner and OUTER_LINT_RE.match(compact):
+            if CFG_TEST_ONLY_ATTR_RE.match(compact):
+                continue
+            if not HAS_REASON_RE.search(compact):
+                errors.append(
+                    f"lint-reason: {rel}:{line_no} is missing `reason = \"...\"` on `{compact}`"
+                )
 
 if errors:
     for err in errors:

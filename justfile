@@ -44,6 +44,7 @@ check *args:
         fi
         ./scripts/unsafe-sites.sh
         ./scripts/test-sleeps.sh
+        ./scripts/py-hygiene.sh
         ./scripts/arch-hygiene.sh
         ulimit -c 0
         test_threads="$(nproc)"
@@ -404,6 +405,7 @@ lint:
     ./scripts/unsafe-sites.sh
     ./scripts/test-sleeps.sh
     ./scripts/test-hygiene.sh
+    ./scripts/py-hygiene.sh
     ./scripts/arch-hygiene.sh
     cargo fmt --check
     if [[ "$(uname -s)" == Darwin ]]; then
