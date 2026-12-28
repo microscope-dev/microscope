@@ -1,18 +1,20 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-#[cfg(target_os = "linux")]
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 #[cfg(target_os = "linux")]
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+#[cfg(target_os = "linux")]
+use std::time::Instant;
 
 use microscope::profiler::{
     Granularity, Look, Profile, Query, RecordOptions, Source, StackEnding, Watch, record,
     record_attached,
 };
 
+#[cfg(target_os = "linux")]
+use crate::support::Reaped;
 use crate::support::ScratchDir;
 
 const WATCH_EVERY: Duration = Duration::from_millis(50);
@@ -486,13 +488,25 @@ function attachMid() {
   return t;
 }
 console.log("READY");
-const end = Date.now() + 3000;
+const end = Date.now() + 60000;
 let acc = 0;
 while (Date.now() < end) acc = (acc + attachMid()) >>> 0;
 console.log(acc);
 "#,
     )
     .expect("write attach.js");
+
+    let has_attach_func = |profile: &Profile| {
+        collect_code_functions(profile, Granularity::Function)
+            .keys()
+            .any(|k| k == "attachLeaf" || k == "attachMid")
+    };
+    let has_missing_pc_map = |profile: &Profile| {
+        profile
+            .settings()
+            .iter()
+            .any(|(k, v)| k.starts_with("bun pc-map ") && *v == "missing")
+    };
 
     for with_pc_map in [false, true] {
         let mut child_cmd = Command::new(&bun);
@@ -503,27 +517,27 @@ console.log(acc);
         if with_pc_map {
             child_cmd.env("BUN_JSC_alwaysGeneratePCToCodeOriginMap", "1");
         }
-        let mut child = child_cmd.spawn().expect("spawn bun for attach");
-        let pid = child.id();
+        let mut child = Reaped(child_cmd.spawn().expect("spawn bun for attach"));
+        let pid = child.0.id();
 
         // Wait for READY line on stdout so Bun has loaded and started its loop.
         {
             use std::io::{BufRead as _, BufReader};
-            let stdout = child.stdout.take().expect("child stdout");
+            let stdout = child.0.stdout.take().expect("child stdout");
             let mut reader = BufReader::new(stdout);
             let mut line = String::new();
             let _ = reader.read_line(&mut line);
         }
 
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_bg = Arc::clone(&stop);
-        let timer = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(600)); // sleep-ok: deadline
-            stop_bg.store(true, Ordering::Relaxed);
-        });
-
+        let stop = AtomicBool::new(false);
+        let started = Instant::now();
         let options = RecordOptions::default();
-        let mut publish = |_p: Profile| {};
+        let mut publish = |profile: Profile| {
+            let ready = has_attach_func(&profile) && (with_pc_map || has_missing_pc_map(&profile));
+            if ready || started.elapsed() >= Duration::from_secs(30) {
+                stop.store(true, Ordering::Relaxed);
+            }
+        };
         let mut watch = Watch {
             every: WATCH_EVERY,
             publish: &mut publish,
@@ -531,9 +545,7 @@ console.log(acc);
             save: None,
         };
         let attachment = record_attached(pid, &options, &mut watch).expect("attach bun");
-        let _ = timer.join();
-        let _ = child.kill();
-        let _ = child.wait();
+        drop(child);
 
         let profile = attachment.profile;
         let funcs = collect_code_functions(&profile, Granularity::Function);
@@ -541,13 +553,9 @@ console.log(acc);
             funcs.keys().any(|k| k == "attachLeaf" || k == "attachMid"),
             "attach (pc_map={with_pc_map}): expected attachLeaf/attachMid, got: {funcs:?}"
         );
-        let has_pc_map_note = profile
-            .settings()
-            .iter()
-            .any(|(k, v)| k.starts_with("bun pc-map ") && *v == "missing");
         if !with_pc_map {
             assert!(
-                has_pc_map_note,
+                has_missing_pc_map(&profile),
                 "expected bun pc-map missing note when attaching without env var"
             );
         }
