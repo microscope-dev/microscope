@@ -16,7 +16,8 @@ import {
   VisualizationError,
 } from "./visualization";
 
-export const SECTION_NAME = "microscope.visualizers";
+export { isVisualizerName, SECTION_NAME, visualizerNames } from "./section";
+
 export const MAX_MODULE_BYTES = 4 * 1024 * 1024;
 export const MAX_SIDE = 32_768;
 export const MAX_DEPTH = 32;
@@ -99,49 +100,12 @@ const MOST_I128 = (1n << 127n) - 1n;
 const UTF8_ENCODE = new TextEncoder();
 const UTF8_DECODE = new TextDecoder("utf-8", { fatal: true });
 
-export function isVisualizerName(name: string): boolean {
-  if (name.length === 0 || name.length > 128) return false;
-  const parts = name.split("/");
-  if (parts.length > 2) return false;
-  return parts.every((part) => /^[a-z0-9][a-z0-9_-]{0,63}$/u.test(part));
-}
-
 export function isSelectPath(value: string): boolean {
   return (
     value.length > 0 &&
     value.length <= MAX_SELECT_PATH &&
     /^(?:[A-Za-z_][A-Za-z0-9_]*|\[\d+\])(?:\.[A-Za-z_][A-Za-z0-9_]*|\[\d+\])*$/u.test(value)
   );
-}
-
-/** Lists visualizers exported by a compiled Wasm module without running it. */
-export function visualizerNames(module: WebAssembly.Module): string[] {
-  const sections = WebAssembly.Module.customSections(module, SECTION_NAME);
-  if (sections.length === 0) {
-    throw new Error(`missing \`${SECTION_NAME}\` custom section`);
-  }
-  if (sections.length > 1) {
-    throw new Error(`duplicate \`${SECTION_NAME}\` custom section`);
-  }
-  const text = UTF8_DECODE.decode(sections[0]);
-  const names: string[] = [];
-  const seen = new Set<string>();
-  for (const raw of text.split(/\r?\n/u)) {
-    const trimmed = raw.trim();
-    if (trimmed === "") continue;
-    if (!isVisualizerName(trimmed)) {
-      throw new Error(`invalid visualizer name \`${trimmed}\` in \`${SECTION_NAME}\``);
-    }
-    if (seen.has(trimmed)) {
-      throw new Error(`duplicate visualizer name \`${trimmed}\` in \`${SECTION_NAME}\``);
-    }
-    seen.add(trimmed);
-    names.push(trimmed);
-  }
-  if (names.length === 0) {
-    throw new Error(`\`${SECTION_NAME}\` custom section lists no visualizers`);
-  }
-  return names;
 }
 
 /** Encodes a host message into `microscope_visual_v1` binary input bytes. */
