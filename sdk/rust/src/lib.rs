@@ -3,6 +3,17 @@
 #[macro_export]
 macro_rules! microscope_views_file {
     ($path:expr) => {
+        #[cfg(target_os = "macos")]
+        ::core::arch::global_asm!(
+            ".section __TEXT,__uscope_views,regular,no_dead_strip",
+            ".byte 1, 1",
+            ".long 8f - 7f",
+            "7:",
+            concat!(".incbin \"", $path, "\""),
+            "8:",
+            ".text",
+        );
+        #[cfg(not(target_os = "macos"))]
         ::core::arch::global_asm!(
             ".pushsection .debug_microscope_views,\"\",@progbits",
             ".byte 1, 1",
@@ -18,6 +29,25 @@ macro_rules! microscope_views_file {
 #[macro_export]
 macro_rules! microscope_kernel {
     ($name:expr, $source:expr, $module:expr) => {
+        #[cfg(target_os = "macos")]
+        ::core::arch::global_asm!(
+            ".section __TEXT,__uscope_views,regular,no_dead_strip",
+            ".byte 2, 1",
+            ".long 8f - 7f",
+            "7:",
+            ".short 4f - 3f",
+            "3:",
+            concat!(".ascii \"", $name, "\""),
+            "4:",
+            ".long 6f - 5f",
+            "5:",
+            concat!(".incbin \"", $source, "\""),
+            "6:",
+            concat!(".incbin \"", $module, "\""),
+            "8:",
+            ".text",
+        );
+        #[cfg(not(target_os = "macos"))]
         ::core::arch::global_asm!(
             ".pushsection .debug_microscope_views,\"\",@progbits",
             ".byte 2, 1",
@@ -41,6 +71,21 @@ macro_rules! microscope_kernel {
 #[macro_export]
 macro_rules! microscope_visualizer {
     ($name:expr, $path:expr) => {
+        #[cfg(target_os = "macos")]
+        ::core::arch::global_asm!(
+            ".section __TEXT,__uscope_views,regular,no_dead_strip",
+            ".byte 3, 1",
+            ".long 8f - 7f",
+            "7:",
+            ".short 4f - 3f",
+            "3:",
+            concat!(".ascii \"", $name, "\""),
+            "4:",
+            concat!(".incbin \"", $path, "\""),
+            "8:",
+            ".text",
+        );
+        #[cfg(not(target_os = "macos"))]
         ::core::arch::global_asm!(
             ".pushsection .debug_microscope_views,\"\",@progbits",
             ".byte 3, 1",

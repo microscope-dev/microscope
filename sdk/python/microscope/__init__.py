@@ -18,10 +18,23 @@ problem = None
 _CHECKED = os.environ.get('MICROSCOPE_SDK_CHECKS') == '1'
 
 
+def _default_library_path():
+    directory = os.path.dirname(os.path.abspath(__file__))
+    names = (
+        ('libmicroscope_probes.dylib', 'libmicroscope_probes.so')
+        if sys.platform == 'darwin'
+        else ('libmicroscope_probes.so', 'libmicroscope_probes.dylib')
+    )
+    for name in names:
+        candidate = os.path.join(directory, name)
+        if os.path.exists(candidate):
+            return candidate
+    return os.path.join(directory, names[0])
+
+
 def _load():
     global problem
-    path = os.environ.get('MICROSCOPE_PROBES_LIBRARY') or os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), 'libmicroscope_probes.so')
+    path = os.environ.get('MICROSCOPE_PROBES_LIBRARY') or _default_library_path()
     try:
 
         library = ctypes.PyDLL(path)
@@ -368,6 +381,9 @@ _THREAD_NAME = 'microscope-sdk'
 def _name_thread():
 
     try:
-        ctypes.CDLL(None).prctl(15, _THREAD_NAME.encode(), 0, 0, 0)
+        if sys.platform == 'darwin':
+            ctypes.CDLL(None).pthread_setname_np(_THREAD_NAME.encode())
+        else:
+            ctypes.CDLL(None).prctl(15, _THREAD_NAME.encode(), 0, 0, 0)
     except (AttributeError, OSError):
         pass

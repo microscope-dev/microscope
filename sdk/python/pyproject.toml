@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "microscope-probes"
+version = "0.1.0"
+description = "Microscope user-space probe SDK for Python"
+license = "MIT OR Apache-2.0"
+requires-python = ">=3.9"
+
+[tool.setuptools.packages.find]
+include = ["microscope*"]

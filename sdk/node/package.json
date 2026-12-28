@@ -1,0 +1,11 @@
+{
+  "name": "microscope-probes",
+  "version": "0.1.0",
+  "description": "Microscope user-space probe SDK for Node.js",
+  "license": "MIT OR Apache-2.0",
+  "main": "index.js",
+  "files": [
+    "index.js",
+    "microscope.c"
+  ]
+}

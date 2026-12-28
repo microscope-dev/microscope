@@ -2,6 +2,7 @@
 #include <dlfcn.h>
 #include <limits.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -11,6 +12,13 @@
 #include <node_api.h>
 
 #define ABI 2
+#define MAX_REGISTERED_SITES 16384
+
+#ifdef __APPLE__
+#define PROBES_LIBRARY_NAME "libmicroscope_probes.dylib"
+#else
+#define PROBES_LIBRARY_NAME "libmicroscope_probes.so"
+#endif
 
 typedef const void *site_t;
 
@@ -32,6 +40,10 @@ static struct {
 static char problem[512];
 static pthread_once_t loaded = PTHREAD_ONCE_INIT;
 
+static site_t registered_sites[MAX_REGISTERED_SITES];
+static _Atomic size_t registered_count = 0;
+static pthread_mutex_t registered_lock = PTHREAD_MUTEX_INITIALIZER;
+
 static void beside(const void *symbol, char *path, size_t size)
 {
 	Dl_info info;
@@ -41,7 +53,7 @@ static void beside(const void *symbol, char *path, size_t size)
 	const char *slash = strrchr(info.dli_fname, '/');
 	int directory = slash ? (int)(slash - info.dli_fname) : 1;
 	const char *base = slash ? info.dli_fname : ".";
-	snprintf(path, size, "%.*s/libmicroscope_probes.so", directory, base);
+	snprintf(path, size, "%.*s/" PROBES_LIBRARY_NAME, directory, base);
 }
 
 static void load(void)
@@ -82,6 +94,7 @@ static void load(void)
 				 "the probes library at %s is not one this package uses: it has no %s",
 				 path, symbols[i].name);
 			memset(&library, 0, sizeof(library));
+			dlclose(handle);
 			return;
 		}
 	}
@@ -89,16 +102,43 @@ static void load(void)
 		snprintf(problem, sizeof(problem),
 			 "the probes library at %s has no run-time sites", path);
 		memset(&library, 0, sizeof(library));
+		dlclose(handle);
 	}
+}
+
+static uint64_t register_site(site_t site)
+{
+	if (!site)
+		return 0;
+	pthread_mutex_lock(&registered_lock);
+	size_t count = atomic_load_explicit(&registered_count, memory_order_relaxed);
+	for (size_t i = 0; i < count; i++) {
+		if (registered_sites[i] == site) {
+			pthread_mutex_unlock(&registered_lock);
+			return (uint64_t)(i + 1);
+		}
+	}
+	if (count >= MAX_REGISTERED_SITES) {
+		pthread_mutex_unlock(&registered_lock);
+		return 0;
+	}
+	registered_sites[count] = site;
+	atomic_store_explicit(&registered_count, count + 1, memory_order_release);
+	pthread_mutex_unlock(&registered_lock);
+	return (uint64_t)(count + 1);
 }
 
 static site_t site_of(napi_env env, napi_value value)
 {
-	uint64_t address = 0;
+	uint64_t handle = 0;
 	bool lossless = false;
-	if (napi_get_value_bigint_uint64(env, value, &address, &lossless) != napi_ok || !lossless)
+	if (napi_get_value_bigint_uint64(env, value, &handle, &lossless) != napi_ok || !lossless ||
+	    handle == 0)
 		return NULL;
-	return (site_t)(uintptr_t)address;
+	size_t count = atomic_load_explicit(&registered_count, memory_order_acquire);
+	if (handle > (uint64_t)count)
+		return NULL;
+	return registered_sites[(size_t)(handle - 1)];
 }
 
 static char *text_of(napi_env env, napi_value value, size_t *length)
@@ -150,7 +190,7 @@ static napi_value found(napi_env env, napi_callback_info info)
 static napi_value define(napi_env env, napi_callback_info info)
 {
 	napi_value values[4];
-	uint64_t address = 0;
+	uint64_t handle = 0;
 	uint32_t kind = 0, line = 0;
 	size_t name_length = 0, file_length = 0;
 	char *name = NULL, *file = NULL;
@@ -158,13 +198,15 @@ static napi_value define(napi_env env, napi_callback_info info)
 	    napi_get_value_uint32(env, values[0], &kind) == napi_ok && kind <= UINT8_MAX &&
 	    napi_get_value_uint32(env, values[3], &line) == napi_ok &&
 	    (name = text_of(env, values[1], &name_length)) &&
-	    (file = text_of(env, values[2], &file_length)))
-		address = (uint64_t)(uintptr_t)library.define((uint8_t)kind, name, name_length, file,
-							      file_length, line);
+	    (file = text_of(env, values[2], &file_length))) {
+		site_t defined =
+			library.define((uint8_t)kind, name, name_length, file, file_length, line);
+		handle = register_site(defined);
+	}
 	free(name);
 	free(file);
 	napi_value result = NULL;
-	napi_create_bigint_uint64(env, address, &result);
+	napi_create_bigint_uint64(env, handle, &result);
 	return result;
 }
 
