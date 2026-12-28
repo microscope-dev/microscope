@@ -14,12 +14,12 @@ os="$(uname -s)"
 case "$os/$arch" in
     Linux/x86_64)
         bun_zip="bun-linux-x64.zip"
-        webkit_pkg="@oven/bun-webkit-linux-amd64"
+        webkit_platform="linux-amd64"
         arch_enum="X86_64"
         ;;
     Darwin/arm64)
         bun_zip="bun-darwin-aarch64.zip"
-        webkit_pkg="@oven/bun-webkit-macos-arm64"
+        webkit_platform="macos-arm64"
         arch_enum="Aarch64"
         ;;
     *)
@@ -28,12 +28,36 @@ case "$os/$arch" in
         ;;
 esac
 
-tag="$(curl -fsSL https://api.github.com/repos/oven-sh/bun/releases/latest | jq -r '.tag_name')"
+fetch_url() {
+    python3 -c '
+import sys, urllib.request
+url = sys.argv[1]
+out = sys.argv[2] if len(sys.argv) > 2 else None
+req = urllib.request.Request(url, headers={"User-Agent": "microscope-ci"})
+with urllib.request.urlopen(req, timeout=120) as resp:
+    data = resp.read()
+if out:
+    with open(out, "wb") as f:
+        f.write(data)
+else:
+    sys.stdout.buffer.write(data)
+' "$@"
+}
+
+unzip_to() {
+    python3 -c '
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as zf:
+    zf.extractall(sys.argv[2])
+' "$1" "$2"
+}
+
+tag="$(fetch_url https://api.github.com/repos/oven-sh/bun/releases/latest | jq -r '.tag_name')"
 ver="${tag#bun-v}"
 echo "Checking latest Bun release: $tag ($ver)"
 
-curl -fsSL "https://github.com/oven-sh/bun/releases/download/${tag}/${bun_zip}" -o "$tmp/bun.zip"
-unzip -q "$tmp/bun.zip" -d "$tmp/bun-unpack"
+fetch_url "https://github.com/oven-sh/bun/releases/download/${tag}/${bun_zip}" "$tmp/bun.zip"
+unzip_to "$tmp/bun.zip" "$tmp/bun-unpack"
 bun_bin="$(find "$tmp/bun-unpack" -name bun -type f | head -n 1)"
 if [[ -z "$bun_bin" ]]; then
     echo "error: bun binary not found in $bun_zip" >&2
@@ -49,25 +73,36 @@ if [[ "$os" == "Linux" ]]; then
 fi
 
 # Fetch matching WebKit prebuilt headers + ZigSourceProvider.h from the release tag.
-webkit_commit="$(curl -fsSL "https://raw.githubusercontent.com/oven-sh/bun/${tag}/cmake/tools/SetupWebKit.cmake" \
-    | grep -Eo '[0-9a-f]{40}' | head -n 1 || true)"
+webkit_commit="$("$bun_bin" -e 'console.log(process.versions.webkit || "")' | grep -Eo '[0-9a-f]{40}' | head -n 1 || true)"
 if [[ -n "$webkit_commit" ]]; then
     hdr_dir="$tmp/headers"
-    mkdir -p "$hdr_dir/webkit-src/Source/JavaScriptCore"
-    curl -fsSL "https://raw.githubusercontent.com/oven-sh/bun/${tag}/src/bun.js/bindings/ZigSourceProvider.h" \
-        -o "$hdr_dir/ZigSourceProvider.h"
-    pkg_tar_url="$(curl -fsSL "https://registry.npmjs.org/${webkit_pkg}" \
-        | jq -r --arg c "$webkit_commit" '.versions | to_entries[] | select(.key | endswith($c)) | .value.dist.tarball' \
-        | head -n 1)"
-    if [[ -n "$pkg_tar_url" ]]; then
-        curl -fsSL "$pkg_tar_url" -o "$tmp/webkit.tgz"
-        tar -xzf "$tmp/webkit.tgz" --strip-components=1 -C "$hdr_dir"
-        git clone --depth 1 --filter=blob:none --sparse https://github.com/oven-sh/WebKit.git "$hdr_dir/webkit-src" >/dev/null 2>&1 || true
-        (cd "$hdr_dir/webkit-src" && git sparse-checkout set Source/JavaScriptCore/dfg Source/JavaScriptCore/ftl Source/JavaScriptCore/jit Source/JavaScriptCore/b3 && git fetch --depth 1 origin "$webkit_commit" && git checkout "$webkit_commit") >/dev/null 2>&1 || true
-        echo "Validating layout generation for Bun $ver (WebKit $webkit_commit)..."
-        "$root/scripts/bun-layouts.sh" --dir "$hdr_dir" --version "$ver" --commit "$webkit_commit" --arch "$arch_enum" > "$tmp/layout.rs"
-        head -n 20 "$tmp/layout.rs"
+    mkdir -p "$hdr_dir/webkit-src"
+    if ! fetch_url "https://raw.githubusercontent.com/oven-sh/bun/${tag}/src/jsc/bindings/ZigSourceProvider.h" \
+        "$hdr_dir/ZigSourceProvider.h" 2>/dev/null; then
+        fetch_url "https://raw.githubusercontent.com/oven-sh/bun/${tag}/src/bun.js/bindings/ZigSourceProvider.h" \
+            "$hdr_dir/ZigSourceProvider.h"
     fi
+    fetch_url "https://github.com/oven-sh/WebKit/releases/download/autobuild-${webkit_commit}/bun-webkit-${webkit_platform}.tar.gz" \
+        "$tmp/webkit.tgz"
+    tar -xzf "$tmp/webkit.tgz" -C "$hdr_dir" --strip-components=1 bun-webkit/include bun-webkit/package.json
+    tar -xzf "$tmp/webkit.tgz" -C "$hdr_dir" --strip-components=1 bun-webkit/compile_commands.json 2>/dev/null || true
+    (
+        export GIT_CONFIG_GLOBAL=/dev/null
+        export GIT_CONFIG_SYSTEM=/dev/null
+        if [[ -n "${NIX_SSL_CERT_FILE:-}" ]]; then
+            export GIT_SSL_CAINFO="$NIX_SSL_CERT_FILE"
+        fi
+        cd "$hdr_dir/webkit-src"
+        git init -q
+        git remote add origin https://github.com/oven-sh/WebKit.git
+        git config core.sparseCheckout true
+        git sparse-checkout set Source/JavaScriptCore/dfg Source/JavaScriptCore/ftl Source/JavaScriptCore/jit Source/JavaScriptCore/b3
+        git fetch -q --depth 1 --filter=blob:none origin "$webkit_commit"
+        git checkout -q FETCH_HEAD
+    )
+    echo "Validating layout generation for Bun $ver (WebKit $webkit_commit)..."
+    "$root/scripts/bun-layouts.sh" --dir "$hdr_dir" --version "$ver" --commit "$webkit_commit" --arch "$arch_enum" > "$tmp/layout.rs"
+    head -n 20 "$tmp/layout.rs"
 fi
 
 # Run Bun integration tests pointing at the freshly downloaded Bun binary.
