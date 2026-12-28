@@ -136,6 +136,7 @@ impl MacosDebugBackend {
             held: BTreeMap::new(),
             stopped: BTreeSet::from([main_tid]),
             starting_threads: BTreeSet::new(),
+            late_stops: BTreeMap::new(),
             pending_clone_acks: BTreeMap::new(),
             siginfo,
             event_messages,
@@ -243,6 +244,7 @@ impl MacosDebugBackend {
             held: BTreeMap::new(),
             stopped: BTreeSet::new(),
             starting_threads: BTreeSet::new(),
+            late_stops: BTreeMap::new(),
             pending_clone_acks: BTreeMap::new(),
             siginfo: BTreeMap::new(),
             event_messages: BTreeMap::new(),
@@ -575,7 +577,7 @@ impl ControlOps for MacosDebugBackend {
             let _ = st.arm_thread_debug_state(thread, false);
             if let Some(sig) = signal {
                 st.pending_forward_sig.insert(thread, sig.number());
-            } else {
+            } else if !st.held.contains_key(&thread) {
                 st.pending_forward_sig.remove(&thread);
             }
             st.maybe_resume_target(thread, false);
@@ -591,8 +593,12 @@ impl ControlOps for MacosDebugBackend {
         self.with_state_mut(|st| {
             if let Some(sig) = signal {
                 st.pending_forward_sig.insert(thread, sig.number());
-            } else {
+            } else if !st.held.contains_key(&thread) {
                 st.pending_forward_sig.remove(&thread);
+            }
+
+            if st.report_late_stop(thread) {
+                return Ok(());
             }
 
             // Read current PC to detect arm64 `ldxr`..`stxr` exclusive sequences.
@@ -936,6 +942,7 @@ impl ProcessDiscovery for MacosDebugBackend {
                 held: BTreeMap::new(),
                 stopped: BTreeSet::new(),
                 starting_threads: BTreeSet::new(),
+                late_stops: BTreeMap::new(),
                 pending_clone_acks: BTreeMap::new(),
                 siginfo: BTreeMap::new(),
                 event_messages: BTreeMap::new(),

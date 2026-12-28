@@ -145,6 +145,9 @@ pub(super) struct ProcessState {
     pub(super) pending_clone_acks: BTreeMap<ThreadId, usize>,
     /// Last `SignalMetadata` delivered to `Controller` for each thread.
     pub(super) siginfo: BTreeMap<ThreadId, SignalMetadata>,
+    /// Stops of threads that have reported one already. As under ptrace, a
+    /// thread has one stop at a time, and reports the next when it goes on.
+    pub(super) late_stops: BTreeMap<ThreadId, VecDeque<(WaitEvent, SignalMetadata)>>,
     /// Queued `event_message` values (e.g. `EVENT_CLONE` new thread IDs).
     pub(super) event_messages: BTreeMap<ThreadId, VecDeque<i64>>,
     /// Threads currently executing a hardware single-step (`MDSCR_EL1.SS`).
@@ -395,6 +398,7 @@ impl ProcessState {
             self.threads.remove(tid);
             self.stopped.remove(tid);
             self.held.remove(tid);
+            self.late_stops.remove(tid);
             self.sibling_guards.remove(tid);
             self.stepping.remove(tid);
             self.watch_step.remove(tid);
@@ -427,19 +431,23 @@ impl ProcessState {
                     .push_back(new.get().cast_signed());
                 events.push(WaitEvent::PtraceEvent(thread, Signal::SIGTRAP, EVENT_CLONE));
             }
-            self.siginfo.insert(
-                thread,
-                SignalMetadata {
-                    code: SI_TKILL,
-                    sender: Some(i32::try_from(std::process::id()).unwrap_or(0)),
-                    fault_address: None,
-                },
-            );
-            events.push(stop);
+            let siginfo = SignalMetadata {
+                code: SI_TKILL,
+                sender: Some(i32::try_from(std::process::id()).unwrap_or(0)),
+                fault_address: None,
+            };
+            if self.stopped.insert(thread) {
+                self.siginfo.insert(thread, siginfo);
+                events.push(stop);
+            } else {
+                self.late_stops
+                    .entry(thread)
+                    .or_default()
+                    .push_back((stop, siginfo));
+            }
             for &new in &new_threads {
                 events.push(WaitEvent::Stopped(new, Signal::MACOS_SIGSTOP));
             }
-            self.stopped.insert(thread);
             self.stopped.extend(new_threads);
         }
 
@@ -496,10 +504,25 @@ impl ProcessState {
         }
     }
 
-    pub(super) fn maybe_resume_target(&mut self, resumed_tid: ThreadId, single_step: bool) {
-        if !single_step && self.starting_threads.remove(&resumed_tid) {
-            return;
+    /// Reports the next stop of a thread that is about to go on, if it has one.
+    pub(super) fn report_late_stop(&mut self, thread: ThreadId) -> bool {
+        let Some((event, siginfo)) = self
+            .late_stops
+            .get_mut(&thread)
+            .and_then(VecDeque::pop_front)
+        else {
+            return false;
+        };
+
+        self.siginfo.insert(thread, siginfo);
+        if let Some(messages) = &self.messages {
+            let _ = messages.send(event);
         }
+        true
+    }
+
+    pub(super) fn maybe_resume_target(&mut self, resumed_tid: ThreadId, single_step: bool) {
+        let started = !single_step && self.starting_threads.remove(&resumed_tid);
         if !single_step
             && let Some(count) = self.pending_clone_acks.get_mut(&resumed_tid)
             && *count > 0
@@ -508,6 +531,9 @@ impl ProcessState {
             if *count == 0 {
                 self.pending_clone_acks.remove(&resumed_tid);
             }
+            return;
+        }
+        if self.report_late_stop(resumed_tid) || started {
             return;
         }
         self.stopped.remove(&resumed_tid);
@@ -829,6 +855,13 @@ impl ExceptionHandler for DebugExceptionHandler {
                 events.push(WaitEvent::Exited(gone, 0));
             }
 
+            let late: Vec<_> = batch
+                .iter()
+                .map(|exc| ThreadId::new(exc.thread_id))
+                .filter(|tid| st.stopped.contains(tid) || st.starting_threads.contains(tid))
+                .map(|tid| (tid, st.siginfo.remove(&tid)))
+                .collect();
+
             for exc in batch {
                 let tid = ThreadId::new(exc.thread_id);
                 st.stopped.insert(tid);
@@ -858,6 +891,7 @@ impl ExceptionHandler for DebugExceptionHandler {
                         st.sibling_guards.clear();
                         st.suspend = st.task.suspend().ok();
                         st.stopped.clear();
+                        st.late_stops.clear();
                         st.starting_threads.clear();
                         st.threads.clear();
                         if let Some(ref send) = st.exc_send_right
@@ -1102,6 +1136,20 @@ impl ExceptionHandler for DebugExceptionHandler {
                     }
                 }
             }
+
+            for (tid, reported) in late {
+                let found = st.siginfo.remove(&tid);
+                st.siginfo.extend(reported.map(|siginfo| (tid, siginfo)));
+
+                let own =
+                    |event: &WaitEvent| matches!(event, WaitEvent::Stopped(of, _) if *of == tid);
+                if let Some(siginfo) = found
+                    && let Some(at) = events.iter().rposition(own)
+                {
+                    let stop = (events.remove(at), siginfo);
+                    st.late_stops.entry(tid).or_default().push_back(stop);
+                }
+            }
         }
 
         for ev in events {
@@ -1229,6 +1277,7 @@ pub(super) fn deliver_exec_handoff(
             st.sibling_guards.clear();
             st.suspend = None;
             st.stopped.clear();
+            st.late_stops.clear();
             st.starting_threads.clear();
             st.threads.clear();
             if let Some(ref send) = st.exc_send_right

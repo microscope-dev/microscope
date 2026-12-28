@@ -1709,3 +1709,67 @@ async fn live_macos_optimized_locals_are_read_from_object_files() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Threads that reach a breakpoint at the same moment each stop there once,
+/// and the program lives.
+#[tokio::test]
+async fn live_macos_threads_that_meet_at_a_breakpoint_all_stop_and_live() {
+    const HITS: u64 = 4 * 25;
+
+    let dir = temp_dir("meet");
+    let source = dir.join("meet.c");
+    let bin = dir.join("meet");
+    fs::write(
+        &source,
+        r"
+#include <pthread.h>
+static _Atomic int calls;
+__attribute__((noinline)) void meet(void) { calls++; }
+static void *run(void *arg) {
+    for (int i = 0; i < 25; i++) meet();
+    return arg;
+}
+int main(void) {
+    pthread_t threads[4];
+    for (int i = 0; i < 4; i++) pthread_create(&threads[i], 0, run, 0);
+    for (int i = 0; i < 4; i++) pthread_join(threads[i], 0);
+    return calls == 100 ? 0 : 1;
+}
+",
+    )
+    .expect("write meet.c");
+    let status = Command::new("clang")
+        .args(["-arch", "arm64", "-O0", "-g"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&bin)
+        .status();
+    assert!(status.expect("run clang").success());
+
+    let debugger = Debugger::new(&bin).expect("open the program");
+    let handle = debugger.handle();
+    let breakpoint = handle
+        .add_breakpoint(BreakpointSpec::Function("meet".into()))
+        .await
+        .expect("break at meet");
+
+    let mut hits = 0;
+    let mut reason = handle.run().await.expect("run to meet");
+    while let StopReason::Breakpoint { .. } = reason {
+        hits = handle
+            .snapshot()
+            .await
+            .expect("the state")
+            .breakpoints
+            .iter()
+            .find(|known| known.id == breakpoint.id)
+            .expect("the breakpoint")
+            .hit_count;
+        reason = handle.resume().await.expect("continue");
+    }
+
+    assert_eq!(reason, StopReason::Exited(ExitStatus::Code(0)));
+    assert_eq!(hits, HITS);
+    debugger.shutdown().await.expect("shut the debugger down");
+    let _ = fs::remove_dir_all(&dir);
+}
