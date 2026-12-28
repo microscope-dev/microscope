@@ -404,7 +404,7 @@ impl<'a, P: TargetRead> StopMachine<'a, '_, P> {
                 } => self.type_info(target),
                 _ => None,
             })
-            .is_some_and(|target| target.name.starts_with("dyn "));
+            .is_some_and(|target| target.name.trim_start_matches('(').starts_with("dyn "));
         let (
             true,
             ValueStorage::Memory(address),

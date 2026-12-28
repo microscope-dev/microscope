@@ -142,6 +142,7 @@ fn main() {
     let never_ok: Result<Infallible, ()> = Err(()); // VIEW: never_ok => Err
     let shape = Shape::Square { side: 4 }; // VIEW: shape => Square {side: 4}
     let dynamic: Box<dyn Debug> = Box::new(Point { x: 1, y: 2 }); // VIEW: dynamic => Point {x: 1, y: 2}
+    let shared: Box<dyn Debug + Send + Sync> = Box::new(Point { x: 3, y: 4 }); // VIEW: shared => Point {x: 3, y: 4}
 
     let pair = (1, "two", 3.5); // VIEW: pair => (1, "two", 3.5)
     // VIEW: pair => children: __0 = 1, __1 = "two", __2 = 3.5, [raw]
@@ -253,6 +254,7 @@ fn main() {
         &failed,
         &shape,
         &dynamic,
+        &shared,
     ));
     black_box((&pair, &meters, &nested, &wrapping, &saturating, &reversed));
     black_box((&elapsed, &tiny, &no_time, &instant, &before_epoch, &uptime));
