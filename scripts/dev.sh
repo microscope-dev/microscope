@@ -111,6 +111,8 @@ fi
 hash_inputs=(
     "$repo/flake.nix"
     "$repo/flake.lock"
+    "$repo/nix/debian-python-debs.nix"
+    "$repo/nix/debian-node-debs.nix"
 )
 if [[ "$shell_attr" == "default" || "$shell_attr" == "full" || "$shell_attr" == "profile" ]]; then
     hash_inputs+=(

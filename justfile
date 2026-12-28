@@ -398,26 +398,7 @@ build-release-macos *ARGS: web-build
     export DUCKDB_LIB_DIR="$static_dir"
     cargo build --release --locked --bin microscope "$@"
     binary="target/release/microscope"
-    while IFS= read -r nix_iconv; do
-        [[ -n "$nix_iconv" ]] && llvm-install-name-tool -change "$nix_iconv" /usr/lib/libiconv.2.dylib "$binary"
-    done < <(llvm-objdump --macho --dylibs-used "$binary" | awk '/\/nix\/store\/.*\/libiconv\.2\.dylib/ { print $1 }')
-    llvm-strip -x "$binary"
-    sign_args=(--debugger --hardened)
-    if [[ -n "${APPLE_DEVELOPER_ID_APP:-}" ]]; then
-        sign_args+=(--identity "$APPLE_DEVELOPER_ID_APP")
-    fi
-    ./scripts/sign.sh "${sign_args[@]}" "$binary"
-    bad_dylibs="$(
-        llvm-objdump --macho --dylibs-used "$binary" \
-            | tail -n +2 \
-            | awk '{ print $1 }' \
-            | grep -Ev '^(/usr/lib/|/System/Library/Frameworks/)' || true
-    )"
-    if [[ -n "$bad_dylibs" ]]; then
-        echo "error: $binary links non-system dylibs:" >&2
-        printf '%s\n' "$bad_dylibs" >&2
-        exit 1
-    fi
+    ./scripts/finalize-macos-binary.sh "$binary"
     echo "$binary (aarch64-apple-darwin release, signed, Apple-system dylibs only)"
 
 [private]
