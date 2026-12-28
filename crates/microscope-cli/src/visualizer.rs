@@ -1,23 +1,27 @@
 //! `microscope visualizer new | build | watch`: author workflow for zero-import
 //! WebAssembly visualizers (`microscope_visual_v1`).
 
-use std::collections::BTreeMap;
+mod watch;
+
+#[cfg(test)]
+mod tests;
+
+use std::fmt::Write as _;
 use std::fs;
+use std::io::Write as _;
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use axum::Router;
-use axum::extract::State;
-use axum::http::{HeaderValue, StatusCode, header};
-use axum::response::{IntoResponse as _, Response};
-use axum::routing::get;
 use clap::{Args, Subcommand, ValueEnum};
-use microscope_visual::{HostValue, Payload, VisualEngine, encode_value};
-use serde_json::{Value, json};
-use tokio::sync::broadcast;
+use microscope_visual::VisualEngine;
+
+pub use watch::run_watch;
+
+const EMBEDDED_C_SDK: &str = include_str!("../../../sdk/c/microscope_visualizer.h");
+const EMBEDDED_ZIG_SDK: &str = include_str!("../../../sdk/zig/microscope_visualizer.zig");
 
 #[derive(Clone, Args)]
 pub struct VisualizerArgs {
@@ -112,7 +116,62 @@ pub struct WatchArgs {
     pub once: bool,
 }
 
-fn format_kb(len: usize) -> String {
+struct TempBuildDir {
+    path: PathBuf,
+}
+
+impl TempBuildDir {
+    fn create(prefix: &str) -> Result<Self> {
+        let base = std::env::temp_dir();
+        for _ in 0..32 {
+            let mut rnd = [0_u8; 12];
+            getrandom::fill(&mut rnd)
+                .map_err(|e| anyhow!("generate random temp directory name: {e}"))?;
+            let mut hex = String::with_capacity(24);
+            for b in rnd {
+                let _ = write!(hex, "{b:02x}");
+            }
+            let candidate = base.join(format!("microscope-{prefix}-{hex}"));
+            let mut builder = fs::DirBuilder::new();
+            builder.mode(0o700);
+            match builder.create(&candidate) {
+                Ok(()) => return Ok(Self { path: candidate }),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(err) => {
+                    return Err(err).with_context(|| {
+                        format!("create private temp directory {}", candidate.display())
+                    });
+                }
+            }
+        }
+        bail!("failed to create a unique private temp directory after 32 attempts")
+    }
+
+    fn write_exclusive(&self, file_name: &str, contents: &str) -> Result<PathBuf> {
+        let path = self.path.join(file_name);
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .with_context(|| format!("create {}", path.display()))?;
+        file.write_all(contents.as_bytes())
+            .with_context(|| format!("write {}", path.display()))?;
+        Ok(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempBuildDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+pub(super) fn format_kb(len: usize) -> String {
     let bytes = f64::from(u32::try_from(len).unwrap_or(u32::MAX));
     format!("{:.1} KB", bytes / 1024.0)
 }
@@ -123,21 +182,17 @@ pub async fn run(args: &VisualizerArgs) -> Result<()> {
         VisualizerCommand::Build(build_args) => {
             let built = run_build(build_args)?;
             let kb = format_kb(built.bytes.len());
-            if build_args.check {
-                println!(
-                    "verified {} ({kb}, exports: {}) in {} ms",
-                    built.out_path.display(),
-                    built.names.join(", "),
-                    built.elapsed.as_millis()
-                );
+            let verb = if build_args.check {
+                "verified"
             } else {
-                println!(
-                    "built {} ({kb}, exports: {}) in {} ms",
-                    built.out_path.display(),
-                    built.names.join(", "),
-                    built.elapsed.as_millis()
-                );
-            }
+                "built"
+            };
+            println!(
+                "{verb} {} ({kb}, exports: {}) in {} ms",
+                built.out_path.display(),
+                built.names.join(", "),
+                built.elapsed.as_millis()
+            );
             Ok(())
         }
         VisualizerCommand::Watch(watch_args) => run_watch(watch_args).await,
@@ -173,31 +228,52 @@ fn sanitize_crate_name(name: &str) -> String {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "embeds starter Cargo.toml and lib.rs templates"
+)]
 fn scaffold_rust(args: &NewArgs, stem: &str) -> Result<()> {
     let dir = args.dir.join(stem);
     let src = dir.join("src");
     if dir.exists() {
         bail!("{} already exists", dir.display());
     }
-    fs::create_dir_all(&src)?;
-    let sdk_path = args
-        .sdk
-        .clone()
-        .or_else(|| find_workspace_sdk(&args.dir, "rust-visualizer"))
-        .or_else(|| {
+    let sdk_path = match &args.sdk {
+        Some(explicit) => {
+            let canonical = fs::canonicalize(explicit)
+                .with_context(|| format!("--sdk path {} does not exist", explicit.display()))?;
+            if !canonical.join("Cargo.toml").is_file() {
+                bail!(
+                    "--sdk path {} does not contain a Cargo.toml",
+                    canonical.display()
+                );
+            }
+            Some(canonical)
+        }
+        None => find_workspace_sdk(&args.dir, "rust-visualizer").or_else(|| {
             std::env::current_dir()
                 .ok()
                 .and_then(|cwd| find_workspace_sdk(&cwd, "rust-visualizer"))
-        });
-    let dep_line = sdk_path.map_or_else(
-        || "microscope-visualizer = \"0.1\"".to_owned(),
+        }),
+    };
+    let (dep_comment, dep_line) = sdk_path.as_ref().map_or_else(
+        || {
+            (
+                "# Point `path` at a local `sdk/rust-visualizer` checkout (or pass `--sdk <path>` to `new`).\n",
+                "microscope-visualizer = \"0.1\"".to_owned(),
+            )
+        },
         |path| {
-            format!(
-                "microscope-visualizer = {{ path = {:?} }}",
-                path.display().to_string()
+            (
+                "",
+                format!(
+                    "microscope-visualizer = {{ path = {:?} }}",
+                    path.display().to_string()
+                ),
             )
         },
     );
+    fs::create_dir_all(&src)?;
     let cargo_toml = format!(
         "\
 [package]
@@ -210,7 +286,7 @@ publish = false
 crate-type = [\"cdylib\"]
 
 [dependencies]
-{dep_line}
+{dep_comment}{dep_line}
 
 [profile.release]
 opt-level = \"s\"
@@ -278,6 +354,13 @@ microscope_visualizer::visualizers! {{
     fs::write(dir.join("Cargo.toml"), cargo_toml)?;
     fs::write(src.join("lib.rs"), lib_rs)?;
     println!("created Rust visualizer in {}", dir.display());
+    if sdk_path.is_none() {
+        eprintln!(
+            "note: no local `sdk/rust-visualizer` checkout was found; \
+             re-run with `--sdk <path-to-sdk/rust-visualizer>` or update `{}` before building offline",
+            dir.join("Cargo.toml").display()
+        );
+    }
     println!("next: microscope visualizer build {}", dir.display());
     Ok(())
 }
@@ -288,21 +371,90 @@ fn scaffold_c(args: &NewArgs, stem: &str) -> Result<()> {
         bail!("{} already exists", file.display());
     }
     let source = format!(
-        "\
-#include \"microscope_visualizer.h\"
+        r#"#include "microscope_visualizer.h"
 
-MICROSCOPE_VISUALIZERS(\"{name}\")
+MICROSCOPE_VISUALIZERS("{name}")
 
-__attribute__((export_name(\"draw\")))
+__attribute__((export_name("draw")))
 uint64_t draw(uint32_t which) {{
-    mv_writer w;
-    if (which != 0) return mv_error(&w, \"unknown visualizer\");
-    mv_begin_drawing(&w, 240.0, 80.0, \"{name}\", 2);
-    mv_rect(&w, 12.0, 16.0, 120.0, 40.0, 4.0, mv_rgb(0x24, 0x63, 0xc4), \"{name}\", \"rows[0]\");
-    mv_text(&w, 20.0, 40.0, \"{name}\", 12.0, mv_rgb(0xff, 0xff, 0xff));
-    return mv_finish(&w);
+    if (which != 0) return mv_error("unknown visualizer");
+
+    mv_message msg;
+    mv_parse_message(&msg);
+
+    mv_drawing d = mv_drawing_new();
+    double threshold = mv_slider(&d, &msg.ctx, "Threshold", 0.0, 100.0, 50.0);
+
+    const char *path_prefix = "values";
+    mv_val values = mv_val_get(msg.input, "values");
+    if (!mv_val_is_valid(values)) {{
+        values = mv_val_get(msg.input, "rows");
+        path_prefix = "rows";
+    }}
+
+    uint32_t len = mv_val_is_valid(values) ? mv_val_len(values) : 0u;
+    double width = msg.ctx.width > 120.0 ? msg.ctx.width : 120.0;
+    double height = 160.0;
+
+    mv_buf cap;
+    mv_buf_init(&cap);
+    mv_buf_fmt_u64(&cap, len);
+    mv_buf_cstr(&cap, " values");
+    mv_begin_drawing_n(&d, width, height, (const char *)cap.data, cap.len);
+
+    uint32_t denom = len > 0u ? len : 1u;
+    double step = (width - 24.0) / (double)denom;
+    double bar_w = step - 4.0;
+    if (bar_w < 2.0) bar_w = 2.0;
+
+    mv_buf tip;
+    mv_buf_init(&tip);
+    mv_buf shows;
+    mv_buf_init(&shows);
+
+    mv_list_iter it = mv_list_iter_init(values);
+    mv_val item;
+    uint32_t i = 0;
+    while (mv_list_iter_next(&it, &item)) {{
+        double v = 0.0;
+        if (!mv_val_as_f64(item, &v)) v = 0.0;
+        v = mv_clamp(v, 0.0, 100.0);
+        double h = (v / 100.0) * (height - 40.0);
+        double x = 12.0 + (double)i * step;
+        uint32_t fill = (v >= threshold) ? msg.ctx.theme.bad : msg.ctx.theme.accent;
+
+        mv_buf_clear(&tip);
+        mv_buf_cstr(&tip, "item ");
+        mv_buf_fmt_u64(&tip, i);
+        mv_buf_cstr(&tip, ": ");
+        mv_buf_fmt_f64(&tip, v, 1u);
+
+        mv_buf_clear(&shows);
+        mv_buf_cstr(&shows, path_prefix);
+        mv_buf_u8(&shows, '[');
+        mv_buf_fmt_u64(&shows, i);
+        mv_buf_u8(&shows, ']');
+
+        mv_look look = mv_look_fill(fill);
+        look = mv_look_with_tooltip_n(look, (const char *)tip.data, tip.len);
+        look = mv_look_with_shows_n(look, (const char *)shows.data, shows.len);
+        mv_rect(&d, x, height - 20.0 - h, bar_w, h, 2.0, look);
+        i++;
+    }}
+
+    mv_buf title;
+    mv_buf_init(&title);
+    mv_buf_cstr(&title, "{name} (threshold ");
+    mv_buf_fmt_f64(&title, threshold, 0u);
+    mv_buf_u8(&title, ')');
+    mv_text_opts opts = mv_text_opts_default();
+    opts.size = 12.0;
+    opts.anchor = MV_ANCHOR_LEFT;
+    mv_text_n(&d, 12.0, 16.0, (const char *)title.data, title.len, opts, mv_look_fill(msg.ctx.theme.ink));
+
+    return mv_finish(&d);
 }}
-",
+"#,
         name = args.name
     );
     fs::write(&file, source)?;
@@ -317,23 +469,72 @@ fn scaffold_zig(args: &NewArgs, stem: &str) -> Result<()> {
         bail!("{} already exists", file.display());
     }
     let source = format!(
-        "\
-const mv = @import(\"microscope_visualizer\");
+        r#"const std = @import("std");
+const mv = @import("microscope_visualizer");
+
+pub const panic = mv.panic;
 
 comptime {{
     _ = mv.reserve;
-    asm (mv.namesSection(\"{name}\"));
+    _ = mv.last_panic;
+    asm (mv.namesSection("{name}"));
 }}
 
 export fn draw(which: u32) u64 {{
-    var w: mv.Writer = .{{}};
-    if (which != 0) return w.err(\"unknown visualizer\");
-    w.beginDrawing(240.0, 80.0, \"{name}\", 2);
-    w.rect(12.0, 16.0, 120.0, 40.0, 4.0, mv.rgb(0x24, 0x63, 0xc4), \"{name}\", \"rows[0]\");
-    w.text(20.0, 40.0, \"{name}\", 12.0, mv.rgb(0xff, 0xff, 0xff));
-    return w.finish();
+    if (which != 0) return mv.err("unknown visualizer");
+
+    const msg = mv.Message.parse();
+    var d = mv.Drawing.init();
+    const threshold = d.slider(&msg.ctx, "Threshold", 0.0, 100.0, 50.0);
+
+    var path_prefix: []const u8 = "values";
+    const maybe_values = msg.input.get("values") orelse blk: {{
+        path_prefix = "rows";
+        break :blk msg.input.get("rows");
+    }};
+
+    const len: usize = if (maybe_values) |vals| vals.len() else 0;
+    const width: f64 = @max(msg.ctx.width, 120.0);
+    const height: f64 = 160.0;
+
+    var cap_buf: [64]u8 = undefined;
+    const caption = std.fmt.bufPrint(&cap_buf, "{{d}} values", .{{len}}) catch "{name}";
+    d.beginDrawing(width, height, caption);
+
+    const denom: f64 = @floatFromInt(@max(len, 1));
+    const step = (width - 24.0) / denom;
+    const bar_w = @max(step - 4.0, 2.0);
+
+    if (maybe_values) |vals| {{
+        var it = vals.listIter();
+        var i: usize = 0;
+        while (it.next()) |item| : (i += 1) {{
+            const raw = item.asF64() orelse 0.0;
+            const v = std.math.clamp(raw, 0.0, 100.0);
+            const h = (v / 100.0) * (height - 40.0);
+            const x = 12.0 + @as(f64, @floatFromInt(i)) * step;
+            const fill = if (v >= threshold) msg.ctx.theme.bad else msg.ctx.theme.accent;
+
+            var tip_buf: [64]u8 = undefined;
+            const tip = std.fmt.bufPrint(&tip_buf, "item {{d}}: {{d:.1}}", .{{ i, v }}) catch "item";
+            var shows_buf: [64]u8 = undefined;
+            const shows = std.fmt.bufPrint(&shows_buf, "{{s}}[{{d}}]", .{{ path_prefix, i }}) catch "values[0]";
+
+            d.rect(x, height - 20.0 - h, bar_w, h, 2.0, .{{
+                .fill = fill,
+                .tooltip = tip,
+                .meaning = .{{ .shows = shows }},
+            }});
+        }}
+    }}
+
+    var title_buf: [128]u8 = undefined;
+    const title = std.fmt.bufPrint(&title_buf, "{name} (threshold {{d:.0}})", .{{threshold}}) catch "{name}";
+    d.text(12.0, 16.0, title, .{{ .size = 12.0, .anchor = .left }}, mv.Look.fromFill(msg.ctx.theme.ink));
+
+    return d.finish();
 }}
-",
+"#,
         name = args.name
     );
     fs::write(&file, source)?;
@@ -466,16 +667,94 @@ fn build_rust(dir: &Path) -> Result<Vec<u8>> {
     fs::read(&artifact).with_context(|| format!("read compiled artifact {}", artifact.display()))
 }
 
+fn build_c_with_clang(file: &Path, include_dir: &Path, out_wasm: &Path) -> Result<Vec<u8>> {
+    let obj_path = include_dir.join("out.o");
+    let compile = Command::new("clang")
+        .args([
+            "--target=wasm32",
+            "-ffreestanding",
+            "-Os",
+            "-c",
+            &format!("-I{}", include_dir.display()),
+            file.to_str().unwrap_or(""),
+            "-o",
+            obj_path.to_str().unwrap_or(""),
+        ])
+        .output();
+    let compile = match compile {
+        Ok(out) => out,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            bail!(
+                "neither `zig` nor `clang` was found in PATH; install Zig or Clang + lld to build C visualizers"
+            );
+        }
+        Err(err) => return Err(err).context("invoke clang"),
+    };
+    if !compile.status.success() {
+        bail!(
+            "clang failed:\n{}",
+            String::from_utf8_lossy(&compile.stderr).trim()
+        );
+    }
+
+    match Command::new("wasm-ld")
+        .args([
+            "--no-entry",
+            "--export-dynamic",
+            "-z",
+            "stack-size=65536",
+            obj_path.to_str().unwrap_or(""),
+            "-o",
+            out_wasm.to_str().unwrap_or(""),
+        ])
+        .output()
+    {
+        Ok(linked) => {
+            if !linked.status.success() {
+                bail!(
+                    "wasm-ld failed:\n{}",
+                    String::from_utf8_lossy(&linked.stderr).trim()
+                );
+            }
+            return fs::read(out_wasm)
+                .with_context(|| format!("read compiled artifact {}", out_wasm.display()));
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            // Fall back to clang's integrated linker driver when `wasm-ld` is not directly on PATH.
+        }
+        Err(err) => return Err(err).context("invoke wasm-ld"),
+    }
+
+    let linked = Command::new("clang")
+        .args([
+            "--target=wasm32",
+            "-ffreestanding",
+            "-Os",
+            "-nostdlib",
+            "-Wl,--no-entry",
+            "-Wl,--export-dynamic",
+            "-Wl,-z,stack-size=65536",
+            obj_path.to_str().unwrap_or(""),
+            "-o",
+            out_wasm.to_str().unwrap_or(""),
+        ])
+        .output()
+        .context("invoke clang linker for wasm32")?;
+    if !linked.status.success() {
+        bail!(
+            "clang link failed:\n{}",
+            String::from_utf8_lossy(&linked.stderr).trim()
+        );
+    }
+    fs::read(out_wasm).with_context(|| format!("read compiled artifact {}", out_wasm.display()))
+}
+
 fn build_c(file: &Path) -> Result<Vec<u8>> {
-    let sdk_c = find_workspace_sdk(file.parent().unwrap_or_else(|| Path::new(".")), "c")
-        .or_else(|| {
-            std::env::current_dir()
-                .ok()
-                .and_then(|cwd| find_workspace_sdk(&cwd, "c"))
-        })
-        .ok_or_else(|| anyhow!("cannot locate sdk/c/microscope_visualizer.h"))?;
-    let tmp = std::env::temp_dir().join(format!("microscope-vis-c-{}.wasm", std::process::id()));
-    let output = Command::new("zig")
+    let tmp = TempBuildDir::create("vis-c")?;
+    let _header = tmp.write_exclusive("microscope_visualizer.h", EMBEDDED_C_SDK)?;
+    let out_wasm = tmp.path().join("out.wasm");
+
+    match Command::new("zig")
         .args([
             "cc",
             "--target=wasm32-freestanding",
@@ -484,35 +763,35 @@ fn build_c(file: &Path) -> Result<Vec<u8>> {
             "-Wl,--no-entry",
             "-Wl,--export-dynamic",
             "-Wl,-z,stack-size=65536",
-            &format!("-I{}", sdk_c.display()),
+            &format!("-I{}", tmp.path().display()),
             file.to_str().unwrap_or(""),
             "-o",
-            tmp.to_str().unwrap_or(""),
+            out_wasm.to_str().unwrap_or(""),
         ])
         .output()
-        .context("invoke zig cc")?;
-    if !output.status.success() {
-        let _ = fs::remove_file(&tmp);
-        bail!(
-            "zig cc failed:\n{}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
+    {
+        Ok(output) => {
+            if !output.status.success() {
+                bail!(
+                    "zig cc failed:\n{}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                );
+            }
+            fs::read(&out_wasm)
+                .with_context(|| format!("read compiled artifact {}", out_wasm.display()))
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            build_c_with_clang(file, tmp.path(), &out_wasm)
+        }
+        Err(err) => Err(err).context("invoke zig cc"),
     }
-    let bytes = fs::read(&tmp)?;
-    let _ = fs::remove_file(&tmp);
-    Ok(bytes)
 }
 
 fn build_zig(file: &Path) -> Result<Vec<u8>> {
-    let sdk_zig = find_workspace_sdk(file.parent().unwrap_or_else(|| Path::new(".")), "zig")
-        .or_else(|| {
-            std::env::current_dir()
-                .ok()
-                .and_then(|cwd| find_workspace_sdk(&cwd, "zig"))
-        })
-        .map(|d| d.join("microscope_visualizer.zig"))
-        .ok_or_else(|| anyhow!("cannot locate sdk/zig/microscope_visualizer.zig"))?;
-    let tmp = std::env::temp_dir().join(format!("microscope-vis-zig-{}.wasm", std::process::id()));
+    let tmp = TempBuildDir::create("vis-zig")?;
+    let sdk_zig = tmp.write_exclusive("microscope_visualizer.zig", EMBEDDED_ZIG_SDK)?;
+    let out_wasm = tmp.path().join("out.wasm");
+
     let output = Command::new("zig")
         .args([
             "build-exe",
@@ -528,20 +807,17 @@ fn build_zig(file: &Path) -> Result<Vec<u8>> {
             "microscope_visualizer",
             &format!("-Mroot={}", file.display()),
             &format!("-Mmicroscope_visualizer={}", sdk_zig.display()),
-            &format!("-femit-bin={}", tmp.display()),
+            &format!("-femit-bin={}", out_wasm.display()),
         ])
         .output()
         .context("invoke zig build-exe")?;
     if !output.status.success() {
-        let _ = fs::remove_file(&tmp);
         bail!(
             "zig build-exe failed:\n{}",
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    let bytes = fs::read(&tmp)?;
-    let _ = fs::remove_file(&tmp);
-    Ok(bytes)
+    fs::read(&out_wasm).with_context(|| format!("read compiled artifact {}", out_wasm.display()))
 }
 
 pub fn run_build(args: &BuildArgs) -> Result<BuiltVisualizer> {
@@ -590,420 +866,4 @@ pub fn run_build(args: &BuildArgs) -> Result<BuiltVisualizer> {
         names,
         elapsed: started.elapsed(),
     })
-}
-
-fn json_to_host(value: &Value) -> HostValue {
-    match value {
-        Value::Null => HostValue::Null,
-        Value::Bool(b) => HostValue::Bool(*b),
-        Value::Number(n) => n.as_i64().map_or_else(
-            || HostValue::Num(n.as_f64().unwrap_or(0.0)),
-            |i| HostValue::Int(i128::from(i)),
-        ),
-        Value::String(s) => HostValue::Str(s.clone()),
-        Value::Array(items) => HostValue::List(items.iter().map(json_to_host).collect()),
-        Value::Object(map) => HostValue::Record(
-            map.iter()
-                .map(|(k, v)| (k.clone(), json_to_host(v)))
-                .collect(),
-        ),
-    }
-}
-
-fn default_palette_json() -> Value {
-    json!({
-        "ink": "#1b2230",
-        "ink2": "#3f4756",
-        "ink3": "#565e6d",
-        "paper": "#f6f7f9",
-        "surface": "#ffffff",
-        "line": "#d8dce3",
-        "accent": "#2463c4",
-        "changed": "#a85b00",
-        "good": "#1f7a4d",
-        "bad": "#c0322b",
-        "series": ["#2463c4", "#d97b1c", "#3b8f4e", "#c9a21b", "#8a54c2", "#1c97a0", "#d977a8", "#6a5a3a"],
-        "heat": ["#f2f5fb", "#d2dff3", "#a8c1e8", "#7a9fdb", "#2463c4", "#214f95", "#1e3966"]
-    })
-}
-
-fn draw_summary(
-    bytes: &[u8],
-    name: Option<&str>,
-    input: &Value,
-    width: u32,
-    height: u32,
-) -> Result<String> {
-    let engine = VisualEngine::new();
-    let compiled = engine
-        .compile(bytes)
-        .map_err(|e| anyhow!("compile failed: {e}"))?;
-    let target = match name {
-        Some(n) => n,
-        None => compiled
-            .names()
-            .first()
-            .map(String::as_str)
-            .ok_or_else(|| anyhow!("module exports no visualizers"))?,
-    };
-    let which = compiled
-        .index_of(target)
-        .ok_or_else(|| anyhow!("visualizer `{target}` not found in module"))?;
-    let request = json!({
-        "input": input,
-        "context": {
-            "previous": null,
-            "paths": {},
-            "width": width,
-            "height": height,
-            "theme": "light",
-            "palette": default_palette_json(),
-            "zones": []
-        },
-        "state": {
-            "controls": {},
-            "selected": null
-        }
-    });
-    let encoded = encode_value(&json_to_host(&request));
-    let row_count = input.get("rows").and_then(Value::as_array).map(Vec::len);
-    let answer = compiled
-        .draw(which, &encoded, row_count)
-        .map_err(|e| anyhow!("draw failed: {e}"))?;
-    let controls = answer.controls.len();
-    match answer.payload {
-        Payload::Drawing(d) => {
-            let cap = d.caption.as_deref().unwrap_or("(no caption)");
-            Ok(format!(
-                "{target}: {}x{}, {} marks, {controls} controls, caption: {cap}",
-                d.width,
-                d.height,
-                d.shapes.len()
-            ))
-        }
-        Payload::Error(msg) => Ok(format!("{target}: error ({controls} controls): {msg}")),
-    }
-}
-
-fn watch_fingerprint(root: &Path) -> BTreeMap<PathBuf, (u64, Option<SystemTime>)> {
-    let mut out = BTreeMap::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(path) = stack.pop() {
-        let Ok(meta) = fs::metadata(&path) else {
-            continue;
-        };
-        if meta.is_file() {
-            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-            if matches!(ext, "rs" | "toml" | "c" | "h" | "zig" | "json") {
-                out.insert(path, (meta.len(), meta.modified().ok()));
-            }
-        } else if meta.is_dir() {
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if matches!(name, "target" | ".git" | "node_modules") {
-                continue;
-            }
-            if let Ok(entries) = fs::read_dir(&path) {
-                for entry in entries.flatten() {
-                    stack.push(entry.path());
-                }
-            }
-        }
-    }
-    out
-}
-
-#[derive(Clone)]
-struct WatchState {
-    summary: Arc<Mutex<String>>,
-    wasm: Arc<Mutex<Vec<u8>>>,
-    tx: broadcast::Sender<String>,
-}
-
-async fn watch_index(State(state): State<WatchState>) -> Response {
-    let summary = state.summary.lock().map(|s| s.clone()).unwrap_or_default();
-    let html = format!(
-        "<!doctype html><meta charset=\"utf-8\"><title>microscope visualizer watch</title>\
-         <style>body{{font-family:system-ui,sans-serif;max-width:760px;margin:2rem auto;padding:0 1rem}}\
-         pre{{background:#f4f6f9;padding:1rem;border-radius:6px;white-space:pre-wrap}}</style>\
-         <h1>microscope visualizer watch</h1>\
-         <pre id=\"summary\">{summary}</pre>\
-         <script>\
-         const s = document.getElementById('summary');\
-         const ev = new EventSource('/events');\
-         ev.onmessage = (e) => {{ s.textContent = e.data; }};\
-         </script>"
-    );
-    (
-        [(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("text/html; charset=utf-8"),
-        )],
-        html,
-    )
-        .into_response()
-}
-
-async fn watch_wasm(State(state): State<WatchState>) -> Response {
-    let bytes = state.wasm.lock().map(|b| b.clone()).unwrap_or_default();
-    (
-        [
-            (
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/wasm"),
-            ),
-            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
-        ],
-        bytes,
-    )
-        .into_response()
-}
-
-async fn watch_events(State(state): State<WatchState>) -> Response {
-    let mut rx = state.tx.subscribe();
-    let msg = tokio::time::timeout(Duration::from_secs(30), rx.recv())
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or_else(|| state.summary.lock().map(|s| s.clone()).unwrap_or_default());
-    let body = format!("data: {}\n\n", msg.replace('\n', " "));
-    (
-        StatusCode::OK,
-        [
-            (
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("text/event-stream"),
-            ),
-            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
-        ],
-        body,
-    )
-        .into_response()
-}
-
-fn load_input(path: Option<&Path>) -> Result<Value> {
-    match path {
-        Some(p) => {
-            let text = fs::read_to_string(p).with_context(|| format!("read {}", p.display()))?;
-            serde_json::from_str(&text).with_context(|| format!("parse {}", p.display()))
-        }
-        None => Ok(json!({ "values": [12, 48, 30, 82, 61] })),
-    }
-}
-
-pub async fn run_watch(args: &WatchArgs) -> Result<()> {
-    let build_args = BuildArgs {
-        path: args.path.clone(),
-        out: args.out.clone(),
-        check: false,
-    };
-    let input = load_input(args.input.as_deref())?;
-    let built = run_build(&build_args)?;
-    let line = draw_summary(
-        &built.bytes,
-        args.name.as_deref(),
-        &input,
-        args.width,
-        args.height,
-    )?;
-    let kb = format_kb(built.bytes.len());
-    let first_report = format!(
-        "built {} ({kb}) in {} ms — {line}",
-        built.out_path.display(),
-        built.elapsed.as_millis()
-    );
-    println!("{first_report}");
-    if args.once {
-        return Ok(());
-    }
-
-    let (tx, _) = broadcast::channel::<String>(16);
-    let state = WatchState {
-        summary: Arc::new(Mutex::new(first_report)),
-        wasm: Arc::new(Mutex::new(built.bytes)),
-        tx: tx.clone(),
-    };
-    let app = Router::new()
-        .route("/", get(watch_index))
-        .route(
-            "/visualizer-frame",
-            get(|| async { crate::web::frame::response() }),
-        )
-        .route("/visualizer.wasm", get(watch_wasm))
-        .route("/events", get(watch_events))
-        .with_state(state.clone());
-
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", args.port))
-        .await
-        .context("bind preview server")?;
-    let addr = listener.local_addr()?;
-    println!("watching {} at http://{addr}", args.path.display());
-
-    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app)
-            .with_graceful_shutdown(async move {
-                let _ = stop_rx.await;
-            })
-            .await;
-    });
-
-    let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
-        .context("install SIGINT handler")?;
-    let mut last = watch_fingerprint(&args.path);
-    loop {
-        tokio::select! {
-            _ = sigint.recv() => break,
-            () = tokio::time::sleep(Duration::from_millis(150)) => {}
-        }
-        let now = watch_fingerprint(&args.path);
-        if now == last {
-            continue;
-        }
-        last = now;
-        let report = match run_build(&build_args) {
-            Ok(rebuilt) => {
-                let kb = format_kb(rebuilt.bytes.len());
-                if let Ok(mut guard) = state.wasm.lock() {
-                    guard.clone_from(&rebuilt.bytes);
-                }
-                match draw_summary(
-                    &rebuilt.bytes,
-                    args.name.as_deref(),
-                    &input,
-                    args.width,
-                    args.height,
-                ) {
-                    Ok(summary) => format!(
-                        "rebuilt {} ({kb}) in {} ms — {summary}",
-                        rebuilt.out_path.display(),
-                        rebuilt.elapsed.as_millis()
-                    ),
-                    Err(err) => format!("draw error: {err}"),
-                }
-            }
-            Err(err) => format!("build error: {err}"),
-        };
-        println!("{report}");
-        if let Ok(mut guard) = state.summary.lock() {
-            guard.clone_from(&report);
-        }
-        let _ = tx.send(report);
-    }
-
-    let _ = stop_tx.send(());
-    let _ = server.await;
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn scratch_dir(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "microscope-vis-test-{label}-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create scratch dir");
-        dir
-    }
-
-    fn repo_root() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("crates/")
-            .parent()
-            .expect("repo root")
-            .to_path_buf()
-    }
-
-    #[test]
-    fn new_build_check_and_warm_rebuild_roundtrip_rust() {
-        let dir = scratch_dir("rust");
-        let sdk = repo_root().join("sdk/rust-visualizer");
-        run_new(&NewArgs {
-            name: "demo-bars".to_owned(),
-            lang: Lang::Rust,
-            dir: dir.clone(),
-            sdk: Some(sdk),
-        })
-        .expect("scaffold Rust visualizer");
-
-        let crate_dir = dir.join("demo-bars");
-        let out_wasm = dir.join("demo-bars.wasm");
-        let first = run_build(&BuildArgs {
-            path: crate_dir.clone(),
-            out: Some(out_wasm.clone()),
-            check: false,
-        })
-        .expect("first build");
-        assert_eq!(first.names, vec!["demo-bars".to_owned()]);
-        assert!(out_wasm.is_file());
-
-        // --check verifies reproducible build matches committed bytes.
-        run_build(&BuildArgs {
-            path: crate_dir.clone(),
-            out: Some(out_wasm.clone()),
-            check: true,
-        })
-        .expect("reproducible check passes");
-
-        // Warm draw under wasmi via draw_summary succeeds and reports marks + controls.
-        let summary = draw_summary(
-            &first.bytes,
-            None,
-            &json!({ "values": [10, 80, 40] }),
-            640,
-            240,
-        )
-        .expect("draw summary");
-        assert!(summary.contains("demo-bars:"), "{summary}");
-        assert!(summary.contains("1 controls"), "{summary}");
-        assert!(summary.contains("3 values"), "{summary}");
-
-        // Warm incremental rebuild after touching lib.rs completes quickly.
-        let lib = crate_dir.join("src/lib.rs");
-        let text = fs::read_to_string(&lib).expect("read lib.rs");
-        fs::write(&lib, text.replace("values", "items")).expect("edit lib.rs");
-        let warm = run_build(&BuildArgs {
-            path: crate_dir,
-            out: Some(out_wasm),
-            check: false,
-        })
-        .expect("warm rebuild");
-        assert!(
-            warm.elapsed < Duration::from_secs(10),
-            "warm rebuild took {:?}",
-            warm.elapsed
-        );
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn new_and_build_work_for_c_and_zig() {
-        let dir = scratch_dir("c-zig");
-        for (lang, name, ext) in [(Lang::C, "c-demo", "c"), (Lang::Zig, "zig-demo", "zig")] {
-            run_new(&NewArgs {
-                name: name.to_owned(),
-                lang,
-                dir: dir.clone(),
-                sdk: None,
-            })
-            .expect("scaffold");
-            let src = dir.join(format!("{name}.{ext}"));
-            let built = run_build(&BuildArgs {
-                path: src,
-                out: None,
-                check: false,
-            })
-            .expect("build");
-            assert_eq!(built.names, vec![name.to_owned()]);
-            let summary = draw_summary(&built.bytes, None, &json!({}), 320, 120).expect("draw");
-            assert!(summary.contains(name), "{summary}");
-        }
-        let _ = fs::remove_dir_all(&dir);
-    }
 }
