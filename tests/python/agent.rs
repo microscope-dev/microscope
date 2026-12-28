@@ -880,7 +880,7 @@ async fn an_automatic_agent_detaches_disarms_and_can_be_installed_by_a_new_sessi
 async fn a_detach_withdraws_a_request_no_thread_has_taken() {
     use crate::session::PythonSession;
     for interpreter in PEP_768 {
-        let (mut session, truth) = PythonSession::attach_with_at(
+        let (mut session, truth) = PythonSession::attach_without_exceptions_at(
             interpreter,
             "control_spin.py",
             &["--release"],
