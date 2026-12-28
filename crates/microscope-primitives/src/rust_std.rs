@@ -19,30 +19,9 @@ pub fn standard_library_function(name: &str) -> bool {
             .iter()
             .any(|krate| path.starts_with(krate))
     };
-    let Some(inner) = name.strip_prefix('<') else {
+    let Some((of, implemented, _)) = crate::rust_names::implementation(name) else {
         return standard(name);
     };
-
-    let mut depth = 0_usize;
-    let mut trait_at = None;
-    let mut end = inner.len();
-    for (at, byte) in inner.bytes().enumerate() {
-        match byte {
-            b'<' => depth += 1,
-            b'>' if depth == 0 => {
-                end = at;
-                break;
-            }
-            b'>' => depth -= 1,
-            b' ' if depth == 0
-                && trait_at.is_none()
-                && inner.get(at..).is_some_and(|rest| rest.starts_with(" as ")) =>
-            {
-                trait_at = Some(at);
-            }
-            _ => {}
-        }
-    }
 
     // Only std can give methods to a type without a path, such as `[T]` or `str`.
     let builtin = |path: &str| {
@@ -51,15 +30,9 @@ pub fn standard_library_function(name: &str) -> bool {
             .is_some_and(|head| !head.contains("::"))
     };
 
-    trait_at.map_or_else(
-        || {
-            let of = inner.get(..end).unwrap_or(inner);
-            standard(of) || builtin(of)
-        },
-        |at| {
-            standard(inner.get(..at).unwrap_or_default())
-                && standard(inner.get(at + 4..end).unwrap_or_default())
-        },
+    implemented.map_or_else(
+        || standard(of) || builtin(of),
+        |implemented| standard(of) && standard(implemented),
     )
 }
 

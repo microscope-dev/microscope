@@ -17,6 +17,7 @@ pub mod catalog;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dlang;
 pub mod model;
+pub mod rust_names;
 pub mod rust_std;
 pub mod spans;
 pub mod strings;
