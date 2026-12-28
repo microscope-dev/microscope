@@ -1,4 +1,20 @@
-pub const SOURCE: &str = include_str!("agent.py");
+pub const SOURCE: &str = concat!(
+    include_str!("agent/01_state.py"),
+    "\n",
+    include_str!("agent/02_matching.py"),
+    "\n",
+    include_str!("agent/03_probes.py"),
+    "\n",
+    include_str!("agent/04_stepping.py"),
+    "\n",
+    include_str!("agent/05_exceptions.py"),
+    "\n",
+    include_str!("agent/06_callback.py"),
+    "\n",
+    include_str!("agent/07_transport.py"),
+    "\n",
+    include_str!("agent/08_lifecycle.py"),
+);
 
 pub const FILENAME_PREFIX: &str = "<microscope agent ";
 

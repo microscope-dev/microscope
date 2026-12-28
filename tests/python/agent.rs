@@ -241,10 +241,29 @@ const AGENT_FIXTURES: [(&str, &str, &[&str]); 6] = [
     ),
 ];
 
+fn write_agent_source(dir: &std::path::Path) -> std::path::PathBuf {
+    let agent_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("crates/microscope-lang-python/src/runtime/agent");
+    let mut parts: Vec<std::path::PathBuf> = std::fs::read_dir(&agent_dir)
+        .expect("read agent module directory")
+        .map(|entry| entry.expect("agent module entry").path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("py"))
+        .collect();
+    parts.sort();
+    assert!(!parts.is_empty(), "expected modular agent/*.py sources");
+    let combined = parts
+        .iter()
+        .map(|path| std::fs::read_to_string(path).expect("read agent module"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let out = dir.join("agent_source.py");
+    std::fs::write(&out, combined).expect("write combined agent source");
+    out
+}
+
 fn write_agent_batch(scratch: &ScratchDir) -> (std::path::PathBuf, String) {
     let hook_bytes = hook::library();
-    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("crates/microscope-lang-python/src/runtime/agent.py");
+    let source = write_agent_source(scratch.path());
     let runner = scratch.path().join("agent_batch_runner.py");
     std::fs::write(
         &runner,
@@ -455,8 +474,7 @@ async fn user_reentry_and_interruptions_are_visible_at_the_native_boundary(inter
     let scratch = ScratchDir::new("python-agent-safety-native");
     let library = scratch.path().join("hook.so");
     std::fs::write(&library, hook::library()).expect("write companion");
-    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("crates/microscope-lang-python/src/runtime/agent.py");
+    let source = write_agent_source(scratch.path());
     {
         for (mode, description) in [
             ("reentry", "monitoring coverage is unconfirmed"),
