@@ -32,8 +32,8 @@ fn link(name: &str, kind: Kind, ipv4: &[(&str, u8)], ipv6: &[(&str, u8, u32)]) -
 }
 
 #[test]
-fn the_workstation_in_the_plan_reports_what_the_plan_says() {
-    let mut wifi = link("wlp4s0", Kind::Physical, &[], &[]);
+fn mixed_host_interfaces_filter_loopback_veth_and_container_bridges() {
+    let mut wifi = link("wlan0", Kind::Physical, &[], &[]);
     wifi.up = false;
     wifi.mac = Some([0x5a, 0x11, 0x22, 0x33, 0x44, 0x55]);
     let links = vec![
@@ -44,21 +44,21 @@ fn the_workstation_in_the_plan_reports_what_the_plan_says() {
             &[("::1", 128, 0x80)],
         ),
         link(
-            "enp5s0f1",
+            "eth0",
             Kind::Physical,
-            &[("192.168.86.31", 24)],
+            &[("192.0.2.31", 24)],
             &[
                 ("fe80::1", 64, 0x80),
-                ("2601:1:2:3::31", 64, 0x00),
-                ("2601:1:2:3:aaaa::1", 64, 0x01),
-                ("2601:1:2:3:bbbb::1", 64, 0x20),
+                ("2001:db8:1:2::31", 64, 0x00),
+                ("2001:db8:1:2:aaaa::1", 64, 0x01),
+                ("2001:db8:1:2:bbbb::1", 64, 0x20),
             ],
         ),
         link(
-            "tailscale0",
+            "tun0",
             Kind::Tunnel,
-            &[("100.86.210.72", 32)],
-            &[("fd7a:115c:a1e0::8a39:d249", 128, 0x80)],
+            &[("100.64.0.10", 32)],
+            &[("fd00:db8::10", 128, 0x80)],
         ),
         wifi,
         link("docker0", Kind::Bridge, &[("172.17.0.1", 16)], &[]),
@@ -66,17 +66,17 @@ fn the_workstation_in_the_plan_reports_what_the_plan_says() {
         link("veth8573604", Kind::Veth, &[], &[("fe80::2", 64, 0x80)]),
         link("br0", Kind::Bridge, &[("10.9.0.1", 24)], &[]),
     ];
-    let network = report(links, false, Some("192.168.86.31".parse().unwrap()));
+    let network = report(links, false, Some("192.0.2.31".parse().unwrap()));
 
     let names: Vec<&str> = network.interfaces.iter().map(|i| i.name.as_str()).collect();
-    assert_eq!(names, ["br0", "enp5s0f1", "tailscale0", "wlp4s0"]);
+    assert_eq!(names, ["br0", "eth0", "tun0", "wlan0"]);
     assert_eq!(
         network.interfaces[1].addresses,
-        ["192.168.86.31/24", "2601:1:2:3::31/64"]
+        ["192.0.2.31/24", "2001:db8:1:2::31/64"]
     );
     assert_eq!(
         network.interfaces[2].addresses,
-        ["100.86.210.72/32", "fd7a:115c:a1e0::8a39:d249/128"]
+        ["100.64.0.10/32", "fd00:db8::10/128"]
     );
     assert_eq!(network.interfaces[3].state, "down");
     assert!(network.interfaces[3].mac_local);
@@ -84,7 +84,7 @@ fn the_workstation_in_the_plan_reports_what_the_plan_says() {
     assert_eq!(network.hidden.get("veth"), None);
     assert_eq!(network.hidden["container_bridge"], 2);
     let primary = network.primary.unwrap();
-    assert_eq!(primary.interface.as_deref(), Some("enp5s0f1"));
+    assert_eq!(primary.interface.as_deref(), Some("eth0"));
     assert!(!network.own_namespace);
 }
 
@@ -215,8 +215,8 @@ fn container_bridges_are_told_from_real_ones() {
 fn proc_files_parse() {
     let inet6 = "\
 fe800000000000000a3f91fffe2c7e01 02 40 20 80     eth0
-260100010002000300000000000000310 02 40 00 00     eth0
-26010001000200030000000000000031 02 40 00 01     eth0
+20010db80001000200000000000000310 02 40 00 00     eth0
+20010db8000100020000000000000031 02 40 00 01     eth0
 00000000000000000000000000000001 01 80 10 80       lo
 garbage
 ";
@@ -224,7 +224,7 @@ garbage
     assert_eq!(parsed["eth0"].len(), 2);
     assert_eq!(
         parsed["eth0"][1].address,
-        "2601:1:2:3::31".parse::<std::net::Ipv6Addr>().unwrap()
+        "2001:db8:1:2::31".parse::<std::net::Ipv6Addr>().unwrap()
     );
     assert_eq!(parsed["eth0"][1].flags, 1);
     assert_eq!(parsed["lo"][0].prefix, 128);
@@ -232,9 +232,9 @@ garbage
     let route = "\
 Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT
 docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
-enp5s0f1\t00000000\t0156A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0
+eth0\t00000000\t010200C0\t0003\t0\t0\t100\t00000000\t0\t0\t0
 ";
-    assert_eq!(default_route_interface(route).as_deref(), Some("enp5s0f1"));
+    assert_eq!(default_route_interface(route).as_deref(), Some("eth0"));
     assert_eq!(default_route_interface("Iface\n"), None);
 
     assert_eq!(
@@ -260,18 +260,18 @@ fn a_server_on_loopback_leaves_the_primary_to_the_default_route() {
         scratch.path().join("proc/net/route"),
         "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n\
          docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\n\
-         enp5s0\t00000000\t0140A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n",
+         eth0\t00000000\t010200C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n",
     )
     .unwrap();
     let root = super::Root::at(scratch.path());
     let links = [
         link("docker0", Kind::Bridge, &[("172.17.0.1", 16)], &[]),
-        link("enp5s0", Kind::Physical, &[("192.168.86.31", 18)], &[]),
+        link("eth0", Kind::Physical, &[("192.0.2.31", 24)], &[]),
     ];
 
     assert_eq!(
         super::route_source("127.0.0.1:9", &links, &root),
-        Some(IpAddr::V4(Ipv4Addr::new(192, 168, 86, 31)))
+        Some(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 31)))
     );
     assert_eq!(super::route_source("127.0.0.1:9", &[], &root), None);
 }

@@ -14,39 +14,36 @@ fn tree(files: &[(&str, &str)]) -> Scratch {
 #[test]
 fn the_system_reads_from_proc_sys_and_os_release() {
     let scratch = tree(&[
-        ("/proc/sys/kernel/hostname", "jlinux1\n"),
-        ("/proc/sys/kernel/osrelease", "7.2.11-200.fc44.x86_64\n"),
+        ("/proc/sys/kernel/hostname", "host-a\n"),
+        ("/proc/sys/kernel/osrelease", "6.12.0-generic\n"),
         (
             "/proc/sys/kernel/random/boot_id",
-            "0C4F8E57-2B8A-4D3E-9F61-0D2C5A1B7E93\n",
+            "01234567-89AB-4CDE-8F01-23456789ABCD\n",
         ),
         (
             "/etc/os-release",
-            "NAME=\"Fedora Linux\"\nVERSION_ID=44\nID=fedora\nPRETTY_NAME=\"Fedora Linux 44 (Workstation Edition)\"\n",
+            "NAME=\"Example Linux\"\nVERSION_ID=12\nID=example\nPRETTY_NAME=\"Example Linux 12\"\n",
         ),
-        ("/sys/devices/system/cpu/online", "0-15,32-47\n"),
+        ("/sys/devices/system/cpu/online", "0-3,8-11\n"),
         (
             "/proc/meminfo",
-            "MemTotal:       131072000 kB\nMemFree: 1 kB\n",
+            "MemTotal:       16777216 kB\nMemFree: 1 kB\n",
         ),
     ]);
     let root = Root::at(scratch.path());
-    assert_eq!(hostname(&root).as_deref(), Some("jlinux1"));
+    assert_eq!(hostname(&root).as_deref(), Some("host-a"));
     assert_eq!(
         boot_id(&root).as_deref(),
-        Some("0c4f8e57-2b8a-4d3e-9f61-0d2c5a1b7e93")
+        Some("01234567-89ab-4cde-8f01-23456789abcd")
     );
 
     let system = system(&root);
-    assert_eq!(system.kernel.as_deref(), Some("7.2.11-200.fc44.x86_64"));
-    assert_eq!(
-        system.os.as_deref(),
-        Some("Fedora Linux 44 (Workstation Edition)")
-    );
-    assert_eq!(system.os_id.as_deref(), Some("fedora"));
-    assert_eq!(system.os_version.as_deref(), Some("44"));
-    assert_eq!(system.cpus, Some(32));
-    assert_eq!(system.memory_mib, Some(128_000));
+    assert_eq!(system.kernel.as_deref(), Some("6.12.0-generic"));
+    assert_eq!(system.os.as_deref(), Some("Example Linux 12"));
+    assert_eq!(system.os_id.as_deref(), Some("example"));
+    assert_eq!(system.os_version.as_deref(), Some("12"));
+    assert_eq!(system.cpus, Some(8));
+    assert_eq!(system.memory_mib, Some(16_384));
 }
 
 #[test]
