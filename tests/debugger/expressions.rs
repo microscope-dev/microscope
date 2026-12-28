@@ -255,7 +255,7 @@ async fn tuple_keys_find_what_each_programs_maps_find() {
 }
 
 #[tokio::test]
-async fn a_field_is_found_through_rusts_smart_pointers() {
+async fn fields_and_elements_are_found_through_rusts_smart_pointers() {
     const SOURCE: &str = "tests/fixtures/rust/pointers.rs";
     let mut scenario = Scenario::launch("pointers-rust");
     let line = source_line(SOURCE, "// STOP: pointers");
@@ -269,6 +269,7 @@ async fn a_field_is_found_through_rusts_smart_pointers() {
         ("by_reference.number", "(**by_reference).number"),
         ("nested.number", "(**nested).number"),
         ("shared.pair.1", "(*shared).pair.1"),
+        ("row[2]", "(*row)[2]"),
     ] {
         let found = evaluate_value(&scenario, short).await.signed();
         assert_eq!(

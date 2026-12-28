@@ -687,18 +687,30 @@ impl<S: Scope> Binder<'_, S> {
 
     /// A Rust reference of the program beside a number means the number it
     /// points to.
-    fn referent(&mut self, mut node: Bound<S>, beside: &Ty) -> BindResult<S> {
+    fn referent(&mut self, node: Bound<S>, beside: &Ty) -> BindResult<S> {
         if matches!(
             self.category(beside),
             Category::Integer { .. } | Category::Float(_) | Category::Bool
         ) {
-            while matches!(node.ty, Ty::Program(_))
-                && matches!(self.category(&node.ty), Category::Pointer(_))
-                && type_name(self.scope, &node.ty).starts_with('&')
-            {
-                let span = node.span;
-                node = self.deref(node, span)?;
+            return self.follow_references(node);
+        }
+
+        Ok(node)
+    }
+
+    /// What a Rust reference or `Box` of the program points to. Anything else,
+    /// a raw pointer too, stays as it is.
+    pub(super) fn follow_references(&mut self, mut node: Bound<S>) -> BindResult<S> {
+        while matches!(node.ty, Ty::Program(_))
+            && matches!(self.category(&node.ty), Category::Pointer(_))
+        {
+            let name = type_name(self.scope, &node.ty);
+            if !name.starts_with('&') && !name.starts_with("alloc::boxed::Box<") {
+                break;
             }
+
+            let span = node.span;
+            node = self.deref(node, span)?;
         }
 
         Ok(node)

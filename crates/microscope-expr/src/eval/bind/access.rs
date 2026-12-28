@@ -119,6 +119,8 @@ impl<S: Scope> Binder<'_, S> {
         let mut pending = chain.as_slice();
         while let [(first, span), later @ ..] = pending {
             node = self.settle(node)?;
+            // As in Rust, `r[0]` is an element of what a reference or `Box` points to.
+            node = self.follow_references(node)?;
             let category = self.category(&node.ty);
             match category {
                 Category::Dynamic if node.is_place() => {

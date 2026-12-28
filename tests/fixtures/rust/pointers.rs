@@ -1,4 +1,4 @@
-//! Fields behind std's smart pointers.
+//! Fields and elements behind std's smart pointers.
 #![expect(dead_code, reason = "the debugger reads the fields")]
 
 use std::hint::black_box;
@@ -26,5 +26,6 @@ fn main() {
     let owned = Box::new(node(3));
     let nested = Arc::new(Rc::new(node(4)));
     let by_reference = &shared;
-    black_box((&shared, &counted, &owned, &nested, by_reference)); // STOP: pointers
+    let row = Box::new([7, 8, 9]);
+    black_box((&shared, &counted, &owned, &nested, by_reference, &row)); // STOP: pointers
 }

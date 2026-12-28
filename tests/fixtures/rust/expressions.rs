@@ -28,6 +28,9 @@ struct Fixture {
     near: &'static i32,
     far: &'static &'static f64,
     zero: &'static i32,
+    row: &'static [i32; 3],
+    rows: &'static &'static [[i32; 3]; 2],
+    raw: *const i32,
 }
 
 static SLICE: [i32; 3] = [7, 8, 9];
@@ -103,6 +106,9 @@ pub extern "C" fn main() -> i32 {
         near: &30,
         far: &&2.5,
         zero: &0,
+        row: &SLICE,
+        rows: &&[[1, 2, 3], [4, 5, 6]],
+        raw: (&raw const SLICE).cast(),
     };
     int(c"f.small", f.small.into());
     unsigned(c"f.byte", f.byte.into());
@@ -116,6 +122,11 @@ pub extern "C" fn main() -> i32 {
     int(c"f.arr[2]", f.arr[2].into());
     int(c"f.grid[1][2]", f.grid[1][2].into());
     int(c"f.slice[1]", f.slice[1].into());
+    int(c"f.row[0]", f.row[0].into());
+    int(c"f.row[2]", f.row[2].into());
+    int(c"f.rows[1][2]", f.rows[1][2].into());
+    // SAFETY: `raw` points to the first of three numbers.
+    int(c"f.raw[1]", unsafe { *f.raw.add(1) }.into());
     int(c"len(f.slice)", 3);
     boolean(c"f.text == \"hello\"", f.text == "hello");
     int(c"len(f.text)", 5);
