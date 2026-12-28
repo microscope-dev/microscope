@@ -819,4 +819,4 @@ impl Jit {
 
 #[cfg(test)]
 #[path = "jit_tests.rs"]
-mod tests;
+pub(super) mod tests;

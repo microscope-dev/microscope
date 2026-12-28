@@ -468,7 +468,7 @@ fn a_mapping_over_part_of_a_module_leaves_the_rest_of_it() {
         time,
     };
     processor.process(decode::Record::Mmap(jit(1_100)));
-    let object = crate::debug_info::gdb_jit::test_image(0x7e00_0000_0000, 64);
+    let object = crate::profiler::jit::tests::test_jit_image(0x7e00_0000_0000, 64);
     processor.jit_object_module(
         pid,
         1_200,
@@ -562,7 +562,7 @@ fn code_a_live_read_found_in_no_mapping_is_mapped() {
             path: &mapping.path,
             time: 1_000,
         };
-        if perf::jit::is_anonymous_code(&mmap) {
+        if crate::target::perf_types::is_anonymous_code(&mmap) {
             anonymous.push(mapping.start..mapping.end);
         } else {
             processor.mmap(&mmap);
