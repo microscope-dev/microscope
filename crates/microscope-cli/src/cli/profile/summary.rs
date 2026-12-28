@@ -60,23 +60,28 @@ pub(super) fn coverage(
                 plural(sample_count, "sample")
             )?;
         }
-    } else if unit == "nanoseconds" && total < counted / 1000 * 995 {
+    } else if matches!(unit, "nanoseconds" | "cycles") && total < counted / 1000 * 995 {
         let sampled_pct = total as f64 * 100.0 / counted as f64;
+        let total_label = if unit == "nanoseconds" {
+            format!("{} CPU time", seconds(counted))
+        } else {
+            format!("{} cycles", report::grouped(u128::from(counted)))
+        };
         if profile.setting("kernel stacks") == Some("off") {
             writeln!(
                 out,
-                "Sampled {:.0}% of {} CPU time{}; the remaining {:.0}% is shown as [kernel, not sampled].",
+                "Sampled {:.0}% of {}{}; the remaining {:.0}% is shown as [kernel, not sampled].",
                 sampled_pct,
-                seconds(counted),
+                total_label,
                 if paused { " while sampling was on" } else { "" },
                 100.0 - sampled_pct,
             )?;
         } else {
             writeln!(
                 out,
-                "Sampled {:.0}% of {} CPU time{}. Totals are scaled up.",
+                "Sampled {:.0}% of {}{}. Totals are scaled up.",
                 sampled_pct,
-                seconds(counted),
+                total_label,
                 if paused { " while sampling was on" } else { "" }
             )?;
         }

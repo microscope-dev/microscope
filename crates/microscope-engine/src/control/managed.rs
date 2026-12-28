@@ -190,6 +190,7 @@ pub(super) fn arm_runtime<P: LiveTraceOps>(
             }
         }
     }
+    let _ = super::libraries::sync_loader_breakpoint(ctrl);
 
     result
 }

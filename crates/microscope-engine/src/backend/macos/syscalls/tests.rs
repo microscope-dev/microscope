@@ -204,6 +204,7 @@ fn handles_signals_sa_restart_eintr_siglongjmp_and_fork_exec() {
         "signals_and_fork",
         r#"
 #include <errno.h>
+#include <poll.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <spawn.h>
@@ -234,9 +235,10 @@ int main(void) {
     kill(getpid(), SIGUSR1);
     if (usr1_hits != 1) return 10;
 
-    // 2. EINTR on non-SA_RESTART read from pipe interrupted by SIGALRM/SIGUSR1
+    // 2. EINTR on non-SA_RESTART read from pipe interrupted by SIGUSR1
     int pfd[2];
-    if (pipe(pfd) != 0) return 11;
+    int done[2];
+    if (pipe(pfd) != 0 || pipe(done) != 0) return 11;
     struct sigaction sa_eintr = {0};
     sa_eintr.sa_handler = handle_usr1;
     sa_eintr.sa_flags = 0;
@@ -244,19 +246,27 @@ int main(void) {
 
     pid_t child = fork();
     if (child == 0) {
-        // Child executes getpid + signals parent + exits
+        // Child executes getpid + signals parent repeatedly until parent leaves
+        // blocking read(2) and closes done[1], avoiding a lost-wakeup race when
+        // the parent is delayed entering read(2) under load.
+        close(done[1]);
         (void)getpid();
-        usleep(20000); // sleep-ok: workload — give parent time to enter blocking read(2) for EINTR test
-        kill(getppid(), SIGUSR1);
+        struct pollfd pf = { .fd = done[0], .events = POLLIN };
+        while (poll(&pf, 1, 5) == 0) {
+            kill(getppid(), SIGUSR1);
+        }
         _exit(0);
     }
+    close(done[0]);
     char ch = 0;
     ssize_t n = read(pfd[0], &ch, 1);
-    if (n != -1 || errno != EINTR) return 12;
+    int saved_errno = errno;
+    close(done[1]);
     int st = 0;
-    waitpid(child, &st, 0);
+    while (waitpid(child, &st, 0) < 0 && errno == EINTR) {}
     close(pfd[0]);
     close(pfd[1]);
+    if (n != -1 || saved_errno != EINTR) return 12;
 
     // 3. siglongjmp out of signal handler
     struct sigaction sa_jmp = {0};

@@ -287,16 +287,24 @@ impl PythonSession {
         fixture: &str,
         name: &str,
     ) -> (Self, Vec<Vec<String>>) {
-        Self::attach_at_in(interpreter, fixture, name, false, &[]).await
+        Self::attach_at_in(interpreter, fixture, name, false, &[], None).await
     }
 
-    pub async fn attach_with_at(
+    pub async fn attach_without_exceptions_at(
         interpreter: &str,
         fixture: &str,
         arguments: &[&str],
         name: &str,
     ) -> (Self, Vec<Vec<String>>) {
-        Self::attach_at_in(interpreter, fixture, name, false, arguments).await
+        Self::attach_at_in(
+            interpreter,
+            fixture,
+            name,
+            false,
+            arguments,
+            Some(microscope::ExceptionStops::NONE),
+        )
+        .await
     }
 
     pub async fn attach_in_pid_namespace_at(
@@ -305,7 +313,7 @@ impl PythonSession {
         name: &str,
         arguments: &[&str],
     ) -> (Self, Vec<Vec<String>>) {
-        Self::attach_at_in(interpreter, fixture, name, true, arguments).await
+        Self::attach_at_in(interpreter, fixture, name, true, arguments, None).await
     }
 
     async fn attach_at_in(
@@ -314,6 +322,7 @@ impl PythonSession {
         name: &str,
         namespace: bool,
         arguments: &[&str],
+        exceptions: Option<microscope::ExceptionStops>,
     ) -> (Self, Vec<Vec<String>>) {
         let streams = Streams::new();
         let mut command = if namespace {
@@ -371,13 +380,34 @@ impl PythonSession {
             ProcessId::new(u64::from(child.0.id()))
         };
 
-        let debugger = tokio::time::timeout(
-            CHECKPOINT_DEADLINE,
-            Debugger::attach_with(process, None, &debug_files),
-        )
-        .await
-        .expect("attach deadline")
-        .expect("attach to the fixture");
+        let debugger = if let Some(stops) = exceptions {
+            let program = microscope::Program::load(python::interpreter(interpreter), &debug_files)
+                .expect("load interpreter program");
+            let debugger = Debugger::for_program(program).expect("create debugger");
+            tokio::time::timeout(
+                CHECKPOINT_DEADLINE,
+                debugger.handle().set_exception_stops(stops),
+            )
+            .await
+            .expect("exception stops deadline")
+            .expect("set exception stops before attach");
+            tokio::time::timeout(
+                CHECKPOINT_DEADLINE,
+                debugger.handle().attach_process(process),
+            )
+            .await
+            .expect("attach deadline")
+            .expect("attach to the fixture");
+            debugger
+        } else {
+            tokio::time::timeout(
+                CHECKPOINT_DEADLINE,
+                Debugger::attach_with(process, None, &debug_files),
+            )
+            .await
+            .expect("attach deadline")
+            .expect("attach to the fixture")
+        };
 
         let session = Self {
             scenario: Scenario::attached(context, debugger),

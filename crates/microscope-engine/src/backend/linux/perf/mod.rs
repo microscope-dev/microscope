@@ -144,6 +144,10 @@ pub struct Events {
 
     first_stacks_armed: AtomicBool,
 
+    total_cycles: Vec<OwnedFd>,
+
+    stat_cpu: Option<Mutex<pmu::ProcCpuTracker>>,
+
     event_ids: Vec<(u64, u32)>,
 
     raw_ids: Vec<u64>,
@@ -421,28 +425,8 @@ impl Events {
             }
             extra_samplers.extend(fds);
         }
-        let mut first_stacks = Vec::new();
-        if let Source::Breakpoint { address, period } = options.source
-            && period > 1
-        {
-            let mut first_attr = source_attr(
-                Source::Breakpoint { address, period: 1 },
-                options,
-                sys::flag::DISABLED,
-                false,
-            );
-            // `PERF_EVENT_IOC_REFRESH` rejects inherited events (`EINVAL`).
-            first_attr.flags &= !(sys::flag::INHERIT | sys::flag::INHERIT_THREAD);
-            if let Ok(fds) = into_rings(&first_attr, pid, &cpus, &rings) {
-                for fd in &fds {
-                    if let Ok(id) = sys::id(fd) {
-                        event_ids.push((id, 0));
-                    }
-                    let _ = sys::refresh(fd, FIRST_BREAKPOINT_STACKS);
-                }
-                first_stacks = fds;
-            }
-        }
+        let first_stacks = open_first_stacks(pid, options, &cpus, &rings, &mut event_ids);
+        let (total_cycles, stat_cpu) = open_user_cycles_accounting(pid, options, start);
         record!(
             "perf events for {pid}: {} CPUs, {pages} pages each",
             rings.len()
@@ -463,6 +447,8 @@ impl Events {
             extra_samplers,
             first_stacks,
             first_stacks_armed: AtomicBool::new(true),
+            total_cycles,
+            stat_cpu,
             event_ids,
             raw_ids,
             no_period_ids,
@@ -712,6 +698,12 @@ impl Events {
                                     first_stacks = fds;
                                 }
                             }
+                            let mut total_cycles = Vec::new();
+                            if is_user_cycles(options)
+                                && let Some(fd) = pmu::open_total_cycles_counter(tid, start)
+                            {
+                                total_cycles.push(fd);
+                            }
                             owner = Some(Self {
                                 rings,
                                 pages,
@@ -727,6 +719,8 @@ impl Events {
                                 extra_samplers,
                                 first_stacks,
                                 first_stacks_armed: AtomicBool::new(armed_now),
+                                total_cycles,
+                                stat_cpu: None,
                                 event_ids,
                                 raw_ids,
                                 no_period_ids,
@@ -750,11 +744,19 @@ impl Events {
                 };
 
                 events.follow(&attr, sideband.as_ref(), &extra_attrs, thread, cpus, bpf)?;
+                if is_user_cycles(options)
+                    && let Some(fd) = pmu::open_total_cycles_counter(tid, start)
+                {
+                    events.total_cycles.push(fd);
+                }
             }
         }
 
-        let events = owner
+        let mut events = owner
             .ok_or_else(|| OpenError::NoProcess(std::io::Error::from_raw_os_error(libc::ESRCH)))?;
+        if is_user_cycles(options) && events.total_cycles.is_empty() {
+            events.stat_cpu = Some(Mutex::new(pmu::ProcCpuTracker::attach(pids)));
+        }
         record!(
             "perf attach to {:?}: {} threads, {} CPUs, {} pages each",
             pids,
@@ -1145,6 +1147,11 @@ impl Events {
     }
 
     pub fn wait(&self, timeout: Duration, exit: BorrowedFd<'_>) {
+        if let Some(stat) = &self.stat_cpu {
+            stat.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .sample();
+        }
         if self.buffered.is_some() {
             sys::poll([self.handed.as_fd(), exit], timeout);
             sys::clear(&self.handed);
@@ -1175,7 +1182,28 @@ impl Events {
             (counted, lost)
         };
         let own = self.rings.iter().map(sys::Ring::fd).chain(&self.followers);
-        let (counted, lost) = sum(&mut own.map(|fd| (fd, 0)));
+        let (mut counted, lost) = sum(&mut own.map(|fd| (fd, 0)));
+        if !self.total_cycles.is_empty() {
+            let total_all: u64 = self
+                .total_cycles
+                .iter()
+                .filter_map(|fd| sys::read_counter(fd).ok())
+                .sum();
+            counted = counted.max(total_all);
+        } else if let Some(stat) = &self.stat_cpu {
+            let mut tracker = stat
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            tracker.sample();
+            if let Some((user, kernel)) = tracker.delta()
+                && kernel > 0
+                && counted > 0
+            {
+                let total = u128::from(counted) * u128::from(user.saturating_add(kernel))
+                    / u128::from(user.max(1));
+                counted = counted.max(u64::try_from(total).unwrap_or(u64::MAX));
+            }
+        }
         let extra = self.extra_samplers.iter().zip(&self.event_ids);
         let (_, extra_lost) = sum(&mut extra.map(|(fd, &(_, event))| (fd, event)));
         let (sideband, ran) = self.sideband_counts();
@@ -1280,10 +1308,79 @@ impl Events {
             .map(sys::Ring::fd)
             .chain(&self.followers)
             .chain(&self.extra_samplers)
+            .chain(&self.total_cycles)
         {
             let _ = sys::enable(fd, on);
         }
     }
+}
+
+const fn is_user_cycles(options: &EventOptions) -> bool {
+    !options.kernel
+        && matches!(
+            options.source,
+            Source::Event {
+                event: crate::target::perf_types::SampleEventKind::Cycles,
+                ..
+            }
+        )
+}
+
+fn open_first_stacks(
+    pid: i32,
+    options: &EventOptions,
+    cpus: &[u32],
+    rings: &[sys::Ring],
+    event_ids: &mut Vec<(u64, u32)>,
+) -> Vec<OwnedFd> {
+    let Source::Breakpoint { address, period } = options.source else {
+        return Vec::new();
+    };
+    if period <= 1 {
+        return Vec::new();
+    }
+    let mut first_attr = source_attr(
+        Source::Breakpoint { address, period: 1 },
+        options,
+        sys::flag::DISABLED,
+        false,
+    );
+    // `PERF_EVENT_IOC_REFRESH` rejects inherited events (`EINVAL`).
+    first_attr.flags &= !(sys::flag::INHERIT | sys::flag::INHERIT_THREAD);
+    let Ok(fds) = into_rings(&first_attr, pid, cpus, rings) else {
+        return Vec::new();
+    };
+    for fd in &fds {
+        if let Ok(id) = sys::id(fd) {
+            event_ids.push((id, 0));
+        }
+        let _ = sys::refresh(fd, FIRST_BREAKPOINT_STACKS);
+    }
+    fds
+}
+
+fn open_user_cycles_accounting(
+    pid: i32,
+    options: &EventOptions,
+    start: u64,
+) -> (Vec<OwnedFd>, Option<Mutex<pmu::ProcCpuTracker>>) {
+    if !is_user_cycles(options) {
+        return (Vec::new(), None);
+    }
+    let pid_u32 = u32::try_from(pid).unwrap_or(0);
+    pmu::open_total_cycles_counter(pid_u32, start).map_or_else(
+        || {
+            if pid_u32 > 0 {
+                (
+                    Vec::new(),
+                    Some(Mutex::new(pmu::ProcCpuTracker::launch(pid_u32))),
+                )
+            } else {
+                (Vec::new(), None)
+            }
+        },
+        |fd| (vec![fd], None),
+    )
 }
 
 #[cfg(test)]

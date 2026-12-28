@@ -74,8 +74,9 @@ fn recording_without_kernel_stacks_opens_only_what_an_unprivileged_user_may() {
         .expect("start a program to attach to");
     let pid = idle.id().to_string();
 
-    let targets: [(&str, &[&str]); 2] = [
+    let targets: [(&str, &[&str]); 3] = [
         ("launch", &["--", "/bin/true"]),
+        ("launch-cycles", &["--event", "cycles", "--", "/bin/true"]),
         (
             "attach",
             &["--preset", "prod", "--duration", "1ms", "-p", &pid],
@@ -91,7 +92,10 @@ fn recording_without_kernel_stacks_opens_only_what_an_unprivileged_user_may() {
             .stdin(Stdio::null())
             .output()
             .expect("run microscope record");
-        assert!(output.status.success(), "{name}: {output:?}");
+        let optional = name == "launch-cycles";
+        if !optional {
+            assert!(output.status.success(), "{name}: {output:?}");
+        }
 
         let log = std::fs::read_to_string(&log).expect("read the flight recording");
         let opens: Vec<_> = log
@@ -99,10 +103,12 @@ fn recording_without_kernel_stacks_opens_only_what_an_unprivileged_user_may() {
             .filter_map(|line| line.split_once("perf open: "))
             .map(|(_, open)| open)
             .collect();
-        assert!(
-            opens.len() >= 2,
-            "{name}: a sampler and its sideband: {log}"
-        );
+        if !optional || output.status.success() {
+            assert!(
+                opens.len() >= 2,
+                "{name}: a sampler and its sideband: {log}"
+            );
+        }
         for open in opens {
             let flags = open
                 .split_once("flags 0x")

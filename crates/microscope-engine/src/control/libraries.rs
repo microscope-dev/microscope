@@ -9,25 +9,25 @@ use crate::target::traits::LiveTraceOps;
 
 const LOADER_HOOK: &str = "_dl_debug_state";
 
-fn is_script_breakpoint_spec(spec: &BreakpointSpec) -> bool {
+fn is_script_breakpoint_spec(spec: &BreakpointSpec, has_python_runtime: bool) -> bool {
+    let is_script_ext = |path: &std::path::Path| {
+        path.extension()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|ext| {
+                microscope_lang_node::JAVASCRIPT_EXTENSIONS
+                    .iter()
+                    .any(|known| ext.eq_ignore_ascii_case(known))
+                    || (has_python_runtime
+                        && matches!(ext.to_ascii_lowercase().as_str(), "py" | "pyw" | "pyi"))
+            })
+    };
     match spec {
-        BreakpointSpec::Source { path, .. } => path
-            .extension()
-            .and_then(std::ffi::OsStr::to_str)
-            .is_some_and(|ext| {
-                microscope_lang_node::JAVASCRIPT_EXTENSIONS
-                    .iter()
-                    .any(|known| ext.eq_ignore_ascii_case(known))
-            }),
-        BreakpointSpec::Function(name) => name.starts_with("js:"),
-        BreakpointSpec::FileFunction { path, .. } => path
-            .extension()
-            .and_then(std::ffi::OsStr::to_str)
-            .is_some_and(|ext| {
-                microscope_lang_node::JAVASCRIPT_EXTENSIONS
-                    .iter()
-                    .any(|known| ext.eq_ignore_ascii_case(known))
-            }),
+        BreakpointSpec::Source { path, .. } | BreakpointSpec::FileFunction { path, .. } => {
+            is_script_ext(path)
+        }
+        BreakpointSpec::Function(name) => {
+            name.starts_with("js:") || (has_python_runtime && name.starts_with("py:"))
+        }
         BreakpointSpec::Address(_) => false,
     }
 }
@@ -44,19 +44,25 @@ fn needs_loader_breakpoint<P: LiveTraceOps>(ctrl: &Controller<P>) -> bool {
     if inferior.origin != super::InferiorOrigin::Attached {
         return true;
     }
-    // Runtimes with injected companion agents (e.g. Python) rely on `_dl_debug_state`
-    // to detect `dlopen` of the runtime agent library and dynamically loaded extensions.
-    if !inferior.runtimes.agents.is_empty()
-        || crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
-            .iter()
-            .any(|runtime| runtime.model.agent().is_some())
+    // Arm `_dl_debug_state` while an attached runtime agent is still waiting to
+    // `dlopen` its companion library, then disarm it once the library is loaded
+    // so debugger `SIGKILL` never leaves an orphaned `0xCC` in `ld-linux.so`.
+    if inferior
+        .runtimes
+        .agents
+        .values()
+        .any(super::runtime_agents::Installation::needs_loader_hook)
     {
         return true;
     }
-    // Attached processes (`!exit_kill`) without runtime agents (such as Node.js) must
-    // survive debugger `SIGKILL` without hitting an orphaned `0xCC` on subsequent
-    // `dlopen` / DNS lookups. Arm `_dl_debug_state` only while an enabled native
-    // breakpoint could resolve in a future shared library.
+    let has_python_runtime =
+        crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
+            .iter()
+            .any(|runtime| runtime.model.agent().is_some());
+    // Attached processes (`!exit_kill`) must survive debugger `SIGKILL` without
+    // hitting an orphaned `0xCC` on subsequent `dlopen` / DNS lookups. Arm
+    // `_dl_debug_state` only while an enabled native breakpoint could resolve
+    // in a future shared library.
     ctrl.traps.breakpoints.iter().any(|bp| {
         if !bp.enabled || matches!(bp.spec, BreakpointSpec::Address(_)) {
             return false;
@@ -67,7 +73,7 @@ fn needs_loader_breakpoint<P: LiveTraceOps>(ctrl: &Controller<P>) -> bool {
                 .iter()
                 .any(|loc| !matches!(loc.location, BreakpointLocation::Managed(_)));
         }
-        !is_script_breakpoint_spec(&bp.spec)
+        !is_script_breakpoint_spec(&bp.spec, has_python_runtime)
     })
 }
 
@@ -145,6 +151,7 @@ pub fn refresh_libraries<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<()
     };
     super::runtime_agents::arm_new_agents(ctrl);
     let arming_changed = super::managed::sync_runtime_arming(ctrl);
+    sync_loader_breakpoint(ctrl)?;
 
     if locations_changed || arming_changed {
         super::breakpoints::publish_breakpoints_changed(ctrl);

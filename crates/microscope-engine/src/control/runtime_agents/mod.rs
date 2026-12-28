@@ -233,6 +233,16 @@ impl Installation {
         matches!(self.state, State::Waiting)
     }
 
+    pub(super) const fn needs_loader_hook(&self) -> bool {
+        matches!(
+            &self.state,
+            State::Awaiting(Request {
+                source: Some(_),
+                ..
+            })
+        )
+    }
+
     pub(super) fn confirms(&self, number: u64) -> bool {
         let holds = match &self.state {
             State::Ready => true,

@@ -636,3 +636,61 @@ fn compact_remaps_and_drops_indexed_process_settings() {
     assert_eq!(compacted.setting("arguments 0"), Some("--kept"));
     assert_eq!(compacted.setting("command 1"), None);
 }
+
+#[test]
+fn attribute_unsampled_attributes_missing_cycles_to_synthetic_kernel_frame() {
+    let mut builder = CaptureBuilder::new();
+    builder.setting("weight", "cycles");
+    let module = builder.module("/bin/app", None, [0; 16], 4096);
+    let thread = builder.thread(Pid::new(10), Tid::new(10), 0);
+    let compute = builder.frame(FrameKind::Native, module, 0x1000, 0);
+    builder.symbolize(
+        compute,
+        module,
+        &[LineInput {
+            function: "compute",
+            file: None,
+            line: 0,
+            column: 0,
+            declared: None,
+            role: 0,
+        }],
+    );
+    let stack = builder.stack(&[compute]);
+    builder.sample(thread, 100, 300, stack, NONE);
+
+    let sampled = builder.attribute_unsampled(1_000, "[kernel, not sampled]");
+    assert_eq!(sampled, Some(300));
+
+    let capture = builder.finish();
+    assert_eq!(capture.samples.len(), 2);
+    assert_eq!(capture.samples.weight[0], 300);
+    assert_eq!(capture.samples.weight[1], 700);
+    let synthetic_stack = capture.samples.stack[1];
+    let frame = capture
+        .stack_frames(synthetic_stack)
+        .next()
+        .expect("synthetic frame");
+    let name = capture
+        .frame_lines(frame)
+        .first()
+        .map(|line| capture.string(capture.functions.name[line.function as usize]));
+    assert_eq!(name, Some("[kernel, not sampled]"));
+}
+
+#[test]
+fn attribute_unsampled_skips_non_cpu_weight_units() {
+    let mut builder = CaptureBuilder::new();
+    builder.setting("weight", "bytes");
+    let module = builder.module("/bin/app", None, [0; 16], 4096);
+    let thread = builder.thread(Pid::new(10), Tid::new(10), 0);
+    let frame = builder.frame(FrameKind::Native, module, 0x1000, 0);
+    let stack = builder.stack(&[frame]);
+    builder.sample(thread, 100, 300, stack, NONE);
+
+    assert_eq!(
+        builder.attribute_unsampled(1_000, "[kernel, not sampled]"),
+        None
+    );
+    assert_eq!(builder.finish().samples.len(), 1);
+}
