@@ -2139,6 +2139,7 @@ dependencies = [
  "microscope-infra",
  "microscope-primitives",
  "microscope-probes",
+ "microscope-symbols",
  "nix",
  "object",
  "rayon",
@@ -2317,6 +2318,7 @@ dependencies = [
  "flate2",
  "foldhash 0.2.0",
  "gimli",
+ "microscope-primitives",
  "object",
  "rayon",
  "rustc-demangle",
@@ -2340,7 +2342,6 @@ dependencies = [
 name = "microscope-telemetry"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "aws-lc-rs",
  "axum",
  "base64 0.22.1",
