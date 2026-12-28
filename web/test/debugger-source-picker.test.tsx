@@ -130,3 +130,31 @@ test("SourcePane lists program scripts first, updates on loadedSource, and hides
     dispose();
   }
 });
+
+test("SourcePane keeps the open file picked when the list of sources arrives", async () => {
+  let sources: { path: string }[] = [];
+  const { connection } = fakeConnection((command) =>
+    command === "loadedSources" ? { sources } : {},
+  );
+  let dispose = () => {};
+  const session = createRoot((d) => {
+    dispose = d;
+    return createDebugSession(connection);
+  });
+  try {
+    flush();
+    const [focus, setFocus] = createSignal<Focus>({ src: "/app/src/main.rs", line: 1 });
+    render(() => <SourcePane session={session} focus={focus} setFocus={setFocus} />);
+    const picker = page.getByRole("combobox", { name: "Source file" });
+    await expect.element(picker).toHaveValue("/app/src/main.rs");
+
+    sources = [{ path: "/app/src/frame.rs" }, { path: "/app/src/main.rs" }];
+    await session.refreshLoadedSources();
+    flush();
+    // Not polled: something else sets the picker again later.
+    const { options, value } = picker.element() as HTMLSelectElement;
+    expect([options.length, value]).toEqual([2, "/app/src/main.rs"]);
+  } finally {
+    dispose();
+  }
+});

@@ -323,7 +323,11 @@ export function SourcePane(props: {
             </Show>
             <For each={visibleSources()}>
               {(each) => (
-                <option value={each.source.path} title={each.source.path}>
+                <option
+                  value={each.source.path}
+                  title={each.source.path}
+                  selected={each.source.path === path()}
+                >
                   {each.label}
                 </option>
               )}
