@@ -25,6 +25,9 @@ struct Fixture {
     pair: (i32, u8),
     flag: bool,
     real: f64,
+    near: &'static i32,
+    far: &'static &'static f64,
+    zero: &'static i32,
 }
 
 static SLICE: [i32; 3] = [7, 8, 9];
@@ -97,6 +100,9 @@ pub extern "C" fn main() -> i32 {
         pair: (-5, 6),
         flag: true,
         real: 2.75,
+        near: &30,
+        far: &&2.5,
+        zero: &0,
     };
     int(c"f.small", f.small.into());
     unsigned(c"f.byte", f.byte.into());
@@ -116,6 +122,11 @@ pub extern "C" fn main() -> i32 {
     int(c"f.pair.0", f.pair.0.into());
     boolean(c"f.flag", f.flag);
     float(c"f.real * 2", f.real * 2.0);
+    boolean(c"f.near == 30", *f.near == 30);
+    boolean(c"31 <= f.near", 31 <= *f.near);
+    boolean(c"f.far > 2", **f.far > 2.0);
+    boolean(c"f.zero == 0", *f.zero == 0);
+    boolean(c"f.zero == null", false);
     // SAFETY: a null stream flushes every open output stream.
     unsafe { fflush(core::ptr::null_mut()) };
     barrier((&raw const f).cast());

@@ -634,6 +634,8 @@ impl<S: Scope> Binder<'_, S> {
             );
         }
 
+        let left = self.referent(left, &right.ty)?;
+        let right = self.referent(right, &left.ty)?;
         let left = self.operand(left)?;
         let right = self.operand(right)?;
         let how = match (self.category(&left.ty), self.category(&right.ty)) {
@@ -681,6 +683,25 @@ impl<S: Scope> Binder<'_, S> {
             Ty::Bool,
             span,
         )
+    }
+
+    /// A Rust reference of the program beside a number means the number it
+    /// points to.
+    fn referent(&mut self, mut node: Bound<S>, beside: &Ty) -> BindResult<S> {
+        if matches!(
+            self.category(beside),
+            Category::Integer { .. } | Category::Float(_) | Category::Bool
+        ) {
+            while matches!(node.ty, Ty::Program(_))
+                && matches!(self.category(&node.ty), Category::Pointer(_))
+                && type_name(self.scope, &node.ty).starts_with('&')
+            {
+                let span = node.span;
+                node = self.deref(node, span)?;
+            }
+        }
+
+        Ok(node)
     }
 
     fn is_zero(node: &Bound<S>) -> bool {
