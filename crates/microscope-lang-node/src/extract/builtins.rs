@@ -4,7 +4,7 @@ use std::path::Path;
 
 use object::{Object, ObjectSection, ObjectSymbol};
 
-use crate::image::v8::{BUILTIN_METADATA as METADATA, Builtin};
+use crate::layout::{BUILTIN_METADATA as METADATA, Builtin};
 
 const ENTRY: u64 = 24;
 

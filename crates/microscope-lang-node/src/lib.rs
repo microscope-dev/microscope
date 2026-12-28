@@ -26,16 +26,12 @@ use microscope_core::{AddressRange, ImageAddress};
 use microscope_debuginfo::{
     ExtensionTag, ImageAugment, ImageExtension, ModuleImage, RuntimeProbe, ThreadLocal,
 };
-use microscope_runtimes::runtime_model::{RuntimeImage, RuntimeModel, Unbound};
+use microscope_runtimes::runtime_model::{RuntimeDescriptor, RuntimeImage, RuntimeModel, Unbound};
 
 pub(crate) use microscope_primitives::span;
 #[cfg(test)]
 pub(crate) use microscope_primitives::test_strategies;
 pub(crate) use microscope_runtimes::ExceptionStops;
-
-pub(crate) mod image {
-    pub use crate::layout as v8;
-}
 
 pub use extract::is_v8;
 pub use layout::{
@@ -47,6 +43,17 @@ pub use layout::{
 pub use runtime::{
     EXCEPTION_FILTERS, EarlyV8Naming, SCRIPT_EXTENSIONS as JAVASCRIPT_EXTENSIONS, TASK_NOUN,
     detect, functions, inspector as inspector_protocol,
+};
+
+/// Function-breakpoint prefix handled by the Node/V8 runtime.
+pub const FUNCTION_PREFIX: &str = "js:";
+
+/// Static runtime catalog metadata for Node.js/V8.
+pub const RUNTIME_DESCRIPTOR: RuntimeDescriptor = RuntimeDescriptor {
+    exception_filters: &EXCEPTION_FILTERS,
+    task_noun: Some(TASK_NOUN),
+    function_prefix: Some(FUNCTION_PREFIX),
+    type_filtered_exception: None,
 };
 
 /// `USCOPEIM` extension tag for cached V8/Node.js runtime layouts.

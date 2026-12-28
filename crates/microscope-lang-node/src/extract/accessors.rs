@@ -10,7 +10,7 @@ use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKin
 use object::{Object, ObjectSection, SectionKind};
 
 use super::symbols::ExtractorSymbols;
-use crate::image::v8::{DispatchTable, EmbeddedBlob, NodeRelease, V8Version};
+use crate::layout::{DispatchTable, EmbeddedBlob, NodeRelease, V8Version};
 use microscope_core::ImageAddress;
 
 const DISPATCH_TABLE_ADDRESS: &str =

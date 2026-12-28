@@ -3,8 +3,39 @@ use std::sync::Arc;
 use super::agent;
 use crate::ExceptionStops;
 use microscope_core::{ExceptionFilter, LanguageExceptionKind, VirtualAddress};
-pub use microscope_runtimes::runtime_model::PYTHON_EXCEPTION_FILTERS as EXCEPTION_FILTERS;
 use microscope_runtimes::runtime_model::{RuntimeException, RuntimeStop};
+
+pub const TYPE_FILTERED_EXCEPTION: &str = "python-raised";
+
+pub const EXCEPTION_FILTERS: [ExceptionFilter; 3] = [
+    ExceptionFilter {
+        id: TYPE_FILTERED_EXCEPTION,
+        language: "Python",
+        kind: LanguageExceptionKind::Raised,
+        label: "Raised Python exceptions (non-stdlib, optional type filter)",
+        description: "Stop wherever non-stdlib Python code raises an exception (optionally \
+                      filtered by exception type, e.g. ValueError, or '*' for all files)",
+        default: false,
+    },
+    ExceptionFilter {
+        id: "python-uncaught",
+        language: "Python",
+        kind: LanguageExceptionKind::Unhandled,
+        label: "Uncaught Python exceptions",
+        description: "Stop at the raising frame when an exception has no handler up to the \
+                      thread's outermost Python frame",
+        default: true,
+    },
+    ExceptionFilter {
+        id: "python-user-uncaught",
+        language: "Python",
+        kind: LanguageExceptionKind::Unhandled,
+        label: "Exceptions leaving user Python code",
+        description: "Stop when an exception raised in your Python files is not caught by your \
+                      code and is about to enter a library or framework",
+        default: false,
+    },
+];
 
 const MAX_MESSAGE: u64 = 1 << 13;
 

@@ -41,17 +41,23 @@ fn python_exception_filters_are_bits_the_agent_shares() {
 
     assert!(!raised.default && uncaught.default && !user_uncaught.default);
     assert_eq!(
-        exceptions::bits(&crate::ExceptionStops::default()),
+        exceptions::bits(&crate::ExceptionStops::defaults_for(
+            &crate::EXCEPTION_FILTERS
+        )),
         agent::UNCAUGHT
     );
     assert_eq!(exceptions::bits(&crate::ExceptionStops::NONE), 0);
+    let descriptors = [
+        crate::RUNTIME_DESCRIPTOR,
+        microscope_runtimes::runtime_model::DESCRIPTORS[1],
+    ];
     let chosen = crate::ExceptionStops::NONE
-        .with("python-uncaught", true)
-        .and_then(|stops| stops.with("rust-panic", true))
+        .with_descriptors(&descriptors, "python-uncaught", true)
+        .and_then(|stops| stops.with_descriptors(&descriptors, "rust-panic", true))
         .expect("known filters");
     assert_eq!(exceptions::bits(&chosen), agent::UNCAUGHT);
     let raised = crate::ExceptionStops::NONE
-        .with("python-raised", true)
+        .with_descriptors(&descriptors, "python-raised", true)
         .expect("a known filter");
     assert_eq!(exceptions::bits(&raised), agent::RAISED);
 }

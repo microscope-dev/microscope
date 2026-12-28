@@ -1420,7 +1420,7 @@ fn unreadable_runtime_reports_breakpoint_problem_and_refuses_arming() {
             step: None,
             assignment: None,
             eval: None,
-            exceptions: crate::ExceptionStops::default(),
+            exceptions: crate::ExceptionStops::defaults_for(&crate::EXCEPTION_FILTERS),
         },
     );
     assert!(

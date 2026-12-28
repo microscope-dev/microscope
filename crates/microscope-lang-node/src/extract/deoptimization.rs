@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use super::headers::Headers;
-use crate::image::v8::TranslationOpcode;
+use crate::layout::TranslationOpcode;
 
 const CONFIGURATION: [&str; 4] = [
     "HasDeoptDataField",

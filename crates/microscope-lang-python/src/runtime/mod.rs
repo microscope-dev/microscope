@@ -32,7 +32,7 @@ pub use agent::{
     BOOTSTRAP_DIRECTORY_PREFIX, SCRIPT_DIRECTORY_PREFIX, bootstrap as agent_bootstrap,
     is_agent_filename, is_script_filename, script as agent_script, script_name,
 };
-pub use exceptions::EXCEPTION_FILTERS;
+pub use exceptions::{EXCEPTION_FILTERS, TYPE_FILTERED_EXCEPTION};
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};

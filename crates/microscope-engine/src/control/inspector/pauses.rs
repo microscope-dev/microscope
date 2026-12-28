@@ -627,8 +627,10 @@ fn pause_reason<P: LiveTraceOps>(
     let depth = paused.frames.len();
     let answers = paused.answers;
     let exception = paused.exception.as_ref().and_then(|thrown| {
-        let filter =
-            inspector_protocol::exception_filter(&ctrl.runtimes.exception_stops, thrown.uncaught)?;
+        let filter = inspector_protocol::exception_filter(
+            ctrl.runtimes.exception_stops.as_runtime(),
+            thrown.uncaught,
+        )?;
         Some(StopReason::LanguageException(crate::LanguageException {
             kind: filter.kind,
             message: Arc::clone(&thrown.description),

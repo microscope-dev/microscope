@@ -12,7 +12,7 @@ use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register}
 use object::{Object, ObjectSymbol, SymbolKind};
 
 use super::symbols::ExtractorSymbols;
-use crate::image::v8::{Constant, Field, NODEDBG, NodeTasks, UvPool, V8Layout};
+use crate::layout::{Constant, Field, NODEDBG, NodeTasks, UvPool, V8Layout};
 use microscope_core::ImageAddress;
 
 const GET_CURRENT_CONTEXT: &str = "_ZN2v87Isolate17GetCurrentContextEv";

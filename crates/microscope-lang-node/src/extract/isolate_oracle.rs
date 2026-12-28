@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
 use object::{Object, ObjectSection, ObjectSymbol, SectionKind};
 
-use crate::image::v8::{Constant, V8Layout};
+use crate::layout::{Constant, V8Layout};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Expected {

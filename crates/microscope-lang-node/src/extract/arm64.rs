@@ -9,7 +9,7 @@ use std::sync::Arc;
 use microscope_core::ImageAddress;
 use microscope_debuginfo::aarch64::{Insn, MemIndex, PairIndex};
 
-use crate::image::v8::{
+use crate::layout::{
     Constant, DispatchTable, EmbeddedBlob, Field, InspectorStartup, InspectorTargets, NODEDBG,
     NodeInspector, NodeTasks, V8Layout, V8Version,
 };

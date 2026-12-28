@@ -24,16 +24,12 @@ use std::sync::Arc;
 
 use microscope_core::ImageAddress;
 use microscope_debuginfo::{ExtensionTag, ImageAugment, ImageExtension, ModuleImage, RuntimeProbe};
-use microscope_runtimes::runtime_model::{RuntimeImage, RuntimeModel, Unbound};
+use microscope_runtimes::runtime_model::{RuntimeDescriptor, RuntimeImage, RuntimeModel, Unbound};
 
 pub(crate) use microscope_primitives::span;
 #[cfg(test)]
 pub(crate) use microscope_primitives::test_strategies;
 pub(crate) use microscope_runtimes::ExceptionStops;
-
-pub(crate) mod image {
-    pub use crate::layout as python;
-}
 
 pub use layout::{
     Constant, EVALUATION_LOOP, FREE_THREADED, Field, GENERATED_TABLE, MAX_STRUCTURE, PyVersion,
@@ -42,6 +38,17 @@ pub use layout::{
 pub use runtime::{
     BOOTSTRAP_DIRECTORY_PREFIX, EXCEPTION_FILTERS, EarlyPythonNaming, SCRIPT_DIRECTORY_PREFIX,
     agent_bootstrap, agent_script, detect, is_agent_filename, is_script_filename, script_name,
+};
+
+/// Function-breakpoint prefix handled by the Python runtime.
+pub const FUNCTION_PREFIX: &str = "py:";
+
+/// Static runtime catalog metadata for CPython.
+pub const RUNTIME_DESCRIPTOR: RuntimeDescriptor = RuntimeDescriptor {
+    exception_filters: &EXCEPTION_FILTERS,
+    task_noun: None,
+    function_prefix: Some(FUNCTION_PREFIX),
+    type_filtered_exception: Some(runtime::TYPE_FILTERED_EXCEPTION),
 };
 
 /// `USCOPEIM` extension tag for cached CPython runtime layouts.
@@ -149,6 +156,74 @@ pub fn detect_model(
     detect(image)
 }
 
+/// Returns the user-facing reason when `image` carries a Python runtime whose
+/// frames cannot be read in this build (for example CPython 3.9–3.11,
+/// free-threaded CPython 3.13, or `PyPy`).
+#[must_use]
+pub fn unsupported_python_layout(image: &ModuleImage) -> Option<Arc<str>> {
+    if let Some(runtime) = runtime_from_image(image) {
+        let Err(reason) = runtime.layout else {
+            return None;
+        };
+        if runtime.version.0 == 0 {
+            if let Some(version) = python_version_from_path(image.path()) {
+                return Some(
+                    format!(
+                        "CPython {version} is not supported: microscope reads 3.12 through 3.15"
+                    )
+                    .into(),
+                );
+            }
+            return Some(
+                "CPython (< 3.11) is not supported: microscope reads 3.12 through 3.15".into(),
+            );
+        }
+        return Some(reason);
+    }
+
+    let has_symbol = |name: &str| image.symbols_named(name).next().is_some();
+    if has_symbol("PyPy_GetVersion")
+        || has_symbol("_PyPy_GetVersion")
+        || has_symbol("pypy_execute_source")
+        || has_symbol("_pypy_execute_source")
+    {
+        return Some("PyPy is not supported: microscope reads CPython 3.12 through 3.15".into());
+    }
+
+    if (has_symbol("_PyRuntime") || has_symbol("__PyRuntime"))
+        && (has_symbol("Py_GetVersion") || has_symbol("_Py_GetVersion"))
+    {
+        if let Some(version) = python_version_from_path(image.path()) {
+            return Some(
+                format!("CPython {version} is not supported: microscope reads 3.12 through 3.15")
+                    .into(),
+            );
+        }
+        return Some(
+            "CPython (< 3.11) is not supported: microscope reads 3.12 through 3.15".into(),
+        );
+    }
+
+    None
+}
+
+fn python_version_from_path(path: &Path) -> Option<String> {
+    let text = path.to_string_lossy();
+    for prefix in ["libpython", "cpython-", "python"] {
+        let mut rest = text.as_ref();
+        while let Some((_, after)) = rest.split_once(prefix) {
+            if let Some(after_major) = after.strip_prefix("3.") {
+                let minor_len = after_major.bytes().take_while(u8::is_ascii_digit).count();
+                if let Some(minor) = after_major.get(..minor_len).filter(|s| !s.is_empty()) {
+                    return Some(format!("3.{minor}"));
+                }
+            }
+            rest = after;
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,9 +263,29 @@ mod tests {
             sections: &["__text"],
             symbols: &["main"],
         }));
+        assert_eq!(RUNTIME_DESCRIPTOR.exception_filters, &EXCEPTION_FILTERS);
+    }
+
+    #[test]
+    fn python_version_from_path_parses_legacy_python_paths() {
         assert_eq!(
-            EXCEPTION_FILTERS,
-            microscope_runtimes::runtime_model::PYTHON_EXCEPTION_FILTERS
+            python_version_from_path(Path::new("/usr/bin/python3.10")).as_deref(),
+            Some("3.10")
+        );
+        assert_eq!(
+            python_version_from_path(Path::new("/usr/lib/libpython3.9.so.1.0")).as_deref(),
+            Some("3.9")
+        );
+        assert_eq!(
+            python_version_from_path(Path::new(
+                "/opt/cpython-3.11.17-linux-x86_64-gnu/bin/python3"
+            ))
+            .as_deref(),
+            Some("3.11")
+        );
+        assert_eq!(
+            python_version_from_path(Path::new("/usr/bin/python3")),
+            None
         );
     }
 }

@@ -44,7 +44,7 @@ use std::sync::Arc;
 
 use object::{Object, ObjectSection, ObjectSymbol, SectionKind, SymbolKind};
 
-use crate::image::v8::{Constant, DYNAMIC_SYMBOLS, Field, V8Layout, V8Runtime, V8Version};
+use crate::layout::{Constant, DYNAMIC_SYMBOLS, Field, V8Layout, V8Runtime, V8Version};
 
 pub(crate) const FRAME_FUNCTION_OFFSET: &str = "v8dbg_off_fp_function";
 
@@ -75,7 +75,7 @@ const EMBEDDED_BLOB: &str = "v8_Default_embedded_blob_code_";
 
 const BUILTIN: &str = "Builtins_";
 
-use crate::image::v8::CURRENT_ISOLATE;
+use crate::layout::CURRENT_ISOLATE;
 
 const GET_CURRENT: &str = "_ZN2v87Isolate10GetCurrentEv";
 

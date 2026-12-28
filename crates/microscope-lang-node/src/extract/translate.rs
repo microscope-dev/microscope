@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::image::v8::ScopeInfoSlice;
+use crate::layout::ScopeInfoSlice;
 
 const SCOPE_INFO_SLICE: &str = "TqDebugFieldSliceScopeInfo";
 
