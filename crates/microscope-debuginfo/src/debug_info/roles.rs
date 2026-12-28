@@ -75,7 +75,10 @@ pub fn rust_role(namespace: &str, name: &str) -> Option<CodeRole> {
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('<'))
     };
 
+    // Rust 1.88 and older call this `std::panicking::try`.
     if within("std::panicking::catch_unwind")
+        || within("std::panicking::try")
+        || within("std::panicking") && named("try")
         || (within("std::panicking") || within("std::panic")) && named("catch_unwind")
     {
         return Some(CodeRole::RuntimeInternal);
@@ -411,6 +414,28 @@ mod tests {
         ] {
             assert_eq!(symbol_role(name), CodeRole::Ordinary, "{name}");
         }
+    }
+
+    #[test]
+    fn catching_a_panic_is_runtime_code_under_its_old_and_new_name() {
+        for (namespace, name) in [
+            ("std::panicking", "catch_unwind<(), main::{closure_env#0}>"),
+            ("std::panicking::catch_unwind", "do_call<main, ()>"),
+            // Rust 1.88 and older.
+            ("std::panicking", "try<(), main::{closure_env#0}>"),
+            ("std::panicking::try", "do_call<main, ()>"),
+        ] {
+            assert_eq!(
+                rust_role(namespace, name),
+                Some(CodeRole::RuntimeInternal),
+                "{namespace}::{name}"
+            );
+        }
+
+        assert_eq!(
+            rust_role("std::panicking", "try_panic"),
+            Some(CodeRole::Panic)
+        );
     }
 
     #[test]

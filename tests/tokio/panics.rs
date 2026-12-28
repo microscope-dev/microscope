@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use std::process::Stdio;
 
 use microscope::{
-    ExceptionStops, ExitStatus, InferiorState, LanguageExceptionKind, LaunchOptions, StopReason,
-    ThreadActivity,
+    ExceptionStops, ExitStatus, InferiorState, LanguageExceptionKind, LaunchOptions, StepKind,
+    StopReason, ThreadActivity,
 };
 
 use crate::invariants::checked;
@@ -433,4 +433,53 @@ async fn panics_chosen_not_to_stop_run_as_natively() {
     );
 
     launched.scenario.shutdown().await;
+}
+
+/// Stops at the line of `case`, which panics once it goes on.
+async fn before_the_panic(fixture: &str, case: &str, stops: ExceptionStops) -> Scenario {
+    let mut scenario = checked(fixture);
+    scenario
+        .operation(
+            "exception stops",
+            scenario.handle().set_exception_stops(stops),
+        )
+        .await;
+
+    let at = line(SOURCE, &format!("// PANIC: {case}"));
+    let breakpoint = scenario.add_source_breakpoint(SOURCE, at).await;
+    let reason = scenario
+        .run_with_to_stop(LaunchOptions {
+            arguments: vec![case.into()],
+            stdout: Some(Stdio::null()),
+            stderr: Some(Stdio::null()),
+            ..LaunchOptions::default()
+        })
+        .await;
+    assert!(
+        matches!(reason, StopReason::Breakpoint { .. }),
+        "{fixture} {case}: {reason:?}"
+    );
+
+    scenario.remove_breakpoint(breakpoint.id).await;
+    scenario
+}
+
+#[tokio::test]
+async fn next_over_a_catch_unwind_ends_on_the_next_line() {
+    for stops in [ExceptionStops::default(), ExceptionStops::NONE] {
+        let context = format!("{stops:?}");
+        let mut scenario = before_the_panic("tokio-panics-o0", "calm", stops).await;
+        let kind = StepKind::OverSource;
+        assert_eq!(
+            scenario.step_to_stop(kind).await,
+            StopReason::Step { kind },
+            "{context}"
+        );
+        assert_eq!(
+            crate::stops::place(&scenario).await,
+            ("main".to_owned(), line(SOURCE, "// PANIC: calm") + 1),
+            "{context}"
+        );
+        scenario.shutdown().await;
+    }
 }

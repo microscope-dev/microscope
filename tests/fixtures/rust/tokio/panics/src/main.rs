@@ -67,6 +67,10 @@ fn main() {
                 let caught = panic::catch_unwind(|| panic!("caught here")); // PANIC: caught
                 truth::line(&[&"recovered", &caught.is_err()]);
             }
+            "calm" => {
+                let caught = panic::catch_unwind(|| black_box(1)); // PANIC: calm
+                truth::line(&[&"recovered", &caught.is_err()]);
+            }
             "drop" => {
                 let _bomb = Bomb;
                 panic!("unwinding"); // PANIC: unwinding
