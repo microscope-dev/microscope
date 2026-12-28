@@ -67,6 +67,7 @@ func me() string {
 }
 
 func awaitStatuses(statuses ...string) {
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		seen := map[string]int{}
 		for _, goroutine := range dump() {
@@ -82,7 +83,10 @@ func awaitStatuses(statuses ...string) {
 		if !missing {
 			return
 		}
-		runtime.Gosched()
+		if time.Now().After(deadline) {
+			panic(fmt.Sprintf("awaitStatuses timed out; remaining delta=%v", seen))
+		}
+		time.Sleep(time.Millisecond) // sleep-ok: poll
 	}
 }
 
@@ -165,7 +169,12 @@ func main() {
 	}
 	go func() {
 		buffer := make([]byte, 1)
-		syscall.Read(raw[0], buffer)
+		for {
+			_, err := syscall.Read(raw[0], buffer)
+			if err != syscall.EINTR {
+				return
+			}
+		}
 	}()
 
 	awaitStatuses(
