@@ -199,7 +199,10 @@ pub fn read_budgeted(bytes: &[u8], max_decompressed_bytes: usize) -> Result<Read
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used, reason = "a fuzz oracle panics on what it finds")]
+#[cfg_attr(
+    not(test),
+    expect(clippy::expect_used, reason = "a fuzz oracle panics on what it finds")
+)]
 pub fn fuzz(data: &[u8]) {
     let Ok(first) = read_budgeted(data, crate::object::MAX_DECOMPRESSED_OBJECT_BYTES) else {
         return;

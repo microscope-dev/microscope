@@ -397,509 +397,524 @@ fn sanitize_arguments_setting(
     (out, None)
 }
 
-/// Sanitizes a capture chunk and rebuilds its string and blob pools.
-///
-/// Rounds timestamps to `time_unit` and remaps `SyscallNote::calls` indices
-/// whenever syscalls are dropped.
-#[expect(
-    clippy::too_many_lines,
-    reason = "classifies and sanitizes every string and payload field across all capture tables"
-)]
-#[must_use]
-pub fn sanitize_chunk(
-    mut raw: ChunkData,
-    time_unit: TimeUnit,
-    sanitizer: &Sanitizer,
-) -> SanitizedChunk {
-    round_capture_times(&mut raw.capture, time_unit);
+struct SanitizeCtx<'a> {
+    old: &'a Capture,
+    strings: StringsBuilder,
+    tally: Tally,
+    str_cache: StringSanitizeCache,
+    sanitizer: &'a Sanitizer,
+}
 
-    let old = raw.capture;
-    let mut strings = StringsBuilder::default();
-    let mut tally = Tally::default();
-    let mut str_cache = StringSanitizeCache::new();
-
-    let mut sanitized_args_by_scope: BTreeMap<String, (u32, Vec<String>)> = BTreeMap::new();
-    for s in &old.settings {
-        let key_str = old.string(s.key);
-        if let Some(scope) =
-            arg_setting_suffix(key_str, "arguments").or_else(|| arg_setting_suffix(key_str, "argv"))
-        {
-            let (new_val, parsed) =
-                sanitize_arguments_setting(&old, &mut strings, s.value, sanitizer, &mut tally);
-            if let Some(args) = parsed {
-                sanitized_args_by_scope.insert(scope, (new_val, args));
-            }
+impl<'a> SanitizeCtx<'a> {
+    fn new(old: &'a Capture, sanitizer: &'a Sanitizer) -> Self {
+        Self {
+            old,
+            strings: StringsBuilder::default(),
+            tally: Tally::default(),
+            str_cache: StringSanitizeCache::new(),
+            sanitizer,
         }
     }
 
-    let settings = old
-        .settings
-        .iter()
-        .filter_map(|s| {
-            let key_str = old.string(s.key);
-            let key = if s.key == NONE {
-                NONE
-            } else {
-                sanitize_setting_key(&mut strings, key_str, sanitizer, &mut tally)?
-            };
-            let value = if let Some(scope) = arg_setting_suffix(key_str, "arguments")
+    fn copy(&mut self, id: u32) -> u32 {
+        self.str_cache.copy(self.old, &mut self.strings, id)
+    }
+
+    fn string_id(&mut self, id: u32, class: Option<FieldClass>) -> (u32, bool) {
+        sanitize_string_id(
+            self.old,
+            &mut self.strings,
+            id,
+            class,
+            self.sanitizer,
+            &mut self.tally,
+            &mut self.str_cache,
+        )
+    }
+
+    fn sanitize_settings(&mut self) -> microscope_capture::capture::records::SettingsTable {
+        let mut sanitized_args_by_scope: BTreeMap<String, (u32, Vec<String>)> = BTreeMap::new();
+        for s in &self.old.settings {
+            let key_str = self.old.string(s.key);
+            if let Some(scope) = arg_setting_suffix(key_str, "arguments")
                 .or_else(|| arg_setting_suffix(key_str, "argv"))
-                && let Some(&(cached, _)) = sanitized_args_by_scope.get(&scope)
             {
-                cached
-            } else if let Some(scope) = arg_setting_suffix(key_str, "command")
-                && let Some((_, clean_args)) = sanitized_args_by_scope.get(&scope)
-            {
-                if clean_args.is_empty() {
+                let (new_val, parsed) = sanitize_arguments_setting(
+                    self.old,
+                    &mut self.strings,
+                    s.value,
+                    self.sanitizer,
+                    &mut self.tally,
+                );
+                if let Some(args) = parsed {
+                    sanitized_args_by_scope.insert(scope, (new_val, args));
+                }
+            }
+        }
+
+        self.old
+            .settings
+            .iter()
+            .filter_map(|s| {
+                let key_str = self.old.string(s.key);
+                let key = if s.key == NONE {
                     NONE
                 } else {
-                    let joined = clean_args.join(" ");
-                    let final_text =
-                        match sanitizer.text(FieldClass::ProcessArgs, &joined, &mut tally) {
+                    sanitize_setting_key(
+                        &mut self.strings,
+                        key_str,
+                        self.sanitizer,
+                        &mut self.tally,
+                    )?
+                };
+                let value = if let Some(scope) = arg_setting_suffix(key_str, "arguments")
+                    .or_else(|| arg_setting_suffix(key_str, "argv"))
+                    && let Some(&(cached, _)) = sanitized_args_by_scope.get(&scope)
+                {
+                    cached
+                } else if let Some(scope) = arg_setting_suffix(key_str, "command")
+                    && let Some((_, clean_args)) = sanitized_args_by_scope.get(&scope)
+                {
+                    if clean_args.is_empty() {
+                        NONE
+                    } else {
+                        let joined = clean_args.join(" ");
+                        let final_text = match self.sanitizer.text(
+                            FieldClass::ProcessArgs,
+                            &joined,
+                            &mut self.tally,
+                        ) {
                             Outcome::Kept => Some(joined),
                             Outcome::Replaced(changed) => Some(changed),
                             Outcome::DropField | Outcome::DropRecord => None,
                         };
-                    final_text.map_or(NONE, |t| {
-                        strings
-                            .push(t.split('\0').next().unwrap_or_default())
-                            .map_or(NONE, |StrId(i)| i)
-                    })
-                }
-            } else {
-                match setting_field_class(key_str) {
-                    Some(FieldClass::ProcessArgs) => {
-                        sanitize_arguments_setting(
-                            &old,
-                            &mut strings,
-                            s.value,
-                            sanitizer,
-                            &mut tally,
-                        )
-                        .0
+                        final_text.map_or(NONE, |t| {
+                            self.strings
+                                .push(t.split('\0').next().unwrap_or_default())
+                                .map_or(NONE, |StrId(i)| i)
+                        })
                     }
-                    class => {
-                        let (val, drop_record) = sanitize_string_id(
-                            &old,
-                            &mut strings,
-                            s.value,
-                            class,
-                            sanitizer,
-                            &mut tally,
-                            &mut str_cache,
-                        );
-                        if drop_record {
-                            return None;
+                } else {
+                    match setting_field_class(key_str) {
+                        Some(FieldClass::ProcessArgs) => {
+                            sanitize_arguments_setting(
+                                self.old,
+                                &mut self.strings,
+                                s.value,
+                                self.sanitizer,
+                                &mut self.tally,
+                            )
+                            .0
                         }
-                        val
+                        class => {
+                            let (val, drop_record) = self.string_id(s.value, class);
+                            if drop_record {
+                                return None;
+                            }
+                            val
+                        }
                     }
-                }
-            };
-            Some(microscope_capture::capture::records::Setting { key, value })
-        })
-        .collect();
-
-    let modules = old
-        .modules
-        .iter()
-        .map(|m| {
-            let path = sanitize_string_id(
-                &old,
-                &mut strings,
-                m.path,
-                Some(FieldClass::ModulePath),
-                sanitizer,
-                &mut tally,
-                &mut str_cache,
-            )
-            .0;
-            let build_id = str_cache.copy(&old, &mut strings, m.build_id);
-            microscope_capture::capture::records::Module {
-                path,
-                build_id,
-                ..m
-            }
-        })
-        .collect();
-
-    let processes = old
-        .processes
-        .iter()
-        .map(|p| {
-            let name = sanitize_string_id(
-                &old,
-                &mut strings,
-                p.name,
-                Some(FieldClass::ProcessName),
-                sanitizer,
-                &mut tally,
-                &mut str_cache,
-            )
-            .0;
-            microscope_capture::capture::records::Process { name, ..p }
-        })
-        .collect();
-
-    let threads = old
-        .threads
-        .iter()
-        .map(|t| {
-            let name = sanitize_string_id(
-                &old,
-                &mut strings,
-                t.name,
-                Some(FieldClass::ThreadName),
-                sanitizer,
-                &mut tally,
-                &mut str_cache,
-            )
-            .0;
-            microscope_capture::capture::records::Thread { name, ..t }
-        })
-        .collect();
-
-    let frames = old
-        .frames
-        .iter()
-        .map(|f| {
-            let address = match FrameKind::from_number(f.kind) {
-                Some(kind) if kind.named() => {
-                    let old_id = u32::try_from(f.address).unwrap_or(NONE);
-                    u64::from(str_cache.copy(&old, &mut strings, old_id))
-                }
-                _ => f.address,
-            };
-            microscope_capture::capture::records::Frame { address, ..f }
-        })
-        .collect();
-
-    let lines = old
-        .lines
-        .iter()
-        .map(|l| {
-            let file = sanitize_string_id(
-                &old,
-                &mut strings,
-                l.file,
-                Some(FieldClass::SourcePath),
-                sanitizer,
-                &mut tally,
-                &mut str_cache,
-            )
-            .0;
-            microscope_capture::capture::records::Line { file, ..l }
-        })
-        .collect();
-
-    let functions = old
-        .functions
-        .iter()
-        .map(|f| {
-            let name = str_cache.copy(&old, &mut strings, f.name);
-            let file = sanitize_string_id(
-                &old,
-                &mut strings,
-                f.file,
-                Some(FieldClass::SourcePath),
-                sanitizer,
-                &mut tally,
-                &mut str_cache,
-            )
-            .0;
-            microscope_capture::capture::records::Function { name, file, ..f }
-        })
-        .collect();
-
-    let sites = old
-        .sites
-        .iter()
-        .map(|s| {
-            let name = sanitize_string_id(
-                &old,
-                &mut strings,
-                s.name,
-                Some(FieldClass::ZoneText),
-                sanitizer,
-                &mut tally,
-                &mut str_cache,
-            )
-            .0;
-            let file = sanitize_string_id(
-                &old,
-                &mut strings,
-                s.file,
-                Some(FieldClass::SourcePath),
-                sanitizer,
-                &mut tally,
-                &mut str_cache,
-            )
-            .0;
-            microscope_capture::capture::records::Site { name, file, ..s }
-        })
-        .collect();
-
-    let mut zones =
-        microscope_capture::capture::records::ZonesTable::with_capacity(old.zones.len());
-    let mut zone_ranges =
-        microscope_capture::capture::records::ZoneRangesTable::with_capacity(old.zone_ranges.len());
-    for range in &old.zone_ranges {
-        let start = u32::try_from(zones.len()).unwrap_or(u32::MAX);
-        for zone in old.range_zones(range) {
-            let (value, drop_record) = sanitize_string_id(
-                &old,
-                &mut strings,
-                zone.value,
-                Some(FieldClass::ZoneText),
-                sanitizer,
-                &mut tally,
-                &mut str_cache,
-            );
-            if !drop_record {
-                zones.push(microscope_capture::capture::records::Zone { value, ..zone });
-            }
-        }
-        let count = u32::try_from(zones.len())
-            .unwrap_or(u32::MAX)
-            .saturating_sub(start);
-        if count > 0 {
-            zone_ranges.push(microscope_capture::capture::records::ZoneRange {
-                thread: range.thread,
-                depth: range.depth,
-                start,
-                count,
-            });
-        }
+                };
+                Some(microscope_capture::capture::records::Setting { key, value })
+            })
+            .collect()
     }
 
-    let markers = old
-        .markers
-        .iter()
-        .filter_map(|m| {
-            let (text, drop_record) = sanitize_string_id(
-                &old,
-                &mut strings,
-                m.text,
-                Some(FieldClass::MarkerText),
-                sanitizer,
-                &mut tally,
-                &mut str_cache,
-            );
-            (!drop_record).then_some(microscope_capture::capture::records::Marker { text, ..m })
-        })
-        .collect();
-
-    let tasks = old
-        .tasks
-        .iter()
-        .map(|t| {
-            let runtime = str_cache.copy(&old, &mut strings, t.runtime);
-            let labels = sanitize_string_id(
-                &old,
-                &mut strings,
-                t.labels,
-                Some(FieldClass::ZoneText),
-                sanitizer,
-                &mut tally,
-                &mut str_cache,
-            )
-            .0;
-            microscope_capture::capture::records::Task {
-                runtime,
-                labels,
-                ..t
-            }
-        })
-        .collect();
-
-    let task_waits = old
-        .task_waits
-        .iter()
-        .map(|w| {
-            let state = str_cache.copy(&old, &mut strings, w.state);
-            microscope_capture::capture::records::TaskWait { state, ..w }
-        })
-        .collect();
-
-    let blob_fields = super::Fields::of(&[
-        FieldClass::SyscallPayload,
-        FieldClass::SyscallPath,
-        FieldClass::SyscallString,
-    ]);
-    let active_blob_rules = if old.syscall_blobs.is_empty() {
-        Vec::new()
-    } else {
-        sanitizer.active_rules_for_concat_blobs(&old.syscall_blobs, blob_fields)
-    };
-
-    let mut syscalls =
-        microscope_capture::capture::records::SyscallsTable::with_capacity(old.syscalls.len());
-    let mut syscall_blobs = Vec::with_capacity(old.syscall_blobs.len());
-    let mut kept_before = Vec::with_capacity(old.syscalls.len() + 1);
-    kept_before.push(0_u32);
-
-    for call in &old.syscalls {
-        let bytes = old.blob(call.captures, call.captures_len);
-        if bytes.is_empty() {
-            syscalls.push(microscope_capture::capture::records::Syscall {
-                captures: NONE,
-                captures_len: 0,
-                ..call
-            });
-            kept_before.push(u32::try_from(syscalls.len()).unwrap_or(u32::MAX));
-            continue;
-        }
-
-        let mut malformed = false;
-        let mut drop_call = false;
-        let mut any_changed = false;
-        let mut rebuilt: Vec<u8> = Vec::new();
-        let mut seen_bytes = 0_usize;
-
-        for item in captures_iter(bytes) {
-            let Some(cap) = item else {
-                malformed = true;
-                break;
-            };
-            let cap_wire_len = 12 + cap.bytes.len();
-            let sanitized_bytes: Cow<'_, [u8]> =
-                if cap.bytes.is_empty() || active_blob_rules.is_empty() {
-                    Cow::Borrowed(cap.bytes)
-                } else {
-                    let class = capture_field_class(call.abi, call.number, cap.arg);
-                    match sanitizer.bytes_active(class, cap.bytes, &mut tally, &active_blob_rules) {
-                        Outcome::Kept => Cow::Borrowed(cap.bytes),
-                        Outcome::Replaced(changed) => {
-                            any_changed = true;
-                            Cow::Owned(changed)
-                        }
-                        Outcome::DropField => {
-                            any_changed = true;
-                            Cow::Borrowed(&[])
-                        }
-                        Outcome::DropRecord => {
-                            drop_call = true;
-                            break;
-                        }
-                    }
-                };
-
-            if any_changed {
-                if rebuilt.is_empty() && seen_bytes > 0 {
-                    rebuilt.reserve(bytes.len());
-                    rebuilt.extend_from_slice(&bytes[..seen_bytes]);
+    fn sanitize_entity_tables(
+        &mut self,
+    ) -> (
+        microscope_capture::capture::records::ModulesTable,
+        microscope_capture::capture::records::ProcessesTable,
+        microscope_capture::capture::records::ThreadsTable,
+        microscope_capture::capture::records::FramesTable,
+    ) {
+        let modules = self
+            .old
+            .modules
+            .iter()
+            .map(|m| {
+                let path = self.string_id(m.path, Some(FieldClass::ModulePath)).0;
+                let build_id = self.copy(m.build_id);
+                microscope_capture::capture::records::Module {
+                    path,
+                    build_id,
+                    ..m
                 }
-                let when = match cap.when {
-                    ReadAt::Entry => 0_u8,
-                    ReadAt::Exit => 1_u8,
+            })
+            .collect();
+
+        let processes = self
+            .old
+            .processes
+            .iter()
+            .map(|p| {
+                let name = self.string_id(p.name, Some(FieldClass::ProcessName)).0;
+                microscope_capture::capture::records::Process { name, ..p }
+            })
+            .collect();
+
+        let threads = self
+            .old
+            .threads
+            .iter()
+            .map(|t| {
+                let name = self.string_id(t.name, Some(FieldClass::ThreadName)).0;
+                microscope_capture::capture::records::Thread { name, ..t }
+            })
+            .collect();
+
+        let frames = self
+            .old
+            .frames
+            .iter()
+            .map(|f| {
+                let address = match FrameKind::from_number(f.kind) {
+                    Some(kind) if kind.named() => {
+                        let old_id = u32::try_from(f.address).unwrap_or(NONE);
+                        u64::from(self.copy(old_id))
+                    }
+                    _ => f.address,
                 };
-                let (state, wanted) = match cap.state {
-                    CaptureState::Complete => (0_u8, 0_u32),
-                    CaptureState::Truncated { wanted } => (1_u8, wanted),
-                    CaptureState::Unreadable => (2_u8, 0_u32),
-                    CaptureState::NotRequested => (3_u8, 0_u32),
-                };
-                let len = u32::try_from(sanitized_bytes.len()).unwrap_or(u32::MAX);
-                rebuilt.extend_from_slice(&[cap.arg, when, state, 0]);
-                rebuilt.extend_from_slice(&wanted.to_le_bytes());
-                rebuilt.extend_from_slice(&len.to_le_bytes());
-                rebuilt.extend_from_slice(&sanitized_bytes);
+                microscope_capture::capture::records::Frame { address, ..f }
+            })
+            .collect();
+
+        (modules, processes, threads, frames)
+    }
+
+    fn sanitize_symbol_and_zone_tables(
+        &mut self,
+    ) -> (
+        microscope_capture::capture::records::LinesTable,
+        microscope_capture::capture::records::FunctionsTable,
+        microscope_capture::capture::records::SitesTable,
+        microscope_capture::capture::records::ZonesTable,
+        microscope_capture::capture::records::ZoneRangesTable,
+    ) {
+        let lines = self
+            .old
+            .lines
+            .iter()
+            .map(|l| {
+                let file = self.string_id(l.file, Some(FieldClass::SourcePath)).0;
+                microscope_capture::capture::records::Line { file, ..l }
+            })
+            .collect();
+
+        let functions = self
+            .old
+            .functions
+            .iter()
+            .map(|f| {
+                let name = self.copy(f.name);
+                let file = self.string_id(f.file, Some(FieldClass::SourcePath)).0;
+                microscope_capture::capture::records::Function { name, file, ..f }
+            })
+            .collect();
+
+        let sites = self
+            .old
+            .sites
+            .iter()
+            .map(|s| {
+                let name = self.string_id(s.name, Some(FieldClass::ZoneText)).0;
+                let file = self.string_id(s.file, Some(FieldClass::SourcePath)).0;
+                microscope_capture::capture::records::Site { name, file, ..s }
+            })
+            .collect();
+
+        let mut zones =
+            microscope_capture::capture::records::ZonesTable::with_capacity(self.old.zones.len());
+        let mut zone_ranges = microscope_capture::capture::records::ZoneRangesTable::with_capacity(
+            self.old.zone_ranges.len(),
+        );
+        for range in &self.old.zone_ranges {
+            let start = u32::try_from(zones.len()).unwrap_or(u32::MAX);
+            for zone in self.old.range_zones(range) {
+                let (value, drop_record) = self.string_id(zone.value, Some(FieldClass::ZoneText));
+                if !drop_record {
+                    zones.push(microscope_capture::capture::records::Zone { value, ..zone });
+                }
             }
-            seen_bytes += cap_wire_len;
+            let count = u32::try_from(zones.len())
+                .unwrap_or(u32::MAX)
+                .saturating_sub(start);
+            if count > 0 {
+                zone_ranges.push(microscope_capture::capture::records::ZoneRange {
+                    thread: range.thread,
+                    depth: range.depth,
+                    start,
+                    count,
+                });
+            }
         }
 
-        if malformed {
-            syscalls.push(microscope_capture::capture::records::Syscall {
-                captures: NONE,
-                captures_len: 0,
-                ..call
-            });
+        (lines, functions, sites, zones, zone_ranges)
+    }
+
+    fn sanitize_marker_and_task_tables(
+        &mut self,
+    ) -> (
+        microscope_capture::capture::records::MarkersTable,
+        microscope_capture::capture::records::TasksTable,
+        microscope_capture::capture::records::TaskWaitsTable,
+    ) {
+        let markers = self
+            .old
+            .markers
+            .iter()
+            .filter_map(|m| {
+                let (text, drop_record) = self.string_id(m.text, Some(FieldClass::MarkerText));
+                (!drop_record).then_some(microscope_capture::capture::records::Marker { text, ..m })
+            })
+            .collect();
+
+        let tasks = self
+            .old
+            .tasks
+            .iter()
+            .map(|t| {
+                let runtime = self.copy(t.runtime);
+                let labels = self.string_id(t.labels, Some(FieldClass::ZoneText)).0;
+                microscope_capture::capture::records::Task {
+                    runtime,
+                    labels,
+                    ..t
+                }
+            })
+            .collect();
+
+        let task_waits = self
+            .old
+            .task_waits
+            .iter()
+            .map(|w| {
+                let state = self.copy(w.state);
+                microscope_capture::capture::records::TaskWait { state, ..w }
+            })
+            .collect();
+
+        (markers, tasks, task_waits)
+    }
+
+    fn sanitize_syscalls(
+        &mut self,
+    ) -> (
+        microscope_capture::capture::records::SyscallsTable,
+        Vec<u8>,
+        Vec<u32>,
+    ) {
+        let blob_fields = super::Fields::of(&[
+            FieldClass::SyscallPayload,
+            FieldClass::SyscallPath,
+            FieldClass::SyscallString,
+        ]);
+        let active_blob_rules = if self.old.syscall_blobs.is_empty() {
+            Vec::new()
+        } else {
+            self.sanitizer
+                .active_rules_for_concat_blobs(&self.old.syscall_blobs, blob_fields)
+        };
+
+        let mut syscalls = microscope_capture::capture::records::SyscallsTable::with_capacity(
+            self.old.syscalls.len(),
+        );
+        let mut syscall_blobs = Vec::with_capacity(self.old.syscall_blobs.len());
+        let mut kept_before = Vec::with_capacity(self.old.syscalls.len() + 1);
+        kept_before.push(0_u32);
+
+        for call in &self.old.syscalls {
+            let bytes = self.old.blob(call.captures, call.captures_len);
+            if bytes.is_empty() {
+                syscalls.push(microscope_capture::capture::records::Syscall {
+                    captures: NONE,
+                    captures_len: 0,
+                    ..call
+                });
+                kept_before.push(u32::try_from(syscalls.len()).unwrap_or(u32::MAX));
+                continue;
+            }
+
+            match sanitize_syscall_capture_blob(
+                call.abi,
+                call.number,
+                bytes,
+                self.sanitizer,
+                &active_blob_rules,
+                &mut self.tally,
+            ) {
+                BlobSanitizeResult::Malformed => {
+                    syscalls.push(microscope_capture::capture::records::Syscall {
+                        captures: NONE,
+                        captures_len: 0,
+                        ..call
+                    });
+                }
+                BlobSanitizeResult::DropCall => {}
+                BlobSanitizeResult::Keep(final_bytes) => {
+                    let (captures, captures_len) = if final_bytes.is_empty() {
+                        (NONE, 0)
+                    } else {
+                        let start = u32::try_from(syscall_blobs.len()).unwrap_or(u32::MAX);
+                        let len = u32::try_from(final_bytes.len()).unwrap_or(u32::MAX);
+                        syscall_blobs.extend_from_slice(&final_bytes);
+                        (start, len)
+                    };
+                    syscalls.push(microscope_capture::capture::records::Syscall {
+                        captures,
+                        captures_len,
+                        ..call
+                    });
+                }
+            }
             kept_before.push(u32::try_from(syscalls.len()).unwrap_or(u32::MAX));
-            continue;
         }
 
-        if !drop_call {
-            let final_bytes = if any_changed {
-                rebuilt.as_slice()
-            } else {
-                bytes
-            };
-            let (captures, captures_len) = if final_bytes.is_empty() {
+        (syscalls, syscall_blobs, kept_before)
+    }
+
+    fn sanitize_syscall_notes(
+        &mut self,
+        syscall_blobs: &mut Vec<u8>,
+        kept_before: &[u32],
+        syscalls_len: usize,
+    ) -> microscope_capture::capture::records::SyscallNotesTable {
+        let mut syscall_notes =
+            microscope_capture::capture::records::SyscallNotesTable::with_capacity(
+                self.old.syscall_notes.len(),
+            );
+        for note in &self.old.syscall_notes {
+            let (text, drop_text) = self.string_id(note.text, Some(FieldClass::SyscallPath));
+            if drop_text {
+                continue;
+            }
+
+            let old_blob = self.old.blob(note.blob, note.blob_len);
+            let (blob, blob_len) = if old_blob.is_empty() {
                 (NONE, 0)
             } else {
-                let start = u32::try_from(syscall_blobs.len()).unwrap_or(u32::MAX);
-                let len = u32::try_from(final_bytes.len()).unwrap_or(u32::MAX);
-                syscall_blobs.extend_from_slice(final_bytes);
-                (start, len)
+                match self
+                    .sanitizer
+                    .bytes(FieldClass::SyscallPayload, old_blob, &mut self.tally)
+                {
+                    Outcome::Kept => {
+                        let start = u32::try_from(syscall_blobs.len()).unwrap_or(u32::MAX);
+                        let len = u32::try_from(old_blob.len()).unwrap_or(u32::MAX);
+                        syscall_blobs.extend_from_slice(old_blob);
+                        (start, len)
+                    }
+                    Outcome::Replaced(changed) => {
+                        let start = u32::try_from(syscall_blobs.len()).unwrap_or(u32::MAX);
+                        let len = u32::try_from(changed.len()).unwrap_or(u32::MAX);
+                        syscall_blobs.extend_from_slice(&changed);
+                        (start, len)
+                    }
+                    Outcome::DropField => (NONE, 0),
+                    Outcome::DropRecord => continue,
+                }
             };
-            syscalls.push(microscope_capture::capture::records::Syscall {
-                captures,
-                captures_len,
-                ..call
+
+            let mapped_calls = kept_before
+                .get(note.calls as usize)
+                .copied()
+                .unwrap_or_else(|| u32::try_from(syscalls_len).unwrap_or(u32::MAX));
+            syscall_notes.push(microscope_capture::capture::records::SyscallNote {
+                text,
+                blob,
+                blob_len,
+                calls: mapped_calls,
+                ..note
             });
         }
-        kept_before.push(u32::try_from(syscalls.len()).unwrap_or(u32::MAX));
+        syscall_notes
     }
+}
 
-    let mut syscall_notes = microscope_capture::capture::records::SyscallNotesTable::with_capacity(
-        old.syscall_notes.len(),
-    );
-    for note in &old.syscall_notes {
-        let (text, drop_text) = sanitize_string_id(
-            &old,
-            &mut strings,
-            note.text,
-            Some(FieldClass::SyscallPath),
-            sanitizer,
-            &mut tally,
-            &mut str_cache,
-        );
-        if drop_text {
-            continue;
-        }
+enum BlobSanitizeResult<'a> {
+    Malformed,
+    DropCall,
+    Keep(Cow<'a, [u8]>),
+}
 
-        let old_blob = old.blob(note.blob, note.blob_len);
-        let (blob, blob_len) = if old_blob.is_empty() {
-            (NONE, 0)
+fn sanitize_syscall_capture_blob<'a>(
+    abi: u8,
+    number: u32,
+    bytes: &'a [u8],
+    sanitizer: &Sanitizer,
+    active_blob_rules: &[usize],
+    tally: &mut Tally,
+) -> BlobSanitizeResult<'a> {
+    let mut any_changed = false;
+    let mut rebuilt: Vec<u8> = Vec::new();
+    let mut seen_bytes = 0_usize;
+
+    for item in captures_iter(bytes) {
+        let Some(cap) = item else {
+            return BlobSanitizeResult::Malformed;
+        };
+        let cap_wire_len = 12 + cap.bytes.len();
+        let sanitized_bytes: Cow<'_, [u8]> = if cap.bytes.is_empty() || active_blob_rules.is_empty()
+        {
+            Cow::Borrowed(cap.bytes)
         } else {
-            match sanitizer.bytes(FieldClass::SyscallPayload, old_blob, &mut tally) {
-                Outcome::Kept => {
-                    let start = u32::try_from(syscall_blobs.len()).unwrap_or(u32::MAX);
-                    let len = u32::try_from(old_blob.len()).unwrap_or(u32::MAX);
-                    syscall_blobs.extend_from_slice(old_blob);
-                    (start, len)
-                }
+            let class = capture_field_class(abi, number, cap.arg);
+            match sanitizer.bytes_active(class, cap.bytes, tally, active_blob_rules) {
+                Outcome::Kept => Cow::Borrowed(cap.bytes),
                 Outcome::Replaced(changed) => {
-                    let start = u32::try_from(syscall_blobs.len()).unwrap_or(u32::MAX);
-                    let len = u32::try_from(changed.len()).unwrap_or(u32::MAX);
-                    syscall_blobs.extend_from_slice(&changed);
-                    (start, len)
+                    any_changed = true;
+                    Cow::Owned(changed)
                 }
-                Outcome::DropField => (NONE, 0),
-                Outcome::DropRecord => continue,
+                Outcome::DropField => {
+                    any_changed = true;
+                    Cow::Borrowed(&[])
+                }
+                Outcome::DropRecord => return BlobSanitizeResult::DropCall,
             }
         };
 
-        let mapped_calls = kept_before
-            .get(note.calls as usize)
-            .copied()
-            .unwrap_or_else(|| u32::try_from(syscalls.len()).unwrap_or(u32::MAX));
-        syscall_notes.push(microscope_capture::capture::records::SyscallNote {
-            text,
-            blob,
-            blob_len,
-            calls: mapped_calls,
-            ..note
-        });
+        if any_changed {
+            if rebuilt.is_empty() && seen_bytes > 0 {
+                rebuilt.reserve(bytes.len());
+                rebuilt.extend_from_slice(&bytes[..seen_bytes]);
+            }
+            let when = match cap.when {
+                ReadAt::Entry => 0_u8,
+                ReadAt::Exit => 1_u8,
+            };
+            let (state, wanted) = match cap.state {
+                CaptureState::Complete => (0_u8, 0_u32),
+                CaptureState::Truncated { wanted } => (1_u8, wanted),
+                CaptureState::Unreadable => (2_u8, 0_u32),
+                CaptureState::NotRequested => (3_u8, 0_u32),
+            };
+            let len = u32::try_from(sanitized_bytes.len()).unwrap_or(u32::MAX);
+            rebuilt.extend_from_slice(&[cap.arg, when, state, 0]);
+            rebuilt.extend_from_slice(&wanted.to_le_bytes());
+            rebuilt.extend_from_slice(&len.to_le_bytes());
+            rebuilt.extend_from_slice(&sanitized_bytes);
+        }
+        seen_bytes += cap_wire_len;
     }
 
-    let dimensions: Vec<DimensionRow> = raw
-        .dimensions
+    if any_changed {
+        BlobSanitizeResult::Keep(Cow::Owned(rebuilt))
+    } else {
+        BlobSanitizeResult::Keep(Cow::Borrowed(bytes))
+    }
+}
+
+fn sanitize_dimensions(
+    dimensions: Vec<DimensionRow>,
+    sanitizer: &Sanitizer,
+    tally: &mut Tally,
+) -> Vec<DimensionRow> {
+    dimensions
         .into_iter()
         .filter_map(|dim| {
             let Some(class) = dimension_field_class(&dim.name) else {
                 return Some(dim);
             };
-            match sanitizer.text(class, &dim.value, &mut tally) {
+            match sanitizer.text(class, &dim.value, tally) {
                 Outcome::Kept => Some(dim),
                 Outcome::Replaced(value) => Some(DimensionRow { value, ..dim }),
                 Outcome::DropField => Some(DimensionRow {
@@ -909,23 +924,55 @@ pub fn sanitize_chunk(
                 Outcome::DropRecord => None,
             }
         })
-        .collect();
+        .collect()
+}
 
+fn merge_sanitizer_counts(
+    existing: Vec<SanitizerCountRow>,
+    sanitizer: &Sanitizer,
+    tally: &Tally,
+) -> Vec<SanitizerCountRow> {
     let mut counts_map: BTreeMap<(String, u16), u64> = BTreeMap::new();
-    for row in raw.sanitizer_counts {
+    for row in existing {
         *counts_map.entry((row.rule, row.field)).or_default() += row.fired;
     }
-    for (rule, class, fired) in sanitizer.fired_by_field(&tally) {
+    for (rule, class, fired) in sanitizer.fired_by_field(tally) {
         if fired > 0 {
             *counts_map
                 .entry((rule.to_owned(), class.number()))
                 .or_default() += fired;
         }
     }
-    let sanitizer_counts = counts_map
+    counts_map
         .into_iter()
         .map(|((rule, field), fired)| SanitizerCountRow { rule, field, fired })
-        .collect();
+        .collect()
+}
+
+/// Sanitizes a capture chunk and rebuilds its string and blob pools.
+///
+/// Rounds timestamps to `time_unit` and remaps `SyscallNote::calls` indices
+/// whenever syscalls are dropped.
+#[must_use]
+pub fn sanitize_chunk(
+    mut raw: ChunkData,
+    time_unit: TimeUnit,
+    sanitizer: &Sanitizer,
+) -> SanitizedChunk {
+    round_capture_times(&mut raw.capture, time_unit);
+
+    let old = raw.capture;
+    let mut ctx = SanitizeCtx::new(&old, sanitizer);
+    let settings = ctx.sanitize_settings();
+    let (modules, processes, threads, frames) = ctx.sanitize_entity_tables();
+    let (lines, functions, sites, zones, zone_ranges) = ctx.sanitize_symbol_and_zone_tables();
+    let (markers, tasks, task_waits) = ctx.sanitize_marker_and_task_tables();
+    let (syscalls, mut syscall_blobs, kept_before) = ctx.sanitize_syscalls();
+    let syscall_notes =
+        ctx.sanitize_syscall_notes(&mut syscall_blobs, &kept_before, syscalls.len());
+    let dimensions = sanitize_dimensions(raw.dimensions, sanitizer, &mut ctx.tally);
+    let sanitizer_counts = merge_sanitizer_counts(raw.sanitizer_counts, sanitizer, &ctx.tally);
+    let strings = ctx.strings;
 
     let rule_names: String = sanitizer.rules().collect::<Vec<_>>().join(",");
     let chunks = raw

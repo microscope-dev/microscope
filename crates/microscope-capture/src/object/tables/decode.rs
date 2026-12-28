@@ -507,20 +507,12 @@ fn decode_off_cpu_section(
     Ok(off_cpu)
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "decodes each chunk table section directly into columnar Capture and metadata"
-)]
-/// With `lend`, the shared tables stay out of the capture; see [`decode_event_bundle_lent`].
-fn decode_selected(
-    sections: &[RawSection<'_>],
+fn index_sections<'a>(
+    sections: &[RawSection<'a>],
     shared: Option<&SharedSymbols<'_>>,
-    cached_str_map: Option<&StringDecodeMap>,
-    lend: bool,
-    budget: &DecodeBudget,
     include: impl Fn(SectionKind) -> bool,
-) -> Result<ChunkData, ObjectError> {
-    let mut by_kind: BTreeMap<SectionKind, RawSection<'_>> = BTreeMap::new();
+) -> Result<BTreeMap<SectionKind, RawSection<'a>>, ObjectError> {
+    let mut by_kind: BTreeMap<SectionKind, RawSection<'a>> = BTreeMap::new();
     for &sec in sections {
         if !include(sec.kind) {
             continue;
@@ -550,10 +542,16 @@ fn decode_selected(
             )));
         }
     }
+    Ok(by_kind)
+}
 
-    let mut capture = Capture::default();
-    let mut bundle_proc_remap: Option<BTreeMap<u32, u32>> = None;
-
+fn init_shared_or_strings(
+    by_kind: &BTreeMap<SectionKind, RawSection<'_>>,
+    shared: Option<&SharedSymbols<'_>>,
+    lend: bool,
+    budget: &DecodeBudget,
+    capture: &mut Capture,
+) -> Result<Option<BTreeMap<u32, u32>>, ObjectError> {
     if let Some(sym) = shared {
         let shared_bytes = sym
             .strings
@@ -602,15 +600,14 @@ fn decode_selected(
                 capture.processes.push(proc_rec);
                 remap.entry(sid).or_insert(local_id);
             }
-            bundle_proc_remap = Some(remap);
-        } else {
-            budget.take(
-                sym.processes
-                    .len()
-                    .saturating_mul(ProcessesTable::ROW_BYTES),
-            )?;
-            capture.processes = sym.processes.to_owned_table();
+            return Ok(Some(remap));
         }
+        budget.take(
+            sym.processes
+                .len()
+                .saturating_mul(ProcessesTable::ROW_BYTES),
+        )?;
+        capture.processes = sym.processes.to_owned_table();
     } else if let Some(sec) = by_kind.get(&SectionKind::Strings) {
         let r = open_table_section(sec.bytes, SectionKind::Strings, budget)?;
         for page_idx in 0..r.page_count() {
@@ -625,23 +622,16 @@ fn decode_selected(
             capture.strings.extend_from_slice(col.data);
         }
     }
+    Ok(None)
+}
 
-    // A lent pool passed `CheckedSymbols` once for every chunk.
-    let borrowed = shared.filter(|_| lend);
-    let pool: &[u8] = borrowed.map_or(&capture.strings, |sym| sym.strings);
-    if borrowed.is_none() && !crate::image::valid_pool(pool, true) {
-        return Err(ObjectError::Capture(
-            "string pool is not NUL-terminated UTF-8".into(),
-        ));
-    }
-    let owned_str_map;
-    let str_map: &StringDecodeMap = if let Some(cached) = cached_str_map {
-        cached
-    } else {
-        owned_str_map = StringDecodeMap::from_pool(pool)?;
-        &owned_str_map
-    };
-
+fn decode_process_and_module_tables(
+    by_kind: &BTreeMap<SectionKind, RawSection<'_>>,
+    has_shared: bool,
+    str_map: &StringDecodeMap,
+    budget: &DecodeBudget,
+    capture: &mut Capture,
+) -> Result<(), ObjectError> {
     if let Some(sec) = by_kind.get(&SectionKind::Settings) {
         let r = open_table_section(sec.bytes, SectionKind::Settings, budget)?;
         let n = r.rows as usize;
@@ -684,9 +674,7 @@ fn decode_selected(
         };
     }
 
-    if shared.is_none()
-        && let Some(sec) = by_kind.get(&SectionKind::Processes)
-    {
+    if !has_shared && let Some(sec) = by_kind.get(&SectionKind::Processes) {
         let r = open_table_section(sec.bytes, SectionKind::Processes, budget)?;
         let n = r.rows as usize;
         let p = r.read_single_page()?;
@@ -745,7 +733,15 @@ fn decode_selected(
             time,
         };
     }
+    Ok(())
+}
 
+fn decode_symbol_tables(
+    by_kind: &BTreeMap<SectionKind, RawSection<'_>>,
+    str_map: &StringDecodeMap,
+    budget: &DecodeBudget,
+    capture: &mut Capture,
+) -> Result<(), ObjectError> {
     if let Some(sec) = by_kind.get(&SectionKind::Frames) {
         let r = open_table_section(sec.bytes, SectionKind::Frames, budget)?;
         let n = r.rows as usize;
@@ -780,21 +776,6 @@ fn decode_selected(
         let parent = decode_bp_tree_budgeted(col0.data, n, Some(budget))?;
         let frame = read_u32_col(&p, WHOLE_SECTION_GROUP, 1, n)?;
         capture.stacks = StacksTable { parent, frame };
-    }
-
-    if let Some(sec) = by_kind.get(&SectionKind::SampleRanges) {
-        capture.sample_ranges = decode_thread_ranges(sec.bytes, SectionKind::SampleRanges, budget)?;
-    }
-
-    if let Some(sec) = by_kind.get(&SectionKind::Samples) {
-        let (samples, sample_events) = decode_samples_section(
-            sec.bytes,
-            &capture.sample_ranges,
-            include(SectionKind::Tasks),
-            budget,
-        )?;
-        capture.samples = samples;
-        capture.sample_events = sample_events;
     }
 
     if let Some(sec) = by_kind.get(&SectionKind::FrameSymbols) {
@@ -836,6 +817,39 @@ fn decode_selected(
         };
     }
 
+    if let Some(sec) = by_kind.get(&SectionKind::Sites) {
+        let r = open_table_section(sec.bytes, SectionKind::Sites, budget)?;
+        let n = r.rows as usize;
+        let p = r.read_single_page()?;
+        capture.sites = SitesTable {
+            name: read_string_col(&p, WHOLE_SECTION_GROUP, 0, n, str_map)?,
+            file: read_string_col(&p, WHOLE_SECTION_GROUP, 1, n, str_map)?,
+            line: read_u32_col(&p, WHOLE_SECTION_GROUP, 2, n)?,
+            module: read_u32_col(&p, WHOLE_SECTION_GROUP, 3, n)?,
+            kind: read_u8_col(&p, WHOLE_SECTION_GROUP, 4, n)?,
+        };
+    }
+    Ok(())
+}
+
+fn decode_sampling_and_zone_tables(
+    by_kind: &BTreeMap<SectionKind, RawSection<'_>>,
+    keep_tasks: bool,
+    str_map: &StringDecodeMap,
+    budget: &DecodeBudget,
+    capture: &mut Capture,
+) -> Result<(), ObjectError> {
+    if let Some(sec) = by_kind.get(&SectionKind::SampleRanges) {
+        capture.sample_ranges = decode_thread_ranges(sec.bytes, SectionKind::SampleRanges, budget)?;
+    }
+
+    if let Some(sec) = by_kind.get(&SectionKind::Samples) {
+        let (samples, sample_events) =
+            decode_samples_section(sec.bytes, &capture.sample_ranges, keep_tasks, budget)?;
+        capture.samples = samples;
+        capture.sample_events = sample_events;
+    }
+
     if let Some(sec) = by_kind.get(&SectionKind::Accounting) {
         let r = open_table_section(sec.bytes, SectionKind::Accounting, budget)?;
         let n = r.rows as usize;
@@ -853,19 +867,6 @@ fn decode_selected(
 
     if let Some(sec) = by_kind.get(&SectionKind::OffCpu) {
         capture.off_cpu = decode_off_cpu_section(sec.bytes, &capture.off_cpu_ranges, budget)?;
-    }
-
-    if let Some(sec) = by_kind.get(&SectionKind::Sites) {
-        let r = open_table_section(sec.bytes, SectionKind::Sites, budget)?;
-        let n = r.rows as usize;
-        let p = r.read_single_page()?;
-        capture.sites = SitesTable {
-            name: read_string_col(&p, WHOLE_SECTION_GROUP, 0, n, str_map)?,
-            file: read_string_col(&p, WHOLE_SECTION_GROUP, 1, n, str_map)?,
-            line: read_u32_col(&p, WHOLE_SECTION_GROUP, 2, n)?,
-            module: read_u32_col(&p, WHOLE_SECTION_GROUP, 3, n)?,
-            kind: read_u8_col(&p, WHOLE_SECTION_GROUP, 4, n)?,
-        };
     }
 
     if let Some(sec) = by_kind.get(&SectionKind::Zones) {
@@ -900,7 +901,15 @@ fn decode_selected(
             count,
         };
     }
+    Ok(())
+}
 
+fn decode_telemetry_and_task_tables(
+    by_kind: &BTreeMap<SectionKind, RawSection<'_>>,
+    str_map: &StringDecodeMap,
+    budget: &DecodeBudget,
+    capture: &mut Capture,
+) -> Result<(), ObjectError> {
     if let Some(sec) = by_kind.get(&SectionKind::Plots) {
         let r = open_table_section(sec.bytes, SectionKind::Plots, budget)?;
         let n = r.rows as usize;
@@ -974,7 +983,15 @@ fn decode_selected(
             reason: read_u8_col(&p, WHOLE_SECTION_GROUP, 2, n)?,
         };
     }
+    Ok(())
+}
 
+fn decode_syscall_tables(
+    by_kind: &BTreeMap<SectionKind, RawSection<'_>>,
+    str_map: &StringDecodeMap,
+    budget: &DecodeBudget,
+    capture: &mut Capture,
+) -> Result<(), ObjectError> {
     if let Some(sec) = by_kind.get(&SectionKind::Syscalls) {
         capture.syscalls = decode_syscalls(sec.bytes, budget)?;
     }
@@ -1013,7 +1030,7 @@ fn decode_selected(
     }
 
     if let Some(sec) = by_kind.get(&SectionKind::SyscallBlobs) {
-        decode_syscall_blobs(sec.bytes, &mut capture, budget)?;
+        decode_syscall_blobs(sec.bytes, capture, budget)?;
     }
 
     if let Some(sec) = by_kind.get(&SectionKind::SyscallStats) {
@@ -1032,6 +1049,78 @@ fn decode_selected(
             .collect::<Result<Vec<_>, _>>()?;
         capture.syscall_errnos = SyscallErrnosTable { count, errno };
     }
+    Ok(())
+}
+
+fn remap_bundle_processes(
+    proc_remap: &BTreeMap<u32, u32>,
+    capture: &mut Capture,
+    dimensions: &mut [DimensionRow],
+) -> Result<(), ObjectError> {
+    let remap_proc = |id: u32| -> Result<u32, ObjectError> {
+        if id == NONE {
+            return Ok(NONE);
+        }
+        proc_remap.get(&id).copied().ok_or_else(|| {
+            ObjectError::Layout("bundle row references process outside bundle process set".into())
+        })
+    };
+    for col in [
+        &mut capture.threads.process,
+        &mut capture.mappings.process,
+        &mut capture.syscall_notes.process,
+        &mut capture.syscall_stats.process,
+    ] {
+        for pid in col.iter_mut() {
+            *pid = remap_proc(*pid)?;
+        }
+    }
+    for row in dimensions {
+        row.process = remap_proc(row.process)?;
+    }
+    Ok(())
+}
+
+/// With `lend`, the shared tables stay out of the capture; see [`decode_event_bundle_lent`].
+fn decode_selected(
+    sections: &[RawSection<'_>],
+    shared: Option<&SharedSymbols<'_>>,
+    cached_str_map: Option<&StringDecodeMap>,
+    lend: bool,
+    budget: &DecodeBudget,
+    include: impl Fn(SectionKind) -> bool,
+) -> Result<ChunkData, ObjectError> {
+    let by_kind = index_sections(sections, shared, &include)?;
+    let mut capture = Capture::default();
+    let bundle_proc_remap = init_shared_or_strings(&by_kind, shared, lend, budget, &mut capture)?;
+
+    // A lent pool passed `CheckedSymbols` once for every chunk.
+    let borrowed = shared.filter(|_| lend);
+    let pool: &[u8] = borrowed.map_or(&capture.strings, |sym| sym.strings);
+    if borrowed.is_none() && !crate::image::valid_pool(pool, true) {
+        return Err(ObjectError::Capture(
+            "string pool is not NUL-terminated UTF-8".into(),
+        ));
+    }
+    let owned_str_map;
+    let str_map: &StringDecodeMap = if let Some(cached) = cached_str_map {
+        cached
+    } else {
+        owned_str_map = StringDecodeMap::from_pool(pool)?;
+        &owned_str_map
+    };
+
+    decode_process_and_module_tables(&by_kind, shared.is_some(), str_map, budget, &mut capture)?;
+    decode_symbol_tables(&by_kind, str_map, budget, &mut capture)?;
+    decode_sampling_and_zone_tables(
+        &by_kind,
+        include(SectionKind::Tasks),
+        str_map,
+        budget,
+        &mut capture,
+    )?;
+    decode_telemetry_and_task_tables(&by_kind, str_map, budget, &mut capture)?;
+    decode_syscall_tables(&by_kind, str_map, budget, &mut capture)?;
 
     let (chunks, mut dimensions, sanitizer_counts) = decode_metadata_sections(
         &by_kind,
@@ -1040,30 +1129,8 @@ fn decode_selected(
         budget,
     )?;
 
-    if let Some(proc_remap) = bundle_proc_remap {
-        let remap_proc = |id: u32| -> Result<u32, ObjectError> {
-            if id == NONE {
-                return Ok(NONE);
-            }
-            proc_remap.get(&id).copied().ok_or_else(|| {
-                ObjectError::Layout(
-                    "bundle row references process outside bundle process set".into(),
-                )
-            })
-        };
-        for col in [
-            &mut capture.threads.process,
-            &mut capture.mappings.process,
-            &mut capture.syscall_notes.process,
-            &mut capture.syscall_stats.process,
-        ] {
-            for pid in col.iter_mut() {
-                *pid = remap_proc(*pid)?;
-            }
-        }
-        for row in &mut dimensions {
-            row.process = remap_proc(row.process)?;
-        }
+    if let Some(proc_remap) = &bundle_proc_remap {
+        remap_bundle_processes(proc_remap, &mut capture, &mut dimensions)?;
     }
 
     borrowed
