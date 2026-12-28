@@ -12,7 +12,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use foldhash::{HashMap, HashMapExt};
+use foldhash::{HashMap, HashMapExt, HashSet};
 use gimli::{DwarfSections, SectionId};
 use object::macho;
 use object::read::archive::ArchiveFile;
@@ -419,10 +419,16 @@ fn load_selected_entries(entries: &[ObjectEntry], limits: LoadLimits) -> LoadedD
             .push(entry);
     }
     let groups: Vec<(PathBuf, Vec<&ObjectEntry>)> = by_file.into_iter().collect();
+    let linked = entries.iter().flat_map(|entry| &entry.symbols);
+    let linked = linked
+        .map(|(name, mapping)| (&**name, mapping.address))
+        .collect::<Linked<'_>>();
 
     let per_file: Vec<BackingFileLoad> = groups
         .into_par_iter()
-        .map(|(file_path, group_entries)| load_backing_file(&file_path, &group_entries, limits))
+        .map(|(file_path, group_entries)| {
+            load_backing_file(&file_path, &group_entries, &linked, limits)
+        })
         .collect();
 
     let mut objects = Vec::new();
@@ -449,6 +455,9 @@ fn load_selected_entries(entries: &[ObjectEntry], limits: LoadLimits) -> LoadedD
     }
 }
 
+/// Where the symbols of all objects are in the linked program.
+type Linked<'a> = HashMap<&'a [u8], u64>;
+
 type BackingFileLoad = (Vec<LoadedObject>, Vec<u8>, Vec<String>, u64);
 
 #[expect(
@@ -458,6 +467,7 @@ type BackingFileLoad = (Vec<LoadedObject>, Vec<u8>, Vec<String>, u64);
 fn load_backing_file(
     file_path: &Path,
     entries: &[&ObjectEntry],
+    linked: &Linked<'_>,
     limits: LoadLimits,
 ) -> BackingFileLoad {
     use std::os::unix::fs::MetadataExt as _;
@@ -498,7 +508,9 @@ fn load_backing_file(
                 ));
                 continue;
             }
-            if let Some((loaded, obj_views, used)) = load_object_bytes(&bytes, entry, limits) {
+            if let Some((loaded, obj_views, used)) =
+                load_object_bytes(&bytes, entry, linked, limits)
+            {
                 total = total.saturating_add(used);
                 if !obj_views.is_empty() {
                     if !views.is_empty() && !views.ends_with(b"\n") {
@@ -560,7 +572,9 @@ fn load_backing_file(
             ));
             continue;
         }
-        if let Some((loaded, obj_views, used)) = load_object_bytes(member_bytes, entry, limits) {
+        if let Some((loaded, obj_views, used)) =
+            load_object_bytes(member_bytes, entry, linked, limits)
+        {
             total = total.saturating_add(used);
             if !obj_views.is_empty() {
                 if !views.is_empty() && !views.ends_with(b"\n") {
@@ -578,6 +592,7 @@ fn load_backing_file(
 fn load_object_bytes(
     bytes: &[u8],
     entry: &ObjectEntry,
+    linked: &Linked<'_>,
     limits: LoadLimits,
 ) -> Option<(LoadedObject, Vec<u8>, u64)> {
     let slice = if crate::debug_info::macho::is_macho_magic(bytes) {
@@ -588,6 +603,7 @@ fn load_object_bytes(
     let obj = object::File::parse(slice).ok()?;
     let obj_views = super::load::embedded_views(&obj, limits.most_decompressed).unwrap_or_default();
     let (remap, by_name) = AddressRemap::from_object_and_map(&obj, entry);
+    let methods = first_methods(&obj, &by_name, linked);
 
     let mut wanted = Vec::new();
     DwarfSections::load(|id| {
@@ -615,7 +631,7 @@ fn load_object_bytes(
         if *id != SectionId::DebugLine
             && let Some(section) = find_macho_dwarf_section(&obj, id.name())
         {
-            apply_macho_dwarf_relocations(&obj, &section, &remap, &by_name, &mut buf);
+            apply_macho_dwarf_relocations(&obj, &section, &remap, &by_name, &methods, &mut buf);
         }
         total_bytes = total_bytes.saturating_add(buf.len() as u64);
         owned_map.insert(*id, Cow::Owned(buf));
@@ -658,11 +674,58 @@ fn find_macho_dwarf_section<'data, 'file>(
     None
 }
 
+/// The linked address of the first method in each table of a Rust trait object,
+/// by the table's address in the object. The linker keeps no name for a table,
+/// as `l_` asks it to, so its first method has to stand for it.
+fn first_methods(
+    obj: &object::File<'_>,
+    by_name: &HashMap<Box<[u8]>, u64>,
+    linked: &Linked<'_>,
+) -> HashMap<u64, u64> {
+    let mut starts = HashSet::default();
+    let mut tables = HashSet::default();
+    for symbol in obj.symbols() {
+        starts.insert(symbol.address());
+        if symbol
+            .name_bytes()
+            .is_ok_and(|name| name.starts_with(b"l_"))
+        {
+            tables.insert(symbol.address());
+        }
+    }
+
+    let mut methods = HashMap::new();
+    for section in obj
+        .sections()
+        .filter(|section| section.name() == Ok("__const"))
+    {
+        for (offset, reloc) in section.relocations() {
+            let slot = section.address().saturating_add(offset);
+            let table = slot.saturating_sub(crate::ModuleImage::FIRST_METHOD);
+
+            // The table of a trait without methods ends before the slot.
+            if !tables.contains(&table) || starts.contains(&slot) {
+                continue;
+            }
+
+            if let RelocationTarget::Symbol(index) = reloc.target()
+                && let Ok(symbol) = obj.symbol_by_index(index)
+                && let Ok(name) = symbol.name_bytes()
+                && let Some(method) = by_name.get(name).or_else(|| linked.get(name))
+            {
+                methods.insert(table, *method);
+            }
+        }
+    }
+    methods
+}
+
 fn apply_macho_dwarf_relocations(
     obj: &object::File<'_>,
     section: &object::Section<'_, '_>,
     remap: &AddressRemap,
     by_name: &HashMap<Box<[u8]>, u64>,
+    methods: &HashMap<u64, u64>,
     buf: &mut [u8],
 ) {
     let mut skip_next_offset: Option<u64> = None;
@@ -720,7 +783,9 @@ fn apply_macho_dwarf_relocations(
                         .or_else(|| remap.map_address(sym.address()))
                 })
                 .map(|addr| addr.wrapping_add(existing)),
-            RelocationTarget::Section(_) => remap.map_address(existing),
+            RelocationTarget::Section(_) => remap
+                .map_address(existing)
+                .or_else(|| methods.get(&existing).copied()),
             _ => None,
         };
 

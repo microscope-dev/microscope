@@ -588,13 +588,25 @@ pub(super) fn load_variable_info<'data>(
         locations: pool.into_inner().unwrap_or_else(PoisonError::into_inner),
         declarations: crate::image::declarations::Declarations {
             constants: constants.into_iter().collect(),
-            vtables: vtables
-                .into_iter()
-                .map(|(address, id)| (ImageAddress::new(address), id))
-                .collect(),
+            vtables: of_one_type(vtables),
             producers: Vec::new(),
         },
     })
+}
+
+/// The tables of trait objects that one type has to itself. The compiler merges
+/// functions with the same code, so on macOS, where the first method stands for
+/// the table, two types can share one.
+fn of_one_type(mut tables: Vec<(u64, TypeId)>) -> Vec<(ImageAddress, TypeId)> {
+    tables.sort_unstable();
+    tables.dedup();
+    tables
+        .chunk_by(|(left, _), (right, _)| left == right)
+        .filter_map(|same| match same {
+            [(address, ty)] => Some((ImageAddress::new(*address), *ty)),
+            _ => None,
+        })
+        .collect()
 }
 
 fn layout_child(child: DynamicAggregateChild) -> Option<crate::image::type_facts::LayoutChild> {

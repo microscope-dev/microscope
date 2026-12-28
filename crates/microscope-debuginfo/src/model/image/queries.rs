@@ -550,6 +550,13 @@ impl ModuleImage {
         self.resume_code.containing(address).next().is_some()
     }
 
+    /// Where the table of a Rust trait object has its first method, after how to
+    /// drop the value, its size, and its alignment.
+    pub const FIRST_METHOD: u64 = 24;
+
+    /// The type behind a Rust trait object, by the address of its table. On
+    /// macOS, where the linked program has no name for the table, by the
+    /// address of its first method.
     #[must_use]
     pub fn trait_object_type(&self, address: ImageAddress) -> Option<TypeReference> {
         let id = self.declarations().vtable(address)?;

@@ -310,8 +310,7 @@ fn held(
         ));
     };
 
-    let held = stop.load_bias().wrapping_unload(table);
-    let Some(held) = image.trait_object_type(held) else {
+    let Some(held) = records::behind_trait_object(image, stop, table) else {
         return Err(ChainEnd::Broken(
             format!("the vtable at {table:#x} is no future's the program describes").into(),
         ));

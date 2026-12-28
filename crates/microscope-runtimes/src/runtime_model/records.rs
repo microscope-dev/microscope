@@ -336,6 +336,21 @@ pub fn pointer(stop: &dyn RuntimeStop, address: VirtualAddress) -> Option<Virtua
     word(stop, address).map(VirtualAddress::new)
 }
 
+/// The type behind a trait object, by the address of its table.
+pub fn behind_trait_object(
+    image: &dyn RuntimeImage,
+    stop: &dyn RuntimeStop,
+    table: VirtualAddress,
+) -> Option<TypeReference> {
+    let find = |address| image.trait_object_type(stop.load_bias().wrapping_unload(address));
+    let method = || {
+        let slot = table.checked_add(microscope_debuginfo::ModuleImage::FIRST_METHOD)?;
+        pointer(stop, slot)
+    };
+
+    find(table).or_else(|| find(method()?))
+}
+
 #[cfg(test)]
 impl Sum {
     pub fn tag_for(&self, name: &str) -> (u64, usize, u64) {

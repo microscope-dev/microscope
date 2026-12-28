@@ -26,7 +26,7 @@ const PANIC: ExceptionFilter = ExceptionFilter {
 };
 
 const VTABLE_SIZE: u64 = 8;
-const VTABLE_FIRST_METHOD: u64 = 24;
+const VTABLE_FIRST_METHOD: u64 = microscope_debuginfo::ModuleImage::FIRST_METHOD;
 
 /// Sentinel `String` capacity used by `FormatStringPayload` before a panic
 /// hook formats the message.

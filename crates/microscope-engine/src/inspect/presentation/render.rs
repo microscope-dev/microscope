@@ -421,12 +421,15 @@ impl<'a, P: TargetRead> StopMachine<'a, '_, P> {
         let Some((module, image)) = self.module_at(table) else {
             return Ok(None);
         };
+        if let Some(ty) = module.image.trait_object_type(image) {
+            return Ok(Some(Dynamic::at(module, ty, data)));
+        }
 
-        let Some(ty) = module.image.trait_object_type(image) else {
-            return Ok(None);
-        };
-
-        Ok(Some(Dynamic::at(module, ty, data)))
+        let method = self.word(table.wrapping_add(crate::ModuleImage::FIRST_METHOD))?;
+        Ok(self.module_at(method).and_then(|(module, image)| {
+            let ty = module.image.trait_object_type(image)?;
+            Some(Dynamic::at(module, ty, data))
+        }))
     }
 
     fn go_dynamic(&self, type_info: &TypeInfo, place: &StopPlace) -> Option<Dynamic> {

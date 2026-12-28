@@ -1293,7 +1293,7 @@ async fn the_tutorials_program_presents_as_its_markers_say() {
 #[tokio::test]
 async fn trait_objects_show_their_value_in_memory_and_in_registers() {
     let markers = markers("rust/traits.rs");
-    assert_eq!(markers.len(), 2);
+    assert_eq!(markers.len(), 3);
 
     for fixture in ["traits-rust-o0", "traits-rust-o2"] {
         let mut scenario = Scenario::launch(fixture);

@@ -16,7 +16,10 @@ use std::time::Duration;
 use crate::profiler::{
     RecordOptions, SampleSource, SampledStack, StackEnding, StackView, Stopping, record,
 };
-use crate::{BreakpointSpec, Debugger, LaunchOptions, LineNumber, StepKind, StopReason};
+use crate::{
+    BreakpointSpec, Debugger, DebuggerHandle, Evaluation, Expression, LaunchOptions, LineNumber,
+    StepKind, StopReason, TaskSnapshot, UnwindTermination, VariableState,
+};
 
 static SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -41,6 +44,7 @@ fn build_tokio_fixtures() -> PathBuf {
         Command::new("cargo")
             .current_dir(tokio_fixture_dir())
             .args(["build", "-p", "workers", "-p", "panics", "-p", "steps"])
+            .args(["--features", "workers/wrapped"])
             .args(network)
             .arg("--target-dir")
             .arg(&target_dir)
@@ -99,6 +103,8 @@ async fn live_macos_tokio_debugger_and_rust_panic() {
             page.gaps
         );
 
+        the_awaits_of_waiting_tasks_are_whole(&handle, &page.tasks).await;
+
         let _ = handle.kill().await;
     }
 
@@ -135,6 +141,16 @@ async fn live_macos_tokio_debugger_and_rust_panic() {
 
 /// `next` over an `.await` ends on the next line of the same task, though two
 /// others run the same functions.
+/// Most of them wait behind a `Pin<Box<dyn Future>>`.
+async fn the_awaits_of_waiting_tasks_are_whole(handle: &DebuggerHandle, tasks: &[TaskSnapshot]) {
+    for task in tasks.iter().filter(|task| task.thread.is_none()) {
+        let selected = handle.select_context(task.id).await;
+        selected.expect("select a task that waits");
+        let trace = handle.backtrace().await.expect("its awaits");
+        assert_eq!(trace.termination, UnwindTermination::Complete, "{trace:#?}");
+    }
+}
+
 async fn next_over_a_pending_await_stays_with_its_task(steps: &Path) {
     let source = fs::read_to_string(tokio_fixture_dir().join("steps/src/main.rs"))
         .expect("read the source of steps");
@@ -837,6 +853,68 @@ if (process.argv[2] === "debug") {
         );
 
         let _ = handle.kill().await;
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The linked program does not say where the tables of trait objects are, so
+/// their first method stands for them. `mark` has no methods, and optimized,
+/// the other two share one. We say nothing then, rather than something wrong.
+#[tokio::test]
+async fn live_macos_trait_objects_show_their_value() {
+    let source =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/rust/traits.rs");
+    let dir = temp_dir("traits");
+
+    for (level, expected) in [
+        (
+            0,
+            [
+                Some("User {id: 1, age: 2}"),
+                Some("Order {id: 3, lines: 4}"),
+                None,
+            ],
+        ),
+        (2, [None, None, None]),
+    ] {
+        let bin = dir.join(format!("traits-{level}"));
+        let status = Command::new("rustc")
+            // As Cargo does. A dSYM leaves these tables out.
+            .args(["--edition=2024", "-g", "-Csplit-debuginfo=unpacked"])
+            .arg(format!("-Copt-level={level}"))
+            .arg(&source)
+            .arg("-o")
+            .arg(&bin)
+            .status();
+        assert!(status.expect("run rustc").success());
+
+        let debugger = Debugger::new(&bin).expect("open the program");
+        let handle = debugger.handle();
+        handle
+            .add_breakpoint(BreakpointSpec::Function("stop".into()))
+            .await
+            .expect("break at stop");
+        let reason = handle.run().await.expect("run to stop");
+        assert!(
+            matches!(reason, StopReason::Breakpoint { .. }),
+            "{reason:?}"
+        );
+
+        for (name, expected) in ["user", "order", "mark"].into_iter().zip(expected) {
+            let expression = Expression::parse(name).expect("a name");
+            let shown = match handle.evaluate(&expression).await {
+                Ok(Evaluation::Value { value, .. }) => match value.state {
+                    VariableState::Available { presentation, .. } => {
+                        presentation.map(|shown| shown.summary.to_string())
+                    }
+                    state => panic!("{name} at {level}: {state:?}"),
+                },
+                other => panic!("{name} at {level}: {other:?}"),
+            };
+            assert_eq!(shown.as_deref(), expected, "{name} at {level}");
+        }
+        debugger.shutdown().await.expect("shut the debugger down");
     }
 
     let _ = fs::remove_dir_all(&dir);

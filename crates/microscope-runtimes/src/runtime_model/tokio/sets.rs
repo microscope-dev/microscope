@@ -346,8 +346,7 @@ fn held_object(
         return Err(format!("the trait object at {object:#x} is unreadable").into());
     };
 
-    let held = image
-        .trait_object_type(stop.load_bias().wrapping_unload(vtable))
+    let held = records::behind_trait_object(image, stop, vtable)
         .ok_or_else(|| format!("the vtable at {vtable:#x} is no future's the program describes"))?;
     Ok((data, held, false))
 }
