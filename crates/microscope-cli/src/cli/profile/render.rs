@@ -1,5 +1,8 @@
 use anyhow::{Context, Result};
-use microscope_engine::profiler::{CommandIdentity, DEV_STACK_COPY, Profile, Source, StackView};
+use microscope_engine::CodeRole;
+use microscope_engine::profiler::{
+    CommandIdentity, Costs, DEV_STACK_COPY, Keys, Profile, Source, StackView,
+};
 
 use super::super::format::plural;
 use super::super::terminal::ColorChoice;
@@ -604,7 +607,9 @@ pub(super) fn ordinary_report(
             "own%", "total%", "own", "total"
         )?;
 
-        for cost in keys.functions(&query).rows.iter().take(args.limit) {
+        let mut costs = keys.functions(&query);
+        let left_out = leave_out_runtime(&keys, &mut costs, args.look.view());
+        for cost in costs.rows.iter().take(args.limit) {
             writeln!(
                 out,
                 "{:6.2}% {:6.2}% {:>18} {:>18}  {}",
@@ -615,10 +620,13 @@ pub(super) fn ordinary_report(
                 keys.exact_name(cost.key)
             )?;
         }
+        write!(out, "{left_out}")?;
     } else {
         writeln!(out, "{:>7} {:>7}  function", "own", "total")?;
 
-        for cost in keys.functions(&query).rows.iter().take(args.limit) {
+        let mut costs = keys.functions(&query);
+        let left_out = leave_out_runtime(&keys, &mut costs, args.look.view());
+        for cost in costs.rows.iter().take(args.limit) {
             writeln!(
                 out,
                 "{:6.2}% {:6.2}%  {}",
@@ -627,6 +635,7 @@ pub(super) fn ordinary_report(
                 keys.exact_name(cost.key)
             )?;
         }
+        write!(out, "{left_out}")?;
     }
 
     // When a multi-event recording is viewed without `--event`, also print a
@@ -652,7 +661,8 @@ pub(super) fn ordinary_report(
                 event: Some(ev.index),
                 ..query.clone()
             };
-            let ev_costs = keys.functions(&ev_query);
+            let mut ev_costs = keys.functions(&ev_query);
+            leave_out_runtime(&keys, &mut ev_costs, args.look.view());
             let ev_total = ev_costs.weight.max(1);
             writeln!(out, "{:>7} {:>7}  function", "own", "total")?;
             for cost in ev_costs.rows.iter().take(sub_limit) {
@@ -690,6 +700,25 @@ pub(super) fn ordinary_report(
         out.write_all(&bookkeeping)?;
     }
     Ok(())
+}
+
+/// Drops the functions of a runtime without time of their own, such as those
+/// that start the program, and returns a line that says so.
+fn leave_out_runtime(keys: &Keys<'_>, costs: &mut Costs, view: StackView) -> String {
+    let every = costs.rows.len();
+    if view != StackView::Native {
+        let ordinary = |key| keys.role(key) == CodeRole::Ordinary;
+        costs.rows.retain(|cost| cost.own > 0 || ordinary(cost.key));
+    }
+
+    match every - costs.rows.len() {
+        0 => String::new(),
+        count => format!(
+            "Left out: {} of the runtime without own time; \
+             `--stacks native` lists every function.\n",
+            plural(count as u64, "function")
+        ),
+    }
 }
 
 const fn look(view: StackView) -> microscope_engine::profiler::Look {

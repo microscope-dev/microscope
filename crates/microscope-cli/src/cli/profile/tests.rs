@@ -624,6 +624,71 @@ fn inlined_functions_fold_when_the_program_has_line_tables_only() {
     }
 }
 
+#[test]
+fn the_table_leaves_out_runtime_code_without_own_time() {
+    use clap::Parser as _;
+    use microscope_data::capture::CaptureBuilder;
+    use microscope_data::capture::builder::LineInput;
+    use microscope_data::capture::records::{FrameKind, NONE};
+    use microscope_data::model::{CodeRole, Pid, Tid, role_number};
+    use microscope_engine::profiler::Profile;
+
+    #[derive(clap::Parser)]
+    struct Wrapper {
+        #[command(flatten)]
+        args: super::ReportArgs,
+    }
+
+    let mut builder = CaptureBuilder::new();
+    let thread = builder.thread(Pid::new(1), Tid::new(1), 0);
+    let mut frame = |function, role, address| {
+        let line = LineInput {
+            function,
+            file: Some("app.rs"),
+            line: 7,
+            column: 0,
+            declared: None,
+            role: role_number(role),
+        };
+        let frame = builder.frame(FrameKind::Native, NONE, address, 0);
+        builder.symbolize(frame, NONE, &[line]);
+        frame
+    };
+    let alloc = frame("std::alloc", CodeRole::RuntimeInternal, 0x1000);
+    let work = frame("app::work", CodeRole::Ordinary, 0x2000);
+    let main = frame("app::main", CodeRole::Ordinary, 0x3000);
+    let start = frame("std::start", CodeRole::RuntimeInternal, 0x4000);
+    let working = builder.stack(&[work, main, start]);
+    let allocating = builder.stack(&[alloc, work, main, start]);
+    builder.sample(thread, 100, 3_000, working, NONE);
+    builder.sample(thread, 200, 1_000, allocating, NONE);
+    let mut bytes = Vec::new();
+    microscope_data::capture::file::write(&builder.finish(), &mut bytes).unwrap();
+    let profile = Profile::from_bytes(&bytes).unwrap().profile;
+
+    let table = |options: &[&str]| {
+        let args = Wrapper::try_parse_from([&["microscope", "a.usprof"], options].concat())
+            .unwrap()
+            .args;
+        let mut out = Vec::new();
+        super::render::ordinary_report(&profile, &args, &mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        let (_, table) = out.split_once("function\n").unwrap();
+        table.to_owned()
+    };
+
+    let shown = concat!(
+        " 75.00% 100.00%  app::work\n",
+        " 25.00%  25.00%  std::alloc\n",
+        "  0.00% 100.00%  app::main\n",
+    );
+    let left_out = "Left out: 1 function of the runtime without own time; \
+                    `--stacks native` lists every function.\n";
+    assert_eq!(table(&[]), format!("{shown}{left_out}"));
+    let every = format!("{shown}  0.00% 100.00%  std::start\n");
+    assert_eq!(table(&["--stacks", "native"]), every);
+}
+
 /// Writes a profile with one sample of each event listed in `events`, and reports it
 /// against another, both with the settings given.
 fn compared(
