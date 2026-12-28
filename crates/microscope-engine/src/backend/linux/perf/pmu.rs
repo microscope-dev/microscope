@@ -1,29 +1,7 @@
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::time::Duration;
 
 use super::{descendants, sys, threads};
-pub use crate::target::perf_types::{HwCounters, PmuCounts, TopDown};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Source {
-    Clock {
-        period: Duration,
-    },
-
-    Event {
-        kind: u32,
-        config: u64,
-        period: u64,
-        freq: bool,
-    },
-
-    Breakpoint {
-        address: u64,
-        period: u64,
-    },
-
-    Mappings,
-}
+pub use crate::target::perf_types::{HwCounters, PerfSource as Source, PmuCounts, TopDown};
 
 #[derive(Debug)]
 enum TopDownBackend {

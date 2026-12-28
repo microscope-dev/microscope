@@ -61,11 +61,25 @@ const fn inherit_flags(follow_descendants: bool) -> u64 {
     }
 }
 
+fn linux_event_selector(event: crate::target::perf_types::SampleEventKind) -> (u32, u64) {
+    use crate::target::perf_types::SampleEventKind;
+    match event {
+        SampleEventKind::Cycles => (sys::TYPE_HARDWARE, sys::COUNT_HW_CPU_CYCLES),
+        SampleEventKind::Instructions => (sys::TYPE_HARDWARE, sys::COUNT_HW_INSTRUCTIONS),
+        SampleEventKind::BranchMisses => (sys::TYPE_HARDWARE, sys::COUNT_HW_BRANCH_MISSES),
+        SampleEventKind::CacheMisses => (sys::TYPE_HARDWARE, sys::COUNT_HW_CACHE_MISSES),
+        SampleEventKind::PageFaults => (sys::TYPE_SOFTWARE, sys::COUNT_SW_PAGE_FAULTS),
+        SampleEventKind::MinorFaults => (sys::TYPE_SOFTWARE, sys::COUNT_SW_PAGE_FAULTS_MIN),
+        SampleEventKind::MajorFaults => (sys::TYPE_SOFTWARE, sys::COUNT_SW_PAGE_FAULTS_MAJ),
+        SampleEventKind::Raw(config) => (sys::TYPE_RAW, config),
+    }
+}
+
 /// The main sampler's attributes. A hardware event keeps its counter: with more events than
 /// counters the kernel takes turns, and a short program could end before the sampler's.
 pub(super) fn attr(options: &EventOptions, start: u64, follow_descendants: bool) -> sys::Attr {
     let mut attr = source_attr(options.source, options, start, follow_descendants);
-    if matches!(options.source, Source::Event { kind, .. } if kind != sys::TYPE_SOFTWARE) {
+    if matches!(options.source, Source::Event { event, .. } if !event.is_software()) {
         attr.flags |= sys::flag::PINNED;
     }
     attr
@@ -116,17 +130,17 @@ pub(super) fn source_attr(
             attr.sample_period = u64::try_from(period.as_nanos()).unwrap_or(u64::MAX).max(1);
         }
         Source::Event {
-            kind,
-            config,
+            event,
             period,
             freq,
         } => {
+            let (kind, config) = linux_event_selector(event);
             attr.kind = kind;
             attr.config = config;
             attr.sample_period = period.max(1);
             if freq {
                 attr.flags |= flag::FREQ;
-            } else if kind == sys::TYPE_SOFTWARE && period > 1 {
+            } else if event.is_software() && period > 1 {
                 // Linux software events ignore `sample_period` and emit a
                 // sample on every event if `PERF_SAMPLE_PERIOD` is set.
                 attr.sample_type &= !sys::sample::PERIOD;
@@ -436,8 +450,7 @@ pub fn probe_hardware_cycles(
         .unwrap_or(-1);
     let probe_options = EventOptions {
         source: Source::Event {
-            kind: sys::TYPE_HARDWARE,
-            config: sys::COUNT_HW_CPU_CYCLES,
+            event: crate::target::perf_types::SampleEventKind::Cycles,
             period: 999,
             freq: true,
         },

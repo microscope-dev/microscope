@@ -367,8 +367,7 @@ fn the_main_sampler_keeps_its_counter_when_other_events_take_turns() {
     }
 
     let branch_misses = Source::Event {
-        kind: sys::TYPE_HARDWARE,
-        config: sys::COUNT_HW_BRANCH_MISSES,
+        event: crate::target::perf_types::SampleEventKind::BranchMisses,
         period: 1 << 40,
         freq: false,
     };
@@ -730,8 +729,7 @@ fn user_only_sampling_excludes_the_kernel_on_every_event_including_sideband() {
             period: Duration::from_millis(1),
         },
         Source::Event {
-            kind: sys::TYPE_HARDWARE,
-            config: sys::COUNT_HW_CPU_CYCLES,
+            event: crate::target::perf_types::SampleEventKind::Cycles,
             period: 1000,
             freq: true,
         },

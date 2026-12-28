@@ -9,14 +9,14 @@ use std::os::fd::{AsFd as _, AsRawFd as _, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{FileExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use nix::errno::Errno;
 use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
 use nix::time::{ClockId, clock_gettime};
 
 use crate::model::Tid;
-use crate::target::perf_types::{MapError, Mapped, ProcessIdentity};
+use crate::target::perf_types::{Mapped, ProcessIdentity};
 use crate::{LoadBias, ProcessId, ThreadId, VirtualAddress};
 
 /// Zero-overhead session table handle on Linux (Linux `/proc` and
@@ -276,32 +276,6 @@ pub fn current_thread_id() -> u32 {
 #[must_use]
 pub fn jit_identify(pid: u32) -> Option<ProcessIdentity> {
     super::perf::jit::identify(pid)
-}
-
-#[must_use]
-pub fn jit_fallback_jitdump_paths(pid: u32, cached: Option<ProcessIdentity>) -> Vec<String> {
-    super::perf::jit::fallback_jitdump_paths(pid, cached)
-}
-
-pub fn jit_read_jitdump(
-    pid: u32,
-    cached: Option<ProcessIdentity>,
-    recorded_since: Option<SystemTime>,
-    path: &str,
-    from: u64,
-    limit: u64,
-) -> std::result::Result<Vec<u8>, MapError> {
-    super::perf::jit::read_jitdump(pid, cached, recorded_since, path, from, limit)
-}
-
-pub fn jit_read_map_with_identity(
-    pid: u32,
-    cached: Option<ProcessIdentity>,
-    recorded_since: Option<SystemTime>,
-    from: u64,
-    limit: u64,
-) -> std::result::Result<(String, Vec<u8>), MapError> {
-    super::perf::jit::read_map_with_identity(pid, cached, recorded_since, from, limit)
 }
 
 /// Opens a sysroot directory handle for safe confined lookups (`O_PATH | O_DIRECTORY`).

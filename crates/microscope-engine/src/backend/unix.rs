@@ -36,6 +36,13 @@ pub fn host_kernel_release() -> String {
 }
 
 #[must_use]
+pub fn readable_fd(fd: BorrowedFd<'_>, timeout: Duration) -> bool {
+    let mut fds = [nix::poll::PollFd::new(fd, nix::poll::PollFlags::POLLIN)];
+    let timeout = nix::poll::PollTimeout::try_from(timeout).unwrap_or(nix::poll::PollTimeout::MAX);
+    matches!(nix::poll::poll(&mut fds, timeout), Ok(n) if n > 0)
+}
+
+#[must_use]
 pub fn page_size() -> usize {
     rustix::param::page_size()
 }

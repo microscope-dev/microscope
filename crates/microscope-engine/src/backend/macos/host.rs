@@ -11,10 +11,10 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::model::Tid;
-use crate::target::perf_types::{MapError, Mapped, ProcessIdentity};
+use crate::target::perf_types::{Mapped, ProcessIdentity};
 use crate::{LoadBias, ProcessId, ThreadId, VirtualAddress};
 
 use super::{
@@ -403,33 +403,14 @@ pub fn current_thread_id() -> u32 {
 
 #[must_use]
 pub fn jit_identify(pid: u32) -> Option<ProcessIdentity> {
-    perf::jit::identify(pid)
-}
-
-#[must_use]
-pub fn jit_fallback_jitdump_paths(pid: u32, cached: Option<ProcessIdentity>) -> Vec<String> {
-    perf::jit::fallback_jitdump_paths(pid, cached)
-}
-
-pub fn jit_read_jitdump(
-    pid: u32,
-    cached: Option<ProcessIdentity>,
-    recorded_since: Option<SystemTime>,
-    path: &str,
-    from: u64,
-    limit: u64,
-) -> std::result::Result<Vec<u8>, MapError> {
-    perf::jit::read_jitdump(pid, cached, recorded_since, path, from, limit)
-}
-
-pub fn jit_read_map_with_identity(
-    pid: u32,
-    cached: Option<ProcessIdentity>,
-    recorded_since: Option<SystemTime>,
-    from: u64,
-    limit: u64,
-) -> std::result::Result<(String, Vec<u8>), MapError> {
-    perf::jit::read_map_with_identity(pid, cached, recorded_since, from, limit)
+    let raw_pid = i32::try_from(pid).ok()?;
+    let start_us = sys::process_start_time(raw_pid)?;
+    let began = std::time::UNIX_EPOCH.checked_add(Duration::from_micros(start_us))?;
+    Some(ProcessIdentity {
+        own_pid: pid,
+        began,
+        same_mnt_ns: true,
+    })
 }
 
 pub fn open_sysroot(path: &Path) -> io::Result<OwnedFd> {

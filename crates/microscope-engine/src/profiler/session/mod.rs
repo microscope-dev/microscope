@@ -448,13 +448,12 @@ fn build_event_options(
 ) -> perf::EventOptions {
     let extra_sources = extra_perf_sources(options);
     let fixed_period = |src: perf::Source| match src {
-        perf::Source::Breakpoint { period, .. }
-        | perf::Source::Event {
-            kind: perf::sys::TYPE_SOFTWARE,
+        perf::Source::Breakpoint { period, .. } => (period > 1).then_some(period),
+        perf::Source::Event {
+            event,
             period,
             freq: false,
-            ..
-        } if period > 1 => Some(period),
+        } if event.is_software() && period > 1 => Some(period),
         _ => None,
     };
     if let Some(period) = fixed_period(source) {
@@ -1138,7 +1137,7 @@ fn settings(
             &format!(
                 "perf rings shrank from {} to {ring_pages} pages per CPU ({} KiB); raise ulimit -l or kernel.perf_event_mlock_kb, or pin single-threaded targets with --cpu",
                 options.ring_pages.next_power_of_two(),
-                ring_pages * perf::sys::page_size() / 1024,
+                ring_pages * crate::backend::page_size() / 1024,
             ),
         );
     }
@@ -1333,26 +1332,21 @@ fn perf_event_source(
     rate: u32,
 ) -> perf::Source {
     use super::ProfileEvent;
-    let (kind, config) = match event {
+    use crate::target::perf_types::SampleEventKind;
+    let kind = match event {
         ProfileEvent::CpuClock => {
             return perf::Source::Clock {
                 period: Duration::from_nanos(1_000_000_000 / u64::from(rate.max(1))),
             };
         }
-        ProfileEvent::Cycles => (perf::sys::TYPE_HARDWARE, perf::sys::COUNT_HW_CPU_CYCLES),
-        ProfileEvent::Instructions => (perf::sys::TYPE_HARDWARE, perf::sys::COUNT_HW_INSTRUCTIONS),
-        ProfileEvent::BranchMisses => (perf::sys::TYPE_HARDWARE, perf::sys::COUNT_HW_BRANCH_MISSES),
-        ProfileEvent::CacheMisses => (perf::sys::TYPE_HARDWARE, perf::sys::COUNT_HW_CACHE_MISSES),
-        ProfileEvent::PageFaults => (perf::sys::TYPE_SOFTWARE, perf::sys::COUNT_SW_PAGE_FAULTS),
-        ProfileEvent::MinorFaults => (
-            perf::sys::TYPE_SOFTWARE,
-            perf::sys::COUNT_SW_PAGE_FAULTS_MIN,
-        ),
-        ProfileEvent::MajorFaults => (
-            perf::sys::TYPE_SOFTWARE,
-            perf::sys::COUNT_SW_PAGE_FAULTS_MAJ,
-        ),
-        ProfileEvent::Raw(config) => (perf::sys::TYPE_RAW, config),
+        ProfileEvent::Cycles => SampleEventKind::Cycles,
+        ProfileEvent::Instructions => SampleEventKind::Instructions,
+        ProfileEvent::BranchMisses => SampleEventKind::BranchMisses,
+        ProfileEvent::CacheMisses => SampleEventKind::CacheMisses,
+        ProfileEvent::PageFaults => SampleEventKind::PageFaults,
+        ProfileEvent::MinorFaults => SampleEventKind::MinorFaults,
+        ProfileEvent::MajorFaults => SampleEventKind::MajorFaults,
+        ProfileEvent::Raw(config) => SampleEventKind::Raw(config),
     };
     let (sample_period, freq) = match event_period {
         Some(p) => (p.max(1), false),
@@ -1360,8 +1354,7 @@ fn perf_event_source(
         None => (u64::from(rate.max(1)), true),
     };
     perf::Source::Event {
-        kind,
-        config,
+        event: kind,
         period: sample_period,
         freq,
     }

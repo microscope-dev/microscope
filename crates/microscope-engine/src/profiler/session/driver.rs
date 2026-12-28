@@ -34,7 +34,7 @@ pub(super) fn drive(
     exit: BorrowedFd<'_>,
     mut stop: impl FnMut() -> bool,
 ) {
-    let ended = || perf::sys::readable(exit, Duration::ZERO);
+    let ended = || crate::backend::readable_fd(exit, Duration::ZERO);
     processor.set_up();
     let any_started = !started.is_empty();
     let mut pacer = options
@@ -635,7 +635,7 @@ impl<'a> Pacer<'a> {
             syscalls,
             period: now,
             length: nanoseconds(budget.period) / u64::from(WARM_UP),
-            cpu: perf::sys::process_cpu(),
+            cpu: crate::backend::process_cpu(),
             loading: processor.loading(),
             processing: processor.processing(),
             kernel: Duration::ZERO,
@@ -739,7 +739,7 @@ impl<'a> Pacer<'a> {
         processor: &mut record::Processor,
         events: &perf::Events,
     ) {
-        let cpu = perf::sys::process_cpu();
+        let cpu = crate::backend::process_cpu();
         let loading = processor.loading();
         let processing = processor.processing();
         let (calls, kernel) = self
