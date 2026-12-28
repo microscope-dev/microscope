@@ -536,7 +536,7 @@ impl SendRight {
     }
 
     #[must_use]
-    pub fn into_raw(self) -> u32 {
+    pub const fn into_raw(self) -> u32 {
         let port = self.0;
         std::mem::forget(self);
         port
@@ -699,7 +699,7 @@ impl SendOnceRight {
     }
 
     #[must_use]
-    pub fn into_raw(self) -> u32 {
+    pub const fn into_raw(self) -> u32 {
         let port = self.0;
         std::mem::forget(self);
         port

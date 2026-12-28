@@ -65,6 +65,13 @@ pub enum Missing {
     Lockdown,
 }
 
+impl Missing {
+    #[must_use]
+    pub const fn needs_capabilities(&self) -> bool {
+        matches!(self, Self::Privileges(_))
+    }
+}
+
 impl std::fmt::Display for Missing {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

@@ -17,6 +17,10 @@ use crate::{
     Result, StopId,
 };
 
+#[allow(
+    dead_code,
+    reason = "fields are consumed by the Linux handover queue in backend::linux::follow"
+)]
 pub struct Transfer {
     pub(crate) child: ProcessId,
     pub(crate) parent: ProcessId,

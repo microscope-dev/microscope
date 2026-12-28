@@ -39,6 +39,14 @@ pub mod bpf {
             Unsupported(String),
         }
 
+        impl Missing {
+            #[must_use]
+            pub const fn needs_capabilities(&self) -> bool {
+                let _ = self;
+                false
+            }
+        }
+
         impl std::fmt::Display for Missing {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 match self {
@@ -197,7 +205,7 @@ pub mod ptrace {
     }
 
     #[cfg(not(target_os = "linux"))]
-    pub fn trace_held(
+    pub const fn trace_held(
         _pid: u32,
         _options: &TraceOptions,
         _stop: &std::sync::atomic::AtomicBool,

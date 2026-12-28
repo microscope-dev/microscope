@@ -323,7 +323,7 @@ impl std::fmt::Debug for MacosTask {
 impl MacosTask {
     /// Wraps a task port delivered by `libmicroscope_preload.dylib`.
     #[must_use]
-    pub fn from_handoff(
+    pub const fn from_handoff(
         pid: u32,
         task_port: SendRight,
         reply_port: Option<SendOnceRight>,

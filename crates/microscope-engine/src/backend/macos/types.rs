@@ -182,6 +182,7 @@ pub fn parse_listening_tcp_port(sock_buf: &[u8; 792]) -> Option<u16> {
     (port > 0).then_some(port)
 }
 
+#[must_use]
 pub fn parse_listening_loopback_socket(sock_buf: &[u8; 792]) -> Option<std::net::SocketAddr> {
     const INI_IPV4: u8 = 1;
     const INI_IPV6: u8 = 2;

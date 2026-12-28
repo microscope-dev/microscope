@@ -204,6 +204,10 @@ pub fn tsc_anchor() -> (u64, u64) {
 }
 
 #[must_use]
+#[allow(
+    clippy::missing_const_for_fn,
+    reason = "non-const on Linux where perf::tsc_is_the_clock probes the host clocksource"
+)]
 pub fn tsc_is_the_clock() -> bool {
     perf::tsc_is_the_clock()
 }

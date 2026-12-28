@@ -18,8 +18,7 @@ use crate::target::perf_types::{Mapped, ProcessIdentity};
 use crate::{LoadBias, ProcessId, ThreadId, VirtualAddress};
 
 use super::{
-    WakeSignal, debug_modules, dyld, perf, process_path, process_start_time, sys, task, threads,
-    tid_map,
+    WakeSignal, debug_modules, dyld, process_path, process_start_time, sys, task, threads, tid_map,
 };
 
 #[derive(Debug)]
@@ -421,9 +420,10 @@ pub fn open_sysroot(path: &Path) -> io::Result<OwnedFd> {
         .map(Into::into)
 }
 
-/// Safely resolves `recorded` confined within `sysroot_path` on Darwin,
-/// interpreting symlinks (including absolute symlinks like `/lib/foo.dylib`)
-/// relative to `sysroot_path` and clamping `..` at the sysroot boundary so no
+/// Safely resolves `recorded` confined within `sysroot_path` on Darwin.
+///
+/// Interprets symlinks (including absolute symlinks like `/lib/foo.dylib`)
+/// relative to `sysroot_path` and clamps `..` at the sysroot boundary so no
 /// component can escape to the host filesystem.
 pub fn open_in_sysroot(
     _sysroot_dir: &OwnedFd,

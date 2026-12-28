@@ -100,6 +100,10 @@ fn tmp_dir_for_process(pid: u32, use_proc: bool, same_mnt_ns: bool) -> Option<Pa
 }
 
 #[cfg(not(target_os = "linux"))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "matches the Linux tmp_dir_for_process signature, which returns None across mount namespaces"
+)]
 fn tmp_dir_for_process(_pid: u32, _use_proc: bool, _same_mnt_ns: bool) -> Option<PathBuf> {
     Some(PathBuf::from("/tmp"))
 }

@@ -1,6 +1,8 @@
-//! Native macOS arm64 sampling profiler backend powered by [`SamplerSession`]
-//! (`task_suspend2`/`task_resume2`), shared [`MacosTask`] preload handoffs,
-//! `dyld_all_image_infos`, and `proc_pid_rusage(RUSAGE_INFO_V4)`.
+//! Native macOS arm64 sampling profiler backend.
+//!
+//! Powered by [`SamplerSession`] (`task_suspend2`/`task_resume2`), shared
+//! [`MacosTask`] preload handoffs, `dyld_all_image_infos`, and
+//! `proc_pid_rusage(RUSAGE_INFO_V4)`.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -314,7 +316,7 @@ impl Events {
     }
 
     #[must_use]
-    pub(super) fn shared(&self) -> Arc<SamplerShared> {
+    pub(crate) fn shared(&self) -> Arc<SamplerShared> {
         Arc::clone(&self.shared)
     }
 
@@ -379,7 +381,7 @@ impl Events {
     }
 
     #[must_use]
-    pub fn behind(&self, _until: Option<u64>) -> Vec<(u64, u64)> {
+    pub const fn behind(&self, _until: Option<u64>) -> Vec<(u64, u64)> {
         Vec::new()
     }
 
@@ -771,7 +773,7 @@ pub fn program_bias(pid: u32) -> Option<crate::LoadBias> {
 }
 
 #[must_use]
-pub fn own_vdso() -> Option<(Vec<u8>, u64)> {
+pub const fn own_vdso() -> Option<(Vec<u8>, u64)> {
     None
 }
 
@@ -832,6 +834,7 @@ pub fn identify(mmap: &decode::Mmap<'_>) -> Option<(PathBuf, crate::LoadBias)> {
     Some((path, bias.unwrap_or_default()))
 }
 
+#[must_use]
 pub fn copy_of<K: Copy>(
     pid: u32,
     range: &std::ops::Range<u64>,
@@ -840,6 +843,7 @@ pub fn copy_of<K: Copy>(
     crate::process_atlas::ProcessAccess::from_pid(pid).copy_of_memory(range, sources)
 }
 
+#[must_use]
 pub fn code_keepers(
     info: &crate::debug_info::DebugInfo,
 ) -> Vec<Arc<dyn crate::runtime_model::RuntimeModel>> {
@@ -855,6 +859,7 @@ pub fn code_keepers(
         .collect()
 }
 
+#[must_use]
 pub fn stored_code(
     pid: u32,
     info: &crate::debug_info::DebugInfo,
@@ -864,6 +869,7 @@ pub fn stored_code(
     crate::process_atlas::ProcessAccess::from_pid(pid).stored_code(info, loaded, mapped)
 }
 
+#[must_use]
 pub fn stored_code_of(
     keepers: &[Arc<dyn crate::runtime_model::RuntimeModel>],
     pid: u32,

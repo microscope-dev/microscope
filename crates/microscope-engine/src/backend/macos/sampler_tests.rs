@@ -15,7 +15,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::profiler::{Profile, RecordOptions, SampleSource, StackView, record};
-use crate::target::perf_decode;
 
 use super::perf::{EventOptions, LaunchOptions, Source, launch};
 

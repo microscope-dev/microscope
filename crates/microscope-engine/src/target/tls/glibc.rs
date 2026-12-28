@@ -240,7 +240,7 @@ pub(super) fn target_thread_id(
     thread: ThreadId,
     descriptor: u64,
 ) -> Result<u64, TlsError> {
-    let glibc = Glibc { services };
+    let glibc = Glibc::new(services);
     let id = glibc.field_at("_thread_db_pthread_tid", descriptor)?;
     if id.bits != 32 || id.count != 1 {
         return Err(failed("the C library's thread id is not one pid_t"));
@@ -259,7 +259,7 @@ pub fn tls_address(
     link_map: u64,
     offset: u64,
 ) -> Result<u64, TlsError> {
-    let glibc = Glibc { services };
+    let glibc = Glibc::new(services);
     let module = glibc.fetch_named("_thread_db_link_map_l_tls_modid", link_map, 0)?;
     if module == 0 {
         return Err(TlsError::NoTls);
@@ -434,6 +434,10 @@ pub mod tests {
         }
     }
 
+    #[allow(
+        dead_code,
+        reason = "used by Linux glibc TLS tests in backend::linux::tls"
+    )]
     pub fn threaded(given: &[(u64, u64)], allocated: &[(u64, u64)]) -> Process {
         const LIST: i32 = 0x2c0;
         const TID: i32 = 0x2d0;

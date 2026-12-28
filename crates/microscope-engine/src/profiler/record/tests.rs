@@ -1102,8 +1102,14 @@ fn recorded(fixture: &str, arguments: &[&str], source: perf::Source) -> Vec<u8> 
         .expect("the program exits");
     assert!(status.success(), "{status}");
 
+    let mut blocks = perf::Blocks::default();
+    events.drain_blocks(&mut blocks);
     let mut records = Vec::new();
-    events.drain(&mut records);
+    for block in blocks.filled {
+        if let crate::target::sample_event::SampleBlock::PerfBytes(bytes) = block {
+            records.extend_from_slice(&bytes);
+        }
+    }
     records
 }
 

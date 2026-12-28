@@ -209,9 +209,9 @@ pub fn spawn_group(
     ))
 }
 
-pub fn clear_ambient_caps_on_exec(_command: &mut std::process::Command) {}
+pub const fn clear_ambient_caps_on_exec(_command: &mut std::process::Command) {}
 
-pub fn trace_on_exec(_command: &mut std::process::Command) {}
+pub const fn trace_on_exec(_command: &mut std::process::Command) {}
 
 #[must_use]
 pub fn process_path(pid: u32) -> Option<PathBuf> {
@@ -286,7 +286,7 @@ pub fn target_thread_ids(
 }
 
 #[must_use]
-pub fn target_thread_id(
+pub const fn target_thread_id(
     _process: u32,
     thread: u64,
 ) -> Option<crate::runtime_model::TargetThreadId> {
@@ -371,6 +371,7 @@ pub struct Asleep {
 
 #[cfg(test)]
 impl Asleep {
+    #[must_use]
     pub fn from_record(record: &[u8]) -> Option<Self> {
         let fields: Vec<&[u8]> = record.trim_ascii().split(|byte| *byte == b' ').collect();
         let [number, arguments @ .., stack_pointer, instruction] = fields.as_slice() else {
@@ -425,11 +426,11 @@ impl ThreadFiles {
     }
 
     #[must_use]
-    pub fn live(&self) -> bool {
+    pub const fn live(&self) -> bool {
         false
     }
 
-    pub fn asleep(&self) -> io::Result<Option<Asleep>> {
+    pub const fn asleep(&self) -> io::Result<Option<Asleep>> {
         Ok(None)
     }
 
