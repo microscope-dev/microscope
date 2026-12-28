@@ -101,18 +101,18 @@ fn collect_self_code_functions(
 }
 
 fn truncation_rate(profile: &Profile) -> f64 {
-    let mut total = 0_u64;
-    let mut truncated = 0_u64;
+    let mut total = 0_u32;
+    let mut truncated = 0_u32;
     for stack in profile.stacks() {
-        total += 1;
+        total = total.saturating_add(1);
         if stack.ending != StackEnding::Complete {
-            truncated += 1;
+            truncated = truncated.saturating_add(1);
         }
     }
     if total == 0 {
         0.0
     } else {
-        truncated as f64 / total as f64
+        f64::from(truncated) / f64::from(total)
     }
 }
 
@@ -308,7 +308,7 @@ fn bun_callbacks_async_and_worker_threads() {
     let worker_js = dir.path().join("worker.js");
     std::fs::write(
         &worker_js,
-        r#"function workerBurn(n) {
+        r"function workerBurn(n) {
   let h = 1;
   for (let i = 0; i < n; i++) h = Math.imul(h ^ i, 0x85ebca6b) >>> 0;
   return h;
@@ -319,7 +319,7 @@ self.onmessage = () => {
   while (Date.now() < end) acc = (acc + workerBurn(20000)) >>> 0;
   self.postMessage(acc);
 };
-"#,
+",
     )
     .expect("write worker.js");
 
@@ -407,7 +407,7 @@ fn bun_aot_symbols_and_plain_aot_note() {
     let script = dir.path().join("aot.ts");
     std::fs::write(
         &script,
-        r#"function aotHotLeaf(n: number): number {
+        r"function aotHotLeaf(n: number): number {
   let s = 0;
   for (let i = 0; i < n; i++) s = (s + Math.imul(i ^ 0x5bd1e995, 0x27d4eb2d)) >>> 0;
   return s;
@@ -416,7 +416,7 @@ const end = Date.now() + 450;
 let acc = 0;
 while (Date.now() < end) acc = (acc + aotHotLeaf(50000)) >>> 0;
 console.log(acc);
-"#,
+",
     )
     .expect("write aot.ts");
 
@@ -603,7 +603,7 @@ fn bun_second_opinion_agrees_with_bun_cpu_prof() {
     let script = dir.path().join("hot.js");
     std::fs::write(
         &script,
-        r#"function dominantKernel(n) {
+        r"function dominantKernel(n) {
   let h = 1;
   for (let i = 0; i < n; i++) h = Math.imul(h ^ (h >>> 15), 0x85ebca6b) >>> 0;
   return h;
@@ -614,7 +614,7 @@ while (Date.now() < deadline) {
   acc = (acc + dominantKernel(80000)) >>> 0;
 }
 console.log(acc);
-"#,
+",
     )
     .expect("write hot.js");
 
