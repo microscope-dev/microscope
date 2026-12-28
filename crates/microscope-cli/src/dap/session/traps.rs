@@ -478,14 +478,12 @@ pub(super) async fn apply_signal_policies(session: &mut Session) -> Result<(), E
         return Ok(());
     };
 
-    let exceptions = session.exceptions.exceptions();
-    if target.applied_exceptions != exceptions {
+    if let Some(exceptions) = session.exceptions.exceptions() {
         target
             .handle
-            .set_exception_stops(exceptions.clone())
+            .set_exception_stops(exceptions)
             .await
             .map_err(error)?;
-        target.applied_exceptions = exceptions;
     }
 
     let syscalls = session

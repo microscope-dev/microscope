@@ -1,6 +1,9 @@
+use std::io::BufRead as _;
+
 use serde_json::json;
 
 use crate::dap::{Configuration, Dap, Profile, fixture, line_of, source};
+use crate::support::ExternalProcess;
 
 #[test]
 fn the_default_filters_stop_on_a_task_panic_at_its_caller() {
@@ -40,4 +43,43 @@ fn the_default_filters_stop_on_a_task_panic_at_its_caller() {
     );
 
     dap.finish();
+}
+
+#[test]
+fn an_attached_program_stops_at_a_panic_only_if_the_client_asks() {
+    // Without filters of its own the test client asks for the default ones, as VS Code does.
+    for (exceptions, stops) in [(None, true), (Some(json!({"filters": []})), false)] {
+        let mut program = ExternalProcess::spawn(&fixture("caught-rust"));
+        let mut dap = Dap::start(format!("attach with {exceptions:?}"));
+        let started = dap.begin(
+            Profile::VsCode,
+            (
+                "attach",
+                json!({"pid": program.process_id().get(), "stopOnEntry": true}),
+            ),
+            &Configuration {
+                exceptions,
+                ..Configuration::default()
+            },
+        );
+        let entry = dap.stopped(started.mark);
+
+        let mark = dap.mark();
+        let resumed = dap.send("continue", json!({"threadId": entry.thread}));
+        dap.success(resumed);
+        program.release();
+
+        if stops {
+            let stop = dap.stopped(mark);
+            assert_eq!(stop.reason, "exception", "{stop:?}");
+        } else {
+            let mut answer = String::new();
+            std::io::BufReader::new(program.take_stdout())
+                .read_line(&mut answer)
+                .expect("read the answer");
+            assert_eq!(answer, "caught true\n");
+        }
+
+        dap.finish();
+    }
 }

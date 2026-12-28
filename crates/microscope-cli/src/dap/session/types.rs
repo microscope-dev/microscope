@@ -312,7 +312,6 @@ pub(super) struct Target {
 
     pub(super) default_policies: HashMap<u64, SignalPolicy>,
     pub(super) applied_policies: HashMap<u64, SignalPolicy>,
-    pub(super) applied_exceptions: microscope_engine::ExceptionStops,
 
     pub(super) applied_syscalls: Option<(
         Arc<[microscope_engine::syscalls::SyscallId]>,

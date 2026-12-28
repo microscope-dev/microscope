@@ -1,3 +1,4 @@
+use crate::cli::{assert_success, microscope};
 use crate::support;
 
 use std::path::{Path, PathBuf};
@@ -492,4 +493,40 @@ fn a_runs_process_notices_are_not_repeated_at_the_next_prompt() {
     );
     assert!(!listed.contains("joined"), "{listed}");
     quit_killing(session);
+}
+
+#[test]
+fn an_attach_turns_the_exception_stops_off_and_catch_turns_one_on() {
+    let process = support::ExternalProcess::spawn(&support::Scenario::fixture("attach"));
+    let pid = process.process_id().to_string();
+    let output = microscope(&[
+        "debug",
+        "--batch",
+        "--no-config",
+        "-p",
+        &pid,
+        "-e",
+        "catch rust-panic on",
+        "-e",
+        "catch",
+    ]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        stderr.contains("panics and exceptions do not stop an attached program"),
+        "{stderr}"
+    );
+    let stdout = assert_success(output);
+
+    let state = |filter: &str| {
+        stdout
+            .lines()
+            .rev()
+            .find_map(|line| line.strip_prefix(filter))
+            .and_then(|rest| rest.split_whitespace().next())
+            .unwrap_or_else(|| panic!("no {filter}: {stdout}"))
+    };
+    assert_eq!(state("rust-panic"), "on", "{stdout}");
+    assert_eq!(state("python-uncaught"), "off", "{stdout}");
+    assert_eq!(state("runtime-fatal"), "off", "{stdout}");
 }

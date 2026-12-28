@@ -337,6 +337,15 @@ impl CommandSession {
         self
     }
 
+    /// An attached program starts with its exception stops off.
+    pub fn mark_attached(&self) {
+        *self
+            .exceptions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            microscope_engine::ExceptionStops::NONE;
+    }
+
     pub(super) fn debugger(&self) -> DebuggerHandle {
         self.selected
             .lock()
@@ -763,6 +772,14 @@ impl Cli {
                         .map(|pid| format!(" (process {pid})"))
                         .unwrap_or_default()
                 ))?;
+            }
+
+            if args.attached().is_some() {
+                self.session.mark_attached();
+                self.warn(
+                    "panics and exceptions do not stop an attached program; \
+                     `catch` lists the stops you can turn on",
+                );
             }
 
             if let Some(pid) = args.attached()

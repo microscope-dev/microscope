@@ -525,3 +525,60 @@ async fn attach_warns_about_unattached_child_processes() {
         "expected unattached child processes notice, got:\n{combined}"
     );
 }
+
+#[test]
+fn a_rust_program_outlives_a_killed_debugger_and_catches_its_panics() {
+    use std::io::BufRead as _;
+
+    for running in [false, true] {
+        let mut program = support::ExternalProcess::spawn(&Scenario::fixture("caught-rust"));
+        let process = program.process_id();
+        support::attach_and_kill_debugger(process, running);
+        program.release();
+
+        let mut answer = String::new();
+        std::io::BufReader::new(program.take_stdout())
+            .read_line(&mut answer)
+            .expect("read the answer");
+        assert_eq!(answer, "caught true\n", "running: {running}");
+        assert_eq!(
+            support::patched_code(process),
+            [""; 0],
+            "running: {running}"
+        );
+
+        drop(program.take_stdin());
+        assert_eq!(program.wait().code(), Some(0), "running: {running}");
+    }
+}
+
+#[tokio::test]
+async fn an_attached_program_stops_at_a_panic_once_asked() {
+    let mut program = support::ExternalProcess::spawn(&Scenario::fixture("caught-rust"));
+    let group = microscope::ProcessGroup::attach(
+        program.process_id(),
+        None,
+        microscope::FollowPolicy::default(),
+        &microscope::DebugFileOptions::default(),
+    )
+    .await
+    .expect("attach");
+
+    let handle = group.root();
+    let before = handle
+        .set_exception_stops(microscope::ExceptionStops::default())
+        .await
+        .expect("ask for the stops");
+    assert_eq!(before, microscope::ExceptionStops::NONE);
+
+    program.release();
+    let reason = timeout(support::DEADLINE, handle.resume())
+        .await
+        .expect("the panic did not stop")
+        .expect("resume");
+    assert!(
+        matches!(&reason, StopReason::LanguageException(panic) if panic.message.contains("a bad request")),
+        "{reason:?}"
+    );
+    group.shutdown().await.expect("detach");
+}

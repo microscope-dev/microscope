@@ -1730,8 +1730,12 @@ fn run_kill9_attached_python_case(
     };
 
     let _ = wait_for("attached");
-    writeln!(dbg_stdin, "break {}:{tick_line}", fixture.display()).unwrap();
-    if mode == "stopped" {
+    if mode != "attached" {
+        writeln!(dbg_stdin, "break {}:{tick_line}", fixture.display()).unwrap();
+    }
+    if mode == "attached" {
+        writeln!(target_stdin, "go").unwrap();
+    } else if mode == "stopped" {
         writeln!(dbg_stdin, "continue").unwrap();
         let _ = dbg_stdin.flush();
         writeln!(target_stdin, "go").unwrap();
@@ -1789,7 +1793,7 @@ fn killing_debugger_with_sigkill_leaves_attached_python_program_running_at_nativ
             .expect("TICK_LINE marker")
     };
 
-    for mode in ["stopped", "running"] {
+    for mode in ["attached", "stopped", "running"] {
         run_kill9_attached_python_case(&ms_bin, &fixture, tick_line, mode);
     }
 }

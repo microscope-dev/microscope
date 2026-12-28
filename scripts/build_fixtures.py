@@ -1403,6 +1403,7 @@ def _wave_a_rust_go_zig_gallery() -> list[tuple]:
     for base in ("containers", "returns", "keys"):
         for lvl in ("0", "2"):
             wave_a.append(task(build_rust_plain, RUST_DIR / f"{base}.rs", OUT / f"{base}-rust-o{lvl}", "-C", f"opt-level={lvl}"))
+    wave_a.append(task(build_rust_plain, RUST_DIR / "caught.rs", OUT / "caught-rust", "-C", "opt-level=0"))
     wave_a.append(task(build_rust_plain, RUST_DIR / "profile/main.rs", OUT / "profile", "-C", "opt-level=0", "--crate-name", "profile"))
 
     # Go fixtures

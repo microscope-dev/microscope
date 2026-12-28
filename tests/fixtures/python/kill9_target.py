@@ -11,7 +11,7 @@ def tick(n):
 
 mode = sys.argv[1]
 print(f"READY {os.getpid()}", flush=True)
-if mode == "stopped":
+if mode in ("attached", "stopped"):
     # Wait until signaled on stdin, then hit TICK_LINE, then run fast loop.
     sys.stdin.readline()
     tick(1)

@@ -213,6 +213,12 @@ impl ProcessGroup {
     ) -> Result<Self> {
         let program = Program::of_process(process, executable, debug_files).await?;
         let group = Self::new(program, policy)?;
+        // An attached program outlives a killed debugger, and dies at the first
+        // trap left in it. So plant none that nobody asked for.
+        group
+            .root
+            .set_exception_stops(crate::ExceptionStops::NONE)
+            .await?;
         let mut events = group.subscribe();
         let attached = group
             .root

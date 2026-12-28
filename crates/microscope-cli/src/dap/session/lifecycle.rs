@@ -221,6 +221,9 @@ async fn adopt(
     let mut settings = crate::cli::config::Settings::defaults(root);
     settings.config.disassembly.syntax = syntax.into();
     let console = CommandSession::new(handle.clone(), renderers, settings);
+    if matches!(start, Start::Attach { member: None, .. }) {
+        console.mark_attached();
+    }
     let default_policies = step_settings(&handle, step_into_runtime, step_skips).await?;
     let group_events = match &owner {
         Owner::Group { group, .. } => Some(group.subscribe()),
@@ -239,7 +242,6 @@ async fn adopt(
         signals,
         applied_policies: default_policies.clone(),
         default_policies,
-        applied_exceptions: microscope_engine::ExceptionStops::default(),
         applied_syscalls: None,
         console,
         syntax,

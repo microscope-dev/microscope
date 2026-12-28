@@ -111,7 +111,10 @@ const SYSCALLS: &str = "syscalls";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selection {
     enabled: BTreeMap<&'static str, Option<Vec<String>>>,
-    exceptions: ExceptionStops,
+
+    /// What the client asked for. Until it does, the program keeps the stops
+    /// it was launched or attached with.
+    exceptions: Option<ExceptionStops>,
 
     syscalls: Option<Arc<[microscope_engine::syscalls::SyscallId]>>,
 }
@@ -125,7 +128,7 @@ impl Default for Selection {
             .collect();
         Self {
             enabled,
-            exceptions: ExceptionStops::default(),
+            exceptions: None,
             syscalls: None,
         }
     }
@@ -163,7 +166,7 @@ impl Selection {
         self.stopping_for(os).contains(&code)
     }
 
-    pub fn exceptions(&self) -> ExceptionStops {
+    pub fn exceptions(&self) -> Option<ExceptionStops> {
         self.exceptions.clone()
     }
 
@@ -250,7 +253,7 @@ impl Selection {
         (
             Self {
                 enabled,
-                exceptions,
+                exceptions: Some(exceptions),
                 syscalls,
             },
             breakpoints,
@@ -370,7 +373,11 @@ mod tests {
             filters: defaults,
             filter_options: None,
         });
-        assert_eq!(parsed, selection);
+        let asked = Selection {
+            exceptions: Some(ExceptionStops::default()),
+            ..selection
+        };
+        assert_eq!(parsed, asked);
     }
 
     #[test]
@@ -389,7 +396,7 @@ mod tests {
             ]),
         });
         assert!(selection.stops(code("SIGSEGV")));
-        assert_eq!(selection.exceptions(), ExceptionStops::NONE);
+        assert_eq!(selection.exceptions(), Some(ExceptionStops::NONE));
         assert!(selection.stops(code("SIGUSR1")) && selection.stops(code("SIGUSR2")));
         assert!(!selection.stops(code("SIGTERM")) && !selection.stops(code("SIGINT")));
         assert!(!selection.stops(code("SIGALRM")));

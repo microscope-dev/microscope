@@ -8,6 +8,7 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 var counted atomic.Int64
@@ -27,6 +28,10 @@ func main() {
 	var once sync.Once
 	mux := http.NewServeMux()
 	mux.HandleFunc("/count", count)
+	mux.HandleFunc("/crash", func(writer http.ResponseWriter, request *http.Request) {
+		fmt.Fprint(writer, "crashing")
+		time.AfterFunc(10*time.Millisecond, func() { panic("asked to crash") })
+	})
 	mux.HandleFunc("/quit", func(writer http.ResponseWriter, request *http.Request) {
 		fmt.Fprint(writer, "bye")
 		once.Do(func() { close(quit) })

@@ -333,6 +333,87 @@ fn loaded_fixture(path: &Path) -> Program {
     program
 }
 
+/// Attaches `microscope debug` to `process`, continues it if `running`, and
+/// kills the debugger with `SIGKILL`.
+#[cfg(target_os = "linux")]
+pub fn attach_and_kill_debugger(process: ProcessId, running: bool) {
+    let mut debugger = Reaped(
+        Command::new(microscope_bin())
+            .args(["debug", "--no-config", "-p", &process.to_string()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("start the debugger"),
+    );
+
+    let mut lines = std::io::BufRead::lines(std::io::BufReader::new(
+        debugger.0.stdout.take().expect("the debugger's output"),
+    ));
+    assert!(
+        lines.any(|line| line.is_ok_and(|line| line.contains("attached to"))),
+        "the debugger did not attach"
+    );
+
+    if running {
+        let mut stdin = debugger.0.stdin.as_ref().expect("the debugger's input");
+        writeln!(stdin, "continue").expect("continue");
+        wait_until("the attached process runs", || !stopped_by_tracer(process));
+    }
+
+    debugger.0.kill().expect("kill the debugger");
+    debugger.0.wait().expect("reap the debugger");
+}
+
+#[cfg(target_os = "linux")]
+fn stopped_by_tracer(process: ProcessId) -> bool {
+    std::fs::read_to_string(format!("/proc/{process}/stat"))
+        .expect("the process is alive")
+        .rsplit_once(") ")
+        .is_some_and(|(_, state)| state.starts_with('t'))
+}
+
+/// Where `process`'s code in memory differs from the files it was mapped from.
+#[cfg(target_os = "linux")]
+pub fn patched_code(process: ProcessId) -> Vec<String> {
+    use std::os::unix::fs::FileExt as _;
+
+    let memory = std::fs::File::open(format!("/proc/{process}/mem")).expect("open its memory");
+    let maps = std::fs::read_to_string(format!("/proc/{process}/maps")).expect("read its maps");
+    let mut patched = Vec::new();
+
+    for line in maps.lines() {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        let [range, permissions, offset, _, _, path] = fields[..] else {
+            continue;
+        };
+        if !permissions.contains('x') || !path.starts_with('/') {
+            continue;
+        }
+
+        let hex = |text| u64::from_str_radix(text, 16).expect("a hexadecimal number");
+        let (start, end) = range.split_once('-').expect("a range");
+        let (start, end, offset) = (hex(start), hex(end), hex(offset));
+
+        let mut file = std::fs::read(path).expect("read a mapped file");
+        file.drain(..usize::try_from(offset).expect("an offset").min(file.len()));
+        file.truncate(usize::try_from(end - start).expect("a size"));
+        let mut mapped = vec![0; file.len()];
+        memory
+            .read_exact_at(&mut mapped, start)
+            .expect("read mapped code");
+
+        let differs = |at: &usize| file[*at] != mapped[*at];
+        patched.extend(
+            (0..file.len())
+                .filter(differs)
+                .map(|at| format!("{path}+{:#x}", offset + at as u64)),
+        );
+    }
+
+    patched
+}
+
 pub struct Scenario {
     name: String,
     debugger: Option<Debugger>,
