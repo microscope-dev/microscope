@@ -278,7 +278,14 @@ pub trait InterpretedRuntime: Send + Sync + std::fmt::Debug {
         )
     }
 
-    fn sole_thread(&self, _stop: &dyn RuntimeStop, _thread: ThreadId) -> Result<bool, Arc<str>> {
+    /// Returns `Ok(Some(helper_threads))` when `thread` is the sole user thread in this
+    /// runtime (listing any internal runtime-agent helper threads that may safely run alongside
+    /// it), or `Ok(None)` when another user thread exists.
+    fn sole_thread(
+        &self,
+        _stop: &dyn RuntimeStop,
+        _thread: ThreadId,
+    ) -> Result<Option<Vec<ThreadId>>, Arc<str>> {
         Err("the runtime cannot say which threads run it".into())
     }
 

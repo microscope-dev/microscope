@@ -51,7 +51,7 @@ def _wait_readable(fds, timeout_ms):
         for fd in fds:
             poller.register(fd, _POLLIN)
         return [fd for fd, _ in poller.poll(timeout_ms)]
-    ready, _, _ = _select(fds, [], [], timeout_ms / 1000.0)
+    ready, _, _ = _select(fds, [], [], None if timeout_ms is None else timeout_ms / 1000.0)
     return ready
 
 

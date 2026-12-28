@@ -334,7 +334,11 @@ def _command_loop(wake_fd, stop_r, owner_lib, done, started):
     try:
         while True:
             try:
-                ready = _wait_readable([wake_fd, stop_r], 50)
+                timeout_ms = (
+                    50 if (st.log_queue or any(p.log_message is not None for p in st.probes))
+                    else None
+                )
+                ready = _wait_readable([wake_fd, stop_r], timeout_ms)
             except InterruptedError:
                 continue
             except (OSError, ValueError):

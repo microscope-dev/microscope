@@ -1218,7 +1218,11 @@ impl microscope_runtimes::runtime_model::InterpretedRuntime for PythonRuntime {
         })
     }
 
-    fn sole_thread(&self, stop: &dyn RuntimeStop, thread: ThreadId) -> Result<bool, Arc<str>> {
+    fn sole_thread(
+        &self,
+        stop: &dyn RuntimeStop,
+        thread: ThreadId,
+    ) -> Result<Option<Vec<ThreadId>>, Arc<str>> {
         let reading = self.reading()?;
         reading.read_values(stop, None, |values, code| {
             let (states, gaps) = threads::thread_states(&values.reader, values.runtime)?;
@@ -1227,13 +1231,15 @@ impl microscope_runtimes::runtime_model::InterpretedRuntime for PythonRuntime {
             }
             let identities = threads::ThreadIds::new(stop)?;
             let mut found_target = false;
+            let mut helpers = Vec::new();
             let mut walk = frames::Walk {
                 reader: values.reader,
                 code,
                 code_type: values.types.code,
             };
             for state in &states {
-                if identities.resolve(state.native) == Ok(thread) {
+                let tid = identities.resolve(state.native);
+                if tid == Ok(thread) {
                     found_target = true;
                     continue;
                 }
@@ -1249,10 +1255,13 @@ impl microscope_runtimes::runtime_model::InterpretedRuntime for PythonRuntime {
                             .is_some_and(|place| agent::is_agent_filename(&place.path))
                     });
                 if !is_agent_only {
-                    return Ok(false);
+                    return Ok(None);
+                }
+                if let Ok(helper_tid) = tid {
+                    helpers.push(helper_tid);
                 }
             }
-            Ok(found_target)
+            Ok(found_target.then_some(helpers))
         })
     }
 

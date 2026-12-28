@@ -79,7 +79,7 @@ pub(super) fn assign_interpreted<P: LiveTraceOps>(
         );
     }
     let value = assigned_value(runtime, value, span)?;
-    assignable(ctrl, pid, runtime, span)?;
+    let helper_threads = assignable(ctrl, pid, runtime, span)?;
 
     let inferior = ctrl.session.inferior_mut().ok_or(Error::NotRunning)?;
     let number = inferior.steps.next_runtime_assignment.saturating_add(1);
@@ -95,7 +95,17 @@ pub(super) fn assign_interpreted<P: LiveTraceOps>(
         },
     ));
     let process = process_id(inferior.tgid);
-    let scope = ResumeScope::Thread(debug_thread_id(pid));
+    // When every sibling OS thread is a verified runtime-agent helper thread, resume the
+    // whole process so a frozen helper cannot deadlock `pid` on CPython's GIL/allocator locks.
+    let only_agent_helpers = inferior
+        .threads
+        .keys()
+        .all(|&tid| tid == pid || helper_threads.contains(&debug_thread_id(tid)));
+    let scope = if only_agent_helpers {
+        ResumeScope::Process(process)
+    } else {
+        ResumeScope::Thread(debug_thread_id(pid))
+    };
     let execution_id = super::managed::with_arming_notification(ctrl, runtime, |controller| {
         if let Err(reason) = super::managed::arm_runtime(controller, runtime)
             && !super::runtime_agents::agent_assignment_sent(controller, runtime)
@@ -245,7 +255,7 @@ fn assignable<P: LiveTraceOps>(
     pid: Pid,
     runtime: RuntimeId,
     span: Span,
-) -> Result<()> {
+) -> Result<Vec<crate::ThreadId>> {
     let inferior = ctrl.session.inferior().ok_or(Error::NotRunning)?;
     let bound =
         crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
@@ -302,13 +312,13 @@ fn assignable<P: LiveTraceOps>(
             format!("the interpreter's threads cannot be read: {reason}"),
         )
     })?;
-    if !sole {
+    let Some(helper_threads) = sole else {
         return Err(refused(
             span,
             "another thread the interpreter runs may be holding what it changes; it is \
              made only where the frame's thread is the interpreter's only one",
         ));
-    }
+    };
 
     if !super::runtime_agents::agent_takes_commands(ctrl, runtime) {
         return Err(refused(
@@ -317,7 +327,7 @@ fn assignable<P: LiveTraceOps>(
         ));
     }
 
-    Ok(())
+    Ok(helper_threads)
 }
 pub(super) fn await_assignment<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
@@ -436,8 +446,9 @@ pub(super) fn answer_assignment<P: LiveTraceOps>(
         (_, Some(failure)) => Err(refused(pending.span, &**failure)),
         _ => Err(refused(
             pending.span,
-            "the thread stopped for another reason before its agent reported the \
-             assignment, which it may yet make as the thread runs on",
+            format!(
+                "the thread stopped for another reason ({reason:?}) before its agent reported the assignment, which it may yet make as the thread runs on"
+            ),
         )),
     };
 
