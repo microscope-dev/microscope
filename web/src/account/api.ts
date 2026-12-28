@@ -56,7 +56,7 @@ const maybeNum = (value: unknown): value is number | null => value === null || n
 
 const PROVIDERS = new Set<unknown>(["google", "github", "saml"]);
 
-export function parseMethods(body: unknown): Methods {
+function parseMethods(body: unknown): Methods {
   const what = "GET /api/users/me/identities";
   if (
     !isRecord(body) ||
@@ -120,7 +120,7 @@ export async function fetchTotpEnabled(): Promise<boolean> {
   return body.totp_enabled;
 }
 
-export function parseTokens(body: unknown): CliToken[] {
+function parseTokens(body: unknown): CliToken[] {
   if (!Array.isArray(body)) {
     throw shapeError("GET /api/cli/tokens");
   }
@@ -165,7 +165,7 @@ export async function revokeToken(id: number): Promise<void> {
 
 const maybeStr = (value: unknown): value is string | null => value === null || str(value);
 
-export function parseSessions(body: unknown): BrowserSession[] {
+function parseSessions(body: unknown): BrowserSession[] {
   if (!Array.isArray(body)) {
     throw shapeError("GET /api/users/me/sessions");
   }

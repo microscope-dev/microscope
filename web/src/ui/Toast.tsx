@@ -31,7 +31,7 @@ const [toasts, setToasts] = createSignal<readonly Shown[]>([]);
 const timers = new Map<number, ReturnType<typeof setTimeout>>();
 let next = 0;
 
-export function dismissToast(id: number): void {
+function dismissToast(id: number): void {
   clearTimeout(timers.get(id));
   timers.delete(id);
   setToasts((shown) => shown.filter((each) => each.id !== id));

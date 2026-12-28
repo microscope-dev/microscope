@@ -12,7 +12,7 @@ export interface Account {
   superAdmin: boolean;
 }
 
-export function parseAccount(body: unknown): Account {
+function parseAccount(body: unknown): Account {
   if (
     !isRecord(body) ||
     typeof body.username !== "string" ||

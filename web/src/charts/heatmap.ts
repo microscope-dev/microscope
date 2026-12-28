@@ -17,8 +17,8 @@ export interface HeatGrid {
 }
 
 /** The label gutter and time axis, in CSS pixels. */
-export const HEAT_GUTTER = 96;
-export const HEAT_AXIS = 20;
+const HEAT_GUTTER = 96;
+const HEAT_AXIS = 20;
 
 export interface HeatFrame {
   width: number;

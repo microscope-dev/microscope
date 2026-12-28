@@ -46,7 +46,7 @@ const ns = (value: number | string | null) =>
   value === null ? "–" : formatWeight(Number(value), "nanoseconds");
 const count = (value: number | string | null) => Number(value).toLocaleString("en-US");
 
-export const SYSCALL_COLUMNS: readonly Column<SyscallRow>[] = [
+const SYSCALL_COLUMNS: readonly Column<SyscallRow>[] = [
   { id: "name", label: "Name", value: (row) => row.name, width: "minmax(110px, 2fr)" },
   {
     id: "calls",
@@ -78,7 +78,7 @@ export const SYSCALL_COLUMNS: readonly Column<SyscallRow>[] = [
 ];
 
 /** Calls that the recorder lost, said plainly, or null when it lost none. */
-export function lostCalls(lost: SyscallSummaryAnswer["lost"]): string | null {
+function lostCalls(lost: SyscallSummaryAnswer["lost"]): string | null {
   const total = lost.dropped + lost.unseen + lost.capped + lost.overflowed + lost.skipped;
   return total > 0 ? `${total.toLocaleString("en-US")} calls were lost while recording` : null;
 }

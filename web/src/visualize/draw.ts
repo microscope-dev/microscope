@@ -17,7 +17,7 @@ import styles from "./visualization.module.css";
 export type OnSelect = (path: string) => void;
 export type OnHover = (path: string | null) => void;
 
-export const MOST_SVG_SHAPES = 2_000;
+const MOST_SVG_SHAPES = 2_000;
 
 let generation = 0;
 
@@ -92,7 +92,7 @@ export async function drawRows(
   };
 }
 
-export function countShapes(shapes: Shape[]): number {
+function countShapes(shapes: Shape[]): number {
   let count = 0;
   for (const shape of shapes) {
     count += 1;

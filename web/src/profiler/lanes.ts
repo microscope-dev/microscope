@@ -38,7 +38,7 @@ export interface HeatmapAnswer {
 }
 
 /** Lane colors, one per kind of span. */
-export const KIND = { running: 1, failed: 2, blocked: 3, preempted: 4, syscalls: 5, wait: 6 };
+const KIND = { running: 1, failed: 2, blocked: 3, preempted: 4, syscalls: 5, wait: 6 };
 
 /**
  * Runs of non-empty buckets as spans: bucket i covers range[0] + i * step, and neighbors
@@ -76,7 +76,7 @@ export function runs(
  * A thread's name by its row. The summary lists only threads that did something, so a
  * thread's place in that list is not its row.
  */
-export function threadLabel(threads: readonly ThreadInfo[], row: number | null): string {
+function threadLabel(threads: readonly ThreadInfo[], row: number | null): string {
   const thread = row === null ? undefined : threads.find((each) => each.row === row);
   if (!thread) {
     return row === null ? "no thread" : `thread ${row}`;

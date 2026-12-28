@@ -22,7 +22,7 @@ export interface ProcessRow {
   cpuPercent: number;
 }
 
-export function parseProcesses(body: unknown): ProcessRow[] {
+function parseProcesses(body: unknown): ProcessRow[] {
   const list = isRecord(body) && Array.isArray(body.processes) ? body.processes : [];
   return list
     .filter((each) => isRecord(each))
@@ -37,7 +37,7 @@ export function parseProcesses(body: unknown): ProcessRow[] {
 }
 
 /** Splits a command line the way a shell would for plain words and quotes, without expansion. */
-export function splitArgs(line: string): string[] {
+function splitArgs(line: string): string[] {
   const out: string[] = [];
   let word = "";
   let quote: '"' | "'" | null = null;
@@ -81,7 +81,7 @@ export function splitArgs(line: string): string[] {
 }
 
 /** Reads KEY=VALUE lines; blank lines are skipped. */
-export function parseEnv(text: string): Record<string, string> {
+function parseEnv(text: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [at, raw] of text.split("\n").entries()) {
     const line = raw.trim();

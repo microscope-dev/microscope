@@ -38,7 +38,7 @@ export interface Input {
 }
 
 /** A capture that could not be opened, named so the page can say which. */
-export class OpenError extends Error {
+class OpenError extends Error {
   readonly capture: string;
 
   constructor(capture: string, cause: unknown) {

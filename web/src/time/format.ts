@@ -3,7 +3,7 @@ const NS_PER_MS = 1e6;
 const NS_PER_S = 1e9;
 const MINUTE_CUTOFF_NS = 59.95 * NS_PER_S;
 
-export function isNanosecondUnit(unit: string): boolean {
+function isNanosecondUnit(unit: string): boolean {
   return unit === "ns" || unit === "nanoseconds";
 }
 

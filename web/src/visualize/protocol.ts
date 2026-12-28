@@ -19,15 +19,15 @@ import {
 export { isVisualizerName, SECTION_NAME, visualizerNames } from "./section";
 
 export const MAX_MODULE_BYTES = 4 * 1024 * 1024;
-export const MAX_SIDE = 32_768;
-export const MAX_DEPTH = 32;
-export const MAX_POINTS = 4_000_000;
-export const MAX_PATH = 4 * 1024 * 1024;
-export const MAX_CHARACTERS = 8 * 1024 * 1024;
-export const MAX_CONTROLS = 32;
-export const MAX_CHOICES = 32;
-export const MAX_CONTROL_NAME = 128;
-export const MAX_SELECT_PATH = 1_024;
+const MAX_SIDE = 32_768;
+const MAX_DEPTH = 32;
+const MAX_POINTS = 4_000_000;
+const MAX_PATH = 4 * 1024 * 1024;
+const MAX_CHARACTERS = 8 * 1024 * 1024;
+const MAX_CONTROLS = 32;
+const MAX_CHOICES = 32;
+const MAX_CONTROL_NAME = 128;
+const MAX_SELECT_PATH = 1_024;
 
 const TABLE_TAG = Symbol("visualTable");
 const ENUM_TAG = Symbol("visualEnum");

@@ -80,7 +80,7 @@ interface Module {
 
 const text = (value: unknown) => (typeof value === "string" ? value : "");
 
-export function parseModules(body: unknown): Module[] {
+function parseModules(body: unknown): Module[] {
   const list = isRecord(body) && Array.isArray(body.modules) ? body.modules : [];
   return list
     .filter((each) => isRecord(each))

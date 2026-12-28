@@ -87,7 +87,7 @@ const PANES = definePanes({ product: debuggerProduct }, [
 ]);
 
 /** Runtime state gets most of the screen; the debugger inspects a process, it does not edit. */
-export const DEBUG_PRESETS: readonly Preset[] = [
+const DEBUG_PRESETS: readonly Preset[] = [
   {
     id: "runtime",
     label: "Runtime first",

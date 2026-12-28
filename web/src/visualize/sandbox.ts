@@ -421,7 +421,7 @@ export function contextFor(
   };
 }
 
-export function currentTheme(): "light" | "dark" {
+function currentTheme(): "light" | "dark" {
   const chosen = document.documentElement.dataset.mode;
   if (chosen === "light" || chosen === "dark") {
     return chosen;

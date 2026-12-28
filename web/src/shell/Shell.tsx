@@ -50,7 +50,7 @@ export interface ShellProps {
  * Whether a render error is the browser failing to fetch the page's code or styles: a dynamic
  * import (Chromium, Firefox, and Safari word it differently) or Vite's CSS preload.
  */
-export function isLoadFailure(error: unknown): boolean {
+function isLoadFailure(error: unknown): boolean {
   return (
     error instanceof Error &&
     /dynamically imported module|Importing a module script failed|Unable to preload CSS/u.test(
@@ -91,7 +91,7 @@ function PageFailure(props: { error: unknown }) {
 }
 
 /** How long a page has to stay open to count as a visit, so passing through it does not. */
-export const VISIT_DWELL_MS = 1000;
+const VISIT_DWELL_MS = 1000;
 
 /** Records the cloud pages someone stays on, for Home's Recently visited. */
 function useRecordVisits(signedIn: () => boolean) {

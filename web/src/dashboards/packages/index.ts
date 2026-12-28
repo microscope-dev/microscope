@@ -126,7 +126,7 @@ function simpleDigest(bytes: Uint8Array): string {
   return `${h1.toString(16).padStart(16, "0")}${h2.toString(16).padStart(16, "0")}`;
 }
 
-export function loadBuiltinWasm(): Promise<{ digest: string; wasm: Uint8Array }> {
+function loadBuiltinWasm(): Promise<{ digest: string; wasm: Uint8Array }> {
   builtinWasmPromise ??= fetch(visualizersUrl)
     .then(async (response) => {
       if (!response.ok) {

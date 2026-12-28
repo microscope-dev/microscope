@@ -70,7 +70,7 @@ export interface RouteTab {
 }
 
 /** Links between a thing's pages, styled as tabs. Each one is a real URL. */
-export function RouteTabs(props: { label: string; tabs: readonly RouteTab[] }) {
+function RouteTabs(props: { label: string; tabs: readonly RouteTab[] }) {
   return (
     <nav class={styles.tabs} aria-label={props.label}>
       <For each={props.tabs}>

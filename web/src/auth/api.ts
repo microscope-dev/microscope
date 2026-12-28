@@ -6,7 +6,7 @@ export interface Challenge {
   method: "email" | "totp";
 }
 
-export function parseChallenge(body: unknown): Challenge | null {
+function parseChallenge(body: unknown): Challenge | null {
   if (
     isRecord(body) &&
     typeof body.challenge === "string" &&
