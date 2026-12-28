@@ -280,8 +280,60 @@ fn jsc_command_detection_and_jitdump_dir_cleanup() {
     let dir = super::JitDumpDir::create().expect("create temp jitdump dir");
     let path = dir.path.clone();
     assert!(path.is_dir());
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .expect("utf-8 jitdump dir name");
+    let suffix = name
+        .strip_prefix("microscope-jitdump-")
+        .expect("jitdump prefix");
+    assert_eq!(
+        suffix.len(),
+        32,
+        "expected 128-bit random hex suffix: {name}"
+    );
+    assert!(suffix.bytes().all(|b| b.is_ascii_hexdigit()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(
+            std::fs::metadata(&path)
+                .expect("jitdump metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+    }
+    let dir2 = super::JitDumpDir::create().expect("create second temp jitdump dir");
+    assert_ne!(dir.path, dir2.path);
+    drop(dir2);
     drop(dir);
     assert!(!path.exists(), "JitDumpDir must clean up on drop");
+}
+
+#[test]
+fn layout_refusal_classifies_python_v8_and_go_by_typed_runtime() {
+    use super::super::interpreted::WalkedRuntime;
+
+    assert_eq!(
+        super::layout_refusal_setting(WalkedRuntime::Go, 42, "map update failed"),
+        ("go 42".to_owned(), "not read: map update failed".to_owned())
+    );
+    assert_eq!(
+        super::layout_refusal_setting(WalkedRuntime::V8, 99, "bpf map full"),
+        (
+            "v8 runtime pid 99".to_owned(),
+            "unsupported: bpf map full".to_owned()
+        )
+    );
+    assert_eq!(
+        super::layout_refusal_setting(WalkedRuntime::Python, 7, "unsupported version"),
+        (
+            "python 7".to_owned(),
+            "not read: unsupported version".to_owned()
+        )
+    );
 }
 
 #[test]

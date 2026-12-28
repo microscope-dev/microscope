@@ -11,7 +11,7 @@ use std::time::Duration;
 use super::budget::Budget;
 use super::calls::{self, Calls};
 use super::collector::ProbeSelection;
-use super::interpreted::{Layout, Walked};
+use super::interpreted::{Layout, Walked, WalkedRuntime};
 use super::record::{self, Sites};
 use super::{
     Cuts, DEEP_STACK_COPY, Profile, RecordError, RecordOptions, SMALL_STACK_COPY, SampleSource,
@@ -150,14 +150,22 @@ struct JitDumpDir {
 impl JitDumpDir {
     fn create() -> Option<Self> {
         use std::os::unix::fs::DirBuilderExt as _;
-        use std::sync::atomic::{AtomicU64, Ordering};
 
-        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
-        let pid = std::process::id();
-        let seq = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("microscope-jitdump-{pid}-{seq}"));
-        std::fs::DirBuilder::new().mode(0o700).create(&path).ok()?;
-        Some(Self { path })
+        let base = std::env::temp_dir();
+        for _ in 0..8 {
+            let mut raw = [0_u8; 16];
+            getrandom::fill(&mut raw).ok()?;
+            let path = base.join(format!(
+                "microscope-jitdump-{:032x}",
+                u128::from_le_bytes(raw)
+            ));
+            match std::fs::DirBuilder::new().mode(0o700).create(&path) {
+                Ok(()) => return Some(Self { path }),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(_) => return None,
+            }
+        }
+        None
     }
 }
 
@@ -1010,17 +1018,8 @@ impl Walker {
             }
             Err(why) => {
                 if self.refused.insert(walked.pid) {
-                    if why.starts_with("V8 ") {
-                        processor.builder().setting(
-                            &format!("v8 runtime pid {}", walked.pid),
-                            &format!("unsupported: {why}"),
-                        );
-                    } else {
-                        processor.builder().setting(
-                            &format!("python {}", walked.pid),
-                            &format!("not read: {why}"),
-                        );
-                    }
+                    let (key, value) = layout_refusal_setting(walked.runtime, walked.pid, &why);
+                    processor.builder().setting(&key, &value);
                 }
 
                 false
@@ -1040,6 +1039,17 @@ impl Walker {
             }
             Err(error) => builder.setting("python lost records", &format!("not counted: {error}")),
         }
+    }
+}
+
+fn layout_refusal_setting(runtime: WalkedRuntime, pid: u32, why: &str) -> (String, String) {
+    match runtime {
+        WalkedRuntime::V8 => (
+            format!("v8 runtime pid {pid}"),
+            format!("unsupported: {why}"),
+        ),
+        WalkedRuntime::Go => (format!("go {pid}"), format!("not read: {why}")),
+        WalkedRuntime::Python => (format!("python {pid}"), format!("not read: {why}")),
     }
 }
 
