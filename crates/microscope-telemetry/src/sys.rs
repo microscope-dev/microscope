@@ -26,7 +26,7 @@ use tokio::net::UdpSocket;
 pub const SUPPORTS_LINUX_KERNEL_TELEMETRY: bool = cfg!(target_os = "linux");
 
 /// Configures `SO_RCVBUF` (and `SO_RXQ_OVFL` on Linux) on the `StatsD` UDP socket.
-pub fn configure_statsd_udp_socket(socket: &UdpSocket) -> anyhow::Result<()> {
+pub fn configure_statsd_udp_socket(socket: &UdpSocket) -> crate::Result<()> {
     #[cfg(target_os = "linux")]
     {
         setsockopt(socket, RcvBuf, &(3 * 1024 * 1024))?;
@@ -76,9 +76,13 @@ pub fn recv_udp(socket: &UdpSocket, buf: &mut [u8]) -> io::Result<(usize, IpAddr
 /// Enables `SO_PASSCRED` on a bound Unix datagram socket where supported (Linux).
 #[cfg_attr(
     not(target_os = "linux"),
-    allow(clippy::unnecessary_wraps, clippy::missing_const_for_fn)
+    allow(
+        clippy::unnecessary_wraps,
+        clippy::missing_const_for_fn,
+        reason = "non-Linux builds keep the same fallible signature as Linux SO_PASSCRED setup"
+    )
 )]
-pub fn enable_uds_credentials(sock: &StdUnixDatagram) -> anyhow::Result<()> {
+pub fn enable_uds_credentials(sock: &StdUnixDatagram) -> crate::Result<()> {
     #[cfg(target_os = "linux")]
     setsockopt(sock, PassCred, &true)?;
     #[cfg(not(target_os = "linux"))]

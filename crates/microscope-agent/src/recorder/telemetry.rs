@@ -214,13 +214,21 @@ impl crate::telemetry::host_metrics::LifecycleSource for EngineLifecycleBpf {
 #[must_use]
 pub fn lifecycle_starter() -> crate::telemetry::host_metrics::LifecycleStarter {
     Box::new(|| {
-        let bpf = microscope_engine::agent_hooks::LifecycleBpf::start()?;
+        let bpf = microscope_engine::agent_hooks::LifecycleBpf::start()
+            .map_err(crate::telemetry::Error::lifecycle)?;
         Ok(Box::new(EngineLifecycleBpf(bpf)))
     })
 }
 
 impl TelemetrySink for SpoolSink {
-    fn emit(&mut self, mut batch: NormalizedBatch) -> anyhow::Result<()> {
+    fn emit(&mut self, batch: NormalizedBatch) -> crate::telemetry::Result<()> {
+        self.emit_inner(batch)
+            .map_err(crate::telemetry::Error::sink)
+    }
+}
+
+impl SpoolSink {
+    fn emit_inner(&mut self, mut batch: NormalizedBatch) -> anyhow::Result<()> {
         let (lock, wake) = &*self.0;
         let (id, number, policy, sanitizer) = {
             let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -273,21 +281,21 @@ impl TelemetrySink for SpoolSink {
             let logs = batch.logs.take();
             let traces = batch.traces.take();
             if logs.is_some() {
-                self.emit(NormalizedBatch {
+                self.emit_inner(NormalizedBatch {
                     logs,
                     project: batch.project.clone(),
                     ..Default::default()
                 })?;
             }
             if traces.is_some() {
-                self.emit(NormalizedBatch {
+                self.emit_inner(NormalizedBatch {
                     traces,
                     project: batch.project.clone(),
                     ..Default::default()
                 })?;
             }
             if batch.metrics.is_some() {
-                self.emit(batch)?;
+                self.emit_inner(batch)?;
             }
         } else if let Some(post) = posts.first() {
             let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);

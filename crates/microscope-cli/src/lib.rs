@@ -50,7 +50,6 @@ pub(crate) enum MacosVersionSupport {
     Unsupported(String),
 }
 
-#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
 pub(crate) fn validate_macos_version(version: &str) -> MacosVersionSupport {
     let trimmed = version.trim();
     let Some(major) = trimmed
@@ -80,7 +79,11 @@ pub(crate) fn validate_macos_version(version: &str) -> MacosVersionSupport {
     ))
 }
 
-fn check_host_os_version() -> std::result::Result<(), String> {
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct UnsupportedOsVersion(String);
+
+fn check_host_os_version() -> std::result::Result<(), UnsupportedOsVersion> {
     if let Some(version) = microscope_engine::backend::os_product_version() {
         match validate_macos_version(&version) {
             MacosVersionSupport::Supported => {}
@@ -88,7 +91,7 @@ fn check_host_os_version() -> std::result::Result<(), String> {
                 eprintln!("warning: {message}");
             }
             MacosVersionSupport::Unsupported(message) => {
-                return Err(message);
+                return Err(UnsupportedOsVersion(message));
             }
         }
     }
@@ -135,9 +138,15 @@ pub fn main_with_agent(
     if std::env::args_os()
         .skip(1)
         .any(|argument| argument == "agent")
-        && let Tool::Agent(agent) = parse_args().tool
     {
-        return run_agent(&agent);
+        match parse_args() {
+            Ok(args) => {
+                if let Tool::Agent(agent) = args.tool {
+                    return run_agent(&agent);
+                }
+            }
+            Err(code) => return code,
+        }
     }
 
     #[cfg(debug_assertions)]
@@ -156,7 +165,11 @@ pub fn main_with_agent(
         .enable_all()
         .build()
     {
-        Ok(runtime) => runtime.block_on(async_main()),
+        Ok(runtime) => {
+            let code = runtime.block_on(async_main());
+            runtime.shutdown_timeout(std::time::Duration::from_secs(2));
+            code
+        }
         Err(error) => {
             eprintln!("error: cannot start the async runtime: {error}");
             ExitCode::FAILURE
@@ -188,40 +201,34 @@ fn start_flight_recording() {
     }
 }
 
-/// Exits rather than returns, like `microscope dap`, so a debuggee the
-/// session still holds cannot keep the process alive.
-async fn run_web(args: &web::WebArgs) -> ! {
-    let code = match web::run(args).await {
-        Ok(()) => 0,
+async fn run_web(args: &web::WebArgs) -> ExitCode {
+    match web::run(args).await {
+        Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error:#}");
-            1
+            ExitCode::FAILURE
         }
-    };
-
-    std::process::exit(code);
+    }
 }
 
-async fn run_web_target(target: web::Target, opts: web::ServeOptions) -> ! {
-    let code = match web::serve(target, opts).await {
-        Ok(()) => 0,
+async fn run_web_target(target: web::Target, opts: web::ServeOptions) -> ExitCode {
+    match web::serve(target, opts).await {
+        Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error:#}");
-            1
+            ExitCode::FAILURE
         }
-    };
-
-    std::process::exit(code);
+    }
 }
 
-async fn run_debug_web(args: &DebugArgs) -> ! {
+async fn run_debug_web(args: &DebugArgs) -> ExitCode {
     if args.batch || !args.commands.is_empty() || !args.command_files.is_empty() {
         eprintln!("error: --web cannot be combined with --batch, --eval, or --script");
-        std::process::exit(2);
+        return ExitCode::from(2);
     }
     if args.launch.is_some() {
         eprintln!("error: --web does not support --launch yet; pass the program directly");
-        std::process::exit(2);
+        return ExitCode::from(2);
     }
     let pid = match args
         .attach
@@ -233,7 +240,7 @@ async fn run_debug_web(args: &DebugArgs) -> ! {
             Ok(p) => Some(p.get()),
             Err(error) => {
                 eprintln!("error: {error:#}");
-                std::process::exit(1);
+                return ExitCode::FAILURE;
             }
         },
         None => None,
@@ -250,7 +257,7 @@ async fn run_debug_web(args: &DebugArgs) -> ! {
         Ok(target) => target,
         Err(message) => {
             eprintln!("error: {message}");
-            std::process::exit(1);
+            return ExitCode::FAILURE;
         }
     };
     run_web_target(target, args.web.serve_options(args.views_dir.clone())).await
@@ -289,7 +296,10 @@ fn outcome(result: Result<bool>) -> ExitCode {
 }
 
 async fn async_main() -> ExitCode {
-    let args = parse_args();
+    let args = match parse_args() {
+        Ok(args) => args,
+        Err(code) => return code,
+    };
     if let Err(error) = microscope_engine::cache::configure(
         args.tool
             .no_cache()
@@ -319,22 +329,18 @@ async fn async_main() -> ExitCode {
                 return outcome(run_views(views, color).await);
             }
             if debug.web.web {
-                run_debug_web(debug).await;
+                return run_debug_web(debug).await;
             }
             run_debug(debug, color).await
         }
         Tool::Web(web_args) => run_web(web_args).await,
-        Tool::Dap(dap_args) => {
-            let code = match dap::run(dap_args).await {
-                Ok(()) => 0,
-                Err(error) => {
-                    eprintln!("error: {error:#}");
-                    1
-                }
-            };
-
-            std::process::exit(code);
-        }
+        Tool::Dap(dap_args) => match dap::run(dap_args).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("error: {error:#}");
+                ExitCode::FAILURE
+            }
+        },
         Tool::Logs(logs_args) => telemetry_cli::commands::run_logs(logs_args),
         Tool::Traces(traces_args) => telemetry_cli::commands::run_traces(traces_args),
         Tool::Metrics(metrics_args) => telemetry_cli::commands::run_metrics(metrics_args),
@@ -423,7 +429,9 @@ async fn run_debug(args: &DebugArgs, color: Option<ColorChoice>) -> ExitCode {
 
     match result {
         Ok(cli::RunExit::Code(code)) => ExitCode::from(code),
-        Ok(cli::RunExit::Signal(signal)) => std::process::exit(128 + signal.as_raw_value()),
+        Ok(cli::RunExit::Signal(signal)) => {
+            ExitCode::from(u8::try_from(128 + signal.as_raw_value()).unwrap_or(1))
+        }
         Err(error) if cli::is_broken_pipe(&error) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!(

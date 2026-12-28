@@ -21,8 +21,6 @@ const MAX_RBREAK: usize = 200;
 
 pub const MAX_HEX_DUMP_BYTES: u64 = 8 * 1024;
 
-const TASK_PAGE: usize = 1024;
-
 const DISASSEMBLY_CONTEXT_BEFORE: u32 = 8;
 const DISASSEMBLY_CONTEXT_AFTER: u32 = 16;
 

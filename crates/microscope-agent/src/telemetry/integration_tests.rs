@@ -25,7 +25,7 @@ use super::{
 struct CollectSink(Arc<(Mutex<Vec<NormalizedBatch>>, Condvar)>);
 
 impl TelemetrySink for CollectSink {
-    fn emit(&mut self, batch: NormalizedBatch) -> anyhow::Result<()> {
+    fn emit(&mut self, batch: NormalizedBatch) -> super::Result<()> {
         let (lock, cv) = &*self.0;
         lock.lock().unwrap().push(batch);
         cv.notify_all();

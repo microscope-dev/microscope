@@ -244,7 +244,10 @@ fn build_plan(
     plan(checked, opts).map_err(|e| e.to_string())
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "executes SQL query over local DuckDB with explain, pagination, and JSON/NDJSON serialization"
+)]
 async fn handle_sql(State(state): State<UdsQueryState>, body: Bytes) -> Response {
     let req: SqlApiRequest = match serde_json::from_slice(&body) {
         Ok(r) => r,
@@ -426,7 +429,10 @@ fn row_fingerprint(values: &[Value]) -> (i64, u64) {
     (ts, h)
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "streams live follow SQL rows over NDJSON SSE/chunked response with cursor tracking"
+)]
 async fn handle_sql_follow(State(state): State<UdsQueryState>, body: Bytes) -> Response {
     let req: SqlApiRequest = match serde_json::from_slice(&body) {
         Ok(r) => r,

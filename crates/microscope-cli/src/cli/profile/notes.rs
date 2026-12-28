@@ -69,28 +69,110 @@ fn format_python_thread_problem(problem: &str) -> String {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettingFailure<'a> {
+    PermissionDenied,
+    Other(&'a str),
+}
+
+impl<'a> SettingFailure<'a> {
+    fn parse(raw: &'a str) -> Option<Self> {
+        let rest = raw.strip_prefix("not read: ")?;
+        if rest.starts_with("permission denied") {
+            Some(Self::PermissionDenied)
+        } else {
+            Some(Self::Other(rest))
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProfileSetting<'a> {
+    DebugInfoIncomplete {
+        module: &'a str,
+        reason: &'a str,
+    },
+    V8Unsupported {
+        module: &'a str,
+        reason: &'a str,
+    },
+    PythonRuntimeUnsupported(&'a str),
+    PythonPidNotRead(&'a str),
+    PythonThreads(&'a str),
+    PermissionDenied,
+    ImageCacheUnkept {
+        module: &'a str,
+        location: &'a str,
+        error: &'a str,
+    },
+}
+
+fn parse_profile_setting<'a>(key: &'a str, value: &'a str) -> Option<ProfileSetting<'a>> {
+    if let Some(module) = key.strip_prefix("debug information ") {
+        let reason = value.strip_prefix("incomplete: ")?;
+        return Some(ProfileSetting::DebugInfoIncomplete { module, reason });
+    }
+    if let Some(module) = key.strip_prefix("v8 runtime ") {
+        let reason = value.strip_prefix("unsupported: ")?;
+        return Some(ProfileSetting::V8Unsupported { module, reason });
+    }
+    if key.strip_prefix("python runtime ").is_some() {
+        let reason = value.strip_prefix("unsupported: ")?;
+        return Some(ProfileSetting::PythonRuntimeUnsupported(reason));
+    }
+    if let Some(rest) = key.strip_prefix("python ") {
+        if rest.ends_with(" threads") {
+            return Some(ProfileSetting::PythonThreads(value));
+        }
+        if !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit()) {
+            let reason = value.strip_prefix("not read: ")?;
+            return Some(ProfileSetting::PythonPidNotRead(reason));
+        }
+    }
+    if ((key.starts_with("process ") && key.ends_with(" mappings")) || key.starts_with("image "))
+        && matches!(
+            SettingFailure::parse(value),
+            Some(SettingFailure::PermissionDenied)
+        )
+    {
+        return Some(ProfileSetting::PermissionDenied);
+    }
+    if let Some(module) = key.strip_prefix("image cache ") {
+        let (location, error) = value.split_once(": ").unwrap_or((value, "unknown"));
+        return Some(ProfileSetting::ImageCacheUnkept {
+            module,
+            location,
+            error,
+        });
+    }
+    None
+}
+
 pub(super) fn recording_notes(profile: &Profile) -> Vec<String> {
     let settings = profile.settings();
+    let parsed: Vec<ProfileSetting<'_>> = settings
+        .iter()
+        .filter_map(|(key, value)| parse_profile_setting(key, value))
+        .collect();
+
     let unwalked = profile
         .setting("interpreted frames")
         .and_then(|value| value.strip_prefix("not walked: "))
         .map(clean_unwalked_reason)
         .map(|why| format!("Python and JavaScript functions are unnamed: {why}."));
     let mut notes = unwalked.into_iter().collect::<Vec<_>>();
-    notes.extend(settings.iter().filter_map(|(key, value)| {
-        let module = key.strip_prefix("debug information ")?;
-        let reason = value.strip_prefix("incomplete: ")?;
-        Some(format!(
+    notes.extend(parsed.iter().filter_map(|setting| match *setting {
+        ProfileSetting::DebugInfoIncomplete { module, reason } => Some(format!(
             "{module}'s debug information is incomplete: {reason}."
-        ))
+        )),
+        _ => None,
     }));
 
-    let v8_entries: Vec<(&str, &str)> = settings
+    let v8_entries: Vec<(&str, &str)> = parsed
         .iter()
-        .filter_map(|(key, value)| {
-            let module = key.strip_prefix("v8 runtime ")?;
-            let reason = value.strip_prefix("unsupported: ")?;
-            Some((module, reason))
+        .filter_map(|setting| match *setting {
+            ProfileSetting::V8Unsupported { module, reason } => Some((module, reason)),
+            _ => None,
         })
         .collect();
     let mut seen_v8 = std::collections::BTreeSet::new();
@@ -112,36 +194,29 @@ pub(super) fn recording_notes(profile: &Profile) -> Vec<String> {
 
     let python_suffix = unnamed_python_suffix(profile, false);
     let mut seen_python = std::collections::BTreeSet::new();
-    let python_runtime_reasons = settings.iter().filter_map(|(key, value)| {
-        key.strip_prefix("python runtime ")?;
-        value.strip_prefix("unsupported: ")
-    });
-    let python_pid_reasons = settings.iter().filter_map(|(key, value)| {
-        let rest = key.strip_prefix("python ")?;
-        rest.bytes()
-            .all(|byte| byte.is_ascii_digit())
-            .then_some(())?;
-        value.strip_prefix("not read: ")
-    });
     let mut has_python_runtime_note = false;
-    for reason in python_runtime_reasons {
-        let formatted = format_python_reason(reason);
-        if seen_python.insert(formatted.clone()) {
-            has_python_runtime_note = true;
-            notes.push(format!("{formatted}{python_suffix}."));
+    for setting in &parsed {
+        if let ProfileSetting::PythonRuntimeUnsupported(reason) = *setting {
+            let formatted = format_python_reason(reason);
+            if seen_python.insert(formatted.clone()) {
+                has_python_runtime_note = true;
+                notes.push(format!("{formatted}{python_suffix}."));
+            }
         }
     }
-    for reason in python_pid_reasons {
-        let formatted = format_python_reason(reason);
-        if has_python_runtime_note && reason.contains("its version is unknown") {
-            continue;
-        }
-        if seen_python.insert(formatted.clone()) {
-            notes.push(format!("{formatted}{python_suffix}."));
+    for setting in &parsed {
+        if let ProfileSetting::PythonPidNotRead(reason) = *setting {
+            let formatted = format_python_reason(reason);
+            if has_python_runtime_note && reason.contains("its version is unknown") {
+                continue;
+            }
+            if seen_python.insert(formatted.clone()) {
+                notes.push(format!("{formatted}{python_suffix}."));
+            }
         }
     }
-    for (key, value) in &settings {
-        if key.starts_with("python ") && key.ends_with(" threads") {
+    for setting in &parsed {
+        if let ProfileSetting::PythonThreads(value) = *setting {
             let formatted = format_python_thread_problem(value);
             if seen_python.insert(formatted.clone()) {
                 notes.push(format!("{formatted}{python_suffix}."));
@@ -149,11 +224,10 @@ pub(super) fn recording_notes(profile: &Profile) -> Vec<String> {
         }
     }
 
-    let permission_denied = settings.iter().any(|(key, value)| {
-        (key.starts_with("process ") && key.ends_with(" mappings") || key.starts_with("image "))
-            && value.starts_with("not read: permission denied")
-    });
-    if permission_denied {
+    if parsed
+        .iter()
+        .any(|setting| matches!(setting, ProfileSetting::PermissionDenied))
+    {
         let suffix = unnamed_python_suffix(profile, true);
         notes.push(format!(
             "Permission denied reading target binaries or /proc mappings (container or \
@@ -161,10 +235,13 @@ pub(super) fn recording_notes(profile: &Profile) -> Vec<String> {
         ));
     }
 
-    let unkept = settings.iter().filter_map(|(key, value)| {
-        let module = key.strip_prefix("image cache ")?;
-        let (location, error) = value.split_once(": ").unwrap_or((value, "unknown"));
-        Some((module, location, error))
+    let unkept = parsed.iter().filter_map(|setting| match *setting {
+        ProfileSetting::ImageCacheUnkept {
+            module,
+            location,
+            error,
+        } => Some((module, location, error)),
+        _ => None,
     });
     notes.extend(
         crate::present::debug_information::unkept_notes(unkept, "recording")
@@ -178,6 +255,30 @@ pub(super) fn recording_notes(profile: &Profile) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use microscope_engine::profiler::Profile;
+
+    #[test]
+    fn parse_profile_setting_classifies_permission_denied_structurally() {
+        use super::{ProfileSetting, parse_profile_setting};
+
+        assert_eq!(
+            parse_profile_setting(
+                "process 7777 mappings",
+                "not read: permission denied reading /proc/7777/maps",
+            ),
+            Some(ProfileSetting::PermissionDenied)
+        );
+        assert_eq!(
+            parse_profile_setting(
+                "image /usr/bin/app",
+                "not read: permission denied reading /usr/bin/app",
+            ),
+            Some(ProfileSetting::PermissionDenied)
+        );
+        assert_eq!(
+            parse_profile_setting("process 7777 mappings", "not read: no such file"),
+            None
+        );
+    }
 
     #[test]
     fn recording_notes_surfaces_and_deduplicates_unsupported_v8_layout_warnings() {

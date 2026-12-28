@@ -74,17 +74,28 @@ pub fn path(root: &Path) -> PathBuf {
     state_directory(root).join("breakpoints.toml")
 }
 
-pub fn read(path: &Path) -> Result<Contents, String> {
-    let Some(text) = super::config::read_text(path)? else {
+#[derive(Debug, thiserror::Error)]
+pub enum SavedReadError {
+    #[error("{0}")]
+    Read(String),
+    #[error("{0}")]
+    Parse(String),
+    #[error("version {found} is not one this microscope reads, which is {expected}")]
+    UnsupportedVersion { found: u32, expected: u32 },
+}
+
+pub fn read(path: &Path) -> Result<Contents, SavedReadError> {
+    let Some(text) = super::config::read_text(path).map_err(SavedReadError::Read)? else {
         return Ok(Contents::default());
     };
 
-    let file: File = toml::from_str(&text).map_err(|error| error.to_string().trim().to_owned())?;
+    let file: File = toml::from_str(&text)
+        .map_err(|error| SavedReadError::Parse(error.to_string().trim().to_owned()))?;
     if file.version != VERSION {
-        return Err(format!(
-            "version {} is not one this microscope reads, which is {VERSION}",
-            file.version
-        ));
+        return Err(SavedReadError::UnsupportedVersion {
+            found: file.version,
+            expected: VERSION,
+        });
     }
 
     Ok(Contents {

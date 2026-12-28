@@ -13,7 +13,10 @@ use super::normalizer::{
 };
 
 #[derive(Deserialize, Default)]
-#[allow(clippy::struct_field_names)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "field names match OTLP JSON protobuf schema (string_value, int_value, ...)"
+)]
 struct JsonAnyValue {
     #[serde(default, rename = "stringValue", alias = "string_value")]
     string_value: Option<String>,
@@ -104,11 +107,17 @@ impl<'de> Deserialize<'de> for StrOrF64 {
                 Ok(StrOrF64(v))
             }
             fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
-                #[allow(clippy::cast_precision_loss)]
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "OTLP JSON numeric metric fields widen integer samples to f64"
+                )]
                 Ok(StrOrF64(v as f64))
             }
             fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
-                #[allow(clippy::cast_precision_loss)]
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "OTLP JSON numeric metric fields widen unsigned integer samples to f64"
+                )]
                 Ok(StrOrF64(v as f64))
             }
             fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
@@ -283,7 +292,7 @@ fn severity_text_to_num(text: &str) -> Option<u8> {
 }
 
 /// Decodes OTLP JSON `ExportLogsServiceRequest` into `TelemetryEvent`s.
-pub fn decode_otlp_logs_json(bytes: &[u8]) -> anyhow::Result<Vec<TelemetryEvent>> {
+pub fn decode_otlp_logs_json(bytes: &[u8]) -> crate::Result<Vec<TelemetryEvent>> {
     let root: JsonLogsRequest = serde_json::from_slice(bytes)?;
     let mut out = Vec::new();
     let now = unix_now_ns();
@@ -438,7 +447,7 @@ fn parse_status_typed(v: Option<JsonSpanStatus>) -> (u8, String) {
 }
 
 /// Decodes OTLP JSON `ExportTraceServiceRequest` into `TelemetryEvent`s.
-pub fn decode_otlp_traces_json(bytes: &[u8]) -> anyhow::Result<Vec<TelemetryEvent>> {
+pub fn decode_otlp_traces_json(bytes: &[u8]) -> crate::Result<Vec<TelemetryEvent>> {
     let root: JsonTracesRequest = serde_json::from_slice(bytes)?;
     let mut out = Vec::new();
     for rs in root.resource_spans {
@@ -502,8 +511,11 @@ pub fn decode_otlp_traces_json(bytes: &[u8]) -> anyhow::Result<Vec<TelemetryEven
 }
 
 /// Decodes OTLP JSON `ExportMetricsServiceRequest` into `TelemetryEvent`s.
-#[allow(clippy::too_many_lines)]
-pub fn decode_otlp_metrics_json(bytes: &[u8]) -> anyhow::Result<Vec<TelemetryEvent>> {
+#[expect(
+    clippy::too_many_lines,
+    reason = "decodes gauge, sum, histogram, exponentialHistogram, and summary OTLP JSON variants"
+)]
+pub fn decode_otlp_metrics_json(bytes: &[u8]) -> crate::Result<Vec<TelemetryEvent>> {
     let root: Value = serde_json::from_slice(bytes)?;
     let mut out = Vec::new();
     let now = unix_now_ns();
@@ -744,7 +756,10 @@ fn any_value_to_string(v: &Value) -> String {
     String::new()
 }
 
-#[allow(clippy::cast_precision_loss)]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "OTLP JSON int64 metric samples are represented as f64 in RawMetric"
+)]
 fn number_dp_value_json(dp: &Value) -> f64 {
     if let Some(d) = dp
         .get("asDouble")

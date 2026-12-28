@@ -154,7 +154,10 @@ pub struct RunArgs {
 
 /// Parsed `--collect` set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag enables one independent local telemetry collector signal"
+)]
 pub struct CollectSet {
     pub logs: bool,
     pub metrics: bool,
@@ -231,7 +234,7 @@ struct LocalDuckDbSink {
 }
 
 impl TelemetrySink for LocalDuckDbSink {
-    fn emit(&mut self, mut batch: NormalizedBatch) -> Result<()> {
+    fn emit(&mut self, mut batch: NormalizedBatch) -> microscope_telemetry::Result<()> {
         if !self.collect.logs && !self.collect.output {
             batch.logs = None;
         }
@@ -248,7 +251,9 @@ impl TelemetrySink for LocalDuckDbSink {
             .store
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let c = guard.ingest_batch(&batch, &self.host)?;
+        let c = guard
+            .ingest_batch(&batch, &self.host)
+            .map_err(microscope_telemetry::Error::sink)?;
         self.batches_written = self.batches_written.saturating_add(1);
         if self.batches_written.is_multiple_of(8) {
             let _ = guard.enforce_retention(&self.db_path, self.retain_bytes);
@@ -506,7 +511,10 @@ fn run_and_record_child(
     Ok(recording.status)
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "orchestrates local store, telemetry runtime, UDS server, web viewer, and child execution"
+)]
 async fn run_local_inner(
     args: &RunArgs,
     collect: CollectSet,
@@ -964,7 +972,10 @@ fn exit_status_signal(status: std::process::ExitStatus) -> Option<i32> {
     }
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "runs child process or waits for signal with live output capture, profiling, and graceful teardown"
+)]
 async fn run_target_or_wait(
     args: &RunArgs,
     collect: CollectSet,

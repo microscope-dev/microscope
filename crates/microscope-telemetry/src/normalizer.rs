@@ -405,7 +405,7 @@ impl NormalizedBatch {
         agent_id: u64,
         created_at: i64,
         max_post_bytes: usize,
-    ) -> anyhow::Result<Vec<Vec<u8>>> {
+    ) -> crate::Result<Vec<Vec<u8>>> {
         let mut parts = Vec::new();
         if let Some(logs) = &self.logs
             && !logs.records.is_empty()
@@ -453,10 +453,12 @@ impl NormalizedBatch {
         let mut out = Vec::new();
         for part in parts {
             let single = encode_multipart_post(org_id, project_id, agent_id, created_at, &[part])?;
-            anyhow::ensure!(
-                single.len() <= max_post_bytes,
-                "telemetry part exceeds post limit"
-            );
+            if single.len() > max_post_bytes {
+                return Err(crate::Error::PostTooLarge {
+                    actual: single.len(),
+                    max: max_post_bytes,
+                });
+            }
             out.push(single);
         }
         Ok(out)
@@ -466,7 +468,7 @@ impl NormalizedBatch {
 /// Sink receiving normalized batches on each chunk cut (`SpoolSink` in agent,
 /// `LocalDuckDbSink` in `microscope run`, or an in-memory `Vec` in tests).
 pub trait TelemetrySink: Send {
-    fn emit(&mut self, batch: NormalizedBatch) -> anyhow::Result<()>;
+    fn emit(&mut self, batch: NormalizedBatch) -> crate::Result<()>;
 }
 
 /// Shared org/project sanitizer set updated dynamically by the fleet agent.
@@ -613,7 +615,10 @@ impl Normalizer {
     }
 
     /// Processes a single `TelemetryEvent` into the current per-project buffer.
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "handles log, span, metric, and histogram normalization with shared identity/sanitizer state"
+    )]
     pub fn ingest(&mut self, mut ev: TelemetryEvent) {
         let (batch_id, signal) = match &ev {
             TelemetryEvent::Log(r) => (r.sender.resource_batch_id, SignalSet::LOGS),
@@ -1042,7 +1047,10 @@ impl Normalizer {
         out
     }
 
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "internal drop and refusal counter totals feed f64 self-metrics"
+    )]
     fn emit_self_metrics(&mut self, now_ns: i64) {
         let snap = self.stats.snapshot();
         if snap.drops.is_empty()

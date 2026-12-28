@@ -176,16 +176,24 @@ pub(super) enum Repeat {
     For(Duration),
 }
 
-fn repeat(text: &str) -> Result<Repeat, String> {
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+enum RepeatParseError {
+    #[error("a program runs at least once")]
+    ZeroTimes,
+    #[error(transparent)]
+    Duration(#[from] super::record::DurationParseError),
+}
+
+fn repeat(text: &str) -> Result<Repeat, RepeatParseError> {
     if let Ok(times) = text.parse::<u32>() {
         return if times == 0 {
-            Err("a program runs at least once".to_owned())
+            Err(RepeatParseError::ZeroTimes)
         } else {
             Ok(Repeat::Times(times))
         };
     }
 
-    positive_duration(text).map(Repeat::For)
+    Ok(Repeat::For(positive_duration(text)?))
 }
 
 #[expect(

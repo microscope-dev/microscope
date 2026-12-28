@@ -132,7 +132,10 @@ fn nested_values_become_json_objects() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end UDS server test covering SQL, explain, and live follow streaming"
+)]
 async fn live_uds_server_handles_sql_explain_and_follow_streaming() {
     let dir = unique_temp_dir("uds-live");
     let db_path = dir.join("telemetry.duckdb");
@@ -428,7 +431,10 @@ fn local_trace_sample_correlation_handles_nested_overlapping_and_multi_thread_sp
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercises remote flame scope construction, sample aggregation, and text/JSON trace rendering"
+)]
 fn remote_trace_correlation_builds_flame_scope_aggregates_and_renders_text_and_json() {
     use super::commands::{
         TraceSpanNode, TraceViewOutput, accumulate_flame_samples, build_remote_flame_request,
@@ -604,7 +610,10 @@ fn remote_trace_correlation_builds_flame_scope_aggregates_and_renders_text_and_j
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercises histogram detection, quantile queries, and DuckDB execution end-to-end"
+)]
 fn metrics_command_detects_and_queries_histograms_with_quantiles() {
     use super::QueryTargetArgs;
     use super::commands::{MetricsArgs, build_histograms_sql, detect_histogram_series};

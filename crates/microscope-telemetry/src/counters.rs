@@ -394,7 +394,10 @@ impl CounterStateMachine {
 
     /// Observes an exponential histogram (cumulative or delta), downscaling
     /// prior bucket arrays when `scale` shrinks between cumulative points.
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exponential histogram cumulative-to-delta alignment with scale downsampling"
+    )]
     pub fn observe_exp_histogram(&mut self, input: &ExpHistInput<'_>) -> ExpHistOutput {
         let sum_clean = if input.sum.is_finite() {
             input.sum
@@ -613,7 +616,10 @@ impl CounterStateMachine {
     /// `CounterRestartGap` if the previous run ended uncleanly or the checkpoint
     /// was missing/corrupt while `prior_run_existed` is true.
     #[must_use]
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "binary checkpoint decoder validates magic, checksum, staleness, and entry bounds"
+    )]
     pub fn load_checkpoint(
         path: &Path,
         agent_started_ts_ns: i64,
@@ -858,7 +864,10 @@ fn take_f64(cur: &mut &[u8]) -> Option<f64> {
 }
 
 #[cfg(test)]
-#[allow(clippy::float_cmp)]
+#[expect(
+    clippy::float_cmp,
+    reason = "counter state machine tests check exact arithmetic on synthetic cumulative inputs"
+)]
 mod tests {
     use super::*;
     use proptest::prelude::*;

@@ -366,7 +366,10 @@ impl HistAcc {
         }
     }
 
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "StatsD sample weight is a small integer multiplier for f64 sum accumulation"
+    )]
     fn record(&mut self, value: f64, weight: u64) {
         let w = weight.max(1);
         self.count = self.count.saturating_add(w);
@@ -478,7 +481,10 @@ impl StatsdAggregator {
         );
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "hot-path StatsD ingestion avoids allocating an intermediate wrapper per metric"
+    )]
     fn ingest_parts<'a>(
         &mut self,
         name: &'a str,
@@ -554,7 +560,11 @@ impl StatsdAggregator {
             }
             AggValue::Histogram(acc, _) => {
                 let weight = if sample_rate < 1.0 {
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "inverse sample rate is positive, rounded, and clamped to >= 1.0"
+                    )]
                     {
                         (1.0 / sample_rate).round().max(1.0) as u64
                     }
@@ -629,7 +639,10 @@ impl StatsdAggregator {
                     }));
                 }
                 AggValue::Set(distinct) => {
-                    #[allow(clippy::cast_precision_loss)]
+                    #[expect(
+                        clippy::cast_precision_loss,
+                        reason = "distinct set cardinality feeds f64 gauge point"
+                    )]
                     let distinct_len = distinct.len() as f64;
                     out.push(TelemetryEvent::Metric(RawMetric {
                         ts_ns,
@@ -705,7 +718,7 @@ pub async fn run_udp_listener(
     tx: mpsc::Sender<TelemetryEvent>,
     stats: Arc<TelemetryStats>,
     mut stop: watch::Receiver<bool>,
-) -> anyhow::Result<(SocketAddr, tokio::task::JoinHandle<()>)> {
+) -> crate::Result<(SocketAddr, tokio::task::JoinHandle<()>)> {
     let socket = UdpSocket::bind(bind_addr).await?;
     super::sys::configure_statsd_udp_socket(&socket)?;
     let local_addr = socket.local_addr()?;
@@ -753,7 +766,7 @@ pub fn spawn_uds_listener(
     tx: mpsc::Sender<TelemetryEvent>,
     stats: Arc<TelemetryStats>,
     stop: Arc<std::sync::atomic::AtomicBool>,
-) -> anyhow::Result<std::thread::JoinHandle<()>> {
+) -> crate::Result<std::thread::JoinHandle<()>> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -813,7 +826,10 @@ pub fn fuzz_statsd_packet(data: &[u8]) {
 }
 
 #[cfg(test)]
-#[allow(clippy::float_cmp)]
+#[expect(
+    clippy::float_cmp,
+    reason = "unit tests assert exact aggregated f64 values from synthetic StatsD packets"
+)]
 mod tests {
     use super::*;
 

@@ -54,7 +54,13 @@ pub fn open_url_in_browser(url: &str) -> io::Result<Child> {
 }
 
 /// Disables ASLR before `exec` where supported (`ADDR_NO_RANDOMIZE` on Linux).
-#[cfg_attr(not(target_os = "linux"), allow(clippy::missing_const_for_fn))]
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(
+        clippy::missing_const_for_fn,
+        reason = "Linux implementation calls nix::sys::personality which is not const"
+    )
+)]
 pub fn disable_aslr_before_exec() {
     #[cfg(target_os = "linux")]
     {
@@ -158,8 +164,20 @@ pub enum SocketPathGuard {
 impl SocketPathGuard {
     #[cfg(test)]
     #[must_use]
-    #[allow(clippy::missing_const_for_fn)]
-    #[cfg_attr(not(target_os = "linux"), allow(clippy::unnecessary_wraps))]
+    #[cfg_attr(
+        target_os = "linux",
+        allow(
+            clippy::missing_const_for_fn,
+            reason = "non-Linux branch calls PathBuf::as_path which is not const"
+        )
+    )]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(
+            clippy::unnecessary_wraps,
+            reason = "Linux branch returns None so signature stays Option<&Path>"
+        )
+    )]
     pub fn transient_symlink(&self) -> Option<&Path> {
         match self {
             #[cfg(target_os = "linux")]

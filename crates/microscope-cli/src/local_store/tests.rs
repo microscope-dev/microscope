@@ -1,4 +1,5 @@
 use super::*;
+use microscope_data::object::MetricSeriesRecord;
 use microscope_data::object::{
     LogRecord, LogsChunk, MetricHistogramRecord, MetricPointRecord, MetricsChunk, SpanEventRecord,
     SpanRecord, TelemetryMeta, TracesChunk,
@@ -26,7 +27,10 @@ fn resource_for(host: &str, pod: &str) -> BTreeMap<String, String> {
     ])
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "builds a representative multi-signal batch fixture for differential SQL tests"
+)]
 fn sample_batch() -> NormalizedBatch {
     let trace_a = hex_trace("4bf92f3577b34da6a3ce929d0e0e4736");
     let res_checkout = resource_for("h1", "checkout-0");
@@ -409,7 +413,10 @@ fn sample_batch() -> NormalizedBatch {
 }
 
 /// Mirrors `LocalStore::ingest_batch` into an in-memory `Dataset` for differential checks.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "mirrors LocalStore::ingest_batch into in-memory Dataset for differential SQL testing"
+)]
 fn dataset_from_batch(batch: &NormalizedBatch) -> Dataset {
     type AttrAcc = BTreeMap<(String, String, SignalKind, AttrScope, String), (u64, Vec<String>)>;
     let project = batch.project.as_deref().unwrap_or("");

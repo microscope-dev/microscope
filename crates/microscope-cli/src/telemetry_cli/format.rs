@@ -119,7 +119,10 @@ pub fn format_cell(col_ty: &str, val: &serde_json::Value) -> String {
 }
 
 #[must_use]
-#[allow(clippy::cast_precision_loss)]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "human-readable duration formatting accepts f64 precision"
+)]
 pub fn format_duration_human(ns: i64) -> String {
     let abs = ns.unsigned_abs();
     let sign = if ns < 0 { "-" } else { "" };
@@ -135,7 +138,10 @@ pub fn format_duration_human(ns: i64) -> String {
 }
 
 /// Prints an `ExecutedQuery` to `out` in `format`, emitting window/table metadata to `err`.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "renders JSON, NDJSON, TSV, and aligned table formats with shared window/footer metadata"
+)]
 pub fn render_query_result<W: Write, E: Write>(
     result: &ExecutedQuery,
     format: OutputFormat,

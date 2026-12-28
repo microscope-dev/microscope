@@ -29,7 +29,14 @@ struct Sink {
 }
 
 impl TelemetrySink for Sink {
-    fn emit(&mut self, mut batch: NormalizedBatch) -> anyhow::Result<()> {
+    fn emit(&mut self, batch: NormalizedBatch) -> microscope::telemetry::Result<()> {
+        self.emit_inner(batch)
+            .map_err(microscope::telemetry::Error::sink)
+    }
+}
+
+impl Sink {
+    fn emit_inner(&mut self, mut batch: NormalizedBatch) -> anyhow::Result<()> {
         // The lifecycle probe sees the host. Never export unrelated process activity.
         if let Some(logs) = &mut batch.logs {
             logs.records.retain(|r| match r.event.as_str() {

@@ -390,7 +390,7 @@ pub fn journal_entry_to_event(
     })
 }
 
-pub(super) fn run(src: &super::Source, dirs: &[PathBuf], checkpoint: &Path) -> anyhow::Result<()> {
+pub(crate) fn run(src: &crate::Source, dirs: &[PathBuf], checkpoint: &Path) -> crate::Result<()> {
     use std::os::unix::fs::MetadataExt as _;
 
     let mut saved = JournalCursor::load(checkpoint);
