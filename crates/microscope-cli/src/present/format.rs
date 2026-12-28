@@ -32,6 +32,51 @@ pub fn expression_error(text: &str, error: &microscope_engine::ExpressionError) 
     output
 }
 
+const MAX_ARGUMENTS: usize = 24;
+
+pub fn elide_arguments(name: &str) -> String {
+    let mut elided = String::with_capacity(name.len());
+    let mut depth = 0_usize;
+    let mut opened = 0;
+    for (at, character) in name.char_indices() {
+        match character {
+            '>' if name[..at].ends_with('-') => {}
+            '<' => {
+                if depth == 0 {
+                    opened = at;
+                }
+
+                depth += 1;
+                continue;
+            }
+            '>' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    let list = &name[opened..=at];
+                    if list.chars().count() - 2 > MAX_ARGUMENTS {
+                        elided.push_str("<…>");
+                    } else {
+                        elided.push_str(list);
+                    }
+                }
+
+                continue;
+            }
+            _ => {}
+        }
+
+        if depth == 0 {
+            elided.push(character);
+        }
+    }
+
+    if depth > 0 {
+        return name.to_owned();
+    }
+
+    elided
+}
+
 pub fn plural(count: u64, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
