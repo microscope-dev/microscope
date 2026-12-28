@@ -122,6 +122,11 @@ fn malformed_literals_point_at_themselves_and_suggest_fixes() {
     assert!(error("naïve").hint.unwrap().contains("backticks"));
     assert_eq!(error("nullptr").hint.as_deref(), Some("write `null`"));
     assert_eq!(
+        error("1 + a.b[2].len()").hint.as_deref(),
+        Some("write `len(a.b[2])`")
+    );
+    assert_eq!(error("a.is_empty()").hint, None);
+    assert_eq!(
         error("d['nut']").hint.as_deref(),
         Some("text goes in double quotes, as in `\"nut\"`")
     );
@@ -522,6 +527,7 @@ fn syntax_errors_point_at_the_offending_text() {
     for (text, kind, pointed) in [
         ("a == b != c", ErrorKind::Syntax, "!="),
         ("ns::f(x)", ErrorKind::Syntax, "ns::f("),
+        ("a + b.c(x)", ErrorKind::Syntax, "b.c("),
         ("", ErrorKind::Syntax, ""),
         (")", ErrorKind::Syntax, ")"),
         ("a b", ErrorKind::Syntax, "b"),

@@ -902,6 +902,10 @@ impl<'tokens> Parser<'tokens> {
 
                     self.advance();
                     let span = self.span(base).to(field_span);
+                    if self.peek_punct() == Some(Punct::OpenParen) {
+                        return Err(self.method_call(base, &field));
+                    }
+
                     base = self.push(
                         NodeKind::Member {
                             base,
@@ -954,6 +958,21 @@ impl<'tokens> Parser<'tokens> {
                 }
                 _ => return Ok(base),
             }
+        }
+    }
+
+    fn method_call(&self, base: NodeId, method: &Field) -> ExpressionError {
+        let base = self.span(base);
+        let error = ExpressionError::syntax(
+            base.to(self.peek_span()),
+            "expressions cannot call functions",
+        );
+
+        match self.text.get(base.start as usize..base.end as usize) {
+            Some(base) if matches!(method, Field::Named(name) if name == "len") => {
+                error.with_hint(format!("write `len({base})`"))
+            }
+            _ => error,
         }
     }
 
