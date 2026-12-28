@@ -682,13 +682,9 @@
         remove-references-to -t "$src" -t "${pkgs.ldc.include}" "$out"/*
       '';
 
-      tokioFixtureCrates = pkgs.symlinkJoin {
+      tokioFixtureCrates = lockFiles: pkgs.symlinkJoin {
         name = "tokio-fixture-crates";
-        paths = map (lockFile: pkgs.rustPlatform.importCargoLock { inherit lockFile; }) [
-          ./tests/fixtures/rust/tokio/Cargo.lock
-          ./tests/fixtures/rust/tokio/tokio-1.51/Cargo.lock
-          ./tests/fixtures/rust/tokio/tokio-1.53/Cargo.lock
-        ];
+        paths = map (lockFile: pkgs.rustPlatform.importCargoLock { inherit lockFile; }) lockFiles;
       };
 
       benchCorpus = pkgs.runCommand "microscope-bench-corpus" {
@@ -840,7 +836,11 @@
 
         MICROSCOPE_V8_TORQUE = "${v8Torques}";
 
-        MICROSCOPE_FIXTURE_CRATES = "${tokioFixtureCrates}";
+        MICROSCOPE_FIXTURE_CRATES = tokioFixtureCrates [
+          ./tests/fixtures/rust/tokio/Cargo.lock
+          ./tests/fixtures/rust/tokio/tokio-1.51/Cargo.lock
+          ./tests/fixtures/rust/tokio/tokio-1.53/Cargo.lock
+        ];
 
         PLAYWRIGHT_BROWSERS_PATH = "${chromiumOnly}";
         PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
@@ -1257,6 +1257,20 @@
         inherit default core web;
         full = default;
         "compiler-matrix" = compilerMatrix;
+
+        # The oldest and the newest Rust and Tokio that docs/languages.md promises.
+        "rust-matrix" = default.overrideAttrs {
+          MICROSCOPE_RUST_MATRIX = [
+            pkgs.rust-bin.stable."1.85.1".minimal
+            pkgs.rust-bin.stable.latest.minimal
+          ];
+          MICROSCOPE_TOKIO_RELEASES = "1.38 1.55";
+          MICROSCOPE_FIXTURE_CRATES = tokioFixtureCrates [
+            ./tests/fixtures/rust/tokio/Cargo.lock
+            ./tests/fixtures/rust/tokio/tokio-1.38/Cargo.lock
+            ./tests/fixtures/rust/tokio/tokio-1.55/Cargo.lock
+          ];
+        };
 
         profile = default.overrideAttrs (previous: {
           nativeBuildInputs = previous.nativeBuildInputs ++ (with pkgs; [

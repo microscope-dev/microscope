@@ -119,11 +119,13 @@ hash_inputs=(
     "$repo/nix/debian-python-debs.nix"
     "$repo/nix/debian-node-debs.nix"
 )
-if [[ "$shell_attr" == "default" || "$shell_attr" == "full" || "$shell_attr" == "profile" ]]; then
+if [[ "$shell_attr" == "default" || "$shell_attr" == "full" || "$shell_attr" == "profile" || "$shell_attr" == "rust-matrix" ]]; then
     hash_inputs+=(
         "$repo/tests/fixtures/rust/tokio/Cargo.lock"
+        "$repo/tests/fixtures/rust/tokio/tokio-1.38/Cargo.lock"
         "$repo/tests/fixtures/rust/tokio/tokio-1.51/Cargo.lock"
         "$repo/tests/fixtures/rust/tokio/tokio-1.53/Cargo.lock"
+        "$repo/tests/fixtures/rust/tokio/tokio-1.55/Cargo.lock"
         "$repo/bench/corpus/main.cpp"
         "$repo/bench/corpus/main.rs"
         "$repo/bench/corpus/main.go"

@@ -27,14 +27,11 @@ const WRAPPED: &str = "tokio-workers-wrapped";
 
 const UNTYPED: [&str; 2] = ["tokio-workers-lines", "tokio-workers-stripped"];
 
-fn release(fixture: &str) -> &'static str {
-    if fixture.contains("-1.51-") {
-        "1.51.6"
-    } else if fixture.contains("-1.53-") {
-        "1.53.3"
-    } else {
-        "1.54.1"
-    }
+fn release(fixture: &str) -> &str {
+    fixture
+        .split('-')
+        .find(|part| part.starts_with("1."))
+        .unwrap_or("1.54")
 }
 
 struct Workers {
@@ -491,7 +488,9 @@ async fn check_machinery(workers: &Workers, fixture: &str) {
         let context = format!("{fixture}: {path} {:?}", frame.function);
         if path.ends_with("workers/src/main.rs") || path.ends_with("truth/src/lib.rs") {
             assert_eq!(role, CodeRole::Ordinary, "{context}");
-        } else if path.contains(&format!("/tokio-{}/src/runtime/", release(fixture))) {
+        } else if path.contains(&format!("/tokio-{}.", release(fixture)))
+            && path.contains("/src/runtime/")
+        {
             assert!(
                 matches!(role, CodeRole::RuntimeInternal | CodeRole::Dispatch),
                 "{context}: {role:?}"
@@ -768,8 +767,8 @@ async fn every_type_of_a_large_program_is_read_and_named_once() {
     for fixture in &builds("workers") {
         let workers = Workers::parked(fixture, false).await;
         let shared = match release(fixture) {
-            "1.51.6" => 296,
-            "1.53.3" => 312,
+            "1.51" => 296,
+            "1.53" => 312,
             _ => 640,
         };
 

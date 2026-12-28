@@ -4,10 +4,19 @@ use microscope::{
 
 use crate::support::Scenario;
 
-/// The debug and release builds of a program, with the newest Tokio and with older ones.
+/// The debug and release builds of a program, with our own Tokio and with the releases that
+/// `scripts/build_fixtures.py` built beside it.
 pub fn builds(program: &str) -> Vec<String> {
-    ["", "1.51-", "1.53-"]
-        .iter()
+    let releases =
+        std::env::var("MICROSCOPE_TOKIO_RELEASES").unwrap_or_else(|_| "1.51 1.53".to_owned());
+
+    std::iter::once(String::new())
+        .chain(
+            releases
+                .split(' ')
+                .filter(|release| *release != "1.38" || program == "server")
+                .map(|release| format!("{release}-")),
+        )
         .flat_map(|tokio| ["o0", "o3"].map(|level| format!("tokio-{program}-{tokio}{level}")))
         .collect()
 }

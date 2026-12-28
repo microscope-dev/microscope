@@ -33,7 +33,11 @@ SYMBOL_ORACLE_DIR, DISASM_ORACLE_DIR = OUT / "symbol-oracles", OUT / "disassembl
 CORE_DEFAULT, CORE_HEADERLESS, CORE_HEADERS_ONLY, CORE_MEMORYLESS = "0x33", "0x23", "0x10", "0x0"
 TOKIO_ALL = ("std-async", "panics", "workers", "server", "drivers", "steps", "cancel", "shapes", "values", "runtimes", "blocking", "migrate", "deadlock")
 TOKIO_LTS = ("workers", "server", "drivers", "steps", "values", "runtimes", "blocking", "migrate", "deadlock")
-TOKIO_LTS_RELEASES = ("1.51", "1.53")
+TOKIO_LTS_RELEASES = {
+    # Tokio 1.38 has no stable task ids, and only the server does without them.
+    release: ("server",) if release == "1.38" else TOKIO_LTS
+    for release in os.environ.get("MICROSCOPE_TOKIO_RELEASES", "1.51 1.53").split()
+}
 
 CHECKOUT = f"checkout={ROOT}"
 MAX_JOBS = max(1, int(os.environ.get("MICROSCOPE_FIXTURE_JOBS") or os.cpu_count() or 4))
@@ -879,7 +883,7 @@ def generate_coroutine_oracle(prog: Path) -> None:
 
 def build_tokio_group(release: str, variants: list[tuple[str, str, str, str, tuple[str, ...]]], crates: str) -> list[Path]:
     target_dir = TOKIO_TARGET / release
-    rustc_ver, tokio_mtime = read_tool_version("rustc"), newest_mtime_ns([TOKIO_DIR])
+    rustc_ver, tokio_mtime = read_tool_version(os.environ.get("RUSTC", "rustc")), newest_mtime_ns([TOKIO_DIR])
     lock_file = TOKIO_DIR / f"tokio-{release}" / "Cargo.lock" if release in TOKIO_LTS_RELEASES else TOKIO_DIR / "Cargo.lock"
     lock_args = ["--config", f"resolver.lockfile-path='{ROOT / lock_file}'"] if release in TOKIO_LTS_RELEASES else []
     outputs, checkout_stamp, cleaned = [], target_dir / ".checkout", False
@@ -929,9 +933,10 @@ def build_tokio_fixtures(pool: concurrent.futures.ThreadPoolExecutor) -> list[Pa
             ("wrapped", "dev", "", "workers/wrapped", ("workers",)),
             ("legacy", "dev", "-Z unstable-options -C symbol-mangling-version=legacy", "", ("panics", "workers")),
         ],
-        "1.53": [("1.53-o0", "dev", "", "", TOKIO_LTS), ("1.53-o3", "release", "", "", TOKIO_LTS)],
-        "1.51": [("1.51-o0", "dev", "", "", TOKIO_LTS), ("1.51-o3", "release", "", "", TOKIO_LTS)],
     }
+    for v, programs in TOKIO_LTS_RELEASES.items():
+        groups[v] = [(f"{v}-o0", "dev", "", "", programs), (f"{v}-o3", "release", "", "", programs)]
+    dumped = [v for v, programs in TOKIO_LTS_RELEASES.items() if "values" in programs]
 
     tokio_outs: list[Path] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as tpool:
@@ -946,7 +951,7 @@ def build_tokio_fixtures(pool: concurrent.futures.ThreadPoolExecutor) -> list[Pa
             tokio_outs.append(Path(f"{p}.coroutines"))
 
     core_env: dict[str, str | None] = {"TRUTH_CORE": "1", "MALLOC_ARENA_MAX": "1"}
-    for name in ("o0", "o3", "1.51-o0", "1.51-o3", "1.53-o0", "1.53-o3"):
+    for name in ("o0", "o3", *(f"{v}-{level}" for v in dumped for level in ("o0", "o3"))):
         w, r = OUT / f"tokio-workers-{name}", OUT / f"tokio-runtimes-{name}"
         post.extend([
             task(generate_core, Path(f"{w}.core"), 5, CORE_DEFAULT, [w], [str(w)], extra_env=core_env),
@@ -954,7 +959,7 @@ def build_tokio_fixtures(pool: concurrent.futures.ThreadPoolExecutor) -> list[Pa
             task(generate_core, Path(f"{r}.core"), 5, CORE_DEFAULT, [r], [str(r)], extra_env=core_env),
         ])
         tokio_outs.extend([Path(f"{w}.core"), Path(f"{w}.core.log"), Path(f"{w}-current.core"), Path(f"{w}-current.core.log"), Path(f"{r}.core"), Path(f"{r}.core.log")])
-    for name in ("o0", "o3", "1.51-o3", "1.53-o3"):
+    for name in ("o0", "o3", *(f"{v}-o3" for v in dumped)):
         v = OUT / f"tokio-values-{name}"
         post.append(task(generate_core, Path(f"{v}.core"), 5, CORE_DEFAULT, [v], [str(v)], extra_env=core_env))
         tokio_outs.extend([Path(f"{v}.core"), Path(f"{v}.core.log")])
@@ -1076,7 +1081,7 @@ def gc_stale_outputs() -> None:
                 pass
     if TOKIO_TARGET.is_dir():
         for entry in TOKIO_TARGET.iterdir():
-            if entry.name not in {"1.54", "1.53", "1.51"}:
+            if entry.name not in {"1.54", *TOKIO_LTS_RELEASES}:
                 shutil.rmtree(entry, ignore_errors=True) if entry.is_dir() and not entry.is_symlink() else entry.unlink(missing_ok=True)
                 removed_tokio += 1
     if removed_files or removed_tokio:

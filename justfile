@@ -251,12 +251,12 @@ fuzz *ARGS:
     [[ " {{decoding_fuzz_targets}} " == *" $target "* ]] && leaks=0
     ASAN_OPTIONS="detect_leaks=$leaks" cargo fuzz run --codegen-units 16 "$target" -- -detect_leaks="$leaks" "$@"
 
-# Developer tools & benchmarks: `just tool <bench|bench-smoke|cache-push|compiler-matrix|overhead|syscall-overhead|snapshot-pause|node-load|chunk-bench|dump|timings|unwind-oracle|probe-cost|profile-instructions|profile-heap|profile-counters> [args]`.
+# Developer tools & benchmarks: `just tool <bench|bench-smoke|cache-push|compiler-matrix|rust-matrix|overhead|syscall-overhead|snapshot-pause|node-load|chunk-bench|dump|timings|unwind-oracle|probe-cost|profile-instructions|profile-heap|profile-counters> [args]`.
 [group('focused')]
 [script("bash", "-euo", "pipefail")]
 tool *ARGS:
     if (( $# == 0 )); then
-        echo "usage: just tool <bench|bench-smoke|cache-push|compiler-matrix|overhead|syscall-overhead|snapshot-pause|node-load|chunk-bench|dump|timings|unwind-oracle|probe-cost|profile-instructions|profile-heap|profile-counters> [args...]" >&2
+        echo "usage: just tool <bench|bench-smoke|cache-push|compiler-matrix|rust-matrix|overhead|syscall-overhead|snapshot-pause|node-load|chunk-bench|dump|timings|unwind-oracle|probe-cost|profile-instructions|profile-heap|profile-counters> [args...]" >&2
         exit 2
     fi
     cmd="$1"; shift
@@ -266,6 +266,10 @@ tool *ARGS:
             if [[ -n "${MICROSCOPE_COMPILER_MATRIX:-}" ]]; then exec ./scripts/compiler-matrix.sh "$@"; fi
             command -v nix >/dev/null 2>&1 || export PATH="$PATH:/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin:${HOME}/.nix-profile/bin"
             MICROSCOPE_SHELL=compiler-matrix exec ./scripts/dev.sh --command ./scripts/compiler-matrix.sh "$@"
+            ;;
+        rust-matrix)
+            command -v nix >/dev/null 2>&1 || export PATH="$PATH:/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin:${HOME}/.nix-profile/bin"
+            MICROSCOPE_SHELL=rust-matrix exec ./scripts/dev.sh --command ./scripts/rust-matrix.sh "$@"
             ;;
         bench|overhead|snapshot-pause)
             exec ./scripts/hermetic.sh bash --norc -euo pipefail -c '

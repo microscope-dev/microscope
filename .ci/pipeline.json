@@ -44,6 +44,13 @@
       "kernel": "lts-6.12",
       "timeout_minutes": 45
     },
+    "rust-matrix": {
+      "labels": ["x86_64-linux"],
+      "run": "NEXTEST_PROFILE=ci just tool rust-matrix",
+      "on": ["nightly"],
+      "kernel": "lts-6.12",
+      "timeout_minutes": 45
+    },
     "fuzz": {
       "labels": ["x86_64-linux"],
       "run": "just fuzz-nightly 30",
