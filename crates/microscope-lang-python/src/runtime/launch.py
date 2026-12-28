@@ -13,127 +13,192 @@ else:
     elif _microscope_path is not None and _microscope_path.startswith('1'):
         _os.environ['PYTHONPATH'] = _microscope_path[1:]
 _microscope_here = _os.path.dirname(_os.path.abspath(__file__))
-_sys.path[:] = [_entry for _entry in _sys.path
-                if _os.path.abspath(_entry or _os.curdir) != _microscope_here]
+_sys.path[:] = [
+    _entry for _entry in _sys.path
+    if _os.path.abspath(_entry or _os.curdir) != _microscope_here
+]
 
 
-def _microscope_bootstrap(wake, here):
-    import os
-    import select
-    import sys
-    import time
-    import _thread
+def _microscope_open_channel(wake, here):
+    try:
+        with open(_os.path.join(here, 'pid'), 'rb') as file:
+            launched = int(file.read(32))
+    except (OSError, ValueError):
+        launched = None
+    path = wake if launched == _os.getpid() else _os.path.join(here, f'wake-{_os.getpid()}')
+    try:
+        return _os.open(path, _os.O_RDONLY | _os.O_NONBLOCK | _os.O_CLOEXEC)
+    except OSError:
+        return None
 
-    if wake is None or os.path.dirname(wake) != here or sys.version_info[:2] not in (
-            (3, 12), (3, 13)):
-        return
 
-    def own_channel():
+def _microscope_run_script(path):
+    try:
+        with open(path, 'rb') as file:
+            source = file.read()
+        exec(compile(source, path, 'exec'), {'__name__': '__microscope__'})
+    except BaseException:  # fail-safe: injected script error must not kill launch waiter
+        pass
 
+
+def _microscope_close_fd(fd):
+    if fd is not None:
         try:
-            with open(os.path.join(here, 'pid'), 'rb') as file:
-                launched = int(file.read(32))
-        except (OSError, ValueError):
-            launched = None
-        path = wake if launched == os.getpid() else os.path.join(here, f'wake-{os.getpid()}')
-        try:
-            return os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+            _os.close(fd)
         except OSError:
-            return None
-
-    module = type(sys)('_microscope_bootstrap')
-    sys.modules['_microscope_bootstrap'] = module
-
-    state = {
-        'channel': None,
-        'pending': b'',
-        'stop_r': None,
-        'stop_w': None,
-        'done': None,
-        'tid': 0,
-        'agent_fd': None,
-        'agent_on_wake': None,
-        'agent_on_eof': None,
-        'agent_on_tick': None,
-    }
-
-    def run(path):
-
-        try:
-            with open(path, 'rb') as file:
-                source = file.read()
-            exec(compile(source, path, 'exec'), {'__name__': '__microscope__'})
-        except BaseException:
             pass
 
-    def take(data):
-        state['pending'] += data
-        *lines, state['pending'] = state['pending'].split(b'\n')
+
+class _MicroscopeWaiter:
+    __slots__ = (
+        'wake',
+        'here',
+        'module',
+        'select_mod',
+        'poll_ctor',
+        'pollin',
+        'time_mod',
+        'thread_mod',
+        'channel',
+        'pending',
+        'stop_r',
+        'stop_w',
+        'done',
+        'tid',
+        'agent_fd',
+        'agent_on_wake',
+        'agent_on_eof',
+        'agent_on_tick',
+    )
+
+    def __init__(self, wake, here, module, select_mod, time_mod, thread_mod):
+        self.wake = wake
+        self.here = here
+        self.module = module
+        self.select_mod = select_mod
+        self.poll_ctor = getattr(select_mod, 'poll', None)
+        self.pollin = getattr(select_mod, 'POLLIN', 1)
+        self.time_mod = time_mod
+        self.thread_mod = thread_mod
+        self.channel = None
+        self.pending = b''
+        self.stop_r = None
+        self.stop_w = None
+        self.done = None
+        self.tid = 0
+        self.agent_fd = None
+        self.agent_on_wake = None
+        self.agent_on_eof = None
+        self.agent_on_tick = None
+
+    def _wait_readable(self, fds, timeout_ms):
+        if self.poll_ctor is not None:
+            poller = self.poll_ctor()
+            for fd in fds:
+                poller.register(fd, self.pollin)
+            return [fd for fd, _ in poller.poll(timeout_ms)]
+        ready, _, _ = self.select_mod.select(fds, [], [], timeout_ms / 1000.0)
+        return ready
+
+    def _clear_agent_watch(self):
+        on_eof = self.agent_on_eof
+        self.agent_fd = None
+        self.agent_on_wake = None
+        self.agent_on_eof = None
+        self.agent_on_tick = None
+        return on_eof
+
+    def take(self, data):
+        self.pending += data
+        *lines, self.pending = self.pending.split(b'\n')
         for line in lines:
             if line:
-                run(os.fsdecode(line))
+                _microscope_run_script(_os.fsdecode(line))
 
-    def start_waiter():
-        channel = state['channel']
-        if (channel is None and state['agent_fd'] is None) or state['done'] is not None:
+    def start_waiter(self):
+        channel = self.channel
+        if (channel is None and self.agent_fd is None) or self.done is not None:
             return
-        stop_r, stop_w = os.pipe()
-        os.set_blocking(stop_r, False)
-        os.set_blocking(stop_w, False)
-        done = _thread.allocate_lock()
+        stop_r, stop_w = _os.pipe()
+        _os.set_blocking(stop_r, False)
+        _os.set_blocking(stop_w, False)
+        done = self.thread_mod.allocate_lock()
         done.acquire()
-        started = _thread.allocate_lock()
+        started = self.thread_mod.allocate_lock()
         started.acquire()
-        state['stop_r'] = stop_r
-        state['stop_w'] = stop_w
-        state['done'] = done
-        _thread.start_new_thread(waiting, (channel, stop_r, done, started))
+        self.stop_r = stop_r
+        self.stop_w = stop_w
+        self.done = done
+        self.thread_mod.start_new_thread(self._waiting_loop, (channel, stop_r, done, started))
         started.acquire()
 
-    def watch_agent(wake_fd, on_wake, on_eof, on_tick=None):
-        state['agent_fd'] = wake_fd
-        state['agent_on_wake'] = on_wake
-        state['agent_on_eof'] = on_eof
-        state['agent_on_tick'] = on_tick
-        stop_w = state['stop_w']
+    def watch_agent(self, wake_fd, on_wake, on_eof, on_tick=None):
+        self.agent_fd = wake_fd
+        self.agent_on_wake = on_wake
+        self.agent_on_eof = on_eof
+        self.agent_on_tick = on_tick
+        stop_w = self.stop_w
         if stop_w is not None:
             try:
-                os.write(stop_w, b'r')
+                _os.write(stop_w, b'r')
             except OSError:
                 pass
         elif wake_fd is not None:
-            start_waiter()
+            self.start_waiter()
 
-    module.watch_agent = watch_agent
-    module.helper_tid = lambda: state['tid']
-
-    def serve(channel):
-
-        module.main = _thread.get_ident()
-        state['channel'], state['pending'] = channel, b''
+    def serve(self, channel):
+        self.module.main = self.thread_mod.get_ident()
+        self.channel = channel
+        self.pending = b''
         try:
-            while data := os.read(channel, 4096):
-                take(data)
+            while data := _os.read(channel, 4096):
+                self.take(data)
             return
         except BlockingIOError:
             pass
-        start_waiter()
+        self.start_waiter()
 
-    poll_ctor = getattr(select, 'poll', None)
-    pollin = getattr(select, 'POLLIN', 1)
+    def _handle_stop_fd(self, stop_r):
+        try:
+            sig = _os.read(stop_r, 64)
+        except BlockingIOError:
+            return False
+        except OSError:
+            return True
+        return not sig or b'q' in sig
 
-    def wait_readable(fds, timeout_ms):
-        if poll_ctor is not None:
-            poller = poll_ctor()
-            for fd in fds:
-                poller.register(fd, pollin)
-            return [fd for fd, _ in poller.poll(timeout_ms)]
-        ready, _, _ = select.select(fds, [], [], timeout_ms / 1000.0)
-        return ready
+    def _handle_channel_fd(self, channel):
+        try:
+            data = _os.read(channel, 4096)
+        except (BlockingIOError, InterruptedError):
+            return channel, False
+        except OSError:
+            return None, False
+        if not data:
+            return None, self.agent_fd is None
+        self.take(data)
+        return channel, False
 
-    def waiting(channel, stop_r, done, started):
-        tid = _thread.get_native_id()
-        state['tid'] = tid
+    def _handle_agent_fd(self, afd, channel):
+        try:
+            data = _os.read(afd, 4096)
+        except (BlockingIOError, InterruptedError):
+            return False
+        except OSError:
+            data = b''
+        if not data:
+            on_eof = self._clear_agent_watch()
+            if on_eof is not None:
+                on_eof()
+            return channel is None
+        on_wake = self.agent_on_wake
+        if on_wake is not None:
+            on_wake(data)
+        return False
+
+    def _waiting_loop(self, channel, stop_r, done, started):
+        tid = self.thread_mod.get_native_id()
+        self.tid = tid
         try:
             with open(f'/proc/self/task/{tid}/comm', 'w') as file:
                 file.write('microscope')
@@ -145,141 +210,109 @@ def _microscope_bootstrap(wake, here):
                 fds = [stop_r]
                 if channel is not None:
                     fds.append(channel)
-                afd = state['agent_fd']
+                afd = self.agent_fd
                 if afd is not None:
                     fds.append(afd)
                 try:
-                    ready = wait_readable(fds, 50)
+                    ready = self._wait_readable(fds, 50)
                 except InterruptedError:
                     continue
                 except (OSError, ValueError):
-                    on_eof = state['agent_on_eof']
-                    state['agent_fd'] = None
-                    state['agent_on_wake'] = None
-                    state['agent_on_eof'] = None
-                    state['agent_on_tick'] = None
+                    on_eof = self._clear_agent_watch()
                     if on_eof is not None:
                         on_eof()
                     return
                 if not ready:
-                    on_tick = state['agent_on_tick']
+                    on_tick = self.agent_on_tick
                     if on_tick is not None:
                         on_tick()
                     continue
                 if stop_r in ready:
-                    try:
-                        sig = os.read(stop_r, 64)
-                    except BlockingIOError:
-                        continue
-                    except OSError:
-                        return
-                    if not sig or b'q' in sig:
+                    if self._handle_stop_fd(stop_r):
                         return
                     continue
                 if channel is not None and channel in ready:
-                    try:
-                        data = os.read(channel, 4096)
-                    except BlockingIOError:
-                        continue
-                    except InterruptedError:
-                        continue
-                    except OSError:
-                        channel = None
-                        continue
-                    if not data:
-                        channel = None
-                        if state['agent_fd'] is None:
-                            return
-                        continue
-                    take(data)
+                    channel, should_exit = self._handle_channel_fd(channel)
+                    if should_exit:
+                        return
                 if afd is not None and afd in ready:
-                    try:
-                        data = os.read(afd, 4096)
-                    except BlockingIOError:
-                        continue
-                    except InterruptedError:
-                        continue
-                    except OSError:
-                        data = b''
-                    if not data:
-                        on_eof = state['agent_on_eof']
-                        state['agent_fd'] = None
-                        state['agent_on_wake'] = None
-                        state['agent_on_eof'] = None
-                        state['agent_on_tick'] = None
-                        if on_eof is not None:
-                            on_eof()
-                        if channel is None:
-                            return
-                    else:
-                        on_wake = state['agent_on_wake']
-                        if on_wake is not None:
-                            on_wake(data)
+                    if self._handle_agent_fd(afd, channel):
+                        return
         finally:
             done.release()
 
-    def before_fork():
-        done = state['done']
+    def before_fork(self):
+        done = self.done
         if done is None:
             return
-        tid = state['tid']
-        stop_w = state['stop_w']
-        stop_r = state['stop_r']
+        tid = self.tid
+        stop_w = self.stop_w
+        stop_r = self.stop_r
         if stop_w is not None:
             try:
-                os.write(stop_w, b'q')
+                _os.write(stop_w, b'q')
             except OSError:
                 pass
         done.acquire()
-        state['done'] = None
-        state['tid'] = 0
-        state['stop_r'] = None
-        state['stop_w'] = None
-        for fd in (stop_r, stop_w):
-            if fd is not None:
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
+        self.done = None
+        self.tid = 0
+        self.stop_r = None
+        self.stop_w = None
+        _microscope_close_fd(stop_r)
+        _microscope_close_fd(stop_w)
         if tid:
             task = f'/proc/self/task/{tid}'
-            deadline = time.monotonic() + 0.5
-            while os.path.exists(task) and time.monotonic() < deadline:
-                time.sleep(0)
+            deadline = self.time_mod.monotonic() + 0.5
+            while _os.path.exists(task) and self.time_mod.monotonic() < deadline:
+                self.time_mod.sleep(0)
 
-    def after_parent():
-        if (state['channel'] is not None or state['agent_fd'] is not None) and state['done'] is None:
-            start_waiter()
+    def after_parent(self):
+        if (self.channel is not None or self.agent_fd is not None) and self.done is None:
+            self.start_waiter()
 
-    def forked():
-
-        for key in ('channel', 'stop_r', 'stop_w'):
-            fd = state[key]
-            if fd is not None:
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
-                state[key] = None
-        state['done'] = None
-        state['tid'] = 0
-        state['agent_fd'] = None
-        state['agent_on_wake'] = None
-        state['agent_on_eof'] = None
-        state['agent_on_tick'] = None
-        channel = own_channel()
+    def forked(self):
+        _microscope_close_fd(self.channel)
+        _microscope_close_fd(self.stop_r)
+        _microscope_close_fd(self.stop_w)
+        self.channel = None
+        self.stop_r = None
+        self.stop_w = None
+        self.done = None
+        self.tid = 0
+        self._clear_agent_watch()
+        channel = _microscope_open_channel(self.wake, self.here)
         if channel is not None:
-            serve(channel)
+            self.serve(channel)
 
-    os.register_at_fork(before=before_fork, after_in_parent=after_parent, after_in_child=forked)
-    channel = own_channel()
+
+def _microscope_bootstrap(wake, here):
+    if wake is None or _os.path.dirname(wake) != here or _sys.version_info[:2] not in (
+            (3, 12), (3, 13)):
+        return
+
+    import select
+    import time
+    import _thread
+
+    module = type(_sys)('_microscope_bootstrap')
+    _sys.modules['_microscope_bootstrap'] = module
+    waiter = _MicroscopeWaiter(wake, here, module, select, time, _thread)
+    module.watch_agent = waiter.watch_agent
+    module.helper_tid = lambda: waiter.tid
+
+    _os.register_at_fork(
+        before=waiter.before_fork,
+        after_in_parent=waiter.after_parent,
+        after_in_child=waiter.forked,
+    )
+    channel = _microscope_open_channel(wake, here)
     if channel is not None:
-        serve(channel)
+        waiter.serve(channel)
 
 
 try:
     _microscope_bootstrap(_microscope_wake, _microscope_here)
-except Exception:
+except Exception:  # fail-safe: bootstrap failure must never break customer startup
     pass
 
 
