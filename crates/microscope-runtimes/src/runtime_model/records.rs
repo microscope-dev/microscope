@@ -40,7 +40,14 @@ pub fn named(image: &dyn RuntimeImage, name: &str) -> Result<TypeReference, Miss
                     )
             })
         })
-        .ok_or_else(|| format!("the program describes no type {name}").into())
+        .ok_or_else(|| {
+            // Every Rust program with types has this one.
+            if image.types_named("u8").is_empty() {
+                "it was built without types; set `debug = 2` in its Cargo profile".into()
+            } else {
+                format!("the program describes no type {name}").into()
+            }
+        })
 }
 
 fn name_of(image: &dyn RuntimeImage, ty: TypeReference) -> Arc<str> {

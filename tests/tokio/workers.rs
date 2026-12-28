@@ -692,21 +692,18 @@ pub async fn check_saved_local(
 
 #[tokio::test]
 async fn a_build_without_types_refuses_tasks_and_says_why() {
-    let context =
-        "std::sys::thread_local::native::eager::Storage<tokio::runtime::context::Context>";
+    let advice = "it was built without types; set `debug = 2` in its Cargo profile";
     for (fixture, lines) in UNTYPED.into_iter().zip([true, false]) {
         let mut workers = Workers::parked(fixture, false).await;
         let (tasks, gaps) = workers.tasks(64).await;
         assert!(tasks.is_empty(), "{fixture}: {tasks:#?}");
         let error = gaps.join("; ");
-        assert!(
-            error.contains(&format!("the program describes no type {context}")),
-            "{fixture}: {error}"
-        );
+        assert!(error.contains(advice), "{fixture}: {error}");
+        assert!(!error.contains("Storage"), "{fixture}: {error}");
         assert!(!error.contains("version"), "{fixture}: {error}");
         for (id, activity) in workers.activities().await {
             assert!(
-                matches!(&activity, ThreadActivity::Unknown(reason) if reason.contains(context)),
+                matches!(&activity, ThreadActivity::Unknown(reason) if reason.contains(advice)),
                 "{fixture}: thread {id}: {activity:?}"
             );
         }

@@ -933,8 +933,9 @@ fn a_missing_name_makes_only_what_needs_it_unavailable() {
     }));
     let page = without_header.tasks(&memory, 0, 64, true);
     assert!(page.value.tasks.is_empty());
+    let missing = format!("the program describes no type {header}");
     assert!(
-        page.gaps.iter().any(|gap| gap.contains(header)),
+        page.gaps.iter().any(|gap| gap.contains(&missing)),
         "{:?}",
         page.gaps
     );
