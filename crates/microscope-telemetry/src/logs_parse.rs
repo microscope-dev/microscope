@@ -38,8 +38,8 @@ const fn parse_pino_level(level: i64) -> Option<(u8, &'static str)> {
 }
 
 /// Strips ANSI CSI escape sequences (`ESC [ ... <final>`) from the leading
-/// portion of a single line, returning at most `max_chars` visible characters.
-fn strip_ansi_prefix(line: &str, max_chars: usize) -> String {
+/// portion of a text, returning at most `max_chars` visible characters.
+pub fn strip_ansi_prefix(line: &str, max_chars: usize) -> String {
     let mut out = String::with_capacity(line.len().min(max_chars));
     let mut chars = line.chars().peekable();
     while let Some(c) = chars.next() {

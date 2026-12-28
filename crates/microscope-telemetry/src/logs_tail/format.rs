@@ -12,7 +12,7 @@ pub use crate::logs_parse::is_stack_continuation;
 use crate::{
     logs_parse::{
         is_python_exception_line, is_python_traceback_chain, is_python_traceback_header,
-        is_rust_panic_header, parse_level_value, parse_text_level,
+        is_rust_panic_header, parse_level_value, parse_text_level, strip_ansi_prefix,
     },
     normalizer::{RawLog, RawSenderContext, unix_now_ns},
     otlp_json::{parse_hex_16, parse_hex_u64},
@@ -449,6 +449,11 @@ pub fn line_to_raw_log(
     } else if let Some((num, txt)) = parse_text_level(&fields.body) {
         fields.severity = num;
         txt.clone_into(&mut fields.severity_text);
+    }
+
+    // Colours are for the terminal. Between two words they break a search.
+    if fields.body.contains('\x1b') {
+        fields.body = strip_ansi_prefix(&fields.body, usize::MAX);
     }
 
     let now = unix_now_ns();

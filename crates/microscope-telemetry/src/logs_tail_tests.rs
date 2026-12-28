@@ -267,3 +267,31 @@ fn a_rust_panic_is_one_record_and_an_error() {
         assert_eq!(parse_text_level(bodies[0]), None);
     }
 }
+
+/// The terminal shows the colours. The stored text is for searching.
+#[test]
+fn colours_are_left_out_of_the_stored_text() {
+    let sender = RawSenderContext::default();
+    let dim = "\x1b[2m";
+    let off = "\x1b[0m";
+
+    // As `tracing` writes it.
+    let line = format!(
+        "{dim}2026-12-28T10:00:00Z{off} \x1b[31mERROR{off} \x1b[1mjob{off}{dim}:{off} \
+         disk failed \x1b[3mcode{off}{dim}={off}7"
+    );
+    let log = line_to_raw_log(0, "stderr", line, &sender);
+    assert_eq!(
+        log.body,
+        "2026-12-28T10:00:00Z ERROR job: disk failed code=7"
+    );
+    assert_eq!(log.severity_text, "ERROR");
+
+    let json = r#"{"level":"warn","msg":"\u001b[33mslow\u001b[0m disk"}"#;
+    let log = line_to_raw_log(0, "stdout", json.to_owned(), &sender);
+    assert_eq!(log.body, "slow disk");
+
+    let plain = "a [bracket] and 100% of ünicode";
+    let log = line_to_raw_log(0, "stdout", plain.to_owned(), &sender);
+    assert_eq!(log.body, plain);
+}
