@@ -1,6 +1,6 @@
 import { createMemo, createSignal } from "solid-js";
 
-import type { View } from "./timeseries";
+import type { View } from "./view";
 
 /** Drags shorter than this, in CSS pixels, are clicks or taps. */
 const DRAG = 4;

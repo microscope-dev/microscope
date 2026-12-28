@@ -7,7 +7,6 @@ import type { Tree } from "../src/dashboards/model";
 import { treeSlice } from "../src/dashboards/packages/tree";
 import { formatDurationNs, formatSignedValue, formatValue } from "../src/time/format";
 import { decodeAnswer, encodeValue, visualizerNames } from "../src/visualize/protocol";
-import { validate } from "../src/visualize/visualization";
 
 const WASM_BYTES = readFileSync(path.join(import.meta.dirname, "../generated/visualizers.wasm"));
 const WASM_MODULE = new WebAssembly.Module(WASM_BYTES);
@@ -59,7 +58,7 @@ function drawProfile(tree: Tree, mark: "flame" | "functions" | "comparison") {
     slice.rows.length,
   );
   if (answer.kind === "error") throw new Error(answer.message);
-  return validate(answer.visualization, slice.rows.length);
+  return answer.visualization;
 }
 
 describe("shared duration and number formatters", () => {

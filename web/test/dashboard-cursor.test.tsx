@@ -5,10 +5,11 @@ import type { Rows, Tree } from "../src/dashboards/model";
 import { prepare, resolveVisualModule } from "../src/dashboards/packages";
 import { createTimeCursor, Visualization } from "../src/dashboards/Visualization";
 import { setUtc } from "../src/time/zone";
-import { zonesFor } from "../src/visualize/protocol";
-import { validate } from "../src/visualize/visualization";
+import { decodeAnswer, zonesFor } from "../src/visualize/protocol";
+import { VisualizationError } from "../src/visualize/visualization";
 import { render } from "./render";
 import { context, framed } from "./sandboxes";
+import { encodeSimpleAnswer } from "./wasm-fixtures";
 
 import styles from "../src/dashboards/board.module.css";
 
@@ -213,18 +214,24 @@ test("a bundled chart sends exact epoch boundaries through the worker", async ()
   });
 });
 
-test("time axes accept only bounded, increasing decimal timestamps on row plots", () => {
-  const plot = { type: "visualization", width: 10, height: 10, shapes: [] };
-  const valid = { fromNs: "-1", toNs: "0" };
-  expect(() => validate({ ...plot, timeAxis: valid })).toThrow();
-  for (const timeAxis of [
-    null,
-    { ...valid, sql: "select 1" },
-    { ...valid, fromNs: 0 },
-    { ...valid, fromNs: "0" },
-    { ...valid, toNs: "1".repeat(21) },
-  ]) {
-    expect(() => validate({ ...plot, timeAxis }, 2)).toThrow();
+test("time axes accept only increasing timestamps on row plots", () => {
+  const withTime = (showsTime: [bigint, bigint]) =>
+    encodeSimpleAnswer({
+      width: 10,
+      height: 10,
+      marks: [{ kind: "rect", x: 0, y: 0, w: 10, h: 10, showsTime }],
+    });
+  const ok = decodeAnswer(withTime([-1n, 0n]), 2);
+  expect(ok.kind === "drawing" && ok.visualization.timeAxis).toEqual({ fromNs: "-1", toNs: "0" });
+  const ignoredWithoutRows = decodeAnswer(withTime([-1n, 0n]));
+  expect(ignoredWithoutRows.kind === "drawing" && ignoredWithoutRows.visualization.timeAxis).toBe(
+    undefined,
+  );
+  for (const range of [
+    [0n, 0n],
+    [10n, 5n],
+  ] as [bigint, bigint][]) {
+    expect(() => decodeAnswer(withTime(range), 2)).toThrow(VisualizationError);
   }
 });
 

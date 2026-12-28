@@ -15,7 +15,7 @@ import {
   hitTimeline,
 } from "../src/charts/timeline/render";
 import { Timeline } from "../src/charts/timeline/Timeline";
-import type { View } from "../src/charts/timeseries";
+import type { View } from "../src/charts/view";
 import { setPrefs } from "../src/prefs";
 import type { Column, SortKey } from "../src/table/rows";
 import { Table } from "../src/table/Table";
