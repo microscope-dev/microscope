@@ -59,7 +59,7 @@ pub fn spells(mangled: &str, name: &str) -> bool {
 
     let (written, written_parameters) = split_parameters(name);
     let (qualified, written) = match scheme {
-        Scheme::Rust => (rust_spelling(head), rust_spelling(written)),
+        Scheme::Rust => return microscope_primitives::rust_names::spells(&demangled, name),
         Scheme::Cpp => (without_return_type(head).to_owned(), written.to_owned()),
         Scheme::D => (head.to_owned(), written.to_owned()),
     };
@@ -295,15 +295,6 @@ fn without_template_arguments(name: &str) -> &str {
     find_outside(name, |_, character| character == '<')
         .filter(|_| name.ends_with('>'))
         .map_or(name, |at| &name[..at])
-}
-
-fn rust_spelling(name: &str) -> String {
-    let unwrapped = name.strip_prefix('<').and_then(|inner| {
-        let close = closing(inner)?;
-        (!inner[..close].contains(" as "))
-            .then(|| format!("{}{}", &inner[..close], &inner[close + 1..]))
-    });
-    unwrapped.as_deref().unwrap_or(name).replace("::<", "<")
 }
 
 #[must_use]

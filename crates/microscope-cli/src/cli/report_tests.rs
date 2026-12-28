@@ -1956,3 +1956,35 @@ fn grouped_formats_thousands_separators_while_json_stays_numeric() {
     assert_eq!(report::grouped(155_440_051), "155,440,051");
     assert_eq!(report::grouped(1_000_000_000), "1,000,000,000");
 }
+
+#[test]
+fn report_focus_takes_a_rust_method_by_its_type_or_its_trait() {
+    let slow = "<prof::Slow as prof::Step>::step";
+    let fast = "<prof::Fast<u8> as prof::Step>::step";
+    let push = "<prof::Stack<u8>>::push";
+    let profile = fixture(
+        "executions",
+        &[
+            (&[("main", 1), (slow, 2)], 30),
+            (&[("main", 1), (fast, 3), (push, 4)], 10),
+        ],
+    );
+    let mut options = options();
+    let mut focus = |name| {
+        options.focus = Some(name);
+        let mut out = Vec::new();
+        report::write(&profile, None, &options, &mut out)
+            .map(|()| String::from_utf8(out).unwrap().replace(name, "NAME"))
+            .map_err(|error| error.to_string())
+    };
+
+    assert_eq!(focus("Slow::step"), focus(slow));
+    assert_eq!(focus("prof::Slow::step"), focus(slow));
+    assert_eq!(focus("Fast::step"), focus(fast));
+    assert_eq!(focus("Stack::push"), focus(push));
+    assert!(focus(slow).unwrap().contains("Total: 30 executions"));
+
+    let both = focus("Step::step").unwrap_err();
+    assert!(both.contains("2 things are named Step::step"), "{both}");
+    assert!(focus("Slow::push").is_err());
+}

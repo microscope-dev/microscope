@@ -298,3 +298,57 @@ async fn stopped_frame(scenario: &Scenario, thread: ThreadId) -> (String, String
 
     (function, file, source.line.get())
 }
+
+#[tokio::test]
+async fn a_rust_method_goes_by_its_type_and_by_its_trait() {
+    const SOURCE: &str = "tests/fixtures/rust/names.rs";
+    let all = ["Square::area", "Circle::area", "Stack::area"];
+
+    for (location, methods) in [
+        ("Square::area", &["Square::area"][..]),
+        ("names::Square::area", &["Square::area"]),
+        ("Shape::area", &all),
+        // A bare name finds the functions with exactly that name.
+        ("area", &all[..2]),
+        ("Stack::area", &["Stack::area"]),
+        ("Stack::push", &["Stack::push"]),
+        ("Stack<u8>::push", &["Stack::push"]),
+    ] {
+        let mut scenario = Scenario::launch("names-rust");
+        scenario.add_breakpoint(location).await;
+
+        let mut stops = BTreeSet::new();
+        while let StopReason::Breakpoint { .. } = if stops.is_empty() {
+            scenario.run_to_stop().await
+        } else {
+            scenario.resume_to_stop().await
+        } {
+            for (thread, _) in thread_hits(&scenario).await {
+                stops.insert(stopped_frame(&scenario, thread).await.2);
+            }
+        }
+
+        let expected = methods
+            .iter()
+            .map(|method| source_line(SOURCE, &format!("// NAME: {method}")))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(stops, expected, "{location}");
+        scenario.shutdown().await;
+    }
+
+    let scenario = Scenario::launch("names-rust");
+    for other in [
+        "Circle::push",
+        "Shape::push",
+        "quare::area",
+        "Stack<u16>::push",
+    ] {
+        let error = scenario
+            .handle()
+            .add_breakpoint(BreakpointSpec::Function(other.into()))
+            .await
+            .expect_err(other);
+        assert!(matches!(error, Error::FunctionNotFound(_)), "{error:?}");
+    }
+    scenario.shutdown().await;
+}

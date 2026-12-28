@@ -713,6 +713,7 @@ impl<'a> Keys<'a> {
                 candidate
                     .strip_suffix(name)
                     .is_some_and(|prefix| prefix.ends_with("::"))
+                    || microscope_primitives::rust_names::spells(&candidate, name)
             })
             .collect()
     }
