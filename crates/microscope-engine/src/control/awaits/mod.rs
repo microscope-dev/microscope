@@ -35,6 +35,11 @@ pub struct AwaitStep {
 
     source: Option<SourceLocation>,
 
+    /// The first line of the body, once the step has entered it from the top
+    /// because where the future resumes is unknown. The code from there to the
+    /// await has this line.
+    entered: Option<SourceLocation>,
+
     waiting: BTreeSet<VirtualAddress>,
 
     drop_glue: BTreeSet<VirtualAddress>,
@@ -134,6 +139,7 @@ pub(super) fn await_step<P: LiveTraceOps>(
         future,
         inlined,
         source: start.source.clone(),
+        entered: None,
         waiting: BTreeSet::new(),
         drop_glue: BTreeSet::new(),
         inlined_drops: BTreeSet::new(),
@@ -376,6 +382,7 @@ pub(super) fn step_suspended<P: LiveTraceOps>(
         future,
         inlined,
         source,
+        entered: None,
         waiting,
         drop_glue,
         inlined_drops,
@@ -680,6 +687,41 @@ fn resume_point<P: LiveTraceOps>(
     let address = super::async_frames::resume_address(&module.image, &functions, state)?;
     module.loaded.virtual_address(address).ok()
 }
+/// The entry of the future's body after its prologue, and the line there.
+fn body_entry<P: LiveTraceOps>(
+    ctrl: &Controller<P>,
+    future: RunningFuture,
+) -> Option<(VirtualAddress, SourceLocation)> {
+    let module = ctrl.target_view().module_of(future.ty)?;
+    let functions = module.image.coroutine_functions(future.ty.id);
+    let mut entries = functions
+        .iter()
+        .flat_map(|function| function.instances())
+        .filter(|instance| instance.is_out_of_line())
+        .flat_map(crate::image::functions::CodeInstance::recommended_entries);
+    let entry = entries.next()?.address;
+    if entries.next().is_some() {
+        return None;
+    }
+
+    let source = module.image.locate(entry).source?;
+    Some((module.loaded.virtual_address(entry).ok()?, source))
+}
+fn line_at_entry<P: LiveTraceOps>(
+    ctrl: &Controller<P>,
+    future: RunningFuture,
+    address: VirtualAddress,
+) -> Option<SourceLocation> {
+    let (entry, source) = body_entry(ctrl, future)?;
+    (entry == address).then_some(source)
+}
+pub(super) fn is_on_the_way_in(start: &StepStart, source: Option<&SourceLocation>) -> bool {
+    start
+        .awaiting
+        .as_ref()
+        .and_then(|awaiting| awaiting.entered.as_ref())
+        .is_some_and(|entered| !super::frames::source_line_changed(Some(entered), source))
+}
 fn waits_at<P: LiveTraceOps>(
     ctrl: &Controller<P>,
     pid: Pid,
@@ -696,6 +738,7 @@ fn waits_at<P: LiveTraceOps>(
     match (state, &awaiting.inlined) {
         (Some(CoroutineStateKind::Returned), _) => Ok(BTreeSet::new()),
         (Some(CoroutineStateKind::Suspended { .. }), None) => resume_point(ctrl, pid, future)
+            .or_else(|| Some(body_entry(ctrl, future)?.0))
             .map(|resumes| BTreeSet::from([resumes]))
             .ok_or_else(|| incomplete(UNKNOWN_RESUMPTION)),
         (Some(CoroutineStateKind::Suspended { .. }), Some(inlined)) => {

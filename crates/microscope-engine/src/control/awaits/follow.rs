@@ -703,6 +703,7 @@ pub(in crate::control) fn reach_resumed_future<P: LiveTraceOps>(
     }
 
     resumed.awaiting = Some(AwaitStep {
+        entered: super::line_at_entry(ctrl, awaiting.future, address),
         waiting: BTreeSet::new(),
         ..awaiting
     });

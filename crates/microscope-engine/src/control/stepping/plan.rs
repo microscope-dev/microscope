@@ -183,6 +183,7 @@ fn reaches_step_destination<P: LiveTraceOps>(
 
             Ok(kind == StepKind::OverSource
                 && source_step_destination(image, location, kind)
+                && !super::super::awaits::is_on_the_way_in(start, source.as_ref())
                 && source_line_changed(start.source.as_ref(), source.as_ref()))
         }
     }

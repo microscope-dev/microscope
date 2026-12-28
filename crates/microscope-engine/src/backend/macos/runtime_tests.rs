@@ -8,7 +8,7 @@
 //!   `hook.dylib` breakpoints, live frames, and profiler Python stack walking).
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -16,7 +16,7 @@ use std::time::Duration;
 use crate::profiler::{
     RecordOptions, SampleSource, SampledStack, StackEnding, StackView, Stopping, record,
 };
-use crate::{BreakpointSpec, Debugger, LaunchOptions, LineNumber, StopReason};
+use crate::{BreakpointSpec, Debugger, LaunchOptions, LineNumber, StepKind, StopReason};
 
 static SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -34,45 +34,26 @@ fn tokio_fixture_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/rust/tokio")
 }
 
-fn build_tokio_fixtures() -> (PathBuf, PathBuf) {
-    let manifest_dir = tokio_fixture_dir();
+/// Builds the Tokio programs, and says where they are.
+fn build_tokio_fixtures() -> PathBuf {
     let target_dir = std::env::temp_dir().join("microscope-macos-tokio-fixture-target");
-    let status = Command::new("cargo")
-        .current_dir(&manifest_dir)
-        .args([
-            "build",
-            "--offline",
-            "-p",
-            "workers",
-            "-p",
-            "panics",
-            "--target-dir",
-        ])
-        .arg(&target_dir)
-        .status()
-        .or_else(|_| {
-            Command::new("cargo")
-                .current_dir(&manifest_dir)
-                .args(["build", "-p", "workers", "-p", "panics", "--target-dir"])
-                .arg(&target_dir)
-                .status()
-        })
-        .expect("build tokio fixtures");
-    let status = if status.success() {
-        status
-    } else {
+    let build = |network: &[&str]| {
         Command::new("cargo")
-            .current_dir(&manifest_dir)
-            .args(["build", "-p", "workers", "-p", "panics", "--target-dir"])
+            .current_dir(tokio_fixture_dir())
+            .args(["build", "-p", "workers", "-p", "panics", "-p", "steps"])
+            .args(network)
+            .arg("--target-dir")
             .arg(&target_dir)
             .status()
-            .expect("build tokio fixtures online")
+            .expect("build tokio fixtures")
+            .success()
     };
-    assert!(status.success(), "cargo build tokio fixtures failed");
-    (
-        target_dir.join("debug/workers"),
-        target_dir.join("debug/panics"),
-    )
+
+    assert!(
+        build(&["--offline"]) || build(&[]),
+        "cargo build tokio fixtures failed"
+    );
+    target_dir.join("debug")
 }
 
 /// 1) Live Tokio runtime + Rust panic hook on macOS arm64: builds the real
@@ -81,7 +62,8 @@ fn build_tokio_fixtures() -> (PathBuf, PathBuf) {
 ///    task inspection, and Rust panic argument decoding (`X0`/`X1`).
 #[tokio::test]
 async fn live_macos_tokio_debugger_and_rust_panic() {
-    let (workers_bin, panics_bin) = build_tokio_fixtures();
+    let bin = build_tokio_fixtures();
+    let (workers_bin, panics_bin) = (bin.join("workers"), bin.join("panics"));
 
     // 1a) Live Tokio async task inspection via `ThreadLocal::MachOTlv` +
     //     Darwin `Lock::PthreadOnceBox`.
@@ -144,6 +126,78 @@ async fn live_macos_tokio_debugger_and_rust_panic() {
         );
 
         let _ = handle.kill().await;
+    }
+
+    // 1c) `next` over an `.await`. One test builds these programs, since Cargo
+    //     replaces them on every build.
+    next_over_a_pending_await_stays_with_its_task(&bin.join("steps")).await;
+}
+
+/// `next` over an `.await` ends on the next line of the same task, though two
+/// others run the same functions.
+async fn next_over_a_pending_await_stays_with_its_task(steps: &Path) {
+    let source = fs::read_to_string(tokio_fixture_dir().join("steps/src/main.rs"))
+        .expect("read the source of steps");
+    let line = |marker: &str| {
+        let at = source.lines().position(|line| line.contains(marker));
+        1 + u64::try_from(at.expect(marker)).expect("small")
+    };
+
+    for (from, to) in [
+        ("// AWAIT: inner", "// STEP: inner-after"),
+        ("// AWAIT: outer", "// STEP: outer-after"),
+        ("// STEP: task", "// AWAIT: rounds"),
+        ("// AWAIT: rounds", "truth::end(me);"),
+    ] {
+        let debugger = Debugger::new(steps).expect("open the program");
+        let handle = debugger.handle();
+        let breakpoint = handle
+            .add_breakpoint(BreakpointSpec::Source {
+                path: "steps/src/main.rs".into(),
+                line: LineNumber::new(line(from)).expect("one-based"),
+            })
+            .await
+            .expect("break at the await");
+        let reason = handle.run().await.expect("run to the await");
+        assert!(
+            matches!(reason, StopReason::Breakpoint { .. }),
+            "{reason:?}"
+        );
+        handle
+            .remove_breakpoint(breakpoint.id)
+            .await
+            .expect("remove the breakpoint");
+
+        let task = stopped_task(&handle).await;
+        let kind = StepKind::OverSource;
+        assert_eq!(
+            handle.step(kind).await.expect("step over the await"),
+            StopReason::Step { kind },
+            "{from}"
+        );
+
+        let place = handle.current_location().await.expect("where it stopped");
+        let stopped = place.image.source.map(|source| source.line.get());
+        assert_eq!(stopped, Some(line(to)), "{from}");
+        assert_eq!(stopped_task(&handle).await, task, "{from}");
+        handle.kill().await.expect("end the program");
+    }
+}
+
+async fn stopped_task(handle: &crate::DebuggerHandle) -> u64 {
+    let snapshot = handle.snapshot().await.expect("the state");
+    let crate::InferiorState::Stopped { thread_id, .. } = snapshot.inferior else {
+        panic!("not stopped: {:?}", snapshot.inferior);
+    };
+    let thread = snapshot
+        .threads
+        .iter()
+        .find(|thread| thread.id == thread_id)
+        .expect("the stopped thread");
+
+    match &thread.activity {
+        Some(crate::ThreadActivity::Task { task, .. }) => task.number,
+        other => panic!("runs no task: {other:?}"),
     }
 }
 
