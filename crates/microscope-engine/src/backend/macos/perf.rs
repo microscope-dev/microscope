@@ -357,11 +357,14 @@ impl Events {
         self.shared.suspend_durations_ns()
     }
 
-    pub fn drain(&self, out: &mut Vec<u8>) -> usize {
+    #[cfg(test)]
+    pub fn drain_events(&self, out: &mut Vec<crate::target::sample_event::SampleEvent>) -> usize {
         let mut blocks = Blocks::default();
         let n = self.shared.drain_blocks(&mut blocks);
         for block in blocks.filled {
-            out.extend_from_slice(&block);
+            if let crate::target::sample_event::SampleBlock::Events(mut events) = block {
+                out.append(&mut events);
+            }
         }
         n
     }

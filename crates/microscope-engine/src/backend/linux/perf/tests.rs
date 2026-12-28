@@ -252,7 +252,10 @@ fn a_reader_that_falls_behind_shortens_stacks_instead_of_pausing_sampling() {
     assert!(blocks.filled.len() > 1, "{} blocks", blocks.filled.len());
     let (mut long, mut short) = (0, 0);
     for block in &blocks.filled {
-        let mut rest = block.as_slice();
+        let crate::target::sample_event::SampleBlock::PerfBytes(bytes) = block else {
+            continue;
+        };
+        let mut rest = bytes.as_slice();
         while let Some(Ok((record, length))) = decode::next(rest) {
             rest = &rest[length..];
             if let decode::Record::Sample(sample) = record {

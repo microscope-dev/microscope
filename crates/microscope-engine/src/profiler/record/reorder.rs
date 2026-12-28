@@ -25,6 +25,18 @@ impl Processor {
         self.ingest_blocks(batches, blocks, watermark);
     }
 
+    #[cfg(test)]
+    pub fn ingest_events(
+        &mut self,
+        events: Vec<crate::target::sample_event::SampleEvent>,
+        watermark: Option<u64>,
+    ) {
+        let mut batches = std::mem::take(&mut self.reorder.batches);
+        let added = batches.push_events(events);
+        let blocks = span_with(self.reorder.loading_blocks.take(), &added);
+        self.ingest_blocks(batches, blocks, watermark);
+    }
+
     pub fn ingest_drained(
         &mut self,
         drain: impl FnOnce(&mut perf::Blocks),
@@ -53,19 +65,15 @@ impl Processor {
             return;
         };
         for block in blocks.clone() {
-            let mut offset = 0;
-            while let Some(bytes) = batches.bytes(block).get(offset..)
-                && !bytes.is_empty()
-            {
-                let Some(Ok((record, length))) = decode::next_with_options(
-                    bytes,
-                    &outputs,
-                    &self.sink.raw_ids,
-                    self.sink.fixed_periods(),
-                ) else {
-                    break;
-                };
-                offset += length;
+            let mut cursor = 0;
+            while let Some(Ok((record, _, next_cursor))) = batches.next_in_block(
+                block,
+                cursor,
+                &outputs,
+                &self.sink.raw_ids,
+                self.sink.fixed_periods(),
+            ) {
+                cursor = next_cursor;
                 self.observe_early(&record);
                 if let decode::Record::Fork { pid, ppid, tid, .. } = record
                     && tid == pid.leader()
@@ -77,19 +85,15 @@ impl Processor {
             }
         }
         for block in blocks {
-            let mut offset = 0;
-            while let Some(bytes) = batches.bytes(block).get(offset..)
-                && !bytes.is_empty()
-            {
-                let Some(Ok((record, length))) = decode::next_with_options(
-                    bytes,
-                    &outputs,
-                    &self.sink.raw_ids,
-                    self.sink.fixed_periods(),
-                ) else {
-                    break;
-                };
-                offset += length;
+            let mut cursor = 0;
+            while let Some(Ok((record, _, next_cursor))) = batches.next_in_block(
+                block,
+                cursor,
+                &outputs,
+                &self.sink.raw_ids,
+                self.sink.fixed_periods(),
+            ) {
+                cursor = next_cursor;
                 let time = record.time().unwrap_or(self.reorder.latest);
                 if let decode::Record::Output {
                     pid,
@@ -188,40 +192,25 @@ impl Processor {
         let mut paired_outputs = std::collections::BTreeSet::new();
         let mut mappings = Vec::new();
         let mut deferred_outputs: Vec<(Pid, interpreted::RecordKey, usize)> = Vec::new();
-        let (mut next_held, mut block, mut offset) = (0, blocks.start, 0);
+        let mut cursor = BlockCursor {
+            held,
+            next_held: 0,
+            block: blocks.start,
+            end: blocks.end,
+            offset: 0,
+        };
 
-        loop {
-            let bytes = match records.get(next_held).filter(|_| next_held < held) {
-                Some(&at) => batches.record(at),
-                None if block < blocks.end => {
-                    batches.bytes(block).get(offset..).unwrap_or_default()
-                }
-                None => break,
-            };
-            let next = decode::next_with_options(
-                bytes,
-                &outputs,
-                &self.sink.raw_ids,
-                self.sink.fixed_periods(),
-            );
-            let Some(Ok((record, length))) = next else {
-                if next.is_some() {
-                    self.sink.builder.count(AccountKind::Malformed as u32, 1);
-                }
-                if next_held < held {
-                    next_held += 1;
-                } else {
-                    (block, offset) = (block + 1, 0);
-                }
+        while let Some(decoded) = next_batch_record(
+            &batches,
+            &mut records,
+            &mut cursor,
+            &outputs,
+            &self.sink.raw_ids,
+            self.sink.fixed_periods(),
+        ) {
+            let Ok((record, index)) = decoded else {
+                self.sink.builder.count(AccountKind::Malformed as u32, 1);
                 continue;
-            };
-            let index = if next_held < held {
-                next_held += 1;
-                next_held - 1
-            } else {
-                records.push(RecordAt::new(block, offset, length));
-                offset += length;
-                records.len() - 1
             };
 
             let time = record.time().unwrap_or(self.reorder.latest);
@@ -331,9 +320,7 @@ impl Processor {
                 continue;
             }
             let at = record_at(records, index);
-            if let Some(Ok((decode::Record::Output { data, .. }, _))) =
-                decode::next_of(batches.record(at), outputs)
-            {
+            if let Some(Ok(decode::Record::Output { data, .. })) = batches.decode_of(at, outputs) {
                 let (processes, images) = (&self.modules.processes, &self.modules.images);
                 if let Some(interpreted) = self.probes.interpreted.as_mut() {
                     let code = |address| code_at(processes, images, pid, address);
@@ -388,8 +375,8 @@ impl Processor {
                         continue;
                     }
                     self.pair(sample_pair, batches, outputs);
-                    if let Some(Ok((decode::Record::Sample(sample), _))) = decode::next_with_options(
-                        batches.record(sample_at),
+                    if let Some(Ok(decode::Record::Sample(sample))) = batches.decode_at(
+                        sample_at,
                         outputs,
                         &self.sink.raw_ids,
                         self.sink.fixed_periods(),
@@ -409,12 +396,9 @@ impl Processor {
 
             self.pair(pair, batches, outputs);
 
-            if let Some(Ok((record, _))) = decode::next_with_options(
-                batches.record(at),
-                outputs,
-                &self.sink.raw_ids,
-                self.sink.fixed_periods(),
-            ) {
+            if let Some(Ok(record)) =
+                batches.decode_at(at, outputs, &self.sink.raw_ids, self.sink.fixed_periods())
+            {
                 self.process(record);
             }
 
@@ -448,13 +432,8 @@ impl Processor {
                 break;
             }
             let at = record_at(records, index);
-            match decode::next_with_options(
-                batches.record(at),
-                outputs,
-                &self.sink.raw_ids,
-                self.sink.fixed_periods(),
-            ) {
-                Some(Ok((decode::Record::Sample(_), _))) => end += 1,
+            match batches.decode_at(at, outputs, &self.sink.raw_ids, self.sink.fixed_periods()) {
+                Some(Ok(decode::Record::Sample(_))) => end += 1,
                 _ => break,
             }
         }
@@ -472,12 +451,9 @@ impl Processor {
         self.unwind.parallel_modules.clear();
         for &(_, index) in run {
             let at = record_at(records, index);
-            if let Some(Ok((decode::Record::Sample(sample), _))) = decode::next_with_options(
-                batches.record(at),
-                outputs,
-                &self.sink.raw_ids,
-                self.sink.fixed_periods(),
-            ) {
+            if let Some(Ok(decode::Record::Sample(sample))) =
+                batches.decode_at(at, outputs, &self.sink.raw_ids, self.sink.fixed_periods())
+            {
                 if let Some(allowed) = &self.sink.exact_pids
                     && !allowed.contains(&sample.pid)
                 {
@@ -517,8 +493,8 @@ impl Processor {
                           &(_, index): &(u64, usize)|
          -> Option<PreUnwound> {
             let at = record_at(records, index);
-            let Some(Ok((decode::Record::Sample(sample), _))) =
-                decode::next_with_options(batches.record(at), outputs, raw_ids, fixed_periods)
+            let Some(Ok(decode::Record::Sample(sample))) =
+                batches.decode_at(at, outputs, raw_ids, fixed_periods)
             else {
                 return None;
             };
@@ -530,7 +506,7 @@ impl Processor {
             let modules = Arc::clone(&pid_modules.iter().find(|(pid, _)| *pid == sample.pid)?.1);
             let (registers, chain, rules) = scratch;
             let pair = pairs.get(&index).copied().unwrap_or_default();
-            let bytes = |index| output_bytes(batches.record(record_at(records, index)), outputs);
+            let bytes = |index| output_bytes(batches, record_at(records, index), outputs);
             let moment = pair.moment.and_then(bytes);
             let moment = moment.and_then(|bytes| sampler_wire::decode_moment(bytes).ok());
             let runtime = pair.runtime.and_then(|(_, index)| bytes(index));
@@ -638,7 +614,7 @@ impl Processor {
     fn pair(&mut self, pair: Pair<RecordAt>, batches: &Batches, outputs: &[u64]) {
         self.recycle_paired();
         let mut copy = |at| {
-            let data = output_bytes(batches.record(at), outputs)?;
+            let data = output_bytes(batches, at, outputs)?;
             let mut kept = self.probes.spare_bytes.pop().unwrap_or_default();
             kept.clear();
             kept.extend_from_slice(data);
@@ -675,9 +651,59 @@ impl Processor {
     }
 }
 
-fn output_bytes<'a>(record: &'a [u8], outputs: &[u64]) -> Option<&'a [u8]> {
-    match decode::next_of(record, outputs) {
-        Some(Ok((decode::Record::Output { data, .. }, _))) => Some(data),
+struct BlockCursor {
+    held: usize,
+    next_held: usize,
+    block: u64,
+    end: u64,
+    offset: usize,
+}
+
+fn next_batch_record<'a>(
+    batches: &'a Batches,
+    records: &mut Vec<RecordAt>,
+    cursor: &mut BlockCursor,
+    outputs: &[u64],
+    raw_ids: &[u64],
+    fixed_periods: decode::FixedPeriods<'_>,
+) -> Option<Result<(decode::Record<'a>, usize), decode::Malformed>> {
+    loop {
+        if let Some(&at) = records
+            .get(cursor.next_held)
+            .filter(|_| cursor.next_held < cursor.held)
+        {
+            let index = cursor.next_held;
+            cursor.next_held += 1;
+            if let Some(res) = batches.decode_at(at, outputs, raw_ids, fixed_periods) {
+                return Some(res.map(|record| (record, index)));
+            }
+            continue;
+        }
+        if cursor.block >= cursor.end {
+            return None;
+        }
+        match batches.next_in_block(cursor.block, cursor.offset, outputs, raw_ids, fixed_periods) {
+            Some(Ok((record, at, next_offset))) => {
+                records.push(at);
+                cursor.offset = next_offset;
+                return Some(Ok((record, records.len() - 1)));
+            }
+            Some(Err(err)) => {
+                cursor.block += 1;
+                cursor.offset = 0;
+                return Some(Err(err));
+            }
+            None => {
+                cursor.block += 1;
+                cursor.offset = 0;
+            }
+        }
+    }
+}
+
+fn output_bytes<'a>(batches: &'a Batches, at: RecordAt, outputs: &[u64]) -> Option<&'a [u8]> {
+    match batches.decode_of(at, outputs) {
+        Some(Ok(decode::Record::Output { data, .. })) => Some(data),
         _ => None,
     }
 }

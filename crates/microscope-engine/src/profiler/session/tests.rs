@@ -765,8 +765,9 @@ fn attached_events_are_only_held_on_linux() {
 #[test]
 fn exec_forgets_pre_exec_early_python_layout_and_picks_up_new_image() {
     use crate::debug_info::DebugFileSearch;
+    use crate::model::{Pid, Tid};
     use crate::profiler::record::Processor;
-    use crate::target::perf_encode::{encode_comm, encode_mmap2};
+    use crate::target::sample_event::SampleEvent;
     use object::{Object as _, ObjectSegment as _};
     use std::os::unix::ffi::OsStrExt as _;
     use std::os::unix::fs::MetadataExt as _;
@@ -801,45 +802,49 @@ fn exec_forgets_pre_exec_early_python_layout_and_picks_up_new_image() {
     let mut processor = Processor::new(DebugFileSearch::default(), 64);
     processor.interpret(vec![42]);
     let pid = std::process::id();
-    let path_bytes = lib.as_os_str().as_bytes();
+    let path_bytes = lib.as_os_str().as_bytes().to_vec();
     let len = meta.len().saturating_sub(text_offset);
 
     // Pre-exec Python image mapped at t = 1_000.
-    let mut batch1 = Vec::new();
-    encode_mmap2(
-        &mut batch1,
-        1,
-        pid,
-        pid,
-        0x7f00_0000_0000 + text_offset,
-        len,
-        text_offset,
-        meta.ino(),
-        true,
-        path_bytes,
-        1_000,
+    processor.ingest_events(
+        vec![SampleEvent::Mmap {
+            pid: Pid::new(pid),
+            start: 0x7f00_0000_0000 + text_offset,
+            length: len,
+            file_offset: text_offset,
+            inode: Some(meta.ino()),
+            executable: true,
+            path: path_bytes.clone(),
+            time: 1_000,
+        }],
+        None,
     );
-    processor.ingest(&batch1, None);
     let first = processor.walked_early();
     assert_eq!(first.len(), 1, "expected pre-exec early Python layout");
 
     // Process calls exec at t = 2_000 and maps Python at a new base address.
-    let mut batch2 = Vec::new();
-    encode_comm(&mut batch2, 1, pid, pid, b"python3.12", true, 2_000);
-    encode_mmap2(
-        &mut batch2,
-        1,
-        pid,
-        pid,
-        0x7f01_0000_0000 + text_offset,
-        len,
-        text_offset,
-        meta.ino(),
-        true,
-        path_bytes,
-        2_000,
+    processor.ingest_events(
+        vec![
+            SampleEvent::Comm {
+                pid: Pid::new(pid),
+                tid: Tid::new(pid),
+                name: b"python3.12".to_vec(),
+                exec: true,
+                time: 2_000,
+            },
+            SampleEvent::Mmap {
+                pid: Pid::new(pid),
+                start: 0x7f01_0000_0000 + text_offset,
+                length: len,
+                file_offset: text_offset,
+                inode: Some(meta.ino()),
+                executable: true,
+                path: path_bytes,
+                time: 2_000,
+            },
+        ],
+        None,
     );
-    processor.ingest(&batch2, None);
     let second = processor.walked_early();
     assert_eq!(
         second.len(),

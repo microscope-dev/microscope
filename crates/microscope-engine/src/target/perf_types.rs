@@ -370,9 +370,9 @@ impl std::fmt::Display for MapError {
     }
 }
 
-/// Filled and reusable byte blocks exchanged between a ring reader and the processor.
+/// Filled and reusable sample blocks exchanged between a backend sampler and the processor.
 #[derive(Debug, Default)]
 pub struct Blocks {
-    pub filled: Vec<Vec<u8>>,
-    pub emptied: Vec<Vec<u8>>,
+    pub filled: Vec<super::sample_event::SampleBlock>,
+    pub emptied: Vec<super::sample_event::SampleBlock>,
 }

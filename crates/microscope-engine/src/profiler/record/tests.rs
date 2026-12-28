@@ -872,7 +872,11 @@ fn a_live_read_finds_code_mapped_before_it_whatever_the_drain_held_back() {
         pid,
         || 1_100 * MS,
         |blocks| {
-            blocks.filled.push(std::mem::take(&mut rings));
+            blocks
+                .filled
+                .push(crate::target::sample_event::SampleBlock::PerfBytes(
+                    std::mem::take(&mut rings),
+                ));
         },
     );
     assert!(covers(&code, second), "drained: {code:?}");
@@ -894,7 +898,13 @@ impl Processor {
     fn ingest_after_probes(&mut self, batch: &[u8], watermark: u64) {
         let mut batch = batch.to_vec();
         self.ingest_drained_after_probes(
-            |blocks| blocks.filled.push(std::mem::take(&mut batch)),
+            |blocks| {
+                blocks
+                    .filled
+                    .push(crate::target::sample_event::SampleBlock::PerfBytes(
+                        std::mem::take(&mut batch),
+                    ));
+            },
             watermark,
         );
     }
