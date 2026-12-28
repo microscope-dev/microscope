@@ -1436,7 +1436,15 @@ int main(void) {
     backend
         .ensure_attached_state(child.id())
         .expect("attach to drop_detach");
+    assert!(
+        super::sys::is_process_ptraced(child.id()),
+        "child must report PROC_FLAG_TRACED while attached"
+    );
     drop(backend);
+    assert!(
+        !super::sys::is_process_ptraced(child.id()),
+        "child must no longer be ptraced after attached backend drops"
+    );
 
     std::io::Write::write_all(child.stdin.as_mut().expect("stdin"), b"x")
         .expect("unblock child stdin");

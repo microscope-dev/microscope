@@ -27,7 +27,7 @@ pub use super::posix::{
     list_listening_loopback_sockets, list_listening_tcp_ports, mkfifo_0600, monotonic_ns,
     page_size, poll_single, poll_two, proc_bsd_summary, process_cpu, process_exited,
     process_start_time, set_nonblocking, socket_error, sparse_file_holes, thread_cpu,
-    waitpid_status,
+    waitpid_status, waitpid_stopped,
 };
 #[allow(
     unused_imports,

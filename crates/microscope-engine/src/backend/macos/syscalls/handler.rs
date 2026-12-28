@@ -966,8 +966,11 @@ fn detach_ptraced_zero_sleep(
                             if let Some(saved) = saved_ports {
                                 restore_exception_ports(task, saved);
                             }
-                            let _ = sys::ptrace_detach(pid, 0);
-                            let _ = exc.reply(REPLY_HANDLED, None, None);
+                            let _ = exc.reply(REPLY_HANDLED, None, Some((pid, 0)));
+                            drain_pending_exceptions(exc_port, |extra| {
+                                let _ = extra.reply(REPLY_HANDLED, None, None);
+                            });
+                            super::super::debug_handler::park_and_ptrace_detach(pid, 0);
                             return;
                         }
                         let _ = exc.reply(REPLY_HANDLED, None, Some((pid, sig)));

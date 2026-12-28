@@ -71,6 +71,19 @@ pub fn waitpid_status(pid: i32, nohang: bool) -> io::Result<Option<WaitStatus>> 
     }
 }
 
+/// Non-blocking `waitpid(pid, WNOHANG | WUNTRACED)` used during `PT_DETACH` to
+/// confirm XNU has finished `bsd_exception` and parked the target in `stop(p)`.
+pub fn waitpid_stopped(pid: i32) -> io::Result<Option<WaitStatus>> {
+    match waitpid(
+        Pid::from_raw(pid),
+        Some(WaitPidFlag::WNOHANG | WaitPidFlag::WUNTRACED),
+    ) {
+        Ok(WaitStatus::StillAlive) => Ok(None),
+        Ok(status) => Ok(Some(status)),
+        Err(err) => Err(io::Error::from(err)),
+    }
+}
+
 pub fn kqueue_create() -> io::Result<Kqueue> {
     Kqueue::new().map_err(io::Error::from)
 }
@@ -157,7 +170,8 @@ pub fn signal_pipe(fd: BorrowedFd<'_>) {
 }
 
 const SZOMB: u32 = 5;
-const P_TRACED: u32 = 0x0000_0800;
+/// `PROC_FLAG_TRACED` from `<sys/proc_info.h>` (distinct from `<sys/proc.h>` `P_TRACED`).
+const PROC_FLAG_TRACED: u32 = 0x0000_0002;
 
 #[must_use]
 pub fn process_start_time(pid: i32) -> Option<u64> {
@@ -176,7 +190,7 @@ pub fn process_exited(pid: u32) -> bool {
 
 #[must_use]
 pub fn is_process_ptraced(pid: u32) -> bool {
-    super::sys::proc_bsdinfo(pid).is_some_and(|info| (info.pbi_flags & P_TRACED) != 0)
+    super::sys::proc_bsdinfo(pid).is_some_and(|info| (info.pbi_flags & PROC_FLAG_TRACED) != 0)
 }
 
 #[must_use]

@@ -23,8 +23,8 @@ use crate::{Result, TargetOs, ThreadId};
 use super::dyld::DyldHeaderKey;
 use super::exceptions::{
     EXC_DEFAULT_BEHAVIOR, ExcDisposition, ExceptionHandler, PendingException, ProcessExit,
-    REPLY_HANDLED, REPLY_NOT_HANDLED, THREAD_STATE_NONE, install_dual_mask_send_right,
-    restore_exception_ports,
+    REPLY_HANDLED, REPLY_NOT_HANDLED, THREAD_STATE_NONE, drain_pending_exceptions,
+    install_dual_mask_send_right, restore_exception_ports,
 };
 use super::group::MacosGroupHub;
 use super::sys::{
@@ -181,10 +181,39 @@ pub(super) struct ProcessState {
     pub(super) messages: Option<std_mpsc::Sender<WaitEvent>>,
 }
 
+/// Parks a `P_TRACED` process (whose Mach exception ports have already been
+/// restored) in classic BSD `SSTOP` and calls `PT_DETACH(pid, forward_sig)`.
+///
+/// Waiting for `waitpid(WNOHANG | WUNTRACED)` guarantees XNU has exited its
+/// unlocked `bsd_exception()` call and entered `stop(p)` before `PT_DETACH`
+/// clears `P_LTRACED`; calling `PT_DETACH` earlier leaves `issignal_locked`
+/// falling through to untraced `SIGSTOP` delivery and freezing the target in `T`.
+pub(super) fn park_and_ptrace_detach(pid: i32, forward_sig: i32) {
+    if !u32::try_from(pid).is_ok_and(sys::is_process_ptraced) {
+        return;
+    }
+    let sigstop = Signal::MACOS_SIGSTOP.number();
+    if sys::kill_process(pid, sigstop).is_ok() {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        while std::time::Instant::now() < deadline {
+            match sys::waitpid_stopped(pid) {
+                Ok(Some(nix::sys::wait::WaitStatus::Stopped(_, _))) => break,
+                Ok(Some(
+                    nix::sys::wait::WaitStatus::Exited(_, _)
+                    | nix::sys::wait::WaitStatus::Signaled(_, _, _),
+                ))
+                | Err(_) => return,
+                Ok(_) => std::thread::yield_now(),
+            }
+        }
+    }
+    let _ = sys::ptrace_detach(pid, forward_sig);
+}
+
 /// Detaches a `P_TRACED` process cleanly when `exc_port` is still owned by the
-/// caller (no waiter thread running yet): awaits `EXC_SOFT_SIGNAL` (sending
-/// `SIGSTOP` only if one is not already queued), restores exception ports, calls
-/// `PT_DETACH` while the target is at `SSTOP`, and replies so the target resumes.
+/// caller (no waiter thread running yet): awaits `EXC_SOFT_SIGNAL` (if queued),
+/// restores exception ports, swallows the pending `SIGSTOP` via `PT_THUPDATE`,
+/// then parks in classic BSD `SSTOP` via `waitpid` before `PT_DETACH`.
 pub(super) fn detach_with_owned_exc_port(
     pid: i32,
     task: &MacosTask,
@@ -192,18 +221,15 @@ pub(super) fn detach_with_owned_exc_port(
     exc_port: &ReceiveRight,
     forward_sig: i32,
 ) {
-    const DARWIN_EBUSY: i32 = 16;
     let sigstop = Signal::MACOS_SIGSTOP.number();
-    let mut sent_sigstop = false;
     let mut buf = [0_u8; 1024];
 
-    // Check `exc_port` FIRST (before calling `PT_DETACH`), because immediately
-    // after `PT_ATTACHEXC` an `EXC_SOFT_SIGNAL(SIGSTOP)` is already queued on
-    // `exc_port`; calling `PT_DETACH` and dropping `exc_port` without replying
-    // causes XNU to re-deliver `SIGSTOP` to the detached target, leaving it in T.
+    // Check `exc_port` FIRST, because immediately after `PT_ATTACHEXC` an
+    // `EXC_SOFT_SIGNAL(SIGSTOP)` is queued on `exc_port`; restoring ports and
+    // swallowing it with `PT_THUPDATE(0)` before parking and detaching prevents
+    // XNU from re-delivering `SIGSTOP` to the untraced target.
     for _ in 0..32 {
-        let timeout_ms = if sent_sigstop { 100 } else { 20 };
-        match sys::mach_msg_recv(exc_port, &mut buf, Some(timeout_ms)) {
+        match sys::mach_msg_recv(exc_port, &mut buf, Some(20)) {
             Ok(n) => {
                 let slice = buf.get(..n).unwrap_or_default();
                 if let Ok(super::wire::DecodedMessage::Exception(decoded)) =
@@ -219,8 +245,11 @@ pub(super) fn detach_with_owned_exc_port(
                             if let Some(saved) = saved_ports {
                                 restore_exception_ports(task, saved);
                             }
-                            let _ = sys::ptrace_detach(pid, forward_sig);
-                            let _ = exc.reply(REPLY_HANDLED, None, None);
+                            let _ = exc.reply(REPLY_HANDLED, None, Some((pid, 0)));
+                            drain_pending_exceptions(exc_port, |extra| {
+                                let _ = extra.reply(REPLY_HANDLED, None, None);
+                            });
+                            park_and_ptrace_detach(pid, forward_sig);
                             return;
                         }
                         let _ = exc.reply(REPLY_HANDLED, None, Some((pid, sig)));
@@ -229,21 +258,6 @@ pub(super) fn detach_with_owned_exc_port(
                     }
                 }
             }
-            Err(_) if !sent_sigstop => match sys::ptrace_detach(pid, forward_sig) {
-                Err(err) if err.raw_os_error() == Some(DARWIN_EBUSY) => {
-                    sent_sigstop = true;
-                    if sys::kill_process(pid, sigstop).is_err() {
-                        break;
-                    }
-                }
-                Ok(()) | Err(_) => {
-                    if let Some(saved) = saved_ports {
-                        restore_exception_ports(task, saved);
-                    }
-                    let _ = sys::kill_process(pid, Signal::MACOS_SIGCONT.number());
-                    return;
-                }
-            },
             Err(_) => break,
         }
     }
@@ -251,8 +265,10 @@ pub(super) fn detach_with_owned_exc_port(
     if let Some(saved) = saved_ports {
         restore_exception_ports(task, saved);
     }
-    let _ = sys::ptrace_detach(pid, forward_sig);
-    let _ = sys::kill_process(pid, Signal::MACOS_SIGCONT.number());
+    drain_pending_exceptions(exc_port, |extra| {
+        let _ = extra.reply(REPLY_HANDLED, None, None);
+    });
+    park_and_ptrace_detach(pid, forward_sig);
 }
 
 impl Drop for ProcessState {
@@ -339,40 +355,20 @@ impl ProcessState {
             return;
         }
 
-        // 4. Otherwise a waiter thread owns `exc_port`. Ensure target is at a
-        //    BSD signal stop before `ptrace(PT_DETACH)`, since XNU returns
-        //    EBUSY if PT_DETACH is invoked at a Mach exception stop.
-        let at_bsd_stop = self.held.values().any(|h| h.is_bsd_signal);
-
+        // 4. Otherwise a waiter thread owns `exc_port`. Restore exception ports
+        //    first, swallow/release any held Mach exceptions, then park in BSD
+        //    `SSTOP` via `waitpid` before `PT_DETACH`.
         if let Some(saved) = self.saved_exc_ports.take() {
             restore_exception_ports(&self.task, &saved);
         }
 
-        if !at_bsd_stop {
-            // Send SIGSTOP so XNU enters a BSD signal stop after we reply to held Mach traps.
-            let _ = sys::kill_process(pid_i32, Signal::MACOS_SIGSTOP.number());
-        }
-
         let held = std::mem::take(&mut self.held);
         for (_, stop) in held {
-            let bsd = stop.is_bsd_signal.then_some((pid_i32, forward_sig));
+            let bsd = stop.is_bsd_signal.then_some((pid_i32, 0));
             let _ = stop.exc.reply(REPLY_HANDLED, None, bsd);
         }
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
-        loop {
-            match sys::ptrace_detach(pid_i32, forward_sig) {
-                Err(err)
-                    if !at_bsd_stop
-                        && err.raw_os_error() == Some(16) // EBUSY while XNU transitions into BSD SIGSTOP
-                        && std::time::Instant::now() < deadline =>
-                {
-                    std::thread::yield_now();
-                }
-                Ok(()) | Err(_) => break,
-            }
-        }
-        let _ = sys::kill_process(pid_i32, Signal::MACOS_SIGCONT.number());
+        park_and_ptrace_detach(pid_i32, forward_sig);
     }
 
     pub(super) fn refresh_threads_locked(&mut self) -> (Vec<ThreadId>, Vec<ThreadId>) {
