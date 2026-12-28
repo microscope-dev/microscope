@@ -373,16 +373,17 @@ pub async fn run_local(args: &RunArgs) -> ExitCode {
     }
 }
 
-fn generate_run_id(now_ns: i64) -> String {
+fn generate_run_id(now_ns: i64) -> anyhow::Result<String> {
     let secs = now_ns / 1_000_000_000;
     let ms = (now_ns.rem_euclid(1_000_000_000)) / 1_000_000;
     let pid = std::process::id();
     let mut rand_bytes = [0u8; 3];
-    let _ = getrandom::fill(&mut rand_bytes);
-    format!(
+    getrandom::fill(&mut rand_bytes)
+        .map_err(|err| anyhow::anyhow!("CSPRNG failed generating run id: {err}"))?;
+    Ok(format!(
         "{secs}-{ms:03}-{pid}-{:02x}{:02x}{:02x}",
         rand_bytes[0], rand_bytes[1], rand_bytes[2]
-    )
+    ))
 }
 
 fn local_hostname() -> String {
@@ -513,7 +514,7 @@ async fn run_local_inner(
     runs_root: Option<PathBuf>,
 ) -> std::result::Result<ExitCode, RunLocalError> {
     let started_ns = unix_now_ns();
-    let run_id = generate_run_id(started_ns);
+    let run_id = generate_run_id(started_ns)?;
     let run_dir = match &args.output {
         Some(dir) => dir.clone(),
         None => runs_root
@@ -536,7 +537,8 @@ async fn run_local_inner(
 
     let cfg = build_telemetry_config(args, collect, &run_dir, machine_wide);
     let mut hash_key = [0u8; 32];
-    let _ = getrandom::fill(&mut hash_key);
+    getrandom::fill(&mut hash_key)
+        .map_err(|err| anyhow::anyhow!("CSPRNG failed generating sanitizer hash key: {err}"))?;
     let sanitizer = Sanitizer::new(&Builtin::DEFAULT, Vec::new(), HashKey::new(&hash_key));
 
     let totals = Arc::new(Mutex::new(IngestCounts::default()));

@@ -1390,3 +1390,162 @@ int main(void) {
     dbg.shutdown().await.expect("shutdown canary_bp");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn live_macos_attached_backend_drop_detaches_without_freezing_target() {
+    let dir = temp_dir("drop_detach");
+    let bin = compile_c(
+        &dir,
+        "drop_detach",
+        r#"
+#include <errno.h>
+#include <stdio.h>
+#include <unistd.h>
+int main(void) {
+    printf("READY\n");
+    fflush(stdout);
+    char c = 0;
+    for (;;) {
+        ssize_t n = read(STDIN_FILENO, &c, 1);
+        if (n == 1) break;
+        if (n < 0 && errno == EINTR) continue;
+        return 2;
+    }
+    printf("DONE\n");
+    fflush(stdout);
+    return 0;
+}
+"#,
+        &[],
+    );
+    sign_get_task_allow(&bin);
+
+    let mut child = Command::new(&bin)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn drop_detach");
+    let mut ready_buf = [0_u8; 6];
+    std::io::Read::read_exact(child.stdout.as_mut().expect("stdout"), &mut ready_buf)
+        .expect("read READY");
+    assert_eq!(&ready_buf, b"READY\n");
+
+    // Attach directly via MacosDebugBackend and drop WITHOUT calling detach();
+    // ProcessState::drop must restore exception ports and ptrace_detach cleanly.
+    let backend = super::debug::MacosDebugBackend::open();
+    backend
+        .ensure_attached_state(child.id())
+        .expect("attach to drop_detach");
+    drop(backend);
+
+    std::io::Write::write_all(child.stdin.as_mut().expect("stdin"), b"x")
+        .expect("unblock child stdin");
+    drop(child.stdin.take());
+
+    let mut done_buf = [0_u8; 5];
+    std::io::Read::read_exact(child.stdout.as_mut().expect("stdout"), &mut done_buf)
+        .expect("child must resume and write DONE after attached backend drops");
+    assert_eq!(&done_buf, b"DONE\n");
+    let status = child.wait().expect("reap drop_detach");
+    assert!(status.success(), "child must exit 0, got {status}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn live_macos_preload_multithreaded_fork_does_not_deadlock() {
+    let dir = temp_dir("mt_fork");
+    let bin = compile_c(
+        &dir,
+        "mt_fork",
+        r#"
+#include <mach/mach.h>
+#include <pthread.h>
+#include <servers/bootstrap.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static atomic_int g_stop = 0;
+
+static void *xpc_hammer(void *arg) {
+    (void)arg;
+    mach_port_t bp = MACH_PORT_NULL;
+    (void)task_get_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, &bp);
+    while (!atomic_load(&g_stop)) {
+        void *p = malloc(256);
+        free(p);
+        if (MACH_PORT_VALID(bp)) {
+            mach_port_t out = MACH_PORT_NULL;
+            #pragma clang diagnostic push
+            #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+            (void)bootstrap_look_up(bp, "dev.microscope.nonexistent.lockhammer", &out);
+            #pragma clang diagnostic pop
+        }
+    }
+    if (MACH_PORT_VALID(bp)) {
+        mach_port_deallocate(mach_task_self(), bp);
+    }
+    return NULL;
+}
+
+int main(void) {
+    pthread_t t;
+    if (pthread_create(&t, NULL, xpc_hammer, NULL) != 0) {
+        return 1;
+    }
+    for (int i = 0; i < 8; ++i) {
+        pid_t pid = fork();
+        if (pid < 0) {
+            atomic_store(&g_stop, 1);
+            pthread_join(t, NULL);
+            return 2;
+        }
+        if (pid == 0) {
+            _exit(0);
+        }
+        int status = 0;
+        if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+            atomic_store(&g_stop, 1);
+            pthread_join(t, NULL);
+            return 3;
+        }
+    }
+    atomic_store(&g_stop, 1);
+    pthread_join(t, NULL);
+    return 0;
+}
+"#,
+        &["-lpthread"],
+    );
+
+    let program = Program::load(&bin, &DebugFileOptions::default()).expect("load mt_fork");
+    let group = ProcessGroup::new(
+        program,
+        FollowPolicy {
+            mode: FollowMode::None,
+            ..FollowPolicy::default()
+        },
+    )
+    .expect("create ProcessGroup for mt_fork");
+    let mut events = group.subscribe();
+
+    group.root().launch().await.expect("launch mt_fork");
+
+    let mut root_exit = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let ev = tokio::time::timeout_at(deadline, events.recv())
+            .await
+            .expect("multithreaded fork under preload timed out (possible atfork deadlock)")
+            .expect("mt_fork event channel closed");
+        match ev {
+            GroupEvent::MemberExited { member: 1, status } => root_exit = Some(status),
+            GroupEvent::GroupExited => break,
+            _ => {}
+        }
+    }
+    assert_eq!(root_exit, Some(ExitStatus::Code(0)));
+    group.shutdown().await.expect("shutdown mt_fork group");
+    let _ = fs::remove_dir_all(&dir);
+}

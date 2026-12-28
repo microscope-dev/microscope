@@ -583,7 +583,9 @@ fn keep_private(path: &Path, data: &[u8]) -> bool {
     let rng = SystemRandom::new();
     for _ in 0..8 {
         let mut raw = [0_u8; 8];
-        let _ = rng.fill(&mut raw);
+        if rng.fill(&mut raw).is_err() {
+            return false;
+        }
         let partial = directory.join(format!(".debuginfo.{}.partial", hex(&raw)));
         let file = fs::OpenOptions::new()
             .write(true)

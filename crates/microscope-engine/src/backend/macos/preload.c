@@ -64,6 +64,44 @@ static int should_self_trace(void) {
     return val > 0 && (pid_t)val == getppid();
 }
 
+static mach_port_t lookup_inherited_fork_port(void) {
+    exception_mask_t masks[4];
+    mach_msg_type_number_t count = 4;
+    mach_port_t ports[4];
+    exception_behavior_t behaviors[4];
+    thread_state_flavor_t flavors[4];
+    if (task_get_exception_ports(mach_task_self(), EXC_MASK_EMULATION, masks,
+                                 &count, ports, behaviors,
+                                 flavors) != KERN_SUCCESS ||
+        count == 0) {
+        return MACH_PORT_NULL;
+    }
+
+    mach_port_t parent_port = ports[0];
+    for (mach_msg_type_number_t i = 1; i < count; ++i) {
+        if (MACH_PORT_VALID(ports[i])) {
+            (void)mach_port_deallocate(mach_task_self(), ports[i]);
+        }
+    }
+    return MACH_PORT_VALID(parent_port) ? parent_port : MACH_PORT_NULL;
+}
+
+static int register_parent_port_for_fork(mach_port_t parent_port) {
+    if (!MACH_PORT_VALID(parent_port)) {
+        return 0;
+    }
+    /*
+     * Store the handoff send right in XNU's unused `EXC_MASK_EMULATION` task
+     * exception slot. Unlike `mach_ports_register` (which XNU clears on fork),
+     * task exception ports are inherited verbatim across every `fork()`, and
+     * reading them back via `task_get_exception_ports` is a pure kernel MIG
+     * RPC into stack arrays (zero libxpc/libdispatch/malloc calls).
+     */
+    return task_set_exception_ports(mach_task_self(), EXC_MASK_EMULATION,
+                                    parent_port, EXCEPTION_DEFAULT,
+                                    THREAD_STATE_NONE) == KERN_SUCCESS;
+}
+
 static mach_port_t lookup_parent_port(int allow_registered_fallback) {
     mach_port_t parent_port = MACH_PORT_NULL;
     if (g_service_name[0] != '\0') {
@@ -97,8 +135,13 @@ static mach_port_t lookup_parent_port(int allow_registered_fallback) {
     }
 
     parent_port = ports[0];
-    vm_deallocate(self, (vm_address_t)ports,
-                  (vm_size_t)(count * sizeof(mach_port_t)));
+    for (mach_msg_type_number_t i = 1; i < count; ++i) {
+        if (MACH_PORT_VALID(ports[i])) {
+            (void)mach_port_deallocate(self, ports[i]);
+        }
+    }
+    (void)vm_deallocate(self, (vm_address_t)ports,
+                        (vm_size_t)(count * sizeof(mach_port_t)));
     return MACH_PORT_VALID(parent_port) ? parent_port : MACH_PORT_NULL;
 }
 
@@ -151,11 +194,16 @@ static int send_handoff(mach_port_t parent_port, uint32_t msg_id) {
     return stop_after;
 }
 
+/*
+ * Runs in the child after fork() via pthread_atfork. Must stay strictly free of
+ * libxpc / libdispatch / malloc calls (e.g. bootstrap_look_up) so forking from
+ * a multi-threaded parent never deadlocks on inherited userland locks. Instead
+ * we read the parent handoff port inherited across fork() from XNU's
+ * `EXC_MASK_EMULATION` slot via `task_get_exception_ports` and send the handoff
+ * directly with `mach_msg`.
+ */
 static void microscope_preload_after_fork(void) {
-    if (g_service_name[0] == '\0') {
-        return;
-    }
-    mach_port_t parent_port = lookup_parent_port(0);
+    mach_port_t parent_port = lookup_inherited_fork_port();
     if (!MACH_PORT_VALID(parent_port)) {
         return;
     }
@@ -172,11 +220,6 @@ static void microscope_preload_handoff(void) {
         }
     }
 
-    if (!g_atfork_installed && g_service_name[0] != '\0') {
-        g_atfork_installed = 1;
-        (void)pthread_atfork(NULL, NULL, microscope_preload_after_fork);
-    }
-
     int trace_me = should_self_trace();
     if (trace_me) {
         (void)ptrace(PT_TRACE_ME, 0, (caddr_t)0, 0);
@@ -186,6 +229,16 @@ static void microscope_preload_handoff(void) {
     mach_port_t parent_port = lookup_parent_port(1);
     if (!MACH_PORT_VALID(parent_port)) {
         return;
+    }
+
+    /*
+     * Register `parent_port` in `EXC_MASK_EMULATION` while single-threaded
+     * before main(), so future fork() children inherit it in the kernel without
+     * ever calling non-async-signal-safe bootstrap_look_up() after fork().
+     */
+    if (!g_atfork_installed && register_parent_port_for_fork(parent_port)) {
+        g_atfork_installed = 1;
+        (void)pthread_atfork(NULL, NULL, microscope_preload_after_fork);
     }
 
     int stop_after = send_handoff(parent_port, MICROSCOPE_MSG_ID_PRELOAD_HANDOFF);

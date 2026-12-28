@@ -105,6 +105,11 @@ fn bpf_programs(manifest: &Path, out: &Path) {
 
     let clang = variable("MICROSCOPE_BPF_CLANG");
     let include = variable("MICROSCOPE_BPF_INCLUDE");
+    let target_arch_define = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+        Ok("aarch64") => "-D__TARGET_ARCH_arm64",
+        Ok("riscv64") => "-D__TARGET_ARCH_riscv",
+        _ => "-D__TARGET_ARCH_x86",
+    };
     let mut flags: Vec<OsString> = [
         "-target",
         "bpf",
@@ -114,6 +119,7 @@ fn bpf_programs(manifest: &Path, out: &Path) {
         "-Wall",
         "-Werror",
         "-nostdinc",
+        target_arch_define,
     ]
     .map(OsString::from)
     .into();

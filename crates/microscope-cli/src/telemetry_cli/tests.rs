@@ -23,7 +23,7 @@ use crate::local_store::{LocalStore, prune_old_runs};
 
 fn unique_temp_dir(prefix: &str) -> std::path::PathBuf {
     let mut rand_bytes = [0u8; 4];
-    let _ = getrandom::fill(&mut rand_bytes);
+    getrandom::fill(&mut rand_bytes).expect("getrandom::fill");
     let dir = std::env::temp_dir().join(format!(
         "microscope-{prefix}-{}-{:02x}{:02x}{:02x}{:02x}",
         std::process::id(),

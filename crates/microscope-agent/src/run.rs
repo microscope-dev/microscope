@@ -489,24 +489,58 @@ fn log(message: &str) {
     super::log(format_args!("{message}"));
 }
 
-fn jitter() -> f64 {
+fn try_jitter() -> std::result::Result<f64, getrandom::Error> {
     let mut bytes = [0; 4];
-    let _ = getrandom::fill(&mut bytes);
-    f64::from(u32::from_le_bytes(bytes)) / f64::from(u32::MAX)
+    getrandom::fill(&mut bytes)?;
+    Ok(f64::from(u32::from_le_bytes(bytes)) / f64::from(u32::MAX))
 }
 
-fn random_boot_id() -> String {
+fn jitter() -> f64 {
+    match try_jitter() {
+        Ok(value) => value,
+        Err(err) => {
+            log(&format!(
+                "CSPRNG failed for backoff jitter; using clock-mixed fallback: {err}"
+            ));
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.subsec_nanos());
+            let mixed =
+                nanos.wrapping_mul(0x9e37_79b1) ^ std::process::id().wrapping_mul(0x85eb_ca77);
+            f64::from(mixed) / f64::from(u32::MAX)
+        }
+    }
+}
+
+fn random_boot_id() -> Result<String> {
     let mut bytes = [0_u8; 16];
-    let _ = getrandom::fill(&mut bytes);
+    getrandom::fill(&mut bytes)
+        .map_err(|err| anyhow::anyhow!("CSPRNG failed generating boot id: {err}"))?;
     let hex = super::wire::hex(&bytes);
-    format!(
+    Ok(format!(
         "{}-{}-{}-{}-{}",
         hex.get(..8).unwrap_or_default(),
         hex.get(8..12).unwrap_or_default(),
         hex.get(12..16).unwrap_or_default(),
         hex.get(16..20).unwrap_or_default(),
         hex.get(20..).unwrap_or_default()
-    )
+    ))
+}
+
+fn persist_promoted_key(store: &Store, key: &KeyPair) {
+    if let Err(error) = store.promote_next_key() {
+        log(&format!("cannot promote rekeyed key: {error}"));
+        match store.save_key(key) {
+            Ok(()) => {
+                let _ = store.remove_next_key();
+            }
+            Err(save_error) => {
+                log(&format!(
+                    "cannot persist rekeyed key; retaining next-key file for recovery: {save_error}"
+                ));
+            }
+        }
+    }
 }
 
 fn route_target(config: &Config) -> String {
@@ -531,7 +565,10 @@ impl Agent {
         let store = Store::open(&config.state_dir)?;
         let client = Client::new(config.server.clone(), config.ca_file.as_deref())?;
         let root = Root::system();
-        let boot_id = host::boot_id(&root).unwrap_or_else(random_boot_id);
+        let boot_id = match host::boot_id(&root) {
+            Some(id) => id,
+            None => random_boot_id()?,
+        };
 
         let previous_run = match store.marker()? {
             None => PreviousRun::Clean,
@@ -791,11 +828,7 @@ impl Agent {
                 self.previous_run,
             );
             if matches!(retry, Reply::Token(_)) {
-                if let Err(error) = self.store.promote_next_key() {
-                    log(&format!("cannot promote rekeyed key: {error}"));
-                    let _ = self.store.save_key(&next_key);
-                    let _ = self.store.remove_next_key();
-                }
+                persist_promoted_key(&self.store, &next_key);
                 log(&format!(
                     "recovered re-keyed agent {agent_id} to {} ({})",
                     next_key.alg().as_str(),
@@ -845,11 +878,7 @@ impl Agent {
         let reply = self.client.rekey(&old_key, &new_key, agent_id);
         match reply {
             Reply::Token(token) => {
-                if let Err(error) = self.store.promote_next_key() {
-                    log(&format!("cannot promote rekeyed key: {error}"));
-                    let _ = self.store.save_key(&new_key);
-                    let _ = self.store.remove_next_key();
-                }
+                persist_promoted_key(&self.store, &new_key);
                 log(&format!(
                     "re-keyed agent {agent_id} to {} ({})",
                     target.as_str(),

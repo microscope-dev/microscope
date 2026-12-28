@@ -66,12 +66,22 @@ const ENROLL_KEY_CHECK: usize = 8;
 const ENROLL_KEY_LEN: usize = ENROLL_KEY_PREFIX.len() + ENROLL_KEY_BODY + ENROLL_KEY_CHECK;
 const BASE32: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("signed message origin and path must not contain NUL bytes")]
+pub struct SignedMessageError;
+
 /// Builds the NUL-delimited, domain-separated signing payload binding algorithm,
 /// protocol context, origin, HTTP method/path, and body so signatures cannot be
 /// replayed across endpoints or servers.
-#[must_use]
-pub fn signed_message(alg: KeyAlg, origin: &str, path: &str, body: &[u8]) -> Vec<u8> {
-    assert!(!origin.contains('\0') && !path.contains('\0'));
+pub fn signed_message(
+    alg: KeyAlg,
+    origin: &str,
+    path: &str,
+    body: &[u8],
+) -> Result<Vec<u8>, SignedMessageError> {
+    if origin.contains('\0') || path.contains('\0') {
+        return Err(SignedMessageError);
+    }
 
     let alg_name = alg.as_str();
     let mut message = Vec::with_capacity(
@@ -87,7 +97,7 @@ pub fn signed_message(alg: KeyAlg, origin: &str, path: &str, body: &[u8]) -> Vec
     message.extend_from_slice(path.as_bytes());
     message.push(0);
     message.extend_from_slice(body);
-    message
+    Ok(message)
 }
 
 pub struct KeyPair {
@@ -155,7 +165,7 @@ impl KeyPair {
         body: &[u8],
     ) -> anyhow::Result<String> {
         let alg = self.alg();
-        let message = signed_message(alg, origin, path, body);
+        let message = signed_message(alg, origin, path, body)?;
         let ed_sig = self.ed25519.sign(&message);
         let mut ml_sig = vec![0_u8; ML_DSA_65_SIGNING.signature_len()];
         let ml_len = self

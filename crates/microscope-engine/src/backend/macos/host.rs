@@ -124,7 +124,7 @@ impl ProcessHandle {
         if self.pid == std::process::id() {
             let own = Arc::new(task::MacosTask::from_handoff(
                 self.pid,
-                sys::self_task_send_right(),
+                sys::self_task_send_right().map_err(|e| io::Error::other(e.to_string()))?,
                 None,
                 None,
             ));

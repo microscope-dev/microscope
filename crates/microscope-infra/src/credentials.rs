@@ -138,7 +138,9 @@ fn create_exclusive_temp(dir: &Path, prefix: &str) -> std::io::Result<(PathBuf, 
     let mut last_err = None;
     for _ in 0..8 {
         let mut raw = [0_u8; 12];
-        let _ = getrandom::fill(&mut raw);
+        getrandom::fill(&mut raw).map_err(|err| {
+            std::io::Error::other(format!("CSPRNG failed creating temp file: {err}"))
+        })?;
         let mut hex = String::with_capacity(24);
         for b in raw {
             let _ = write!(hex, "{b:02x}");

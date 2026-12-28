@@ -23,11 +23,12 @@ fn darwin_host_queries_work() {
     assert!(!sys::process_exited(me));
     let tids = sys::process_threads(me);
     assert!(!tids.is_empty());
-    let mach_tids: Vec<u64> = sys::task_threads(&sys::self_task_send_right())
-        .expect("self task_threads")
-        .iter()
-        .filter_map(|port| sys::thread_identifier_info(port).ok().map(|(tid, _)| tid))
-        .collect();
+    let mach_tids: Vec<u64> =
+        sys::task_threads(&sys::self_task_send_right().expect("self_task_send_right"))
+            .expect("self task_threads")
+            .iter()
+            .filter_map(|port| sys::thread_identifier_info(port).ok().map(|(tid, _)| tid))
+            .collect();
     assert!(!mach_tids.is_empty());
     for mtid in mach_tids {
         assert!(
@@ -95,9 +96,9 @@ fn mach_self_task_queries_and_sdk_14_4_layouts_match() {
 #include <mach/ndr.h>
 #include <mach/thread_status.h>
 int main(void) {
-    printf("%d,%u,%zu,%zu,%zu,%zu,%02x%02x%02x%02x%02x%02x%02x%02x\n",
+    printf("%d,%u,%zu,%zu,%zu,%zu,%zu,%02x%02x%02x%02x%02x%02x%02x%02x\n",
         ARM_THREAD_STATE64, ARM_THREAD_STATE64_COUNT, sizeof(arm_thread_state64_t),
-        sizeof(arm_debug_state64_t), sizeof(arm_neon_state64_t),
+        sizeof(arm_debug_state64_t), sizeof(arm_neon_state64_t), _Alignof(arm_neon_state64_t),
         offsetof(arm_debug_state64_t, __mdscr_el1),
         ((unsigned char*)&NDR_record)[0], ((unsigned char*)&NDR_record)[1],
         ((unsigned char*)&NDR_record)[2], ((unsigned char*)&NDR_record)[3],
@@ -121,12 +122,13 @@ int main(void) {
             let _ = write!(expected_ndr, "{byte:02x}");
         }
         let expected = format!(
-            "{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{}",
             ARM_THREAD_STATE64_FLAVOR,
             ARM_THREAD_STATE64_COUNT,
             ARM_THREAD_STATE64_BYTES,
             size_of::<ArmDebugState64>(),
             sys::ARM_NEON_STATE64_BYTES,
+            align_of::<super::types::AlignedBytes16<{ sys::ARM_NEON_STATE64_BYTES }>>(),
             std::mem::offset_of!(ArmDebugState64, mdscr_el1),
             expected_ndr,
         );
@@ -169,7 +171,8 @@ fn plist_entitlement_parser_distinguishes_true_false_and_absent() {
 
 #[test]
 fn mach_vm_regions_enumerates_self_task_without_spinning() {
-    let regions = sys::mach_vm_regions(&sys::self_task_send_right()).expect("mach_vm_regions");
+    let task = sys::self_task_send_right().expect("self_task_send_right");
+    let regions = sys::mach_vm_regions(&task).expect("mach_vm_regions");
     assert!(!regions.is_empty(), "expected non-empty self VM regions");
     let fn_addr = (mach_vm_regions_enumerates_self_task_without_spinning as *const ()) as u64;
     let has_self_exec = regions.iter().any(|r| {
@@ -185,7 +188,7 @@ fn mach_vm_regions_enumerates_self_task_without_spinning() {
 
 #[test]
 fn mach_vm_region_at_finds_what_the_full_list_has() {
-    let task = sys::self_task_send_right();
+    let task = sys::self_task_send_right().expect("self_task_send_right");
     let listed = sys::mach_vm_regions(&task).expect("mach_vm_regions");
     let address = (mach_vm_region_at_finds_what_the_full_list_has as *const ()) as u64;
 
@@ -269,6 +272,145 @@ fn agent_files_are_private_0700_and_open_in_sysroot_confines_absolute_symlinks()
         )
         .is_err(),
         "dot-dot traversal must never escape sysroot to host /etc/hosts"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn self_task_send_right_is_balanced_and_neon_state_is_16_byte_aligned() {
+    assert_eq!(
+        align_of::<super::types::AlignedBytes16<{ sys::ARM_NEON_STATE64_BYTES }>>(),
+        16
+    );
+    let before = sys::snapshot_mach_ports();
+    {
+        let task = sys::self_task_send_right().expect("self_task_send_right");
+        let threads = sys::task_threads(&task).expect("task_threads");
+        assert!(!threads.is_empty());
+        let neon = sys::thread_get_neon_state64(&threads[0]).expect("thread_get_neon_state64");
+        assert_eq!(neon.len(), sys::ARM_NEON_STATE64_BYTES);
+    }
+    assert_eq!(
+        before,
+        sys::snapshot_mach_ports(),
+        "self_task_send_right must leave urefs balanced after drop"
+    );
+}
+
+#[test]
+fn ptrace_sigsegv_handler_respects_sa_siginfo_and_attaching_thread() {
+    use std::ffi::{c_int, c_void};
+    use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+
+    static ONE_ARG_SIG: AtomicI32 = AtomicI32::new(0);
+    static THREE_ARG_SIG: AtomicI32 = AtomicI32::new(0);
+    static THREE_ARG_INFO: AtomicUsize = AtomicUsize::new(0);
+    static THREE_ARG_UCTX: AtomicUsize = AtomicUsize::new(0);
+
+    extern "C" fn one_arg_handler(sig: c_int) {
+        ONE_ARG_SIG.store(sig, Ordering::SeqCst);
+    }
+    extern "C" fn three_arg_handler(sig: c_int, info: *mut c_void, uctx: *mut c_void) {
+        THREE_ARG_SIG.store(sig, Ordering::SeqCst);
+        THREE_ARG_INFO.store(info as usize, Ordering::SeqCst);
+        THREE_ARG_UCTX.store(uctx as usize, Ordering::SeqCst);
+    }
+
+    // Legacy 1-arg sa_handler (no SA_SIGINFO): must call 1-arg signature.
+    ONE_ARG_SIG.store(0, Ordering::SeqCst);
+    sys::test_dispatch_sigsegv_handler(
+        false,
+        one_arg_handler as *const () as usize,
+        0,
+        11,
+        0x1111 as *mut c_void,
+        0x2222 as *mut c_void,
+    );
+    assert_eq!(ONE_ARG_SIG.load(Ordering::SeqCst), 11);
+
+    // 3-arg sa_sigaction (SA_SIGINFO set): must pass sig, info, and uctx intact.
+    THREE_ARG_SIG.store(0, Ordering::SeqCst);
+    THREE_ARG_INFO.store(0, Ordering::SeqCst);
+    THREE_ARG_UCTX.store(0, Ordering::SeqCst);
+    sys::test_dispatch_sigsegv_handler(
+        false,
+        three_arg_handler as *const () as usize,
+        0x0040, // SA_SIGINFO
+        11,
+        0x3333 as *mut c_void,
+        0x4444 as *mut c_void,
+    );
+    assert_eq!(THREE_ARG_SIG.load(Ordering::SeqCst), 11);
+    assert_eq!(THREE_ARG_INFO.load(Ordering::SeqCst), 0x3333);
+    assert_eq!(THREE_ARG_UCTX.load(Ordering::SeqCst), 0x4444);
+
+    // When the current thread IS the attaching thread, previous handler must NOT run.
+    ONE_ARG_SIG.store(0, Ordering::SeqCst);
+    sys::test_dispatch_sigsegv_handler(
+        true,
+        one_arg_handler as *const () as usize,
+        0,
+        11,
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+    );
+    assert_eq!(ONE_ARG_SIG.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn preload_staging_rejects_symlink_before_chmod_and_creates_private_0700_file() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let uid = sys::effective_uid();
+    let root = std::env::temp_dir().join(format!(
+        "microscope-preload-stage-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let decoy = root.join("decoy-target");
+    std::fs::create_dir_all(&decoy).expect("create decoy dir");
+    std::fs::set_permissions(&decoy, std::fs::Permissions::from_mode(0o755))
+        .expect("set decoy 0755");
+
+    let staging_dir = root.join(format!("microscope-preload-{uid}"));
+    std::os::unix::fs::symlink(&decoy, &staging_dir).expect("plant symlink");
+
+    let err = super::task::stage_preload_dylib_in_base(&root, uid, b"preload-stub")
+        .expect_err("must reject pre-planted symlink directory");
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    // Crucial: the symlink target's mode must NOT have been mutated to 0700!
+    assert_eq!(
+        std::fs::metadata(&decoy)
+            .expect("decoy metadata")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o755,
+        "staging must verify O_NOFOLLOW before calling fchmod"
+    );
+
+    std::fs::remove_file(&staging_dir).expect("remove symlink");
+    let staged = super::task::stage_preload_dylib_in_base(&root, uid, b"preload-stub")
+        .expect("stage preload dylib into clean dir");
+    assert_eq!(
+        std::fs::metadata(&staging_dir)
+            .expect("dir meta")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert_eq!(
+        std::fs::metadata(&staged)
+            .expect("file meta")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert_eq!(
+        std::fs::read(&staged).expect("read staged"),
+        b"preload-stub"
     );
     let _ = std::fs::remove_dir_all(&root);
 }

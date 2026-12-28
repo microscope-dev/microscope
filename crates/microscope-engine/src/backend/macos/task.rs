@@ -1,5 +1,5 @@
-//! Shared [`MacosTask`] primitive for Phase 4 debugging, Phase 5 profiling,
-//! Phase 7 runtime inspection, and Phase 8 syscall tracing.
+//! Shared [`MacosTask`] primitive for debugging, profiling, runtime inspection,
+//! and syscall tracing on macOS arm64.
 //!
 //! Owns the target's Mach task port ([`SendRight`]), stages and injects the
 //! embedded `libmicroscope_preload.dylib`, classifies `task_for_pid` / launch
@@ -9,12 +9,17 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
-use std::io;
-use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
+
+use nix::errno::Errno;
+use nix::fcntl::{AtFlags, OFlag, open, openat, renameat};
+use nix::sys::stat::{Mode, SFlag, fchmod, fstat, fstatat};
+use nix::unistd::{UnlinkatFlags, mkdir, unlinkat};
 
 use crate::debug_info::macho::parse_code_signature;
 use crate::protocol::LaunchOptions;
@@ -61,11 +66,44 @@ fn stage_preload_dylib_inner() -> io::Result<PathBuf> {
         .map(PathBuf::from)
         .filter(|p| p.is_dir())
         .unwrap_or_else(std::env::temp_dir);
+    stage_preload_dylib_in_base(&base, uid, PRELOAD_DYLIB_BYTES)
+}
+
+pub(super) fn stage_preload_dylib_in_base(
+    base: &Path,
+    uid: u32,
+    payload: &[u8],
+) -> io::Result<PathBuf> {
     let dir = base.join(format!("microscope-preload-{uid}"));
-    fs::create_dir_all(&dir)?;
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-    let meta = fs::symlink_metadata(&dir)?;
-    if meta.file_type().is_symlink() || meta.uid() != uid {
+    match mkdir(&dir, Mode::S_IRWXU) {
+        Ok(()) | Err(Errno::EEXIST) => {}
+        Err(err) => return Err(io::Error::from(err)),
+    }
+
+    // Open with O_DIRECTORY | O_NOFOLLOW BEFORE any permission change so a
+    // pre-planted symlink cannot be followed by fchmod or file writes.
+    let dir_fd = open(
+        &dir,
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|err| {
+        if err == Errno::ELOOP || err == Errno::ENOTDIR {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "refusing to stage preload dylib into symlink or non-directory {}",
+                    dir.display()
+                ),
+            )
+        } else {
+            io::Error::from(err)
+        }
+    })?;
+    let dir_stat = fstat(&dir_fd).map_err(io::Error::from)?;
+    if !SFlag::from_bits_truncate(dir_stat.st_mode).contains(SFlag::S_IFDIR)
+        || dir_stat.st_uid != uid
+    {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
@@ -74,21 +112,85 @@ fn stage_preload_dylib_inner() -> io::Result<PathBuf> {
             ),
         ));
     }
+    fchmod(&dir_fd, Mode::S_IRWXU).map_err(io::Error::from)?;
 
-    let hash = fnv1a_64(PRELOAD_DYLIB_BYTES);
-    let target = dir.join(format!("{hash:016x}-{PRELOAD_DYLIB_BASENAME}"));
-    if !target.is_file() {
-        let tmp = dir.join(format!(".tmp-{}-{hash:016x}", std::process::id()));
-        fs::write(&tmp, PRELOAD_DYLIB_BYTES)?;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o700))?;
-        if let Err(err) = fs::rename(&tmp, &target) {
-            let _ = fs::remove_file(&tmp);
-            if !target.is_file() {
-                return Err(err);
-            }
+    let hash = fnv1a_64(payload);
+    let target_name = format!("{hash:016x}-{PRELOAD_DYLIB_BASENAME}");
+    let target = dir.join(&target_name);
+    let expected_len = i64::try_from(payload.len()).unwrap_or(i64::MAX);
+    let reuse_existing = fstatat(&dir_fd, target_name.as_str(), AtFlags::AT_SYMLINK_NOFOLLOW)
+        .is_ok_and(|st| {
+            SFlag::from_bits_truncate(st.st_mode).contains(SFlag::S_IFREG)
+                && st.st_uid == uid
+                && st.st_size == expected_len
+                && (st.st_mode & 0o777) == 0o700
+        });
+    if reuse_existing {
+        return Ok(target);
+    }
+
+    let tmp_name = write_staged_preload_temp(&dir_fd, hash, payload)?;
+    if let Err(err) = renameat(&dir_fd, tmp_name.as_str(), &dir_fd, target_name.as_str()) {
+        let _ = unlinkat(&dir_fd, tmp_name.as_str(), UnlinkatFlags::NoRemoveDir);
+        let already_valid = fstatat(&dir_fd, target_name.as_str(), AtFlags::AT_SYMLINK_NOFOLLOW)
+            .is_ok_and(|st| {
+                SFlag::from_bits_truncate(st.st_mode).contains(SFlag::S_IFREG)
+                    && st.st_uid == uid
+                    && st.st_size == expected_len
+            });
+        if !already_valid {
+            return Err(io::Error::from(err));
         }
     }
     Ok(target)
+}
+
+fn write_staged_preload_temp(
+    dir_fd: &std::os::fd::OwnedFd,
+    hash: u64,
+    payload: &[u8],
+) -> io::Result<String> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    let pid = std::process::id();
+    let mut tmp_name = String::new();
+    let mut tmp_fd = None;
+    for _ in 0..16 {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = format!(".tmp-{pid}-{seq}-{hash:016x}");
+        match openat(
+            dir_fd,
+            candidate.as_str(),
+            OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+            Mode::S_IRWXU,
+        ) {
+            Ok(fd) => {
+                tmp_name = candidate;
+                tmp_fd = Some(fd);
+                break;
+            }
+            Err(Errno::EEXIST) => {}
+            Err(err) => return Err(io::Error::from(err)),
+        }
+    }
+    let tmp_fd = tmp_fd.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "failed to allocate unique temp file for preload dylib",
+        )
+    })?;
+
+    let write_res = (|| -> io::Result<()> {
+        fchmod(&tmp_fd, Mode::S_IRWXU).map_err(io::Error::from)?;
+        let mut file = fs::File::from(tmp_fd);
+        file.write_all(payload)?;
+        file.flush()
+    })();
+    if let Err(err) = write_res {
+        let _ = unlinkat(dir_fd, tmp_name.as_str(), UnlinkatFlags::NoRemoveDir);
+        return Err(err);
+    }
+    Ok(tmp_name)
 }
 
 fn fnv1a_64(bytes: &[u8]) -> u64 {

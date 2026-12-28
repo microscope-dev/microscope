@@ -120,6 +120,13 @@ impl IsolateNumbers {
 
 pub(super) type RecordKey = (Tid, u32, u64);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WalkedRuntime {
+    Python,
+    V8,
+    Go,
+}
+
 #[derive(Debug, Clone)]
 pub enum Layout {
     Python(sampler::RawPyLayout),
@@ -130,7 +137,7 @@ pub enum Layout {
 #[derive(Debug, Clone)]
 pub struct Walked {
     pub pid: u32,
-
+    pub runtime: WalkedRuntime,
     pub program: u64,
     pub layout: Result<Layout, String>,
     pub threads: Vec<(u32, u64, u64)>,
@@ -316,6 +323,7 @@ impl Interpreted {
                 .map(Layout::Python);
                 Walked {
                     pid: mmap.pid.get(),
+                    runtime: WalkedRuntime::Python,
                     program,
                     layout,
                     threads: Vec::new(),
@@ -330,6 +338,7 @@ impl Interpreted {
                 let (layout, unplaced) = bind_v8_layout(&v8.layout, isolate.as_ref(), Some(bias));
                 Walked {
                     pid: mmap.pid.get(),
+                    runtime: WalkedRuntime::V8,
                     program,
                     layout: layout.map(Layout::V8),
                     threads: Vec::new(),
@@ -803,6 +812,7 @@ impl Interpreted {
             } => {
                 return Some(Walked {
                     pid: pid.get(),
+                    runtime: WalkedRuntime::V8,
                     program,
                     layout: layout.clone().map(Layout::V8),
                     threads: Vec::new(),
@@ -812,6 +822,7 @@ impl Interpreted {
             Kind::Go { layout } => {
                 return Some(Walked {
                     pid: pid.get(),
+                    runtime: WalkedRuntime::Go,
                     program,
                     layout: Ok(Layout::Go(*layout)),
                     threads: Vec::new(),
@@ -837,6 +848,7 @@ impl Interpreted {
             Err(problem) => {
                 return Some(Walked {
                     pid: pid.get(),
+                    runtime: WalkedRuntime::Python,
                     program,
                     layout,
                     threads: Vec::new(),
@@ -851,6 +863,7 @@ impl Interpreted {
 
         Some(Walked {
             pid: pid.get(),
+            runtime: WalkedRuntime::Python,
             program,
             layout,
             threads,

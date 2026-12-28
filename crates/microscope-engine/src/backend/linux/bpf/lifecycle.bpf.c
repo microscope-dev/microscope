@@ -5,7 +5,9 @@
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_core_read.h>
 
+#define __VMLINUX_H__
 #include "kernel_types.h"
+#include <bpf/bpf_tracing.h>
 
 #define LIFECYCLE_EXEC 1
 #define LIFECYCLE_EXIT 2
@@ -105,22 +107,31 @@ int on_sched_process_exit(u64 *ctx)
 	return 0;
 }
 
-SEC("tp_btf/oom_mark_victim")
+SEC("tp_btf/mark_victim")
 int on_oom_mark_victim(u64 *ctx)
 {
-	int victim_pid = (int)ctx[0];
+	struct task_struct *victim = (struct task_struct *)ctx[0];
+	if (!victim)
+		return 0;
+
+	int pid = 0;
+	int tgid = 0;
+	bpf_core_read(&pid, sizeof(pid), &victim->pid);
+	bpf_core_read(&tgid, sizeof(tgid), &victim->tgid);
+
 	struct lifecycle_event *ev = bpf_ringbuf_reserve(&LIFECYCLE_EVENTS, sizeof(*ev), 0);
 	if (!ev)
 		return 0;
 
 	ev->ts_ns = bpf_ktime_get_ns();
 	ev->kind = LIFECYCLE_OOM;
-	ev->pid = victim_pid > 0 ? (u32)victim_pid : 0;
-	ev->tgid = ev->pid;
-	ev->ppid = 0;
+	ev->pid = pid > 0 ? (u32)pid : 0;
+	ev->tgid = tgid > 0 ? (u32)tgid : ev->pid;
+	ev->ppid = read_ppid(victim);
 	ev->exit_code = 9;
 	ev->reserved = 0;
-	bpf_get_current_comm(ev->comm, sizeof(ev->comm));
+	ev->comm[0] = '\0';
+	bpf_core_read_str(ev->comm, sizeof(ev->comm), &victim->comm);
 	ev->filename[0] = '\0';
 	bpf_ringbuf_submit(ev, 0);
 	return 0;
@@ -129,14 +140,16 @@ int on_oom_mark_victim(u64 *ctx)
 SEC("kprobe/oom_kill_process")
 int on_oom_kill_process_kprobe(struct pt_regs *ctx)
 {
-	struct oom_control *oc = NULL;
-	if (bpf_core_read(&oc, sizeof(oc), &ctx->di) != 0 || !oc)
+	struct oom_control *oc = (struct oom_control *)PT_REGS_PARM1(ctx);
+	if (!oc)
 		return 0;
 	struct task_struct *chosen = NULL;
 	if (bpf_core_read(&chosen, sizeof(chosen), &oc->chosen) != 0 || !chosen)
 		return 0;
 
+	int pid = 0;
 	int tgid = 0;
+	bpf_core_read(&pid, sizeof(pid), &chosen->pid);
 	bpf_core_read(&tgid, sizeof(tgid), &chosen->tgid);
 
 	struct lifecycle_event *ev = bpf_ringbuf_reserve(&LIFECYCLE_EVENTS, sizeof(*ev), 0);
@@ -145,12 +158,13 @@ int on_oom_kill_process_kprobe(struct pt_regs *ctx)
 
 	ev->ts_ns = bpf_ktime_get_ns();
 	ev->kind = LIFECYCLE_OOM;
-	ev->pid = tgid > 0 ? (u32)tgid : 0;
+	ev->pid = tgid > 0 ? (u32)tgid : (pid > 0 ? (u32)pid : 0);
 	ev->tgid = ev->pid;
 	ev->ppid = read_ppid(chosen);
 	ev->exit_code = 9;
 	ev->reserved = 0;
 	ev->comm[0] = '\0';
+	bpf_core_read_str(ev->comm, sizeof(ev->comm), &chosen->comm);
 	ev->filename[0] = '\0';
 	bpf_ringbuf_submit(ev, 0);
 	return 0;

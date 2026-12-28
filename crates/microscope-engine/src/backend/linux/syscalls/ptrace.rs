@@ -243,6 +243,7 @@ struct CapWindow {
 
 struct Tracer<'a> {
     mode: Mode,
+    launched: bool,
     options: &'a TraceOptions,
     threads: BTreeMap<u32, Thread>,
 
@@ -255,6 +256,23 @@ struct Tracer<'a> {
     end: Option<ProcessEnd>,
     detaching: bool,
     sink: &'a mut dyn Sink,
+}
+
+impl Drop for Tracer<'_> {
+    fn drop(&mut self) {
+        if self.launched {
+            return;
+        }
+        let mut remaining: BTreeSet<u32> = self.threads.keys().copied().collect();
+        remaining.extend(self.initial.iter().copied());
+        remaining.extend(
+            self.unannounced
+                .iter()
+                .filter(|(_, early)| early.ended.is_none())
+                .map(|(&tid, _)| tid),
+        );
+        detach_tids(remaining);
+    }
 }
 
 impl Tracer<'_> {
@@ -311,6 +329,8 @@ impl Tracer<'_> {
 
     fn detach(&mut self, tid: u32, signal: Option<Signal>) -> Result<(), Errno> {
         record!("syscalls ptrace: detach {tid}");
+        self.initial.remove(&tid);
+        self.unannounced.remove(&tid);
         if let Some(thread) = self.threads.remove(&tid) {
             self.unfinished(tid, thread, Outcome::Unfinished);
         }
@@ -753,10 +773,12 @@ impl Tracer<'_> {
             .map(|(&tid, _)| tid)
             .collect();
         for orphan in orphans {
+            self.initial.remove(&orphan);
             if let Some(thread) = self.threads.remove(&orphan) {
                 self.unfinished(orphan, thread, Outcome::Unfinished);
             }
         }
+        self.initial.remove(&process);
 
         if process == self.first {
             self.end = Some(end);
@@ -850,43 +872,98 @@ fn trace_options(launched: bool, follow: bool) -> Options {
     options
 }
 
-fn seize_process(pid: u32, options: Options, seized: &mut BTreeSet<u32>) -> Result<(), TraceError> {
+fn detach_tid(tid: u32) {
+    let pid = Pid::from_raw(tid.cast_signed());
+    if ptrace_with_signal(ptrace::Request::PTRACE_DETACH, pid, None).is_ok() {
+        return;
+    }
+    if ptrace::interrupt(pid).is_err() {
+        return;
+    }
+    let deadline = std::time::Instant::now() + Duration::from_millis(100);
     loop {
-        let entries =
-            std::fs::read_dir(format!("/proc/{pid}/task")).map_err(|_| TraceError::Attach {
-                pid,
-                errno: Errno::ESRCH,
-            })?;
-        let mut new = false;
-        for entry in entries.flatten() {
-            let Some(tid) = entry
-                .file_name()
-                .to_str()
-                .and_then(|name| name.parse::<u32>().ok())
-            else {
-                continue;
-            };
-
-            if !seized.insert(tid) {
-                continue;
+        match wait_for(pid, libc::__WALL | libc::WNOHANG) {
+            Ok(Some(WaitEvent::Exited(..) | WaitEvent::Signaled(..))) => return,
+            Ok(Some(WaitEvent::Stopped(_, signal))) => {
+                let forward =
+                    (!matches!(signal.number(), libc::SIGTRAP | libc::SIGSTOP)).then_some(signal);
+                let _ = ptrace_with_signal(ptrace::Request::PTRACE_DETACH, pid, forward);
+                return;
             }
-
-            new = true;
-            record!("syscalls ptrace: seize {tid}");
-            match ptrace::seize(Pid::from_raw(tid.cast_signed()), options) {
-                Ok(()) => {
-                    let _ = ptrace::interrupt(Pid::from_raw(tid.cast_signed()));
+            Ok(Some(_)) => {
+                let _ = ptrace_with_signal(ptrace::Request::PTRACE_DETACH, pid, None);
+                return;
+            }
+            Ok(None) => {
+                if ptrace_with_signal(ptrace::Request::PTRACE_DETACH, pid, None).is_ok() {
+                    return;
                 }
-
-                Err(Errno::ESRCH) if tid != pid => {}
-                Err(errno) => return Err(TraceError::Attach { pid, errno }),
+                if std::time::Instant::now() >= deadline {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(1));
             }
-        }
-
-        if !new {
-            return Ok(());
+            Err(Errno::EINTR) => {}
+            Err(_) => return,
         }
     }
+}
+
+fn detach_tids(tids: impl IntoIterator<Item = u32>) {
+    for tid in tids {
+        detach_tid(tid);
+    }
+}
+
+fn seize_process(pid: u32, options: Options, seized: &mut BTreeSet<u32>) -> Result<(), TraceError> {
+    let mut newly_seized = BTreeSet::new();
+    let result = (|| -> Result<(), TraceError> {
+        loop {
+            let entries =
+                std::fs::read_dir(format!("/proc/{pid}/task")).map_err(|_| TraceError::Attach {
+                    pid,
+                    errno: Errno::ESRCH,
+                })?;
+            let mut new = false;
+            for entry in entries.flatten() {
+                let Some(tid) = entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|name| name.parse::<u32>().ok())
+                else {
+                    continue;
+                };
+
+                if seized.contains(&tid) || newly_seized.contains(&tid) {
+                    continue;
+                }
+
+                new = true;
+                record!("syscalls ptrace: seize {tid}");
+                match ptrace::seize(Pid::from_raw(tid.cast_signed()), options) {
+                    Ok(()) => {
+                        newly_seized.insert(tid);
+                        let _ = ptrace::interrupt(Pid::from_raw(tid.cast_signed()));
+                    }
+
+                    Err(Errno::ESRCH) if tid != pid => {}
+                    Err(errno) => return Err(TraceError::Attach { pid, errno }),
+                }
+            }
+
+            if !new {
+                return Ok(());
+            }
+        }
+    })();
+
+    if result.is_err() {
+        detach_tids(newly_seized);
+        return result;
+    }
+
+    seized.extend(newly_seized);
+    Ok(())
 }
 
 pub fn trace(
@@ -927,7 +1004,11 @@ pub fn trace(
                         errno: Errno::ESRCH,
                         ..
                     }) if index > 0 => continue,
-                    seized => seized?,
+                    Ok(()) => {}
+                    Err(err) => {
+                        detach_tids(std::mem::take(&mut initial));
+                        return Err(err);
+                    }
                 }
                 seed_descriptors(pid, sink);
                 sink.attached(pid);
@@ -987,6 +1068,7 @@ fn follow(
 ) -> Result<Finished, TraceError> {
     let mut tracer = Tracer {
         mode,
+        launched,
         options,
         threads: BTreeMap::new(),
         initial,
@@ -1019,6 +1101,7 @@ const TICK: Duration = Duration::from_millis(100);
 struct Ticker {
     done: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
+    previous: nix::sys::signal::SigAction,
 }
 
 const extern "C" fn woken(_: libc::c_int) {}
@@ -1026,7 +1109,7 @@ const extern "C" fn woken(_: libc::c_int) {}
 impl Ticker {
     #[allow(
         unsafe_code,
-        reason = "installing a signal handler is unsafe; this one does nothing"
+        reason = "installing and restoring a signal handler is unsafe; this one does nothing"
     )]
     fn start() -> Result<Self, TraceError> {
         use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal as Native};
@@ -1037,15 +1120,15 @@ impl Ticker {
             SigSet::empty(),
         );
 
-        // SAFETY: the handler does nothing, so it is async-signal-safe, and
-        // nothing else in this process handles SIGURG.
-        unsafe { nix::sys::signal::sigaction(Native::SIGURG, &action) }
+        // SAFETY: the handler does nothing, so it is async-signal-safe; we save
+        // `previous` and restore it in `Drop` after the ticker thread joins.
+        let previous = unsafe { nix::sys::signal::sigaction(Native::SIGURG, &action) }
             .map_err(TraceError::System)?;
 
         let (process, tracer) = (nix::unistd::getpid(), nix::unistd::gettid());
         let done = Arc::new(AtomicBool::new(false));
         let ended = Arc::clone(&done);
-        let thread = std::thread::Builder::new()
+        let Ok(thread) = std::thread::Builder::new()
             .name("microscope-ticker".into())
             .spawn(move || {
                 loop {
@@ -1057,22 +1140,37 @@ impl Ticker {
                     let _ = tgkill(process, tracer, libc::SIGURG);
                 }
             })
-            .map_err(|_| TraceError::System(Errno::EAGAIN))?;
+        else {
+            // SAFETY: `previous` was returned by `sigaction(SIGURG)` above and
+            // no ticker thread was spawned.
+            let _ = unsafe { nix::sys::signal::sigaction(Native::SIGURG, &previous) };
+            return Err(TraceError::System(Errno::EAGAIN));
+        };
 
         Ok(Self {
             done,
             thread: Some(thread),
+            previous,
         })
     }
 }
 
 impl Drop for Ticker {
+    #[allow(
+        unsafe_code,
+        reason = "restoring the previous SIGURG sigaction saved in Ticker::start"
+    )]
     fn drop(&mut self) {
         self.done.store(true, Ordering::Relaxed);
         if let Some(thread) = self.thread.take() {
             thread.thread().unpark();
             let _ = thread.join();
         }
+        // SAFETY: the ticker thread has joined so no more SIGURG will be sent;
+        // `self.previous` is the exact `SigAction` returned when `Ticker::start` ran.
+        let _ = unsafe {
+            nix::sys::signal::sigaction(nix::sys::signal::Signal::SIGURG, &self.previous)
+        };
     }
 }
 
@@ -1145,5 +1243,132 @@ pub fn seed_descriptors(process: u32, sink: &mut dyn Sink) {
         if let Some(event) = descriptor(process, fd, time, false) {
             sink.event(event);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::AtomicBool;
+
+    use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal as Native, sigaction};
+
+    use super::*;
+
+    const extern "C" fn sentinel_sigurg(_: libc::c_int) {}
+
+    #[test]
+    #[allow(
+        unsafe_code,
+        reason = "test verifies Ticker::drop restores the exact previous SIGURG sigaction"
+    )]
+    fn ticker_restores_previous_sigurg_handler() {
+        let sentinel = SigAction::new(
+            SigHandler::Handler(sentinel_sigurg),
+            SaFlags::empty(),
+            SigSet::empty(),
+        );
+        // SAFETY: async-signal-safe no-op handler; original action is restored at end of test.
+        let original = unsafe { sigaction(Native::SIGURG, &sentinel) }.expect("install sentinel");
+
+        let ticker = Ticker::start().expect("start ticker");
+        drop(ticker);
+
+        // SAFETY: restores the original handler and returns whatever Ticker::drop left installed.
+        let after_drop = unsafe { sigaction(Native::SIGURG, &original) }.expect("restore original");
+        assert!(
+            matches!(
+                after_drop.handler(),
+                SigHandler::Handler(f) if f as usize == sentinel_sigurg as *const () as usize
+            ),
+            "Ticker::drop must restore previous SIGURG handler"
+        );
+    }
+
+    struct PanickingOnCallSink {
+        in_follow: bool,
+        on_attach: Option<std::sync::mpsc::Sender<()>>,
+    }
+
+    impl Sink for PanickingOnCallSink {
+        fn attached(&mut self, _pid: u32) {
+            self.in_follow = true;
+            if let Some(tx) = self.on_attach.take() {
+                let _ = tx.send(());
+            }
+        }
+
+        fn event(&mut self, event: TraceEvent) {
+            assert!(
+                !(self.in_follow && matches!(event, TraceEvent::Call(_))),
+                "simulated sink panic during attached follow()"
+            );
+        }
+    }
+
+    #[test]
+    fn attached_tracer_drop_detaches_target_on_panic_and_partial_attach_error() {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "echo READY; read line; echo DONE"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn target shell");
+        let child_pid = child.id();
+        let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+        let mut ready = String::new();
+        stdout.read_line(&mut ready).expect("read READY");
+        assert_eq!(ready.trim(), "READY");
+
+        let opts = TraceOptions {
+            calls: CallSet::all(),
+            limits: Limits::default(),
+            verbose: false,
+            follow: false,
+            stacks: None,
+            kept_per_second: None,
+        };
+        let stop = AtomicBool::new(false);
+
+        // 1. Partial attach error (when non-root, PID 1 fails with EPERM after seizing child_pid):
+        //    must detach child_pid instead of leaving it stopped.
+        if nix::unistd::geteuid().as_raw() != 0 {
+            let mut sink = PanickingOnCallSink {
+                in_follow: false,
+                on_attach: None,
+            };
+            let err = trace(Target::Attach(vec![child_pid, 1]), &opts, &stop, &mut sink)
+                .expect_err("attaching PID 1 as non-root must fail");
+            assert!(matches!(err, TraceError::Attach { pid: 1, .. }));
+        }
+
+        // 2. Panic inside follow() while attached: Tracer::drop must detach child_pid so
+        //    unblocking stdin lets the child finish and exit 0 rather than staying frozen.
+        let (attached_tx, attached_rx) = std::sync::mpsc::channel();
+        let mut stdin = child.stdin.take().expect("stdin");
+        let writer = std::thread::spawn(move || {
+            let _ = attached_rx.recv();
+            let _ = stdin.write_all(b"go\n");
+            let _ = stdin.flush();
+            drop(stdin);
+        });
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut sink = PanickingOnCallSink {
+                in_follow: false,
+                on_attach: Some(attached_tx),
+            };
+            let _ = trace(Target::Attach(vec![child_pid]), &opts, &stop, &mut sink);
+        }));
+        let _ = writer.join();
+        assert!(panicked.is_err(), "expected simulated sink panic");
+
+        let mut done = String::new();
+        stdout
+            .read_line(&mut done)
+            .expect("detached child must finish and write DONE");
+        assert_eq!(done.trim(), "DONE");
+        let status = child.wait().expect("reap target shell");
+        assert!(status.success(), "detached child must exit 0, got {status}");
     }
 }

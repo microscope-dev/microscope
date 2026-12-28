@@ -1007,10 +1007,27 @@ fn recorder_loop(
     }
 }
 
-fn jitter() -> f64 {
+fn try_jitter() -> Result<f64, getrandom::Error> {
     let mut bytes = [0; 4];
-    let _ = getrandom::fill(&mut bytes);
-    f64::from(u32::from_le_bytes(bytes)) / f64::from(u32::MAX)
+    getrandom::fill(&mut bytes)?;
+    Ok(f64::from(u32::from_le_bytes(bytes)) / f64::from(u32::MAX))
+}
+
+fn jitter() -> f64 {
+    match try_jitter() {
+        Ok(value) => value,
+        Err(err) => {
+            crate::log(format_args!(
+                "CSPRNG failed for poster backoff jitter; using clock-mixed fallback: {err}"
+            ));
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.subsec_nanos());
+            let mixed =
+                nanos.wrapping_mul(0x9e37_79b1) ^ std::process::id().wrapping_mul(0x85eb_ca77);
+            f64::from(mixed) / f64::from(u32::MAX)
+        }
+    }
 }
 
 #[expect(
