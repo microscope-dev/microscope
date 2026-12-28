@@ -1088,6 +1088,548 @@ def gc_stale_outputs() -> None:
 # ---------------------------------------------------------------------------
 
 
+
+O0_PIE = ("-O0", "-g3", "-fPIE", "-pie")
+O0_PIE_PT = (*O0_PIE, "-pthread")
+D5_O0_FP = ("-O0", "-g3", "-gdwarf-5", "-fno-omit-frame-pointer", "-fPIE", "-pie")
+D5_O2_NOFP = ("-O2", "-g3", "-gdwarf-5", "-fomit-frame-pointer", "-fPIE", "-pie")
+D5_O0_FP_PT = (*D5_O0_FP, "-pthread")
+D5_O2_NOFP_PT = (*D5_O2_NOFP, "-pthread")
+R_O0, R_O2 = ("-C", "opt-level=0", "-C", "force-frame-pointers=yes"), ("-C", "opt-level=2", "-C", "force-frame-pointers=no")
+GO_O0, GO_PIE = ("-buildmode=pie", "-gcflags=all=-N -l"), ("-buildmode=pie",)
+Z_DBG, Z_SAFE, Z_FAST = ("-O", "Debug", "-fPIE", "-fno-omit-frame-pointer"), ("-O", "ReleaseSafe", "-fPIE", "-fomit-frame-pointer"), ("-O", "ReleaseFast", "-fPIE", "-fomit-frame-pointer")
+RPATH = ("-Wl,-rpath,$ORIGIN",)
+
+SHAPES_VARIANTS = [
+    ("g++", OUT / "dwz/gcc-o0", ("-O0",)),
+    ("g++", OUT / "dwz/gcc-o2", ("-O2",)),
+    ("clang++", OUT / "dwz/clang-o2", ("-O2", "-gdwarf-4")),
+]
+STEP_VARIANTS = [
+    ("g++", OUT / "cpp-stepping/gcc-o0", ("-O0",)),
+    ("clang++", OUT / "cpp-stepping/clang-o0", ("-O0",)),
+    ("clang++-libc++", OUT / "cpp-stepping/libcxx-o0", ("-O0",)),
+    ("clang++", OUT / "cpp-stepping/clang-cet", ("-O0", "-fcf-protection=full")),
+]
+SYM_VARIANTS = [
+    ("gcc-o0", "gcc", "gcc", ("-O0", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
+    ("clang-o2", "clang", "clang", ("-O2", "-fomit-frame-pointer", "-fPIE", "-pie")),
+    ("gcc-nopie", "gcc", "gcc", ("-O2", "-fomit-frame-pointer", "-no-pie")),
+    ("stripped", "stripped", "gcc", ("-O0", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
+    ("minidebug", "minidebug", "gcc", ("-O0", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
+]
+VDSO_VARIANTS = ("gcc-o0", "gcc-o2", "clang-o2-nopie")
+
+
+def _wave_a_shared_libs(gcc_meta: str, rust_sdk_meta: str) -> list[tuple]:
+    wave_a: list[tuple] = [
+        *build_wasm_kernels(),
+        task(build_c_shared, "gcc", C_DIR / "shared/library.c", OUT / "libglobals.so", "-O0", "-g3", "-gdwarf-5", "-fno-omit-frame-pointer"),
+        task(run_cached_build, [C_DIR / "embedded-views", Path("sdk/c")], OUT / "libembedded-views.so", gcc_meta, ["gcc", "-std=c17", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-O0", "-g3", "-gdwarf-5", "-Isdk/c", str(C_DIR / "embedded-views/library.c"), "-o", str(OUT / "libembedded-views.so")]),
+        task(build_c_shared, "gcc", C_DIR / "moved-code/library.c", OUT / "libmoved-code.so", "-O0", "-g3", "-gdwarf-5"),
+        task(build_c_shared, "gcc", C_DIR / "tls-accessors/library.c", OUT / "libtls-accessors.so", "-O2", "-g3", "-gdwarf-5", "-mtls-dialect=gnu"),
+        task(build_c_shared, "gcc", C_DIR / "tls-accessors/library.c", OUT / "libtls-accessors-desc.so", "-O2", "-g3", "-gdwarf-5", "-mtls-dialect=gnu2"),
+        task(build_c_shared, "gcc", C_DIR / "module-frames/library.c", OUT / "libmodule-frames.so", "-O0", "-g3", "-gdwarf-5", "-fno-omit-frame-pointer"),
+        task(build_c, "gcc", C_DIR / "basic.c", OUT / "split/basic-debuglink.full", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie"),
+        task(build_c, "gcc", C_DIR / "basic.c", OUT / "split/basic-build-id.full", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie", "-Wl,--build-id"),
+        task(build_c_shared, "gcc", C_DIR / "module-frames/library.c", OUT / "split/libmodule-frames.so.full", "-O0", "-g3", "-gdwarf-5", "-Wl,--build-id", "-Wl,-soname,libmodule-frames.so"),
+        task(build_symbols_lib, "gcc", OUT / "libelf-symbols-gcc.so"),
+        task(build_symbols_lib, "clang", OUT / "libelf-symbols-clang.so"),
+        task(build_symbols_lib, "gcc", OUT / "libelf-symbols-stripped.so.full", "libelf-symbols-stripped.so"),
+        task(build_symbols_lib, "gcc", OUT / "libelf-symbols-minidebug.so.full", "libelf-symbols-minidebug.so"),
+        task(build_c_shared, "gcc", C_DIR / "tls-modules/library.c", OUT / "libtls-modules.so", "-O0", "-g3", "-gdwarf-5"),
+        task(build_c_shared, "gcc", C_DIR / "tls-modules/plugin.c", OUT / "libtls-plugin.so", "-O0", "-g3", "-gdwarf-5"),
+        task(build_c_shared, "musl-gcc", C_DIR / "tls-modules/library.c", OUT / "libtls-modules-musl.so", "-O0", "-g3", "-gdwarf-5"),
+        task(build_c_shared, "musl-gcc", C_DIR / "tls-modules/plugin.c", OUT / "libtls-plugin-musl.so", "-O0", "-g3", "-gdwarf-5"),
+        task(build_c_shared, "gcc", C_DIR / "locations/library.c", OUT / "liblocations.so", "-O2", "-g3", "-gdwarf-5", "-fomit-frame-pointer"),
+        task(build_c_shared, "gcc", C_DIR / "data-library/library.c", OUT / "libdata.so", "-O0", "-g3", "-gdwarf-5", "-nostdlib"),
+        task(build_c_shared, "gcc", C_DIR / "crash/library.c", OUT / "libcrash.so", "-O0", "-g3", "-gdwarf-5", "-fno-omit-frame-pointer", "-Wl,--build-id"),
+        task(build_c_shared, "gcc", C_DIR / "crash/library.c", OUT / "libcrash-rebuilt.so", "-O0", "-g3", "-gdwarf-5", "-fno-omit-frame-pointer", "-Wl,--build-id", "-DCRASH_REBUILT"),
+        task(build_go, GO_DIR / "hosted", OUT / "libgo-hosted.so", "-buildmode=c-shared", "-gcflags=all=-N -l", cgo=1, cc="gcc", cflags="-g -O0", extra_outputs=(OUT / "libgo-hosted.h",)),
+        task(run_cached_build, [Path("sdk/rust")], OUT / "libmicroscope_views.rlib", rust_sdk_meta, ["rustc", "--edition=2024", "-D", "warnings", "--crate-type", "rlib", "--crate-name", "microscope_views", "sdk/rust/src/lib.rs", "-o", str(OUT / "libmicroscope_views.rlib")]),
+        task(run_cached_build, [Path("sdk/rust-probes")], OUT / "libmicroscope_probes.rlib", rust_sdk_meta, ["rustc", "--edition=2024", "-D", "warnings", "-C", "opt-level=2", "--crate-type", "rlib", "--crate-name", "microscope_probes", "--cfg", 'feature="enabled"', "sdk/rust-probes/src/lib.rs", "-o", str(OUT / "libmicroscope_probes.rlib")]),
+        task(run_cached_build, [Path("sdk/rust-probes")], OUT / "libmicroscope_probes_c.so", rust_sdk_meta, ["rustc", "--edition=2024", "-D", "warnings", "-C", "opt-level=2", "--crate-type", "cdylib", "--crate-name", "microscope_probes", "--cfg", 'feature="enabled"', "--cfg", 'feature="c"', "sdk/rust-probes/src/lib.rs", "-o", str(OUT / "libmicroscope_probes_c.so")]),
+    ]
+    for ver in ("2.27", "2.31", "2.35"):
+        wave_a.append(task(build_ubuntu_tls, "library", ver, OUT / f"libtls-modules-glibc{ver}.so", [str(C_DIR / "tls-modules/library.c")], []))
+        wave_a.append(task(build_ubuntu_tls, "library", ver, OUT / f"libtls-plugin-glibc{ver}.so", [str(C_DIR / "tls-modules/plugin.c")], []))
+
+    for comp, d, fl in SHAPES_VARIANTS:
+        meta = f"compiler={read_tool_version(comp)}\ntarget=x86_64-linux\nbackend={comp}"
+        wave_a.append(task(run_cached_build, [CPP_DIR / "shapes"], d / "plain/libshapes.so", meta, [comp, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-g", *fl, "-Wl,--build-id", "-shared", "-fPIC", "-Wl,-soname,libshapes.so", str(CPP_DIR / "shapes/library.cpp"), str(CPP_DIR / "shapes/geometry.cpp"), "-o", str(d / "plain/libshapes.so")]))
+
+    for comp, d, fl in STEP_VARIANTS:
+        meta = f"compiler={read_tool_version(comp)}\ntarget=x86_64-linux\nbackend={comp}"
+        wave_a.append(task(run_cached_build, [CPP_DIR / "stepping"], d / "libstepping.so", meta, [comp, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-g", *fl, "-shared", "-fPIC", "-Wl,-soname,libstepping.so", str(CPP_DIR / "stepping/library.cpp"), "-o", str(d / "libstepping.so")]))
+    for comp, sub in (("g++", "gcc-og"), ("clang++", "clang-og")):
+        wave_a.append(task(build_program, comp, CPP_DIR / "stepping/inline.cpp", OUT / f"cpp-stepping/{sub}/inline", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-g", "-Og"))
+
+
+    return wave_a
+
+
+def _wave_a_c_fixtures(glibc_static: str) -> list[tuple]:
+    wave_a: list[tuple] = []
+    for name in ("basic", "attach", "signal-query-filter", "attach-restart", "attach-fork", "spin", "process-environment", "output-streams", "line-sliding", "terminate", "signal-policy", "signals", "fatal-signal", "interrupt", "memfd-exec", "fork", "fork-orphans", "vfork", "signal-altstack", "program-trap", "job-control", "reexec", "exec-target", "process-tree"):
+        wave_a.append(task(build_c, "gcc", C_DIR / f"{name}.c", OUT / name, *O0_PIE))
+    for name in ("attach-threads", "attach-sleepers", "attach-clones", "attach-exited-leader", "attach-leader-exits", "syscalls", "exited-leader", "threads", "thread-burst", "vfork-threads", "thread-exec", "exec-other", "hot-calls", "thread-stress"):
+        wave_a.append(task(build_c, "gcc", C_DIR / f"{name}.c", OUT / name, *O0_PIE_PT))
+    for src, pref in (("records.c", "records-c"), ("enums.c", "enums-c"), ("variables-parameters.c", "variables-parameters"), ("frames.c", "frames")):
+        for comp in ("gcc", "clang"):
+            wave_a.append(task(build_c, comp, C_DIR / src, OUT / f"{pref}-{comp}-o0", *D5_O0_FP))
+            wave_a.append(task(build_c, comp, C_DIR / src, OUT / f"{pref}-{comp}-o2", *D5_O2_NOFP))
+    for comp in ("gcc", "clang"):
+        for lvl in ("o0", "o2"):
+            wave_a.append(task(build_c, comp, C_DIR / "returns.c", OUT / f"returns-c-{comp}-{lvl}", f"-O{lvl[1]}", "-g3", "-gdwarf-5", "-fPIE", "-pie"))
+        for lvl in ("o0", "o1"):
+            wave_a.append(task(build_c, comp, C_DIR / "variables-inline.c", OUT / f"variables-inline-{comp}-{lvl}", f"-O{lvl[1]}", "-g3", "-gdwarf-5", "-fno-omit-frame-pointer", "-fPIE", "-pie"))
+        wave_a.append(task(build_c, comp, C_DIR / "inline.c", OUT / f"inline-{comp}-o1", "-O1", "-g3", "-gdwarf-5", "-fno-omit-frame-pointer", "-fPIE", "-pie"))
+        wave_a.append(task(build_c, comp, C_DIR / "inline.c", OUT / f"inline-{comp}-o2", *D5_O2_NOFP))
+        wave_a.append(task(build_c, comp, C_DIR / "inline-threads.c", OUT / f"inline-threads-{comp}-o2", *D5_O2_NOFP_PT))
+        wave_a.append(task(build_c, comp, C_DIR / "function-types.c", OUT / f"function-types-{comp}-o0", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie"))
+        wave_a.append(task(build_c, comp, C_DIR / "types.c", OUT / f"types-c-{comp}-o0", *D5_O0_FP))
+        wave_a.append(task(build_c, comp, C_DIR / "tls.c", OUT / f"globals-tls-{comp}", *D5_O0_FP_PT))
+        wave_a.append(task(build_c, comp, C_DIR / "floats.c", OUT / f"floats-c-{comp}", *O0_PIE))
+        wave_a.append(task(build_c, comp, C_DIR / "repeated-calls.c", OUT / f"repeated-calls-{comp}-o0", "-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie"))
+        wave_a.append(task(build_c, comp, C_DIR / "tail-calls.c", OUT / f"tail-calls-{comp}-o2", *D5_O2_NOFP))
+        wave_a.append(task(build_c, comp, C_DIR / "watch-locals.c", OUT / f"watch-locals-{comp}-o0", *D5_O0_FP_PT))
+        wave_a.append(task(build_c, comp, C_DIR / "variables.c", OUT / f"variables-{comp}-o0", *D5_O0_FP))
+        wave_a.append(task(build_c, comp, C_DIR / "variables.c", OUT / f"variables-{comp}-o2", "-O2", "-g3", "-gdwarf-5", "-fno-omit-frame-pointer", "-fPIE", "-pie"))
+    for name in ("hit-count-threads", "hit-count-spin", "hit-count-signals", "trap-jump", "watch-threads", "watch-steady", "watch-attach", "variables-threads"):
+        wave_a.append(task(build_c, "gcc", C_DIR / f"{name}.c", OUT / name, *D5_O0_FP_PT))
+    for comp, src, name, fl in [
+        ("gcc", "basic.c", "basic-relocated", (*O0_PIE, f"-ffile-prefix-map={ROOT}=/nonexistent/microscope")),
+        ("gcc", "basic.c", "basic-64k", (*O0_PIE, "-Wl,-z,max-page-size=0x10000")),
+        ("gcc", "basic.c", "basic-split-dwarf", ("-O0", "-g3", "-gsplit-dwarf", "-fPIE", "-pie")),
+        ("gcc", "basic.c", "basic.o", ("-O0", "-g3", "-c")),
+        ("musl-gcc", "attach-threads.c", "attach-threads-musl", O0_PIE_PT),
+        ("gcc", "syscall-sweep.c", "syscall-sweep", ("-O1", "-g")),
+        ("gcc", "syscall-burst.c", "syscall-burst", ("-O2", "-g")),
+        ("gcc", "syscall-load.c", "syscall-load", ("-O1", "-g", "-fno-omit-frame-pointer", "-pthread")),
+        ("gcc", "syscall-exceptions.c", "syscall-exceptions", ("-O1", "-g", "-fno-omit-frame-pointer")),
+        ("gcc", "profile-calls.c", "profile-calls", ("-O2", "-g", "-fno-omit-frame-pointer")),
+        ("gcc", "refuse-ptrace.c", "refuse-ptrace", ("-O2", "-g")),
+        ("gcc", "profile-kernel.c", "profile-kernel", ("-O2", "-g", "-fno-omit-frame-pointer")),
+        ("gcc", "profile-bigframe.c", "profile-bigframe", ("-O2", "-g", "-fomit-frame-pointer")),
+        ("gcc", "profile-inline.c", "profile-inline", ("-O2", "-g", "-fno-omit-frame-pointer")),
+        ("gcc", "profile-deep.c", "profile-deep", ("-O2", "-g", "-fno-omit-frame-pointer")),
+        ("clang", "profile-inline.c", "profile-inline-clang-split", ("-O2", "-g", "-gsplit-dwarf", "-fdebug-compilation-dir=.", "-fno-omit-frame-pointer")),
+        ("gcc", "catch.c", "catch-gcc-o0", D5_O0_FP_PT),
+        ("clang", "catch.c", "catch-clang-o2-nopie", ("-g3", "-gdwarf-5", "-pthread", "-O2", "-fomit-frame-pointer", "-no-pie")),
+        ("gcc", "catch.c", "catch-spin", ("-O0", "-g3", "-DSPIN", "-pthread")),
+        ("gcc", "syscalls.c", "syscalls-nolines", ("-O0", "-fPIE", "-pie", "-pthread")),
+        ("gcc", "variables.c", "variables-gcc-nopie", ("-O0", "-g3", "-gdwarf-5", "-fno-omit-frame-pointer", "-fno-pie", "-no-pie")),
+        ("gcc", "command-names.c", "command-names", D5_O0_FP),
+        ("gcc", "realigned.c", "realigned-gcc-o0", ("-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie")),
+        ("gcc", "realigned.c", "realigned-gcc-o2", ("-O2", "-g3", "-gdwarf-5", "-fPIE", "-pie")),
+        ("clang", "realigned.c", "realigned-clang-o2", ("-O2", "-g3", "-gdwarf-5", "-fPIE", "-pie")),
+        ("gcc", "pieces.c", "pieces-gcc-o0", D5_O0_FP),
+        ("gcc", "pieces.c", "pieces-gcc-o2", ("-O2", "-g3", "-gdwarf-5", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
+        ("clang", "pieces.c", "pieces-clang-o2", ("-O2", "-g3", "-gdwarf-5", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
+        ("gcc", "variables-static.c", "variables-static-gcc-o2", D5_O2_NOFP),
+        ("clang", "variables-static.c", "variables-static-clang-o2", D5_O2_NOFP),
+        ("gcc", "variables-static.c", "variables-static-gcc-nopie", ("-O2", "-g3", "-gdwarf-5", "-fomit-frame-pointer", "-no-pie")),
+        ("gcc", "shared/main.c", "globals-shared", (*D5_O0_FP, "-ldl")),
+        ("gcc", "code-copy.c", "code-copy", ("-O2", "-g3", "-gdwarf-5", "-fPIE", "-pie")),
+        ("gcc", "null-call.c", "null-call", D5_O0_FP),
+        ("musl-gcc", "threads.c", "threads-musl", O0_PIE_PT),
+        ("musl-gcc", "threads.c", "threads-musl-static", ("-O0", "-g3", "-static", "-pthread")),
+        ("gcc", "strings.c", "strings-c-gcc-o0", O0_PIE),
+        ("gcc", "glibc.c", "glibc-c-gcc-o0", O0_PIE),
+        ("gcc", "glibc.c", "glibc-c-gcc-o2", ("-O2", "-g3", "-fPIE", "-pie")),
+        ("clang", "glibc.c", "glibc-c-clang-o0", O0_PIE),
+        ("gcc", "signal-steps.c", "signal-steps", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
+        ("clang", "signal-steps.c", "signal-steps-clang", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
+        ("gcc", "measure.c", "measure-gcc-nodebug", ("-O0", "-fPIE", "-pie")),
+        ("clang", "measure.c", "measure-clang-nopie-lazy", ("-O1", "-fno-pie", "-no-pie", "-Wl,-z,lazy")),
+        ("gcc", "measure.c", "measure-gcc-static", ("-O0", "-static", f"-L{glibc_static}")),
+        ("gcc", "thread-steps.c", "thread-steps-gcc-o0", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie", "-pthread")),
+        ("clang", "thread-steps.c", "thread-steps-clang-o2", ("-O2", "-g3", "-fPIE", "-pie", "-pthread")),
+        ("gcc", "step.c", "step", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
+        ("gcc", "step-targets.c", "step-targets-gcc-o0", ("-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie")),
+        ("clang", "step-targets.c", "step-targets-clang-o0", ("-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie")),
+        ("gcc", "step-targets.c", "step-targets-gcc-o2", ("-O2", "-g3", "-gdwarf-5", "-fPIE", "-pie")),
+        ("gcc", "jump.c", "jump", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
+        ("gcc", "stepping-boundaries.c", "stepping-boundaries-gcc-o0", D5_O0_FP),
+        ("clang", "stepping-boundaries.c", "stepping-boundaries-clang-o0", D5_O0_FP),
+        ("gcc", "stepping-boundaries.c", "stepping-boundaries-gcc-o2", D5_O2_NOFP),
+        ("clang", "stepping-boundaries.c", "stepping-boundaries-clang-o2", ("-O2", "-g3", "-gdwarf-5", "-fomit-frame-pointer", "-mno-red-zone", "-fPIE", "-pie")),
+        ("gcc", "tail-frames.c", "tail-frames-gcc-o2", D5_O2_NOFP),
+        ("gcc", "tail-frames.c", "tail-frames-gcc-o2-dwarf4", ("-O2", "-g3", "-gdwarf-4", "-fomit-frame-pointer", "-fPIE", "-pie")),
+        ("clang", "tail-frames.c", "tail-frames-clang-o2", D5_O2_NOFP),
+        ("gcc", "profile-stacks.c", "profile-stacks-gcc-o0", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie", "-pthread")),
+        ("gcc", "profile-stacks.c", "profile-stacks-gcc-o2-nofp", ("-O2", "-g3", "-fomit-frame-pointer", "-fPIE", "-pie", "-pthread")),
+        ("clang", "profile-stacks.c", "profile-stacks-clang-o2", ("-O2", "-g3", "-fno-omit-frame-pointer", "-fno-pie", "-no-pie", "-pthread")),
+        ("clang", "profile-stacks.c", "profile-stacks-clang-o2-nofp", ("-O2", "-g3", "-fomit-frame-pointer", "-fPIE", "-pie", "-pthread")),
+        ("clang", "profile-stacks.c", "profile-stacks-clang-o2-nocfi", ("-O2", "-fno-omit-frame-pointer", "-fno-asynchronous-unwind-tables", "-fno-unwind-tables", "-fPIE", "-pie", "-pthread", "-s")),
+        ("musl-gcc", "profile-stacks.c", "profile-stacks-musl", ("-O2", "-g3", "-fno-omit-frame-pointer", "-static", "-pthread")),
+        ("musl-gcc", "profile-stacks.c", "profile-stacks-musl-nofp", ("-O2", "-g3", "-fomit-frame-pointer", "-static", "-pthread")),
+        ("gcc", "profile-stacks.c", "profile-stacks-gcc-mold", ("-O2", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie", "-fuse-ld=mold", "-pthread")),
+        ("gcc", "profile-attach.c", "profile-attach-gcc-o0", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie", "-pthread")),
+        ("clang", "profile-attach.c", "profile-attach-clang-o2-nofp", ("-O2", "-g3", "-fomit-frame-pointer", "-fPIE", "-pie", "-pthread")),
+        ("gcc", "profile-attach-children.c", "profile-attach-children-gcc-o0", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
+        ("gcc", "profile-signals.c", "profile-signals-gcc-o0", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
+        ("clang", "profile-signals.c", "profile-signals-clang-o2-nofp", ("-O2", "-g3", "-fomit-frame-pointer", "-fPIE", "-pie")),
+        ("gcc", "profile-vdso.c", "profile-vdso", ("-O2", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
+        ("gcc", "profile-undescribed.c", "profile-undescribed", ("-O2", "-g3", "-mno-red-zone", "-fno-pie", "-no-pie")),
+        ("gcc", "profile-moved-jit.c", "profile-moved-jit", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
+        ("gcc", "profile-phases.c", "profile-phases", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie", "-pthread")),
+        ("gcc", "profile-offcpu.c", "profile-offcpu", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie", "-pthread")),
+        ("gcc", "profile-switches.c", "profile-switches", ("-O1", "-g", "-fno-omit-frame-pointer", "-pthread")),
+        ("gcc", "profile-moments.c", "profile-moments", ("-O2", "-g3", "-fno-omit-frame-pointer", "-fno-optimize-sibling-calls", "-fPIE", "-pie")),
+        ("gcc", "profile-slow-load.c", "profile-slow-load", ("-O2", "-g3", "-fno-omit-frame-pointer", "-fno-optimize-sibling-calls", "-fPIE", "-pie")),
+        ("gcc", "profile-recursion.c", "profile-recursion", ("-O1", "-g", "-fno-omit-frame-pointer", "-fno-optimize-sibling-calls")),
+        ("gcc", "overhead.c", "overhead", ("-O2", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie", "-pthread")),
+        ("gcc", "step-over-libc.c", "step-over-libc", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
+        ("gcc", "orphan-frames.c", "orphan-frames", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
+        ("gcc", "assembly-after-code.c", "assembly-after-code", ("-O0", "-g3", "-fno-toplevel-reorder", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
+        ("gcc", "undescribed-caller.c", "undescribed-caller", ("-O0", "-g3", "-fno-toplevel-reorder", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
+        ("gcc", "freestanding-entry.c", "freestanding-entry", ("-O0", "-g3", "-static", "-nostdlib", "-fno-pie", "-no-pie", "-fno-stack-protector")),
+        ("gcc", "freestanding-entry.c", "freestanding-entry-bare", ("-O0", "-g3", "-static", "-nostdlib", "-fno-pie", "-no-pie", "-fno-stack-protector", "-DBARE_ENTRY")),
+        ("clang", "freestanding-entry.c", "freestanding-entry-clang", ("-O0", "-g3", "-static", "-nostdlib", "-fno-pie", "-fno-stack-protector")),
+        ("gcc", "unwind.c", "unwind-o0", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
+        ("gcc", "unwind.c", "unwind-o2", ("-O2", "-g3", "-fomit-frame-pointer", "-fPIE", "-pie")),
+        ("gcc", "unwind.c", "unwind-nopie", ("-O2", "-g3", "-fomit-frame-pointer", "-no-pie")),
+        ("clang", "unwind.c", "unwind-clang-o2", ("-O2", "-g3", "-fomit-frame-pointer", "-fPIE", "-pie")),
+        ("gcc", "frames.c", "frames-gcc-o2-nopie", ("-O2", "-g3", "-gdwarf-5", "-fomit-frame-pointer", "-no-pie")),
+        ("gcc", "watch.c", "watch-gcc-o0", D5_O0_FP),
+        ("clang", "watch.c", "watch-clang-o2", D5_O2_NOFP),
+        ("gcc", "watch.c", "watch-gcc-o2-nopie", ("-O2", "-g3", "-gdwarf-5", "-fomit-frame-pointer", "-no-pie")),
+        ("gcc", "hit-counts.c", "hit-counts-gcc-o0", D5_O0_FP),
+        ("clang", "hit-counts.c", "hit-counts-clang-o0", D5_O0_FP),
+        ("clang", "hit-counts.c", "hit-counts-clang-o2", D5_O2_NOFP),
+        ("gcc", "hit-counts.c", "hit-counts-gcc-o2-nopie", ("-O2", "-g3", "-gdwarf-5", "-fomit-frame-pointer", "-no-pie")),
+        ("gcc", "watch-steady.c", "watch-steady-spin", (*D5_O0_FP_PT, "-DSPIN")),
+        ("gcc", "watch-slot-thief.c", "watch-slot-thief-main", ("-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie", "-pthread", "-DSTOLEN_SLOTS=3")),
+        ("gcc", "watch-slot-thief.c", "watch-slot-thief-worker", ("-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie", "-pthread", "-DSTOLEN_SLOTS=4", "-DSTOLEN_BY_WORKER")),
+        ("gcc", "watch-orphaner.c", "watch-orphaner", ("-O0", "-g")),
+        ("gcc", "vdso.c", "vdso-gcc-o0", D5_O0_FP),
+        ("gcc", "vdso.c", "vdso-gcc-o2", D5_O2_NOFP),
+        ("clang", "vdso.c", "vdso-clang-o2-nopie", ("-O2", "-g3", "-gdwarf-5", "-fomit-frame-pointer", "-no-pie")),
+    ]:
+        wave_a.append(task(build_c, comp, C_DIR / src, OUT / name, *fl))
+
+    wave_a.extend([
+        task(build_c_dir, "gcc", C_DIR / "pointer-memory", OUT / "pointer-memory-gcc-o0", *D5_O0_FP),
+        task(build_c_dir, "gcc", C_DIR / "expressions", OUT / "expressions-c-gcc-o0-pie", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie"),
+        task(build_c_dir, "gcc", C_DIR / "expressions", OUT / "expressions-c-gcc-o2-nopie", "-O2", "-g3", "-gdwarf-5", "-fno-pie", "-no-pie"),
+        task(build_c_dir, "clang", C_DIR / "expressions", OUT / "expressions-c-clang-o0-nopie", "-O0", "-g3", "-gdwarf-5", "-fno-pie", "-no-pie"),
+        task(build_c_dir, "clang", C_DIR / "expressions", OUT / "expressions-c-clang-o2-pie", "-O2", "-g3", "-gdwarf-5", "-fPIE", "-pie"),
+        task(build_c_dir, "gcc", C_DIR / "same-names", OUT / "same-names", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie"),
+        task(build_c_dir, "gcc", C_DIR / "globals", OUT / "globals-c-gcc-o0", *D5_O0_FP),
+        task(build_c_dir, "clang", C_DIR / "globals", OUT / "globals-c-clang-o0", *D5_O0_FP),
+        task(build_c_dir, "gcc", C_DIR / "globals", OUT / "globals-c-gcc-o2", *D5_O2_NOFP),
+        task(build_c_dir, "clang", C_DIR / "globals", OUT / "globals-c-clang-o2", *D5_O2_NOFP),
+        task(build_c_dir, "gcc", C_DIR / "globals", OUT / "globals-c-gcc-nopie", "-O0", "-g3", "-gdwarf-5", "-fno-omit-frame-pointer", "-no-pie"),
+        task(build_c_dir, "gcc", C_DIR / "life", OUT / "life", *O0_PIE),
+        task(build_c_dir, "gcc", C_DIR / "metrics", OUT / "metrics", *O0_PIE, "-lm"),
+        task(build_disassembly, "gcc", OUT / "disassembly-gcc-o0", "-O0", "-fno-omit-frame-pointer", "-fPIE", "-pie"),
+        task(build_disassembly, "clang", OUT / "disassembly-clang-o2-nopie", "-O2", "-fomit-frame-pointer", "-no-pie"),
+        task(build_disassembly, "gcc", OUT / "disassembly-gcc-mold", "-O0", "-fno-omit-frame-pointer", "-fPIE", "-pie", "-fuse-ld=mold"),
+        task(build_tls_modules, "musl-gcc", OUT / "tls-modules-musl-gcc-static", "-O0", "-static", "-DSTATIC_BUILD", str(C_DIR / "tls-modules/main.c"), str(C_DIR / "tls-modules/library.c")),
+        task(build_tls_modules, "musl-clang", OUT / "tls-modules-musl-clang-static-pie", "-O2", "-static-pie", "-fPIE", "-DSTATIC_BUILD", str(C_DIR / "tls-modules/main.c"), str(C_DIR / "tls-modules/library.c")),
+        task(build_tls_modules, "musl-clang", OUT / "tls-modules-musl-clang-static-pie-64k", "-O2", "-static-pie", "-Wl,-z,max-page-size=0x10000,-z,noseparate-code", "-fPIE", "-DSTATIC_BUILD", str(C_DIR / "tls-modules/main.c"), str(C_DIR / "tls-modules/library.c")),
+        task(build_tls_modules, "gcc", OUT / "tls-modules-gcc-static", "-O0", "-static", str(C_DIR / "tls-modules/main.c"), f"-L{glibc_static}", "-DSTATIC_BUILD", str(C_DIR / "tls-modules/library.c")),
+        task(build_tls_modules, "clang", OUT / "tls-modules-clang-static-pie", "-O2", "-static-pie", "-fPIE", str(C_DIR / "tls-modules/main.c"), f"-L{glibc_static}", "-DSTATIC_BUILD", str(C_DIR / "tls-modules/library.c")),
+        task(build_tls_modules, "gcc", OUT / "tls-modules-single-thread-gcc-static-pie", "-O0", "-static-pie", "-fPIE", str(C_DIR / "tls-modules/single-thread.c"), f"-L{glibc_static}", "-DSTATIC_BUILD", str(C_DIR / "tls-modules/library.c")),
+        task(build_tls_modules, "clang", OUT / "tls-modules-single-thread-clang-static", "-O2", "-static", str(C_DIR / "tls-modules/single-thread.c"), f"-L{glibc_static}", "-DSTATIC_BUILD", str(C_DIR / "tls-modules/library.c")),
+    ])
+
+
+    return wave_a
+
+
+def _wave_a_cpp_fixtures(node_dir: Path, v8_torque: Path) -> list[tuple]:
+    wave_a: list[tuple] = []
+    for version, node in (("12.4", "22"), ("13.6", "24"), ("14.6", "26")):
+        for comp in ("g++", "clang++"):
+            wave_a.append(task(build_cpp, comp, CPP_DIR / "inspector-string-view.cpp", OUT / f"inspector-string-view-{version}-{comp}", "-O0", "-isystem", str(v8_torque / version / "v8/include"), "-isystem", str(node_dir / node / "include")))
+    for base in ("variables", "records", "globals", "enums"):
+        for comp, tag in (("g++", "gcc"), ("clang++", "clang")):
+            wave_a.append(task(build_cpp, comp, CPP_DIR / f"{base}.cpp", OUT / f"{base}-cpp-{tag}-o0", *D5_O0_FP))
+            wave_a.append(task(build_cpp, comp, CPP_DIR / f"{base}.cpp", OUT / f"{base}-cpp-{tag}-o2", *D5_O2_NOFP))
+    for opt in ("o0", "o2"):
+        for comp, tag in (("g++", "gcc"), ("clang++", "clang"), ("clang++-libc++", "libcxx")):
+            wave_a.append(task(build_cpp, comp, CPP_DIR / "containers.cpp", OUT / f"containers-cpp-{tag}-{opt}", f"-O{opt[1]}", "-std=c++23", "-g3", "-gdwarf-5", "-fPIE", "-pie"))
+    for comp, src, name, fl in [
+        ("g++", "returns.cpp", "returns-cpp-gcc-o0", ("-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie")),
+        ("g++", "returns.cpp", "returns-cpp-gcc-o2", ("-O2", "-g3", "-gdwarf-5", "-fPIE", "-pie")),
+        ("clang++", "returns.cpp", "returns-cpp-clang-o2", ("-O2", "-g3", "-gdwarf-5", "-fPIE", "-pie")),
+        ("g++", "overloads.cpp", "overloads-cpp-gcc-o0", ("-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie")),
+        ("g++", "overloads.cpp", "overloads-cpp-gcc-nodebug", ("-O0", "-fPIE", "-pie")),
+        ("clang++", "strings.cpp", "strings-cpp-clang-o0", ("-O0", "-g3", "-gdwarf-5", "-fstandalone-debug", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
+        ("g++", "types.cpp", "types-cpp-gcc-dwarf4", ("-O0", "-g3", "-gdwarf-4", "-fdebug-types-section", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
+        ("g++", "types.cpp", "types-cpp-gcc-dwarf5", ("-O0", "-g3", "-gdwarf-5", "-fdebug-types-section", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
+        ("g++", "templates.cpp", "templates-cpp-gcc-o0", D5_O0_FP),
+        ("clang++", "templates.cpp", "templates-cpp-clang-o0", D5_O0_FP),
+        ("g++", "templates.cpp", "templates-cpp-gcc-dwarf4", ("-O0", "-g3", "-gdwarf-4", "-fdebug-types-section", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
+        ("clang++-libc++", "templates.cpp", "templates-cpp-libcxx-o0", D5_O0_FP),
+        ("g++", "containers.cpp", "containers-cpp-gcc-oldabi", ("-O0", "-std=c++23", "-g3", "-gdwarf-5", "-fPIE", "-pie", "-D_GLIBCXX_USE_CXX11_ABI=0")),
+        ("g++", "containers.cpp", "containers-cpp-gcc-debug", ("-O0", "-std=c++23", "-g3", "-gdwarf-5", "-fPIE", "-pie", "-D_GLIBCXX_DEBUG")),
+        ("g++", "containers.cpp", "containers-cpp-gcc-static", ("-O0", "-std=c++23", "-g3", "-gdwarf-5", "-fPIE", "-pie", "-static-libstdc++")),
+        ("clang++", "containers.cpp", "containers-cpp-clang-simple", ("-O0", "-std=c++23", "-g3", "-gdwarf-5", "-gsimple-template-names", "-fPIE", "-pie")),
+        ("clang++-libc++", "containers.cpp", "containers-cpp-libcxx-standalone", ("-O0", "-std=c++23", "-g3", "-gdwarf-5", "-fstandalone-debug", "-fPIE", "-pie")),
+        ("g++", "profile-stacks.cpp", "profile-stacks-cpp-gcc-o2-nofp", ("-O2", "-g3", "-fomit-frame-pointer", "-fPIE", "-pie", "-pthread")),
+        ("clang++", "profile-stacks.cpp", "profile-stacks-cpp-clang-o0", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie", "-pthread")),
+        ("clang++", "profile-names.cpp", "profile-names-cpp-clang-g1", ("-O2", "-g1", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
+    ]:
+        wave_a.append(task(build_cpp, comp, CPP_DIR / src, OUT / name, *fl))
+    wave_a.extend([
+        task(build_cpp_dir, "g++", CPP_DIR / "expressions", OUT / "expressions-cpp-gcc-o0", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie"),
+        task(build_cpp_dir, "clang++", CPP_DIR / "expressions", OUT / "expressions-cpp-clang-o2", "-O2", "-g3", "-gdwarf-5", "-fPIE", "-pie"),
+        task(build_cpp_dir, "g++", CPP_DIR / "keys", OUT / "keys-cpp-gcc-o0", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie"),
+        task(build_cpp_dir, "clang++", CPP_DIR / "keys", OUT / "keys-cpp-clang-o2", "-O2", "-g3", "-gdwarf-5", "-fPIE", "-pie"),
+        task(build_cpp_dir, "clang++-libc++", CPP_DIR / "keys", OUT / "keys-cpp-libcxx-o0", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie"),
+        task(build_cpp_dir, "g++", CPP_DIR / "tree", OUT / "tree", *O0_PIE),
+    ])
+
+
+    return wave_a
+
+
+def _wave_a_rust_go_zig_gallery() -> list[tuple]:
+    wave_a: list[tuple] = []
+    for base in ("variables", "records", "enums", "globals", "expressions", "generics", "stepping-boundaries", "watch"):
+        wave_a.append(task(build_rust, RUST_DIR / f"{base}.rs", OUT / f"{base}-rust-o0", *R_O0))
+        wave_a.append(task(build_rust, RUST_DIR / f"{base}.rs", OUT / f"{base}-rust-o2", *R_O2))
+    for src, name, fl in [
+        ("syscalls.rs", "syscalls-rust-o0", R_O0),
+        ("syscalls.rs", "syscalls-rust-release", ("-C", "opt-level=3", "-C", "debuginfo=0", "-C", "strip=debuginfo")),
+        ("strings.rs", "strings-rust-o0", R_O0), ("floats.rs", "floats-rust", R_O0),
+        ("profile-stacks.rs", "profile-stacks-rust-o0", R_O0), ("profile-stacks.rs", "profile-stacks-rust-o2-nofp", R_O2),
+        ("crash.rs", "crash-rust-o0", R_O0), ("crash.rs", "crash-rust-nodebug", ("-C", "opt-level=0", "-C", "debuginfo=0", "-C", "strip=debuginfo")),
+    ]:
+        wave_a.append(task(build_rust, RUST_DIR / src, OUT / name, *fl))
+    for base in ("containers", "returns", "keys"):
+        for lvl in ("0", "2"):
+            wave_a.append(task(build_rust_plain, RUST_DIR / f"{base}.rs", OUT / f"{base}-rust-o{lvl}", "-C", f"opt-level={lvl}"))
+    wave_a.append(task(build_rust_plain, RUST_DIR / "profile/main.rs", OUT / "profile", "-C", "opt-level=0", "--crate-name", "profile"))
+
+    # Go fixtures
+    for pkg in ("expressions", "records", "globals", "enums", "generics", "containers", "names", "stdlib", "values"):
+        wave_a.append(task(build_go, GO_DIR / pkg, OUT / f"{pkg}-go-o0", *GO_O0))
+        wave_a.append(task(build_go, GO_DIR / pkg, OUT / f"{pkg}-go-o2", *GO_PIE))
+    for pkg in ("workers", "stacks", "profile", "siblings", "watched", "torture", "steps", "defers", "failing", "ranges", "panic"):
+        wave_a.append(task(build_go, GO_DIR / pkg, OUT / f"{pkg}-go-o0", *GO_O0))
+        wave_a.append(task(build_go, GO_DIR / pkg, OUT / f"{pkg}-go-o2"))
+    for pkg, name, fl in [
+        ("variables", "variables-go-o0", GO_O0), ("exec", "exec-go-o0", GO_O0), ("strings", "strings-go-o0", GO_O0),
+        ("charts", "charts", GO_O0), ("watch", "watch-go-o0", GO_O0), ("frames", "frames-go-o2", GO_PIE),
+        ("preempt", "preempt-go", GO_PIE), ("corrupt", "corrupt-go", ()), ("scale", "scale-go", ()),
+        ("spin", "spin-go-o0", ("-gcflags=all=-N -l",)), ("spin", "spin-go-o2", ()), ("spin", "spin-go-stripped", ("-ldflags=-s -w",)),
+        ("waits", "profile-go-waits", ()), ("overhead", "overhead-go", ()),
+        ("server", "server-go-o0", GO_O0), ("server", "server-go-trimpath", ("-trimpath",)), ("served", "served-go", GO_PIE),
+        ("growing", "growing-go", GO_O0), ("crash", "crash-go-o0", GO_O0), ("crash", "crash-go-nodwarf", (*GO_O0, "-ldflags=-w")),
+        ("callers", "callers-go", ()), ("callers", "callers-go-stripped", ("-buildmode=pie", "-ldflags=-s -w")),
+    ]:
+        wave_a.append(task(build_go, GO_DIR / pkg, OUT / name, *fl))
+    wave_a.extend([
+        task(build_go_cmd, "cmd/gofmt", OUT / "gofmt-go-o0", *GO_O0),
+        task(build_go_cmd, "cmd/gofmt", OUT / "gofmt-go-o2"),
+        task(build_go, GO_DIR / "cgo", OUT / "cgo-go-gcc", *GO_O0, cgo=1, cc="gcc", cflags="-g -O0"),
+        task(build_go, GO_DIR / "cgo", OUT / "cgo-go-clang", cgo=1, cc="clang", cflags="-g -O2"),
+        task(build_go, GO_DIR / "cgo", OUT / "cgo-go-omitfp", cgo=1, cc="gcc", cflags="-g -O2 -fomit-frame-pointer"),
+        task(build_go, GO_DIR / "cgo", OUT / "cgo-go-pie", *GO_PIE, cgo=1, cc="gcc", cflags="-g -O2 -fomit-frame-pointer"),
+        task(build_go, GO_DIR / "callers", OUT / "callers-go-external-stripped", "-ldflags=-linkmode=external -s -w", cgo=1),
+    ])
+
+    # Zig fixtures
+    for base in ("returns", "containers", "keys"):
+        wave_a.append(task(build_zig, ZIG_DIR / f"{base}.zig", OUT / f"{base}-zig-o0", *Z_DBG))
+        wave_a.append(task(build_zig, ZIG_DIR / f"{base}.zig", OUT / f"{base}-zig-o2", *Z_SAFE))
+    for base in ("expressions", "variables", "records", "enums", "globals", "stepping-boundaries", "watch"):
+        wave_a.append(task(build_zig, ZIG_DIR / f"{base}.zig", OUT / f"{base}-zig-o0", *Z_DBG))
+        wave_a.append(task(build_zig, ZIG_DIR / f"{base}.zig", OUT / f"{base}-zig-o2", *Z_FAST))
+    wave_a.extend([
+        task(build_zig, ZIG_DIR / "generics.zig", OUT / "generics-zig-o0", *Z_DBG),
+        task(build_zig_self, ZIG_DIR / "generics.zig", OUT / "generics-zig-self-hosted", "-O", "Debug"),
+        task(build_zig, ZIG_DIR / "floats.zig", OUT / "floats-zig", "-O", "Debug"),
+        task(build_zig, ZIG_DIR / "globals.zig", OUT / "globals-zig-nopie", "-O", "Debug", "-fno-PIE", "-fno-omit-frame-pointer"),
+        task(build_zig, ZIG_DIR / "variables-threads.zig", OUT / "variables-threads-zig", *Z_DBG),
+        task(build_zig, ZIG_DIR / "samples.zig", OUT / "samples", *Z_DBG),
+        task(build_zig, ZIG_DIR / "crash.zig", OUT / "crash-zig-o0", *Z_DBG),
+        task(build_zig_self, ZIG_DIR / "returns.zig", OUT / "returns-zig-self-hosted", "-O", "Debug"),
+        task(build_zig_self, ZIG_DIR / "containers.zig", OUT / "containers-zig-self-hosted", "-O", "Debug"),
+    ])
+
+    # Exotic DWARF gallery fixtures (13 binaries: MICROSCOPE_GALLERY_FIXTURES or compiled)
+    for lang, src, name, fl in [
+        ("odin", "odin/values.odin", "values-odin-o0", ("-o:none",)), ("odin", "odin/values.odin", "values-odin-o2", ("-o:speed",)),
+        ("odin", "odin/containers.odin", "containers-odin-o0", ("-o:none",)), ("odin", "odin/containers.odin", "containers-odin-o2", ("-o:speed",)),
+        ("fortran", "fortran/values.f90", "values-fortran-o0", ("-O0",)), ("fortran", "fortran/values.f90", "values-fortran-o2", ("-O2",)),
+        ("d", "d/values.d", "values-d-o0", ("-O0",)),
+        ("d", "d/containers.d", "containers-d-o0", ("-O0",)), ("d", "d/containers.d", "containers-d-o2", ("-O2",)),
+        ("nim", "nim/values.nim", "values-nim-gcc-o0", ("--cc:gcc", "--opt:none")), ("nim", "nim/values.nim", "values-nim-clang-o2", ("--cc:clang", "--opt:speed")),
+        ("ada", "ada/values.adb", "values-ada-o0", ("-O0",)), ("ada", "ada/values.adb", "values-ada-o2", ("-O2",)),
+    ]:
+        wave_a.append(task(build_gallery_fixture, lang, FIXTURES / src, OUT / name, *fl))
+
+
+    return wave_a
+
+
+def _wave_a_python_node(cpython_dir: Path, node_dir: Path, v8_torque: Path) -> list[tuple]:
+    wave_a: list[tuple] = []
+    for interp in ("3.12", "3.14", "3.14t", "3.15"):
+        inc, d = f"-I{cpython_dir / interp / 'include'}", OUT / f"python-extension-{interp}"
+        wave_a.append(task(build_program, "gcc", FIXTURES / "python/extension.c", d / "microscope_extension.so", "-std=c17", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-O0", "-g", inc))
+        wave_a.append(task(build_program, "gcc", FIXTURES / "python/extension.c", d / "microscope_bare.so", "-std=c17", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-O0", "-g0", "-s", "-DMODULE=microscope_bare", inc))
+
+    n26 = f"-I{node_dir / '26/include'}"
+    wave_a.extend([
+        task(build_program, "gcc", FIXTURES / "node/addon.c", OUT / "node-addon.node", "-std=c17", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-O0", "-g", n26),
+        task(build_program, "gcc", FIXTURES / "node/frameless.c", OUT / "node-frameless.node", "-std=c17", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-O2", "-g", "-fomit-frame-pointer", "-mno-red-zone", n26),
+        task(build_program, "gcc", Path("sdk/node/microscope.c"), OUT / "node-microscope.node", "-std=c17", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-O2", "-g", n26, "-ldl", "-pthread"),
+        task(build_program, "gcc", FIXTURES / "node/inspector-lifetime.c", OUT / "node-inspector-lifetime.node", "-std=c17", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-O0", "-g", "-pthread", n26),
+    ])
+    for entry, v8_ver in (("26", "14.6"), ("24", "13.6"), ("nixpkgs-24", "13.6"), ("debian-24", "13.6"), ("22", "12.4")):
+        wave_a.append(task(build_program, "g++", FIXTURES / "node/fast.cc", OUT / f"node-fast-{entry}.node", "-std=c++20", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-O1", "-g", "-isystem", str(node_dir / entry / "include"), "-idirafter", str(v8_torque / v8_ver / "v8/include")))
+
+
+    return wave_a
+
+
+def _wave_b_tasks(gcc_meta: str, rust_sdk_meta: str) -> list[tuple]:
+    wave_b: list[tuple] = [
+        task(derive_stripped_library, OUT / "libelf-symbols-stripped.so.full", OUT / "libelf-symbols-stripped.so", False),
+        task(derive_stripped_library, OUT / "libelf-symbols-minidebug.so.full", OUT / "libelf-symbols-minidebug.so", True),
+        task(derive_split_debug, OUT / "split/basic-debuglink.full", OUT / "split/basic-debuglink", "debuglink"),
+        task(derive_split_debug, OUT / "split/basic-build-id.full", OUT / "split/basic-build-id", "build-id", OUT / "split/debug-root"),
+        task(derive_split_debug, OUT / "split/libmodule-frames.so.full", OUT / "split/libmodule-frames.so", "debuglink"),
+        task(run_cached_build, [C_DIR / "embedded-views", Path("sdk/c"), OUT / "libembedded-views.so"], OUT / "embedded-views", gcc_meta, ["gcc", "-std=c17", "-Wall", "-Wextra", "-Werror", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie", "-Isdk/c", str(C_DIR / "embedded-views/main.c"), "-o", str(OUT / "embedded-views"), f"-L{OUT}", "-lembedded-views", *RPATH]),
+        task(run_cached_build, [C_DIR / "tutorial", Path("sdk/c"), OUT / "tutorial-tree.wasm"], OUT / "tutorial", gcc_meta, ["gcc", "-std=c17", "-Wall", "-Wextra", "-Werror", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie", "-Isdk/c", f"-Wa,-I{OUT}", str(C_DIR / "tutorial/tutorial.c"), "-o", str(OUT / "tutorial")]),
+        task(build_c, "gcc", C_DIR / "moved-code/main.c", OUT / "moved-code", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie", f"-L{OUT}", "-lmoved-code", *RPATH),
+        task(build_c, "gcc", C_DIR / "tls-accessors/main.c", OUT / "tls-accessors", "-O2", "-g3", "-gdwarf-5", "-fPIE", "-pie", f"-L{OUT}", "-ltls-accessors", *RPATH),
+        task(build_c, "gcc", C_DIR / "module-frames/main.c", OUT / "module-frames-gcc-o0", *D5_O0_FP, f"-L{OUT}", "-lmodule-frames", *RPATH),
+        task(build_c, "clang", C_DIR / "module-frames/main.c", OUT / "module-frames-clang-o2", *D5_O2_NOFP, f"-L{OUT}", "-lmodule-frames", *RPATH),
+        task(build_c, "gcc", C_DIR / "module-frames/main.c", OUT / "module-frames-gcc-nopie", "-O2", "-g3", "-gdwarf-5", "-fomit-frame-pointer", "-no-pie", f"-L{OUT}", "-lmodule-frames", *RPATH),
+        task(build_tls_modules, "gcc", OUT / "tls-modules-gcc", "-O0", "-fPIE", "-pie", '-DPLUGIN="libtls-plugin.so"', str(C_DIR / "tls-modules/main.c"), f"-L{OUT}", *RPATH, "-ltls-modules"),
+        task(build_tls_modules, "musl-gcc", OUT / "tls-modules-musl-gcc-o0", "-O0", "-fPIE", "-pie", '-DPLUGIN="libtls-plugin-musl.so"', str(C_DIR / "tls-modules/main.c"), f"-L{OUT}", *RPATH, "-ltls-modules-musl"),
+        task(build_c, "gcc", C_DIR / "locations/main.c", OUT / "locations-gcc-o2", *D5_O2_NOFP, f"-L{OUT}", "-llocations", *RPATH),
+        task(build_c, "gcc", C_DIR / "locations/main.c", OUT / "locations-gcc-o2-nopie", "-O2", "-g3", "-gdwarf-5", "-fomit-frame-pointer", "-no-pie", f"-L{OUT}", "-llocations", *RPATH),
+        task(build_c, "clang", C_DIR / "locations/main.c", OUT / "locations-clang-o2", *D5_O2_NOFP, f"-L{OUT}", "-llocations", *RPATH),
+        task(build_c, "gcc", C_DIR / "data-library/main.c", OUT / "data-library", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie", f"-L{OUT}", "-ldata", *RPATH),
+        task(build_c, "gcc", C_DIR / "crash/main.c", OUT / "crash-gcc-o0", *D5_O0_FP_PT, "-Wl,--build-id", f"-L{OUT}", "-lcrash", *RPATH),
+        task(build_c, "gcc", C_DIR / "crash/main.c", OUT / "crash-gcc-o0-rebuilt", *D5_O0_FP_PT, "-Wl,--build-id", "-DCRASH_REBUILT", f"-L{OUT}", "-lcrash", *RPATH),
+        task(build_c, "clang", C_DIR / "crash/main.c", OUT / "crash-clang-o2", *D5_O2_NOFP_PT, f"-L{OUT}", "-lcrash", *RPATH),
+        task(build_c, "gcc", C_DIR / "crash/main.c", OUT / "crash-gcc-o2-nopie", "-O2", "-g3", "-gdwarf-5", "-fomit-frame-pointer", "-no-pie", "-pthread", f"-L{OUT}", "-lcrash", *RPATH),
+        task(build_c, "gcc", C_DIR / "go-host/main.c", OUT / "go-host", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie", f"-L{OUT}", "-lgo-hosted", *RPATH),
+        task(run_cached_build, [RUST_DIR / "embedded-views", OUT / "embedded-views-rust-tree.wasm", OUT / "libmicroscope_views.rlib"], OUT / "embedded-views-rust", rust_sdk_meta, ["rustc", "--edition=2024", "-D", "warnings", "-C", "debuginfo=2", "-C", "codegen-units=1", "-C", "opt-level=0", "--crate-name", "embedded_views", "--extern", f"microscope_views={OUT / 'libmicroscope_views.rlib'}", str(RUST_DIR / "embedded-views/main.rs"), "-o", str(OUT / "embedded-views-rust")], extra_env={"MICROSCOPE_TREE_KERNEL": str(OUT / "embedded-views-rust-tree.wasm")}),
+        task(run_cached_build, [RUST_DIR / "probes", OUT / "libmicroscope_probes.rlib"], OUT / "probes", rust_sdk_meta, ["rustc", "--edition=2024", "-D", "warnings", "-C", "debuginfo=2", "-C", "opt-level=2", "--crate-name", "probes", "--extern", f"microscope_probes={OUT / 'libmicroscope_probes.rlib'}", str(RUST_DIR / "probes/main.rs"), "-o", str(OUT / "probes")]),
+        task(run_cached_build, [RUST_DIR / "chess", OUT / "chess-board.wasm", OUT / "libmicroscope_views.rlib"], OUT / "chess", rust_sdk_meta, ["rustc", "--edition=2024", "-D", "warnings", "-C", "debuginfo=2", "-C", "codegen-units=1", "-C", "opt-level=0", "--crate-name", "chess", "--extern", f"microscope_views={OUT / 'libmicroscope_views.rlib'}", str(RUST_DIR / "chess/main.rs"), "-o", str(OUT / "chess")], extra_env={"MICROSCOPE_CHESS_VISUALIZER": str(OUT / "chess-board.wasm")}),
+    ]
+    for ver in ("2.27", "2.31", "2.35"):
+        wave_b.append(task(build_ubuntu_tls, "program", ver, OUT / f"tls-modules-glibc{ver}", [f'-DPLUGIN="libtls-plugin-glibc{ver}.so"', str(C_DIR / "tls-modules/main.c")], [f"-L{OUT}", f"-ltls-modules-glibc{ver}"]))
+    for ver in ("2.31", "2.35"):
+        wave_b.append(task(build_ubuntu_tls, "program", ver, OUT / f"tls-modules-single-thread-glibc{ver}", [str(C_DIR / "tls-modules/single-thread.c")], [f"-L{OUT}", f"-ltls-modules-glibc{ver}"]))
+    for comp, d, fl in SHAPES_VARIANTS:
+        meta = f"compiler={read_tool_version(comp)}\ntarget=x86_64-linux\nbackend={comp}"
+        wave_b.append(task(run_cached_build, [CPP_DIR / "shapes", d / "plain/libshapes.so"], d / "plain/shapes", meta, [comp, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-g", *fl, "-Wl,--build-id", str(CPP_DIR / "shapes/main.cpp"), str(CPP_DIR / "shapes/geometry.cpp"), str(d / "plain/libshapes.so"), *RPATH, "-o", str(d / "plain/shapes")]))
+    for comp, d, fl in STEP_VARIANTS:
+        meta = f"compiler={read_tool_version(comp)}\ntarget=x86_64-linux\nbackend={comp}"
+        wave_b.append(task(run_cached_build, [CPP_DIR / "stepping", d / "libstepping.so"], d / "stepping", meta, [comp, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-g", *fl, "-fPIE", "-pie", "-Wl,-z,lazy", str(CPP_DIR / "stepping/main.cpp"), str(d / "libstepping.so"), *RPATH, "-o", str(d / "stepping")]))
+
+
+    return wave_b
+
+
+def _wave_c_tasks(zig_ver: str) -> list[tuple]:
+    toolchain_libc = next(Path(p[2]) for l in run_cmd(["ldd", str(OUT / "crash-gcc-o0")], capture=True).stdout.splitlines() if len(p := l.split()) >= 3 and p[0] == "libc.so.6")
+    wave_c: list[tuple] = [
+        task(derive_altlink, OUT / "split/basic-build-id", OUT / "split/debug-root", OUT / "split/altlink-root"),
+        task(derive_foreign_libc, toolchain_libc, OUT / "libc-foreign.so.6"),
+        task(build_c, "gcc", C_DIR / "module-frames/main.c", OUT / "split/module-frames", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie", f"-L{OUT / 'split'}", "-lmodule-frames", *RPATH),
+        task(require_no_code, OUT / "libdata.so"),
+        *(task(require_symbols_layout, OUT / f"libelf-symbols-{k}.so", t) for k, t in (("gcc", "full"), ("clang", "full"), ("stripped", "dynamic"), ("minidebug", "embedded"))),
+        *(task(require_musl, OUT / n) for n in ("attach-threads-musl", "threads-musl", "threads-musl-static", "tls-modules-musl-gcc-o0", "tls-modules-musl-gcc-static", "tls-modules-musl-clang-static-pie", "tls-modules-musl-clang-static-pie-64k")),
+        *(task(require_static_glibc, OUT / n, t) for n, t in (("tls-modules-gcc-static", True), ("tls-modules-clang-static-pie", True), ("tls-modules-single-thread-gcc-static-pie", False), ("tls-modules-single-thread-clang-static", False))),
+        *(task(require_ubuntu_glibc, OUT / n, v, p) for n, v, p in (("tls-modules-glibc2.27", "2.27", True), ("tls-modules-glibc2.31", "2.31", True), ("tls-modules-glibc2.35", "2.35", False), ("tls-modules-single-thread-glibc2.31", "2.31", False), ("tls-modules-single-thread-glibc2.35", "2.35", False))),
+        *(task(require_dwarf_operation, OUT / n, pat) for n, pat in (
+            ("variables-gcc-o2", r"DW_OP_implicit_pointer"), ("variables-gcc-o2", r"DW_OP_implicit_pointer:.* 4"),
+            ("pieces-gcc-o2", r"DW_OP_implicit_value.*DW_OP_piece"), ("pieces-gcc-o2", r"DW_OP_piece: 8; DW_OP_piece: 8"),
+            ("pieces-clang-o2", r"DW_OP_reg14 \(r14\); DW_OP_piece"), ("variables-static-clang-o2", r"DW_OP_addrx"),
+            ("variables-static-gcc-nopie", r"DW_OP_addr:"), ("types-cpp-gcc-dwarf4", r"DW_AT_type.*signature:"),
+            ("types-cpp-gcc-dwarf5", r"DW_AT_type.*signature:"), ("templates-cpp-gcc-dwarf4", r"DW_AT_type.*signature:"),
+            ("templates-cpp-libcxx-o0", r"DW_AT_name.*: __1$"), ("variables-go-o0", r"DW_AT_language.*Go"),
+            ("variables-go-o0", r"main\.inspectScalars"), ("enums-go-o0", r"DW_TAG_constant"),
+            ("variables-zig-o0", rf"DW_AT_producer.*zig {re.escape(zig_ver)}"), ("variables-zig-o0", r"variables\.inspectScalars"),
+            ("stepping-boundaries-zig-o0", r"DW_TAG_inlined_subroutine"), ("locations-gcc-o2", r"DW_OP_piece"),
+            ("locations-gcc-o2", r"DW_OP_entry_value"), ("locations-gcc-o2", r"DW_OP_GNU_parameter_ref"),
+            ("locations-gcc-o2", r"DW_OP_implicit_pointer"), ("locations-clang-o2", r"DW_OP_piece"),
+            ("locations-clang-o2", r"DW_AT_call_tail_call"), ("crash-clang-o2", r"DW_OP_reg17 \(xmm0\)"),
+        )),
+        *(task(require_tail_jump, OUT / n, a, b) for n, a, b in (
+            *((f"tail-calls-{c}-o2", a, b) for c in ("gcc", "clang") for a, b in (("outer_tail", "add_one"), ("outer_chain", "chain_helper"), ("descend_tail", "mutual_tail"))),
+            *((f"tail-frames-{v}", a, b) for v in ("gcc-o2", "gcc-o2-dwarf4", "clang-o2") for a, b in (("top", "middle"), ("middle", "leaf"), ("either", "leaf"))),
+            ("watch-locals-gcc-o0", "tail_caller", "tail_callee"), ("watch-locals-clang-o0", "tail_caller", "tail_callee"),
+        )),
+        *(task(require_instruction, OUT / f"watch-{v}", f, p) for v in ("gcc-o0", "clang-o2", "gcc-o2-nopie") for f, p in (("repeated_store", r"rep stos"), ("paired_store", r"movdqu"), ("failed_exchange", r"lock cmpxchg"))),
+        *(task(derive_dwz, OUT / f"dwz/{v}", lay) for v in ("gcc-o0", "gcc-o2", "clang-o2") for lay in ("whole", "dwarf5")),
+        task(derive_dwz, OUT / "dwz/gcc-o2", "split"),
+        *(task(build_c, comp, C_DIR / "elf-symbols/main.c", OUT / f"elf-symbols-{name}", "-g3", "-gdwarf-5", *fl, f"-L{OUT}", f"-lelf-symbols-{lib}", *RPATH) for name, lib, comp, fl in SYM_VARIANTS),
+    ]
+
+    return wave_c
+
+
+def _wave_d_tasks(cpython_dir: Path, node_dir: Path) -> list[tuple]:
+    fifo = OUT / "node-tasks.fifo"
+    if not (fifo.exists() and stat.S_ISFIFO(fifo.stat().st_mode)):
+        fifo.unlink(missing_ok=True)
+        os.mkfifo(fifo)
+    STATE.track(fifo)
+
+    crash0, crash0_in = OUT / "crash-gcc-o0", [OUT / "crash-gcc-o0", OUT / "libcrash.so"]
+    wave_d: list[tuple] = [
+        *(task(require_needed_lib, OUT / f"elf-symbols-{n}", f"libelf-symbols-{lib}.so") for n, lib, _, _ in SYM_VARIANTS),
+        *(task(generate_symbol_oracle, OUT / f"elf-symbols-{n}") for n, _, _, _ in SYM_VARIANTS),
+        *(task(generate_core, OUT / f"elf-symbols-{n}.core", 4, CORE_DEFAULT, [OUT / f"elf-symbols-{n}", OUT / f"libelf-symbols-{lib}.so"], [str(OUT / f"elf-symbols-{n}")]) for n, lib, _, _ in SYM_VARIANTS),
+        *(task(generate_symbol_oracle, OUT / f"libelf-symbols-{l}.so") for l in ("gcc", "clang", "stripped", "minidebug")),
+        task(generate_symbol_oracle, OUT / "libelf-symbols-minidebug.so.embedded", "libelf-symbols-minidebug.so.embedded", False),
+        task(generate_symbol_oracle, OUT / "libelf-symbols-stripped.so.full"),
+        *(task(generate_symbol_oracle, Path(m.group(1))) for l in run_cmd(["ldd", str(OUT / "elf-symbols-gcc-o0")], capture=True).stdout.splitlines() if (m := re.search(r"(?:=>\s+|^\s+)(/\S+)", l)) and re.search(r"/(?:libc\.so|ld-linux)", m.group(1))),
+        *(task(generate_core, OUT / f"crash-{v}-{k}.core", sig, CORE_DEFAULT, [OUT / f"crash-{v}", OUT / "libcrash.so"], [str(OUT / f"crash-{v}"), k]) for v in ("gcc-o0", "clang-o2", "gcc-o2-nopie") for k, sig in (("segv", 11), ("abort", 6))),
+        *(task(generate_core, OUT / f"python-{f}-{i}.core", 6, CORE_DEFAULT, [FIXTURES / f"python/{f}.py", FIXTURES / "python/truth.py", cpython_dir / i / "python"], [str(cpython_dir / i / "python"), "-I", "-B", str(FIXTURES / f"python/{f}.py"), "--abort"]) for i in ("3.13", "3.14t", "3.15", "debian-3.13") for f in ("stacks", "locals")),
+        *(task(generate_core, OUT / f"node-{f}-{e}.core", 6, CORE_DEFAULT, [FIXTURES / f"node/{f}.js", FIXTURES / "node/truth.js", node_dir / e / "node"], ["env", "-i", str(node_dir / e / "node"), *(["--allow-natives-syntax"] if f == "tiers" else []), str(FIXTURES / f"node/{f}.js"), "--abort"]) for e in ("26", "24", "22") for f in ("stacks", "tiers", "awaits")),
+        *(task(generate_core, OUT / f"node-tasks-{e}.core", 6, CORE_DEFAULT, [FIXTURES / "node/tasks.js", FIXTURES / "node/truth.js", node_dir / e / "node"], ["env", "-i", str(node_dir / e / "node"), str(FIXTURES / "node/tasks.js"), str(fifo), "--abort"]) for e in ("26", "24", "22")),
+        task(generate_core, OUT / "code-copy.core", 6, CORE_DEFAULT, [OUT / "code-copy"], [str(OUT / "code-copy"), "abort"]),
+        task(generate_core, OUT / "code-copy-file.core", 6, CORE_DEFAULT, [OUT / "code-copy"], [str(OUT / "code-copy"), "abort", "file"]),
+        task(generate_core, OUT / "crash-gcc-o0-headerless.core", 11, CORE_HEADERLESS, crash0_in, [str(crash0), "segv"]),
+        task(generate_core, OUT / "crash-gcc-o0-headers-only.core", 11, CORE_HEADERS_ONLY, crash0_in, [str(crash0), "segv"]),
+        task(generate_core, OUT / "crash-gcc-o0-memoryless.core", 11, CORE_MEMORYLESS, crash0_in, [str(crash0), "segv"]),
+        task(generate_core_without, "library", "libcrash.so"),
+        task(generate_core_without, "executable", "crash-gcc-o0"),
+        task(generate_foreign_core),
+        task(generate_core, OUT / "tls-modules-musl-gcc-o0.core", 6, CORE_DEFAULT, [OUT / "tls-modules-musl-gcc-o0", OUT / "libtls-modules-musl.so", OUT / "libtls-plugin-musl.so"], [str(OUT / "tls-modules-musl-gcc-o0"), "abort"]),
+        *(task(generate_core, OUT / f"panic-go-{v}.core", 6, CORE_DEFAULT, [OUT / f"panic-go-{v}"], ["env", "GOTRACEBACK=crash", str(OUT / f"panic-go-{v}")]) for v in ("o0", "o2")),
+        *(task(generate_core, OUT / f"crash-{l}-o0.core", 11, CORE_DEFAULT, [OUT / f"crash-{l}-o0"], [str(OUT / f"crash-{l}-o0")]) for l in ("rust", "go", "zig")),
+        *(task(generate_core, OUT / f"frames-{v}.core", 11, CORE_DEFAULT, [OUT / f"frames-{v}"], [str(OUT / f"frames-{v}"), "crash"]) for v in ("gcc-o0", "gcc-o2", "gcc-o2-nopie", "clang-o0", "clang-o2")),
+        *(task(generate_core, OUT / f"tls-modules-{v}.core", 6, CORE_DEFAULT, [OUT / f"tls-modules-{v}"], [str(OUT / f"tls-modules-{v}"), "abort"]) for v in ("musl-clang-static-pie", "gcc-static", "single-thread-clang-static")),
+        *(task(generate_core, OUT / f"tls-modules-glibc{v}.core", 6, CORE_DEFAULT, [OUT / f"tls-modules-glibc{v}", OUT / f"libtls-modules-glibc{v}.so", OUT / f"libtls-plugin-glibc{v}.so"], [str(OUT / f"tls-modules-glibc{v}"), "abort"]) for v in ("2.27", "2.31", "2.35")),
+        *(task(generate_core, OUT / f"locations-{v}.core", 6, CORE_DEFAULT, [OUT / f"locations-{v}", OUT / "liblocations.so"], [str(OUT / f"locations-{v}"), "abort"]) for v in ("gcc-o2", "gcc-o2-nopie", "clang-o2")),
+        *(task(generate_core, OUT / f"vdso-{v}-{m}.core", 11, CORE_DEFAULT, [OUT / f"vdso-{v}"], [str(OUT / f"vdso-{v}"), m]) for v in VDSO_VARIANTS for m in ("clock", "time")),
+        *(task(generate_function_type_oracle, OUT / f"function-types-{c}-o0") for c in ("gcc", "clang")),
+        *(task(generate_gosym_oracle, OUT / n) for n in ("callers-go", "callers-go-stripped")),
+        *(task(generate_disassembly_oracle, OUT / n) for n in ("crash-gcc-o0", "crash-gcc-o2-nopie", "crash-clang-o2", "crash-rust-o0", "crash-zig-o0", "libcrash.so", "libelf-symbols-gcc.so", "libelf-symbols-stripped.so")),
+    ]
+
+    return wave_d
+
+
+def _wave_e_tasks() -> list[tuple]:
+    wave_e: list[tuple] = [
+        *(task(generate_frame_oracle, OUT / f"frames-{v}", OUT / f"frames-{v}.core") for v in ("gcc-o0", "gcc-o2", "gcc-o2-nopie", "clang-o0", "clang-o2")),
+        *(task(generate_frame_oracle, OUT / f"locations-{v}", OUT / f"locations-{v}.core") for v in ("gcc-o2", "gcc-o2-nopie", "clang-o2")),
+        *(task(generate_frame_oracle, OUT / f"crash-{v}", OUT / f"crash-{v}-{k}.core") for v in ("gcc-o0", "clang-o2", "gcc-o2-nopie") for k in ("segv", "abort")),
+        *(task(generate_frame_oracle, OUT / f"crash-{l}-o0", OUT / f"crash-{l}-o0.core") for l in ("rust", "go", "zig")),
+        *(task(generate_backtrace_oracle, OUT / f"vdso-{v}", OUT / f"vdso-{v}-{m}.core") for v in VDSO_VARIANTS for m in ("clock", "time")),
+        *(task(generate_frame_oracle, OUT / f"vdso-{v}", OUT / f"vdso-{v}-{m}.core") for v in VDSO_VARIANTS for m in ("clock", "time")),
+        *(task(generate_backtrace_oracle, OUT / f"elf-symbols-{n}", OUT / f"elf-symbols-{n}.core") for n, _, _, _ in SYM_VARIANTS),
+    ]
+
+    return wave_e
+
+
 def build_all() -> None:
     glibc_static = require_env("GLIBC_STATIC_LIBRARIES")
     cpython_dir, node_dir, v8_torque = Path(require_env("MICROSCOPE_CPYTHON")), Path(require_env("MICROSCOPE_NODE")), Path(require_env("MICROSCOPE_V8_TORQUE"))
@@ -1095,17 +1637,6 @@ def build_all() -> None:
     zig_ver = read_zig_version()
     gcc_meta = f"compiler={read_tool_version('gcc')}\ntarget=x86_64-linux\nbackend=gcc"
     rust_sdk_meta = f"compiler={read_tool_version('rustc')}\ntarget=x86_64-linux\nbackend=rustc"
-
-    O0_PIE = ("-O0", "-g3", "-fPIE", "-pie")
-    O0_PIE_PT = (*O0_PIE, "-pthread")
-    D5_O0_FP = ("-O0", "-g3", "-gdwarf-5", "-fno-omit-frame-pointer", "-fPIE", "-pie")
-    D5_O2_NOFP = ("-O2", "-g3", "-gdwarf-5", "-fomit-frame-pointer", "-fPIE", "-pie")
-    D5_O0_FP_PT = (*D5_O0_FP, "-pthread")
-    D5_O2_NOFP_PT = (*D5_O2_NOFP, "-pthread")
-    R_O0, R_O2 = ("-C", "opt-level=0", "-C", "force-frame-pointers=yes"), ("-C", "opt-level=2", "-C", "force-frame-pointers=no")
-    GO_O0, GO_PIE = ("-buildmode=pie", "-gcflags=all=-N -l"), ("-buildmode=pie",)
-    Z_DBG, Z_SAFE, Z_FAST = ("-O", "Debug", "-fPIE", "-fno-omit-frame-pointer"), ("-O", "ReleaseSafe", "-fPIE", "-fomit-frame-pointer"), ("-O", "ReleaseFast", "-fPIE", "-fomit-frame-pointer")
-    RPATH = ("-Wl,-rpath,$ORIGIN",)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_JOBS) as pool:
         run_parallel(pool, [
@@ -1118,494 +1649,17 @@ def build_all() -> None:
         tokio_runner = concurrent.futures.ThreadPoolExecutor(max_workers=1)
         tokio_fut = tokio_runner.submit(build_tokio_fixtures, pool)
         try:
-            # Wave A: shared libs, rlibs, wasm kernels, and all standalone fixtures.
-            wave_a: list[tuple] = [
-                *build_wasm_kernels(),
-                task(build_c_shared, "gcc", C_DIR / "shared/library.c", OUT / "libglobals.so", "-O0", "-g3", "-gdwarf-5", "-fno-omit-frame-pointer"),
-                task(run_cached_build, [C_DIR / "embedded-views", Path("sdk/c")], OUT / "libembedded-views.so", gcc_meta, ["gcc", "-std=c17", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-O0", "-g3", "-gdwarf-5", "-Isdk/c", str(C_DIR / "embedded-views/library.c"), "-o", str(OUT / "libembedded-views.so")]),
-                task(build_c_shared, "gcc", C_DIR / "moved-code/library.c", OUT / "libmoved-code.so", "-O0", "-g3", "-gdwarf-5"),
-                task(build_c_shared, "gcc", C_DIR / "tls-accessors/library.c", OUT / "libtls-accessors.so", "-O2", "-g3", "-gdwarf-5", "-mtls-dialect=gnu"),
-                task(build_c_shared, "gcc", C_DIR / "tls-accessors/library.c", OUT / "libtls-accessors-desc.so", "-O2", "-g3", "-gdwarf-5", "-mtls-dialect=gnu2"),
-                task(build_c_shared, "gcc", C_DIR / "module-frames/library.c", OUT / "libmodule-frames.so", "-O0", "-g3", "-gdwarf-5", "-fno-omit-frame-pointer"),
-                task(build_c, "gcc", C_DIR / "basic.c", OUT / "split/basic-debuglink.full", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie"),
-                task(build_c, "gcc", C_DIR / "basic.c", OUT / "split/basic-build-id.full", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie", "-Wl,--build-id"),
-                task(build_c_shared, "gcc", C_DIR / "module-frames/library.c", OUT / "split/libmodule-frames.so.full", "-O0", "-g3", "-gdwarf-5", "-Wl,--build-id", "-Wl,-soname,libmodule-frames.so"),
-                task(build_symbols_lib, "gcc", OUT / "libelf-symbols-gcc.so"),
-                task(build_symbols_lib, "clang", OUT / "libelf-symbols-clang.so"),
-                task(build_symbols_lib, "gcc", OUT / "libelf-symbols-stripped.so.full", "libelf-symbols-stripped.so"),
-                task(build_symbols_lib, "gcc", OUT / "libelf-symbols-minidebug.so.full", "libelf-symbols-minidebug.so"),
-                task(build_c_shared, "gcc", C_DIR / "tls-modules/library.c", OUT / "libtls-modules.so", "-O0", "-g3", "-gdwarf-5"),
-                task(build_c_shared, "gcc", C_DIR / "tls-modules/plugin.c", OUT / "libtls-plugin.so", "-O0", "-g3", "-gdwarf-5"),
-                task(build_c_shared, "musl-gcc", C_DIR / "tls-modules/library.c", OUT / "libtls-modules-musl.so", "-O0", "-g3", "-gdwarf-5"),
-                task(build_c_shared, "musl-gcc", C_DIR / "tls-modules/plugin.c", OUT / "libtls-plugin-musl.so", "-O0", "-g3", "-gdwarf-5"),
-                task(build_c_shared, "gcc", C_DIR / "locations/library.c", OUT / "liblocations.so", "-O2", "-g3", "-gdwarf-5", "-fomit-frame-pointer"),
-                task(build_c_shared, "gcc", C_DIR / "data-library/library.c", OUT / "libdata.so", "-O0", "-g3", "-gdwarf-5", "-nostdlib"),
-                task(build_c_shared, "gcc", C_DIR / "crash/library.c", OUT / "libcrash.so", "-O0", "-g3", "-gdwarf-5", "-fno-omit-frame-pointer", "-Wl,--build-id"),
-                task(build_c_shared, "gcc", C_DIR / "crash/library.c", OUT / "libcrash-rebuilt.so", "-O0", "-g3", "-gdwarf-5", "-fno-omit-frame-pointer", "-Wl,--build-id", "-DCRASH_REBUILT"),
-                task(build_go, GO_DIR / "hosted", OUT / "libgo-hosted.so", "-buildmode=c-shared", "-gcflags=all=-N -l", cgo=1, cc="gcc", cflags="-g -O0", extra_outputs=(OUT / "libgo-hosted.h",)),
-                task(run_cached_build, [Path("sdk/rust")], OUT / "libmicroscope_views.rlib", rust_sdk_meta, ["rustc", "--edition=2024", "-D", "warnings", "--crate-type", "rlib", "--crate-name", "microscope_views", "sdk/rust/src/lib.rs", "-o", str(OUT / "libmicroscope_views.rlib")]),
-                task(run_cached_build, [Path("sdk/rust-probes")], OUT / "libmicroscope_probes.rlib", rust_sdk_meta, ["rustc", "--edition=2024", "-D", "warnings", "-C", "opt-level=2", "--crate-type", "rlib", "--crate-name", "microscope_probes", "--cfg", 'feature="enabled"', "sdk/rust-probes/src/lib.rs", "-o", str(OUT / "libmicroscope_probes.rlib")]),
-                task(run_cached_build, [Path("sdk/rust-probes")], OUT / "libmicroscope_probes_c.so", rust_sdk_meta, ["rustc", "--edition=2024", "-D", "warnings", "-C", "opt-level=2", "--crate-type", "cdylib", "--crate-name", "microscope_probes", "--cfg", 'feature="enabled"', "--cfg", 'feature="c"', "sdk/rust-probes/src/lib.rs", "-o", str(OUT / "libmicroscope_probes_c.so")]),
-            ]
-            for ver in ("2.27", "2.31", "2.35"):
-                wave_a.append(task(build_ubuntu_tls, "library", ver, OUT / f"libtls-modules-glibc{ver}.so", [str(C_DIR / "tls-modules/library.c")], []))
-                wave_a.append(task(build_ubuntu_tls, "library", ver, OUT / f"libtls-plugin-glibc{ver}.so", [str(C_DIR / "tls-modules/plugin.c")], []))
-
-            shapes_v = [("g++", OUT / "dwz/gcc-o0", ("-O0",)), ("g++", OUT / "dwz/gcc-o2", ("-O2",)), ("clang++", OUT / "dwz/clang-o2", ("-O2", "-gdwarf-4"))]
-            for comp, d, fl in shapes_v:
-                meta = f"compiler={read_tool_version(comp)}\ntarget=x86_64-linux\nbackend={comp}"
-                wave_a.append(task(run_cached_build, [CPP_DIR / "shapes"], d / "plain/libshapes.so", meta, [comp, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-g", *fl, "-Wl,--build-id", "-shared", "-fPIC", "-Wl,-soname,libshapes.so", str(CPP_DIR / "shapes/library.cpp"), str(CPP_DIR / "shapes/geometry.cpp"), "-o", str(d / "plain/libshapes.so")]))
-
-            step_v = [("g++", OUT / "cpp-stepping/gcc-o0", ("-O0",)), ("clang++", OUT / "cpp-stepping/clang-o0", ("-O0",)), ("clang++-libc++", OUT / "cpp-stepping/libcxx-o0", ("-O0",)), ("clang++", OUT / "cpp-stepping/clang-cet", ("-O0", "-fcf-protection=full"))]
-            for comp, d, fl in step_v:
-                meta = f"compiler={read_tool_version(comp)}\ntarget=x86_64-linux\nbackend={comp}"
-                wave_a.append(task(run_cached_build, [CPP_DIR / "stepping"], d / "libstepping.so", meta, [comp, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-g", *fl, "-shared", "-fPIC", "-Wl,-soname,libstepping.so", str(CPP_DIR / "stepping/library.cpp"), "-o", str(d / "libstepping.so")]))
-            for comp, sub in (("g++", "gcc-og"), ("clang++", "clang-og")):
-                wave_a.append(task(build_program, comp, CPP_DIR / "stepping/inline.cpp", OUT / f"cpp-stepping/{sub}/inline", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-g", "-Og"))
-
-            # C standalone fixtures
-            for name in ("basic", "attach", "signal-query-filter", "attach-restart", "attach-fork", "spin", "process-environment", "output-streams", "line-sliding", "terminate", "signal-policy", "signals", "fatal-signal", "interrupt", "memfd-exec", "fork", "fork-orphans", "vfork", "signal-altstack", "program-trap", "job-control", "reexec", "exec-target", "process-tree"):
-                wave_a.append(task(build_c, "gcc", C_DIR / f"{name}.c", OUT / name, *O0_PIE))
-            for name in ("attach-threads", "attach-sleepers", "attach-clones", "attach-exited-leader", "attach-leader-exits", "syscalls", "exited-leader", "threads", "thread-burst", "vfork-threads", "thread-exec", "exec-other", "hot-calls", "thread-stress"):
-                wave_a.append(task(build_c, "gcc", C_DIR / f"{name}.c", OUT / name, *O0_PIE_PT))
-            for src, pref in (("records.c", "records-c"), ("enums.c", "enums-c"), ("variables-parameters.c", "variables-parameters"), ("frames.c", "frames")):
-                for comp in ("gcc", "clang"):
-                    wave_a.append(task(build_c, comp, C_DIR / src, OUT / f"{pref}-{comp}-o0", *D5_O0_FP))
-                    wave_a.append(task(build_c, comp, C_DIR / src, OUT / f"{pref}-{comp}-o2", *D5_O2_NOFP))
-            for comp in ("gcc", "clang"):
-                for lvl in ("o0", "o2"):
-                    wave_a.append(task(build_c, comp, C_DIR / "returns.c", OUT / f"returns-c-{comp}-{lvl}", f"-O{lvl[1]}", "-g3", "-gdwarf-5", "-fPIE", "-pie"))
-                for lvl in ("o0", "o1"):
-                    wave_a.append(task(build_c, comp, C_DIR / "variables-inline.c", OUT / f"variables-inline-{comp}-{lvl}", f"-O{lvl[1]}", "-g3", "-gdwarf-5", "-fno-omit-frame-pointer", "-fPIE", "-pie"))
-                wave_a.append(task(build_c, comp, C_DIR / "inline.c", OUT / f"inline-{comp}-o1", "-O1", "-g3", "-gdwarf-5", "-fno-omit-frame-pointer", "-fPIE", "-pie"))
-                wave_a.append(task(build_c, comp, C_DIR / "inline.c", OUT / f"inline-{comp}-o2", *D5_O2_NOFP))
-                wave_a.append(task(build_c, comp, C_DIR / "inline-threads.c", OUT / f"inline-threads-{comp}-o2", *D5_O2_NOFP_PT))
-                wave_a.append(task(build_c, comp, C_DIR / "function-types.c", OUT / f"function-types-{comp}-o0", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie"))
-                wave_a.append(task(build_c, comp, C_DIR / "types.c", OUT / f"types-c-{comp}-o0", *D5_O0_FP))
-                wave_a.append(task(build_c, comp, C_DIR / "tls.c", OUT / f"globals-tls-{comp}", *D5_O0_FP_PT))
-                wave_a.append(task(build_c, comp, C_DIR / "floats.c", OUT / f"floats-c-{comp}", *O0_PIE))
-                wave_a.append(task(build_c, comp, C_DIR / "repeated-calls.c", OUT / f"repeated-calls-{comp}-o0", "-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie"))
-                wave_a.append(task(build_c, comp, C_DIR / "tail-calls.c", OUT / f"tail-calls-{comp}-o2", *D5_O2_NOFP))
-                wave_a.append(task(build_c, comp, C_DIR / "watch-locals.c", OUT / f"watch-locals-{comp}-o0", *D5_O0_FP_PT))
-                wave_a.append(task(build_c, comp, C_DIR / "variables.c", OUT / f"variables-{comp}-o0", *D5_O0_FP))
-                wave_a.append(task(build_c, comp, C_DIR / "variables.c", OUT / f"variables-{comp}-o2", "-O2", "-g3", "-gdwarf-5", "-fno-omit-frame-pointer", "-fPIE", "-pie"))
-            for name in ("hit-count-threads", "hit-count-spin", "hit-count-signals", "trap-jump", "watch-threads", "watch-steady", "watch-attach", "variables-threads"):
-                wave_a.append(task(build_c, "gcc", C_DIR / f"{name}.c", OUT / name, *D5_O0_FP_PT))
-            for comp, src, name, fl in [
-                ("gcc", "basic.c", "basic-relocated", (*O0_PIE, f"-ffile-prefix-map={ROOT}=/nonexistent/microscope")),
-                ("gcc", "basic.c", "basic-64k", (*O0_PIE, "-Wl,-z,max-page-size=0x10000")),
-                ("gcc", "basic.c", "basic-split-dwarf", ("-O0", "-g3", "-gsplit-dwarf", "-fPIE", "-pie")),
-                ("gcc", "basic.c", "basic.o", ("-O0", "-g3", "-c")),
-                ("musl-gcc", "attach-threads.c", "attach-threads-musl", O0_PIE_PT),
-                ("gcc", "syscall-sweep.c", "syscall-sweep", ("-O1", "-g")),
-                ("gcc", "syscall-burst.c", "syscall-burst", ("-O2", "-g")),
-                ("gcc", "syscall-load.c", "syscall-load", ("-O1", "-g", "-fno-omit-frame-pointer", "-pthread")),
-                ("gcc", "syscall-exceptions.c", "syscall-exceptions", ("-O1", "-g", "-fno-omit-frame-pointer")),
-                ("gcc", "profile-calls.c", "profile-calls", ("-O2", "-g", "-fno-omit-frame-pointer")),
-                ("gcc", "refuse-ptrace.c", "refuse-ptrace", ("-O2", "-g")),
-                ("gcc", "profile-kernel.c", "profile-kernel", ("-O2", "-g", "-fno-omit-frame-pointer")),
-                ("gcc", "profile-bigframe.c", "profile-bigframe", ("-O2", "-g", "-fomit-frame-pointer")),
-                ("gcc", "profile-inline.c", "profile-inline", ("-O2", "-g", "-fno-omit-frame-pointer")),
-                ("gcc", "profile-deep.c", "profile-deep", ("-O2", "-g", "-fno-omit-frame-pointer")),
-                ("clang", "profile-inline.c", "profile-inline-clang-split", ("-O2", "-g", "-gsplit-dwarf", "-fdebug-compilation-dir=.", "-fno-omit-frame-pointer")),
-                ("gcc", "catch.c", "catch-gcc-o0", D5_O0_FP_PT),
-                ("clang", "catch.c", "catch-clang-o2-nopie", ("-g3", "-gdwarf-5", "-pthread", "-O2", "-fomit-frame-pointer", "-no-pie")),
-                ("gcc", "catch.c", "catch-spin", ("-O0", "-g3", "-DSPIN", "-pthread")),
-                ("gcc", "syscalls.c", "syscalls-nolines", ("-O0", "-fPIE", "-pie", "-pthread")),
-                ("gcc", "variables.c", "variables-gcc-nopie", ("-O0", "-g3", "-gdwarf-5", "-fno-omit-frame-pointer", "-fno-pie", "-no-pie")),
-                ("gcc", "command-names.c", "command-names", D5_O0_FP),
-                ("gcc", "realigned.c", "realigned-gcc-o0", ("-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie")),
-                ("gcc", "realigned.c", "realigned-gcc-o2", ("-O2", "-g3", "-gdwarf-5", "-fPIE", "-pie")),
-                ("clang", "realigned.c", "realigned-clang-o2", ("-O2", "-g3", "-gdwarf-5", "-fPIE", "-pie")),
-                ("gcc", "pieces.c", "pieces-gcc-o0", D5_O0_FP),
-                ("gcc", "pieces.c", "pieces-gcc-o2", ("-O2", "-g3", "-gdwarf-5", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
-                ("clang", "pieces.c", "pieces-clang-o2", ("-O2", "-g3", "-gdwarf-5", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
-                ("gcc", "variables-static.c", "variables-static-gcc-o2", D5_O2_NOFP),
-                ("clang", "variables-static.c", "variables-static-clang-o2", D5_O2_NOFP),
-                ("gcc", "variables-static.c", "variables-static-gcc-nopie", ("-O2", "-g3", "-gdwarf-5", "-fomit-frame-pointer", "-no-pie")),
-                ("gcc", "shared/main.c", "globals-shared", (*D5_O0_FP, "-ldl")),
-                ("gcc", "code-copy.c", "code-copy", ("-O2", "-g3", "-gdwarf-5", "-fPIE", "-pie")),
-                ("gcc", "null-call.c", "null-call", D5_O0_FP),
-                ("musl-gcc", "threads.c", "threads-musl", O0_PIE_PT),
-                ("musl-gcc", "threads.c", "threads-musl-static", ("-O0", "-g3", "-static", "-pthread")),
-                ("gcc", "strings.c", "strings-c-gcc-o0", O0_PIE),
-                ("gcc", "glibc.c", "glibc-c-gcc-o0", O0_PIE),
-                ("gcc", "glibc.c", "glibc-c-gcc-o2", ("-O2", "-g3", "-fPIE", "-pie")),
-                ("clang", "glibc.c", "glibc-c-clang-o0", O0_PIE),
-                ("gcc", "signal-steps.c", "signal-steps", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
-                ("clang", "signal-steps.c", "signal-steps-clang", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
-                ("gcc", "measure.c", "measure-gcc-nodebug", ("-O0", "-fPIE", "-pie")),
-                ("clang", "measure.c", "measure-clang-nopie-lazy", ("-O1", "-fno-pie", "-no-pie", "-Wl,-z,lazy")),
-                ("gcc", "measure.c", "measure-gcc-static", ("-O0", "-static", f"-L{glibc_static}")),
-                ("gcc", "thread-steps.c", "thread-steps-gcc-o0", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie", "-pthread")),
-                ("clang", "thread-steps.c", "thread-steps-clang-o2", ("-O2", "-g3", "-fPIE", "-pie", "-pthread")),
-                ("gcc", "step.c", "step", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
-                ("gcc", "step-targets.c", "step-targets-gcc-o0", ("-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie")),
-                ("clang", "step-targets.c", "step-targets-clang-o0", ("-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie")),
-                ("gcc", "step-targets.c", "step-targets-gcc-o2", ("-O2", "-g3", "-gdwarf-5", "-fPIE", "-pie")),
-                ("gcc", "jump.c", "jump", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
-                ("gcc", "stepping-boundaries.c", "stepping-boundaries-gcc-o0", D5_O0_FP),
-                ("clang", "stepping-boundaries.c", "stepping-boundaries-clang-o0", D5_O0_FP),
-                ("gcc", "stepping-boundaries.c", "stepping-boundaries-gcc-o2", D5_O2_NOFP),
-                ("clang", "stepping-boundaries.c", "stepping-boundaries-clang-o2", ("-O2", "-g3", "-gdwarf-5", "-fomit-frame-pointer", "-mno-red-zone", "-fPIE", "-pie")),
-                ("gcc", "tail-frames.c", "tail-frames-gcc-o2", D5_O2_NOFP),
-                ("gcc", "tail-frames.c", "tail-frames-gcc-o2-dwarf4", ("-O2", "-g3", "-gdwarf-4", "-fomit-frame-pointer", "-fPIE", "-pie")),
-                ("clang", "tail-frames.c", "tail-frames-clang-o2", D5_O2_NOFP),
-                ("gcc", "profile-stacks.c", "profile-stacks-gcc-o0", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie", "-pthread")),
-                ("gcc", "profile-stacks.c", "profile-stacks-gcc-o2-nofp", ("-O2", "-g3", "-fomit-frame-pointer", "-fPIE", "-pie", "-pthread")),
-                ("clang", "profile-stacks.c", "profile-stacks-clang-o2", ("-O2", "-g3", "-fno-omit-frame-pointer", "-fno-pie", "-no-pie", "-pthread")),
-                ("clang", "profile-stacks.c", "profile-stacks-clang-o2-nofp", ("-O2", "-g3", "-fomit-frame-pointer", "-fPIE", "-pie", "-pthread")),
-                ("clang", "profile-stacks.c", "profile-stacks-clang-o2-nocfi", ("-O2", "-fno-omit-frame-pointer", "-fno-asynchronous-unwind-tables", "-fno-unwind-tables", "-fPIE", "-pie", "-pthread", "-s")),
-                ("musl-gcc", "profile-stacks.c", "profile-stacks-musl", ("-O2", "-g3", "-fno-omit-frame-pointer", "-static", "-pthread")),
-                ("musl-gcc", "profile-stacks.c", "profile-stacks-musl-nofp", ("-O2", "-g3", "-fomit-frame-pointer", "-static", "-pthread")),
-                ("gcc", "profile-stacks.c", "profile-stacks-gcc-mold", ("-O2", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie", "-fuse-ld=mold", "-pthread")),
-                ("gcc", "profile-attach.c", "profile-attach-gcc-o0", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie", "-pthread")),
-                ("clang", "profile-attach.c", "profile-attach-clang-o2-nofp", ("-O2", "-g3", "-fomit-frame-pointer", "-fPIE", "-pie", "-pthread")),
-                ("gcc", "profile-attach-children.c", "profile-attach-children-gcc-o0", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
-                ("gcc", "profile-signals.c", "profile-signals-gcc-o0", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
-                ("clang", "profile-signals.c", "profile-signals-clang-o2-nofp", ("-O2", "-g3", "-fomit-frame-pointer", "-fPIE", "-pie")),
-                ("gcc", "profile-vdso.c", "profile-vdso", ("-O2", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
-                ("gcc", "profile-undescribed.c", "profile-undescribed", ("-O2", "-g3", "-mno-red-zone", "-fno-pie", "-no-pie")),
-                ("gcc", "profile-moved-jit.c", "profile-moved-jit", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
-                ("gcc", "profile-phases.c", "profile-phases", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie", "-pthread")),
-                ("gcc", "profile-offcpu.c", "profile-offcpu", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie", "-pthread")),
-                ("gcc", "profile-switches.c", "profile-switches", ("-O1", "-g", "-fno-omit-frame-pointer", "-pthread")),
-                ("gcc", "profile-moments.c", "profile-moments", ("-O2", "-g3", "-fno-omit-frame-pointer", "-fno-optimize-sibling-calls", "-fPIE", "-pie")),
-                ("gcc", "profile-slow-load.c", "profile-slow-load", ("-O2", "-g3", "-fno-omit-frame-pointer", "-fno-optimize-sibling-calls", "-fPIE", "-pie")),
-                ("gcc", "profile-recursion.c", "profile-recursion", ("-O1", "-g", "-fno-omit-frame-pointer", "-fno-optimize-sibling-calls")),
-                ("gcc", "overhead.c", "overhead", ("-O2", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie", "-pthread")),
-                ("gcc", "step-over-libc.c", "step-over-libc", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
-                ("gcc", "orphan-frames.c", "orphan-frames", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
-                ("gcc", "assembly-after-code.c", "assembly-after-code", ("-O0", "-g3", "-fno-toplevel-reorder", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
-                ("gcc", "undescribed-caller.c", "undescribed-caller", ("-O0", "-g3", "-fno-toplevel-reorder", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
-                ("gcc", "freestanding-entry.c", "freestanding-entry", ("-O0", "-g3", "-static", "-nostdlib", "-fno-pie", "-no-pie", "-fno-stack-protector")),
-                ("gcc", "freestanding-entry.c", "freestanding-entry-bare", ("-O0", "-g3", "-static", "-nostdlib", "-fno-pie", "-no-pie", "-fno-stack-protector", "-DBARE_ENTRY")),
-                ("clang", "freestanding-entry.c", "freestanding-entry-clang", ("-O0", "-g3", "-static", "-nostdlib", "-fno-pie", "-fno-stack-protector")),
-                ("gcc", "unwind.c", "unwind-o0", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
-                ("gcc", "unwind.c", "unwind-o2", ("-O2", "-g3", "-fomit-frame-pointer", "-fPIE", "-pie")),
-                ("gcc", "unwind.c", "unwind-nopie", ("-O2", "-g3", "-fomit-frame-pointer", "-no-pie")),
-                ("clang", "unwind.c", "unwind-clang-o2", ("-O2", "-g3", "-fomit-frame-pointer", "-fPIE", "-pie")),
-                ("gcc", "frames.c", "frames-gcc-o2-nopie", ("-O2", "-g3", "-gdwarf-5", "-fomit-frame-pointer", "-no-pie")),
-                ("gcc", "watch.c", "watch-gcc-o0", D5_O0_FP),
-                ("clang", "watch.c", "watch-clang-o2", D5_O2_NOFP),
-                ("gcc", "watch.c", "watch-gcc-o2-nopie", ("-O2", "-g3", "-gdwarf-5", "-fomit-frame-pointer", "-no-pie")),
-                ("gcc", "hit-counts.c", "hit-counts-gcc-o0", D5_O0_FP),
-                ("clang", "hit-counts.c", "hit-counts-clang-o0", D5_O0_FP),
-                ("clang", "hit-counts.c", "hit-counts-clang-o2", D5_O2_NOFP),
-                ("gcc", "hit-counts.c", "hit-counts-gcc-o2-nopie", ("-O2", "-g3", "-gdwarf-5", "-fomit-frame-pointer", "-no-pie")),
-                ("gcc", "watch-steady.c", "watch-steady-spin", (*D5_O0_FP_PT, "-DSPIN")),
-                ("gcc", "watch-slot-thief.c", "watch-slot-thief-main", ("-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie", "-pthread", "-DSTOLEN_SLOTS=3")),
-                ("gcc", "watch-slot-thief.c", "watch-slot-thief-worker", ("-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie", "-pthread", "-DSTOLEN_SLOTS=4", "-DSTOLEN_BY_WORKER")),
-                ("gcc", "watch-orphaner.c", "watch-orphaner", ("-O0", "-g")),
-                ("gcc", "vdso.c", "vdso-gcc-o0", D5_O0_FP),
-                ("gcc", "vdso.c", "vdso-gcc-o2", D5_O2_NOFP),
-                ("clang", "vdso.c", "vdso-clang-o2-nopie", ("-O2", "-g3", "-gdwarf-5", "-fomit-frame-pointer", "-no-pie")),
-            ]:
-                wave_a.append(task(build_c, comp, C_DIR / src, OUT / name, *fl))
-
-            wave_a.extend([
-                task(build_c_dir, "gcc", C_DIR / "pointer-memory", OUT / "pointer-memory-gcc-o0", *D5_O0_FP),
-                task(build_c_dir, "gcc", C_DIR / "expressions", OUT / "expressions-c-gcc-o0-pie", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie"),
-                task(build_c_dir, "gcc", C_DIR / "expressions", OUT / "expressions-c-gcc-o2-nopie", "-O2", "-g3", "-gdwarf-5", "-fno-pie", "-no-pie"),
-                task(build_c_dir, "clang", C_DIR / "expressions", OUT / "expressions-c-clang-o0-nopie", "-O0", "-g3", "-gdwarf-5", "-fno-pie", "-no-pie"),
-                task(build_c_dir, "clang", C_DIR / "expressions", OUT / "expressions-c-clang-o2-pie", "-O2", "-g3", "-gdwarf-5", "-fPIE", "-pie"),
-                task(build_c_dir, "gcc", C_DIR / "same-names", OUT / "same-names", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie"),
-                task(build_c_dir, "gcc", C_DIR / "globals", OUT / "globals-c-gcc-o0", *D5_O0_FP),
-                task(build_c_dir, "clang", C_DIR / "globals", OUT / "globals-c-clang-o0", *D5_O0_FP),
-                task(build_c_dir, "gcc", C_DIR / "globals", OUT / "globals-c-gcc-o2", *D5_O2_NOFP),
-                task(build_c_dir, "clang", C_DIR / "globals", OUT / "globals-c-clang-o2", *D5_O2_NOFP),
-                task(build_c_dir, "gcc", C_DIR / "globals", OUT / "globals-c-gcc-nopie", "-O0", "-g3", "-gdwarf-5", "-fno-omit-frame-pointer", "-no-pie"),
-                task(build_c_dir, "gcc", C_DIR / "life", OUT / "life", *O0_PIE),
-                task(build_c_dir, "gcc", C_DIR / "metrics", OUT / "metrics", *O0_PIE, "-lm"),
-                task(build_disassembly, "gcc", OUT / "disassembly-gcc-o0", "-O0", "-fno-omit-frame-pointer", "-fPIE", "-pie"),
-                task(build_disassembly, "clang", OUT / "disassembly-clang-o2-nopie", "-O2", "-fomit-frame-pointer", "-no-pie"),
-                task(build_disassembly, "gcc", OUT / "disassembly-gcc-mold", "-O0", "-fno-omit-frame-pointer", "-fPIE", "-pie", "-fuse-ld=mold"),
-                task(build_tls_modules, "musl-gcc", OUT / "tls-modules-musl-gcc-static", "-O0", "-static", "-DSTATIC_BUILD", str(C_DIR / "tls-modules/main.c"), str(C_DIR / "tls-modules/library.c")),
-                task(build_tls_modules, "musl-clang", OUT / "tls-modules-musl-clang-static-pie", "-O2", "-static-pie", "-fPIE", "-DSTATIC_BUILD", str(C_DIR / "tls-modules/main.c"), str(C_DIR / "tls-modules/library.c")),
-                task(build_tls_modules, "musl-clang", OUT / "tls-modules-musl-clang-static-pie-64k", "-O2", "-static-pie", "-Wl,-z,max-page-size=0x10000,-z,noseparate-code", "-fPIE", "-DSTATIC_BUILD", str(C_DIR / "tls-modules/main.c"), str(C_DIR / "tls-modules/library.c")),
-                task(build_tls_modules, "gcc", OUT / "tls-modules-gcc-static", "-O0", "-static", str(C_DIR / "tls-modules/main.c"), f"-L{glibc_static}", "-DSTATIC_BUILD", str(C_DIR / "tls-modules/library.c")),
-                task(build_tls_modules, "clang", OUT / "tls-modules-clang-static-pie", "-O2", "-static-pie", "-fPIE", str(C_DIR / "tls-modules/main.c"), f"-L{glibc_static}", "-DSTATIC_BUILD", str(C_DIR / "tls-modules/library.c")),
-                task(build_tls_modules, "gcc", OUT / "tls-modules-single-thread-gcc-static-pie", "-O0", "-static-pie", "-fPIE", str(C_DIR / "tls-modules/single-thread.c"), f"-L{glibc_static}", "-DSTATIC_BUILD", str(C_DIR / "tls-modules/library.c")),
-                task(build_tls_modules, "clang", OUT / "tls-modules-single-thread-clang-static", "-O2", "-static", str(C_DIR / "tls-modules/single-thread.c"), f"-L{glibc_static}", "-DSTATIC_BUILD", str(C_DIR / "tls-modules/library.c")),
+            run_parallel(pool, [
+                *_wave_a_shared_libs(gcc_meta, rust_sdk_meta),
+                *_wave_a_c_fixtures(glibc_static),
+                *_wave_a_cpp_fixtures(node_dir, v8_torque),
+                *_wave_a_rust_go_zig_gallery(),
+                *_wave_a_python_node(cpython_dir, node_dir, v8_torque),
             ])
-
-            # C++ standalone fixtures
-            for version, node in (("12.4", "22"), ("13.6", "24"), ("14.6", "26")):
-                for comp in ("g++", "clang++"):
-                    wave_a.append(task(build_cpp, comp, CPP_DIR / "inspector-string-view.cpp", OUT / f"inspector-string-view-{version}-{comp}", "-O0", "-isystem", str(v8_torque / version / "v8/include"), "-isystem", str(node_dir / node / "include")))
-            for base in ("variables", "records", "globals", "enums"):
-                for comp, tag in (("g++", "gcc"), ("clang++", "clang")):
-                    wave_a.append(task(build_cpp, comp, CPP_DIR / f"{base}.cpp", OUT / f"{base}-cpp-{tag}-o0", *D5_O0_FP))
-                    wave_a.append(task(build_cpp, comp, CPP_DIR / f"{base}.cpp", OUT / f"{base}-cpp-{tag}-o2", *D5_O2_NOFP))
-            for opt in ("o0", "o2"):
-                for comp, tag in (("g++", "gcc"), ("clang++", "clang"), ("clang++-libc++", "libcxx")):
-                    wave_a.append(task(build_cpp, comp, CPP_DIR / "containers.cpp", OUT / f"containers-cpp-{tag}-{opt}", f"-O{opt[1]}", "-std=c++23", "-g3", "-gdwarf-5", "-fPIE", "-pie"))
-            for comp, src, name, fl in [
-                ("g++", "returns.cpp", "returns-cpp-gcc-o0", ("-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie")),
-                ("g++", "returns.cpp", "returns-cpp-gcc-o2", ("-O2", "-g3", "-gdwarf-5", "-fPIE", "-pie")),
-                ("clang++", "returns.cpp", "returns-cpp-clang-o2", ("-O2", "-g3", "-gdwarf-5", "-fPIE", "-pie")),
-                ("g++", "overloads.cpp", "overloads-cpp-gcc-o0", ("-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie")),
-                ("g++", "overloads.cpp", "overloads-cpp-gcc-nodebug", ("-O0", "-fPIE", "-pie")),
-                ("clang++", "strings.cpp", "strings-cpp-clang-o0", ("-O0", "-g3", "-gdwarf-5", "-fstandalone-debug", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
-                ("g++", "types.cpp", "types-cpp-gcc-dwarf4", ("-O0", "-g3", "-gdwarf-4", "-fdebug-types-section", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
-                ("g++", "types.cpp", "types-cpp-gcc-dwarf5", ("-O0", "-g3", "-gdwarf-5", "-fdebug-types-section", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
-                ("g++", "templates.cpp", "templates-cpp-gcc-o0", D5_O0_FP),
-                ("clang++", "templates.cpp", "templates-cpp-clang-o0", D5_O0_FP),
-                ("g++", "templates.cpp", "templates-cpp-gcc-dwarf4", ("-O0", "-g3", "-gdwarf-4", "-fdebug-types-section", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
-                ("clang++-libc++", "templates.cpp", "templates-cpp-libcxx-o0", D5_O0_FP),
-                ("g++", "containers.cpp", "containers-cpp-gcc-oldabi", ("-O0", "-std=c++23", "-g3", "-gdwarf-5", "-fPIE", "-pie", "-D_GLIBCXX_USE_CXX11_ABI=0")),
-                ("g++", "containers.cpp", "containers-cpp-gcc-debug", ("-O0", "-std=c++23", "-g3", "-gdwarf-5", "-fPIE", "-pie", "-D_GLIBCXX_DEBUG")),
-                ("g++", "containers.cpp", "containers-cpp-gcc-static", ("-O0", "-std=c++23", "-g3", "-gdwarf-5", "-fPIE", "-pie", "-static-libstdc++")),
-                ("clang++", "containers.cpp", "containers-cpp-clang-simple", ("-O0", "-std=c++23", "-g3", "-gdwarf-5", "-gsimple-template-names", "-fPIE", "-pie")),
-                ("clang++-libc++", "containers.cpp", "containers-cpp-libcxx-standalone", ("-O0", "-std=c++23", "-g3", "-gdwarf-5", "-fstandalone-debug", "-fPIE", "-pie")),
-                ("g++", "profile-stacks.cpp", "profile-stacks-cpp-gcc-o2-nofp", ("-O2", "-g3", "-fomit-frame-pointer", "-fPIE", "-pie", "-pthread")),
-                ("clang++", "profile-stacks.cpp", "profile-stacks-cpp-clang-o0", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie", "-pthread")),
-                ("clang++", "profile-names.cpp", "profile-names-cpp-clang-g1", ("-O2", "-g1", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
-            ]:
-                wave_a.append(task(build_cpp, comp, CPP_DIR / src, OUT / name, *fl))
-            wave_a.extend([
-                task(build_cpp_dir, "g++", CPP_DIR / "expressions", OUT / "expressions-cpp-gcc-o0", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie"),
-                task(build_cpp_dir, "clang++", CPP_DIR / "expressions", OUT / "expressions-cpp-clang-o2", "-O2", "-g3", "-gdwarf-5", "-fPIE", "-pie"),
-                task(build_cpp_dir, "g++", CPP_DIR / "keys", OUT / "keys-cpp-gcc-o0", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie"),
-                task(build_cpp_dir, "clang++", CPP_DIR / "keys", OUT / "keys-cpp-clang-o2", "-O2", "-g3", "-gdwarf-5", "-fPIE", "-pie"),
-                task(build_cpp_dir, "clang++-libc++", CPP_DIR / "keys", OUT / "keys-cpp-libcxx-o0", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie"),
-                task(build_cpp_dir, "g++", CPP_DIR / "tree", OUT / "tree", *O0_PIE),
-            ])
-
-            # Rust standalone fixtures
-            for base in ("variables", "records", "enums", "globals", "expressions", "generics", "stepping-boundaries", "watch"):
-                wave_a.append(task(build_rust, RUST_DIR / f"{base}.rs", OUT / f"{base}-rust-o0", *R_O0))
-                wave_a.append(task(build_rust, RUST_DIR / f"{base}.rs", OUT / f"{base}-rust-o2", *R_O2))
-            for src, name, fl in [
-                ("syscalls.rs", "syscalls-rust-o0", R_O0),
-                ("syscalls.rs", "syscalls-rust-release", ("-C", "opt-level=3", "-C", "debuginfo=0", "-C", "strip=debuginfo")),
-                ("strings.rs", "strings-rust-o0", R_O0), ("floats.rs", "floats-rust", R_O0),
-                ("profile-stacks.rs", "profile-stacks-rust-o0", R_O0), ("profile-stacks.rs", "profile-stacks-rust-o2-nofp", R_O2),
-                ("crash.rs", "crash-rust-o0", R_O0), ("crash.rs", "crash-rust-nodebug", ("-C", "opt-level=0", "-C", "debuginfo=0", "-C", "strip=debuginfo")),
-            ]:
-                wave_a.append(task(build_rust, RUST_DIR / src, OUT / name, *fl))
-            for base in ("containers", "returns", "keys"):
-                for lvl in ("0", "2"):
-                    wave_a.append(task(build_rust_plain, RUST_DIR / f"{base}.rs", OUT / f"{base}-rust-o{lvl}", "-C", f"opt-level={lvl}"))
-            wave_a.append(task(build_rust_plain, RUST_DIR / "profile/main.rs", OUT / "profile", "-C", "opt-level=0", "--crate-name", "profile"))
-
-            # Go fixtures
-            for pkg in ("expressions", "records", "globals", "enums", "generics", "containers", "names", "stdlib", "values"):
-                wave_a.append(task(build_go, GO_DIR / pkg, OUT / f"{pkg}-go-o0", *GO_O0))
-                wave_a.append(task(build_go, GO_DIR / pkg, OUT / f"{pkg}-go-o2", *GO_PIE))
-            for pkg in ("workers", "stacks", "profile", "siblings", "watched", "torture", "steps", "defers", "failing", "ranges", "panic"):
-                wave_a.append(task(build_go, GO_DIR / pkg, OUT / f"{pkg}-go-o0", *GO_O0))
-                wave_a.append(task(build_go, GO_DIR / pkg, OUT / f"{pkg}-go-o2"))
-            for pkg, name, fl in [
-                ("variables", "variables-go-o0", GO_O0), ("exec", "exec-go-o0", GO_O0), ("strings", "strings-go-o0", GO_O0),
-                ("charts", "charts", GO_O0), ("watch", "watch-go-o0", GO_O0), ("frames", "frames-go-o2", GO_PIE),
-                ("preempt", "preempt-go", GO_PIE), ("corrupt", "corrupt-go", ()), ("scale", "scale-go", ()),
-                ("spin", "spin-go-o0", ("-gcflags=all=-N -l",)), ("spin", "spin-go-o2", ()), ("spin", "spin-go-stripped", ("-ldflags=-s -w",)),
-                ("waits", "profile-go-waits", ()), ("overhead", "overhead-go", ()),
-                ("server", "server-go-o0", GO_O0), ("server", "server-go-trimpath", ("-trimpath",)), ("served", "served-go", GO_PIE),
-                ("growing", "growing-go", GO_O0), ("crash", "crash-go-o0", GO_O0), ("crash", "crash-go-nodwarf", (*GO_O0, "-ldflags=-w")),
-                ("callers", "callers-go", ()), ("callers", "callers-go-stripped", ("-buildmode=pie", "-ldflags=-s -w")),
-            ]:
-                wave_a.append(task(build_go, GO_DIR / pkg, OUT / name, *fl))
-            wave_a.extend([
-                task(build_go_cmd, "cmd/gofmt", OUT / "gofmt-go-o0", *GO_O0),
-                task(build_go_cmd, "cmd/gofmt", OUT / "gofmt-go-o2"),
-                task(build_go, GO_DIR / "cgo", OUT / "cgo-go-gcc", *GO_O0, cgo=1, cc="gcc", cflags="-g -O0"),
-                task(build_go, GO_DIR / "cgo", OUT / "cgo-go-clang", cgo=1, cc="clang", cflags="-g -O2"),
-                task(build_go, GO_DIR / "cgo", OUT / "cgo-go-omitfp", cgo=1, cc="gcc", cflags="-g -O2 -fomit-frame-pointer"),
-                task(build_go, GO_DIR / "cgo", OUT / "cgo-go-pie", *GO_PIE, cgo=1, cc="gcc", cflags="-g -O2 -fomit-frame-pointer"),
-                task(build_go, GO_DIR / "callers", OUT / "callers-go-external-stripped", "-ldflags=-linkmode=external -s -w", cgo=1),
-            ])
-
-            # Zig fixtures
-            for base in ("returns", "containers", "keys"):
-                wave_a.append(task(build_zig, ZIG_DIR / f"{base}.zig", OUT / f"{base}-zig-o0", *Z_DBG))
-                wave_a.append(task(build_zig, ZIG_DIR / f"{base}.zig", OUT / f"{base}-zig-o2", *Z_SAFE))
-            for base in ("expressions", "variables", "records", "enums", "globals", "stepping-boundaries", "watch"):
-                wave_a.append(task(build_zig, ZIG_DIR / f"{base}.zig", OUT / f"{base}-zig-o0", *Z_DBG))
-                wave_a.append(task(build_zig, ZIG_DIR / f"{base}.zig", OUT / f"{base}-zig-o2", *Z_FAST))
-            wave_a.extend([
-                task(build_zig, ZIG_DIR / "generics.zig", OUT / "generics-zig-o0", *Z_DBG),
-                task(build_zig_self, ZIG_DIR / "generics.zig", OUT / "generics-zig-self-hosted", "-O", "Debug"),
-                task(build_zig, ZIG_DIR / "floats.zig", OUT / "floats-zig", "-O", "Debug"),
-                task(build_zig, ZIG_DIR / "globals.zig", OUT / "globals-zig-nopie", "-O", "Debug", "-fno-PIE", "-fno-omit-frame-pointer"),
-                task(build_zig, ZIG_DIR / "variables-threads.zig", OUT / "variables-threads-zig", *Z_DBG),
-                task(build_zig, ZIG_DIR / "samples.zig", OUT / "samples", *Z_DBG),
-                task(build_zig, ZIG_DIR / "crash.zig", OUT / "crash-zig-o0", *Z_DBG),
-                task(build_zig_self, ZIG_DIR / "returns.zig", OUT / "returns-zig-self-hosted", "-O", "Debug"),
-                task(build_zig_self, ZIG_DIR / "containers.zig", OUT / "containers-zig-self-hosted", "-O", "Debug"),
-            ])
-
-            # Exotic DWARF gallery fixtures (13 binaries: MICROSCOPE_GALLERY_FIXTURES or compiled)
-            for lang, src, name, fl in [
-                ("odin", "odin/values.odin", "values-odin-o0", ("-o:none",)), ("odin", "odin/values.odin", "values-odin-o2", ("-o:speed",)),
-                ("odin", "odin/containers.odin", "containers-odin-o0", ("-o:none",)), ("odin", "odin/containers.odin", "containers-odin-o2", ("-o:speed",)),
-                ("fortran", "fortran/values.f90", "values-fortran-o0", ("-O0",)), ("fortran", "fortran/values.f90", "values-fortran-o2", ("-O2",)),
-                ("d", "d/values.d", "values-d-o0", ("-O0",)),
-                ("d", "d/containers.d", "containers-d-o0", ("-O0",)), ("d", "d/containers.d", "containers-d-o2", ("-O2",)),
-                ("nim", "nim/values.nim", "values-nim-gcc-o0", ("--cc:gcc", "--opt:none")), ("nim", "nim/values.nim", "values-nim-clang-o2", ("--cc:clang", "--opt:speed")),
-                ("ada", "ada/values.adb", "values-ada-o0", ("-O0",)), ("ada", "ada/values.adb", "values-ada-o2", ("-O2",)),
-            ]:
-                wave_a.append(task(build_gallery_fixture, lang, FIXTURES / src, OUT / name, *fl))
-
-            # Python C extensions & Node addons (Wave 6B matrix)
-            for interp in ("3.12", "3.14", "3.14t", "3.15"):
-                inc, d = f"-I{cpython_dir / interp / 'include'}", OUT / f"python-extension-{interp}"
-                wave_a.append(task(build_program, "gcc", FIXTURES / "python/extension.c", d / "microscope_extension.so", "-std=c17", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-O0", "-g", inc))
-                wave_a.append(task(build_program, "gcc", FIXTURES / "python/extension.c", d / "microscope_bare.so", "-std=c17", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-O0", "-g0", "-s", "-DMODULE=microscope_bare", inc))
-
-            n26 = f"-I{node_dir / '26/include'}"
-            wave_a.extend([
-                task(build_program, "gcc", FIXTURES / "node/addon.c", OUT / "node-addon.node", "-std=c17", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-O0", "-g", n26),
-                task(build_program, "gcc", FIXTURES / "node/frameless.c", OUT / "node-frameless.node", "-std=c17", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-O2", "-g", "-fomit-frame-pointer", "-mno-red-zone", n26),
-                task(build_program, "gcc", Path("sdk/node/microscope.c"), OUT / "node-microscope.node", "-std=c17", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-O2", "-g", n26, "-ldl", "-pthread"),
-                task(build_program, "gcc", FIXTURES / "node/inspector-lifetime.c", OUT / "node-inspector-lifetime.node", "-std=c17", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-O0", "-g", "-pthread", n26),
-            ])
-            for entry, v8_ver in (("26", "14.6"), ("24", "13.6"), ("nixpkgs-24", "13.6"), ("debian-24", "13.6"), ("22", "12.4")):
-                wave_a.append(task(build_program, "g++", FIXTURES / "node/fast.cc", OUT / f"node-fast-{entry}.node", "-std=c++20", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-O1", "-g", "-isystem", str(node_dir / entry / "include"), "-idirafter", str(v8_torque / v8_ver / "v8/include")))
-
-            run_parallel(pool, wave_a)
-
-            # Wave B: derivations from Wave A & executables linking Wave A artifacts.
-            wave_b: list[tuple] = [
-                task(derive_stripped_library, OUT / "libelf-symbols-stripped.so.full", OUT / "libelf-symbols-stripped.so", False),
-                task(derive_stripped_library, OUT / "libelf-symbols-minidebug.so.full", OUT / "libelf-symbols-minidebug.so", True),
-                task(derive_split_debug, OUT / "split/basic-debuglink.full", OUT / "split/basic-debuglink", "debuglink"),
-                task(derive_split_debug, OUT / "split/basic-build-id.full", OUT / "split/basic-build-id", "build-id", OUT / "split/debug-root"),
-                task(derive_split_debug, OUT / "split/libmodule-frames.so.full", OUT / "split/libmodule-frames.so", "debuglink"),
-                task(run_cached_build, [C_DIR / "embedded-views", Path("sdk/c"), OUT / "libembedded-views.so"], OUT / "embedded-views", gcc_meta, ["gcc", "-std=c17", "-Wall", "-Wextra", "-Werror", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie", "-Isdk/c", str(C_DIR / "embedded-views/main.c"), "-o", str(OUT / "embedded-views"), f"-L{OUT}", "-lembedded-views", *RPATH]),
-                task(run_cached_build, [C_DIR / "tutorial", Path("sdk/c"), OUT / "tutorial-tree.wasm"], OUT / "tutorial", gcc_meta, ["gcc", "-std=c17", "-Wall", "-Wextra", "-Werror", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie", "-Isdk/c", f"-Wa,-I{OUT}", str(C_DIR / "tutorial/tutorial.c"), "-o", str(OUT / "tutorial")]),
-                task(build_c, "gcc", C_DIR / "moved-code/main.c", OUT / "moved-code", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie", f"-L{OUT}", "-lmoved-code", *RPATH),
-                task(build_c, "gcc", C_DIR / "tls-accessors/main.c", OUT / "tls-accessors", "-O2", "-g3", "-gdwarf-5", "-fPIE", "-pie", f"-L{OUT}", "-ltls-accessors", *RPATH),
-                task(build_c, "gcc", C_DIR / "module-frames/main.c", OUT / "module-frames-gcc-o0", *D5_O0_FP, f"-L{OUT}", "-lmodule-frames", *RPATH),
-                task(build_c, "clang", C_DIR / "module-frames/main.c", OUT / "module-frames-clang-o2", *D5_O2_NOFP, f"-L{OUT}", "-lmodule-frames", *RPATH),
-                task(build_c, "gcc", C_DIR / "module-frames/main.c", OUT / "module-frames-gcc-nopie", "-O2", "-g3", "-gdwarf-5", "-fomit-frame-pointer", "-no-pie", f"-L{OUT}", "-lmodule-frames", *RPATH),
-                task(build_tls_modules, "gcc", OUT / "tls-modules-gcc", "-O0", "-fPIE", "-pie", '-DPLUGIN="libtls-plugin.so"', str(C_DIR / "tls-modules/main.c"), f"-L{OUT}", *RPATH, "-ltls-modules"),
-                task(build_tls_modules, "musl-gcc", OUT / "tls-modules-musl-gcc-o0", "-O0", "-fPIE", "-pie", '-DPLUGIN="libtls-plugin-musl.so"', str(C_DIR / "tls-modules/main.c"), f"-L{OUT}", *RPATH, "-ltls-modules-musl"),
-                task(build_c, "gcc", C_DIR / "locations/main.c", OUT / "locations-gcc-o2", *D5_O2_NOFP, f"-L{OUT}", "-llocations", *RPATH),
-                task(build_c, "gcc", C_DIR / "locations/main.c", OUT / "locations-gcc-o2-nopie", "-O2", "-g3", "-gdwarf-5", "-fomit-frame-pointer", "-no-pie", f"-L{OUT}", "-llocations", *RPATH),
-                task(build_c, "clang", C_DIR / "locations/main.c", OUT / "locations-clang-o2", *D5_O2_NOFP, f"-L{OUT}", "-llocations", *RPATH),
-                task(build_c, "gcc", C_DIR / "data-library/main.c", OUT / "data-library", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie", f"-L{OUT}", "-ldata", *RPATH),
-                task(build_c, "gcc", C_DIR / "crash/main.c", OUT / "crash-gcc-o0", *D5_O0_FP_PT, "-Wl,--build-id", f"-L{OUT}", "-lcrash", *RPATH),
-                task(build_c, "gcc", C_DIR / "crash/main.c", OUT / "crash-gcc-o0-rebuilt", *D5_O0_FP_PT, "-Wl,--build-id", "-DCRASH_REBUILT", f"-L{OUT}", "-lcrash", *RPATH),
-                task(build_c, "clang", C_DIR / "crash/main.c", OUT / "crash-clang-o2", *D5_O2_NOFP_PT, f"-L{OUT}", "-lcrash", *RPATH),
-                task(build_c, "gcc", C_DIR / "crash/main.c", OUT / "crash-gcc-o2-nopie", "-O2", "-g3", "-gdwarf-5", "-fomit-frame-pointer", "-no-pie", "-pthread", f"-L{OUT}", "-lcrash", *RPATH),
-                task(build_c, "gcc", C_DIR / "go-host/main.c", OUT / "go-host", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie", f"-L{OUT}", "-lgo-hosted", *RPATH),
-                task(run_cached_build, [RUST_DIR / "embedded-views", OUT / "embedded-views-rust-tree.wasm", OUT / "libmicroscope_views.rlib"], OUT / "embedded-views-rust", rust_sdk_meta, ["rustc", "--edition=2024", "-D", "warnings", "-C", "debuginfo=2", "-C", "codegen-units=1", "-C", "opt-level=0", "--crate-name", "embedded_views", "--extern", f"microscope_views={OUT / 'libmicroscope_views.rlib'}", str(RUST_DIR / "embedded-views/main.rs"), "-o", str(OUT / "embedded-views-rust")], extra_env={"MICROSCOPE_TREE_KERNEL": str(OUT / "embedded-views-rust-tree.wasm")}),
-                task(run_cached_build, [RUST_DIR / "probes", OUT / "libmicroscope_probes.rlib"], OUT / "probes", rust_sdk_meta, ["rustc", "--edition=2024", "-D", "warnings", "-C", "debuginfo=2", "-C", "opt-level=2", "--crate-name", "probes", "--extern", f"microscope_probes={OUT / 'libmicroscope_probes.rlib'}", str(RUST_DIR / "probes/main.rs"), "-o", str(OUT / "probes")]),
-                task(run_cached_build, [RUST_DIR / "chess", OUT / "chess-board.wasm", OUT / "libmicroscope_views.rlib"], OUT / "chess", rust_sdk_meta, ["rustc", "--edition=2024", "-D", "warnings", "-C", "debuginfo=2", "-C", "codegen-units=1", "-C", "opt-level=0", "--crate-name", "chess", "--extern", f"microscope_views={OUT / 'libmicroscope_views.rlib'}", str(RUST_DIR / "chess/main.rs"), "-o", str(OUT / "chess")], extra_env={"MICROSCOPE_CHESS_VISUALIZER": str(OUT / "chess-board.wasm")}),
-            ]
-            for ver in ("2.27", "2.31", "2.35"):
-                wave_b.append(task(build_ubuntu_tls, "program", ver, OUT / f"tls-modules-glibc{ver}", [f'-DPLUGIN="libtls-plugin-glibc{ver}.so"', str(C_DIR / "tls-modules/main.c")], [f"-L{OUT}", f"-ltls-modules-glibc{ver}"]))
-            for ver in ("2.31", "2.35"):
-                wave_b.append(task(build_ubuntu_tls, "program", ver, OUT / f"tls-modules-single-thread-glibc{ver}", [str(C_DIR / "tls-modules/single-thread.c")], [f"-L{OUT}", f"-ltls-modules-glibc{ver}"]))
-            for comp, d, fl in shapes_v:
-                meta = f"compiler={read_tool_version(comp)}\ntarget=x86_64-linux\nbackend={comp}"
-                wave_b.append(task(run_cached_build, [CPP_DIR / "shapes", d / "plain/libshapes.so"], d / "plain/shapes", meta, [comp, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-g", *fl, "-Wl,--build-id", str(CPP_DIR / "shapes/main.cpp"), str(CPP_DIR / "shapes/geometry.cpp"), str(d / "plain/libshapes.so"), *RPATH, "-o", str(d / "plain/shapes")]))
-            for comp, d, fl in step_v:
-                meta = f"compiler={read_tool_version(comp)}\ntarget=x86_64-linux\nbackend={comp}"
-                wave_b.append(task(run_cached_build, [CPP_DIR / "stepping", d / "libstepping.so"], d / "stepping", meta, [comp, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-g", *fl, "-fPIE", "-pie", "-Wl,-z,lazy", str(CPP_DIR / "stepping/main.cpp"), str(d / "libstepping.so"), *RPATH, "-o", str(d / "stepping")]))
-
-            run_parallel(pool, wave_b)
-
-            # Wave C: Wave-B dependent builds, dwz, altlink, foreign libc, and binary validations.
-            sym_variants = [
-                ("gcc-o0", "gcc", "gcc", ("-O0", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
-                ("clang-o2", "clang", "clang", ("-O2", "-fomit-frame-pointer", "-fPIE", "-pie")),
-                ("gcc-nopie", "gcc", "gcc", ("-O2", "-fomit-frame-pointer", "-no-pie")),
-                ("stripped", "stripped", "gcc", ("-O0", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
-                ("minidebug", "minidebug", "gcc", ("-O0", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
-            ]
-            toolchain_libc = next(Path(p[2]) for l in run_cmd(["ldd", str(OUT / "crash-gcc-o0")], capture=True).stdout.splitlines() if len(p := l.split()) >= 3 and p[0] == "libc.so.6")
-            wave_c: list[tuple] = [
-                task(derive_altlink, OUT / "split/basic-build-id", OUT / "split/debug-root", OUT / "split/altlink-root"),
-                task(derive_foreign_libc, toolchain_libc, OUT / "libc-foreign.so.6"),
-                task(build_c, "gcc", C_DIR / "module-frames/main.c", OUT / "split/module-frames", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie", f"-L{OUT / 'split'}", "-lmodule-frames", *RPATH),
-                task(require_no_code, OUT / "libdata.so"),
-                *(task(require_symbols_layout, OUT / f"libelf-symbols-{k}.so", t) for k, t in (("gcc", "full"), ("clang", "full"), ("stripped", "dynamic"), ("minidebug", "embedded"))),
-                *(task(require_musl, OUT / n) for n in ("attach-threads-musl", "threads-musl", "threads-musl-static", "tls-modules-musl-gcc-o0", "tls-modules-musl-gcc-static", "tls-modules-musl-clang-static-pie", "tls-modules-musl-clang-static-pie-64k")),
-                *(task(require_static_glibc, OUT / n, t) for n, t in (("tls-modules-gcc-static", True), ("tls-modules-clang-static-pie", True), ("tls-modules-single-thread-gcc-static-pie", False), ("tls-modules-single-thread-clang-static", False))),
-                *(task(require_ubuntu_glibc, OUT / n, v, p) for n, v, p in (("tls-modules-glibc2.27", "2.27", True), ("tls-modules-glibc2.31", "2.31", True), ("tls-modules-glibc2.35", "2.35", False), ("tls-modules-single-thread-glibc2.31", "2.31", False), ("tls-modules-single-thread-glibc2.35", "2.35", False))),
-                *(task(require_dwarf_operation, OUT / n, pat) for n, pat in (
-                    ("variables-gcc-o2", r"DW_OP_implicit_pointer"), ("variables-gcc-o2", r"DW_OP_implicit_pointer:.* 4"),
-                    ("pieces-gcc-o2", r"DW_OP_implicit_value.*DW_OP_piece"), ("pieces-gcc-o2", r"DW_OP_piece: 8; DW_OP_piece: 8"),
-                    ("pieces-clang-o2", r"DW_OP_reg14 \(r14\); DW_OP_piece"), ("variables-static-clang-o2", r"DW_OP_addrx"),
-                    ("variables-static-gcc-nopie", r"DW_OP_addr:"), ("types-cpp-gcc-dwarf4", r"DW_AT_type.*signature:"),
-                    ("types-cpp-gcc-dwarf5", r"DW_AT_type.*signature:"), ("templates-cpp-gcc-dwarf4", r"DW_AT_type.*signature:"),
-                    ("templates-cpp-libcxx-o0", r"DW_AT_name.*: __1$"), ("variables-go-o0", r"DW_AT_language.*Go"),
-                    ("variables-go-o0", r"main\.inspectScalars"), ("enums-go-o0", r"DW_TAG_constant"),
-                    ("variables-zig-o0", rf"DW_AT_producer.*zig {re.escape(zig_ver)}"), ("variables-zig-o0", r"variables\.inspectScalars"),
-                    ("stepping-boundaries-zig-o0", r"DW_TAG_inlined_subroutine"), ("locations-gcc-o2", r"DW_OP_piece"),
-                    ("locations-gcc-o2", r"DW_OP_entry_value"), ("locations-gcc-o2", r"DW_OP_GNU_parameter_ref"),
-                    ("locations-gcc-o2", r"DW_OP_implicit_pointer"), ("locations-clang-o2", r"DW_OP_piece"),
-                    ("locations-clang-o2", r"DW_AT_call_tail_call"), ("crash-clang-o2", r"DW_OP_reg17 \(xmm0\)"),
-                )),
-                *(task(require_tail_jump, OUT / n, a, b) for n, a, b in (
-                    *((f"tail-calls-{c}-o2", a, b) for c in ("gcc", "clang") for a, b in (("outer_tail", "add_one"), ("outer_chain", "chain_helper"), ("descend_tail", "mutual_tail"))),
-                    *((f"tail-frames-{v}", a, b) for v in ("gcc-o2", "gcc-o2-dwarf4", "clang-o2") for a, b in (("top", "middle"), ("middle", "leaf"), ("either", "leaf"))),
-                    ("watch-locals-gcc-o0", "tail_caller", "tail_callee"), ("watch-locals-clang-o0", "tail_caller", "tail_callee"),
-                )),
-                *(task(require_instruction, OUT / f"watch-{v}", f, p) for v in ("gcc-o0", "clang-o2", "gcc-o2-nopie") for f, p in (("repeated_store", r"rep stos"), ("paired_store", r"movdqu"), ("failed_exchange", r"lock cmpxchg"))),
-                *(task(derive_dwz, OUT / f"dwz/{v}", lay) for v in ("gcc-o0", "gcc-o2", "clang-o2") for lay in ("whole", "dwarf5")),
-                task(derive_dwz, OUT / "dwz/gcc-o2", "split"),
-                *(task(build_c, comp, C_DIR / "elf-symbols/main.c", OUT / f"elf-symbols-{name}", "-g3", "-gdwarf-5", *fl, f"-L{OUT}", f"-lelf-symbols-{lib}", *RPATH) for name, lib, comp, fl in sym_variants),
-            ]
-            run_parallel(pool, wave_c)
-
-            # Wave D: non-Tokio core dumps + binary oracles.
-            fifo = OUT / "node-tasks.fifo"
-            if not (fifo.exists() and stat.S_ISFIFO(fifo.stat().st_mode)):
-                fifo.unlink(missing_ok=True)
-                os.mkfifo(fifo)
-            STATE.track(fifo)
-
-            crash0, crash0_in = OUT / "crash-gcc-o0", [OUT / "crash-gcc-o0", OUT / "libcrash.so"]
-            vdso_v = ("gcc-o0", "gcc-o2", "clang-o2-nopie")
-            wave_d: list[tuple] = [
-                *(task(require_needed_lib, OUT / f"elf-symbols-{n}", f"libelf-symbols-{lib}.so") for n, lib, _, _ in sym_variants),
-                *(task(generate_symbol_oracle, OUT / f"elf-symbols-{n}") for n, _, _, _ in sym_variants),
-                *(task(generate_core, OUT / f"elf-symbols-{n}.core", 4, CORE_DEFAULT, [OUT / f"elf-symbols-{n}", OUT / f"libelf-symbols-{lib}.so"], [str(OUT / f"elf-symbols-{n}")]) for n, lib, _, _ in sym_variants),
-                *(task(generate_symbol_oracle, OUT / f"libelf-symbols-{l}.so") for l in ("gcc", "clang", "stripped", "minidebug")),
-                task(generate_symbol_oracle, OUT / "libelf-symbols-minidebug.so.embedded", "libelf-symbols-minidebug.so.embedded", False),
-                task(generate_symbol_oracle, OUT / "libelf-symbols-stripped.so.full"),
-                *(task(generate_symbol_oracle, Path(m.group(1))) for l in run_cmd(["ldd", str(OUT / "elf-symbols-gcc-o0")], capture=True).stdout.splitlines() if (m := re.search(r"(?:=>\s+|^\s+)(/\S+)", l)) and re.search(r"/(?:libc\.so|ld-linux)", m.group(1))),
-                *(task(generate_core, OUT / f"crash-{v}-{k}.core", sig, CORE_DEFAULT, [OUT / f"crash-{v}", OUT / "libcrash.so"], [str(OUT / f"crash-{v}"), k]) for v in ("gcc-o0", "clang-o2", "gcc-o2-nopie") for k, sig in (("segv", 11), ("abort", 6))),
-                *(task(generate_core, OUT / f"python-{f}-{i}.core", 6, CORE_DEFAULT, [FIXTURES / f"python/{f}.py", FIXTURES / "python/truth.py", cpython_dir / i / "python"], [str(cpython_dir / i / "python"), "-I", "-B", str(FIXTURES / f"python/{f}.py"), "--abort"]) for i in ("3.13", "3.14t", "3.15", "debian-3.13") for f in ("stacks", "locals")),
-                *(task(generate_core, OUT / f"node-{f}-{e}.core", 6, CORE_DEFAULT, [FIXTURES / f"node/{f}.js", FIXTURES / "node/truth.js", node_dir / e / "node"], ["env", "-i", str(node_dir / e / "node"), *(["--allow-natives-syntax"] if f == "tiers" else []), str(FIXTURES / f"node/{f}.js"), "--abort"]) for e in ("26", "24", "22") for f in ("stacks", "tiers", "awaits")),
-                *(task(generate_core, OUT / f"node-tasks-{e}.core", 6, CORE_DEFAULT, [FIXTURES / "node/tasks.js", FIXTURES / "node/truth.js", node_dir / e / "node"], ["env", "-i", str(node_dir / e / "node"), str(FIXTURES / "node/tasks.js"), str(fifo), "--abort"]) for e in ("26", "24", "22")),
-                task(generate_core, OUT / "code-copy.core", 6, CORE_DEFAULT, [OUT / "code-copy"], [str(OUT / "code-copy"), "abort"]),
-                task(generate_core, OUT / "code-copy-file.core", 6, CORE_DEFAULT, [OUT / "code-copy"], [str(OUT / "code-copy"), "abort", "file"]),
-                task(generate_core, OUT / "crash-gcc-o0-headerless.core", 11, CORE_HEADERLESS, crash0_in, [str(crash0), "segv"]),
-                task(generate_core, OUT / "crash-gcc-o0-headers-only.core", 11, CORE_HEADERS_ONLY, crash0_in, [str(crash0), "segv"]),
-                task(generate_core, OUT / "crash-gcc-o0-memoryless.core", 11, CORE_MEMORYLESS, crash0_in, [str(crash0), "segv"]),
-                task(generate_core_without, "library", "libcrash.so"),
-                task(generate_core_without, "executable", "crash-gcc-o0"),
-                task(generate_foreign_core),
-                task(generate_core, OUT / "tls-modules-musl-gcc-o0.core", 6, CORE_DEFAULT, [OUT / "tls-modules-musl-gcc-o0", OUT / "libtls-modules-musl.so", OUT / "libtls-plugin-musl.so"], [str(OUT / "tls-modules-musl-gcc-o0"), "abort"]),
-                *(task(generate_core, OUT / f"panic-go-{v}.core", 6, CORE_DEFAULT, [OUT / f"panic-go-{v}"], ["env", "GOTRACEBACK=crash", str(OUT / f"panic-go-{v}")]) for v in ("o0", "o2")),
-                *(task(generate_core, OUT / f"crash-{l}-o0.core", 11, CORE_DEFAULT, [OUT / f"crash-{l}-o0"], [str(OUT / f"crash-{l}-o0")]) for l in ("rust", "go", "zig")),
-                *(task(generate_core, OUT / f"frames-{v}.core", 11, CORE_DEFAULT, [OUT / f"frames-{v}"], [str(OUT / f"frames-{v}"), "crash"]) for v in ("gcc-o0", "gcc-o2", "gcc-o2-nopie", "clang-o0", "clang-o2")),
-                *(task(generate_core, OUT / f"tls-modules-{v}.core", 6, CORE_DEFAULT, [OUT / f"tls-modules-{v}"], [str(OUT / f"tls-modules-{v}"), "abort"]) for v in ("musl-clang-static-pie", "gcc-static", "single-thread-clang-static")),
-                *(task(generate_core, OUT / f"tls-modules-glibc{v}.core", 6, CORE_DEFAULT, [OUT / f"tls-modules-glibc{v}", OUT / f"libtls-modules-glibc{v}.so", OUT / f"libtls-plugin-glibc{v}.so"], [str(OUT / f"tls-modules-glibc{v}"), "abort"]) for v in ("2.27", "2.31", "2.35")),
-                *(task(generate_core, OUT / f"locations-{v}.core", 6, CORE_DEFAULT, [OUT / f"locations-{v}", OUT / "liblocations.so"], [str(OUT / f"locations-{v}"), "abort"]) for v in ("gcc-o2", "gcc-o2-nopie", "clang-o2")),
-                *(task(generate_core, OUT / f"vdso-{v}-{m}.core", 11, CORE_DEFAULT, [OUT / f"vdso-{v}"], [str(OUT / f"vdso-{v}"), m]) for v in vdso_v for m in ("clock", "time")),
-                *(task(generate_function_type_oracle, OUT / f"function-types-{c}-o0") for c in ("gcc", "clang")),
-                *(task(generate_gosym_oracle, OUT / n) for n in ("callers-go", "callers-go-stripped")),
-                *(task(generate_disassembly_oracle, OUT / n) for n in ("crash-gcc-o0", "crash-gcc-o2-nopie", "crash-clang-o2", "crash-rust-o0", "crash-zig-o0", "libcrash.so", "libelf-symbols-gcc.so", "libelf-symbols-stripped.so")),
-            ]
-            run_parallel(pool, wave_d)
-
-            # Wave E: core-dependent gdb backtrace & frame-variables oracles.
-            wave_e: list[tuple] = [
-                *(task(generate_frame_oracle, OUT / f"frames-{v}", OUT / f"frames-{v}.core") for v in ("gcc-o0", "gcc-o2", "gcc-o2-nopie", "clang-o0", "clang-o2")),
-                *(task(generate_frame_oracle, OUT / f"locations-{v}", OUT / f"locations-{v}.core") for v in ("gcc-o2", "gcc-o2-nopie", "clang-o2")),
-                *(task(generate_frame_oracle, OUT / f"crash-{v}", OUT / f"crash-{v}-{k}.core") for v in ("gcc-o0", "clang-o2", "gcc-o2-nopie") for k in ("segv", "abort")),
-                *(task(generate_frame_oracle, OUT / f"crash-{l}-o0", OUT / f"crash-{l}-o0.core") for l in ("rust", "go", "zig")),
-                *(task(generate_backtrace_oracle, OUT / f"vdso-{v}", OUT / f"vdso-{v}-{m}.core") for v in vdso_v for m in ("clock", "time")),
-                *(task(generate_frame_oracle, OUT / f"vdso-{v}", OUT / f"vdso-{v}-{m}.core") for v in vdso_v for m in ("clock", "time")),
-                *(task(generate_backtrace_oracle, OUT / f"elf-symbols-{n}", OUT / f"elf-symbols-{n}.core") for n, _, _, _ in sym_variants),
-            ]
-            run_parallel(pool, wave_e)
+            run_parallel(pool, _wave_b_tasks(gcc_meta, rust_sdk_meta))
+            run_parallel(pool, _wave_c_tasks(zig_ver))
+            run_parallel(pool, _wave_d_tasks(cpython_dir, node_dir))
+            run_parallel(pool, _wave_e_tasks())
             tokio_fut.result()
         finally:
             tokio_runner.shutdown(wait=True)
