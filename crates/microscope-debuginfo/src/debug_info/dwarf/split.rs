@@ -17,8 +17,20 @@ use super::{Reader, Sections, text};
 pub(in crate::debug_info) struct DwarfSet<'data> {
     main: gimli::Dwarf<Reader<'data>>,
 
-    split: Vec<(std::ops::Range<usize>, gimli::Dwarf<Reader<'data>>)>,
+    split: Vec<SplitDwarf<'data>>,
 }
+
+struct SplitDwarf<'data> {
+    /// Where its `.debug_info` lies in this process's memory.
+    held: std::ops::Range<usize>,
+    dwarf: gimli::Dwarf<Reader<'data>>,
+
+    /// Where the linker put the code of a Mach-O object.
+    linked: Option<&'data super::debug_map::AddressRemap>,
+}
+
+/// Marks an address in a Mach-O object that has yet to be translated.
+const IN_OBJECT: u64 = 1 << 63;
 
 impl<'data> std::ops::Deref for DwarfSet<'data> {
     type Target = gimli::Dwarf<Reader<'data>>;
@@ -42,14 +54,38 @@ impl<'data> DwarfSet<'data> {
         &self,
         unit: &gimli::Unit<Reader<'data>>,
     ) -> Option<&gimli::Dwarf<Reader<'data>>> {
+        self.holder(unit).map(|split| &split.dwarf)
+    }
+
+    fn holder(&self, unit: &gimli::Unit<Reader<'data>>) -> Option<&SplitDwarf<'data>> {
         if self.split.is_empty() {
             return None;
         }
         let at = unit.header.range_from(unit.header.root_offset()..).ok()?;
         let at = at.slice().as_ptr() as usize;
-        let after = self.split.partition_point(|(range, _)| range.start <= at);
-        let (range, dwarf) = self.split.get(after.checked_sub(1)?)?;
-        range.contains(&at).then_some(dwarf)
+        let after = self.split.partition_point(|split| split.held.start <= at);
+        let split = self.split.get(after.checked_sub(1)?)?;
+        split.held.contains(&at).then_some(split)
+    }
+
+    /// Where a range of the unit's code is in the linked program.
+    ///
+    /// Lists count from the start of a unit. The linker moves each function of
+    /// a Mach-O object by itself and drops some, so there the unit's start does
+    /// not say where the code went.
+    pub(super) fn linked(
+        &self,
+        unit: &gimli::Unit<Reader<'data>>,
+        range: gimli::Range,
+    ) -> Option<gimli::Range> {
+        if range.begin < IN_OBJECT {
+            return Some(range);
+        }
+
+        let remap = self.holder(unit)?.linked?;
+        let begin = remap.map_line_address(range.begin - IN_OBJECT, false)?;
+        let end = begin.checked_add(range.end.checked_sub(range.begin)?)?;
+        Some(gimli::Range { begin, end })
     }
 
     pub(super) const fn main(&self) -> &gimli::Dwarf<Reader<'data>> {
@@ -246,9 +282,13 @@ pub(super) fn with_split_units<'data>(
         if let Some(slot) = units.get_mut(index) {
             *slot = unit;
         }
-        split.push((range, dwo));
+        split.push(SplitDwarf {
+            held: range,
+            dwarf: dwo,
+            linked: None,
+        });
     }
-    split.sort_unstable_by_key(|(range, _)| range.start);
+    split.sort_unstable_by_key(|split| split.held.start);
     (DwarfSet { main, split }, units)
 }
 
@@ -270,7 +310,17 @@ pub(super) fn with_object_units<'data>(
             let mut obj_units = Vec::new();
             let mut headers = dwarf.units();
             while let Ok(Some(header)) = headers.next() {
-                if let Ok(unit) = dwarf.unit(header) {
+                if let Ok(mut unit) = dwarf.unit(header) {
+                    // Without a size, its code is in several sections, and its
+                    // lists do not count from its start.
+                    let in_one_piece = unit
+                        .entry(unit.header.root_offset())
+                        .is_ok_and(|root| root.attr(gimli::DW_AT_high_pc).is_some());
+                    if in_one_piece {
+                        // The linker may have dropped what is at the start of the object.
+                        let start = loaded_obj.remap.object_address(unit.low_pc).unwrap_or(0);
+                        unit.low_pc = IN_OBJECT | start;
+                    }
                     obj_units.push(unit);
                 }
             }
@@ -291,8 +341,12 @@ pub(super) fn with_object_units<'data>(
             units.push(unit);
             unit_groups.push(obj_idx);
         }
-        split.push((range, dwarf));
+        split.push(SplitDwarf {
+            held: range,
+            dwarf,
+            linked: objects.get(obj_idx).map(|object| &object.remap),
+        });
     }
-    split.sort_unstable_by_key(|(range, _)| range.start);
+    split.sort_unstable_by_key(|split| split.held.start);
     (DwarfSet { main, split }, units, unit_groups)
 }

@@ -1557,3 +1557,155 @@ int main(void) {
     group.shutdown().await.expect("shutdown mt_fork group");
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Stops in `observe`, and lists the callers with their local variables.
+async fn callers_locals(handle: &crate::DebuggerHandle) -> Vec<(String, Vec<(String, i64)>)> {
+    let trace = handle.backtrace().await.expect("backtrace");
+    let mut callers = Vec::new();
+
+    for frame in trace.frames.iter().skip(1) {
+        let name = frame
+            .function
+            .as_ref()
+            .map_or_else(String::new, |function| function.name.to_string());
+        if name == "main" {
+            break;
+        }
+
+        handle.select_frame(frame.id).await.expect("select a frame");
+        let locals = handle.variables().await.expect("read locals");
+        let locals = locals
+            .variables
+            .iter()
+            .filter(|local| matches!(&*local.name, "kept" | "inner"))
+            .map(|local| match &local.state {
+                VariableState::Available {
+                    value: VariableValue::Scalar(crate::ScalarValue::Signed(value)),
+                    ..
+                } => (
+                    local.name.to_string(),
+                    i64::try_from(*value).expect("small"),
+                ),
+                state => panic!("{name}: {} is {state:?}", local.name),
+            })
+            .collect();
+        callers.push((name, locals));
+    }
+
+    callers
+}
+
+const OPTIMIZED_MAIN: &str = r#"
+int used(int), last(int);
+__attribute__((noinline)) int observe(int value) {
+    __asm__ volatile("" : "+r"(value));
+    return value;
+}
+int main(int argc, char **argv) {
+    (void)argv;
+    return used(argc) + last(argc) == 131 ? 0 : 1;
+}
+"#;
+
+/// The linker drops two of these, so what follows them moves.
+const OPTIMIZED_CALLERS: &str = r"
+int observe(int);
+int dropped_first(int seed) {
+    int kept = seed * 9;
+    return observe(kept + 4) * kept;
+}
+int used(int seed) {
+    int kept = seed * 3;
+    int got = observe(kept + 1);
+    return got + kept;
+}
+int dropped(int seed) {
+    int kept = seed * 5;
+    int got = observe(kept + 2);
+    for (int i = 0; i < seed; i++) got += observe(got * kept);
+    return got * kept;
+}
+static inline __attribute__((always_inline)) int within(int value) {
+    int inner = value * 11;
+    int got = observe(inner);
+    return got - inner + 107;
+}
+int last(int seed) {
+    int kept = seed * 7;
+    int got = observe(kept + 3);
+    return within(got) + kept + got;
+}
+";
+
+#[tokio::test]
+async fn live_macos_optimized_locals_are_read_from_object_files() {
+    let dir = temp_dir("optimized");
+    fs::write(dir.join("main.c"), OPTIMIZED_MAIN).expect("write main.c");
+    fs::write(dir.join("second.c"), OPTIMIZED_CALLERS).expect("write second.c");
+
+    let clang = |arguments: &[&str]| {
+        let status = Command::new("clang")
+            .current_dir(&dir)
+            .args(arguments)
+            .status();
+        assert!(status.expect("run clang").success(), "clang {arguments:?}");
+    };
+    for source in ["main.c", "second.c"] {
+        clang(&["-arch", "arm64", "-O2", "-g", "-c", source]);
+    }
+
+    for with_dsym in [false, true] {
+        let name = format!("optimized-{with_dsym}");
+        clang(&[
+            "-arch",
+            "arm64",
+            "-Wl,-dead_strip",
+            "main.o",
+            "second.o",
+            "-o",
+            &name,
+        ]);
+        let bin = dir.join(&name);
+        if with_dsym {
+            let status = Command::new("dsymutil").arg(&bin).status();
+            assert!(status.expect("run dsymutil").success());
+        }
+
+        let debugger = Debugger::new(&bin).expect("open the program");
+        let handle = debugger.handle();
+        handle
+            .add_breakpoint(BreakpointSpec::Function("observe".into()))
+            .await
+            .expect("break at observe");
+
+        let local = |name: &str, value| (name.to_owned(), value);
+        let expected = [
+            vec![("used".to_owned(), vec![local("kept", 3)])],
+            vec![("last".to_owned(), vec![local("kept", 7)])],
+            vec![
+                ("within".to_owned(), vec![local("inner", 110)]),
+                ("last".to_owned(), vec![local("kept", 7)]),
+            ],
+        ];
+        for (stop, expected) in expected.into_iter().enumerate() {
+            let reason = if stop == 0 {
+                handle.run().await
+            } else {
+                handle.resume().await
+            };
+            assert!(
+                matches!(reason, Ok(StopReason::Breakpoint { .. })),
+                "{reason:?}"
+            );
+            assert_eq!(callers_locals(&handle).await, expected, "dSYM: {with_dsym}");
+        }
+
+        assert_eq!(
+            handle.resume().await.expect("continue to the end"),
+            StopReason::Exited(ExitStatus::Code(0))
+        );
+        debugger.shutdown().await.expect("shutdown debugger");
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

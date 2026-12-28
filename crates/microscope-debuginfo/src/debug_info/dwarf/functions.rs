@@ -1096,7 +1096,10 @@ pub(super) fn die_matches_pcs<'data>(
     if entry.attr_value(gimli::DW_AT_ranges).is_some() {
         let mut list = unit_dwarf(dwarf, unit).die_ranges(unit, entry)?;
         while let Some(range) = list.next()? {
-            if any_pc_in_range_slice(pcs, range.begin, range.end) {
+            if dwarf
+                .linked(unit, range)
+                .is_some_and(|range| any_pc_in_range_slice(pcs, range.begin, range.end))
+            {
                 return Ok(true);
             }
         }

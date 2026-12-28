@@ -173,6 +173,14 @@ impl AddressRemap {
             .or_else(|| Self::lookup_in(&self.data_spans, obj_addr, false))
     }
 
+    /// Translates the address of linked code back to its address in the object.
+    pub(super) fn object_address(&self, linked: u64) -> Option<u64> {
+        self.code_spans
+            .iter()
+            .find(|span| (span.linked_start..span.linked_end).contains(&linked))
+            .map(|span| linked - span.linked_start + span.obj_start)
+    }
+
     /// Translates a `.debug_line` row address (allowing `end_sequence` rows to
     /// match a function's exclusive end address).
     #[must_use]
@@ -792,6 +800,10 @@ mod tests {
         assert_eq!(remap.map_address(0x80), None);
         assert_eq!(remap.map_line_address(0x80, true), Some(0x1_0000_5040));
         assert_eq!(remap.map_address(0x100), Some(0x1_0000_8000));
+
+        assert_eq!(remap.object_address(0x1_0000_3f14), Some(0x14));
+        assert_eq!(remap.object_address(0x1_0000_5000), Some(0x40));
+        assert_eq!(remap.object_address(0x1_0000_5040), None);
     }
 
     #[test]

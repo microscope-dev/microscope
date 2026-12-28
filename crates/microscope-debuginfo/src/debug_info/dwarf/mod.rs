@@ -991,7 +991,9 @@ fn die_code_ranges<'data>(
     if entry.attr_value(gimli::DW_AT_ranges).is_some() {
         let mut list = unit_dwarf(dwarf, unit).die_ranges(unit, entry)?;
         while let Some(range) = list.next()? {
-            ranges.push((range.begin, Some(range.end)));
+            if let Some(range) = dwarf.linked(unit, range) {
+                ranges.push((range.begin, Some(range.end)));
+            }
         }
     } else if let (Some(low), Some(high)) = (
         entry.attr_value(gimli::DW_AT_low_pc),

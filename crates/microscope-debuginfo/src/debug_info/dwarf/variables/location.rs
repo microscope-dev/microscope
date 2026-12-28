@@ -197,7 +197,7 @@ fn copy_location_with(
         return pool.list(&[(None, expression)]).map_err(too_large);
     }
 
-    let mut locations = dwarf
+    let mut locations = unit_dwarf(dwarf, unit)
         .attr_locations(unit, value)?
         .ok_or(DwarfError::UnsupportedReferenceForm)?;
     let mut entries = Vec::new();
@@ -220,11 +220,13 @@ fn copy_location_with(
             return Err(DwarfError::InvalidRange);
         }
 
-        if location.range.begin < location.range.end {
+        if location.range.begin < location.range.end
+            && let Some(range) = dwarf.linked(unit, location.range)
+        {
             entries.push((
                 Some(AddressRange {
-                    start: ImageAddress::new(location.range.begin),
-                    end: ImageAddress::new(location.range.end),
+                    start: ImageAddress::new(range.begin),
+                    end: ImageAddress::new(range.end),
                 }),
                 copy_expression(dwarf, pool, unit_index, unit, location.data)?,
             ));
