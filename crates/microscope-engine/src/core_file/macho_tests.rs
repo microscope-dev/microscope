@@ -10,7 +10,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use object::macho;
 use proptest::prelude::*;
@@ -25,36 +24,11 @@ use crate::{
     VirtualAddress,
 };
 
+use crate::test_scratch::TempDir;
+
 const GOLDEN_CORE_ZST: &[u8] = include_bytes!("fixtures/clang_c_o0_arm64.core.zst");
 const GOLDEN_BIN_ZST: &[u8] = include_bytes!("fixtures/clang_c_o0_arm64.bin.zst");
 const GOLDEN_DSYM_ZST: &[u8] = include_bytes!("fixtures/clang_c_o0_arm64.dsym.zst");
-
-static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(prefix: &str) -> Self {
-        let id = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "microscope-macho-core-{prefix}-{}-{id}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create temp dir");
-        Self(dir)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 fn decompress_fixture(zst: &[u8]) -> Vec<u8> {
     crate::symbols::zstd_decompress_bounded(zst, 8 * 1024 * 1024)

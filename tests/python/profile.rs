@@ -800,13 +800,7 @@ fn the_bpf_engine_names_the_missing_requirement_and_starts_nothing() {
 
 #[test]
 fn a_namespaced_recorder_records_python_unnamed_and_says_why() {
-    struct Reaped(std::process::Child);
-    impl Drop for Reaped {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
+    use crate::support::Reaped;
 
     let scratch = crate::support::ScratchDir::new("bpf-recorder-namespace");
     let marker = scratch.path().join("started");

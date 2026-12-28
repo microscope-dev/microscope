@@ -1352,15 +1352,6 @@ fn sites_a_program_defines_as_it_runs_are_recorded_as_selected() {
 
 #[test]
 fn attached_frame_pointer_detection_distinguishes_fp_on_and_dynamic_fp_off() {
-    struct KillOnDrop(CommandChild);
-    type CommandChild = std::process::Child;
-    impl Drop for KillOnDrop {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-
     let musl_fp = Scenario::fixture("profile-stacks-musl");
     let clang_nofp = Scenario::fixture("profile-stacks-clang-o2-nofp");
     let dir = crate::support::ScratchDir::new("fp-attach");
@@ -1379,7 +1370,7 @@ fn attached_frame_pointer_detection_distinguishes_fp_on_and_dynamic_fp_off() {
             "without keeping the frame-pointer chain",
         ),
     ] {
-        let child = KillOnDrop(
+        let child = crate::support::Reaped(
             Command::new(binary)
                 .arg("1000000000000")
                 .stdout(std::process::Stdio::null())

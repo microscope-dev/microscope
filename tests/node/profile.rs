@@ -1057,14 +1057,8 @@ mod bpf {
     #[test]
     #[ignore = "needs CAP_BPF and CAP_PERFMON: run with `just test-bpf`"]
     fn an_attached_nodes_first_samples_hold_their_javascript_frames() {
+        use crate::support::Reaped;
         use std::io::BufRead as _;
-        struct Reaped(std::process::Child);
-        impl Drop for Reaped {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-            }
-        }
 
         let launcher = std::env::var_os("MICROSCOPE_BPF_LAUNCHER")
             .expect("MICROSCOPE_BPF_LAUNCHER names the microscope-bpf wrapper");

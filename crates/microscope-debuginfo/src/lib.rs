@@ -50,6 +50,8 @@ pub(crate) mod tools {
 #[cfg(test)]
 mod test_memory;
 #[cfg(test)]
+mod test_scratch;
+#[cfg(test)]
 pub(crate) use microscope_primitives::test_strategies;
 
 pub use disassembly::static_elf::{

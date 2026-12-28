@@ -55,23 +55,6 @@ async fn watchpoint(scenario: &mut Scenario, id: WatchpointId) -> Watchpoint {
         .expect("watchpoint exists")
 }
 
-async fn wait_for_hits(scenario: &Scenario, id: WatchpointId, count: u64) {
-    scenario
-        .snapshot_until(
-            &format!("watchpoint {id} has {count} hits"),
-            |snapshot| {
-                snapshot
-                    .watchpoints
-                    .iter()
-                    .find(|watchpoint| watchpoint.id == id)
-                    .expect("watchpoint exists")
-                    .hit_count
-            },
-            |&hits| hits >= count,
-        )
-        .await;
-}
-
 async fn thread_hits(scenario: &mut Scenario) -> Vec<WatchpointHit> {
     scenario
         .snapshot()
@@ -416,7 +399,7 @@ async fn pause_amend_and_shutdown_interrupt_endless_declined_hits() {
     .await;
 
     let running = scenario.start_resuming().await;
-    wait_for_hits(&scenario, watched.id, 100).await;
+    scenario.wait_for_watchpoint_hits(watched.id, 100).await;
     scenario.operation("pause", scenario.handle().pause()).await;
     assert_eq!(
         running.await.expect("resume task").expect("resume"),
@@ -459,7 +442,9 @@ async fn pause_amend_and_shutdown_interrupt_endless_declined_hits() {
         )
         .await;
     let _running = scenario.start_resuming().await;
-    wait_for_hits(&scenario, watched.id, hit.hit_count + 100).await;
+    scenario
+        .wait_for_watchpoint_hits(watched.id, hit.hit_count + 100)
+        .await;
     scenario.shutdown().await;
 }
 
@@ -497,7 +482,7 @@ async fn attached_processes_decline_hits_and_detach_mid_run_unharmed() {
         )
         .await;
     let _running = scenario.start_resuming().await;
-    wait_for_hits(&scenario, watched.id, 350).await;
+    scenario.wait_for_watchpoint_hits(watched.id, 350).await;
     scenario.shutdown().await;
     let mut reattached = Scenario::attached("reattached", child.attach().await);
     let snapshot = reattached.snapshot().await;

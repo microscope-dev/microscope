@@ -1480,27 +1480,7 @@ mod snapshot {
         super::super::backing::read_snapshot(path, limit, between, AlignedBytes::zeroed)
     }
 
-    struct ScratchDir(std::path::PathBuf);
-
-    impl ScratchDir {
-        fn new(name: &str) -> Self {
-            let path =
-                std::env::temp_dir().join(format!("microscope-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-
-        fn path(&self) -> &std::path::Path {
-            &self.0
-        }
-    }
-
-    impl Drop for ScratchDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::test_scratch::ScratchDir;
 
     #[test]
     fn a_snapshot_is_the_whole_file() {

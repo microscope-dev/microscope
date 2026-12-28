@@ -1170,7 +1170,11 @@ fn repository_views_reload_and_only_dashboard_sources_are_listed() {
 fn views_given_on_the_command_line_draw_and_reload_when_their_files_change() {
     let scratch = ScratchDir::new("web-views");
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/c/life");
-    std::fs::copy(fixtures.join("life.views"), scratch.path().join("life.views")).expect("copy");
+    std::fs::copy(
+        fixtures.join("life.views"),
+        scratch.path().join("life.views"),
+    )
+    .expect("copy");
     std::fs::copy(fixture("life.wasm"), scratch.path().join("life.wasm")).expect("copy");
     let views = scratch.path().display().to_string();
     let web = Web::start_debug(&["--views-dir", &views, &fixture("life")]);
