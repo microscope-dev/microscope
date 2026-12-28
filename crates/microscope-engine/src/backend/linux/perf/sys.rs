@@ -495,10 +495,35 @@ pub struct Ring {
     memory: std::sync::Mutex<RingMemory>,
 }
 
+fn ring_mapping_sizes(page: usize, pages: usize) -> std::io::Result<(usize, usize)> {
+    if !page.is_power_of_two() || !pages.is_power_of_two() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("perf ring page size ({page}) and pages ({pages}) must be powers of two"),
+        ));
+    }
+    let data_size = pages.checked_mul(page).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "perf ring data size overflow",
+        )
+    })?;
+    let length = pages
+        .checked_add(1)
+        .and_then(|total| total.checked_mul(page))
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "perf ring mapping length overflow",
+            )
+        })?;
+    Ok((data_size, length))
+}
+
 impl Ring {
     pub fn map(fd: OwnedFd, pages: usize) -> std::io::Result<Self> {
         let page = page_size();
-        let length = (pages + 1) * page;
+        let (data_size, length) = ring_mapping_sizes(page, pages)?;
 
         // SAFETY: a fresh shared mapping of the event's descriptor, which
         // the kernel sizes and owns; nothing else refers to it.
@@ -523,9 +548,10 @@ impl Ring {
         Ok(Self {
             fd,
             // SAFETY: `base` came from `mmap` of `fd` with `length = (pages + 1) * page`,
-            // `pages * page` is a power of two, and `RingMemory` owns unmapping it.
+            // `data_size = pages * page` is validated above as a non-overflowing power of two,
+            // and `RingMemory` owns unmapping it.
             memory: std::sync::Mutex::new(unsafe {
-                RingMemory::from_mapping(base, page, pages * page, length)
+                RingMemory::from_mapping(base, page, data_size, length)
             }),
         })
     }
@@ -709,4 +735,36 @@ pub fn tsc() -> u64 {
     // process that `PR_SET_TSC` forbade it faults, which microscope never
     // asks for and is not undefined behavior.
     unsafe { core::arch::x86_64::_rdtsc() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ring_mapping_sizes_rejects_non_power_of_two_and_overflow() {
+        assert_eq!(ring_mapping_sizes(4096, 1).unwrap(), (4096, 8192));
+        assert_eq!(
+            ring_mapping_sizes(4096, 16).unwrap(),
+            (16 * 4096, 17 * 4096)
+        );
+        for bad_pages in [0, 3, 5, 6, 7, 9, usize::MAX] {
+            let err = ring_mapping_sizes(4096, bad_pages)
+                .expect_err("must reject non-power-of-two pages");
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        }
+        let overflow_pages = 1_usize << (usize::BITS - 2);
+        let err = ring_mapping_sizes(4096, overflow_pages)
+            .expect_err("must reject data_size/length overflow");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        let err = ring_mapping_sizes(0, 4).expect_err("must reject zero page size");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn ring_map_rejects_non_power_of_two_before_mmap() {
+        let file = std::fs::File::open("/dev/null").expect("open /dev/null");
+        let err = Ring::map(OwnedFd::from(file), 3).expect_err("pages=3 must fail");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    }
 }

@@ -6,6 +6,18 @@
 
 #define __kernel_preserve __attribute__((preserve_access_index))
 
+#if defined(__TARGET_ARCH_arm64)
+struct user_pt_regs {
+	u64 regs[31];
+	u64 sp;
+	u64 pc;
+	u64 pstate;
+} __kernel_preserve;
+
+struct pt_regs {
+	struct user_pt_regs user_regs;
+} __kernel_preserve;
+#else
 struct pt_regs {
 	unsigned long r15;
 	unsigned long r14;
@@ -26,6 +38,7 @@ struct pt_regs {
 	unsigned long ip;
 	unsigned long sp;
 } __kernel_preserve;
+#endif
 
 struct thread_info {
 	u32 status;
@@ -103,6 +116,7 @@ struct task_struct {
 	int pid;
 	int tgid;
 	int exit_code;
+	char comm[16];
 	struct signal_struct *signal;
 	struct files_struct *files;
 	struct pid *thread_pid;

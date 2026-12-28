@@ -96,12 +96,12 @@ impl LifecycleBpf {
         super::uninterrupted(|| exit_prog.load("sched_process_exit", &btf))?;
         exit_prog.attach()?;
 
-        // Prefer tp_btf/oom_mark_victim; fall back to kprobe/oom_kill_process.
+        // Prefer tp_btf/mark_victim; fall back to kprobe/oom_kill_process.
         let oom_attached = ebpf
             .program_mut("on_oom_mark_victim")
             .and_then(|p| TryInto::<&mut BtfTracePoint>::try_into(p).ok())
             .is_some_and(|prog| {
-                super::uninterrupted(|| prog.load("oom_mark_victim", &btf)).is_ok()
+                super::uninterrupted(|| prog.load("mark_victim", &btf)).is_ok()
                     && prog.attach().is_ok()
             });
 
@@ -155,5 +155,43 @@ mod tests {
         assert_eq!(ev.ppid, 1);
         assert_eq!(ev.comm, "curl");
         assert_eq!(ev.filename, "/usr/bin/curl");
+    }
+
+    #[test]
+    fn lifecycle_bpf_embeds_oom_programs_with_victim_comm_and_pt_regs_parm1() {
+        use object::{Object as _, ObjectSymbol as _};
+
+        let elf = object::File::parse(LIFECYCLE_BPF_BYTES).expect("parse lifecycle.bpf.o ELF");
+        assert!(
+            elf.section_by_name("tp_btf/mark_victim").is_some(),
+            "expected tp_btf/mark_victim section in lifecycle.bpf.o"
+        );
+        assert!(
+            elf.section_by_name("kprobe/oom_kill_process").is_some(),
+            "expected kprobe/oom_kill_process section in lifecycle.bpf.o"
+        );
+        assert!(
+            elf.symbols()
+                .any(|sym| sym.name() == Ok("on_oom_mark_victim"))
+        );
+        assert!(
+            elf.symbols()
+                .any(|sym| sym.name() == Ok("on_oom_kill_process_kprobe"))
+        );
+
+        let mut raw = [0_u8; LIFECYCLE_RECORD_SIZE];
+        raw[0..8].copy_from_slice(&999_u64.to_le_bytes());
+        raw[8..12].copy_from_slice(&3_u32.to_le_bytes()); // LIFECYCLE_OOM
+        raw[12..16].copy_from_slice(&777_u32.to_le_bytes());
+        raw[16..20].copy_from_slice(&777_u32.to_le_bytes());
+        raw[20..24].copy_from_slice(&100_u32.to_le_bytes());
+        raw[24..28].copy_from_slice(&9_i32.to_le_bytes());
+        raw[32..38].copy_from_slice(b"victim");
+        let ev = decode_lifecycle_record(&raw).unwrap();
+        assert_eq!(ev.kind, LifecycleKind::OomKill);
+        assert_eq!(ev.pid, 777);
+        assert_eq!(ev.ppid, 100);
+        assert_eq!(ev.exit_code, 9);
+        assert_eq!(ev.comm, "victim");
     }
 }
