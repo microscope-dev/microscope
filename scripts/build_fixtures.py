@@ -964,6 +964,55 @@ def build_tokio_fixtures(pool: concurrent.futures.ThreadPoolExecutor) -> list[Pa
     return tokio_outs
 
 
+def build_visualizer_rlib() -> None:
+    out = OUT / "libmicroscope_visualizer.rlib"
+    cmd = [
+        "rustc", "--edition=2024", "--target", "wasm32-unknown-unknown",
+        "--crate-type", "rlib", "--crate-name", "microscope_visualizer",
+        "-C", "opt-level=s", "-C", "panic=abort",
+        "sdk/rust-visualizer/src/lib.rs", "-o", str(out),
+    ]
+    run_cached_build(
+        [Path("sdk/rust-visualizer")],
+        out,
+        f"compiler={read_tool_version('rustc')}\ntarget=wasm32-unknown-unknown",
+        cmd,
+        extra_env={"RUSTFLAGS": "", "CARGO_ENCODED_RUSTFLAGS": ""},
+    )
+
+
+def build_visualizer_wasm(src: Path, out: Path) -> None:
+    rlib = OUT / "libmicroscope_visualizer.rlib"
+    cmd = [
+        "rustc", "--edition=2024", "--target", "wasm32-unknown-unknown",
+        "--crate-type", "cdylib", "-C", "opt-level=s", "-C", "panic=abort", "-C", "strip=symbols",
+        "--extern", f"microscope_visualizer={rlib}",
+        str(src), "-o", str(out),
+    ]
+    run_cached_build(
+        [src, rlib],
+        out,
+        f"compiler={read_tool_version('rustc')}\ntarget=wasm32-unknown-unknown",
+        cmd,
+        extra_env={"RUSTFLAGS": "", "CARGO_ENCODED_RUSTFLAGS": ""},
+    )
+
+
+def visualizer_wasm_tasks() -> list[tuple]:
+    return [
+        task(build_visualizer_wasm, C_DIR / "life/life.rs", OUT / "life.wasm"),
+        task(build_visualizer_wasm, CPP_DIR / "tree/tree.rs", OUT / "tree.wasm"),
+        task(build_visualizer_wasm, RUST_DIR / "chess/chess-board.rs", OUT / "chess-board.wasm"),
+        task(build_visualizer_wasm, Path("web/e2e/visualizers/cells.rs"), OUT / "cells.wasm"),
+    ]
+
+
+def build_visualizer_fixtures() -> None:
+    build_visualizer_rlib()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_JOBS) as pool:
+        run_parallel(pool, visualizer_wasm_tasks())
+
+
 def build_wasm_kernels() -> list[tuple]:
     def rust_btree() -> None:
         out, ref = OUT / "rust-btree.wasm", Path("views/kernels/rust-btree.wasm")
@@ -986,7 +1035,7 @@ def build_wasm_kernels() -> list[tuple]:
             copy_if_changed(Path("build/kernels/wasm32-unknown-unknown/release/tree.wasm"), out)
         run_cached_build([kdir], out, f"compiler={read_tool_version('rustc')}\ntarget=wasm32-unknown-unknown", cmd, action=go)
 
-    return [task(rust_btree), task(tutorial_tree), task(embedded_rust)]
+    return [task(rust_btree), task(tutorial_tree), task(embedded_rust), *visualizer_wasm_tasks()]
 
 
 # ---------------------------------------------------------------------------
@@ -1005,7 +1054,7 @@ def suite_signature() -> str:
 def suite_is_current(sig: str) -> bool:
     if not (SUITE_STAMP.is_file() and SUITE_OUTPUTS.is_file() and SUITE_STAMP.read_text(encoding="utf-8") == sig):
         return False
-    watched = [FIXTURES, Path("sdk"), Path("views/kernels"), Path("scripts/gosym-oracle"), Path("scripts/coroutine-oracle"), Path("scripts/stack-guard-mappings.c"), Path(__file__).resolve(), FRAME_ORACLE_SCRIPT]
+    watched = [FIXTURES, Path("sdk"), Path("views/kernels"), Path("web/e2e/visualizers"), Path("scripts/gosym-oracle"), Path("scripts/coroutine-oracle"), Path("scripts/stack-guard-mappings.c"), Path(__file__).resolve(), FRAME_ORACLE_SCRIPT]
     if newest_mtime_ns(watched) > SUITE_STAMP.stat().st_mtime_ns:
         return False
     return all(Path(l).exists() for l in SUITE_OUTPUTS.read_text(encoding="utf-8").splitlines() if l)
@@ -1063,6 +1112,7 @@ def build_all() -> None:
             task(build_c, "gcc", Path("scripts/stack-guard-mappings.c"), STACK_GUARD, "-O2"),
             task(build_go, Path("scripts/coroutine-oracle"), COROUTINE_ORACLE),
             task(build_go, Path("scripts/gosym-oracle"), GOSYM_ORACLE),
+            task(build_visualizer_rlib),
         ])
 
         tokio_runner = concurrent.futures.ThreadPoolExecutor(max_workers=1)
@@ -1443,7 +1493,7 @@ def build_all() -> None:
                 task(build_c, "gcc", C_DIR / "go-host/main.c", OUT / "go-host", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie", f"-L{OUT}", "-lgo-hosted", *RPATH),
                 task(run_cached_build, [RUST_DIR / "embedded-views", OUT / "embedded-views-rust-tree.wasm", OUT / "libmicroscope_views.rlib"], OUT / "embedded-views-rust", rust_sdk_meta, ["rustc", "--edition=2024", "-D", "warnings", "-C", "debuginfo=2", "-C", "codegen-units=1", "-C", "opt-level=0", "--crate-name", "embedded_views", "--extern", f"microscope_views={OUT / 'libmicroscope_views.rlib'}", str(RUST_DIR / "embedded-views/main.rs"), "-o", str(OUT / "embedded-views-rust")], extra_env={"MICROSCOPE_TREE_KERNEL": str(OUT / "embedded-views-rust-tree.wasm")}),
                 task(run_cached_build, [RUST_DIR / "probes", OUT / "libmicroscope_probes.rlib"], OUT / "probes", rust_sdk_meta, ["rustc", "--edition=2024", "-D", "warnings", "-C", "debuginfo=2", "-C", "opt-level=2", "--crate-name", "probes", "--extern", f"microscope_probes={OUT / 'libmicroscope_probes.rlib'}", str(RUST_DIR / "probes/main.rs"), "-o", str(OUT / "probes")]),
-                task(run_cached_build, [RUST_DIR / "chess", OUT / "libmicroscope_views.rlib"], OUT / "chess", rust_sdk_meta, ["rustc", "--edition=2024", "-D", "warnings", "-C", "debuginfo=2", "-C", "codegen-units=1", "-C", "opt-level=0", "--crate-name", "chess", "--extern", f"microscope_views={OUT / 'libmicroscope_views.rlib'}", str(RUST_DIR / "chess/main.rs"), "-o", str(OUT / "chess")]),
+                task(run_cached_build, [RUST_DIR / "chess", OUT / "chess-board.wasm", OUT / "libmicroscope_views.rlib"], OUT / "chess", rust_sdk_meta, ["rustc", "--edition=2024", "-D", "warnings", "-C", "debuginfo=2", "-C", "codegen-units=1", "-C", "opt-level=0", "--crate-name", "chess", "--extern", f"microscope_views={OUT / 'libmicroscope_views.rlib'}", str(RUST_DIR / "chess/main.rs"), "-o", str(OUT / "chess")], extra_env={"MICROSCOPE_CHESS_VISUALIZER": str(OUT / "chess-board.wasm")}),
             ]
             for ver in ("2.27", "2.31", "2.35"):
                 wave_b.append(task(build_ubuntu_tls, "program", ver, OUT / f"tls-modules-glibc{ver}", [f'-DPLUGIN="libtls-plugin-glibc{ver}.so"', str(C_DIR / "tls-modules/main.c")], [f"-L{OUT}", f"-ltls-modules-glibc{ver}"]))
@@ -1565,12 +1615,15 @@ def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
     STAMPS.mkdir(parents=True, exist_ok=True)
     if sys.argv[1:]:
+        if sys.argv[1:] == ["visualizers"]:
+            build_visualizer_fixtures()
+            return 0
         if sys.argv[1:] == ["macho"]:
             from build_macho_fixtures import build_macho_fixtures
             build_macho_fixtures()
             return 0
         if sys.argv[1:] != ["tokio"]:
-            print(f"usage: {sys.argv[0]} [tokio|macho]", file=sys.stderr)
+            print(f"usage: {sys.argv[0]} [tokio|macho|visualizers]", file=sys.stderr)
             return 2
         with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_JOBS) as pool:
             run_parallel(pool, [
@@ -1581,6 +1634,7 @@ def main() -> int:
         return 0
 
     if platform.system() == "Darwin":
+        build_visualizer_fixtures()
         from build_macho_fixtures import build_macho_fixtures
         build_macho_fixtures()
         return 0

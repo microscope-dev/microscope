@@ -641,6 +641,7 @@ web-test *ARGS: web-lint (wasm "wasm-dev")
 [private]
 [script]
 web-e2e *ARGS: web-build
+    python3 ./scripts/build_fixtures.py visualizers
     cargo build --quiet --profile test --bin microscope
     if [[ "$(uname -s)" == Darwin ]]; then
         ./scripts/sign.sh --debugger ./target/debug/microscope >/dev/null
