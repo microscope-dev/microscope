@@ -30,7 +30,7 @@ use crate::{
     Error, LoadBias, ModuleImageId, ProcessId, Result, TargetDescription, ThreadId, VirtualAddress,
 };
 
-use super::debug_handler::{DebugExceptionHandler, ProcessState, WatchStep};
+use super::debug_handler::{DebugExceptionHandler, ProcessState, detach_with_owned_exc_port};
 use super::debug_modules;
 use super::dyld::{read_dyld_header_key, read_dyld_snapshot};
 use super::exceptions::{
@@ -80,7 +80,23 @@ impl MacosDebugBackend {
         // whereas grandchildren (`ppid != tracer_pid`) are not yet `P_TRACED`.
         let swallow_attach_sigstop = !sys::is_process_ptraced(pid)
             && i32::try_from(pid).is_ok_and(|pid_i32| sys::ptrace_attachexc(pid_i32).is_ok());
-        let live = threads::list_threads(&task)?;
+        let live = match threads::list_threads(&task) {
+            Ok(live) => live,
+            Err(err) => {
+                if swallow_attach_sigstop && let Ok(pid_i32) = i32::try_from(pid) {
+                    detach_with_owned_exc_port(
+                        pid_i32,
+                        &task,
+                        Some(&saved_exc_ports),
+                        &exc_port,
+                        0,
+                    );
+                } else {
+                    restore_exception_ports(&task, &saved_exc_ports);
+                }
+                return Err(err);
+            }
+        };
         let main_tid = live.first().map_or_else(
             || ThreadId::new(u64::from(pid)),
             |t| ThreadId::new(t.thread_id),
@@ -170,7 +186,7 @@ impl MacosDebugBackend {
         res
     }
 
-    fn ensure_attached_state(&self, pid: u32) -> Result<()> {
+    pub(super) fn ensure_attached_state(&self, pid: u32) -> Result<()> {
         let mut guard = self
             .state
             .lock()
@@ -191,7 +207,13 @@ impl MacosDebugBackend {
             )));
         }
 
-        let live = threads::list_threads(&task)?;
+        let live = match threads::list_threads(&task) {
+            Ok(live) => live,
+            Err(err) => {
+                detach_with_owned_exc_port(pid_i32, &task, Some(&saved_exc_ports), &exc_port, 0);
+                return Err(err);
+            }
+        };
         let main_tid = live.first().map_or_else(
             || ThreadId::new(u64::from(pid)),
             |t| ThreadId::new(t.thread_id),
@@ -453,69 +475,7 @@ impl ControlOps for MacosDebugBackend {
         let Some(st) = guard.as_mut() else {
             return Ok(false);
         };
-        if st.detached {
-            return Ok(true);
-        }
-        st.detached = true;
-
-        // 1. Restore any in-flight atomic step-over temporary breakpoint.
-        let atomic = std::mem::take(&mut st.atomic_step);
-        for (_, (addr, orig)) in atomic {
-            let _ = st.task.patch_instructions(&[(addr, &orig)]);
-        }
-        let watch_steps = std::mem::take(&mut st.watch_step);
-        for (_, step) in watch_steps {
-            if let WatchStep::Atomic {
-                temp_addr,
-                orig_bytes,
-                ..
-            } = step
-            {
-                let _ = st.task.patch_instructions(&[(temp_addr, &orig_bytes)]);
-            }
-        }
-
-        // 2. Clear all hardware breakpoints/watchpoints on every thread + task.
-        st.clear_all_debug_state();
-
-        // 3. Ensure target is at a BSD signal stop before `ptrace(PT_DETACH)`,
-        //    since XNU returns EBUSY if PT_DETACH is invoked at a Mach exception stop.
-        let pid_i32 = i32::try_from(st.pid).unwrap_or(0);
-        let at_bsd_stop = st.held.values().any(|h| h.is_bsd_signal);
-        let forward_sig = signal.map_or(0, Signal::number);
-
-        if let Some(saved) = st.saved_exc_ports.take() {
-            restore_exception_ports(&st.task, &saved);
-        }
-
-        st.sibling_guards.clear();
-        if !at_bsd_stop {
-            // Send SIGSTOP so XNU enters a BSD signal stop after we reply to held Mach traps.
-            let _ = sys::kill_process(pid_i32, Signal::MACOS_SIGSTOP.number());
-        }
-
-        let held = std::mem::take(&mut st.held);
-        for (_, stop) in held {
-            let bsd = stop.is_bsd_signal.then_some((pid_i32, forward_sig));
-            let _ = stop.exc.reply(REPLY_HANDLED, None, bsd);
-        }
-
-        let _ = st.task.release_preload();
-        st.suspend = None;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
-        loop {
-            match sys::ptrace_detach(pid_i32, forward_sig) {
-                Err(err)
-                    if !at_bsd_stop
-                        && err.raw_os_error() == Some(16) // EBUSY while XNU transitions into BSD SIGSTOP
-                        && std::time::Instant::now() < deadline =>
-                {
-                    std::thread::yield_now();
-                }
-                Ok(()) | Err(_) => break,
-            }
-        }
-        let _ = sys::kill_process(pid_i32, Signal::MACOS_SIGCONT.number());
+        st.detach_cleanup(signal, false);
         drop(guard);
         Ok(true)
     }

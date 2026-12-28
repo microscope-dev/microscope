@@ -356,3 +356,61 @@ fn ptrace_sigsegv_handler_respects_sa_siginfo_and_attaching_thread() {
     );
     assert_eq!(ONE_ARG_SIG.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn preload_staging_rejects_symlink_before_chmod_and_creates_private_0700_file() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let uid = sys::effective_uid();
+    let root = std::env::temp_dir().join(format!(
+        "microscope-preload-stage-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let decoy = root.join("decoy-target");
+    std::fs::create_dir_all(&decoy).expect("create decoy dir");
+    std::fs::set_permissions(&decoy, std::fs::Permissions::from_mode(0o755))
+        .expect("set decoy 0755");
+
+    let staging_dir = root.join(format!("microscope-preload-{uid}"));
+    std::os::unix::fs::symlink(&decoy, &staging_dir).expect("plant symlink");
+
+    let err = super::task::stage_preload_dylib_in_base(&root, uid, b"preload-stub")
+        .expect_err("must reject pre-planted symlink directory");
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    // Crucial: the symlink target's mode must NOT have been mutated to 0700!
+    assert_eq!(
+        std::fs::metadata(&decoy)
+            .expect("decoy metadata")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o755,
+        "staging must verify O_NOFOLLOW before calling fchmod"
+    );
+
+    std::fs::remove_file(&staging_dir).expect("remove symlink");
+    let staged = super::task::stage_preload_dylib_in_base(&root, uid, b"preload-stub")
+        .expect("stage preload dylib into clean dir");
+    assert_eq!(
+        std::fs::metadata(&staging_dir)
+            .expect("dir meta")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert_eq!(
+        std::fs::metadata(&staged)
+            .expect("file meta")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert_eq!(
+        std::fs::read(&staged).expect("read staged"),
+        b"preload-stub"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
