@@ -67,7 +67,7 @@
     },
     "bun-latest": {
       "labels": ["x86_64-linux"],
-      "run": "./scripts/hermetic.sh ./scripts/check-latest-bun.sh",
+      "run": "./scripts/hermetic.sh python3 scripts/check_latest_bun.py",
       "on": ["nightly"],
       "kernel": "lts-6.12",
       "timeout_minutes": 30
