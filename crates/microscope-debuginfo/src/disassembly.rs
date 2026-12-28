@@ -409,10 +409,6 @@ pub trait InstructionDecoder {
     -> RawDecode;
 }
 
-#[allow(
-    clippy::unnecessary_wraps,
-    reason = "returns DisassemblyUnsupported on platforms without a decoder for all architectures"
-)]
 pub fn decoder_for(
     target: TargetDescription,
     syntax: AssemblySyntax,
