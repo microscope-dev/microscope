@@ -2,8 +2,11 @@
 
 use microscope_visualizer::{
     Anchor, Color, Context, Drawing, Input, Marks, Rect, Result, Text,
-    text::{clip, commas, duration, fixed, len, num, truncate},
-    time::{digits, iso, nanos},
+    text::{
+        clip, commas, duration_scale_ns, fixed, format_unit_value, is_bytes_unit, len, num,
+        truncate,
+    },
+    time::{digits, iso},
     value::Value,
 };
 
@@ -365,12 +368,11 @@ fn amount(value: &Value<'_>, unit: &str, ctx: &Context<'_>) -> String {
     {
         return iso(ctx.zones().wall(ns) / 1_000_000)[11..19].to_owned();
     }
-    if nanos(unit) {
-        return duration(if let Value::Num(v) = value {
-            *v
-        } else {
-            f64::NAN
-        });
+    if let Some(formatted) = value.number().and_then(|n| format_unit_value(n, unit)) {
+        return formatted;
+    }
+    if duration_scale_ns(unit).is_some() || is_bytes_unit(unit) {
+        return format_unit_value(f64::NAN, unit).unwrap_or_else(|| "—".to_owned());
     }
     let whole = text.strip_prefix('-').unwrap_or(&text);
     let grouped = if (4..=24).contains(&whole.len()) && whole.bytes().all(|b| b.is_ascii_digit()) {

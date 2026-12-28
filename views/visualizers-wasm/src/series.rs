@@ -2,7 +2,7 @@
 
 use microscope_visualizer::{
     Anchor, Circle, Color, Context, Drawing, Input, Line, Marks, Rect, Result, Stroke, Text,
-    text::{clip, len, num, precise, round},
+    text::{amount_at_resolution, len, num, round},
     ticks::ten,
     time::{edges, iso, nanos},
     value::{Column, Value},
@@ -174,9 +174,9 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
                 row.x / duration
             }
     };
-    let count = |n: f64| amount(n, units("count"), f64::INFINITY);
-    let bucket_label = |n: f64| amount(n, units("bucket"), bin_size);
-    let metric = |n: f64| amount(n, units("value"), high - low);
+    let count = |n: f64| amount_at_resolution(n, units("count"), f64::INFINITY);
+    let bucket_label = |n: f64| amount_at_resolution(n, units("bucket"), bin_size);
+    let metric = |n: f64| amount_at_resolution(n, units("value"), high - low);
     let zone = if axes && !histogram {
         format!(", {}", ctx.zones().name(origin))
     } else {
@@ -516,50 +516,6 @@ impl Panel {
             }
         }
     }
-}
-
-/// A quantity with its unit, to enough digits to tell neighbors apart.
-fn amount(value: f64, unit: &str, resolution: f64) -> String {
-    let magnitude = value.abs();
-    let scales: &[(f64, &str)] = match unit {
-        "ns" | "nanoseconds" => &[(1e9, "s"), (1e6, "ms"), (1e3, "µs"), (1.0, "ns")],
-        "bytes" | "B" => &[
-            (1_073_741_824.0, "GiB"),
-            (1_048_576.0, "MiB"),
-            (1024.0, "KiB"),
-            (1.0, "B"),
-        ],
-        _ => &[],
-    };
-    let (scale, suffix) = scales
-        .iter()
-        .find(|(size, _)| magnitude >= *size)
-        .or(scales.last())
-        .copied()
-        .unwrap_or((1.0, unit));
-    let n = value / scale;
-    let (k, prefix) = match n.abs() {
-        a if a >= 1e9 => (1e9, "B"),
-        a if a >= 1e6 => (1e6, "M"),
-        a if a >= 1e4 => (1e3, "k"),
-        _ => (1.0, ""),
-    };
-    let raw_digits = 2.0 + (magnitude / resolution).log10().ceil();
-    let digits = if raw_digits.is_nan() {
-        15
-    } else {
-        raw_digits.clamp(4.0, 15.0) as usize
-    };
-    let space = if suffix.is_empty() || suffix == "%" {
-        ""
-    } else {
-        " "
-    };
-    format!(
-        "{}{prefix}{space}{}",
-        num(precise(n / k, digits)),
-        clip(suffix, 32)
-    )
 }
 
 /// The next of 1, 2, 2.5, 5 or 10 times a power of ten.

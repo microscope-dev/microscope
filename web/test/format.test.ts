@@ -11,6 +11,8 @@ import { decodeAnswer, encodeValue, visualizerNames } from "../src/visualize/pro
 const WASM_BYTES = readFileSync(path.join(import.meta.dirname, "../generated/visualizers.wasm"));
 const WASM_MODULE = new WebAssembly.Module(WASM_BYTES);
 const PROFILE_INDEX = visualizerNames(WASM_MODULE).indexOf("profile");
+const SERIES_INDEX = visualizerNames(WASM_MODULE).indexOf("series");
+const SUMMARY_INDEX = visualizerNames(WASM_MODULE).indexOf("summary");
 
 const PALETTE = {
   ink: "#111111",
@@ -27,15 +29,20 @@ const PALETTE = {
   heat: ["#eeeeff", "#ccccdd"],
 };
 
-function drawProfile(tree: Tree, mark: "flame" | "functions" | "comparison") {
-  const slice = treeSlice(mark, tree, 640, 0, 120);
+function runVisualizer(
+  which: number,
+  input: unknown,
+  width: number,
+  height: number,
+  rowCount: number,
+) {
   const encoded = encodeValue({
-    input: { ...slice, height: 120, projection: mark },
+    input,
     context: {
       previous: null,
       paths: { rows: "rows" },
-      width: 640,
-      height: 120,
+      width,
+      height,
       theme: "light",
       palette: PALETTE,
       zones: [],
@@ -46,19 +53,30 @@ function drawProfile(tree: Tree, mark: "flame" | "functions" | "comparison") {
   const exports = instance.exports as {
     memory: WebAssembly.Memory;
     reserve: (n: number) => number;
-    draw: (which: number) => bigint;
+    draw: (idx: number) => bigint;
   };
   const ptr = exports.reserve(encoded.byteLength) >>> 0;
   new Uint8Array(exports.memory.buffer, ptr, encoded.byteLength).set(encoded);
-  const packed = BigInt.asUintN(64, exports.draw(PROFILE_INDEX));
+  const packed = BigInt.asUintN(64, exports.draw(which));
   const outPtr = Number(packed >> 32n);
   const outLen = Number(packed & 0xffff_ffffn);
   const answer = decodeAnswer(
     new Uint8Array(exports.memory.buffer, outPtr, outLen).slice(),
-    slice.rows.length,
+    rowCount,
   );
   if (answer.kind === "error") throw new Error(answer.message);
   return answer.visualization;
+}
+
+function drawProfile(tree: Tree, mark: "flame" | "functions" | "comparison") {
+  const slice = treeSlice(mark, tree, 640, 0, 120);
+  return runVisualizer(
+    PROFILE_INDEX,
+    { ...slice, height: 120, projection: mark },
+    640,
+    120,
+    slice.rows.length,
+  );
 }
 
 describe("shared duration and number formatters", () => {
@@ -153,5 +171,59 @@ describe("shared duration and number formatters", () => {
 
     const cmp = drawProfile(tree, "comparison");
     expect(cmp.caption).toBe("Inclusive Δ: 8.3 s → 14m 45s");
+  });
+
+  test("series and summary visualizers format ms, us, s, and byte units consistently", () => {
+    const drawSeries = (unit: string, values: number[]) =>
+      runVisualizer(
+        SERIES_INDEX,
+        {
+          projection: "line",
+          height: 160,
+          extent: values.length - 1,
+          stride: 1,
+          units: { time: "ns", value: unit },
+          rows: values.map((value, i) => ({ time: i, x: i, value })),
+        },
+        400,
+        160,
+        values.length,
+      );
+
+    expect(drawSeries("ms", [0.5, 2500]).caption).toContain("Latest 2.5 s, min 500 µs, max 2.5 s");
+    expect(drawSeries("us", [500, 1500]).caption).toContain(
+      "Latest 1.5 ms, min 500 µs, max 1.5 ms",
+    );
+    expect(drawSeries("seconds", [0.002, 1.5]).caption).toContain(
+      "Latest 1.5 s, min 2 ms, max 1.5 s",
+    );
+    expect(drawSeries("bytes", [512, 2 * 1024 * 1024]).caption).toContain(
+      "Latest 2 MiB, min 512 B, max 2 MiB",
+    );
+
+    const drawStat = (unit: string, exact: number) => {
+      const viz = runVisualizer(
+        SUMMARY_INDEX,
+        {
+          projection: "stat",
+          height: 120,
+          rowCount: 1,
+          exact,
+          valueLabel: "metric",
+          units: { value: unit },
+          rows: [{ value: exact }],
+        },
+        300,
+        120,
+        1,
+      );
+      return viz.shapes.filter((shape) => shape.type === "text").map((shape) => shape.text);
+    };
+
+    expect(drawStat("ms", 2500)).toContain("2.5 s");
+    expect(drawStat("us", 1500)).toContain("1.5 ms");
+    expect(drawStat("s", 0.005)).toContain("5 ms");
+    expect(drawStat("bytes", 2 * 1024 * 1024)).toContain("2 MiB");
+    expect(drawStat("B", 4096)).toContain("4 KiB");
   });
 });

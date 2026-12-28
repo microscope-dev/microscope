@@ -2,7 +2,10 @@
 
 use microscope_visualizer::{
     Anchor, Color, Context, Drawing, Image, Input, Marks, Pixels, Rect, Result, Text,
-    text::{clip, commas, duration, fixed, len, num, precise, round},
+    text::{
+        clip, commas, duration_scale_ns, fixed, format_unit_value, is_bytes_unit, len, num,
+        precise, round,
+    },
     value::{Column, Value},
 };
 
@@ -66,13 +69,7 @@ impl Panel<'_> {
     }
 
     fn value(&self, n: f64) -> String {
-        if let Some(scale_ns) = duration_scale_ns(self.unit) {
-            duration(n * scale_ns)
-        } else if is_bytes_unit(self.unit) {
-            format_bytes(n)
-        } else {
-            count(n)
-        }
+        format_unit_value(n, self.unit).unwrap_or_else(|| count(n))
     }
 
     fn with_unit(&self, n: f64) -> String {
@@ -579,40 +576,6 @@ fn without_arguments(text: &str) -> &str {
         }
     }
     text
-}
-
-fn duration_scale_ns(unit: &str) -> Option<f64> {
-    match unit {
-        "ns" | "nanoseconds" => Some(1.0),
-        "us" | "µs" | "microseconds" => Some(1e3),
-        "ms" | "milliseconds" => Some(1e6),
-        "s" | "seconds" => Some(1e9),
-        _ => None,
-    }
-}
-
-fn is_bytes_unit(unit: &str) -> bool {
-    matches!(unit, "bytes" | "B")
-}
-
-fn format_bytes(bytes: f64) -> String {
-    if !bytes.is_finite() {
-        return "—".to_owned();
-    }
-    let sign = if bytes < 0.0 { "-" } else { "" };
-    let abs = bytes.abs();
-    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
-    const MIB: f64 = 1024.0 * 1024.0;
-    const KIB: f64 = 1024.0;
-    if abs >= GIB {
-        format!("{sign}{} GiB", num(precise(abs / GIB, 3)))
-    } else if abs >= MIB {
-        format!("{sign}{} MiB", num(precise(abs / MIB, 3)))
-    } else if abs >= KIB {
-        format!("{sign}{} KiB", num(precise(abs / KIB, 3)))
-    } else {
-        format!("{sign}{} B", num(round(abs)))
-    }
 }
 
 fn without_templates(text: &str) -> String {
