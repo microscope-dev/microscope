@@ -146,10 +146,13 @@ pub fn spawn_group(
     let program = watch::Sender::new(Arc::clone(&debug_info.image));
     let current = program.subscribe();
     let follows = policy.mode != crate::FollowMode::None;
-    let following = Arc::new(group_following::Following::new(group_following::Policy {
-        policy,
-        launched: Some(executable.identity.inode),
-    }));
+    let following = Arc::new(group_following::Following::new(
+        group_following::Policy {
+            policy,
+            launched: Some(executable.identity.inode),
+        },
+        None,
+    ));
     let (tx, notices) = tokio::sync::mpsc::unbounded_channel();
     let hub = if follows {
         Some(group::MacosGroupHub::new(

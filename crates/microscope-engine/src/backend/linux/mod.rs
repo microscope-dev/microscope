@@ -288,13 +288,18 @@ pub fn spawn_group(
     let program = watch::Sender::new(Arc::clone(&debug_info.image));
     let current = program.subscribe();
     let follows = policy.mode != crate::FollowMode::None;
-    let following = Arc::new(group_following::Following::new(group_following::Policy {
-        policy,
-        launched: Some(executable.identity.inode),
-    }));
+    let handovers = Arc::new(follow::HandoverQueue::default());
+    let following = Arc::new(group_following::Following::new(
+        group_following::Policy {
+            policy,
+            launched: Some(executable.identity.inode),
+        },
+        Some(Arc::clone(&handovers) as _),
+    ));
     let (notices, received) = tokio::sync::mpsc::unbounded_channel();
     let (tracer, thread) = tracer::Tracer::start(Some(follow::GroupSetup {
         following: Arc::clone(&following),
+        handovers,
         notices,
         capacity,
         debug_files: executable.debug_files.clone(),
@@ -351,7 +356,13 @@ impl<P: LiveTraceOps> tracer::Hosted for Controller<P> {
     }
 
     fn poll_queue(&self, context: &mut std::task::Context<'_>) -> bool {
-        Self::poll_queue(self, context)
+        match self.inbox.messages.borrow_mut().poll_recv(context) {
+            std::task::Poll::Ready(Some(message)) => {
+                self.inbox.pending.borrow_mut().push_back(message);
+                true
+            }
+            std::task::Poll::Ready(None) | std::task::Poll::Pending => false,
+        }
     }
 
     fn deadline(&self) -> Option<std::time::Instant> {

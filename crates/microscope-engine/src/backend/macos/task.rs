@@ -854,14 +854,6 @@ impl MacosTask {
         }
         copied
     }
-
-    /// Reads up to `out.len()` active stack bytes starting at `sp`, stopping
-    /// cleanly at the first unmapped guard page without failing the whole read.
-    #[allow(dead_code)]
-    pub fn read_stack(&self, sp: u64, out: &mut [u8]) -> usize {
-        self.with_port(|port| Self::read_stack_from_port(port, sp, out))
-            .unwrap_or(0)
-    }
 }
 
 fn spawn_with_handoff_port(

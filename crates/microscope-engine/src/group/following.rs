@@ -1,7 +1,7 @@
 //! OS-neutral multi-process follow policy, shared group settings, handover
 //! queue, and executable runtime detection (ELF and Mach-O).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -10,7 +10,6 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use crate::backend::{ControllerJoin, ControllerMessage, Executable};
 use crate::control::Controller;
 use crate::debug_info::DebugInfo;
-use crate::target::events::WaitEvent;
 use crate::target::signals::Signal;
 use crate::target::traits::{LiveTraceOps, TargetRead};
 use crate::{
@@ -18,7 +17,6 @@ use crate::{
     Result, StopId,
 };
 
-#[allow(dead_code)]
 pub(crate) struct Transfer {
     pub(crate) child: ProcessId,
     pub(crate) parent: ProcessId,
@@ -27,26 +25,44 @@ pub(crate) struct Transfer {
     pub(crate) launched: bool,
 }
 
-#[allow(dead_code)]
-pub(crate) enum Handover {
-    Fork(Transfer),
-    Exec {
-        pid: ProcessId,
-        parent: Option<ProcessId>,
-        launched: bool,
-        status: WaitEvent,
-    },
-    Demote {
-        pid: ProcessId,
-        parent: Option<ProcessId>,
-        launched: bool,
-        program: PathBuf,
-    },
+/// Platform-specific sink for ptrace fork/demote handovers (implemented by
+/// Linux's `backend::linux::follow::HandoverQueue`; omitted on macOS where
+/// `MacosGroupHub` receives child handoffs directly via Mach ports).
+pub(crate) trait HandoverSink: Send + Sync {
+    fn transfer(&self, transfer: Transfer);
+    fn demote(&self, pid: ProcessId, parent: Option<ProcessId>, launched: bool, program: PathBuf);
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct TestHandoverSink(Mutex<Vec<(ProcessId, ProcessId, bool)>>);
+
+#[cfg(test)]
+impl HandoverSink for TestHandoverSink {
+    fn transfer(&self, transfer: Transfer) {
+        let _ = (&transfer.program, transfer.launched);
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).push((
+            transfer.child,
+            transfer.parent,
+            transfer.vfork,
+        ));
+    }
+
+    fn demote(
+        &self,
+        _pid: ProcessId,
+        _parent: Option<ProcessId>,
+        _launched: bool,
+        _program: PathBuf,
+    ) {
+    }
 }
 
 pub(crate) struct Following {
     pub(crate) policy: Policy,
-    handovers: Mutex<VecDeque<Handover>>,
+    handovers: Option<Arc<dyn HandoverSink>>,
+    #[cfg(test)]
+    test_forks: Option<Arc<TestHandoverSink>>,
     settings: Mutex<Settings>,
 }
 
@@ -77,10 +93,18 @@ pub(crate) enum Setting {
 }
 
 impl Following {
-    pub(crate) fn new(policy: Policy) -> Self {
+    pub(crate) fn new(policy: Policy, handovers: Option<Arc<dyn HandoverSink>>) -> Self {
+        #[cfg(test)]
+        let test_forks = handovers
+            .is_none()
+            .then(|| Arc::new(TestHandoverSink::default()));
+        #[cfg(test)]
+        let handovers = handovers.or_else(|| test_forks.as_ref().map(|sink| Arc::clone(sink) as _));
         Self {
             policy,
-            handovers: Mutex::default(),
+            handovers,
+            #[cfg(test)]
+            test_forks,
             settings: Mutex::new(Settings {
                 next_catchpoint: 1,
                 ..Settings::default()
@@ -100,7 +124,9 @@ impl Following {
     }
 
     pub(crate) fn transfer(&self, transfer: Transfer) {
-        self.push(Handover::Fork(transfer));
+        if let Some(sink) = &self.handovers {
+            sink.transfer(transfer);
+        }
     }
 
     pub(crate) fn demote(
@@ -110,12 +136,9 @@ impl Following {
         launched: bool,
         program: PathBuf,
     ) {
-        self.push(Handover::Demote {
-            pid,
-            parent,
-            launched,
-            program,
-        });
+        if let Some(sink) = &self.handovers {
+            sink.demote(pid, parent, launched, program);
+        }
     }
 
     pub(crate) fn follows(&self) -> bool {
@@ -129,29 +152,11 @@ impl Following {
         self.policy.decide(program, inode) == Decision::Debug
     }
 
-    pub(crate) fn push(&self, handover: Handover) {
-        self.handovers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push_back(handover);
-    }
-
     #[cfg(test)]
     pub(crate) fn take_forks(&self) -> Vec<(ProcessId, ProcessId, bool)> {
-        std::iter::from_fn(|| self.take())
-            .filter_map(|handover| match handover {
-                Handover::Fork(transfer) => Some((transfer.child, transfer.parent, transfer.vfork)),
-                Handover::Exec { .. } | Handover::Demote { .. } => None,
-            })
-            .collect()
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn take(&self) -> Option<Handover> {
-        self.handovers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pop_front()
+        self.test_forks.as_ref().map_or_else(Vec::new, |sink| {
+            std::mem::take(&mut *sink.0.lock().unwrap_or_else(PoisonError::into_inner))
+        })
     }
 }
 

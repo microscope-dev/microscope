@@ -205,13 +205,11 @@ pub(crate) enum Start {
         release: Box<dyn FnOnce() + Send>,
         reply: Reply<ExecutionId>,
     },
-    #[allow(dead_code)]
     Adopt {
         pid: ProcessId,
         launched: bool,
         reply: Reply<StopId>,
     },
-    #[allow(dead_code)]
     AdoptExec {
         pid: ProcessId,
         launched: bool,
@@ -513,17 +511,6 @@ impl<P: TargetRead> Controller<P> {
             .pending
             .borrow_mut()
             .push_front(ControllerMessage::Request(request));
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn poll_queue(&self, context: &mut std::task::Context<'_>) -> bool {
-        match self.inbox.messages.borrow_mut().poll_recv(context) {
-            std::task::Poll::Ready(Some(message)) => {
-                self.inbox.pending.borrow_mut().push_back(message);
-                true
-            }
-            std::task::Poll::Ready(None) | std::task::Poll::Pending => false,
-        }
     }
 }
 

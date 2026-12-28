@@ -298,12 +298,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sample_events_borrow_directly_as_perf_decode_records() {
+    fn owned_aarch64_sample_borrows_registers_and_stack() {
         let mut regs = [0_u64; AARCH64_DWARF_REGISTERS.len()];
         for (i, slot) in regs.iter_mut().enumerate() {
             *slot = 0x1000 + i as u64;
         }
         let stack = [0xaa_u8, 0xbb, 0xcc, 0xdd, 0xee];
+        let event = SampleEvent::Sample(Box::new(OwnedSample::aarch64(
+            7, 100, 100, 30, 2, 1_000_000, &regs, &stack,
+        )));
+        let perf_decode::Record::Sample(s) = event.as_record() else {
+            panic!("expected sample record");
+        };
+        assert_eq!(
+            (s.identifier, s.pid, s.tid, s.period, s.registers.len()),
+            (7, Pid::new(100), Tid::new(100), 1_000_000, 33)
+        );
+        assert_eq!(Some(&s.instruction), regs.last());
+        assert_eq!(s.registers.iter().collect::<Vec<_>>(), regs);
+        assert_eq!(s.stack, &stack);
+    }
+
+    #[test]
+    fn non_sample_events_borrow_directly_as_perf_decode_records() {
         let events = vec![
             SampleEvent::Comm {
                 pid: Pid::new(100),
@@ -322,9 +339,6 @@ mod tests {
                 path: b"/tmp/worker".to_vec(),
                 time: 20,
             },
-            SampleEvent::Sample(Box::new(OwnedSample::aarch64(
-                7, 100, 100, 30, 2, 1_000_000, &regs, &stack,
-            ))),
             SampleEvent::Output {
                 pid: Pid::new(100),
                 tid: Tid::new(100),
@@ -370,16 +384,6 @@ mod tests {
                     );
                     seen.push("mmap");
                 }
-                perf_decode::Record::Sample(s) => {
-                    assert_eq!(
-                        (s.identifier, s.pid, s.tid, s.period, s.registers.len()),
-                        (7, Pid::new(100), Tid::new(100), 1_000_000, 33)
-                    );
-                    assert_eq!(Some(&s.instruction), regs.last());
-                    assert_eq!(s.registers.iter().collect::<Vec<_>>(), regs);
-                    assert_eq!(s.stack, &stack);
-                    seen.push("sample");
-                }
                 perf_decode::Record::Output { data, .. } => {
                     assert_eq!(data, &[1, 2, 3, 4]);
                     seen.push("output");
@@ -399,9 +403,6 @@ mod tests {
                 other => panic!("unexpected record: {other:?}"),
             }
         }
-        assert_eq!(
-            seen,
-            ["comm", "mmap", "sample", "output", "switch", "lost", "exit"]
-        );
+        assert_eq!(seen, ["comm", "mmap", "output", "switch", "lost", "exit"]);
     }
 }

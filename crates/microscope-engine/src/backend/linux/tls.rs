@@ -12,7 +12,7 @@ use object::{Object, ObjectSymbol, SymbolKind};
 use super::modules::{mapped_module_load_bias, module_mappings};
 use crate::arch::Registers;
 pub use crate::target::tls::{DESCRIPTOR_SIZE, ProcessServices, TlsModule};
-use crate::target::tls::{glibc, read_word};
+use crate::target::tls::{TlsError, glibc, read_word};
 use crate::{ImageAddress, LoadBias, ThreadId, VirtualAddress};
 
 pub fn tls_address(
@@ -29,9 +29,69 @@ pub fn tls_address(
     )
 }
 
+const MAX_THREADS: usize = 1 << 20;
+
+/// Walks `glibc`'s `_dl_stack_user` (caller-supplied stacks) and `_dl_stack_used`
+/// (`glibc`-allocated stacks) circular lists to collect `(tid, tcb_address)` for live threads.
+fn thread_pointers(services: &dyn ProcessServices) -> Result<Vec<(u64, u64)>, TlsError> {
+    let glibc = glibc::Glibc::new(services);
+    let rtld_global = glibc.rtld_global()?.ok_or_else(|| {
+        TlsError::Failed(
+            "a statically linked glibc keeps its thread lists in variables microscope does not read"
+                .into(),
+        )
+    })?;
+
+    let next = glibc.field("_thread_db_list_t_next")?;
+    let link = glibc.field("_thread_db_pthread_list")?;
+    let id = glibc.field("_thread_db_pthread_tid")?;
+    let mut threads = Vec::new();
+
+    for list in [
+        "_thread_db_rtld_global__dl_stack_user",
+        "_thread_db_rtld_global__dl_stack_used",
+    ] {
+        let head = glibc.field(list)?.address(rtld_global, 0)?;
+        let mut node = glibc.fetch(next, head, 0)?;
+        let mut visited = BTreeSet::new();
+
+        while node != head {
+            if visited.len() == MAX_THREADS || !visited.insert(node) {
+                return Err(TlsError::Failed(format!(
+                    "{list} does not lead back to its head"
+                )));
+            }
+
+            let descriptor = node
+                .checked_add_signed(-i64::from(link.offset))
+                .ok_or_else(|| {
+                    TlsError::Failed(format!("a thread in {list} at {node:#x} overflows"))
+                })?;
+
+            let tid = glibc.fetch(id, descriptor, 0)?;
+            if tid != 0 && tid <= u64::from(i32::MAX.cast_unsigned()) {
+                threads.push((tid, descriptor));
+            }
+
+            node = glibc.fetch(next, node, 0)?;
+        }
+    }
+
+    Ok(threads)
+}
+
+fn static_offset(services: &dyn ProcessServices, link_map: u64) -> Result<Option<u64>, TlsError> {
+    let glibc = glibc::Glibc::new(services);
+    let offset = glibc.fetch_named("_thread_db_link_map_l_tls_offset", link_map, 0)?;
+    Ok(
+        (offset != glibc::NO_TLS_OFFSET && offset != glibc::FORCED_DYNAMIC_TLS_OFFSET)
+            .then_some(offset),
+    )
+}
+
 pub(in crate::backend) fn running_thread_pointers(pid: Pid) -> Result<Vec<(u64, u64)>, String> {
     let process = LiveProcess { pid };
-    let threads = glibc::thread_pointers(&process).map_err(|error| error.to_string())?;
+    let threads = thread_pointers(&process).map_err(|error| error.to_string())?;
     Ok(threads
         .into_iter()
         .filter(|&(_, pointer)| read_word(&process, Some(pointer)) == Ok(pointer))
@@ -89,7 +149,7 @@ impl RunningTls {
             thread_pointer,
         };
         let link_map = self.link_map(&services, bias)?;
-        let below = glibc::static_offset(&services, link_map).ok().flatten();
+        let below = static_offset(&services, link_map).ok().flatten();
         let at = |below: u64| {
             thread_pointer
                 .checked_sub(below)
@@ -267,6 +327,9 @@ fn lookup_symbol(pid: Pid, requested_object: Option<&str>, requested_symbol: &st
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+    use proptest::sample::{Index, subsequence};
+
     use super::*;
 
     fn errno_place() -> (LoadBias, u64) {
@@ -338,5 +401,98 @@ mod tests {
 
         release.send(()).unwrap();
         other.join().unwrap();
+    }
+
+    #[test]
+    fn a_static_program_has_no_thread_list() {
+        let mut static_library = glibc::tests::threaded(&[], &[]);
+        static_library.symbols.remove("__nptl_rtld_global");
+        assert!(thread_pointers(&static_library).is_err());
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Links {
+        Intact,
+        Cycle { from: Index, to: Index },
+        Broken { at: Index },
+    }
+
+    proptest! {
+        #[test]
+        fn thread_lists_give_their_live_threads(
+            (given, allocated, links, damaged) in (0..5_usize, 0..5_usize).prop_flat_map(
+                |(given, allocated)| {
+                    let tid = prop_oneof![
+                        1 => Just(0_u64),
+                        4 => 1_u64..=u64::from(i32::MAX.cast_unsigned()),
+                        1 => Just(u64::from(i32::MAX.cast_unsigned())),
+                        1 => Just(1 << 31),
+                        1 => Just(u64::from(u32::MAX)),
+                    ];
+                    let places = subsequence((0..16_u64).collect::<Vec<_>>(), given + allocated)
+                        .prop_shuffle();
+                    let links = prop_oneof![
+                        2 => Just(Links::Intact),
+                        1 => (any::<Index>(), any::<Index>())
+                            .prop_map(|(from, to)| Links::Cycle { from, to }),
+                        1 => any::<Index>().prop_map(|at| Links::Broken { at }),
+                    ];
+                    (
+                        places,
+                        proptest::collection::vec(tid, given + allocated),
+                        links,
+                        any::<bool>(),
+                    )
+                        .prop_map(move |(places, tids, links, second)| {
+                            let threads = places
+                                .into_iter()
+                                .map(|place| 0x7100_0000 + place * 0x1000)
+                                .zip(tids)
+                                .collect::<Vec<_>>();
+                            let (first, rest) = threads.split_at(given);
+                            (first.to_vec(), rest.to_vec(), links, second)
+                        })
+                }
+            )
+        ) {
+            const LIST: u64 = 0x2c0;
+            let mut process = glibc::tests::threaded(&given, &allocated);
+            let list = if damaged { &allocated } else { &given };
+            let name = if damaged { "_dl_stack_used" } else { "_dl_stack_user" };
+
+            let failure = match (links, list.is_empty()) {
+                (Links::Intact, _) | (_, true) => None,
+                (Links::Cycle { from, to }, false) => {
+                    let from = from.index(list.len());
+                    let to = to.index(from + 1);
+                    process.word(list[from].0 + LIST, list[to].0 + LIST);
+                    Some(format!("{name} does not lead back to its head"))
+                }
+                (Links::Broken { at }, false) => {
+                    let at = at.index(list.len());
+                    process.word(list[at].0 + LIST, 0x9900_0000);
+                    Some("unreadable".to_owned())
+                }
+            };
+
+            let threads = thread_pointers(&process);
+            match failure {
+                None => {
+                    let live = given
+                        .iter()
+                        .chain(&allocated)
+                        .filter(|(_, tid)| *tid != 0 && *tid <= u64::from(i32::MAX.cast_unsigned()))
+                        .map(|&(descriptor, tid)| (tid, descriptor))
+                        .collect::<Vec<_>>();
+                    prop_assert_eq!(threads, Ok(live));
+                }
+                Some(reason) => match threads {
+                    Err(TlsError::Failed(message)) => {
+                        prop_assert!(message.contains(&reason), "{message}");
+                    }
+                    threads => prop_assert!(false, "expected {reason}, got {threads:?}"),
+                },
+            }
+        }
     }
 }

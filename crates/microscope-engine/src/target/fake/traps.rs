@@ -1116,6 +1116,7 @@ impl WatchHarness {
                 policy: crate::FollowPolicy::default(),
                 launched: None,
             },
+            None,
         ));
         crate::control::follow::join_group(
             &mut self.controller,

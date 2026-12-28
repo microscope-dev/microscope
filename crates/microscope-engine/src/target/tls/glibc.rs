@@ -21,21 +21,21 @@ const DTV_SLOT_SIZE: u64 = 16;
 
 const EXECUTABLE_MODULE: u64 = 1;
 
-const NO_TLS_OFFSET: u64 = 0;
-const FORCED_DYNAMIC_TLS_OFFSET: u64 = u64::MAX;
+pub const NO_TLS_OFFSET: u64 = 0;
+pub const FORCED_DYNAMIC_TLS_OFFSET: u64 = u64::MAX;
 
 /// Decoded 12-byte `glibc` `_thread_db` descriptor: `(bit_width, element_count, byte_offset)`.
 #[derive(Debug, Clone, Copy)]
-struct Field {
+pub struct Field {
     name: &'static str,
     bits: u32,
 
     count: u32,
-    offset: i32,
+    pub offset: i32,
 }
 
 impl Field {
-    fn address(self, base: u64, index: u64) -> Result<u64, TlsError> {
+    pub fn address(self, base: u64, index: u64) -> Result<u64, TlsError> {
         if self.count != 0 && index >= u64::from(self.count) {
             return Err(failed(format!(
                 "index {index} is outside {}, which has {} elements",
@@ -53,11 +53,15 @@ impl Field {
     }
 }
 
-struct Glibc<'a> {
+pub struct Glibc<'a> {
     services: &'a dyn ProcessServices,
 }
 
-impl Glibc<'_> {
+impl<'a> Glibc<'a> {
+    pub const fn new(services: &'a dyn ProcessServices) -> Self {
+        Self { services }
+    }
+
     fn symbol(&self, object: &str, name: &str) -> Result<u64, TlsError> {
         self.services
             .lookup_symbol(Some(object), name)
@@ -74,7 +78,7 @@ impl Glibc<'_> {
         }
     }
 
-    fn field(&self, name: &'static str) -> Result<Field, TlsError> {
+    pub fn field(&self, name: &'static str) -> Result<Field, TlsError> {
         let Some(address) = self.services.lookup_symbol(Some(C_LIBRARY), name) else {
             return Err(failed(format!(
                 "no loaded module defines {name}, which glibc before 2.34 defines only in \
@@ -117,7 +121,7 @@ impl Glibc<'_> {
         Ok(field)
     }
 
-    fn fetch(&self, field: Field, base: u64, index: u64) -> Result<u64, TlsError> {
+    pub fn fetch(&self, field: Field, base: u64, index: u64) -> Result<u64, TlsError> {
         if !matches!(field.bits, 8 | 32 | 64) {
             return Err(failed(format!(
                 "{} is a {}-bit field, not a value",
@@ -135,11 +139,11 @@ impl Glibc<'_> {
         Ok(u64::from_le_bytes(bytes))
     }
 
-    fn fetch_named(&self, name: &'static str, base: u64, index: u64) -> Result<u64, TlsError> {
+    pub fn fetch_named(&self, name: &'static str, base: u64, index: u64) -> Result<u64, TlsError> {
         self.fetch(self.field(name)?, base, index)
     }
 
-    fn rtld_global(&self) -> Result<Option<u64>, TlsError> {
+    pub fn rtld_global(&self) -> Result<Option<u64>, TlsError> {
         Ok(match self.symbol(C_LIBRARY, "__nptl_rtld_global") {
             Ok(pointer) => Some(self.fetch_named("_thread_db___nptl_rtld_global", pointer, 0)?),
             Err(_) => self.symbol(LOADER, "_rtld_global").ok(),
@@ -249,52 +253,6 @@ pub(super) fn target_thread_id(
     Ok(tid)
 }
 
-#[allow(dead_code)]
-const MAX_THREADS: usize = 1 << 20;
-
-/// Walks `glibc`'s `_dl_stack_user` (caller-supplied stacks) and `_dl_stack_used`
-/// (`glibc`-allocated stacks) circular lists to collect `(tid, tcb_address)` for live threads.
-#[allow(dead_code)]
-pub fn thread_pointers(services: &dyn ProcessServices) -> Result<Vec<(u64, u64)>, TlsError> {
-    let glibc = Glibc { services };
-    let rtld_global = glibc.rtld_global()?.ok_or_else(|| {
-        failed("a statically linked glibc keeps its thread lists in variables microscope does not read")
-    })?;
-
-    let next = glibc.field("_thread_db_list_t_next")?;
-    let link = glibc.field("_thread_db_pthread_list")?;
-    let id = glibc.field("_thread_db_pthread_tid")?;
-    let mut threads = Vec::new();
-
-    for list in [
-        "_thread_db_rtld_global__dl_stack_user",
-        "_thread_db_rtld_global__dl_stack_used",
-    ] {
-        let head = glibc.field(list)?.address(rtld_global, 0)?;
-        let mut node = glibc.fetch(next, head, 0)?;
-        let mut visited = BTreeSet::new();
-
-        while node != head {
-            if visited.len() == MAX_THREADS || !visited.insert(node) {
-                return Err(failed(format!("{list} does not lead back to its head")));
-            }
-
-            let descriptor = node
-                .checked_add_signed(-i64::from(link.offset))
-                .ok_or_else(|| failed(format!("a thread in {list} at {node:#x} overflows")))?;
-
-            let tid = glibc.fetch(id, descriptor, 0)?;
-            if tid != 0 && tid <= u64::from(i32::MAX.cast_unsigned()) {
-                threads.push((tid, descriptor));
-            }
-
-            node = glibc.fetch(next, node, 0)?;
-        }
-    }
-
-    Ok(threads)
-}
-
 pub fn tls_address(
     services: &dyn ProcessServices,
     thread: ThreadId,
@@ -319,16 +277,6 @@ pub fn tls_address(
         .block(thread_pointer, module)?
         .checked_add(offset)
         .ok_or_else(|| failed("the TLS address overflows"))
-}
-
-#[allow(dead_code)]
-pub fn static_offset(
-    services: &dyn ProcessServices,
-    link_map: u64,
-) -> Result<Option<u64>, TlsError> {
-    let glibc = Glibc { services };
-    let offset = glibc.fetch_named("_thread_db_link_map_l_tls_offset", link_map, 0)?;
-    Ok((offset != NO_TLS_OFFSET && offset != FORCED_DYNAMIC_TLS_OFFSET).then_some(offset))
 }
 
 pub(super) fn static_executable_tls_address(
@@ -356,7 +304,7 @@ pub(super) fn static_executable_tls_address(
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::collections::BTreeMap;
 
     use proptest::prelude::*;
@@ -376,9 +324,9 @@ mod tests {
     const DESCRIPTORS: u64 = 0x1000_0000;
     const FIRST_LIST_LENGTH: u64 = 64;
 
-    struct Process {
+    pub struct Process {
         memory: BTreeMap<u64, u8>,
-        symbols: BTreeMap<&'static str, u64>,
+        pub symbols: BTreeMap<&'static str, u64>,
         thread_pointer: u64,
     }
 
@@ -410,7 +358,7 @@ mod tests {
             }
         }
 
-        fn word(&mut self, address: u64, value: u64) {
+        pub fn word(&mut self, address: u64, value: u64) {
             self.write(address, &value.to_le_bytes());
         }
 
@@ -486,7 +434,7 @@ mod tests {
         }
     }
 
-    fn threaded(given: &[(u64, u64)], allocated: &[(u64, u64)]) -> Process {
+    pub fn threaded(given: &[(u64, u64)], allocated: &[(u64, u64)]) -> Process {
         const LIST: i32 = 0x2c0;
         const TID: i32 = 0x2d0;
         let mut process = Process::new(3, 0x5555_0000, 0x80);
@@ -546,13 +494,6 @@ mod tests {
         assert!(target_thread_id(&process, ThreadId::new(5000), descriptor).is_err());
         process.thread_pointer = 0;
         assert!(target_thread_id(&process, ThreadId::new(5000), descriptor).is_err());
-    }
-
-    #[test]
-    fn a_static_program_has_no_thread_list() {
-        let mut static_library = threaded(&[], &[]);
-        static_library.symbols.remove("__nptl_rtld_global");
-        assert!(thread_pointers(&static_library).is_err());
     }
 
     #[test]
@@ -967,95 +908,6 @@ mod tests {
             let address = process.address();
             if !overwritten && address.is_ok() {
                 prop_assert_eq!(address, model.expected());
-            }
-        }
-    }
-
-    #[derive(Debug, Clone, Copy)]
-    enum Links {
-        Intact,
-        Cycle { from: Index, to: Index },
-        Broken { at: Index },
-    }
-
-    proptest! {
-        /// glibc's two lists of threads give every thread whose id is a
-        /// live pid_t, in list order, and a list that does not lead back
-        /// to its head fails and names itself.
-        #[test]
-        fn thread_lists_give_their_live_threads(
-            (given, allocated, links, damaged) in (0..5_usize, 0..5_usize).prop_flat_map(
-                |(given, allocated)| {
-                    let tid = prop_oneof![
-                        1 => Just(0_u64),
-                        4 => 1_u64..=u64::from(i32::MAX.cast_unsigned()),
-                        1 => Just(u64::from(i32::MAX.cast_unsigned())),
-                        1 => Just(1 << 31),
-                        1 => Just(u64::from(u32::MAX)),
-                    ];
-                    let places = subsequence((0..16_u64).collect::<Vec<_>>(), given + allocated)
-                        .prop_shuffle();
-                    let links = prop_oneof![
-                        2 => Just(Links::Intact),
-                        1 => (any::<Index>(), any::<Index>())
-                            .prop_map(|(from, to)| Links::Cycle { from, to }),
-                        1 => any::<Index>().prop_map(|at| Links::Broken { at }),
-                    ];
-                    (
-                        places,
-                        proptest::collection::vec(tid, given + allocated),
-                        links,
-                        any::<bool>(),
-                    )
-                        .prop_map(move |(places, tids, links, second)| {
-                            let threads = places
-                                .into_iter()
-                                .map(|place| 0x7100_0000 + place * 0x1000)
-                                .zip(tids)
-                                .collect::<Vec<_>>();
-                            let (first, rest) = threads.split_at(given);
-                            (first.to_vec(), rest.to_vec(), links, second)
-                        })
-                }
-            )
-        ) {
-            const LIST: u64 = 0x2c0;
-            let mut process = threaded(&given, &allocated);
-            let list = if damaged { &allocated } else { &given };
-            let name = if damaged { "_dl_stack_used" } else { "_dl_stack_user" };
-
-            let failure = match (links, list.is_empty()) {
-                (Links::Intact, _) | (_, true) => None,
-                (Links::Cycle { from, to }, false) => {
-                    let from = from.index(list.len());
-                    let to = to.index(from + 1);
-                    process.word(list[from].0 + LIST, list[to].0 + LIST);
-                    Some(format!("{name} does not lead back to its head"))
-                }
-                (Links::Broken { at }, false) => {
-                    let at = at.index(list.len());
-                    process.word(list[at].0 + LIST, 0x9900_0000);
-                    Some("unreadable".to_owned())
-                }
-            };
-
-            let threads = thread_pointers(&process);
-            match failure {
-                None => {
-                    let live = given
-                        .iter()
-                        .chain(&allocated)
-                        .filter(|(_, tid)| *tid != 0 && *tid <= u64::from(i32::MAX.cast_unsigned()))
-                        .map(|&(descriptor, tid)| (tid, descriptor))
-                        .collect::<Vec<_>>();
-                    prop_assert_eq!(threads, Ok(live));
-                }
-                Some(reason) => match threads {
-                    Err(TlsError::Failed(message)) => {
-                        prop_assert!(message.contains(&reason), "{message}");
-                    }
-                    threads => prop_assert!(false, "expected {reason}, got {threads:?}"),
-                },
             }
         }
     }

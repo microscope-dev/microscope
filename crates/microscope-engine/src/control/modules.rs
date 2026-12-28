@@ -2,13 +2,9 @@
 //! and TLS module discovery for `Controller<P>` and `PostMortemSession`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::ops::Range;
-use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-
-use object::{Object, ObjectSegment};
 
 use crate::core_file::vdso::VDSO_NAME;
 use crate::debug_info::DebugInfo;
@@ -469,26 +465,6 @@ fn load_observed<P: LiveTraceOps>(
         .collect()
 }
 
-#[allow(dead_code)]
-pub fn identify_mapped_module(mapping: &ModuleMapping) -> Option<(PathBuf, LoadBias)> {
-    if mapping.deleted {
-        return None;
-    }
-
-    let path = if mapping.path.starts_with("/proc") {
-        mapping.path.clone()
-    } else {
-        fs::canonicalize(&mapping.path).ok()?
-    };
-
-    if fs::metadata(&path).ok()?.ino() != mapping.inode {
-        return None;
-    }
-
-    let bias = mapped_module_load_bias(mapping).ok()?;
-    Some((path, bias))
-}
-
 pub fn loader_link_maps(
     ptrace: &impl TargetRead,
     thread: ThreadId,
@@ -563,50 +539,4 @@ fn read_word_offset(
         thread,
         base.checked_add(offset).ok_or(Error::AddressOverflow)?,
     )
-}
-
-#[allow(dead_code)]
-pub fn mapped_module_load_bias(mapping: &ModuleMapping) -> Result<LoadBias> {
-    let page_size = crate::backend::page_size() as u64;
-    debug_assert!(page_size.is_power_of_two(), "a page is {page_size} bytes");
-    let page_mask = !(page_size - 1);
-    let file = object::ReadCache::new(fs::File::open(&mapping.path)?);
-    if let Some(result) = crate::debug_info::elf::elf_load_bias(
-        &file,
-        mapping.start,
-        mapping.file_offset,
-        mapping.executable,
-        page_mask,
-    ) {
-        return result
-            .map(LoadBias::new)
-            .map_err(|()| backend_error(TargetError::LoadBias(mapping.path.clone())));
-    }
-    let object =
-        object::File::parse(&file).map_err(|error| Error::backend(TargetError::Object(error)))?;
-
-    for segment in object.segments() {
-        let (file_offset, _) = segment.file_range();
-        if file_offset & page_mask != mapping.file_offset {
-            continue;
-        }
-
-        let executable = matches!(
-            segment.flags(),
-            object::SegmentFlags::Elf { p_flags } if p_flags & object::elf::PF_X != 0
-        );
-        if executable != mapping.executable {
-            continue;
-        }
-
-        let image_start = segment.address() & page_mask;
-
-        return mapping
-            .start
-            .checked_sub(image_start)
-            .map(LoadBias::new)
-            .ok_or_else(|| backend_error(TargetError::LoadBias(mapping.path.clone())));
-    }
-
-    Err(backend_error(TargetError::LoadBias(mapping.path.clone())))
 }
