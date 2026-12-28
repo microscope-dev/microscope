@@ -1,5 +1,5 @@
 import type { RouteDefinition } from "@solidjs/router";
-import { expect, test } from "vitest";
+import { beforeAll, expect, test } from "vitest";
 
 import { AUDIT_PAGES, type AuditMode, REDIRECTS } from "../e2e/audit-pages";
 import { createProducts } from "../src/product";
@@ -13,22 +13,26 @@ const join = (base: string, path: string) =>
   base === "" ? path : path === "/" || path === "" ? base : `${base}${path}`;
 
 /** Every leaf route the app's table declares, nested and lazy tables included, in order. */
-async function leaves(defs: RouteDefinition | readonly RouteDefinition[], base = "") {
-  const found: string[] = [];
-  for (const def of Array.isArray(defs) ? defs : [defs]) {
-    expect(typeof def.path, `a route under ${base || "/"} has no string path`).toBe("string");
-    const route = join(base, String(def.path));
-    let children: unknown = def.children;
-    if (typeof children === "function") {
-      children = ((await (children as () => Promise<unknown>)()) as { routes: unknown }).routes;
-    }
-    if (Array.isArray(children) ? children.length > 0 : children) {
-      found.push(...(await leaves(children as RouteDefinition[], route)));
-    } else {
-      found.push(route);
-    }
-  }
-  return found;
+async function leaves(
+  defs: RouteDefinition | readonly RouteDefinition[],
+  base = "",
+): Promise<string[]> {
+  const list = Array.isArray(defs) ? defs : [defs];
+  const groups = await Promise.all(
+    list.map(async (def) => {
+      expect(typeof def.path, `a route under ${base || "/"} has no string path`).toBe("string");
+      const route = join(base, String(def.path));
+      let children: unknown = def.children;
+      if (typeof children === "function") {
+        children = ((await (children as () => Promise<unknown>)()) as { routes: unknown }).routes;
+      }
+      if (Array.isArray(children) ? children.length > 0 : children) {
+        return leaves(children as RouteDefinition[], route);
+      }
+      return [route];
+    }),
+  );
+  return groups.flat();
 }
 
 /** A route's patterns as the router expands them: each optional segment there or not. */
@@ -88,8 +92,15 @@ const sample = (route: string) =>
 
 const key = (entry: { route: string; mode: AuditMode }) => `${entry.mode} ${entry.route}`;
 
-test("the viewport audit opens every page the route table serves, in every mode", async () => {
-  const routes = await leaves(appRoutes(products));
+let routes: string[] = [];
+
+// Resolve all lazy product route tables once before tests run so cold Vite transforms under
+// heavy parallel worker load are not charged against the first test's 5s budget.
+beforeAll(async () => {
+  routes = await leaves(appRoutes(products));
+}, 30_000);
+
+test("the viewport audit opens every page the route table serves, in every mode", () => {
   const served = routes
     .flatMap((route) =>
       MODES.filter((mode) => !products.hides(sample(route), mode)).map((mode) =>
@@ -102,8 +113,7 @@ test("the viewport audit opens every page the route table serves, in every mode"
   expect(covered.filter((each) => !served.includes(each))).toEqual([]);
 });
 
-test("each audited path opens the route its entry names", async () => {
-  const routes = await leaves(appRoutes(products));
+test("each audited path opens the route its entry names", () => {
   for (const page of AUDIT_PAGES) {
     const path = (page.path.split("?")[0] ?? "").replaceAll(/\{[a-z]+\}/gu, "1");
     expect(routeFor(routes, path), page.path).toBe(page.route);
@@ -111,8 +121,7 @@ test("each audited path opens the route its entry names", async () => {
   }
 });
 
-test("the router stand-in picks routes as @solidjs/router does", async () => {
-  const routes = await leaves(appRoutes(products));
+test("the router stand-in picks routes as @solidjs/router does", () => {
   expect(routeFor(routes, "/app/machines/keys")).toBe("/app/machines/keys");
   expect(routeFor(routes, "/app/machines/7")).toBe("/app/machines/:id");
   expect(routeFor(routes, "/app/orgs/7")).toBe("/app/orgs/:id");
