@@ -682,9 +682,25 @@ fn open_topdown_for_tids(
     ))
 }
 
+fn may_open_kernel_counter() -> bool {
+    const CAP_SYS_ADMIN: u32 = 21;
+    const CAP_PERFMON: u32 = 38;
+    std::fs::read("/proc/self/status")
+        .ok()
+        .and_then(|status| super::super::proc_status::hex_field(&status, b"CapEff:"))
+        .is_some_and(|eff| eff & ((1_u64 << CAP_SYS_ADMIN) | (1_u64 << CAP_PERFMON)) != 0)
+}
+
 /// Opens a hardware `cycles` counter covering both user and kernel modes so
 /// user-only cycle sampling (`--no-kernel-stacks`) still knows total cycles.
+///
+/// Only attempted when this process holds `CAP_PERFMON` or `CAP_SYS_ADMIN`, so
+/// unprivileged recordings never issue a `perf_event_open` without
+/// `EXCLUDE_KERNEL` and instead use [`ProcCpuTracker`].
 pub(super) fn open_total_cycles_counter(pid: u32, start: u64) -> Option<OwnedFd> {
+    if !may_open_kernel_counter() {
+        return None;
+    }
     let enable_on_exec = (start & sys::flag::ENABLE_ON_EXEC) != 0;
     let fd = sys::open_counter(
         pid,
