@@ -451,10 +451,10 @@ fn an_async_tasks_samples_show_its_own_stack_of_awaits() {
         assert_eq!(
             own,
             [
-                "[task] profile::task::{closure#0}",
-                "profile::task::{closure#0}",
-                "profile::outer::{closure#0}",
-                "profile::inner::{closure#0}",
+                "[task] profile::task",
+                "profile::task",
+                "profile::outer",
+                "profile::inner",
             ],
             "{context}"
         );

@@ -1064,7 +1064,7 @@ fn follows_a_tokio_tasks_awaits(live: bool) {
             .filter(|wait| {
                 wait.functions
                     .iter()
-                    .any(|function| function == "cancel::waiting::{closure#0}")
+                    .any(|function| function == "cancel::waiting")
             })
             .collect::<Vec<_>>()
     };
@@ -1088,8 +1088,8 @@ fn follows_a_tokio_tasks_awaits(live: bool) {
             wait.functions,
             [
                 "awaiting tokio::sync::oneshot::Receiver<u64>",
-                "cancel::waiting::{closure#0}",
-                "cancel::alone::{closure#0}",
+                "cancel::waiting",
+                "cancel::alone",
             ],
             "{wait:?}"
         );

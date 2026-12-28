@@ -292,10 +292,20 @@ fn physical_name(
     qualified(function)
 }
 
-fn qualified(function: &microscope_core::FunctionInfo) -> Arc<str> {
-    function
+pub(crate) fn qualified(function: &microscope_core::FunctionInfo) -> Arc<str> {
+    let Some(named) = function
         .linkage_name
         .as_deref()
         .and_then(microscope_core::demangle::qualified_name)
-        .map_or_else(|| function.name.clone(), Arc::from)
+    else {
+        return function.name.clone();
+    };
+
+    // The symbol of `async fn serve` is `serve::{closure#0}`, for its body.
+    match named.rsplit_once("::{closure#") {
+        Some((serve, number)) if number.ends_with('}') && !function.name.contains('{') => {
+            serve.into()
+        }
+        _ => named.into(),
+    }
 }

@@ -1395,11 +1395,7 @@ pub(super) fn resolve_physical_name(function: &FunctionInfo, elf_name: Option<&s
 }
 
 pub(super) fn resolve_qualified(function: &FunctionInfo) -> Arc<str> {
-    function
-        .linkage_name
-        .as_deref()
-        .and_then(microscope_core::demangle::qualified_name)
-        .map_or_else(|| function.name.clone(), Arc::from)
+    crate::symbolize_line::qualified(function)
 }
 
 pub(super) fn make_owned_line(
