@@ -324,6 +324,16 @@ pub fn following<P: LiveTraceOps>(ctrl: &Controller<P>) -> Option<&Arc<Following
     ctrl.group.as_ref().map(|group| &group.following)
 }
 
+/// Whether this program is here to start the one that the user named, as Cargo is.
+pub fn is_launcher<P: LiveTraceOps>(ctrl: &Controller<P>) -> bool {
+    ctrl.group.as_ref().is_some_and(|group| {
+        let policy = &group.following.policy;
+        group.root
+            && !policy.policy.programs.is_empty()
+            && !policy.names(&ctrl.modules.main.executable)
+    })
+}
+
 pub fn demotes_at_exec<P: LiveTraceOps>(ctrl: &Controller<P>, program: &Path) -> bool {
     ctrl.group
         .as_ref()
@@ -345,8 +355,8 @@ pub struct Policy {
 }
 
 impl Policy {
-    pub(crate) fn decide(&self, program: &Path, inode: Option<u64>) -> Decision {
-        let named = program
+    fn names(&self, program: &Path) -> bool {
+        program
             .file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| {
@@ -354,7 +364,11 @@ impl Policy {
                     .programs
                     .iter()
                     .any(|pattern| matches_glob(pattern, name))
-            });
+            })
+    }
+
+    pub(crate) fn decide(&self, program: &Path, inode: Option<u64>) -> Decision {
+        let named = self.names(program);
         let debug = match self.policy.mode {
             FollowMode::All => true,
             FollowMode::None => false,

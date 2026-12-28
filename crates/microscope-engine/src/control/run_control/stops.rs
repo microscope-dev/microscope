@@ -17,6 +17,7 @@ use super::super::{
     NativeThreadState, PendingSignal, PublicStop, Resume, ResumeGuard, StopBarrier,
     debug_thread_id, exception_info, pending_exception_info, process_id, steps_instructions,
 };
+use crate::target::signals::Signal;
 use crate::target::traits::{LiveTraceOps, is_vanished_tracee};
 
 use super::{continue_thread, resume_awaiting_thread, resume_native, start_next_repair};
@@ -529,7 +530,15 @@ fn handle_signal_stop<P: LiveTraceOps>(
     {
         QUIET
     } else {
-        ctrl.traps.signals.get(pending.signal)
+        // Cargo wakes one of its own threads with SIGUSR1.
+        let own = pending.signal == Signal::sigusr1(ctrl.ptrace.target().os)
+            && !ctrl.traps.signals.is_overridden(pending.signal)
+            && crate::group::following::is_launcher(ctrl);
+        let policy = ctrl.traps.signals.get(pending.signal);
+        SignalPolicy {
+            stop: policy.stop && !own,
+            ..policy
+        }
     };
 
     if policy.stop {

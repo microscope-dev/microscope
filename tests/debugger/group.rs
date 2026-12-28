@@ -290,6 +290,40 @@ async fn the_roots_signal_policy_is_every_members() {
     group.shutdown().await;
 }
 
+/// Cargo wakes one of its own threads with `SIGUSR1` before it starts the
+/// program that `--follow` names.
+#[tokio::test]
+async fn a_program_that_starts_the_named_one_runs_past_its_own_signals() {
+    for (follow, first) in [
+        (named("exec-target"), "SIG35"),
+        (named("signal-policy"), "SIGUSR1"),
+        (FollowPolicy::default(), "SIGUSR1"),
+    ] {
+        let context = format!("{follow:?}");
+        let mut group = Group::new("signal-policy", follow);
+        group.launch(&[]).await;
+
+        let (_, reason) = group.stop().await;
+        assert!(
+            matches!(
+                &reason,
+                StopReason::Exception(signal) if signal.description.starts_with(first)
+            ),
+            "{context}: {reason:?}"
+        );
+        group.inner.continue_all().await.expect("continue");
+        group.run_to_exit().await;
+
+        // The program got every signal.
+        assert_eq!(
+            group.root_status(),
+            MemberState::Exited(ExitStatus::Code(63)),
+            "{context}"
+        );
+        group.shutdown().await;
+    }
+}
+
 #[tokio::test]
 async fn the_roots_catchpoints_are_every_members() {
     let mut group = Group::new("process-tree", FollowPolicy::default());
