@@ -1,4 +1,5 @@
 use super::*;
+use crate::logs_parse::parse_text_level;
 
 #[test]
 fn json_log_timestamps_parse_numeric_s_ms_us_ns_and_rfc3339() {
@@ -199,4 +200,70 @@ fn multiline_joiner_joins_python_tracebacks_and_keeps_unrelated_info_separate() 
             .starts_with("ERROR:shop:lookup failed\nTraceback")
     );
     assert!(flushed_err.2.ends_with("KeyError: 'missing'"));
+}
+
+/// What Rust 1.85 and 1.101 print, with and without a backtrace.
+const RUST_PANICS: [&str; 4] = [
+    "\
+thread 'main' panicked at src/main.rs:2:11:
+no price for the order
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace",
+    "\
+thread 'main' (1874050) panicked at src/main.rs:2:11:
+no price for the order
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace",
+    "\
+thread '<unnamed>' panicked at src/main.rs:2:11:
+no price for the order
+stack backtrace:
+   0: rust_begin_unwind
+             at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:692:5
+   1: core::panicking::panic_fmt
+             at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/panicking.rs:75:14
+   8: __rust_try
+   9: shop::pay
+             at ./src/main.rs:2:5
+  10: shop::main::{{closure}}
+             at ./src/main.rs:6:44
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.",
+    "\
+thread 'tokio-rt-worker' (1874053) panicked at src/main.rs:2:11:
+no price for the order
+stack backtrace:
+   0: __rustc::rust_begin_unwind
+             at /rustc/4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25/library/std/src/panicking.rs:676:5
+   9: <core::option::Option<u32>>::expect
+             at /rustc/4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25/library/core/src/option.rs:971:21
+  10: shop::pay
+             at ./src/main.rs:2:11
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.",
+];
+
+#[test]
+fn a_rust_panic_is_one_record_and_an_error() {
+    for panic in RUST_PANICS {
+        let mut joiner = MultilineJoiner::default();
+        let mut records = Vec::new();
+        let lines = ["the last order panicked at noon", ""]
+            .into_iter()
+            .chain(panic.lines())
+            .chain(["next order", "one more"]);
+        for (at, line) in (1..).zip(lines) {
+            records.extend(joiner.push(at, "stderr", line, at));
+        }
+        records.extend(joiner.flush_idle(100, true));
+
+        let bodies: Vec<_> = records.iter().map(|(_, _, body)| body.as_str()).collect();
+        assert_eq!(
+            bodies,
+            [
+                "the last order panicked at noon",
+                panic,
+                "next order",
+                "one more"
+            ]
+        );
+        assert_eq!(parse_text_level(panic), Some((17, "ERROR")), "{panic}");
+        assert_eq!(parse_text_level(bodies[0]), None);
+    }
 }

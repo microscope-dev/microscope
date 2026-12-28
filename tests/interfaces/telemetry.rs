@@ -1073,6 +1073,36 @@ except KeyError:
 }
 
 #[test]
+fn a_run_that_panics_in_rust_records_one_error_with_its_message() {
+    let scratch = unique_temp_dir("rust-panic");
+    let run_dir = scratch.join("run");
+    let run_out = Command::new(microscope_bin())
+        .args(["run", "--collect", "logs,output", "-o"])
+        .arg(&run_dir)
+        .args(["--", "sh", "-c", "printf x | \"$0\""])
+        .arg(crate::support::Scenario::fixture("caught-rust"))
+        .output()
+        .unwrap();
+    assert!(run_out.status.success(), "{run_out:?}");
+
+    let errors = Command::new(microscope_bin())
+        .args(["logs", "--level", "error", "--format", "json", "--run"])
+        .arg(&run_dir)
+        .output()
+        .unwrap();
+    let errors = serde_json::from_slice::<Value>(&errors.stdout).unwrap();
+    let rows = errors["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{errors:#}");
+    let body = rows[0]["body"].as_str().unwrap();
+    assert!(
+        body.starts_with("thread 'main'") && body.lines().count() == 3,
+        "{body}"
+    );
+
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+#[test]
 fn run_retries_prometheus_metrics_probe_with_backoff_until_server_answers() {
     let scratch = unique_temp_dir("prom-retry");
     let run_dir = scratch.join("run");

@@ -94,6 +94,10 @@ pub fn parse_text_level(text: &str) -> Option<(u8, &'static str)> {
     if first.is_empty() {
         return None;
     }
+    if is_rust_panic_header(first) {
+        return try_parse_level_str("ERROR");
+    }
+
     let prefix = strip_ansi_prefix(first, 96);
     let prefix = prefix.trim_start();
 
@@ -197,10 +201,11 @@ pub fn is_stack_continuation(line: &str) -> bool {
     if line.starts_with('\t') && line.contains(".go:") {
         return true;
     }
-    // Rust: "stack backtrace:", "   0: 0x...", "             at /..."
+    // Rust: "stack backtrace:", "   0: 0x...", "  10: 0x...", "             at /..."
     if line.starts_with("stack backtrace:")
+        || (line.starts_with("note: ") && line.contains("`RUST_BACKTRACE="))
         || line.starts_with("             at ")
-        || (line.starts_with("   ")
+        || (line.starts_with(' ')
             && line
                 .trim_start()
                 .split_once(": ")
@@ -209,6 +214,12 @@ pub fn is_stack_continuation(line: &str) -> bool {
         return true;
     }
     false
+}
+
+/// Returns true for `thread 'main' panicked at src/main.rs:3:5:`. Its message is on the next line.
+#[must_use]
+pub fn is_rust_panic_header(line: &str) -> bool {
+    line.starts_with("thread '") && line.contains(" panicked at ")
 }
 
 /// Returns true for lines that begin or chain a Python traceback.
