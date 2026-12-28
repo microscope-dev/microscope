@@ -65,17 +65,36 @@ impl InlineChains {
             u32::try_from(self.nodes.len())
                 .map_err(|_| SymbolError::BudgetExceeded("inline chain overflow".to_owned()))?,
         );
-        assert!(parent.is_none_or(|p| p.0 < id.0));
+        if let Some(p) = parent
+            && p.0 >= id.0
+        {
+            return Err(SymbolError::MalformedIndex(
+                "invalid inline parent chain id".to_owned(),
+            ));
+        }
         self.nodes.push(node);
         self.ids.insert(node, id);
         Ok(id)
     }
 
-    fn frames(&self, id: ChainId) -> impl Iterator<Item = InlineFrame> + '_ {
-        std::iter::successors(Some(self.nodes[id.0 as usize]), |node| {
-            node.parent.map(|p| self.nodes[p.0 as usize])
-        })
-        .map(|node| node.frame)
+    fn frames(&self, id: ChainId) -> Result<Vec<InlineFrame>, SymbolError> {
+        let mut out = Vec::new();
+        let mut current = Some(id);
+        let mut prev_id = u32::MAX;
+        while let Some(cid) = current {
+            if cid.0 >= prev_id {
+                return Err(SymbolError::MalformedIndex(
+                    "cyclic inline chain".to_owned(),
+                ));
+            }
+            let node = self.nodes.get(cid.0 as usize).ok_or_else(|| {
+                SymbolError::MalformedIndex("inline chain id out of bounds".to_owned())
+            })?;
+            out.push(node.frame);
+            prev_id = cid.0;
+            current = node.parent;
+        }
+        Ok(out)
     }
 }
 
@@ -823,24 +842,34 @@ fn flatten_dwarf_spans(
     };
     let mut i = 0_usize;
 
-    while i < events.len() {
-        let addr = events[i].0;
+    while let Some(&(addr, _)) = events.get(i) {
         if addr > prev_addr
             && let Some(&(_, _, winner_idx)) = active.last()
         {
-            let chain = ranges[winner_idx].chain;
+            let winner = ranges.get(winner_idx).ok_or_else(|| {
+                SymbolError::MalformedIndex("winner range index out of bounds".to_owned())
+            })?;
+            let chain = winner.chain;
             let (inline_start, inline_count) = if let Some(&cached) = materialized.get(&chain) {
                 cached
             } else {
                 let start = inlines.len();
-                inlines.extend(dwarf.chains.frames(chain));
+                let frames = dwarf.chains.frames(chain)?;
+                inlines.extend(frames);
+                let count = u32::try_from(inlines.len() - start).map_err(|_| {
+                    SymbolError::BudgetExceeded("inline frame count overflow".to_owned())
+                })?;
+                if count != winner.depth {
+                    return Err(SymbolError::MalformedIndex(
+                        "inline chain depth mismatch".to_owned(),
+                    ));
+                }
                 let span = (
                     u32::try_from(start).map_err(|_| {
                         SymbolError::BudgetExceeded("inline table overflow".to_owned())
                     })?,
-                    u32::try_from(inlines.len() - start).unwrap_or(u32::MAX),
+                    count,
                 );
-                assert_eq!(span.1, ranges[winner_idx].depth);
                 materialized.insert(chain, span);
                 span
             };
@@ -861,11 +890,18 @@ fn flatten_dwarf_spans(
             }
         }
 
-        while i < events.len() && events[i].0 == addr {
-            let packed = events[i].1;
+        while let Some(&(ev_addr, packed)) = events.get(i) {
+            if ev_addr != addr {
+                break;
+            }
             let is_start = (packed >> 63) != 0;
-            let idx = (packed & ((1_u64 << 63) - 1)) as usize;
-            let entry = (ranges[idx].depth, ranges[idx].order, idx);
+            let idx = usize::try_from(packed & ((1_u64 << 63) - 1)).map_err(|_| {
+                SymbolError::MalformedIndex("range event index out of bounds".to_owned())
+            })?;
+            let range = ranges.get(idx).ok_or_else(|| {
+                SymbolError::MalformedIndex("range index out of bounds".to_owned())
+            })?;
+            let entry = (range.depth, range.order, idx);
             if is_start {
                 if let Err(pos) = active.binary_search(&entry) {
                     active.insert(pos, entry);
@@ -935,4 +971,51 @@ fn normalize_symtab_spans(mut raw: Vec<(u64, u64, u32)>, budget: &ParseBudget) -
         });
     }
     out
+}
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::*;
+
+    #[test]
+    fn inline_chains_rejects_out_of_order_parent_and_out_of_bounds_id_without_panicking() {
+        let mut chains = InlineChains::default();
+        let frame = InlineFrame {
+            function: 1,
+            call_file: 0,
+            call_line: 10,
+        };
+        // Parent id >= next node id must return MalformedIndex error rather than asserting.
+        assert!(matches!(
+            chains.intern(frame, Some(ChainId(0))),
+            Err(SymbolError::MalformedIndex(_))
+        ));
+        assert!(matches!(
+            chains.intern(frame, Some(ChainId(99))),
+            Err(SymbolError::MalformedIndex(_))
+        ));
+
+        let root = chains.intern(frame, None).expect("intern root");
+        assert_eq!(chains.frames(root).expect("valid root").len(), 1);
+        assert!(matches!(
+            chains.frames(ChainId(42)),
+            Err(SymbolError::MalformedIndex(_))
+        ));
+
+        // Depth mismatch during span resolution must return Err rather than assert_eq! panic.
+        let dwarf = DwarfRanges {
+            ranges: vec![RawRange {
+                start: 0x1000,
+                end: 0x1010,
+                depth: 99, // mismatched against root chain depth of 1
+                order: 0,
+                chain: root,
+            }],
+            chains,
+        };
+        assert!(matches!(
+            flatten_dwarf_spans(&dwarf, &ParseBudget::SERVER),
+            Err(SymbolError::MalformedIndex(_))
+        ));
+    }
 }

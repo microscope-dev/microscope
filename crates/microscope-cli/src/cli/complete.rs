@@ -290,16 +290,26 @@ fn exception_words(argument: usize, first: Option<&str>) -> Vec<String> {
 
 const TOGGLES: [&str; 3] = ["views", "step-runtime", "runtime-frames"];
 
+fn split_completion_prefix(line: &str, position: usize) -> (&str, usize) {
+    let mut pos = position.min(line.len());
+    while pos > 0 && !line.is_char_boundary(pos) {
+        pos -= 1;
+    }
+    let before = &line[..pos];
+    let start = before
+        .char_indices()
+        .rfind(|&(_, ch)| ch.is_whitespace())
+        .map_or(0, |(index, ch)| index + ch.len_utf8());
+    (before, start)
+}
+
 pub fn complete(
     line: &str,
     position: usize,
     context: &Context,
     fields: &mut dyn FnMut(&str) -> Vec<String>,
 ) -> (usize, Vec<String>) {
-    let before = &line[..position];
-    let start = before
-        .rfind(char::is_whitespace)
-        .map_or(0, |index| index + 1);
+    let (before, start) = split_completion_prefix(line, position);
     let word = &before[start..];
     let words = before[..start].split_whitespace().collect::<Vec<_>>();
     let Some(first) = words.first() else {
@@ -545,5 +555,36 @@ mod tests {
             (15, names(&["nopass", "noprint", "nostop"]).to_vec())
         );
         assert_eq!(asked, ["record", "records[1 + call]"]);
+    }
+
+    #[test]
+    fn complete_handles_multibyte_unicode_whitespace_and_non_boundary_positions() {
+        let names = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let context = Context {
+            functions: names(&["main"]).into(),
+            ..Context::default()
+        };
+        let mut fields = |_: &str| Vec::new();
+
+        // Non-breaking space (U+00A0, 2 UTF-8 bytes) after "break"
+        let nbsp_line = "break\u{00A0}ma";
+        let (start, candidates) = complete(nbsp_line, nbsp_line.len(), &context, &mut fields);
+        assert_eq!(start, "break\u{00A0}".len());
+        assert_eq!(candidates, vec!["main".to_owned()]);
+
+        // Ideographic space (U+3000, 3 UTF-8 bytes) after "break"
+        let ideo_line = "break\u{3000}ma";
+        let (start, candidates) = complete(ideo_line, ideo_line.len(), &context, &mut fields);
+        assert_eq!(start, "break\u{3000}".len());
+        assert_eq!(candidates, vec!["main".to_owned()]);
+
+        // Mid-UTF-8-character position and out-of-bounds position must clamp safely without panicking.
+        let mid_pos = "break".len() + 1; // inside U+3000
+        let (clamped_start, _) = complete(ideo_line, mid_pos, &context, &mut fields);
+        assert_eq!(clamped_start, 0);
+        let (oob_start, oob_candidates) =
+            complete(ideo_line, ideo_line.len() + 50, &context, &mut fields);
+        assert_eq!(oob_start, "break\u{3000}".len());
+        assert_eq!(oob_candidates, vec!["main".to_owned()]);
     }
 }

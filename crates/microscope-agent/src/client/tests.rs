@@ -96,7 +96,9 @@ fn verify_header(
     let Ok(signature) = URL_SAFE_NO_PAD.decode(encoded) else {
         return false;
     };
-    let msg = signed_message(alg, origin, path, body);
+    let Ok(msg) = signed_message(alg, origin, path, body) else {
+        return false;
+    };
     match alg {
         KeyAlg::Ed25519MlDsa65 => {
             if public_key.bytes().len() != 32 + 1952 || signature.len() != 64 + 3309 {

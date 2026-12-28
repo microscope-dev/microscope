@@ -116,7 +116,7 @@ impl Builtin {
                 value.len() >= 8
                     && (memchr::memchr(b'=', value).is_some()
                         || value.iter().any(|&b| b == 0 || b.is_ascii_whitespace()))
-                    && secret_keyword_set().is_some_and(|re| re.is_match(value))
+                    && secret_keyword_set().is_match(value)
             }
             Self::UrlPasswords => {
                 value.len() >= 8
@@ -156,14 +156,14 @@ impl Builtin {
                 pool.len() >= 8
                     && (memchr::memchr(b'=', pool).is_some()
                         || pool.iter().any(|&b| b.is_ascii_whitespace()))
-                    && secret_keyword_set().is_some_and(|re| re.is_match(pool))
+                    && secret_keyword_set().is_match(pool)
             }
             Self::UrlPasswords => {
                 pool.len() >= 8
                     && memchr::memchr(b'@', pool).is_some()
                     && memchr::memmem::find(pool, b"://").is_some()
             }
-            Self::Tokens => pool.len() >= 14 && token_set().is_some_and(|set| set.is_match(pool)),
+            Self::Tokens => pool.len() >= 14 && token_set().is_match(pool),
             Self::Cards => {
                 let mut run = 0_usize;
                 for &b in pool {
@@ -197,17 +197,13 @@ impl Builtin {
     /// have no NUL separator between adjacent slices.
     pub(super) fn concat_blobs_may_match(self, data: &[u8]) -> bool {
         match self {
-            Self::SecretFlags => {
-                data.len() >= 8 && secret_keyword_set().is_some_and(|re| re.is_match(data))
-            }
+            Self::SecretFlags => data.len() >= 8 && secret_keyword_set().is_match(data),
             Self::UrlPasswords => {
                 data.len() >= 8
                     && memchr::memchr(b'@', data).is_some()
                     && memchr::memmem::find(data, b"://").is_some()
             }
-            Self::Tokens => {
-                data.len() >= 14 && token_concat_set().is_some_and(|set| set.is_match(data))
-            }
+            Self::Tokens => data.len() >= 14 && token_concat_set().is_match(data),
             Self::Cards => {
                 let mut digits = 0_usize;
                 for &b in data {
@@ -224,7 +220,7 @@ impl Builtin {
             Self::IpAddresses => {
                 data.len() >= 2
                     && memchr::memchr2(b'.', b':', data).is_some()
-                    && ip_concat_set().is_some_and(|set| set.is_match(data))
+                    && ip_concat_set().is_match(data)
             }
             Self::HomeDirectories => {
                 data.len() >= 7
@@ -241,9 +237,7 @@ impl Builtin {
         }
         match self {
             Self::Tokens => {
-                let Some(set) = token_set() else {
-                    return;
-                };
+                let set = token_set();
                 let matches = set.matches(value);
                 if !matches.matched_any() {
                     return;
@@ -329,30 +323,24 @@ pub enum SecretFlagArg {
 }
 
 pub fn secret_flag_arg(arg: &str) -> SecretFlagArg {
-    static FLAG_ONLY: LazyLock<Option<Regex>> =
-        LazyLock::new(|| Regex::new(&format!(r"(?i-u)^--?{SECRET_WORDS}$")).ok());
-    static FLAG_VALUE: LazyLock<Option<Regex>> = LazyLock::new(|| {
-        Regex::new(&format!(
+    static FLAG_ONLY: LazyLock<Regex> =
+        LazyLock::new(|| compile_builtin_regex(&format!(r"(?i-u)^--?{SECRET_WORDS}$")));
+    static FLAG_VALUE: LazyLock<Regex> = LazyLock::new(|| {
+        compile_builtin_regex(&format!(
             r"(?is-u)^(?:--?{SECRET_WORDS}|[A-Z_]*{SECRET_WORDS})=(?<value>.+)$"
         ))
-        .ok()
     });
     if !arg.starts_with('-') && memchr::memchr(b'=', arg.as_bytes()).is_none() {
         return SecretFlagArg::None;
     }
-    if !secret_keyword_set().is_some_and(|re| re.is_match(arg.as_bytes())) {
+    if !secret_keyword_set().is_match(arg.as_bytes()) {
         return SecretFlagArg::None;
     }
 
-    if FLAG_ONLY
-        .as_ref()
-        .is_some_and(|re| re.is_match(arg.as_bytes()))
-    {
+    if FLAG_ONLY.is_match(arg.as_bytes()) {
         return SecretFlagArg::NextArg;
     }
-    if let Some(captures) = FLAG_VALUE
-        .as_ref()
-        .and_then(|re| re.captures(arg.as_bytes()))
+    if let Some(captures) = FLAG_VALUE.captures(arg.as_bytes())
         && let Some(value) = captures.name("value")
     {
         return SecretFlagArg::Value(value.range());
@@ -360,21 +348,20 @@ pub fn secret_flag_arg(arg: &str) -> SecretFlagArg {
     SecretFlagArg::None
 }
 
-fn secret_keyword_set() -> Option<&'static Regex> {
-    static RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
-        Regex::new(
+fn secret_keyword_set() -> &'static Regex {
+    static RE: LazyLock<Regex> = LazyLock::new(|| {
+        compile_builtin_regex(
             r"(?i-u)password|passwd|passphrase|token|api[_-]?key|secret|credential|private[_-]?key",
         )
-        .ok()
     });
-    RE.as_ref()
+    &RE
 }
 
 const TOKEN_HAS_VALUE_GROUP: [bool; 7] = [false, true, false, false, false, false, true];
 
-fn token_concat_set() -> Option<&'static RegexSet> {
-    static SET: LazyLock<Option<RegexSet>> = LazyLock::new(|| {
-        RegexSet::new([
+fn token_concat_set() -> &'static RegexSet {
+    static SET: LazyLock<RegexSet> = LazyLock::new(|| {
+        compile_builtin_regex_set(&[
             r"(?-u)(?:AKIA|ASIA)[0-9A-Z]{16}",
             r"(?i-u)aws_secret_access_key[\s\x00]*[=:][\s\x00]*[A-Za-z0-9/+=]{40}",
             r"(?-u)(?:gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{22,255})",
@@ -383,20 +370,18 @@ fn token_concat_set() -> Option<&'static RegexSet> {
             r"(?s-u)-----BEGIN [A-Z ]*PRIVATE KEY-----",
             r"(?i-u)(?:bearer|basic)[\s\x00]+[A-Za-z0-9._~+/=-]{8,}",
         ])
-        .ok()
     });
-    SET.as_ref()
+    &SET
 }
 
-fn ip_concat_set() -> Option<&'static RegexSet> {
-    static SET: LazyLock<Option<RegexSet>> = LazyLock::new(|| {
-        RegexSet::new([
+fn ip_concat_set() -> &'static RegexSet {
+    static SET: LazyLock<RegexSet> = LazyLock::new(|| {
+        compile_builtin_regex_set(&[
             r"(?-u)\d{1,3}(?:\.\d{1,3}){3}",
             r"(?-u)(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}",
         ])
-        .ok()
     });
-    SET.as_ref()
+    &SET
 }
 
 const fn is_email_local(b: u8) -> bool {
@@ -531,17 +516,26 @@ fn has_ipv6_in_context(data: &[u8]) -> bool {
     false
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "built-in secret-redaction regexes are compile-time constants verified by unit tests and must never fail open"
+)]
+fn compile_builtin_regex(pattern: &str) -> Regex {
+    Regex::new(pattern).expect("built-in secret-redaction regex must compile")
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "built-in secret-redaction regex sets are compile-time constants verified by unit tests and must never fail open"
+)]
+fn compile_builtin_regex_set(patterns: &[&str]) -> RegexSet {
+    RegexSet::new(patterns).expect("built-in secret-redaction regex set must compile")
+}
+
 fn compile(patterns: &[&str]) -> Vec<Regex> {
     patterns
         .iter()
-        .filter_map(|pattern| {
-            let compiled = Regex::new(pattern);
-            debug_assert!(
-                compiled.is_ok(),
-                "built-in regex `{pattern}` failed to compile"
-            );
-            compiled.ok()
-        })
+        .map(|pattern| compile_builtin_regex(pattern))
         .collect()
 }
 
@@ -555,9 +549,9 @@ const TOKEN_PATTERNS: [&str; 7] = [
     r"(?i-u)\b(?:bearer|basic)[\s\x00]+(?<value>[A-Za-z0-9._~+/=-]{8,})",
 ];
 
-fn token_set() -> Option<&'static RegexSet> {
-    static SET: LazyLock<Option<RegexSet>> = LazyLock::new(|| RegexSet::new(TOKEN_PATTERNS).ok());
-    SET.as_ref()
+fn token_set() -> &'static RegexSet {
+    static SET: LazyLock<RegexSet> = LazyLock::new(|| compile_builtin_regex_set(&TOKEN_PATTERNS));
+    &SET
 }
 
 fn patterns(builtin: Builtin) -> &'static [Regex] {
@@ -648,4 +642,32 @@ fn ipv6_in_context(value: &[u8], range: &Range<usize>) -> bool {
             && value.get(range.end) == Some(&b']');
     }
     std::str::from_utf8(found).is_ok_and(|text| text.parse::<Ipv6Addr>().is_ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_builtin_secret_redaction_regexes_compile_and_load() {
+        assert!(matches!(
+            secret_flag_arg("--password"),
+            SecretFlagArg::NextArg
+        ));
+        assert!(matches!(
+            secret_flag_arg("--api-key=secret123"),
+            SecretFlagArg::Value(_)
+        ));
+        assert!(secret_keyword_set().is_match(b"password"));
+        assert_eq!(token_concat_set().len(), TOKEN_PATTERNS.len());
+        assert_eq!(token_set().len(), TOKEN_PATTERNS.len());
+        assert_eq!(ip_concat_set().len(), 2);
+        for builtin in Builtin::ALL {
+            assert!(
+                !patterns(builtin).is_empty(),
+                "builtin {builtin:?} must have compiled patterns"
+            );
+        }
+        assert_eq!(patterns(Builtin::Tokens).len(), TOKEN_PATTERNS.len());
+    }
 }

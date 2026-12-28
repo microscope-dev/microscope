@@ -3,7 +3,8 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use proptest::prelude::*;
 
 use super::{
-    EnrollKey, EnrollKeyError, KeyAlg, KeyPair, PollResponse, Server, ServerError, signed_message,
+    EnrollKey, EnrollKeyError, KeyAlg, KeyPair, PollResponse, Server, ServerError,
+    SignedMessageError, signed_message,
 };
 
 #[test]
@@ -13,10 +14,33 @@ fn requests_are_signed_exactly_as_services_checks_them() {
         "https://microscope.dev",
         "/api/agent/v1/refresh",
         b"{\"agent_id\":7}",
-    );
+    )
+    .unwrap();
     assert_eq!(
         message,
         b"ed25519+ml-dsa-65\0microscope agent request v1\0https://microscope.dev\0POST /api/agent/v1/refresh\0{\"agent_id\":7}"
+    );
+}
+
+#[test]
+fn signed_message_rejects_nul_bytes_with_error_instead_of_panicking() {
+    assert_eq!(
+        signed_message(
+            KeyAlg::Ed25519MlDsa65,
+            "https://microscope.dev\0evil",
+            "/api/agent/v1/refresh",
+            b"{}",
+        ),
+        Err(SignedMessageError)
+    );
+    assert_eq!(
+        signed_message(
+            KeyAlg::Ed25519MlDsa65,
+            "https://microscope.dev",
+            "/api/agent/v1/refresh\0evil",
+            b"{}",
+        ),
+        Err(SignedMessageError)
     );
 }
 
@@ -49,7 +73,8 @@ fn hybrid_ed25519_ml_dsa_65_keys_encode_sign_and_verify() {
         "https://microscope.dev",
         "/api/agent/v1/enroll",
         b"{\"agent_id\":7}",
-    );
+    )
+    .unwrap();
     UnparsedPublicKey::new(&ED25519, &pubkey.bytes()[..32])
         .verify(&msg, &sig[..64])
         .unwrap();
