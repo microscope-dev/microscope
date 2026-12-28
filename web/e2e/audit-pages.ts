@@ -131,5 +131,4 @@ export const AUDIT_PAGES: readonly AuditPage[] = [
   { route: "/app/reset-password", mode: "cloud", path: "/app/reset-password", as: "signed-out" },
   { route: "/app/signed-in", mode: "cloud", path: "/app/signed-in", as: "signed-out" },
   { route: "/app/sso", mode: "cloud", path: "/app/sso", as: "signed-out" },
-  { route: "/app/join", mode: "cloud", path: "/app/join", as: "signed-out" },
 ];

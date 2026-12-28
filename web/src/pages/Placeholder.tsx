@@ -1,20 +1,9 @@
 import { useNavigate } from "@solidjs/router";
-import type { JSX } from "@solidjs/web";
 import { onSettled } from "solid-js";
 
 import { Page } from "../ui/PageFrame";
 
 import styles from "../ui/page.module.css";
-
-/** A page that a later epic builds. */
-export function Placeholder(props: { title: string; epic: number; children?: JSX.Element }) {
-  return (
-    <Page title={props.title}>
-      <p class={styles.muted}>This page arrives in epic {props.epic} of the web UI rebuild.</p>
-      {props.children}
-    </Page>
-  );
-}
 
 export function NotFound() {
   return (

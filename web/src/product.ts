@@ -48,7 +48,6 @@ export const AUTH_PAGES: readonly string[] = [
   "/app/signed-in",
   "/app/sso",
   "/app/cli-login",
-  "/app/join",
 ];
 
 const ID = /^[a-z][a-z-]*$/u;

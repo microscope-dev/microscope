@@ -1,7 +1,7 @@
 import type { RouteDefinition } from "@solidjs/router";
 import { lazy } from "solid-js";
 
-import { NotFound, Placeholder, Redirect } from "./pages/Placeholder";
+import { NotFound, Redirect } from "./pages/Placeholder";
 import type { Products } from "./product";
 
 // Sign-in pages are their own chunks, so the shell's first load stays inside the JS budget.
@@ -30,7 +30,6 @@ export function appRoutes(products: Products): RouteDefinition[] {
     { path: "/app/signed-in", component: SignedIn },
     { path: "/app/sso", component: Sso },
     { path: "/app/cli-login", component: CliLogin },
-    { path: "/app/join", component: () => <Placeholder title="Join a session" epic={6} /> },
 
     // The router takes a lazy table's thunk as-is and caches its answer by the thunk.
     ...products.list.map((product) => ({ path: product.base, children: product.routes })),
