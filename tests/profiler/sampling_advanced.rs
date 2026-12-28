@@ -183,6 +183,7 @@ fn a_rolling_window_saves_on_a_trigger_and_keeps_only_its_last_span() {
     let window = Duration::from_millis(100);
     let options = RecordOptions {
         cuts: Cuts::Window(window),
+        stack: StackCopy::Bytes(SMALL_STACK_COPY),
         ..RecordOptions::default()
     };
 
@@ -260,6 +261,7 @@ fn segments_tile_a_recording_and_read_back_as_one() {
         .stderr(Stdio::null());
     let options = RecordOptions {
         cuts: Cuts::Segments(Duration::from_millis(40)),
+        stack: StackCopy::Bytes(SMALL_STACK_COPY),
         ..RecordOptions::default()
     };
 
@@ -391,6 +393,7 @@ fn save_asked_for_at_once(cuts: Cuts, window: &str, segments: &str) {
         .stderr(Stdio::null());
     let options = RecordOptions {
         cuts,
+        stack: StackCopy::Bytes(SMALL_STACK_COPY),
         ..RecordOptions::default()
     };
 
