@@ -23,7 +23,6 @@ thiserror = "2.0"
 [dev-dependencies]
 microscope-probes = { path = "../../sdk/rust-probes" }
 aws-lc-rs = "1.19"
-zerocopy = { version = "0.8", features = ["alloc", "derive"] }
 
 [lints]
 workspace = true

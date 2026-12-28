@@ -23,7 +23,6 @@ thiserror = "2.0"
 
 [dev-dependencies]
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
-zerocopy = { version = "0.8", features = ["alloc", "derive"] }
 
 [lints]
 workspace = true

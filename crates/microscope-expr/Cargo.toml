@@ -15,9 +15,7 @@ workspace = true
 
 [dependencies]
 microscope-core = { path = "../microscope-core" }
-microscope-primitives = { path = "../microscope-primitives" }
 rustc_apfloat = "=0.2.3"
 
 [dev-dependencies]
-microscope-primitives = { path = "../microscope-primitives", features = ["test-strategies"] }
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }

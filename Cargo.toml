@@ -119,28 +119,19 @@ twox-hash = { version = "2.1", default-features = false, features = ["std", "xxh
 microscope-agent = { path = "crates/microscope-agent" }
 
 [dev-dependencies]
-anstyle = "1.0"
-anstyle-query = "1.1"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
 base64 = "0.22"
 expectrl = "0.9"
-flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
-foldhash = "0.2"
 getrandom = "0.3"
 jsonschema = { version = "0.58", default-features = false }
-microscope-data = { path = "crates/microscope-data", features = ["test-strategies"] }
 mimalloc = { version = "0.1", default-features = false }
 nix = { version = "0.31", features = ["feature", "fs", "net", "poll", "process", "resource", "signal", "term", "time"] }
 object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
-proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
-proptest-state-machine = "0.6"
 regex = "1.13"
-rustix = { version = "1.1", features = ["event", "net", "param", "process", "thread"] }
 tokio = { version = "1.52", features = ["fs", "io-std", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 toml = "1.1"
 tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 ureq = { version = "3.6", default-features = false, features = ["rustls"] }
-zerocopy = { version = "0.8", features = ["alloc", "derive"] }
 zstd = "0.14"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

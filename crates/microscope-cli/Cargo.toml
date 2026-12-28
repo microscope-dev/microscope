@@ -25,7 +25,6 @@ microscope-telemetry = { path = "../microscope-telemetry" }
 microscope-visual = { path = "../microscope-visual" }
 nix = { version = "0.31", features = ["feature", "fs", "net", "poll", "process", "resource", "signal", "term", "time"] }
 regex = "1.13"
-rustix = { version = "1.1", features = ["event", "net", "param", "process", "thread"] }
 rustyline = "18.0"
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
@@ -39,7 +38,6 @@ ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 nix = { version = "0.31", features = ["personality"] }
 
 [dev-dependencies]
-jsonschema = { version = "0.58", default-features = false }
 microscope-sql = { path = "../microscope-sql", features = ["querygen"] }
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
 rustc_apfloat = "=0.2.3"

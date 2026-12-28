@@ -2144,16 +2144,12 @@ checksum = "c2a86d3146ed3995b5913c414f6664344b9617457320782e64f0bb44afd49d74"
 name = "microscope"
 version = "0.1.0"
 dependencies = [
- "anstyle",
- "anstyle-query",
  "anyhow",
  "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "clap",
  "expectrl",
- "flate2",
- "foldhash 0.2.0",
  "getrandom 0.3.4",
  "iced-x86",
  "jsonschema",
@@ -2167,10 +2163,7 @@ dependencies = [
  "mimalloc",
  "nix 0.31.3",
  "object",
- "proptest",
- "proptest-state-machine",
  "regex",
- "rustix 1.1.5",
  "serde",
  "serde_json",
  "tokio",
@@ -2178,7 +2171,6 @@ dependencies = [
  "tungstenite",
  "twox-hash",
  "ureq",
- "zerocopy",
  "zstd",
 ]
 
@@ -2248,7 +2240,6 @@ dependencies = [
  "duckdb",
  "getrandom 0.3.4",
  "http-body",
- "jsonschema",
  "microscope-cloud-wire",
  "microscope-data",
  "microscope-engine",
@@ -2259,7 +2250,6 @@ dependencies = [
  "proptest",
  "regex",
  "rustc_apfloat",
- "rustix 1.1.5",
  "rustyline",
  "serde",
  "serde_json",
@@ -2292,15 +2282,12 @@ dependencies = [
 name = "microscope-core"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "cpp_demangle",
  "foldhash 0.2.0",
  "microscope-primitives",
  "proptest",
  "rayon",
  "rustc-demangle",
- "serde",
- "serde_json",
  "thiserror",
  "twox-hash",
 ]
@@ -2393,7 +2380,6 @@ name = "microscope-expr"
 version = "0.1.0"
 dependencies = [
  "microscope-core",
- "microscope-primitives",
  "proptest",
  "rustc_apfloat",
 ]
@@ -2446,7 +2432,6 @@ dependencies = [
  "object",
  "proptest",
  "serde_json",
- "thiserror",
  "twox-hash",
  "zerocopy",
 ]
@@ -2475,10 +2460,7 @@ dependencies = [
  "microscope-primitives",
  "object",
  "proptest",
- "serde_json",
  "thiserror",
- "twox-hash",
- "zerocopy",
 ]
 
 [[package]]
@@ -2497,7 +2479,6 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
- "zerocopy",
 ]
 
 [[package]]
@@ -2619,7 +2600,6 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
- "zerocopy",
 ]
 
 [[package]]
