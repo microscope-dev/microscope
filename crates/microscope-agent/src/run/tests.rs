@@ -2,8 +2,15 @@ use std::collections::BTreeMap;
 
 use proptest::prelude::*;
 
-use super::{AGENT_MAX_JOBS, configure_worker_pool, describe, random_boot_id, route_target, utc};
-use crate::{config::load, store::Status};
+use super::{
+    AGENT_MAX_JOBS, configure_worker_pool, describe, persist_promoted_key, random_boot_id,
+    route_target, utc,
+};
+use crate::{
+    config::load,
+    store::{Status, Store, Stored},
+    wire::KeyPair,
+};
 
 #[test]
 fn utc_matches_known_dates() {
@@ -51,10 +58,10 @@ fn the_route_target_names_the_servers_port() {
 
 #[test]
 fn boot_ids_made_up_look_like_the_kernels() {
-    let id = random_boot_id();
+    let id = random_boot_id().expect("generate random boot id");
     assert_eq!(id.len(), 36);
     assert_eq!(id.matches('-').count(), 4);
-    assert_ne!(id, random_boot_id());
+    assert_ne!(id, random_boot_id().expect("generate second boot id"));
 }
 
 #[test]
@@ -117,4 +124,40 @@ fn agent_worker_pool_is_capped_and_idempotent() {
         configure_worker_pool().expect("repeat configure should succeed"),
         running
     );
+}
+
+#[test]
+fn persist_promoted_key_retains_next_key_when_both_promote_and_save_fail() {
+    let dir = std::env::temp_dir().join(format!("microscope-rekey-persist-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = Store::open(&dir).expect("open store");
+    let next = KeyPair::generate().expect("generate next key");
+    store.save_next_key(&next).expect("save next key");
+
+    // Pre-create a directory at `key` so both `rename(key.next -> key)` and
+    // fallback `save_key` (`rename(tmp -> key)`) fail with EISDIR.
+    std::fs::create_dir(dir.join("key")).expect("create blocking key dir");
+
+    persist_promoted_key(&store, &next);
+
+    // The staged next_key MUST still exist for recovery on next refresh!
+    assert!(
+        matches!(store.next_key().expect("read next_key"), Stored::Found(found)
+            if found.public_key().fingerprint() == next.public_key().fingerprint()),
+        "next_key must not be deleted when both promote_next_key and save_key fail"
+    );
+
+    // Once the obstruction is removed, promote succeeds and removes key.next.
+    std::fs::remove_dir(dir.join("key")).expect("remove blocking dir");
+    persist_promoted_key(&store, &next);
+    assert!(matches!(
+        store.next_key().expect("next_key after promote"),
+        Stored::Missing
+    ));
+    assert!(
+        matches!(store.key().expect("key after promote"), Stored::Found(found)
+        if found.public_key().fingerprint() == next.public_key().fingerprint())
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

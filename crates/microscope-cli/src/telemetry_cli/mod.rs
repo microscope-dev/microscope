@@ -1222,7 +1222,7 @@ mod socket_path_tests {
     #[test]
     fn socket_address_binds_and_connects_beyond_sun_path_limit_without_leaking_symlinks() {
         let mut rnd = [0_u8; 8];
-        let _ = getrandom::fill(&mut rnd);
+        getrandom::fill(&mut rnd).expect("getrandom::fill");
         let tag = u64::from_ne_bytes(rnd);
         let root = std::env::temp_dir().join(format!("uscope-long-uds-{tag:016x}"));
         let deep = root

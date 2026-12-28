@@ -20,7 +20,7 @@ use k8s_openapi::api::{
 };
 use kube::{Api, Client, runtime::watcher};
 use tokio::sync::{mpsc, watch};
-use tonic::codegen::tokio_stream::StreamExt as _;
+use tonic::codegen::tokio_stream::{Stream, StreamExt as _};
 
 use super::{
     normalizer::{RawLog, RawSenderContext, TelemetryEvent, TelemetryStats, unix_now_ns},
@@ -490,8 +490,7 @@ pub fn spawn_node_pod_watch(
                         }
                         Some(Ok(watcher::Event::Init | watcher::Event::InitDone)) => {}
                         Some(Err(err)) => {
-                            let msg = err.to_string();
-                            if msg.contains("403") || msg.contains("Forbidden") {
+                            if is_watcher_forbidden(&err) {
                                 stats.set_receiver_status("k8s_pod_watch", "disabled: RBAC forbidden");
                                 break;
                             }
@@ -554,6 +553,105 @@ pub fn start(
     });
 }
 
+fn is_kube_forbidden(err: &kube::Error) -> bool {
+    matches!(err, kube::Error::Api(resp) if resp.code == 403)
+}
+
+fn is_watcher_forbidden(err: &watcher::Error) -> bool {
+    match err {
+        watcher::Error::InitialListFailed(e)
+        | watcher::Error::WatchStartFailed(e)
+        | watcher::Error::WatchFailed(e) => is_kube_forbidden(e),
+        watcher::Error::WatchError(resp) => resp.code == 403,
+        watcher::Error::NoResourceVersion => false,
+    }
+}
+
+struct ClusterWatchCtx<'a> {
+    node_labels: &'a BTreeMap<String, BTreeMap<String, String>>,
+    default_project: Option<&'a str>,
+    rv_path: Option<&'a Path>,
+    tx: &'a mpsc::Sender<TelemetryEvent>,
+    stats: &'a TelemetryStats,
+}
+
+async fn drive_cluster_event_streams<C, V>(
+    core_stream: C,
+    v1_stream: V,
+    ctx: &ClusterWatchCtx<'_>,
+    mut stop: watch::Receiver<bool>,
+) where
+    C: Stream<Item = Result<watcher::Event<CoreEvent>, watcher::Error>>,
+    V: Stream<Item = Result<watcher::Event<EventsV1Event>, watcher::Error>>,
+{
+    tokio::pin!(core_stream);
+    tokio::pin!(v1_stream);
+    let mut core_done = false;
+    let mut v1_done = false;
+
+    while !core_done || !v1_done {
+        tokio::select! {
+            _ = stop.changed() => {
+                if *stop.borrow() {
+                    break;
+                }
+            }
+            next = core_stream.next(), if !core_done => {
+                match next {
+                    Some(Ok(watcher::Event::Apply(ev) | watcher::Event::InitApply(ev))) => {
+                        if let Some(rv) = &ev.metadata.resource_version
+                            && let Some(p) = ctx.rv_path
+                        {
+                            let _ = save_resource_version(p, rv);
+                        }
+                        let tel = core_event_to_telemetry(&ev, ctx.node_labels, ctx.default_project);
+                        if ctx.tx.try_send(tel).is_err() {
+                            ctx.stats.record_drop("k8s_cluster_events", "queue_full", 1);
+                        }
+                    }
+                    Some(Ok(_)) => {}
+                    Some(Err(err)) => {
+                        if is_watcher_forbidden(&err) {
+                            ctx.stats.set_receiver_status("k8s_cluster_events", "disabled: RBAC forbidden");
+                            core_done = true;
+                        } else {
+                            ctx.stats.record_drop("k8s_cluster_events", "watch_error", 1);
+                        }
+                    }
+                    None => {
+                        core_done = true;
+                    }
+                }
+            }
+            next = v1_stream.next(), if !v1_done => {
+                match next {
+                    Some(Ok(watcher::Event::Apply(ev) | watcher::Event::InitApply(ev))) => {
+                        let tel = events_v1_to_telemetry(&ev, ctx.default_project);
+                        if ctx.tx.try_send(tel).is_err() {
+                            ctx.stats.record_drop("k8s_cluster_events", "queue_full", 1);
+                        }
+                    }
+                    Some(Ok(_)) => {}
+                    Some(Err(err)) => {
+                        if is_watcher_forbidden(&err) {
+                            ctx.stats.set_receiver_status(
+                                "k8s_cluster_events_v1",
+                                "disabled: RBAC forbidden",
+                            );
+                            v1_done = true;
+                        } else {
+                            ctx.stats.record_drop("k8s_cluster_events", "watch_error", 1);
+                        }
+                    }
+                    None => {
+                        v1_done = true;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Spawns the cluster-wide watchers (`v1/Event`, `events.k8s.io/v1/Event`, `v1/Node`)
 /// used by `microscope agent run --cluster`.
 pub fn spawn_cluster_watchers(
@@ -562,7 +660,7 @@ pub fn spawn_cluster_watchers(
     rv_path: Option<std::path::PathBuf>,
     tx: mpsc::Sender<TelemetryEvent>,
     stats: Arc<TelemetryStats>,
-    mut stop: watch::Receiver<bool>,
+    stop: watch::Receiver<bool>,
 ) {
     tokio::spawn(async move {
         let node_api: Api<Node> = Api::all(client.clone());
@@ -580,46 +678,16 @@ pub fn spawn_cluster_watchers(
 
         let core_stream = watcher::watcher(core_ev_api, watcher::Config::default());
         let v1_stream = watcher::watcher(v1_ev_api, watcher::Config::default());
-        tokio::pin!(core_stream);
-        tokio::pin!(v1_stream);
         stats.set_receiver_status("k8s_cluster_events", "watching cluster events");
 
-        loop {
-            tokio::select! {
-                _ = stop.changed() => {
-                    if *stop.borrow() {
-                        break;
-                    }
-                }
-                next = core_stream.next() => {
-                    if let Some(Ok(watcher::Event::Apply(ev) | watcher::Event::InitApply(ev))) = next {
-                        if let Some(rv) = &ev.metadata.resource_version
-                            && let Some(p) = &rv_path
-                        {
-                            let _ = save_resource_version(p, rv);
-                        }
-                        let tel = core_event_to_telemetry(&ev, &node_labels, default_project.as_deref());
-                        if tx.try_send(tel).is_err() {
-                            stats.record_drop("k8s_cluster_events", "queue_full", 1);
-                        }
-                    } else if let Some(Err(err)) = next {
-                        let msg = err.to_string();
-                        if msg.contains("403") || msg.contains("Forbidden") {
-                            stats.set_receiver_status("k8s_cluster_events", "disabled: RBAC forbidden");
-                            break;
-                        }
-                    }
-                }
-                next = v1_stream.next() => {
-                    if let Some(Ok(watcher::Event::Apply(ev) | watcher::Event::InitApply(ev))) = next {
-                        let tel = events_v1_to_telemetry(&ev, default_project.as_deref());
-                        if tx.try_send(tel).is_err() {
-                            stats.record_drop("k8s_cluster_events", "queue_full", 1);
-                        }
-                    }
-                }
-            }
-        }
+        let ctx = ClusterWatchCtx {
+            node_labels: &node_labels,
+            default_project: default_project.as_deref(),
+            rv_path: rv_path.as_deref(),
+            tx: &tx,
+            stats: &stats,
+        };
+        drive_cluster_event_streams(core_stream, v1_stream, &ctx, stop).await;
     });
 }
 
@@ -815,6 +883,88 @@ mod tests {
             }
             let _ = stop_tx.send(true);
             let _ = srv_stop_tx.send(true);
+        });
+    }
+
+    #[test]
+    fn watcher_forbidden_matches_api_status_403_not_arbitrary_message_text() {
+        let forbidden = watcher::Error::InitialListFailed(kube::Error::Api(Box::new(
+            kube::core::Status::failure("pods is forbidden", "Forbidden").with_code(403),
+        )));
+        assert!(is_watcher_forbidden(&forbidden));
+
+        let watch_403 = watcher::Error::WatchError(Box::new(
+            kube::core::Status::failure("events forbidden", "Forbidden").with_code(403),
+        ));
+        assert!(is_watcher_forbidden(&watch_403));
+
+        // A 500 error whose message mentions "403" must NOT be misclassified as RBAC forbidden.
+        let server_err_mentioning_403 =
+            watcher::Error::InitialListFailed(kube::Error::Api(Box::new(
+                kube::core::Status::failure(
+                    "upstream proxy returned 403 Forbidden",
+                    "InternalError",
+                )
+                .with_code(500),
+            )));
+        assert!(!is_watcher_forbidden(&server_err_mentioning_403));
+    }
+
+    #[test]
+    fn cluster_event_streams_exit_cleanly_without_spinning_on_stream_end_or_v1_403() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (tx, mut rx) = mpsc::channel(16);
+            let stats = TelemetryStats::default();
+            let (_stop_tx, stop_rx) = watch::channel(false);
+
+            let core_stream = tonic::codegen::tokio_stream::empty::<
+                Result<watcher::Event<CoreEvent>, watcher::Error>,
+            >();
+            let v1_ev = EventsV1Event {
+                metadata: ObjectMeta {
+                    name: Some("ev-1".into()),
+                    namespace: Some("default".into()),
+                    ..Default::default()
+                },
+                note: Some("scheduled".into()),
+                ..Default::default()
+            };
+            let v1_403 = watcher::Error::WatchError(Box::new(
+                kube::core::Status::failure("forbidden", "Forbidden").with_code(403),
+            ));
+            let v1_stream = tonic::codegen::tokio_stream::iter(vec![
+                Ok(watcher::Event::Apply(v1_ev)),
+                Err(v1_403),
+            ]);
+
+            let node_labels = BTreeMap::new();
+            let ctx = ClusterWatchCtx {
+                node_labels: &node_labels,
+                default_project: Some("infra"),
+                rv_path: None,
+                tx: &tx,
+                stats: &stats,
+            };
+            tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                drive_cluster_event_streams(core_stream, v1_stream, &ctx, stop_rx),
+            )
+            .await
+            .expect("cluster streams must terminate promptly instead of spinning on None");
+
+            assert!(rx.try_recv().is_ok(), "expected v1 event before 403");
+            let snap = stats.snapshot();
+            assert!(
+                snap.receivers
+                    .get("k8s_cluster_events_v1")
+                    .is_some_and(|s| s.contains("RBAC forbidden")),
+                "expected v1 403 status, got {:?}",
+                snap.receivers
+            );
         });
     }
 }

@@ -217,7 +217,9 @@ pub fn socket_address(path: &Path) -> io::Result<(PathBuf, Option<SocketPathGuar
         }
         for _ in 0..16 {
             let mut rnd = [0_u8; 8];
-            let _ = getrandom::fill(&mut rnd);
+            getrandom::fill(&mut rnd).map_err(|err| {
+                io::Error::other(format!("CSPRNG failed generating socket symlink: {err}"))
+            })?;
             let mut hex = String::with_capacity(16);
             for b in rnd {
                 use std::fmt::Write as _;
