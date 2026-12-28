@@ -458,3 +458,31 @@ fn the_step_setting_enters_the_runtime_until_turned_off() {
         ],
     );
 }
+
+#[test]
+fn the_step_setting_enters_std_until_turned_off() {
+    let project = Project::new("config-step-std");
+    project.project("[step]\nruntime = \"enter\"\n");
+    let program = fixture("build/test-programs/std-steps-rust");
+    let source = "tests/fixtures/rust/std-steps.rs";
+
+    let at = format!(
+        "break {source}:{}",
+        support::source_line(source, "// STEP: sort")
+    );
+    let steps = |setting: &[&str]| {
+        let mut arguments = vec!["debug", "--batch", "-e", &at, "-e", "run"];
+        for command in setting {
+            arguments.extend(["-e", command]);
+        }
+        arguments.extend(["-e", "step", program.to_str().expect("UTF-8 path")]);
+        succeeded(&project.run(&arguments)).0
+    };
+
+    let entered = steps(&[]);
+    assert!(entered.contains("library/alloc/src/"), "{entered}");
+
+    let after = support::source_line(source, "// INTO: sort");
+    let passed = steps(&["set step-runtime off"]);
+    assert!(passed.contains(&format!("{source}:{after}")), "{passed}");
+}

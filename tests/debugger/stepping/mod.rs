@@ -1506,3 +1506,83 @@ fn assert_inline_backtrace(fixture: &str, trace: &microscope::Backtrace) {
         [Some(7), Some(14), Some(28)]
     );
 }
+
+/// Stops at `line` of `std-steps.rs`.
+async fn at_std_step(line: &str) -> Scenario {
+    let mut scenario = Scenario::launch("std-steps-rust");
+    let at = source_line(STD_STEPS, line);
+    let breakpoint = scenario.add_source_breakpoint(STD_STEPS, at).await;
+    assert!(
+        matches!(scenario.run_to_stop().await, StopReason::Breakpoint { .. }),
+        "{line}"
+    );
+    scenario.remove_breakpoint(breakpoint.id).await;
+    scenario
+}
+
+const STD_STEPS: &str = "tests/fixtures/rust/std-steps.rs";
+
+#[tokio::test]
+async fn step_runs_through_rusts_std_into_the_programs_own_code() {
+    for (from, into) in [
+        ("// STEP: operator", "// INTO: operator"),
+        ("// STEP: dynamic", "// INTO: dynamic"),
+        ("Some(area).map", "// INTO: closure"),
+        ("for number in &doubled", "// INTO: loop"),
+        ("for number in Countdown", "// INTO: iterator"),
+        ("// STEP: drop", "// INTO: drop"),
+        ("// STEP: question", "// INTO: question"),
+        ("// STEP: print", "// INTO: print"),
+        ("// STEP: sort", "// INTO: sort"),
+    ] {
+        let mut scenario = at_std_step(from).await;
+        let into = source_line(STD_STEPS, into);
+        let mut lines = Vec::new();
+
+        while lines.last() != Some(&into) {
+            assert!(lines.len() < 6, "{from}: {lines:?} but not {into}");
+            let kind = StepKind::IntoSource;
+            assert_eq!(
+                scenario.step_to_stop(kind).await,
+                StopReason::Step { kind },
+                "{from}: {lines:?}"
+            );
+
+            let location = scenario
+                .operation("location", scenario.handle().current_location())
+                .await;
+            let source = location.image.source.expect("a line");
+            let image = scenario.handle().module_image();
+            let file = image.source_file(source.file).expect("its file");
+            assert!(
+                file.path.ends_with(STD_STEPS),
+                "{from}: {lines:?}, then {}:{}",
+                file.path.display(),
+                source.line
+            );
+            lines.push(source.line.get());
+        }
+
+        scenario.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn a_breakpoint_in_rusts_std_stops_there_and_steps_on_from_it() {
+    let mut scenario = Scenario::launch("std-steps-rust");
+    let breakpoint = scenario.add_breakpoint("sort").await;
+    assert_eq!(breakpoint.locations.len(), 1, "{breakpoint:?}");
+    assert!(matches!(
+        scenario.run_to_stop().await,
+        StopReason::Breakpoint { .. }
+    ));
+
+    let kind = StepKind::IntoSource;
+    assert_eq!(scenario.step_to_stop(kind).await, StopReason::Step { kind });
+    let location = scenario
+        .operation("location", scenario.handle().current_location())
+        .await;
+    let function = location_function(&location).expect("a function");
+    assert!(function.starts_with("stable_sort"), "{function}");
+    scenario.shutdown().await;
+}

@@ -121,6 +121,11 @@ pub fn rust_role(namespace: &str, name: &str) -> Option<CodeRole> {
         || is_rust_primitive_or_core_trait_impl(namespace)
         || (within("alloc::boxed") && (named("poll") || named("deref_mut"))))
     .then_some(CodeRole::Wrapper)
+    .or_else(|| {
+        // The rest of std is no wrapper, which profiles would fold into its
+        // caller, but it is not the user's code either: steps run through it.
+        (within("core") || within("alloc") || within("std")).then_some(CodeRole::RuntimeInternal)
+    })
 }
 
 fn is_trivial_option_result_wrapper(name: &str) -> bool {
@@ -478,10 +483,21 @@ mod tests {
         }
 
         for (namespace, name) in [
-            ("rcore::rand::dist", "h_eval"),
-            ("rcore::rand::chacha_simd::imp", "fill_blocks_sse2"),
             ("alloc::vec", "push"),
             ("std::collections::hash::map", "insert"),
+            ("core::result::Result<u8, ()>", "expect"),
+        ] {
+            assert_eq!(
+                rust_role(namespace, name),
+                Some(CodeRole::RuntimeInternal),
+                "{namespace}::{name}"
+            );
+        }
+
+        for (namespace, name) in [
+            ("rcore::rand::dist", "h_eval"),
+            ("rcore::rand::chacha_simd::imp", "fill_blocks_sse2"),
+            ("allocator::pool", "take"),
         ] {
             assert_eq!(rust_role(namespace, name), None, "{namespace}::{name}");
         }

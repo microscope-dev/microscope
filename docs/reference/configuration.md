@@ -23,6 +23,21 @@ An unknown key or a value of the wrong type is an error.
 `[aliases]`, `[startup]`, `[projects]`, `[[launch]]`, and `[[source-map]]` can only be
 set in a file.
 
+## `[step]`
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `runtime` | `"skip"` | What `step` does at a call into a language runtime, such as Go's, tokio's, or Rust's `core`, `alloc` and `std`. `skip` passes over the runtime's own code, and `enter` stops in it. |
+| `skip` | `[]` | Globs of source files that steps pass through, such as `"**/node_modules/**"`. Steps in JavaScript honor them. |
+
+`set step-runtime on` and `set step-runtime off` change `runtime` for the session.
+A breakpoint in the runtime still stops there, and steps go on from it.
+
+```toml
+[step]
+runtime = "enter"
+```
+
 ## `[record]`
 
 `microscope record` reads `[record]` from the user's file only. A project's file that

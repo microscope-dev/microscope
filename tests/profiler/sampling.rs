@@ -1360,3 +1360,15 @@ fn the_recorded_command_keeps_each_argument_whole() {
     );
     assert_eq!(command.text, format!("{program} 1 two words  --last"));
 }
+
+#[test]
+fn rusts_small_std_functions_count_for_their_caller() {
+    let command = Command::new(Scenario::fixture("wrapped-rust"));
+    let recording = record(command, &RecordOptions::default()).expect("record");
+    assert!(recording.status.success(), "{}", recording.status);
+
+    let top = recording.profile.top(StackView::Code);
+    let all: u64 = top.iter().map(|cost| cost.own).sum();
+    assert_eq!(top[0].name, "wrapped::mixed", "{:?}", &top[..3]);
+    assert!(top[0].own * 10 >= all * 9, "{} of {all}", top[0].own);
+}
