@@ -1534,6 +1534,12 @@ async fn step_runs_through_rusts_std_into_the_programs_own_code() {
         ("// STEP: question", "// INTO: question"),
         ("// STEP: print", "// INTO: print"),
         ("// STEP: sort", "// INTO: sort"),
+        // std calls these back, from deep inside.
+        ("// STEP: collect", "// INTO: collect"),
+        ("few.sort_by_key", "// INTO: compare"),
+        ("STEP: display", "// INTO: display"),
+        // This one runs in another thread, so the step ends on the next line.
+        ("// STEP: thread", "// INTO: thread"),
     ] {
         let mut scenario = at_std_step(from).await;
         let into = source_line(STD_STEPS, into);

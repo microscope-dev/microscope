@@ -16,6 +16,12 @@ impl std::ops::Add for Point {
     }
 }
 
+impl std::fmt::Display for Point {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "at {}", self.x) // INTO: display
+    }
+}
+
 struct Countdown(u32);
 
 impl Iterator for Countdown {
@@ -77,7 +83,15 @@ fn main() {
     }
 
     println!("{total} {half:?} {:?}", parsed("7")); // STEP: print
-    let count = std::hint::black_box(200_000_u32); // INTO: print
+    println!("{point}"); // INTO: print, STEP: display
+    let mut few = [3, 1, 2];
+    few.sort_by_key(|number| {
+        number ^ 5 // INTO: compare
+    });
+    let joined = std::thread::spawn(move || few[0]).join(); // STEP: thread
+    assert_eq!(joined.ok(), Some(few[0])); // INTO: thread
+
+    let count = std::hint::black_box(200_000_u32);
     let mut numbers: Vec<u32> = (0..count)
         .map(|number| number.wrapping_mul(2_654_435_761))
         .collect();

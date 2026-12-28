@@ -304,6 +304,9 @@ fn escape_undescribed_code<P: LiveTraceOps>(
     if let Some(target) = call_out {
         escape.insert(target);
     }
+    if into && in_rust_std(ctrl, registers.program_counter()) {
+        escape.extend(functions_beside(&caller));
+    }
 
     let execution = active_execution(ctrl)?;
     super::breakpoints::install_additional_plan_breakpoints(ctrl, execution, &escape)?;
@@ -314,6 +317,32 @@ fn escape_undescribed_code<P: LiveTraceOps>(
 
     super::run_control::continue_thread(ctrl, pid)?;
     Ok(true)
+}
+
+fn in_rust_std<P: LiveTraceOps>(ctrl: &Controller<P>, pc: VirtualAddress) -> bool {
+    located(ctrl, pc)
+        .and_then(|located| located.location.function?.linkage_name)
+        .and_then(|name| microscope_core::demangle::demangle(&name))
+        .is_some_and(|name| crate::runtime_model::rust::standard_library_function(&name))
+}
+
+/// The functions written in the file that calls std, which may call them back:
+/// a closure it is given, or a type's `Display`, `Ord` or `Iterator`.
+fn functions_beside(caller: &Located<'_>) -> Vec<VirtualAddress> {
+    let Some(file) = caller.location.source.as_ref().map(|source| source.file) else {
+        return Vec::new();
+    };
+
+    caller
+        .image
+        .functions()
+        .filter(|function| function.role() == CodeRole::Ordinary)
+        .filter(|function| function.declaration().is_some_and(|at| at.file == file))
+        .flat_map(crate::image::functions::Function::instances)
+        .filter(|instance| instance.is_out_of_line())
+        .filter_map(crate::image::functions::CodeInstance::breakpoint_entry)
+        .filter_map(|entry| caller.module.virtual_address(entry.address).ok())
+        .collect()
 }
 
 pub(super) fn complete_user_step<P: LiveTraceOps>(

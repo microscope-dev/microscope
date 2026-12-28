@@ -44,8 +44,18 @@ pub fn standard_library_function(name: &str) -> bool {
         }
     }
 
+    // Only std can give methods to a type without a path, such as `[T]` or `str`.
+    let builtin = |path: &str| {
+        path.split(['<', '['])
+            .next()
+            .is_some_and(|head| !head.contains("::"))
+    };
+
     trait_at.map_or_else(
-        || standard(inner.get(..end).unwrap_or(inner)),
+        || {
+            let of = inner.get(..end).unwrap_or(inner);
+            standard(of) || builtin(of)
+        },
         |at| {
             standard(inner.get(..at).unwrap_or_default())
                 && standard(inner.get(at + 4..end).unwrap_or_default())

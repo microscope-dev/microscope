@@ -683,11 +683,15 @@ mod tests {
             "<&dyn core::ops::function::Fn<()> as core::ops::function::FnOnce<()>>::call_once",
             "alloc::raw_vec::finish_grow",
             "<alloc::vec::Vec<app::Row> as core::fmt::Debug>::fmt",
+            "<[app::Row]>::sort_by_key::<u32, app::main::{closure#0}>",
+            "<str>::trim",
         ] {
             assert!(super::standard_library_function(name), "{name}");
         }
         for name in [
             "<app::Config as core::fmt::Debug>::fmt",
+            "<app::Config>::load",
+            "<app::Config<[u8; 4]>>::load",
             "<std::fs::File as app::Settings>::load",
             "<std::collections::HashMap<u8, Vec<u8>> as app::Store<u8>>::save",
             "app::load::<std::fs::File>",
