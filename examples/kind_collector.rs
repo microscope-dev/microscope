@@ -12,13 +12,14 @@ use std::{
 
 #[cfg(target_os = "linux")]
 use microscope_agent::telemetry::{
-    TelemetryConfig, TelemetryRuntime, lifecycle_starter,
+    Error as TelemetryError, Result as TelemetryResult, TelemetryConfig, TelemetryRuntime,
+    lifecycle_starter,
     normalizer::{NormalizedBatch, NormalizerConfig, TelemetrySink},
 };
 use microscope_cli::local_store::LocalStore;
 #[cfg(not(target_os = "linux"))]
 use microscope_cli::microscope_telemetry::{
-    TelemetryConfig, TelemetryRuntime,
+    Error as TelemetryError, Result as TelemetryResult, TelemetryConfig, TelemetryRuntime,
     normalizer::{NormalizedBatch, NormalizerConfig, TelemetrySink},
 };
 use microscope_data::sanitize::{Builtin, HashKey, Sanitizer};
@@ -29,14 +30,13 @@ struct Sink {
 }
 
 impl TelemetrySink for Sink {
-    fn emit(&mut self, batch: NormalizedBatch) -> microscope::telemetry::Result<()> {
-        self.emit_inner(batch)
-            .map_err(microscope::telemetry::Error::sink)
+    fn emit(&mut self, batch: NormalizedBatch) -> TelemetryResult<()> {
+        self.emit_inner(batch).map_err(TelemetryError::sink)
     }
 }
 
 impl Sink {
-    fn emit_inner(&mut self, mut batch: NormalizedBatch) -> anyhow::Result<()> {
+    fn emit_inner(&self, mut batch: NormalizedBatch) -> anyhow::Result<()> {
         // The lifecycle probe sees the host. Never export unrelated process activity.
         if let Some(logs) = &mut batch.logs {
             logs.records.retain(|r| match r.event.as_str() {
