@@ -88,9 +88,15 @@ fn load_bias_for<'data, Elf: FileHeader<Endian = Endianness>, R: ReadRef<'data>>
             return start.checked_sub(image_start).ok_or(());
         }
         // Bun AOT executables `mmap` an executable sub-range of the `.bun` section
-        // from a read/write `PT_LOAD` segment. Fall back to any `PT_LOAD` segment
-        // whose file range covers `file_offset` when no exact segment start matches.
-        if executable && subsegment_fallback.is_none() {
+        // from a read/write `PT_LOAD` segment. Fall back only to a non-executable,
+        // writable `PT_LOAD` segment covering `file_offset` so executable sub-range
+        // remaps from `PF_X` segments (such as V8's embedded builtins) still take
+        // the runtime code-copy path.
+        if executable
+            && !seg_exec
+            && (segment.p_flags(endian) & elf::PF_W) != 0
+            && subsegment_fallback.is_none()
+        {
             let p_filesz: u64 = segment.p_filesz(endian).into();
             let seg_file_start = p_offset & page_mask;
             let seg_file_end = p_offset.saturating_add(p_filesz);
@@ -419,6 +425,75 @@ mod tests {
             (bytes_read.get() as u64) < len / 10,
             "header-only parse read {} bytes of {len}-byte binary",
             bytes_read.get()
+        );
+    }
+
+    #[test]
+    fn subsegment_fallback_matches_only_writable_non_exec_segments() {
+        let mut elf = vec![0_u8; 64 + 3 * 56];
+        // ELF64 little-endian header with 3 PT_LOAD program headers at offset 64.
+        elf[0..4].copy_from_slice(b"\x7fELF");
+        elf[4] = elf::ELFCLASS64;
+        elf[5] = elf::ELFDATA2LSB;
+        elf[6] = 1;
+        elf[16..18].copy_from_slice(&elf::ET_DYN.to_le_bytes());
+        elf[18..20].copy_from_slice(&elf::EM_X86_64.to_le_bytes());
+        elf[20..24].copy_from_slice(&1_u32.to_le_bytes());
+        elf[32..40].copy_from_slice(&64_u64.to_le_bytes()); // e_phoff
+        elf[52..54].copy_from_slice(&64_u16.to_le_bytes()); // e_ehsize
+        elf[54..56].copy_from_slice(&56_u16.to_le_bytes()); // e_phentsize
+        elf[56..58].copy_from_slice(&3_u16.to_le_bytes()); // e_phnum
+
+        let write_phdr = |buf: &mut [u8], idx: usize, flags: u32, off: u64, vaddr: u64, sz: u64| {
+            let base = 64 + idx * 56;
+            buf[base..base + 4].copy_from_slice(&elf::PT_LOAD.to_le_bytes());
+            buf[base + 4..base + 8].copy_from_slice(&flags.to_le_bytes());
+            buf[base + 8..base + 16].copy_from_slice(&off.to_le_bytes());
+            buf[base + 16..base + 24].copy_from_slice(&vaddr.to_le_bytes());
+            buf[base + 32..base + 40].copy_from_slice(&sz.to_le_bytes());
+            buf[base + 40..base + 48].copy_from_slice(&sz.to_le_bytes());
+        };
+        // Seg 0: R E (.text + V8 embedded builtins)
+        write_phdr(&mut elf, 0, elf::PF_R | elf::PF_X, 0x1000, 0x1000, 0x20000);
+        // Seg 1: R W (Bun AOT .bun section)
+        write_phdr(
+            &mut elf,
+            1,
+            elf::PF_R | elf::PF_W,
+            0x30000,
+            0x40000,
+            0x20000,
+        );
+        // Seg 2: R   (.rodata)
+        write_phdr(&mut elf, 2, elf::PF_R, 0x60000, 0x70000, 0x10000);
+
+        let page_mask = !0xfff_u64;
+        let mapped = 0x7f00_0010_0000_u64;
+
+        // Exact R E segment start matches.
+        assert_eq!(
+            elf_load_bias(elf.as_slice(), mapped, 0x1000, true, page_mask),
+            Some(Ok(mapped - 0x1000))
+        );
+        // Executable sub-range inside R E segment (e.g. V8 remapped builtins) must NOT match.
+        assert_eq!(
+            elf_load_bias(elf.as_slice(), mapped, 0x5000, true, page_mask),
+            Some(Err(()))
+        );
+        // Executable sub-range inside R W segment (Bun AOT .bun) matches.
+        assert_eq!(
+            elf_load_bias(elf.as_slice(), mapped, 0x38000, true, page_mask),
+            Some(Ok(mapped - 0x48000))
+        );
+        // Executable sub-range inside read-only R segment must NOT match.
+        assert_eq!(
+            elf_load_bias(elf.as_slice(), mapped, 0x64000, true, page_mask),
+            Some(Err(()))
+        );
+        // Non-executable sub-range inside R W segment must NOT match.
+        assert_eq!(
+            elf_load_bias(elf.as_slice(), mapped, 0x38000, false, page_mask),
+            Some(Err(()))
         );
     }
 }
