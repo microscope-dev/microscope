@@ -24,7 +24,7 @@
         overlays = [ rust-overlay.overlays.default ];
       };
       # The supported Zig release. Fixtures, the std visualizers, and the DW_AT_producer
-      # check in build-test-programs.sh all target exactly this version.
+      # check in scripts/build_fixtures.py all target exactly this version.
       zigVersion = "0.17.1";
       mkZig = targetSystem:
         let package = (import nixpkgs-zig { system = targetSystem; }).zig_0_17;

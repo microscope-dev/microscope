@@ -262,12 +262,12 @@ fuzz *ARGS:
     [[ " {{decoding_fuzz_targets}} " == *" $target "* ]] && leaks=0
     ASAN_OPTIONS="detect_leaks=$leaks" cargo fuzz run --codegen-units 16 "$target" -- -detect_leaks="$leaks" "$@"
 
-# Developer tools & benchmarks: `just tool <bench|bench-smoke|cache-push|compiler-matrix|overhead|syscall-overhead|snapshot-pause|node-load|chunk-bench|dump|timings|unwind-oracle|probe-cost|profile-instructions|profile-heap|profile-counters|bench-large> [args]`.
+# Developer tools & benchmarks: `just tool <bench|bench-smoke|cache-push|compiler-matrix|overhead|syscall-overhead|snapshot-pause|node-load|chunk-bench|dump|timings|unwind-oracle|probe-cost|profile-instructions|profile-heap|profile-counters> [args]`.
 [group('focused')]
 [script("bash", "-euo", "pipefail")]
 tool *ARGS:
     if (( $# == 0 )); then
-        echo "usage: just tool <bench|bench-smoke|cache-push|compiler-matrix|overhead|syscall-overhead|snapshot-pause|node-load|chunk-bench|dump|timings|unwind-oracle|probe-cost|profile-instructions|profile-heap|profile-counters|bench-large> [args...]" >&2
+        echo "usage: just tool <bench|bench-smoke|cache-push|compiler-matrix|overhead|syscall-overhead|snapshot-pause|node-load|chunk-bench|dump|timings|unwind-oracle|probe-cost|profile-instructions|profile-heap|profile-counters> [args...]" >&2
         exit 2
     fi
     cmd="$1"; shift
@@ -323,7 +323,7 @@ tool *ARGS:
                 ./target/release/microscope record -o /dev/null -- ./build/test-programs/probes cost-on "$count" | grep "a zone"
             ' _ "$@"
             ;;
-        profile-instructions|profile-heap|profile-counters|bench-large)
+        profile-instructions|profile-heap|profile-counters)
             exec just "$cmd" "$@"
             ;;
         *) echo "unknown tool subcommand: $cmd" >&2; exit 2 ;;
@@ -711,20 +711,6 @@ profile-heap PROGRAM:
 profile-counters PROGRAM:
     cargo build --quiet --profile profiling --bin microscope-tools
     perf stat -e instructions:u,cycles:u,cache-references:u,cache-misses:u,branch-misses:u ./target/profiling/microscope-tools load "$1" >/dev/null
-
-[private]
-[script]
-bench-large:
-    large_commit="d089093868eba621d618c059b9bb7374dd61c9fe"
-    large_digest="db849566d2cc0547bdb9c209da44075a9b6dd1b14b45b1814cadfce8ae44e480"
-    dir="$PWD/target/bench/large"
-    [[ -d "$dir/src" ]] || git worktree add --quiet --detach "$dir/src" "$large_commit"
-    git -C "$dir/src" checkout --quiet --detach "$large_commit"
-    (cd "$dir/src" && RUSTFLAGS="$RUSTFLAGS --remap-path-prefix=$dir/src=/microscope" CARGO_TARGET_DIR="$dir/target" cargo build --quiet --bin microscope)
-    cp "$dir/target/debug/microscope" "$dir/microscope"
-    digest="$(sha256sum "$dir/microscope" | cut -d' ' -f1)"
-    [[ "$digest" == "$large_digest" ]] || { echo "error: large digest is $digest, not $large_digest" >&2; exit 1; }
-    echo "$dir/microscope $digest"
 
 [private]
 [script("bash", "-euo", "pipefail")]
