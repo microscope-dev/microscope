@@ -63,7 +63,7 @@ impl Row {
 }
 
 #[derive(Debug, Clone)]
-#[allow(
+#[expect(
     clippy::struct_excessive_bools,
     reason = "each is an independent fact about the value"
 )]

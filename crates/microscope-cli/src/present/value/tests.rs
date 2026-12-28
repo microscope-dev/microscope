@@ -267,7 +267,10 @@ fn range_and_untyped_rendering_bound_the_complete_emitted_value() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "table of character, float, NaN, and infinity rendering test cases"
+)]
 fn scalars_render_characters_and_special_floats() {
     use microscope_engine::Characters;
     let character = |value: i128| {

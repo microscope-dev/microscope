@@ -403,7 +403,7 @@ fn record(args: &RecordArgs, color: ColorChoice) -> Result<i32> {
     let trigger = Arc::new(AtomicBool::new(false));
     let repeated = args.repeat.is_some_and(|repeat| repeat != Repeat::Times(1));
 
-    handle_signals(
+    let _signals = handle_signals(
         (attached.is_some() || repeated).then(|| Arc::clone(&stop)),
         Arc::clone(&stop),
         Arc::clone(&trigger),
@@ -922,58 +922,104 @@ fn numbered(path: &std::path::Path, number: u32) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// RAII guard for the recording signal-listener thread; signals shutdown and
+/// joins the thread when dropped so neither the thread nor its Tokio runtime
+/// outlives the recording session.
+pub(super) struct SignalGuard {
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for SignalGuard {
+    fn drop(&mut self) {
+        if let Some(tx) = self.shutdown.take() {
+            let _ = tx.send(());
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 pub(super) fn handle_signals(
     interrupt_stop: Option<Arc<AtomicBool>>,
     terminate_stop: Arc<AtomicBool>,
     trigger: Arc<AtomicBool>,
-) -> Result<()> {
+) -> Result<SignalGuard> {
     use tokio::signal::unix::{SignalKind, signal};
     let (installed, ready) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let handled = tokio::runtime::Builder::new_current_thread()
-            .enable_io()
-            .build()
-            .and_then(|runtime| {
-                let signals = runtime.block_on(async {
-                    Ok::<_, std::io::Error>((
-                        signal(SignalKind::interrupt())?,
-                        signal(SignalKind::terminate())?,
-                        signal(SignalKind::user_defined2())?,
-                    ))
-                })?;
-                Ok((runtime, signals))
-            });
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel();
+    let handle = std::thread::Builder::new()
+        .name("microscope-record-signals".to_owned())
+        .spawn(move || {
+            let handled = tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .build()
+                .and_then(|runtime| {
+                    let signals = runtime.block_on(async {
+                        Ok::<_, std::io::Error>((
+                            signal(SignalKind::interrupt())?,
+                            signal(SignalKind::terminate())?,
+                            signal(SignalKind::user_defined2())?,
+                        ))
+                    })?;
+                    Ok((runtime, signals))
+                });
 
-        let (runtime, (mut interrupts, mut terminates, mut triggers)) = match handled {
-            Ok(handled) => handled,
-            Err(error) => {
-                let _ = installed.send(Err(error));
-                return;
-            }
-        };
-
-        let _ = installed.send(Ok(()));
-
-        runtime.block_on(async {
-            loop {
-                tokio::select! {
-                    Some(()) = interrupts.recv() => {
-                        if let Some(stop) = &interrupt_stop {
-                            stop.store(true, Ordering::Relaxed);
-                        }
-                    }
-                    Some(()) = terminates.recv() => {
-                        terminate_stop.store(true, Ordering::Relaxed);
-                    }
-                    Some(()) = triggers.recv() => trigger.store(true, Ordering::Relaxed),
-                    else => break,
+            let (runtime, (mut interrupts, mut terminates, mut triggers)) = match handled {
+                Ok(handled) => handled,
+                Err(error) => {
+                    let _ = installed.send(Err(error));
+                    return;
                 }
-            }
-        });
-    });
+            };
 
+            let _ = installed.send(Ok(()));
+
+            runtime.block_on(async {
+                loop {
+                    tokio::select! {
+                        _ = &mut shutdown_rx => break,
+                        Some(()) = interrupts.recv() => {
+                            if let Some(stop) = &interrupt_stop {
+                                stop.store(true, Ordering::Relaxed);
+                            }
+                        }
+                        Some(()) = terminates.recv() => {
+                            terminate_stop.store(true, Ordering::Relaxed);
+                        }
+                        Some(()) = triggers.recv() => trigger.store(true, Ordering::Relaxed),
+                        else => break,
+                    }
+                }
+            });
+        })
+        .context("spawning signal handler thread")?;
+
+    let guard = SignalGuard {
+        shutdown: Some(shutdown_tx),
+        handle: Some(handle),
+    };
     ready
         .recv()
         .context("starting a signal handler")?
-        .context("handling signals")
+        .context("handling signals")?;
+    Ok(guard)
+}
+
+#[cfg(test)]
+mod signal_tests {
+    use super::*;
+
+    #[test]
+    fn handle_signals_shuts_down_and_joins_cleanly_on_drop() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let trigger = Arc::new(AtomicBool::new(false));
+        let mut guard = handle_signals(Some(Arc::clone(&stop)), Arc::clone(&stop), trigger)
+            .expect("signal handler starts");
+        let handle = guard.handle.take().expect("thread handle present");
+        let tx = guard.shutdown.take().expect("shutdown sender present");
+        tx.send(()).expect("shutdown receiver alive");
+        handle.join().expect("signal thread exits cleanly");
+    }
 }

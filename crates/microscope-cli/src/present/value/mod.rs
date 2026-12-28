@@ -1,9 +1,11 @@
 use std::sync::Arc;
 
+#[cfg(test)]
+use microscope_engine::ScalarValue;
 use microscope_engine::{
-    InspectionExhaustion, Presentation, PresentedShape, ScalarValue, TypeInfo, ValueChildPage,
-    ValueChildren, Variable, VariableKind, VariableSnapshot, VariableState,
-    VariableUnavailableReason, VariableValue,
+    InspectionExhaustion, Presentation, PresentedShape, TypeInfo, ValueChildPage, ValueChildren,
+    Variable, VariableKind, VariableSnapshot, VariableState, VariableUnavailableReason,
+    VariableValue,
 };
 
 use super::terminal::{Renderer, Role, escape_length};

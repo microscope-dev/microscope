@@ -581,7 +581,7 @@ pub fn command(color: clap::ColorChoice) -> clap::Command {
     command.help_template(template)
 }
 
-pub fn parse_args() -> Args {
+pub fn parse_args() -> std::result::Result<Args, std::process::ExitCode> {
     let mut arguments = std::env::args_os().collect::<Vec<_>>();
     if arguments.len() == 1 {
         arguments.push("-h".into());
@@ -617,12 +617,22 @@ pub fn parse_args() -> Args {
                 }
             }
 
-            std::process::exit(error.exit_code());
+            return Err(std::process::ExitCode::from(
+                u8::try_from(error.exit_code()).unwrap_or(2),
+            ));
         }
     };
-    let mut parsed = Args::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+    let mut parsed = match Args::from_arg_matches(&matches) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            let _ = error.print();
+            return Err(std::process::ExitCode::from(
+                u8::try_from(error.exit_code()).unwrap_or(2),
+            ));
+        }
+    };
     fix_debug_separator_executable(&arguments, &mut parsed);
-    parsed
+    Ok(parsed)
 }
 
 /// When `microscope debug ... -- <ARGS>...` supplies `--` before any positional

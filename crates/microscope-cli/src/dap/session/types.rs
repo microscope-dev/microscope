@@ -211,7 +211,7 @@ pub(super) struct Header {
 }
 
 #[derive(Debug, Clone, Copy)]
-#[allow(
+#[expect(
     clippy::struct_excessive_bools,
     reason = "each is an independent capability the client reports"
 )]

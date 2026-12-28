@@ -20,8 +20,10 @@ use super::{
     render_query_result, resolve_query_target, resolve_time_window, row_to_object,
 };
 
+#[cfg(test)]
 pub(crate) use super::format::render_trace_text;
 pub use logs::{LogsArgs, build_logs_sql, run_logs};
+#[cfg(test)]
 pub(crate) use metrics::detect_histogram_series;
 pub use metrics::{MetricsArgs, build_histograms_sql, build_metrics_sql, run_metrics};
 pub use schema::{SchemaArgs, SchemaOutput, run_schema};
@@ -31,6 +33,7 @@ pub use traces::{
     TraceProfileSample, TraceSpanException, TraceSpanNode, TraceViewOutput, TracesArgs,
     build_traces_sql, run_traces,
 };
+#[cfg(test)]
 pub(crate) use traces::{
     accumulate_flame_samples, build_remote_flame_request, correlate_capture_samples,
     finalize_remote_samples, remote_trace_groups,

@@ -414,7 +414,6 @@ pub fn parse_byte_size(input: &str) -> Result<u64> {
 }
 
 /// Converts civil date (UTC) to days since 1970-01-01 (Howard Hinnant's algorithm).
-#[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)]
 const fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let y = if month <= 2 { year - 1 } else { year };
     let era = if y >= 0 { y } else { y - 399 } / 400;
@@ -426,10 +425,9 @@ const fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
 }
 
 /// Converts days since 1970-01-01 back to `(year, month, day)`.
-#[allow(
+#[expect(
     clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss
+    reason = "calendar month (1..=12) and day (1..=31) fit in u32"
 )]
 const fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
