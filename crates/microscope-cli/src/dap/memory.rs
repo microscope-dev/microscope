@@ -1,8 +1,7 @@
-use microscope_engine::{
-    DisassemblyQuery, DisassemblyRange, InstructionContent, MAX_WINDOW_AFTER, MAX_WINDOW_BEFORE,
-    MemoryReadCompletion, StopContext, VirtualAddress,
-};
+use microscope_engine::{InstructionContent, MemoryReadCompletion, StopContext, VirtualAddress};
 use serde_json::{Map, Value, json};
+
+use crate::present::disassembly::{self, DisassemblyWindow as Decoded, WindowError};
 
 use super::protocol::{
     self, Binary, DisassembleArguments, ErrorBody, ReadMemoryArguments, WriteMemoryArguments,
@@ -161,25 +160,16 @@ impl Session {
         );
         body.insert(
             "instructionBytes".to_owned(),
-            instruction
-                .bytes
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<Vec<_>>()
-                .join(" ")
-                .into(),
+            disassembly::instruction_bytes(&instruction.bytes).into(),
         );
-        let text = match &instruction.content {
-            InstructionContent::Decoded(decoded) => crate::present::format::instruction_text(
-                decoded,
-                Some(instruction.address) == program_counter,
-                module,
-                modules,
-                crate::present::terminal::Renderer::new(false),
-            ),
-            InstructionContent::Invalid => "(bad)".to_owned(),
-            InstructionContent::Truncated => "(truncated)".to_owned(),
-        };
+        let text = disassembly::instruction_content_text(
+            &instruction.content,
+            Some(instruction.address) == program_counter,
+            module,
+            modules,
+            crate::present::terminal::Renderer::new(false),
+            "(truncated)",
+        );
 
         if !matches!(instruction.content, InstructionContent::Decoded(_)) {
             body.insert("presentationHint".to_owned(), "invalid".into());
@@ -187,15 +177,7 @@ impl Session {
 
         body.insert("instruction".to_owned(), text.into());
 
-        if let Some(symbol) = instruction
-            .location
-            .module
-            .as_ref()
-            .and_then(|module| module.image.symbol.as_ref())
-        {
-            let name = symbol
-                .demangled_name()
-                .unwrap_or_else(|| symbol.name.to_string());
+        if let Some(name) = disassembly::instruction_symbol_name(instruction) {
             body.insert("symbol".to_owned(), name.into());
         }
 
@@ -236,102 +218,18 @@ impl Session {
     ) -> Result<Decoded, ErrorBody> {
         let handle = self.target_handle()?;
         let view = handle.at(context);
-        let window = |address: u64, before: u32, after: u32| DisassemblyQuery {
-            range: DisassemblyRange::Window {
-                address: VirtualAddress::new(address),
-                before,
-                after,
-            },
-            syntax: self.syntax(),
-        };
-
-        let mut decoded = Decoded {
-            address: anchor,
-            instructions: Vec::new(),
-            anchor: 0,
-        };
-
-        let disassembly = view
-            .disassemble(window(
-                anchor,
-                window_size(plan.before, MAX_WINDOW_BEFORE),
-                window_size(plan.after, MAX_WINDOW_AFTER),
-            ))
-            .await
-            .map_err(error)?;
-        let microscope_engine::DisassemblyView::Window { block, .. } = disassembly.view else {
-            return Err(ErrorBody::new(
-                "internal: a window query returned no window",
-            ));
-        };
-
-        decoded.anchor = block
-            .instructions
-            .iter()
-            .position(|instruction| instruction.address.get() >= anchor)
-            .unwrap_or(block.instructions.len());
-        decoded.instructions = block.instructions.to_vec();
-
-        while decoded.instructions.len() - decoded.anchor < plan.after {
-            let Some(last) = decoded.instructions.last() else {
-                break;
-            };
-
-            let wanted = plan.after - (decoded.instructions.len() - decoded.anchor);
-            let more = view
-                .disassemble(window(
-                    last.end().get(),
-                    0,
-                    window_size(wanted, MAX_WINDOW_AFTER),
-                ))
-                .await
-                .map_err(error)?;
-            let microscope_engine::DisassemblyView::Window { block, .. } = more.view else {
-                return Err(ErrorBody::new(
-                    "internal: a window query returned no window",
-                ));
-            };
-
-            if block.instructions.is_empty() {
-                break;
-            }
-
-            decoded
-                .instructions
-                .extend(block.instructions.iter().cloned());
-        }
-
-        while decoded.anchor < plan.before {
-            let Some(first) = decoded.instructions.first() else {
-                break;
-            };
-
-            let wanted = window_size(plan.before - decoded.anchor, MAX_WINDOW_BEFORE);
-            let more = view
-                .disassemble(window(first.address.get(), wanted, 0))
-                .await
-                .map_err(error)?;
-            let microscope_engine::DisassemblyView::Window { block, .. } = more.view else {
-                return Err(ErrorBody::new(
-                    "internal: a window query returned no window",
-                ));
-            };
-
-            let earlier = block
-                .instructions
-                .iter()
-                .take_while(|instruction| instruction.address < first.address)
-                .cloned()
-                .collect::<Vec<_>>();
-            if earlier.is_empty() {
-                break;
-            }
-
-            decoded.anchor += earlier.len();
-            decoded.instructions.splice(0..0, earlier);
-        }
-
-        Ok(decoded)
+        disassembly::decode_window(
+            &view,
+            VirtualAddress::new(anchor),
+            plan.before,
+            plan.after,
+            self.syntax(),
+        )
+        .await
+        .map_err(|err| match err {
+            WindowError::Debugger(err) => error(err),
+            WindowError::NotAWindow => ErrorBody::new(err.to_string()),
+        })
     }
 
     async fn program_counter(&mut self, context: StopContext) -> Option<VirtualAddress> {
@@ -339,14 +237,6 @@ impl Session {
         let trace = self.backtrace(&stop, context.execution).await.ok()?;
         trace.frames.first().and_then(|frame| frame.instruction)
     }
-}
-
-#[derive(Debug)]
-struct Decoded {
-    address: u64,
-    instructions: Vec<microscope_engine::DisassembledInstruction>,
-
-    anchor: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -398,10 +288,6 @@ impl Plan {
             ))
         })
     }
-}
-
-fn window_size(count: usize, max: u32) -> u32 {
-    u32::try_from(count).unwrap_or(u32::MAX).min(max)
 }
 
 fn padding_address(

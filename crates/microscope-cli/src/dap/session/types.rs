@@ -9,7 +9,6 @@ use microscope_engine::{
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
-use super::super::breakpoints::Want;
 use super::super::config::{self, Start};
 use super::super::output;
 use super::super::protocol::{Binary, ErrorBody, Outgoing};
@@ -458,36 +457,6 @@ pub(super) async fn step_settings(
     }
 
     Ok(default_policies)
-}
-
-pub(super) fn breakpoint_options(
-    want: &Want,
-    runtime_syntax: bool,
-) -> microscope_engine::Result<microscope_engine::BreakpointOptions> {
-    Ok(microscope_engine::BreakpointOptions {
-        hit_condition: want.hit_condition.as_deref().map(str::parse).transpose()?,
-        condition: want
-            .condition
-            .as_deref()
-            .map(if runtime_syntax {
-                microscope_engine::Condition::parse_runtime
-            } else {
-                microscope_engine::Condition::parse
-            })
-            .transpose()?,
-        log_message: want
-            .log_message
-            .as_deref()
-            .map(if runtime_syntax {
-                microscope_engine::LogMessage::parse_runtime
-            } else {
-                microscope_engine::LogMessage::parse
-            })
-            .transpose()?,
-
-        pending: true,
-        ..microscope_engine::BreakpointOptions::default()
-    })
 }
 
 pub fn parse<T: serde::de::DeserializeOwned>(arguments: Value, what: &str) -> Result<T, ErrorBody> {

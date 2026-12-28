@@ -12,7 +12,7 @@ use super::super::protocol::{
 use super::super::signals::Selection;
 use super::super::sources::source_json;
 use super::Session;
-use super::types::{Closed, Owner, breakpoint_options, error, parse};
+use super::types::{Closed, Owner, error, parse};
 
 pub(super) async fn set_breakpoints(
     session: &mut Session,
@@ -621,16 +621,6 @@ impl super::super::breakpoints::Debugger for Session {
             return failed(message.clone());
         }
 
-        let runtime_syntax = match (group, &want.key) {
-            (Group::Source(path), _) => path.extension().and_then(|ext| ext.to_str()) == Some("py"),
-            (_, Key::Function(name)) => name.starts_with("py:"),
-            _ => false,
-        };
-        let options = match breakpoint_options(want, runtime_syntax) {
-            Ok(options) => options,
-            Err(error) => return failed(error.to_string()),
-        };
-
         let spec = match (group, &want.key) {
             (Group::Source(path), Key::Line(line)) => {
                 let Some(line) = LineNumber::new(*line) else {
@@ -657,6 +647,22 @@ impl super::super::breakpoints::Debugger for Session {
                 BreakpointSpec::Address(VirtualAddress::new(*address))
             }
             _ => return failed("this breakpoint cannot be placed".to_owned()),
+        };
+
+        let runtime_syntax = crate::present::breakpoints::uses_runtime_syntax(&spec, false);
+        let options = match crate::present::breakpoints::build_options(
+            crate::present::breakpoints::BreakpointOptionSpec {
+                hit_condition: want.hit_condition.as_deref(),
+                condition: want.condition.as_deref(),
+                log_message: want.log_message.as_deref(),
+                enabled: true,
+                temporary: false,
+                pending: true,
+                runtime_syntax,
+            },
+        ) {
+            Ok(options) => options,
+            Err(error) => return failed(error.to_string()),
         };
 
         let added = handle.add_breakpoint_with(spec, options).await;

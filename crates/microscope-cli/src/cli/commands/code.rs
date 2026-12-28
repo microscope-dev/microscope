@@ -16,8 +16,8 @@ use super::parse::{
     FrameTarget, TaskTraces, command_line, inspects, parse_count, selects, shell_quoted,
 };
 use super::{
-    CommandSpec, DISASSEMBLY_CONTEXT_AFTER, DISASSEMBLY_CONTEXT_BEFORE, STACKLESS, TASK_PAGE,
-    line_command, parse_address,
+    CommandSpec, DISASSEMBLY_CONTEXT_AFTER, DISASSEMBLY_CONTEXT_BEFORE, STACKLESS, line_command,
+    parse_address,
 };
 
 pub(super) async fn select_thread(session: &CommandSession, argument: &str) -> Result<String> {
@@ -38,21 +38,8 @@ pub(super) async fn select_thread(session: &CommandSession, argument: &str) -> R
 async fn task_list(
     session: &CommandSession,
 ) -> Result<(Vec<TaskSnapshot>, Vec<Arc<str>>, Vec<Arc<str>>)> {
-    let mut tasks = Vec::new();
-    let mut gaps = Vec::new();
-    let mut notes = Vec::new();
-    let mut from = None;
-
-    loop {
-        let page = session.debugger().tasks(from, TASK_PAGE).await?;
-        tasks.extend(page.tasks.iter().cloned());
-        gaps.extend(page.gaps.iter().cloned());
-        notes.extend(page.notes.iter().cloned());
-        match page.next {
-            Some(next) => from = Some(next),
-            None => return Ok((tasks, gaps, notes)),
-        }
-    }
+    let listing = crate::present::tasks::list_tasks(&session.debugger(), false).await?;
+    Ok((listing.tasks, listing.gaps, listing.notes))
 }
 
 async fn task_traces(session: &CommandSession) -> Result<TaskTraces> {
@@ -135,7 +122,7 @@ pub(super) async fn tasks(
     let mut shown = traces
         .tasks
         .iter()
-        .filter(|(task, _)| all || !task.internal)
+        .filter(|(task, _)| crate::present::tasks::is_visible(task, all, None))
         .collect::<Vec<_>>();
     shown.sort_by_key(|(task, _)| task.id);
 

@@ -6,18 +6,17 @@ use std::sync::Arc;
 use microscope_engine::{
     AddressDescription, Backtrace, BlockCompletion, BoundaryConflict, BoundaryEvidence, ByteOrder,
     CodeRole, ContextShortfall, CoreDumpInfo, CoreModuleState, DisassembledInstruction,
-    Disassembly, DisassemblyBlock, DisassemblyView, FunctionOrigin, GlobalVariablePage,
-    InstructionContent, LineNumber, LoadedModuleSnapshot, MemoryRead, MemoryReadCompletion,
-    ModuleId, ModuleIdentity, ModuleImage, RegisterSnapshot, SourceContext, SourceLine, StackFrame,
-    SymbolExtentProvenance, TargetBoundary, Unfollowed, VirtualAddress,
+    Disassembly, DisassemblyBlock, DisassemblyView, FunctionOrigin, GlobalVariablePage, LineNumber,
+    LoadedModuleSnapshot, MemoryRead, MemoryReadCompletion, ModuleId, ModuleIdentity, ModuleImage,
+    RegisterSnapshot, SourceContext, SourceLine, StackFrame, SymbolExtentProvenance,
+    TargetBoundary, Unfollowed, VirtualAddress,
 };
 
 use super::super::terminal::{Renderer, Role};
 use super::super::value::bound_output;
 use super::{HEX_DUMP_BYTES_PER_LINE, enabled_mark};
 use crate::present::format::{
-    awaited, build_id_text, code_name, instruction_text, module_name, plural, register_bytes,
-    stack_label,
+    awaited, build_id_text, code_name, module_name, plural, register_bytes, stack_label,
 };
 use crate::present::frames;
 
@@ -586,15 +585,10 @@ fn disassembly_block(
     renderer: Renderer<'_>,
 ) {
     let place = |instruction: &DisassembledInstruction| {
-        instruction
-            .location
-            .module
-            .as_ref()
-            .and_then(|module| module.image.symbol.as_ref())
-            .map_or_else(
-                || ":".to_owned(),
-                |symbol| format!(" <{}>:", code_name(None, Some(symbol))),
-            )
+        crate::present::disassembly::instruction_symbol(instruction).map_or_else(
+            || ":".to_owned(),
+            |symbol| format!(" <{}>:", code_name(None, Some(symbol))),
+        )
     };
 
     let place_width = block
@@ -634,21 +628,19 @@ fn disassembly_block(
             "  ".to_owned()
         };
 
-        let bytes = instruction_bytes(&instruction.bytes, show_bytes.then_some(bytes_width));
+        let bytes = crate::present::disassembly::instruction_bytes_padded(
+            &instruction.bytes,
+            show_bytes.then_some(bytes_width),
+        );
 
-        let text = match &instruction.content {
-            InstructionContent::Decoded(decoded) => instruction_text(
-                decoded,
-                Some(instruction.address) == program_counter,
-                module.map(|module| module.module),
-                modules,
-                renderer,
-            ),
-            InstructionContent::Invalid => renderer.paint(Role::Warning, "(bad)").to_string(),
-            InstructionContent::Truncated => renderer
-                .paint(Role::Warning, "(truncated by unreadable memory)")
-                .to_string(),
-        };
+        let text = crate::present::disassembly::instruction_content_text(
+            &instruction.content,
+            Some(instruction.address) == program_counter,
+            module.map(|module| module.module),
+            modules,
+            renderer,
+            "(truncated by unreadable memory)",
+        );
 
         lines.push(format!(
             "{marker} {}{}{bytes} {text}",
@@ -713,18 +705,6 @@ fn conflict_note(conflict: &BoundaryConflict) -> String {
             conflict.boundary, conflict.evidence
         )
     }
-}
-
-fn instruction_bytes(bytes: &[u8], width: Option<usize>) -> String {
-    let Some(width) = width else {
-        return String::new();
-    };
-
-    let text = bytes.iter().fold(String::new(), |mut text, byte| {
-        let _ = write!(text, "{byte:02x} ");
-        text
-    });
-    format!(" {text:<width$}")
 }
 
 fn target_boundary_note(address: VirtualAddress, boundary: TargetBoundary) -> Option<String> {

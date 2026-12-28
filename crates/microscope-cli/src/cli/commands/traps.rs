@@ -12,7 +12,7 @@ use super::parse::{
     python_name_hint,
 };
 use super::{
-    CommandSpec, MAX_RBREAK, apply_signal_action, executes_programs, is_javascript, is_python,
+    CommandSpec, MAX_RBREAK, apply_signal_action, executes_programs, is_python,
     parse_breakpoint_location,
 };
 
@@ -90,31 +90,26 @@ async fn build_breakpoint_options(
     parsed: &super::parse::BreakLine<'_>,
     temporary: bool,
 ) -> Result<microscope_engine::BreakpointOptions> {
-    let py_syntax = is_python(location)
-        || (matches!(location, BreakpointSpec::Function(_))
-            && session
-                .loaded_images()
-                .await
-                .iter()
-                .any(|image| crate::present::debug_information::interprets_python(image)));
-    let parse_cond = if py_syntax {
-        microscope_engine::Condition::parse_runtime
-    } else {
-        microscope_engine::Condition::parse
-    };
-    let parse_log = if py_syntax {
-        microscope_engine::LogMessage::parse_runtime
-    } else {
-        microscope_engine::LogMessage::parse
-    };
-    Ok(microscope_engine::BreakpointOptions {
-        hit_condition: parsed.hits.map(str::parse).transpose()?,
-        condition: parsed.condition.map(parse_cond).transpose()?,
-        log_message: parsed.log.as_deref().map(parse_log).transpose()?,
-        enabled: !parsed.disabled,
-        temporary,
-        pending: is_python(location) || is_javascript(location),
-    })
+    let interprets_python = matches!(location, BreakpointSpec::Function(_))
+        && session
+            .loaded_images()
+            .await
+            .iter()
+            .any(|image| crate::present::debug_information::interprets_python(image));
+    Ok(crate::present::breakpoints::build_options(
+        crate::present::breakpoints::BreakpointOptionSpec {
+            hit_condition: parsed.hits,
+            condition: parsed.condition,
+            log_message: parsed.log.as_deref(),
+            enabled: !parsed.disabled,
+            temporary,
+            pending: crate::present::breakpoints::default_pending(location),
+            runtime_syntax: crate::present::breakpoints::uses_runtime_syntax(
+                location,
+                interprets_python,
+            ),
+        },
+    )?)
 }
 
 pub(super) async fn add_breakpoint(

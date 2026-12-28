@@ -3,10 +3,12 @@ pub mod command_specs;
 pub mod complete;
 mod completing;
 pub mod debug_information;
+pub mod disassembly;
 pub mod format;
 pub mod frames;
 pub mod ptype;
 pub mod syscalls;
+pub mod tasks;
 pub mod terminal;
 pub mod value;
 

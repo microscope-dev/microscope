@@ -22,8 +22,6 @@ const MAX_CHILDREN: u64 = 1024;
 
 const MAX_COMPLETIONS: usize = 1000;
 
-const TASK_PAGE: usize = 1024;
-
 fn thread_name(
     snapshot: &microscope::StateSnapshot,
     context: ExecutionContext,
@@ -120,11 +118,17 @@ impl Session {
 
         let handle = self.target_handle()?;
 
-        let mut tasks = all_tasks(&handle, !listing.runtime_tasks).await?;
+        let mut tasks = present::tasks::list_tasks(&handle, !listing.runtime_tasks)
+            .await
+            .map_err(error)?
+            .tasks;
         if let ExecutionContext::Task(stopped) = stop.context
             && !tasks.iter().any(|task| task.id == stopped)
         {
-            tasks = all_tasks(&handle, false).await?;
+            tasks = present::tasks::list_tasks(&handle, false)
+                .await
+                .map_err(error)?
+                .tasks;
         }
 
         if tasks.is_empty() {
@@ -149,29 +153,20 @@ impl Session {
                 })
         };
 
-        let rank = |context: ExecutionContext, on_thread: bool, internal: bool| {
-            if context == stop.context {
-                0
-            } else if on_thread {
-                1
-            } else if internal {
-                3
-            } else {
-                2
-            }
-        };
-
         let mut entries = tasks
             .iter()
             .filter(|task| {
-                listing.runtime_tasks
-                    || !task.internal
-                    || stop.context == ExecutionContext::Task(task.id)
+                present::tasks::is_visible(task, listing.runtime_tasks, Some(stop.context))
             })
             .map(|task| {
                 let context = ExecutionContext::Task(task.id);
                 (
-                    rank(context, task.thread.is_some(), task.internal),
+                    present::tasks::context_rank(
+                        context,
+                        stop.context,
+                        task.thread.is_some(),
+                        task.internal,
+                    ),
                     Some(task),
                     context,
                 )
@@ -186,7 +181,11 @@ impl Session {
             let own = matches!(thread.activity, Some(microscope::ThreadActivity::Outside));
             if !runs_task && (own || stopped(thread.id).is_some()) {
                 let context = ExecutionContext::Thread(thread.id);
-                entries.push((rank(context, true, false), None, context));
+                entries.push((
+                    present::tasks::context_rank(context, stop.context, true, false),
+                    None,
+                    context,
+                ));
             }
         }
 
@@ -1396,27 +1395,5 @@ fn list_error(failure: ListError) -> ErrorBody {
     match failure {
         ListError::Debugger(failure) => error(failure),
         ListError::Changed(message) => ErrorBody::new(message),
-    }
-}
-
-async fn all_tasks(
-    handle: &microscope::DebuggerHandle,
-    program_only: bool,
-) -> Result<Vec<microscope::TaskSnapshot>, ErrorBody> {
-    let mut tasks = Vec::new();
-    let mut from = None;
-
-    loop {
-        let page = if program_only {
-            handle.program_tasks(from, TASK_PAGE).await
-        } else {
-            handle.tasks(from, TASK_PAGE).await
-        }
-        .map_err(error)?;
-        tasks.extend(page.tasks.iter().cloned());
-        match page.next {
-            Some(next) => from = Some(next),
-            None => return Ok(tasks),
-        }
     }
 }
