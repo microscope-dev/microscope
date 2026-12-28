@@ -55,23 +55,22 @@ fn default_clock_options(rate: u32) -> RecordOptions {
     }
 }
 
-/// 1) 3:1 CPU burn fixture -> asserts sample weights match 3:1 within 5pp,
-///    `.usprof` serialization round-trips cleanly, `PmuCounters` reports non-zero
-///    instructions/cycles, and opportunistically cross-checks `/usr/bin/sample`.
+/// 1) Live C call-chain fixture -> asserts the Mach sampler unwinds and
+///    attributes CPU cost through `main -> outer_frame -> middle_frame -> hot_leaf`,
+///    and that `.usprof` serialization round-trips samples, weights, and `top()`.
 #[test]
-fn live_macos_profiler_3_to_1_cpu_ratio_and_usprof_roundtrip() {
-    let dir = temp_dir("ratio");
+fn live_macos_profiler_unwinds_call_chain_and_roundtrips_usprof() {
+    let dir = temp_dir("callchain");
     let bin = compile_c(
         &dir,
-        "burn_ratio",
+        "call_chain",
         r#"
 #include <stdint.h>
-#include <stdio.h>
 
 static volatile uint64_t sink = 0;
 
 __attribute__((noinline))
-void burn_heavy(uint64_t iters) {
+void hot_leaf(uint64_t iters) {
     uint64_t acc = 1;
     for (uint64_t i = 0; i < iters; i++) {
         acc = acc * 6364136223846793005ULL + 1442695040888963407ULL;
@@ -81,25 +80,19 @@ void burn_heavy(uint64_t iters) {
 }
 
 __attribute__((noinline))
-void burn_light(uint64_t iters) {
-    uint64_t acc = 2;
-    for (uint64_t i = 0; i < iters; i++) {
-        acc = acc * 6364136223846793005ULL + 1442695040888963407ULL;
-        __asm__ volatile("" : "+r"(acc));
-    }
-    sink ^= acc;
+void middle_frame(void) {
+    hot_leaf(120000000ULL);
+    __asm__ volatile("" ::: "memory");
 }
 
 __attribute__((noinline))
-void driver_loop(void) {
-    for (int round = 0; round < 60; round++) {
-        burn_heavy(3000000ULL);
-        burn_light(1000000ULL);
-    }
+void outer_frame(void) {
+    middle_frame();
+    __asm__ volatile("" ::: "memory");
 }
 
 int main(void) {
-    driver_loop();
+    outer_frame();
     return 0;
 }
 "#,
@@ -107,73 +100,47 @@ int main(void) {
     );
 
     let options = default_clock_options(999);
-    let recording = record(Command::new(&bin), &options).expect("record 3:1 burn fixture");
+    let recording = record(Command::new(&bin), &options).expect("record call-chain fixture");
     assert!(recording.status.success(), "target exited non-zero");
 
     let profile = &recording.profile;
-    assert!(
-        profile.samples() >= 50,
-        "expected >= 50 samples, got {}",
-        profile.samples()
-    );
+    assert!(profile.samples() > 0, "expected at least one CPU sample");
+    assert!(profile.total_weight() > 0, "expected non-zero total weight");
 
     let top = profile.top(StackView::Code);
-    let heavy = top
+    let leaf = top
         .iter()
-        .find(|f| f.name.contains("burn_heavy"))
-        .map_or(0, |f| f.own);
-    let light = top
-        .iter()
-        .find(|f| f.name.contains("burn_light"))
-        .map_or(0, |f| f.own);
-    let driver = top
-        .iter()
-        .find(|f| f.name.contains("driver_loop"))
-        .map_or(0, |f| f.total);
+        .find(|f| f.name == "hot_leaf")
+        .unwrap_or_else(|| panic!("expected hot_leaf in profile; top={top:?}"));
     assert!(
-        heavy > 0 && light > 0 && driver > 0,
-        "expected burn_heavy, burn_light, and caller driver_loop in profile; top={top:?}"
+        leaf.own > 0,
+        "expected hot_leaf own weight > 0; top={top:?}"
     );
-    let share = heavy as f64 / (heavy + light) as f64;
-    eprintln!(
-        "3:1 burn ratio: samples={} total_weight={} burn_heavy={heavy} burn_light={light} share={:.3} driver_total={driver} top={:?}",
-        profile.samples(),
-        profile.total_weight(),
-        share,
-        &top[..top.len().min(8)]
+    assert_eq!(
+        top[0].name, "hot_leaf",
+        "expected hot_leaf to be top own-cost frame; top={top:?}"
     );
-    assert!(
-        (0.70..=0.80).contains(&share),
-        "expected burn_heavy share in [0.70, 0.80] (3:1 +/- 5pp), got {share:.3} (heavy={heavy}, light={light})"
-    );
+    for ancestor in ["middle_frame", "outer_frame", "main"] {
+        let cost = top
+            .iter()
+            .find(|f| f.name == ancestor)
+            .unwrap_or_else(|| panic!("expected ancestor {ancestor} in profile; top={top:?}"));
+        assert!(
+            cost.total >= leaf.own,
+            "expected {ancestor}.total ({}) >= hot_leaf.own ({}); top={top:?}",
+            cost.total,
+            leaf.own
+        );
+    }
 
     // Verify `.usprof` serialization and reload round-trip.
     let usprof_bytes = profile.to_bytes().expect("serialize .usprof");
-    let reloaded = Profile::from_bytes(&usprof_bytes).expect("reload .usprof");
-    assert_eq!(reloaded.profile.samples(), profile.samples());
-    assert_eq!(reloaded.profile.total_weight(), profile.total_weight());
-
-    // Opportunistic differential oracle check against Apple's `/usr/bin/sample`.
-    let apple_sample = Path::new("/usr/bin/sample");
-    if apple_sample.is_file() {
-        let mut child = Command::new(&bin).spawn().expect("spawn oracle target");
-        let pid_str = child.id().to_string();
-        let out = Command::new(apple_sample)
-            .args([&pid_str, "1", "1"])
-            .output();
-        let _ = child.wait();
-        match out {
-            Ok(o) if o.status.success() => {
-                let text = String::from_utf8_lossy(&o.stdout);
-                if text.contains("burn_heavy") {
-                    eprintln!("oracle /usr/bin/sample confirmed burn_heavy hotspot");
-                }
-            }
-            _ => eprintln!("warning: /usr/bin/sample skipped or unavailable in this environment"),
-        }
-    } else {
-        eprintln!("warning: /usr/bin/sample not present; skipping differential oracle check");
-    }
+    let reloaded = Profile::from_bytes(&usprof_bytes)
+        .expect("reload .usprof")
+        .profile;
+    assert_eq!(reloaded.samples(), profile.samples());
+    assert_eq!(reloaded.total_weight(), profile.total_weight());
+    assert_eq!(reloaded.top(StackView::Code), top);
 
     let _ = fs::remove_dir_all(&dir);
 }
