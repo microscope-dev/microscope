@@ -106,9 +106,35 @@ if (( ${#extra_args[@]} == 0 )); then
             --final-status-level slow \
             --failure-output immediate \
             -E '((binary(profiler) | binary(python) | binary(node)) & test(/(^|::)bpf::/)) | (binary(profiler) & test(/^profiler_kernel::/))' || status=$?
+        "$bpf_launcher" \
+            ./scripts/nextest.sh \
+            "${profile_args[@]}" \
+            --archive-file "$archive" \
+            --extract-to "$extract_dir" \
+            --extract-overwrite \
+            --workspace-remap "$repo" \
+            --run-ignored only \
+            --status-level fail \
+            --final-status-level slow \
+            --failure-output immediate \
+            -E 'package(microscope-agent) & test(=recorder::telemetry::lifecycle_bpf_tests::live_lifecycle_records_child_exec_and_exit_status)' || status=$?
     elif (( require_bpf )); then
         echo "error: BPF launcher $bpf_launcher is missing (required by --require-bpf)" >&2
         exit 1
+    fi
+
+    if [[ -S /run/systemd/journal/socket ]] && find /var/log/journal /run/log/journal -maxdepth 3 -name '*.journal' -readable -print -quit 2>/dev/null | grep -q .; then
+        ./scripts/nextest.sh \
+            "${profile_args[@]}" \
+            --archive-file "$archive" \
+            --extract-to "$extract_dir" \
+            --extract-overwrite \
+            --workspace-remap "$repo" \
+            --run-ignored only \
+            --status-level fail \
+            --final-status-level slow \
+            --failure-output immediate \
+            -E 'package(microscope-telemetry) & test(=journald::tests::live_journal_marker_is_read_once_across_cursor_reload)' || status=$?
     fi
 fi
 

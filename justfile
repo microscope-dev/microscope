@@ -132,6 +132,7 @@ stress:
     ./target/debug/microscope-tools node-load --microscope target/debug/microscope --files 500 --runs 3
     just audit-bin "debug"
     just test-bpf-if-installed
+    just test-journald-if-available
 
 # Format all Rust and TypeScript/JSON files in place.
 [group('core')]
@@ -448,6 +449,10 @@ test-bpf LAUNCHER="/run/wrappers/bin/microscope-bpf" *ARGS: build-test-programs
     {{test_env}}
     MICROSCOPE_BPF_LAUNCHER="$1" \
         ./scripts/nextest.sh --run-ignored only --test profiler --test python --test node -E 'test(/(^|::)bpf::/) | (binary(profiler) & test(/^profiler_kernel::/))' "${@:2}"
+    if (( $# <= 1 )); then
+        "$1" ./scripts/nextest.sh --run-ignored only -p microscope-agent --lib \
+            -E 'test(=recorder::telemetry::lifecycle_bpf_tests::live_lifecycle_records_child_exec_and_exit_status)'
+    fi
 
 [private]
 [script]
@@ -457,6 +462,27 @@ test-bpf-if-installed LAUNCHER="/run/wrappers/bin/microscope-bpf":
         exit 0
     fi
     just test-bpf "$1"
+
+[private]
+[script]
+test-journald *ARGS:
+    if [[ ! -S /run/systemd/journal/socket ]]; then
+        echo "error: /run/systemd/journal/socket is missing (systemd-journald not running)." >&2
+        exit 1
+    fi
+    ulimit -c 0
+    {{test_env}}
+    ./scripts/nextest.sh --run-ignored only -p microscope-telemetry --lib \
+        -E 'test(=journald::tests::live_journal_marker_is_read_once_across_cursor_reload)' "$@"
+
+[private]
+[script]
+test-journald-if-available:
+    if [[ ! -S /run/systemd/journal/socket ]] || ! find /var/log/journal /run/log/journal -maxdepth 3 -name '*.journal' -readable -print -quit 2>/dev/null | grep -q .; then
+        echo "WARNING: live journald test SKIPPED (systemd-journald socket or readable journal files unavailable)." >&2
+        exit 0
+    fi
+    just test-journald
 
 [private]
 [script]
