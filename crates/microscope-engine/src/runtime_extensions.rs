@@ -119,6 +119,7 @@ pub fn image_extensions() -> Arc<[Arc<dyn ImageExtension>]> {
         Arc::from([
             microscope_lang_python::image_extension(),
             microscope_lang_node::image_extension(),
+            microscope_lang_bun::image_extension(),
         ])
     }))
 }

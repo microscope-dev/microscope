@@ -105,6 +105,22 @@ enum ProfileSetting<'a> {
         location: &'a str,
         error: &'a str,
     },
+    BunDebug {
+        module: &'a str,
+        archive: &'a str,
+        tag: Option<&'a str>,
+    },
+    BunAotMissingSymbols {
+        module: &'a str,
+    },
+    BunPcMapMissing {
+        module: &'a str,
+    },
+    BunRuntime {
+        module: &'a str,
+        names_only: bool,
+        reason: &'a str,
+    },
 }
 
 fn parse_profile_setting<'a>(key: &'a str, value: &'a str) -> Option<ProfileSetting<'a>> {
@@ -144,6 +160,43 @@ fn parse_profile_setting<'a>(key: &'a str, value: &'a str) -> Option<ProfileSett
             location,
             error,
         });
+    }
+    if let Some(module) = key.strip_prefix("bun debug ") {
+        let (archive, tag) = match value.split_once('|') {
+            Some((archive, tag)) if !tag.is_empty() => (archive, Some(tag)),
+            _ => (value, None),
+        };
+        return Some(ProfileSetting::BunDebug {
+            module,
+            archive,
+            tag,
+        });
+    }
+    if let Some(module) = key.strip_prefix("bun aot ")
+        && value == "missing-symbols"
+    {
+        return Some(ProfileSetting::BunAotMissingSymbols { module });
+    }
+    if let Some(module) = key.strip_prefix("bun pc-map ")
+        && value == "missing"
+    {
+        return Some(ProfileSetting::BunPcMapMissing { module });
+    }
+    if let Some(module) = key.strip_prefix("bun runtime ") {
+        if let Some(reason) = value.strip_prefix("names-only: ") {
+            return Some(ProfileSetting::BunRuntime {
+                module,
+                names_only: true,
+                reason,
+            });
+        }
+        if let Some(reason) = value.strip_prefix("unsupported: ") {
+            return Some(ProfileSetting::BunRuntime {
+                module,
+                names_only: false,
+                reason,
+            });
+        }
     }
     None
 }
@@ -249,7 +302,75 @@ pub(super) fn recording_notes(profile: &Profile) -> Vec<String> {
             .map(|note| format!("{note}.")),
     );
 
+    append_bun_notes(&parsed, &mut notes);
     notes
+}
+
+fn append_bun_notes(parsed: &[ProfileSetting<'_>], notes: &mut Vec<String>) {
+    let mut seen_bun_debug = std::collections::BTreeSet::new();
+    for setting in parsed {
+        if let ProfileSetting::BunDebug {
+            module,
+            archive,
+            tag,
+        } = *setting
+            && seen_bun_debug.insert(archive)
+        {
+            let release = tag.map_or_else(
+                || "the matching Bun release".to_owned(),
+                |t| format!("the {t} release"),
+            );
+            notes.push(format!(
+                "Native Bun frames in {module} have no debug symbols. Download {archive} from \
+                 {release} and pass --debug-dir <dir> or run microscope upload <dir>/bun-profile."
+            ));
+        }
+    }
+
+    let mut seen_bun_aot = std::collections::BTreeSet::new();
+    for setting in parsed {
+        if let ProfileSetting::BunAotMissingSymbols { module } = *setting
+            && seen_bun_aot.insert(module)
+        {
+            notes.push(format!(
+                "Bun AOT code in {module} has no symbol names. Recompile with \
+                 bun compile --aot-symbols to include JavaScript function names and lines."
+            ));
+        }
+    }
+
+    if parsed
+        .iter()
+        .any(|setting| matches!(setting, ProfileSetting::BunPcMapMissing { .. }))
+    {
+        notes.push(
+            "Attached to Bun without BUN_JSC_alwaysGeneratePCToCodeOriginMap=1: innermost \
+             optimized JavaScript frames omit line numbers and inlined callees. Start Bun with \
+             BUN_JSC_alwaysGeneratePCToCodeOriginMap=1 for exact innermost frames."
+                .to_owned(),
+        );
+    }
+
+    let mut seen_bun_runtime = std::collections::BTreeSet::new();
+    for setting in parsed {
+        if let ProfileSetting::BunRuntime {
+            module,
+            names_only,
+            reason,
+        } = *setting
+            && seen_bun_runtime.insert((names_only, reason))
+        {
+            if names_only {
+                notes.push(format!(
+                    "{module}: {reason}; showing JavaScript function names without line numbers."
+                ));
+            } else {
+                notes.push(format!(
+                    "{module}: JavaScript frames cannot be read: {reason}."
+                ));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -401,6 +522,37 @@ mod tests {
             vec![
                 "Permission denied reading target binaries or /proc mappings (container or user/group isolation): 100% of samples have no Python or symbol names."
             ]
+        );
+    }
+
+    #[test]
+    fn recording_notes_surfaces_bun_debug_aot_pc_map_and_runtime_notes() {
+        let profile = Profile::of_stacks("nanoseconds", &[]).with_settings(&[
+            (
+                "bun debug /usr/local/bin/bun",
+                "bun-linux-x64-profile.zip|bun-v1.5.0",
+            ),
+            ("bun aot /tmp/app", "missing-symbols"),
+            ("bun pc-map /usr/local/bin/bun", "missing"),
+            (
+                "bun runtime /usr/local/bin/bun",
+                "names-only: Bun 1.9.0 has no exact layout in this build of microscope",
+            ),
+        ]);
+        let notes = super::recording_notes(&profile);
+        assert!(notes.iter().any(|n| n.contains("bun-linux-x64-profile.zip")
+            && n.contains("bun-v1.5.0")
+            && n.contains("microscope upload")));
+        assert!(notes.iter().any(|n| n.contains("--aot-symbols")));
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("BUN_JSC_alwaysGeneratePCToCodeOriginMap=1"))
+        );
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("showing JavaScript function names without line numbers"))
         );
     }
 }

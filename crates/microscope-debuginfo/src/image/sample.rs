@@ -331,6 +331,7 @@ pub(super) fn sample_unwind() -> unwind::Unwind {
         },
         big_endian: false,
         address_size: 8,
+        keeps_frame_pointers: false,
         go_code: vec![range(0x3000, 0x3100), range(0x3200, 0x3300)],
         go: Some(unwind::GoTableData {
             bytes: (0..16).collect::<Vec<u8>>().into(),

@@ -338,6 +338,79 @@ fn refusal_diagnostics_classify_apple_platform_and_hardened_binaries() {
 }
 
 #[test]
+fn refusal_diagnostics_allow_hardened_binary_with_preload_entitlements() {
+    let dir = temp_dir("refusal-preload-entitlements");
+
+    // Hardened binary with allow-dyld-environment-variables + disable-library-validation
+    // (like official signed Bun) is allowed for preload launch, while having only one is refused.
+    let both_ent = dir.join("both.plist");
+    fs::write(
+        &both_ent,
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>com.apple.security.cs.allow-dyld-environment-variables</key><true/>
+  <key>com.apple.security.cs.disable-library-validation</key><true/>
+</dict></plist>"#,
+    )
+    .expect("write both entitlements");
+    let both_bin = compile_c(
+        &dir,
+        "hardened_preload_ok",
+        "int main(void) { return 0; }\n",
+    );
+    let status = Command::new("rcodesign")
+        .args([
+            "sign",
+            "--code-signature-flags",
+            "runtime",
+            "--entitlements-xml-file",
+        ])
+        .arg(&both_ent)
+        .arg(&both_bin)
+        .status()
+        .expect("rcodesign both entitlements");
+    assert!(status.success(), "rcodesign both entitlements failed");
+    assert!(
+        classify_binary_refusal(&both_bin).is_none(),
+        "hardened binary with allow-dyld-environment-variables + disable-library-validation should be launchable"
+    );
+
+    let one_ent = dir.join("one.plist");
+    fs::write(
+        &one_ent,
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>com.apple.security.cs.allow-dyld-environment-variables</key><true/>
+</dict></plist>"#,
+    )
+    .expect("write one entitlement");
+    let one_bin = compile_c(
+        &dir,
+        "hardened_preload_one",
+        "int main(void) { return 0; }\n",
+    );
+    let status = Command::new("rcodesign")
+        .args([
+            "sign",
+            "--code-signature-flags",
+            "runtime",
+            "--entitlements-xml-file",
+        ])
+        .arg(&one_ent)
+        .arg(&one_bin)
+        .status()
+        .expect("rcodesign one entitlement");
+    assert!(status.success(), "rcodesign one entitlement failed");
+    assert!(
+        classify_binary_refusal(&one_bin).is_some(),
+        "hardened binary missing disable-library-validation must still be refused"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn shebang_env_bypass_resolves_interpreter_directly() {
     let dir = temp_dir("shebang");
     let script = dir.join("run.sh");

@@ -10,6 +10,7 @@ Microscope combines native DWARF/ELF/Mach-O inspection with runtime-aware unwind
 | Zig | Breakpoints, locals, slices/optionals/tagged unions | Native stacks, inlines | Built-in Zig views |
 | Python 3.12+ | `sys.monitoring` breakpoints, Python conditions, locals, exceptions | Mixed C + Python stacks, GIL state | `asyncio` tasks (Python 3.14+) |
 | Node.js / V8 | CDP breakpoints, JS/TS source maps, locals | Mixed native + V8 JS stacks | Async timer/resource handles |
+| Bun (1.4+) | Native C/C++/Zig frames only (no JS breakpoints) | Mixed native + JSC JS/TS stacks, inlines, `--compile`, AOT | — |
 
 ## C, C++, and Zig
 
@@ -40,3 +41,13 @@ Python 3.11 and earlier, experimental free-threaded 3.13 (`3.13t`), PyPy, and su
 ## Node.js / V8
 
 Microscope debugs Node.js programs via V8's inspector/CDP channel with TypeScript/JavaScript source map support and mixed native/JS backtraces, and profiles V8 frames from outside the process without perturbing the event loop. Under `microscope run`, Microscope reads the nearest `package.json` `name` as the default `OTEL_SERVICE_NAME` when not set by the user.
+
+## Bun
+
+Microscope profiles **Bun 1.4 and later** on Linux `x86_64` and macOS `arm64`, reading JavaScriptCore frames, TypeScript/JSX source maps, LLInt interpreter frames, and DFG/FTL inlined callees directly from process memory without debug symbols on the Bun binary.
+
+- **Launched and attached profiling:** Works for plain `bun`, renamed `bun build --compile` executables (including `--bytecode`), worker threads, and `bun compile` AOT executables (pass `--aot-symbols` for AOT JS function names and lines).
+- **Exact innermost frames when attaching:** When launching Bun, Microscope sets `BUN_JSC_alwaysGeneratePCToCodeOriginMap=1` automatically. When attaching to an already-running Bun process (`microscope record -p <pid>`), start Bun with `BUN_JSC_alwaysGeneratePCToCodeOriginMap=1` if you want exact line numbers and inlined callees on innermost optimized frames.
+- **Native Bun frames:** Official Bun binaries are stripped. To symbolize native Bun/JSC C++ and Zig frames, download the matching `-profile.zip` archive from the Bun release and pass `--debug-dir <dir>` or upload `bun-profile` with `microscope upload`.
+- **macOS:** Launching official signed Bun under `microscope record -- bun ...` works directly. Attaching (`-p`) to official signed Bun is blocked by macOS hardened runtime without `get-task-allow`; launch Bun under Microscope or re-sign a copy with `com.apple.security.get-task-allow`.
+- **Debugging:** JavaScript breakpoints, stepping, locals, and JS expressions are not supported in Bun programs; native breakpoints and backtraces remain available.

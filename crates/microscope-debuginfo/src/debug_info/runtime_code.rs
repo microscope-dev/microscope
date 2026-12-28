@@ -84,8 +84,23 @@ pub fn cfa_at_for(
     registers: &RegisterFile,
     memory: &mut dyn MemoryReader,
 ) -> Result<VirtualAddress, UnwindTermination> {
+    let frame = frame_with_code(address, |start, buf| {
+        read_code_from_memory(start, buf, memory)
+    });
     match target.architecture {
-        Architecture::X86_64 => frame_cfa(frame(address, memory), registers),
+        Architecture::X86_64 => frame_cfa(frame, registers),
+        Architecture::Aarch64 => aarch64_cfa(registers),
+    }
+}
+
+pub fn cfa_at_with_code(
+    target: TargetDescription,
+    address: VirtualAddress,
+    registers: &RegisterFile,
+    read_code: impl FnOnce(VirtualAddress, &mut [u8]) -> bool,
+) -> Result<VirtualAddress, UnwindTermination> {
+    match target.architecture {
+        Architecture::X86_64 => frame_cfa(frame_with_code(address, read_code), registers),
         Architecture::Aarch64 => aarch64_cfa(registers),
     }
 }
@@ -104,8 +119,26 @@ pub fn caller_at_for(
     registers: &RegisterFile,
     memory: &mut dyn MemoryReader,
 ) -> Result<UnwindStep, UnwindTermination> {
+    let frame = frame_with_code(address, |start, buf| {
+        read_code_from_memory(start, buf, memory)
+    });
     match target.architecture {
-        Architecture::X86_64 => frame_caller(frame(address, memory), registers, memory),
+        Architecture::X86_64 => frame_caller(frame, registers, memory),
+        Architecture::Aarch64 => aarch64_caller(target, registers, memory),
+    }
+}
+
+pub fn caller_at_with_code(
+    target: TargetDescription,
+    address: VirtualAddress,
+    registers: &RegisterFile,
+    memory: &mut dyn MemoryReader,
+    read_code: impl FnOnce(VirtualAddress, &mut [u8]) -> bool,
+) -> Result<UnwindStep, UnwindTermination> {
+    match target.architecture {
+        Architecture::X86_64 => {
+            frame_caller(frame_with_code(address, read_code), registers, memory)
+        }
         Architecture::Aarch64 => aarch64_caller(target, registers, memory),
     }
 }
@@ -229,7 +262,32 @@ pub(in crate::debug_info) fn aarch64_darwin_leaf_or_frame_caller(
     aarch64_caller(target, registers, memory)
 }
 
-fn frame(address: VirtualAddress, memory: &mut dyn MemoryReader) -> CodeFrame {
+fn read_code_from_memory(
+    start: VirtualAddress,
+    buf: &mut [u8],
+    memory: &mut dyn MemoryReader,
+) -> bool {
+    if buf.len() != 16 {
+        return false;
+    }
+    let Some(w0) = memory.read_u64(start) else {
+        return false;
+    };
+    let Some(w1) = memory.read_u64(VirtualAddress::new(start.get().wrapping_add(8))) else {
+        return false;
+    };
+    if let Some((lo, hi)) = buf.split_at_mut_checked(8) {
+        lo.copy_from_slice(&w0.to_le_bytes());
+        hi.copy_from_slice(&w1.to_le_bytes());
+        return true;
+    }
+    false
+}
+
+fn frame_with_code(
+    address: VirtualAddress,
+    read_code: impl FnOnce(VirtualAddress, &mut [u8]) -> bool,
+) -> CodeFrame {
     let address = address.get();
     let based = CodeFrame::Based {
         offset: 16,
@@ -238,12 +296,10 @@ fn frame(address: VirtualAddress, memory: &mut dyn MemoryReader) -> CodeFrame {
     let Some(start) = address.checked_sub(BEFORE) else {
         return based;
     };
-    let mut bytes = Vec::with_capacity(usize::try_from(BEFORE + FROM).unwrap_or(16));
-    for word in [start, address] {
-        match memory.read_u64(VirtualAddress::new(word)) {
-            Some(value) => bytes.extend_from_slice(&value.to_le_bytes()),
-            None => return based,
-        }
+    let mut bytes = [0_u8; 16];
+    debug_assert_eq!(bytes.len() as u64, BEFORE + FROM);
+    if !read_code(VirtualAddress::new(start), &mut bytes) {
+        return based;
     }
     frame_at(&bytes, start, address).unwrap_or(based)
 }
@@ -437,5 +493,120 @@ mod tests {
         assert_eq!(leaf.registers.get(aarch64::SP), Some(0x1fe0));
         assert_eq!(leaf.registers.get(aarch64::PC), Some(0x1_0000_9998));
         assert_eq!(leaf.registers.get(aarch64::LR), None);
+    }
+
+    #[test]
+    fn x86_64_code_aware_fp_unwind_handles_prologue_body_and_epilogue() {
+        use crate::unwind::x86_64;
+
+        struct MapMem(std::collections::BTreeMap<u64, u64>);
+        impl MemoryReader for MapMem {
+            fn read_u64(&mut self, address: VirtualAddress) -> Option<u64> {
+                self.0.get(&address.get()).copied()
+            }
+        }
+
+        // Standard frame-pointer function:
+        //   0x1000: push rbp (0x55)
+        //   0x1001: mov rbp, rsp (0x48 0x89 0xe5)
+        //   0x1004: nop; nop; nop; nop
+        //   0x1008: pop rbp (0x5d)
+        //   0x1009: ret (0xc3)
+        let code: [u8; 10] = [0x55, 0x48, 0x89, 0xe5, 0x90, 0x90, 0x90, 0x90, 0x5d, 0xc3];
+        let base = 0x1000_u64;
+        let read_code = |addr: VirtualAddress, buf: &mut [u8]| -> bool {
+            let start = addr.get();
+            for (i, slot) in buf.iter_mut().enumerate() {
+                let pc = start.wrapping_add(i as u64);
+                *slot = pc
+                    .checked_sub(base)
+                    .and_then(|off| usize::try_from(off).ok())
+                    .and_then(|idx| code.get(idx).copied())
+                    .unwrap_or(0x90);
+            }
+            true
+        };
+
+        let mut mem = MapMem(std::collections::BTreeMap::from([
+            // Caller frame at rbp = 0x7000 (saved rbp = 0x7080, ret = 0x4000)
+            (0x7000, 0x7080),
+            (0x7008, 0x4000),
+            // At function entry (rsp = 0x6ff8 -> ret = 0x5000)
+            (0x6ff8, 0x5000),
+            // After push rbp (rsp = 0x6ff0 -> saved rbp = 0x7000, ret = 0x5000)
+            (0x6ff0, 0x7000),
+        ]));
+
+        // At entry `push rbp` (0x1000): CFA = rsp + 8, ret = [rsp], caller rbp = current rbp.
+        let entry_regs = RegisterFile::new([
+            (x86_64::RSP, 0x6ff8),
+            (x86_64::RBP, 0x7000),
+            (x86_64::RIP, 0x1000),
+        ]);
+        let entry = caller_at_with_code(
+            TargetDescription::X86_64,
+            VirtualAddress::new(0x1000),
+            &entry_regs,
+            &mut mem,
+            read_code,
+        )
+        .expect("entry unwind");
+        assert_eq!(entry.cfa, VirtualAddress::new(0x7000));
+        assert_eq!(entry.registers.get(x86_64::RIP), Some(0x5000));
+        assert_eq!(entry.registers.get(x86_64::RBP), Some(0x7000));
+
+        // After `push rbp`, before `mov rbp, rsp` (0x1001): CFA = rsp + 16, saved rbp = [rsp].
+        let pushed_regs = RegisterFile::new([
+            (x86_64::RSP, 0x6ff0),
+            (x86_64::RBP, 0x7000),
+            (x86_64::RIP, 0x1001),
+        ]);
+        let pushed = caller_at_with_code(
+            TargetDescription::X86_64,
+            VirtualAddress::new(0x1001),
+            &pushed_regs,
+            &mut mem,
+            read_code,
+        )
+        .expect("post-push unwind");
+        assert_eq!(pushed.cfa, VirtualAddress::new(0x7000));
+        assert_eq!(pushed.registers.get(x86_64::RIP), Some(0x5000));
+        assert_eq!(pushed.registers.get(x86_64::RBP), Some(0x7000));
+
+        // Mid-body (0x1005): follows rbp chain (CFA = rbp + 16, ret = [rbp+8], rbp = [rbp]).
+        let body_regs = RegisterFile::new([
+            (x86_64::RSP, 0x6fc0),
+            (x86_64::RBP, 0x7000),
+            (x86_64::RIP, 0x1005),
+        ]);
+        let body = caller_at_with_code(
+            TargetDescription::X86_64,
+            VirtualAddress::new(0x1005),
+            &body_regs,
+            &mut mem,
+            read_code,
+        )
+        .expect("body unwind");
+        assert_eq!(body.cfa, VirtualAddress::new(0x7010));
+        assert_eq!(body.registers.get(x86_64::RIP), Some(0x4000));
+        assert_eq!(body.registers.get(x86_64::RBP), Some(0x7080));
+
+        // Epilogue `ret` (0x1009): CFA = rsp + 8, ret = [rsp], caller rbp = current rbp.
+        let ret_regs = RegisterFile::new([
+            (x86_64::RSP, 0x6ff8),
+            (x86_64::RBP, 0x7000),
+            (x86_64::RIP, 0x1009),
+        ]);
+        let epilogue = caller_at_with_code(
+            TargetDescription::X86_64,
+            VirtualAddress::new(0x1009),
+            &ret_regs,
+            &mut mem,
+            read_code,
+        )
+        .expect("epilogue ret unwind");
+        assert_eq!(epilogue.cfa, VirtualAddress::new(0x7000));
+        assert_eq!(epilogue.registers.get(x86_64::RIP), Some(0x5000));
+        assert_eq!(epilogue.registers.get(x86_64::RBP), Some(0x7000));
     }
 }

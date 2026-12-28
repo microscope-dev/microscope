@@ -448,11 +448,55 @@ pub fn resolve_breakpoint<P: LiveTraceOps>(
         temporary: false,
     })
 }
+fn is_javascript_breakpoint_spec(spec: &BreakpointSpec) -> bool {
+    let is_js_ext = |path: &std::path::Path| {
+        path.extension()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|ext| {
+                microscope_lang_node::JAVASCRIPT_EXTENSIONS
+                    .iter()
+                    .any(|known| ext.eq_ignore_ascii_case(known))
+            })
+    };
+    match spec {
+        BreakpointSpec::Source { path, .. } | BreakpointSpec::FileFunction { path, .. } => {
+            is_js_ext(path)
+        }
+        BreakpointSpec::Function(name) => name.starts_with("js:"),
+        BreakpointSpec::Address(_) => false,
+    }
+}
+
+fn is_bun_without_v8<P: TargetRead>(ctrl: &Controller<P>) -> bool {
+    let main_is_bun = microscope_lang_bun::is_bun(&ctrl.modules.main.image);
+    let lib_is_bun = ctrl
+        .modules
+        .loaded
+        .values()
+        .any(|m| microscope_lang_bun::is_bun(&m.image));
+    if !main_is_bun && !lib_is_bun {
+        return false;
+    }
+    let has_v8 = microscope_lang_node::is_v8(&ctrl.modules.main.image)
+        || ctrl
+            .modules
+            .loaded
+            .values()
+            .any(|m| microscope_lang_node::is_v8(&m.image));
+    !has_v8
+}
+
 fn resolve_by_location<P: LiveTraceOps>(
     ctrl: &Controller<P>,
     spec: &BreakpointSpec,
     pending: bool,
 ) -> Result<Arc<[ResolvedBreakpointLocation]>> {
+    if is_javascript_breakpoint_spec(spec) && is_bun_without_v8(ctrl) {
+        return Err(Error::RuntimeBreakpoint(Arc::from(
+            "JavaScript breakpoints are not supported in Bun programs; \
+             use `microscope record` to profile Bun JavaScript/TypeScript code",
+        )));
+    }
     let (managed, refusal) = resolve_managed(ctrl, spec);
     match resolve_in_modules(ctrl, spec) {
         Ok(locations) => Ok(locations.iter().cloned().chain(managed).collect()),

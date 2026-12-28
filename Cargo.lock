@@ -2355,6 +2355,7 @@ dependencies = [
  "microscope-debuginfo",
  "microscope-expr",
  "microscope-infra",
+ "microscope-lang-bun",
  "microscope-lang-node",
  "microscope-lang-python",
  "microscope-primitives",
@@ -2401,6 +2402,22 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "microscope-lang-bun"
+version = "0.1.0"
+dependencies = [
+ "foldhash 0.2.0",
+ "memchr",
+ "microscope-core",
+ "microscope-debuginfo",
+ "microscope-primitives",
+ "microscope-runtimes",
+ "object",
+ "proptest",
+ "thiserror",
+ "twox-hash",
 ]
 
 [[package]]

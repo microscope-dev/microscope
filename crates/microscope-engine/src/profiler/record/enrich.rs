@@ -512,6 +512,10 @@ impl Processor {
                 .is_some_and(|info| info.image.symbolize(ImageAddress::new(address)).is_some())
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "deferred symbolization coordinates image open, AOT promotion, and per-frame line backfill in one pass"
+    )]
     pub(super) fn enrich(&mut self) {
         if !self
             .modules
@@ -594,11 +598,35 @@ impl Processor {
                             &format!("incomplete: {reason}"),
                         );
                     }
+                    let bun_aot_range = image
+                        .bun
+                        .then(|| microscope_lang_bun::runtime_from_image(&info.image))
+                        .flatten()
+                        .and_then(|bun| bun.aot_code_range);
                     for &(frame_id, address) in frames {
                         let Some(lines) = symbolized.lines.get(&ImageAddress::new(address)) else {
                             continue;
                         };
                         if lines.is_empty() {
+                            continue;
+                        }
+                        if lines.len() == 1
+                            && let Some(first) = lines.first()
+                            && bun_aot_range.is_some_and(|range| {
+                                address >= range.start.get() && address < range.end.get()
+                            })
+                            && let Some(aot) =
+                                microscope_lang_bun::parse_aot_symbol(first.function())
+                        {
+                            self.sink.builder.promote_to_interpreted(
+                                frame_id,
+                                &crate::capture::builder::InterpretedPlace {
+                                    function: aot.function,
+                                    file: Some(aot.file),
+                                    line: aot.line,
+                                    declared: None,
+                                },
+                            );
                             continue;
                         }
                         let inputs: Vec<LineInput<'_>> = lines.iter().map(line_input).collect();
@@ -685,6 +713,18 @@ impl Processor {
                 None => (None, 0),
             };
             let function = function.to_owned();
+            if let Some(parsed) = microscope_lang_bun::parse_jitdump_symbol(&function) {
+                self.sink.builder.promote_to_interpreted(
+                    frame,
+                    &crate::capture::builder::InterpretedPlace {
+                        function: parsed.function,
+                        file: file.as_deref(),
+                        line,
+                        declared: None,
+                    },
+                );
+                continue;
+            }
             let role = role_number(crate::debug_info::perf_map::role(&function));
             self.sink.builder.symbolize(
                 frame,
@@ -747,14 +787,52 @@ impl Processor {
             .collect();
 
         for (frame, module, address) in frames {
-            let Some(info) = images
-                .get(&module)
-                .and_then(|&image| image_of(&self.modules.images, image).info.as_ref())
-            else {
+            let Some(&image_index) = images.get(&module) else {
+                continue;
+            };
+            let image = image_of(&self.modules.images, image_index);
+            let Some(info) = image.info.as_ref() else {
                 continue;
             };
 
             let lines = symbolize(&info.image, ImageAddress::new(address));
+            if lines.len() == 1
+                && let Some(first) = lines.first()
+            {
+                if image.bun
+                    && let Some(bun) = microscope_lang_bun::runtime_from_image(&info.image)
+                    && bun.aot_code_range.is_some_and(|range| {
+                        address >= range.start.get() && address < range.end.get()
+                    })
+                    && let Some(aot) = microscope_lang_bun::parse_aot_symbol(first.function())
+                {
+                    self.sink.builder.promote_to_interpreted(
+                        frame,
+                        &crate::capture::builder::InterpretedPlace {
+                            function: aot.function,
+                            file: Some(aot.file),
+                            line: aot.line,
+                            declared: None,
+                        },
+                    );
+                    continue;
+                }
+                if image.anonymous
+                    && let Some(parsed) =
+                        microscope_lang_bun::parse_jitdump_symbol(first.function())
+                {
+                    self.sink.builder.promote_to_interpreted(
+                        frame,
+                        &crate::capture::builder::InterpretedPlace {
+                            function: parsed.function,
+                            file: first.file(),
+                            line: first.line(),
+                            declared: None,
+                        },
+                    );
+                    continue;
+                }
+            }
             let inputs: Vec<LineInput<'_>> = lines.iter().map(line_input).collect();
             self.sink.builder.symbolize(frame, module, &inputs);
         }

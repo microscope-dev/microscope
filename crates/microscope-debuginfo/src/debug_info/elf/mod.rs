@@ -820,7 +820,9 @@ mod sections;
 #[cfg(test)]
 mod tests;
 
-pub use headers::{ElfHeaderMeta, elf_load_bias, parse_elf_header_meta};
+pub use headers::{
+    ElfHeaderMeta, elf_load_bias, is_bun_file, is_bun_object, parse_elf_header_meta,
+};
 
 pub(in crate::debug_info) use fuzz::fuzz;
 use sections::{

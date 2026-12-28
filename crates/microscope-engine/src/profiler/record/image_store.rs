@@ -185,8 +185,9 @@ impl Processor {
         });
 
         let state = self.modules.processes.entry(mmap.pid).or_default();
-        let is_v8 = image_of(&self.modules.images, image).v8;
-        let is_jsc = !is_v8 && is_jsc_binary(mmap.path);
+        let img = image_of(&self.modules.images, image);
+        let is_v8 = img.v8;
+        let is_jsc = !is_v8 && (img.bun || is_jsc_binary(mmap.path));
         state.is_jsc |= is_jsc;
         state.jit.names_only |= is_v8;
         let carries_v8 = !state.before_v8.is_empty() && is_v8;
@@ -244,8 +245,18 @@ impl Processor {
         inode: Option<u64>,
         defer: bool,
     ) -> usize {
-        let key = (path, inode.unwrap_or(0));
-        let image = if let Some(&image) = self.modules.image_index.get(&key) {
+        let ino = inode.unwrap_or(0);
+        let key = (path, ino);
+        let existing = self.modules.image_index.get(&key).copied().or_else(|| {
+            (ino != 0)
+                .then(|| std::fs::canonicalize(file).ok())
+                .flatten()
+                .and_then(|canon| self.modules.image_index.get(&(canon, ino)).copied())
+                .inspect(|&image| {
+                    self.modules.image_index.insert(key.clone(), image);
+                })
+        });
+        let image = if let Some(image) = existing {
             image
         } else {
             let _span = crate::span!("record image", "{}", file.display());
@@ -343,37 +354,50 @@ impl Processor {
     ) -> usize {
         let began = self.own_cpu();
         let id = ModuleImageId::new(u32::try_from(self.modules.images.len()).unwrap_or(u32::MAX));
-        let (build_id, probes, digest, size, failed) = match &source {
+        let (build_id, probes, digest, size, bun, failed) = match &source {
             Some(PendingSource::Bytes(data)) => {
                 let parsed = crate::debug_info::macho::parse_native_object(data.as_slice()).ok();
                 let build_id = parsed
                     .as_ref()
                     .and_then(|file| object::Object::build_id(file).ok().flatten().map(hex));
                 let probes = parsed.as_ref().map(probes::table);
+                let bun = parsed
+                    .as_ref()
+                    .is_some_and(crate::debug_info::elf::is_bun_object);
                 let digest = twox_hash::XxHash3_128::oneshot(data).to_le_bytes();
-                (build_id, probes, digest, data.len() as u64, false)
+                (build_id, probes, digest, data.len() as u64, bun, false)
             }
             Some(PendingSource::File(opened, len)) => {
                 crate::debug_info::elf_file::streaming_digest(opened, *len).map_or(
-                    (None, None, [0; 16], 0, true),
+                    (None, None, [0; 16], 0, false, true),
                     |digest| {
                         let cache = crate::debug_info::elf_file::read_cache(opened, *len);
                         if let Some(meta) = crate::debug_info::elf::parse_elf_header_meta(&cache)
                             && !meta.has_probes
                         {
                             let build_id = meta.build_id.as_deref().map(hex);
-                            return (build_id, Some(Ok(None)), digest, *len, false);
+                            return (
+                                build_id,
+                                Some(Ok(None)),
+                                digest,
+                                *len,
+                                meta.has_bun_note,
+                                false,
+                            );
                         }
                         let parsed = crate::debug_info::macho::parse_native_read_ref(&cache).ok();
                         let build_id = parsed.as_ref().and_then(|file| {
                             object::Object::build_id(file).ok().flatten().map(hex)
                         });
                         let probes = parsed.as_ref().map(probes::table);
-                        (build_id, probes, digest, *len, false)
+                        let bun = parsed
+                            .as_ref()
+                            .is_some_and(crate::debug_info::elf::is_bun_object);
+                        (build_id, probes, digest, *len, bun, false)
                     },
                 )
             }
-            None => (None, None, [0; 16], 0, false),
+            None => (None, None, [0; 16], 0, false, false),
         };
         if failed {
             source = None;
@@ -403,6 +427,7 @@ impl Processor {
         let image = self.modules.images.len();
         self.modules.images.push(Image {
             v8: false,
+            bun,
             info: None,
             id,
             module,
@@ -507,6 +532,9 @@ impl Processor {
         entry.v8 = info
             .as_ref()
             .is_some_and(|info| microscope_lang_node::is_v8(&info.image));
+        entry.bun |= info
+            .as_ref()
+            .is_some_and(|info| microscope_lang_bun::is_bun(&info.image));
         entry.info = info;
         entry.deferred = deferred.then_some(DeferredImage {
             digest,
@@ -549,6 +577,32 @@ impl Processor {
                 &format!("python runtime {}", path.display()),
                 &format!("unsupported: {reason}"),
             );
+        }
+        if let Some(bun) = microscope_lang_bun::runtime_from_image(&info.image) {
+            let no_debug_info = !bun.has_debug_info
+                && !matches!(
+                    info.image.debug_information(),
+                    crate::DebugInformation::Loaded
+                );
+            if no_debug_info && let Some(archive) = bun.debug_archive_name() {
+                let value = bun
+                    .release_tag()
+                    .map_or_else(|| archive.clone(), |tag| format!("{archive}|{tag}"));
+                self.sink
+                    .builder
+                    .setting(&format!("bun debug {}", path.display()), &value);
+            }
+            if bun.aot_code_range.is_some() && !bun.has_aot_symbols {
+                self.sink
+                    .builder
+                    .setting(&format!("bun aot {}", path.display()), "missing-symbols");
+            }
+            if let Some(reason) = bun.unsupported_reason() {
+                self.sink.builder.setting(
+                    &format!("bun runtime {}", path.display()),
+                    &format!("unsupported: {reason}"),
+                );
+            }
         }
     }
 
@@ -891,6 +945,7 @@ impl Processor {
             v8: info
                 .as_ref()
                 .is_some_and(|info| microscope_lang_node::is_v8(&info.image)),
+            bun: false,
             info,
             id,
             module,

@@ -2,11 +2,18 @@
 //! wiring together `perf`, optional BPF interpreter walkers, in-process probe
 //! collection, and syscall tracing.
 
+mod jsc;
+
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
+
+use jsc::{
+    JitDumpDir, command_or_env_has, is_bun_command, is_bun_target, is_jsc_command,
+    shebang_interpreter,
+};
 
 use super::budget::Budget;
 use super::calls::{self, Calls};
@@ -143,79 +150,6 @@ fn record_precisions(
     }
 }
 
-struct JitDumpDir {
-    path: PathBuf,
-}
-
-impl JitDumpDir {
-    fn create() -> Option<Self> {
-        use std::os::unix::fs::DirBuilderExt as _;
-
-        let base = std::env::temp_dir();
-        for _ in 0..8 {
-            let mut raw = [0_u8; 16];
-            getrandom::fill(&mut raw).ok()?;
-            let path = base.join(format!(
-                "microscope-jitdump-{:032x}",
-                u128::from_le_bytes(raw)
-            ));
-            match std::fs::DirBuilder::new().mode(0o700).create(&path) {
-                Ok(()) => return Some(Self { path }),
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(_) => return None,
-            }
-        }
-        None
-    }
-}
-
-impl Drop for JitDumpDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
-    }
-}
-
-fn is_jsc_program_name(program: &std::ffi::OsStr) -> bool {
-    let Some(name) = Path::new(program).file_name().and_then(|s| s.to_str()) else {
-        return false;
-    };
-    let lower = name.to_ascii_lowercase();
-    lower == "bun"
-        || lower == "bunx"
-        || lower == "jsc"
-        || lower.starts_with("bun-")
-        || lower.starts_with("jsc-")
-}
-
-fn is_jsc_command(command: &Command) -> bool {
-    if is_jsc_program_name(command.get_program()) {
-        return true;
-    }
-    let Some(wrapper) = Path::new(command.get_program())
-        .file_name()
-        .and_then(|s| s.to_str())
-    else {
-        return false;
-    };
-    if !matches!(
-        wrapper,
-        "taskset" | "env" | "nice" | "ionice" | "numactl" | "timeout" | "stdbuf" | "chrt"
-    ) {
-        return false;
-    }
-    command.get_args().any(is_jsc_program_name)
-}
-
-fn command_or_env_has(command: &Command, key: &str) -> bool {
-    let key_os = std::ffi::OsStr::new(key);
-    for (k, v) in command.get_envs() {
-        if k == key_os {
-            return v.is_some();
-        }
-    }
-    std::env::var_os(key_os).is_some()
-}
-
 fn ready(
     command: &mut Command,
     options: &RecordOptions,
@@ -239,7 +173,11 @@ fn ready(
         "BUN_JSC_jitDumpDirectory",
         "JSC_jitDumpDirectory",
     ];
-    if is_jsc_command(command)
+    let is_bun = is_bun_command(command);
+    if is_bun && !command_or_env_has(command, "BUN_JSC_alwaysGeneratePCToCodeOriginMap") {
+        command.env("BUN_JSC_alwaysGeneratePCToCodeOriginMap", "1");
+    }
+    if (is_bun || is_jsc_command(command))
         && !jsc_env_keys
             .iter()
             .any(|key| command_or_env_has(command, key))
@@ -625,7 +563,7 @@ fn run_attached(
                         stack_bytes = bytes;
                         desc = this_desc;
                     }
-                    if stack_bytes >= DEEP_STACK_COPY {
+                    if stack_bytes >= super::MOST_STACK_COPY {
                         break;
                     }
                 }
@@ -1428,6 +1366,15 @@ fn stack_copy(
     let Some(path) = which(program).and_then(|path| std::fs::canonicalize(path).ok()) else {
         return (bytes, "auto: the program was not found".into());
     };
+
+    if crate::debug_info::elf::is_bun_file(&path)
+        || shebang_interpreter(&path).is_some_and(|interp| is_bun_target(&interp, 1))
+    {
+        return (
+            super::MOST_STACK_COPY,
+            "auto: Bun keeps deep JavaScript frames on the native stack".into(),
+        );
+    }
 
     match processor.call_sites_for_process(&path, pid) {
         None => (bytes, "auto: the program's code could not be read".into()),

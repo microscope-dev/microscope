@@ -17,6 +17,7 @@ fn exited_v8_process_maps_its_builtin_copy_instead_of_generated_code() {
         .module("/fake/node", None, [1; 16], 0x40_0000);
     processor.modules.images.push(Image {
         v8: true,
+        bun: false,
         info: Some(info),
         id,
         module,

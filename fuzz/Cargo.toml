@@ -18,6 +18,7 @@ tokio = { version = "1.52", features = ["io-util", "rt"] }
 microscope = { path = ".." }
 microscope-cli = { path = "../crates/microscope-cli" }
 microscope-data = { path = "../crates/microscope-data" }
+microscope-lang-bun = { path = "../crates/microscope-lang-bun" }
 microscope-telemetry = { path = "../crates/microscope-telemetry" }
 microscope-visual = { path = "../crates/microscope-visual" }
 
@@ -178,6 +179,13 @@ bench = false
 [[bin]]
 name = "visual-decode"
 path = "fuzz_targets/visual_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bun-decode"
+path = "fuzz_targets/bun_decode.rs"
 test = false
 doc = false
 bench = false

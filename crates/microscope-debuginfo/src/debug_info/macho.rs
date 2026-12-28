@@ -125,6 +125,10 @@ pub fn resolve_macho_tlv(
 }
 
 /// Parsed metadata from a Mach-O `LC_CODE_SIGNATURE` superblob.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "mirrors independent Mach-O code-signature and entitlement flags"
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodeSignatureInfo {
     pub flags: u32,
@@ -133,6 +137,8 @@ pub struct CodeSignatureInfo {
     pub is_platform_binary: bool,
     pub has_get_task_allow: bool,
     pub has_cs_debugger: bool,
+    pub has_allow_dyld_env_vars: bool,
+    pub has_disable_library_validation: bool,
 }
 
 impl CodeSignatureInfo {
@@ -149,6 +155,14 @@ impl CodeSignatureInfo {
     #[must_use]
     pub const fn has_cs_get_task_allow_flag(&self) -> bool {
         (self.flags & CS_GET_TASK_ALLOW) != 0
+    }
+
+    /// Returns `true` when the binary carries both hardened-runtime entitlements
+    /// required by macOS to load an ad-hoc preload dylib via `DYLD_INSERT_LIBRARIES`
+    /// (as official signed Bun releases do).
+    #[must_use]
+    pub const fn allows_preload_injection(&self) -> bool {
+        self.has_allow_dyld_env_vars && self.has_disable_library_validation
     }
 }
 
@@ -207,6 +221,8 @@ pub fn parse_superblob(blob: &[u8]) -> Option<CodeSignatureInfo> {
     let mut code_dir: Option<CodeDirectoryFields> = None;
     let mut has_get_task_allow = false;
     let mut has_cs_debugger = false;
+    let mut has_allow_dyld_env_vars = false;
+    let mut has_disable_library_validation = false;
 
     for idx in 0..count {
         let entry_off = 12_usize.checked_add(idx.checked_mul(8)?)?;
@@ -235,6 +251,16 @@ pub fn parse_superblob(blob: &[u8]) -> Option<CodeSignatureInfo> {
                     if plist_has_true_bool(xml, "com.apple.security.cs.debugger") {
                         has_cs_debugger = true;
                     }
+                    if plist_has_true_bool(
+                        xml,
+                        "com.apple.security.cs.allow-dyld-environment-variables",
+                    ) {
+                        has_allow_dyld_env_vars = true;
+                    }
+                    if plist_has_true_bool(xml, "com.apple.security.cs.disable-library-validation")
+                    {
+                        has_disable_library_validation = true;
+                    }
                 }
             }
             _ => {}
@@ -249,6 +275,8 @@ pub fn parse_superblob(blob: &[u8]) -> Option<CodeSignatureInfo> {
         is_platform_binary: cd.is_platform_binary,
         has_get_task_allow,
         has_cs_debugger,
+        has_allow_dyld_env_vars,
+        has_disable_library_validation,
     })
 }
 

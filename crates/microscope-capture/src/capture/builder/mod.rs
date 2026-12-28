@@ -101,6 +101,30 @@ const fn call_time(call: &Syscall) -> i64 {
     }
 }
 
+fn interpreted_key(place: &InterpretedPlace<'_>) -> String {
+    let file = place.file.unwrap_or_default();
+    let elsewhere = place
+        .declared
+        .map(|(declared, _)| declared)
+        .filter(|declared| place.file != Some(*declared));
+    format!(
+        "{}\t{}\t{}\t{}{file}{}{}",
+        place.line,
+        place.declared.map_or(-1, |(_, line)| i64::from(line)),
+        file.len(),
+        match (place.file, elsewhere) {
+            (_, Some(_)) => 2,
+            (Some(_), None) => 1,
+            (None, None) => 0,
+        },
+        elsewhere.map_or_else(String::new, |declared| format!(
+            "{}\t{declared}",
+            declared.len()
+        )),
+        place.function
+    )
+}
+
 pub type CaptureBuilder = CaptureRecorder;
 
 impl CaptureRecorder {
@@ -294,6 +318,35 @@ impl CaptureRecorder {
         &self.frames
     }
 
+    pub fn set_frame_role(&mut self, frame: u32, role: u8) {
+        if let Some(entry) = self.frames.get_mut(frame as usize) {
+            entry.role = role;
+        }
+    }
+
+    /// Rewrites an existing native frame in place as an interpreted frame
+    /// (for example late-symbolized JSC jitdump or Bun AOT JavaScript code)
+    /// and attaches its symbolized line entry.
+    pub fn promote_to_interpreted(&mut self, frame: u32, place: &InterpretedPlace<'_>) {
+        let key = interpreted_key(place);
+        let name = self.string(&key);
+        if let Some(entry) = self.frames.get_mut(frame as usize) {
+            entry.kind = FrameKind::Interpreted as u8;
+            entry.module = NONE;
+            entry.address = u64::from(name);
+            entry.role = 0;
+        }
+        let line = LineInput {
+            function: place.function,
+            file: place.file,
+            line: place.line,
+            column: 0,
+            declared: place.declared,
+            role: 0,
+        };
+        self.symbolize(frame, NONE, &[line]);
+    }
+
     pub fn truncation(&mut self, reason: Truncation, module: u32) -> u32 {
         self.frame(FrameKind::Truncated, module, reason as u64, 0)
     }
@@ -318,28 +371,7 @@ impl CaptureRecorder {
     }
 
     pub fn interpreted(&mut self, place: &InterpretedPlace<'_>) -> u32 {
-        let file = place.file.unwrap_or_default();
-
-        let elsewhere = place
-            .declared
-            .map(|(declared, _)| declared)
-            .filter(|declared| place.file != Some(*declared));
-        let key = format!(
-            "{}\t{}\t{}\t{}{file}{}{}",
-            place.line,
-            place.declared.map_or(-1, |(_, line)| i64::from(line)),
-            file.len(),
-            match (place.file, elsewhere) {
-                (_, Some(_)) => 2,
-                (Some(_), None) => 1,
-                (None, None) => 0,
-            },
-            elsewhere.map_or_else(String::new, |declared| format!(
-                "{}\t{declared}",
-                declared.len()
-            )),
-            place.function
-        );
+        let key = interpreted_key(place);
         let name = self.string(&key);
         let frame = self.frame(FrameKind::Interpreted, NONE, u64::from(name), 0);
         if !self.symbolized(frame) {

@@ -225,7 +225,11 @@ pub fn classify_binary_refusal(path: &Path) -> Option<String> {
              macOS blocks debugging system binaries while System Integrity Protection is enabled."
         ));
     }
-    if sig.is_hardened_runtime() && !sig.has_get_task_allow && !sig.has_cs_get_task_allow_flag() {
+    if sig.is_hardened_runtime()
+        && !sig.has_get_task_allow
+        && !sig.has_cs_get_task_allow_flag()
+        && !sig.allows_preload_injection()
+    {
         return Some(format!(
             "macOS refused access to {display}\n  \
              {short} uses the hardened runtime without com.apple.security.get-task-allow. \
@@ -278,7 +282,9 @@ pub fn classify_pid_refusal(pid: u32) -> String {
         return format!(
             "macOS refused access to pid {pid} ({path_str})\n  \
              {short} uses the hardened runtime (CS_RUNTIME) without get-task-allow. \
-             macOS blocks debugging hardened binaries unless they are signed with com.apple.security.get-task-allow."
+             macOS blocks attaching to hardened binaries unless they are signed with \
+             com.apple.security.get-task-allow (or launch {short} under microscope instead, \
+             or re-sign a copy with com.apple.security.get-task-allow)."
         );
     }
     let launch_hint = path

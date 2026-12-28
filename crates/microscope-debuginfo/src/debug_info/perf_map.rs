@@ -280,7 +280,12 @@ fn within(range: AddressRange<ImageAddress>, jitted: &[Jitted]) -> BTreeMap<u64,
 /// runs in the runtime.
 #[must_use]
 pub fn role(name: &str) -> CodeRole {
-    if name.starts_with("JS:") {
+    if name.starts_with("JS:")
+        || name.starts_with("JSC-Thunk:")
+        || name.starts_with("JSC-ExtraCTIThunk:")
+        || name.starts_with("JSC-DFG-OSRExit")
+        || name.starts_with("JSC-FTL-OSRExit")
+    {
         CodeRole::Interpreter
     } else {
         CodeRole::Ordinary

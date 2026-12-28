@@ -24,6 +24,7 @@ pub struct ElfHeaderMeta {
     pub has_probes: bool,
     pub has_py_runtime: bool,
     pub has_gopclntab: bool,
+    pub has_bun_note: bool,
     pub build_id: Option<Vec<u8>>,
     pub gnu_debuglink: Option<(Vec<u8>, u32)>,
 }
@@ -74,23 +75,35 @@ fn load_bias_for<'data, Elf: FileHeader<Endian = Endianness>, R: ReadRef<'data>>
     let header = Elf::parse(data).map_err(|_| ())?;
     let endian = header.endian().map_err(|_| ())?;
     let segments = header.program_headers(endian, data).map_err(|_| ())?;
+    let mut subsegment_fallback: Option<u64> = None;
     for segment in segments {
         if segment.p_type(endian) != elf::PT_LOAD {
             continue;
         }
         let p_offset: u64 = segment.p_offset(endian).into();
-        if p_offset & page_mask != file_offset {
-            continue;
-        }
-        let seg_exec = (segment.p_flags(endian) & elf::PF_X) != 0;
-        if seg_exec != executable {
-            continue;
-        }
         let p_vaddr: u64 = segment.p_vaddr(endian).into();
-        let image_start = p_vaddr & page_mask;
-        return start.checked_sub(image_start).ok_or(());
+        let seg_exec = (segment.p_flags(endian) & elf::PF_X) != 0;
+        if p_offset & page_mask == file_offset && seg_exec == executable {
+            let image_start = p_vaddr & page_mask;
+            return start.checked_sub(image_start).ok_or(());
+        }
+        // Bun AOT executables `mmap` an executable sub-range of the `.bun` section
+        // from a read/write `PT_LOAD` segment. Fall back to any `PT_LOAD` segment
+        // whose file range covers `file_offset` when no exact segment start matches.
+        if executable && subsegment_fallback.is_none() {
+            let p_filesz: u64 = segment.p_filesz(endian).into();
+            let seg_file_start = p_offset & page_mask;
+            let seg_file_end = p_offset.saturating_add(p_filesz);
+            if file_offset >= seg_file_start && file_offset < seg_file_end {
+                let delta = file_offset.saturating_sub(seg_file_start);
+                let image_start = (p_vaddr & page_mask).saturating_add(delta);
+                if let Some(bias) = start.checked_sub(image_start) {
+                    subsegment_fallback = Some(bias);
+                }
+            }
+        }
     }
-    Err(())
+    subsegment_fallback.ok_or(())
 }
 
 /// Parses ELF header, program headers, and section header table metadata without
@@ -121,6 +134,10 @@ fn find_gnu_build_id<Elf: FileHeader<Endian = Endianness>>(
     None
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "single pass over ELF section and program headers collecting lightweight metadata flags"
+)]
 fn parse_meta_for<'data, Elf: FileHeader<Endian = Endianness>, R: ReadRef<'data>>(
     data: R,
 ) -> Option<ElfHeaderMeta> {
@@ -147,6 +164,7 @@ fn parse_meta_for<'data, Elf: FileHeader<Endian = Endianness>, R: ReadRef<'data>
     let mut has_probes = false;
     let mut has_py_runtime = false;
     let mut has_gopclntab = false;
+    let mut has_bun_note = false;
     let mut build_id: Option<Vec<u8>> = None;
     let mut gnu_debuglink: Option<(Vec<u8>, u32)> = None;
 
@@ -183,6 +201,14 @@ fn parse_meta_for<'data, Elf: FileHeader<Endian = Endianness>, R: ReadRef<'data>
             {
                 has_gopclntab = true;
             }
+            if !has_bun_note
+                && (name == b".note.bun"
+                    || (sh_type != elf::SHT_NOBITS
+                        && sh_size > 0
+                        && matches!(name, b".bun" | b".bun_builtins")))
+            {
+                has_bun_note = true;
+            }
             if build_id.is_none()
                 && sh_type == elf::SHT_NOTE
                 && let Ok(Some(notes)) = section.notes(endian, data)
@@ -218,9 +244,55 @@ fn parse_meta_for<'data, Elf: FileHeader<Endian = Endianness>, R: ReadRef<'data>
         has_probes,
         has_py_runtime,
         has_gopclntab,
+        has_bun_note,
         build_id,
         gnu_debuglink,
     })
+}
+
+/// Returns `true` when `object` is a Bun binary (ELF or Mach-O), including
+/// stripped, `bun build --compile`, and AOT executables.
+#[must_use]
+pub fn is_bun_object<'data, R: ReadRef<'data>>(object: &object::File<'data, R>) -> bool {
+    use object::{Object as _, ObjectSection as _};
+
+    match object.format() {
+        object::BinaryFormat::Elf => {
+            object.section_by_name(".note.bun").is_some()
+                || object
+                    .section_by_name(".bun_builtins")
+                    .is_some_and(|section| section.size() > 0)
+                || object
+                    .section_by_name(".bun")
+                    .is_some_and(|section| section.size() > 0)
+        }
+        object::BinaryFormat::MachO => {
+            object
+                .section_by_name("__bun")
+                .is_some_and(|section| section.segment_name().ok().flatten() == Some("__BUN"))
+                || object
+                    .section_by_name("__bun_builtins")
+                    .is_some_and(|section| section.size() > 0)
+                || object
+                    .section_by_name("__jsc_opcodes")
+                    .is_some_and(|section| section.size() > 0)
+        }
+        _ => false,
+    }
+}
+
+/// Checks whether the file at `path` is a Bun binary using header-only reads.
+#[must_use]
+pub fn is_bun_file(path: &std::path::Path) -> bool {
+    let Ok((file, len)) = crate::debug_info::elf_file::open_checked(path) else {
+        return false;
+    };
+    let cache = crate::debug_info::elf_file::read_cache(&file, len);
+    if let Some(meta) = parse_elf_header_meta(&cache) {
+        return meta.has_bun_note;
+    }
+    crate::debug_info::macho::parse_native_read_ref(&cache)
+        .is_ok_and(|object| is_bun_object(&object))
 }
 
 fn parse_gnu_debuglink(bytes: &[u8], endian: Endianness) -> Option<(Vec<u8>, u32)> {

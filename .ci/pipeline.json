@@ -64,6 +64,13 @@
       "run": "NEXTEST_PROFILE=ci just verify",
       "on": ["push", "pull_request", "nightly"],
       "timeout_minutes": 90
+    },
+    "bun-latest": {
+      "labels": ["x86_64-linux"],
+      "run": "./scripts/hermetic.sh ./scripts/check-latest-bun.sh",
+      "on": ["nightly"],
+      "kernel": "lts-6.12",
+      "timeout_minutes": 30
     }
   }
 }

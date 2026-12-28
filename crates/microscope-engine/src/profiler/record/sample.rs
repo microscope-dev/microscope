@@ -194,16 +194,30 @@ impl Processor {
             self.note_task(sample.pid, thread, time, leaf, owners);
         }
 
+        let target = modules.target_for_sample(&self.unwind.registers, &self.unwind.chain);
+        let sp_reg = crate::unwind::stack_pointer(target.architecture);
         let stack_sp = self
             .unwind
             .registers
             .iter()
-            .find_map(|(r, v)| (*r == crate::unwind::STACK_POINTER).then_some(*v));
+            .find_map(|(r, v)| (*r == sp_reg).then_some(*v));
         let stack_copy = stack_sp.map(|sp| (sp, stack.bytes));
 
         self.native_frames(frames, owners, (&mut scratch.named, &mut scratch.keys));
-        let (interpreted, running) =
+        let (mut interpreted, running) =
             self.sampled_interpreted(sample, bpf.runtime.as_ref(), thread, frames, stack_copy);
+        let bun_placed = if matches!(interpreted, Sampled::None)
+            && let Some(placed) = self.read_bun_sample(sample.pid, frames, owners, stack_copy)
+        {
+            interpreted = Sampled::Placed {
+                frames: placed,
+                ended: false,
+                unreadable: false,
+            };
+            true
+        } else {
+            false
+        };
         self.probes.paired = bpf;
         self.recycle_paired();
         self.activations(sample.pid, &scratch.named, &mut scratch.native);
@@ -260,7 +274,7 @@ impl Processor {
         let native_complete = matches!(end, StackEnd::Complete);
         let cut = interpreted::v8_cut(&interpreted, native_complete, &native_v8);
         let marker = if let Sampled::Placed { frames: placed, .. } = interpreted {
-            self.splice_placed(native, (frames, &scratch.keys), &placed);
+            self.splice_placed(native, (frames, &scratch.keys), &placed, bun_placed);
             cut
         } else {
             self.splice_interpreted(native, interpreted, native_complete)
@@ -627,6 +641,7 @@ impl Processor {
         native: &[(u32, bool)],
         (frames, keys): (&[crate::unwind::sample::SampledFrame], &[(u32, u64)]),
         placed: &[interpreted::PlacedFrame],
+        replace_matched: bool,
     ) {
         self.unwind.frames.clear();
         let natives: Vec<_> = frames
@@ -657,7 +672,7 @@ impl Processor {
                 .frames()
                 .get(id as usize)
                 .map(|frame| frame.role);
-            if !functions.is_empty() && own != Some(interpreter) {
+            if !functions.is_empty() && !replace_matched && own != Some(interpreter) {
                 self.unwind.frames.push(id);
                 self.unwind.frames.extend_from_slice(functions);
                 continue;
@@ -665,9 +680,14 @@ impl Processor {
             self.unwind.frames.extend_from_slice(functions);
             let id = match (functions.is_empty(), keys.get(index)) {
                 (false, Some(&(module, address))) => {
-                    self.sink
-                        .builder
-                        .frame(FrameKind::Native, module, address, interpreter)
+                    if replace_matched {
+                        self.sink.builder.set_frame_role(id, interpreter);
+                        id
+                    } else {
+                        self.sink
+                            .builder
+                            .frame(FrameKind::Native, module, address, interpreter)
+                    }
                 }
                 _ => id,
             };
@@ -676,5 +696,137 @@ impl Processor {
         if let Some(outer) = before.last() {
             self.unwind.frames.extend_from_slice(outer);
         }
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "lazy BunFrameReader setup, register extraction, live frame reading, and profile notes belong together"
+    )]
+    fn read_bun_sample(
+        &mut self,
+        pid: Pid,
+        frames: &[SampledFrame],
+        owners: &[Mapped],
+        stack_copy: Option<(u64, &[u8])>,
+    ) -> Option<Vec<interpreted::PlacedFrame>> {
+        let state = self.modules.processes.get_mut(&pid)?;
+        if !state.is_jsc {
+            return None;
+        }
+        if state.bun_reader.is_none() {
+            let found = state.mapped.iter().find_map(|mapped| {
+                let img = image_of(&self.modules.images, mapped.image);
+                if !img.bun {
+                    return None;
+                }
+                let info = img.info.as_ref()?;
+                let runtime = microscope_lang_bun::runtime_from_image(&info.image)?;
+                Some((
+                    runtime,
+                    mapped.loaded.load_bias.get(),
+                    info.image.path().display().to_string(),
+                ))
+            })?;
+            state.bun_reader = Some(microscope_lang_bun::BunFrameReader::new(&found.0, found.1));
+            state.bun_path = Some(found.2);
+        }
+
+        let reader = state.bun_reader.as_mut()?;
+        let pc_reg_num = match reader.arch() {
+            microscope_lang_bun::Arch::X86_64 => crate::unwind::DwarfRegister::new(8),
+            microscope_lang_bun::Arch::Aarch64 => crate::unwind::DwarfRegister::new(4),
+        };
+        let bytecode_pc_reg = self
+            .unwind
+            .registers
+            .iter()
+            .find_map(|&(reg, val)| (reg == pc_reg_num).then_some(val));
+
+        let inputs: Vec<microscope_lang_bun::NativeFrameInput> = frames
+            .iter()
+            .map(|frame| {
+                let is_generated = frame.module.and_then(|m| owners.get(m)).is_none_or(|o| {
+                    let img = image_of(&self.modules.images, o.image);
+                    img.generated || img.anonymous
+                });
+                microscope_lang_bun::NativeFrameInput {
+                    pc: frame.address.get(),
+                    frame_pointer: frame.frame_pointer,
+                    is_generated,
+                }
+            })
+            .collect();
+
+        let access = self.modules.access_table.access(pid.get());
+        let mut memory = AccessMemory { access: &access };
+        let read = reader.read_sample(&mut memory, &inputs, stack_copy, bytecode_pc_reg);
+
+        let bun_path = state
+            .bun_path
+            .clone()
+            .unwrap_or_else(|| format!("pid {}", pid.get()));
+        let record_missing_pc_map =
+            read.innermost_missing_pc_map && !state.bun_missing_pc_map_noted;
+        if record_missing_pc_map {
+            state.bun_missing_pc_map_noted = true;
+        }
+        let record_fallback = reader.is_fallback_names_only() && !state.bun_fallback_noted;
+        if record_fallback {
+            state.bun_fallback_noted = true;
+        }
+
+        if record_missing_pc_map {
+            self.sink
+                .builder
+                .setting(&format!("bun pc-map {bun_path}"), "missing");
+        }
+        if record_fallback {
+            self.sink.builder.setting(
+                &format!("bun runtime {bun_path}"),
+                "names-only: Bun version has no exact layout in this build of microscope",
+            );
+        }
+
+        if read.frames.is_empty() {
+            return None;
+        }
+
+        let placed = read
+            .frames
+            .into_iter()
+            .map(|frame| interpreted::PlacedFrame {
+                frame_pointer: frame.frame_pointer,
+                address: crate::VirtualAddress::new(frame.pc),
+                functions: frame
+                    .functions
+                    .into_iter()
+                    .map(|func| crate::RecordedFrame {
+                        function: Arc::from(func.function),
+                        language: crate::SourceLanguage::JavaScript,
+                        place: func.file.map(|path| crate::RecordedPlace {
+                            path: Arc::from(path),
+                            line: func.line,
+                            column: 0,
+                        }),
+                        generated: None,
+                        first_line: None,
+                        declared_in: None,
+                        problem: None,
+                    })
+                    .collect(),
+            })
+            .collect();
+        Some(placed)
+    }
+}
+
+struct AccessMemory<'a> {
+    access: &'a crate::process_atlas::ProcessAccess,
+}
+
+impl microscope_lang_bun::Memory for AccessMemory<'_> {
+    fn read_exact(&mut self, addr: u64, buf: &mut [u8]) -> Option<()> {
+        let n = self.access.read_memory(addr, buf).ok()?;
+        (n == buf.len()).then_some(())
     }
 }

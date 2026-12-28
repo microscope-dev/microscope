@@ -13,6 +13,7 @@ members = [
     "crates/microscope-expr",
     "crates/microscope-view-dsl",
     "crates/microscope-infra",
+    "crates/microscope-lang-bun",
     "crates/microscope-lang-node",
     "crates/microscope-lang-python",
     "crates/microscope-primitives",
@@ -39,6 +40,7 @@ default-members = [
     "crates/microscope-expr",
     "crates/microscope-view-dsl",
     "crates/microscope-infra",
+    "crates/microscope-lang-bun",
     "crates/microscope-lang-node",
     "crates/microscope-lang-python",
     "crates/microscope-primitives",
@@ -90,6 +92,7 @@ microscope-debuginfo = { path = "crates/microscope-debuginfo" }
 microscope-engine = { path = "crates/microscope-engine" }
 microscope-expr = { path = "crates/microscope-expr" }
 microscope-infra = { path = "crates/microscope-infra" }
+microscope-lang-bun = { path = "crates/microscope-lang-bun" }
 microscope-lang-node = { path = "crates/microscope-lang-node" }
 microscope-lang-python = { path = "crates/microscope-lang-python" }
 microscope-primitives = { path = "crates/microscope-primitives" }
@@ -282,6 +285,10 @@ opt-level = 1
 debug = 0
 
 [profile.test.package.microscope-lang-python]
+opt-level = 1
+debug = 0
+
+[profile.test.package.microscope-lang-bun]
 opt-level = 1
 debug = 0
 

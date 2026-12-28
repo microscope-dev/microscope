@@ -9,7 +9,7 @@ publish = false
 
 [features]
 system-alloc = ["microscope-infra/system-alloc"]
-self-probes = ["microscope-core/self-probes", "microscope-infra/self-probes", "microscope-debuginfo/self-probes", "microscope-runtimes/self-probes", "microscope-lang-node/self-probes", "microscope-lang-python/self-probes", "microscope-probes/enabled", "microscope-data/self-probes"]
+self-probes = ["microscope-core/self-probes", "microscope-infra/self-probes", "microscope-debuginfo/self-probes", "microscope-runtimes/self-probes", "microscope-lang-bun/self-probes", "microscope-lang-node/self-probes", "microscope-lang-python/self-probes", "microscope-probes/enabled", "microscope-data/self-probes"]
 
 [lints]
 workspace = true
@@ -26,6 +26,7 @@ microscope-debuginfo.workspace = true
 microscope-expr.workspace = true
 microscope-view-dsl.workspace = true
 microscope-infra.workspace = true
+microscope-lang-bun.workspace = true
 microscope-lang-node.workspace = true
 microscope-lang-python.workspace = true
 microscope-primitives.workspace = true

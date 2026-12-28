@@ -643,6 +643,10 @@ impl Processor {
                     state.before_v8.clear();
                     state.before_jsc.clear();
                     state.stored_code.clear();
+                    state.bun_reader = None;
+                    state.bun_path = None;
+                    state.bun_missing_pc_map_noted = false;
+                    state.bun_fallback_noted = false;
                     state.jit.set_recorded_since(self.modules.recorded_since);
                     state.jit.identify_if_needed(pid.get());
                     state.jit.exec();

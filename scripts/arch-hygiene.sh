@@ -189,12 +189,14 @@ FORBIDDEN_EDGES: dict[str, tuple[str, ...]] = {
         "microscope-expr",
         "microscope-view-dsl",
         "microscope-runtimes",
+        "microscope-lang-bun",
         "microscope-lang-node",
         "microscope-lang-python",
     ),
     "microscope-runtimes": (
         "microscope-expr",
         "microscope-view-dsl",
+        "microscope-lang-bun",
         "microscope-lang-node",
         "microscope-lang-python",
     ),
@@ -371,6 +373,7 @@ CFG_TARGET_ALLOWLIST = {
     "crates/microscope-engine/build.rs",
     "crates/microscope-lang-python/build.rs",
     "crates/microscope-lang-node/build.rs",
+    "crates/microscope-lang-bun/build.rs",
     # Layer 4 host OS adapter seams
     "crates/microscope-telemetry/src/sys.rs",
     "crates/microscope-cli/src/sys.rs",

@@ -255,10 +255,10 @@ pub fn observe_code_copies_in<P: TargetRead>(
         }
     });
 
-    let runtime = tables
-        .modules
-        .values()
-        .any(|module| microscope_lang_node::is_v8(&module.image));
+    let runtime = tables.modules.values().any(|module| {
+        microscope_lang_node::is_v8(&module.image)
+            || crate::debug_info::elf::is_bun_file(module.image.path())
+    });
     let mut added = Vec::new();
     let codes = anonymous
         .iter()

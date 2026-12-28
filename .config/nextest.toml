@@ -128,3 +128,11 @@ max-threads = 1
 [[profile.default.overrides]]
 filter = 'test(/^profile::stopped_snapshots_find/)'
 test-group = 'python-snapshots'
+
+[test-groups.bun-recordings]
+max-threads = 1
+
+[[profile.default.overrides]]
+filter = 'binary(bun) & test(/^profile::/)'
+test-group = 'bun-recordings'
+priority = 90

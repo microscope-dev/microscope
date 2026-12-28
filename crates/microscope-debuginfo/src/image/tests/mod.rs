@@ -590,7 +590,7 @@ fn the_schema_is_the_records_layout() {
 
     assert_eq!(
         schema::layout_fingerprint(),
-        0x0763_661c_f6e7_6161,
+        0x48fa_5425_247a_9ea2,
         "the layout changed:\n{}",
         schema::schema_text()
     );
@@ -1199,7 +1199,7 @@ fn validation_rejects_unwinding_tables_that_disagree() {
     assert_malformed(&[
         (
             "an unknown flag",
-            facts(|u| u[0].flags |= 0x80),
+            facts(|u| u[0].flags = (u[0].flags.get() | 0x0100).into()),
             "facts are malformed",
         ),
         (

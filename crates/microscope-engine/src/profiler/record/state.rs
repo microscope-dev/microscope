@@ -84,6 +84,10 @@ pub(super) struct DeferredImage {
     pub(super) file: Option<(std::fs::File, u64)>,
 }
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "tracks independent per-image classification flags (anonymous, generated, V8, Bun)"
+)]
 pub(super) struct Image {
     pub(super) info: Option<DebugInfo>,
     pub(super) id: ModuleImageId,
@@ -99,6 +103,8 @@ pub(super) struct Image {
     pub(super) generated: bool,
 
     pub(super) v8: bool,
+
+    pub(super) bun: bool,
 
     pub(super) code_keepers: std::sync::OnceLock<Vec<Arc<dyn crate::runtime_model::RuntimeModel>>>,
 
@@ -152,6 +158,10 @@ pub(super) fn is_dynamic_linker(name: &str) -> bool {
 pub(super) type StoredCodeKey = (usize, u64, u64, u64);
 pub(super) type StoredCodeRanges = Vec<(ImageAddress, ImageAddress)>;
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "tracks independent per-process recording state flags"
+)]
 #[derive(Debug, Default)]
 pub(super) struct ProcessState {
     pub(super) mapped: Mappings,
@@ -172,6 +182,12 @@ pub(super) struct ProcessState {
     /// `(image_index, load_bias, mapped_start, mapped_end)`. Cleared on `exec`
     /// and dropped on process exit; never shared across processes.
     pub(super) stored_code: HashMap<StoredCodeKey, StoredCodeRanges>,
+
+    /// Live Bun / `JavaScriptCore` frame reader for this process, if it mapped a Bun binary.
+    pub(super) bun_reader: Option<microscope_lang_bun::BunFrameReader>,
+    pub(super) bun_path: Option<String>,
+    pub(super) bun_missing_pc_map_noted: bool,
+    pub(super) bun_fallback_noted: bool,
 }
 
 pub(super) fn is_jsc_binary(path: &[u8]) -> bool {
@@ -180,12 +196,7 @@ pub(super) fn is_jsc_binary(path: &[u8]) -> bool {
         return false;
     };
     let lower = name.to_ascii_lowercase();
-    lower == "bun"
-        || lower == "bunx"
-        || lower == "jsc"
-        || lower.starts_with("bun-")
-        || lower.starts_with("jsc-")
-        || lower.starts_with("libjavascriptcore")
+    lower == "jsc" || lower.starts_with("jsc-") || lower.starts_with("libjavascriptcore")
 }
 
 pub(super) struct Located {

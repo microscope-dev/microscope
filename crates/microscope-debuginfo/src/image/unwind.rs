@@ -4,7 +4,7 @@
 //! statically analyzed stub/restored/proved frame ranges so stack unwinding
 //! avoids rescanning ELF sections on load.
 
-use zerocopy::little_endian::{U32, U64};
+use zerocopy::little_endian::{U16, U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use super::index::{self, Interval};
@@ -32,7 +32,7 @@ pub struct UnwindRecord {
 
     pub go_major: U32,
     pub go_minor: U32,
-    pub flags: u8,
+    pub flags: U16,
     pub address_size: u8,
 }
 
@@ -41,21 +41,24 @@ impl Record for UnwindRecord {
 }
 
 pub mod unwind_flags {
-    pub const EH_FRAME_BASE: u8 = 1 << 0;
+    pub const EH_FRAME_BASE: u16 = 1 << 0;
 
-    pub const TEXT_BASE: u8 = 1 << 1;
+    pub const TEXT_BASE: u16 = 1 << 1;
 
-    pub const GOT_BASE: u8 = 1 << 2;
+    pub const GOT_BASE: u16 = 1 << 2;
 
-    pub const BIG_ENDIAN: u8 = 1 << 3;
+    pub const BIG_ENDIAN: u16 = 1 << 3;
 
-    pub const GO_TABLE: u8 = 1 << 4;
+    pub const GO_TABLE: u16 = 1 << 4;
 
-    pub const GO_FUNC: u8 = 1 << 5;
+    pub const GO_FUNC: u16 = 1 << 5;
 
-    pub const GO_RELEASE: u8 = 1 << 6;
+    pub const GO_RELEASE: u16 = 1 << 6;
 
-    pub const ALL: u8 = (1 << 7) - 1;
+    /// Binary preserves frame pointers everywhere on x86-64 (e.g. Bun).
+    pub const KEEPS_FRAME_POINTERS: u16 = 1 << 7;
+
+    pub const ALL: u16 = 0x00ff;
 }
 
 pub const MOST_STUB_PUSHES: u32 = 2;
@@ -78,7 +81,7 @@ impl Record for FrameSaveRecord {
     const KIND: TableKind = TableKind::GoFrameSaves;
 }
 
-const _: () = assert!(size_of::<UnwindRecord>() == 82);
+const _: () = assert!(size_of::<UnwindRecord>() == 83);
 
 #[derive(Debug, Default)]
 pub struct FdeIndex {
@@ -122,6 +125,7 @@ pub struct Unwind {
     pub bases: Bases,
     pub big_endian: bool,
     pub address_size: u8,
+    pub keeps_frame_pointers: bool,
 
     pub go_code: Vec<AddressRange<ImageAddress>>,
     pub go: Option<GoTableData>,
@@ -139,8 +143,8 @@ pub struct Unwind {
 #[error("the call-frame information does not fit an image")]
 pub struct TooLarge;
 
-fn record_flags(unwind: &Unwind) -> u8 {
-    let mut flags = 0;
+fn record_flags(unwind: &Unwind) -> u16 {
+    let mut flags = 0_u16;
     for (present, flag) in [
         (unwind.bases.eh_frame.is_some(), unwind_flags::EH_FRAME_BASE),
         (unwind.bases.text.is_some(), unwind_flags::TEXT_BASE),
@@ -160,6 +164,10 @@ fn record_flags(unwind: &Unwind) -> u8 {
                 .as_ref()
                 .is_some_and(|go| go.facts.release.is_some()),
             unwind_flags::GO_RELEASE,
+        ),
+        (
+            unwind.keeps_frame_pointers,
+            unwind_flags::KEEPS_FRAME_POINTERS,
         ),
     ] {
         if present {
@@ -212,7 +220,7 @@ pub fn add_to<'a>(
         go_func: facts.and_then(|facts| facts.go_func).unwrap_or(0).into(),
         go_major: release.0.into(),
         go_minor: release.1.into(),
-        flags,
+        flags: flags.into(),
         address_size: unwind.address_size,
     };
 
@@ -345,11 +353,12 @@ impl<'a> UnwindView<'a> {
         }
     }
 
-    fn flag(self, flag: u8) -> bool {
-        self.record.is_some_and(|record| record.flags & flag != 0)
+    fn flag(self, flag: u16) -> bool {
+        self.record
+            .is_some_and(|record| record.flags.get() & flag != 0)
     }
 
-    fn base(self, flag: u8, value: impl Fn(&UnwindRecord) -> U64) -> Option<u64> {
+    fn base(self, flag: u16, value: impl Fn(&UnwindRecord) -> U64) -> Option<u64> {
         self.flag(flag)
             .then(|| self.record.map(|record| value(record).get()))
             .flatten()
@@ -373,6 +382,11 @@ impl<'a> UnwindView<'a> {
     #[must_use]
     pub fn big_endian(self) -> bool {
         self.flag(unwind_flags::BIG_ENDIAN)
+    }
+
+    #[must_use]
+    pub fn keeps_frame_pointers(self) -> bool {
+        self.flag(unwind_flags::KEEPS_FRAME_POINTERS)
     }
 
     #[must_use]
@@ -510,7 +524,7 @@ pub(super) fn validate(image: &Image) -> Result<(), String> {
         };
     };
 
-    let flag = |flag| record.flags & flag != 0;
+    let flag = |flag: u16| record.flags.get() & flag != 0;
     let error = |offset: U64, text: U32, section: usize| {
         if text.get() == NONE {
             offset.get() == 0
@@ -526,7 +540,7 @@ pub(super) fn validate(image: &Image) -> Result<(), String> {
     let go = flag(unwind_flags::GO_TABLE);
 
     if records.len() != 1
-        || record.flags & !unwind_flags::ALL != 0
+        || record.flags.get() & !unwind_flags::ALL != 0
         || !matches!(record.address_size, 4 | 8)
         || !error(
             record.eh_frame_error_offset,

@@ -266,16 +266,43 @@ fn a_full_breakpoint_queue_keeps_counting_calls() {
 fn jsc_command_detection_and_jitdump_dir_cleanup() {
     use std::process::Command;
 
-    assert!(super::is_jsc_command(&Command::new("/usr/local/bin/bun")));
-    assert!(super::is_jsc_command(&Command::new("bun-profile")));
     assert!(super::is_jsc_command(&Command::new("jsc")));
-    let mut wrapped = Command::new("taskset");
-    wrapped.args(["-c", "2", "/opt/bun/bun-profile", "run", "bench.js"]);
-    assert!(super::is_jsc_command(&wrapped));
+    assert!(super::is_jsc_command(&Command::new("/opt/bin/jsc-debug")));
+    let mut wrapped_jsc = Command::new("taskset");
+    wrapped_jsc.args(["-c", "2", "/opt/bin/jsc", "bench.js"]);
+    assert!(super::is_jsc_command(&wrapped_jsc));
     assert!(!super::is_jsc_command(&Command::new("python3")));
+    // Non-existent paths named "bun" are not trusted by filename alone.
+    assert!(!super::is_jsc_command(&Command::new(
+        "/nonexistent/path/bun"
+    )));
     let mut non_jsc_wrapped = Command::new("taskset");
     non_jsc_wrapped.args(["-c", "2", "/bin/true"]);
     assert!(!super::is_jsc_command(&non_jsc_wrapped));
+
+    if let Some(bun_root) = std::env::var_os("MICROSCOPE_BUN") {
+        let bun = std::path::PathBuf::from(bun_root).join("1.5.0/bun");
+        if bun.is_file() {
+            assert!(super::is_jsc_command(&Command::new(&bun)));
+            assert!(super::is_bun_command(&Command::new(&bun)));
+
+            let mut wrapped = Command::new("env");
+            wrapped.args(["FOO=1", &bun.to_string_lossy(), "run", "bench.js"]);
+            assert!(super::is_jsc_command(&wrapped));
+            assert!(super::is_bun_command(&wrapped));
+
+            // Renamed hardlink / copy and shebang script pointing to Bun.
+            let tmp =
+                std::env::temp_dir().join(format!("microscope-bun-detect-{}", std::process::id()));
+            let _ = std::fs::create_dir_all(&tmp);
+            let script = tmp.join("run-app");
+            std::fs::write(&script, format!("#!{}\nconsole.log(1);\n", bun.display()))
+                .expect("write shebang script");
+            assert!(super::is_jsc_command(&Command::new(&script)));
+            assert!(super::is_bun_command(&Command::new(&script)));
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
+    }
 
     let dir = super::JitDumpDir::create().expect("create temp jitdump dir");
     let path = dir.path.clone();

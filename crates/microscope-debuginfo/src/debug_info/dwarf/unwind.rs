@@ -83,6 +83,8 @@ pub(in crate::debug_info) fn load_unwind_info(
         },
         big_endian: target.byte_order == ByteOrder::Big,
         address_size: target.pointer_width.bytes(),
+        keeps_frame_pointers: target.architecture == Architecture::X86_64
+            && crate::debug_info::elf::is_bun_object(object),
         go_code,
         go,
         ..Default::default()
@@ -199,7 +201,9 @@ pub(super) fn proved_frames(
         starts.insert(entry);
     }
 
-    if !(defer_large_undescribed && lazy_unwind::should_defer_undescribed(object, unwind)) {
+    if !(unwind.keeps_frame_pointers
+        || (defer_large_undescribed && lazy_unwind::should_defer_undescribed(object, unwind)))
+    {
         let scan = scanned(object, unwind);
         undescribed_frames(
             (object, debug_object),
@@ -751,6 +755,13 @@ impl DwarfUnwindInfo {
         Ok(row)
     }
 
+    pub(super) fn read_code_bytes(&self, address: ImageAddress, buf: &mut [u8]) -> bool {
+        self.lazy_proved
+            .get_or_init(|| lazy_unwind::LazyProved::open(&self.path, &self.tables))
+            .as_ref()
+            .is_some_and(|lazy| lazy.read_bytes(address, buf))
+    }
+
     pub(super) fn lazy_proved_frame(
         &self,
         view: crate::image::unwind::UnwindView<'_>,
@@ -785,6 +796,25 @@ impl UnwindInfo for DwarfUnwindInfo {
     ) -> std::result::Result<VirtualAddress, UnwindTermination> {
         let target = self.tables.target();
         let view = self.view();
+        if target.architecture == Architecture::X86_64 && view.keeps_frame_pointers() {
+            if proved_frame(view, address)
+                == Some(crate::debug_info::x86_64::frames::CodeFrame::Outermost)
+            {
+                return crate::debug_info::x86_64::frames::frame_cfa(
+                    crate::debug_info::x86_64::frames::CodeFrame::Outermost,
+                    registers,
+                );
+            }
+            if let Some(pushed) = view.stub_pushes(address) {
+                return stub_cfa(pushed, registers);
+            }
+            return crate::debug_info::runtime_code::cfa_at_with_code(
+                target,
+                VirtualAddress::new(address.get()),
+                registers,
+                |start, buf| self.read_code_bytes(ImageAddress::new(start.get()), buf),
+            );
+        }
         if let Some(res) = lazy_unwind::try_compact_unwind(
             &self.lazy_proved,
             &self.path,
@@ -862,6 +892,23 @@ impl UnwindInfo for DwarfUnwindInfo {
         let target = self.tables.target();
         let view = self.view();
         let clobbered = self.call_clobbered_registers(address);
+        if target.architecture == Architecture::X86_64 && view.keeps_frame_pointers() {
+            if proved_frame(view, address)
+                == Some(crate::debug_info::x86_64::frames::CodeFrame::Outermost)
+            {
+                return Err(UnwindTermination::Complete);
+            }
+            if let Some(pushed) = view.stub_pushes(address) {
+                return unwind_stub(pushed, registers, clobbered, memory);
+            }
+            return crate::debug_info::runtime_code::caller_at_with_code(
+                target,
+                VirtualAddress::new(address.get()),
+                registers,
+                memory,
+                |start, buf| self.read_code_bytes(ImageAddress::new(start.get()), buf),
+            );
+        }
         if let Some(res) = lazy_unwind::try_compact_unwind(
             &self.lazy_proved,
             &self.path,
@@ -1249,4 +1296,120 @@ pub(super) fn unwind_stub(
         cfa,
         signal_frame: false,
     })
+}
+
+#[cfg(test)]
+mod keeps_fp_tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::debug_info::x86_64::frames::{CallerFramePointer, CodeFrame};
+    use crate::image::unwind::{Unwind, add_to};
+    use crate::image::{Builder, Limits, StringsBuilder};
+    use crate::unwind::{FramePointerRule, x86_64};
+
+    struct MapMem(std::collections::BTreeMap<u64, u64>);
+    impl MemoryReader for MapMem {
+        fn read_u64(&mut self, address: VirtualAddress) -> Option<u64> {
+            self.0.get(&address.get()).copied()
+        }
+    }
+
+    fn make_unwind_info(
+        keeps_frame_pointers: bool,
+        frames: Vec<(AddressRange<ImageAddress>, u32)>,
+    ) -> DwarfUnwindInfo {
+        let unwind = Unwind {
+            address_size: 8,
+            keeps_frame_pointers,
+            proved_frames: frames,
+            ..Default::default()
+        };
+        let mut strings = StringsBuilder::default();
+        let mut builder = Builder::new(TargetDescription::X86_64);
+        add_to(&mut builder, &mut strings, &unwind).expect("add unwind");
+        let tables = Arc::new(builder.seal(Limits::default()).expect("seal image"));
+        DwarfUnwindInfo {
+            tables,
+            path: Arc::new(PathBuf::from("/nonexistent-test-bin")),
+            go: std::sync::OnceLock::new(),
+            rows: std::sync::Mutex::default(),
+            lazy_proved: std::sync::OnceLock::new(),
+        }
+    }
+
+    #[test]
+    fn keeps_frame_pointers_beats_disagreeing_proved_frame_and_stops_at_outermost() {
+        let body_range = AddressRange {
+            start: ImageAddress::new(0x2000),
+            end: ImageAddress::new(0x2100),
+        };
+        let entry_range = AddressRange {
+            start: ImageAddress::new(0x1000),
+            end: ImageAddress::new(0x1020),
+        };
+        // A disagreeing proved frame says CFA = rsp + 0x48 (different from rbp + 16).
+        let disagreeing = CodeFrame::Stack {
+            pushed: 0x40,
+            caller_frame_pointer: CallerFramePointer::Kept,
+        }
+        .encode()
+        .expect("encode stack frame");
+        let outermost = CodeFrame::Outermost.encode().expect("encode outermost");
+
+        let bun_unwind = make_unwind_info(
+            true,
+            vec![(entry_range, outermost), (body_range, disagreeing)],
+        );
+        let non_bun_unwind = make_unwind_info(
+            false,
+            vec![(entry_range, outermost), (body_range, disagreeing)],
+        );
+
+        let mut mem = MapMem(std::collections::BTreeMap::from([
+            // Frame-pointer chain at rbp = 0x7000 -> saved rbp = 0x7080, ret = 0x4000
+            (0x7000, 0x7080),
+            (0x7008, 0x4000),
+            // Stack-based CFA = rsp + 0x48 = 0x6f48 -> ret at 0x6f40 = 0x9999
+            (0x6f40, 0x9999),
+        ]));
+        let regs = RegisterFile::new([
+            (x86_64::RSP, 0x6f00),
+            (x86_64::RBP, 0x7000),
+            (x86_64::RIP, 0x2010),
+        ]);
+
+        // Bun (`keeps_frame_pointers == true`): follows rbp chain (ignores disagreeing proved frame).
+        assert_eq!(
+            bun_unwind.frame_pointer_rule(ImageAddress::new(0x2010)),
+            FramePointerRule::Kept
+        );
+        assert_eq!(
+            bun_unwind.cfa(ImageAddress::new(0x2010), &regs, &mut mem),
+            Ok(VirtualAddress::new(0x7010))
+        );
+        let bun_step = bun_unwind
+            .unwind(ImageAddress::new(0x2010), &regs, &mut mem)
+            .expect("bun unwind");
+        assert_eq!(bun_step.registers.get(x86_64::RIP), Some(0x4000));
+        assert_eq!(bun_step.registers.get(x86_64::RBP), Some(0x7080));
+
+        // `_start` (`CodeFrame::Outermost`) still terminates cleanly with Complete.
+        let entry_regs = RegisterFile::new([
+            (x86_64::RSP, 0x6f00),
+            (x86_64::RBP, 0x7000),
+            (x86_64::RIP, 0x1005),
+        ]);
+        assert!(matches!(
+            bun_unwind.unwind(ImageAddress::new(0x1005), &entry_regs, &mut mem),
+            Err(UnwindTermination::Complete)
+        ));
+
+        // Non-Bun (`keeps_frame_pointers == false`) still honors its proved stack frame.
+        let non_bun_step = non_bun_unwind
+            .unwind(ImageAddress::new(0x2010), &regs, &mut mem)
+            .expect("non-bun unwind");
+        assert_eq!(non_bun_step.cfa, VirtualAddress::new(0x6f48));
+        assert_eq!(non_bun_step.registers.get(x86_64::RIP), Some(0x9999));
+    }
 }

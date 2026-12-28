@@ -326,6 +326,7 @@ mod tests {
             deferred: None,
             generated: false,
             v8: false,
+            bun: false,
             code_keepers: std::sync::OnceLock::new(),
             copied: None,
             pending: None,

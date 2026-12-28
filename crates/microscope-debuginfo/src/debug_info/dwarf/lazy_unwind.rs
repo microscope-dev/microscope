@@ -175,16 +175,30 @@ impl LazyProved {
     }
 
     pub(super) fn read_u32(&self, address: ImageAddress) -> Option<u32> {
-        let addr = address.get();
-        let section = self.sections.iter().find(|sec| {
-            addr >= sec.vaddr && addr.saturating_add(4) <= sec.vaddr.saturating_add(sec.size)
-        })?;
-        let file_offset = section
-            .file_offset
-            .checked_add(addr.checked_sub(section.vaddr)?)?;
         let mut word = [0_u8; 4];
-        read_exact_at(&self.file, &mut word, file_offset).ok()?;
-        Some(u32::from_le_bytes(word))
+        self.read_bytes(address, &mut word)
+            .then(|| u32::from_le_bytes(word))
+    }
+
+    pub(super) fn read_bytes(&self, address: ImageAddress, buf: &mut [u8]) -> bool {
+        let addr = address.get();
+        let Some(end) = addr.checked_add(buf.len() as u64) else {
+            return false;
+        };
+        let Some(section) = self
+            .sections
+            .iter()
+            .find(|sec| addr >= sec.vaddr && end <= sec.vaddr.saturating_add(sec.size))
+        else {
+            return false;
+        };
+        let Some(file_offset) = section
+            .file_offset
+            .checked_add(addr.saturating_sub(section.vaddr))
+        else {
+            return false;
+        };
+        read_exact_at(&self.file, buf, file_offset).is_ok()
     }
 
     pub(super) fn frame(&self, view: UnwindView<'_>, address: ImageAddress) -> Option<CodeFrame> {

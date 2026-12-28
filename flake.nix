@@ -429,6 +429,120 @@
         { name = "debian-24"; path = nodeDebian { version = "24"; debs = debianNodeDebs; }; }
       ];
 
+      bunOfficial = { version, hash }: pkgs.runCommand "bun-official-${version}" {
+        src = pkgs.fetchurl {
+          url = "https://github.com/oven-sh/bun/releases/download/bun-v${version}/bun-linux-x64.zip";
+          inherit hash;
+        };
+        nativeBuildInputs = [ pkgs.unzip pkgs.patchelf ];
+        dontStrip = true;
+        dontPatchELF = true;
+        dontFixup = true;
+      } ''
+        mkdir -p $out/release
+        unzip -q $src -d $out/release
+        # Bun is non-PIE (ET_EXEC) and links only glibc; changing --set-rpath
+        # relocates .dynamic onto a read-only segment in patchelf 0.19, whereas
+        # setting only the interpreter lets glibc's loader find its own libs.
+        patchelf --set-interpreter ${pkgs.glibc}/lib/ld-linux-x86-64.so.2 $out/release/bun-linux-x64/bun
+        $out/release/bun-linux-x64/bun --version
+        ln -s release/bun-linux-x64/bun $out/bun
+      '';
+
+      buns = pkgs.linkFarm "bun" [
+        { name = "1.5.0"; path = bunOfficial { version = "1.5.0"; hash = "sha256-qIJw1DASw90L9B8Zd691OFHDg7F5yImuHbqCLENTO44="; }; }
+        { name = "1.4.5"; path = bunOfficial { version = "1.4.5"; hash = "sha256-lFWbO1KJlaSUUvnyQEzsdPLv19BuCgAKjNIUsCw2Zus="; }; }
+      ];
+
+      bunWebkitSource = { webkitCommit, srcHash }: pkgs.fetchgit {
+        url = "https://github.com/oven-sh/WebKit.git";
+        rev = webkitCommit;
+        hash = srcHash;
+        sparseCheckout = [
+          "Source/JavaScriptCore/dfg/*.h"
+          "Source/JavaScriptCore/ftl/*.h"
+          "Source/JavaScriptCore/jit/*.h"
+          "Source/JavaScriptCore/b3/*.h"
+        ];
+      };
+
+      bunWebkitHeaders = { version, webkitCommit, platform, hash, zigSourceProviderHash, webkitSrc }: pkgs.runCommand "bun-headers-${version}-${platform}" {
+        src = pkgs.fetchurl {
+          url = "https://github.com/oven-sh/WebKit/releases/download/autobuild-${webkitCommit}/bun-webkit-${platform}.tar.gz";
+          inherit hash;
+        };
+        zigSourceProvider = pkgs.fetchurl {
+          url = "https://raw.githubusercontent.com/oven-sh/bun/bun-v${version}/src/jsc/bindings/ZigSourceProvider.h";
+          hash = zigSourceProviderHash;
+        };
+        inherit webkitSrc;
+        nativeBuildInputs = [ pkgs.gnutar pkgs.gzip ];
+        dontStrip = true;
+        dontFixup = true;
+      } ''
+        mkdir -p $out/webkit-src
+        tar xzf $src -C $out --strip-components=1 bun-webkit/include bun-webkit/package.json
+        tar xzf $src -C $out --strip-components=1 bun-webkit/compile_commands.json 2>/dev/null || true
+        cp -r $webkitSrc/Source $out/webkit-src/Source
+        cp $zigSourceProvider $out/ZigSourceProvider.h
+      '';
+
+      bunWebkitSrc150 = bunWebkitSource {
+        webkitCommit = "98ba5155977261a0fdb17431816ab17b7fff031b";
+        srcHash = "sha256-cjGDlPYsZ4jrjlN25HmpvxqV/H6JUgm6AQ3Dfez3ROA=";
+      };
+      bunWebkitSrc145 = bunWebkitSource {
+        webkitCommit = "d6375c72affe0f70222cdcb45012b10f0bf3a9d5";
+        srcHash = "sha256-x+Q5o3Z9X8TkYzuAjjXEXQvK68kct7ZaBuRqTe46ODQ=";
+      };
+
+      bunHeaders = pkgs.linkFarm "bun-headers" [
+        {
+          name = "1.5.0-x86_64-linux";
+          path = bunWebkitHeaders {
+            version = "1.5.0";
+            webkitCommit = "98ba5155977261a0fdb17431816ab17b7fff031b";
+            platform = "linux-amd64";
+            hash = "sha256-0tQAEIQ4ztFzo9JIaMdJzBvAVuyYvmfsO0FLyLXUW6w=";
+            zigSourceProviderHash = "sha256-P8Nv5WBaMcyzN/0t+m5LPgl1JfmZJdIlCVev3yoEr3o=";
+            webkitSrc = bunWebkitSrc150;
+          };
+        }
+        {
+          name = "1.5.0-aarch64-darwin";
+          path = bunWebkitHeaders {
+            version = "1.5.0";
+            webkitCommit = "98ba5155977261a0fdb17431816ab17b7fff031b";
+            platform = "macos-arm64";
+            hash = "sha256-ji8jRMEkEmmIGu+rOMMIrQr+xnB74+qJvm1iSEa8/n4=";
+            zigSourceProviderHash = "sha256-P8Nv5WBaMcyzN/0t+m5LPgl1JfmZJdIlCVev3yoEr3o=";
+            webkitSrc = bunWebkitSrc150;
+          };
+        }
+        {
+          name = "1.4.5-x86_64-linux";
+          path = bunWebkitHeaders {
+            version = "1.4.5";
+            webkitCommit = "d6375c72affe0f70222cdcb45012b10f0bf3a9d5";
+            platform = "linux-amd64";
+            hash = "sha256-5qCiO7kdGew50zMe2ZetZ+FWSZUS7jCk4PP9nmTagOo=";
+            zigSourceProviderHash = "sha256-L7zFRaYpvOMyNm1UgYDVljhSTr6B1ceabByMJpKpFYk=";
+            webkitSrc = bunWebkitSrc145;
+          };
+        }
+        {
+          name = "1.4.5-aarch64-darwin";
+          path = bunWebkitHeaders {
+            version = "1.4.5";
+            webkitCommit = "d6375c72affe0f70222cdcb45012b10f0bf3a9d5";
+            platform = "macos-arm64";
+            hash = "sha256-5cvScg7SAZOEzgoJHJ4Hw4T8T3B2IDO1r3oyBWAWLe0=";
+            zigSourceProviderHash = "sha256-L7zFRaYpvOMyNm1UgYDVljhSTr6B1ceabByMJpKpFYk=";
+            webkitSrc = bunWebkitSrc145;
+          };
+        }
+      ];
+
       v8Torque = { version, hash }: pkgs.clangStdenv.mkDerivation {
         pname = "v8-torque";
         inherit version;
@@ -717,6 +831,9 @@
         MICROSCOPE_CPYTHON = "${cpython}";
 
         MICROSCOPE_NODE = "${nodes}";
+
+        MICROSCOPE_BUN = "${buns}";
+        MICROSCOPE_BUN_HEADERS = "${bunHeaders}";
 
         MICROSCOPE_TSX = "${pkgs.tsx}/lib/tsx";
         MICROSCOPE_ESBUILD = "${pkgs.esbuild}/bin/esbuild";
@@ -1028,8 +1145,92 @@
         packages = darwinCorePackages;
       });
 
+      darwinBunOfficial = { version, hash }: darwinPkgs.runCommand "bun-official-${version}" {
+        src = darwinPkgs.fetchurl {
+          url = "https://github.com/oven-sh/bun/releases/download/bun-v${version}/bun-darwin-aarch64.zip";
+          inherit hash;
+        };
+        nativeBuildInputs = [ darwinPkgs.unzip ];
+        dontStrip = true;
+        dontFixup = true;
+      } ''
+        mkdir -p $out/release
+        unzip -q $src -d $out/release
+        chmod +x $out/release/bun-darwin-aarch64/bun
+        ln -s release/bun-darwin-aarch64/bun $out/bun
+      '';
+
+      darwinBuns = darwinPkgs.linkFarm "bun" [
+        { name = "1.5.0"; path = darwinBunOfficial { version = "1.5.0"; hash = "sha256-8ZTCyXwYzzseVbW+hrzG8x2PthThltomaYbfRAJ+bmc="; }; }
+        { name = "1.4.5"; path = darwinBunOfficial { version = "1.4.5"; hash = "sha256-tda8LhPK8U5XyJZh6J79Bz/xYWW0G/5DiCYWQQYJzRA="; }; }
+      ];
+
+      darwinBunWebkitSource = { webkitCommit, srcHash }: darwinPkgs.fetchgit {
+        url = "https://github.com/oven-sh/WebKit.git";
+        rev = webkitCommit;
+        hash = srcHash;
+        sparseCheckout = [
+          "Source/JavaScriptCore/dfg/*.h"
+          "Source/JavaScriptCore/ftl/*.h"
+          "Source/JavaScriptCore/jit/*.h"
+          "Source/JavaScriptCore/b3/*.h"
+        ];
+      };
+
+      darwinBunWebkitHeaders = { version, webkitCommit, hash, zigSourceProviderHash, webkitSrc }: darwinPkgs.runCommand "bun-headers-${version}-macos-arm64" {
+        src = darwinPkgs.fetchurl {
+          url = "https://github.com/oven-sh/WebKit/releases/download/autobuild-${webkitCommit}/bun-webkit-macos-arm64.tar.gz";
+          inherit hash;
+        };
+        zigSourceProvider = darwinPkgs.fetchurl {
+          url = "https://raw.githubusercontent.com/oven-sh/bun/bun-v${version}/src/jsc/bindings/ZigSourceProvider.h";
+          hash = zigSourceProviderHash;
+        };
+        inherit webkitSrc;
+        nativeBuildInputs = [ darwinPkgs.gnutar darwinPkgs.gzip ];
+        dontStrip = true;
+        dontFixup = true;
+      } ''
+        mkdir -p $out/webkit-src
+        tar xzf $src -C $out --strip-components=1 bun-webkit/include bun-webkit/package.json
+        tar xzf $src -C $out --strip-components=1 bun-webkit/compile_commands.json 2>/dev/null || true
+        cp -r $webkitSrc/Source $out/webkit-src/Source
+        cp $zigSourceProvider $out/ZigSourceProvider.h
+      '';
+
+      darwinBunHeaders = darwinPkgs.linkFarm "bun-headers" [
+        {
+          name = "1.5.0-aarch64-darwin";
+          path = darwinBunWebkitHeaders {
+            version = "1.5.0";
+            webkitCommit = "98ba5155977261a0fdb17431816ab17b7fff031b";
+            hash = "sha256-ji8jRMEkEmmIGu+rOMMIrQr+xnB74+qJvm1iSEa8/n4=";
+            zigSourceProviderHash = "sha256-P8Nv5WBaMcyzN/0t+m5LPgl1JfmZJdIlCVev3yoEr3o=";
+            webkitSrc = darwinBunWebkitSource {
+              webkitCommit = "98ba5155977261a0fdb17431816ab17b7fff031b";
+              srcHash = "sha256-cjGDlPYsZ4jrjlN25HmpvxqV/H6JUgm6AQ3Dfez3ROA=";
+            };
+          };
+        }
+        {
+          name = "1.4.5-aarch64-darwin";
+          path = darwinBunWebkitHeaders {
+            version = "1.4.5";
+            webkitCommit = "d6375c72affe0f70222cdcb45012b10f0bf3a9d5";
+            hash = "sha256-5cvScg7SAZOEzgoJHJ4Hw4T8T3B2IDO1r3oyBWAWLe0=";
+            zigSourceProviderHash = "sha256-L7zFRaYpvOMyNm1UgYDVljhSTr6B1ceabByMJpKpFYk=";
+            webkitSrc = darwinBunWebkitSource {
+              webkitCommit = "d6375c72affe0f70222cdcb45012b10f0bf3a9d5";
+              srcHash = "sha256-x+Q5o3Z9X8TkYzuAjjXEXQvK68kct7ZaBuRqTe46ODQ=";
+            };
+          };
+        }
+      ];
+
       darwinDefault = darwinPkgs.mkShell (darwinCoreEnv // darwinWebEnv // {
         MICROSCOPE_ZIG_VERSION = zigVersion;
+        MICROSCOPE_BUN = "${darwinBuns}";
+        MICROSCOPE_BUN_HEADERS = "${darwinBunHeaders}";
         packages = darwinCorePackages ++ [
           darwinGoStable
           darwinZig
