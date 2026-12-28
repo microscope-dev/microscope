@@ -7,7 +7,6 @@ import type { Tree } from "../src/dashboards/model";
 import { treeSlice } from "../src/dashboards/packages/tree";
 import { decodeAnswer, encodeValue, visualizerNames } from "../src/visualize/protocol";
 import type { Palette } from "../src/visualize/sandbox";
-import { validate } from "../src/visualize/visualization";
 
 const WASM_BYTES = readFileSync(path.join(import.meta.dirname, "../generated/visualizers.wasm"));
 const WASM_MODULE = new WebAssembly.Module(WASM_BYTES);
@@ -58,7 +57,7 @@ function runProfile(input: unknown, width: number, rowCount: number, palette: Pa
     rowCount,
   );
   if (answer.kind === "error") throw new Error(answer.message);
-  return validate(answer.visualization, rowCount);
+  return answer.visualization;
 }
 
 const tree: Tree = {

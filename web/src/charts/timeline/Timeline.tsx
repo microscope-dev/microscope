@@ -5,7 +5,7 @@ import { devicePixelRatioNow, fit } from "../canvas";
 import { createXZoom } from "../interaction";
 import { formatTime, timeStep } from "../scale";
 import { chartColors, themeVersion } from "../theme";
-import type { View } from "../timeseries";
+import type { View } from "../view";
 import { extentOfLanes, type Lane } from "./data";
 import { AXIS, drawTimeline, gutterFor, hitTimeline, laneAt, laneTops } from "./render";
 

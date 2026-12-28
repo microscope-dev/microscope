@@ -4,7 +4,7 @@
  */
 import { isRecord } from "../api";
 import { bool, type Check, type Checked, list, nullable, num, record, str } from "../orgs/shape";
-import { type CallTree, formatWeight, type ProfileKey } from "../profiler/model";
+import type { CallTree, ProfileKey } from "../profiler/model";
 import type { Column, Columnar } from "./columns";
 
 export type QueryKind = "flame" | "over_time" | "by_machine" | "breakdown" | "dimensions";
@@ -406,71 +406,4 @@ export function buffersOf(value: unknown, into = new Set<ArrayBuffer>()): ArrayB
     }
   }
   return [...into];
-}
-
-/** Fleet values are often fractions of a core, which a whole-number format shows as 0. */
-export function formatValue(value: number, unit: string): string {
-  if (unit === "nanoseconds") {
-    return formatWeight(value, unit);
-  }
-  const shown = Number(value.toPrecision(3));
-  if (unit === "cores") {
-    return `${shown} ${shown === 1 ? "core" : "cores"}`;
-  }
-  return unit === "percent" ? `${shown}%` : String(shown);
-}
-
-/**
- * A step series whose last bucket reaches its end. Without the closing point the last step has
- * no width, and a single bucket is an instant no chart can draw.
- */
-export function closeSteps(
-  timesMs: ArrayLike<number>,
-  values: ArrayLike<number>,
-  bucketNs: number,
-): { xs: Float64Array; ys: Float64Array } {
-  const count = timesMs.length;
-  const xs = new Float64Array(count + (count > 0 ? 1 : 0));
-  const ys = new Float64Array(xs.length);
-  for (let at = 0; at < count; at += 1) {
-    xs[at] = timesMs[at] ?? Number.NaN;
-    ys[at] = values[at] ?? Number.NaN;
-  }
-  if (count > 0) {
-    xs[count] = (timesMs[count - 1] ?? 0) + bucketNs / NS_PER_MS;
-    ys[count] = values[count - 1] ?? Number.NaN;
-  }
-  return { xs, ys };
-}
-
-/** The highest value any machine reached, ignoring missing buckets. */
-export function highest(machines: readonly { values: ArrayLike<number> }[]): number {
-  let max = 0;
-  for (const machine of machines) {
-    for (let at = 0; at < machine.values.length; at += 1) {
-      const value = machine.values[at] ?? 0;
-      if (value > max) {
-        max = value;
-      }
-    }
-  }
-  return max;
-}
-
-/**
- * Buckets folded into at most `columns` cells, each the highest of its buckets, so a short
- * spike still shows. A cell with no values is NaN.
- */
-export function poolMax(values: ArrayLike<number>, columns: number): Float64Array {
-  const count = Math.max(1, Math.min(values.length, Math.floor(columns)));
-  const out = new Float64Array(count).fill(Number.NaN);
-  for (let at = 0; at < values.length; at += 1) {
-    const cell = Math.floor((at * count) / values.length);
-    const value = values[at] ?? Number.NaN;
-    const now = out[cell] ?? Number.NaN;
-    if (Number.isFinite(value) && (Number.isNaN(now) || value > now)) {
-      out[cell] = value;
-    }
-  }
-  return out;
 }

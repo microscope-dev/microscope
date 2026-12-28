@@ -51,10 +51,7 @@ export function functionRows(answer: FunctionsAnswer, search: string): FunctionR
 }
 
 /** The table's columns; a comparison adds each function's change in share. */
-export function functionColumns(
-  answer: FunctionsAnswer | null,
-  unit: string,
-): Column<FunctionRow>[] {
+function functionColumns(answer: FunctionsAnswer | null, unit: string): Column<FunctionRow>[] {
   const whole = answer?.weight ?? 0;
   const weight = (value: number | string | null) => formatWeight(Number(value), unit);
   const share = (value: number | string | null) => percent(Number(value), whole);

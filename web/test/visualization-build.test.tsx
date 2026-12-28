@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { buildVisualization } from "../src/visualize/draw";
 import { buildSvg } from "../src/visualize/svg";
-import { type Visualization, validate } from "../src/visualize/visualization";
+import type { Shape, Visualization } from "../src/visualize/visualization";
 
 const shown: HTMLElement[] = [];
 
@@ -12,10 +12,8 @@ afterEach(() => {
   }
 });
 
-function show(visualization: unknown, selected: string[] = []): HTMLElement {
-  const holder = buildVisualization(validate(visualization) as Visualization, (path) =>
-    selected.push(path),
-  );
+function show(visualization: Visualization, selected: string[] = []): HTMLElement {
+  const holder = buildVisualization(visualization, (path) => selected.push(path));
   holder.style.width = "fit-content";
   document.body.append(holder);
   shown.push(holder);
@@ -40,8 +38,8 @@ const canvasOf = (holder: HTMLElement) =>
   holder.querySelector<HTMLCanvasElement>("canvas[data-visualization=canvas]");
 
 /** 2,500 cells: past the SVG limit, so it is drawn on a canvas. */
-function grid(extra: unknown[] = []) {
-  const shapes: unknown[] = [];
+function grid(extra: Shape[] = []): Visualization {
+  const shapes: Shape[] = [];
   for (let index = 0; index < 2_500; index++) {
     shapes.push({
       type: "rect",
@@ -156,7 +154,7 @@ describe("a visualization", () => {
 
   it("draws text as text and selects SVG shapes by click, Enter, and Space", () => {
     const selected: string[] = [];
-    const visualization = validate({
+    const visualization: Visualization = {
       type: "visualization",
       width: 80,
       height: 40,
@@ -174,7 +172,7 @@ describe("a visualization", () => {
         },
         { type: "text", x: 20, y: 20, text: "<img src=x onerror=alert(1)>" },
       ],
-    });
+    };
     const svg = buildSvg(visualization, (path) => selected.push(path));
     document.body.append(svg);
     try {

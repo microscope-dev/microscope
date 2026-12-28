@@ -1,6 +1,7 @@
 mod breakpoints;
 mod config;
-mod draw;
+#[doc(hidden)]
+pub mod draw;
 mod group;
 mod handles;
 mod inspect;

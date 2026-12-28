@@ -103,7 +103,7 @@ export function declaredSize(header: string | null): number | null {
  * A response's body, or null once it passes `most` bytes. A proxy may drop or change
  * Content-Length, so the cap, not the header, keeps a big capture out of the tab's memory.
  */
-export async function readCapped(response: Response, most: number): Promise<ArrayBuffer | null> {
+async function readCapped(response: Response, most: number): Promise<ArrayBuffer | null> {
   if (!response.body) {
     return new ArrayBuffer(0);
   }

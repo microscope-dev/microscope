@@ -5,7 +5,6 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 
 import { App } from "../src/App";
-import { TimeSeries } from "../src/charts/TimeSeriesChart";
 import { createDock, definePanes, DockView } from "../src/dock/Dock";
 import { group, split } from "../src/dock/layout";
 import { dashboardAt } from "../src/links";
@@ -85,12 +84,7 @@ const MOCK_PANES = definePanes<{ times: number[]; values: number[] }>({ product:
   {
     id: "spikes",
     title: "Spikes",
-    render: (data) => (
-      <TimeSeries
-        label="Requests"
-        series={[{ id: "rps", label: "Requests", xs: data.times, ys: data.values }]}
-      />
-    ),
+    render: (data) => <canvas aria-label="Requests" data-points={data.values.length} />,
   },
   {
     id: "drill",

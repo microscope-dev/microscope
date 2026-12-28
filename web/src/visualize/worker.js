@@ -1,44 +1,10 @@
 (() => {
-  const SECTION = "microscope.visualizers";
   const MAX_MODULE_BYTES = 4 * 1024 * 1024;
   const MAX_ANSWER_BYTES = 64 * 1024 * 1024;
   const MAX_TEXT = 4096;
   const MAX_CACHED = 64;
-  const decoder = new TextDecoder("utf-8", { fatal: true });
   const lossy = new TextDecoder("utf-8");
   const cache = new Map();
-
-  function isName(name) {
-    if (name.length === 0 || name.length > 128) return false;
-    const parts = name.split("/");
-    if (parts.length > 2) return false;
-    return parts.every((part) => /^[a-z0-9][a-z0-9_-]{0,63}$/u.test(part));
-  }
-
-  function readNames(module) {
-    const sections = WebAssembly.Module.customSections(module, SECTION);
-    if (sections.length === 0) {
-      throw new Error(`module has no \`${SECTION}\` custom section`);
-    }
-    if (sections.length > 1) {
-      throw new Error(`module has more than one \`${SECTION}\` custom section`);
-    }
-    const text = decoder.decode(sections[0]);
-    const names = [];
-    const seen = new Set();
-    for (const line of text.split("\n")) {
-      const name = line.endsWith("\r") ? line.slice(0, -1) : line;
-      if (name.length === 0) continue;
-      if (!isName(name)) throw new Error(`invalid visualizer name \`${name}\``);
-      if (seen.has(name)) throw new Error(`duplicate visualizer name \`${name}\``);
-      seen.add(name);
-      names.push(name);
-    }
-    if (names.length === 0) {
-      throw new Error(`\`${SECTION}\` custom section lists no visualizers`);
-    }
-    return names;
-  }
 
   function compiled(digest, wasm) {
     const hit = cache.get(digest);
@@ -60,7 +26,7 @@
         `visualizer modules may not import host functions (found \`${imports[0].module}.${imports[0].name}\`)`,
       );
     }
-    const names = readNames(module);
+    const names = visualizerNames(module);
     const entry = { module, names };
     if (cache.size >= MAX_CACHED) {
       cache.delete(cache.keys().next().value);

@@ -1,39 +1,12 @@
-/** Axis math shared by every chart: nice ticks for numbers and for UTC time. */
+/** Axis math shared by charts: nice ticks for UTC time and short number labels. */
 
 /** A step of 1, 2, or 5 times a power of ten that gives about `target` ticks over the span. */
-export function niceStep(span: number, target: number): number {
+function niceStep(span: number, target: number): number {
   const raw = span / Math.max(1, target);
   const magnitude = 10 ** Math.floor(Math.log10(raw));
   const norm = raw / magnitude;
   const factor = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10;
   return factor * magnitude;
-}
-
-/** Ticks at whole multiples of a nice step inside [min, max]. */
-export function niceTicks(min: number, max: number, target: number): number[] {
-  if (!(max > min) || !Number.isFinite(max - min)) {
-    return Number.isFinite(min) ? [min] : [];
-  }
-  const step = niceStep(max - min, target);
-  const out: number[] = [];
-  // Whole-number multipliers avoid drift from adding the step over and over.
-  for (let k = Math.ceil(min / step - 1e-9); k * step <= max + step * 1e-9; k += 1) {
-    out.push(Number((k * step).toPrecision(12)));
-  }
-  return out;
-}
-
-/** Widens [min, max] out to the nearest nice ticks, so the plot has headroom. */
-export function niceDomain(min: number, max: number, target: number): [number, number] {
-  if (!Number.isFinite(min) || !Number.isFinite(max)) {
-    return [0, 1];
-  }
-  if (max <= min) {
-    const pad = Math.abs(min) * 0.1 || 1;
-    return [min - pad, max + pad];
-  }
-  const step = niceStep(max - min, target);
-  return [Math.floor(min / step) * step, Math.ceil(max / step) * step];
 }
 
 const SECOND = 1000;

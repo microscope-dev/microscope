@@ -99,21 +99,13 @@
 }
 
 .badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px var(--space-2);
-  border-radius: var(--radius-sm);
-  font-size: 0.8em;
-  font-weight: 600;
-  white-space: nowrap;
+  composes: badge from "../ui/page.module.css";
 }
 
 .badgeOk {
-  background: var(--status-ok-bg);
-  color: var(--status-ok);
+  composes: badgeOk from "../ui/page.module.css";
 }
 
 .badgeMuted {
-  background: var(--bg-surface);
-  color: var(--ink-muted);
+  composes: badgeMuted from "../ui/page.module.css";
 }

@@ -1,7 +1,7 @@
 import { hairline, snap } from "../canvas";
 import { formatTime, timeStep, timeTicks } from "../scale";
 import type { ChartColors } from "../theme";
-import type { View } from "../timeseries";
+import type { View } from "../view";
 import { firstEndingAfter, type Lane } from "./data";
 
 /** The time axis's height, in CSS pixels. */

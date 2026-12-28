@@ -16,21 +16,56 @@ import {
   VisualizationError,
 } from "./visualization";
 
-export const SECTION_NAME = "microscope.visualizers";
+export { isVisualizerName, SECTION_NAME, visualizerNames } from "./section";
+
 export const MAX_MODULE_BYTES = 4 * 1024 * 1024;
-export const MAX_SIDE = 32_768;
-export const MAX_DEPTH = 32;
-export const MAX_POINTS = 4_000_000;
-export const MAX_PATH = 4 * 1024 * 1024;
-export const MAX_CHARACTERS = 8 * 1024 * 1024;
-export const MAX_CONTROLS = 32;
-export const MAX_CHOICES = 32;
-export const MAX_CONTROL_NAME = 128;
-export const MAX_SELECT_PATH = 1_024;
+const MAX_SIDE = 32_768;
+const MAX_DEPTH = 32;
+const MAX_POINTS = 4_000_000;
+const MAX_PATH = 4 * 1024 * 1024;
+const MAX_CHARACTERS = 8 * 1024 * 1024;
+const MAX_CONTROLS = 32;
+const MAX_CHOICES = 32;
+const MAX_CONTROL_NAME = 128;
+const MAX_SELECT_PATH = 1_024;
 
 const TABLE_TAG = Symbol("visualTable");
 const ENUM_TAG = Symbol("visualEnum");
 const MAP_TAG = Symbol("visualMap");
+const RAW_TAG = Symbol("visualRaw");
+
+export type VisualTypedArray =
+  | Int8Array
+  | Uint8Array
+  | Uint8ClampedArray
+  | Int16Array
+  | Uint16Array
+  | Int32Array
+  | Uint32Array
+  | BigInt64Array
+  | BigUint64Array
+  | Float32Array
+  | Float64Array;
+
+export type VisualValue =
+  | null
+  | boolean
+  | number
+  | bigint
+  | string
+  | VisualValue[]
+  | VisualTypedArray
+  | { [member: string]: VisualValue };
+
+/** Pre-encoded `microscope_visual_v1` value bytes spliced verbatim by `encodeValue`. */
+export interface RawVisualValue {
+  readonly [RAW_TAG]: true;
+  readonly bytes: Uint8Array;
+}
+
+export function rawVisualValue(bytes: Uint8Array): RawVisualValue {
+  return { [RAW_TAG]: true, bytes };
+}
 
 export type Control =
   | { kind: "slider"; name: string; least: number; most: number; now: number }
@@ -99,49 +134,12 @@ const MOST_I128 = (1n << 127n) - 1n;
 const UTF8_ENCODE = new TextEncoder();
 const UTF8_DECODE = new TextDecoder("utf-8", { fatal: true });
 
-export function isVisualizerName(name: string): boolean {
-  if (name.length === 0 || name.length > 128) return false;
-  const parts = name.split("/");
-  if (parts.length > 2) return false;
-  return parts.every((part) => /^[a-z0-9][a-z0-9_-]{0,63}$/u.test(part));
-}
-
 export function isSelectPath(value: string): boolean {
   return (
     value.length > 0 &&
     value.length <= MAX_SELECT_PATH &&
     /^(?:[A-Za-z_][A-Za-z0-9_]*|\[\d+\])(?:\.[A-Za-z_][A-Za-z0-9_]*|\[\d+\])*$/u.test(value)
   );
-}
-
-/** Lists visualizers exported by a compiled Wasm module without running it. */
-export function visualizerNames(module: WebAssembly.Module): string[] {
-  const sections = WebAssembly.Module.customSections(module, SECTION_NAME);
-  if (sections.length === 0) {
-    throw new Error(`missing \`${SECTION_NAME}\` custom section`);
-  }
-  if (sections.length > 1) {
-    throw new Error(`duplicate \`${SECTION_NAME}\` custom section`);
-  }
-  const text = UTF8_DECODE.decode(sections[0]);
-  const names: string[] = [];
-  const seen = new Set<string>();
-  for (const raw of text.split(/\r?\n/u)) {
-    const trimmed = raw.trim();
-    if (trimmed === "") continue;
-    if (!isVisualizerName(trimmed)) {
-      throw new Error(`invalid visualizer name \`${trimmed}\` in \`${SECTION_NAME}\``);
-    }
-    if (seen.has(trimmed)) {
-      throw new Error(`duplicate visualizer name \`${trimmed}\` in \`${SECTION_NAME}\``);
-    }
-    seen.add(trimmed);
-    names.push(trimmed);
-  }
-  if (names.length === 0) {
-    throw new Error(`\`${SECTION_NAME}\` custom section lists no visualizers`);
-  }
-  return names;
 }
 
 /** Encodes a host message into `microscope_visual_v1` binary input bytes. */
@@ -282,6 +280,13 @@ export function encodeValue(value: unknown): Uint8Array {
       bytes.set(new Uint8Array(v.buffer, v.byteOffset, v.byteLength), at);
       at += v.byteLength;
     } else if (typeof v === "object") {
+      if (RAW_TAG in v) {
+        const raw = (v as RawVisualValue).bytes;
+        room(raw.byteLength);
+        bytes.set(raw, at);
+        at += raw.byteLength;
+        return;
+      }
       if (TABLE_TAG in v) {
         writeTable(v as ColumnarTable);
         return;
@@ -324,6 +329,113 @@ export function encodeValue(value: unknown): Uint8Array {
 
   write(value);
   return bytes.slice(0, at);
+}
+
+const MAX_VALUE_DEPTH = 64;
+
+/** Decodes a `microscope_visual_v1` binary value (symmetric with `encodeValue`). */
+export function decodeValue(bytes: Uint8Array): VisualValue {
+  const r = new Reader(bytes);
+
+  const readStr = (): string => {
+    const len = r.u32();
+    try {
+      return UTF8_DECODE.decode(r.take(len));
+    } catch {
+      throw new VisualizationError("value string is not valid UTF-8");
+    }
+  };
+
+  const read = (depth: number): VisualValue => {
+    if (depth > MAX_VALUE_DEPTH) {
+      throw new VisualizationError(`values nest more than ${MAX_VALUE_DEPTH} deep`);
+    }
+    const tag = r.byte();
+    switch (tag) {
+      case 0:
+        return null;
+      case 1:
+        return false;
+      case 2:
+        return true;
+      case 3:
+        return r.f64();
+      case 4:
+        return r.i128();
+      case 5: {
+        if (r.remaining < 16) {
+          throw new VisualizationError("the answer ends early");
+        }
+        const lo = r.view.getBigUint64(r.at, true);
+        const hi = r.view.getBigUint64(r.at + 8, true);
+        r.at += 16;
+        return (hi << 64n) | lo;
+      }
+      case 6:
+        return readStr();
+      case 7: {
+        const count = r.u32();
+        const items: VisualValue[] = [];
+        for (let i = 0; i < count; i++) {
+          items.push(read(depth + 1));
+        }
+        return items;
+      }
+      case 8: {
+        const count = r.u32();
+        const record: { [member: string]: VisualValue } = {};
+        for (let i = 0; i < count; i++) {
+          const name = readStr();
+          // A member named __proto__ must be a data property, not the prototype.
+          Object.defineProperty(record, name, {
+            value: read(depth + 1),
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+        }
+        return record;
+      }
+      case 9: {
+        const kindIdx = r.byte();
+        const Kind = KINDS[kindIdx];
+        if (Kind === undefined) {
+          throw new VisualizationError(`unknown array kind ${kindIdx}`);
+        }
+        const byteLen = r.u32();
+        if (byteLen % Kind.BYTES_PER_ELEMENT !== 0) {
+          throw new VisualizationError(
+            `array byte length ${byteLen} is not a multiple of ${Kind.BYTES_PER_ELEMENT}`,
+          );
+        }
+        const slice = r.take(byteLen);
+        // Copy into a dedicated aligned buffer so it neither misaligns nor retains the frame.
+        const copy = slice.slice();
+        return new Kind(copy.buffer);
+      }
+      case 11: {
+        const hasName = r.flag("enum name flag");
+        const name = hasName ? readStr() : null;
+        return { name, value: read(depth + 1) };
+      }
+      case 12: {
+        const count = r.u32();
+        const entries: VisualValue[] = [];
+        for (let i = 0; i < count; i++) {
+          entries.push([read(depth + 1), read(depth + 1)]);
+        }
+        return entries;
+      }
+      default:
+        throw new VisualizationError(`unknown value tag ${tag}`);
+    }
+  };
+
+  const value = read(0);
+  if (r.remaining !== 0) {
+    throw new VisualizationError(`${r.remaining} trailing byte(s) after value`);
+  }
+  return value;
 }
 
 class Reader {

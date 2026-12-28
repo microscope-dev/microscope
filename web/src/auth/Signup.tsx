@@ -156,7 +156,7 @@ export function Signup() {
 }
 
 /** After signing up, or when a confirmation link is gone: wait for the email, or ask again. */
-export function CheckEmail(props: { email: string }) {
+function CheckEmail(props: { email: string }) {
   const [resent, setResent] = createSignal(false);
   const resend = useAction(async () => {
     setResent(false);

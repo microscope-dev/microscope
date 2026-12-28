@@ -7,15 +7,7 @@ import { describe, expect, test, vi } from "vitest";
 import { onUnauthorized } from "../src/api";
 import { FleetClient, type WorkerLike } from "../src/fleet/client";
 import { decodeColumns } from "../src/fleet/columns";
-import {
-  answerOf,
-  closeSteps,
-  buffersOf,
-  formatValue,
-  highest,
-  poolMax,
-  type QueryKind,
-} from "../src/fleet/model";
+import { answerOf, buffersOf, type QueryKind } from "../src/fleet/model";
 import type { FromWorker } from "../src/fleet/protocol";
 import { SseParser } from "../src/fleet/sse";
 import { followStream, type StreamMessage } from "../src/fleet/stream";
@@ -331,64 +323,6 @@ describe("live stream", () => {
       (all) => all.some((each) => each.type === "pane"),
     );
     expect(states(seen)).toStrictEqual(["connecting", "reconnecting", "connecting", "live"]);
-  });
-});
-
-describe("over time", () => {
-  test("the last step reaches the end of its bucket", () => {
-    expect(closeSteps([60_000], [3], 60e9)).toStrictEqual({
-      xs: new Float64Array([60_000, 120_000]),
-      ys: new Float64Array([3, 3]),
-    });
-    expect(closeSteps([0, 60_000], [1, Number.NaN], 60e9).ys).toStrictEqual(
-      new Float64Array([1, Number.NaN, Number.NaN]),
-    );
-    expect(closeSteps([], [], 60e9).xs).toHaveLength(0);
-  });
-
-  test("the machines' shared scale survives a 90-day window and missing buckets", () => {
-    // A minute a bucket for 90 days is more arguments than a spread call can take.
-    const long = new Float64Array(90 * 24 * 60).fill(1);
-    long[77] = 9;
-    expect(highest([{ values: long }, { values: [2, Number.NaN, 3] }])).toBe(9);
-    expect(highest([{ values: [Number.NaN] }])).toBe(0);
-    expect(highest([])).toBe(0);
-  });
-
-  test("a strip folds to its width and keeps each cell's peak", () => {
-    expect([...poolMax([1, 5, 2, 0, Number.NaN, Number.NaN, 3, 1], 4)]).toStrictEqual([
-      5,
-      2,
-      Number.NaN,
-      3,
-    ]);
-    expect([...poolMax([1, 2], 10)]).toStrictEqual([1, 2]);
-    expect(poolMax([], 10)).toHaveLength(1);
-    fc.assert(
-      fc.property(
-        fc.array(fc.oneof(fc.double({ min: 0, max: 1e9 }), fc.constant(Number.NaN)), {
-          minLength: 1,
-          maxLength: 300,
-        }),
-        fc.integer({ min: 1, max: 400 }),
-        (values, columns) => {
-          const cells = poolMax(values, columns);
-          expect(cells.length).toBe(Math.min(values.length, columns));
-          const finite = values.filter((each) => Number.isFinite(each));
-          const top = finite.length > 0 ? Math.max(...finite) : Number.NaN;
-          const pooled = [...cells].filter((each) => Number.isFinite(each));
-          expect(pooled.length > 0 ? Math.max(...pooled) : Number.NaN).toBe(top);
-        },
-      ),
-    );
-  });
-
-  test("fractions of a core do not round to nothing", () => {
-    expect(formatValue(0.001_239_6, "cores")).toBe("0.00124 cores");
-    expect(formatValue(2e6, "nanoseconds")).toBe("2 ms");
-    expect(formatValue(1, "cores")).toBe("1 core");
-    expect(formatValue(0.5, "cores")).toBe("0.5 cores");
-    expect(formatValue(12.25, "percent")).toBe("12.3%");
   });
 });
 

@@ -13,7 +13,7 @@ function tidy(value: unknown): string {
 }
 
 /** Resolves a mark's `select` path against the host's input values and root paths. */
-export function valueAtPath(
+function valueAtPath(
   inputs: Record<string, unknown>,
   paths: Record<string, string | null>,
   path: string,
@@ -44,7 +44,7 @@ export function valueAtPath(
 }
 
 /** Default tooltip text the host derives from a mark's value when the author omits `.tooltip()`. */
-export function outlineValue(value: unknown): string | undefined {
+function outlineValue(value: unknown): string | undefined {
   if (value === undefined) return undefined;
   if (value === null || typeof value !== "object") return tidy(value);
   const flat = Object.entries(value as Record<string, unknown>).filter(

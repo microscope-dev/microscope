@@ -2,8 +2,9 @@ import axe from "axe-core";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { drawRows } from "../src/visualize/draw";
+import { decodeAnswer } from "../src/visualize/protocol";
 import { Sandbox } from "../src/visualize/sandbox";
-import { validate } from "../src/visualize/visualization";
+import { VisualizationError } from "../src/visualize/visualization";
 import { context, framed, wasmModule } from "./sandboxes";
 import {
   encodeSimpleAnswer,
@@ -184,18 +185,27 @@ it("rejects out-of-range row references using the pre-draw row count", async () 
   expect((await box.draw("invalid", badMod, { rows: [1] }, context, { rowCount: 1 })).kind).toBe(
     "failed",
   );
-  for (const select of ["x", "rows[1]", "rows[00]", "rows[0].x"]) {
+  expect(() =>
+    decodeAnswer(
+      encodeSimpleAnswer({
+        width: 10,
+        height: 10,
+        marks: [{ kind: "rect", x: 0, y: 0, w: 10, h: 10, select: "rows[1]" }],
+      }),
+      1,
+    ),
+  ).toThrow(VisualizationError);
+  for (const select of ["rows[-1]", "rows[0] = 1", "f(x)"]) {
     expect(() =>
-      validate(
-        {
-          type: "visualization",
+      decodeAnswer(
+        encodeSimpleAnswer({
           width: 10,
           height: 10,
-          shapes: [{ type: "circle", x: 1, y: 1, r: 1, select }],
-        },
+          marks: [{ kind: "rect", x: 0, y: 0, w: 10, h: 10, select }],
+        }),
         1,
       ),
-    ).toThrow("input row");
+    ).toThrow(VisualizationError);
   }
 });
 

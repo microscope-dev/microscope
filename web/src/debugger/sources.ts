@@ -15,7 +15,7 @@ export interface LabeledSource {
 
 const baseName = (path: string) => path.split("/").at(-1) ?? path;
 
-export function parseLoadedSource(value: unknown): LoadedSource | null {
+function parseLoadedSource(value: unknown): LoadedSource | null {
   if (!isRecord(value) || typeof value.path !== "string" || value.path === "") {
     return null;
   }

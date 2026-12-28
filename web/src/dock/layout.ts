@@ -90,7 +90,7 @@ export function groupsOf(layout: Layout): Group[] {
   return out;
 }
 
-export function groupOf(layout: Layout, pane: PaneId): Group | null {
+function groupOf(layout: Layout, pane: PaneId): Group | null {
   return groupsOf(layout).find((each) => each.panes.includes(pane)) ?? null;
 }
 

@@ -15,7 +15,7 @@ export interface Instruction {
 }
 
 /** Reads a `disassemble` answer, marking where each run of instructions for one source line starts. */
-export function parseInstructions(body: unknown): Instruction[] {
+function parseInstructions(body: unknown): Instruction[] {
   const list = isRecord(body) && Array.isArray(body.instructions) ? body.instructions : [];
   let file = "";
   let lastKey = "";

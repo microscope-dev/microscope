@@ -7,6 +7,8 @@ use axum::response::{IntoResponse as _, Response};
 
 const FRAME: &str = include_str!("../../../../web/src/visualize/frame.js");
 
+const SECTION: &str = include_str!("../../../../web/src/visualize/section.js");
+
 const WORKER: &str = include_str!("../../../../web/src/visualize/worker.js");
 
 /// Only the isolated frame and its workers compile WebAssembly visualizers.
@@ -32,11 +34,21 @@ pub fn response() -> Response {
     response
 }
 
+fn worker_source() -> String {
+    let mut out = String::with_capacity(SECTION.len() + WORKER.len() + 1);
+    for line in SECTION.lines() {
+        out.push_str(line.strip_prefix("export ").unwrap_or(line));
+        out.push('\n');
+    }
+    out.push_str(WORKER);
+    out
+}
+
 fn page() -> String {
     format!(
         "<!doctype html>\n<meta charset=\"utf-8\">\n<title>microscope renderers</title>\n\
          <script>\nconst WORKER_SOURCE = {};\n{FRAME}</script>\n",
-        script_string(WORKER)
+        script_string(&worker_source())
     )
 }
 
@@ -58,6 +70,12 @@ mod tests {
         assert_eq!(page.matches("</script").count(), 1);
         assert!(!FRAME.contains('<'), "frame.js is inlined as it is");
         assert!(page.contains("WORKER_SOURCE = \""));
+        assert!(
+            !worker_source()
+                .lines()
+                .any(|line| line.starts_with("export ")),
+            "classic worker script must not contain module export statements"
+        );
     }
 
     #[test]

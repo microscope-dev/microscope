@@ -1,6 +1,102 @@
 //! Numbers and times as text, the way the built-ins write them.
 
-pub use crate::time::duration;
+pub use crate::time::{duration, duration_scale_ns};
+
+const DURATION_SCALES: &[(f64, &str)] = &[(1e9, "s"), (1e6, "ms"), (1e3, "µs"), (1.0, "ns")];
+
+const BYTE_SCALES: &[(f64, &str)] = &[
+    (1_073_741_824.0, "GiB"),
+    (1_048_576.0, "MiB"),
+    (1024.0, "KiB"),
+    (1.0, "B"),
+];
+
+pub fn is_bytes_unit(unit: &str) -> bool {
+    matches!(unit, "bytes" | "B")
+}
+
+/// Formats a byte count to three significant digits (`B`, `KiB`, `MiB`, `GiB`).
+pub fn bytes(value: f64) -> String {
+    if !value.is_finite() {
+        return "—".to_owned();
+    }
+    let sign = if value < 0.0 { "-" } else { "" };
+    let abs = value.abs();
+    for &(scale, suffix) in BYTE_SCALES {
+        if abs >= scale && scale > 1.0 {
+            return format!("{sign}{} {suffix}", num(precise(abs / scale, 3)));
+        }
+    }
+    format!("{sign}{} B", num(round(abs)))
+}
+
+/// Formats a numeric value if `unit` is a recognized duration or byte unit.
+pub fn format_unit_value(value: f64, unit: &str) -> Option<String> {
+    if let Some(scale_ns) = duration_scale_ns(unit) {
+        Some(duration(value * scale_ns))
+    } else if is_bytes_unit(unit) {
+        Some(bytes(value))
+    } else {
+        None
+    }
+}
+
+/// Formats a quantity with its unit to enough significant digits to distinguish
+/// neighbors separated by `resolution` (used for chart axes and readouts).
+pub fn amount_at_resolution(value: f64, unit: &str, resolution: f64) -> String {
+    let (scaled_value, scaled_res, scales, zero_scale): (f64, f64, &[(f64, &str)], f64) =
+        if let Some(scale_ns) = duration_scale_ns(unit) {
+            (
+                value * scale_ns,
+                resolution * scale_ns,
+                DURATION_SCALES,
+                scale_ns,
+            )
+        } else if is_bytes_unit(unit) {
+            (value, resolution, BYTE_SCALES, 1.0)
+        } else {
+            (value, resolution, &[], 1.0)
+        };
+    let magnitude = scaled_value.abs();
+    let (scale, suffix) = if magnitude == 0.0 {
+        scales
+            .iter()
+            .find(|(size, _)| zero_scale >= *size)
+            .or(scales.last())
+            .copied()
+            .unwrap_or((1.0, unit))
+    } else {
+        scales
+            .iter()
+            .find(|(size, _)| magnitude >= *size)
+            .or(scales.last())
+            .copied()
+            .unwrap_or((1.0, unit))
+    };
+    let n = scaled_value / scale;
+    let (k, prefix) = match n.abs() {
+        a if a >= 1e9 => (1e9, "B"),
+        a if a >= 1e6 => (1e6, "M"),
+        a if a >= 1e4 => (1e3, "k"),
+        _ => (1.0, ""),
+    };
+    let raw_digits = 2.0 + (magnitude / scaled_res).log10().ceil();
+    let digits = if raw_digits.is_nan() {
+        15
+    } else {
+        raw_digits.clamp(4.0, 15.0) as usize
+    };
+    let space = if suffix.is_empty() || suffix == "%" {
+        ""
+    } else {
+        " "
+    };
+    format!(
+        "{}{prefix}{space}{}",
+        num(precise(n / k, digits)),
+        clip(suffix, 32)
+    )
+}
 
 /// Shortest decimal text for a float, matching ECMAScript `String(v)`.
 pub fn num(v: f64) -> String {

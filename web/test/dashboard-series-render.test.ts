@@ -6,7 +6,6 @@ import { expect, test } from "vitest";
 import type { Rows } from "../src/dashboards/model";
 import { project, type Projection } from "../src/dashboards/packages/project";
 import { decodeAnswer, encodeValue, visualizerNames } from "../src/visualize/protocol";
-import { validate } from "../src/visualize/visualization";
 
 const WASM_BYTES = readFileSync(path.join(import.meta.dirname, "../generated/visualizers.wasm"));
 const WASM_MODULE = new WebAssembly.Module(WASM_BYTES);
@@ -70,7 +69,7 @@ function draw(mark: Projection, names: string[], rows: Rows["rows"], height = 21
     input.rows.length,
   );
   if (answer.kind === "error") throw new Error(answer.message);
-  return validate(answer.visualization, input.rows.length);
+  return answer.visualization;
 }
 
 test("missing time buckets and null samples split strokes without moving the cursor", () => {

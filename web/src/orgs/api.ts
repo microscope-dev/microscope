@@ -5,7 +5,7 @@ import { get, list, nullable, num, oneOf, type Checked, record, send, str, flag 
 export const PERMISSIONS = ["none", "read", "write", "admin"] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 /** What a team can be granted; taking a team's access away removes the grant instead. */
-export const GRANTS = ["read", "write", "admin"] as const;
+const GRANTS = ["read", "write", "admin"] as const;
 export type Grant = (typeof GRANTS)[number];
 export const ROLES = ["member", "owner"] as const;
 export type Role = (typeof ROLES)[number];
@@ -59,7 +59,6 @@ export type UnknownProject = Checked<typeof unknownProject>;
 const orgPath = (id: number) => `/api/orgs/${id}`;
 
 export const fetchOrgs = () => get("/api/orgs", list(org));
-export const fetchOrg = (id: number) => get(orgPath(id), org);
 export const createOrg = (name: string) => send("POST", "/api/orgs", { name }, org);
 export const updateOrg = (id: number, change: { name?: string; base_permission?: Permission }) =>
   send("PATCH", orgPath(id), change, org);

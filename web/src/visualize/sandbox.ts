@@ -1,6 +1,6 @@
 import { untrack } from "solid-js";
 
-import { rgbOf } from "../charts/rgb";
+import { type Palette, visualPalette } from "../charts/theme";
 import { utc } from "../time/zone";
 import { assert } from "./assert";
 import { type Control, decodeAnswer, encodeValue } from "./protocol";
@@ -17,21 +17,7 @@ export interface RendererFailure {
   message: string;
 }
 
-export interface Palette {
-  ink: string;
-  ink2: string;
-  ink3: string;
-  paper: string;
-  surface: string;
-  line: string;
-  accent: string;
-  changed: string;
-  good: string;
-  bad: string;
-  series: string[];
-  /** From few to many, for heatmaps. */
-  heat: string[];
-}
+export type { Palette };
 
 export interface DrawContext {
   previous: unknown;
@@ -435,7 +421,7 @@ export function contextFor(
   };
 }
 
-export function currentTheme(): "light" | "dark" {
+function currentTheme(): "light" | "dark" {
   const chosen = document.documentElement.dataset.mode;
   if (chosen === "light" || chosen === "dark") {
     return chosen;
@@ -443,38 +429,7 @@ export function currentTheme(): "light" | "dark" {
   return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
-/** A color as #rrggbb, which visualizers parse. */
-const sixDigits = (color: string): string =>
-  `#${rgbOf(color)
-    .map((part) => part.toString(16).padStart(2, "0"))
-    .join("")}`;
-
-/**
- * The page's colors, named as visualizers know them. Read fresh each time, since
- * a draw that follows a theme change must not see the old colors.
- */
+/** The page's colors, named as visualizers know them, cached per theme generation. */
 export function palette(): Palette {
-  const probe = document.createElement("span");
-  probe.style.display = "none";
-  document.body.append(probe);
-  const read = (token: string) => {
-    probe.style.color = `var(${token})`;
-    return sixDigits(getComputedStyle(probe).color);
-  };
-  const found: Palette = {
-    ink: read("--ink-primary"),
-    ink2: read("--ink-muted"),
-    ink3: read("--ink-subtle"),
-    paper: read("--bg-canvas"),
-    surface: read("--bg-surface"),
-    line: read("--border-subtle"),
-    accent: read("--accent"),
-    changed: read("--status-warn"),
-    good: read("--status-ok"),
-    bad: read("--status-err"),
-    series: Array.from({ length: 8 }, (_, at) => read(`--chart-series-${at + 1}`)),
-    heat: Array.from({ length: 7 }, (_, at) => read(`--chart-heat-${at}`)),
-  };
-  probe.remove();
-  return found;
+  return visualPalette();
 }

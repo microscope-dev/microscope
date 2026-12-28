@@ -94,6 +94,17 @@ pub fn nanos(unit: &str) -> bool {
     unit == "ns" || unit == "nanoseconds"
 }
 
+/// Scale factor converting a duration unit (`ns`, `us`, `ms`, `s`, and long names) to nanoseconds.
+pub fn duration_scale_ns(unit: &str) -> Option<f64> {
+    match unit {
+        "ns" | "nanoseconds" => Some(1.0),
+        "us" | "µs" | "microseconds" => Some(1e3),
+        "ms" | "milliseconds" => Some(1e6),
+        "s" | "seconds" => Some(1e9),
+        _ => None,
+    }
+}
+
 /// A duration in nanoseconds, to three digits, or minutes and hours once it is long.
 pub fn duration(ns: f64) -> String {
     if !ns.is_finite() || ns == 0.0 {

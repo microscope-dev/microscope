@@ -20,7 +20,7 @@ export function boundedHeight(height: unknown): number {
     : defaultPanelHeight;
 }
 
-export function hasExplicitHeight(view: View): boolean {
+function hasExplicitHeight(view: View): boolean {
   return (
     typeof view !== "string" &&
     typeof view.panelHeight === "number" &&

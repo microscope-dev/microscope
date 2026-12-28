@@ -1,38 +1,21 @@
 .section {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  padding: var(--space-4);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--bg-surface);
+  composes: section from "../ui/page.module.css";
 }
 
 .heading {
-  font-size: 1.15em;
-  font-weight: 600;
+  composes: heading from "../ui/page.module.css";
 }
 
 .list {
-  display: flex;
-  flex-direction: column;
-  margin: 0;
-  padding: 0;
-  list-style: none;
+  composes: list from "../ui/page.module.css";
 }
 
 .row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2) var(--space-3);
-  padding: var(--space-2) 0;
-  border-top: 1px solid var(--border-subtle);
+  composes: row from "../ui/page.module.css";
 }
 
 .row:first-child {
   padding-top: 0;
-  border-top: 0;
 }
 
 .row:last-child {
@@ -40,63 +23,26 @@
 }
 
 .facts {
-  display: flex;
-  flex-direction: column;
-  margin: 0;
+  composes: facts from "../ui/page.module.css";
 }
 
 .fact {
-  display: grid;
-  grid-template-columns: 140px minmax(0, 1fr);
-  align-items: center;
-  gap: var(--space-1) var(--space-4);
-  padding: var(--space-2) 0;
-  border-top: 1px solid var(--border-subtle);
-}
-
-.fact:first-child {
-  padding-top: 0;
-  border-top: 0;
-}
-
-.fact:last-child {
-  padding-bottom: 0;
-}
-
-.fact dt {
-  color: var(--ink-muted);
-  font-size: 0.9em;
-}
-
-.fact dd {
-  margin: 0;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-@media (width < 520px) {
-  .fact {
-    grid-template-columns: minmax(0, 1fr);
-  }
+  composes: fact from "../ui/page.module.css";
+  --fact-label-w: 140px;
 }
 
 .grow {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-  overflow-wrap: anywhere;
+  composes: grow from "../ui/page.module.css";
+  --grow-min-w: 0;
 }
 
 .muted {
-  color: var(--ink-muted);
-  font-size: 0.9em;
+  composes: muted from "../ui/page.module.css";
 }
 
 .actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
+  composes: actions from "../ui/page.module.css";
+  --actions-align: stretch;
 }
 
 .footer {
@@ -164,26 +110,17 @@
 }
 
 .badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px var(--space-2);
-  border-radius: var(--radius-sm);
-  font-size: 0.8em;
-  font-weight: 600;
-  white-space: nowrap;
+  composes: badge from "../ui/page.module.css";
 }
 
 .badgeOk {
-  background: var(--status-ok-bg);
-  color: var(--status-ok);
+  composes: badgeOk from "../ui/page.module.css";
 }
 
 .badgeWarn {
-  background: var(--status-warn-bg);
-  color: var(--status-warn);
+  composes: badgeWarn from "../ui/page.module.css";
 }
 
 .badgeAccent {
-  background: var(--accent-soft);
-  color: var(--accent);
+  composes: badgeAccent from "../ui/page.module.css";
 }

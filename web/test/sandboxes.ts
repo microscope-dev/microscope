@@ -7,6 +7,8 @@ import {
   Sandbox,
   type VisualModule,
 } from "../src/visualize/sandbox";
+// oxlint-disable-next-line import/default -- Vite `?raw` imports the module's source text as default
+import sectionSource from "../src/visualize/section.js?raw";
 import workerSource from "../src/visualize/worker.js?raw";
 
 /** Fixed colors, so tests never depend on the stylesheet. */
@@ -44,8 +46,10 @@ afterEach(() => {
 export const pageUrl = (page: string) =>
   URL.createObjectURL(new Blob([page], { type: "text/html" }));
 
+const defaultWorker = `${sectionSource.replaceAll(/^export /gmu, "")}\n${workerSource}`;
+
 /** The page src/web/frame.rs serves, from the same two scripts. */
-export const framePage = (worker: string = workerSource) =>
+export const framePage = (worker: string = defaultWorker) =>
   `<!doctype html><meta charset="utf-8"><script>const WORKER_SOURCE = ${JSON.stringify(worker).replaceAll("<", "\\u003c")};\n${frameSource}</script>`;
 
 export function framed(page: string = framePage()): Sandbox {

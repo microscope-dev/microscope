@@ -14,7 +14,6 @@ import {
 import { marks, parseWasmPluginFile, prepare } from "../src/dashboards/packages";
 import { fit } from "../src/dashboards/packages/project";
 import { decodeAnswer, encodeValue, visualizerNames } from "../src/visualize/protocol";
-import { validate } from "../src/visualize/visualization";
 import { encodeSimpleAnswer, hostileImportWasm, staticVisualizerWasm } from "./wasm-fixtures";
 
 const WASM_BYTES = readFileSync(path.join(import.meta.dirname, "../generated/visualizers.wasm"));
@@ -137,7 +136,7 @@ function draw(
   expect(frame.indices.length).toBe(frame.rowCount);
   return {
     ...frame,
-    visualization: validate(answer.visualization, frame.indices.length),
+    visualization: answer.visualization,
   };
 }
 

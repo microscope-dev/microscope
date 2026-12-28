@@ -433,18 +433,26 @@ fn a_drawing_brings_its_buffer_as_one_binary_frame() {
     );
     let drawing = page.answer(draw);
     assert_eq!(drawing["binary"], "data", "{drawing}");
-    let rows = drawing["body"]["inputs"][0]["value"]["items"]
-        .as_array()
-        .expect("rows");
+    let raw = page.binaries.remove(&draw).expect("bytes");
+    let microscope_cli::dap::draw::HostValue::Record(fields) =
+        microscope_cli::dap::draw::decode_value(&raw).expect("decode visual inputs")
+    else {
+        panic!("expected record input");
+    };
+    let (_, microscope_cli::dap::draw::HostValue::List(rows)) = &fields[0] else {
+        panic!("expected list of rows");
+    };
     assert_eq!(rows.len(), 48);
-    assert_eq!(
-        rows[47],
-        json!({"t": "numbers", "kind": "u8", "offset": 47 * 64, "count": 64})
-    );
-    assert_eq!(
-        page.binaries.remove(&draw).expect("bytes"),
-        life_step(&life_seed())
-    );
+    let mut flat = Vec::new();
+    for row in rows {
+        let microscope_cli::dap::draw::HostValue::Array { kind, bytes } = row else {
+            panic!("expected u8 array row");
+        };
+        assert_eq!(*kind, microscope_cli::dap::draw::ArrayKind::U8);
+        assert_eq!(bytes.len(), 64);
+        flat.extend_from_slice(bytes);
+    }
+    assert_eq!(flat, life_step(&life_seed()));
 
     let missing = page.send(
         "microscope/draw",
@@ -1477,10 +1485,19 @@ fn assert_cpp_slice_draw(scratch: &Path) {
         );
         let reply = page.answer(req);
         assert_eq!(reply["body"]["problem"], Value::Null, "{reply}");
-        reply["body"]["inputs"].as_array().expect("inputs").clone()
+        let raw = page.binaries.remove(&req).expect("binary frame");
+        let microscope_cli::dap::draw::HostValue::Record(values) =
+            microscope_cli::dap::draw::decode_value(&raw).expect("decode visual inputs")
+        else {
+            panic!("expected record");
+        };
+        (
+            reply["body"]["inputs"].as_array().expect("inputs").clone(),
+            values,
+        )
     };
 
-    let inputs = draw_ok("tree");
+    let (inputs, values) = draw_ok("tree");
     assert_eq!(
         inputs.len(),
         2,
@@ -1490,12 +1507,12 @@ fn assert_cpp_slice_draw(scratch: &Path) {
         (&inputs[0]["name"], &inputs[0]["path"]),
         (&json!("nodes"), &json!("pool"))
     );
-    assert_eq!(
-        inputs[0]["value"]["items"].as_array().map(Vec::len),
-        Some(3)
-    );
+    assert!(matches!(
+        &values[0].1,
+        microscope_cli::dap::draw::HostValue::List(items) if items.len() == 3
+    ));
 
-    let inputs = draw_ok("bar-chart");
+    let (inputs, values) = draw_ok("bar-chart");
     let expected: &[(&str, Option<u64>, usize)] = &[
         ("prefix", None, 3),
         ("suffix", Some(62), 2),
@@ -1506,10 +1523,10 @@ fn assert_cpp_slice_draw(scratch: &Path) {
         assert_eq!(inputs[idx]["name"], name);
         assert_eq!(inputs[idx]["path"], "pool");
         assert_eq!(inputs[idx]["pathOffset"].as_u64(), offset);
-        assert_eq!(
-            inputs[idx]["value"]["items"].as_array().map(Vec::len),
-            Some(len)
-        );
+        assert!(matches!(
+            &values[idx].1,
+            microscope_cli::dap::draw::HostValue::List(items) if items.len() == len
+        ));
     }
 
     for (renderer, a, b) in [("line-plot", "100", "64"), ("histogram", "-1", "64")] {
@@ -1561,26 +1578,43 @@ extend rust **::Outer {
     assert_eq!(reply["body"]["problem"], Value::Null, "{reply}");
     let inputs = reply["body"]["inputs"].as_array().expect("rust inputs");
     assert_eq!(
-        (
-            &inputs[0]["value"]["t"],
-            &inputs[0]["value"]["count"],
-            &inputs[0]["path"]
-        ),
-        (&json!("numbers"), &json!(1), &json!("values"))
+        (&inputs[0]["name"], &inputs[0]["path"]),
+        (&json!("head"), &json!("values"))
     );
     assert_eq!(
         (
-            &inputs[1]["value"]["t"],
-            &inputs[1]["value"]["count"],
+            &inputs[1]["name"],
             &inputs[1]["path"],
             &inputs[1]["pathOffset"]
         ),
-        (&json!("numbers"), &json!(1), &json!("values"), &json!(1))
+        (&json!("tail"), &json!("values"), &json!(1))
     );
-    assert_eq!(inputs[2]["value"]["count"], 0);
-    let bytes = page.binaries.remove(&draw).expect("rust binary frame");
-    let first = i32::from_le_bytes(bytes[0..4].try_into().unwrap());
-    let second = i32::from_le_bytes(bytes[8..12].try_into().unwrap());
+    let raw = page.binaries.remove(&draw).expect("rust binary frame");
+    let microscope_cli::dap::draw::HostValue::Record(values) =
+        microscope_cli::dap::draw::decode_value(&raw).expect("decode rust inputs")
+    else {
+        panic!("expected record");
+    };
+    let microscope_cli::dap::draw::HostValue::Array {
+        kind: microscope_cli::dap::draw::ArrayKind::I32,
+        bytes: head_bytes,
+    } = &values[0].1
+    else {
+        panic!("expected i32 array for head");
+    };
+    let microscope_cli::dap::draw::HostValue::Array {
+        kind: microscope_cli::dap::draw::ArrayKind::I32,
+        bytes: tail_bytes,
+    } = &values[1].1
+    else {
+        panic!("expected i32 array for tail");
+    };
+    assert!(matches!(
+        &values[2].1,
+        microscope_cli::dap::draw::HostValue::Array { bytes, .. } if bytes.is_empty()
+    ));
+    let first = i32::from_le_bytes(head_bytes[0..4].try_into().unwrap());
+    let second = i32::from_le_bytes(tail_bytes[0..4].try_into().unwrap());
     assert_eq!((first, second), (20, 22));
 
     let draw = page.send(
@@ -1640,32 +1674,41 @@ extend go **::Hours {
     assert_eq!(reply["body"]["problem"], Value::Null, "{reply}");
     let inputs = reply["body"]["inputs"].as_array().expect("go inputs");
     assert_eq!(
-        (
-            &inputs[0]["value"]["t"],
-            &inputs[0]["value"]["count"],
-            &inputs[0]["path"]
-        ),
-        (&json!("numbers"), &json!(6), &json!(""))
+        (&inputs[0]["name"], &inputs[0]["path"]),
+        (&json!("morning"), &json!(""))
     );
     assert_eq!(
         (
-            &inputs[1]["value"]["t"],
-            &inputs[1]["value"]["count"],
+            &inputs[1]["name"],
             &inputs[1]["path"],
             &inputs[1]["pathOffset"]
         ),
-        (&json!("numbers"), &json!(4), &json!(""), &json!(20))
+        (&json!("evening"), &json!(""), &json!(20))
     );
     assert_eq!(
         (
-            &inputs[2]["value"]["t"],
-            &inputs[2]["value"]["count"],
+            &inputs[2]["name"],
             &inputs[2]["path"],
             &inputs[2]["pathOffset"]
         ),
-        (&json!("numbers"), &json!(3), &json!(""), &json!(2))
+        (&json!("mid"), &json!(""), &json!(2))
     );
-    assert_eq!(inputs[3]["value"]["count"], 0);
+    let raw = page.binaries.remove(&draw).expect("go binary frame");
+    let microscope_cli::dap::draw::HostValue::Record(values) =
+        microscope_cli::dap::draw::decode_value(&raw).expect("decode go inputs")
+    else {
+        panic!("expected record");
+    };
+    let count_of = |v: &microscope_cli::dap::draw::HostValue| match v {
+        microscope_cli::dap::draw::HostValue::Array { kind, bytes } => {
+            bytes.len() / kind.element_size()
+        }
+        other => panic!("expected array, got {other:?}"),
+    };
+    assert_eq!(count_of(&values[0].1), 6);
+    assert_eq!(count_of(&values[1].1), 4);
+    assert_eq!(count_of(&values[2].1), 3);
+    assert_eq!(count_of(&values[3].1), 0);
 
     let draw = page.send(
         "microscope/draw",

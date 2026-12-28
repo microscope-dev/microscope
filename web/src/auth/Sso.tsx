@@ -28,7 +28,7 @@ import styles from "./forms.module.css";
 const KEY_KEY = "microscope-sso-key";
 
 /** An org's connection key, from a pasted sign-in link (…/app/sso#key=…) or the bare key. */
-export function keyFrom(text: string): string | null {
+function keyFrom(text: string): string | null {
   const trimmed = text.trim();
   const fragment = trimmed.includes("#") ? trimmed.slice(trimmed.indexOf("#") + 1) : trimmed;
   const key = new URLSearchParams(fragment).get("key") ?? fragment;

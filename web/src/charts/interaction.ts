@@ -1,6 +1,6 @@
 import { createMemo, createSignal } from "solid-js";
 
-import type { View } from "./timeseries";
+import type { View } from "./view";
 
 /** Drags shorter than this, in CSS pixels, are clicks or taps. */
 const DRAG = 4;
@@ -11,7 +11,7 @@ type Gesture =
   | { kind: "pinch"; start: View; a: number; b: number; ids: [number, number] };
 
 /** Keeps a window inside the full range; null when it covers all of it. */
-export function clampView(view: View, full: View): View | null {
+function clampView(view: View, full: View): View | null {
   const fullSpan = full.x1 - full.x0;
   const span = Math.min(Math.max(view.x1 - view.x0, fullSpan * 1e-6), fullSpan);
   if (span >= fullSpan * (1 - 1e-9)) {

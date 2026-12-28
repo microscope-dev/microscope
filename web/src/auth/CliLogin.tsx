@@ -12,7 +12,7 @@ import { withNext } from "./next";
 import styles from "./forms.module.css";
 
 /** A code like the one `microscope auth login` prints, XXXX-XXXX, or null. */
-export function cliCode(text: string | null): string | null {
+function cliCode(text: string | null): string | null {
   const code = (text ?? "").trim().toUpperCase();
   return /^[A-Z0-9]{4}-[A-Z0-9]{4}$/u.test(code) ? code : null;
 }

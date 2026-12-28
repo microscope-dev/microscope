@@ -52,7 +52,8 @@ const MIME_BY_EXT: Record<string, string> = {
 function frameSource() {
   const dir = path.join(import.meta.dirname, "src/visualize");
   const read = (name: string) => readFileSync(path.join(dir, name), "utf8");
-  const worker = JSON.stringify(read("worker.js")).replaceAll("<", "\\u003c");
+  const section = read("section.js").replaceAll(/^export /gmu, "");
+  const worker = JSON.stringify(`${section}\n${read("worker.js")}`).replaceAll("<", "\\u003c");
   return `<!doctype html><meta charset="utf-8"><title>microscope renderers</title><script>const WORKER_SOURCE = ${worker};\n${read("frame.js")}</script>`;
 }
 

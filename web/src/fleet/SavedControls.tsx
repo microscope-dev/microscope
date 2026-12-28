@@ -180,7 +180,7 @@ function NewDashboard(props: {
 }
 
 /** What pinning holds, as one sentence. */
-export function describeEstimate(estimate: PinEstimate): string {
+function describeEstimate(estimate: PinEstimate): string {
   const machines = `${estimate.machineCount} machine${estimate.machineCount === 1 ? "" : "s"}`;
   const used = `${bytes(estimate.orgPinnedBytes)} of ${bytes(estimate.pinCapBytes)} is pinned already`;
   return estimate.estimatedBytes === 0

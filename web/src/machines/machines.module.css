@@ -8,25 +8,15 @@
 }
 
 .section {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  min-width: 0;
-  padding: var(--space-4);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--bg-surface);
+  composes: section from "../ui/page.module.css";
 }
 
 .heading {
-  font-size: 1.15em;
-  font-weight: 600;
+  composes: heading from "../ui/page.module.css";
 }
 
 .muted {
-  margin: 0;
-  color: var(--ink-muted);
-  font-size: 0.9em;
+  composes: muted from "../ui/page.module.css";
   overflow-wrap: anywhere;
 }
 
@@ -63,10 +53,7 @@
 }
 
 .toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: var(--space-2) var(--space-3);
+  composes: toolbar from "../ui/page.module.css";
 }
 
 .search {
@@ -77,30 +64,21 @@
   min-width: min(16em, 100%);
 }
 
-.owner,
-.field {
-  display: inline-flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  max-width: 100%;
-}
-
-.owner label,
-.field label,
 .search label {
   font-weight: 600;
 }
 
-.select,
+.owner,
+.field {
+  composes: field from "../ui/page.module.css";
+}
+
+.select {
+  composes: select from "../ui/page.module.css";
+}
+
 .input {
-  min-height: var(--control-h);
-  max-width: 100%;
-  padding: 0 var(--space-2);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--bg-canvas);
-  color: var(--ink-primary);
-  font: inherit;
+  composes: input from "../ui/page.module.css";
 }
 
 .chips {
@@ -228,57 +206,29 @@
 }
 
 .list {
-  display: flex;
-  flex-direction: column;
-  margin: 0;
-  padding: 0;
-  list-style: none;
+  composes: list from "../ui/page.module.css";
 }
 
 .row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2) var(--space-3);
-  padding: var(--space-2) 0;
-  border-top: 1px solid var(--border-subtle);
-}
-
-.row:first-child {
-  border-top: 0;
+  composes: row from "../ui/page.module.css";
 }
 
 .grow {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: min(12em, 100%);
-  overflow-wrap: anywhere;
+  composes: grow from "../ui/page.module.css";
+  --grow-min-w: min(12em, 100%);
 }
 
 .actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
+  composes: actions from "../ui/page.module.css";
+  --actions-align: center;
 }
 
 .code {
-  display: block;
-  padding: var(--space-2);
-  border-radius: var(--radius-sm);
-  background: var(--bg-sunken);
-  font-family: var(--font-mono);
-  font-size: var(--font-code);
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
+  composes: code from "../ui/page.module.css";
 }
 
 .form {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: var(--space-2) var(--space-3);
+  composes: toolbar from "../ui/page.module.css";
 }
 
 .waiting {
@@ -293,12 +243,7 @@
 }
 
 .hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
+  composes: hidden from "../ui/page.module.css";
 }
 
 .danger {
