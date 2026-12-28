@@ -195,7 +195,7 @@ def main():
         host, number = args.serve.split(":")
         address = ipaddress.IPv4Address(host)
         if not (address.is_loopback or address in ipaddress.IPv4Network("100.64.0.0/10")):
-            parser.error("use a loopback or Tailscale IPv4 address")
+            parser.error("use a loopback or CGNAT (100.64.0.0/10) IPv4 address")
         with socket.socket() as sock:
             sock.bind((host, int(number)))
 

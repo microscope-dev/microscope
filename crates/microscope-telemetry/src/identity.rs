@@ -1023,8 +1023,8 @@ mod tests {
     #[test]
     fn explicit_microscope_service_differing_from_otel_service_name_still_routes() {
         let cid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        // Exact Bug #24 repro: MICROSCOPE_PROJECT=services + MICROSCOPE_SERVICE=in-docker
-        // while fastify/otel.cjs sends service.name=orders-api.
+        // Containerized process with explicit MICROSCOPE_PROJECT + MICROSCOPE_SERVICE
+        // while the app's OTel SDK sends a different service.name (orders-api).
         let tracked = vec![
             host_proc(8, "kworker", "kworker", "infra"),
             container_node(48_800, 8, cid, "server.cjs", "in-docker", "services"),
@@ -1040,8 +1040,8 @@ mod tests {
             r#"["/usr/local/bin/node","/app/server.cjs"]"#.into(),
         );
         let ctr_sender = RawSenderContext::from_otlp_resource(ctr_attrs);
-        let ctr_matched =
-            resolve_sender_against(&ctr_sender, &tracked).expect("should route Bug #24 repro");
+        let ctr_matched = resolve_sender_against(&ctr_sender, &tracked)
+            .expect("should route containerized process when MICROSCOPE_SERVICE differs from OTel service.name");
         assert_eq!(ctr_matched.host_pid, Some(48_800));
         assert_eq!(ctr_matched.project.as_deref(), Some("services"));
 

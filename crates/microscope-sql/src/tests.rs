@@ -123,7 +123,7 @@ fn catalog_dataset() -> Dataset {
         resource: res_pod_a,
     });
 
-    // Spans: 105 POST /orders spans (so HAVING count(*) > 100 passes in Q10), plus 2 client spans.
+    // Spans: 105 POST /orders spans (so HAVING count(*) > 100 passes), plus 2 client spans.
     for i in 0..105_i64 {
         let is_err = i < 21; // 20% error rate
         let dur_ms = if i == 104 { 800 } else { 10 + (i % 100) };
@@ -238,7 +238,7 @@ fn catalog_dataset() -> Dataset {
         labels: BTreeMap::new(),
     });
 
-    // Histograms (Q17)
+    // Histograms
     ds.histograms.push(HistogramRow {
         id: id("api", "v1", "h1", "shop", "api-0"),
         ts_ns: NOW_NS - 30 * Interval::MINUTE,
@@ -458,7 +458,7 @@ fn physical_table_routing_matches_spec() {
     .unwrap();
     assert_eq!(p3.physical, PhysicalTable::Logs);
 
-    // Q10: error rate per operation -> span_stats_1m
+    // Error rate per operation -> span_stats_1m
     let q10 = check(parse(CATALOG_QUERIES[9].sql).unwrap()).unwrap();
     let p10 = plan(
         q10,
@@ -482,7 +482,7 @@ fn physical_table_routing_matches_spec() {
     let p = plan(check(parse(buckets).unwrap()).unwrap(), options).unwrap();
     assert_eq!(p.physical, PhysicalTable::Spans);
 
-    // Q17: histogram p99 over 7 days with 1h bucket -> metric_histograms_1h
+    // Histogram p99 over 7 days with 1h bucket -> metric_histograms_1h
     let q17 = check(parse(CATALOG_QUERIES[16].sql).unwrap()).unwrap();
     let p17 = plan(
         q17,

@@ -33,8 +33,8 @@ pub struct ScrapeTarget {
     pub container: String,
 }
 
-/// Shared dynamic scrape targets updated by the K8s pod watcher (Phase 6)
-/// or `microscope run` listening-port auto-discovery (Phase 7).
+/// Shared dynamic scrape targets updated by the K8s pod watcher
+/// or `microscope run` listening-port auto-discovery.
 pub type DynamicScrapeTargets = Arc<RwLock<Vec<ScrapeTarget>>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

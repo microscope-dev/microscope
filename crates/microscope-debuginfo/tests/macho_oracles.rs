@@ -1,4 +1,4 @@
-//! Integration and LLVM-oracle tests for Phase 3 Mach-O / `AArch64` debuginfo,
+//! Integration and LLVM-oracle tests for Mach-O / `AArch64` debuginfo,
 //! compact unwind, `N_OSO` debug maps, `.dSYM` bundles, `LC_CODE_SIGNATURE`,
 //! and `dyld_shared_cache`.
 

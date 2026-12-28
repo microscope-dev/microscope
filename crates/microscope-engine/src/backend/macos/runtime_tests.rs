@@ -1,4 +1,4 @@
-//! Live macOS arm64 end-to-end tests for Phase 7 language runtimes:
+//! Live macOS arm64 end-to-end tests for language runtimes:
 //! - Rust panic hook (`X0`/`X1`) and Tokio async task inspection (`ThreadLocal::MachOTlv`
 //!   + Darwin `Lock::PthreadOnceBox`) in live debugging.
 //! - Go 1.27 goroutines (`runtime.tls_g` `ThreadLocal::Slot`, `GoArchRegs`,

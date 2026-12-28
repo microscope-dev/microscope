@@ -12,7 +12,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 
-# Push default (full), core (Amp orbs), and web shells; Cachix deduplicates shared
+# Push default (full), core (minimal CI/dev), and web shells; Cachix deduplicates shared
 # paths and skips anything cache.nixos.org already has.
 profiles=()
 for attr in default core web; do

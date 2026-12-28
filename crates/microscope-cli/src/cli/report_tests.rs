@@ -1409,7 +1409,7 @@ fn rewrite_symbol_pairs_renamed_kernels_in_diff() {
     );
     assert!(!out.contains("new") && !out.contains("gone"), "{out}");
 
-    // F6: Rewriting one function into an existing function's name within the
+    // Rewriting one function into an existing function's name within the
     // SAME profile merges them into a single row (same file/line).
     let combined = fixture(
         "nanoseconds",
@@ -1432,7 +1432,7 @@ fn rewrite_symbol_pairs_renamed_kernels_in_diff() {
         "expected merged single row with 0.100 s: {merged_focus}"
     );
 
-    // F10: `\=` escapes literal `=` in FROM, and malformed rules error cleanly.
+    // `\=` escapes literal `=` in FROM, and malformed rules error cleanly.
     let eq_rule = microscope_engine::profiler::SymbolRewrite::parse(r"operator\=\==op_eq")
         .expect("escaped ==");
     assert_eq!(eq_rule.apply("Foo::operator=="), "Foo::op_eq");

@@ -1,8 +1,8 @@
 //! macOS arm64 backend.
 //!
-//! Host OS queries live here via [`sys`]; live Mach debugging (Phase 4),
-//! Mach sampling (Phase 5), and Mach syscall stub breakpoints (Phase 8) plug
-//! into this module cleanly without introducing `unsafe` outside [`sys`].
+//! Host OS queries live here via [`sys`]; live Mach debugging, Mach sampling,
+//! and Mach syscall stub breakpoints plug into this module cleanly without
+//! introducing `unsafe` outside [`sys`].
 
 mod agent_files;
 pub mod bpf;

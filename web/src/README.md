@@ -67,7 +67,7 @@ Run `just up` in the sibling `services` checkout, then `just checkout-example` i
 Open the printed Service health link and sign in with the development seed. Each invocation makes a
 fresh organization and records the Python workload through a real agent. Vite reloads UI changes.
 After editing services, run `just build` there and send `kill -HUP PID` to the printed supervisor
-PID to keep the same recording. Use loopback or HTTPS on a trusted tailnet so the browser
+PID to keep the same recording. Use loopback or HTTPS on a trusted private network so the browser
 can open a local visualizer directory.
 
 For a quick check, run `just web test dashboard` or `just web e2e dashboards.spec.ts`.

@@ -1,6 +1,6 @@
 //! Leader-aligned mapping from Darwin 64-bit `thread_id`s to compact 32-bit
-//! capture [`Tid`]s, shared across Phase 5 sampling (`SamplerSession`) and
-//! Phase 8 syscall tracing (`SyscallBreakerHandler`).
+//! capture [`Tid`]s, shared across sampling (`SamplerSession`) and
+//! syscall tracing (`SyscallBreakerHandler`).
 //!
 //! - The first / leader thread of `pid` maps to `Tid::new(pid)` so capture
 //!   invariants (`pid.leader()`) hold identically to Linux.

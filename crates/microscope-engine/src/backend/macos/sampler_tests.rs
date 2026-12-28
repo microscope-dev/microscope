@@ -1,4 +1,4 @@
-//! Live macOS arm64 tests for the Phase 5 suspend-and-copy profiler,
+//! Live macOS arm64 tests for the suspend-and-copy profiler,
 //! off-CPU synthesis, `posix_spawn` child following, SDK probes, `SIGKILL`
 //! crash safety, overhead/suspend latency, and cross-OS `.usprof` readability.
 

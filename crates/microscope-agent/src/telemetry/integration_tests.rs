@@ -1,5 +1,5 @@
-//! Phase 4 integration, multi-language SDK fixture, OTLP gRPC, and spool round-trip
-//! tests.
+//! Telemetry integration, multi-language SDK fixture, OTLP gRPC, and spool
+//! round-trip tests.
 
 use std::{
     sync::{Arc, Condvar, Mutex},

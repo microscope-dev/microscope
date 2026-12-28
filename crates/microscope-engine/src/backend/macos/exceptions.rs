@@ -1,5 +1,5 @@
-//! Shared [`MachExceptionSession`] primitive powering both Phase 4 debugging
-//! (`SuspendAndBatch` + `ReplyNow` signal pass-through) and Phase 8 syscall
+//! Shared [`MachExceptionSession`] primitive powering both live debugging
+//! (`SuspendAndBatch` + `ReplyNow` signal pass-through) and syscall
 //! tracing (`ReplyNow` 100% inline at ~45–50 µs/call).
 //!
 //! Manages dual-mask Mach exception ports (MIG 2407/2507 with inline arm64
@@ -178,7 +178,7 @@ pub trait ExceptionHandler: Send + 'static {
     fn on_stop(&mut self, _exc_port: &ReceiveRight) {}
 }
 
-/// Mask used by Phase 8 syscall tracing (`EXC_MASK_BREAKPOINT` + `EXC_MASK_SOFTWARE`).
+/// Exception mask used by syscall tracing (`EXC_MASK_BREAKPOINT` + `EXC_MASK_SOFTWARE`).
 pub const SYSCALL_EXCEPTION_MASKS: u32 = EXC_MASK_BREAKPOINT | EXC_MASK_SOFTWARE;
 
 /// Installs minimal syscall-tracing exception ports on `task`:

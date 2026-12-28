@@ -540,7 +540,7 @@ pub struct TelemetryRuntime {
 }
 
 impl TelemetryRuntime {
-    /// Starts all enabled Phase 4 receivers and the normalizer/chunk-cutter thread.
+    /// Starts all enabled telemetry receivers and the normalizer/chunk-cutter thread.
     #[allow(clippy::too_many_lines)]
     pub fn start(
         cfg: &TelemetryConfig,

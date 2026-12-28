@@ -1,4 +1,4 @@
-//! Phase 2 placeholder for BPF modules on macOS (macOS does not support Linux eBPF).
+//! Stub BPF modules on macOS (macOS does not support Linux eBPF).
 
 #![allow(clippy::missing_const_for_fn, clippy::unused_self)]
 

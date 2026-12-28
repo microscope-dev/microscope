@@ -1,4 +1,4 @@
-//! Live macOS arm64 Phase 8 gate tests for `SyscallBreakerHandler`.
+//! Live macOS arm64 integration tests for `SyscallBreakerHandler`.
 
 use std::collections::BTreeSet;
 use std::fs;
