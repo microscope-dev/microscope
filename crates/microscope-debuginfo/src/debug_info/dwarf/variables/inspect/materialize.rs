@@ -1,16 +1,14 @@
 use super::{
-    Accessibility, AddressValue, Arc, ArrayOrdering, BaseTypeEncoding, DereferenceReference,
-    DereferenceState, DereferenceUnavailableReason, DereferencedValue, DwarfError,
-    DwarfVariableInfo, DynamicAggregateChild, Error, EvaluateError, FrameBaseCache, Generic,
-    ImageAddress, InspectedValue, InspectionBudget, MAX_EVALUATION_MEMORY_BYTES, Object,
-    RecordMember, RecordMemberLayout, Resolved, Result, ScalarDecodeError, ScalarValue, TypeId,
-    TypeInfo, TypeKind, TypeReference, TypeResolution, ValueChild, ValueChildPage,
-    ValueChildRelationship, ValueChildren, ValueChildrenReference, ValueShape, ValueShapeError,
-    ValueStorage, Variable, VariableContext, VariableMalformedKind, VariableRuntime, VariableState,
-    VariableUnavailableReason, VariableValue, VariableValueSource, array_source_indices,
-    decode_address, decode_integer_value, decode_scalar, dereference_reference,
-    element_byte_offset, element_offset, evaluate_error_state, malformed_reason, shape_error,
-    shape_error_state, significant_bytes, storage, symbolic,
+    AddressValue, Arc, DereferenceReference, DereferenceState, DereferenceUnavailableReason,
+    DereferencedValue, DwarfError, DwarfVariableInfo, DynamicAggregateChild, Error, EvaluateError,
+    FrameBaseCache, Generic, ImageAddress, InspectedValue, InspectionBudget, Object, RecordMember,
+    RecordMemberLayout, Resolved, Result, ScalarDecodeError, ScalarValue, TypeId, TypeInfo,
+    TypeKind, TypeResolution, ValueChild, ValueChildPage, ValueChildRelationship, ValueChildren,
+    ValueChildrenReference, ValueShape, ValueShapeError, ValueStorage, Variable, VariableContext,
+    VariableMalformedKind, VariableRuntime, VariableState, VariableUnavailableReason,
+    VariableValue, VariableValueSource, decode_address, decode_integer_value, decode_scalar,
+    dereference_reference, evaluate_error_state, malformed_reason, shape_error_state,
+    significant_bytes, storage, symbolic,
 };
 
 impl DwarfVariableInfo {
@@ -87,10 +85,6 @@ impl DwarfVariableInfo {
         Ok(state)
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "each value shape has a distinct lazy summary and child capability"
-    )]
     pub(super) fn materialize_shape_state(
         &self,
         type_id: TypeId,
@@ -101,16 +95,6 @@ impl DwarfVariableInfo {
         budget: &mut InspectionBudget,
     ) -> Result<VariableState> {
         let storage = &storage::narrow(storage.clone(), shape.byte_size());
-        let leaf = |source, raw, value, dereference| VariableState::Available {
-            source,
-            raw: Some(raw),
-            value,
-            dereference,
-            children: ValueChildren::NotApplicable,
-            text: None,
-            presentation: None,
-        };
-
         let with_children = |value, total, active| VariableState::Available {
             source: storage::source(storage),
             raw: None,
@@ -123,201 +107,40 @@ impl DwarfVariableInfo {
             presentation: None,
         };
 
-        let read =
-            |size: u64,
-             runtime: &mut dyn VariableRuntime,
-             budget: &mut InspectionBudget|
-             -> std::result::Result<(VariableValueSource, Arc<[u8]>), EvaluateError> {
-                let size = usize::try_from(size)
-                    .map_err(|_| VariableUnavailableReason::EvaluationLimit)?;
-                storage::read(storage, size, runtime, budget)
-            };
-
         Ok(match shape {
-            ValueShape::Scalar(base) => match self.read_scalar(storage, base, runtime, budget) {
-                Ok((source, raw, padding)) => match decode_scalar(base, &raw, self.target) {
-                    Ok(value) if padding => {
-                        let Some(significant) =
-                            usize::try_from(significant_bytes(base, self.target))
-                                .ok()
-                                .and_then(|count| raw.get(..count))
-                        else {
-                            return Err(Error::internal(
-                                "a scalar's significant bytes exceed its storage",
-                            ));
-                        };
-
-                        leaf(
-                            source,
-                            Arc::from(significant),
-                            VariableValue::Scalar(value),
-                            DereferenceState::NotApplicable,
-                        )
-                    }
-
-                    Ok(value @ ScalarValue::Complex { .. })
-                        if self.complex_part_type(base).is_some() =>
-                    {
-                        VariableState::Available {
-                            source,
-                            raw: Some(raw),
-                            value: VariableValue::Scalar(value),
-                            dereference: DereferenceState::NotApplicable,
-                            children: ValueChildren::Available(Self::child_reference(
-                                storage, context, type_id, 2, None,
-                            )),
-                            text: None,
-                            presentation: None,
-                        }
-                    }
-                    Ok(value) => leaf(
-                        source,
-                        raw,
-                        VariableValue::Scalar(value),
-                        DereferenceState::NotApplicable,
-                    ),
-                    Err(ScalarDecodeError::Unavailable(reason)) => {
-                        VariableState::Unavailable(reason)
-                    }
-                    Err(ScalarDecodeError::Invalid(reason)) => VariableState::Invalid {
-                        source,
-                        raw,
-                        reason,
-                    },
-                    Err(ScalarDecodeError::Malformed(description)) => VariableState::Malformed(
-                        malformed_reason(VariableMalformedKind::InconsistentLayout, description),
-                    ),
-                },
-                Err(error) => {
-                    evaluate_error_state(error, VariableMalformedKind::InvalidExpression)?
-                }
-            },
+            ValueShape::Scalar(base) => {
+                self.materialize_scalar_shape(type_id, base, storage, context, runtime, budget)?
+            }
             ValueShape::Enumeration {
                 representation,
                 enumerators,
                 byte_size,
                 origin,
-            } => match read(*byte_size, runtime, budget) {
-                Ok((source, raw)) => {
-                    match decode_integer_value(representation, &raw, self.target.byte_order) {
-                        Ok(value) => {
-                            let value = symbolic(value, enumerators, *origin, *byte_size);
-                            leaf(source, raw, value, DereferenceState::NotApplicable)
-                        }
-                        Err(description) => VariableState::Malformed(malformed_reason(
-                            VariableMalformedKind::InvalidTypeGraph,
-                            description,
-                        )),
-                    }
-                }
-                Err(error) => {
-                    evaluate_error_state(error, VariableMalformedKind::InvalidExpression)?
-                }
-            },
+            } => self.materialize_enumeration_shape(
+                storage,
+                representation,
+                enumerators,
+                *byte_size,
+                *origin,
+                runtime,
+                budget,
+            )?,
             ValueShape::Indirection {
                 target,
                 byte_size,
                 address_class,
-            } => match storage {
-                ValueStorage::ImplicitPointer {
-                    debug_info_offset,
-                    byte_offset,
-                } => {
-                    let dereference = target.map_or_else(
-                        || DereferenceState::Unavailable {
-                            pointee: None,
-                            reason: DereferenceUnavailableReason::UnspecifiedPointee,
-                        },
-                        |target_type| {
-                            DereferenceState::Available(Box::new(dereference_reference(
-                                context,
-                                target_type,
-                                crate::model::DereferenceTarget::ImplicitPointer {
-                                    debug_info_offset: *debug_info_offset,
-                                    byte_offset: *byte_offset,
-                                },
-                            )))
-                        },
-                    );
-                    VariableState::Available {
-                        source: VariableValueSource::ImplicitPointer,
-                        raw: None,
-                        value: VariableValue::ImplicitPointer,
-                        dereference,
-                        children: ValueChildren::NotApplicable,
-                        text: None,
-                        presentation: None,
-                    }
-                }
-                _ => match read(*byte_size, runtime, budget) {
-                    Ok((source, raw)) => match decode_address(&raw, *byte_size, self.target) {
-                        Ok(address) => {
-                            let dereference = if *address_class != 0 {
-                                DereferenceState::Unavailable {
-                                    pointee: None,
-                                    reason: DereferenceUnavailableReason::AddressClass(
-                                        *address_class,
-                                    ),
-                                }
-                            } else if address.get() == 0 {
-                                DereferenceState::Unavailable {
-                                    pointee: None,
-                                    reason: DereferenceUnavailableReason::Null,
-                                }
-                            } else if let Some(target_type) = target {
-                                DereferenceState::Available(Box::new(dereference_reference(
-                                    context,
-                                    *target_type,
-                                    crate::model::DereferenceTarget::Address(address),
-                                )))
-                            } else {
-                                DereferenceState::Unavailable {
-                                    pointee: None,
-                                    reason: DereferenceUnavailableReason::UnspecifiedPointee,
-                                }
-                            };
-
-                            let function = target
-                                .filter(|target| self.is_code(*target) && address.get() != 0)
-                                .and_then(|_| runtime.function_at(address));
-
-                            leaf(
-                                source,
-                                raw,
-                                VariableValue::Address(AddressValue { address, function }),
-                                dereference,
-                            )
-                        }
-                        Err(error) => {
-                            evaluate_error_state(error, VariableMalformedKind::InconsistentLayout)?
-                        }
-                    },
-                    Err(error) => {
-                        evaluate_error_state(error, VariableMalformedKind::InvalidExpression)?
-                    }
-                },
-            },
-            ValueShape::Function { byte_size } => match read(*byte_size, runtime, budget) {
-                Ok((source, raw)) => {
-                    match self.function_value(&raw, *byte_size, type_id, context, runtime, budget) {
-                        Ok((value, children)) => VariableState::Available {
-                            source,
-                            raw: Some(raw),
-                            value,
-                            dereference: DereferenceState::NotApplicable,
-                            children,
-                            text: None,
-                            presentation: None,
-                        },
-                        Err(error) => {
-                            evaluate_error_state(error, VariableMalformedKind::InconsistentLayout)?
-                        }
-                    }
-                }
-                Err(error) => {
-                    evaluate_error_state(error, VariableMalformedKind::InvalidExpression)?
-                }
-            },
+            } => self.materialize_indirection_shape(
+                storage,
+                *target,
+                *byte_size,
+                *address_class,
+                context,
+                runtime,
+                budget,
+            )?,
+            ValueShape::Function { byte_size } => self.materialize_function_shape(
+                type_id, storage, *byte_size, context, runtime, budget,
+            )?,
             ValueShape::Array { dimensions, .. } => {
                 let Some(total) = dimensions
                     .iter()
@@ -336,124 +159,14 @@ impl DwarfVariableInfo {
                     None,
                 )
             }
-            ValueShape::RuntimeArray { .. } => {
-                let resolved = match super::super::runtime_array::resolve_runtime_array(
-                    self,
-                    shape,
-                    storage,
-                    context.address,
-                    runtime,
-                    budget,
-                ) {
-                    Ok(resolved) => resolved,
-                    Err(error) => {
-                        return evaluate_error_state(
-                            error,
-                            VariableMalformedKind::InconsistentLayout,
-                        );
-                    }
-                };
-
-                let (data, bounds, strides) = match resolved {
-                    Resolved::Elements {
-                        data,
-                        dimensions,
-                        strides,
-                    } => (data, dimensions, strides),
-                    absent @ (Resolved::NotAllocated | Resolved::NotAssociated) => {
-                        return Ok(VariableState::Available {
-                            source: storage::source(storage),
-                            raw: None,
-                            value: if matches!(absent, Resolved::NotAllocated) {
-                                VariableValue::NotAllocated
-                            } else {
-                                VariableValue::NotAssociated
-                            },
-                            dereference: DereferenceState::NotApplicable,
-                            children: ValueChildren::NotApplicable,
-                            text: None,
-                            presentation: None,
-                        });
-                    }
-                };
-
-                let Some(placement) = Resolved::placement(&bounds, &strides) else {
-                    return Ok(VariableState::Unavailable(
-                        VariableUnavailableReason::ValueAccess(
-                            microscope_core::ValueAccessUnavailableReason::UnknownLength,
-                        ),
-                    ));
-                };
-
-                let Some(total) = placement
-                    .dimensions
-                    .iter()
-                    .try_fold(1_u64, |total, dimension| total.checked_mul(dimension.count))
-                else {
-                    return Ok(VariableState::Unavailable(
-                        VariableUnavailableReason::EvaluationLimit,
-                    ));
-                };
-
-                let value = VariableValue::Array {
-                    dimensions: Arc::clone(&placement.dimensions),
-                };
-
-                let text = super::super::runtime_array::resolved_text(
-                    self, type_id, shape, &data, &placement, runtime, budget,
-                )
-                .map(Arc::new);
-                let mut reference = Self::child_reference(&data, context, type_id, total, None);
-                Arc::make_mut(&mut reference).placement = Some(Arc::new(placement));
-
-                VariableState::Available {
-                    source: storage::source(&data),
-                    raw: None,
-                    value,
-                    dereference: DereferenceState::NotApplicable,
-                    children: ValueChildren::Available(reference),
-                    text,
-                    presentation: None,
-                }
-            }
-
+            ValueShape::RuntimeArray { .. } => self.materialize_runtime_array_shape(
+                type_id, shape, storage, context, runtime, budget,
+            )?,
             ValueShape::Slice {
-                element: _,
-                byte_size,
-                words,
-                ..
-            } => {
-                let decoded = match self.decode_slice(storage, *byte_size, *words, runtime, budget)
-                {
-                    Ok(value) => value,
-                    Err(error) => {
-                        return evaluate_error_state(
-                            error,
-                            VariableMalformedKind::InconsistentLayout,
-                        );
-                    }
-                };
-
-                let backing = ValueStorage::Memory(decoded.address);
-                VariableState::Available {
-                    source: decoded.source,
-                    raw: Some(decoded.raw),
-                    value: VariableValue::Slice {
-                        length: decoded.length,
-                        capacity: decoded.capacity,
-                    },
-                    dereference: DereferenceState::NotApplicable,
-                    children: ValueChildren::Available(Self::child_reference(
-                        &backing,
-                        context,
-                        type_id,
-                        decoded.length,
-                        None,
-                    )),
-                    text: None,
-                    presentation: None,
-                }
-            }
+                byte_size, words, ..
+            } => self.materialize_slice_shape(
+                type_id, storage, *byte_size, *words, context, runtime, budget,
+            )?,
             ValueShape::Record { members, bases, .. } => {
                 let total =
                     u64::try_from(bases.len().saturating_add(members.len())).unwrap_or(u64::MAX);
@@ -463,7 +176,6 @@ impl DwarfVariableInfo {
                 let total = u64::try_from(members.len()).unwrap_or(u64::MAX);
                 with_children(VariableValue::Union, total, None)
             }
-
             ValueShape::Variant {
                 aggregate,
                 common_members,
@@ -471,44 +183,435 @@ impl DwarfVariableInfo {
                 discriminant,
                 variants,
                 ..
-            } => {
-                let (discriminant_value, active) = match self.variant_selection_from_storage(
-                    storage,
-                    *aggregate,
-                    discriminant,
-                    variants,
-                    runtime,
-                    budget,
-                ) {
-                    Ok(active) => active,
-                    Err(error) => {
-                        return evaluate_error_state(
-                            error,
-                            VariableMalformedKind::InconsistentLayout,
-                        );
-                    }
-                };
+            } => self.materialize_variant_shape(
+                type_id,
+                storage,
+                *aggregate,
+                common_members,
+                bases,
+                discriminant,
+                variants,
+                context,
+                runtime,
+                budget,
+            )?,
+        })
+    }
 
-                let total = bases
-                    .len()
-                    .saturating_add(common_members.len())
-                    .saturating_add(
-                        active
-                            .and_then(|index| variants.get(index))
-                            .map_or(0, |variant| variant.members.len()),
-                    );
-                with_children(
-                    VariableValue::Variant {
-                        discriminant: discriminant_value,
-                        active: active
-                            .and_then(|index| variants.get(index))
-                            .cloned()
-                            .map(Arc::new),
-                    },
-                    u64::try_from(total).unwrap_or(u64::MAX),
-                    active,
-                )
+    fn materialize_scalar_shape(
+        &self,
+        type_id: TypeId,
+        base: &microscope_core::BaseType,
+        storage: &ValueStorage,
+        context: VariableContext,
+        runtime: &mut dyn VariableRuntime,
+        budget: &mut InspectionBudget,
+    ) -> Result<VariableState> {
+        Ok(match self.read_scalar(storage, base, runtime, budget) {
+            Ok((source, raw, padding)) => match decode_scalar(base, &raw, self.target) {
+                Ok(value) if padding => {
+                    let Some(significant) = usize::try_from(significant_bytes(base, self.target))
+                        .ok()
+                        .and_then(|count| raw.get(..count))
+                    else {
+                        return Err(Error::internal(
+                            "a scalar's significant bytes exceed its storage",
+                        ));
+                    };
+
+                    leaf_state(
+                        source,
+                        Arc::from(significant),
+                        VariableValue::Scalar(value),
+                        DereferenceState::NotApplicable,
+                    )
+                }
+                Ok(value @ ScalarValue::Complex { .. })
+                    if self.complex_part_type(base).is_some() =>
+                {
+                    VariableState::Available {
+                        source,
+                        raw: Some(raw),
+                        value: VariableValue::Scalar(value),
+                        dereference: DereferenceState::NotApplicable,
+                        children: ValueChildren::Available(Self::child_reference(
+                            storage, context, type_id, 2, None,
+                        )),
+                        text: None,
+                        presentation: None,
+                    }
+                }
+                Ok(value) => leaf_state(
+                    source,
+                    raw,
+                    VariableValue::Scalar(value),
+                    DereferenceState::NotApplicable,
+                ),
+                Err(ScalarDecodeError::Unavailable(reason)) => VariableState::Unavailable(reason),
+                Err(ScalarDecodeError::Invalid(reason)) => VariableState::Invalid {
+                    source,
+                    raw,
+                    reason,
+                },
+                Err(ScalarDecodeError::Malformed(description)) => VariableState::Malformed(
+                    malformed_reason(VariableMalformedKind::InconsistentLayout, description),
+                ),
+            },
+            Err(error) => evaluate_error_state(error, VariableMalformedKind::InvalidExpression)?,
+        })
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "enumeration decoding takes storage, representation, enumerators, byte size, origin, runtime, and budget"
+    )]
+    fn materialize_enumeration_shape(
+        &self,
+        storage: &ValueStorage,
+        representation: &microscope_core::BaseType,
+        enumerators: &[microscope_core::Enumerator],
+        byte_size: u64,
+        origin: microscope_core::EnumerationOrigin,
+        runtime: &mut dyn VariableRuntime,
+        budget: &mut InspectionBudget,
+    ) -> Result<VariableState> {
+        Ok(
+            match read_storage_sized(storage, byte_size, runtime, budget) {
+                Ok((source, raw)) => {
+                    match decode_integer_value(representation, &raw, self.target.byte_order) {
+                        Ok(value) => {
+                            let value = symbolic(value, enumerators, origin, byte_size);
+                            leaf_state(source, raw, value, DereferenceState::NotApplicable)
+                        }
+                        Err(description) => VariableState::Malformed(malformed_reason(
+                            VariableMalformedKind::InvalidTypeGraph,
+                            description,
+                        )),
+                    }
+                }
+                Err(error) => {
+                    evaluate_error_state(error, VariableMalformedKind::InvalidExpression)?
+                }
+            },
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "indirection decoding takes storage, target type, size, address class, context, runtime, and budget"
+    )]
+    fn materialize_indirection_shape(
+        &self,
+        storage: &ValueStorage,
+        target: Option<TypeId>,
+        byte_size: u64,
+        address_class: u64,
+        context: VariableContext,
+        runtime: &mut dyn VariableRuntime,
+        budget: &mut InspectionBudget,
+    ) -> Result<VariableState> {
+        if let ValueStorage::ImplicitPointer {
+            debug_info_offset,
+            byte_offset,
+        } = storage
+        {
+            let dereference = target.map_or_else(
+                || DereferenceState::Unavailable {
+                    pointee: None,
+                    reason: DereferenceUnavailableReason::UnspecifiedPointee,
+                },
+                |target_type| {
+                    DereferenceState::Available(Box::new(dereference_reference(
+                        context,
+                        target_type,
+                        crate::model::DereferenceTarget::ImplicitPointer {
+                            debug_info_offset: *debug_info_offset,
+                            byte_offset: *byte_offset,
+                        },
+                    )))
+                },
+            );
+            return Ok(VariableState::Available {
+                source: VariableValueSource::ImplicitPointer,
+                raw: None,
+                value: VariableValue::ImplicitPointer,
+                dereference,
+                children: ValueChildren::NotApplicable,
+                text: None,
+                presentation: None,
+            });
+        }
+
+        Ok(
+            match read_storage_sized(storage, byte_size, runtime, budget) {
+                Ok((source, raw)) => match decode_address(&raw, byte_size, self.target) {
+                    Ok(address) => {
+                        let dereference = if address_class != 0 {
+                            DereferenceState::Unavailable {
+                                pointee: None,
+                                reason: DereferenceUnavailableReason::AddressClass(address_class),
+                            }
+                        } else if address.get() == 0 {
+                            DereferenceState::Unavailable {
+                                pointee: None,
+                                reason: DereferenceUnavailableReason::Null,
+                            }
+                        } else if let Some(target_type) = target {
+                            DereferenceState::Available(Box::new(dereference_reference(
+                                context,
+                                target_type,
+                                crate::model::DereferenceTarget::Address(address),
+                            )))
+                        } else {
+                            DereferenceState::Unavailable {
+                                pointee: None,
+                                reason: DereferenceUnavailableReason::UnspecifiedPointee,
+                            }
+                        };
+
+                        let function = target
+                            .filter(|target| self.is_code(*target) && address.get() != 0)
+                            .and_then(|_| runtime.function_at(address));
+
+                        leaf_state(
+                            source,
+                            raw,
+                            VariableValue::Address(AddressValue { address, function }),
+                            dereference,
+                        )
+                    }
+                    Err(error) => {
+                        evaluate_error_state(error, VariableMalformedKind::InconsistentLayout)?
+                    }
+                },
+                Err(error) => {
+                    evaluate_error_state(error, VariableMalformedKind::InvalidExpression)?
+                }
+            },
+        )
+    }
+
+    fn materialize_function_shape(
+        &self,
+        type_id: TypeId,
+        storage: &ValueStorage,
+        byte_size: u64,
+        context: VariableContext,
+        runtime: &mut dyn VariableRuntime,
+        budget: &mut InspectionBudget,
+    ) -> Result<VariableState> {
+        Ok(
+            match read_storage_sized(storage, byte_size, runtime, budget) {
+                Ok((source, raw)) => {
+                    match self.function_value(&raw, byte_size, type_id, context, runtime, budget) {
+                        Ok((value, children)) => VariableState::Available {
+                            source,
+                            raw: Some(raw),
+                            value,
+                            dereference: DereferenceState::NotApplicable,
+                            children,
+                            text: None,
+                            presentation: None,
+                        },
+                        Err(error) => {
+                            evaluate_error_state(error, VariableMalformedKind::InconsistentLayout)?
+                        }
+                    }
+                }
+                Err(error) => {
+                    evaluate_error_state(error, VariableMalformedKind::InvalidExpression)?
+                }
+            },
+        )
+    }
+
+    fn materialize_runtime_array_shape(
+        &self,
+        type_id: TypeId,
+        shape: &ValueShape,
+        storage: &ValueStorage,
+        context: VariableContext,
+        runtime: &mut dyn VariableRuntime,
+        budget: &mut InspectionBudget,
+    ) -> Result<VariableState> {
+        let resolved = match super::super::runtime_array::resolve_runtime_array(
+            self,
+            shape,
+            storage,
+            context.address,
+            runtime,
+            budget,
+        ) {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                return evaluate_error_state(error, VariableMalformedKind::InconsistentLayout);
             }
+        };
+
+        let (data, bounds, strides) = match resolved {
+            Resolved::Elements {
+                data,
+                dimensions,
+                strides,
+            } => (data, dimensions, strides),
+            absent @ (Resolved::NotAllocated | Resolved::NotAssociated) => {
+                return Ok(VariableState::Available {
+                    source: storage::source(storage),
+                    raw: None,
+                    value: if matches!(absent, Resolved::NotAllocated) {
+                        VariableValue::NotAllocated
+                    } else {
+                        VariableValue::NotAssociated
+                    },
+                    dereference: DereferenceState::NotApplicable,
+                    children: ValueChildren::NotApplicable,
+                    text: None,
+                    presentation: None,
+                });
+            }
+        };
+
+        let Some(placement) = Resolved::placement(&bounds, &strides) else {
+            return Ok(VariableState::Unavailable(
+                VariableUnavailableReason::ValueAccess(
+                    microscope_core::ValueAccessUnavailableReason::UnknownLength,
+                ),
+            ));
+        };
+
+        let Some(total) = placement
+            .dimensions
+            .iter()
+            .try_fold(1_u64, |total, dimension| total.checked_mul(dimension.count))
+        else {
+            return Ok(VariableState::Unavailable(
+                VariableUnavailableReason::EvaluationLimit,
+            ));
+        };
+
+        let value = VariableValue::Array {
+            dimensions: Arc::clone(&placement.dimensions),
+        };
+
+        let text = super::super::runtime_array::resolved_text(
+            self, type_id, shape, &data, &placement, runtime, budget,
+        )
+        .map(Arc::new);
+        let mut reference = Self::child_reference(&data, context, type_id, total, None);
+        Arc::make_mut(&mut reference).placement = Some(Arc::new(placement));
+
+        Ok(VariableState::Available {
+            source: storage::source(&data),
+            raw: None,
+            value,
+            dereference: DereferenceState::NotApplicable,
+            children: ValueChildren::Available(reference),
+            text,
+            presentation: None,
+        })
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "slice decoding takes type id, storage, byte size, word layout, context, runtime, and budget"
+    )]
+    fn materialize_slice_shape(
+        &self,
+        type_id: TypeId,
+        storage: &ValueStorage,
+        byte_size: u64,
+        words: microscope_core::SliceWords,
+        context: VariableContext,
+        runtime: &mut dyn VariableRuntime,
+        budget: &mut InspectionBudget,
+    ) -> Result<VariableState> {
+        let decoded = match self.decode_slice(storage, byte_size, words, runtime, budget) {
+            Ok(value) => value,
+            Err(error) => {
+                return evaluate_error_state(error, VariableMalformedKind::InconsistentLayout);
+            }
+        };
+
+        let backing = ValueStorage::Memory(decoded.address);
+        Ok(VariableState::Available {
+            source: decoded.source,
+            raw: Some(decoded.raw),
+            value: VariableValue::Slice {
+                length: decoded.length,
+                capacity: decoded.capacity,
+            },
+            dereference: DereferenceState::NotApplicable,
+            children: ValueChildren::Available(Self::child_reference(
+                &backing,
+                context,
+                type_id,
+                decoded.length,
+                None,
+            )),
+            text: None,
+            presentation: None,
+        })
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "variant selection takes aggregate layout, discriminant, arms, context, runtime, and budget"
+    )]
+    fn materialize_variant_shape(
+        &self,
+        type_id: TypeId,
+        storage: &ValueStorage,
+        aggregate: TypeId,
+        common_members: &[RecordMember],
+        bases: &[microscope_core::BaseClass],
+        discriminant: &microscope_core::VariantDiscriminant,
+        variants: &[microscope_core::Variant],
+        context: VariableContext,
+        runtime: &mut dyn VariableRuntime,
+        budget: &mut InspectionBudget,
+    ) -> Result<VariableState> {
+        let (discriminant_value, active) = match self.variant_selection_from_storage(
+            storage,
+            aggregate,
+            discriminant,
+            variants,
+            runtime,
+            budget,
+        ) {
+            Ok(active) => active,
+            Err(error) => {
+                return evaluate_error_state(error, VariableMalformedKind::InconsistentLayout);
+            }
+        };
+
+        let total = bases
+            .len()
+            .saturating_add(common_members.len())
+            .saturating_add(
+                active
+                    .and_then(|index| variants.get(index))
+                    .map_or(0, |variant| variant.members.len()),
+            );
+        Ok(VariableState::Available {
+            source: storage::source(storage),
+            raw: None,
+            value: VariableValue::Variant {
+                discriminant: discriminant_value,
+                active: active
+                    .and_then(|index| variants.get(index))
+                    .cloned()
+                    .map(Arc::new),
+            },
+            dereference: DereferenceState::NotApplicable,
+            children: ValueChildren::Available(Self::child_reference(
+                storage,
+                context,
+                type_id,
+                u64::try_from(total).unwrap_or(u64::MAX),
+                active,
+            )),
+            text: None,
+            presentation: None,
         })
     }
 
@@ -570,10 +673,6 @@ impl DwarfVariableInfo {
         })
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "stable child ordering and each aggregate layout are intentionally handled together"
-    )]
     pub(in crate::debug_info::dwarf::variables) fn value_child_page(
         &self,
         reference: &ValueChildrenReference,
@@ -582,442 +681,7 @@ impl DwarfVariableInfo {
         runtime: &mut dyn VariableRuntime,
         budget: &mut InspectionBudget,
     ) -> Result<ValueChildPage> {
-        let context = VariableContext {
-            stop_id: reference.stop_id,
-            context: reference.context,
-            frame: reference.frame,
-            module: reference.module,
-            image: reference.image,
-            address: reference.context_address,
-        };
-
-        let mut storage = reference.storage.clone();
-        let mut storage_failure = None;
-
-        if let ValueStorage::ImplicitPointer {
-            debug_info_offset,
-            byte_offset,
-        } = storage.clone()
-        {
-            let mut frame_base = FrameBaseCache::Empty;
-            match self.resolve_implicit_pointer(
-                debug_info_offset,
-                byte_offset,
-                reference.target_type,
-                reference.context_address,
-                runtime,
-                &mut frame_base,
-                budget,
-            ) {
-                Ok(resolved) => storage = resolved,
-                Err(error) => storage_failure = Some(error),
-            }
-        }
-
-        let shape = self
-            .value_shape(reference.target_type)
-            .map_err(shape_error)?;
-
-        let shape = match (shape, &reference.placement) {
-            (
-                ValueShape::RuntimeArray {
-                    element, ordering, ..
-                },
-                Some(placement),
-            ) => ValueShape::Array {
-                element,
-                dimensions: Arc::clone(&placement.dimensions),
-                ordering,
-                byte_size: 0,
-            },
-            (ValueShape::RuntimeArray { .. }, None) => {
-                return Err(Error::debug_info(DwarfError::MalformedVariable(
-                    "an array bounded at run time has no bounds for its children".into(),
-                )));
-            }
-            (shape, _) => shape,
-        };
-
-        let captures = match &shape {
-            ValueShape::Function { byte_size } => Some(
-                self.closure_captures(&storage, *byte_size, runtime, budget)?
-                    .iter()
-                    .map(|capture| self.capture_member(capture, reference.image))
-                    .collect::<Result<Vec<_>>>()?,
-            ),
-            _ => None,
-        };
-
-        let expected_total = match &shape {
-            ValueShape::Function { .. } => captures
-                .as_ref()
-                .and_then(|captures| u64::try_from(captures.len()).ok()),
-            ValueShape::Array { dimensions, .. } => dimensions
-                .iter()
-                .try_fold(1_u64, |total, dimension| total.checked_mul(dimension.count)),
-            ValueShape::Slice { .. } => Some(reference.total),
-            ValueShape::Record { members, bases, .. } => {
-                u64::try_from(members.len().saturating_add(bases.len())).ok()
-            }
-            ValueShape::Union { members, .. } => u64::try_from(members.len()).ok(),
-            ValueShape::Scalar(base) if base.encoding == BaseTypeEncoding::ComplexFloating => {
-                Some(2)
-            }
-
-            ValueShape::Variant {
-                common_members,
-                bases,
-                variants,
-                ..
-            } => {
-                let active_members = reference.active_variant.map_or(Some(0), |active| {
-                    variants.get(active).map(|variant| variant.members.len())
-                });
-                active_members.and_then(|active_members| {
-                    u64::try_from(
-                        bases
-                            .len()
-                            .saturating_add(common_members.len())
-                            .saturating_add(active_members),
-                    )
-                    .ok()
-                })
-            }
-            _ => None,
-        };
-
-        if expected_total != Some(reference.total) {
-            return Err(Error::debug_info(DwarfError::MalformedVariable(
-                "value child capability does not match its aggregate metadata".into(),
-            )));
-        }
-
-        let full_requested_end = reference.total.min(offset.saturating_add(u64::from(limit)));
-        if offset >= full_requested_end {
-            return Ok(ValueChildPage {
-                stop_id: reference.stop_id,
-                offset,
-                total: reference.total,
-                children: Arc::from([]),
-                completion: budget.completion(),
-                usage: budget.usage(),
-            });
-        }
-
-        let requested_end =
-            full_requested_end.min(offset.saturating_add(budget.remaining_value_nodes()));
-        if requested_end == offset {
-            let _ = budget.consume_value_nodes(1);
-            return Ok(ValueChildPage {
-                stop_id: reference.stop_id,
-                offset,
-                total: reference.total,
-                children: Arc::from([]),
-                completion: budget.completion(),
-                usage: budget.usage(),
-            });
-        }
-
-        let page_len = usize::try_from(requested_end - offset)
-            .map_err(|_| Error::internal("child page length exceeds usize"))?;
-        let mut children = Vec::with_capacity(page_len);
-
-        let linear_storage = if storage_failure.is_some() {
-            None
-        } else {
-            match &shape {
-                ValueShape::Array { .. } if reference.placement.is_some() => None,
-                ValueShape::Array {
-                    dimensions,
-                    ordering: ArrayOrdering::ColumnMajor,
-                    ..
-                } if dimensions.len() > 1 => None,
-                ValueShape::Array { element, .. } | ValueShape::Slice { element, .. } => {
-                    let element_shape = self.value_shape(*element).ok();
-                    let requires_bytes = element_shape.as_ref().is_some_and(|shape| {
-                        matches!(
-                            shape,
-                            ValueShape::Scalar(_)
-                                | ValueShape::Enumeration { .. }
-                                | ValueShape::Indirection { .. }
-                                | ValueShape::Slice { .. }
-                        )
-                    });
-                    let stride = element_shape.as_ref().map(ValueShape::byte_size);
-
-                    match (&storage, stride, requires_bytes) {
-                        (ValueStorage::Memory(_), Some(stride), true) => {
-                            let count = requested_end - offset;
-                            let span = count
-                                .checked_sub(1)
-                                .and_then(|count| count.checked_mul(stride))
-                                .and_then(|prefix| prefix.checked_add(stride))
-                                .and_then(|span| usize::try_from(span).ok());
-                            let first = offset
-                                .checked_mul(stride)
-                                .and_then(|offset| i64::try_from(offset).ok())
-                                .and_then(|offset| storage::offset(storage.clone(), offset).ok());
-
-                            match (first, span) {
-                                (Some(first), Some(span))
-                                    if span <= MAX_EVALUATION_MEMORY_BYTES
-                                        && budget.remaining_memory_reads() != 0
-                                        && u64::try_from(span).is_ok_and(|span| {
-                                            span <= budget.remaining_memory_bytes()
-                                        }) =>
-                                {
-                                    storage::read(&first, span, runtime, budget).ok().map(
-                                        |(source, raw)| {
-                                            let end = raw.len();
-                                            ValueStorage::Bytes {
-                                                source,
-                                                raw,
-                                                start: 0,
-                                                end,
-                                                address: storage::concrete_address(&first),
-                                            }
-                                        },
-                                    )
-                                }
-                                _ => None,
-                            }
-                        }
-                        _ => None,
-                    }
-                }
-                _ => None,
-            }
-        };
-
-        let complex_parts = match &shape {
-            ValueShape::Scalar(base) => self.complex_part_type(base).map(|part| {
-                let half = base.byte_size / 2;
-                let member = |name: &str, offset| RecordMember {
-                    name: Some(name.into()),
-                    type_ref: TypeReference {
-                        image: reference.image,
-                        id: part,
-                    },
-                    layout: RecordMemberLayout::ByteOffset(offset),
-                    accessibility: Accessibility::Public,
-                    artificial: false,
-                    embedded: false,
-                    declaration: None,
-                };
-                [member("real", 0), member("imag", half)]
-            }),
-            _ => None,
-        };
-
-        let aggregate = match &shape {
-            ValueShape::Record {
-                record,
-                members,
-                bases,
-                ..
-            } => Some((*record, &bases[..], &members[..], None)),
-            ValueShape::Union { union, members, .. } => Some((*union, &[][..], &members[..], None)),
-            ValueShape::Variant {
-                aggregate,
-                common_members,
-                bases,
-                variants,
-                ..
-            } => {
-                let variant = reference
-                    .active_variant
-                    .map(|active| {
-                        variants
-                            .get(active)
-                            .map(|variant| (active, &variant.members[..]))
-                            .ok_or_else(|| Error::internal("the active variant is past the arms"))
-                    })
-                    .transpose()?;
-                Some((*aggregate, &bases[..], &common_members[..], variant))
-            }
-            _ => complex_parts
-                .as_ref()
-                .map(|parts| (reference.target_type, &[][..], &parts[..], None)),
-        };
-
-        for index in offset..requested_end {
-            if budget.consume_value_nodes(1).is_err() {
-                break;
-            }
-
-            let (relationship, type_id, child_storage) = if let Some(captures) = &captures {
-                let Some((member, by_reference)) = usize::try_from(index)
-                    .ok()
-                    .and_then(|index| captures.get(index))
-                else {
-                    return Err(Error::internal("child index is past its captures"));
-                };
-
-                let RecordMemberLayout::ByteOffset(capture_offset) = member.layout else {
-                    return Err(Error::internal("captures are not located by their offset"));
-                };
-
-                let mut child_storage = i64::try_from(capture_offset)
-                    .map_err(|_| VariableUnavailableReason::EvaluationLimit.into())
-                    .and_then(|capture_offset| storage::offset(storage.clone(), capture_offset));
-
-                if *by_reference {
-                    let pointer_size = shape.byte_size();
-                    child_storage = child_storage.and_then(|slot| {
-                        let size = usize::try_from(pointer_size)
-                            .map_err(|_| VariableUnavailableReason::EvaluationLimit)?;
-                        let (_, raw) = storage::read(&slot, size, runtime, budget)?;
-                        let address = decode_address(&raw, pointer_size, self.target)?;
-                        if address.get() == 0 {
-                            return Err(VariableUnavailableReason::ValueAccess(
-                                microscope_core::ValueAccessUnavailableReason::NullPointer,
-                            )
-                            .into());
-                        }
-
-                        Ok(ValueStorage::Memory(address))
-                    });
-                }
-
-                (
-                    ValueChildRelationship::Member(member.clone()),
-                    member.type_ref.id,
-                    child_storage,
-                )
-            } else if let Some((aggregate, bases, members, variant)) = aggregate {
-                let index = usize::try_from(index)
-                    .map_err(|_| Error::internal("aggregate child index exceeds usize"))?;
-                let (child, relationship, type_id, layout) = if let Some(base) = bases.get(index) {
-                    (
-                        DynamicAggregateChild::Base(index),
-                        ValueChildRelationship::Base(base.clone()),
-                        base.type_ref.id,
-                        base.layout,
-                    )
-                } else {
-                    let index = index - bases.len();
-                    let (child, member) = if let Some(member) = members.get(index) {
-                        (DynamicAggregateChild::Member(index), member)
-                    } else {
-                        let Some((variant, variant_members)) = variant else {
-                            return Err(Error::debug_info(DwarfError::MalformedVariable(
-                                "variant child capability has no active arm".into(),
-                            )));
-                        };
-
-                        let member = index - members.len();
-                        let Some(variant_member) = variant_members.get(member) else {
-                            return Err(Error::internal(
-                                "child index is past its variant's members",
-                            ));
-                        };
-
-                        (
-                            DynamicAggregateChild::VariantMember { variant, member },
-                            variant_member,
-                        )
-                    };
-
-                    (
-                        child,
-                        ValueChildRelationship::Member(member.clone()),
-                        member.type_ref.id,
-                        member.layout,
-                    )
-                };
-
-                let child_storage = self.aggregate_child_storage(
-                    &storage, aggregate, child, type_id, layout, runtime, budget,
-                );
-                (relationship, type_id, child_storage)
-            } else {
-                let (ValueShape::Array { element, .. } | ValueShape::Slice { element, .. }) =
-                    &shape
-                else {
-                    return Err(Error::debug_info(DwarfError::MalformedVariable(
-                        "a non-aggregate value produced a child capability".into(),
-                    )));
-                };
-
-                let stride = self.value_shape(*element).map_err(shape_error)?.byte_size();
-                let storage_index = if linear_storage.is_some() {
-                    index - offset
-                } else {
-                    index
-                };
-
-                let mut child_storage = storage_index
-                    .checked_mul(stride)
-                    .and_then(|offset| i64::try_from(offset).ok())
-                    .ok_or_else(|| VariableUnavailableReason::EvaluationLimit.into())
-                    .and_then(|offset| {
-                        storage::offset(
-                            linear_storage.clone().unwrap_or_else(|| storage.clone()),
-                            offset,
-                        )
-                    });
-                let relationship = match &shape {
-                    ValueShape::Array {
-                        dimensions,
-                        ordering,
-                        ..
-                    } => {
-                        let indices = array_source_indices(dimensions, index)?;
-
-                        if let Some(placement) = &reference.placement {
-                            let bounds = placement
-                                .dimensions
-                                .iter()
-                                .map(|dimension| (dimension.lower_bound, Some(dimension.count)))
-                                .collect::<Vec<_>>();
-                            child_storage = element_offset(&bounds, &placement.strides, &indices)
-                                .and_then(|at| storage::offset(storage.clone(), at));
-                        } else if *ordering == ArrayOrdering::ColumnMajor {
-                            let at = element_byte_offset(dimensions, *ordering, &indices, stride)?;
-                            child_storage = storage::offset(storage.clone(), at);
-                        }
-
-                        ValueChildRelationship::ArrayElement {
-                            index,
-                            indices: indices.into(),
-                        }
-                    }
-                    _ => ValueChildRelationship::SliceElement { index },
-                };
-
-                (relationship, *element, child_storage)
-            };
-
-            let child_storage = storage_failure
-                .clone()
-                .map_or(child_storage, std::result::Result::Err);
-            children.push(self.materialize_child(
-                relationship,
-                type_id,
-                child_storage,
-                context,
-                runtime,
-                budget,
-            )?);
-
-            if budget.exhaustion().is_some() {
-                children.pop();
-                break;
-            }
-        }
-
-        if requested_end < full_requested_end && budget.exhaustion().is_none() {
-            let _ = budget.consume_value_nodes(1);
-        }
-
-        Ok(ValueChildPage {
-            stop_id: reference.stop_id,
-            offset,
-            total: reference.total,
-            children: children.into(),
-            completion: budget.completion(),
-            usage: budget.usage(),
-        })
+        super::children::value_child_page(self, reference, offset, limit, runtime, budget)
     }
 
     pub(in crate::debug_info::dwarf::variables) fn inspect_data_object(
@@ -1218,6 +882,33 @@ impl DwarfVariableInfo {
             budget,
         )
     }
+}
+
+const fn leaf_state(
+    source: VariableValueSource,
+    raw: Arc<[u8]>,
+    value: VariableValue,
+    dereference: DereferenceState,
+) -> VariableState {
+    VariableState::Available {
+        source,
+        raw: Some(raw),
+        value,
+        dereference,
+        children: ValueChildren::NotApplicable,
+        text: None,
+        presentation: None,
+    }
+}
+
+fn read_storage_sized(
+    storage: &ValueStorage,
+    size: u64,
+    runtime: &mut dyn VariableRuntime,
+    budget: &mut InspectionBudget,
+) -> std::result::Result<(VariableValueSource, Arc<[u8]>), EvaluateError> {
+    let size = usize::try_from(size).map_err(|_| VariableUnavailableReason::EvaluationLimit)?;
+    storage::read(storage, size, runtime, budget)
 }
 
 pub(in crate::debug_info::dwarf::variables) fn implicit_pointer_range(

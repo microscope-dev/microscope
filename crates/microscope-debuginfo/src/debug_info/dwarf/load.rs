@@ -68,7 +68,10 @@ pub(super) fn cache_and_map(
     }
 }
 
-#[expect(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "top-level DWARF orchestration forwards separate, supplementary, limits, kind, and extensions to load_image"
+)]
 pub(super) fn read_debug_info(
     program: &Path,
     data: &[u8],
@@ -211,78 +214,17 @@ impl Read {
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one loader assembles every table of an image from its sources"
-)]
-pub(super) fn load_image(
-    program: &Path,
-    data: &[u8],
-    separate: Separate<'_>,
-    supplementary: Option<&crate::debug_info::separate::DebugFile>,
-    dwarf_use: DwarfUse,
-    limits: LoadLimits,
-    extensions: &[Arc<dyn crate::extension::ImageExtension>],
-) -> std::result::Result<Read, DwarfError> {
-    let object = parse_object(data)?;
-    let target = target_description(&object)?;
-    let debug_object = match &separate {
-        Separate::Used(file) => Some(parse_object(file.data.as_slice())?),
-        Separate::None | Separate::Unusable(..) => None,
-    };
+struct LoadedMapWithWarning {
+    loaded: super::debug_map::LoadedDebugMap,
+    warning: Option<Arc<str>>,
+}
 
-    let dwarf_object = debug_object.as_ref().unwrap_or(&object);
-    let supplementary_object = supplementary
-        .map(|file| parse_object(file.data.as_slice()))
-        .transpose()?;
-
-    let phase = microscope_infra::span!("sections");
-    let (sections, mut input) = match dwarf_use {
-        DwarfUse::Read => load_sections(dwarf_object, limits)?,
-        DwarfUse::Deferred | DwarfUse::Unusable(_) => (
-            DwarfSections::load(|_| Ok::<_, DwarfError>(Cow::Borrowed(&[][..])))?,
-            0,
-        ),
-    };
-
-    let supplementary_sections = supplementary_object
-        .as_ref()
-        .map(|supplementary| {
-            if supplementary.is_little_endian() != object.is_little_endian() {
-                return Err(DwarfError::Supplementary(
-                    "its dwz supplementary file has another byte order".to_owned(),
-                ));
-            }
-
-            load_sections(supplementary, limits)
-        })
-        .transpose()?
-        .map(|(sections, bytes)| {
-            input += bytes;
-            sections
-        });
-    microscope_infra::count!("debug_bytes", input);
-
-    let endian = if object.is_little_endian() {
-        RunTimeEndian::Little
-    } else {
-        RunTimeEndian::Big
-    };
-
-    let mut dwarf = sections.borrow_with_sup(supplementary_sections.as_ref(), |section| {
-        EndianSlice::new(section, endian)
-    });
-
-    dwarf.populate_abbreviations_cache(gimli::AbbreviationsCacheStrategy::Duplicates);
-    if let Some(supplementary) = dwarf.sup.as_mut().and_then(Arc::get_mut) {
-        supplementary.populate_abbreviations_cache(gimli::AbbreviationsCacheStrategy::Duplicates);
-    }
-    let mut files = Files::default();
+fn load_dwarf_units<'data>(
+    dwarf: &gimli::Dwarf<Reader<'data>>,
+) -> std::result::Result<Vec<gimli::Unit<Reader<'data>>>, DwarfError> {
     let mut headers = Vec::new();
-
     let mut next = 0;
     let mut unit_headers = dwarf.units();
-
     while let Some(header) = unit_headers.next().map_err(|error| {
         DwarfError::from(error).within(|| format!("the unit header at .debug_info+{next:#x}"))
     })? {
@@ -292,7 +234,6 @@ pub(super) fn load_image(
 
     let mut next = 0;
     let mut type_unit_headers = dwarf.type_units();
-
     while let Some(header) = type_unit_headers.next().map_err(|error| {
         DwarfError::from(error).within(|| format!("the unit header at .debug_types+{next:#x}"))
     })? {
@@ -300,79 +241,58 @@ pub(super) fn load_image(
         headers.push(header);
     }
 
-    let units = first_error(
+    first_error(
         headers
             .into_par_iter()
             .map(|header| {
                 dwarf.unit(header).map_err(|error| {
-                    DwarfError::from(error).within(|| unit_failure(&dwarf, &header))
+                    DwarfError::from(error).within(|| unit_failure(dwarf, &header))
                 })
             })
             .collect(),
-    )?;
+    )
+}
 
-    let dwo_files: Vec<(usize, Vec<u8>)> = split::read_files(&dwarf, &units, program)
-        .into_iter()
-        .filter_map(|(index, found)| found.ok().map(|(_, bytes)| (index, bytes)))
-        .collect();
-    let dwo_bytes: u64 = dwo_files.iter().map(|(_, bytes)| bytes.len() as u64).sum();
-    microscope_infra::count!("dwo_bytes", dwo_bytes);
-    input += dwo_bytes;
-    let dwo_sections: Vec<(usize, Sections<'_>)> = dwo_files
-        .iter()
-        .filter_map(|(index, bytes)| Some((*index, split::sections(bytes)?)))
-        .collect();
-
-    let loaded_debug_map = if matches!(dwarf_use, DwarfUse::Read)
-        && !matches!(separate, Separate::Used(_))
-        && units.is_empty()
-        && object.format() == object::BinaryFormat::MachO
+fn load_macho_debug_map(
+    object: &object::File<'_>,
+    dwarf_use: &DwarfUse,
+    separate: &Separate<'_>,
+    units_empty: bool,
+    limits: LoadLimits,
+) -> Option<LoadedMapWithWarning> {
+    if !matches!(dwarf_use, DwarfUse::Read)
+        || matches!(separate, Separate::Used(_))
+        || !units_empty
+        || object.format() != object::BinaryFormat::MachO
     {
-        super::debug_map::parse(&object).map(|map| super::debug_map::load_objects(&map, limits))
-    } else {
-        None
-    };
-    let debug_map_warnings: Option<Arc<str>> = loaded_debug_map.as_ref().and_then(|loaded| {
-        let first = loaded.warnings.first()?;
-        let msg = if loaded.warnings.len() == 1 {
-            first.clone()
+        return None;
+    }
+    let map = super::debug_map::parse(object)?;
+    let loaded = super::debug_map::load_objects(&map, limits);
+    let warning = loaded.warnings.first().map(|first| {
+        if loaded.warnings.len() == 1 {
+            Arc::from(first.as_str())
         } else {
-            format!(
+            Arc::from(format!(
                 "{first} (and {} more object files)",
                 loaded.warnings.len() - 1
-            )
-        };
-        Some(msg.into())
+            ))
+        }
     });
+    Some(LoadedMapWithWarning { loaded, warning })
+}
 
-    let (dwarf, units, unit_groups) = if let Some(loaded) = &loaded_debug_map {
-        input = input.saturating_add(loaded.input_bytes);
-        split::with_object_units(dwarf, &loaded.objects, endian)
-    } else {
-        let (dwarf, units) = split::with_split_units(dwarf, units, &dwo_sections, endian);
-        (dwarf, units, Vec::new())
-    };
-    let units = Units::load(&dwarf, units)?.with_groups(unit_groups);
-    let catalog = UnitCatalog {
-        type_signatures: type_signature_index(&units)?,
-        units,
-        code: CodeRanges(crate::debug_info::elf::executable_ranges(&object)),
-    };
-
-    microscope_infra::count!("units", catalog.units.len());
-    drop(phase);
-
-    let (mut go_table, mut runtime_function_table) =
-        match crate::debug_info::gopclntab::load(&object) {
-            Ok(Some(table)) => (Some(Arc::new(table)), EmbeddedSymbolTable::Loaded),
-            Ok(None) => (None, EmbeddedSymbolTable::Absent),
-            Err(error) => (None, unusable_table(&error)),
-        };
-
+fn load_functions_and_lines<'data>(
+    dwarf: &DwarfSet<'data>,
+    catalog: &UnitCatalog<'data>,
+    go_table: Option<&crate::debug_info::gopclntab::GoTable>,
+    loaded_debug_map: Option<&super::debug_map::LoadedDebugMap>,
+    files: &mut Files,
+) -> std::result::Result<(super::FunctionMetadata, LineTables), DwarfError> {
     let (function_metadata, unit_lines) = rayon::join(
         || {
             let _phase = microscope_infra::span!("functions");
-            load_function_metadata(&dwarf, &catalog, go_table.as_deref(), &mut files)
+            load_function_metadata(dwarf, catalog, go_table, files)
         },
         || {
             let _phase = microscope_infra::span!("lines");
@@ -382,34 +302,34 @@ pub(super) fn load_image(
                 .enumerate()
                 .filter(|(_, unit)| !is_type_unit(unit))
                 .map(|(unit_index, unit)| {
-                    let mut files = Files::default();
+                    let mut unit_files = Files::default();
                     let mut tables = LineTables::default();
                     let program = catalog.units.line_program(unit);
-                    let remap = loaded_debug_map.as_ref().and_then(|loaded| {
+                    let remap = loaded_debug_map.and_then(|loaded| {
                         let group = catalog.units.group_of(unit_index)?;
                         loaded.objects.get(group).map(|obj| &obj.remap)
                     });
                     load_lines_remapped(
-                        &dwarf,
+                        dwarf,
                         unit,
                         program,
                         &catalog.code,
                         None,
                         remap,
-                        &mut files,
+                        &mut unit_files,
                         &mut tables,
                     )
                     .map_err(|error| {
                         error.within(|| format!("the line program of {}", describe_unit(unit)))
                     })?;
-                    Ok::<_, DwarfError>((files, tables))
+                    Ok::<_, DwarfError>((unit_files, tables))
                 })
                 .collect::<Vec<_>>()
         },
     );
-    let mut function_metadata = function_metadata?;
+    let function_metadata = function_metadata?;
     let unit_lines = first_error(unit_lines)?;
-    let phase = microscope_infra::span!("lines.merge");
+    let _phase = microscope_infra::span!("lines.merge");
 
     let unit_lines = unit_lines
         .into_iter()
@@ -422,31 +342,40 @@ pub(super) fn load_image(
             (tables, ids)
         })
         .collect::<Vec<_>>();
-    let mut line_tables = LineTables::concat(&unit_lines)?;
+    let line_tables = LineTables::concat(&unit_lines)?;
     crate::model::free(unit_lines, line_tables.rows.len());
-
     microscope_infra::count!("line_rows", line_tables.rows.len());
-    drop(phase);
 
-    let phase = microscope_infra::span!("go_completion");
+    Ok((function_metadata, line_tables))
+}
+
+fn complete_go_metadata(
+    object: &object::File<'_>,
+    go_table: &mut Option<Arc<crate::debug_info::gopclntab::GoTable>>,
+    runtime_function_table: &mut EmbeddedSymbolTable,
+    function_metadata: &mut super::FunctionMetadata,
+    line_tables: &mut LineTables,
+    files: &mut Files,
+) {
+    let _phase = microscope_infra::span!("go_completion");
     let code = |address: u64, length: usize| {
-        code_bytes(&object, address, address.checked_add(length as u64)?)
+        code_bytes(object, address, address.checked_add(length as u64)?)
     };
 
-    if let Some(table) = &go_table
+    if let Some(table) = go_table
         && let Err(error) = crate::debug_info::gopclntab::complete_metadata(
             table,
             code,
             &mut crate::debug_info::gopclntab::Catalog {
                 functions: &mut function_metadata.functions,
                 code_instances: &mut function_metadata.code_instances,
-                lines: &mut line_tables,
+                lines: line_tables,
                 source_file: &mut |path| files.intern(path),
             },
         )
     {
-        runtime_function_table = unusable_table(&error);
-        go_table = None;
+        *runtime_function_table = unusable_table(&error);
+        *go_table = None;
     }
 
     for (index, function) in function_metadata.functions.iter().enumerate() {
@@ -466,33 +395,43 @@ pub(super) fn load_image(
             instance.id
         );
     }
+}
 
-    drop(phase);
-    let phase = microscope_infra::span!("prologues");
+struct VariablesAndUnwind {
+    variables: variables::LoadedVariables,
+    locals_left_out: Option<Arc<str>>,
+    unwind: crate::image::unwind::Unwind,
+    symbols: crate::debug_info::elf::SymbolTable,
+}
 
-    let statements = line_tables.statements_by_address();
-    crate::debug_info::roles::link_loop_bodies(&mut function_metadata.functions);
-    refine_proved_prologue_entries(
-        &object,
-        target,
-        &statements,
-        &mut function_metadata.code_instances,
-    );
-    skip_zig_header_lines(
-        &statements,
-        &function_metadata.functions,
-        &mut function_metadata.code_instances,
-    );
-
-    drop(phase);
-
+#[expect(
+    clippy::too_many_arguments,
+    reason = "runs variable loading and unwind/symbol extraction in parallel across shared image context"
+)]
+fn load_variables_and_unwind<'data>(
+    object: &object::File<'_>,
+    debug_object: Option<&object::File<'_>>,
+    dwarf: &DwarfSet<'data>,
+    catalog: &UnitCatalog<'data>,
+    target: TargetDescription,
+    function_metadata: &super::FunctionMetadata,
+    go_table: Option<&Arc<crate::debug_info::gopclntab::GoTable>>,
+    files: &mut Files,
+    input: u64,
+    limits: LoadLimits,
+    deferred_dwarf: bool,
+    extensions: &[Arc<dyn crate::extension::ImageExtension>],
+) -> std::result::Result<VariablesAndUnwind, DwarfError> {
+    let code = |address: u64, length: usize| {
+        code_bytes(object, address, address.checked_add(length as u64)?)
+    };
     let (variables, unwind_and_symbols) = rayon::join(
         || {
             let _phase = microscope_infra::span!("variables");
             let read = |files: &mut Files, locals| {
                 variables::load_variable_info(
-                    &dwarf,
-                    &catalog,
+                    dwarf,
+                    catalog,
                     target,
                     microscope_core::ModuleImageId::new(0),
                     variables::CodeMetadata {
@@ -506,21 +445,19 @@ pub(super) fn load_image(
             };
 
             let known = files.paths().len();
-
-            match read(&mut files, variables::Locals::Read) {
+            match read(files, variables::Locals::Read) {
                 Err(error @ DwarfError::Budget { .. }) => {
                     let _phase = microscope_infra::span!("variables.without_locals");
                     files.truncate(known);
-                    read(&mut files, variables::Locals::LeftOut)
-                        .map(|variables| (variables, Some(error)))
+                    read(files, variables::Locals::LeftOut).map(|vars| (vars, Some(error)))
                 }
-                read => read.map(|variables| (variables, None)),
+                read => read.map(|vars| (vars, None)),
             }
         },
         || {
             let _phase = microscope_infra::span!("unwind_and_symbols");
-            let go_code = go_code_ranges(&dwarf, &catalog)?;
-            let go = go_table.as_ref().map(|table| {
+            let go_code = go_code_ranges(dwarf, catalog)?;
+            let go = go_table.map(|table| {
                 let (bytes, facts) = table.source();
                 crate::image::unwind::GoTableData {
                     bytes: Arc::clone(bytes),
@@ -529,32 +466,45 @@ pub(super) fn load_image(
                 }
             });
             let unwind = load_unwind_info(
-                &object,
-                debug_object.as_ref(),
+                object,
+                debug_object,
                 target,
                 go_code,
                 go,
                 limits.most_decompressed,
-                matches!(dwarf_use, DwarfUse::Deferred),
+                deferred_dwarf,
                 extensions,
             )?;
             let symbols = crate::debug_info::elf::load_symbols(
-                &object,
-                debug_object.as_ref(),
+                object,
+                debug_object,
                 &unwind.function_ranges(),
             );
-
             Ok::<_, DwarfError>((unwind, symbols))
         },
     );
 
-    let (mut variables, locals_left_out) =
+    let (variables, locals_left_out) =
         variables.map_err(|error| error.within(|| "its variables and types".to_owned()))?;
     let locals_left_out = locals_left_out.map(|error| -> Arc<str> {
         format!("its locals and parameters were left out, as {error}").into()
     });
-    let (unwind, mut symbols) = unwind_and_symbols?;
+    let (unwind, symbols) = unwind_and_symbols?;
+    Ok(VariablesAndUnwind {
+        variables,
+        locals_left_out,
+        unwind,
+        symbols,
+    })
+}
 
+fn build_resumes(
+    object: &object::File<'_>,
+    target: TargetDescription,
+    statements: &crate::image::lines::StatementsByAddress<'_>,
+    function_metadata: &mut super::FunctionMetadata,
+    variables: &mut variables::LoadedVariables,
+) -> crate::image::resumes::Resumes {
     for (instance, generics) in std::mem::take(&mut variables.function_generics) {
         if let Some(function) = function_metadata
             .code_instances
@@ -569,7 +519,7 @@ pub(super) fn load_image(
         }
     }
 
-    let phase = microscope_infra::span!("resume_points");
+    let _phase = microscope_infra::span!("resume_points");
     let coroutines = std::mem::take(&mut variables.coroutines);
 
     for (instance, ty) in &variables.coroutine_bodies {
@@ -594,10 +544,10 @@ pub(super) fn load_image(
         &coroutines,
     );
 
-    let resume_points = if target.architecture == Architecture::X86_64 {
+    let points = if target.architecture == Architecture::X86_64 {
         decode_resume_points(
-            &object,
-            &statements,
+            object,
+            statements,
             &function_metadata.functions,
             &mut function_metadata.code_instances,
             &coroutines,
@@ -605,130 +555,494 @@ pub(super) fn load_image(
     } else {
         Vec::new()
     };
-    drop(statements);
 
     let held = variables::coroutine::held_ranges(
-        &ObjectCode(&object),
+        &ObjectCode(object),
         &variables.variables,
         &function_metadata.code_instances,
-        &resume_points,
+        &points,
     );
-    drop(phase);
+    crate::image::resumes::Resumes { points, held }
+}
+
+fn debug_information_status<'data>(
+    dwarf_use: DwarfUse,
+    dwarf: &DwarfSet<'data>,
+    catalog: &UnitCatalog<'data>,
+    locals_left_out: Option<&Arc<str>>,
+    debug_map_warnings: Option<&Arc<str>>,
+) -> std::result::Result<microscope_core::DebugInformation, DwarfError> {
+    Ok(match dwarf_use {
+        DwarfUse::Deferred => microscope_core::DebugInformation::Incomplete {
+            reason: "unit DWARF deferred until collection ends".into(),
+        },
+        DwarfUse::Unusable(reason) => microscope_core::DebugInformation::Unusable { reason },
+        DwarfUse::Read => match (
+            split_units(dwarf, catalog)?,
+            locals_left_out,
+            debug_map_warnings,
+        ) {
+            (Some(split), Some(locals), _) => microscope_core::DebugInformation::Incomplete {
+                reason: format!("{locals}; and {split}").into(),
+            },
+            (Some(reason), None, _) => microscope_core::DebugInformation::Incomplete { reason },
+            (None, Some(locals), Some(oso)) => microscope_core::DebugInformation::Incomplete {
+                reason: format!("{locals}; and {oso}").into(),
+            },
+            (None, Some(reason), None) | (None, None, Some(reason)) => {
+                microscope_core::DebugInformation::Incomplete {
+                    reason: Arc::clone(reason),
+                }
+            }
+            (None, None, None) if catalog.units.is_empty() => {
+                microscope_core::DebugInformation::Absent
+            }
+            (None, None, None) => microscope_core::DebugInformation::Loaded,
+        },
+    })
+}
+
+fn load_embedded_views(
+    object: &object::File<'_>,
+    debug_object: Option<&object::File<'_>>,
+    dwarf_object: &object::File<'_>,
+    loaded_debug_map: Option<&super::debug_map::LoadedDebugMap>,
+    most_decompressed: u64,
+) -> std::result::Result<Vec<u8>, DwarfError> {
+    let mut views = embedded_views(dwarf_object, most_decompressed)?;
+    if views.is_empty() && debug_object.is_some() {
+        views = embedded_views(object, most_decompressed)?;
+    }
+    if views.is_empty()
+        && let Some(loaded) = loaded_debug_map
+        && !loaded.embedded_views.is_empty()
+    {
+        views.clone_from(&loaded.embedded_views);
+    }
+    Ok(views)
+}
+
+fn load_sections_pair<'data>(
+    object: &object::File<'_>,
+    dwarf_object: &object::File<'data>,
+    supplementary_object: Option<&object::File<'data>>,
+    dwarf_use: &DwarfUse,
+    limits: LoadLimits,
+) -> std::result::Result<(Sections<'data>, Option<Sections<'data>>, u64), DwarfError> {
+    let (sections, mut input) = match dwarf_use {
+        DwarfUse::Read => load_sections(dwarf_object, limits)?,
+        DwarfUse::Deferred | DwarfUse::Unusable(_) => (
+            DwarfSections::load(|_| Ok::<_, DwarfError>(Cow::Borrowed(&[][..])))?,
+            0,
+        ),
+    };
+
+    let supplementary_sections = supplementary_object
+        .map(|supplementary| {
+            if supplementary.is_little_endian() != object.is_little_endian() {
+                return Err(DwarfError::Supplementary(
+                    "its dwz supplementary file has another byte order".to_owned(),
+                ));
+            }
+            load_sections(supplementary, limits)
+        })
+        .transpose()?
+        .map(|(sections, bytes)| {
+            input += bytes;
+            sections
+        });
+    microscope_infra::count!("debug_bytes", input);
+    Ok((sections, supplementary_sections, input))
+}
+
+type ThreadLocalMap =
+    std::collections::BTreeMap<Arc<str>, std::result::Result<crate::model::ThreadLocal, Arc<str>>>;
+
+struct AugmentedExtensions {
+    thread_locals: ThreadLocalMap,
+    payloads: Vec<(crate::extension::ExtensionTag, Vec<u8>)>,
+}
+
+fn augment_image_extensions(
+    object: &object::File<'_>,
+    debug_object: Option<&object::File<'_>>,
+    extensions: &[Arc<dyn crate::extension::ImageExtension>],
+    functions: &mut Vec<crate::model::FunctionInfo>,
+    symbols: &mut Vec<crate::model::SymbolInfo>,
+) -> AugmentedExtensions {
+    let mut thread_locals = crate::debug_info::elf::load_thread_locals(object);
+    let mut payloads = Vec::new();
+    for ext in extensions {
+        let mut augment = crate::extension::ImageAugment {
+            functions,
+            symbols,
+            thread_locals: &mut thread_locals,
+        };
+        if let Some(payload) = ext.augment(object, debug_object, &mut augment) {
+            payloads.push((ext.tag(), payload));
+        }
+    }
+    AugmentedExtensions {
+        thread_locals,
+        payloads,
+    }
+}
+
+struct LoadedDwarfBase<'data> {
+    dwarf: gimli::Dwarf<Reader<'data>>,
+    units: Vec<gimli::Unit<Reader<'data>>>,
+    dwo_files: Vec<(usize, Vec<u8>)>,
+}
+
+fn build_dwarf_and_dwo<'data>(
+    sections: &'data Sections<'data>,
+    supplementary_sections: Option<&'data Sections<'data>>,
+    endian: RunTimeEndian,
+    program: &Path,
+) -> std::result::Result<LoadedDwarfBase<'data>, DwarfError> {
+    let mut dwarf = sections.borrow_with_sup(supplementary_sections, |section| {
+        EndianSlice::new(section, endian)
+    });
+    dwarf.populate_abbreviations_cache(gimli::AbbreviationsCacheStrategy::Duplicates);
+    if let Some(supplementary) = dwarf.sup.as_mut().and_then(Arc::get_mut) {
+        supplementary.populate_abbreviations_cache(gimli::AbbreviationsCacheStrategy::Duplicates);
+    }
+
+    let units = load_dwarf_units(&dwarf)?;
+    let dwo_files: Vec<(usize, Vec<u8>)> = split::read_files(&dwarf, &units, program)
+        .into_iter()
+        .filter_map(|(index, found)| found.ok().map(|(_, bytes)| (index, bytes)))
+        .collect();
+    Ok(LoadedDwarfBase {
+        dwarf,
+        units,
+        dwo_files,
+    })
+}
+
+fn build_unit_catalog<'data>(
+    object: &object::File<'_>,
+    dwarf: gimli::Dwarf<Reader<'data>>,
+    units: Vec<gimli::Unit<Reader<'data>>>,
+    dwo_sections: &'data [(usize, Sections<'data>)],
+    debug_map: Option<&'data LoadedMapWithWarning>,
+    endian: RunTimeEndian,
+    input: &mut u64,
+) -> std::result::Result<(DwarfSet<'data>, UnitCatalog<'data>), DwarfError> {
+    let (dwarf, units, unit_groups) = if let Some(map) = debug_map {
+        *input = input.saturating_add(map.loaded.input_bytes);
+        split::with_object_units(dwarf, &map.loaded.objects, endian)
+    } else {
+        let (dwarf, units) = split::with_split_units(dwarf, units, dwo_sections, endian);
+        (dwarf, units, Vec::new())
+    };
+    let units = Units::load(&dwarf, units)?.with_groups(unit_groups);
+    let catalog = UnitCatalog {
+        type_signatures: type_signature_index(&units)?,
+        units,
+        code: CodeRanges(crate::debug_info::elf::executable_ranges(object)),
+    };
+    microscope_infra::count!("units", catalog.units.len());
+    Ok((dwarf, catalog))
+}
+
+fn load_go_table(
+    object: &object::File<'_>,
+) -> (
+    Option<Arc<crate::debug_info::gopclntab::GoTable>>,
+    EmbeddedSymbolTable,
+) {
+    match crate::debug_info::gopclntab::load(object) {
+        Ok(Some(table)) => (Some(Arc::new(table)), EmbeddedSymbolTable::Loaded),
+        Ok(None) => (None, EmbeddedSymbolTable::Absent),
+        Err(error) => (None, unusable_table(&error)),
+    }
+}
+
+fn refine_prologues<'a>(
+    object: &object::File<'_>,
+    target: TargetDescription,
+    line_tables: &'a LineTables,
+    function_metadata: &mut super::FunctionMetadata,
+) -> crate::image::lines::StatementsByAddress<'a> {
+    let _phase = microscope_infra::span!("prologues");
+    let statements = line_tables.statements_by_address();
+    crate::debug_info::roles::link_loop_bodies(&mut function_metadata.functions);
+    refine_proved_prologue_entries(
+        object,
+        target,
+        &statements,
+        &mut function_metadata.code_instances,
+    );
+    skip_zig_header_lines(
+        &statements,
+        &function_metadata.functions,
+        &mut function_metadata.code_instances,
+    );
+    statements
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "assembles the final ModuleMetadata struct from all parallel loading stages"
+)]
+fn assemble_metadata<'data>(
+    object: &object::File<'_>,
+    debug_object: Option<&object::File<'_>>,
+    dwarf_object: &object::File<'_>,
+    separate: Separate<'_>,
+    dwarf_use: DwarfUse,
+    dwarf: &DwarfSet<'data>,
+    catalog: &UnitCatalog<'data>,
+    debug_map: Option<&LoadedMapWithWarning>,
+    function_metadata: super::FunctionMetadata,
+    symbols: crate::debug_info::elf::SymbolTable,
+    variables: variables::LoadedVariables,
+    resumes: crate::image::resumes::Resumes,
+    files: Files,
+    line_tables: LineTables,
+    unwind: crate::image::unwind::Unwind,
+    locals_left_out: Option<Arc<str>>,
+    augmented: AugmentedExtensions,
+    most_decompressed: u64,
+) -> std::result::Result<ModuleMetadata, DwarfError> {
+    let mut producers = unit_producers(dwarf, catalog)?;
+    if producers.is_empty() {
+        producers = comment_producers(object);
+    }
+    let debug_information = debug_information_status(
+        dwarf_use,
+        dwarf,
+        catalog,
+        locals_left_out.as_ref(),
+        debug_map.and_then(|m| m.warning.as_ref()),
+    )?;
+    let embedded_views = load_embedded_views(
+        object,
+        debug_object,
+        dwarf_object,
+        debug_map.map(|m| &m.loaded),
+        most_decompressed,
+    )?;
+
+    Ok(ModuleMetadata {
+        functions: function_metadata.functions,
+        code_instances: function_metadata.code_instances,
+        symbols: symbols.symbols,
+        symbol_sources: symbols.sources,
+        got_slots: symbols.got_slots,
+        types: variables.types,
+        locations: variables.locations,
+        variables: variables.variables,
+        calls: variables.calls,
+        type_facts: variables.type_facts,
+        resumes,
+        declarations: crate::image::declarations::Declarations {
+            producers,
+            ..variables.declarations
+        },
+        packages: go_packages(dwarf, catalog)?,
+        files,
+        lines: line_tables,
+        unwind: Some(unwind),
+        sections: crate::debug_info::elf::load_sections(object),
+        thread_local_storage: crate::debug_info::elf::has_thread_local_storage(object),
+        thread_locals: augmented.thread_locals,
+        extensions: augmented.payloads,
+        debug_information,
+        locals_left_out,
+        debug_file: match separate {
+            Separate::None => None,
+            Separate::Used(file) => Some(microscope_core::DebugFile::Used(Arc::new(
+                file.path.clone(),
+            ))),
+            Separate::Unusable(path, reason) => Some(microscope_core::DebugFile::Unusable {
+                path: Arc::new(path.to_path_buf()),
+                reason,
+            }),
+        },
+        embedded_views,
+    })
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "runs functions, lines, Go completion, variables, unwind, resumes, and extensions over a built DWARF catalog"
+)]
+fn load_metadata_from_catalog<'data>(
+    object: &object::File<'_>,
+    debug_object: Option<&object::File<'_>>,
+    dwarf_object: &object::File<'_>,
+    target: TargetDescription,
+    separate: Separate<'_>,
+    dwarf_use: DwarfUse,
+    dwarf: &DwarfSet<'data>,
+    catalog: &UnitCatalog<'data>,
+    debug_map: Option<&LoadedMapWithWarning>,
+    input: u64,
+    limits: LoadLimits,
+    extensions: &[Arc<dyn crate::extension::ImageExtension>],
+) -> std::result::Result<ModuleMetadata, DwarfError> {
+    let mut files = Files::default();
+    let (mut go_table, mut runtime_function_table) = load_go_table(object);
+    let (mut function_metadata, mut line_tables) = load_functions_and_lines(
+        dwarf,
+        catalog,
+        go_table.as_deref(),
+        debug_map.map(|m| &m.loaded),
+        &mut files,
+    )?;
+    complete_go_metadata(
+        object,
+        &mut go_table,
+        &mut runtime_function_table,
+        &mut function_metadata,
+        &mut line_tables,
+        &mut files,
+    );
+    let statements = refine_prologues(object, target, &line_tables, &mut function_metadata);
+
+    let VariablesAndUnwind {
+        mut variables,
+        locals_left_out,
+        unwind,
+        mut symbols,
+    } = load_variables_and_unwind(
+        object,
+        debug_object,
+        dwarf,
+        catalog,
+        target,
+        &function_metadata,
+        go_table.as_ref(),
+        &mut files,
+        input,
+        limits,
+        matches!(dwarf_use, DwarfUse::Deferred),
+        extensions,
+    )?;
+    let resumes = build_resumes(
+        object,
+        target,
+        &statements,
+        &mut function_metadata,
+        &mut variables,
+    );
+    drop(statements);
+
     symbols.sources.runtime_function_table = runtime_function_table;
     if let Some(table) = &go_table {
         assign_go_symbol_roles(table, &mut symbols.symbols);
     }
+    let augmented = augment_image_extensions(
+        object,
+        debug_object,
+        extensions,
+        &mut function_metadata.functions,
+        &mut symbols.symbols,
+    );
+    assemble_metadata(
+        object,
+        debug_object,
+        dwarf_object,
+        separate,
+        dwarf_use,
+        dwarf,
+        catalog,
+        debug_map,
+        function_metadata,
+        symbols,
+        variables,
+        resumes,
+        files,
+        line_tables,
+        unwind,
+        locals_left_out,
+        augmented,
+        limits.most_decompressed,
+    )
+}
 
-    let mut thread_locals = crate::debug_info::elf::load_thread_locals(&object);
-    let mut extension_payloads = Vec::new();
-    for ext in extensions {
-        let mut augment = crate::extension::ImageAugment {
-            functions: &mut function_metadata.functions,
-            symbols: &mut symbols.symbols,
-            thread_locals: &mut thread_locals,
-        };
-        if let Some(payload) = ext.augment(&object, debug_object.as_ref(), &mut augment) {
-            extension_payloads.push((ext.tag(), payload));
-        }
-    }
+pub(super) fn load_image(
+    program: &Path,
+    data: &[u8],
+    separate: Separate<'_>,
+    supplementary: Option<&crate::debug_info::separate::DebugFile>,
+    dwarf_use: DwarfUse,
+    limits: LoadLimits,
+    extensions: &[Arc<dyn crate::extension::ImageExtension>],
+) -> std::result::Result<Read, DwarfError> {
+    let object = parse_object(data)?;
+    let target = target_description(&object)?;
+    let debug_object = match &separate {
+        Separate::Used(file) => Some(parse_object(file.data.as_slice())?),
+        Separate::None | Separate::Unusable(..) => None,
+    };
+
+    let dwarf_object = debug_object.as_ref().unwrap_or(&object);
+    let supplementary_object = supplementary
+        .map(|file| parse_object(file.data.as_slice()))
+        .transpose()?;
+
+    let phase = microscope_infra::span!("sections");
+    let (sections, supplementary_sections, mut input) = load_sections_pair(
+        &object,
+        dwarf_object,
+        supplementary_object.as_ref(),
+        &dwarf_use,
+        limits,
+    )?;
+
+    let endian = if object.is_little_endian() {
+        RunTimeEndian::Little
+    } else {
+        RunTimeEndian::Big
+    };
+
+    let LoadedDwarfBase {
+        dwarf,
+        units,
+        dwo_files,
+    } = build_dwarf_and_dwo(&sections, supplementary_sections.as_ref(), endian, program)?;
+    let dwo_bytes: u64 = dwo_files.iter().map(|(_, bytes)| bytes.len() as u64).sum();
+    microscope_infra::count!("dwo_bytes", dwo_bytes);
+    input += dwo_bytes;
+    let dwo_sections: Vec<(usize, Sections<'_>)> = dwo_files
+        .iter()
+        .filter_map(|(index, bytes)| Some((*index, split::sections(bytes)?)))
+        .collect();
+
+    let debug_map = load_macho_debug_map(&object, &dwarf_use, &separate, units.is_empty(), limits);
+    let (dwarf, catalog) = build_unit_catalog(
+        &object,
+        dwarf,
+        units,
+        &dwo_sections,
+        debug_map.as_ref(),
+        endian,
+        &mut input,
+    )?;
+    drop(phase);
+
+    let metadata = load_metadata_from_catalog(
+        &object,
+        debug_object.as_ref(),
+        dwarf_object,
+        target,
+        separate,
+        dwarf_use,
+        &dwarf,
+        &catalog,
+        debug_map.as_ref(),
+        input,
+        limits,
+        extensions,
+    )?;
 
     Ok(Read {
         target,
         address_range: image_address_range(&object)?,
-        metadata: ModuleMetadata {
-            functions: function_metadata.functions,
-            code_instances: function_metadata.code_instances,
-            symbols: symbols.symbols,
-            symbol_sources: symbols.sources,
-            got_slots: symbols.got_slots,
-            types: variables.types,
-            locations: variables.locations,
-            variables: variables.variables,
-            calls: variables.calls,
-            type_facts: variables.type_facts,
-            resumes: crate::image::resumes::Resumes {
-                points: resume_points,
-                held,
-            },
-            declarations: crate::image::declarations::Declarations {
-                producers: {
-                    let mut producers = unit_producers(&dwarf, &catalog)?;
-                    if producers.is_empty() {
-                        producers = comment_producers(&object);
-                    }
-                    producers
-                },
-                ..variables.declarations
-            },
-            packages: go_packages(&dwarf, &catalog)?,
-            files,
-            lines: line_tables,
-            unwind: Some(unwind),
-            sections: crate::debug_info::elf::load_sections(&object),
-            thread_local_storage: crate::debug_info::elf::has_thread_local_storage(&object),
-            thread_locals,
-            extensions: extension_payloads,
-            debug_information: match dwarf_use {
-                DwarfUse::Deferred => microscope_core::DebugInformation::Incomplete {
-                    reason: "unit DWARF deferred until collection ends".into(),
-                },
-                DwarfUse::Unusable(reason) => {
-                    microscope_core::DebugInformation::Unusable { reason }
-                }
-                DwarfUse::Read => match (
-                    split_units(&dwarf, &catalog)?,
-                    &locals_left_out,
-                    &debug_map_warnings,
-                ) {
-                    (Some(split), Some(locals), _) => {
-                        microscope_core::DebugInformation::Incomplete {
-                            reason: format!("{locals}; and {split}").into(),
-                        }
-                    }
-                    (Some(reason), None, _) => {
-                        microscope_core::DebugInformation::Incomplete { reason }
-                    }
-                    (None, Some(locals), Some(oso)) => {
-                        microscope_core::DebugInformation::Incomplete {
-                            reason: format!("{locals}; and {oso}").into(),
-                        }
-                    }
-                    (None, Some(reason), None) | (None, None, Some(reason)) => {
-                        microscope_core::DebugInformation::Incomplete {
-                            reason: Arc::clone(reason),
-                        }
-                    }
-                    (None, None, None) if catalog.units.is_empty() => {
-                        microscope_core::DebugInformation::Absent
-                    }
-                    (None, None, None) => microscope_core::DebugInformation::Loaded,
-                },
-            },
-            locals_left_out,
-            debug_file: match separate {
-                Separate::None => None,
-                Separate::Used(file) => Some(microscope_core::DebugFile::Used(Arc::new(
-                    file.path.clone(),
-                ))),
-                Separate::Unusable(path, reason) => Some(microscope_core::DebugFile::Unusable {
-                    path: Arc::new(path.to_path_buf()),
-                    reason,
-                }),
-            },
-            embedded_views: {
-                let mut views = embedded_views(dwarf_object, limits.most_decompressed)?;
-                if views.is_empty() && debug_object.is_some() {
-                    views = embedded_views(&object, limits.most_decompressed)?;
-                }
-                if views.is_empty()
-                    && let Some(loaded) = &loaded_debug_map
-                    && !loaded.embedded_views.is_empty()
-                {
-                    views.clone_from(&loaded.embedded_views);
-                }
-                views
-            },
-        },
+        metadata,
     })
 }
 

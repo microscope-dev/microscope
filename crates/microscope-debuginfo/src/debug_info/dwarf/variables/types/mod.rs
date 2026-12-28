@@ -942,7 +942,7 @@ impl<'a, 'data> TypeArenaBuilder<'a, 'data> {
             .or_else(|| (address_class == 0).then_some(u64::from(unit.encoding().address_size)));
         let named = explicit_name.is_some();
         let slice_layout = if entry.tag() == gimli::DW_TAG_structure_type {
-            helpers::slice_layout(self, &entry, key, explicit_name.as_deref())
+            slices::slice_layout(self, &entry, key, explicit_name.as_deref())
         } else {
             None
         };
@@ -1099,17 +1099,23 @@ impl<'a, 'data> TypeArenaBuilder<'a, 'data> {
 }
 
 mod arrays;
-pub(super) mod helpers;
+mod attrs;
+mod buffers;
+mod graph;
 mod records;
 mod resolve;
+pub(super) mod slices;
 
-use helpers::{
+pub(super) use attrs::is_type_die_tag;
+use attrs::{
     Built, DW_AT_GO_DICT_INDEX, TargetRequirement, declare_members, default_lower_bound,
     integer_encoding, is_floating, malformed, modifier_keyword, modifier_type_name,
     named_type_relationship, opaque, resolve_address_class, resolve_explicit_size, resolved,
     type_modifier,
 };
-pub(super) use helpers::{
-    Children, DieBuffers, SliceLayout, TypeEntries, TypeMetadataEntry, inline_storage_cycle_nodes,
-    is_type_die_tag, propagate_wrapper_sizes, type_info_from,
+pub(super) use buffers::{Children, DieBuffers};
+pub(super) use graph::{
+    TypeEntries, TypeMetadataEntry, inline_storage_cycle_nodes, propagate_wrapper_sizes,
+    type_info_from,
 };
+pub(super) use slices::SliceLayout;

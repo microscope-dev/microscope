@@ -11,9 +11,868 @@ use super::{
 };
 
 #[expect(
-    clippy::too_many_lines,
-    reason = "one depth-first DIE walk must keep scope, variable, and call-site stacks synchronized"
+    clippy::struct_excessive_bools,
+    reason = "per-unit language flags cached once before walking every DIE in the unit"
 )]
+#[derive(Clone, Copy)]
+struct UnitFlags {
+    go: bool,
+    fortran: bool,
+    d: bool,
+    nim: bool,
+    ada: bool,
+    rust: bool,
+    go_registers: bool,
+    native_abi: bool,
+    language: SourceLanguage,
+}
+
+impl UnitFlags {
+    fn for_unit<'data>(
+        cx: &WalkContext<'_, 'data>,
+        unit_index: usize,
+        unit: &gimli::Unit<Reader<'data>>,
+        types: &TypeArenaBuilder<'_, 'data>,
+    ) -> std::result::Result<Self, DwarfError> {
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "`languages` holds one language for each of `units`"
+        )]
+        let unit_language = cx.languages[unit_index];
+
+        let go = unit_language == Some(gimli::DW_LANG_Go);
+        let fortran = source_language(unit_language, None) == SourceLanguage::Fortran;
+        let d = unit_language == Some(gimli::DW_LANG_D);
+        let nim = types.produced_language(unit_index) == Some(SourceLanguage::Nim);
+        let ada = source_language(unit_language, None) == SourceLanguage::Ada;
+        let rust = unit_language == Some(gimli::DW_LANG_Rust);
+
+        let go_registers =
+            go && matches!(
+                cx.target.architecture,
+                microscope_core::Architecture::X86_64 | microscope_core::Architecture::Aarch64
+            ) && unit_producer(cx.dwarf, unit)?.is_some_and(|producer| {
+                producer
+                    .split_once(';')
+                    .is_some_and(|(_, flags)| flags.split_whitespace().any(|flag| flag == "regabi"))
+            });
+
+        let language = source_language(unit_language, types.produced_language(unit_index));
+        let native_abi = matches!(
+            cx.target.architecture,
+            microscope_core::Architecture::X86_64 | microscope_core::Architecture::Aarch64
+        ) && matches!(
+            language,
+            SourceLanguage::C
+                | SourceLanguage::Cpp
+                | SourceLanguage::Rust
+                | SourceLanguage::Zig
+                | SourceLanguage::Nim
+                | SourceLanguage::Odin
+                | SourceLanguage::Fortran
+                | SourceLanguage::D
+                | SourceLanguage::Ada
+        );
+
+        Ok(Self {
+            go,
+            fortran,
+            d,
+            nim,
+            ada,
+            rust,
+            go_registers,
+            native_abi,
+            language,
+        })
+    }
+}
+
+struct UnitWalker<'a, 'b, 'c, 'data> {
+    cx: &'a WalkContext<'a, 'data>,
+    unit_index: usize,
+    unit: &'a gimli::Unit<Reader<'data>>,
+    flags: UnitFlags,
+    fused_blocks: HashMap<usize, Vec<microscope_core::AddressRange<ImageAddress>>>,
+    walked: &'b mut Walked,
+    types: &'b mut TypeArenaBuilder<'c, 'data>,
+    files: &'b mut Files,
+    declared_files: &'b mut die::DeclaredFiles,
+}
+
+impl<'data> UnitWalker<'_, '_, '_, 'data> {
+    fn subprogram_go_name(
+        &self,
+        entry: &gimli::DebuggingInformationEntry<Reader<'data>>,
+    ) -> Option<Arc<str>> {
+        if !self.flags.go {
+            return None;
+        }
+        let units = &self.cx.catalog.units;
+        origin_chain(units, self.unit_index, entry)
+            .ok()
+            .and_then(|chain| {
+                string_with_origins(
+                    self.cx.dwarf,
+                    units,
+                    self.unit,
+                    entry,
+                    &chain,
+                    gimli::DW_AT_name,
+                )
+                .ok()
+            })
+            .flatten()
+    }
+
+    fn subprogram_returns(
+        &mut self,
+        entry: &gimli::DebuggingInformationEntry<Reader<'data>>,
+        defined: bool,
+    ) -> Option<returns::ReturnConvention> {
+        if !defined {
+            return None;
+        }
+        if self.flags.go_registers {
+            return Some(returns::ReturnConvention::GoRegisters);
+        }
+        if self.flags.native_abi {
+            return abi_returns(
+                self.cx.dwarf,
+                &self.cx.catalog.units,
+                self.unit_index,
+                self.unit,
+                entry,
+                self.flags.language,
+                self.cx.target.calling_convention(),
+                self.types,
+            );
+        }
+        None
+    }
+
+    fn enter_subprogram(
+        &mut self,
+        entry: &gimli::DebuggingInformationEntry<Reader<'data>>,
+    ) -> std::result::Result<Scope, DwarfError> {
+        let units = &self.cx.catalog.units;
+        let defined = strict_flag(entry, gimli::DW_AT_declaration) == Ok(false);
+
+        if defined {
+            self.types
+                .reach(self.unit_index, entry.attr_value(gimli::DW_AT_type));
+        }
+
+        let ranges = die_code_ranges(self.cx.dwarf, self.unit, entry, &self.cx.catalog.code)
+            .map(Arc::<[_]>::from)?;
+        let key = DieKey {
+            unit: self.unit_index,
+            offset: entry.offset().0,
+        };
+
+        if self.flags.rust
+            && defined
+            && !ranges.is_empty()
+            && let Some(instance) = self.cx.instance_ids.get(&key)
+        {
+            let generics = self.types.function_generics(key);
+            if !generics.is_empty() {
+                self.walked
+                    .function_generics
+                    .insert(*instance, Arc::from(generics));
+            }
+        }
+
+        let function = self.walked.functions.len();
+
+        if self.flags.go && defined {
+            let entry_address = entry
+                .attr_value(gimli::DW_AT_low_pc)
+                .map(|value| unit_dwarf(self.cx.dwarf, self.unit).attr_address(self.unit, value))
+                .transpose()?
+                .flatten()
+                .map(ImageAddress::new)
+                .filter(|address| ranges.iter().any(|range| range.contains(*address)));
+            if let Some(address) = entry_address {
+                self.walked
+                    .go_function_entries
+                    .push((address, row(function)));
+            }
+        }
+
+        let name = self.subprogram_go_name(entry);
+        let returns = self.subprogram_returns(entry, defined);
+        self.walked.functions.push(Function {
+            ranges: Arc::clone(&ranges),
+            objects: Vec::new(),
+            name,
+            captures: Ok(Vec::new()),
+            returns,
+        });
+        let frame_base = copy_optional_location(
+            self.cx.dwarf,
+            &mut self
+                .types
+                .pool
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+            self.unit_index,
+            self.unit,
+            entry.attr_value(gimli::DW_AT_frame_base),
+            MetadataAbsence::NoFrameBase,
+        );
+        self.walked.calls.function(
+            self.cx.dwarf,
+            units,
+            self.unit_index,
+            entry,
+            &ranges,
+            frame_base.clone(),
+        );
+
+        Ok(Scope {
+            ranges,
+            lexical_depth: 0,
+            frame_base,
+            routine: true,
+            function,
+            instance: None,
+            code_instance: self.cx.instance_ids.get(&key).copied(),
+            go_file: if self.flags.go {
+                declared_file(self.cx.dwarf, units, self.unit_index, entry, self.files)
+            } else {
+                None
+            },
+            malformed: None,
+            defined,
+            rust: self.flags.rust.then(|| {
+                RustScope::routine(self.cx.dwarf, units, self.unit_index, self.unit, entry)
+            }),
+            awaitee: None,
+        })
+    }
+
+    fn enter_lexical_block(
+        &self,
+        parent: &Scope,
+        entry: &gimli::DebuggingInformationEntry<Reader<'data>>,
+    ) -> Scope {
+        let own = self.fused_blocks.get(&entry.offset().0).map_or_else(
+            || die_code_ranges(self.cx.dwarf, self.unit, entry, &self.cx.catalog.code),
+            |fused| Ok(fused.clone()),
+        );
+        let (ranges, malformed) = match own.map(Arc::<[_]>::from) {
+            Ok(ranges) if !ranges.is_empty() => (ranges, None),
+            Ok(_) => (Arc::clone(&parent.ranges), None),
+            Err(error) => (Arc::clone(&parent.ranges), Some(error.to_string().into())),
+        };
+
+        Scope {
+            ranges,
+            lexical_depth: parent.lexical_depth.saturating_add(1),
+            frame_base: parent.frame_base.clone(),
+            routine: parent.routine,
+            function: parent.function,
+            instance: parent.instance,
+            code_instance: parent.code_instance,
+            go_file: parent.go_file,
+            rust: parent.rust.map(|_| RustScope::Other),
+            awaitee: if parent.rust.is_some() {
+                origin_awaitee(
+                    self.cx.dwarf,
+                    &self.cx.catalog.units,
+                    self.unit_index,
+                    entry,
+                )
+                .or(parent.awaitee)
+            } else {
+                None
+            },
+            malformed: malformed.or_else(|| parent.malformed.clone()),
+            defined: parent.defined,
+        }
+    }
+
+    fn enter_inlined_subroutine(
+        &mut self,
+        parent: &Scope,
+        entry: &gimli::DebuggingInformationEntry<Reader<'data>>,
+    ) -> Scope {
+        let units = &self.cx.catalog.units;
+        let instance = self
+            .cx
+            .instance_ids
+            .get(&DieKey {
+                unit: self.unit_index,
+                offset: entry.offset().0,
+            })
+            .copied();
+        let (ranges, malformed) =
+            match die_code_ranges(self.cx.dwarf, self.unit, entry, &self.cx.catalog.code)
+                .map(Arc::<[_]>::from)
+            {
+                Ok(ranges) if ranges.is_empty() => (
+                    Vec::new().into(),
+                    Some(Arc::from("inlined subroutine has no address ranges")),
+                ),
+                Ok(_) if instance.is_none() => (
+                    Vec::new().into(),
+                    Some(Arc::from("inlined subroutine has no code instance")),
+                ),
+                Ok(ranges) => (ranges, None),
+                Err(error) => (Vec::new().into(), Some(error.to_string().into())),
+            };
+
+        Scope {
+            ranges,
+            lexical_depth: parent.lexical_depth.saturating_add(1),
+            frame_base: parent.frame_base.clone(),
+            routine: true,
+            function: parent.function,
+            instance,
+            code_instance: instance,
+            go_file: if self.flags.go {
+                declared_file(self.cx.dwarf, units, self.unit_index, entry, self.files)
+            } else {
+                None
+            },
+            rust: parent.rust.map(|_| {
+                RustScope::routine(self.cx.dwarf, units, self.unit_index, self.unit, entry)
+            }),
+            awaitee: None,
+            malformed: malformed.or_else(|| parent.malformed.clone()),
+            defined: parent.defined,
+        }
+    }
+
+    fn enter_scope(
+        &mut self,
+        entry: &gimli::DebuggingInformationEntry<Reader<'data>>,
+        parent: Option<&Scope>,
+    ) -> std::result::Result<Option<Scope>, DwarfError> {
+        let scope = match entry.tag() {
+            gimli::DW_TAG_subprogram => Some(self.enter_subprogram(entry)?),
+            gimli::DW_TAG_lexical_block => {
+                parent.map(|parent| self.enter_lexical_block(parent, entry))
+            }
+            gimli::DW_TAG_inlined_subroutine => {
+                parent.map(|parent| self.enter_inlined_subroutine(parent, entry))
+            }
+            tag if is_type_scope(tag) => None,
+            _ => parent.cloned(),
+        };
+
+        if entry.tag() != gimli::DW_TAG_subprogram
+            && parent.is_some_and(|parent| parent.ranges.is_empty())
+        {
+            return Ok(scope.map(|mut scope| {
+                scope.ranges = Vec::new().into();
+                scope
+            }));
+        }
+        Ok(scope)
+    }
+
+    fn record_aux_entries(
+        &mut self,
+        entry: &gimli::DebuggingInformationEntry<Reader<'data>>,
+        parent: Option<&Scope>,
+        depth: usize,
+    ) {
+        let units = &self.cx.catalog.units;
+        match entry.tag() {
+            gimli::DW_TAG_call_site | gimli::DW_TAG_GNU_call_site => {
+                if let Some(parent) = parent.filter(|parent| parent.defined) {
+                    self.walked.calls.site(
+                        self.cx.dwarf,
+                        &mut self
+                            .types
+                            .pool
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner),
+                        units,
+                        self.unit_index,
+                        entry,
+                        parent.function,
+                        depth,
+                    );
+                }
+            }
+            gimli::DW_TAG_call_site_parameter | gimli::DW_TAG_GNU_call_site_parameter => {
+                self.walked.calls.parameter(
+                    self.cx.dwarf,
+                    &mut self
+                        .types
+                        .pool
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner),
+                    units,
+                    self.unit_index,
+                    entry,
+                    depth,
+                );
+            }
+            gimli::DW_TAG_dwarf_procedure => {
+                if let Some(offset) = debug_info_offset(units, self.unit_index, entry) {
+                    let location = copy_optional_location(
+                        self.cx.dwarf,
+                        &mut self
+                            .types
+                            .pool
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner),
+                        self.unit_index,
+                        self.unit,
+                        entry.attr_value(gimli::DW_AT_location),
+                        MetadataAbsence::NoLocation,
+                    );
+                    self.walked.procedures.push((offset, location));
+                }
+            }
+            _ => {}
+        }
+
+        if depth == 1
+            && entry.tag() == gimli::DW_TAG_variable
+            && let Some((address, ty)) =
+                rust_vtable(self.cx.dwarf, self.unit_index, self.unit, entry, self.types)
+        {
+            self.walked.vtables.push((address, ty));
+        }
+
+        if depth == 1
+            && types::is_type_die_tag(entry.tag())
+            && identity::go_runtime_type(entry).is_some()
+        {
+            self.types.resolve(DieKey {
+                unit: self.unit_index,
+                offset: entry.offset().0,
+            });
+        }
+    }
+
+    fn record_go_closure_capture(
+        &mut self,
+        entry: &gimli::DebuggingInformationEntry<Reader<'data>>,
+        parent: Option<&Scope>,
+    ) {
+        if entry.tag() != gimli::DW_TAG_variable {
+            return;
+        }
+        let Some(scope) = parent.filter(|scope| scope.routine) else {
+            return;
+        };
+        let Some(offset) = entry.attr_value(DW_AT_GO_CLOSURE_OFFSET) else {
+            return;
+        };
+
+        let (type_unit, type_value) = type_with_origins(self.unit_index, entry, &[]);
+        let capture = match (
+            offset.udata_value(),
+            copy_name(self.cx.dwarf, self.unit, entry),
+        ) {
+            (Some(offset), Ok(Some(name))) => Ok(Capture {
+                name,
+                offset,
+                type_info: self.types.variable_type(type_unit, type_value),
+            }),
+            _ => Err(Arc::from("a closure's captured variable is malformed")),
+        };
+
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "a scope's function is the index the walk pushed it at"
+        )]
+        let captures = &mut self.walked.functions[scope.function].captures;
+
+        match capture {
+            Ok(capture) => {
+                if let Ok(captures) = captures {
+                    captures.push(capture);
+                }
+            }
+            Err(reason) => *captures = Err(reason),
+        }
+    }
+
+    fn record_left_out_parameter(
+        &mut self,
+        entry: &gimli::DebuggingInformationEntry<Reader<'data>>,
+        owning_scope: Option<&Scope>,
+    ) {
+        let Some(instance) = owning_scope.and_then(|scope| scope.code_instance) else {
+            return;
+        };
+        let units = &self.cx.catalog.units;
+        let chain = origin_chain(units, self.unit_index, entry).unwrap_or_default();
+        let named = matches!(
+            string_with_origins(
+                self.cx.dwarf,
+                units,
+                self.unit,
+                entry,
+                &chain,
+                gimli::DW_AT_name,
+            ),
+            Ok(Some(_))
+        );
+        let (type_unit, type_value) = type_with_origins(self.unit_index, entry, &chain);
+        if !named
+            && let TypeResolution::Resolved(ty) = self.types.variable_type(type_unit, type_value)
+        {
+            self.walked.unnamed_parameters.push((instance, ty, None));
+        }
+    }
+
+    fn resolve_variable_declaration(
+        &mut self,
+        entry: &gimli::DebuggingInformationEntry<Reader<'data>>,
+        chain: &[(usize, gimli::DebuggingInformationEntry<Reader<'data>>)],
+        scope: &Scope,
+    ) -> std::result::Result<Option<SourceLocation>, DwarfError> {
+        die::declaration_remembering_files(
+            self.cx.dwarf,
+            &self.cx.catalog.units,
+            self.unit,
+            entry,
+            chain,
+            self.files,
+            self.declared_files,
+        )
+        .map(|declaration| {
+            declaration.or_else(|| {
+                let line = entry
+                    .attr(gimli::DW_AT_decl_line)
+                    .and_then(gimli::Attribute::udata_value)
+                    .and_then(microscope_core::LineNumber::new)?;
+                Some(SourceLocation {
+                    file: scope.go_file?,
+                    line,
+                    column: None,
+                })
+            })
+        })
+    }
+
+    fn record_variable(
+        &mut self,
+        entry: &gimli::DebuggingInformationEntry<Reader<'data>>,
+        parent: Option<&Scope>,
+        scopes: &mut [Option<Scope>],
+    ) -> std::result::Result<(), DwarfError> {
+        let Some(kind) = (match entry.tag() {
+            gimli::DW_TAG_variable => Some(VariableKind::Local),
+            gimli::DW_TAG_formal_parameter => Some(VariableKind::Parameter),
+            _ => None,
+        }) else {
+            return Ok(());
+        };
+
+        let owning_scope = parent.filter(|scope| {
+            !scope.ranges.is_empty() && (kind == VariableKind::Local || scope.routine)
+        });
+        let units = &self.cx.catalog.units;
+
+        if self.cx.locals == Locals::LeftOut {
+            if kind == VariableKind::Parameter {
+                self.record_left_out_parameter(entry, owning_scope);
+            }
+            return Ok(());
+        }
+
+        let Some(scope) = owning_scope else {
+            if parent.is_some_and(|scope| scope.defined) {
+                self.types
+                    .reach(self.unit_index, entry.attr_value(gimli::DW_AT_type));
+            }
+            return Ok(());
+        };
+
+        let (chain, chain_error) = match origin_chain(units, self.unit_index, entry) {
+            Ok(chain) => (chain, None),
+            Err(error) => (Vec::new(), Some(Arc::from(error.to_string()))),
+        };
+
+        let kind = resolve_go_result_kind(kind, self.flags.go, entry, &chain);
+        let (name, name_error, nameless) =
+            resolve_variable_name(self.cx.dwarf, units, self.unit, entry, &chain, kind);
+
+        self.walked.order = self.walked.order.checked_add(1).ok_or_else(|| {
+            DwarfError::MalformedVariable("data-object DIE order overflows".into())
+        })?;
+        let declaration = self.resolve_variable_declaration(entry, &chain, scope);
+        let (ranges, scope_error) = data_object_scope_ranges(scope, entry);
+        let go_declaration = match (self.flags.go, kind, &declaration) {
+            (true, VariableKind::Local, Ok(Some(declared))) => {
+                Some(Box::new(visibility::GoDeclaration {
+                    location: declared.clone(),
+                    instance: scope.code_instance,
+                }))
+            }
+            _ => None,
+        };
+
+        let (type_unit, type_value) = type_with_origins(self.unit_index, entry, &chain);
+        let type_info = self.types.variable_type(type_unit, type_value);
+        let (name, type_info, escaped) =
+            unwrap_go_heap_escape(self.flags.go, name, type_info, self.types);
+
+        let rust_unnamed =
+            scope.rust.is_some() && kind == VariableKind::Parameter && name_error.is_some();
+        let declared_line = declaration
+            .as_ref()
+            .ok()
+            .and_then(|declared| declared.as_ref().map(|declared| declared.line));
+        let (name, compilers, hidden) = classify_variable_visibility(
+            self.flags,
+            scope,
+            entry,
+            kind,
+            name,
+            nameless,
+            rust_unnamed,
+            declared_line,
+        );
+
+        if scope.rust.is_some()
+            && &*name == "__awaitee"
+            && let Some(Some(enclosing)) = scopes.last_mut()
+        {
+            enclosing.awaitee = declared_line;
+        }
+        if kind == VariableKind::Parameter
+            && name_error.is_some()
+            && let (Some(instance), TypeResolution::Resolved(ty)) =
+                (scope.code_instance, &type_info)
+        {
+            self.walked
+                .unnamed_parameters
+                .push((instance, *ty, Some(self.walked.objects.len())));
+        }
+
+        self.push_data_object(
+            entry,
+            scope,
+            kind,
+            name,
+            declaration,
+            ranges,
+            go_declaration,
+            type_info,
+            escaped,
+            hidden,
+            scope_error,
+            chain_error,
+            name_error.filter(|_| !rust_unnamed && !compilers),
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "constructs and records one resolved DataObject entry with all pre-decoded attributes"
+    )]
+    fn push_data_object(
+        &mut self,
+        entry: &gimli::DebuggingInformationEntry<Reader<'data>>,
+        scope: &Scope,
+        kind: VariableKind,
+        name: Arc<str>,
+        declaration: std::result::Result<Option<SourceLocation>, DwarfError>,
+        ranges: Arc<[microscope_core::AddressRange<ImageAddress>]>,
+        go_declaration: Option<Box<visibility::GoDeclaration>>,
+        type_info: TypeResolution,
+        escaped: Option<TypeId>,
+        hidden: bool,
+        scope_error: Option<Arc<str>>,
+        chain_error: Option<Arc<str>>,
+        name_error: Option<Arc<str>>,
+    ) -> std::result::Result<(), DwarfError> {
+        let units = &self.cx.catalog.units;
+        self.types
+            .budget
+            .charge("data objects", size_of::<DataObject>())?;
+
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "a scope's function is the index the walk pushed it at"
+        )]
+        let owner = &mut self.walked.functions[scope.function];
+        owner.objects.push(row(self.walked.objects.len()));
+        self.walked.objects.push(DataObject {
+            debug_info_offset: debug_info_offset(units, self.unit_index, entry),
+            kind,
+            name: self.walked.names.intern(name),
+            declaration: declaration.as_ref().ok().cloned().flatten(),
+            ranges,
+            go_declaration,
+            instance: scope.instance,
+            lexical_depth: scope.lexical_depth,
+            order: self.walked.order,
+            type_info,
+            escaped,
+            hidden,
+            coroutine: None,
+            value: copy_data_object_value(
+                self.cx.dwarf,
+                &mut self
+                    .types
+                    .pool
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner),
+                self.unit_index,
+                self.unit,
+                entry,
+            ),
+            frame_base: scope.frame_base.clone(),
+            malformed: declaration
+                .err()
+                .map(|error| error.to_string().into())
+                .or(scope_error)
+                .or_else(|| scope.malformed.clone())
+                .or(chain_error)
+                .or(name_error),
+        });
+        Ok(())
+    }
+
+    fn flush_abstract(&mut self, routine: &ConcreteRoutine) -> std::result::Result<(), DwarfError> {
+        add_abstract_only_variables(
+            self.cx.dwarf,
+            &self.cx.catalog.units,
+            routine,
+            &mut AbstractTargets {
+                objects: &mut self.walked.objects,
+                functions: &mut self.walked.functions,
+                order: &mut self.walked.order,
+                names: &mut self.walked.names,
+                types: self.types,
+                files: self.files,
+                bodies: &mut self.walked.abstract_bodies,
+                locals: self.cx.locals,
+            },
+        )
+    }
+}
+
+fn resolve_go_result_kind<'data>(
+    kind: VariableKind,
+    go: bool,
+    entry: &gimli::DebuggingInformationEntry<Reader<'data>>,
+    chain: &[(usize, gimli::DebuggingInformationEntry<Reader<'data>>)],
+) -> VariableKind {
+    if kind == VariableKind::Parameter
+        && go
+        && entry
+            .attr_value(gimli::DW_AT_variable_parameter)
+            .or_else(|| {
+                chain
+                    .iter()
+                    .find_map(|(_, origin)| origin.attr_value(gimli::DW_AT_variable_parameter))
+            })
+            .is_some_and(|value| {
+                matches!(value, gimli::AttributeValue::Flag(true)) || value.udata_value() == Some(1)
+            })
+    {
+        VariableKind::Result
+    } else {
+        kind
+    }
+}
+
+fn resolve_variable_name<'data>(
+    dwarf: &DwarfSet<'data>,
+    units: &Units<'data>,
+    unit: &gimli::Unit<Reader<'data>>,
+    entry: &gimli::DebuggingInformationEntry<Reader<'data>>,
+    chain: &[(usize, gimli::DebuggingInformationEntry<Reader<'data>>)],
+    kind: VariableKind,
+) -> (Arc<str>, Option<Arc<str>>, bool) {
+    let object_name = match kind {
+        VariableKind::Parameter => "parameter",
+        VariableKind::Result | VariableKind::Returned => "result",
+        VariableKind::Local
+        | VariableKind::Captured
+        | VariableKind::Module
+        | VariableKind::Unnamed => "variable",
+        VariableKind::Global => "global",
+    };
+
+    match string_with_origins(dwarf, units, unit, entry, chain, gimli::DW_AT_name) {
+        Ok(Some(name)) => (name, None, false),
+        Ok(None) => (
+            format!("<anonymous {object_name} at {:#x}>", entry.offset().0).into(),
+            Some(Arc::from(format!("{object_name} has no name"))),
+            true,
+        ),
+        Err(error) => (
+            format!("<malformed {object_name} at {:#x}>", entry.offset().0).into(),
+            Some(error.to_string().into()),
+            false,
+        ),
+    }
+}
+
+fn unwrap_go_heap_escape(
+    go: bool,
+    name: Arc<str>,
+    type_info: TypeResolution,
+    types: &TypeArenaBuilder<'_, '_>,
+) -> (Arc<str>, TypeResolution, Option<TypeId>) {
+    let (true, Some(variable)) = (go, name.strip_prefix('&')) else {
+        return (name, type_info, None);
+    };
+    let variable = Arc::from(variable);
+    match type_info {
+        TypeResolution::Resolved(pointer) => match types.pointee(pointer) {
+            Some(target) => (variable, TypeResolution::Resolved(target), Some(pointer)),
+            None => (
+                variable,
+                TypeResolution::Malformed(
+                    "a variable Go moved to the heap is not described by a pointer".into(),
+                ),
+                None,
+            ),
+        },
+        malformed @ TypeResolution::Malformed(_) => (variable, malformed, None),
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "classifies compiler-generated/hidden status from language flags, scope, DIE, and declaration line"
+)]
+fn classify_variable_visibility(
+    flags: UnitFlags,
+    scope: &Scope,
+    entry: &gimli::DebuggingInformationEntry<Reader<'_>>,
+    kind: VariableKind,
+    name: Arc<str>,
+    nameless: bool,
+    rust_unnamed: bool,
+    declared_line: Option<microscope_core::LineNumber>,
+) -> (Arc<str>, bool, bool) {
+    let compilers = (nameless && strict_flag(entry, gimli::DW_AT_artificial) == Ok(true))
+        || (flags.go && name.starts_with(['.', '#']))
+        || (flags.fortran && !name.starts_with(|c: char| c.is_ascii_alphabetic()))
+        || (flags.d && name.starts_with("__"))
+        || (flags.nim && (name.ends_with('_') || name.contains("__")))
+        || (flags.ada && name.contains(|c: char| c.is_ascii_uppercase()));
+    let written = flags
+        .nim
+        .then(|| nim_name(&name, kind).map(Arc::<str>::from))
+        .flatten()
+        .filter(|_| !compilers);
+    let name = written.unwrap_or(name);
+    let hidden = compilers
+        || (scope.rust.is_some()
+            && (rust_temporary(&name, rust_unnamed)
+                || (scope.rust == Some(RustScope::AsyncCaptures) && kind == VariableKind::Local)
+                || (&*name == "result"
+                    && declared_line.is_some()
+                    && declared_line == scope.awaitee)));
+    (name, compilers, hidden)
+}
+
 pub(super) fn walk_unit<'data>(
     cx: &WalkContext<'_, 'data>,
     unit_index: usize,
@@ -22,100 +881,38 @@ pub(super) fn walk_unit<'data>(
     files: &mut Files,
     declared_files: &mut die::DeclaredFiles,
 ) -> std::result::Result<(), DwarfError> {
-    let WalkContext {
-        dwarf,
-        catalog,
-        target,
-        languages,
-        instance_ids,
-        locals,
-    } = *cx;
-    let Walked {
-        objects,
-        functions,
-        calls,
-        procedures,
-        vtables,
-        go_function_entries,
-        unnamed_parameters,
-        abstract_bodies,
-        function_generics,
-        order,
-        names,
-    } = walked;
-    let units = &catalog.units;
+    let units = &cx.catalog.units;
     let unit = unit_at(units, unit_index);
 
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "`languages` holds one language for each of `units`"
-    )]
-    let unit_language = languages[unit_index];
-
-    calls.begin_unit();
-    let go = unit_language == Some(gimli::DW_LANG_Go);
-    let fortran = source_language(unit_language, None) == SourceLanguage::Fortran;
-    let d = unit_language == Some(gimli::DW_LANG_D);
-    let nim = types.produced_language(unit_index) == Some(SourceLanguage::Nim);
-    let ada = source_language(unit_language, None) == SourceLanguage::Ada;
-    let rust = unit_language == Some(gimli::DW_LANG_Rust);
-
-    let go_registers =
-        go && matches!(
-            target.architecture,
-            microscope_core::Architecture::X86_64 | microscope_core::Architecture::Aarch64
-        ) && unit_producer(dwarf, unit)?.is_some_and(|producer| {
-            producer
-                .split_once(';')
-                .is_some_and(|(_, flags)| flags.split_whitespace().any(|flag| flag == "regabi"))
-        });
-
-    let language = source_language(unit_language, types.produced_language(unit_index));
-    let native_abi = matches!(
-        target.architecture,
-        microscope_core::Architecture::X86_64 | microscope_core::Architecture::Aarch64
-    ) && matches!(
-        language,
-        SourceLanguage::C
-            | SourceLanguage::Cpp
-            | SourceLanguage::Rust
-            | SourceLanguage::Zig
-            | SourceLanguage::Nim
-            | SourceLanguage::Odin
-            | SourceLanguage::Fortran
-            | SourceLanguage::D
-            | SourceLanguage::Ada
-    );
-    let fused_blocks = if go {
-        fused_block_ranges(dwarf, unit, &catalog.code)?
+    walked.calls.begin_unit();
+    let flags = UnitFlags::for_unit(cx, unit_index, unit, types)?;
+    let fused_blocks = if flags.go {
+        fused_block_ranges(cx.dwarf, unit, &cx.catalog.code)?
     } else {
         HashMap::new()
     };
 
+    let mut state = UnitWalker {
+        cx,
+        unit_index,
+        unit,
+        flags,
+        fused_blocks,
+        walked,
+        types,
+        files,
+        declared_files,
+    };
+
     let mut walk = DieWalk::new(unit)?;
     let mut scopes = Vec::<Option<Scope>>::new();
-
     let mut concrete = Vec::<ConcreteRoutine>::new();
 
     while let Some(die) = walk.next()? {
         let depth = usize::try_from(die.depth).map_err(|_| DwarfError::InvalidEntryDepth)?;
         scopes.truncate(depth);
         while let Some(routine) = concrete.pop_if(|routine| routine.depth >= depth) {
-            add_abstract_only_variables(
-                dwarf,
-                units,
-                &routine,
-                &mut AbstractTargets {
-                    objects,
-                    functions,
-                    order,
-                    names,
-                    types,
-                    files,
-                    bodies: abstract_bodies,
-                    locals,
-                },
-            )?;
+            state.flush_abstract(&routine)?;
         }
 
         if !main_walk_reads(die.tag, depth) {
@@ -124,7 +921,6 @@ pub(super) fn walk_unit<'data>(
             } else {
                 scopes.last().and_then(Clone::clone)
             };
-
             scopes.push(scope);
             continue;
         }
@@ -146,209 +942,7 @@ pub(super) fn walk_unit<'data>(
             routine.covered.insert(origin);
         }
 
-        let scope = match entry.tag() {
-            gimli::DW_TAG_subprogram => {
-                let defined = strict_flag(entry, gimli::DW_AT_declaration) == Ok(false);
-
-                if defined {
-                    types.reach(unit_index, entry.attr_value(gimli::DW_AT_type));
-                }
-
-                let ranges =
-                    die_code_ranges(dwarf, unit, entry, &catalog.code).map(Arc::<[_]>::from)?;
-                let key = DieKey {
-                    unit: unit_index,
-                    offset: entry.offset().0,
-                };
-
-                if rust
-                    && defined
-                    && !ranges.is_empty()
-                    && let Some(instance) = instance_ids.get(&key)
-                {
-                    let generics = types.function_generics(key);
-                    if !generics.is_empty() {
-                        function_generics.insert(*instance, Arc::from(generics));
-                    }
-                }
-
-                let function = functions.len();
-
-                if go && defined {
-                    let entry_address = entry
-                        .attr_value(gimli::DW_AT_low_pc)
-                        .map(|value| unit_dwarf(dwarf, unit).attr_address(unit, value))
-                        .transpose()?
-                        .flatten()
-                        .map(ImageAddress::new)
-                        .filter(|address| ranges.iter().any(|range| range.contains(*address)));
-                    if let Some(address) = entry_address {
-                        go_function_entries.push((address, row(function)));
-                    }
-                }
-
-                functions.push(Function {
-                    ranges: Arc::clone(&ranges),
-                    objects: Vec::new(),
-                    name: if go {
-                        origin_chain(units, unit_index, entry)
-                            .ok()
-                            .and_then(|chain| {
-                                string_with_origins(
-                                    dwarf,
-                                    units,
-                                    unit,
-                                    entry,
-                                    &chain,
-                                    gimli::DW_AT_name,
-                                )
-                                .ok()
-                            })
-                            .flatten()
-                    } else {
-                        None
-                    },
-                    captures: Ok(Vec::new()),
-                    returns: if go_registers && defined {
-                        Some(returns::ReturnConvention::GoRegisters)
-                    } else if native_abi && defined {
-                        abi_returns(
-                            dwarf,
-                            units,
-                            unit_index,
-                            unit,
-                            entry,
-                            language,
-                            target.calling_convention(),
-                            types,
-                        )
-                    } else {
-                        None
-                    },
-                });
-                let frame_base = copy_optional_location(
-                    dwarf,
-                    &mut types.pool.lock().unwrap_or_else(PoisonError::into_inner),
-                    unit_index,
-                    unit,
-                    entry.attr_value(gimli::DW_AT_frame_base),
-                    MetadataAbsence::NoFrameBase,
-                );
-                calls.function(dwarf, units, unit_index, entry, &ranges, frame_base.clone());
-
-                Some(Scope {
-                    ranges,
-                    lexical_depth: 0,
-                    frame_base,
-                    routine: true,
-                    function,
-                    instance: None,
-                    code_instance: instance_ids
-                        .get(&DieKey {
-                            unit: unit_index,
-                            offset: entry.offset().0,
-                        })
-                        .copied(),
-                    go_file: if go {
-                        declared_file(dwarf, units, unit_index, entry, files)
-                    } else {
-                        None
-                    },
-                    malformed: None,
-                    defined,
-                    rust: rust.then(|| RustScope::routine(dwarf, units, unit_index, unit, entry)),
-                    awaitee: None,
-                })
-            }
-            gimli::DW_TAG_lexical_block => parent.as_ref().map(|parent| {
-                let own = fused_blocks.get(&entry.offset().0).map_or_else(
-                    || die_code_ranges(dwarf, unit, entry, &catalog.code),
-                    |fused| Ok(fused.clone()),
-                );
-                let (ranges, malformed) = match own.map(Arc::<[_]>::from) {
-                    Ok(ranges) if !ranges.is_empty() => (ranges, None),
-                    Ok(_) => (Arc::clone(&parent.ranges), None),
-                    Err(error) => (Arc::clone(&parent.ranges), Some(error.to_string().into())),
-                };
-
-                Scope {
-                    ranges,
-                    lexical_depth: parent.lexical_depth.saturating_add(1),
-                    frame_base: parent.frame_base.clone(),
-                    routine: parent.routine,
-                    function: parent.function,
-                    instance: parent.instance,
-                    code_instance: parent.code_instance,
-                    go_file: parent.go_file,
-                    rust: parent.rust.map(|_| RustScope::Other),
-                    awaitee: if parent.rust.is_some() {
-                        origin_awaitee(dwarf, units, unit_index, entry).or(parent.awaitee)
-                    } else {
-                        None
-                    },
-                    malformed: malformed.or_else(|| parent.malformed.clone()),
-                    defined: parent.defined,
-                }
-            }),
-            gimli::DW_TAG_inlined_subroutine => parent.as_ref().map(|parent| {
-                let instance = instance_ids
-                    .get(&DieKey {
-                        unit: unit_index,
-                        offset: entry.offset().0,
-                    })
-                    .copied();
-                let (ranges, malformed) = match die_code_ranges(dwarf, unit, entry, &catalog.code)
-                    .map(Arc::<[_]>::from)
-                {
-                    Ok(ranges) if ranges.is_empty() => (
-                        Vec::new().into(),
-                        Some(Arc::from("inlined subroutine has no address ranges")),
-                    ),
-                    Ok(_) if instance.is_none() => (
-                        Vec::new().into(),
-                        Some(Arc::from("inlined subroutine has no code instance")),
-                    ),
-                    Ok(ranges) => (ranges, None),
-                    Err(error) => (Vec::new().into(), Some(error.to_string().into())),
-                };
-
-                Scope {
-                    ranges,
-                    lexical_depth: parent.lexical_depth.saturating_add(1),
-                    frame_base: parent.frame_base.clone(),
-                    routine: true,
-                    function: parent.function,
-                    instance,
-                    code_instance: instance,
-                    go_file: if go {
-                        declared_file(dwarf, units, unit_index, entry, files)
-                    } else {
-                        None
-                    },
-                    rust: parent
-                        .rust
-                        .map(|_| RustScope::routine(dwarf, units, unit_index, unit, entry)),
-                    awaitee: None,
-                    malformed: malformed.or_else(|| parent.malformed.clone()),
-                    defined: parent.defined,
-                }
-            }),
-            tag if is_type_scope(tag) => None,
-            _ => parent.clone(),
-        };
-
-        let scope = if entry.tag() != gimli::DW_TAG_subprogram
-            && parent
-                .as_ref()
-                .is_some_and(|parent| parent.ranges.is_empty())
-        {
-            scope.map(|mut scope| {
-                scope.ranges = Vec::new().into();
-                scope
-            })
-        } else {
-            scope
-        };
+        let scope = state.enter_scope(entry, parent.as_ref())?;
 
         if matches!(
             entry.tag(),
@@ -370,350 +964,15 @@ pub(super) fn walk_unit<'data>(
             });
         }
 
-        match entry.tag() {
-            gimli::DW_TAG_call_site | gimli::DW_TAG_GNU_call_site => {
-                if let Some(parent) = parent.as_ref().filter(|parent| parent.defined) {
-                    calls.site(
-                        dwarf,
-                        &mut types.pool.lock().unwrap_or_else(PoisonError::into_inner),
-                        units,
-                        unit_index,
-                        entry,
-                        parent.function,
-                        depth,
-                    );
-                }
-            }
-            gimli::DW_TAG_call_site_parameter | gimli::DW_TAG_GNU_call_site_parameter => {
-                calls.parameter(
-                    dwarf,
-                    &mut types.pool.lock().unwrap_or_else(PoisonError::into_inner),
-                    units,
-                    unit_index,
-                    entry,
-                    depth,
-                );
-            }
-            gimli::DW_TAG_dwarf_procedure => {
-                if let Some(offset) = debug_info_offset(units, unit_index, entry) {
-                    let location = copy_optional_location(
-                        dwarf,
-                        &mut types.pool.lock().unwrap_or_else(PoisonError::into_inner),
-                        unit_index,
-                        unit,
-                        entry.attr_value(gimli::DW_AT_location),
-                        MetadataAbsence::NoLocation,
-                    );
-                    procedures.push((offset, location));
-                }
-            }
-            _ => {}
-        }
-
-        if depth == 1
-            && entry.tag() == gimli::DW_TAG_variable
-            && let Some((address, ty)) = rust_vtable(dwarf, unit_index, unit, entry, types)
-        {
-            vtables.push((address, ty));
-        }
-
-        if depth == 1
-            && types::is_type_die_tag(entry.tag())
-            && identity::go_runtime_type(entry).is_some()
-        {
-            types.resolve(DieKey {
-                unit: unit_index,
-                offset: entry.offset().0,
-            });
-        }
-
-        let kind = match entry.tag() {
-            gimli::DW_TAG_variable => Some(VariableKind::Local),
-            gimli::DW_TAG_formal_parameter => Some(VariableKind::Parameter),
-            _ => None,
-        };
-
-        if entry.tag() == gimli::DW_TAG_variable
-            && let Some(scope) = parent.as_ref().filter(|scope| scope.routine)
-            && let Some(offset) = entry.attr_value(DW_AT_GO_CLOSURE_OFFSET)
-        {
-            let (type_unit, type_value) = type_with_origins(unit_index, entry, &[]);
-            let capture = match (offset.udata_value(), copy_name(dwarf, unit, entry)) {
-                (Some(offset), Ok(Some(name))) => Ok(Capture {
-                    name,
-                    offset,
-                    type_info: types.variable_type(type_unit, type_value),
-                }),
-                _ => Err(Arc::from("a closure's captured variable is malformed")),
-            };
-
-            #[expect(
-                clippy::indexing_slicing,
-                reason = "a scope's function is the index the walk pushed it at"
-            )]
-            let captures = &mut functions[scope.function].captures;
-
-            match capture {
-                Ok(capture) => {
-                    if let Ok(captures) = captures {
-                        captures.push(capture);
-                    }
-                }
-                Err(reason) => *captures = Err(reason),
-            }
-        }
-
-        let owning_scope = kind.and_then(|kind| {
-            parent.as_ref().filter(|scope| {
-                !scope.ranges.is_empty() && (kind == VariableKind::Local || scope.routine)
-            })
-        });
-
-        if kind.is_some() && locals == Locals::LeftOut {
-            if kind == Some(VariableKind::Parameter)
-                && let Some(instance) = owning_scope.and_then(|scope| scope.code_instance)
-            {
-                let chain = origin_chain(units, unit_index, entry).unwrap_or_default();
-                let named = matches!(
-                    string_with_origins(dwarf, units, unit, entry, &chain, gimli::DW_AT_name),
-                    Ok(Some(_))
-                );
-                let (type_unit, type_value) = type_with_origins(unit_index, entry, &chain);
-                if !named
-                    && let TypeResolution::Resolved(ty) = types.variable_type(type_unit, type_value)
-                {
-                    unnamed_parameters.push((instance, ty, None));
-                }
-            }
-        } else if let Some(kind) = kind {
-            if owning_scope.is_none() && parent.as_ref().is_some_and(|scope| scope.defined) {
-                types.reach(unit_index, entry.attr_value(gimli::DW_AT_type));
-            }
-
-            if let Some(scope) = owning_scope {
-                let (chain, chain_error) = match origin_chain(units, unit_index, entry) {
-                    Ok(chain) => (chain, None),
-                    Err(error) => (Vec::new(), Some(Arc::from(error.to_string()))),
-                };
-
-                let kind = if kind == VariableKind::Parameter
-                    && go
-                    && entry
-                        .attr_value(gimli::DW_AT_variable_parameter)
-                        .or_else(|| {
-                            chain.iter().find_map(|(_, origin)| {
-                                origin.attr_value(gimli::DW_AT_variable_parameter)
-                            })
-                        })
-                        .is_some_and(|value| {
-                            matches!(value, gimli::AttributeValue::Flag(true))
-                                || value.udata_value() == Some(1)
-                        }) {
-                    VariableKind::Result
-                } else {
-                    kind
-                };
-
-                let object_name = match kind {
-                    VariableKind::Parameter => "parameter",
-                    VariableKind::Result | VariableKind::Returned => "result",
-                    VariableKind::Local
-                    | VariableKind::Captured
-                    | VariableKind::Module
-                    | VariableKind::Unnamed => "variable",
-                    VariableKind::Global => "global",
-                };
-
-                let mut nameless = false;
-                let (name, name_error) =
-                    match string_with_origins(dwarf, units, unit, entry, &chain, gimli::DW_AT_name)
-                    {
-                        Ok(Some(name)) => (name, None),
-                        Ok(None) => {
-                            nameless = true;
-                            (
-                                format!("<anonymous {object_name} at {:#x}>", entry.offset().0)
-                                    .into(),
-                                Some(Arc::from(format!("{object_name} has no name"))),
-                            )
-                        }
-                        Err(error) => (
-                            format!("<malformed {object_name} at {:#x}>", entry.offset().0).into(),
-                            Some(error.to_string().into()),
-                        ),
-                    };
-
-                *order = order.checked_add(1).ok_or_else(|| {
-                    DwarfError::MalformedVariable("data-object DIE order overflows".into())
-                })?;
-                let declaration = die::declaration_remembering_files(
-                    dwarf,
-                    units,
-                    unit,
-                    entry,
-                    &chain,
-                    files,
-                    declared_files,
-                )
-                .map(|declaration| {
-                    declaration.or_else(|| {
-                        let line = entry
-                            .attr(gimli::DW_AT_decl_line)
-                            .and_then(gimli::Attribute::udata_value)
-                            .and_then(microscope_core::LineNumber::new)?;
-                        Some(SourceLocation {
-                            file: scope.go_file?,
-                            line,
-                            column: None,
-                        })
-                    })
-                });
-                let (ranges, scope_error) = data_object_scope_ranges(scope, entry);
-
-                let go_declaration = match (go, kind, &declaration) {
-                    (true, VariableKind::Local, Ok(Some(declared))) => {
-                        Some(Box::new(visibility::GoDeclaration {
-                            location: declared.clone(),
-                            instance: scope.code_instance,
-                        }))
-                    }
-                    _ => None,
-                };
-
-                let (type_unit, type_value) = type_with_origins(unit_index, entry, &chain);
-                let type_info = types.variable_type(type_unit, type_value);
-
-                let (name, type_info, escaped) = match (go, name.strip_prefix('&')) {
-                    (true, Some(variable)) => {
-                        let variable = Arc::from(variable);
-                        match type_info {
-                            TypeResolution::Resolved(pointer) => match types.pointee(pointer) {
-                                Some(target) => (
-                                    variable,
-                                    TypeResolution::Resolved(target),
-                                    Some(pointer),
-                                ),
-                                None => (
-                                    variable,
-                                    TypeResolution::Malformed(
-                                        "a variable Go moved to the heap is not described by a pointer"
-                                            .into(),
-                                    ),
-                                    None,
-                                ),
-                            },
-                            malformed @ TypeResolution::Malformed(_) => {
-                                (variable, malformed, None)
-                            }
-                        }
-                    }
-                    _ => (name, type_info, None),
-                };
-
-                let rust_unnamed =
-                    scope.rust.is_some() && kind == VariableKind::Parameter && name_error.is_some();
-                let declared_line = declaration
-                    .as_ref()
-                    .ok()
-                    .and_then(|declared| declared.as_ref().map(|declared| declared.line));
-                let compilers = (nameless
-                    && strict_flag(entry, gimli::DW_AT_artificial) == Ok(true))
-                    || (go && name.starts_with(['.', '#']))
-                    || (fortran && !name.starts_with(|c: char| c.is_ascii_alphabetic()))
-                    || (d && name.starts_with("__"))
-                    || (nim && (name.ends_with('_') || name.contains("__")))
-                    || (ada && name.contains(|c: char| c.is_ascii_uppercase()));
-                let written = nim
-                    .then(|| nim_name(&name, kind).map(Arc::<str>::from))
-                    .flatten()
-                    .filter(|_| !compilers);
-                let name = written.unwrap_or(name);
-                let hidden = compilers
-                    || (scope.rust.is_some()
-                        && (rust_temporary(&name, rust_unnamed)
-                            || (scope.rust == Some(RustScope::AsyncCaptures)
-                                && kind == VariableKind::Local)
-                            || (&*name == "result"
-                                && declared_line.is_some()
-                                && declared_line == scope.awaitee)));
-
-                if scope.rust.is_some()
-                    && &*name == "__awaitee"
-                    && let Some(Some(enclosing)) = scopes.last_mut()
-                {
-                    enclosing.awaitee = declared_line;
-                }
-
-                if kind == VariableKind::Parameter
-                    && name_error.is_some()
-                    && let (Some(instance), TypeResolution::Resolved(ty)) =
-                        (scope.code_instance, &type_info)
-                {
-                    unnamed_parameters.push((instance, *ty, Some(objects.len())));
-                }
-
-                types
-                    .budget
-                    .charge("data objects", size_of::<DataObject>())?;
-
-                #[expect(
-                    clippy::indexing_slicing,
-                    reason = "a scope's function is the index the walk pushed it at"
-                )]
-                let owner = &mut functions[scope.function];
-                owner.objects.push(row(objects.len()));
-                objects.push(DataObject {
-                    debug_info_offset: debug_info_offset(units, unit_index, entry),
-                    kind,
-                    name: names.intern(name),
-                    declaration: declaration.as_ref().ok().cloned().flatten(),
-                    ranges,
-                    go_declaration,
-                    instance: scope.instance,
-                    lexical_depth: scope.lexical_depth,
-                    order: *order,
-                    type_info,
-                    escaped,
-                    hidden,
-                    coroutine: None,
-                    value: copy_data_object_value(
-                        dwarf,
-                        &mut types.pool.lock().unwrap_or_else(PoisonError::into_inner),
-                        unit_index,
-                        unit,
-                        entry,
-                    ),
-                    frame_base: scope.frame_base.clone(),
-                    malformed: declaration
-                        .err()
-                        .map(|error| error.to_string().into())
-                        .or(scope_error)
-                        .or_else(|| scope.malformed.clone())
-                        .or(chain_error)
-                        .or_else(|| name_error.filter(|_| !rust_unnamed && !compilers)),
-                });
-            }
-        }
+        state.record_aux_entries(entry, parent.as_ref(), depth);
+        state.record_go_closure_capture(entry, parent.as_ref());
+        state.record_variable(entry, parent.as_ref(), &mut scopes)?;
 
         scopes.push(scope);
     }
 
     while let Some(routine) = concrete.pop() {
-        add_abstract_only_variables(
-            dwarf,
-            units,
-            &routine,
-            &mut AbstractTargets {
-                objects,
-                functions,
-                order,
-                names,
-                types,
-                files,
-                bodies: abstract_bodies,
-                locals,
-            },
-        )?;
+        state.flush_abstract(&routine)?;
     }
 
     Ok(())
