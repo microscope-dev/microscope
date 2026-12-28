@@ -956,7 +956,7 @@ async fn false_condition_in_tight_loop_evaluates_in_process_without_trapping() {
         .unwrap_or_else(|| panic!("missing FALSE_COND_MS in output:\n{output}"));
     assert!(
         elapsed_ms < 1500.0,
-        "100k false condition hits took {elapsed_ms:.2} ms (expected in-process eval << 1500 ms)"
+        "100k false condition hits took {elapsed_ms:.2} ms CPU time (expected in-process eval << 1500 ms)"
     );
 }
 
