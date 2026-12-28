@@ -45,7 +45,7 @@ struct Proven {
     traps: Vec<CopiedTrap>,
 }
 
-pub(crate) struct CopiedTrap {
+pub struct CopiedTrap {
     pub(super) address: u64,
     pub(super) original: u8,
 }
@@ -162,14 +162,14 @@ fn add_module<P: TargetRead>(ctrl: &mut Controller<P>, module: RuntimeModule) {
     });
 }
 
-pub(crate) struct CopyTables<'a> {
+pub struct CopyTables<'a> {
     pub modules: &'a mut BTreeMap<ModuleId, RuntimeModule>,
     pub code_copies: &'a mut BTreeMap<(u64, u64), Copy>,
     pub next_module_id: &'a mut u32,
     pub next_image_id: &'a mut u32,
 }
 
-pub(crate) fn stored_code_in<P: TargetRead>(
+pub fn stored_code_in<P: TargetRead>(
     view: &crate::inspect::TargetView<'_, P>,
     process: &crate::inspect::ProcessView<'_>,
     pid: Pid,
@@ -208,7 +208,7 @@ fn restore_copied_traps_with<P: LiveTraceOps>(
     clippy::too_many_arguments,
     reason = "shared by both live controller and post-mortem core dump initialization"
 )]
-pub(crate) fn observe_code_copies_in<P: TargetRead>(
+pub fn observe_code_copies_in<P: TargetRead>(
     ptrace: &P,
     pid: Pid,
     breakpoints: &BTreeMap<VirtualAddress, super::BreakpointSite>,

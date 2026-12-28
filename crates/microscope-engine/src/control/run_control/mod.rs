@@ -25,7 +25,7 @@ use super::{
 use crate::target::traits::{LiveTraceOps, is_vanished_tracee};
 
 mod stops;
-pub(crate) use stops::{
+pub use stops::{
     barrier_active, begin_visible_stop, finish_barrier_if_ready, go_on_without_plan,
     handle_classified_stop, raise_barrier, reach_advance_target, refresh_thread_names, repairs,
     request_stops, restart_after_internal,
@@ -297,7 +297,7 @@ pub(super) fn advance_targets<P: LiveTraceOps>(
         .filter_map(|resolved| runtime_breakpoint_address(inferior, &resolved.location).transpose())
         .collect()
 }
-pub(crate) fn begin_execution<P: LiveTraceOps>(
+pub fn begin_execution<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
     requested_process: ProcessId,
     stop_id: StopId,
@@ -479,7 +479,7 @@ pub(super) fn reply_execution<P: LiveTraceOps>(
         }
     }
 }
-pub(crate) fn begin_pause<P: LiveTraceOps>(
+pub fn begin_pause<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
     requested_process: ProcessId,
 ) -> Result<ExecutionId> {

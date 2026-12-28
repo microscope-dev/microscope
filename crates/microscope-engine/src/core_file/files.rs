@@ -13,14 +13,14 @@ use super::elf::elf_build_id;
 use super::macho::macho_uuid_from_reader;
 use crate::{Error, Result};
 
-pub(crate) struct ModuleFile {
+pub struct ModuleFile {
     pub(crate) path: PathBuf,
     pub(crate) data: Vec<u8>,
     pub(crate) inode: u64,
     pub(crate) searched: bool,
 }
 
-pub(crate) struct ModuleLocator {
+pub struct ModuleLocator {
     sysroot: Option<Sysroot>,
     directories: Vec<ModuleDirectory>,
 }
@@ -170,7 +170,7 @@ fn file_build_id(path: &Path) -> Option<Vec<u8>> {
     macho_uuid_from_reader(&cache, file.metadata().ok()?.len()).map(|uuid| uuid.to_vec())
 }
 
-pub(crate) fn open_explicit(path: &Path) -> Result<ModuleFile> {
+pub fn open_explicit(path: &Path) -> Result<ModuleFile> {
     open(path, false)?.ok_or_else(|| Error::CoreModuleRead {
         path: path.to_owned(),
         error: io::Error::from(io::ErrorKind::NotFound),
@@ -226,7 +226,7 @@ fn read_opened(
     }))
 }
 
-pub(crate) fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().fold(String::new(), |mut text, byte| {
         let _ = write!(text, "{byte:02x}");
         text

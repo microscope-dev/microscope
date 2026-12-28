@@ -43,6 +43,7 @@ pub struct ExecutableSource {
 }
 
 impl ExecutableSource {
+    #[must_use]
     pub fn described(self) -> Executable {
         Executable {
             c_library: crate::target::tls::CLibrary::of_executable(&self.data),
@@ -412,6 +413,7 @@ impl EventSender {
         self.sender.send(event)
     }
 
+    #[must_use]
     pub const fn tapped(
         sender: broadcast::Sender<DebuggerEvent>,
         tap: mpsc::UnboundedSender<DebuggerEvent>,

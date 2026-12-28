@@ -14,7 +14,7 @@ use super::{
 };
 use crate::target::traits::LiveTraceOps;
 
-pub(crate) fn edit<P: LiveTraceOps>(ctrl: &mut Controller<P>, edit: Edit) {
+pub fn edit<P: LiveTraceOps>(ctrl: &mut Controller<P>, edit: Edit) {
     if ctrl.shutdown.is_some() {
         edit.reject(Error::RequestCancelled);
         return;

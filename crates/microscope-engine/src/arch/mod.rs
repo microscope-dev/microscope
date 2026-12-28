@@ -582,6 +582,7 @@ pub fn caller_variable_register(
     }
 }
 
+#[must_use]
 pub const fn is_program_counter_for(arch: Architecture, register: RegisterId) -> bool {
     match arch {
         Architecture::X86_64 => x86_64::is_program_counter(register),

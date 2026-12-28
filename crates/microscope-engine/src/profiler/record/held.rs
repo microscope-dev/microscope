@@ -65,6 +65,7 @@ impl Batches {
         from..self.end()
     }
 
+    #[cfg(test)]
     pub(super) fn push_events(&mut self, events: Vec<SampleEvent>) -> std::ops::Range<u64> {
         if events.is_empty() {
             return self.end()..self.end();

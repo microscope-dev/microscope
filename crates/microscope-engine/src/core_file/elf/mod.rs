@@ -16,7 +16,7 @@ use crate::arch::{FloatingRegisters, Registers};
 use crate::{ImageAddress, LoadBias, VirtualAddress};
 
 use super::model::strip_deleted;
-pub(crate) use super::model::{
+pub use super::model::{
     CoreDump, CoreError, CoreFileMapping, CoreMemory, CoreMemoryError, CoreProcess, CoreSegment,
     CoreSignal, CoreThread, FileBacking, ImageMappings, ParsedCore, image_mappings, invalid,
 };
@@ -46,9 +46,9 @@ const MAX_BUILD_ID_NOTES: u64 = 64 * 1024;
 
 const MAX_RECORDED_HEADER: u64 = 64 * 1024;
 
-pub(crate) const AT_PHDR: u64 = 3;
+pub const AT_PHDR: u64 = 3;
 
-pub(crate) const AT_ENTRY: u64 = 9;
+pub const AT_ENTRY: u64 = 9;
 
 pub(super) fn parse_elf<'data, R: ReadRef<'data>>(
     data: R,
@@ -519,7 +519,7 @@ fn parse_files(bytes: &[u8]) -> Result<Vec<CoreFileMapping>, CoreError> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SavedHeader {
+pub enum SavedHeader {
     Elf,
 
     Data,
@@ -527,10 +527,7 @@ pub(crate) enum SavedHeader {
     Unsaved,
 }
 
-pub(crate) fn saved_header(
-    core: &CoreDump,
-    image: &ImageMappings,
-) -> Result<SavedHeader, CoreError> {
+pub fn saved_header(core: &CoreDump, image: &ImageMappings) -> Result<SavedHeader, CoreError> {
     let mut magic = [0; 4];
     match core.read_saved(image.start(), &mut magic) {
         Ok(()) if magic == ELF_MAGIC => Ok(SavedHeader::Elf),
@@ -540,11 +537,11 @@ pub(crate) fn saved_header(
     }
 }
 
-pub(crate) fn is_elf(data: &[u8]) -> bool {
+pub fn is_elf(data: &[u8]) -> bool {
     data.starts_with(&ELF_MAGIC)
 }
 
-pub(crate) fn elf_build_id<'data, R: ReadRef<'data>>(data: R) -> Option<&'data [u8]> {
+pub fn elf_build_id<'data, R: ReadRef<'data>>(data: R) -> Option<&'data [u8]> {
     let header = elf::FileHeader64::<LittleEndian>::parse(data).ok()?;
     let endian = header.endian().ok()?;
     for segment in header.program_headers(endian, data).ok()? {
@@ -589,7 +586,7 @@ fn whole_notes(
     Some(whole)
 }
 
-pub(crate) fn recorded_build_id(
+pub fn recorded_build_id(
     core: &CoreDump,
     image: &ImageMappings,
 ) -> Result<Option<Vec<u8>>, CoreError> {
@@ -607,7 +604,7 @@ pub(crate) fn recorded_build_id(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ImageEvidence {
+pub enum ImageEvidence {
     BuildId,
 
     SavedContent { compared: u64 },
@@ -618,7 +615,7 @@ pub(crate) enum ImageEvidence {
 }
 
 #[derive(Debug)]
-pub(crate) enum ImageVerification {
+pub enum ImageVerification {
     Placed {
         image: ImageMappings,
         load_bias: LoadBias,
@@ -639,7 +636,7 @@ struct FileSegment {
     executable: bool,
 }
 
-pub(crate) fn verify_image(
+pub fn verify_image(
     core: &CoreDump,
     image: &ImageMappings,
     file: &[u8],
@@ -1004,7 +1001,7 @@ fn compare_read_only_content(
     Ok(Ok(compared))
 }
 
-pub(crate) fn fuzz(data: &[u8]) {
+pub fn fuzz(data: &[u8]) {
     let Ok(core) = CoreDump::from_bytes(data.into()) else {
         return;
     };

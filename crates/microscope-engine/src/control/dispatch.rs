@@ -1,8 +1,8 @@
-use super::super::ControllerMessage;
 use super::classify::{is_stopping_signal_for, is_superseded};
 use super::session::{Session, Shutdown};
 use super::signals::Signal;
 use crate::ThreadId as Pid;
+use crate::backend::ControllerMessage;
 use crate::inspect::selected_frame;
 use crate::protocol::{
     ConfigRequest, ControlRequest, DebuggerEvent, ExitStatus, InferiorState, InspectRequest,

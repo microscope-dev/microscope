@@ -252,6 +252,7 @@ pub struct Asleep {
 
 #[cfg(test)]
 impl Asleep {
+    #[must_use]
     pub fn from_record(record: &[u8]) -> Option<Self> {
         asleep(record)
     }

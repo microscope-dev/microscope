@@ -501,6 +501,7 @@ pub trait RuntimeEnvOps {
 pub trait LiveTraceOps: TargetRead + ControlOps + ProcessDiscovery + RuntimeEnvOps {}
 impl<T: TargetRead + ControlOps + ProcessDiscovery + RuntimeEnvOps + ?Sized> LiveTraceOps for T {}
 
+#[must_use]
 pub fn is_vanished_tracee(error: &crate::Error) -> bool {
     let crate::Error::Backend(detail) = error else {
         return false;

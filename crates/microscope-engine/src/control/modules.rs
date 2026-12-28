@@ -18,7 +18,7 @@ use crate::{
 use super::breakpoints::MovedCode;
 use super::{Controller, RuntimeModule, TargetError, backend_error};
 
-pub(crate) fn locate_tls_modules_in(
+pub fn locate_tls_modules_in(
     c_library: CLibrary,
     main_id: crate::ModuleId,
     modules: &mut BTreeMap<crate::ModuleId, RuntimeModule>,
@@ -115,7 +115,7 @@ pub fn reset_runtime_modules<P: TargetRead>(ctrl: &mut Controller<P>) {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct ModuleRefresh {
+pub struct ModuleRefresh {
     pub(crate) changed: bool,
     pub(crate) lost_locations: bool,
 }

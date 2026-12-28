@@ -61,7 +61,7 @@ const fn inherit_flags(follow_descendants: bool) -> u64 {
     }
 }
 
-fn linux_event_selector(event: crate::target::perf_types::SampleEventKind) -> (u32, u64) {
+const fn linux_event_selector(event: crate::target::perf_types::SampleEventKind) -> (u32, u64) {
     use crate::target::perf_types::SampleEventKind;
     match event {
         SampleEventKind::Cycles => (sys::TYPE_HARDWARE, sys::COUNT_HW_CPU_CYCLES),
@@ -418,11 +418,10 @@ pub(super) fn into_rings_with_precision_bpf(
     })
 }
 
-/// Probes whether hardware `cycles` sampling (IBS / PEBS / imprecise PMU) can
-/// be opened by this process on `first_cpu` (or the first allowed CPU).
-/// Returns whether this process may open a `perf_event` covering kernel CPU time
-/// (`exclude_kernel == 0`), which succeeds under `CAP_PERFMON`/`CAP_SYS_ADMIN` even
-/// when `kernel.perf_event_paranoid > 1`.
+/// Returns whether this process may open a `perf_event` covering kernel CPU time.
+///
+/// `exclude_kernel == 0` succeeds under `CAP_PERFMON`/`CAP_SYS_ADMIN` even when
+/// `kernel.perf_event_paranoid > 1`.
 #[must_use]
 pub fn can_sample_kernel() -> bool {
     let attr = sys::Attr {
@@ -483,10 +482,12 @@ pub(super) fn threads(pid: u32) -> std::io::Result<Vec<u32>> {
     Ok(threads)
 }
 
+#[must_use]
 pub fn descendants(pid: u32) -> Vec<u32> {
     descendants_except(pid, &std::collections::BTreeSet::new())
 }
 
+#[must_use]
 pub fn descendants_except(pid: u32, skip: &std::collections::BTreeSet<u32>) -> Vec<u32> {
     let mut children: std::collections::BTreeMap<u32, Vec<u32>> = std::collections::BTreeMap::new();
     for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
@@ -810,6 +811,7 @@ pub const fn held_program_bias(_pid: u32, _events: &Events) -> Option<crate::Loa
     None
 }
 
+#[must_use]
 pub fn program_bias(pid: u32) -> Option<crate::LoadBias> {
     use std::os::unix::fs::MetadataExt;
     let inode = std::fs::metadata(format!("/proc/{pid}/exe")).ok()?.ino();
@@ -831,10 +833,11 @@ pub fn program_bias(pid: u32) -> Option<crate::LoadBias> {
     .map(|(_, bias)| bias)
 }
 
-/// Where the kernel loads `program` without address randomization. A PIE's address depends
-/// on its alignment and, without an interpreter, on its size and the stack limit, so this
-/// starts the program, reads the address while it is stopped at its `execve`, and kills it
-/// before it runs.
+/// Where the kernel loads `program` without address randomization.
+///
+/// A PIE's address depends on its alignment and, without an interpreter, on its
+/// size and the stack limit, so this starts the program, reads the address
+/// while it is stopped at its `execve`, and kills it before it runs.
 pub fn unrandomized_bias(program: &std::path::Path) -> std::io::Result<crate::LoadBias> {
     use super::super::native::wait_for;
     use crate::target::events::WaitEvent;
@@ -1131,12 +1134,14 @@ fn gate(
     );
 }
 
+#[must_use]
 pub fn own_vdso() -> Option<(Vec<u8>, u64)> {
     crate::backend::own_vdso()
 }
 
 pub(super) use crate::target::perf_types::Mapped;
 
+#[must_use]
 pub fn identify(mmap: &decode::Mmap<'_>) -> Option<(PathBuf, crate::LoadBias)> {
     use std::os::unix::ffi::OsStrExt;
     if !mmap.executable || !mmap.path.starts_with(b"/") || jit::is_anonymous_code(mmap) {
@@ -1278,6 +1283,7 @@ pub fn copy_of<K: Copy>(
     prove(range, sources, &mut probe, &mut compare)
 }
 
+#[must_use]
 pub fn stored_code(
     pid: u32,
     info: &crate::debug_info::DebugInfo,
@@ -1287,6 +1293,7 @@ pub fn stored_code(
     stored_code_of(&code_keepers(info), pid, loaded, mapped)
 }
 
+#[must_use]
 pub fn code_keepers(
     info: &crate::debug_info::DebugInfo,
 ) -> Vec<std::sync::Arc<dyn crate::runtime_model::RuntimeModel>> {
@@ -1396,11 +1403,13 @@ pub fn write_memory(pid: u32, address: u64, bytes: &[u8]) -> std::io::Result<()>
     }
 }
 
+#[must_use]
 pub fn tsc_is_the_clock() -> bool {
     std::fs::read_to_string("/sys/devices/system/clocksource/clocksource0/current_clocksource")
         .is_ok_and(|source| source.trim() == "tsc")
 }
 
+#[must_use]
 pub fn tsc_anchor() -> (u64, u64) {
     let monotonic = || {
         nix::time::clock_gettime(nix::time::ClockId::CLOCK_MONOTONIC).map_or(0, |time| {

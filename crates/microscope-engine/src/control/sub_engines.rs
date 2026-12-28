@@ -24,7 +24,7 @@ use crate::target::traits::ModuleMapping;
 
 /// Session-persistent executable metadata paired with per-process dynamic
 /// modules, mappings, V8 code copies, and landing-pad caches.
-pub(crate) struct ModuleRegistry {
+pub struct ModuleRegistry {
     // Session-persistent spec / launch metadata
     pub(crate) main: MainProgram,
     pub(crate) launched: MainProgram,
@@ -106,7 +106,7 @@ impl ModuleRegistry {
 /// Session-persistent user trap specifications (breakpoints, catchpoints,
 /// signal policies, exec stop mode) that survive across restarts and re-attaches.
 #[derive(Default)]
-pub(crate) struct TrapManager {
+pub struct TrapManager {
     pub(crate) breakpoints: breakpoints::UserBreakpoints,
     pub(crate) frozen_exit_locations:
         BTreeMap<crate::BreakpointId, Arc<[crate::ResolvedBreakpointLocation]>>,
@@ -136,7 +136,7 @@ impl TrapManager {
 /// Per-process installed trap sites (`0xcc` sites, `DR0..DR3` watchpoints,
 /// stack-move / interpreted-move / managed runtime sites). Dropped with `Inferior`.
 #[derive(Default)]
-pub(crate) struct ProcessTraps {
+pub struct ProcessTraps {
     pub(crate) breakpoints: BTreeMap<VirtualAddress, BreakpointSite>,
     pub(crate) plan_sites: BTreeMap<ExecutionId, BTreeSet<VirtualAddress>>,
     pub(crate) former_sites: BTreeMap<VirtualAddress, crate::arch::SavedTrap>,
@@ -149,7 +149,7 @@ pub(crate) struct ProcessTraps {
 
 /// Session-persistent stepping configuration (`step_into_runtime`, `step_skips`).
 #[derive(Default)]
-pub(crate) struct StepEngine {
+pub struct StepEngine {
     pub(crate) step_into_runtime: bool,
     pub(crate) step_skips: crate::StepSkips,
 }
@@ -157,7 +157,7 @@ pub(crate) struct StepEngine {
 /// Per-process in-flight runtime stepping, assignment, and indirect-call state.
 /// Dropped with `Inferior`.
 #[derive(Default)]
-pub(crate) struct ProcessSteps {
+pub struct ProcessSteps {
     pub(crate) next_runtime_step: u64,
     pub(crate) runtime_step: Option<(RuntimeId, crate::runtime_model::RuntimeStep)>,
     pub(crate) pending_returned: Option<(
@@ -177,7 +177,7 @@ pub(crate) struct ProcessSteps {
 /// Session-persistent runtime configuration (`exception_stops`) and per-image
 /// `RuntimeModel` binding cache.
 #[derive(Default)]
-pub(crate) struct RuntimeCoordinator {
+pub struct RuntimeCoordinator {
     pub(crate) exception_stops: crate::ExceptionStops,
     pub(crate) models: runtimes::RuntimeCache,
 }
@@ -185,7 +185,7 @@ pub(crate) struct RuntimeCoordinator {
 /// Per-process runtime hooks, injected Python debug agents, Node CDP inspectors,
 /// and persistent per-process isolate/interpreter numbering. Dropped with `Inferior`.
 #[derive(Default)]
-pub(crate) struct ProcessRuntimes {
+pub struct ProcessRuntimes {
     pub(super) hooks: BTreeMap<VirtualAddress, language_exceptions::HookSite>,
     pub(super) agents: BTreeMap<RuntimeId, runtime_agents::Installation>,
     pub(super) agent_pause: Option<std::time::Instant>,

@@ -52,7 +52,7 @@ pub use tls::RunningTls;
 const CONTROLLER_THREAD_NAME: &str = "microscope-linux";
 const WAITER_THREAD_NAME: &str = "microscope-waitpid";
 
-pub(crate) fn errno_from_nix(error: nix::errno::Errno) -> TargetErrno {
+pub(crate) const fn errno_from_nix(error: nix::errno::Errno) -> TargetErrno {
     match error {
         nix::errno::Errno::EPERM => TargetErrno::EPERM,
         nix::errno::Errno::ESRCH => TargetErrno::ESRCH,
@@ -111,10 +111,12 @@ pub fn running_thread_pointers(pid: u32) -> std::result::Result<Vec<(u64, u64)>,
     tls::running_thread_pointers(Pid::from_raw(pid))
 }
 
+#[must_use]
 pub fn thread_start_time(process: crate::model::Pid, thread: crate::model::Tid) -> Option<u64> {
     proc_status::thread_start_time(process, thread)
 }
 
+#[must_use]
 pub fn process_exited(process: crate::model::Pid) -> bool {
     proc_status::process_exited(process)
 }
@@ -124,10 +126,12 @@ pub fn process_cwd(pid: u32) -> Option<std::path::PathBuf> {
     std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
 }
 
+#[must_use]
 pub fn process_start_time(process: i32) -> Option<u64> {
     proc_status::process_start_time(process)
 }
 
+#[must_use]
 pub fn target_thread_ids(
     process: u32,
     threads: &[crate::ThreadId],
@@ -142,10 +146,12 @@ pub fn target_thread_ids(
         .collect()
 }
 
+#[must_use]
 pub fn target_thread_id(process: u32, thread: u64) -> Option<crate::runtime_model::TargetThreadId> {
     proc_status::target_thread_id(process, u32::try_from(thread).ok()?)
 }
 
+#[must_use]
 pub fn capture_thread_id(_process: u32, thread: crate::ThreadId) -> Option<u32> {
     u32::try_from(thread.get()).ok()
 }
@@ -158,6 +164,7 @@ pub fn mapped_kernel_thread_id(host: crate::ThreadId) -> std::result::Result<u32
         .ok_or_else(|| format!("debugger thread {host} is outside Linux's TID range"))
 }
 
+#[must_use]
 pub fn live_memory_pid(process: u32, thread: u64) -> u32 {
     u32::try_from(thread).unwrap_or(process)
 }
@@ -266,11 +273,13 @@ pub struct GroupBackend {
 }
 
 impl GroupBackend {
-    pub fn join(mut self) -> std::result::Result<(), ()> {
+    pub fn join(mut self) -> Result<()> {
         drop(self.tracer.take());
-        self.thread
-            .take()
-            .map_or(Ok(()), |thread| thread.join().map_err(|_| ()))
+        self.thread.take().map_or(Ok(()), |thread| {
+            thread
+                .join()
+                .map_err(|_| crate::Error::BackendThreadPanicked)
+        })
     }
 }
 
@@ -338,9 +347,11 @@ pub enum ControllerJoin {
 }
 
 impl ControllerJoin {
-    pub fn join(self) -> std::result::Result<(), ()> {
+    pub fn join(self) -> Result<()> {
         match self {
-            Self::Thread(thread) => thread.join().map_err(|_| ()),
+            Self::Thread(thread) => thread
+                .join()
+                .map_err(|_| crate::Error::BackendThreadPanicked),
             Self::Hosted(hosting) => hosting.join(),
         }
     }

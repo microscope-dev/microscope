@@ -123,7 +123,7 @@ pub(super) fn is_loader_site<P: LiveTraceOps>(
 pub(super) fn queue_module_refresh<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<()> {
     super::internal_stops::queue_internal_edit(ctrl, Edit::RefreshModules)
 }
-pub(crate) fn refresh_libraries<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<()> {
+pub fn refresh_libraries<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<()> {
     let phase = crate::span!("modules");
     let refresh = super::modules::refresh_modules(ctrl)?;
     drop(phase);

@@ -249,7 +249,7 @@ pub mod breakpoints {
             }
         }
 
-        pub fn trace_held_with(
+        pub const fn trace_held_with(
             _pid: u32,
             _options: &TraceOptions,
             _access_table: &crate::backend::ProcessAccessTable,
@@ -259,7 +259,7 @@ pub mod breakpoints {
             Err(BreakpointError(UNSUPPORTED))
         }
 
-        pub fn trace_running_with(
+        pub const fn trace_running_with(
             _pid: u32,
             _options: &TraceOptions,
             _access_table: &crate::backend::ProcessAccessTable,
@@ -269,7 +269,7 @@ pub mod breakpoints {
             Err(BreakpointError(UNSUPPORTED))
         }
 
-        pub fn trace_running_many_with(
+        pub const fn trace_running_many_with(
             _pids: &[u32],
             _options: &TraceOptions,
             _access_table: &crate::backend::ProcessAccessTable,

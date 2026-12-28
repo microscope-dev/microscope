@@ -4,7 +4,7 @@
 //! breakpoints onto child members, and coordinates group-wide stop and resume
 //! barriers across member [`Debugger`] instances.
 
-pub(crate) mod following;
+pub mod following;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
@@ -253,8 +253,7 @@ impl ProcessGroup {
         if let Some(backend) = self.backend.take() {
             tokio::task::spawn_blocking(move || backend.join())
                 .await
-                .map_err(|_| Error::BackendThreadPanicked)?
-                .map_err(|()| Error::BackendThreadPanicked)?;
+                .map_err(|_| Error::BackendThreadPanicked)??;
         }
 
         result

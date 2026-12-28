@@ -51,12 +51,14 @@ pub enum ChunkLength {
 }
 
 impl ChunkLength {
+    #[must_use]
     pub const fn bytes(self) -> u64 {
         self as u64
     }
 }
 
 impl Chunk {
+    #[must_use]
     pub const fn end(self) -> u64 {
         self.address + self.length.bytes()
     }
@@ -172,10 +174,12 @@ impl DebugRegisterPlan {
         self.slots.iter().all(Option::is_none)
     }
 
+    #[must_use]
     pub const fn slots(&self) -> &[Option<Slot>; SLOT_COUNT] {
         &self.slots
     }
 
+    #[must_use]
     pub fn free_slots(&self) -> usize {
         self.slots.iter().filter(|slot| slot.is_none()).count()
     }
@@ -230,6 +234,7 @@ impl DebugRegisterPlan {
         Ok(next)
     }
 
+    #[must_use]
     pub fn without_watchpoint(&self, id: WatchpointId) -> Self {
         let mut next = self.clone();
         for entry in &mut next.slots {
@@ -280,6 +285,7 @@ impl DebugRegisterPlan {
         );
     }
 
+    #[must_use]
     pub fn control(&self) -> u64 {
         self.slots
             .iter()
@@ -296,6 +302,7 @@ impl DebugRegisterPlan {
 
     /// Emits `DR7 = 0` first so the kernel never validates a transient half-updated
     /// address/length pair while reprogramming `DR0`-`DR3`.
+    #[must_use]
     pub fn programming_sequence(&self) -> Vec<(usize, u64)> {
         let mut writes = vec![(CONTROL_REGISTER, 0)];
         writes.extend(
@@ -352,6 +359,7 @@ impl DebugRegisterPlan {
     }
 }
 
+#[must_use]
 pub const fn status_has_hits(status: u64) -> bool {
     status & STATUS_HITS != 0
 }

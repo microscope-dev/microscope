@@ -151,6 +151,7 @@ pub fn process_mappings_at(
     perf::mappings_at(pid, addresses)
 }
 
+#[must_use]
 pub fn identify_mmap(
     mmap: &crate::target::perf_decode::Mmap<'_>,
 ) -> Option<(PathBuf, crate::LoadBias)> {
@@ -165,6 +166,7 @@ pub fn copy_of_process_memory<K: Copy>(
     perf::copy_of(pid, range, sources)
 }
 
+#[must_use]
 pub fn code_keepers(
     info: &crate::debug_info::DebugInfo,
 ) -> Vec<Arc<dyn crate::runtime_model::RuntimeModel>> {
@@ -180,6 +182,7 @@ pub fn stored_code_of(
     perf::stored_code_of(keepers, pid, loaded, mapped)
 }
 
+#[must_use]
 pub fn stored_code(
     pid: u32,
     info: &crate::debug_info::DebugInfo,
@@ -189,10 +192,12 @@ pub fn stored_code(
     perf::stored_code(pid, info, loaded, range)
 }
 
+#[must_use]
 pub fn tsc_anchor() -> (u64, u64) {
     perf::tsc_anchor()
 }
 
+#[must_use]
 pub fn tsc_is_the_clock() -> bool {
     perf::tsc_is_the_clock()
 }

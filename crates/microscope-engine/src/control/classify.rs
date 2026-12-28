@@ -267,7 +267,7 @@ pub(super) fn is_stopping_signal_for(os: crate::TargetOs, signal: Signal) -> boo
 }
 
 #[derive(Debug)]
-pub(crate) enum WatchStatus {
+pub enum WatchStatus {
     Absent,
 
     Hits(BTreeSet<WatchpointId>),
@@ -281,7 +281,7 @@ pub(crate) enum WatchStatus {
     clippy::fn_params_excessive_bools,
     reason = "the pure classifier receives every piece of native stop evidence explicitly"
 )]
-pub(crate) fn classify_stop_evidence(
+pub fn classify_stop_evidence(
     signal: Signal,
     status: String,
     siginfo: std::result::Result<SignalMetadata, Errno>,
@@ -313,7 +313,7 @@ pub(crate) fn classify_stop_evidence(
     clippy::fn_params_excessive_bools,
     reason = "the pure classifier receives every piece of native stop evidence explicitly"
 )]
-pub(crate) fn classify_stop_evidence_for(
+pub fn classify_stop_evidence_for(
     os: crate::TargetOs,
     signal: Signal,
     status: String,

@@ -20,7 +20,7 @@ use crate::arch::{FloatingRegisters, Registers};
 const MACHO_MAGIC_64_LE: [u8; 4] = [0xcf, 0xfa, 0xed, 0xfe];
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum CoreError {
+pub enum CoreError {
     #[error(transparent)]
     Io(#[from] io::Error),
 
@@ -28,17 +28,17 @@ pub(crate) enum CoreError {
     Invalid(String),
 }
 
-pub(crate) fn invalid(message: impl Into<String>) -> CoreError {
+pub fn invalid(message: impl Into<String>) -> CoreError {
     CoreError::Invalid(message.into())
 }
 
 #[derive(Debug)]
-pub(crate) enum CoreMemoryError {
+pub enum CoreMemoryError {
     Unavailable,
     Io(io::Error),
 }
 
-pub(crate) enum CoreBytes {
+pub enum CoreBytes {
     File(File),
 
     Memory(Arc<[u8]>),
@@ -70,14 +70,14 @@ fn holes(file: &File, len: u64) -> Vec<Range<u64>> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CoreProcess {
+pub struct CoreProcess {
     pub(crate) pid: u32,
     pub(crate) name: Arc<str>,
     pub(crate) arguments: Arc<str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CoreSignal {
+pub struct CoreSignal {
     pub(crate) number: i32,
     pub(crate) code: i32,
 
@@ -87,7 +87,7 @@ pub(crate) struct CoreSignal {
 }
 
 #[derive(Clone)]
-pub(crate) struct CoreThread {
+pub struct CoreThread {
     pub(crate) tid: u64,
     pub(crate) name: Option<Arc<str>>,
 
@@ -99,7 +99,7 @@ pub(crate) struct CoreThread {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CoreFileMapping {
+pub struct CoreFileMapping {
     pub(crate) start: u64,
     pub(crate) end: u64,
     pub(crate) file_offset: u64,
@@ -107,7 +107,7 @@ pub(crate) struct CoreFileMapping {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CoreSegment {
+pub struct CoreSegment {
     pub(crate) start: u64,
     pub(crate) end: u64,
     pub(crate) file_offset: u64,
@@ -117,7 +117,7 @@ pub(crate) struct CoreSegment {
     pub(crate) flags: u32,
 }
 
-pub(crate) struct CoreDump {
+pub struct CoreDump {
     pub(super) source: CoreBytes,
     target: crate::TargetDescription,
     address_bits: Option<u32>,
@@ -132,7 +132,7 @@ pub(crate) struct CoreDump {
     holes: Vec<Range<u64>>,
 }
 
-pub(crate) struct ParsedCore {
+pub struct ParsedCore {
     pub(crate) target: crate::TargetDescription,
     pub(crate) address_bits: Option<u32>,
     pub(crate) process: CoreProcess,
@@ -331,7 +331,7 @@ impl CoreDump {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ImageMappings {
+pub struct ImageMappings {
     pub(crate) path: PathBuf,
     pub(crate) mappings: Vec<CoreFileMapping>,
 }
@@ -360,7 +360,7 @@ impl ImageMappings {
     }
 }
 
-pub(crate) fn image_mappings(files: &[CoreFileMapping]) -> Vec<ImageMappings> {
+pub fn image_mappings(files: &[CoreFileMapping]) -> Vec<ImageMappings> {
     let mut sorted = files.to_vec();
     sorted.sort_by_key(|mapping| mapping.start);
     let mut images: Vec<ImageMappings> = Vec::new();
@@ -389,7 +389,7 @@ pub(super) fn strip_deleted(path: &Path) -> PathBuf {
 }
 
 #[derive(Clone)]
-pub(crate) struct FileBacking {
+pub struct FileBacking {
     pub(crate) start: u64,
     pub(crate) end: u64,
     pub(crate) file_offset: u64,
@@ -423,7 +423,7 @@ impl FileBacking {
 
 /// Virtual address space of a core dump, reading saved core segments first and
 /// falling back to verified read-only `FileBacking` ranges for omitted pages.
-pub(crate) struct CoreMemory {
+pub struct CoreMemory {
     core: Arc<CoreDump>,
     backings: Vec<FileBacking>,
 }

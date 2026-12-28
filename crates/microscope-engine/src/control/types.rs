@@ -101,7 +101,7 @@ pub enum NativeThreadState {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) enum ExpectedStop {
+pub enum ExpectedStop {
     InitialExec,
 
     /// A process launched through its exec, which has not happened yet.
@@ -185,13 +185,13 @@ pub struct WatchRecord {
 pub use crate::target::events::{PendingSignal, SignalMetadata};
 
 #[derive(Debug)]
-pub(crate) struct RawStopRecord {
+pub struct RawStopRecord {
     pub(crate) status: String,
     pub(crate) siginfo: std::result::Result<SignalMetadata, Errno>,
 }
 
 #[derive(Debug)]
-pub(crate) enum ClassifiedStop {
+pub enum ClassifiedStop {
     ThreadStart,
     SignalDelivery(PendingSignal),
     GroupStop(Signal),
@@ -214,7 +214,7 @@ pub(crate) enum ClassifiedStop {
 }
 
 #[derive(Debug, Clone, Default)]
-pub(crate) struct StepStart {
+pub struct StepStart {
     pub(crate) module: Option<LoadedModule>,
     pub(crate) source: Option<SourceLocation>,
     pub(crate) code_instance: Option<CodeInstanceId>,
@@ -303,12 +303,12 @@ impl StepStart {
     }
 }
 
-pub(crate) const fn steps_instructions(kind: StepKind) -> bool {
+pub const fn steps_instructions(kind: StepKind) -> bool {
     matches!(kind, StepKind::Instruction | StepKind::OverInstruction)
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct ResumeGuard {
+pub struct ResumeGuard {
     pub(crate) address: VirtualAddress,
     pub(crate) stack: StackPosition,
 
@@ -316,7 +316,7 @@ pub(crate) struct ResumeGuard {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct ReturnTraversal {
+pub struct ReturnTraversal {
     pub(crate) return_address: VirtualAddress,
 
     pub(crate) guarded_activation: Activation,
@@ -324,27 +324,27 @@ pub(crate) struct ReturnTraversal {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct EpilogueTraversal {
+pub struct EpilogueTraversal {
     pub(crate) return_address: VirtualAddress,
     pub(crate) completion_addresses: BTreeSet<VirtualAddress>,
     pub(crate) retire_return_after_repair: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum Resume {
+pub enum Resume {
     Continue,
     Step,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct StepOwner {
+pub struct StepOwner {
     pub(crate) thread: Pid,
 
     pub(crate) task: Option<crate::TaskId>,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) enum ActiveKind {
+pub enum ActiveKind {
     Launch,
     Continue,
     Step {
@@ -385,7 +385,7 @@ pub struct ActiveExecution {
     pub(crate) resume_threads: BTreeSet<Pid>,
 }
 
-pub(crate) enum Edit {
+pub enum Edit {
     InspectorCleanup,
 
     InspectorPaused,
@@ -460,14 +460,14 @@ pub(crate) enum Edit {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct VforkWindow {
+pub struct VforkWindow {
     pub(crate) child: Pid,
 
     pub(crate) resumed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Tracked {
+pub enum Tracked {
     Retired,
 
     Vanished,
@@ -514,7 +514,7 @@ pub struct Inferior {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Terminating {
+pub struct Terminating {
     pub(crate) signal: Signal,
     pub(crate) delivered: bool,
 }
@@ -686,7 +686,7 @@ impl Inferior {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum InferiorOrigin {
+pub enum InferiorOrigin {
     Launched,
     Attached,
 

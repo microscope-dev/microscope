@@ -225,6 +225,7 @@ pub enum Record<'a> {
 }
 
 impl Record<'_> {
+    #[must_use]
     pub const fn time(&self) -> Option<u64> {
         match self {
             Self::Sample(sample) => Some(sample.time),
@@ -290,10 +291,12 @@ fn field<const N: usize>(bytes: &[u8], offset: usize) -> Result<[u8; N], Malform
         .ok_or(Malformed)
 }
 
+#[must_use]
 pub fn next(bytes: &[u8]) -> Option<Result<(Record<'_>, usize), Malformed>> {
     next_of(bytes, &[])
 }
 
+#[must_use]
 pub fn next_of<'a>(
     bytes: &'a [u8],
     outputs: &[u64],
@@ -332,6 +335,7 @@ impl FixedPeriods<'_> {
     }
 }
 
+#[must_use]
 pub fn next_with_period<'a>(
     bytes: &'a [u8],
     outputs: &[u64],
@@ -348,6 +352,7 @@ pub fn next_with_period<'a>(
     )
 }
 
+#[must_use]
 pub fn next_with_options<'a>(
     bytes: &'a [u8],
     outputs: &[u64],

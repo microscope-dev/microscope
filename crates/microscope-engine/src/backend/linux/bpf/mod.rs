@@ -3,6 +3,7 @@ pub mod sampler;
 
 /// Returns `1` on kernels >= 5.17 where `bpf_loop` is available, letting BPF walkers avoid
 /// bounded unrolled loops that bloat verifier complexity.
+#[must_use]
 pub fn loop_helper() -> u32 {
     use aya::util::KernelVersion;
     u32::from(KernelVersion::current().is_ok_and(|version| version >= KernelVersion::new(5, 17, 0)))
@@ -30,6 +31,7 @@ pub fn uninterrupted<E: std::error::Error + 'static>(
 }
 
 #[cfg(test)]
+#[must_use]
 pub fn btf_structs(object: &[u8]) -> std::collections::BTreeMap<String, (u32, Vec<(String, u32)>)> {
     use object::{Object as _, ObjectSection as _};
     let file = object::File::parse(object).expect("the object parses");

@@ -41,14 +41,11 @@ const ESSENTIAL_SHARED_CACHE_DYLIBS: [&str; 6] = [
     "/usr/lib/system/libsystem_malloc.dylib",
 ];
 
-pub(crate) fn macho_uuid(data: &[u8]) -> Option<[u8; 16]> {
+pub fn macho_uuid(data: &[u8]) -> Option<[u8; 16]> {
     macho_uuid_from_reader(data, data.len() as u64)
 }
 
-pub(crate) fn macho_uuid_from_reader<'data, R: ReadRef<'data>>(
-    data: R,
-    len: u64,
-) -> Option<[u8; 16]> {
+pub fn macho_uuid_from_reader<'data, R: ReadRef<'data>>(data: R, len: u64) -> Option<[u8; 16]> {
     let (offset, size) = extract_macho_slice_range(data, len).ok()?;
     let slice = SliceRef::new(data, offset, size);
     let header = macho::MachHeader64::<LittleEndian>::parse(slice, 0).ok()?;

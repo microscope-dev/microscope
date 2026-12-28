@@ -218,6 +218,7 @@ pub fn open_in_group(attr: &Attr, pid: i32, cpu: i32, group_fd: i32) -> std::io:
 }
 
 /// The most samples a second the kernel now allows an event to ask for.
+#[must_use]
 pub fn max_sample_rate() -> Option<u32> {
     let limit = std::fs::read_to_string("/proc/sys/kernel/perf_event_max_sample_rate").ok()?;
     limit.trim().parse().ok().filter(|&limit| limit > 0)
@@ -591,10 +592,12 @@ impl Ring {
     }
 }
 
+#[must_use]
 pub fn page_size() -> usize {
     rustix::param::page_size()
 }
 
+#[must_use]
 pub fn monotonic() -> u64 {
     nix::time::clock_gettime(nix::time::ClockId::CLOCK_MONOTONIC).map_or(0, |time| {
         u64::try_from(time.tv_sec()).unwrap_or(0) * 1_000_000_000
@@ -602,10 +605,12 @@ pub fn monotonic() -> u64 {
     })
 }
 
+#[must_use]
 pub fn thread_cpu() -> std::time::Duration {
     cpu_clock(nix::time::ClockId::CLOCK_THREAD_CPUTIME_ID)
 }
 
+#[must_use]
 pub fn process_cpu() -> std::time::Duration {
     cpu_clock(nix::time::ClockId::CLOCK_PROCESS_CPUTIME_ID)
 }
@@ -636,6 +641,7 @@ pub fn wait_readable(fd: &OwnedFd) {
 
 /// Waits up to `timeout` for `fd` to become readable, retrying on `EINTR`
 /// without busy-polling or sleeping past readability.
+#[must_use]
 pub fn wait_readable_timeout(fd: &OwnedFd, timeout: std::time::Duration) -> bool {
     use rustix::event::{PollFd, PollFlags, Timespec};
 
@@ -730,6 +736,7 @@ impl Poller {
     }
 }
 
+#[must_use]
 pub fn tsc() -> u64 {
     // SAFETY: RDTSC reads no memory. Every x86-64 processor has it; a
     // process that `PR_SET_TSC` forbade it faults, which microscope never

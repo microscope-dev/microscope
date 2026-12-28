@@ -13,76 +13,76 @@ use std::thread;
 use tokio::sync::{mpsc, watch};
 
 pub use crate::arch::Registers;
-pub(crate) use crate::arch::debug_registers;
+pub use crate::arch::debug_registers;
 pub use crate::arch::x86_64::BREAKPOINT_OPCODE;
 use crate::backend::{ControllerChannels, ControllerMessage, EventSender, Executable};
 use crate::debug_info::DebugInfo;
-pub(crate) use crate::group::following as follow;
-pub(crate) use crate::inspect::activation;
-pub(crate) use crate::inspect::async_frames;
-pub(crate) use crate::inspect::frames;
-pub(crate) use crate::inspect::holdings;
-pub(crate) use crate::inspect::presentation;
-pub(crate) use crate::inspect::runtimes;
-pub(crate) use crate::inspect::{PublicStop, StopCaches, selected_frame};
+pub use crate::group::following as follow;
+pub use crate::inspect::activation;
+pub use crate::inspect::async_frames;
+pub use crate::inspect::frames;
+pub use crate::inspect::holdings;
+pub use crate::inspect::presentation;
+pub use crate::inspect::runtimes;
+pub use crate::inspect::{PublicStop, StopCaches, selected_frame};
 use crate::protocol::{ExceptionInfo, ExecutionId, ProcessId, Reply, Request, StopId};
-pub(crate) use crate::target::events::{
+pub use crate::target::events::{
     PendingSignal, SignalMetadata, TRAP_HARDWARE_BREAKPOINT, TRAP_UNKNOWN, WaitEvent,
 };
-pub(crate) use crate::target::signals::{self, Signal};
-pub(crate) use crate::target::tls;
+pub use crate::target::signals::{self, Signal};
+pub use crate::target::tls;
 use crate::target::traits::{LiveTraceOps, TargetRead, Waiter};
 use crate::{Error, ExecutionContext, LoadedModule, ModuleImage, Result, StackFrameId, ThreadId};
 
 mod alarm;
 mod assignments;
 mod awaits;
-pub(crate) mod breakpoints;
+pub mod breakpoints;
 mod catchpoints;
 mod cdp;
-pub(crate) mod classify;
-pub(crate) mod code_copies;
+pub mod classify;
+pub mod code_copies;
 mod dispatch;
 mod eval_call;
 mod evaluation;
 mod exceptions;
 mod indirect;
-pub(crate) mod inspector;
-pub(crate) mod internal_stops;
+pub mod inspector;
+pub mod internal_stops;
 mod interpreted_watches;
 mod invariants;
 mod jit_objects;
 mod language_exceptions;
-pub(crate) mod libraries;
-pub(crate) mod lifecycle;
+pub mod libraries;
+pub mod lifecycle;
 mod loops;
 mod managed;
-pub(crate) mod memory;
-pub(crate) mod modules;
+pub mod memory;
+pub mod modules;
 mod new_task;
-pub(crate) mod node_launch;
-pub(crate) mod panic_release;
-pub(crate) mod python_launch;
+pub mod node_launch;
+pub mod panic_release;
+pub mod python_launch;
 mod returns;
-pub(crate) mod run_control;
-pub(crate) mod run_phase;
-pub(crate) mod runtime_agents;
+pub mod run_control;
+pub mod run_phase;
+pub mod runtime_agents;
 mod runtime_steps;
-pub(crate) mod session;
+pub mod session;
 mod stack_watches;
 mod step_targets;
 mod stepping;
 mod sub_engines;
-pub(crate) mod trap;
+pub mod trap;
 mod types;
-pub(crate) mod vdso;
-pub(crate) mod watchpoints;
-pub(crate) mod writes;
+pub mod vdso;
+pub mod watchpoints;
+pub mod writes;
 
 pub use inspector::InspectorMessage;
 use run_phase::{RunPhase, StopBarrier};
 #[cfg(test)]
-pub(crate) use session::Shutdown;
+pub use session::Shutdown;
 #[cfg(not(test))]
 use session::Shutdown;
 use session::{Orphans, Session};
@@ -97,22 +97,22 @@ pub use types::{
     TargetError, TraceThread, WatchRecord, WatchState,
 };
 #[cfg(test)]
-pub(crate) use types::{
+pub use types::{
     ActiveKind, ClassifiedStop, ExpectedStop, InferiorOrigin, RawStopRecord, StepOwner, StepStart,
 };
 #[cfg(not(test))]
 use types::{
     ActiveKind, ClassifiedStop, ExpectedStop, InferiorOrigin, RawStopRecord, StepOwner, StepStart,
 };
-pub(crate) use types::{Edit, MainProgram, MessageInbox, RuntimeModule, Tracked};
+pub use types::{Edit, MainProgram, MessageInbox, RuntimeModule, Tracked};
 use types::{
     EpilogueTraversal, Resume, ResumeGuard, ReturnTraversal, Terminating, VforkWindow,
     steps_instructions,
 };
 
-pub(crate) const MAX_LOGICAL_MEMORY_READ: usize = 1024 * 1024;
-pub(crate) const MAX_PUBLIC_MEMORY_READ: u64 = 64 * 1024;
-pub(crate) const MAX_VALUE_CHILD_PAGE_LIMIT: u32 = 256;
+pub const MAX_LOGICAL_MEMORY_READ: usize = 1024 * 1024;
+pub const MAX_PUBLIC_MEMORY_READ: u64 = 64 * 1024;
+pub const MAX_VALUE_CHILD_PAGE_LIMIT: u32 = 256;
 
 static SESSION_ACTIVE: AtomicBool = AtomicBool::new(false);
 
@@ -121,7 +121,7 @@ pub fn backend_error(error: TargetError) -> Error {
 }
 
 #[inline]
-pub(crate) const fn debug_thread_id(tid: ThreadId) -> ThreadId {
+pub const fn debug_thread_id(tid: ThreadId) -> ThreadId {
     tid
 }
 
@@ -130,16 +130,16 @@ pub(crate) const fn debug_thread_id(tid: ThreadId) -> ThreadId {
     clippy::unnecessary_wraps,
     reason = "legacy call sites still propagate Result with ?"
 )]
-pub(crate) const fn debug_pid(tid: ThreadId) -> Result<ThreadId> {
+pub const fn debug_pid(tid: ThreadId) -> Result<ThreadId> {
     Ok(tid)
 }
 
 #[inline]
-pub(crate) const fn process_id(pid: ProcessId) -> ProcessId {
+pub const fn process_id(pid: ProcessId) -> ProcessId {
     pid
 }
 
-pub(crate) fn exception_info(os: crate::TargetOs, signal: Signal) -> ExceptionInfo {
+pub fn exception_info(os: crate::TargetOs, signal: Signal) -> ExceptionInfo {
     ExceptionInfo::new(signal.code(), signal.name_for(os))
 }
 
@@ -192,7 +192,7 @@ enum Ending {
     Release,
 }
 
-pub(crate) enum Start {
+pub enum Start {
     Launch(crate::LaunchOptions, Reply<ExecutionId>),
     Attach {
         requested: ProcessId,

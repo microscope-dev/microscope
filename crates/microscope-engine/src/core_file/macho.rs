@@ -24,7 +24,7 @@ use super::elf::{
     CoreThread, ImageMappings, ParsedCore, invalid,
 };
 pub(super) use super::macho_modules::resolve_macho_modules;
-pub(crate) use super::macho_modules::{macho_uuid, macho_uuid_from_reader};
+pub use super::macho_modules::{macho_uuid, macho_uuid_from_reader};
 
 const ARM_THREAD_STATE64: u32 = 6;
 const ARM_EXCEPTION_STATE64: u32 = 7;
@@ -56,7 +56,7 @@ const SCAN_STEP: u64 = 0x4000;
 const MAX_IN_MEMORY_HEADER: u64 = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct MachoCoreImage {
+pub struct MachoCoreImage {
     pub(crate) path: PathBuf,
     pub(crate) load_address: u64,
     pub(crate) uuid: Option<[u8; 16]>,
@@ -110,7 +110,7 @@ struct ThreadMetadataNote {
     signal: Option<i32>,
 }
 
-pub(crate) fn parse<'data, R: ReadRef<'data>>(data: R, len: u64) -> Result<ParsedCore, CoreError> {
+pub fn parse<'data, R: ReadRef<'data>>(data: R, len: u64) -> Result<ParsedCore, CoreError> {
     let header = macho::MachHeader64::<LittleEndian>::parse(data, 0)
         .map_err(|error| invalid(format!("not a 64-bit Mach-O file: {error}")))?;
     let endian = header
@@ -1049,7 +1049,7 @@ fn parse_in_memory_macho_header<'data, R: ReadRef<'data>>(
     })
 }
 
-pub(crate) fn fuzz(data: &[u8]) {
+pub fn fuzz(data: &[u8]) {
     let _ = macho_uuid(data);
     let _ = super::macho_modules::macho_filetype(data);
     let Ok(core) = CoreDump::from_macho_bytes(data.into()) else {
@@ -1107,7 +1107,7 @@ pub(super) mod writer {
     use crate::arch::aarch64;
 
     #[derive(Clone, Default)]
-    pub(crate) struct TestThread {
+    pub struct TestThread {
         pub(crate) regs: aarch64::Registers,
         pub(crate) exception: Option<(u64, u32, u32)>, // (far, esr, exception)
         pub(crate) neon: Option<aarch64::FloatingRegisters>,
@@ -1115,7 +1115,7 @@ pub(super) mod writer {
     }
 
     #[derive(Clone)]
-    pub(crate) struct TestSegment {
+    pub struct TestSegment {
         pub(crate) vmaddr: u64,
         pub(crate) vmsize: u64,
         pub(crate) initprot: u32,
@@ -1145,7 +1145,7 @@ pub(super) mod writer {
     }
 
     #[derive(Clone)]
-    pub(crate) struct TestImageInfo {
+    pub struct TestImageInfo {
         pub(crate) path: String,
         pub(crate) uuid: [u8; 16],
         pub(crate) load_address: u64,
@@ -1153,7 +1153,7 @@ pub(super) mod writer {
     }
 
     #[derive(Default)]
-    pub(crate) struct MachoCoreBuilder {
+    pub struct MachoCoreBuilder {
         pub(crate) threads: Vec<TestThread>,
         pub(crate) segments: Vec<TestSegment>,
         pub(crate) addrable_bits_v3: Option<u32>,

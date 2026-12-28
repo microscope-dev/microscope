@@ -81,9 +81,11 @@ pub enum ControllerJoin {
 }
 
 impl ControllerJoin {
-    pub fn join(self) -> std::result::Result<(), ()> {
+    pub fn join(self) -> Result<()> {
         match self {
-            Self::Thread(thread) => thread.join().map_err(|_| ()),
+            Self::Thread(thread) => thread
+                .join()
+                .map_err(|_| crate::Error::BackendThreadPanicked),
         }
     }
 }
@@ -93,7 +95,8 @@ pub struct GroupBackend {
 }
 
 impl GroupBackend {
-    pub fn join(self) -> std::result::Result<(), ()> {
+    pub fn join(self) -> Result<()> {
+        drop(self);
         Ok(())
     }
 }

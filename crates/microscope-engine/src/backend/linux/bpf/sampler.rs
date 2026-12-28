@@ -234,6 +234,7 @@ impl std::fmt::Debug for Thin {
 }
 
 impl Thin {
+    #[must_use]
     pub fn unavailable() -> Option<String> {
         super::super::syscalls::bpf::Probe::read()
             .lacks_privileges()

@@ -381,10 +381,7 @@ pub(in crate::control) fn agent_pause_expired<P: LiveTraceOps>(
     }
     super::run_control::pause_natively(ctrl)
 }
-pub(crate) fn agent_timeout<P: LiveTraceOps>(
-    ctrl: &mut Controller<P>,
-    now: Instant,
-) -> crate::Result<()> {
+pub fn agent_timeout<P: LiveTraceOps>(ctrl: &mut Controller<P>, now: Instant) -> crate::Result<()> {
     let Some(inferior) = ctrl.session.inferior_mut() else {
         return Ok(());
     };

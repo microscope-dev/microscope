@@ -88,13 +88,18 @@ impl Hosting {
         }
     }
 
-    pub fn join(self) -> std::result::Result<(), ()> {
-        let ended = self.ended.blocking_recv().map_err(|_| ())?;
+    pub fn join(self) -> Result<()> {
+        let ended = self
+            .ended
+            .blocking_recv()
+            .map_err(|_| crate::Error::BackendThreadPanicked)?;
         if let Some(thread) = self.thread {
-            thread.join().map_err(|_| ())?;
+            thread
+                .join()
+                .map_err(|_| crate::Error::BackendThreadPanicked)?;
         }
 
-        ended.map_err(|_| ())
+        ended.map_err(|_| crate::Error::BackendThreadPanicked)
     }
 }
 

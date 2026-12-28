@@ -1,10 +1,11 @@
-//! OS-neutral structured sample events emitted directly by non-`perf_event_open`
-//! sampling backends (macOS Mach suspend-and-copy, future Windows ETW / BSD
+//! OS-neutral structured sample events for non-`perf_event_open` sampling backends.
+//!
+//! Emitted directly by macOS Mach suspend-and-copy (and future Windows ETW / BSD
 //! backends) so they never serialize fake Linux perf packets solely to decode
 //! them back out.
 
 use crate::model::{Pid, Tid};
-use crate::target::perf_decode::{self, AARCH64_DWARF_REGISTERS, Mmap, Record, Sample, Words};
+use crate::target::perf_decode::{AARCH64_DWARF_REGISTERS, Mmap, Record, Sample, Words};
 
 /// Maximum stack slice kept per sample (matches perf's 64 KiB cap).
 const MAX_STACK_BYTES: usize = 65_120;
@@ -296,6 +297,7 @@ impl SampleBlock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::target::perf_decode;
 
     #[test]
     fn owned_aarch64_sample_borrows_registers_and_stack() {

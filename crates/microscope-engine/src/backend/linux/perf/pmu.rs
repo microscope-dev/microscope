@@ -26,9 +26,11 @@ enum TopDownBackend {
     },
 }
 
-/// Opportunistic non-sampling hardware PMU counters (`cycles`, `instructions`,
-/// `branches`, `branch-misses`, `cache-references`, `cache-misses`, plus
-/// optional `TopDown` L1 pipeline counters) attached alongside a recording.
+/// Opportunistic non-sampling hardware PMU counters attached alongside a recording.
+///
+/// Covers `cycles`, `instructions`, `branches`, `branch-misses`,
+/// `cache-references`, `cache-misses`, and optional `TopDown` L1 pipeline
+/// counters.
 #[derive(Debug, Default)]
 pub struct PmuCounters {
     cycles: Vec<OwnedFd>,
