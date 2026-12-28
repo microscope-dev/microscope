@@ -106,7 +106,7 @@ view rust tokio::sync::mpsc::chan::Chan<T, _> {
         => b->values.0[s].0.value.value.value.0
 }
 
-view rust core::future::poll_fn::PollFn<tokio::sync::mpsc::**::recv::`{async_fn#0}`::`{closure_env#0}`<_>> {
+view rust **::poll_fn::PollFn<tokio::sync::mpsc::**::recv::`{async_fn#0}`::`{closure_env#0}`<_>> {
     let chan = inner(f._ref__self__chan->inner.ptr)->data
     show empty("receiving; senders: {inner(chan.tx_count)}")
     field channel = chan
@@ -355,7 +355,7 @@ view rust tokio::io::util::write_all::WriteAll<_> {
     show empty("writing {len(buf)} bytes to {*writer}")
 }
 
-view rust core::future::poll_fn::PollFn<tokio::io::util::lines::**::next_line::`{async_fn#0}`::`{closure_env#0}`<_>> {
+view rust **::poll_fn::PollFn<tokio::io::util::lines::**::next_line::`{async_fn#0}`::`{closure_env#0}`<_>> {
     show empty("reading a line from {f._ref__self->reader}")
     field lines = *f._ref__self
 }
