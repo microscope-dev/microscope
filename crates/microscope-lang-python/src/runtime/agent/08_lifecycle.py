@@ -314,8 +314,7 @@ def apply(library, wanted_generation, wanted_probes, wanted_step=None, wanted_ex
             should_start = st.wake_fd is not None and st.cmd_done is None
         if should_start:
             _start_command_thread()
-        if st.binding_queue:
-            _flush_bindings()
+        _flush_bindings()
         if report is not None:
             emit(report, report_hook, report_owner, report_generation)
         local.context = None
@@ -364,6 +363,7 @@ def forked():
     st.hits_lock = _thread.allocate_lock()
     st.log_lock = _thread.allocate_lock()
     st.binding_lock = _thread.allocate_lock()
+    st.binding_flush_lock = _thread.allocate_lock()
     st.log_queue.clear()
     st.binding_queue.clear()
     st.hit_counts.clear()

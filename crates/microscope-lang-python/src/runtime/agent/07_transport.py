@@ -133,14 +133,13 @@ def emit(report, report_hook, report_owner, report_generation):
     changed = False
     while report is not None:
         assert len(report) in (3, 4), f"a report of kind {report[0]} has {len(report)} fields"
+        _flush_bindings()
         if report[0] not in (EVT_ARMED, EVT_FAILED) and report_generation > st.acked_gen:
             ack_tool = st.tool
             if ack_tool is not None and report_owner == st.owner and report_hook is hook:
                 report_hook(EVT_ARMED, report_generation, ack_tool)
                 if report_generation > st.acked_gen:
                     st.acked_gen = report_generation
-        if st.binding_queue:
-            _flush_bindings()
         if not (report[0] == EVT_ARMED and report[1] <= st.acked_gen
                 and report_owner == st.owner and report_hook is hook):
             report_hook(report[0], report[1], report[2])
@@ -157,8 +156,7 @@ def emit(report, report_hook, report_owner, report_generation):
             if report is not None:
                 report_generation = st.generation
                 changed = True
-    if st.binding_queue:
-        _flush_bindings()
+    _flush_bindings()
     return changed
 
 
@@ -253,8 +251,7 @@ def _drain_pending(owner_lib):
             report = pending()
             local.context = None
             report_hook, report_owner, report_generation = hook, st.owner, st.generation
-        if st.binding_queue:
-            _flush_bindings()
+        _flush_bindings()
         if report is not None:
             emit(report, report_hook, report_owner, report_generation)
     except BaseException:  # fail-safe: helper thread must not die with unhandled error

@@ -865,6 +865,86 @@ finally:
     }
 
     #[test]
+    fn emit_waits_for_in_flight_binding_flush() {
+        const DRIVER: &str = r"
+import sys, threading, _thread
+
+ns = {'__name__': '__microscope_test__', '_bootstrap_lock': _thread.allocate_lock()}
+with open(sys.argv[1], 'rb') as f:
+    exec(compile(f.read(), sys.argv[1], 'exec'), ns)
+
+st = ns['_agent_state']
+st.owner = 'owner-lib'
+st.generation = 2
+st.acked_gen = 2
+st.sequence = lambda: 2
+
+in_bindings = threading.Event()
+release_bindings = threading.Event()
+emitter_started = threading.Event()
+order = []
+
+def fake_hook(evt, a, b):
+    if evt == ns['EVT_BINDINGS']:
+        in_bindings.set()
+        assert release_bindings.wait(timeout=5.0), 'timed out waiting to release EVT_BINDINGS'
+        order.append('bindings_done')
+    elif evt == ns['EVT_MANAGED_HITS']:
+        order.append('hit')
+
+ns['hook'] = fake_hook
+ns['_record_binding'](2, (1, 6, None))
+
+t1 = threading.Thread(target=ns['_flush_bindings'])
+t1.start()
+assert in_bindings.wait(timeout=5.0), 'flush did not enter EVT_BINDINGS'
+
+def emit_hit():
+    emitter_started.set()
+    ns['emit']((ns['EVT_MANAGED_HITS'], 1, 0), fake_hook, 'owner-lib', 2)
+
+t2 = threading.Thread(target=emit_hit)
+t2.start()
+assert emitter_started.wait(timeout=5.0), 'emitter thread did not start'
+
+# Give t2 a chance to race past _flush_bindings if serialization is missing.
+for _ in range(2000):
+    if order:
+        break
+    threading.Event().wait(0.0001)  # sleep-ok: race
+assert order == [], f'hit raced ahead of in-flight EVT_BINDINGS: {order}'
+
+release_bindings.set()
+t1.join(timeout=5.0)
+t2.join(timeout=5.0)
+assert not t1.is_alive() and not t2.is_alive(), 'threads did not finish'
+assert order == ['bindings_done', 'hit'], f'unexpected event order: {order}'
+print('BINDING_FLUSH_ORDER_OK')
+";
+
+        let dir =
+            std::env::temp_dir().join(format!("microscope-py-flush-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let agent_path = dir.join("agent.py");
+        std::fs::write(&agent_path, super::SOURCE).expect("write agent.py");
+
+        let output = std::process::Command::new("python3")
+            .args(["-I", "-B", "-c", DRIVER])
+            .arg(&agent_path)
+            .output()
+            .expect("invoke python3 for binding flush ordering regression test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("BINDING_FLUSH_ORDER_OK"),
+            "binding flush order test failed: status={:?}\nstdout={stdout}\nstderr={stderr}",
+            output.status
+        );
+    }
+
+    #[test]
     fn agent_source_matches_sorted_module_directory() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/runtime/agent");
         let mut files: Vec<_> = std::fs::read_dir(&dir)

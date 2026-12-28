@@ -233,8 +233,7 @@ def _run_slow_path(event, code, location, unused, frame):
             return None
         (started, notices, ext_to_eval, compiled_map,
          report_hook, report_owner, report_generation) = collected
-        if st.binding_queue:
-            _flush_bindings()
+        _flush_bindings()
         if ext_to_eval and compiled_map is not None:
             managed_hits, should_flush = _eval_extended_probes(
                 ext_to_eval, code, frame, compiled_map)

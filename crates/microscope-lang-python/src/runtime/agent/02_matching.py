@@ -324,19 +324,23 @@ def _validate_known_files():
 
 def _flush_bindings():
     st = _agent_state
-    with st.binding_lock:
-        if not st.binding_queue:
-            return
-        batch = st.binding_queue[:]
-        st.binding_queue.clear()
-    report_hook = hook
-    if report_hook is None or (st.shm_state is not None and st.shm_state[0] == 0xffffffff):
-        return
-    try:
-        data = json.dumps(batch).encode('utf-8', 'backslashreplace')
-        if not data:
-            return
-        buf = (ctypes.c_char * len(data)).from_buffer_copy(data)
-        report_hook(EVT_BINDINGS, len(data), ctypes.addressof(buf))
-    except (OSError, ValueError, TypeError, ctypes.ArgumentError, MemoryError):
-        pass
+    # Serialize flush delivery so a racing stop/arm event cannot run ahead of
+    # an in-flight `EVT_BINDINGS` report whose batch was already popped.
+    with st.binding_flush_lock:
+        while True:
+            with st.binding_lock:
+                if not st.binding_queue:
+                    return
+                batch = st.binding_queue[:]
+                st.binding_queue.clear()
+            report_hook = hook
+            if report_hook is None or (st.shm_state is not None and st.shm_state[0] == 0xffffffff):
+                return
+            try:
+                data = json.dumps(batch).encode('utf-8', 'backslashreplace')
+                if not data:
+                    continue
+                buf = (ctypes.c_char * len(data)).from_buffer_copy(data)
+                report_hook(EVT_BINDINGS, len(data), ctypes.addressof(buf))
+            except (OSError, ValueError, TypeError, ctypes.ArgumentError, MemoryError):
+                return

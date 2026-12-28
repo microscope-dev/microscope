@@ -366,6 +366,7 @@ class _AgentState:
         'complete_files',
         'reported_bindings',
         'binding_lock',
+        'binding_flush_lock',
         'binding_queue',
         'snap',
         'local',
@@ -421,6 +422,7 @@ class _AgentState:
         self.complete_files = set()
         self.reported_bindings = {}
         self.binding_lock = _thread.allocate_lock()
+        self.binding_flush_lock = _thread.allocate_lock()
         self.binding_queue = []
         self.snap = _Snap(-1, None, (), False, 0, False, {}, (), (), False, {})
         self.local = _thread._local()
