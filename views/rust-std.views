@@ -219,6 +219,22 @@ view rust std::**::Instant {
     format self as duration(ns)
 }
 
+view rust core::**::Ipv4Addr {
+    summary "{octets[0]}.{octets[1]}.{octets[2]}.{octets[3]}"
+}
+
+view rust core::**::Ipv6Addr {
+    summary "{octets as bytes}"
+}
+
+view rust core::**::SocketAddrV4 {
+    summary "{ip}:{port}"
+}
+
+view rust core::**::SocketAddrV6 {
+    summary "[{ip}]:{port}"
+}
+
 view rust alloc::**::LinkedList<T, _> {
     type Node = alloc::collections::linked_list::Node<T>
     check sizeof(head) == sizeof(usize)

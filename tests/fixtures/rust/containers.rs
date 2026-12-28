@@ -6,6 +6,7 @@ use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fmt::Debug;
 use std::hint::black_box;
 use std::mem::ManuallyDrop;
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::num::{NonZero, Saturating};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -203,6 +204,14 @@ fn main() {
     let string_ref_ref = &&String::from("owned"); // VIEW: string_ref_ref => "owned"
     let maybe_ref = Some(point_ref); // VIEW: maybe_ref => Some({x: 5, y: -6})
     let point_pointer = black_box(&raw const *point_ref); // VIEW: point_pointer => stored
+    let address = IpAddr::from([127, 0, 0, 1]); // VIEW: address => V4(127.0.0.1)
+    let long_address = Ipv6Addr::from([0x2001, 0xdb8, 0, 0, 0, 0, 0, 1]);
+    // VIEW: long_address => 20 01 0d b8 00 00 00 00 00 00 00 00 00 00 00 01
+    let peer = SocketAddr::from(([10, 0, 0, 7], 8080)); // VIEW: peer => V4(10.0.0.7:8080)
+    let long_peer = SocketAddr::from((Ipv6Addr::LOCALHOST, 443));
+    // VIEW: long_peer => V6([00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01]:443)
+    // VIEW: long_peer.V6.0 => [00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01]:443
+    // VIEW: peer.V4.0 => children: ip = 10.0.0.7, port = 8080, [raw]
     let pinned = Box::pin(11_i32); // VIEW: pinned => 11
     // VIEW: *pinned => 11
     let pinned_ref: Pin<&mut Vec<u8>> = Pin::new(&mut pin_target);
@@ -267,6 +276,7 @@ fn main() {
     black_box((&pair, &meters, &nested, &wrapping, &saturating, &reversed));
     black_box((point_ref_ref, number_ref_ref, text_ref_ref, string_ref_ref));
     black_box((maybe_ref, point_pointer));
+    black_box((&address, &long_address, &peer, &long_peer));
     black_box((&elapsed, &tiny, &no_time, &instant, &before_epoch, &uptime));
     black_box((
         &counter,
