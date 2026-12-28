@@ -158,11 +158,6 @@ pub trait RuntimeImage: std::fmt::Debug {
         left == right
     }
 
-    fn source_path_ending(&self, suffix: &str) -> Option<std::path::PathBuf> {
-        let _ = suffix;
-        None
-    }
-
     fn coroutine(&self, ty: TypeReference) -> Option<Result<&CoroutineInfo, &Arc<str>>> {
         let _ = ty;
         None
@@ -733,13 +728,6 @@ impl RuntimeImage for ModuleImage {
 
     fn same_type(&self, left: TypeReference, right: TypeReference) -> bool {
         left == right || Self::same_type(self, left, right)
-    }
-
-    fn source_path_ending(&self, suffix: &str) -> Option<std::path::PathBuf> {
-        self.source_files()
-            .iter()
-            .find(|file| file.path.ends_with(suffix))
-            .map(|file| file.path.to_path_buf())
     }
 
     fn coroutine(&self, ty: TypeReference) -> Option<Result<&CoroutineInfo, &Arc<str>>> {

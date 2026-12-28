@@ -54,11 +54,8 @@ fn module() -> Arc<ModuleImage> {
 struct Image {
     module: Arc<ModuleImage>,
     hidden: Vec<&'static str>,
-    source: Option<&'static str>,
     overlay: Vec<TypeInfo>,
 }
-
-const VERIFIED_SOURCE: &str = "/crates/tokio-1.51.6/src/runtime/task/raw.rs";
 
 impl RuntimeImage for Image {
     fn target(&self) -> microscope_core::TargetDescription {
@@ -141,12 +138,6 @@ impl RuntimeImage for Image {
     fn same_type(&self, left: TypeReference, right: TypeReference) -> bool {
         RuntimeImage::same_type(self.module.as_ref(), left, right)
     }
-
-    fn source_path_ending(&self, suffix: &str) -> Option<std::path::PathBuf> {
-        self.source
-            .filter(|source| source.ends_with(suffix))
-            .map(std::path::PathBuf::from)
-    }
 }
 
 type Memory = crate::runtime_model::MemoryStop;
@@ -172,18 +163,10 @@ struct World {
 
 impl World {
     fn new(hidden: &[&'static str]) -> Self {
-        Self::with_source(hidden, Some(VERIFIED_SOURCE))
+        Self::with_image(hidden, Vec::new())
     }
 
-    fn with_source(hidden: &[&'static str], source: Option<&'static str>) -> Self {
-        Self::with_image(hidden, source, Vec::new())
-    }
-
-    fn with_image(
-        hidden: &[&'static str],
-        source: Option<&'static str>,
-        overlay: Vec<TypeInfo>,
-    ) -> Self {
+    fn with_image(hidden: &[&'static str], overlay: Vec<TypeInfo>) -> Self {
         static POLLS: OnceLock<(u64, u64)> = OnceLock::new();
         let module = module();
 
@@ -211,7 +194,6 @@ impl World {
         let image = Image {
             module,
             hidden: hidden.to_vec(),
-            source,
             overlay,
         };
 
@@ -746,7 +728,7 @@ fn chosen_pool(world: &mut World, runtime: &Written, tag: u64) -> (u64, Guarded,
 
 #[test]
 fn tokio_1_54s_blocking_queues_are_found_within_their_variant() {
-    let world = World::with_image(&[], Some(VERIFIED_SOURCE), sharded_pool());
+    let world = World::with_image(&[], sharded_pool());
     let pool = world.model.layout.pool.as_ref().expect("the pool binds");
     let Queues::Chosen {
         at,
@@ -785,7 +767,7 @@ fn tokio_1_54s_blocking_queues_are_found_within_their_variant() {
 
 #[test]
 fn a_sharded_pool_reports_its_held_shard_and_unknown_tags() {
-    let mut world = World::with_image(&[], Some(VERIFIED_SOURCE), sharded_pool());
+    let mut world = World::with_image(&[], sharded_pool());
     let runtime = world.runtime(Flavor::CurrentThread, 4, &[vec![(1, 0)]]);
     let (inner, _, sharded, stride) = chosen_pool(&mut world, &runtime, 1);
     let shard = |index: u64| sharded.shifted(index * stride).expect("a shard");
@@ -917,39 +899,6 @@ fn addresses_at_the_end_of_memory_are_reported_not_followed() {
 }
 
 #[test]
-fn every_page_says_when_the_version_is_unverified_or_unknown() {
-    let unknown = "tokio's version is unknown; its runtime is read as tokio 1.54's";
-    for (source, gap) in [
-        (
-            Some("/crates/tokio-1.55.0/src/runtime/task/raw.rs"),
-            Some("tokio 1.55.0 is unverified; its runtime is read as tokio 1.54's"),
-        ),
-        (
-            Some("/crates/tokio-1.47.5/src/runtime/task/raw.rs"),
-            Some("tokio 1.47.5 is unverified; its runtime is read as tokio 1.54's"),
-        ),
-        (Some("/vendor/tokio/src/runtime/task/raw.rs"), Some(unknown)),
-        (None, Some(unknown)),
-        (Some("/crates/tokio-1.51.6/src/runtime/task/raw.rs"), None),
-        (Some("/crates/tokio-1.53.3/src/runtime/task/raw.rs"), None),
-        (Some("/crates/tokio-1.54.1/src/runtime/task/raw.rs"), None),
-    ] {
-        let mut world = World::with_source(&[], source);
-        let runtime = world.runtime(
-            Flavor::MultiThread,
-            4,
-            &[vec![(2, 0), (4, 0)], vec![(1, 0)]],
-        );
-        world.thread(1, Some(&runtime), true, None);
-        let (tasks, gaps) = world.tasks(1, true);
-        let numbers = tasks.iter().map(|task| task.number).collect::<Vec<_>>();
-        assert_eq!(numbers, [2, 4, 1], "{source:?}");
-        let expected = gap.map(|gap| vec![gap.to_owned(); 3]).unwrap_or_default();
-        assert_eq!(gaps, expected, "{source:?}");
-    }
-}
-
-#[test]
 fn a_missing_name_makes_only_what_needs_it_unavailable() {
     let pool = "tokio::runtime::blocking::pool::Inner";
     let mut world = World::new(&[]);
@@ -960,7 +909,6 @@ fn a_missing_name_makes_only_what_needs_it_unavailable() {
     let without_pool = TokioRuntime::bind(Arc::new(Image {
         module: module(),
         hidden: vec![pool],
-        source: Some(VERIFIED_SOURCE),
         overlay: Vec::new(),
     }));
     let page = without_pool.tasks(&memory, 0, 64, true);
@@ -981,7 +929,6 @@ fn a_missing_name_makes_only_what_needs_it_unavailable() {
     let without_header = TokioRuntime::bind(Arc::new(Image {
         module: module(),
         hidden: vec![header],
-        source: Some(VERIFIED_SOURCE),
         overlay: Vec::new(),
     }));
     let page = without_header.tasks(&memory, 0, 64, true);
@@ -1002,7 +949,6 @@ fn a_missing_name_makes_only_what_needs_it_unavailable() {
     let without_context = TokioRuntime::bind(Arc::new(Image {
         module: module(),
         hidden: vec![storage],
-        source: Some(VERIFIED_SOURCE),
         overlay: Vec::new(),
     }));
     let page = without_context.tasks(&memory, 0, 64, true);

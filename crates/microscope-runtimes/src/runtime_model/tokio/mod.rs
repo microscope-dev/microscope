@@ -26,10 +26,6 @@ use microscope_debuginfo::unwind::{RegisterFile, arguments};
 
 pub(super) const TASK_NOUN: (&str, &str) = ("task", "tasks");
 
-const VERIFIED: [(u64, u64); 4] = [(1, 51), (1, 52), (1, 53), (1, 54)];
-
-const VERSIONED_SOURCES: [&str; 2] = ["src/runtime/task/raw.rs", "src/runtime/task/core.rs"];
-
 const RUNNING: u64 = 0b1;
 const COMPLETE: u64 = 0b10;
 const NOTIFIED: u64 = 0b100;
@@ -130,26 +126,10 @@ pub fn detect(
     Some(Ok(Arc::new(TokioRuntime::bind(Arc::clone(image)))))
 }
 
-fn version(path: &std::path::Path, source: &str) -> Option<(u64, u64, Arc<str>)> {
-    let mut components = path.components().rev();
-    for _ in source.split('/') {
-        components.next()?;
-    }
-
-    let directory = components.next()?.as_os_str().to_str()?;
-    let release = directory.strip_prefix("tokio-")?;
-    let mut parts = release.split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next()?.parse().ok()?;
-    Some((major, minor, release.into()))
-}
-
 #[derive(Debug)]
 struct TokioRuntime {
     image: Arc<dyn RuntimeImage + Send + Sync>,
     layout: Layout,
-
-    caveat: Option<Arc<str>>,
 
     vtables: Mutex<BTreeMap<ImageAddress, Option<Arc<str>>>>,
 
@@ -231,21 +211,6 @@ impl Cursor {
 
 impl TokioRuntime {
     fn bind(image: Arc<dyn RuntimeImage + Send + Sync>) -> Self {
-        let [.., (major, minor)] = VERIFIED;
-        let caveat = match VERSIONED_SOURCES.iter().find_map(|source| {
-            image
-                .source_path_ending(source)
-                .map(|path| version(&path, source))
-        }) {
-            Some(Some((major, minor, _))) if VERIFIED.contains(&(major, minor)) => None,
-            Some(Some((.., release))) => Some(format!(
-                "tokio {release} is unverified; its runtime is read as tokio {major}.{minor}'s"
-            )),
-            _ => Some(format!(
-                "tokio's version is unknown; its runtime is read as tokio {major}.{minor}'s"
-            )),
-        };
-
         let starters = STARTERS
             .iter()
             .flat_map(|&(name, symbol, schedules)| {
@@ -268,18 +233,10 @@ impl TokioRuntime {
             layout: Layout::bind(image.as_ref()),
             starters,
             image,
-            caveat: caveat.map(Arc::from),
             vtables: Mutex::new(BTreeMap::new()),
             futures: Mutex::new(BTreeMap::new()),
             bodies: Mutex::new(BTreeMap::new()),
             holds_sets: Mutex::new(BTreeMap::new()),
-        }
-    }
-
-    fn partial<T>(&self, value: T) -> Partial<T> {
-        Partial {
-            value,
-            gaps: self.caveat.iter().cloned().collect(),
         }
     }
 
@@ -596,10 +553,13 @@ impl super::TaskRuntime for TokioRuntime {
         program_only: bool,
     ) -> Partial<TaskPage> {
         let _span = crate::span!("tokio tasks");
-        let mut page = self.partial(TaskPage {
-            tasks: Vec::new(),
-            next: None,
-        });
+        let mut page = Partial {
+            value: TaskPage {
+                tasks: Vec::new(),
+                next: None,
+            },
+            gaps: Vec::new(),
+        };
         match self.census(stop) {
             Ok(census) => self.page(
                 stop,

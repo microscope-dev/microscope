@@ -703,12 +703,7 @@ async fn a_build_without_types_refuses_tasks_and_says_why() {
             error.contains(&format!("the program describes no type {context}")),
             "{fixture}: {error}"
         );
-
-        assert_eq!(
-            error.contains("tokio's version is unknown"),
-            !lines,
-            "{fixture}: {error}"
-        );
+        assert!(!error.contains("version"), "{fixture}: {error}");
         for (id, activity) in workers.activities().await {
             assert!(
                 matches!(&activity, ThreadActivity::Unknown(reason) if reason.contains(context)),
@@ -738,7 +733,7 @@ async fn a_build_without_types_refuses_tasks_and_says_why() {
 }
 
 #[tokio::test]
-async fn an_unknown_version_is_read_as_the_supported_one_and_says_so() {
+async fn a_program_that_hides_its_tokio_version_shows_all_its_tasks() {
     let fixture = "tokio-workers-remapped";
     let mut workers = Workers::parked(fixture, false).await;
     let truth = workers.truth();
@@ -746,13 +741,7 @@ async fn an_unknown_version_is_read_as_the_supported_one_and_says_so() {
     truth
         .check_tasks(&tasks)
         .unwrap_or_else(|problem| panic!("{fixture}: {problem}"));
-
-    let pages = tasks.len().div_ceil(3);
-    assert_eq!(
-        gaps,
-        vec!["tokio's version is unknown; its runtime is read as tokio 1.54's".to_owned(); pages],
-        "{fixture}"
-    );
+    assert_eq!(gaps, [""; 0], "{fixture}");
     check_threads(&mut workers.scenario, false, &truth, &tasks).await;
     workers.scenario.shutdown().await;
 }
