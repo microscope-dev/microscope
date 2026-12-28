@@ -259,6 +259,14 @@ impl Lexer<'_> {
             return Err(self.error(start, "the text ends where a token should begin"));
         };
 
+        // Rust writes a name that is also a keyword as `r#type`.
+        if self.rest().starts_with("r#") && self.peek_at(2).is_some_and(is_name_start) {
+            self.cursor += 2;
+            return Ok(TokenKind::Quoted(
+                self.take_while(is_name_continue).to_owned(),
+            ));
+        }
+
         if is_name_start(byte) {
             return Ok(TokenKind::Ident(
                 self.take_while(is_name_continue).to_owned(),
