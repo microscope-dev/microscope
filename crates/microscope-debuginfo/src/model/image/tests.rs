@@ -835,3 +835,119 @@ fn seal_and_runtime_loaders_never_initialize_rayon_global_pool() {
             .expect("model::seal, perf_map, runtime_code, and Image::from_bytes must stay on microscope_infra::pool");
     }
 }
+
+#[test]
+fn free_reuses_single_bounded_drop_worker_and_falls_back_synchronously_when_full() {
+    use std::sync::{Arc, Condvar, Mutex, mpsc};
+    use std::thread::ThreadId;
+
+    struct RecordThread {
+        tx: mpsc::Sender<ThreadId>,
+    }
+
+    impl Drop for RecordThread {
+        fn drop(&mut self) {
+            let _ = self.tx.send(std::thread::current().id());
+        }
+    }
+
+    struct BlockingDrop {
+        entered: mpsc::Sender<()>,
+        gate: Arc<(Mutex<bool>, Condvar)>,
+    }
+
+    impl Drop for BlockingDrop {
+        fn drop(&mut self) {
+            let _ = self.entered.send(());
+            let (lock, cvar) = &*self.gate;
+            let released = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _guard = cvar
+                .wait_while(released, |done| !*done)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    let caller = std::thread::current().id();
+    let (tx, rx) = mpsc::channel();
+    for _ in 0..128 {
+        free(RecordThread { tx: tx.clone() }, 2_000);
+    }
+    drop(tx);
+
+    let mut worker_threads = std::collections::HashSet::new();
+    let mut dropped = 0_usize;
+    for tid in rx {
+        dropped += 1;
+        if tid != caller {
+            worker_threads.insert(tid);
+        }
+    }
+    assert_eq!(dropped, 128, "every offloaded value must be dropped");
+    assert_eq!(
+        worker_threads.len(),
+        1,
+        "heavy churn must reuse a single background drop worker, saw {worker_threads:?}"
+    );
+
+    // Block the worker inside a Drop implementation, saturate the bounded queue,
+    // and verify overflow drops synchronously on the calling thread instead of
+    // spawning extra threads or blocking.
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    free(
+        BlockingDrop {
+            entered: entered_tx,
+            gate: Arc::clone(&gate),
+        },
+        2_000,
+    );
+    entered_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("drop worker picked up blocker");
+
+    let (overflow_tx, overflow_rx) = mpsc::channel();
+    let burst = DROP_QUEUE_CAPACITY + 16;
+    for _ in 0..burst {
+        free(
+            RecordThread {
+                tx: overflow_tx.clone(),
+            },
+            2_000,
+        );
+    }
+    drop(overflow_tx);
+
+    // Release the worker so queued items finish draining.
+    {
+        let (lock, cvar) = &*gate;
+        let mut released = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *released = true;
+        drop(released);
+        cvar.notify_all();
+    }
+
+    let mut sync_drops = 0_usize;
+    let mut total_burst = 0_usize;
+    let mut burst_workers = std::collections::HashSet::new();
+    for tid in overflow_rx {
+        total_burst += 1;
+        if tid == caller {
+            sync_drops += 1;
+        } else {
+            burst_workers.insert(tid);
+        }
+    }
+    assert_eq!(total_burst, burst);
+    assert!(
+        sync_drops >= 16,
+        "expected >= 16 synchronous overflow drops when queue full, got {sync_drops}"
+    );
+    assert!(
+        burst_workers.len() <= 1,
+        "overflow must never spawn extra drop worker threads: {burst_workers:?}"
+    );
+}
