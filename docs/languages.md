@@ -22,6 +22,8 @@ Write `.views` files to format project-specific data structures; see [Views](/vi
 
 Microscope demangles Rust v0 and legacy symbols, decodes standard library containers (`Vec`, `String`, `Option`, `Result`, maps, smart pointers), and catches panics. For Tokio programs, `tasks` in the debugger and `microscope record --snapshots 100ms` followed by `microscope profile --waits` show where async tasks are parked.
 
+Microscope supports **Rust 1.85 and later**, with **Tokio 1.38 and later**. Programs built with Rust 1.75 to 1.84 usually work too, but `tasks` finds no tasks in them, and we do not test them.
+
 ## Go
 
 Microscope reads both DWARF and `.gopclntab` tables so Go stack traces symbolize even in stripped binaries. `tasks` lists live goroutines and their stacks; `record --snapshots` captures goroutine wait states over time.
