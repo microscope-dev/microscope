@@ -120,11 +120,26 @@ pub fn modes() -> Value {
     ])
 }
 
-fn access_of(access_type: Option<&str>, mode: Option<&str>) -> Result<WatchAccess, String> {
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+enum WatchAccessError {
+    #[error("unknown data breakpoint mode '{0}'")]
+    UnknownMode(String),
+    #[error("the change mode applies only to write data breakpoints")]
+    ChangeRequiresWrite,
+    #[error("the store mode does not apply to read data breakpoints")]
+    StoreDisallowsRead,
+    #[error("unknown access type '{0}'")]
+    UnknownAccessType(String),
+}
+
+fn access_of(
+    access_type: Option<&str>,
+    mode: Option<&str>,
+) -> Result<WatchAccess, WatchAccessError> {
     let change = match mode {
         None | Some("change") => true,
         Some("store") => false,
-        Some(other) => return Err(format!("unknown data breakpoint mode '{other}'")),
+        Some(other) => return Err(WatchAccessError::UnknownMode(other.to_owned())),
     };
 
     match (access_type, change) {
@@ -132,13 +147,9 @@ fn access_of(access_type: Option<&str>, mode: Option<&str>) -> Result<WatchAcces
         (None | Some("write"), false) => Ok(WatchAccess::Write),
         (Some("readWrite"), _) if mode != Some("change") => Ok(WatchAccess::ReadWrite),
         (Some("read"), true) if mode.is_none() => Ok(WatchAccess::Read),
-        (Some("read" | "readWrite"), true) => {
-            Err("the change mode applies only to write data breakpoints".to_owned())
-        }
-        (Some("read"), false) => {
-            Err("the store mode does not apply to read data breakpoints".to_owned())
-        }
-        (Some(other), _) => Err(format!("unknown access type '{other}'")),
+        (Some("read" | "readWrite"), true) => Err(WatchAccessError::ChangeRequiresWrite),
+        (Some("read"), false) => Err(WatchAccessError::StoreDisallowsRead),
+        (Some(other), _) => Err(WatchAccessError::UnknownAccessType(other.to_owned())),
     }
 }
 
@@ -314,12 +325,12 @@ impl Session {
                         }
                     }
                 }
-                Err(message) => DataEntry {
+                Err(error) => DataEntry {
                     id: self.breakpoints.allocate_id(),
                     data_id: breakpoint.data_id.clone(),
                     access: WatchAccess::Change,
                     conditions: Conditions::of(breakpoint),
-                    watchpoint: Err(message),
+                    watchpoint: Err(error.to_string()),
                     disabled: false,
                 },
             };

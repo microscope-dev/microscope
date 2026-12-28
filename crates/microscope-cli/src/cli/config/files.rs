@@ -85,30 +85,168 @@ pub fn parse_override(text: &str) -> Result<Override, String> {
     // A value that reads as a number or a boolean may be meant as text, as
     // the 10 of `record.segment=10`: the text is tried where the value is
     // refused for its type, and the text's refusal says what is expected.
-    let fits = |value: &toml::Value| {
+    let fits = |value: &toml::Value| -> Result<(), OverrideDeError> {
         let set = Override {
             path: path.clone(),
             value: value.clone(),
         };
-        toml::Value::Table(overrides_table(&[set]))
-            .try_into::<Config>()
-            .map(drop)
-            .map_err(|error| error.message().to_owned())
+        Config::deserialize(TypedTomlDeserializer(toml::Value::Table(overrides_table(
+            &[set],
+        ))))
+        .map(drop)
     };
 
     let value = match typed.map(|typed| fits(&typed).map(|()| typed)) {
         Some(Ok(typed)) => typed,
-        Some(Err(refusal)) if !refusal.starts_with("invalid type") => return Err(refusal),
+        Some(Err(OverrideDeError::Other(refusal))) => return Err(refusal),
         typed => {
-            fits(&text).map_err(|refusal| match typed {
-                Some(Err(typed)) if refusal.starts_with("invalid type") => typed,
-                _ => refusal,
+            fits(&text).map_err(|refusal| match (typed, refusal) {
+                (Some(Err(typed)), OverrideDeError::InvalidType(_)) => typed.into_message(),
+                (_, refusal) => refusal.into_message(),
             })?;
             text
         }
     };
 
     Ok(Override { path, value })
+}
+
+/// Structured deserialization error distinguishing serde type mismatches from
+/// semantic / unknown-field rejections without matching error message text.
+#[derive(Debug, thiserror::Error)]
+enum OverrideDeError {
+    #[error("{0}")]
+    InvalidType(String),
+    #[error("{0}")]
+    Other(String),
+}
+
+impl OverrideDeError {
+    fn into_message(self) -> String {
+        match self {
+            Self::InvalidType(message) | Self::Other(message) => message,
+        }
+    }
+}
+
+impl serde::de::Error for OverrideDeError {
+    fn custom<T: std::fmt::Display>(msg: T) -> Self {
+        Self::Other(msg.to_string())
+    }
+
+    fn invalid_type(unexp: serde::de::Unexpected<'_>, exp: &dyn serde::de::Expected) -> Self {
+        Self::InvalidType(format!("invalid type: {unexp}, expected {exp}"))
+    }
+}
+
+struct TypedTomlDeserializer(toml::Value);
+
+impl<'de> serde::Deserializer<'de> for TypedTomlDeserializer {
+    type Error = OverrideDeError;
+
+    fn deserialize_any<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        match self.0 {
+            toml::Value::String(s) => visitor.visit_string(s),
+            toml::Value::Integer(i) => visitor.visit_i64(i),
+            toml::Value::Float(f) => visitor.visit_f64(f),
+            toml::Value::Boolean(b) => visitor.visit_bool(b),
+            toml::Value::Datetime(dt) => visitor.visit_string(dt.to_string()),
+            toml::Value::Array(items) => visitor.visit_seq(TypedSeqAccess(items.into_iter())),
+            toml::Value::Table(map) => visitor.visit_map(TypedMapAccess {
+                iter: map.into_iter(),
+                value: None,
+            }),
+        }
+    }
+
+    fn deserialize_option<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        visitor.visit_some(self)
+    }
+
+    fn deserialize_newtype_struct<V: serde::de::Visitor<'de>>(
+        self,
+        _name: &'static str,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        visitor.visit_newtype_struct(self)
+    }
+
+    fn deserialize_enum<V: serde::de::Visitor<'de>>(
+        self,
+        _name: &'static str,
+        _variants: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        match self.0 {
+            toml::Value::String(s) => {
+                use serde::de::IntoDeserializer as _;
+                visitor.visit_enum(s.into_deserializer())
+            }
+            other => Self(other).deserialize_any(visitor),
+        }
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf unit unit_struct seq tuple tuple_struct map struct
+        identifier ignored_any
+    }
+}
+
+struct TypedSeqAccess(std::vec::IntoIter<toml::Value>);
+
+impl<'de> serde::de::SeqAccess<'de> for TypedSeqAccess {
+    type Error = OverrideDeError;
+
+    fn next_element_seed<T: serde::de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: T,
+    ) -> Result<Option<T::Value>, Self::Error> {
+        self.0
+            .next()
+            .map(|value| seed.deserialize(TypedTomlDeserializer(value)))
+            .transpose()
+    }
+}
+
+struct TypedMapAccess {
+    iter: toml::map::IntoIter<String, toml::Value>,
+    value: Option<toml::Value>,
+}
+
+impl<'de> serde::de::MapAccess<'de> for TypedMapAccess {
+    type Error = OverrideDeError;
+
+    fn next_key_seed<K: serde::de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, Self::Error> {
+        match self.iter.next() {
+            Some((key, value)) => {
+                self.value = Some(value);
+                seed.deserialize(TypedTomlDeserializer(toml::Value::String(key)))
+                    .map(Some)
+            }
+            None => Ok(None),
+        }
+    }
+
+    fn next_value_seed<V: serde::de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: V,
+    ) -> Result<V::Value, Self::Error> {
+        let value = self
+            .value
+            .take()
+            .ok_or_else(|| OverrideDeError::Other("missing map value".to_owned()))?;
+        seed.deserialize(TypedTomlDeserializer(value))
+    }
 }
 
 fn overrides_table(overrides: &[Override]) -> toml::Table {

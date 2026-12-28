@@ -869,7 +869,17 @@ pub(super) fn behind(profile: &Profile) -> Option<String> {
     })
 }
 
-pub fn duration(text: &str) -> Result<Duration, String> {
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DurationParseError {
+    #[error("{0} is not a duration, such as 250ms, 30s, 5m, or 24h")]
+    InvalidFormat(String),
+    #[error("{text}: {detail}")]
+    OutOfRange { text: String, detail: String },
+    #[error("{0} is no time: give a duration longer than 0")]
+    Zero(String),
+}
+
+pub fn duration(text: &str) -> Result<Duration, DurationParseError> {
     let split = text
         .find(|c: char| c.is_ascii_alphabetic())
         .unwrap_or(text.len());
@@ -882,23 +892,22 @@ pub fn duration(text: &str) -> Result<Duration, String> {
         "m" => 60.0,
         "h" => 3600.0,
         "d" => 86400.0,
-        _ => {
-            return Err(format!(
-                "{text} is not a duration, such as 250ms, 30s, 5m, or 24h"
-            ));
-        }
+        _ => return Err(DurationParseError::InvalidFormat(text.to_owned())),
     };
 
     let number: f64 = number
         .parse()
-        .map_err(|_| format!("{text} is not a duration, such as 250ms, 30s, 5m, or 24h"))?;
-    Duration::try_from_secs_f64(number * scale).map_err(|error| format!("{text}: {error}"))
+        .map_err(|_| DurationParseError::InvalidFormat(text.to_owned()))?;
+    Duration::try_from_secs_f64(number * scale).map_err(|error| DurationParseError::OutOfRange {
+        text: text.to_owned(),
+        detail: error.to_string(),
+    })
 }
 
-pub(super) fn positive_duration(text: &str) -> Result<Duration, String> {
+pub(super) fn positive_duration(text: &str) -> Result<Duration, DurationParseError> {
     let duration = duration(text)?;
     if duration.is_zero() {
-        return Err(format!("{text} is no time: give a duration longer than 0"));
+        return Err(DurationParseError::Zero(text.to_owned()));
     }
 
     Ok(duration)

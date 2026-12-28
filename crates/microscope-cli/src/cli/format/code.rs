@@ -24,11 +24,15 @@ pub fn registers(registers: &RegisterSnapshot, renderer: Renderer<'_>) -> String
     format_register_list(&registers.registers, registers.target.byte_order, renderer)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("no register matched '{0}'")]
+pub struct RegisterFilterError(String);
+
 pub fn registers_filtered(
     registers: &RegisterSnapshot,
     filters: &[&str],
     renderer: Renderer<'_>,
-) -> std::result::Result<String, String> {
+) -> std::result::Result<String, RegisterFilterError> {
     if filters
         .iter()
         .any(|filter| filter.eq_ignore_ascii_case("all"))
@@ -83,7 +87,7 @@ pub fn registers_filtered(
             }
         }
         if !matched {
-            return Err(format!("no register matched '{raw}'"));
+            return Err(RegisterFilterError(raw.to_owned()));
         }
     }
 

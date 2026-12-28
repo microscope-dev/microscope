@@ -426,10 +426,23 @@ pub struct StyleSpec {
     style: Style,
 }
 
-impl std::str::FromStr for StyleSpec {
-    type Err = String;
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum StyleParseError {
+    #[error("'{0}' ends without the color after 'on'")]
+    MissingBackgroundColor(String),
+    #[error(
+        "unknown style word '{0}'; use a color (red, bright-red, 0-255, \
+         #rrggbb), bold, dim, italic, underline, reverse, or on COLOR"
+    )]
+    UnknownWord(String),
+    #[error("unknown color '{0}'")]
+    UnknownColor(String),
+}
 
-    fn from_str(text: &str) -> Result<Self, String> {
+impl std::str::FromStr for StyleSpec {
+    type Err = StyleParseError;
+
+    fn from_str(text: &str) -> Result<Self, StyleParseError> {
         let mut style = Style::new();
         let mut words = text.split_whitespace();
 
@@ -444,15 +457,13 @@ impl std::str::FromStr for StyleSpec {
                 "on" => {
                     let color = words
                         .next()
-                        .ok_or_else(|| format!("'{text}' ends without the color after 'on'"))?;
+                        .ok_or_else(|| StyleParseError::MissingBackgroundColor(text.to_owned()))?;
                     style.bg_color(Some(parse_color(color)?))
                 }
-                color => style.fg_color(Some(parse_color(color).map_err(|_| {
-                    format!(
-                        "unknown style word '{color}'; use a color (red, bright-red, 0-255, \
-                         #rrggbb), bold, dim, italic, underline, reverse, or on COLOR"
-                    )
-                })?)),
+                color => style.fg_color(Some(
+                    parse_color(color)
+                        .map_err(|_| StyleParseError::UnknownWord(color.to_owned()))?,
+                )),
             };
         }
 
@@ -463,7 +474,7 @@ impl std::str::FromStr for StyleSpec {
     }
 }
 
-fn parse_color(word: &str) -> Result<Color, String> {
+fn parse_color(word: &str) -> Result<Color, StyleParseError> {
     const NAMES: [(&str, AnsiColor, AnsiColor); 8] = [
         ("black", AnsiColor::Black, AnsiColor::BrightBlack),
         ("red", AnsiColor::Red, AnsiColor::BrightRed),
@@ -496,7 +507,7 @@ fn parse_color(word: &str) -> Result<Color, String> {
         }
     }
 
-    Err(format!("unknown color '{word}'"))
+    Err(StyleParseError::UnknownColor(word.to_owned()))
 }
 
 impl<'de> Deserialize<'de> for StyleSpec {
@@ -574,7 +585,7 @@ mod tests {
             style("#ff8800"),
             Ok(Style::new().fg_color(Some(Color::Rgb(RgbColor(0xff, 0x88, 0)))))
         );
-        assert!(style("blod").is_err_and(|error| error.contains("'blod'")));
+        assert!(style("blod").is_err_and(|error| error.to_string().contains("'blod'")));
         assert!(style("on").is_err());
         assert!(style("bright-256").is_err());
     }

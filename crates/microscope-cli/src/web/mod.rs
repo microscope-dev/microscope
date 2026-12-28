@@ -229,15 +229,14 @@ fn resolve_viewer_target(args: &WebArgs) -> Result<Target> {
         }
         let requested = (!run_arg.is_empty()).then_some(run_arg);
         let dir = crate::telemetry_cli::local_run_dir(requested)?;
-        return Target::run(&dir, args.dashboard.clone()).map_err(|message| anyhow!(message));
+        return Ok(Target::run(&dir, args.dashboard.clone())?);
     }
 
     if args.base.is_some() || !args.captures.is_empty() {
         if args.dashboard.is_some() {
             return Err(anyhow!("--dashboard applies to a local run, not a capture"));
         }
-        return Target::captures(args.base.clone(), args.captures.clone())
-            .map_err(|message| anyhow!(message));
+        return Ok(Target::captures(args.base.clone(), args.captures.clone())?);
     }
 
     // No arguments: open the latest local run if one exists.
@@ -247,7 +246,7 @@ fn resolve_viewer_target(args: &WebArgs) -> Result<Target> {
                 "no local run found; start one with `microscope run --web -- COMMAND`, open a capture with `microscope web FILE.usprof`, or debug in the browser with `microscope debug --web`"
             ))
         },
-        |dir| Target::run(&dir, args.dashboard.clone()).map_err(|message| anyhow!(message)),
+        |dir| Ok(Target::run(&dir, args.dashboard.clone())?),
     )
 }
 

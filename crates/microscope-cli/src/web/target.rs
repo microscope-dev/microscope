@@ -43,19 +43,25 @@ enum Kind {
     Capture,
 }
 
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct TargetError(String);
+
 impl Target {
-    pub fn run(run: &Path, dashboard: Option<PathBuf>) -> Result<Self, String> {
+    pub fn run(run: &Path, dashboard: Option<PathBuf>) -> Result<Self, TargetError> {
         let directory = run
             .canonicalize()
-            .map_err(|e| format!("{}: {e}", run.display()))?;
-        crate::telemetry_cli::target_for_run_dir(directory.clone()).map_err(|e| e.to_string())?;
+            .map_err(|e| TargetError(format!("{}: {e}", run.display())))?;
+        crate::telemetry_cli::target_for_run_dir(directory.clone())
+            .map_err(|e| TargetError(e.to_string()))?;
         let dashboard = dashboard
             .map(|path| {
-                let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                let bytes = std::fs::read(&path)
+                    .map_err(|e| TargetError(format!("{}: {e}", path.display())))?;
                 let board: serde_json::Value = serde_json::from_slice(&bytes)
-                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                    .map_err(|e| TargetError(format!("{}: {e}", path.display())))?;
                 if !board.is_object() {
-                    return Err("--dashboard needs a JSON object".to_owned());
+                    return Err(TargetError("--dashboard needs a JSON object".to_owned()));
                 }
                 Ok(board)
             })
@@ -67,38 +73,40 @@ impl Target {
     }
 
     /// Validates one or two `.usprof` captures for `microscope web` or `record --web`.
-    pub fn captures(base: Option<PathBuf>, paths: Vec<PathBuf>) -> Result<Self, String> {
+    pub fn captures(base: Option<PathBuf>, paths: Vec<PathBuf>) -> Result<Self, TargetError> {
         let mut ordered = Vec::with_capacity(usize::from(base.is_some()) + paths.len());
         if let Some(base) = base {
             ordered.push(base);
         }
         ordered.extend(paths);
         if ordered.is_empty() {
-            return Err("expected at least one .usprof capture".to_owned());
+            return Err(TargetError(
+                "expected at least one .usprof capture".to_owned(),
+            ));
         }
         if ordered.len() > 2 {
-            return Err(format!(
+            return Err(TargetError(format!(
                 "microscope web compares two captures at most, and was given {}",
                 ordered.len()
-            ));
+            )));
         }
         for path in &ordered {
             match kind(path)? {
                 Kind::Capture => {}
                 Kind::Program => {
-                    return Err(format!(
+                    return Err(TargetError(format!(
                         "{} is a program, not a .usprof capture; `microscope web` views captures and runs — use `microscope debug --web {}` to debug it in the browser, or `microscope run --web -- {}` to observe it",
                         path.display(),
                         path.display(),
                         path.display(),
-                    ));
+                    )));
                 }
                 Kind::Core => {
-                    return Err(format!(
+                    return Err(TargetError(format!(
                         "{} is a core dump, not a .usprof capture; use `microscope debug --web --core {}` to inspect it in the browser",
                         path.display(),
                         path.display(),
-                    ));
+                    )));
                 }
             }
         }
@@ -114,49 +122,54 @@ impl Target {
         cwd: Option<PathBuf>,
         environment: Vec<(OsString, OsString)>,
         stop_at_entry: bool,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, TargetError> {
         let launch_only = [
             (cwd.is_some(), "--cwd"),
             (!environment.is_empty(), "--env"),
             (stop_at_entry, "--stop-at-entry"),
         ];
         let refuse_launch_options = |what: &str| match launch_only.iter().find(|(set, _)| *set) {
-            Some((_, flag)) => Err(format!(
+            Some((_, flag)) => Err(TargetError(format!(
                 "{flag} applies to a program microscope launches, not {what}"
-            )),
+            ))),
             None => Ok(()),
         };
 
         if let Some(core) = core {
             refuse_launch_options("a core dump")?;
             if pid.is_some() {
-                return Err("--core cannot be combined with --attach".to_owned());
+                return Err(TargetError(
+                    "--core cannot be combined with --attach".to_owned(),
+                ));
             }
             if kind(&core)? != Kind::Core {
-                return Err(format!("{} is not a core dump", core.display()));
+                return Err(TargetError(format!(
+                    "{} is not a core dump",
+                    core.display()
+                )));
             }
             if let Some(exe) = &executable
                 && kind(exe)? != Kind::Program
             {
-                return Err(format!(
+                return Err(TargetError(format!(
                     "{} is not the executable that wrote {}",
                     exe.display(),
                     core.display()
-                ));
+                )));
             }
             return Ok(Self::Core { core, executable });
         }
 
         if let Some(pid) = pid {
             if pid == 0 {
-                return Err("-p needs a positive process id".to_owned());
+                return Err(TargetError("-p needs a positive process id".to_owned()));
             }
             refuse_launch_options("a process it attaches to")?;
             if let Some(exe) = executable {
-                return Err(format!(
+                return Err(TargetError(format!(
                     "-p attaches to a running process, so {} has nothing to do; give one or the other",
                     exe.display()
-                ));
+                )));
             }
             return Ok(Self::Attach(pid));
         }
@@ -172,13 +185,13 @@ impl Target {
             (PathBuf::from(first), iter.collect())
         };
         let program = crate::cli::session::resolve_python_script(program, &mut args)
-            .map_err(|error| format!("{error:#}"))?;
+            .map_err(|error| TargetError(format!("{error:#}")))?;
 
         if kind(&program)? != Kind::Program {
-            return Err(format!(
+            return Err(TargetError(format!(
                 "{} is not an executable program",
                 program.display()
-            ));
+            )));
         }
         Ok(Self::Launch(Launch {
             program,
@@ -213,28 +226,33 @@ impl Target {
 
 /// Decides by content, not by name, except that a `.usprof` file too short
 /// to read as one still counts as a capture so its error says so later.
-fn kind(path: &Path) -> Result<Kind, String> {
+fn kind(path: &Path) -> Result<Kind, TargetError> {
     let metadata = std::fs::metadata(path).map_err(|error| match error.kind() {
-        std::io::ErrorKind::NotFound => format!("{} does not exist", path.display()),
-        _ => format!("cannot read {}: {error}", path.display()),
+        std::io::ErrorKind::NotFound => TargetError(format!("{} does not exist", path.display())),
+        _ => TargetError(format!("cannot read {}: {error}", path.display())),
     })?;
     if !metadata.is_file() {
-        return Err(format!(
+        return Err(TargetError(format!(
             "{} is not a file; give a program, a core dump, or a .usprof capture",
             path.display()
-        ));
+        )));
     }
 
     let mut head = [0_u8; 64];
     let mut file = std::fs::File::open(path)
-        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        .map_err(|error| TargetError(format!("cannot read {}: {error}", path.display())))?;
     let mut read = 0;
     while read < head.len() {
         match file.read(head.get_mut(read..).unwrap_or_default()) {
             Ok(0) => break,
             Ok(count) => read += count,
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+            Err(error) => {
+                return Err(TargetError(format!(
+                    "cannot read {}: {error}",
+                    path.display()
+                )));
+            }
         }
     }
     let head = head.get(..read).unwrap_or_default();
@@ -251,7 +269,10 @@ fn kind(path: &Path) -> Result<Kind, String> {
         Some(SniffedObjectKind::CoreDump(_)) => return Ok(Kind::Core),
         Some(SniffedObjectKind::ExecutableOrLibrary(_)) => return Ok(Kind::Program),
         Some(SniffedObjectKind::Truncated(fmt)) => {
-            return Err(format!("{} is a truncated {fmt} file", path.display()));
+            return Err(TargetError(format!(
+                "{} is a truncated {fmt} file",
+                path.display()
+            )));
         }
         None => {}
     }
@@ -260,10 +281,10 @@ fn kind(path: &Path) -> Result<Kind, String> {
         return Ok(Kind::Program);
     }
 
-    Err(format!(
+    Err(TargetError(format!(
         "{} is not a program, a core dump, or a .usprof capture",
         path.display()
-    ))
+    )))
 }
 
 #[cfg(test)]
@@ -423,8 +444,8 @@ mod tests {
         let text = files.write("notes.txt", b"hello", 0o644);
         let missing = files.0.join("missing");
 
-        let says = |result: Result<Target, String>, needle: &str| {
-            let text = result.expect_err("an error");
+        let says = |result: Result<Target, TargetError>, needle: &str| {
+            let text = result.expect_err("an error").to_string();
             assert!(text.contains(needle), "{text:?} lacks {needle:?}");
         };
 
