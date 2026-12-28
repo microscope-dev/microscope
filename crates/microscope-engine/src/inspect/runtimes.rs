@@ -598,7 +598,10 @@ fn find_task_sets<'a, P: TargetRead>(
     (sets, gaps)
 }
 
-#[expect(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "held-set collection threads target/process views, runtime bindings, and gap sink"
+)]
 fn collect_held_sets<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,

@@ -5,11 +5,6 @@
 //! `rustc_apfloat` so results match target formats (`f16`, `bf16`, `f32`, `f64`,
 //! x87 `f80`, `f128`) independent of the host CPU.
 
-#![allow(
-    clippy::should_implement_trait,
-    reason = "fallible/typed evaluator arithmetic methods intentionally mirror operator names"
-)]
-
 use std::cmp::Ordering;
 use std::fmt;
 
@@ -117,6 +112,10 @@ impl Exact {
         }
     }
 
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "fallible evaluator arithmetic mirrors operator names"
+    )]
     pub fn add(self, rhs: Self) -> Result<Self, NumberError> {
         if self.negative == rhs.negative {
             let magnitude = self
@@ -133,6 +132,10 @@ impl Exact {
         }
     }
 
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "fallible evaluator arithmetic mirrors operator names"
+    )]
     pub fn sub(self, rhs: Self) -> Result<Self, NumberError> {
         let negated = Self {
             negative: !rhs.negative && rhs.magnitude != 0,
@@ -142,6 +145,10 @@ impl Exact {
         negated.add(self)
     }
 
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "fallible evaluator arithmetic mirrors operator names"
+    )]
     pub fn mul(self, rhs: Self) -> Result<Self, NumberError> {
         let magnitude = self
             .magnitude
@@ -210,6 +217,10 @@ impl Exact {
         Self::from_twos_complement(sign, low)
     }
 
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "fallible evaluator arithmetic mirrors operator names"
+    )]
     pub fn shl(self, amount: Self) -> Result<Self, NumberError> {
         let amount = shift_amount(amount)?;
         if self.is_zero() {
@@ -223,6 +234,10 @@ impl Exact {
         Self::new(self.negative, self.magnitude << amount)
     }
 
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "fallible evaluator arithmetic mirrors operator names"
+    )]
     pub fn shr(self, amount: Self) -> Result<Self, NumberError> {
         let amount = shift_amount(amount)?;
         if !self.negative {
@@ -494,11 +509,19 @@ impl Bits {
         Ok(amount)
     }
 
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "fallible evaluator arithmetic mirrors operator names"
+    )]
     pub fn shl(self, amount: Exact) -> Result<Self, NumberError> {
         let amount = self.checked_amount(amount)?;
         Ok(Self::from_raw(self.ty, self.raw << amount))
     }
 
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "fallible evaluator arithmetic mirrors operator names"
+    )]
     pub fn shr(self, amount: Exact) -> Result<Self, NumberError> {
         let amount = self.checked_amount(amount)?;
         if self.ty.signed {
@@ -527,6 +550,10 @@ impl Integer {
         }
     }
 
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "fallible evaluator arithmetic mirrors operator names"
+    )]
     pub fn not(self) -> Result<Self, NumberError> {
         match self {
             Self::Exact(value) => value.not().map(Self::Exact),
@@ -550,6 +577,10 @@ impl Integer {
         Ok(Self::Typed(left.bitwise(operator, right)))
     }
 
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "fallible evaluator arithmetic mirrors operator names"
+    )]
     pub fn shl(self, amount: Exact) -> Result<Self, NumberError> {
         match self {
             Self::Exact(value) => value.shl(amount).map(Self::Exact),
@@ -557,6 +588,10 @@ impl Integer {
         }
     }
 
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "fallible evaluator arithmetic mirrors operator names"
+    )]
     pub fn shr(self, amount: Exact) -> Result<Self, NumberError> {
         match self {
             Self::Exact(value) => value.shr(amount).map(Self::Exact),
@@ -808,6 +843,10 @@ impl Float {
     }
 
     #[must_use]
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "typed float evaluator ops mirror operator names"
+    )]
     pub fn neg(self) -> Self {
         match self {
             Self::Binary16(value) => Self::Binary16(-value),

@@ -59,7 +59,13 @@ pub struct Signals {
 #[cfg(not(target_os = "linux"))]
 pub struct Signals;
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(
+        dead_code,
+        reason = "signal wake variants are produced only by the Linux signalfd backend"
+    )
+)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wake {
     Stop,

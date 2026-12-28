@@ -1048,7 +1048,13 @@ impl Reader<'_> {
             self.laid_out.insert(process);
             match set {
                 Ok(()) => {}
-                #[cfg_attr(not(debug_assertions), expect(unused_variables))]
+                #[cfg_attr(
+                    not(debug_assertions),
+                    expect(
+                        unused_variables,
+                        reason = "why is only logged via debug-only record! macro"
+                    )
+                )]
                 Err(why) => record!("syscalls bpf: runtime of {process}: {why}"),
             }
         }

@@ -1,10 +1,3 @@
-#![allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    clippy::unwrap_used,
-    reason = "fuzz harness exercises every image table and view"
-)]
-
 use super::calls::{self, CallView, SiteTarget};
 use super::declarations::DeclarationView;
 use super::facts::FactsView;
@@ -33,13 +26,13 @@ pub(super) fn read_everything(image: &Image) -> u64 {
     read += lines::statement_rows(addresses, rows, extras, image.table::<LineSequence>()).count()
         as u64;
     for range in image.table::<LineRange>() {
-        read = read.wrapping_add(
-            lines::line_entry(addresses, rows, extras, range)
-                .expect("every range has a location")
-                .location
-                .line
-                .get(),
-        );
+        #[expect(
+            clippy::expect_used,
+            reason = "fuzz invariant: validated LineRange must resolve to a line entry"
+        )]
+        let entry =
+            lines::line_entry(addresses, rows, extras, range).expect("every range has a location");
+        read = read.wrapping_add(entry.location.line.get());
     }
 
     let paths = Paths(image.bytes(TableKind::Paths));
@@ -99,8 +92,8 @@ pub(super) fn read_everything(image: &Image) -> u64 {
     }
 
     let view = TypeView::new(image);
-    for index in 0..view.len() {
-        let id = TypeId::new(u32::try_from(index).unwrap());
+    for index in 0..u32::try_from(view.len()).unwrap_or(u32::MAX) {
+        let id = TypeId::new(index);
         if let Some(microscope_core::TypeNode::Resolved(info)) =
             view.node(microscope_core::ModuleImageId::new(0), id)
         {
@@ -121,8 +114,10 @@ pub(super) fn read_everything(image: &Image) -> u64 {
     read += u64::from(view.go_runtime_type(0x100).is_some());
 
     let view = PackageView::new(image);
-    for index in 0..image.table::<packages::PackagedRecord>().len() {
-        let function = FunctionId::new(u32::try_from(index).unwrap());
+    for index in
+        0..u32::try_from(image.table::<packages::PackagedRecord>().len()).unwrap_or(u32::MAX)
+    {
+        let function = FunctionId::new(index);
         if let Some((package, local)) = view.packaged_name(function) {
             read += view.with_local_name(local).count() as u64;
             read += u64::from(view.package_name(package).is_some());
@@ -208,9 +203,9 @@ pub(super) fn read_locations(tables: LocationTables<'_>, expressions: usize, lis
 pub(super) fn read_variables(image: &Image) -> u64 {
     let view = VariableView::new(image);
     let mut read = 0_u64;
-    let objects = image.table::<variables::ObjectRecord>().len();
+    let objects = u32::try_from(image.table::<variables::ObjectRecord>().len()).unwrap_or(u32::MAX);
     for index in 0..objects {
-        let object = view.object(variables::ObjectId(u32::try_from(index).unwrap()));
+        let object = view.object(variables::ObjectId(index));
         read += object.name().len() as u64;
         read += object.ranges().count() as u64;
         read += u64::from(object.in_scope(ImageAddress::new(0x1008)));
@@ -225,9 +220,10 @@ pub(super) fn read_variables(image: &Image) -> u64 {
         read += u64::from(object.declaration().is_some()) + object.kind() as u64;
     }
 
-    let functions = image.table::<variables::VariableFunctionRecord>().len();
+    let functions =
+        u32::try_from(image.table::<variables::VariableFunctionRecord>().len()).unwrap_or(u32::MAX);
     for index in 0..functions {
-        let function = view.function(VariableFunctionId(u32::try_from(index).unwrap()));
+        let function = view.function(VariableFunctionId(index));
         read += function.objects().count() as u64;
         read += function.name().map_or(0, |name| name.len() as u64);
         read += function
@@ -258,8 +254,10 @@ pub(super) fn read_variables(image: &Image) -> u64 {
 pub(super) fn read_calls(image: &Image) -> u64 {
     let view = CallView::new(image);
     let mut read = 0_u64;
-    for index in 0..image.table::<calls::CallingFunctionRecord>().len() {
-        let function = view.function(u32::try_from(index).unwrap());
+    for index in
+        0..u32::try_from(image.table::<calls::CallingFunctionRecord>().len()).unwrap_or(u32::MAX)
+    {
+        let function = view.function(index);
         read += function.name().map_or(0, |name| name.len() as u64);
         read += u64::from(matches!(function.frame_base(), Metadata::Value(_)));
         read += u64::from(function.tail_calls_described());
@@ -269,10 +267,15 @@ pub(super) fn read_calls(image: &Image) -> u64 {
             .sum::<u64>();
     }
 
-    for index in 0..image.table::<calls::CallSiteRecord>().len() {
+    for index in 0..u32::try_from(image.table::<calls::CallSiteRecord>().len()).unwrap_or(u32::MAX)
+    {
+        #[expect(
+            clippy::expect_used,
+            reason = "fuzz invariant: validated CallSiteRecord index must resolve"
+        )]
         let site = view
-            .site(calls::SiteId(u32::try_from(index).unwrap()))
-            .unwrap();
+            .site(calls::SiteId(index))
+            .expect("site index in bounds");
         read += u64::from(site.function());
         if let Some(address) = site.return_address() {
             read += view.returning_to(address).count() as u64;

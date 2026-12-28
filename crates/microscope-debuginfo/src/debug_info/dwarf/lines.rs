@@ -514,7 +514,10 @@ pub(super) fn load_lines_filtered<'data>(
     load_lines_remapped(dwarf, unit, program, code, pcs, None, files, tables)
 }
 
-#[expect(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "DWARF line program decoding passes distinct immutable context and mutable output tables"
+)]
 pub(super) fn load_lines_remapped<'data>(
     dwarf: &DwarfSet<'data>,
     unit: &gimli::Unit<Reader<'data>>,
@@ -589,7 +592,10 @@ pub(super) fn load_lines_remapped<'data>(
     Ok(())
 }
 
-#[expect(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "remapped DWARF line program decoding passes distinct context, remap table, and output tables"
+)]
 fn load_lines_with_remap<'data>(
     dwarf: &DwarfSet<'data>,
     unit: &gimli::Unit<Reader<'data>>,

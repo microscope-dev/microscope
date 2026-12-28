@@ -11,14 +11,6 @@
 //! replaced instruction inline inside `MachExceptionSession`'s MIG `2407/2507`
 //! `ReplyNow` handler avoids single-stepping and unpatch races completely.
 
-#![cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "compiled on non-macOS hosts solely to expose fuzz_darwin_syscall_stubs"
-    )
-)]
-
 use crate::syscalls::{Abi, SyscallId};
 use microscope_debuginfo::aarch64::Insn;
 

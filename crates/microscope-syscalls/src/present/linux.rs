@@ -1,9 +1,9 @@
 //! The x86-64 Linux constants the syscall decoder names. The browser build has no libc to ask,
 //! so they are spelled out here, and a native test checks each one against libc.
 
-#![allow(non_camel_case_types, reason = "these mirror libc's names")]
-
+#[expect(non_camel_case_types, reason = "mirrors libc::c_int")]
 pub type c_int = i32;
+#[expect(non_camel_case_types, reason = "mirrors libc::c_ulong")]
 pub type c_ulong = u64;
 
 macro_rules! constants {

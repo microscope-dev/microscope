@@ -12,7 +12,10 @@ use super::{
 use microscope_core::TargetOs;
 use object::ObjectSegment as _;
 
-#[expect(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "unwind loader accepts distinct object slices, target config, Go tables, and image extensions"
+)]
 pub(in crate::debug_info) fn load_unwind_info(
     object: &object::File<'_>,
     debug_object: Option<&object::File<'_>>,

@@ -351,9 +351,18 @@ fn parse_time_unit_str(raw: &str, field: &'static str) -> Result<TimeUnit, Confi
     }
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "merges file config and env overrides for all agent settings in one pass"
+)]
 pub fn load(path: Option<&Path>, env: &dyn Environment) -> Result<Config, ConfigError> {
-    #[cfg_attr(not(test), expect(unused_variables))]
+    #[cfg_attr(
+        not(test),
+        expect(
+            unused_variables,
+            reason = "path is only stored on Config under cfg(test)"
+        )
+    )]
     let (path, file, fingerprint) = read(path)?;
 
     let enroll = env

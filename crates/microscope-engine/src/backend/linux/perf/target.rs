@@ -889,7 +889,10 @@ pub struct Launched {
 
 #[derive(Debug)]
 pub struct LaunchGate {
-    #[cfg_attr(not(debug_assertions), expect(dead_code))]
+    #[cfg_attr(
+        not(debug_assertions),
+        expect(dead_code, reason = "pid is only logged via debug-only record! macro")
+    )]
     pid: u32,
     go: OwnedFd,
 }
@@ -899,7 +902,13 @@ impl LaunchGate {
         let opened = write_all(&self.go, &[1]);
         match &opened {
             Ok(()) => record!("perf launch: {} opened its gate", self.pid),
-            #[cfg_attr(not(debug_assertions), expect(unused_variables))]
+            #[cfg_attr(
+                not(debug_assertions),
+                expect(
+                    unused_variables,
+                    reason = "error is only logged via debug-only record! macro"
+                )
+            )]
             Err(error) => record!("perf launch: {}'s gate did not open: {error}", self.pid),
         }
 

@@ -652,7 +652,13 @@ impl Loaded {
     fn in_flight_stacked(&mut self, after: u64) -> Vec<(InFlight, bool, u8)> {
         let listed = match self.list_in_flight() {
             Ok(listed) => listed,
-            #[cfg_attr(not(debug_assertions), expect(unused_variables))]
+            #[cfg_attr(
+                not(debug_assertions),
+                expect(
+                    unused_variables,
+                    reason = "error is only logged via debug-only record! macro"
+                )
+            )]
             Err(error) => {
                 record!("syscalls bpf: the in-flight scan failed: {error}");
                 Vec::new()

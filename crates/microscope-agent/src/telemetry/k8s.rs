@@ -48,7 +48,10 @@ struct PodSnapshot {
 impl NodePodState {
     /// Applies a `Pod` create/update, returning any `container_restart` events
     /// and updating `pod_ips` and `dynamic_scrapes`.
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "reconciles pod identity, annotations, restarts, and scrape targets together"
+    )]
     pub fn apply_pod(
         &mut self,
         pod: &Pod,
@@ -450,7 +453,10 @@ pub fn load_resource_version(path: &Path) -> Option<String> {
 
 /// Spawns the `DaemonSet` node-scoped `Pod` watch using `fieldSelector=spec.nodeName=<node_name>`.
 /// Gracefully disables and records status if RBAC is unavailable.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "passes independent k8s watcher state handles and shutdown channels into spawned task"
+)]
 pub fn spawn_node_pod_watch(
     client: Client,
     node_name: String,

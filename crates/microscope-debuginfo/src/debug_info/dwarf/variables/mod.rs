@@ -203,7 +203,10 @@ fn unit_producer(
     super::string_attribute(dwarf, unit, root, gimli::DW_AT_producer)
 }
 
-#[expect(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "ABI return resolution needs DWARF unit context, DIE, calling convention, and mutable type arena"
+)]
 fn abi_returns<'data>(
     dwarf: &DwarfSet<'data>,
     units: &Units<'data>,

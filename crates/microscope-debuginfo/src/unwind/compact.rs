@@ -426,7 +426,10 @@ pub fn lookup_lsda(
 /// Unwinds one `AArch64` frame using Apple's `__unwind_info` compact-unwind
 /// table, applying prologue/epilogue adjustments via [`crate::aarch64::Insn`]
 /// when `read_insn` can supply instruction words.
-#[expect(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "compact arm64 unwind takes image metadata, register state, memory reader, and instruction reader"
+)]
 pub fn unwind_arm64(
     data: &[u8],
     text_base: u64,

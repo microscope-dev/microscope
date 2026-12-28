@@ -452,12 +452,8 @@ impl Collector {
         };
         let count = match count {
             Ok(count) => count,
-            #[cfg_attr(not(debug_assertions), expect(unused_variables))]
             Err(problem) => {
-                record!("probes: module {}: {problem}", self.at(index).module);
-                processor
-                    .builder()
-                    .count(AccountKind::ProbeMalformed as u32, 1);
+                note_malformed_probe(processor, self.at(index).module, problem);
                 instance_mut(&mut self.instances, index).defines = false;
                 return;
             }
@@ -509,12 +505,8 @@ impl Collector {
                     self.gone = true;
                     return;
                 }
-                #[cfg_attr(not(debug_assertions), expect(unused_variables))]
                 Err(problem) => {
-                    record!("probes: module {}: {problem}", self.at(index).module);
-                    processor
-                        .builder()
-                        .count(AccountKind::ProbeMalformed as u32, 1);
+                    note_malformed_probe(processor, self.at(index).module, problem);
                     continue;
                 }
             };
@@ -884,6 +876,20 @@ impl Collector {
         );
         &self.instances[index]
     }
+}
+
+#[cfg_attr(
+    not(debug_assertions),
+    expect(
+        unused_variables,
+        reason = "module and problem are only logged via debug-only record! macro"
+    )
+)]
+fn note_malformed_probe(processor: &mut Processor, module: u32, problem: impl std::fmt::Display) {
+    record!("probes: module {module}: {problem}");
+    processor
+        .builder()
+        .count(AccountKind::ProbeMalformed as u32, 1);
 }
 
 #[expect(
