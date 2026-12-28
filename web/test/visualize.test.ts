@@ -3,69 +3,52 @@ import { describe, expect, test } from "vitest";
 
 import { decode as decodeQuery, encode } from "../src/url";
 import { cardsFor, offersOf, partPath } from "../src/visualize/cards";
-import { decode, DecodeError, readDraw } from "../src/visualize/decode";
+import { DecodeError, readDraw } from "../src/visualize/decode";
 import { pins } from "../src/visualize/pins";
+import {
+  decodeValue,
+  encodeValue,
+  rawVisualValue,
+  visualEnum,
+  visualMap,
+} from "../src/visualize/protocol";
 import { inputRows } from "../src/visualize/table";
 
 const renderer = { name: "heatmap", origin: "built-in", digest: "d1" };
 
-/** A frame as the server sends it: numbers start on 8-byte boundaries. */
-function frame(...parts: Uint8Array[]): Uint8Array {
-  const out: number[] = [];
-  for (const part of parts) {
-    while (out.length % 8 !== 0) {
-      out.push(0);
-    }
-    out.push(...part);
-  }
-  return new Uint8Array(out);
-}
-
 describe("the drawing decoder", () => {
-  test("reads every kind of datum, with numbers and bytes from the frame", () => {
+  test("reads every microscope_visual_v1 value kind and preserves raw bytes for splicing", () => {
     const floats = new Float64Array([1.5, -2, Number.NaN]);
-    const bytes = frame(new Uint8Array(floats.buffer), new Uint8Array([7, 8, 9]));
+    const raw = new Uint8Array([7, 8, 9]);
+    const record: Record<string, unknown> = {
+      b: true,
+      i: -3,
+      big: 18_446_744_073_709_551_615n,
+      wide: (1n << 127n) + 9n,
+      f: Number.NEGATIVE_INFINITY,
+      nan: Number.NaN,
+      s: "hi",
+      e: visualEnum("Red", 1),
+      none: { variant: "None" },
+      some: { variant: "Some", value: 2 },
+      list: [null],
+      map: visualMap([["k", 1]]),
+      xs: floats,
+      raw,
+    };
+    Object.defineProperty(record, "__proto__", {
+      value: 5,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    const bytes = encodeValue({ all: record });
     const reply = readDraw(
       {
         renderer,
         offered: true,
         problem: null,
-        inputs: [
-          {
-            name: "all",
-            path: "self.all",
-            value: {
-              t: "record",
-              members: [
-                ["b", { t: "bool", b: true }],
-                ["i", { t: "int", i: -3 }],
-                ["big", { t: "big", big: "18446744073709551615" }],
-                ["f", { t: "float", f: "-Infinity" }],
-                ["nan", { t: "float", f: "NaN" }],
-                ["s", { t: "text", s: "hi" }],
-                ["e", { t: "enum", name: "Red", value: { t: "int", i: 1 } }],
-                ["none", { t: "sum", variant: "None", value: null }],
-                ["some", { t: "sum", variant: "Some", value: { t: "int", i: 2 } }],
-                ["list", { t: "list", items: [{ t: "null" }] }],
-                [
-                  "map",
-                  {
-                    t: "entries",
-                    entries: [
-                      [
-                        { t: "text", s: "k" },
-                        { t: "int", i: 1 },
-                      ],
-                    ],
-                  },
-                ],
-                ["xs", { t: "numbers", kind: "f64", offset: 0, count: 3 }],
-                ["raw", { t: "bytes", offset: 24, length: 3 }],
-                ["__proto__", { t: "int", i: 5 }],
-              ],
-            },
-          },
-        ],
+        inputs: [{ name: "all", path: "self.all", pathOffset: 2 }],
       },
       bytes,
     );
@@ -74,9 +57,15 @@ describe("the drawing decoder", () => {
       return;
     }
     expect(reply.paths).toEqual({ all: "self.all" });
+    expect(reply.pathOffsets).toEqual({ all: 2 });
+    expect(reply.rawInputs).toBe(bytes);
+    expect(encodeValue({ input: rawVisualValue(reply.rawInputs) })).toEqual(
+      encodeValue({ input: { all: record } }),
+    );
     const all = reply.inputs.all as Record<string, unknown>;
     expect(all.b).toBe(true);
     expect(all.big).toBe(18_446_744_073_709_551_615n);
+    expect(all.wide).toBe((1n << 127n) + 9n);
     expect(all.f).toBe(Number.NEGATIVE_INFINITY);
     expect(Number.isNaN(all.nan)).toBe(true);
     expect(all.e).toEqual({ name: "Red", value: 1 });
@@ -91,16 +80,19 @@ describe("the drawing decoder", () => {
     expect(Object.getPrototypeOf(all)).toBe(Object.prototype);
   });
 
-  test("names the input whose numbers lie past the frame", () => {
-    const body = {
-      renderer,
-      inputs: [
-        { name: "cells", path: null, value: { t: "numbers", kind: "u8", offset: 4, count: 8 } },
-      ],
-    };
-    expect(() => readDraw(body, new Uint8Array(10))).toThrow(
-      /^cells: 8 u8 numbers at byte 4 lie past the 10 sent$/u,
-    );
+  test("refuses truncated or misaligned binary payloads with DecodeError", () => {
+    const body = { renderer, inputs: [{ name: "cells", path: null }] };
+    // Tag 9 (Array), kind 6 (Int32 = 4 bytes), length 3 (not a multiple of 4).
+    expect(() =>
+      readDraw(
+        body,
+        new Uint8Array([
+          8, 1, 0, 0, 0, 5, 0, 0, 0, 99, 101, 108, 108, 115, 9, 6, 3, 0, 0, 0, 1, 2, 3,
+        ]),
+      ),
+    ).toThrow(DecodeError);
+    expect(() => readDraw(body, new Uint8Array())).toThrow(DecodeError);
+    expect(() => readDraw(body, encodeValue({ other: 1 }))).toThrow(DecodeError);
   });
 
   test("says what the server could not draw", () => {
@@ -109,36 +101,29 @@ describe("the drawing decoder", () => {
     ).toEqual({ kind: "problem", renderer, problem: "`x`: unreadable" });
   });
 
-  test("refuses data that is not a datum without throwing anything else", () => {
-    const bad: unknown[] = [
-      null,
-      "x",
-      { t: "int", i: 1.5 },
-      { t: "big", big: "1e9" },
-      { t: "numbers", kind: "f16", offset: 0, count: 1 },
-      { t: "numbers", kind: "u8", offset: -1, count: 1 },
-      { t: "numbers", kind: "u32", offset: 0, count: 2 ** 60 },
-      { t: "bytes", offset: 0, length: Number.NaN },
-      { t: "record", members: [[1, { t: "null" }]] },
-      { t: "entries", entries: [[{ t: "null" }]] },
-      { t: "script" },
-      Array.from({ length: 70 }).reduce((inner) => ({ t: "list", items: [inner] }), { t: "null" }),
-    ];
-    for (const datum of bad) {
-      expect(() => decode(datum, new Uint8Array(8)), JSON.stringify(datum)).toThrow(DecodeError);
-    }
-  });
-
-  test("never throws anything but a DecodeError on arbitrary JSON", () => {
+  test("never throws anything but a DecodeError on arbitrary binary payloads", () => {
     fc.assert(
-      fc.property(fc.jsonValue(), fc.uint8Array({ maxLength: 64 }), (value, bytes) => {
+      fc.property(fc.uint8Array({ maxLength: 64 }), (bytes) => {
         try {
-          readDraw({ renderer, inputs: [{ name: "v", path: null, value }] }, bytes);
+          readDraw({ renderer, inputs: [{ name: "v", path: null }] }, bytes);
         } catch (error) {
           expect(error).toBeInstanceOf(DecodeError);
         }
       }),
     );
+  });
+
+  test("decodeValue rejects trailing bytes and excessive nesting", () => {
+    const encoded = encodeValue(1);
+    const trailing = new Uint8Array(encoded.length + 1);
+    trailing.set(encoded);
+    expect(() => decodeValue(trailing)).toThrow(/trailing/u);
+    const nested = new Uint8Array(70 * 5 + 1);
+    for (let i = 0; i < 70; i++) {
+      nested[i * 5] = 7;
+      nested[i * 5 + 1] = 1;
+    }
+    expect(() => decodeValue(nested)).toThrow(/nest/u);
   });
 });
 

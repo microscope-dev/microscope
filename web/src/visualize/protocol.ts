@@ -32,6 +32,40 @@ export const MAX_SELECT_PATH = 1_024;
 const TABLE_TAG = Symbol("visualTable");
 const ENUM_TAG = Symbol("visualEnum");
 const MAP_TAG = Symbol("visualMap");
+const RAW_TAG = Symbol("visualRaw");
+
+export type VisualTypedArray =
+  | Int8Array
+  | Uint8Array
+  | Uint8ClampedArray
+  | Int16Array
+  | Uint16Array
+  | Int32Array
+  | Uint32Array
+  | BigInt64Array
+  | BigUint64Array
+  | Float32Array
+  | Float64Array;
+
+export type VisualValue =
+  | null
+  | boolean
+  | number
+  | bigint
+  | string
+  | VisualValue[]
+  | VisualTypedArray
+  | { [member: string]: VisualValue };
+
+/** Pre-encoded `microscope_visual_v1` value bytes spliced verbatim by `encodeValue`. */
+export interface RawVisualValue {
+  readonly [RAW_TAG]: true;
+  readonly bytes: Uint8Array;
+}
+
+export function rawVisualValue(bytes: Uint8Array): RawVisualValue {
+  return { [RAW_TAG]: true, bytes };
+}
 
 export type Control =
   | { kind: "slider"; name: string; least: number; most: number; now: number }
@@ -246,6 +280,13 @@ export function encodeValue(value: unknown): Uint8Array {
       bytes.set(new Uint8Array(v.buffer, v.byteOffset, v.byteLength), at);
       at += v.byteLength;
     } else if (typeof v === "object") {
+      if (RAW_TAG in v) {
+        const raw = (v as RawVisualValue).bytes;
+        room(raw.byteLength);
+        bytes.set(raw, at);
+        at += raw.byteLength;
+        return;
+      }
       if (TABLE_TAG in v) {
         writeTable(v as ColumnarTable);
         return;
@@ -288,6 +329,113 @@ export function encodeValue(value: unknown): Uint8Array {
 
   write(value);
   return bytes.slice(0, at);
+}
+
+const MAX_VALUE_DEPTH = 64;
+
+/** Decodes a `microscope_visual_v1` binary value (symmetric with `encodeValue`). */
+export function decodeValue(bytes: Uint8Array): VisualValue {
+  const r = new Reader(bytes);
+
+  const readStr = (): string => {
+    const len = r.u32();
+    try {
+      return UTF8_DECODE.decode(r.take(len));
+    } catch {
+      throw new VisualizationError("value string is not valid UTF-8");
+    }
+  };
+
+  const read = (depth: number): VisualValue => {
+    if (depth > MAX_VALUE_DEPTH) {
+      throw new VisualizationError(`values nest more than ${MAX_VALUE_DEPTH} deep`);
+    }
+    const tag = r.byte();
+    switch (tag) {
+      case 0:
+        return null;
+      case 1:
+        return false;
+      case 2:
+        return true;
+      case 3:
+        return r.f64();
+      case 4:
+        return r.i128();
+      case 5: {
+        if (r.remaining < 16) {
+          throw new VisualizationError("the answer ends early");
+        }
+        const lo = r.view.getBigUint64(r.at, true);
+        const hi = r.view.getBigUint64(r.at + 8, true);
+        r.at += 16;
+        return (hi << 64n) | lo;
+      }
+      case 6:
+        return readStr();
+      case 7: {
+        const count = r.u32();
+        const items: VisualValue[] = [];
+        for (let i = 0; i < count; i++) {
+          items.push(read(depth + 1));
+        }
+        return items;
+      }
+      case 8: {
+        const count = r.u32();
+        const record: { [member: string]: VisualValue } = {};
+        for (let i = 0; i < count; i++) {
+          const name = readStr();
+          // A member named __proto__ must be a data property, not the prototype.
+          Object.defineProperty(record, name, {
+            value: read(depth + 1),
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+        }
+        return record;
+      }
+      case 9: {
+        const kindIdx = r.byte();
+        const Kind = KINDS[kindIdx];
+        if (Kind === undefined) {
+          throw new VisualizationError(`unknown array kind ${kindIdx}`);
+        }
+        const byteLen = r.u32();
+        if (byteLen % Kind.BYTES_PER_ELEMENT !== 0) {
+          throw new VisualizationError(
+            `array byte length ${byteLen} is not a multiple of ${Kind.BYTES_PER_ELEMENT}`,
+          );
+        }
+        const slice = r.take(byteLen);
+        // Copy into a dedicated aligned buffer so it neither misaligns nor retains the frame.
+        const copy = slice.slice();
+        return new Kind(copy.buffer);
+      }
+      case 11: {
+        const hasName = r.flag("enum name flag");
+        const name = hasName ? readStr() : null;
+        return { name, value: read(depth + 1) };
+      }
+      case 12: {
+        const count = r.u32();
+        const entries: VisualValue[] = [];
+        for (let i = 0; i < count; i++) {
+          entries.push([read(depth + 1), read(depth + 1)]);
+        }
+        return entries;
+      }
+      default:
+        throw new VisualizationError(`unknown value tag ${tag}`);
+    }
+  };
+
+  const value = read(0);
+  if (r.remaining !== 0) {
+    throw new VisualizationError(`${r.remaining} trailing byte(s) after value`);
+  }
+  return value;
 }
 
 class Reader {

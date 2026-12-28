@@ -1,18 +1,19 @@
 //! `microscope/renderers`, `microscope/renderer`, and `microscope/draw`: the
 //! requests a client that draws values sends, as `microscope web` does.
 //!
-//! A drawing's inputs are JSON [`Datum`]s. Bulk numbers and bytes go beside
-//! them as one buffer the data refer to by offset, which a DAP client reads
-//! as base64 in `data` and the web page as a binary frame.
+//! A drawing's inputs are encoded directly as a `microscope_visual_v1` binary
+//! [`HostValue::Record`] in the answer's `"data"` binary frame, accompanied by
+//! lightweight JSON metadata (input names, program paths, and slice offsets).
 
 use std::sync::Arc;
 
 use microscope_engine::{
     BaseTypeEncoding, DebuggerHandle, Evaluation, EvaluationMode, Expression, FloatValue,
-    InspectionLimits, Presentation, PresentedCount, PresentedShape, ScalarValue, TextCompletion,
-    TypeInfo, TypeKind, ValueChildQuery, ValueChildRelationship, ValueChildren,
+    InspectionLimits, NumberKind, Presentation, PresentedCount, PresentedShape, ScalarValue,
+    TextCompletion, TypeInfo, TypeKind, ValueChildQuery, ValueChildRelationship, ValueChildren,
     ValueChildrenReference, VariableState, VariableValue,
 };
+pub use microscope_visual::{ArrayKind, HostValue, decode_value};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -57,75 +58,9 @@ struct RendererInfo {
 #[serde(rename_all = "camelCase")]
 struct DrawInput {
     name: String,
-    value: Datum,
     path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     path_offset: Option<u64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(tag = "t", rename_all = "camelCase")]
-pub enum Datum {
-    Bool {
-        b: bool,
-    },
-    Int {
-        i: i64,
-    },
-    /// An integer a JavaScript number cannot hold exactly, as decimal text.
-    Big {
-        big: String,
-    },
-    /// A float as text, so NaN and the infinities survive JSON.
-    Float {
-        f: String,
-    },
-    Text {
-        s: String,
-    },
-    Enum {
-        name: Option<String>,
-        value: Box<Self>,
-    },
-    Sum {
-        variant: String,
-        value: Option<Box<Self>>,
-    },
-    Record {
-        members: Vec<(String, Self)>,
-    },
-    List {
-        items: Vec<Self>,
-    },
-    /// `count` little-endian numbers at `offset` in the drawing's buffer.
-    Numbers {
-        kind: NumberKind,
-        offset: u64,
-        count: u64,
-    },
-    Bytes {
-        offset: u64,
-        length: u64,
-    },
-    Entries {
-        entries: Vec<(Self, Self)>,
-    },
-    Null,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum NumberKind {
-    I8,
-    U8,
-    I16,
-    U16,
-    I32,
-    U32,
-    I64,
-    U64,
-    F32,
-    F64,
 }
 
 impl Session {
@@ -194,7 +129,7 @@ impl Session {
         let is_offered = offered.is_some();
         let mut walk = Walk {
             handle: &handle,
-            bytes: Vec::new(),
+            bulk_bytes: 0,
             values: 0,
         };
 
@@ -215,26 +150,29 @@ impl Session {
                 .ok_or_else(|| {
                     ErrorBody::new(format!("no renderer is named `{}`", arguments.renderer))
                 })?;
-            let datum = walk
+            let walked = walk
                 .value(value.type_info.as_ref(), &value.state, "values", 0)
                 .await;
 
             (
                 renderer,
-                vec![("values".to_owned(), datum, Some(String::new()), None)],
+                vec![("values".to_owned(), walked, Some(String::new()), None)],
             )
         };
 
         let mut problem = None;
-        let mut drawn = Vec::new();
-        for (name, datum, path, path_offset) in inputs {
-            match datum {
-                Ok(value) => drawn.push(DrawInput {
-                    name,
-                    value,
-                    path,
-                    path_offset,
-                }),
+        let mut meta = Vec::new();
+        let mut record = Vec::new();
+        for (name, walked, path, path_offset) in inputs {
+            match walked {
+                Ok(value) => {
+                    meta.push(DrawInput {
+                        name: name.clone(),
+                        path,
+                        path_offset,
+                    });
+                    record.push((name, value));
+                }
                 Err(reason) => {
                     problem = Some(reason);
                     break;
@@ -245,14 +183,14 @@ impl Session {
         let bytes = if problem.is_some() {
             Vec::new()
         } else {
-            walk.bytes
+            microscope_visual::encode_value(&HostValue::Record(record))
         };
 
         Ok(Answer {
             body: json!({
                 "renderer": info(&renderer),
                 "offered": is_offered,
-                "inputs": problem.is_none().then_some(drawn),
+                "inputs": problem.is_none().then_some(meta),
                 "problem": problem,
             }),
             binary: Some(Binary {
@@ -300,30 +238,15 @@ fn info(renderer: &microscope_engine::Renderer) -> RendererInfo {
 
 struct Walk<'a> {
     handle: &'a DebuggerHandle,
-
-    bytes: Vec<u8>,
-
+    bulk_bytes: u64,
     values: u64,
 }
 
-type Walked = Result<Datum, String>;
+type Walked = Result<HostValue, String>;
 
 impl Walk<'_> {
-    fn append(&mut self, bytes: &[u8]) -> u64 {
-        while !self.bytes.len().is_multiple_of(8) {
-            self.bytes.push(0);
-        }
-
-        let offset = self.bytes.len() as u64;
-        self.bytes.extend_from_slice(bytes);
-        offset
-    }
-
-    fn bytes(&mut self, bytes: &[u8]) -> Datum {
-        Datum::Bytes {
-            offset: self.append(bytes),
-            length: bytes.len() as u64,
-        }
+    const fn account_bulk(&mut self, len: usize) {
+        self.bulk_bytes = self.bulk_bytes.saturating_add(len as u64);
     }
 
     fn count(&mut self, path: &str, values: u64) -> Result<(), String> {
@@ -345,7 +268,7 @@ impl Walk<'_> {
         for input in inputs.inputs.iter() {
             let path = input.path.as_deref().map(str::to_owned);
             let mut path_offset = None;
-            let datum = match &input.value {
+            let value = match &input.value {
                 microscope_engine::VisualizerValue::Value(value) => {
                     self.value(value.type_info.as_ref(), &value.state, &input.name, 0)
                         .await
@@ -357,16 +280,22 @@ impl Walk<'_> {
                     self.range(&base.state, *start, *count, &input.name, 0)
                         .await
                 }
-                microscope_engine::VisualizerValue::Bytes(bytes) => Ok(self.bytes(bytes)),
-                microscope_engine::VisualizerValue::Text(text) => Ok(Datum::Text {
-                    s: text.to_string(),
-                }),
+                microscope_engine::VisualizerValue::Bytes(bytes) => {
+                    self.account_bulk(bytes.len());
+                    Ok(HostValue::Array {
+                        kind: ArrayKind::U8,
+                        bytes: bytes.to_vec(),
+                    })
+                }
+                microscope_engine::VisualizerValue::Text(text) => {
+                    Ok(HostValue::Str(text.to_string()))
+                }
                 microscope_engine::VisualizerValue::Problem(problem) => {
                     Err(format!("`{}`: {problem}", input.name))
                 }
             };
 
-            read.push((input.name.to_string(), datum, path, path_offset));
+            read.push((input.name.to_string(), value, path, path_offset));
         }
 
         read
@@ -400,9 +329,9 @@ impl Walk<'_> {
 
             if let Some(text) = text {
                 return match &text.completion {
-                    TextCompletion::Complete => Ok(Datum::Text {
-                        s: String::from_utf8_lossy(&text.bytes).into_owned(),
-                    }),
+                    TextCompletion::Complete => Ok(HostValue::Str(
+                        String::from_utf8_lossy(&text.bytes).into_owned(),
+                    )),
                     TextCompletion::Truncated { .. } | TextCompletion::Limited { .. } => {
                         Err(format!(
                             "`{path}`: the string is longer than the {} bytes a drawing reads",
@@ -431,7 +360,7 @@ impl Walk<'_> {
                     PresentedShape::Text => {
                         return Err(format!("`{path}`: its text cannot be read"));
                     }
-                    PresentedShape::Empty => return Ok(Datum::Null),
+                    PresentedShape::Empty => return Ok(HostValue::Null),
                     PresentedShape::Value => {
                         if let Some(inner) = &presentation.presented {
                             return self
@@ -459,16 +388,12 @@ impl Walk<'_> {
 
             match raw {
                 VariableValue::Address(address) => {
-                    return Ok(Datum::Big {
-                        big: address.address.get().to_string(),
-                    });
+                    return Ok(HostValue::Int(i128::from(address.address.get())));
                 }
                 VariableValue::Function { code, .. } => {
-                    return Ok(Datum::Big {
-                        big: code
-                            .map_or(0, microscope_engine::VirtualAddress::get)
-                            .to_string(),
-                    });
+                    return Ok(HostValue::Int(i128::from(
+                        code.map_or(0, microscope_engine::VirtualAddress::get),
+                    )));
                 }
                 _ => {}
             }
@@ -486,7 +411,7 @@ impl Walk<'_> {
         depth: usize,
     ) -> Walked {
         match raw {
-            VariableValue::Scalar(scalar) => Ok(scalar_datum(scalar, type_info)),
+            VariableValue::Scalar(scalar) => Ok(scalar_value(scalar, type_info)),
             VariableValue::Enumeration {
                 value: number,
                 matches,
@@ -496,10 +421,9 @@ impl Walk<'_> {
                     .find(|enumerator| enumerator.value == *number)
                     .map(|enumerator| enumerator.name.to_string());
                 let size = type_info.and_then(|info| info.byte_size).unwrap_or(8);
-                let datum = integer_datum(*number, size);
-                Ok(Datum::Enum {
+                Ok(HostValue::Enum {
                     name,
-                    value: Box::new(datum),
+                    value: Box::new(integer_value(*number, size)),
                 })
             }
             VariableValue::Array { dimensions } => {
@@ -532,7 +456,7 @@ impl Walk<'_> {
             VariableValue::ImplicitPointer => Err(format!(
                 "`{path}`: the compiler left out the pointer itself"
             )),
-            VariableValue::NotAllocated | VariableValue::NotAssociated => Ok(Datum::Null),
+            VariableValue::NotAllocated | VariableValue::NotAssociated => Ok(HostValue::Null),
             _ => Err(format!("`{path}`: a value of this kind cannot be drawn")),
         }
     }
@@ -560,10 +484,10 @@ impl Walk<'_> {
             })
             .map_or_else(|| "<unnamed variant>".to_owned(), |name| name.to_string());
         if members == 0 {
-            return Ok(Datum::Sum {
-                variant,
-                value: None,
-            });
+            return Ok(HostValue::Record(vec![(
+                "variant".to_owned(),
+                HostValue::Str(variant),
+            )]));
         }
 
         let children = self.children(children, path).await?;
@@ -588,10 +512,10 @@ impl Walk<'_> {
         }
 
         if payload.is_empty() {
-            return Ok(Datum::Sum {
-                variant,
-                value: None,
-            });
+            return Ok(HostValue::Record(vec![(
+                "variant".to_owned(),
+                HostValue::Str(variant),
+            )]));
         }
 
         let payload = if let [only] = &payload[..] {
@@ -606,7 +530,7 @@ impl Walk<'_> {
             let mut fields = Vec::new();
             for child in &payload {
                 let name = child_name(child).unwrap_or_default();
-                let datum = self
+                let value = self
                     .value(
                         Some(&child.type_info),
                         &child.state,
@@ -614,16 +538,16 @@ impl Walk<'_> {
                         depth + 1,
                     )
                     .await?;
-                fields.push((name, datum));
+                fields.push((name, value));
             }
 
             tuple_or_record(fields)
         };
 
-        Ok(Datum::Sum {
-            variant,
-            value: Some(Box::new(payload)),
-        })
+        Ok(HostValue::Record(vec![
+            ("variant".to_owned(), HostValue::Str(variant)),
+            ("value".to_owned(), payload),
+        ]))
     }
 
     async fn record(&mut self, children: &ValueChildren, path: &str, depth: usize) -> Walked {
@@ -634,7 +558,7 @@ impl Walk<'_> {
                 continue;
             };
 
-            let datum = self
+            let value = self
                 .value(
                     Some(&child.type_info),
                     &child.state,
@@ -642,7 +566,7 @@ impl Walk<'_> {
                     depth + 1,
                 )
                 .await?;
-            members.push((name, datum));
+            members.push((name, value));
         }
 
         Ok(tuple_or_record(members))
@@ -676,7 +600,7 @@ impl Walk<'_> {
             entries.push((key, value));
         }
 
-        Ok(Datum::Entries { entries })
+        Ok(HostValue::Map(entries))
     }
 
     async fn range(
@@ -759,13 +683,13 @@ impl Walk<'_> {
     ) -> Walked {
         let ValueChildren::Available(reference) = children else {
             return if count == 0 {
-                Ok(Datum::List { items: Vec::new() })
+                Ok(HostValue::List(Vec::new()))
             } else {
                 Err(format!("`{path}`: its elements cannot be read"))
             };
         };
 
-        let room = microscope_engine::MAX_DRAWING_BYTES.saturating_sub(self.bytes.len() as u64);
+        let room = microscope_engine::MAX_DRAWING_BYTES.saturating_sub(self.bulk_bytes);
         let numbers = self
             .handle
             .numbers_range(Arc::clone(reference), start, Some(count), room)
@@ -773,11 +697,10 @@ impl Walk<'_> {
             .map_err(|error| format!("`{path}`: {error}"))?;
         if let Some(numbers) = numbers.filter(|numbers| numbers.count == count) {
             self.count(path, count / 64)?;
-            let offset = self.append(&numbers.bytes);
+            self.account_bulk(numbers.bytes.len());
             return Ok(rows(
-                kind(numbers.kind),
-                offset,
-                count,
+                array_kind(numbers.kind),
+                &numbers.bytes,
                 dimensions.unwrap_or(&[count]),
             ));
         }
@@ -792,7 +715,7 @@ impl Walk<'_> {
         if let Some(Some(first)) = kinds.first()
             && kinds.iter().all(|kind| *kind == Some(*first))
         {
-            let mut bytes = Vec::with_capacity(children.len() * 8);
+            let mut bytes = Vec::with_capacity(children.len() * first.element_size());
             for child in &children {
                 let VariableState::Available {
                     value: VariableValue::Scalar(scalar),
@@ -805,8 +728,8 @@ impl Walk<'_> {
                 number_bytes(*first, scalar, &mut bytes);
             }
 
-            let offset = self.append(&bytes);
-            return Ok(rows(*first, offset, count, dimensions.unwrap_or(&[count])));
+            self.account_bulk(bytes.len());
+            return Ok(rows(*first, &bytes, dimensions.unwrap_or(&[count])));
         }
 
         let mut items = Vec::with_capacity(children.len());
@@ -897,96 +820,103 @@ fn child_name(child: &microscope_engine::ValueChild) -> Option<String> {
     }
 }
 
-fn integer_datum(value: microscope_engine::IntegerValue, size: u64) -> Datum {
-    let (wide, text) = match value {
+fn unsigned_host_value(value: u128) -> HostValue {
+    i128::try_from(value).map_or(HostValue::Wide(value), HostValue::Int)
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "size <= 4 guarantees the integer fits in i32/u32 and therefore exactly in f64"
+)]
+fn integer_value(value: microscope_engine::IntegerValue, size: u64) -> HostValue {
+    match value {
         microscope_engine::IntegerValue::Signed(value) => {
-            (i64::try_from(value).ok(), value.to_string())
+            if size <= 4
+                && let Ok(small) = i64::try_from(value)
+            {
+                HostValue::Num(small as f64)
+            } else {
+                HostValue::Int(value)
+            }
         }
         microscope_engine::IntegerValue::Unsigned(value) => {
-            (i64::try_from(value).ok(), value.to_string())
+            if size <= 4
+                && let Ok(small) = i64::try_from(value)
+            {
+                HostValue::Num(small as f64)
+            } else {
+                unsigned_host_value(value)
+            }
         }
-    };
-
-    match wide {
-        Some(i) if size <= 4 => Datum::Int { i },
-        _ => Datum::Big { big: text },
     }
 }
 
-fn tuple_or_record(members: Vec<(String, Datum)>) -> Datum {
+fn tuple_or_record(members: Vec<(String, HostValue)>) -> HostValue {
     let tuple = !members.is_empty()
         && members
             .iter()
             .enumerate()
             .all(|(index, (name, _))| *name == format!("__{index}"));
     if tuple {
-        Datum::List {
-            items: members.into_iter().map(|(_, datum)| datum).collect(),
-        }
+        HostValue::List(members.into_iter().map(|(_, value)| value).collect())
     } else {
-        Datum::Record { members }
+        HostValue::Record(members)
     }
 }
 
-fn rows(kind: NumberKind, offset: u64, count: u64, dimensions: &[u64]) -> Datum {
+fn rows(kind: ArrayKind, bytes: &[u8], dimensions: &[u64]) -> HostValue {
     match dimensions {
-        [] | [_] => Datum::Numbers {
+        [] | [_] => HostValue::Array {
             kind,
-            offset,
-            count,
+            bytes: bytes.to_vec(),
         },
         [outer, inner @ ..] => {
-            let each = count / (*outer).max(1);
-            let size = number_size(kind) as u64;
-            Datum::List {
-                items: (0..*outer)
-                    .map(|row| rows(kind, offset + row * each * size, each, inner))
+            let outer_usize = usize::try_from(*outer).unwrap_or(0);
+            let each_bytes = bytes.len().checked_div(outer_usize).unwrap_or(0);
+            HostValue::List(
+                (0..outer_usize)
+                    .map(|row| {
+                        let start = row.saturating_mul(each_bytes);
+                        let end = start.saturating_add(each_bytes).min(bytes.len());
+                        rows(kind, bytes.get(start..end).unwrap_or(&[]), inner)
+                    })
                     .collect(),
-            }
+            )
         }
     }
 }
 
-fn nest(items: Vec<Datum>, dimensions: &[u64]) -> Datum {
+fn nest(items: Vec<HostValue>, dimensions: &[u64]) -> HostValue {
     match dimensions {
-        [] | [_] => Datum::List { items },
+        [] | [_] => HostValue::List(items),
         [outer, inner @ ..] => {
             let each = items.len() / usize::try_from(*outer).unwrap_or(1).max(1);
             let mut items = items.into_iter();
-            Datum::List {
-                items: (0..*outer)
+            HostValue::List(
+                (0..*outer)
                     .map(|_| nest(items.by_ref().take(each).collect(), inner))
                     .collect(),
-            }
+            )
         }
     }
 }
 
-const fn kind(kind: microscope_engine::NumberKind) -> NumberKind {
+const fn array_kind(kind: NumberKind) -> ArrayKind {
     match kind {
-        microscope_engine::NumberKind::I8 => NumberKind::I8,
-        microscope_engine::NumberKind::U8 => NumberKind::U8,
-        microscope_engine::NumberKind::I16 => NumberKind::I16,
-        microscope_engine::NumberKind::U16 => NumberKind::U16,
-        microscope_engine::NumberKind::I32 => NumberKind::I32,
-        microscope_engine::NumberKind::U32 => NumberKind::U32,
-        microscope_engine::NumberKind::I64 => NumberKind::I64,
-        microscope_engine::NumberKind::U64 => NumberKind::U64,
-        microscope_engine::NumberKind::F32 => NumberKind::F32,
-        microscope_engine::NumberKind::F64 => NumberKind::F64,
+        NumberKind::I8 => ArrayKind::I8,
+        NumberKind::U8 => ArrayKind::U8,
+        NumberKind::I16 => ArrayKind::I16,
+        NumberKind::U16 => ArrayKind::U16,
+        NumberKind::I32 => ArrayKind::I32,
+        NumberKind::U32 => ArrayKind::U32,
+        NumberKind::I64 => ArrayKind::I64,
+        NumberKind::U64 => ArrayKind::U64,
+        NumberKind::F32 => ArrayKind::F32,
+        NumberKind::F64 => ArrayKind::F64,
     }
 }
 
-const fn number_size(kind: NumberKind) -> usize {
-    match kind {
-        NumberKind::I8 | NumberKind::U8 => 1,
-        NumberKind::I16 | NumberKind::U16 => 2,
-        NumberKind::I32 | NumberKind::U32 | NumberKind::F32 => 4,
-        NumberKind::I64 | NumberKind::U64 | NumberKind::F64 => 8,
-    }
-}
-
-fn number_kind(type_info: &TypeInfo, state: &VariableState) -> Option<NumberKind> {
+fn number_kind(type_info: &TypeInfo, state: &VariableState) -> Option<ArrayKind> {
     let VariableState::Available {
         value: VariableValue::Scalar(scalar),
         text: None,
@@ -1001,21 +931,21 @@ fn number_kind(type_info: &TypeInfo, state: &VariableState) -> Option<NumberKind
     }
 
     Some(match (scalar, type_info.byte_size?) {
-        (ScalarValue::Signed(_), 1) => NumberKind::I8,
-        (ScalarValue::Unsigned(_), 1) => NumberKind::U8,
-        (ScalarValue::Signed(_), 2) => NumberKind::I16,
-        (ScalarValue::Unsigned(_), 2) => NumberKind::U16,
-        (ScalarValue::Signed(_), 4) => NumberKind::I32,
-        (ScalarValue::Unsigned(_), 4) => NumberKind::U32,
-        (ScalarValue::Signed(_), 8) => NumberKind::I64,
-        (ScalarValue::Unsigned(_), 8) => NumberKind::U64,
-        (ScalarValue::Floating(FloatValue::Binary32(_)), _) => NumberKind::F32,
-        (ScalarValue::Floating(FloatValue::Binary64(_)), _) => NumberKind::F64,
+        (ScalarValue::Signed(_), 1) => ArrayKind::I8,
+        (ScalarValue::Unsigned(_), 1) => ArrayKind::U8,
+        (ScalarValue::Signed(_), 2) => ArrayKind::I16,
+        (ScalarValue::Unsigned(_), 2) => ArrayKind::U16,
+        (ScalarValue::Signed(_), 4) => ArrayKind::I32,
+        (ScalarValue::Unsigned(_), 4) => ArrayKind::U32,
+        (ScalarValue::Signed(_), 8) => ArrayKind::I64,
+        (ScalarValue::Unsigned(_), 8) => ArrayKind::U64,
+        (ScalarValue::Floating(FloatValue::Binary32(_)), _) => ArrayKind::F32,
+        (ScalarValue::Floating(FloatValue::Binary64(_)), _) => ArrayKind::F64,
         _ => return None,
     })
 }
 
-fn number_bytes(kind: NumberKind, scalar: &ScalarValue, bytes: &mut Vec<u8>) {
+fn number_bytes(kind: ArrayKind, scalar: &ScalarValue, bytes: &mut Vec<u8>) {
     let integer = match scalar {
         ScalarValue::Signed(value) => u128::from_ne_bytes(value.to_ne_bytes()),
         ScalarValue::Unsigned(value) => *value,
@@ -1024,7 +954,7 @@ fn number_bytes(kind: NumberKind, scalar: &ScalarValue, bytes: &mut Vec<u8>) {
         _ => 0,
     };
 
-    let size = number_size(kind);
+    let size = kind.element_size();
     bytes.extend(integer.to_le_bytes().into_iter().take(size));
 }
 
@@ -1037,7 +967,11 @@ const fn wide_character(type_info: &TypeInfo) -> bool {
     )
 }
 
-fn scalar_datum(scalar: &ScalarValue, type_info: Option<&TypeInfo>) -> Datum {
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "size <= 4 guarantees the integer fits in i32/u32 and therefore exactly in f64"
+)]
+fn scalar_value(scalar: &ScalarValue, type_info: Option<&TypeInfo>) -> HostValue {
     let size = type_info
         .and_then(|info| info.byte_size)
         .unwrap_or_else(|| {
@@ -1052,68 +986,63 @@ fn scalar_datum(scalar: &ScalarValue, type_info: Option<&TypeInfo>) -> Datum {
     let character = type_info.is_some_and(wide_character);
 
     match scalar {
-        ScalarValue::Boolean(value) => Datum::Bool { b: *value },
+        ScalarValue::Boolean(value) => HostValue::Bool(*value),
         ScalarValue::Signed(value) if character => {
-            character_datum(u128::from_ne_bytes(value.to_ne_bytes()))
+            character_value(u128::from_ne_bytes(value.to_ne_bytes()))
         }
-        ScalarValue::Unsigned(value) if character => character_datum(*value),
-        ScalarValue::Signed(value) if size <= 4 => Datum::Int {
-            i: i64::try_from(*value).unwrap_or_default(),
-        },
-        ScalarValue::Unsigned(value) if size <= 4 => Datum::Int {
-            i: i64::try_from(*value).unwrap_or_default(),
-        },
-        ScalarValue::Signed(value) => Datum::Big {
-            big: value.to_string(),
-        },
-        ScalarValue::Unsigned(value) => Datum::Big {
-            big: value.to_string(),
-        },
-        ScalarValue::Wide { signed, bytes } => Datum::Big {
-            big: microscope_engine::wide_decimal(*signed, bytes),
-        },
-        ScalarValue::Floating(value) => Datum::Float { f: float(*value) },
-        ScalarValue::Complex { real, imaginary } => Datum::Record {
-            members: vec![
-                ("real".to_owned(), Datum::Float { f: float(*real) }),
-                (
-                    "imag".to_owned(),
-                    Datum::Float {
-                        f: float(*imaginary),
-                    },
-                ),
-            ],
-        },
+        ScalarValue::Unsigned(value) if character => character_value(*value),
+        ScalarValue::Signed(value) if size <= 4 => {
+            HostValue::Num(i64::try_from(*value).unwrap_or_default() as f64)
+        }
+        ScalarValue::Unsigned(value) if size <= 4 => {
+            HostValue::Num(i64::try_from(*value).unwrap_or_default() as f64)
+        }
+        ScalarValue::Signed(value) => HostValue::Int(*value),
+        ScalarValue::Unsigned(value) => unsigned_host_value(*value),
+        ScalarValue::Wide { signed, bytes } => wide_value(*signed, bytes),
+        ScalarValue::Floating(value) => HostValue::Num(float_number(*value)),
+        ScalarValue::Complex { real, imaginary } => HostValue::Record(vec![
+            ("real".to_owned(), HostValue::Num(float_number(*real))),
+            ("imag".to_owned(), HostValue::Num(float_number(*imaginary))),
+        ]),
     }
 }
 
-fn character_datum(code: u128) -> Datum {
+fn wide_value(signed: bool, bytes: &[u8]) -> HostValue {
+    if bytes.len() <= 16 {
+        let negative = signed && bytes.last().is_some_and(|top| top & 0x80 != 0);
+        let fill = if negative { 0xff_u8 } else { 0x00_u8 };
+        let mut padded = [fill; 16];
+        if let Some(dst) = padded.get_mut(..bytes.len()) {
+            dst.copy_from_slice(bytes);
+        }
+        return if signed {
+            HostValue::Int(i128::from_le_bytes(padded))
+        } else {
+            unsigned_host_value(u128::from_le_bytes(padded))
+        };
+    }
+    HostValue::Str(microscope_engine::wide_decimal(signed, bytes))
+}
+
+fn character_value(code: u128) -> HostValue {
     let character = u32::try_from(code)
         .ok()
         .and_then(char::from_u32)
         .unwrap_or(char::REPLACEMENT_CHARACTER);
 
-    Datum::Text {
-        s: character.to_string(),
-    }
+    HostValue::Str(character.to_string())
 }
 
-fn float(value: FloatValue) -> String {
-    let double = match value {
-        FloatValue::Binary32(bits) => Some(f64::from(f32::from_bits(bits))),
-        FloatValue::Binary64(bits) => Some(f64::from_bits(bits)),
-        _ => None,
-    };
-
-    let text = double.map_or_else(
-        || microscope_engine::float_text(value),
-        |double| double.to_string(),
-    );
-
-    match text.as_str() {
-        "inf" => "Infinity".to_owned(),
-        "-inf" => "-Infinity".to_owned(),
-        _ => text,
+fn float_number(value: FloatValue) -> f64 {
+    match value {
+        FloatValue::Binary32(bits) => f64::from(f32::from_bits(bits)),
+        FloatValue::Binary64(bits) => f64::from_bits(bits),
+        _ => match microscope_engine::float_text(value).as_str() {
+            "inf" | "Infinity" => f64::INFINITY,
+            "-inf" | "-Infinity" => f64::NEG_INFINITY,
+            text => text.parse::<f64>().unwrap_or(f64::NAN),
+        },
     }
 }
 

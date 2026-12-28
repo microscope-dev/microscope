@@ -84,7 +84,7 @@ export function DrawingCard(props: { card: Card; context: CardContext }) {
     }
     assert(outcome.kind === "visualization", `draw outcome ${outcome.kind} unhandled`);
     const visualization = enrichTooltips(outcome.visualization, inputs, job.paths);
-    context.history.remember(job.key, epoch, inputs);
+    context.history.remember(job.key, epoch, inputs, job.rawInputs);
     context.reportControls(
       untrack(() => props.card.key),
       outcome.controls,
@@ -179,6 +179,7 @@ export function DrawingCard(props: { card: Card; context: CardContext }) {
             source: code,
             renderer: reply.renderer,
             inputs: reply.inputs,
+            rawInputs: reply.rawInputs,
             paths: reply.paths,
             pathOffsets: reply.pathOffsets,
             state: { controls, selected: selectedPath },

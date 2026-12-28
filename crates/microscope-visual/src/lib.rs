@@ -29,7 +29,7 @@ pub use decode::{
 };
 pub use runtime::{CompiledVisualModule, VisualEngine};
 pub use section::{SECTION_NAME, is_visualizer_name, visualizer_names};
-pub use value::{ArrayKind, Column, ColumnData, HostValue, Table, encode_value};
+pub use value::{ArrayKind, Column, ColumnData, HostValue, Table, decode_value, encode_value};
 
 pub const MAX_MODULE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_MEMORY_BYTES: usize = 64 << 20;

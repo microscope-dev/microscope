@@ -2,7 +2,7 @@ import { createSignal, onSettled } from "solid-js";
 
 import { assert } from "../../visualize/assert";
 import type { RendererInfo, Value } from "../../visualize/decode";
-import type { Control } from "../../visualize/protocol";
+import { type Control, rawVisualValue } from "../../visualize/protocol";
 import {
   contextFor,
   DRAW_TIMEOUT,
@@ -30,6 +30,7 @@ export interface Job {
   source: VisualModule;
   renderer: RendererInfo;
   inputs: Inputs;
+  rawInputs?: Uint8Array;
   paths: Record<string, string | null>;
   pathOffsets: Record<string, number>;
   state: DrawState;
@@ -71,16 +72,26 @@ export const errorMessage = (error: unknown) =>
  * path and renderer; a new session starts with none.
  */
 export class History {
-  readonly #drawn = new Map<string, { epoch: number; inputs: Record<string, Value> }[]>();
+  readonly #drawn = new Map<
+    string,
+    { epoch: number; inputs: Record<string, Value>; rawInputs: Uint8Array | undefined }[]
+  >();
 
-  before(key: string, epoch: number): Record<string, Value> | null {
+  before(key: string, epoch: number): unknown {
     const earlier = (this.#drawn.get(key) ?? []).filter((entry) => entry.epoch < epoch);
-    return earlier.at(-1)?.inputs ?? null;
+    const prev = earlier.at(-1);
+    if (prev === undefined) return null;
+    return prev.rawInputs ? rawVisualValue(prev.rawInputs) : prev.inputs;
   }
 
-  remember(key: string, epoch: number, inputs: Record<string, Value>): void {
+  remember(
+    key: string,
+    epoch: number,
+    inputs: Record<string, Value>,
+    rawInputs?: Uint8Array,
+  ): void {
     const entries = (this.#drawn.get(key) ?? []).filter((entry) => entry.epoch !== epoch);
-    entries.push({ epoch, inputs });
+    entries.push({ epoch, inputs, rawInputs });
     entries.sort((a, b) => a.epoch - b.epoch);
     this.#drawn.set(key, entries.slice(-4));
   }
@@ -209,7 +220,8 @@ export function useDrawQueue(options: {
         },
       );
       const finish = async () => {
-        const outcome = await sandbox().draw(options.id, job.source, job.inputs, context, {
+        const inputPayload = job.rawInputs ? rawVisualValue(job.rawInputs) : job.inputs;
+        const outcome = await sandbox().draw(options.id, job.source, inputPayload, context, {
           state: job.state,
         });
         assert(busy, `card ${options.id} finished a draw it did not start`);

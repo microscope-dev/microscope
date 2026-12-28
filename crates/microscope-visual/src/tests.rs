@@ -1,8 +1,9 @@
 use proptest::prelude::*;
 
 use crate::{
-    Anchor, Color, Control, Drawing, Error, HostValue, Payload, ShapeBody, TimeAxis, decode_answer,
-    encode_value, is_path_data, is_select_path, is_visualizer_name, visualizer_names,
+    Anchor, ArrayKind, Color, Control, Drawing, Error, HostValue, Payload, ShapeBody, TimeAxis,
+    decode_answer, decode_value, encode_value, is_path_data, is_select_path, is_visualizer_name,
+    visualizer_names,
 };
 
 const FIXTURES: &str = include_str!("../fixtures/visual-v1.txt");
@@ -106,6 +107,45 @@ fn custom_section_parser_accepts_valid_and_rejects_invalid() {
     assert!(!is_visualizer_name("BadName"));
     assert!(!is_visualizer_name("a/b/c"));
     assert!(!is_visualizer_name("../escape"));
+}
+
+#[test]
+fn host_value_encode_decode_round_trip() {
+    let value = HostValue::Record(vec![
+        ("null".to_owned(), HostValue::Null),
+        ("t".to_owned(), HostValue::Bool(true)),
+        ("f".to_owned(), HostValue::Bool(false)),
+        ("num".to_owned(), HostValue::Num(-3.25)),
+        ("int".to_owned(), HostValue::Int(-1_000_000_000_000)),
+        ("wide".to_owned(), HostValue::Wide(u128::MAX)),
+        ("str".to_owned(), HostValue::Str("hello".to_owned())),
+        (
+            "arr".to_owned(),
+            HostValue::Array {
+                kind: ArrayKind::I32,
+                bytes: vec![1, 0, 0, 0, 2, 0, 0, 0],
+            },
+        ),
+        (
+            "enum".to_owned(),
+            HostValue::Enum {
+                name: Some("Red".to_owned()),
+                value: Box::new(HostValue::Num(1.0)),
+            },
+        ),
+        (
+            "map".to_owned(),
+            HostValue::Map(vec![(HostValue::Str("k".to_owned()), HostValue::Num(2.0))]),
+        ),
+        (
+            "list".to_owned(),
+            HostValue::List(vec![HostValue::Null, HostValue::Bool(true)]),
+        ),
+    ]);
+    let encoded = encode_value(&value);
+    assert_eq!(decode_value(&encoded), Ok(value));
+    assert!(decode_value(&[]).is_err());
+    assert!(decode_value(&[9, 6, 3, 0, 0, 0, 1, 2, 3]).is_err());
 }
 
 #[test]
