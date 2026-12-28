@@ -3,7 +3,7 @@ use std::process::Stdio;
 use microscope::{Evaluation, Expression, FloatValue, IntegerValue, StackFrameId, VariableValue};
 
 use super::*;
-use crate::support::ScratchDir;
+use crate::support::{ScratchDir, evaluate_value};
 
 struct Expectation {
     expression: String,
@@ -252,4 +252,47 @@ async fn tuple_keys_find_what_each_programs_maps_find() {
     ] {
         check_fixture(fixture, "barrier", optimized).await;
     }
+}
+
+#[tokio::test]
+async fn a_field_is_found_through_rusts_smart_pointers() {
+    const SOURCE: &str = "tests/fixtures/rust/pointers.rs";
+    let mut scenario = Scenario::launch("pointers-rust");
+    let line = source_line(SOURCE, "// STOP: pointers");
+    scenario.add_source_breakpoint(SOURCE, line).await;
+    scenario.run_to_stop().await;
+
+    for (short, long) in [
+        ("shared.number", "(*shared).number"),
+        ("counted.number", "(*counted).number"),
+        ("owned.number", "(*owned).number"),
+        ("by_reference.number", "(**by_reference).number"),
+        ("nested.number", "(**nested).number"),
+        ("shared.pair.1", "(*shared).pair.1"),
+    ] {
+        let found = evaluate_value(&scenario, short).await.signed();
+        assert_eq!(
+            found,
+            evaluate_value(&scenario, long).await.signed(),
+            "{short}"
+        );
+    }
+
+    // The pointer's own field wins.
+    let own = evaluate_value(&scenario, "shared.ptr.pointer").await;
+    assert_ne!(own.address(), 0);
+
+    // A name that is in neither gets the error about what was written.
+    let missing = Expression::parse("shared.nothing").expect("an expression");
+    let error = scenario
+        .handle()
+        .evaluate(&missing)
+        .await
+        .expect_err("no such field")
+        .to_string();
+    assert!(
+        error.contains("Arc<") && error.contains("nothing"),
+        "{error}"
+    );
+    scenario.shutdown().await;
 }

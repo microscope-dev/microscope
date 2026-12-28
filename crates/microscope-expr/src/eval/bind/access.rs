@@ -78,7 +78,16 @@ impl<S: Scope> Binder<'_, S> {
             }
         }
 
-        let planned = planned.map_err(|refusal| Self::refused(field_span, refusal))?;
+        let planned = match planned {
+            Ok(planned) => planned,
+            Err(refusal) => {
+                // As in Rust, a smart pointer without the field stands for its value.
+                return self
+                    .deref(base, span)
+                    .and_then(|value| self.member(value, field, field_span, false, span))
+                    .map_err(|_| Self::refused(field_span, refusal));
+            }
+        };
         let ty = Self::reached(planned.result, field_span, || {
             format!(
                 "`{}` has a type the debugger cannot compute with",
