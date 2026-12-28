@@ -501,8 +501,18 @@ fn is_system_or_stdlib_path(path: &Path) -> bool {
         "/Library/Developer/",
         "/Applications/Xcode.app/",
     ];
+    // Rust's crates, where Cargo keeps them and where std was built from them,
+    // and std itself, where rustup keeps it.
+    const CRATES: &[&str] = &[
+        "/.cargo/registry/",
+        "/.cargo/git/",
+        "/cargo/registry/",
+        "/rust/deps/",
+        "/lib/rustlib/src/",
+    ];
     let text = path.to_string_lossy();
     PREFIXES.iter().any(|prefix| text.starts_with(prefix))
+        || CRATES.iter().any(|crates| text.contains(crates))
 }
 
 fn extract_node_launch_scripts(arguments: &[OsString], cwd: Option<&Path>) -> Vec<PathBuf> {
@@ -633,6 +643,25 @@ mod tests {
         );
         assert_eq!(sys_h["origin"], "runtime");
         assert_eq!(sys_h["presentationHint"], "deemphasize");
+
+        for theirs in [
+            "/cargo/registry/25cdd57fae9f0462/gimli-0.34.0/src/lib.rs",
+            "/rust/deps/gimli-0.32.3/src/lib.rs",
+            "/home/me/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/mio-1.2.3/src/lib.rs",
+            "/home/me/.cargo/git/checkouts/mio-1949cf8c/25cdd57/src/lib.rs",
+            "/home/me/.rustup/toolchains/stable/lib/rustlib/src/rust/library/std/src/rt.rs",
+        ] {
+            let kind = classify_native(Path::new(theirs), false);
+            assert_eq!(kind, LoadedSourceKind::Runtime, "{theirs}");
+        }
+
+        for mine in [
+            "/proj/cargo/src/registry.rs",
+            "/proj/library/std/src/lib.rs",
+        ] {
+            let kind = classify_native(Path::new(mine), false);
+            assert_eq!(kind, LoadedSourceKind::Program, "{mine}");
+        }
     }
 
     #[test]
