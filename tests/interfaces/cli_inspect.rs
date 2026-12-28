@@ -778,10 +778,7 @@ fn core_dumps_are_inspected_in_batch_mode_without_executing() {
     assert!(stdout.starts_with("crash_segv at "), "{stdout}");
     assert!(stdout.contains("#1 "), "{stdout}");
     assert!(stdout.contains("in main at "), "{stdout}");
-    assert!(
-        stdout.contains("unwind stopped: the outermost frame has no caller"),
-        "{stdout}"
-    );
+    assert!(!stdout.contains("unwind stopped"), "{stdout}");
     assert_eq!(
         stdout
             .matches("process terminated by SIGSEGV (SEGV_MAPERR) at 0x0 (0xb)")

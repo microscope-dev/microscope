@@ -9,7 +9,7 @@ use microscope_engine::{
     Disassembly, DisassemblyBlock, DisassemblyView, FunctionOrigin, GlobalVariablePage, LineNumber,
     LoadedModuleSnapshot, MemoryRead, MemoryReadCompletion, ModuleId, ModuleIdentity, ModuleImage,
     RegisterSnapshot, SourceContext, SourceLine, StackFrame, SymbolExtentProvenance,
-    TargetBoundary, Unfollowed, VirtualAddress,
+    TargetBoundary, Unfollowed, UnwindTermination, VirtualAddress,
 };
 
 use super::super::terminal::{Renderer, Role};
@@ -837,23 +837,20 @@ pub fn backtrace(
     }
 
     let more = trace.frames.len() - shown;
-    lines.push(if more == 0 {
-        format!(
+    if more > 0 {
+        let more = plural(more as u64, "more frame");
+        lines.push(
+            renderer
+                .paint(Role::Muted, format!("{more}; `bt` shows every one"))
+                .to_string(),
+        );
+    } else if trace.termination != UnwindTermination::Complete {
+        lines.push(format!(
             "{}: {}",
             renderer.paint(Role::Metadata, "unwind stopped"),
             trace.termination
-        )
-    } else {
-        renderer
-            .paint(
-                Role::Muted,
-                format!(
-                    "{}; `bt` shows every one",
-                    plural(more as u64, "more frame")
-                ),
-            )
-            .to_string()
-    });
+        ));
+    }
 
     lines.join("\n")
 }

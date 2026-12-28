@@ -474,3 +474,25 @@ fn task_group_truncates_large_id_lists() {
     );
     assert!(output.len() < 120, "{output}");
 }
+
+#[test]
+fn a_backtrace_says_why_it_ended_only_when_callers_are_missing() {
+    use microscope_engine::{Backtrace, ExecutionContext, ThreadId, UnwindTermination};
+
+    let shown = |termination| {
+        let trace = Backtrace {
+            context: ExecutionContext::Thread(ThreadId::new(1)),
+            frames: Arc::from([]),
+            termination,
+            unfollowed: Arc::from([]),
+        };
+        let images = std::collections::BTreeMap::new();
+        super::backtrace(&trace, 0, None, None, &images, false, Renderer::new(false))
+    };
+
+    assert_eq!(shown(UnwindTermination::Complete), "");
+    assert_eq!(
+        shown(UnwindTermination::DepthLimit),
+        "unwind stopped: unwind depth limit reached"
+    );
+}
