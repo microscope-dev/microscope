@@ -655,4 +655,150 @@ mod tests {
             assert!(decode(event, number, argument).is_err());
         }
     }
+
+    const FD_SETSIZE_DRIVER: &str = r#"
+import os, resource, sys, threading, _thread
+
+if sys.version_info < (3, 12):
+    print("SKIP_OLD_PYTHON")
+    sys.exit(0)
+
+soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+if soft < 2048:
+    resource.setrlimit(resource.RLIMIT_NOFILE, (min(2048, hard), hard))
+
+# Open > 1024 dummy FDs so all subsequent pipes have fd >= 1024 (above FD_SETSIZE).
+dummies = [os.open(os.devnull, os.O_RDONLY) for _ in range(1050)]
+try:
+    # 1. Verify agent.py _command_loop works with wake_fd & stop_r >= 1024 and runs _on_debugger_gone on fatal exit.
+    ns = {'__name__': '__microscope_test__', '_bootstrap_lock': _thread.allocate_lock()}
+    with open(sys.argv[1], 'rb') as f:
+        exec(compile(f.read(), sys.argv[1], 'exec'), ns)
+
+    wake_r, wake_w = os.pipe()
+    stop_r, stop_w = os.pipe()
+    assert wake_r >= 1024 and stop_r >= 1024, (wake_r, stop_r)
+    os.set_blocking(wake_r, False)
+    os.set_blocking(stop_r, False)
+
+    got_wake = threading.Event()
+    got_gone = threading.Event()
+    received = []
+    ns['_handle_wake_bytes'] = lambda owner, data: (received.append(data), got_wake.set())
+    ns['_on_debugger_gone'] = lambda owner: got_gone.set()
+
+    done = _thread.allocate_lock()
+    done.acquire()
+    started = _thread.allocate_lock()
+    started.acquire()
+    _thread.start_new_thread(ns['_command_loop'], (wake_r, stop_r, 'owner', done, started))
+    started.acquire()
+
+    os.write(wake_w, b'hi')
+    assert got_wake.wait(2.0), "agent _command_loop died or missed wake on fd >= 1024"
+    assert received == [b'hi'], received
+
+    os.close(wake_w)
+    assert got_gone.wait(2.0), "agent _command_loop did not call _on_debugger_gone on EOF"
+    done.acquire()
+    os.close(wake_r)
+    os.close(stop_r)
+    os.close(stop_w)
+
+    # Fatal _wait_readable error must also invoke _on_debugger_gone.
+    got_fatal = threading.Event()
+    ns['_on_debugger_gone'] = lambda owner: got_fatal.set()
+    orig_wait = ns['_wait_readable']
+    def fail_wait(fds, timeout_ms):
+        raise ValueError("simulated poll failure")
+    ns['_wait_readable'] = fail_wait
+    wake_r2, wake_w2 = os.pipe()
+    stop_r2, stop_w2 = os.pipe()
+    done2 = _thread.allocate_lock()
+    done2.acquire()
+    started2 = _thread.allocate_lock()
+    started2.acquire()
+    _thread.start_new_thread(ns['_command_loop'], (wake_r2, stop_r2, 'owner', done2, started2))
+    started2.acquire()
+    assert got_fatal.wait(2.0), "agent _command_loop must call _on_debugger_gone on fatal exit"
+    done2.acquire()
+    ns['_wait_readable'] = orig_wait
+    for fd in (wake_r2, wake_w2, stop_r2, stop_w2):
+        os.close(fd)
+
+    # 2. Verify launch.py waiting() + watch_agent() survive channel/agent_fd/stop_r >= 1024.
+    launch_dir = os.path.dirname(sys.argv[2])
+    fifo = os.path.join(launch_dir, 'wake')
+    os.mkfifo(fifo, 0o600)
+    with open(os.path.join(launch_dir, 'pid'), 'wb') as f:
+        f.write(str(os.getpid()).encode())
+    fifo_w = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+    os.environ['MICROSCOPE_PYTHON_WAKE'] = fifo
+    os.environ['MICROSCOPE_PYTHON_FOLLOW'] = '1'
+    lns = {'__file__': sys.argv[2], '__name__': 'sitecustomize'}
+    orig_vi = sys.version_info
+    try:
+        from collections import namedtuple
+        _VI = namedtuple('version_info', 'major minor micro releaselevel serial')
+        sys.version_info = _VI(3, 13, 0, 'final', 0)
+        with open(sys.argv[2], 'rb') as f:
+            exec(compile(f.read(), sys.argv[2], 'exec'), lns)
+    finally:
+        sys.version_info = orig_vi
+
+    boot = sys.modules.get('_microscope_bootstrap')
+    assert boot is not None, "launch.py did not initialize _microscope_bootstrap"
+    agent_r, agent_w = os.pipe()
+    assert agent_r >= 1024, agent_r
+    os.set_blocking(agent_r, False)
+    boot_wake = threading.Event()
+    boot_eof = threading.Event()
+    boot_data = []
+    boot.watch_agent(agent_r, lambda d: (boot_data.append(d), boot_wake.set()), lambda: boot_eof.set())
+    os.write(agent_w, b'go')
+    assert boot_wake.wait(2.0), "launch.py waiter died or missed wake on fd >= 1024"
+    assert boot_data == [b'go'], boot_data
+    os.close(agent_w)
+    assert boot_eof.wait(2.0), "launch.py waiter did not invoke on_eof"
+    os.close(agent_r)
+    os.close(fifo_w)
+    print("FD_SETSIZE_OK")
+finally:
+    for fd in dummies:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+"#;
+
+    #[test]
+    fn command_loop_and_launch_waiter_survive_fds_above_1024() {
+        let dir =
+            std::env::temp_dir().join(format!("microscope-py-fdsetsize-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let agent_path = dir.join("agent.py");
+        let launch_path = dir.join("sitecustomize.py");
+        std::fs::write(&agent_path, super::SOURCE).expect("write agent.py");
+        std::fs::write(&launch_path, crate::LAUNCH_SCRIPT).expect("write launch.py");
+
+        let output = std::process::Command::new("python3")
+            .args(["-I", "-B", "-c", FD_SETSIZE_DRIVER])
+            .arg(&agent_path)
+            .arg(&launch_path)
+            .output()
+            .expect("invoke python3 for FD_SETSIZE regression test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "python3 FD_SETSIZE test failed: status={:?}\nstdout={stdout}\nstderr={stderr}",
+            output.status
+        );
+        assert!(
+            stdout.contains("FD_SETSIZE_OK"),
+            "expected FD_SETSIZE_OK (check python3 >= 3.12 in dev shell), got stdout={stdout:?} stderr={stderr:?}"
+        );
+    }
 }

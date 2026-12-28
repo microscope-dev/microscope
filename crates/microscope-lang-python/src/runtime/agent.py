@@ -39,8 +39,20 @@ from types import TracebackType as _TRACEBACK
 _getframe = sys._getframe
 _is_finalizing = sys.is_finalizing
 _select = _select_mod.select
+_poll = getattr(_select_mod, 'poll', None)
+_POLLIN = getattr(_select_mod, 'POLLIN', 1)
 _sleep = _time_mod.sleep
 _monotonic = _time_mod.monotonic
+
+
+def _wait_readable(fds, timeout_ms):
+    if _poll is not None:
+        poller = _poll()
+        for fd in fds:
+            poller.register(fd, _POLLIN)
+        return [fd for fd, _ in poller.poll(timeout_ms)]
+    ready, _, _ = _select(fds, [], [], timeout_ms / 1000.0)
+    return ready
 
 monitoring = sys.monitoring
 events = monitoring.events
@@ -2190,10 +2202,11 @@ def _command_loop(wake_fd, stop_r, owner_lib, done, started):
     try:
         while True:
             try:
-                ready, _, _ = _select([wake_fd, stop_r], [], [], 0.05)
+                ready = _wait_readable([wake_fd, stop_r], 50)
             except InterruptedError:
                 continue
             except (OSError, ValueError):
+                _on_debugger_gone(owner_lib)
                 return
             if not ready:
                 if _log_queue:

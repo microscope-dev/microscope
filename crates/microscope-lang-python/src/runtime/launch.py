@@ -119,6 +119,18 @@ def _microscope_bootstrap(wake, here):
             pass
         start_waiter()
 
+    poll_ctor = getattr(select, 'poll', None)
+    pollin = getattr(select, 'POLLIN', 1)
+
+    def wait_readable(fds, timeout_ms):
+        if poll_ctor is not None:
+            poller = poll_ctor()
+            for fd in fds:
+                poller.register(fd, pollin)
+            return [fd for fd, _ in poller.poll(timeout_ms)]
+        ready, _, _ = select.select(fds, [], [], timeout_ms / 1000.0)
+        return ready
+
     def waiting(channel, stop_r, done, started):
         tid = _thread.get_native_id()
         state['tid'] = tid
@@ -137,10 +149,17 @@ def _microscope_bootstrap(wake, here):
                 if afd is not None:
                     fds.append(afd)
                 try:
-                    ready, _, _ = select.select(fds, [], [], 0.05)
+                    ready = wait_readable(fds, 50)
                 except InterruptedError:
                     continue
                 except (OSError, ValueError):
+                    on_eof = state['agent_on_eof']
+                    state['agent_fd'] = None
+                    state['agent_on_wake'] = None
+                    state['agent_on_eof'] = None
+                    state['agent_on_tick'] = None
+                    if on_eof is not None:
+                        on_eof()
                     return
                 if not ready:
                     on_tick = state['agent_on_tick']
