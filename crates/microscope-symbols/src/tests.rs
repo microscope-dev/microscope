@@ -1049,7 +1049,121 @@ fn demangling_handles_macho_leading_underscore_prefixes() {
         demangle_symbol("__ZNSt6thread6detachEv"),
         "std::thread::detach()"
     );
+    assert_eq!(demangle_symbol("__Dmain"), "D main");
+    assert_eq!(
+        demangle_symbol("_D2rt6dmain212_d_run_main2UAAamPUQgZiZ6runAllMFZv"),
+        "rt.dmain2._d_run_main2.runAll"
+    );
+    assert_eq!(
+        demangle_symbol("__D2rt6dmain212_d_run_main2UAAamPUQgZiZ6runAllMFZv"),
+        "rt.dmain2._d_run_main2.runAll"
+    );
+    assert_eq!(demangle_symbol("_D3std"), "_D3std");
     assert_eq!(demangle_symbol("_plain_c"), "_plain_c");
+}
+
+#[test]
+fn gopclntab_supports_go118_magic_in_addition_to_go120() {
+    let mut pclntab = vec![0_u8; 256];
+    pclntab[0..4].copy_from_slice(&crate::gopclntab::GO118_MAGIC.to_le_bytes());
+    pclntab[6] = 1; // quantum
+    pclntab[7] = 8; // ptrSize
+    pclntab[8..16].copy_from_slice(&1_u64.to_le_bytes()); // nfunc
+    pclntab[24..32].copy_from_slice(&0x40_1000_u64.to_le_bytes()); // textStart
+    pclntab[32..40].copy_from_slice(&72_u64.to_le_bytes()); // funcnameOffset
+    pclntab[64..72].copy_from_slice(&96_u64.to_le_bytes()); // pclnOffset
+    pclntab[72..82].copy_from_slice(b"main.main\0");
+    // ftab: entry 0 (entryoff=0, funcoff=16), sentinel (entryoff=0x20)
+    pclntab[96..100].copy_from_slice(&0_u32.to_le_bytes());
+    pclntab[100..104].copy_from_slice(&16_u32.to_le_bytes());
+    pclntab[104..108].copy_from_slice(&0x20_u32.to_le_bytes());
+    // _func at pclnOffset + 16 = 112: entryoff=0, nameoff=0
+    pclntab[112..116].copy_from_slice(&0_u32.to_le_bytes());
+    pclntab[116..120].copy_from_slice(&0_u32.to_le_bytes());
+
+    let mut build_note = Vec::new();
+    build_note.extend_from_slice(&4_u32.to_le_bytes());
+    build_note.extend_from_slice(&4_u32.to_le_bytes());
+    build_note.extend_from_slice(&object::elf::NT_GNU_BUILD_ID.to_le_bytes());
+    build_note.extend_from_slice(b"GNU\0");
+    build_note.extend_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
+
+    let mut raw = Vec::new();
+    let mut writer = object::write::elf::Writer::new(object::Endianness::Little, true, &mut raw);
+    let text_name = writer.add_section_name(b".text");
+    let note_name = writer.add_section_name(b".note.gnu.build-id");
+    let pcln_name = writer.add_section_name(b".gopclntab");
+    writer.reserve_file_header();
+    writer.reserve_null_section_index();
+    writer.reserve_section_index();
+    let text_off = writer.reserve(0x40, 16);
+    writer.reserve_section_index();
+    let note_off = writer.reserve(build_note.len(), 4);
+    writer.reserve_section_index();
+    let pcln_off = writer.reserve(pclntab.len(), 8);
+    writer.reserve_shstrtab_section_index();
+    writer.reserve_shstrtab();
+    writer.reserve_section_headers();
+    writer
+        .write_file_header(&object::write::elf::FileHeader {
+            os_abi: 0,
+            abi_version: 0,
+            e_type: object::elf::ET_EXEC,
+            e_machine: object::elf::EM_X86_64,
+            e_entry: 0x40_1000,
+            e_flags: 0,
+        })
+        .unwrap();
+    writer.write_align(16);
+    writer.write(&[0x90; 0x40]);
+    writer.write_align(4);
+    writer.write(&build_note);
+    writer.write_align(8);
+    writer.write(&pclntab);
+    writer.write_shstrtab();
+    writer.write_null_section_header();
+    writer.write_section_header(&object::write::elf::SectionHeader {
+        name: Some(text_name),
+        sh_type: object::elf::SHT_PROGBITS,
+        sh_flags: u64::from(object::elf::SHF_ALLOC | object::elf::SHF_EXECINSTR),
+        sh_addr: 0x40_1000,
+        sh_offset: text_off as u64,
+        sh_size: 0x40,
+        sh_link: 0,
+        sh_info: 0,
+        sh_addralign: 16,
+        sh_entsize: 0,
+    });
+    writer.write_section_header(&object::write::elf::SectionHeader {
+        name: Some(note_name),
+        sh_type: object::elf::SHT_NOTE,
+        sh_flags: u64::from(object::elf::SHF_ALLOC),
+        sh_addr: 0x40_2000,
+        sh_offset: note_off as u64,
+        sh_size: build_note.len() as u64,
+        sh_link: 0,
+        sh_info: 0,
+        sh_addralign: 4,
+        sh_entsize: 0,
+    });
+    writer.write_section_header(&object::write::elf::SectionHeader {
+        name: Some(pcln_name),
+        sh_type: object::elf::SHT_PROGBITS,
+        sh_flags: u64::from(object::elf::SHF_ALLOC),
+        sh_addr: 0x40_3000,
+        sh_offset: pcln_off as u64,
+        sh_size: pclntab.len() as u64,
+        sh_link: 0,
+        sh_info: 0,
+        sh_addralign: 8,
+        sh_entsize: 0,
+    });
+    writer.write_shstrtab_section_header();
+
+    let (index, meta) = crate::parse_object(&raw, &ParseBudget::SERVER).expect("parse Go 1.18 ELF");
+    assert!(meta.has_gopclntab);
+    let resolved = index.lookup(0x40_1008);
+    assert_eq!(resolved.first().map(|f| f.name.as_str()), Some("main.main"));
 }
 
 #[test]

@@ -1,6 +1,4 @@
-mod dlang;
-
-const CPP_RECURSION_LIMIT: u32 = 96;
+use microscope_primitives::dlang::{self, CPP_RECURSION_LIMIT, strip_macho_mangled_prefix};
 
 #[must_use]
 pub fn demangle(name: &str) -> Option<String> {
@@ -15,13 +13,7 @@ enum Scheme {
 }
 
 fn demangle_with_scheme(name: &str) -> Option<(String, Scheme)> {
-    // Mach-O prepends a single leading `'_'` to C/C++/Rust/D symbols (`__Z...`,
-    // `__R...`, `__D...`). Strip that single prefix when a mangled scheme
-    // prefix immediately follows so Mach-O symbols demangle identically to ELF.
-    let candidate = name
-        .strip_prefix('_')
-        .filter(|rest| rest.starts_with("_Z") || rest.starts_with("_R") || rest.starts_with("_D"))
-        .unwrap_or(name);
+    let candidate = strip_macho_mangled_prefix(name);
 
     if let Ok(demangled) = rustc_demangle::try_demangle(candidate) {
         return Some((format!("{demangled:#}"), Scheme::Rust));

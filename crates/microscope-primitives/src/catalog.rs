@@ -119,7 +119,7 @@ impl ColumnType {
     }
 }
 
-/// Ordered log severity buckets mapped from OTel severity numbers `0..=24`.
+/// Ordered log severity buckets mapped from `OTel` severity numbers `0..=24`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Severity {
@@ -133,7 +133,7 @@ pub enum Severity {
 }
 
 impl Severity {
-    /// Inclusive OTel severity number range `(lo, hi)` for this named level.
+    /// Inclusive `OTel` severity number range `(lo, hi)` for this named level.
     #[must_use]
     pub const fn range(self) -> (u8, u8) {
         match self {
@@ -1296,8 +1296,9 @@ pub const CATALOG_QUERIES: &[CatalogQuery] = &[
     },
 ];
 
-/// ASCII-lowercase tokenization matching ClickHouse `splitByNonAlpha` + `lower(body)`.
-/// Note: ClickHouse `splitByNonAlpha` / `hasToken` treats `_` as a separator
+/// ASCII-lowercase tokenization matching `ClickHouse` `splitByNonAlpha` + `lower(body)`.
+///
+/// Note: `ClickHouse` `splitByNonAlpha` / `hasToken` treats `_` as a separator
 /// (word bytes are strictly `[0-9A-Za-z]`).
 #[must_use]
 pub fn tokenize_search(text: &str) -> Vec<String> {

@@ -1,21 +1,17 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::io::Read as _;
 use std::time::Instant;
 
 use object::{
     Architecture, CompressedData, CompressionFormat, Object as _, ObjectSection as _,
-    ObjectSymbol as _, RelocationFlags, SectionFlags, SectionKind, SymbolKind, SymbolSection, elf,
+    ObjectSymbol as _, SymbolKind, SymbolSection,
 };
 
+use super::compressed::{DecompressError, check_decompression_ratio, decompress_section_data};
 use super::dwarf::collect_dwarf;
+use super::gopclntab::{self, GO_FUNC_SIZE, is_executable_section, read_u32_le};
 use super::index::{IndexBuilder, InlineFrame, LineSpan, NO_INDEX, SymbolSpan, SymtabSpan};
 use super::{ParseBudget, SymbolError, SymbolIndex, SymbolMetadata, demangle_symbol_cow, macho};
-
-const SMALL_DECOMPRESS_CLAIM: u64 = 1024 * 1024;
-const GO120_MAGIC: u32 = 0xffff_fff1;
-const GO_HEADER_SIZE: usize = 8 + 8 * 8;
-const GO_FUNC_SIZE: usize = 44;
 
 #[derive(Debug, Clone, Copy)]
 pub struct RawRange {
@@ -220,16 +216,6 @@ const fn arch_name(arch: Architecture) -> &'static str {
     }
 }
 
-fn is_executable_section(section: &object::Section<'_, '_>) -> bool {
-    if section.kind() == SectionKind::Text {
-        return true;
-    }
-    matches!(
-        section.flags(),
-        SectionFlags::Elf { sh_flags } if sh_flags & u64::from(elf::SHF_EXECINSTR) != 0
-    ) || macho::is_macho_executable_section(section.flags())
-}
-
 fn collect_object_symbols(
     file: &object::File<'_>,
     builder: &mut IndexBuilder,
@@ -280,7 +266,7 @@ fn collect_object_symbols(
         }
         let size = sym.size();
         let clean = if is_macho {
-            macho::strip_macho_leading_underscore(name)
+            macho::strip_leading_underscore_str(name)
         } else {
             name
         };
@@ -359,153 +345,30 @@ fn decompress_section<'data>(
     }
     let claimed = data.uncompressed_size;
     let compressed_len = data.data.len() as u64;
-    if claimed > SMALL_DECOMPRESS_CLAIM
-        && claimed > compressed_len.saturating_mul(budget.max_decompression_ratio)
-    {
-        return Err(SymbolError::BudgetExceeded(format!(
-            "{name} decompression ratio exceeded"
-        )));
-    }
+    check_decompression_ratio(compressed_len, claimed, budget.max_decompression_ratio)
+        .map_err(|_| SymbolError::BudgetExceeded(format!("{name} decompression ratio exceeded")))?;
     let next_used = used.saturating_add(claimed);
     if next_used > budget.max_decompressed_bytes {
         return Err(SymbolError::BudgetExceeded(format!(
             "{name} decompressed size exceeded budget"
         )));
     }
-    let size = usize::try_from(claimed)
-        .map_err(|_| SymbolError::BudgetExceeded(format!("{name} size overflow")))?;
-    if data.format == CompressionFormat::Zstandard {
-        let out = zstd::bulk::decompress(data.data, size)
-            .map_err(|e| SymbolError::Decompress(format!("{name} zstd: {e}")))?;
-        if out.len() != size {
-            return Err(SymbolError::Decompress(format!(
-                "{name} zstd stream length mismatch"
-            )));
+    let out = decompress_section_data(data).map_err(|err| match err {
+        DecompressError::Ratio { .. } => {
+            SymbolError::BudgetExceeded(format!("{name} decompression ratio exceeded"))
         }
-        *used = next_used;
-        return Ok(Cow::Owned(out));
-    }
-    let (codec, decoder): (&str, Box<dyn std::io::Read + '_>) = match data.format {
-        CompressionFormat::Zlib => ("zlib", Box::new(flate2::read::ZlibDecoder::new(data.data))),
-        _ => {
-            return Err(SymbolError::Decompress(format!(
-                "{name} unsupported compression format"
-            )));
+        DecompressError::NoMemory { .. } => {
+            SymbolError::BudgetExceeded(format!("{name} allocation"))
         }
-    };
-
-    let mut out = Vec::new();
-    out.try_reserve_exact(size)
-        .map_err(|_| SymbolError::BudgetExceeded(format!("{name} allocation")))?;
-    decoder
-        .take(claimed.saturating_add(1))
-        .read_to_end(&mut out)
-        .map_err(|e| SymbolError::Decompress(format!("{name} {codec}: {e}")))?;
-    if out.len() != size {
-        return Err(SymbolError::Decompress(format!(
-            "{name} {codec} stream length mismatch"
-        )));
-    }
-
+        DecompressError::Data { format, .. } => {
+            SymbolError::Decompress(format!("{name} {format} stream error"))
+        }
+        DecompressError::UnsupportedFormat => {
+            SymbolError::Decompress(format!("{name} unsupported compression format"))
+        }
+    })?;
     *used = next_used;
-    Ok(Cow::Owned(out))
-}
-
-/// Scans writable sections and `RELATIVE` relocations for Go's `runtime.moduledata` to recover `textStart`.
-///
-/// PIE and cgo Go binaries often leave `textStart == 0` in the `.gopclntab`
-/// header, so we locate `moduledata` by its pointer to the `pcHeader` and
-/// cross-check neighboring fields (`funcnametab`, `ftab`, `minpc`).
-fn find_go_moduledata_text(
-    file: &object::File<'_>,
-    table_addr: u64,
-    nfunc: u64,
-    funcname_off: u64,
-    pcln_off: u64,
-    first_entry: u64,
-    ptr_size: usize,
-) -> Option<u64> {
-    const MODULE_PC_HEADER: u64 = 0;
-    const MODULE_FUNCNAMETAB: u64 = 1;
-    const MODULE_FTAB: u64 = 16;
-    const MODULE_FTAB_LENGTH: u64 = 17;
-    const MODULE_MINPC: u64 = 20;
-    const MODULE_TEXT: u64 = 22;
-
-    if ptr_size != 8 || table_addr == 0 {
-        return None;
-    }
-
-    let funcnametab = table_addr.checked_add(funcname_off)?;
-    let ftab = table_addr.checked_add(pcln_off)?;
-    let expected_ftab_len = nfunc.checked_add(1)?;
-
-    let writable = u64::from(elf::SHF_ALLOC | elf::SHF_WRITE);
-    let sections: Vec<(u64, &[u8])> = file
-        .sections()
-        .filter(|sec| {
-            matches!(
-                sec.flags(),
-                SectionFlags::Elf { sh_flags } if sh_flags & writable == writable
-            ) || macho::is_macho_writable_section(sec)
-        })
-        .filter_map(|sec| Some((sec.address(), sec.data().ok()?)))
-        .collect();
-    let relative: BTreeMap<u64, u64> = file
-        .dynamic_relocations()
-        .into_iter()
-        .flatten()
-        .filter(|(_, rel)| {
-            matches!(
-                rel.flags(),
-                RelocationFlags::Elf { r_type }
-                    if r_type == elf::R_X86_64_RELATIVE || r_type == elf::R_AARCH64_RELATIVE
-            )
-        })
-        .filter_map(|(addr, rel)| Some((addr, u64::try_from(rel.addend()).ok()?)))
-        .collect();
-
-    let read_word = |addr: u64| -> Option<u64> {
-        if let Some(&val) = relative.get(&addr) {
-            return Some(val);
-        }
-        let (start, data) = sections
-            .iter()
-            .find(|(s, d)| *s <= addr && addr - *s < d.len() as u64)?;
-        let off = usize::try_from(addr - *start).ok()?;
-        read_word_le(data, off, 8)
-    };
-
-    let mut candidates: Vec<u64> = relative
-        .iter()
-        .filter(|(_, val)| **val == table_addr)
-        .map(|(addr, _)| *addr)
-        .collect();
-    for (start, data) in &sections {
-        let align_off = usize::try_from((8 - (*start % 8)) % 8).unwrap_or(0);
-        let mut off = align_off;
-        while off.saturating_add(8) <= data.len() {
-            if read_word_le(data, off, 8) == Some(table_addr)
-                && let Some(addr) = start.checked_add(off as u64)
-            {
-                candidates.push(addr);
-            }
-            off += 8;
-        }
-    }
-    candidates.sort_unstable();
-    candidates.dedup();
-
-    candidates.into_iter().find_map(|module| {
-        let field = |idx: u64| read_word(module.checked_add(idx.checked_mul(8)?)?);
-        let text = field(MODULE_TEXT)?;
-        let valid = field(MODULE_PC_HEADER) == Some(table_addr)
-            && field(MODULE_FUNCNAMETAB) == Some(funcnametab)
-            && field(MODULE_FTAB) == Some(ftab)
-            && field(MODULE_FTAB_LENGTH) == Some(expected_ftab_len)
-            && field(MODULE_MINPC) == text.checked_add(first_entry);
-        valid.then_some(text)
-    })
+    Ok(out)
 }
 
 pub fn resolve_gopclntab_text_start(file: &object::File<'_>) -> Option<u64> {
@@ -516,113 +379,26 @@ pub fn resolve_gopclntab_text_start_with_budget(
     file: &object::File<'_>,
     budget: &ParseBudget,
 ) -> Option<u64> {
-    let sec_name = if file.section_by_name(".gopclntab").is_some() {
-        ".gopclntab"
-    } else if file.section_by_name(".data.rel.ro.gopclntab").is_some() {
-        ".data.rel.ro.gopclntab"
-    } else if file.section_by_name("__gopclntab").is_some() {
-        "__gopclntab"
-    } else {
-        return None;
-    };
-    let sec = file.section_by_name(sec_name)?;
-    let table_addr = sec.address();
     let mut used = 0_u64;
-    let data = read_section_budgeted(file, sec_name, &mut used, budget).ok()?;
-    if data.len() < GO_HEADER_SIZE {
-        return None;
-    }
-    let magic = read_u32_le(&data, 0)?;
-    if magic != GO120_MAGIC || data[4] != 0 || data[5] != 0 {
-        return None;
-    }
-    let ptr_size = usize::from(data[7]);
-    if ptr_size != 8 && ptr_size != 4 {
-        return None;
-    }
-    let nfunc_u64 = read_word_le(&data, 8, ptr_size)?;
-    let header_text_start = read_word_le(&data, 8 + 2 * ptr_size, ptr_size)?;
-    let funcname_off_u64 = read_word_le(&data, 8 + 3 * ptr_size, ptr_size)?;
-    let pcln_off_u64 = read_word_le(&data, 8 + 7 * ptr_size, ptr_size)?;
-    let nfunc = usize::try_from(nfunc_u64).ok()?;
-    let pcln_off = usize::try_from(pcln_off_u64).ok()?;
-    if nfunc == 0 || pcln_off >= data.len() {
-        return None;
-    }
-    let ft_bytes = nfunc.checked_add(1)?.checked_mul(8)?;
-    let ftab = data.get(pcln_off..pcln_off.checked_add(ft_bytes)?)?;
-    let first_entry = u64::from(read_u32_le(ftab, 0)?);
-    let last_end = u64::from(read_u32_le(ftab, nfunc * 8)?);
-
-    let exec_ranges: Vec<(u64, u64)> = file
-        .sections()
-        .filter(is_executable_section)
-        .filter_map(|s| {
-            let start = s.address();
-            let end = start.checked_add(s.size())?;
-            (end > start).then_some((start, end))
-        })
-        .collect();
-    if exec_ranges.is_empty() {
-        return None;
-    }
-    let fits_exec = |base: u64| -> bool {
-        let Some(min_pc) = base.checked_add(first_entry) else {
-            return false;
-        };
-        let Some(max_pc) = base.checked_add(last_end) else {
-            return false;
-        };
-        max_pc > min_pc && exec_ranges.iter().any(|&(s, e)| s <= min_pc && max_pc <= e)
-    };
-
-    let embedded_text = file
-        .section_by_name(super::extract::GO_TEXT_SECTION_NAME)
-        .and_then(|s| s.data().ok())
-        .filter(|d| d.len() == 8)
-        .and_then(|d| d.try_into().ok().map(u64::from_le_bytes));
-
-    embedded_text
-        .filter(|&b| fits_exec(b))
-        .or_else(|| {
-            find_go_moduledata_text(
-                file,
-                table_addr,
-                nfunc_u64,
-                funcname_off_u64,
-                pcln_off_u64,
-                first_entry,
-                ptr_size,
-            )
-            .filter(|&b| fits_exec(b))
-        })
-        .or_else(|| {
-            file.symbols()
-                .find(|sym| {
-                    matches!(
-                        sym.name_bytes().ok(),
-                        Some(b"runtime.text" | b"_runtime.text")
-                    )
-                })
-                .map(|sym| sym.address())
-                .filter(|&b| fits_exec(b))
-        })
-        .or_else(|| {
-            (header_text_start != 0 && fits_exec(header_text_start)).then_some(header_text_start)
-        })
-        .or_else(|| {
-            file.section_by_name(".text")
-                .or_else(|| file.section_by_name("__text"))
-                .filter(is_executable_section)
-                .map(|s| s.address())
-                .filter(|&b| fits_exec(b))
-        })
+    let found = gopclntab::find_gopclntab_budgeted(file, &mut used, budget)
+        .ok()
+        .flatten()?;
+    let header = gopclntab::parse_header(&found.data)?;
+    let exec_ranges = executable_section_ranges(file);
+    gopclntab::resolve_text_start(file, &found, &header, &exec_ranges)
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "parses Go 1.16/1.18/1.20+ pclntab header, resolves textStart via embedded/moduledata/symtab/.text, and indexes function ranges"
-)]
+fn executable_section_ranges(file: &object::File<'_>) -> Vec<(u64, u64)> {
+    file.sections()
+        .filter(is_executable_section)
+        .filter_map(|sec| {
+            let start = sec.address();
+            let end = start.checked_add(sec.size())?;
+            (end > start).then_some((start, end))
+        })
+        .collect()
+}
+
 fn collect_gopclntab(
     file: &object::File<'_>,
     builder: &mut IndexBuilder,
@@ -630,126 +406,38 @@ fn collect_gopclntab(
     decompressed_used: &mut u64,
     budget: &ParseBudget,
 ) -> Result<bool, SymbolError> {
-    let sec_name = if file.section_by_name(".gopclntab").is_some() {
-        ".gopclntab"
-    } else if file.section_by_name(".data.rel.ro.gopclntab").is_some() {
-        ".data.rel.ro.gopclntab"
-    } else if file.section_by_name("__gopclntab").is_some() {
-        "__gopclntab"
-    } else {
+    let Some(found) = gopclntab::find_gopclntab_budgeted(file, decompressed_used, budget)? else {
         return Ok(false);
     };
-    let table_addr = file
-        .section_by_name(sec_name)
-        .map_or(0, |sec| sec.address());
-    let data = read_section_budgeted(file, sec_name, decompressed_used, budget)?;
-    if data.len() < GO_HEADER_SIZE {
-        return Ok(false);
-    }
-    let magic = read_u32_le(&data, 0).unwrap_or(0);
-    if magic != GO120_MAGIC || data[4] != 0 || data[5] != 0 {
-        return Ok(false);
-    }
-    let ptr_size = usize::from(data[7]);
-    if ptr_size != 8 && ptr_size != 4 {
-        return Ok(false);
-    }
-    let nfunc_u64 = read_word_le(&data, 8, ptr_size).unwrap_or(0);
-    let header_text_start = read_word_le(&data, 8 + 2 * ptr_size, ptr_size).unwrap_or(0);
-    let funcname_off_u64 = read_word_le(&data, 8 + 3 * ptr_size, ptr_size).unwrap_or(0);
-    let pcln_off_u64 = read_word_le(&data, 8 + 7 * ptr_size, ptr_size).unwrap_or(0);
-
-    let (Ok(nfunc), Ok(funcname_off), Ok(pcln_off)) = (
-        usize::try_from(nfunc_u64),
-        usize::try_from(funcname_off_u64),
-        usize::try_from(pcln_off_u64),
-    ) else {
+    let Some(header) = gopclntab::parse_header(&found.data) else {
         return Ok(false);
     };
-    if nfunc == 0 || nfunc > budget.max_functions || pcln_off >= data.len() {
+    if header.nfunc == 0
+        || header.nfunc > budget.max_functions
+        || header.pcln_off >= found.data.len()
+    {
         return Ok(false);
     }
-    let funcnametab = data.get(funcname_off..).unwrap_or(&[]);
-    let ft_entries = nfunc.saturating_add(1);
+    let funcnametab = found.data.get(header.funcname_off..).unwrap_or(&[]);
+    let ft_entries = header.nfunc.saturating_add(1);
     let Some(ft_bytes) = ft_entries.checked_mul(8) else {
         return Ok(false);
     };
-    let Some(ftab) = data.get(pcln_off..pcln_off.saturating_add(ft_bytes)) else {
+    let Some(ftab) = found
+        .data
+        .get(header.pcln_off..header.pcln_off.saturating_add(ft_bytes))
+    else {
         return Ok(false);
     };
 
-    let exec_ranges: Vec<(u64, u64)> = file
-        .sections()
-        .filter(is_executable_section)
-        .filter_map(|sec| {
-            let start = sec.address();
-            let end = start.checked_add(sec.size())?;
-            (end > start).then_some((start, end))
-        })
-        .collect();
-    if exec_ranges.is_empty() {
-        return Ok(false);
-    }
-
-    let first_entry = u64::from(read_u32_le(ftab, 0).unwrap_or(0));
-    let last_end = u64::from(read_u32_le(ftab, nfunc * 8).unwrap_or(0));
-    let fits_exec = |base: u64| -> bool {
-        let Some(min_pc) = base.checked_add(first_entry) else {
-            return false;
-        };
-        let Some(max_pc) = base.checked_add(last_end) else {
-            return false;
-        };
-        max_pc > min_pc && exec_ranges.iter().any(|&(s, e)| s <= min_pc && max_pc <= e)
-    };
-
-    let embedded_text = file
-        .section_by_name(super::extract::GO_TEXT_SECTION_NAME)
-        .and_then(|sec| sec.data().ok())
-        .filter(|d| d.len() == 8)
-        .and_then(|d| d.try_into().ok().map(u64::from_le_bytes));
-
-    let Some(text_start) = embedded_text
-        .filter(|&b| fits_exec(b))
-        .or_else(|| {
-            find_go_moduledata_text(
-                file,
-                table_addr,
-                nfunc_u64,
-                funcname_off_u64,
-                pcln_off_u64,
-                first_entry,
-                ptr_size,
-            )
-            .filter(|&b| fits_exec(b))
-        })
-        .or_else(|| {
-            file.symbols()
-                .find(|sym| {
-                    matches!(
-                        sym.name_bytes().ok(),
-                        Some(b"runtime.text" | b"_runtime.text")
-                    )
-                })
-                .map(|sym| sym.address())
-                .filter(|&b| fits_exec(b))
-        })
-        .or_else(|| {
-            (header_text_start != 0 && fits_exec(header_text_start)).then_some(header_text_start)
-        })
-        .or_else(|| {
-            file.section_by_name(".text")
-                .or_else(|| file.section_by_name("__text"))
-                .filter(is_executable_section)
-                .map(|sec| sec.address())
-                .filter(|&b| fits_exec(b))
-        })
+    let exec_ranges = executable_section_ranges(file);
+    let Some(text_start) = gopclntab::resolve_text_start(file, &found, &header, &exec_ranges)
     else {
         return Ok(false);
     };
 
     let mut added = false;
-    for i in 0..nfunc {
+    for i in 0..header.nfunc {
         let off = i * 8;
         let entry_off = u64::from(read_u32_le(ftab, off).unwrap_or(0));
         let next_off = u64::from(read_u32_le(ftab, off + 8).unwrap_or(0));
@@ -757,11 +445,11 @@ fn collect_gopclntab(
         if next_off <= entry_off {
             continue;
         }
-        let info_pos = pcln_off.saturating_add(func_info_off);
-        if info_pos.saturating_add(GO_FUNC_SIZE) > data.len() {
+        let info_pos = header.pcln_off.saturating_add(func_info_off);
+        if info_pos.saturating_add(GO_FUNC_SIZE) > found.data.len() {
             continue;
         }
-        let name_off = read_u32_le(&data, info_pos + 4).unwrap_or(u32::MAX) as usize;
+        let name_off = read_u32_le(&found.data, info_pos + 4).unwrap_or(u32::MAX) as usize;
         let Some(name_slice) = funcnametab.get(name_off..) else {
             continue;
         };
@@ -786,22 +474,6 @@ fn collect_gopclntab(
     }
 
     Ok(added)
-}
-
-fn read_u32_le(data: &[u8], offset: usize) -> Option<u32> {
-    let b = data.get(offset..offset.checked_add(4)?)?;
-    Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-}
-
-fn read_word_le(data: &[u8], offset: usize, ptr_size: usize) -> Option<u64> {
-    if ptr_size == 8 {
-        let b = data.get(offset..offset.checked_add(8)?)?;
-        Some(u64::from_le_bytes([
-            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
-        ]))
-    } else {
-        read_u32_le(data, offset).map(u64::from)
-    }
 }
 
 /// Flattens overlapping DWARF subprogram and inline ranges into disjoint, sorted `SymbolSpan`s.

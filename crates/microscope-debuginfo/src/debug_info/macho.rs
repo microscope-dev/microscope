@@ -5,11 +5,13 @@
 //! `__TEXT,__stubs` indirect-symbol resolution.
 
 use object::macho;
-use object::read::macho::{
-    MachOFatFile32, MachOFatFile64, MachOFile, Nlist as _, Section as _, Segment as _,
-};
-use object::{
-    Architecture, Endianness, Object, ObjectSection, ObjectSegment, ReadRef, SectionFlags,
+use object::read::macho::{MachOFile, Nlist as _, Section as _, Segment as _};
+use object::{Endianness, Object, ObjectSection, ReadRef, SectionFlags};
+
+pub use microscope_symbols::macho::{
+    MachoSliceError, SliceRef, extract_macho_slice, extract_macho_slice_range,
+    is_code_section_flags, is_macho_magic, is_pagezero_segment, is_section_writable,
+    object_build_id, parse_native_object, parse_native_read_ref, strip_leading_underscore,
 };
 
 const CSMAGIC_EMBEDDED_SIGNATURE: u32 = 0xfade_0cc0;
@@ -25,215 +27,6 @@ pub const CS_PLATFORM_BINARY: u32 = 0x0400_0000;
 const CODE_DIR_PLATFORM_VERSION: u32 = 0x0002_0200;
 const MAX_SUPERBLOB_ENTRIES: usize = 1024;
 const MAX_FUNCTION_STARTS: usize = 4_000_000;
-
-/// Error returned when extracting an arm64 slice from a Mach-O or universal binary.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum MachoSliceError {
-    #[error("not a Mach-O or universal binary")]
-    NotMachO,
-
-    #[error("malformed universal Mach-O header: {0}")]
-    MalformedFat(String),
-
-    #[error("universal Mach-O binary does not contain an arm64 slice")]
-    NoArm64Slice,
-
-    #[error("universal Mach-O slice lies outside the file bounds")]
-    SliceOutOfBounds,
-}
-
-/// Sub-range adapter implementing [`object::ReadRef`] over a slice `(offset, len)`
-/// of an underlying `ReadRef` so fat Mach-O files parse without full-file copies.
-#[derive(Debug, Clone, Copy)]
-pub struct SliceRef<R> {
-    inner: R,
-    offset: u64,
-    len: u64,
-}
-
-impl<R> SliceRef<R> {
-    #[must_use]
-    pub const fn new(inner: R, offset: u64, len: u64) -> Self {
-        Self { inner, offset, len }
-    }
-}
-
-impl<'data, R: ReadRef<'data>> ReadRef<'data> for SliceRef<R> {
-    fn len(self) -> Result<u64, ()> {
-        Ok(self.len)
-    }
-
-    fn read_bytes_at(self, offset: u64, size: u64) -> Result<&'data [u8], ()> {
-        let end = offset.checked_add(size).ok_or(())?;
-        if end > self.len {
-            return Err(());
-        }
-        let base = self.offset.checked_add(offset).ok_or(())?;
-        self.inner.read_bytes_at(base, size)
-    }
-
-    fn read_bytes_at_until(
-        self,
-        range: std::ops::Range<u64>,
-        delimiter: u8,
-    ) -> Result<&'data [u8], ()> {
-        if range.start > range.end {
-            return Err(());
-        }
-        if range.end > self.len {
-            return Err(());
-        }
-        let start = self.offset.checked_add(range.start).ok_or(())?;
-        let end = self.offset.checked_add(range.end).ok_or(())?;
-        self.inner.read_bytes_at_until(start..end, delimiter)
-    }
-}
-
-/// Returns `true` if `head` starts with a thin or fat Mach-O magic number.
-#[must_use]
-pub fn is_macho_magic(head: &[u8]) -> bool {
-    let Some(magic_bytes) = head.get(..4).and_then(|s| <[u8; 4]>::try_from(s).ok()) else {
-        return false;
-    };
-    let be = u32::from_be_bytes(magic_bytes);
-    matches!(
-        be,
-        macho::MH_MAGIC
-            | macho::MH_CIGAM
-            | macho::MH_MAGIC_64
-            | macho::MH_CIGAM_64
-            | macho::FAT_MAGIC
-            | macho::FAT_CIGAM
-            | macho::FAT_MAGIC_64
-            | macho::FAT_CIGAM_64
-    )
-}
-
-/// Extracts the thin Mach-O byte slice from either a thin Mach-O or a universal
-/// (fat32/fat64) Mach-O binary, selecting the `arm64` slice when universal.
-pub fn extract_macho_slice(bytes: &[u8]) -> Result<&[u8], MachoSliceError> {
-    let (offset, size) = extract_macho_slice_range(bytes, bytes.len() as u64)?;
-    let start = usize::try_from(offset).map_err(|_| MachoSliceError::SliceOutOfBounds)?;
-    let end = offset
-        .checked_add(size)
-        .and_then(|end| usize::try_from(end).ok())
-        .ok_or(MachoSliceError::SliceOutOfBounds)?;
-    bytes
-        .get(start..end)
-        .ok_or(MachoSliceError::SliceOutOfBounds)
-}
-
-/// Parses an ELF, thin Mach-O, or universal (fat32/fat64) Mach-O binary from
-/// `bytes`, automatically unwrapping the `arm64` slice when given a universal
-/// Mach-O archive.
-pub fn parse_native_object(bytes: &[u8]) -> Result<object::File<'_>, String> {
-    let slice = if is_macho_magic(bytes) {
-        extract_macho_slice(bytes).map_err(|e| e.to_string())?
-    } else {
-        bytes
-    };
-    object::File::parse(slice).map_err(|e| e.to_string())
-}
-
-/// Parses an ELF, thin Mach-O, or universal Mach-O binary from any [`ReadRef`].
-///
-/// Unwraps the target `arm64` slice via [`SliceRef`] without reading the entire
-/// file into memory.
-pub fn parse_native_read_ref<'data, R: ReadRef<'data>>(
-    data: R,
-) -> Result<object::File<'data, SliceRef<R>>, String> {
-    let len = data
-        .len()
-        .map_err(|()| "failed to read object length".to_owned())?;
-    let head = data.read_bytes_at(0, len.min(4)).unwrap_or(&[]);
-    let (offset, size) = if is_macho_magic(head) {
-        extract_macho_slice_range(data, len).map_err(|e| e.to_string())?
-    } else {
-        (0, len)
-    };
-    object::File::parse(SliceRef::new(data, offset, size)).map_err(|e| e.to_string())
-}
-
-/// Computes `(offset, size)` for a thin or universal Mach-O slice over any [`ReadRef`].
-pub fn extract_macho_slice_range<'data, R: ReadRef<'data>>(
-    data: R,
-    length: u64,
-) -> Result<(u64, u64), MachoSliceError> {
-    let head = data
-        .read_bytes_at(0, length.min(4))
-        .map_err(|()| MachoSliceError::NotMachO)?;
-    let magic_bytes = head
-        .get(..4)
-        .and_then(|s| <[u8; 4]>::try_from(s).ok())
-        .ok_or(MachoSliceError::NotMachO)?;
-    let be = u32::from_be_bytes(magic_bytes);
-
-    match be {
-        macho::MH_MAGIC | macho::MH_CIGAM | macho::MH_MAGIC_64 | macho::MH_CIGAM_64 => {
-            Ok((0, length))
-        }
-        macho::FAT_MAGIC | macho::FAT_CIGAM => {
-            let fat = MachOFatFile32::parse(data)
-                .map_err(|error| MachoSliceError::MalformedFat(error.to_string()))?;
-            select_fat_arm64(fat.arches(), length)
-        }
-        macho::FAT_MAGIC_64 | macho::FAT_CIGAM_64 => {
-            let fat = MachOFatFile64::parse(data)
-                .map_err(|error| MachoSliceError::MalformedFat(error.to_string()))?;
-            select_fat_arm64(fat.arches(), length)
-        }
-        _ => Err(MachoSliceError::NotMachO),
-    }
-}
-
-fn select_fat_arm64<A: object::read::macho::FatArch>(
-    arches: &[A],
-    total_len: u64,
-) -> Result<(u64, u64), MachoSliceError> {
-    // Prefer standard ARM64_ALL, then ARM64E, then any Aarch64 slice.
-    let best = arches
-        .iter()
-        .filter(|arch| arch.architecture() == Architecture::Aarch64)
-        .min_by_key(|arch| {
-            let subtype = arch.cpusubtype() & !macho::CPU_SUBTYPE_MASK;
-            match subtype {
-                macho::CPU_SUBTYPE_ARM64_ALL => 0_u8,
-                macho::CPU_SUBTYPE_ARM64E => 1,
-                _ => 2,
-            }
-        })
-        .ok_or(MachoSliceError::NoArm64Slice)?;
-
-    let offset = best.offset().into();
-    let size = best.size().into();
-    let end = offset
-        .checked_add(size)
-        .ok_or(MachoSliceError::SliceOutOfBounds)?;
-    if end > total_len {
-        return Err(MachoSliceError::SliceOutOfBounds);
-    }
-    Ok((offset, size))
-}
-
-/// Returns the ELF GNU build-ID or, for Mach-O images, the 16-byte `LC_UUID`.
-#[must_use]
-pub fn object_build_id<'data, R: ReadRef<'data>>(file: &object::File<'data, R>) -> Option<Vec<u8>> {
-    if let Ok(Some(id)) = file.build_id()
-        && !id.is_empty()
-    {
-        return Some(id.to_vec());
-    }
-    file.mach_uuid().ok().flatten().map(|uuid| uuid.to_vec())
-}
-
-/// Strips Mach-O's single leading `'_'` C-ABI symbol prefix so symbol names
-/// match ELF conventions for demangling, `roles.rs`, and runtime lookups.
-#[must_use]
-pub fn strip_leading_underscore(name: &[u8]) -> &[u8] {
-    name.strip_prefix(b"_")
-        .filter(|rest| !rest.is_empty())
-        .unwrap_or(name)
-}
 
 /// Failure reason when resolving a 24-byte Mach-O `tlv_descriptor`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -749,12 +542,6 @@ fn collect_stubs_64<'data, R: ReadRef<'data>>(
     out
 }
 
-/// Returns `true` if a Mach-O section's flags mark it as containing instructions.
-#[must_use]
-pub const fn is_code_section_flags(flags: u32) -> bool {
-    (flags & (macho::S_ATTR_PURE_INSTRUCTIONS | macho::S_ATTR_SOME_INSTRUCTIONS)) != 0
-}
-
 /// Returns `true` if a Mach-O section is a thread-local storage section.
 #[must_use]
 pub const fn is_tls_section_flags(flags: u32) -> bool {
@@ -851,49 +638,10 @@ pub fn load_thread_locals<'data, R: ReadRef<'data>>(
         .collect()
 }
 
-/// Returns `true` if `section` belongs to a writable Mach-O segment (`VM_PROT_WRITE`).
-#[must_use]
-pub fn is_section_writable<'data, R: ReadRef<'data>>(
-    object: &object::File<'data, R>,
-    section: &object::Section<'data, '_, R>,
-) -> bool {
-    let seg_name = section.segment_name_bytes().ok().flatten();
-    if let Some(seg_name) = seg_name {
-        for segment in object.segments() {
-            if segment.name_bytes().ok().flatten() == Some(seg_name)
-                && let object::SegmentFlags::MachO { initprot, .. } = segment.flags()
-            {
-                return (initprot & macho::VM_PROT_WRITE) != 0;
-            }
-        }
-    }
-    matches!(
-        section.kind(),
-        object::SectionKind::Data
-            | object::SectionKind::UninitializedData
-            | object::SectionKind::Common
-    )
-}
-
-/// Returns `true` if a Mach-O segment is `__PAGEZERO` (zero protection, unmapped guard).
-#[must_use]
-pub fn is_pagezero_segment<'data, S: object::ObjectSegment<'data>>(segment: &S) -> bool {
-    if segment.name_bytes().ok().flatten() == Some(b"__PAGEZERO") {
-        return true;
-    }
-    matches!(
-        segment.flags(),
-        object::SegmentFlags::MachO {
-            initprot: 0,
-            maxprot: 0,
-            ..
-        }
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use object::Architecture;
 
     fn build_superblob(
         version: u32,

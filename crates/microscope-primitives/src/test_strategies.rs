@@ -1,5 +1,3 @@
-#![allow(clippy::expect_used, clippy::panic)]
-
 use proptest::prelude::*;
 
 macro_rules! edges {
@@ -45,6 +43,14 @@ pub fn hostile_address(valid: Vec<u64>) -> impl Strategy<Value = u64> + Clone {
     ]
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::expect_used,
+        clippy::panic,
+        reason = "proptest corpus helper used only by test suites"
+    )
+)]
 pub fn damaged_corpus(target: &str) -> impl Strategy<Value = Vec<u8>> + use<> {
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fuzz/corpus")

@@ -11,14 +11,15 @@ pub use metadata::{Catalog, complete as complete_metadata};
 pub use unwind::{GoUnwind, frame_saves};
 
 use crate::image::unwind::GoTableFacts;
+use microscope_symbols::gopclntab as sym_go;
 use std::ops::Range;
 use std::sync::Arc;
 
-const GO120_MAGIC: u32 = 0xffff_fff1;
+const GO120_MAGIC: u32 = sym_go::GO120_MAGIC;
 
-const HEADER_SIZE: usize = 8 + 8 * 8;
+const HEADER_SIZE: usize = sym_go::GO_HEADER_SIZE;
 
-const FUNC_SIZE: usize = 44;
+const FUNC_SIZE: usize = sym_go::GO_FUNC_SIZE;
 
 const INLINED_CALL_SIZE: usize = 16;
 
@@ -950,10 +951,10 @@ fn clipped(runs: PcRuns<'_>, function: &GoFunction) -> Result<Vec<PcRun>> {
 fn check_magic(data: &[u8]) -> Result<()> {
     let magic = read_u32(data, 0).ok_or(PclntabError::Truncated("the header"))?;
     match magic {
-        GO120_MAGIC => Ok(()),
-        0xffff_fffb => Err(PclntabError::UnsupportedRelease("Go 1.2 through 1.15")),
-        0xffff_fffa => Err(PclntabError::UnsupportedRelease("Go 1.16 and 1.17")),
-        0xffff_fff0 => Err(PclntabError::UnsupportedRelease("Go 1.18 and 1.19")),
+        sym_go::GO120_MAGIC => Ok(()),
+        sym_go::GO12_MAGIC => Err(PclntabError::UnsupportedRelease("Go 1.2 through 1.15")),
+        sym_go::GO116_MAGIC => Err(PclntabError::UnsupportedRelease("Go 1.16 and 1.17")),
+        sym_go::GO118_MAGIC => Err(PclntabError::UnsupportedRelease("Go 1.18 and 1.19")),
         _ if magic.swap_bytes() == GO120_MAGIC => Err(PclntabError::UnsupportedRelease(
             "a toolchain for a big-endian target",
         )),
@@ -961,41 +962,28 @@ fn check_magic(data: &[u8]) -> Result<()> {
     }
 }
 
-struct FoundTable<'data> {
-    address: u64,
-    data: &'data [u8],
-
-    section_end: Option<u64>,
-}
-
 /// Header-only check for whether an ELF or Mach-O object may contain a Go
 /// `.gopclntab` / `__gopclntab` (either named directly or recoverable via buildinfo).
 pub fn may_have_table<'data, R: object::ReadRef<'data>>(object: &object::File<'data, R>) -> bool {
-    use object::Object as _;
-
-    object.section_by_name(".gopclntab").is_some()
-        || object.section_by_name("__gopclntab").is_some()
-        || object.section_by_name(".data.rel.ro.gopclntab").is_some()
-        || object.section_by_name(".go.buildinfo").is_some()
-        || object.section_by_name("__go_buildinfo").is_some()
+    sym_go::may_have_gopclntab(object)
 }
 
 pub fn load(object: &object::File<'_>) -> Result<Option<GoTable>> {
-    let Some(found) = find_table(object)? else {
+    let Some(found) = sym_go::find_gopclntab_raw(object, false, None)
+        .map_err(|error| malformed(format!("the table's section is unreadable: {error}")))?
+    else {
         return Ok(None);
     };
 
-    check_magic(found.data)?;
-    let header = |index: usize| read_u64(found.data, 8 + 8 * index);
-    let module = ModuleWords::new(object).find_moduledata(&found, header);
+    check_magic(&found.data)?;
+    let module = sym_go::find_moduledata(object, found.address, found.section_end, &found.data, 8);
 
     let text = module
-        .as_ref()
         .map(|module| module.text)
-        .or_else(|| symbol_address(object, "runtime.text"))
+        .or_else(|| sym_go::find_runtime_text_symbol(object))
         .ok_or(PclntabError::TextStartUnknown)?;
     let table = GoTable::parse(
-        found.data.into(),
+        found.data.into_owned().into(),
         found.address,
         text,
         module.and_then(|module| module.gofunc),
@@ -1012,237 +1000,6 @@ pub fn load(object: &object::File<'_>) -> Result<Option<GoTable>> {
     }
 
     Ok(Some(table))
-}
-
-/// Finds `.gopclntab` by section name, falling back to an 8-byte-aligned header
-/// scan of non-executable allocated sections when `.go.buildinfo` is present.
-///
-/// Stripped or custom-linked Go binaries may fold `.gopclntab` into `.rodata`
-/// without preserving its section name.
-fn find_table<'data>(object: &object::File<'data>) -> Result<Option<FoundTable<'data>>> {
-    use object::{Object, ObjectSection};
-
-    for name in [".gopclntab", "__gopclntab", ".data.rel.ro.gopclntab"] {
-        if let Some(section) = object.section_by_name(name) {
-            let data = section.data().map_err(|error| {
-                malformed(format!("the table's section is unreadable: {error}"))
-            })?;
-            return Ok(Some(FoundTable {
-                address: section.address(),
-                data,
-                section_end: section.address().checked_add(section.size()),
-            }));
-        }
-    }
-
-    if object.section_by_name(".go.buildinfo").is_none()
-        && object.section_by_name("__go_buildinfo").is_none()
-    {
-        return Ok(None);
-    }
-
-    for section in object.sections() {
-        let non_exec_alloc = match section.flags() {
-            object::SectionFlags::Elf { sh_flags } => {
-                let allocated = u64::from(object::elf::SHF_ALLOC);
-                let executable = u64::from(object::elf::SHF_EXECINSTR);
-                sh_flags & (allocated | executable) == allocated
-            }
-            object::SectionFlags::MachO { flags } => {
-                !crate::debug_info::macho::is_code_section_flags(flags)
-                    && !matches!(
-                        section.kind(),
-                        object::SectionKind::Text
-                            | object::SectionKind::Debug
-                            | object::SectionKind::Metadata
-                    )
-            }
-            _ => false,
-        };
-        if !non_exec_alloc {
-            continue;
-        }
-
-        let Ok(data) = section.data() else {
-            continue;
-        };
-
-        let start = section.address();
-
-        for offset in (aligned_offset(start)..data.len()).step_by(8) {
-            if let Some(candidate) = data.get(offset..)
-                && let Some(address) = start.checked_add(offset as u64)
-                && plausible_header(candidate)
-            {
-                return Ok(Some(FoundTable {
-                    address,
-                    data: candidate,
-                    section_end: None,
-                }));
-            }
-        }
-    }
-
-    Ok(None)
-}
-
-const fn aligned_offset(start: u64) -> usize {
-    ((8 - start % 8) % 8) as usize
-}
-
-fn plausible_header(data: &[u8]) -> bool {
-    if read_u32(data, 0) != Some(GO120_MAGIC)
-        || data
-            .get(4..8)
-            .is_none_or(|bytes| !matches!(bytes, [0, 0, _, 8]))
-    {
-        return false;
-    }
-
-    let words = (3..8)
-        .map(|index| read_u64(data, 8 + 8 * index))
-        .collect::<Option<Vec<_>>>();
-    words.is_some_and(|words| {
-        matches!(words.as_slice(), [first, .., last]
-            if *first >= HEADER_SIZE as u64 && *last <= data.len() as u64)
-            && words
-                .windows(2)
-                .all(|pair| matches!(pair, [before, after] if before <= after))
-    })
-}
-
-fn symbol_address(object: &object::File<'_>, name: &str) -> Option<u64> {
-    use object::{Object, ObjectSymbol};
-
-    let is_macho = object.format() == object::BinaryFormat::MachO;
-    object
-        .symbols()
-        .find(|symbol| {
-            symbol.name_bytes().is_ok_and(|raw| {
-                raw == name.as_bytes()
-                    || (is_macho
-                        && crate::debug_info::macho::strip_leading_underscore(raw)
-                            == name.as_bytes())
-            })
-        })
-        .map(|symbol| symbol.address())
-}
-
-struct ModuleData {
-    text: u64,
-    gofunc: Option<u64>,
-}
-
-struct ModuleWords<'data> {
-    sections: Vec<(u64, &'data [u8])>,
-    relative: std::collections::BTreeMap<u64, u64>,
-}
-
-const MODULE_PC_HEADER: u64 = 0;
-const MODULE_FUNCNAMETAB: u64 = 1;
-const MODULE_FTAB: u64 = 16;
-const MODULE_FTAB_LENGTH: u64 = 17;
-const MODULE_MINPC: u64 = 20;
-const MODULE_TEXT: u64 = 22;
-
-const MODULE_LATER_FIELDS: Range<u64> = 24..96;
-
-impl<'data> ModuleWords<'data> {
-    fn new(object: &object::File<'data>) -> Self {
-        use object::{Object, ObjectSection};
-
-        let writable = u64::from(object::elf::SHF_ALLOC | object::elf::SHF_WRITE);
-        let sections = object
-            .sections()
-            .filter(|section| match section.flags() {
-                object::SectionFlags::Elf { sh_flags } => sh_flags & writable == writable,
-                object::SectionFlags::MachO { .. } => {
-                    crate::debug_info::macho::is_section_writable(object, section)
-                }
-                _ => false,
-            })
-            .filter_map(|section| Some((section.address(), section.data().ok()?)))
-            .collect();
-        let relative = object
-            .dynamic_relocations()
-            .into_iter()
-            .flatten()
-            .filter(|(_, relocation)| {
-                matches!(relocation.flags(), object::RelocationFlags::Elf { r_type }
-                    if r_type == object::elf::R_X86_64_RELATIVE)
-            })
-            .filter_map(|(address, relocation)| {
-                Some((address, u64::try_from(relocation.addend()).ok()?))
-            })
-            .collect();
-
-        Self { sections, relative }
-    }
-
-    fn word(&self, address: u64) -> Option<u64> {
-        if let Some(value) = self.relative.get(&address) {
-            return Some(*value);
-        }
-
-        let (start, data) = self
-            .sections
-            .iter()
-            .find(|(start, data)| *start <= address && address - start < data.len() as u64)?;
-
-        read_u64(data, usize::try_from(address - start).ok()?)
-    }
-
-    /// Go 1.20+ stores function entries relative to `text` and inline trees
-    /// relative to `gofunc`, neither of which lives in `.gopclntab` itself in
-    /// stripped PIE binaries; cross-checking five fields avoids false matches.
-    fn find_moduledata(
-        &self,
-        found: &FoundTable<'_>,
-        header: impl Fn(usize) -> Option<u64>,
-    ) -> Option<ModuleData> {
-        let table = found.address;
-        let nfunc = header(0)?;
-        let funcnametab = table.checked_add(header(3)?)?;
-        let ftab = table.checked_add(header(7)?)?;
-        let first_entry = u64::from(read_u32(found.data, usize::try_from(header(7)?).ok()?)?);
-        let mut candidates = self
-            .relative
-            .iter()
-            .filter(|(_, value)| **value == table)
-            .map(|(address, _)| *address)
-            .collect::<Vec<_>>();
-
-        for (start, data) in &self.sections {
-            candidates.extend(
-                (aligned_offset(*start)..data.len().saturating_sub(7))
-                    .step_by(8)
-                    .filter(|offset| read_u64(data, *offset) == Some(table))
-                    .filter_map(|offset| start.checked_add(offset as u64)),
-            );
-        }
-
-        candidates.sort_unstable();
-        candidates.dedup();
-        candidates.into_iter().find_map(|module| {
-            let field = |index: u64| self.word(module.checked_add(8 * index)?);
-            let text = field(MODULE_TEXT)?;
-            let valid = field(MODULE_PC_HEADER) == Some(table)
-                && field(MODULE_FUNCNAMETAB) == Some(funcnametab)
-                && field(MODULE_FTAB) == Some(ftab)
-                && field(MODULE_FTAB_LENGTH) == nfunc.checked_add(1)
-                && field(MODULE_MINPC) == text.checked_add(first_entry);
-
-            valid.then(|| ModuleData {
-                text,
-                gofunc: found.section_end.and_then(|end| {
-                    MODULE_LATER_FIELDS
-                        .filter(|index| field(*index) == Some(end))
-                        .find_map(|index| field(index - 1))
-                        .filter(|gofunc| (table..end).contains(gofunc))
-                }),
-            })
-        })
-    }
 }
 
 fn go_release(object: &object::File<'_>) -> Option<GoRelease> {
