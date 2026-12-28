@@ -1002,3 +1002,24 @@ fn ptype_layout_star_address_breakpoints_and_filtered_registers() {
     assert!(reg_count >= 2, "{star_and_regs}");
     assert!(star_and_regs.contains("rip "), "{star_and_regs}");
 }
+
+/// `select!` and `join!` put their own code into the function that waits.
+#[test]
+fn a_task_that_waits_in_a_macro_shows_a_line_of_its_function() {
+    let source = "tests/fixtures/rust/tokio/cancel/src/main.rs";
+    let line = |text: &str| support::source_line(source, text);
+    let stop = format!("break {source}:{}", line("// STOP: macros"));
+
+    for build in ["tokio-cancel-o0", "tokio-cancel-o3"] {
+        let program = format!("build/test-programs/{build}");
+        let stdout = batch(&["--", &program, "macros"], &[&stop, "run", "tasks"]);
+        for (function, line) in [
+            ("selecting", line("async fn selecting(")),
+            ("joining", line("async fn joining(")),
+            ("waiting", line("// AWAIT: waiting")),
+        ] {
+            let place = format!("{function} at {source}:{line} — ");
+            assert!(stdout.contains(&place), "{build}: {place}{stdout}");
+        }
+    }
+}

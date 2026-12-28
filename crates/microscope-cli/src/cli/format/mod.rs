@@ -1210,7 +1210,7 @@ pub fn task_place(
             },
             |frame| {
                 let name = renderer.paint(Role::Name, frames::code(frame));
-                code::frame_source(frame, images, renderer).map_or_else(
+                code::wait_source(frame, images, renderer).map_or_else(
                     || name.to_string(),
                     |source| format!("{name} at {}", renderer.paint(Role::Metadata, source)),
                 )

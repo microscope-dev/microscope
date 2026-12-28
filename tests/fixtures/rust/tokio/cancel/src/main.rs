@@ -30,11 +30,23 @@ async fn selecting(gate: oneshot::Receiver<u64>, other: oneshot::Receiver<()>) -
     black_box(picked)
 }
 
+async fn joining(gate: oneshot::Receiver<u64>, other: oneshot::Receiver<u64>) -> u64 {
+    let me = truth::start();
+    let (one, two) = tokio::join!(waiting(me, gate), waiting(me, other));
+    truth::end(me);
+    one + two
+}
+
 async fn timing(gate: oneshot::Receiver<u64>) -> u64 {
     let me = truth::start();
     let timed = tokio::time::timeout(Duration::from_millis(20), waiting(me, gate)).await; // AWAIT: timeout
     truth::end(me); // STEP: timeout-after
     black_box(timed.unwrap_or(0))
+}
+
+fn gates() -> ([oneshot::Sender<u64>; 3], [oneshot::Receiver<u64>; 3]) {
+    let [one, two, three] = [0; 3].map(|_| oneshot::channel());
+    ([one.0, two.0, three.0], [one.1, two.1, three.1])
 }
 
 fn parked() {
@@ -64,6 +76,19 @@ fn main() {
             parked();
             finish.send(()).expect("the task selects");
             runtime.block_on(task).expect("the task ends")
+        }
+        "macros" => {
+            let (_keep, [one, two, three]) = gates();
+            let (_finish, other) = oneshot::channel();
+            drop(runtime.spawn(alone(gate)));
+            drop(runtime.spawn(selecting(one, other)));
+            drop(runtime.spawn(joining(two, three)));
+            while truth::parked_at("gate") != 3 || !truth::workers_parked(runtime.handle()) {
+                std::thread::yield_now();
+            }
+            truth::line(&[&"held"]); // STOP: macros
+            drop(runtime);
+            0
         }
         "timeout" => runtime
             .block_on(runtime.spawn(timing(gate)))

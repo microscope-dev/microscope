@@ -1045,6 +1045,25 @@ pub(super) fn frame_source(
         .map(|place| place_location(frame, &place, renderer))
 }
 
+/// Where a task waits in `frame`. A macro of another crate, as `select!` is,
+/// puts its own lines into the function, which says less than where that is.
+pub(super) fn wait_source(
+    frame: &StackFrame,
+    images: &BTreeMap<ModuleId, Arc<ModuleImage>>,
+    renderer: Renderer<'_>,
+) -> Option<String> {
+    let mut frame = frame.clone();
+    if let Some(source) = &mut frame.source
+        && let Some(function) = &frame.function
+        && let Some(declared) = &function.declaration
+        && source.file != declared.file
+    {
+        source.clone_from(declared);
+    }
+
+    frame_source(&frame, images, renderer)
+}
+
 pub fn globals(page: &GlobalVariablePage, renderer: Renderer<'_>) -> String {
     let mut lines = page
         .variables
