@@ -351,6 +351,36 @@ impl Failure {
 pub const MAX_HITS: u64 = 4096;
 pub const MAX_REPORT_BYTES: u64 = 256 * 1024;
 
+pub const EVT_ARMED: u64 = 0;
+pub const EVT_BREAKPOINT: u64 = 1;
+pub const EVT_STEP: u64 = 2;
+pub const EVT_FAILED: u64 = 3;
+pub const EVT_EXCEPTION: u64 = 4;
+pub const EVT_STEP_CALLS: u64 = 5;
+pub const EVT_ASSIGNED: u64 = 6;
+pub const EVT_EVALUATED: u64 = 7;
+pub const EVT_STEP_RETURNED: u64 = 8;
+pub const EVT_LOG_BATCH: u64 = 9;
+pub const EVT_MANAGED_HITS: u64 = 10;
+pub const EVT_BINDINGS: u64 = 11;
+pub const EVT_PAUSED: u64 = 12;
+
+pub const FAIL_TOOL_EXHAUSTED: u64 = 1;
+pub const FAIL_CONFIGURATION: u64 = 2;
+pub const FAIL_CLEANUP: u64 = 3;
+pub const FAIL_INITIALIZATION: u64 = 4;
+pub const FAIL_REENTRY: u64 = 5;
+pub const FAIL_INTERRUPTED: u64 = 6;
+
+pub const STEP_STATUS_DONE: u64 = 0;
+pub const STEP_LOSS_FRAME: u64 = 1;
+pub const STEP_LOSS_LATE: u64 = 2;
+
+pub const ASSIGN_STATUS_OK: u64 = 0;
+pub const ASSIGN_ERR_FRAME: u64 = 1;
+pub const ASSIGN_ERR_OBJECT: u64 = 2;
+pub const ASSIGN_ERR_REFUSED: u64 = 3;
+
 const _: () = assert!(MAX_HITS >= 2, "a report of several hits can carry two");
 const _: () = assert!(
     MAX_HITS <= usize::MAX as u64,
@@ -359,68 +389,84 @@ const _: () = assert!(
 
 pub fn decode(event: u64, number: u64, argument: u64) -> Result<Report, std::sync::Arc<str>> {
     match (event, number, argument) {
-        (0, generation, 0..=6) => Ok(Report::Armed { generation }),
-        (1, number, 0) if number != 0 => Ok(Report::Breakpoint { number }),
-        (1, count @ 2..=MAX_HITS, address) if address != 0 => Ok(Report::Breakpoints {
-            count: usize::try_from(count).unwrap_or(usize::MAX),
-            address,
-        }),
-        (2, number, 0) if number != 0 => Ok(Report::StepEnded { number }),
-        (2, number, reason @ 1..=2) if number != 0 => Ok(Report::StepLost {
-            number,
-            reason: if reason == 1 {
-                StepLoss::Frame
-            } else {
-                StepLoss::Late
-            },
-        }),
-        (4, bit @ (RAISED | UNCAUGHT | USER_UNCAUGHT), address) if address != 0 => {
+        (EVT_ARMED, generation, 0..=6) => Ok(Report::Armed { generation }),
+        (EVT_BREAKPOINT, number, 0) if number != 0 => Ok(Report::Breakpoint { number }),
+        (EVT_BREAKPOINT, count @ 2..=MAX_HITS, address) if address != 0 => {
+            Ok(Report::Breakpoints {
+                count: usize::try_from(count).unwrap_or(usize::MAX),
+                address,
+            })
+        }
+        (EVT_STEP, number, STEP_STATUS_DONE) if number != 0 => Ok(Report::StepEnded { number }),
+        (EVT_STEP, number, reason @ STEP_LOSS_FRAME..=STEP_LOSS_LATE) if number != 0 => {
+            Ok(Report::StepLost {
+                number,
+                reason: if reason == STEP_LOSS_FRAME {
+                    StepLoss::Frame
+                } else {
+                    StepLoss::Late
+                },
+            })
+        }
+        (EVT_EXCEPTION, bit @ (RAISED | UNCAUGHT | USER_UNCAUGHT), address) if address != 0 => {
             Ok(Report::Exception { bit, address })
         }
-        (5, number, callable) if number != 0 && callable != 0 => {
+        (EVT_STEP_CALLS, number, callable) if number != 0 && callable != 0 => {
             Ok(Report::StepCalls { number, callable })
         }
-        (6, number, status @ 0..=3) if number != 0 => Ok(Report::Assigned {
-            number,
-            failure: match status {
-                0 => None,
-                1 => Some(AssignmentFailure::Frame),
-                2 => Some(AssignmentFailure::Object),
-                _ => Some(AssignmentFailure::Refused),
-            },
-        }),
-        (3, generation, 1..=6) => Ok(Report::Failed {
+        (EVT_ASSIGNED, number, status @ ASSIGN_STATUS_OK..=ASSIGN_ERR_REFUSED) if number != 0 => {
+            Ok(Report::Assigned {
+                number,
+                failure: match status {
+                    ASSIGN_STATUS_OK => None,
+                    ASSIGN_ERR_FRAME => Some(AssignmentFailure::Frame),
+                    ASSIGN_ERR_OBJECT => Some(AssignmentFailure::Object),
+                    _ => Some(AssignmentFailure::Refused),
+                },
+            })
+        }
+        (EVT_FAILED, generation, FAIL_TOOL_EXHAUSTED..=FAIL_INTERRUPTED) => Ok(Report::Failed {
             generation,
             failure: match argument {
-                1 => Failure::ToolExhausted,
-                2 => Failure::Configuration,
-                3 => Failure::Cleanup,
-                4 => Failure::Initialization,
-                5 => Failure::Reentry,
+                FAIL_TOOL_EXHAUSTED => Failure::ToolExhausted,
+                FAIL_CONFIGURATION => Failure::Configuration,
+                FAIL_CLEANUP => Failure::Cleanup,
+                FAIL_INITIALIZATION => Failure::Initialization,
+                FAIL_REENTRY => Failure::Reentry,
                 _ => Failure::Interrupted,
             },
         }),
-        (7, len @ 1..=MAX_REPORT_BYTES, address) if address != 0 => Ok(Report::Evaluated {
-            len: usize::try_from(len).unwrap_or(usize::MAX),
-            address,
-        }),
-        (8, len @ 1..=MAX_REPORT_BYTES, address) if address != 0 => Ok(Report::StepReturned {
-            len: usize::try_from(len).unwrap_or(usize::MAX),
-            address,
-        }),
-        (9, len @ 1..=MAX_REPORT_BYTES, address) if address != 0 => Ok(Report::LogBatch {
-            len: usize::try_from(len).unwrap_or(usize::MAX),
-            address,
-        }),
-        (10, len @ 1..=MAX_REPORT_BYTES, address) if address != 0 => Ok(Report::ManagedHits {
-            len: usize::try_from(len).unwrap_or(usize::MAX),
-            address,
-        }),
-        (11, len @ 1..=MAX_REPORT_BYTES, address) if address != 0 => Ok(Report::Bindings {
-            len: usize::try_from(len).unwrap_or(usize::MAX),
-            address,
-        }),
-        (12, 0, 0) => Ok(Report::Paused),
+        (EVT_EVALUATED, len @ 1..=MAX_REPORT_BYTES, address) if address != 0 => {
+            Ok(Report::Evaluated {
+                len: usize::try_from(len).unwrap_or(usize::MAX),
+                address,
+            })
+        }
+        (EVT_STEP_RETURNED, len @ 1..=MAX_REPORT_BYTES, address) if address != 0 => {
+            Ok(Report::StepReturned {
+                len: usize::try_from(len).unwrap_or(usize::MAX),
+                address,
+            })
+        }
+        (EVT_LOG_BATCH, len @ 1..=MAX_REPORT_BYTES, address) if address != 0 => {
+            Ok(Report::LogBatch {
+                len: usize::try_from(len).unwrap_or(usize::MAX),
+                address,
+            })
+        }
+        (EVT_MANAGED_HITS, len @ 1..=MAX_REPORT_BYTES, address) if address != 0 => {
+            Ok(Report::ManagedHits {
+                len: usize::try_from(len).unwrap_or(usize::MAX),
+                address,
+            })
+        }
+        (EVT_BINDINGS, len @ 1..=MAX_REPORT_BYTES, address) if address != 0 => {
+            Ok(Report::Bindings {
+                len: usize::try_from(len).unwrap_or(usize::MAX),
+                address,
+            })
+        }
+        (EVT_PAUSED, 0, 0) => Ok(Report::Paused),
         _ => Err("invalid Python agent hook report".into()),
     }
 }
@@ -816,5 +862,161 @@ finally:
             stdout.contains("FD_SETSIZE_OK"),
             "expected FD_SETSIZE_OK (check python3 >= 3.12 in dev shell), got stdout={stdout:?} stderr={stderr:?}"
         );
+    }
+
+    #[test]
+    fn agent_source_matches_sorted_module_directory() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/runtime/agent");
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .expect("read src/runtime/agent")
+            .map(|entry| entry.expect("dir entry").path())
+            .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("py"))
+            .collect();
+        files.sort();
+        assert!(
+            !files.is_empty(),
+            "src/runtime/agent must contain .py modules"
+        );
+        let expected = files
+            .iter()
+            .map(|path| std::fs::read_to_string(path).expect("read agent module"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(
+            super::SOURCE,
+            expected,
+            "agent::SOURCE concat! list must match sorted src/runtime/agent/*.py files"
+        );
+    }
+
+    const ABI_CONST_EXTRACTOR: &str = r"
+import ast, json, sys
+
+with open(sys.argv[1], 'r', encoding='utf-8') as f:
+    tree = ast.parse(f.read(), filename=sys.argv[1])
+
+consts = {}
+for node in tree.body:
+    if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+        continue
+    target = node.targets[0]
+    try:
+        val = ast.literal_eval(node.value)
+    except (ValueError, SyntaxError):
+        continue
+    if isinstance(target, ast.Name):
+        consts[target.id] = list(val) if isinstance(val, bytes) else val
+    elif isinstance(target, ast.Tuple) and isinstance(val, tuple) and len(target.elts) == len(val):
+        for elt, item in zip(target.elts, val):
+            if isinstance(elt, ast.Name):
+                consts[elt.id] = list(item) if isinstance(item, bytes) else item
+
+print(json.dumps(consts))
+";
+
+    fn extract_agent_python_constants() -> serde_json::Map<String, serde_json::Value> {
+        let dir = std::env::temp_dir().join(format!("microscope-py-abi-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let agent_path = dir.join("agent.py");
+        std::fs::write(&agent_path, super::SOURCE).expect("write agent.py");
+
+        let output = std::process::Command::new("python3")
+            .args(["-I", "-B", "-c", ABI_CONST_EXTRACTOR])
+            .arg(&agent_path)
+            .output()
+            .expect("invoke python3 to parse agent ABI constants");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            output.status.success(),
+            "ABI extractor failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).expect("parse extracted constants JSON")
+    }
+
+    #[test]
+    fn agent_python_abi_constants_match_rust() {
+        use crate::runtime::hook_abi;
+
+        let consts = extract_agent_python_constants();
+        let expect_u64 = |name: &str, expected: u64| {
+            let actual = consts
+                .get(name)
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or_else(|| panic!("missing or non-u64 constant {name} in agent Python"));
+            assert_eq!(actual, expected, "ABI drift on Python constant {name}");
+        };
+        let expect_str = |name: &str, expected: &str| {
+            let actual = consts
+                .get(name)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_else(|| panic!("missing or non-str constant {name} in agent Python"));
+            assert_eq!(actual, expected, "ABI drift on Python constant {name}");
+        };
+
+        expect_u64("CONTROL_HEADER", hook_abi::CONTROL_HEADER as u64);
+        expect_u64("CONTROL_CAPACITY", u64::from(hook_abi::CONTROL_CAPACITY));
+        let magic: Vec<u8> = consts
+            .get("CONTROL_MAGIC")
+            .and_then(serde_json::Value::as_array)
+            .expect("CONTROL_MAGIC bytes")
+            .iter()
+            .map(|v| u8::try_from(v.as_u64().expect("byte")).expect("u8"))
+            .collect();
+        assert_eq!(
+            magic.as_slice(),
+            hook_abi::CONTROL_MAGIC,
+            "ABI drift on CONTROL_MAGIC"
+        );
+        for (name, expected) in [
+            ("HOOK_SYMBOL", hook_abi::SYMBOL),
+            ("SEQUENCE_SYMBOL", hook_abi::SEQUENCE_SYMBOL),
+            ("CONTROL_SYMBOL", hook_abi::CONTROL_SYMBOL),
+            ("STATE_SYMBOL", hook_abi::STATE_SYMBOL),
+        ] {
+            expect_str(name, expected);
+        }
+
+        for (name, expected) in [
+            ("EVT_ARMED", super::EVT_ARMED),
+            ("EVT_BREAKPOINT", super::EVT_BREAKPOINT),
+            ("EVT_STEP", super::EVT_STEP),
+            ("EVT_FAILED", super::EVT_FAILED),
+            ("EVT_EXCEPTION", super::EVT_EXCEPTION),
+            ("EVT_STEP_CALLS", super::EVT_STEP_CALLS),
+            ("EVT_ASSIGNED", super::EVT_ASSIGNED),
+            ("EVT_EVALUATED", super::EVT_EVALUATED),
+            ("EVT_STEP_RETURNED", super::EVT_STEP_RETURNED),
+            ("EVT_LOG_BATCH", super::EVT_LOG_BATCH),
+            ("EVT_MANAGED_HITS", super::EVT_MANAGED_HITS),
+            ("EVT_BINDINGS", super::EVT_BINDINGS),
+            ("EVT_PAUSED", super::EVT_PAUSED),
+            ("FAIL_TOOL_EXHAUSTED", super::FAIL_TOOL_EXHAUSTED),
+            ("FAIL_CONFIGURATION", super::FAIL_CONFIGURATION),
+            ("FAIL_CLEANUP", super::FAIL_CLEANUP),
+            ("FAIL_INITIALIZATION", super::FAIL_INITIALIZATION),
+            ("FAIL_REENTRY", super::FAIL_REENTRY),
+            ("FAIL_INTERRUPTED", super::FAIL_INTERRUPTED),
+            ("STEP_STATUS_DONE", super::STEP_STATUS_DONE),
+            ("STEP_LOSS_FRAME", super::STEP_LOSS_FRAME),
+            ("STEP_LOSS_LATE", super::STEP_LOSS_LATE),
+            ("ASSIGN_STATUS_OK", super::ASSIGN_STATUS_OK),
+            ("ASSIGN_ERR_FRAME", super::ASSIGN_ERR_FRAME),
+            ("ASSIGN_ERR_OBJECT", super::ASSIGN_ERR_OBJECT),
+            ("ASSIGN_ERR_REFUSED", super::ASSIGN_ERR_REFUSED),
+            ("RAISED", super::RAISED),
+            ("UNCAUGHT", super::UNCAUGHT),
+            ("USER_UNCAUGHT", super::USER_UNCAUGHT),
+            ("INTO", u64::from(super::INTO)),
+            ("OVER", u64::from(super::OVER)),
+            ("OUT", u64::from(super::OUT)),
+            ("BACK", u64::from(super::BACK)),
+            ("NATIVE_INTO", u64::from(super::NATIVE_INTO)),
+            ("NATIVE_OVER", u64::from(super::NATIVE_OVER)),
+            ("NATIVE_OUT", u64::from(super::NATIVE_OUT)),
+        ] {
+            expect_u64(name, expected);
+        }
     }
 }
