@@ -23,8 +23,8 @@ disallowed-methods = [
 ]
 
 disallowed-types = [
-  { path = "tokio::sync::Mutex", reason = "a cancelled holder releases it mid-change; see dev/architecture.md" },
-  { path = "tokio::sync::RwLock", reason = "a cancelled holder releases it mid-change; see dev/architecture.md" },
+  { path = "tokio::sync::Mutex", reason = "a cancelled holder releases it mid-change; prefer std::sync or message passing" },
+  { path = "tokio::sync::RwLock", reason = "a cancelled holder releases it mid-change; prefer std::sync or message passing" },
 ]
 
 doc-valid-idents = ["CPython", ".."]

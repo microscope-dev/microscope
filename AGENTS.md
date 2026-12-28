@@ -56,7 +56,7 @@ After changing the dev shell (`flake.nix`, `flake.lock`, `bench/corpus/`, or tok
 
 ## Code Map
 
-Workspace (`src/` thin facade + 22 `crates/microscope-*/` crates + `web/`):
+Workspace (`src/` thin facade + 23 `crates/microscope-*/` crates + `web/`):
 
 - **Layer 0–1 (Foundation & Data):**
   - `microscope-primitives`: zero-dependency wire/telemetry enums, catalogs, shared test strategies (`wasm32`-clean)
@@ -69,6 +69,7 @@ Workspace (`src/` thin facade + 22 `crates/microscope-*/` crates + `web/`):
   - `microscope-sql`: SQL parser & capture query interpreter
   - `microscope-data`: zero-logic compatibility re-export facade for `../services`, `fuzz/`, and `examples/`
   - `microscope-cloud-wire`: agent/cloud HTTP wire types & `AgentArgs` CLI definition
+  - `microscope-visual`: `microscope_visual_v1` host codec, validator, and `wasmi` visualizer runner
   - `microscope-wasm`: browser WASM capture engine (+ TS protocol parity tests in `tests/parity.rs`)
 - **Layer 2 (Debuginfo & Evaluation):**
   - `microscope-debuginfo`: ELF, DWARF, gopclntab, GDB JIT, perf maps, JS source maps, `USCOPEIM` cache + `ImageExtension` hooks, stack unwinder (language-runtime-free)
@@ -85,4 +86,4 @@ Workspace (`src/` thin facade + 22 `crates/microscope-*/` crates + `web/`):
   - `microscope-cli`: CLI/REPL (`cli/` with `CommandSession` + `ReplUi`), DAP (`dap/`), leaf formatting (`present/`)
   - `microscope-tools`: internal developer tools, `unwind-oracle`, benchmarks
   - `src/`: root public facade (`lib.rs`) and `microscope` binary (`main.rs`)
-- **Non-Rust:** `web/` (SolidJS UI, Vitest `test/`, Playwright `e2e/`), `tests/` (grouped integration binaries + `fixtures/`), `fuzz/` (22 libFuzzer targets), `bench/`, `sdk/` (`rust-probes` + language SDKs), `editors/` (VS Code, Neovim), `docs/` (VitePress).
+- **Non-Rust:** `web/` (SolidJS UI, Vitest `test/`, Playwright `e2e/`), `tests/` (grouped integration binaries + `fixtures/`), `fuzz/` (23 libFuzzer targets, including `visual_decode`), `bench/`, `sdk/` (`rust-probes` + language SDKs), `editors/` (VS Code, Neovim), `docs/` (VitePress).

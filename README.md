@@ -2,7 +2,7 @@
 
 Microscope is an all-in-one observability tool for Linux `x86-64` and macOS Apple Silicon (`arm64`).
 
-It combines interactive debugging, core-dump analysis, sampling profiling, and syscall tracing in a single binary. You can use it from the terminal, the built-in web UI (`microscope web`), or your editor over DAP. More observability techniques are coming soon!
+It combines interactive debugging, core-dump analysis, sampling profiling, syscall tracing, and logs/traces/metrics telemetry with SQL querying and custom WebAssembly visualizers in a single binary. You can use it from the terminal, the built-in web UI (`microscope web`), as a fleet agent (`microscope agent`), or from your editor over DAP (`microscope dap`).
 
 ## Goals
 
@@ -18,6 +18,12 @@ It combines interactive debugging, core-dump analysis, sampling profiling, and s
   - **macOS Apple Silicon (`arm64`):** macOS 26 and 27 (officially supported) and macOS 15 (best-effort). Uses native Mach debugging, Mach-O / `.dSYM` / `dyld_shared_cache` debug info, suspend-and-copy profiling, and stub-breakpoint syscall tracing (local development; see [docs/macos.md](docs/macos.md) for signing and entitlement details).
 - **Interfaces:** CLI REPL, built-in web UI (`microscope web`), and Debug Adapter Protocol (`microscope dap`) for VS Code and Neovim.
 - **Languages and runtimes:** C, C++, Rust (with Tokio), Go, Zig (0.17), Python (CPython), and JavaScript/TypeScript (Node.js/V8), plus DWARF support for Odin, Fortran, D, Nim, and Ada.
+
+## Commands
+
+- **Observe & debug:** `microscope run` (capture logs, metrics, traces, and profiles together), `microscope record` (CPU/off-CPU profiling and syscalls), `microscope debug` (interactive REPL, attach, core dumps), `microscope web` (local web UI), `microscope dap` (editor Debug Adapter Protocol server).
+- **Query:** `microscope logs`, `microscope traces`, `microscope metrics`, `microscope profile`, and `microscope sql` (SQL queries over captured telemetry).
+- **Visualizers & fleet:** `microscope visualizer` (scaffold, build, and watch custom Wasm visualizers), `microscope agent` (fleet telemetry and profiling agent), `microscope auth`, `microscope upload`, and `microscope config`.
 
 ## License
 
