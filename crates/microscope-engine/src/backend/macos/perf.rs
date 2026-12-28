@@ -1,8 +1,8 @@
-//! Native macOS arm64 sampling profiler backend powered by [`SamplerSession`]
-//! (`task_suspend2`/`task_resume2`), shared [`MacosTask`] preload handoffs,
-//! `dyld_all_image_infos`, and `proc_pid_rusage(RUSAGE_INFO_V4)`.
-
-#![allow(clippy::missing_const_for_fn, clippy::unused_self)]
+//! Native macOS arm64 sampling profiler backend.
+//!
+//! Powered by [`SamplerSession`] (`task_suspend2`/`task_resume2`), shared
+//! [`MacosTask`] preload handoffs, `dyld_all_image_infos`, and
+//! `proc_pid_rusage(RUSAGE_INFO_V4)`.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -16,8 +16,8 @@ use std::time::Duration;
 
 pub use crate::target::perf_decode as decode;
 pub use crate::target::perf_types::{
-    Blocks, Counts, CpuList, MapError, Mapped, PmuCounts, PreciseLevel, ProcessIdentity,
-    RegistersAt, SamplingPrecision, TopDown, is_anonymous, is_vdso,
+    Blocks, Counts, CpuList, MapError, Mapped, PerfSource as Source, PmuCounts, PreciseLevel,
+    ProcessIdentity, RegistersAt, SamplingPrecision, TopDown, is_anonymous, is_vdso,
 };
 
 use super::posix;
@@ -30,201 +30,6 @@ use super::{ProcessAccessTable, ProcessHandle, debug_modules};
 #[must_use]
 pub const fn registers_at() -> RegistersAt {
     RegistersAt::Interrupt
-}
-
-pub mod sys {
-    use std::os::fd::BorrowedFd;
-    use std::time::Duration;
-
-    pub const TYPE_HARDWARE: u32 = 0;
-    pub const TYPE_SOFTWARE: u32 = 1;
-    pub const TYPE_RAW: u32 = 4;
-    pub const COUNT_HW_CPU_CYCLES: u64 = 0;
-    pub const COUNT_HW_INSTRUCTIONS: u64 = 1;
-    pub const COUNT_HW_CACHE_REFERENCES: u64 = 2;
-    pub const COUNT_HW_CACHE_MISSES: u64 = 3;
-    pub const COUNT_HW_BRANCH_INSTRUCTIONS: u64 = 4;
-    pub const COUNT_HW_BRANCH_MISSES: u64 = 5;
-    pub const COUNT_SW_CPU_CLOCK: u64 = 0;
-    pub const COUNT_SW_TASK_CLOCK: u64 = 1;
-    pub const COUNT_SW_PAGE_FAULTS: u64 = 2;
-    pub const COUNT_SW_CONTEXT_SWITCHES: u64 = 3;
-    pub const COUNT_SW_CPU_MIGRATIONS: u64 = 4;
-    pub const COUNT_SW_PAGE_FAULTS_MIN: u64 = 5;
-    pub const COUNT_SW_PAGE_FAULTS_MAJ: u64 = 6;
-
-    #[must_use]
-    pub fn page_size() -> usize {
-        super::super::sys::page_size()
-    }
-
-    #[must_use]
-    pub fn process_cpu() -> Duration {
-        super::super::sys::process_cpu()
-    }
-
-    #[must_use]
-    pub fn thread_cpu() -> Duration {
-        super::super::sys::thread_cpu()
-    }
-
-    #[must_use]
-    pub fn readable(fd: BorrowedFd<'_>, timeout: Duration) -> bool {
-        super::super::posix::poll_single(fd, true, false, timeout).unwrap_or(false)
-    }
-}
-
-pub mod jit {
-    use std::io::{Read as _, Seek as _};
-    use std::os::unix::fs::OpenOptionsExt as _;
-    use std::path::Path;
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-    pub use crate::target::perf_types::{MapError, ProcessIdentity, is_anonymous_code};
-
-    const BEGAN_SLACK: Duration = Duration::from_millis(100);
-
-    #[must_use]
-    pub fn identify(pid: u32) -> Option<ProcessIdentity> {
-        let raw_pid = i32::try_from(pid).ok()?;
-        let start_us = super::super::sys::process_start_time(raw_pid)?;
-        let began = UNIX_EPOCH.checked_add(Duration::from_micros(start_us))?;
-        Some(ProcessIdentity {
-            own_pid: pid,
-            began,
-            same_mnt_ns: true,
-        })
-    }
-
-    fn same_process_start(a: SystemTime, b: SystemTime) -> bool {
-        a.duration_since(b)
-            .or_else(|_| b.duration_since(a))
-            .is_ok_and(|delta| delta <= BEGAN_SLACK)
-    }
-
-    fn open_regular_file(path: &Path) -> Result<std::fs::File, MapError> {
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(super::super::sys::O_NONBLOCK | super::super::sys::O_NOFOLLOW)
-            .open(path)
-            .map_err(|error| {
-                if error.kind() == std::io::ErrorKind::NotFound {
-                    MapError::Absent
-                } else {
-                    MapError::Unreadable(error)
-                }
-            })?;
-        let meta = file.metadata().map_err(MapError::Unreadable)?;
-        if !meta.file_type().is_file() {
-            return Err(MapError::Unreadable(std::io::Error::other(
-                "not a regular file",
-            )));
-        }
-        Ok(file)
-    }
-
-    fn check_fresh(file: &std::fs::File, started: SystemTime) -> Result<(), MapError> {
-        let made = file
-            .metadata()
-            .and_then(|metadata| metadata.created().or_else(|_| metadata.modified()))
-            .map_err(MapError::Unreadable)?;
-        if made.checked_add(BEGAN_SLACK).is_some_and(|t| t < started) {
-            return Err(MapError::Stale);
-        }
-        Ok(())
-    }
-
-    pub fn read_map_with_identity(
-        pid: u32,
-        cached: Option<ProcessIdentity>,
-        recorded_since: Option<SystemTime>,
-        from: u64,
-        limit: u64,
-    ) -> Result<(String, Vec<u8>), MapError> {
-        let live = identify(pid)
-            .filter(|live| cached.is_none_or(|prev| same_process_start(live.began, prev.began)));
-        let (own, started) = if let Some(id) = live {
-            (id.own_pid, id.began)
-        } else if let Some(id) = cached {
-            (id.own_pid, id.began)
-        } else if let Some(since) = recorded_since {
-            (pid, since)
-        } else {
-            return Err(MapError::Absent);
-        };
-        let named = format!("/tmp/perf-{own}.map");
-        let mut file = open_regular_file(Path::new(&named))?;
-        check_fresh(&file, started)?;
-        let mut bytes = Vec::new();
-        file.seek(std::io::SeekFrom::Start(from))
-            .and_then(|_| file.take(limit).read_to_end(&mut bytes))
-            .map_err(MapError::Unreadable)?;
-        Ok((named, bytes))
-    }
-
-    pub fn read_jitdump(
-        pid: u32,
-        cached: Option<ProcessIdentity>,
-        recorded_since: Option<SystemTime>,
-        path: &str,
-        from: u64,
-        limit: u64,
-    ) -> Result<Vec<u8>, MapError> {
-        let live = identify(pid)
-            .filter(|live| cached.is_none_or(|prev| same_process_start(live.began, prev.began)));
-        let started = live.or(cached).map(|id| id.began).or(recorded_since);
-        let mut file = open_regular_file(Path::new(path))?;
-        if let Some(started) = started {
-            check_fresh(&file, started)?;
-        }
-        let mut bytes = Vec::new();
-        file.seek(std::io::SeekFrom::Start(from))
-            .and_then(|_| file.take(limit).read_to_end(&mut bytes))
-            .map_err(MapError::Unreadable)?;
-        Ok(bytes)
-    }
-
-    #[must_use]
-    pub fn fallback_jitdump_paths(pid: u32, cached: Option<ProcessIdentity>) -> Vec<String> {
-        let own = identify(pid).or(cached).map_or(pid, |id| id.own_pid);
-        let exact = format!("jit-{own}.dump");
-        let suffix = format!("-{own}.dump");
-        let mut paths = Vec::new();
-        let Ok(entries) = std::fs::read_dir("/tmp") else {
-            return paths;
-        };
-        for entry in entries.flatten().take(4096) {
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else {
-                continue;
-            };
-            if name == exact || (name.starts_with("jit-") && name.ends_with(&suffix)) {
-                paths.push(format!("/tmp/{name}"));
-                if paths.len() >= 16 {
-                    break;
-                }
-            }
-        }
-        paths
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Source {
-    Clock {
-        period: Duration,
-    },
-    Event {
-        kind: u32,
-        config: u64,
-        period: u64,
-        freq: bool,
-    },
-    Breakpoint {
-        address: u64,
-        period: u64,
-    },
-    Mappings,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -241,7 +46,7 @@ pub struct EventOptions {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LaunchOptions {
     pub no_address_randomization: bool,
-    pub filter: Option<Vec<super::syscalls::seccomp::Instruction>>,
+    pub syscall_filter: Option<crate::target::syscall_types::SyscallLaunchFilter>,
     pub cpus: Option<CpuList>,
 }
 
@@ -511,7 +316,7 @@ impl Events {
     }
 
     #[must_use]
-    pub(super) fn shared(&self) -> Arc<SamplerShared> {
+    pub(crate) fn shared(&self) -> Arc<SamplerShared> {
         Arc::clone(&self.shared)
     }
 
@@ -552,11 +357,14 @@ impl Events {
         self.shared.suspend_durations_ns()
     }
 
-    pub fn drain(&self, out: &mut Vec<u8>) -> usize {
+    #[cfg(test)]
+    pub fn drain_events(&self, out: &mut Vec<crate::target::sample_event::SampleEvent>) -> usize {
         let mut blocks = Blocks::default();
         let n = self.shared.drain_blocks(&mut blocks);
         for block in blocks.filled {
-            out.extend_from_slice(&block);
+            if let crate::target::sample_event::SampleBlock::Events(mut events) = block {
+                out.append(&mut events);
+            }
         }
         n
     }
@@ -573,11 +381,14 @@ impl Events {
     }
 
     #[must_use]
-    pub fn behind(&self, _until: Option<u64>) -> Vec<(u64, u64)> {
+    pub const fn behind(&self, _until: Option<u64>) -> Vec<(u64, u64)> {
         Vec::new()
     }
 
-    #[allow(clippy::needless_pass_by_ref_mut)]
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "matches Linux perf::Events::set_queue_bytes(&mut self) signature"
+    )]
     pub(crate) fn set_queue_bytes(&mut self, bytes: usize) {
         self.shared.set_max_queue_bytes(bytes);
     }
@@ -770,7 +581,7 @@ pub fn launch(
             .map_err(|e| LaunchError::Spawn(io::Error::other(format!("handoff port: {e}"))))?,
     );
     let tracer_ppid = std::process::id().to_string();
-    let trace_env: &[(&str, &str)] = if launch.filter.is_some() {
+    let trace_env: &[(&str, &str)] = if launch.syscall_filter.is_some() {
         &[("MICROSCOPE_PRELOAD_TRACE_PPID", &tracer_ppid)]
     } else {
         &[]
@@ -962,7 +773,7 @@ pub fn program_bias(pid: u32) -> Option<crate::LoadBias> {
 }
 
 #[must_use]
-pub fn own_vdso() -> Option<(Vec<u8>, u64)> {
+pub const fn own_vdso() -> Option<(Vec<u8>, u64)> {
     None
 }
 
@@ -1023,6 +834,7 @@ pub fn identify(mmap: &decode::Mmap<'_>) -> Option<(PathBuf, crate::LoadBias)> {
     Some((path, bias.unwrap_or_default()))
 }
 
+#[must_use]
 pub fn copy_of<K: Copy>(
     pid: u32,
     range: &std::ops::Range<u64>,
@@ -1031,6 +843,7 @@ pub fn copy_of<K: Copy>(
     crate::process_atlas::ProcessAccess::from_pid(pid).copy_of_memory(range, sources)
 }
 
+#[must_use]
 pub fn code_keepers(
     info: &crate::debug_info::DebugInfo,
 ) -> Vec<Arc<dyn crate::runtime_model::RuntimeModel>> {
@@ -1046,6 +859,7 @@ pub fn code_keepers(
         .collect()
 }
 
+#[must_use]
 pub fn stored_code(
     pid: u32,
     info: &crate::debug_info::DebugInfo,
@@ -1055,6 +869,7 @@ pub fn stored_code(
     crate::process_atlas::ProcessAccess::from_pid(pid).stored_code(info, loaded, mapped)
 }
 
+#[must_use]
 pub fn stored_code_of(
     keepers: &[Arc<dyn crate::runtime_model::RuntimeModel>],
     pid: u32,

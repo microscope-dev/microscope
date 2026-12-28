@@ -1037,7 +1037,7 @@ fn log_parts<P: LiveTraceOps>(
         })
         .collect()
 }
-pub(crate) fn publish_hit_event<P: LiveTraceOps>(
+pub fn publish_hit_event<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
     pid: Pid,
     event: impl FnOnce(u64, crate::ProcessId, crate::ThreadId) -> DebuggerEvent,

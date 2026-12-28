@@ -11,7 +11,7 @@ mod loader;
 mod loader_tests;
 mod maps;
 pub(super) mod pauses;
-pub(crate) mod protocol;
+pub mod protocol;
 mod quiescence;
 #[cfg(test)]
 mod scripted_tests;

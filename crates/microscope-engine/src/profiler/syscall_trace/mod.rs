@@ -279,7 +279,7 @@ impl SyscallOptions {
         }
 
         let why = format!("{missing}");
-        let needs_capabilities = matches!(missing, bpf::Missing::Privileges(_));
+        let needs_capabilities = missing.needs_capabilities();
         self.level = SyscallLevel::Off;
         self.unavailable = Some(why.clone());
         Ok(Some(super::RecordNote::SyscallsUnavailable {

@@ -21,7 +21,7 @@ use crate::target::traits::{LiveTraceOps, is_vanished_tracee};
 
 use super::{continue_thread, resume_awaiting_thread, resume_native, start_next_repair};
 
-pub(crate) fn handle_classified_stop<P: LiveTraceOps>(
+pub fn handle_classified_stop<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
     pid: Pid,
     stop: ClassifiedStop,
@@ -297,7 +297,7 @@ fn reach_plan_site<P: LiveTraceOps>(
     super::super::stepping::mark_return_guard_for_retirement(ctrl, pid, address)?;
     go_on_without_plan(ctrl, pid, address, Some(kind))
 }
-pub(crate) fn step_runs_to_guard<P: LiveTraceOps>(ctrl: &Controller<P>) -> bool {
+pub fn step_runs_to_guard<P: LiveTraceOps>(ctrl: &Controller<P>) -> bool {
     ctrl.session
         .inferior()
         .and_then(|inferior| inferior.run.execution())
@@ -319,7 +319,7 @@ fn note_internal_sites<P: LiveTraceOps>(
     super::super::indirect::note_resolver(ctrl, pid, address)?;
     super::super::inspector::note_inspector_hook(ctrl, pid, address)
 }
-pub(crate) fn reach_advance_target<P: LiveTraceOps>(
+pub fn reach_advance_target<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
     pid: Pid,
     address: VirtualAddress,
@@ -349,7 +349,7 @@ pub(crate) fn reach_advance_target<P: LiveTraceOps>(
         continue_thread(ctrl, pid)
     }
 }
-pub(crate) fn go_on_without_plan<P: LiveTraceOps>(
+pub fn go_on_without_plan<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
     pid: Pid,
     address: VirtualAddress,
@@ -470,7 +470,7 @@ fn finish_watched_instruction<P: LiveTraceOps>(
         },
     )
 }
-pub(crate) fn barrier_active<P: LiveTraceOps>(ctrl: &Controller<P>) -> bool {
+pub fn barrier_active<P: LiveTraceOps>(ctrl: &Controller<P>) -> bool {
     ctrl.session
         .inferior()
         .is_some_and(|inferior| inferior.run.barrier().is_some())
@@ -855,7 +855,7 @@ fn reach_resume_guard<P: LiveTraceOps>(
     Ok(true)
 }
 
-pub(crate) fn repairs<P: LiveTraceOps>(ctrl: &Controller<P>, pid: Pid) -> bool {
+pub fn repairs<P: LiveTraceOps>(ctrl: &Controller<P>, pid: Pid) -> bool {
     ctrl.session
         .inferior()
         .and_then(|inferior| inferior.threads.get(&pid))
@@ -870,7 +870,7 @@ fn complete_repair<P: LiveTraceOps>(ctrl: &mut Controller<P>, pid: Pid) -> Resul
     super::super::internal_stops::note_step_progress(ctrl, pid);
     start_next_repair(ctrl)
 }
-pub(crate) fn begin_visible_stop<P: LiveTraceOps>(
+pub fn begin_visible_stop<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
     pid: Pid,
     reason: StopReason,
@@ -927,7 +927,7 @@ fn begin_parked_visible_stop<P: LiveTraceOps>(
 
     finish_barrier_if_ready(ctrl)
 }
-pub(crate) fn raise_barrier<P: LiveTraceOps>(
+pub fn raise_barrier<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
     pid: Pid,
     reason: StopReason,
@@ -942,7 +942,7 @@ pub(crate) fn raise_barrier<P: LiveTraceOps>(
 
     finish_barrier_if_ready(ctrl)
 }
-pub(crate) fn recover_partial_resume<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<()> {
+pub fn recover_partial_resume<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<()> {
     super::super::breakpoints::restore_active_breakpoints(ctrl)?;
 
     {
@@ -972,7 +972,7 @@ pub(crate) fn recover_partial_resume<P: LiveTraceOps>(ctrl: &mut Controller<P>) 
     request_stops(ctrl)?;
     finish_barrier_if_ready(ctrl)
 }
-pub(crate) fn request_stops<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<()> {
+pub fn request_stops<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<()> {
     let inferior = ctrl.session.inferior_mut().ok_or(Error::NotRunning)?;
     let tgid = inferior.tgid;
     let attached = inferior.origin.seized();
@@ -1060,7 +1060,7 @@ fn stepping_thread_hit<P: LiveTraceOps>(ctrl: &Controller<P>) -> Option<(Pid, Vi
             _ => None,
         })
 }
-pub(crate) fn finish_barrier_if_ready<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<()> {
+pub fn finish_barrier_if_ready<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<()> {
     let ready = ctrl.session.inferior().is_some_and(|inferior| {
         inferior.run.barrier().is_some()
             && inferior
@@ -1271,7 +1271,7 @@ fn publish_stop<P: LiveTraceOps>(
 
     Ok(())
 }
-pub(crate) fn refresh_thread_names<P: LiveTraceOps>(ctrl: &mut Controller<P>) {
+pub fn refresh_thread_names<P: LiveTraceOps>(ctrl: &mut Controller<P>) {
     let Some(inferior) = ctrl.session.inferior_mut() else {
         return;
     };
@@ -1280,10 +1280,7 @@ pub(crate) fn refresh_thread_names<P: LiveTraceOps>(ctrl: &mut Controller<P>) {
         thread.name = ctrl.ptrace.thread_name(inferior.tgid, pid);
     }
 }
-pub(crate) fn restart_after_internal<P: LiveTraceOps>(
-    ctrl: &mut Controller<P>,
-    pid: Pid,
-) -> Result<()> {
+pub fn restart_after_internal<P: LiveTraceOps>(ctrl: &mut Controller<P>, pid: Pid) -> Result<()> {
     if barrier_active(ctrl) {
         return finish_barrier_if_ready(ctrl);
     }

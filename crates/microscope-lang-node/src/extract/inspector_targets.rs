@@ -9,7 +9,7 @@ use std::sync::Arc;
 use iced_x86::{FlowControl, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register};
 
 use super::super::symbols::ExtractorSymbols;
-use crate::image::v8::InspectorTargets;
+use crate::layout::InspectorTargets;
 use microscope_core::ImageAddress;
 
 const GET: &str = "_ZN4node9inspector19InspectorIoDelegate12GetTargetIdsB5cxx11Ev";

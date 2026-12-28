@@ -28,7 +28,7 @@ pub(super) use follow::{
 use follow::{TWICE, UNKNOWN_RESUMPTION, drop_glue, task_entries};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AwaitStep {
+pub struct AwaitStep {
     future: RunningFuture,
 
     inlined: Option<Inlined>,
@@ -94,7 +94,7 @@ impl AwaitStep {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RunningFuture {
+pub struct RunningFuture {
     object: VirtualAddress,
     ty: TypeReference,
 }

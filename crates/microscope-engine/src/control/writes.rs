@@ -31,7 +31,7 @@ pub(super) fn write_memory<P: LiveTraceOps>(
 }
 /// Applies runtime-computed patches only after verifying every `expected` byte slice
 /// still matches logical memory, so a stale runtime plan never corrupts modified bytes.
-pub(crate) fn write_for_runtime<P: LiveTraceOps>(
+pub fn write_for_runtime<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
     writes: &[RuntimeWrite],
 ) -> std::result::Result<(), Arc<str>> {

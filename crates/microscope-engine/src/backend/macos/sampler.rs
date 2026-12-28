@@ -1,6 +1,7 @@
 //! Native macOS Mach `task_suspend2` / `task_resume2` suspend-and-copy
-//! profiler (`SamplerSession`), emitting standard `perf_decode` binary
-//! records into [`Blocks`] so 100% of `profiler/record::Processor` is reused.
+//! profiler (`SamplerSession`), emitting structured OS-neutral [`SampleEvent`]
+//! batches directly into [`Blocks`] so 100% of `profiler/record::Processor` is
+//! reused without fake Linux perf binary packet encoding.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,14 +14,12 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::model::{Pid, Tid};
 use crate::process_atlas::interpreted_walk;
 use crate::process_atlas::sampler_wire::{RawGoLayout, RawPyLayout, RawV8Layout, decode_v8};
 use crate::target::perf_decode::AARCH64_DWARF_REGISTERS;
-use crate::target::perf_encode::{
-    encode_comm, encode_exit, encode_fork, encode_lost_samples, encode_mmap2, encode_output,
-    encode_sample_aarch64, encode_switch,
-};
 use crate::target::perf_types::{Blocks, Counts};
+use crate::target::sample_event::{OwnedSample, SampleBlock, SampleEvent};
 
 use super::ProcessAccessTable;
 use super::dyld::{DyldHeaderKey, read_dyld_header_key, read_dyld_snapshot};
@@ -259,15 +258,16 @@ impl SamplerShared {
             .store(limit.max(64 * 1024) as u64, Ordering::Release);
     }
 
-    pub fn push_block(&self, block: Vec<u8>) {
+    pub fn push_block(&self, block: Vec<SampleEvent>) {
         if block.is_empty() {
             return;
         }
+        let block = SampleBlock::Events(block);
         let max_bytes = usize::try_from(self.max_queue_bytes.load(Ordering::Acquire))
             .unwrap_or(64 * 1024 * 1024);
         if let Ok(mut q) = self.queue.lock() {
-            let queued: usize = q.filled.iter().map(Vec::len).sum();
-            if queued.saturating_add(block.len()) <= max_bytes {
+            let queued: usize = q.filled.iter().map(SampleBlock::approx_bytes).sum();
+            if queued.saturating_add(block.approx_bytes()) <= max_bytes {
                 q.filled.push(block);
                 posix::signal_pipe(self.wake_write.as_fd());
             } else {
@@ -276,18 +276,17 @@ impl SamplerShared {
         }
     }
 
-    pub fn take_empty_buf(&self) -> Vec<u8> {
-        self.queue
-            .lock()
-            .ok()
-            .and_then(|mut q| q.emptied.pop())
-            .map_or_else(
-                || Vec::with_capacity(64 * 1024),
-                |mut b| {
-                    b.clear();
-                    b
-                },
-            )
+    pub fn take_empty_buf(&self) -> Vec<SampleEvent> {
+        let Ok(mut q) = self.queue.lock() else {
+            return Vec::with_capacity(256);
+        };
+        while let Some(block) = q.emptied.pop() {
+            if let SampleBlock::Events(mut events) = block {
+                events.clear();
+                return events;
+            }
+        }
+        Vec::with_capacity(256)
     }
 
     pub fn drain_blocks(&self, out: &mut Blocks) -> usize {
@@ -297,7 +296,7 @@ impl SamplerShared {
         };
         let mut bytes = 0_usize;
         for block in q.filled.drain(..) {
-            bytes = bytes.saturating_add(block.len());
+            bytes = bytes.saturating_add(block.approx_bytes());
             out.filled.push(block);
         }
         q.emptied.append(&mut out.emptied);
@@ -462,7 +461,13 @@ fn run_sampler(
                 processes.entry(pid).or_insert_with(|| {
                     let mut out = shared.take_empty_buf();
                     let t = sys::monotonic_ns();
-                    encode_fork(&mut out, CLOCK_EVENT_ID, pid, ppid, pid, ppid, t);
+                    out.push(SampleEvent::Fork {
+                        pid: Pid::new(pid),
+                        ppid: Pid::new(ppid),
+                        tid: Tid::new(pid),
+                        ptid: Tid::new(ppid),
+                        time: t,
+                    });
                     let mut proc = SampledProcess {
                         pid,
                         task,
@@ -497,7 +502,10 @@ fn run_sampler(
             if missed > 0 && !shared.is_paused() {
                 shared.lost_samples.fetch_add(missed, Ordering::Relaxed);
                 let mut lost_out = shared.take_empty_buf();
-                encode_lost_samples(&mut lost_out, CLOCK_EVENT_ID, missed, sys::monotonic_ns());
+                lost_out.push(SampleEvent::Lost {
+                    count: missed,
+                    time: sys::monotonic_ns(),
+                });
                 shared.push_block(lost_out);
             }
             next_tick = now_after + period;
@@ -532,9 +540,17 @@ fn run_sampler(
         for pid in dead_pids {
             if let Some(proc) = processes.remove(&pid) {
                 for ts in proc.threads.values() {
-                    encode_exit(&mut out, CLOCK_EVENT_ID, pid, ts.capture_tid, tick_ns);
+                    out.push(SampleEvent::Exit {
+                        pid: Pid::new(pid),
+                        tid: Tid::new(ts.capture_tid),
+                        time: tick_ns,
+                    });
                 }
-                encode_exit(&mut out, CLOCK_EVENT_ID, pid, pid, tick_ns);
+                out.push(SampleEvent::Exit {
+                    pid: Pid::new(pid),
+                    tid: Tid::new(pid),
+                    time: tick_ns,
+                });
             }
         }
         if !out.is_empty() {
@@ -610,7 +626,13 @@ fn drain_child_handoffs(
         shared.access_table.register_task(&task);
         let mut out = shared.take_empty_buf();
         let t = sys::monotonic_ns();
-        encode_fork(&mut out, CLOCK_EVENT_ID, pid, ppid, pid, ppid, t);
+        out.push(SampleEvent::Fork {
+            pid: Pid::new(pid),
+            ppid: Pid::new(ppid),
+            tid: Tid::new(pid),
+            ptid: Tid::new(ppid),
+            time: t,
+        });
         let mut proc = SampledProcess {
             pid,
             task: Arc::clone(&task),
@@ -665,7 +687,13 @@ fn adopt_attached_descendants(
             let ppid = sys::proc_bsd_summary(kid).map_or(root, |s| s.ppid);
             let mut out = shared.take_empty_buf();
             let t = sys::monotonic_ns();
-            encode_fork(&mut out, CLOCK_EVENT_ID, kid, ppid, kid, ppid, t);
+            out.push(SampleEvent::Fork {
+                pid: Pid::new(kid),
+                ppid: Pid::new(ppid),
+                tid: Tid::new(kid),
+                ptid: Tid::new(ppid),
+                time: t,
+            });
             let mut proc = SampledProcess {
                 pid: kid,
                 task,
@@ -687,7 +715,7 @@ fn adopt_attached_descendants(
 
 fn emit_comm_and_mmaps(
     proc: &mut SampledProcess,
-    out: &mut Vec<u8>,
+    out: &mut Vec<SampleEvent>,
     time_ns: u64,
     scan_anon: bool,
 ) {
@@ -696,15 +724,13 @@ fn emit_comm_and_mmaps(
             .map(|s| s.name)
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| format!("pid-{}", proc.pid));
-        encode_comm(
-            out,
-            CLOCK_EVENT_ID,
-            proc.pid,
-            proc.pid,
-            name.as_bytes(),
-            true,
-            time_ns,
-        );
+        out.push(SampleEvent::Comm {
+            pid: Pid::new(proc.pid),
+            tid: Tid::new(proc.pid),
+            name: name.into_bytes(),
+            exec: true,
+            time: time_ns,
+        });
         proc.comm_emitted = true;
     }
 
@@ -725,19 +751,16 @@ fn emit_comm_and_mmaps(
             let len = macho_image_span(&img.path).unwrap_or(0x10_0000);
             proc.emitted_image_ranges
                 .push((img.load_address, img.load_address.saturating_add(len)));
-            encode_mmap2(
-                out,
-                CLOCK_EVENT_ID,
-                proc.pid,
-                proc.pid,
-                img.load_address,
-                len,
-                0,
-                inode,
-                true,
-                &path_bytes,
-                time_ns,
-            );
+            out.push(SampleEvent::Mmap {
+                pid: Pid::new(proc.pid),
+                start: img.load_address,
+                length: len,
+                file_offset: 0,
+                inode: Some(inode),
+                executable: true,
+                path: path_bytes,
+                time: time_ns,
+            });
         }
     }
 
@@ -760,7 +783,7 @@ fn emit_comm_and_mmaps(
 fn emit_generated_code(
     proc: &mut SampledProcess,
     region: &VmRegionInfo,
-    out: &mut Vec<u8>,
+    out: &mut Vec<SampleEvent>,
     time_ns: u64,
 ) {
     let end = region.address.saturating_add(region.size);
@@ -774,19 +797,16 @@ fn emit_generated_code(
     {
         return;
     }
-    encode_mmap2(
-        out,
-        CLOCK_EVENT_ID,
-        proc.pid,
-        proc.pid,
-        region.address,
-        region.size,
-        0,
-        0,
-        true,
-        b"//anon",
-        time_ns,
-    );
+    out.push(SampleEvent::Mmap {
+        pid: Pid::new(proc.pid),
+        start: region.address,
+        length: region.size,
+        file_offset: 0,
+        inode: Some(0),
+        executable: true,
+        path: b"//anon".to_vec(),
+        time: time_ns,
+    });
 }
 
 /// Emits the mappings that this tick's samples ran in and that no scan has seen yet, such
@@ -794,7 +814,7 @@ fn emit_generated_code(
 fn emit_code_just_seen(
     proc: &mut SampledProcess,
     threads: &[ScratchThread],
-    out: &mut Vec<u8>,
+    out: &mut Vec<SampleEvent>,
     time_ns: u64,
 ) {
     let known = |proc: &SampledProcess, address: u64| {
@@ -890,7 +910,7 @@ fn sample_process(
     tick_ns: u64,
     wall_dt_ns: u64,
     scratch: &mut Vec<ScratchThread>,
-    out: &mut Vec<u8>,
+    out: &mut Vec<SampleEvent>,
 ) {
     let py_layout = shared.py_layout_for(proc.pid);
     let v8_layout = shared.v8_layout_for(proc.pid);
@@ -1140,15 +1160,13 @@ fn sample_process(
             if let Some(name) = sys::thread_extended_name(port)
                 && !name.is_empty()
             {
-                encode_comm(
-                    out,
-                    CLOCK_EVENT_ID,
-                    proc.pid,
-                    entry.capture_tid,
-                    name.as_bytes(),
-                    false,
-                    taken_ns,
-                );
+                out.push(SampleEvent::Comm {
+                    pid: Pid::new(proc.pid),
+                    tid: Tid::new(entry.capture_tid),
+                    name: name.into_bytes(),
+                    exec: false,
+                    time: taken_ns,
+                });
             }
             entry.name_emitted = true;
         }
@@ -1167,25 +1185,21 @@ fn sample_process(
         }
         if config.switches {
             if !on_cpu && (first_sample || entry.was_running) {
-                encode_switch(
-                    out,
-                    CLOCK_EVENT_ID,
-                    proc.pid,
-                    entry.capture_tid,
-                    true,
-                    false,
-                    taken_ns,
-                );
+                out.push(SampleEvent::Switch {
+                    pid: Pid::new(proc.pid),
+                    tid: Tid::new(entry.capture_tid),
+                    time: taken_ns,
+                    out: true,
+                    preempted: false,
+                });
             } else if on_cpu && !entry.was_running {
-                encode_switch(
-                    out,
-                    CLOCK_EVENT_ID,
-                    proc.pid,
-                    entry.capture_tid,
-                    false,
-                    false,
-                    taken_ns,
-                );
+                out.push(SampleEvent::Switch {
+                    pid: Pid::new(proc.pid),
+                    tid: Tid::new(entry.capture_tid),
+                    time: taken_ns,
+                    out: false,
+                    preempted: false,
+                });
             }
         }
         entry.was_running = on_cpu;
@@ -1203,18 +1217,15 @@ fn sample_process(
                 if let Some(tid_slot) = payload.get_mut(8..12) {
                     tid_slot.copy_from_slice(&entry.capture_tid.to_le_bytes());
                 }
-                encode_output(
-                    out,
-                    INTERPRETED_EVENT_ID,
-                    proc.pid,
-                    entry.capture_tid,
-                    taken_ns,
-                    0,
-                    &payload,
-                );
+                out.push(SampleEvent::Output {
+                    pid: Pid::new(proc.pid),
+                    tid: Tid::new(entry.capture_tid),
+                    time: taken_ns,
+                    cpu: 0,
+                    data: payload,
+                });
             }
-            encode_sample_aarch64(
-                out,
+            out.push(SampleEvent::Sample(Box::new(OwnedSample::aarch64(
                 CLOCK_EVENT_ID,
                 proc.pid,
                 entry.capture_tid,
@@ -1223,7 +1234,7 @@ fn sample_process(
                 period_ns,
                 &item.regs,
                 stack_slice,
-            );
+            ))));
             shared.counted.fetch_add(period_ns, Ordering::Relaxed);
         }
     }
@@ -1236,6 +1247,10 @@ fn sample_process(
         .collect();
     for (darwin_tid, capture_tid) in gone {
         proc.threads.remove(&darwin_tid);
-        encode_exit(out, CLOCK_EVENT_ID, proc.pid, capture_tid, taken_ns);
+        out.push(SampleEvent::Exit {
+            pid: Pid::new(proc.pid),
+            tid: Tid::new(capture_tid),
+            time: taken_ns,
+        });
     }
 }

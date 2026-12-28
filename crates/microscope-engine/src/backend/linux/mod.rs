@@ -36,8 +36,7 @@ pub(crate) use host::process_exe_link;
 pub use host::{
     ProcessAccessTable, ProcessHandle, WakeSignal, current_thread_id,
     debugger_entitlement_remediation, descendant_pids, hardware_cycles_error_detail,
-    host_cpu_model, in_system_cache, jit_fallback_jitdump_paths, jit_identify, jit_read_jitdump,
-    jit_read_map_with_identity, list_attachable_processes, listening_tcp_ports,
+    host_cpu_model, in_system_cache, jit_identify, list_attachable_processes, listening_tcp_ports,
     live_process_threads, load_system_cached_module, loopback_listeners,
     loopback_port_occupied_by_other, monotonic_ns, open_in_sysroot, open_regular_path,
     open_sysroot, os_product_version, own_vdso, pid_namespace_id, poll_socket_and_wake,
@@ -53,7 +52,7 @@ pub use tls::RunningTls;
 const CONTROLLER_THREAD_NAME: &str = "microscope-linux";
 const WAITER_THREAD_NAME: &str = "microscope-waitpid";
 
-pub(crate) fn errno_from_nix(error: nix::errno::Errno) -> TargetErrno {
+pub(crate) const fn errno_from_nix(error: nix::errno::Errno) -> TargetErrno {
     match error {
         nix::errno::Errno::EPERM => TargetErrno::EPERM,
         nix::errno::Errno::ESRCH => TargetErrno::ESRCH,
@@ -112,10 +111,12 @@ pub fn running_thread_pointers(pid: u32) -> std::result::Result<Vec<(u64, u64)>,
     tls::running_thread_pointers(Pid::from_raw(pid))
 }
 
+#[must_use]
 pub fn thread_start_time(process: crate::model::Pid, thread: crate::model::Tid) -> Option<u64> {
     proc_status::thread_start_time(process, thread)
 }
 
+#[must_use]
 pub fn process_exited(process: crate::model::Pid) -> bool {
     proc_status::process_exited(process)
 }
@@ -125,10 +126,12 @@ pub fn process_cwd(pid: u32) -> Option<std::path::PathBuf> {
     std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
 }
 
+#[must_use]
 pub fn process_start_time(process: i32) -> Option<u64> {
     proc_status::process_start_time(process)
 }
 
+#[must_use]
 pub fn target_thread_ids(
     process: u32,
     threads: &[crate::ThreadId],
@@ -143,10 +146,12 @@ pub fn target_thread_ids(
         .collect()
 }
 
+#[must_use]
 pub fn target_thread_id(process: u32, thread: u64) -> Option<crate::runtime_model::TargetThreadId> {
     proc_status::target_thread_id(process, u32::try_from(thread).ok()?)
 }
 
+#[must_use]
 pub fn capture_thread_id(_process: u32, thread: crate::ThreadId) -> Option<u32> {
     u32::try_from(thread.get()).ok()
 }
@@ -159,6 +164,7 @@ pub fn mapped_kernel_thread_id(host: crate::ThreadId) -> std::result::Result<u32
         .ok_or_else(|| format!("debugger thread {host} is outside Linux's TID range"))
 }
 
+#[must_use]
 pub fn live_memory_pid(process: u32, thread: u64) -> u32 {
     u32::try_from(thread).unwrap_or(process)
 }
@@ -267,11 +273,13 @@ pub struct GroupBackend {
 }
 
 impl GroupBackend {
-    pub fn join(mut self) -> std::result::Result<(), ()> {
+    pub fn join(mut self) -> Result<()> {
         drop(self.tracer.take());
-        self.thread
-            .take()
-            .map_or(Ok(()), |thread| thread.join().map_err(|_| ()))
+        self.thread.take().map_or(Ok(()), |thread| {
+            thread
+                .join()
+                .map_err(|_| crate::Error::BackendThreadPanicked)
+        })
     }
 }
 
@@ -289,13 +297,18 @@ pub fn spawn_group(
     let program = watch::Sender::new(Arc::clone(&debug_info.image));
     let current = program.subscribe();
     let follows = policy.mode != crate::FollowMode::None;
-    let following = Arc::new(group_following::Following::new(group_following::Policy {
-        policy,
-        launched: Some(executable.identity.inode),
-    }));
+    let handovers = Arc::new(follow::HandoverQueue::default());
+    let following = Arc::new(group_following::Following::new(
+        group_following::Policy {
+            policy,
+            launched: Some(executable.identity.inode),
+        },
+        Some(Arc::clone(&handovers) as _),
+    ));
     let (notices, received) = tokio::sync::mpsc::unbounded_channel();
     let (tracer, thread) = tracer::Tracer::start(Some(follow::GroupSetup {
         following: Arc::clone(&following),
+        handovers,
         notices,
         capacity,
         debug_files: executable.debug_files.clone(),
@@ -334,9 +347,11 @@ pub enum ControllerJoin {
 }
 
 impl ControllerJoin {
-    pub fn join(self) -> std::result::Result<(), ()> {
+    pub fn join(self) -> Result<()> {
         match self {
-            Self::Thread(thread) => thread.join().map_err(|_| ()),
+            Self::Thread(thread) => thread
+                .join()
+                .map_err(|_| crate::Error::BackendThreadPanicked),
             Self::Hosted(hosting) => hosting.join(),
         }
     }
@@ -352,7 +367,13 @@ impl<P: LiveTraceOps> tracer::Hosted for Controller<P> {
     }
 
     fn poll_queue(&self, context: &mut std::task::Context<'_>) -> bool {
-        Self::poll_queue(self, context)
+        match self.inbox.messages.borrow_mut().poll_recv(context) {
+            std::task::Poll::Ready(Some(message)) => {
+                self.inbox.pending.borrow_mut().push_back(message);
+                true
+            }
+            std::task::Poll::Ready(None) | std::task::Poll::Pending => false,
+        }
     }
 
     fn deadline(&self) -> Option<std::time::Instant> {

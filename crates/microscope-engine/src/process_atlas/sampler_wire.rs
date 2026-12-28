@@ -6,17 +6,49 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 use microscope_lang_node::{Constant as V8Constant, Field as V8Field, V8Layout};
 use microscope_lang_python::{Constant, Field, PythonLayout};
 
-pub(crate) const RECORD_PY_STACK: u32 = 9;
-pub(crate) const RECORD_V8_STACK: u32 = 10;
-pub(crate) const RECORD_GO_STACK: u32 = 12;
-pub(crate) const RECORD_MOMENT: u32 = 13;
-pub(crate) const ABSENT: u32 = u32::MAX;
+pub const RECORD_PY_STACK: u32 = 9;
+pub const RECORD_V8_STACK: u32 = 10;
+pub const RECORD_GO_STACK: u32 = 12;
+pub const RECORD_MOMENT: u32 = 13;
+pub const ABSENT: u32 = u32::MAX;
 
 pub const NO_OFFSET: i32 = i32::MIN;
 
+// CPython wire bounds and enum discriminants (verified against `records.h` & `python.bpf.h`).
+pub const PY_FRAMES: usize = 256;
+pub const PY_SEARCH: usize = 1024;
+pub const PY_END_COMPLETE: u8 = 0;
+pub const PY_END_BOUNDED: u8 = 1;
+pub const PY_END_UNREADABLE: u8 = 2;
+pub const PY_END_NO_LAYOUT: u8 = 3;
+pub const PY_END_NO_THREAD: u8 = 4;
+pub const PY_END_STALE: u8 = 5;
+pub const PY_END_BEFORE_BASE: u8 = 6;
+pub const PY_GIL_UNKNOWN: u8 = 0;
+pub const PY_GIL_HELD: u8 = 1;
+pub const PY_GIL_WAITING: u8 = 2;
+pub const PY_GIL_RELEASED: u8 = 3;
+pub const PY_GIL_OFF: u8 = 4;
+
+// V8 wire bounds and enum discriminants (verified against `records.h` & `v8.bpf.h`).
+pub const V8_FRAMES: usize = 256;
+pub const V8_STEPS: usize = 512;
+pub const V8_END_COMPLETE: u8 = 0;
+pub const V8_END_BOUNDED: u8 = 1;
+pub const V8_END_UNREADABLE: u8 = 2;
+pub const V8_END_NO_LAYOUT: u8 = 3;
+pub const V8_ISOLATE_NOT_READ: u8 = 0;
+pub const V8_ISOLATE_READ: u8 = 1;
+pub const V8_ISOLATE_UNREADABLE: u8 = 2;
+
+// Go wire constants (verified against `records.h` & `go.bpf.h`).
+/// A function that calls the vDSO has its own frame this far below the stack
+/// pointer it keeps, which is its caller's.
+pub const GO_VDSO_FRAME: u64 = 128;
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout)]
-pub(crate) struct RawRecord {
+pub struct RawRecord {
     pub(crate) kind: u32,
     pub(crate) size: u32,
     pub(crate) tid: u32,
@@ -25,7 +57,7 @@ pub(crate) struct RawRecord {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
-pub(crate) struct RawMomentRecord {
+pub struct RawMomentRecord {
     pub(crate) header: RawRecord,
     pub(crate) syscall: u64,
     pub(crate) abi: u32,
@@ -171,7 +203,7 @@ pub struct RawPyFrame {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
-pub(crate) struct RawPyStackRecord {
+pub struct RawPyStackRecord {
     pub(crate) header: RawRecord,
     pub(crate) state: u64,
     pub(crate) running_task: u64,
@@ -208,10 +240,10 @@ pub struct RawV8Layout {
     pub(crate) isolate_slot: u64,
 }
 
-const V8_ISOLATE_UNPLACED: u32 = 0;
-pub(crate) const V8_ISOLATE_OFFSET: u32 = 1;
-pub(crate) const V8_ISOLATE_SLOT: u32 = 2;
-pub(crate) const V8_ISOLATE_MACHO_TLV: u32 = 3;
+pub const V8_ISOLATE_UNPLACED: u32 = 0;
+pub const V8_ISOLATE_OFFSET: u32 = 1;
+pub const V8_ISOLATE_SLOT: u32 = 2;
+pub const V8_ISOLATE_MACHO_TLV: u32 = 3;
 
 impl RawV8Layout {
     pub const fn place_isolate(
@@ -260,7 +292,7 @@ pub struct RawV8Frame {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
-pub(crate) struct RawV8StackRecord {
+pub struct RawV8StackRecord {
     pub(crate) header: RawRecord,
     pub(crate) frames: u32,
     pub(crate) end: u8,
@@ -310,16 +342,16 @@ pub fn decode_v8(bytes: &[u8]) -> Result<V8Stack<'_>, Malformed> {
     let frames = <[RawV8Frame]>::ref_from_bytes(rest.get(..frames_bytes).ok_or(Malformed)?)
         .map_err(|_| Malformed)?;
     let end = match record.end {
-        0 => V8End::Complete,
-        1 => V8End::Bounded,
-        2 => V8End::Unreadable,
-        3 => V8End::NoLayout,
+        V8_END_COMPLETE => V8End::Complete,
+        V8_END_BOUNDED => V8End::Bounded,
+        V8_END_UNREADABLE => V8End::Unreadable,
+        V8_END_NO_LAYOUT => V8End::NoLayout,
         _ => return Err(Malformed),
     };
     let isolate = match record.isolate_read {
-        0 => V8Isolate::NotRead,
-        1 => V8Isolate::Read(record.isolate),
-        2 => V8Isolate::Unreadable,
+        V8_ISOLATE_NOT_READ => V8Isolate::NotRead,
+        V8_ISOLATE_READ => V8Isolate::Read(record.isolate),
+        V8_ISOLATE_UNREADABLE => V8Isolate::Unreadable,
         _ => return Err(Malformed),
     };
     Ok(V8Stack {
@@ -393,13 +425,13 @@ pub struct RawGoLayout {
     pub(crate) tls_slot: u64,
 }
 
-const GO_TLS_UNPLACED: u32 = 0;
-pub(crate) const GO_TLS_OFFSET: u32 = 1;
-pub(crate) const GO_TLS_SLOT: u32 = 2;
+pub const GO_TLS_UNPLACED: u32 = 0;
+pub const GO_TLS_OFFSET: u32 = 1;
+pub const GO_TLS_SLOT: u32 = 2;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout)]
-pub(crate) struct RawGoStackRecord {
+pub struct RawGoStackRecord {
     pub(crate) header: RawRecord,
     pub(crate) g: u64,
     pub(crate) g0: u64,
@@ -619,22 +651,22 @@ pub fn decode(bytes: &[u8]) -> Result<PyStack<'_>, Malformed> {
         .map_err(|_| Malformed)?;
 
     let end = match record.end {
-        0 => StackEnd::Complete,
-        1 => StackEnd::Bounded,
-        2 => StackEnd::Unreadable,
-        3 => StackEnd::NoLayout,
-        4 => StackEnd::NoThread,
-        5 => StackEnd::Stale,
-        6 => StackEnd::BeforeBase,
+        PY_END_COMPLETE => StackEnd::Complete,
+        PY_END_BOUNDED => StackEnd::Bounded,
+        PY_END_UNREADABLE => StackEnd::Unreadable,
+        PY_END_NO_LAYOUT => StackEnd::NoLayout,
+        PY_END_NO_THREAD => StackEnd::NoThread,
+        PY_END_STALE => StackEnd::Stale,
+        PY_END_BEFORE_BASE => StackEnd::BeforeBase,
         _ => return Err(Malformed),
     };
 
     let gil = match record.gil {
-        0 => Gil::Unknown,
-        1 => Gil::Held,
-        2 => Gil::Waiting,
-        3 => Gil::Released,
-        4 => Gil::Off,
+        PY_GIL_UNKNOWN => Gil::Unknown,
+        PY_GIL_HELD => Gil::Held,
+        PY_GIL_WAITING => Gil::Waiting,
+        PY_GIL_RELEASED => Gil::Released,
+        PY_GIL_OFF => Gil::Off,
         _ => return Err(Malformed),
     };
 

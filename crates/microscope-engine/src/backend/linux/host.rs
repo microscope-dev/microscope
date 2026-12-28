@@ -9,14 +9,14 @@ use std::os::fd::{AsFd as _, AsRawFd as _, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{FileExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use nix::errno::Errno;
 use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
 use nix::time::{ClockId, clock_gettime};
 
 use crate::model::Tid;
-use crate::target::perf_types::{MapError, Mapped, ProcessIdentity};
+use crate::target::perf_types::{Mapped, ProcessIdentity};
 use crate::{LoadBias, ProcessId, ThreadId, VirtualAddress};
 
 /// Zero-overhead session table handle on Linux (Linux `/proc` and
@@ -278,32 +278,6 @@ pub fn jit_identify(pid: u32) -> Option<ProcessIdentity> {
     super::perf::jit::identify(pid)
 }
 
-#[must_use]
-pub fn jit_fallback_jitdump_paths(pid: u32, cached: Option<ProcessIdentity>) -> Vec<String> {
-    super::perf::jit::fallback_jitdump_paths(pid, cached)
-}
-
-pub fn jit_read_jitdump(
-    pid: u32,
-    cached: Option<ProcessIdentity>,
-    recorded_since: Option<SystemTime>,
-    path: &str,
-    from: u64,
-    limit: u64,
-) -> std::result::Result<Vec<u8>, MapError> {
-    super::perf::jit::read_jitdump(pid, cached, recorded_since, path, from, limit)
-}
-
-pub fn jit_read_map_with_identity(
-    pid: u32,
-    cached: Option<ProcessIdentity>,
-    recorded_since: Option<SystemTime>,
-    from: u64,
-    limit: u64,
-) -> std::result::Result<(String, Vec<u8>), MapError> {
-    super::perf::jit::read_map_with_identity(pid, cached, recorded_since, from, limit)
-}
-
 /// Opens a sysroot directory handle for safe confined lookups (`O_PATH | O_DIRECTORY`).
 pub fn open_sysroot(path: &Path) -> io::Result<OwnedFd> {
     fs::OpenOptions::new()
@@ -382,9 +356,7 @@ pub fn loopback_listeners(pid: ProcessId) -> std::result::Result<Vec<SocketAddr>
     };
     let inodes = socket_inodes(pid).map_err(problem)?;
     let table = fs::read_to_string(format!("/proc/{}/net/tcp", pid.get())).map_err(problem)?;
-    Ok(crate::control::inspector::protocol::listeners(
-        &table, &inodes,
-    ))
+    Ok(proc_net_tcp_listeners(&table, &inodes))
 }
 
 /// Returns `true` when `/proc/<pid>/net/tcp{,6}` proves that a different process in `pid`'s
@@ -398,16 +370,130 @@ pub fn loopback_port_occupied_by_other(pid: ProcessId, port: u16) -> bool {
         return false;
     };
     if let Ok(v4) = fs::read_to_string(format!("/proc/{}/net/tcp", pid.get()))
-        && crate::control::inspector::protocol::port_occupied_by_other_v4(&v4, &own_inodes, port)
+        && port_occupied_by_other_v4(&v4, &own_inodes, port)
     {
         return true;
     }
     if let Ok(v6) = fs::read_to_string(format!("/proc/{}/net/tcp6", pid.get()))
-        && crate::control::inspector::protocol::port_occupied_by_other_v6(&v6, &own_inodes, port)
+        && port_occupied_by_other_v6(&v6, &own_inodes, port)
     {
         return true;
     }
     false
+}
+
+fn proc_net_tcp_listeners(table: &str, inodes: &BTreeSet<u64>) -> Vec<SocketAddr> {
+    use std::net::{Ipv4Addr, SocketAddrV4};
+    const LISTEN: &str = "0A";
+
+    table
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let fields = line.split_whitespace().collect::<Vec<_>>();
+            let (local, state, inode) = (fields.get(1)?, fields.get(3)?, fields.get(9)?);
+            if *state != LISTEN || !inodes.contains(&inode.parse().ok()?) {
+                return None;
+            }
+            let (address, port) = local.split_once(':')?;
+            let address = Ipv4Addr::from(u32::from_str_radix(address, 16).ok()?.swap_bytes());
+            let port = u16::from_str_radix(port, 16).ok()?;
+            address
+                .is_loopback()
+                .then(|| SocketAddr::V4(SocketAddrV4::new(address, port)))
+        })
+        .collect()
+}
+
+fn port_occupied_by_other_v4(table: &str, own_inodes: &BTreeSet<u64>, port: u16) -> bool {
+    use std::net::Ipv4Addr;
+    const LISTEN: &str = "0A";
+
+    table.lines().skip(1).any(|line| {
+        let fields = line.split_whitespace().collect::<Vec<_>>();
+        let (Some(&local), Some(&state), Some(&inode)) =
+            (fields.get(1), fields.get(3), fields.get(9))
+        else {
+            return false;
+        };
+        if state != LISTEN {
+            return false;
+        }
+        let Ok(inode) = inode.parse::<u64>() else {
+            return false;
+        };
+        if own_inodes.contains(&inode) {
+            return false;
+        }
+        let Some((addr_hex, port_hex)) = local.split_once(':') else {
+            return false;
+        };
+        let (Ok(addr_raw), Ok(local_port)) = (
+            u32::from_str_radix(addr_hex, 16),
+            u16::from_str_radix(port_hex, 16),
+        ) else {
+            return false;
+        };
+        if local_port != port {
+            return false;
+        }
+        let address = Ipv4Addr::from(addr_raw.swap_bytes());
+        address.is_loopback() || address.is_unspecified()
+    })
+}
+
+fn port_occupied_by_other_v6(table: &str, own_inodes: &BTreeSet<u64>, port: u16) -> bool {
+    const LISTEN: &str = "0A";
+
+    table.lines().skip(1).any(|line| {
+        let fields = line.split_whitespace().collect::<Vec<_>>();
+        let (Some(&local), Some(&state), Some(&inode)) =
+            (fields.get(1), fields.get(3), fields.get(9))
+        else {
+            return false;
+        };
+        if state != LISTEN {
+            return false;
+        }
+        let Ok(inode) = inode.parse::<u64>() else {
+            return false;
+        };
+        if own_inodes.contains(&inode) {
+            return false;
+        }
+        let Some((addr_hex, port_hex)) = local.split_once(':') else {
+            return false;
+        };
+        let Ok(local_port) = u16::from_str_radix(port_hex, 16) else {
+            return false;
+        };
+        if local_port != port || addr_hex.len() != 32 {
+            return false;
+        }
+        let Some(address) = parse_proc_ipv6(addr_hex) else {
+            return false;
+        };
+        address.is_loopback()
+            || address.is_unspecified()
+            || address
+                .to_ipv4_mapped()
+                .is_some_and(|v4| v4.is_loopback() || v4.is_unspecified())
+    })
+}
+
+fn parse_proc_ipv6(hex: &str) -> Option<std::net::Ipv6Addr> {
+    let mut octets = [0_u8; 16];
+    let (chunks, remainder) = hex.as_bytes().as_chunks::<8>();
+    if !remainder.is_empty() || chunks.len() != 4 {
+        return None;
+    }
+    for (idx, chunk) in chunks.iter().enumerate() {
+        let text = std::str::from_utf8(chunk).ok()?;
+        let word = u32::from_str_radix(text, 16).ok()?;
+        let slot = octets.get_mut(idx * 4..idx * 4 + 4)?;
+        slot.copy_from_slice(&word.to_ne_bytes());
+    }
+    Some(std::net::Ipv6Addr::from(octets))
 }
 
 pub struct WakeSignal(OwnedFd);
@@ -671,5 +757,46 @@ mod proc_stat_tests {
             Some(1000)
         );
         assert_eq!(status_real_uid("Name:\tx\n"), None);
+    }
+
+    #[test]
+    fn listeners_are_the_processs_loopback_sockets_that_listen() {
+        let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0100007F:A1B2 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 41 1 0 100 0 0 10 0
+   1: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00:00000000  1000        0 42 1 0 100 0 0 10 0
+   2: 0100007F:1F91 0100007F:D431 01 00000000:00000000 00:00000000 00:00000000  1000        0 43 1 0 100 0 0 10 0
+   3: 0100007F:1F92 00000000:0000 0A 00000000:00000000 00:00000000 00:00000000  1000        0 44 1 0 100 0 0 10 0
+";
+        assert_eq!(
+            proc_net_tcp_listeners(table, &BTreeSet::from([41, 42, 43])),
+            vec!["127.0.0.1:41394".parse::<SocketAddr>().expect("an address")],
+            "a socket of another process, one on every address, and a connection are not listeners"
+        );
+    }
+
+    #[test]
+    fn port_occupied_by_other_detects_v4_and_v6_listeners_excluding_self() {
+        // 0x240D == 9229
+        let v4 = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0100007F:240D 00000000:0000 0A 00000000:00000000 00:00000000 00:00000000  1000        0 100 1 0 100 0 0 10 0
+   1: 00000000:240E 00000000:0000 0A 00000000:00000000 00:00000000 00:00000000  1000        0 101 1 0 100 0 0 10 0
+   2: 0100007F:240F 0100007F:D431 01 00000000:00000000 00:00000000 00:00000000  1000        0 102 1 0 100 0 0 10 0
+";
+        assert!(port_occupied_by_other_v4(v4, &BTreeSet::new(), 9229));
+        assert!(!port_occupied_by_other_v4(v4, &BTreeSet::from([100]), 9229));
+        assert!(port_occupied_by_other_v4(v4, &BTreeSet::new(), 9230));
+        assert!(!port_occupied_by_other_v4(v4, &BTreeSet::new(), 9231));
+        assert!(!port_occupied_by_other_v4(v4, &BTreeSet::new(), 9232));
+
+        let v6 = "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 00000000000000000000000001000000:240D 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00:00000000  1000        0 200 1 0 100 0 0 10 0
+   1: 00000000000000000000000000000000:240E 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00:00000000  1000        0 201 1 0 100 0 0 10 0
+   2: 0000000000000000FFFF00000100007F:240F 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00:00000000  1000        0 202 1 0 100 0 0 10 0
+";
+        assert!(port_occupied_by_other_v6(v6, &BTreeSet::new(), 9229));
+        assert!(!port_occupied_by_other_v6(v6, &BTreeSet::from([200]), 9229));
+        assert!(port_occupied_by_other_v6(v6, &BTreeSet::new(), 9230));
+        assert!(port_occupied_by_other_v6(v6, &BTreeSet::new(), 9231));
+        assert!(!port_occupied_by_other_v6(v6, &BTreeSet::new(), 9232));
     }
 }

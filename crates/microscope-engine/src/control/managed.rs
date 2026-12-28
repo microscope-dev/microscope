@@ -264,7 +264,7 @@ fn prepare_runtime_arming<P: LiveTraceOps>(
         step: step.as_ref(),
         assignment: assignment.as_ref(),
         eval: eval.as_ref(),
-        exceptions: ctrl.runtimes.exception_stops.clone(),
+        exceptions: ctrl.runtimes.exception_stops.clone().into_runtime(),
     };
 
     if bound

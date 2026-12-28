@@ -99,7 +99,7 @@ struct Desired {
     step: Option<crate::runtime_model::RuntimeStep>,
     assignment: Option<crate::runtime_model::RuntimeAssignment>,
     eval: Option<crate::runtime_model::RuntimeEval>,
-    exceptions: crate::ExceptionStops,
+    exceptions: microscope_runtimes::ExceptionStops,
 }
 
 impl From<&Arming<'_>> for Desired {
@@ -381,10 +381,7 @@ pub(in crate::control) fn agent_pause_expired<P: LiveTraceOps>(
     }
     super::run_control::pause_natively(ctrl)
 }
-pub(crate) fn agent_timeout<P: LiveTraceOps>(
-    ctrl: &mut Controller<P>,
-    now: Instant,
-) -> crate::Result<()> {
+pub fn agent_timeout<P: LiveTraceOps>(ctrl: &mut Controller<P>, now: Instant) -> crate::Result<()> {
     let Some(inferior) = ctrl.session.inferior_mut() else {
         return Ok(());
     };
@@ -481,7 +478,7 @@ fn disarm_agent<P: LiveTraceOps>(
             step: None,
             assignment: None,
             eval: None,
-            exceptions: crate::ExceptionStops::NONE,
+            exceptions: microscope_runtimes::ExceptionStops::NONE,
         };
 
         let writes = crate::inspect::runtimes::with_runtime_stop(
@@ -1167,7 +1164,7 @@ pub(super) fn agent_entry_hooks<P: LiveTraceOps>(
             .as_ref()
             .filter(|(runtime, _)| *runtime == bound.id)
             .map(|(_, eval)| eval),
-        exceptions: ctrl.runtimes.exception_stops.clone(),
+        exceptions: ctrl.runtimes.exception_stops.clone().into_runtime(),
     };
 
     if !agent.wanted(&arming) {

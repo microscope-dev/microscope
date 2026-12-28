@@ -10,11 +10,13 @@ use super::driver::Internal;
 use super::{
     Command, Driver, GroupEvent, GroupExecutionId, Member, MemberNumber, MemberState, Shared,
 };
-use crate::backend::{ControllerJoin, EventSender, GroupNotice, Joined, Started};
+use crate::backend::{
+    ControllerJoin, ControllerMessage, EventSender, GroupNotice, Joined, Started,
+};
+use crate::protocol::Request;
 use crate::{
-    ControllerMessage, Debugger, DebuggerEvent, DebuggerHandle, Error, ExceptionDisposition,
-    ExecutionId, ExitStatus, InferiorState, ProcessId, Request, ResumeScope, StateSnapshot, StopId,
-    StopReason, StopScope, ThreadId,
+    Debugger, DebuggerEvent, DebuggerHandle, Error, ExceptionDisposition, ExecutionId, ExitStatus,
+    InferiorState, ProcessId, ResumeScope, StateSnapshot, StopId, StopReason, StopScope, ThreadId,
 };
 
 const FIRST_PROCESS: u64 = 1 << 23;

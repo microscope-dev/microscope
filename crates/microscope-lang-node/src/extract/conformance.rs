@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use super::headers::Headers;
 use super::{layouts, requires_constant, requires_field};
-use crate::image::v8::{Constant, DYNAMIC_SYMBOLS, DispatchTable, Field};
+use crate::layout::{Constant, DYNAMIC_SYMBOLS, DispatchTable, Field};
 use microscope_core::ImageAddress;
 
 const GENERATED_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/extract/layouts.gen.rs");
@@ -947,7 +947,7 @@ fn generate() -> String {
          clippy::unreadable_literal,\n    \
          reason = \"generated numbers, written as Torque gives them\"\n)]\n\n\
          use super::Generated;\n\
-         use crate::image::v8::{Constant, Field};\n\n\
+         use crate::layout::{Constant, Field};\n\n\
          pub(super) const GENERATED: &[Generated] = &[\n",
     );
     let mut accessor_pairs = Vec::new();
@@ -1056,14 +1056,10 @@ fn builtin_ids_match_release() {
 
 const BYTECODE_SIZES: &str = "_ZN2v88internal11interpreter9Bytecodes14kBytecodeSizesE";
 
-fn check_bytecode_sizes(
-    entry: &str,
-    object: &object::File<'_>,
-    version: crate::image::v8::V8Version,
-) {
+fn check_bytecode_sizes(entry: &str, object: &object::File<'_>, version: crate::layout::V8Version) {
     use object::{Object, ObjectSection, ObjectSymbol, SectionKind};
 
-    let generated = crate::image::v8::bytecode_sizes(version)
+    let generated = crate::layout::bytecode_sizes(version)
         .unwrap_or_else(|problem| panic!("{entry}: {problem}"));
 
     let symbol = object
@@ -1230,9 +1226,9 @@ fn every_build_in_the_matrix_binds_to_its_layout() {
     }
 }
 
-fn check_builtins(entry: &str, path: &Path, version: crate::image::v8::V8Version) {
+fn check_builtins(entry: &str, path: &Path, version: crate::layout::V8Version) {
     let (count, numbers) =
-        crate::image::v8::builtins(version).unwrap_or_else(|problem| panic!("{entry}: {problem}"));
+        crate::layout::builtins(version).unwrap_or_else(|problem| panic!("{entry}: {problem}"));
     let names = super::builtins::names(path);
     assert_eq!(names.len(), count as usize, "{entry}: how many builtins");
     for (builtin, number) in numbers {
@@ -1247,7 +1243,7 @@ fn check_builtins(entry: &str, path: &Path, version: crate::image::v8::V8Version
 fn check_inspector(
     entry: &str,
     object: &object::File<'_>,
-    inspector: &Result<crate::image::v8::NodeInspector, std::sync::Arc<str>>,
+    inspector: &Result<crate::layout::NodeInspector, std::sync::Arc<str>>,
 ) {
     use object::Object;
 
@@ -1292,7 +1288,7 @@ fn check_inspector(
 
 fn check_tasks(
     entry: &str,
-    tasks: &Result<crate::image::v8::NodeTasks, std::sync::Arc<str>>,
+    tasks: &Result<crate::layout::NodeTasks, std::sync::Arc<str>>,
     (major, minor): (u32, u32),
 ) {
     let tasks = tasks
@@ -1366,7 +1362,7 @@ fn check_accessors(
     entry: &str,
     object: &object::File<'_>,
     dispatch: &Result<Option<DispatchTable>, std::sync::Arc<str>>,
-    blob: &Result<crate::image::v8::EmbeddedBlob, std::sync::Arc<str>>,
+    blob: &Result<crate::layout::EmbeddedBlob, std::sync::Arc<str>>,
 ) {
     let group = {
         use object::{Object, ObjectSymbol};
@@ -1442,7 +1438,7 @@ fn check_accessors(
 fn check_code_fields(
     entry: &str,
     object: &object::File<'_>,
-    layout: &crate::image::v8::V8Layout,
+    layout: &crate::layout::V8Layout,
     (major, minor): (u32, u32),
 ) {
     let code = |field: Field| layout.field(field).unwrap_or(u64::MAX);

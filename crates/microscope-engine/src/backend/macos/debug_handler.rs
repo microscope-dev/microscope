@@ -1305,7 +1305,7 @@ pub(super) fn cleanup_unfollowed_fork_child(
 
 /// Maps a Darwin Mach hardware exception `(exception, codes)` to `(Signal, si_code, fault_addr)`
 /// matching XNU ARM64 `ux_exception` / `<mach/arm/exception.h>` / `<sys/signal.h>`.
-fn translate_mach_fault(exc: i32, codes: [i64; 2]) -> (Signal, i32, Option<u64>) {
+const fn translate_mach_fault(exc: i32, codes: [i64; 2]) -> (Signal, i32, Option<u64>) {
     // `<mach/kern_return.h>` and `<mach/arm/exception.h>` constants.
     const KERN_PROTECTION_FAILURE: i64 = 2;
     const KERN_CODESIGN_ERROR: i64 = 50;

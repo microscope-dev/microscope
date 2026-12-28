@@ -118,7 +118,7 @@ impl LinuxPtrace {
         }
     }
 
-    pub fn hosted(hub: super::tracer::HubMembership) -> Self {
+    pub(super) fn hosted(hub: super::tracer::HubMembership) -> Self {
         Self {
             hub: Some(hub),
             ..Self::new()

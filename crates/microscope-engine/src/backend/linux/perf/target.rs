@@ -61,11 +61,25 @@ const fn inherit_flags(follow_descendants: bool) -> u64 {
     }
 }
 
+const fn linux_event_selector(event: crate::target::perf_types::SampleEventKind) -> (u32, u64) {
+    use crate::target::perf_types::SampleEventKind;
+    match event {
+        SampleEventKind::Cycles => (sys::TYPE_HARDWARE, sys::COUNT_HW_CPU_CYCLES),
+        SampleEventKind::Instructions => (sys::TYPE_HARDWARE, sys::COUNT_HW_INSTRUCTIONS),
+        SampleEventKind::BranchMisses => (sys::TYPE_HARDWARE, sys::COUNT_HW_BRANCH_MISSES),
+        SampleEventKind::CacheMisses => (sys::TYPE_HARDWARE, sys::COUNT_HW_CACHE_MISSES),
+        SampleEventKind::PageFaults => (sys::TYPE_SOFTWARE, sys::COUNT_SW_PAGE_FAULTS),
+        SampleEventKind::MinorFaults => (sys::TYPE_SOFTWARE, sys::COUNT_SW_PAGE_FAULTS_MIN),
+        SampleEventKind::MajorFaults => (sys::TYPE_SOFTWARE, sys::COUNT_SW_PAGE_FAULTS_MAJ),
+        SampleEventKind::Raw(config) => (sys::TYPE_RAW, config),
+    }
+}
+
 /// The main sampler's attributes. A hardware event keeps its counter: with more events than
 /// counters the kernel takes turns, and a short program could end before the sampler's.
 pub(super) fn attr(options: &EventOptions, start: u64, follow_descendants: bool) -> sys::Attr {
     let mut attr = source_attr(options.source, options, start, follow_descendants);
-    if matches!(options.source, Source::Event { kind, .. } if kind != sys::TYPE_SOFTWARE) {
+    if matches!(options.source, Source::Event { event, .. } if !event.is_software()) {
         attr.flags |= sys::flag::PINNED;
     }
     attr
@@ -116,17 +130,17 @@ pub(super) fn source_attr(
             attr.sample_period = u64::try_from(period.as_nanos()).unwrap_or(u64::MAX).max(1);
         }
         Source::Event {
-            kind,
-            config,
+            event,
             period,
             freq,
         } => {
+            let (kind, config) = linux_event_selector(event);
             attr.kind = kind;
             attr.config = config;
             attr.sample_period = period.max(1);
             if freq {
                 attr.flags |= flag::FREQ;
-            } else if kind == sys::TYPE_SOFTWARE && period > 1 {
+            } else if event.is_software() && period > 1 {
                 // Linux software events ignore `sample_period` and emit a
                 // sample on every event if `PERF_SAMPLE_PERIOD` is set.
                 attr.sample_type &= !sys::sample::PERIOD;
@@ -404,11 +418,10 @@ pub(super) fn into_rings_with_precision_bpf(
     })
 }
 
-/// Probes whether hardware `cycles` sampling (IBS / PEBS / imprecise PMU) can
-/// be opened by this process on `first_cpu` (or the first allowed CPU).
-/// Returns whether this process may open a `perf_event` covering kernel CPU time
-/// (`exclude_kernel == 0`), which succeeds under `CAP_PERFMON`/`CAP_SYS_ADMIN` even
-/// when `kernel.perf_event_paranoid > 1`.
+/// Returns whether this process may open a `perf_event` covering kernel CPU time.
+///
+/// `exclude_kernel == 0` succeeds under `CAP_PERFMON`/`CAP_SYS_ADMIN` even when
+/// `kernel.perf_event_paranoid > 1`.
 #[must_use]
 pub fn can_sample_kernel() -> bool {
     let attr = sys::Attr {
@@ -436,8 +449,7 @@ pub fn probe_hardware_cycles(
         .unwrap_or(-1);
     let probe_options = EventOptions {
         source: Source::Event {
-            kind: sys::TYPE_HARDWARE,
-            config: sys::COUNT_HW_CPU_CYCLES,
+            event: crate::target::perf_types::SampleEventKind::Cycles,
             period: 999,
             freq: true,
         },
@@ -470,10 +482,12 @@ pub(super) fn threads(pid: u32) -> std::io::Result<Vec<u32>> {
     Ok(threads)
 }
 
+#[must_use]
 pub fn descendants(pid: u32) -> Vec<u32> {
     descendants_except(pid, &std::collections::BTreeSet::new())
 }
 
+#[must_use]
 pub fn descendants_except(pid: u32, skip: &std::collections::BTreeSet<u32>) -> Vec<u32> {
     let mut children: std::collections::BTreeMap<u32, Vec<u32>> = std::collections::BTreeMap::new();
     for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
@@ -797,6 +811,7 @@ pub const fn held_program_bias(_pid: u32, _events: &Events) -> Option<crate::Loa
     None
 }
 
+#[must_use]
 pub fn program_bias(pid: u32) -> Option<crate::LoadBias> {
     use std::os::unix::fs::MetadataExt;
     let inode = std::fs::metadata(format!("/proc/{pid}/exe")).ok()?.ino();
@@ -818,10 +833,11 @@ pub fn program_bias(pid: u32) -> Option<crate::LoadBias> {
     .map(|(_, bias)| bias)
 }
 
-/// Where the kernel loads `program` without address randomization. A PIE's address depends
-/// on its alignment and, without an interpreter, on its size and the stack limit, so this
-/// starts the program, reads the address while it is stopped at its `execve`, and kills it
-/// before it runs.
+/// Where the kernel loads `program` without address randomization.
+///
+/// A PIE's address depends on its alignment and, without an interpreter, on its
+/// size and the stack limit, so this starts the program, reads the address
+/// while it is stopped at its `execve`, and kills it before it runs.
 pub fn unrandomized_bias(program: &std::path::Path) -> std::io::Result<crate::LoadBias> {
     use super::super::native::wait_for;
     use crate::target::events::WaitEvent;
@@ -929,7 +945,7 @@ impl AsFd for Killer {
 pub struct LaunchOptions {
     pub no_address_randomization: bool,
 
-    pub filter: Option<Vec<super::super::syscalls::seccomp::Instruction>>,
+    pub syscall_filter: Option<crate::target::syscall_types::SyscallLaunchFilter>,
 
     pub cpus: Option<CpuList>,
 }
@@ -1096,10 +1112,12 @@ fn gate(
     [pid_write, go_read, go_write]: [&OwnedFd; 3],
     launch: &LaunchOptions,
 ) {
-    let filter = launch
-        .filter
-        .as_ref()
-        .map(|program| program.iter().copied().map(Into::into).collect());
+    let filter = launch.syscall_filter.as_ref().map(|spec| {
+        super::super::syscalls::seccomp::filter_with_fd(&spec.calls, spec.single_fd)
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    });
     super::super::sys::before_exec(
         command,
         super::super::sys::BeforeExec {
@@ -1116,12 +1134,14 @@ fn gate(
     );
 }
 
+#[must_use]
 pub fn own_vdso() -> Option<(Vec<u8>, u64)> {
     crate::backend::own_vdso()
 }
 
 pub(super) use crate::target::perf_types::Mapped;
 
+#[must_use]
 pub fn identify(mmap: &decode::Mmap<'_>) -> Option<(PathBuf, crate::LoadBias)> {
     use std::os::unix::ffi::OsStrExt;
     if !mmap.executable || !mmap.path.starts_with(b"/") || jit::is_anonymous_code(mmap) {
@@ -1263,6 +1283,7 @@ pub fn copy_of<K: Copy>(
     prove(range, sources, &mut probe, &mut compare)
 }
 
+#[must_use]
 pub fn stored_code(
     pid: u32,
     info: &crate::debug_info::DebugInfo,
@@ -1272,6 +1293,7 @@ pub fn stored_code(
     stored_code_of(&code_keepers(info), pid, loaded, mapped)
 }
 
+#[must_use]
 pub fn code_keepers(
     info: &crate::debug_info::DebugInfo,
 ) -> Vec<std::sync::Arc<dyn crate::runtime_model::RuntimeModel>> {
@@ -1381,11 +1403,13 @@ pub fn write_memory(pid: u32, address: u64, bytes: &[u8]) -> std::io::Result<()>
     }
 }
 
+#[must_use]
 pub fn tsc_is_the_clock() -> bool {
     std::fs::read_to_string("/sys/devices/system/clocksource/clocksource0/current_clocksource")
         .is_ok_and(|source| source.trim() == "tsc")
 }
 
+#[must_use]
 pub fn tsc_anchor() -> (u64, u64) {
     let monotonic = || {
         nix::time::clock_gettime(nix::time::ClockId::CLOCK_MONOTONIC).map_or(0, |time| {

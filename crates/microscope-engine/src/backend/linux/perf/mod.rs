@@ -223,21 +223,23 @@ impl Queue {
         self.bytes += drained;
     }
 
-    fn take_back(&mut self, emptied: &mut Vec<Vec<u8>>) {
-        for mut block in emptied.drain(..) {
-            if self.free.len() < FREE_BLOCKS {
-                block.clear();
-                self.free.push(block);
+    fn take_back(&mut self, emptied: &mut Vec<crate::target::sample_event::SampleBlock>) {
+        for block in emptied.drain(..) {
+            if let crate::target::sample_event::SampleBlock::PerfBytes(mut bytes) = block
+                && self.free.len() < FREE_BLOCKS
+            {
+                bytes.clear();
+                self.free.push(bytes);
             }
         }
     }
 
-    fn hand_on(&mut self, filled: &mut Vec<Vec<u8>>) -> usize {
+    fn hand_on(&mut self, filled: &mut Vec<crate::target::sample_event::SampleBlock>) -> usize {
         for block in self.blocks.drain(..) {
             if block.is_empty() {
                 self.free.push(block);
             } else {
-                filled.push(block);
+                filled.push(crate::target::sample_event::SampleBlock::PerfBytes(block));
             }
         }
         std::mem::take(&mut self.bytes)
@@ -924,7 +926,9 @@ impl Events {
         let mut blocks = Blocks::default();
         let drained = self.drain_blocks(&mut blocks);
         for block in &blocks.filled {
-            out.extend_from_slice(block);
+            if let crate::target::sample_event::SampleBlock::PerfBytes(bytes) = block {
+                out.extend_from_slice(bytes);
+            }
         }
         blocks.emptied.append(&mut blocks.filled);
         if let Some(queue) = &self.buffered {
@@ -945,7 +949,12 @@ impl Events {
                 queue.drain_ring(ring, ring_bytes, block);
             }
             let drained = queue.hand_on(&mut blocks.filled);
-            blocks.emptied.append(&mut queue.free);
+            blocks.emptied.extend(
+                queue
+                    .free
+                    .drain(..)
+                    .map(crate::target::sample_event::SampleBlock::PerfBytes),
+            );
             return drained;
         };
 

@@ -111,10 +111,7 @@ impl CoreTarget {
     }
 }
 
-pub(crate) fn read_word(
-    memory: &CoreMemory,
-    address: u64,
-) -> std::result::Result<u64, MemoryAccessError> {
+pub fn read_word(memory: &CoreMemory, address: u64) -> std::result::Result<u64, MemoryAccessError> {
     let mut bytes = [0; 8];
 
     match memory.read(address, &mut bytes) {

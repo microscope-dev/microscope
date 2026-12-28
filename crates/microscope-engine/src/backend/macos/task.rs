@@ -323,7 +323,7 @@ impl std::fmt::Debug for MacosTask {
 impl MacosTask {
     /// Wraps a task port delivered by `libmicroscope_preload.dylib`.
     #[must_use]
-    pub fn from_handoff(
+    pub const fn from_handoff(
         pid: u32,
         task_port: SendRight,
         reply_port: Option<SendOnceRight>,
@@ -853,14 +853,6 @@ impl MacosTask {
             }
         }
         copied
-    }
-
-    /// Reads up to `out.len()` active stack bytes starting at `sp`, stopping
-    /// cleanly at the first unmapped guard page without failing the whole read.
-    #[allow(dead_code)]
-    pub fn read_stack(&self, sp: u64, out: &mut [u8]) -> usize {
-        self.with_port(|port| Self::read_stack_from_port(port, sp, out))
-            .unwrap_or(0)
     }
 }
 

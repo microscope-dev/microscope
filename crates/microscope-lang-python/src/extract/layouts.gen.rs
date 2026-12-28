@@ -5,7 +5,7 @@
 )]
 
 use super::Generated;
-use crate::image::python::{Constant, Field};
+use crate::layout::{Constant, Field};
 
 pub(super) const GENERATED: &[Generated] = &[
     Generated {

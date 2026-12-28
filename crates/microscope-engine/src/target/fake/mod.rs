@@ -11,7 +11,7 @@ pub use scripted_runtime::{FlatUnwindInfo, ScriptedRuntime, scripted_runtime};
 use traps::{hit_harness, site_hit};
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use crate::target::errno::TargetErrno as Errno;
@@ -26,7 +26,7 @@ use crate::protocol::{
 use crate::unwind::{MemoryReader, RegisterFile};
 use crate::{
     AddressRange, CodeInstanceId, CodeInstanceKind, ExceptionDisposition, ImageAddress,
-    LaunchOptions, Path, PresentedFrame, SourceLocation, UnwindTermination, VirtualAddress,
+    LaunchOptions, PresentedFrame, SourceLocation, UnwindTermination, VirtualAddress,
     WatchpointHit, WatchpointOptions, WatchpointSpec,
 };
 
@@ -309,7 +309,10 @@ fn virtual_step_image_for(target: crate::TargetDescription) -> Arc<ModuleImage> 
     ))
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "table-driven matrix testing every signal and trap stop-classification branch"
+)]
 #[test]
 fn stop_classifier_preserves_signal_and_trap_provenance() {
     let metadata = |code| {

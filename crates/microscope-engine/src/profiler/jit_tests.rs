@@ -12,6 +12,49 @@ impl Drop for Removed {
     }
 }
 
+pub fn test_jit_image(address: u64, size: usize) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut writer = object::write::elf::Writer::new(object::Endianness::Little, true, &mut bytes);
+    let text = writer.add_section_name(b".text");
+    writer.reserve_file_header();
+    writer.reserve_null_section_index();
+    writer.reserve_section_index();
+    let code = writer.reserve(size, 16);
+    writer.reserve_shstrtab_section_index();
+    writer.reserve_shstrtab();
+    writer.reserve_section_headers();
+
+    writer
+        .write_file_header(&object::write::elf::FileHeader {
+            os_abi: 0,
+            abi_version: 0,
+            e_type: object::elf::ET_DYN,
+            e_machine: object::elf::EM_X86_64,
+            e_entry: 0,
+            e_flags: 0,
+        })
+        .expect("a header");
+    writer.write_align(16);
+    writer.write(&vec![0xcc; size]);
+    writer.write_shstrtab();
+    writer.write_null_section_header();
+    writer.write_section_header(&object::write::elf::SectionHeader {
+        name: Some(text),
+        sh_type: object::elf::SHT_PROGBITS,
+        sh_flags: u64::from(object::elf::SHF_ALLOC | object::elf::SHF_EXECINSTR),
+        sh_addr: address,
+        sh_offset: code as u64,
+        sh_size: size as u64,
+        sh_link: 0,
+        sh_info: 0,
+        sh_addralign: 16,
+        sh_entsize: 0,
+    });
+    writer.write_shstrtab_section_header();
+
+    bytes
+}
+
 fn function(start: u64, end: u64) -> Jitted {
     Jitted {
         entry: Entry {
@@ -76,7 +119,7 @@ fn a_new_program_forgets_the_old_ones_code() {
 
 #[test]
 fn registered_objects_are_read_when_unnamed_code_runs() {
-    let image = crate::debug_info::gdb_jit::test_image(0x7000_1000, 64);
+    let image = test_jit_image(0x7000_1000, 64);
     let entry = Box::new([0, 0, image.as_ptr() as u64, image.len() as u64]);
     let mut descriptor = Box::new([1_u64, 0, std::ptr::from_ref(&*entry) as u64]);
     let at = std::ptr::from_ref(&*descriptor) as u64;
@@ -114,8 +157,8 @@ fn registered_objects_are_read_when_unnamed_code_runs() {
 
 #[test]
 fn an_object_registered_at_a_reused_entry_is_read() {
-    let first = crate::debug_info::gdb_jit::test_image(0x7000_1000, 64);
-    let second = crate::debug_info::gdb_jit::test_image(0x7000_3000, 64);
+    let first = test_jit_image(0x7000_1000, 64);
+    let second = test_jit_image(0x7000_3000, 64);
     let mut entry = Box::new([0, 0, first.as_ptr() as u64, first.len() as u64]);
     let descriptor = Box::new([1_u64, 0, std::ptr::from_ref(&*entry) as u64]);
     let at = std::ptr::from_ref(&*descriptor) as u64;
@@ -146,9 +189,9 @@ fn an_object_registered_at_a_reused_entry_is_read() {
 
 #[test]
 fn an_object_listed_as_it_was_is_not_read_again() {
-    let mut first = crate::debug_info::gdb_jit::test_image(0x7000_1000, 64);
+    let mut first = test_jit_image(0x7000_1000, 64);
     let original = first.clone();
-    let second = crate::debug_info::gdb_jit::test_image(0x7000_3000, 64);
+    let second = test_jit_image(0x7000_3000, 64);
     let mut later = Box::new([0, 0, second.as_ptr() as u64, second.len() as u64]);
     let mut entry = Box::new([0, 0, first.as_ptr() as u64, first.len() as u64]);
     let mut descriptor = Box::new([1_u64, 0, std::ptr::from_ref(&*entry) as u64]);
@@ -178,7 +221,7 @@ fn an_object_listed_as_it_was_is_not_read_again() {
         "read again"
     );
 
-    first.copy_from_slice(&crate::debug_info::gdb_jit::test_image(0x7000_5000, 64));
+    first.copy_from_slice(&test_jit_image(0x7000_5000, 64));
     entry[1] = 1;
     std::hint::black_box((&first, &entry));
     assert_eq!(refresh(&mut jit, 0x7000_5008), [0x7000_5000]);
@@ -417,7 +460,7 @@ fn the_map_is_read_on_only_for_samples_taken_after_it_was_last_read() {
 
 #[test]
 fn a_registered_object_that_places_no_code_is_a_problem() {
-    let image = crate::debug_info::gdb_jit::test_image(0x7000_1000, 0);
+    let image = test_jit_image(0x7000_1000, 0);
     let entry = Box::new([0, 0, image.as_ptr() as u64, image.len() as u64]);
     let descriptor = Box::new([1_u64, 0, std::ptr::from_ref(&*entry) as u64]);
     let at = std::ptr::from_ref(&*descriptor) as u64;
@@ -566,7 +609,7 @@ proptest::proptest! {
 
 #[test]
 fn code_nothing_names_is_read_for_at_most_once_a_while() {
-    let image = crate::debug_info::gdb_jit::test_image(0x7000_1000, 64);
+    let image = test_jit_image(0x7000_1000, 64);
     let entry = Box::new([0, 0, image.as_ptr() as u64, image.len() as u64]);
     let mut descriptor = Box::new([1_u64, 0, 0]);
     let at = std::ptr::from_ref(&*descriptor) as u64;

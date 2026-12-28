@@ -4,6 +4,51 @@
 /// How much of a stack copy a reader that fell behind keeps.
 pub const SHORT_STACK_BYTES: u32 = 512;
 
+/// OS-neutral sampling event kind mapped to platform-specific PMU/software
+/// event selectors inside each OS backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SampleEventKind {
+    Cycles,
+    Instructions,
+    BranchMisses,
+    CacheMisses,
+    PageFaults,
+    MinorFaults,
+    MajorFaults,
+    Raw(u64),
+}
+
+impl SampleEventKind {
+    /// Returns `true` for kernel software events (fault counters) rather than
+    /// hardware PMU counters.
+    #[must_use]
+    pub const fn is_software(self) -> bool {
+        matches!(
+            self,
+            Self::PageFaults | Self::MinorFaults | Self::MajorFaults
+        )
+    }
+}
+
+/// OS-neutral profiling source passed from the profiler session into the
+/// platform sampling backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PerfSource {
+    Clock {
+        period: std::time::Duration,
+    },
+    Event {
+        event: SampleEventKind,
+        period: u64,
+        freq: bool,
+    },
+    Breakpoint {
+        address: u64,
+        period: u64,
+    },
+    Mappings,
+}
+
 /// Which opportunistic hardware PMU counters to open alongside a recording.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HwCounters {
@@ -325,9 +370,9 @@ impl std::fmt::Display for MapError {
     }
 }
 
-/// Filled and reusable byte blocks exchanged between a ring reader and the processor.
+/// Filled and reusable sample blocks exchanged between a backend sampler and the processor.
 #[derive(Debug, Default)]
 pub struct Blocks {
-    pub filled: Vec<Vec<u8>>,
-    pub emptied: Vec<Vec<u8>>,
+    pub filled: Vec<super::sample_event::SampleBlock>,
+    pub emptied: Vec<super::sample_event::SampleBlock>,
 }

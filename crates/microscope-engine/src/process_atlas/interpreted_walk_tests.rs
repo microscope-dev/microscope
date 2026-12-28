@@ -410,3 +410,106 @@ fn walk_python_walks_deep_chains_up_to_256_frames_and_marks_bounded_beyond() {
     assert_eq!(parsed_cap.end, PyEnd::Bounded);
     assert_eq!(parsed_cap.frames.len(), 256);
 }
+
+#[test]
+fn walk_python_untags_stack_refs_and_reports_gil_and_base_frame_states() {
+    use super::super::sampler_wire::{Gil, StackEnd as PyEnd, decode as decode_py};
+
+    let layout = RawPyLayout {
+        thread_native_id: 0,
+        thread_current_frame: 8,
+        cframe_current_frame: ABSENT,
+        thread_base_frame: 16,
+        thread_running_task: ABSENT,
+        thread_holds_gil: 24,
+        thread_gil_requested: 28,
+        thread_interp: ABSENT,
+        interp_ceval_gil: ABSENT,
+        gil_locked: ABSENT,
+        gil_holder: ABSENT,
+        gil_enabled: ABSENT,
+        frame_executable: 0,
+        frame_previous: 8,
+        frame_instruction: 16,
+        frame_owner: 24,
+        frame_tlbc_index: ABSENT,
+        code_qualname: 0,
+        code_firstlineno: 8,
+        code_linetable: 16,
+        code_code_adaptive: 24,
+        code_tlbc: ABSENT,
+        code_array_size: ABSENT,
+        code_array_entries: ABSENT,
+        stack_refs: 1,
+        owner_entry: 3,
+        runtime_interpreters_head: ABSENT,
+        interp_next: ABSENT,
+        interp_threads_head: ABSENT,
+        thread_next: ABSENT,
+        frame_function: ABSENT,
+        pad: 0,
+        runtime: 0,
+        ns_dev: 0,
+        ns_ino: 0,
+    };
+
+    let state = 0x10_0000_u64;
+    let code = 0x20_0000_u64;
+    let frame = 0x30_0000_u64;
+    let base = 0x30_0100_u64;
+
+    let run = |executable: u64, prev: u64, holds_gil: u32, gil_req: u32| -> Vec<u8> {
+        let mut mem: BTreeMap<u64, u64> = BTreeMap::from([
+            (state, 42),
+            (state + 8, frame),
+            (state + 16, base),
+            (
+                state + 24,
+                u64::from(holds_gil) | (u64::from(gil_req) << 32),
+            ),
+            (code, 0x9001),
+            (code + 8, 12),
+            (code + 16, 0x9002),
+            (frame, executable),
+            (frame + 8, prev),
+            (frame + 16, code + 26),
+            (frame + 24, 0),
+        ]);
+        let _ = &mut mem;
+        let read = |addr: u64, out: &mut [u8]| {
+            let aligned = addr & !7;
+            let shift = (addr & 7) as usize;
+            let Some(&word) = mem.get(&aligned) else {
+                return false;
+            };
+            let bytes = word.to_le_bytes();
+            let Some(slice) = bytes.get(shift..shift + out.len()) else {
+                return false;
+            };
+            out.copy_from_slice(slice);
+            true
+        };
+        let mut out = Vec::new();
+        walk_python(&layout, 8, 7, 42, state, &read, &mut out);
+        out
+    };
+
+    // Deferred `_PyStackRef` tag bit 0 (`code | 1`) untags cleanly to `code`.
+    let held = run(code | 1, base, 1, 0);
+    let parsed = decode_py(&held).expect("decode tagged stack ref");
+    assert_eq!((parsed.end, parsed.gil), (PyEnd::Complete, Gil::Held));
+    assert_eq!(parsed.frames.len(), 1);
+    assert_eq!(parsed.frames[0].code, code);
+    assert_eq!(parsed.frames[0].offset, 2);
+
+    // Reaching null before `base_frame` marks `BeforeBase`, and `gil_req != 0` reports `Waiting`.
+    let before_base = run(code, 0, 0, 1);
+    let parsed = decode_py(&before_base).expect("decode before base");
+    assert_eq!((parsed.end, parsed.gil), (PyEnd::BeforeBase, Gil::Waiting));
+
+    // A non-pointer `_PyStackRef` tag (bits `0b10` or `0b11`) aborts as unreadable.
+    let bad_tag = run(code | 3, base, 0, 0);
+    let parsed = decode_py(&bad_tag).expect("decode bad tag");
+    assert_eq!((parsed.end, parsed.gil), (PyEnd::Unreadable, Gil::Released));
+    assert!(parsed.frames.is_empty());
+}

@@ -105,11 +105,11 @@ pub struct ViewCheck {
     pub renderers: Arc<[Arc<Renderer>]>,
 }
 
+pub use crate::runtime_extensions::ExceptionStops;
 pub use microscope_core::{
     BreakpointSpec, DebugFileOptions, ExceptionFilter, KernelSource, LanguageExceptionKind,
     NumberKind, PresentedFrame, Renderer, StepKind, StopId, VariableQuery, WatchAccess,
 };
-pub use microscope_runtimes::ExceptionStops;
 pub use microscope_runtimes::runtime_model::RuntimeEvalResult;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

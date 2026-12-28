@@ -24,7 +24,7 @@ use super::{ActiveKind, Controller, StepStart, TargetError, backend_error};
 use crate::target::traits::LiveTraceOps;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct StepLoops {
+pub struct StepLoops {
     enclosing: FunctionId,
 
     activation: Activation,

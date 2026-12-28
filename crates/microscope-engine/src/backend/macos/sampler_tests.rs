@@ -2,7 +2,11 @@
 //! off-CPU synthesis, `posix_spawn` child following, SDK probes, `SIGKILL`
 //! crash safety, overhead/suspend latency, and cross-OS `.usprof` readability.
 
-#![allow(clippy::cast_precision_loss, clippy::too_many_lines)]
+#![allow(
+    clippy::cast_precision_loss,
+    clippy::too_many_lines,
+    reason = "live macOS profiler integration tests compute timing ratios and run multi-step harness assertions"
+)]
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,7 +15,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::profiler::{Profile, RecordOptions, SampleSource, StackView, record};
-use crate::target::perf_decode;
 
 use super::perf::{EventOptions, LaunchOptions, Source, launch};
 
@@ -421,30 +424,32 @@ int main(void) {
     .expect("launch new code");
     launched.gate.open().expect("open launch gate");
 
-    let mut bytes = Vec::new();
+    let mut events = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(30);
     while !launched.exit.is_finished() {
-        launched.events.drain(&mut bytes);
+        launched.events.drain_events(&mut events);
         assert!(Instant::now() < deadline, "the new code timed out");
         std::thread::sleep(Duration::from_millis(5)); // sleep-ok: poll
     }
-    launched.events.drain(&mut bytes);
+    launched.events.drain_events(&mut events);
     let status = launched.exit.join().expect("join exit").expect("status");
     assert!(status.success());
 
     let (mut images, mut generated, mut unowned) = (0, 0, Vec::new());
     let mut mapped: Vec<(std::ops::Range<u64>, bool)> = Vec::new();
-    let mut rest = bytes.as_slice();
-    while let Some(next) = perf_decode::next(rest) {
-        let (record, length) = next.expect("a record");
-        rest = &rest[length..];
-        match record {
-            perf_decode::Record::Mmap(mmap) => {
-                let range = mmap.start..mmap.start + mmap.length;
-                mapped.push((range, mmap.path == b"//anon"));
+    for event in &events {
+        match event {
+            crate::target::sample_event::SampleEvent::Mmap {
+                start,
+                length,
+                path,
+                ..
+            } => {
+                let range = *start..*start + *length;
+                mapped.push((range, path == b"//anon"));
             }
-            perf_decode::Record::Sample(sample) => {
-                let pc = sample.registers.iter().nth(32).expect("a program counter");
+            crate::target::sample_event::SampleEvent::Sample(sample) => {
+                let pc = sample.register_u64(32).expect("a program counter");
                 match mapped.iter().find(|(range, _)| range.contains(&pc)) {
                     Some((_, true)) => generated += 1,
                     Some((_, false)) => images += 1,
@@ -547,7 +552,7 @@ int main(void) {
     let deadline = Instant::now() + Duration::from_secs(30);
     let status = loop {
         buf.clear();
-        total_blocks += launched.events.drain(&mut buf);
+        total_blocks += launched.events.drain_events(&mut buf);
         if launched.exit.is_finished() {
             break launched
                 .exit
@@ -717,7 +722,7 @@ fn live_macos_profiler_sigkill_survival_100_runs() {
         let mut buf = Vec::new();
         loop {
             buf.clear();
-            let _ = launched.events.drain(&mut buf);
+            let _ = launched.events.drain_events(&mut buf);
             std::thread::sleep(Duration::from_millis(1)); // sleep-ok: parked
         }
     }

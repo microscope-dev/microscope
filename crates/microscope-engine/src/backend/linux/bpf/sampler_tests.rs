@@ -329,6 +329,90 @@ fn sampler_bpf_object_obeys_static_safety_invariants() {
     crate::backend::linux::bpf::assert_object_safe("sampler.bpf.o", OBJECT);
 }
 
+#[test]
+fn wire_constants_match_bpf_headers() {
+    use crate::process_atlas::sampler_wire as w;
+
+    let headers = concat!(
+        include_str!("records.h"),
+        "\n",
+        include_str!("python.bpf.h"),
+        "\n",
+        include_str!("v8.bpf.h"),
+        "\n",
+        include_str!("go.bpf.h"),
+    );
+
+    let find_c_value = |name: &str| -> u64 {
+        for raw_line in headers.lines() {
+            let line = raw_line.trim();
+            if let Some(rest) = line.strip_prefix("#define ")
+                && let Some(after) = rest.strip_prefix(name)
+                && after.starts_with(char::is_whitespace)
+            {
+                let token = after.split_whitespace().next().unwrap();
+                return token.strip_prefix("0x").map_or_else(
+                    || token.parse().unwrap(),
+                    |hex| u64::from_str_radix(hex, 16).unwrap(),
+                );
+            }
+            if let Some(after) = line.strip_prefix(name)
+                && let Some(rhs) = after.trim_start().strip_prefix('=')
+            {
+                let token = rhs.trim().trim_end_matches(',').trim();
+                return token.parse().unwrap();
+            }
+        }
+        panic!("constant `{name}` not found in BPF headers");
+    };
+
+    let expected: &[(&str, u64)] = &[
+        ("RECORD_PY_STACK", u64::from(w::RECORD_PY_STACK)),
+        ("RECORD_V8_STACK", u64::from(w::RECORD_V8_STACK)),
+        ("RECORD_GO_STACK", u64::from(w::RECORD_GO_STACK)),
+        ("RECORD_MOMENT", u64::from(w::RECORD_MOMENT)),
+        ("PY_ABSENT", u64::from(w::ABSENT)),
+        ("PY_FRAMES", w::PY_FRAMES as u64),
+        ("PY_SEARCH", w::PY_SEARCH as u64),
+        ("PY_END_COMPLETE", u64::from(w::PY_END_COMPLETE)),
+        ("PY_END_BOUNDED", u64::from(w::PY_END_BOUNDED)),
+        ("PY_END_UNREADABLE", u64::from(w::PY_END_UNREADABLE)),
+        ("PY_END_NO_LAYOUT", u64::from(w::PY_END_NO_LAYOUT)),
+        ("PY_END_NO_THREAD", u64::from(w::PY_END_NO_THREAD)),
+        ("PY_END_STALE", u64::from(w::PY_END_STALE)),
+        ("PY_END_BEFORE_BASE", u64::from(w::PY_END_BEFORE_BASE)),
+        ("PY_GIL_UNKNOWN", u64::from(w::PY_GIL_UNKNOWN)),
+        ("PY_GIL_HELD", u64::from(w::PY_GIL_HELD)),
+        ("PY_GIL_WAITING", u64::from(w::PY_GIL_WAITING)),
+        ("PY_GIL_RELEASED", u64::from(w::PY_GIL_RELEASED)),
+        ("PY_GIL_OFF", u64::from(w::PY_GIL_OFF)),
+        ("V8_FRAMES", w::V8_FRAMES as u64),
+        ("V8_STEPS", w::V8_STEPS as u64),
+        ("V8_END_COMPLETE", u64::from(w::V8_END_COMPLETE)),
+        ("V8_END_BOUNDED", u64::from(w::V8_END_BOUNDED)),
+        ("V8_END_UNREADABLE", u64::from(w::V8_END_UNREADABLE)),
+        ("V8_END_NO_LAYOUT", u64::from(w::V8_END_NO_LAYOUT)),
+        ("V8_ISOLATE_UNPLACED", u64::from(w::V8_ISOLATE_UNPLACED)),
+        ("V8_ISOLATE_OFFSET", u64::from(w::V8_ISOLATE_OFFSET)),
+        ("V8_ISOLATE_SLOT", u64::from(w::V8_ISOLATE_SLOT)),
+        ("V8_ISOLATE_NOT_READ", u64::from(w::V8_ISOLATE_NOT_READ)),
+        ("V8_ISOLATE_READ", u64::from(w::V8_ISOLATE_READ)),
+        ("V8_ISOLATE_UNREADABLE", u64::from(w::V8_ISOLATE_UNREADABLE)),
+        ("GO_TLS_UNPLACED", u64::from(w::GO_TLS_UNPLACED)),
+        ("GO_TLS_OFFSET", u64::from(w::GO_TLS_OFFSET)),
+        ("GO_TLS_SLOT", u64::from(w::GO_TLS_SLOT)),
+        ("GO_VDSO_FRAME", w::GO_VDSO_FRAME),
+    ];
+
+    for &(name, rust_val) in expected {
+        assert_eq!(
+            find_c_value(name),
+            rust_val,
+            "BPF header constant `{name}` drifted from sampler_wire.rs"
+        );
+    }
+}
+
 fn v8_record(isolate_read: u8, isolate: u64) -> Vec<u8> {
     let header = RawV8StackRecord {
         header: RawRecord {

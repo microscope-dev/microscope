@@ -32,10 +32,7 @@ use super::{
     seize_untraced_threads, settle_fork_child, start, track_fork_child,
 };
 
-pub(crate) fn handle_orphan_wait<P: LiveTraceOps>(
-    ctrl: &mut Controller<P>,
-    status: WaitEvent,
-) -> bool {
+pub fn handle_orphan_wait<P: LiveTraceOps>(ctrl: &mut Controller<P>, status: WaitEvent) -> bool {
     let pid = status.pid();
     let Some(orphans) = ctrl.session.orphans_mut() else {
         return !ctrl.session.is_idle();
@@ -111,7 +108,7 @@ pub(crate) fn handle_orphan_wait<P: LiveTraceOps>(
     clippy::too_many_lines,
     reason = "one reset per piece of state an exec replaces"
 )]
-pub(crate) fn handle_exec_event<P: LiveTraceOps>(ctrl: &mut Controller<P>, pid: Pid) -> Result<()> {
+pub fn handle_exec_event<P: LiveTraceOps>(ctrl: &mut Controller<P>, pid: Pid) -> Result<()> {
     let Some(old_tid) = event_message_of(ctrl, pid)? else {
         return super::super::run_control::handle_classified_stop(
             ctrl,
@@ -285,7 +282,7 @@ pub(crate) fn handle_exec_event<P: LiveTraceOps>(ctrl: &mut Controller<P>, pid: 
     super::super::run_control::begin_visible_stop(ctrl, pid, reason)
 }
 
-pub(crate) fn drain_queued_traps<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<bool> {
+pub fn drain_queued_traps<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<bool> {
     let inferior = ctrl.session.inferior_mut().ok_or(Error::NotRunning)?;
     if !inferior.origin.seized() {
         return Ok(false);
@@ -314,7 +311,7 @@ pub(crate) fn drain_queued_traps<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> R
 
     Ok(resumed)
 }
-pub(crate) fn drain_requested_stops<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<bool> {
+pub fn drain_requested_stops<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<bool> {
     let inferior = ctrl.session.inferior_mut().ok_or(Error::NotRunning)?;
     if inferior.origin.seized() {
         return Ok(false);
@@ -370,7 +367,7 @@ fn resume_to_drain<P: LiveTraceOps>(ctrl: &mut Controller<P>, pid: Pid) -> Resul
     Ok(())
 }
 
-pub(crate) fn handle_terminal<P: LiveTraceOps>(
+pub fn handle_terminal<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
     pid: Pid,
     mut status: ExitStatus,
@@ -486,7 +483,7 @@ fn seize_threads_left<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<bool>
         seized => seized,
     }
 }
-pub(crate) fn thread_exited<P: LiveTraceOps>(
+pub fn thread_exited<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
     pid: Pid,
     status: ExitStatus,
@@ -562,7 +559,7 @@ pub(crate) fn thread_exited<P: LiveTraceOps>(
     Ok(())
 }
 
-pub(crate) fn begin_shutdown<P: LiveTraceOps>(ctrl: &mut Controller<P>, reply: Option<Reply<()>>) {
+pub fn begin_shutdown<P: LiveTraceOps>(ctrl: &mut Controller<P>, reply: Option<Reply<()>>) {
     debug_assert!(
         ctrl.shutdown.is_none(),
         "shutdown began twice, which drops the first shutdown's reply"
@@ -629,7 +626,7 @@ fn finish_shutdown<P: LiveTraceOps>(ctrl: &mut Controller<P>, result: Result<()>
         let _ = reply.send(result);
     }
 }
-pub(crate) fn absorb_untracked_wait<P: LiveTraceOps>(
+pub fn absorb_untracked_wait<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
     status: &WaitEvent,
 ) -> bool {
@@ -721,10 +718,7 @@ fn settle_stopped_fork_children<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Op
         waiter: inferior.waiter.take(),
     })
 }
-pub(crate) fn handle_shutdown_wait<P: LiveTraceOps>(
-    ctrl: &mut Controller<P>,
-    status: WaitEvent,
-) -> bool {
+pub fn handle_shutdown_wait<P: LiveTraceOps>(ctrl: &mut Controller<P>, status: WaitEvent) -> bool {
     let attached = ctrl.session.inferior().is_some_and(|inferior| {
         inferior.origin == InferiorOrigin::Attached || ctrl.ending == super::super::Ending::Release
     });
@@ -776,10 +770,7 @@ pub(crate) fn handle_shutdown_wait<P: LiveTraceOps>(
 
     !ctrl.session.is_idle()
 }
-pub(crate) fn handle_detach_wait<P: LiveTraceOps>(
-    ctrl: &mut Controller<P>,
-    status: WaitEvent,
-) -> bool {
+pub fn handle_detach_wait<P: LiveTraceOps>(ctrl: &mut Controller<P>, status: WaitEvent) -> bool {
     let result = match status {
         WaitEvent::Exited(pid, code) => {
             handle_terminal(ctrl, pid, ExitStatus::Code(i64::from(code)))
@@ -856,7 +847,7 @@ pub(crate) fn handle_detach_wait<P: LiveTraceOps>(
 
     !ctrl.session.is_idle()
 }
-pub(crate) fn detach_when_stopped<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<()> {
+pub fn detach_when_stopped<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<()> {
     let Some(inferior) = ctrl.session.inferior() else {
         return Ok(());
     };
@@ -987,10 +978,7 @@ fn handle_fork_during_detach<P: LiveTraceOps>(ctrl: &mut Controller<P>, parent: 
     track_fork_child(ctrl, child, sites, false);
     Ok(())
 }
-pub(crate) fn handle_vfork_event<P: LiveTraceOps>(
-    ctrl: &mut Controller<P>,
-    parent: Pid,
-) -> Result<()> {
+pub fn handle_vfork_event<P: LiveTraceOps>(ctrl: &mut Controller<P>, parent: Pid) -> Result<()> {
     let Some(child) = event_message_of(ctrl, parent)? else {
         return super::super::run_control::handle_classified_stop(
             ctrl,
@@ -1011,10 +999,7 @@ pub(crate) fn handle_vfork_event<P: LiveTraceOps>(
     super::super::internal_stops::begin_internal_stop(ctrl)?;
     super::super::run_control::restart_after_internal(ctrl, parent)
 }
-pub(crate) fn handle_vfork_done<P: LiveTraceOps>(
-    ctrl: &mut Controller<P>,
-    parent: Pid,
-) -> Result<()> {
+pub fn handle_vfork_done<P: LiveTraceOps>(ctrl: &mut Controller<P>, parent: Pid) -> Result<()> {
     let inferior = ctrl.session.inferior_mut().ok_or(Error::NotRunning)?;
 
     if inferior.vfork_windows.remove(&parent).is_some() {
@@ -1027,10 +1012,7 @@ pub(crate) fn handle_vfork_done<P: LiveTraceOps>(
 
     super::super::run_control::restart_after_internal(ctrl, parent)
 }
-pub(crate) fn end_vfork_window_of<P: LiveTraceOps>(
-    ctrl: &mut Controller<P>,
-    thread: Pid,
-) -> Result<()> {
+pub fn end_vfork_window_of<P: LiveTraceOps>(ctrl: &mut Controller<P>, thread: Pid) -> Result<()> {
     let Some(inferior) = ctrl.session.inferior_mut() else {
         return Ok(());
     };
@@ -1051,7 +1033,7 @@ fn close_vfork_windows_if_empty<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Re
 }
 /// Lifts all parent `0xCC` traps before resuming a vforking parent because the `vfork` child
 /// shares the parent's `mm_struct` until `exec` or `_exit`.
-pub(crate) fn settle_vfork_windows<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<bool> {
+pub fn settle_vfork_windows<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<bool> {
     let Some(inferior) = ctrl.session.inferior_mut() else {
         return Ok(false);
     };
@@ -1141,10 +1123,10 @@ fn handle_clone_during_detach<P: LiveTraceOps>(
 
     Ok(())
 }
-pub(crate) fn detach_inferior<P: LiveTraceOps>(ctrl: &mut Controller<P>) {
+pub fn detach_inferior<P: LiveTraceOps>(ctrl: &mut Controller<P>) {
     detach_inferior_reporting(ctrl, None);
 }
-pub(crate) fn detach_inferior_reporting<P: LiveTraceOps>(
+pub fn detach_inferior_reporting<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
     mut first_error: Option<Error>,
 ) {
@@ -1227,7 +1209,7 @@ pub(crate) fn detach_inferior_reporting<P: LiveTraceOps>(
     answer_overtaken_kill(kill);
     finish_shutdown(ctrl, first_error.map_or(Ok(()), Err));
 }
-pub(crate) fn kill<P: LiveTraceOps>(ctrl: &mut Controller<P>, reply: Reply<()>) {
+pub fn kill<P: LiveTraceOps>(ctrl: &mut Controller<P>, reply: Reply<()>) {
     match ctrl.session.traced() {
         None => {
             let _ = reply.send(Err(Error::NotRunning));
@@ -1251,7 +1233,7 @@ pub(crate) fn kill<P: LiveTraceOps>(ctrl: &mut Controller<P>, reply: Reply<()>) 
         }
     }
 }
-pub(crate) fn terminate<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<()> {
+pub fn terminate<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<()> {
     let inferior = ctrl.session.inferior_mut().ok_or(Error::NotRunning)?;
     let signal = Signal::SIGTERM;
     inferior.terminating = Some(Terminating {
@@ -1283,14 +1265,14 @@ pub(crate) fn terminate<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<()>
 
     Ok(())
 }
-pub(crate) fn kill_inferior<P: LiveTraceOps>(ctrl: &Controller<P>) -> Result<()> {
+pub fn kill_inferior<P: LiveTraceOps>(ctrl: &Controller<P>) -> Result<()> {
     let Some(inferior) = ctrl.session.inferior() else {
         return Ok(());
     };
 
     ctrl.ptrace.kill(inferior.tgid, Signal::SIGKILL)
 }
-pub(crate) fn fail_inferior<P: LiveTraceOps>(ctrl: &mut Controller<P>, error: Error) {
+pub fn fail_inferior<P: LiveTraceOps>(ctrl: &mut Controller<P>, error: Error) {
     record!("inferior failed: {error}");
     if let Some(reply) = ctrl.session.take_launch() {
         let _ = reply.send(Err(error));
@@ -1338,7 +1320,7 @@ fn answer_overtaken_kill(kill: Option<Reply<()>>) {
     }
 }
 
-pub(crate) fn requested_pid(requested: ProcessId) -> Result<Pid> {
+pub fn requested_pid(requested: ProcessId) -> Result<Pid> {
     i32::try_from(requested.get())
         .ok()
         .filter(|raw| *raw > 0)

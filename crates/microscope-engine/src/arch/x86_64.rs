@@ -33,6 +33,7 @@ const RETURN_ADDRESS_BYTES: u64 = 8;
 const SYS_EXIT: i64 = 60;
 const SYS_EXIT_GROUP: i64 = 231;
 
+#[must_use]
 pub const fn stack_after_return(entry_stack: u64) -> u64 {
     entry_stack.wrapping_add(RETURN_ADDRESS_BYTES)
 }
@@ -84,14 +85,17 @@ impl std::fmt::Debug for Registers {
 }
 
 impl Registers {
+    #[must_use]
     pub const fn from_raw(raw: UserRegs) -> Self {
         Self(raw)
     }
 
+    #[must_use]
     pub const fn raw(&self) -> &UserRegs {
         &self.0
     }
 
+    #[must_use]
     pub const fn from_general_registers(values: [u64; GENERAL_REGISTER_COUNT]) -> Self {
         let [
             r15,
@@ -154,6 +158,7 @@ impl Registers {
     }
 
     #[cfg(test)]
+    #[must_use]
     pub const fn general_registers(&self) -> [u64; GENERAL_REGISTER_COUNT] {
         let r = &self.0;
         [
@@ -163,6 +168,7 @@ impl Registers {
         ]
     }
 
+    #[must_use]
     pub const fn program_counter(&self) -> VirtualAddress {
         VirtualAddress::new(self.0.rip)
     }
@@ -171,6 +177,7 @@ impl Registers {
         self.0.rip = address.get();
     }
 
+    #[must_use]
     pub const fn stack_pointer(&self) -> u64 {
         self.0.rsp
     }
@@ -180,10 +187,12 @@ impl Registers {
         self.0.rsp = value;
     }
 
+    #[must_use]
     pub const fn frame_pointer(&self) -> u64 {
         self.0.rbp
     }
 
+    #[must_use]
     pub const fn thread_pointer(&self) -> u64 {
         self.0.fs_base
     }
@@ -192,6 +201,7 @@ impl Registers {
         self.0.fs_base = value;
     }
 
+    #[must_use]
     pub const fn arguments(&self) -> [u64; 6] {
         let r = &self.0;
         [r.rdi, r.rsi, r.rdx, r.rcx, r.r8, r.r9]
@@ -201,12 +211,14 @@ impl Registers {
         self.0.rdi = value;
     }
 
+    #[must_use]
     pub const fn return_value(&self) -> u64 {
         self.0.rax
     }
 
     /// Returns the full signed 32-bit `exit_group`/`exit` argument when it
     /// differs from the 8-bit `wait4` status (`raw & 0xff`).
+    #[must_use]
     pub const fn exit_syscall_code(&self) -> Option<i32> {
         let nr = self.0.orig_rax.cast_signed();
         if nr == SYS_EXIT_GROUP || nr == SYS_EXIT {
@@ -242,11 +254,13 @@ impl Registers {
         self.0.rsp = pending.stack;
     }
 
+    #[must_use]
     pub const fn syscall_number(&self) -> u64 {
         self.0.orig_rax
     }
 
     /// Identifies 32-bit compat syscalls (`AUDIT_ARCH_I386`) from the `__USER32_CS` segment (`0x23`).
+    #[must_use]
     pub const fn syscall_audit_arch(&self) -> u32 {
         const COMPAT_CODE_SEGMENT: u64 = 0x23;
         if self.0.cs == COMPAT_CODE_SEGMENT {
@@ -256,6 +270,7 @@ impl Registers {
         }
     }
 
+    #[must_use]
     pub const fn syscall_arguments(&self, audit_arch: u32) -> [u64; 6] {
         let r = &self.0;
         if audit_arch == AUDIT_ARCH_X86_64 {
@@ -273,6 +288,7 @@ impl Registers {
         }
     }
 
+    #[must_use]
     pub const fn syscall_result(&self) -> u64 {
         self.0.rax
     }
@@ -291,11 +307,13 @@ impl Registers {
         ] = arguments;
     }
 
+    #[must_use]
     pub const fn after_syscall_instruction(&self, at: VirtualAddress) -> bool {
         self.0.rip == at.get().wrapping_add(SYSCALL_INSTRUCTION.len() as u64)
     }
 
     /// Returns true if the kernel stopped inside a syscall that will rewind `rip` and restart on resume.
+    #[must_use]
     pub const fn restarts_call(&self) -> bool {
         const ERESTARTSYS: i64 = 512;
         const ERESTARTNOINTR: i64 = 513;
@@ -308,6 +326,7 @@ impl Registers {
             )
     }
 
+    #[must_use]
     pub fn register_file(&self) -> RegisterFile {
         RegisterFile::new(
             GENERAL_REGISTERS
@@ -317,6 +336,7 @@ impl Registers {
         )
     }
 
+    #[must_use]
     pub fn next_instruction_file(&self) -> RegisterFile {
         let mut registers = self.register_file();
         registers.set(FS_BASE, self.0.fs_base);
@@ -329,6 +349,7 @@ impl Registers {
         registers
     }
 
+    #[must_use]
     pub fn variable_register(&self, dwarf: DwarfRegister) -> Option<VariableRegister> {
         let (index, (register, value)) = GENERAL_REGISTERS
             .iter()
@@ -375,6 +396,7 @@ impl Registers {
         })
     }
 
+    #[must_use]
     pub fn snapshot(
         registers: Option<&Self>,
         floating: Option<&FloatingRegisters>,
@@ -530,6 +552,7 @@ pub fn caller_variable_register(
 
 pub const PROGRAM_COUNTER: u32 = 16;
 
+#[must_use]
 pub const fn is_program_counter(register: RegisterId) -> bool {
     register.get() == PROGRAM_COUNTER
 }
@@ -542,14 +565,17 @@ pub const XSTATE_MAX_SIZE: usize = 2688;
 pub struct FloatingRegisters(Arc<[u8]>);
 
 impl FloatingRegisters {
+    #[must_use]
     pub fn from_fxsave(bytes: &[u8; FLOATING_REGISTERS_SIZE]) -> Self {
         Self(Arc::from(bytes.as_slice()))
     }
 
+    #[must_use]
     pub fn from_xstate(bytes: &[u8]) -> Option<Self> {
         (bytes.len() >= FLOATING_REGISTERS_SIZE).then(|| Self(Arc::from(bytes)))
     }
 
+    #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
@@ -577,10 +603,12 @@ const XFEATURE_MASK_HI16_ZMM: u64 = 1 << 7;
 const XFEATURE_MASK_AVX512: u64 =
     XFEATURE_MASK_OPMASK | XFEATURE_MASK_ZMM_HI256 | XFEATURE_MASK_HI16_ZMM;
 
+#[must_use]
 pub const fn is_floating_register(dwarf: DwarfRegister) -> bool {
     matches!(dwarf.number(), 17..=40)
 }
 
+#[must_use]
 pub fn floating_variable_register(
     registers: &FloatingRegisters,
     dwarf: DwarfRegister,

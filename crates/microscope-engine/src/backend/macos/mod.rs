@@ -5,7 +5,6 @@
 //! introducing `unsafe` outside [`sys`].
 
 mod agent_files;
-pub mod bpf;
 mod debug;
 mod debug_handler;
 pub(crate) mod debug_modules;
@@ -54,10 +53,9 @@ pub use debug_modules::in_system_cache;
 pub(crate) use host::process_exe_link;
 pub use host::{
     ProcessAccessTable, ProcessHandle, current_thread_id, descendant_pids,
-    hardware_cycles_error_detail, host_cpu_model, jit_fallback_jitdump_paths, jit_identify,
-    jit_read_jitdump, jit_read_map_with_identity, list_attachable_processes, listening_tcp_ports,
-    load_system_cached_module, loopback_listeners, mapped_executable_paths, monotonic_ns,
-    open_in_sysroot, open_regular_path, open_sysroot, own_vdso, pid_namespace_id,
+    hardware_cycles_error_detail, host_cpu_model, jit_identify, list_attachable_processes,
+    listening_tcp_ports, load_system_cached_module, loopback_listeners, mapped_executable_paths,
+    monotonic_ns, open_in_sysroot, open_regular_path, open_sysroot, own_vdso, pid_namespace_id,
     poll_socket_and_wake, process_began_by, process_cmdline, process_environ,
     process_executable_path, set_tcp_quickack,
 };
@@ -83,9 +81,11 @@ pub enum ControllerJoin {
 }
 
 impl ControllerJoin {
-    pub fn join(self) -> std::result::Result<(), ()> {
+    pub fn join(self) -> Result<()> {
         match self {
-            Self::Thread(thread) => thread.join().map_err(|_| ()),
+            Self::Thread(thread) => thread
+                .join()
+                .map_err(|_| crate::Error::BackendThreadPanicked),
         }
     }
 }
@@ -95,7 +95,8 @@ pub struct GroupBackend {
 }
 
 impl GroupBackend {
-    pub fn join(self) -> std::result::Result<(), ()> {
+    pub fn join(self) -> Result<()> {
+        drop(self);
         Ok(())
     }
 }
@@ -148,10 +149,13 @@ pub fn spawn_group(
     let program = watch::Sender::new(Arc::clone(&debug_info.image));
     let current = program.subscribe();
     let follows = policy.mode != crate::FollowMode::None;
-    let following = Arc::new(group_following::Following::new(group_following::Policy {
-        policy,
-        launched: Some(executable.identity.inode),
-    }));
+    let following = Arc::new(group_following::Following::new(
+        group_following::Policy {
+            policy,
+            launched: Some(executable.identity.inode),
+        },
+        None,
+    ));
     let (tx, notices) = tokio::sync::mpsc::unbounded_channel();
     let hub = if follows {
         Some(group::MacosGroupHub::new(
@@ -205,9 +209,9 @@ pub fn spawn_group(
     ))
 }
 
-pub fn clear_ambient_caps_on_exec(_command: &mut std::process::Command) {}
+pub const fn clear_ambient_caps_on_exec(_command: &mut std::process::Command) {}
 
-pub fn trace_on_exec(_command: &mut std::process::Command) {}
+pub const fn trace_on_exec(_command: &mut std::process::Command) {}
 
 #[must_use]
 pub fn process_path(pid: u32) -> Option<PathBuf> {
@@ -282,7 +286,7 @@ pub fn target_thread_ids(
 }
 
 #[must_use]
-pub fn target_thread_id(
+pub const fn target_thread_id(
     _process: u32,
     thread: u64,
 ) -> Option<crate::runtime_model::TargetThreadId> {
@@ -367,6 +371,7 @@ pub struct Asleep {
 
 #[cfg(test)]
 impl Asleep {
+    #[must_use]
     pub fn from_record(record: &[u8]) -> Option<Self> {
         let fields: Vec<&[u8]> = record.trim_ascii().split(|byte| *byte == b' ').collect();
         let [number, arguments @ .., stack_pointer, instruction] = fields.as_slice() else {
@@ -421,11 +426,11 @@ impl ThreadFiles {
     }
 
     #[must_use]
-    pub fn live(&self) -> bool {
+    pub const fn live(&self) -> bool {
         false
     }
 
-    pub fn asleep(&self) -> io::Result<Option<Asleep>> {
+    pub const fn asleep(&self) -> io::Result<Option<Asleep>> {
         Ok(None)
     }
 

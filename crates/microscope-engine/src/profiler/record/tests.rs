@@ -468,7 +468,7 @@ fn a_mapping_over_part_of_a_module_leaves_the_rest_of_it() {
         time,
     };
     processor.process(decode::Record::Mmap(jit(1_100)));
-    let object = crate::debug_info::gdb_jit::test_image(0x7e00_0000_0000, 64);
+    let object = crate::profiler::jit::tests::test_jit_image(0x7e00_0000_0000, 64);
     processor.jit_object_module(
         pid,
         1_200,
@@ -562,7 +562,7 @@ fn code_a_live_read_found_in_no_mapping_is_mapped() {
             path: &mapping.path,
             time: 1_000,
         };
-        if perf::jit::is_anonymous_code(&mmap) {
+        if crate::target::perf_types::is_anonymous_code(&mmap) {
             anonymous.push(mapping.start..mapping.end);
         } else {
             processor.mmap(&mmap);
@@ -872,7 +872,11 @@ fn a_live_read_finds_code_mapped_before_it_whatever_the_drain_held_back() {
         pid,
         || 1_100 * MS,
         |blocks| {
-            blocks.filled.push(std::mem::take(&mut rings));
+            blocks
+                .filled
+                .push(crate::target::sample_event::SampleBlock::PerfBytes(
+                    std::mem::take(&mut rings),
+                ));
         },
     );
     assert!(covers(&code, second), "drained: {code:?}");
@@ -894,7 +898,13 @@ impl Processor {
     fn ingest_after_probes(&mut self, batch: &[u8], watermark: u64) {
         let mut batch = batch.to_vec();
         self.ingest_drained_after_probes(
-            |blocks| blocks.filled.push(std::mem::take(&mut batch)),
+            |blocks| {
+                blocks
+                    .filled
+                    .push(crate::target::sample_event::SampleBlock::PerfBytes(
+                        std::mem::take(&mut batch),
+                    ));
+            },
             watermark,
         );
     }
@@ -1092,8 +1102,14 @@ fn recorded(fixture: &str, arguments: &[&str], source: perf::Source) -> Vec<u8> 
         .expect("the program exits");
     assert!(status.success(), "{status}");
 
+    let mut blocks = perf::Blocks::default();
+    events.drain_blocks(&mut blocks);
     let mut records = Vec::new();
-    events.drain(&mut records);
+    for block in blocks.filled {
+        if let crate::target::sample_event::SampleBlock::PerfBytes(bytes) = block {
+            records.extend_from_slice(&bytes);
+        }
+    }
     records
 }
 

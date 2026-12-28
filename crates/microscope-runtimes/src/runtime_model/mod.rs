@@ -36,10 +36,10 @@ pub fn has_exception_hook(image: &microscope_debuginfo::ModuleImage, filter_id: 
 }
 
 #[must_use]
-pub fn names_runtime_function(name: &str) -> bool {
-    ["py:", "js:"].iter().any(|prefix| {
+pub fn names_prefixed_function(name: &str, prefixes: &[&str]) -> bool {
+    prefixes.iter().any(|prefix| {
         name.strip_prefix(prefix)
-            .is_some_and(|name| !name.starts_with(':'))
+            .is_some_and(|rest| !rest.starts_with(':'))
     })
 }
 pub mod thread_ids;
@@ -517,71 +517,44 @@ impl StopMemory {
     }
 }
 
-pub const NODE_TASK_NOUN: (&str, &str) = ("handle", "handles");
+/// Static metadata contributed by each language or async runtime crate to the
+/// engine's runtime catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RuntimeDescriptor {
+    pub exception_filters: &'static [ExceptionFilter],
+    pub task_noun: Option<(&'static str, &'static str)>,
+    pub function_prefix: Option<&'static str>,
+    pub type_filtered_exception: Option<&'static str>,
+}
 
-pub const TASK_NOUNS: [(&str, &str); 3] = [go::TASK_NOUN, self::tokio::TASK_NOUN, NODE_TASK_NOUN];
+pub const TASK_NOUNS: [(&str, &str); 2] = [go::TASK_NOUN, self::tokio::TASK_NOUN];
 
-pub const PYTHON_EXCEPTION_FILTERS: [ExceptionFilter; 3] = [
-    ExceptionFilter {
-        id: "python-raised",
-        language: "Python",
-        kind: microscope_core::LanguageExceptionKind::Raised,
-        label: "Raised Python exceptions (non-stdlib, optional type filter)",
-        description: "Stop wherever non-stdlib Python code raises an exception (optionally \
-                      filtered by exception type, e.g. ValueError, or '*' for all files)",
-        default: false,
-    },
-    ExceptionFilter {
-        id: "python-uncaught",
-        language: "Python",
-        kind: microscope_core::LanguageExceptionKind::Unhandled,
-        label: "Uncaught Python exceptions",
-        description: "Stop at the raising frame when an exception has no handler up to the \
-                      thread's outermost Python frame",
-        default: true,
-    },
-    ExceptionFilter {
-        id: "python-user-uncaught",
-        language: "Python",
-        kind: microscope_core::LanguageExceptionKind::Unhandled,
-        label: "Exceptions leaving user Python code",
-        description: "Stop when an exception raised in your Python files is not caught by your \
-                      code and is about to enter a library or framework",
-        default: false,
-    },
-];
-
-pub const NODE_EXCEPTION_FILTERS: [ExceptionFilter; 2] = [
-    ExceptionFilter {
-        id: "javascript-thrown",
-        language: "JavaScript",
-        kind: microscope_core::LanguageExceptionKind::Raised,
-        label: "JavaScript: thrown",
-        description: "Stop wherever JavaScript throws an exception or rejects a promise, whether \
-                      or not the program then catches it",
-        default: false,
-    },
-    ExceptionFilter {
-        id: "javascript-uncaught",
-        language: "JavaScript",
-        kind: microscope_core::LanguageExceptionKind::Unhandled,
-        label: "JavaScript: uncaught",
-        description: "Stop where JavaScript throws an exception or rejects a promise that nothing \
-                      catches, before Node reports it",
-        default: false,
-    },
-];
-
-pub const EXCEPTION_FILTERS: [ExceptionFilter; 9] = [
+pub const EXCEPTION_FILTERS: [ExceptionFilter; 4] = [
     go::EXCEPTION_FILTERS[0],
     go::EXCEPTION_FILTERS[1],
     go::EXCEPTION_FILTERS[2],
     rust::EXCEPTION_FILTERS[0],
-    PYTHON_EXCEPTION_FILTERS[0],
-    PYTHON_EXCEPTION_FILTERS[1],
-    PYTHON_EXCEPTION_FILTERS[2],
-    NODE_EXCEPTION_FILTERS[0],
-    NODE_EXCEPTION_FILTERS[1],
+];
+
+pub const DESCRIPTORS: [RuntimeDescriptor; 3] = [
+    RuntimeDescriptor {
+        exception_filters: &go::EXCEPTION_FILTERS,
+        task_noun: Some(go::TASK_NOUN),
+        function_prefix: None,
+        type_filtered_exception: None,
+    },
+    RuntimeDescriptor {
+        exception_filters: &rust::EXCEPTION_FILTERS,
+        task_noun: None,
+        function_prefix: None,
+        type_filtered_exception: None,
+    },
+    RuntimeDescriptor {
+        exception_filters: &[],
+        task_noun: Some(self::tokio::TASK_NOUN),
+        function_prefix: None,
+        type_filtered_exception: None,
+    },
 ];
 
 pub fn detect(

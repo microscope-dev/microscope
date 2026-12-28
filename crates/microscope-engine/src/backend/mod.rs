@@ -22,8 +22,11 @@ pub const HOST_TARGET: crate::TargetDescription = crate::TargetDescription::X86_
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub const HOST_TARGET: crate::TargetDescription = crate::TargetDescription::AARCH64_MACOS;
 
+pub mod bpf;
 mod executable;
+mod jit;
 pub(crate) mod process_names;
+pub mod syscall_engines;
 #[cfg(unix)]
 pub(crate) mod unix;
 
@@ -44,7 +47,13 @@ pub mod macos_wire;
 #[path = "macos/syscalls/stubs.rs"]
 pub mod macos_syscall_stubs;
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(
+        dead_code,
+        reason = "Linux waitpid coordination helpers are unused on macOS, which only uses REAPED.hold"
+    )
+)]
 pub(crate) mod reaped;
 
 use std::path::PathBuf;
@@ -58,6 +67,8 @@ use macos as os;
 pub use crate::core_file::{PostMortemSession, fuzz_core_dump, open_core};
 pub use crate::group::following::{Capacity, GroupNotice, Joined, Started, program_runtime};
 pub use crate::inspect::async_frames::resume_address;
+#[doc(hidden)]
+pub use crate::process_atlas::interpreted_walk;
 
 #[cfg(target_os = "macos")]
 pub use macos::syscalls::stubs::fuzz_darwin_syscall_stubs;
@@ -82,24 +93,27 @@ pub use unix::{
     OWNER_PID_FILE, access_executable, cleanup_stale_microscope_dirs, connect_nonblocking_socket,
     esrch_error, host_kernel_release, hostname, is_esrch, mkfifo_0600,
     open_fifo_rdwr_nonblock_nofollow, open_nonblock_no_follow, open_nonblock_read, page_size,
-    poll_socket, socket_error, sparse_file_holes, validate_private_dir,
+    poll_socket, readable_fd, socket_error, sparse_file_holes, validate_private_dir,
+};
+
+pub use jit::{
+    jit_fallback_jitdump_paths, jit_identify, jit_read_jitdump, jit_read_map_with_identity,
 };
 
 pub(crate) use os::process_exe_link;
 pub use os::{
     Asleep, ControllerJoin, GroupBackend, ProcessAccessTable, ProcessHandle, RunningTls,
-    ThreadFiles, WakeSignal, attached_process_threads, bpf, capture_thread_id,
+    ThreadFiles, WakeSignal, attached_process_threads, capture_thread_id,
     clear_ambient_caps_on_exec, current_thread_id, debugger_entitlement_remediation,
     descendant_pids, hardware_cycles_error_detail, host_cpu_model, in_system_cache,
-    jit_fallback_jitdump_paths, jit_identify, jit_read_jitdump, jit_read_map_with_identity,
     list_attachable_processes, listening_tcp_ports, live_memory_pid, live_process_threads,
     load_system_cached_module, loopback_listeners, mapped_executable_paths,
     mapped_kernel_thread_id, monotonic_ns, open_in_sysroot, open_regular_path, open_sysroot,
     os_product_version, own_vdso, perf, pid_namespace_id, poll_socket_and_wake, process_began_by,
     process_cmdline, process_cpu, process_cwd, process_environ, process_executable_path,
     process_exited, process_path, process_start_time, processes_named, running_thread_pointers,
-    set_tcp_quickack, spawn_controller, spawn_group, syscalls as syscall_engines, target_thread_id,
-    target_thread_ids, thread_cpu, thread_start_time, trace_on_exec, with_system_cached_object,
+    set_tcp_quickack, spawn_controller, spawn_group, target_thread_id, target_thread_ids,
+    thread_cpu, thread_start_time, trace_on_exec, with_system_cached_object,
 };
 #[cfg(test)]
 pub use os::{bind_unlistening_tcp_socket, has_thread_named};
@@ -143,6 +157,7 @@ pub fn process_mappings_at(
     perf::mappings_at(pid, addresses)
 }
 
+#[must_use]
 pub fn identify_mmap(
     mmap: &crate::target::perf_decode::Mmap<'_>,
 ) -> Option<(PathBuf, crate::LoadBias)> {
@@ -157,6 +172,7 @@ pub fn copy_of_process_memory<K: Copy>(
     perf::copy_of(pid, range, sources)
 }
 
+#[must_use]
 pub fn code_keepers(
     info: &crate::debug_info::DebugInfo,
 ) -> Vec<Arc<dyn crate::runtime_model::RuntimeModel>> {
@@ -172,6 +188,7 @@ pub fn stored_code_of(
     perf::stored_code_of(keepers, pid, loaded, mapped)
 }
 
+#[must_use]
 pub fn stored_code(
     pid: u32,
     info: &crate::debug_info::DebugInfo,
@@ -181,10 +198,16 @@ pub fn stored_code(
     perf::stored_code(pid, info, loaded, range)
 }
 
+#[must_use]
 pub fn tsc_anchor() -> (u64, u64) {
     perf::tsc_anchor()
 }
 
+#[must_use]
+#[allow(
+    clippy::missing_const_for_fn,
+    reason = "non-const on Linux where perf::tsc_is_the_clock probes the host clocksource"
+)]
 pub fn tsc_is_the_clock() -> bool {
     perf::tsc_is_the_clock()
 }

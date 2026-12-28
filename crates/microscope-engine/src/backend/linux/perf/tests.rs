@@ -252,7 +252,10 @@ fn a_reader_that_falls_behind_shortens_stacks_instead_of_pausing_sampling() {
     assert!(blocks.filled.len() > 1, "{} blocks", blocks.filled.len());
     let (mut long, mut short) = (0, 0);
     for block in &blocks.filled {
-        let mut rest = block.as_slice();
+        let crate::target::sample_event::SampleBlock::PerfBytes(bytes) = block else {
+            continue;
+        };
+        let mut rest = bytes.as_slice();
         while let Some(Ok((record, length))) = decode::next(rest) {
             rest = &rest[length..];
             if let decode::Record::Sample(sample) = record {
@@ -367,8 +370,7 @@ fn the_main_sampler_keeps_its_counter_when_other_events_take_turns() {
     }
 
     let branch_misses = Source::Event {
-        kind: sys::TYPE_HARDWARE,
-        config: sys::COUNT_HW_BRANCH_MISSES,
+        event: crate::target::perf_types::SampleEventKind::BranchMisses,
         period: 1 << 40,
         freq: false,
     };
@@ -730,8 +732,7 @@ fn user_only_sampling_excludes_the_kernel_on_every_event_including_sideband() {
             period: Duration::from_millis(1),
         },
         Source::Event {
-            kind: sys::TYPE_HARDWARE,
-            config: sys::COUNT_HW_CPU_CYCLES,
+            event: crate::target::perf_types::SampleEventKind::Cycles,
             period: 1000,
             freq: true,
         },

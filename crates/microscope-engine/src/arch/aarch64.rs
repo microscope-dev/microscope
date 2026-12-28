@@ -502,13 +502,13 @@ pub fn find_exclusive_sequence_end(pc: u64, words: &[u32]) -> Option<u64> {
     None
 }
 
-/// Computes the temporary-breakpoint step-over address when a pre-access
-/// `ARM64` hardware watchpoint traps at `pc` inside an exclusive-monitor
-/// (`ldxr`/`ldaxr`/`ldxp` .. `stxr`/`stlxr`/`stxp`) atomic sequence.
+/// Computes the step-over address for an `ARM64` watchpoint inside an exclusive atomic sequence.
 ///
-/// A write watchpoint traps at `StoreExclusive` (whose debug exception clears
-/// the CPU's exclusive monitor so single-stepping `stxr` would fail and loop
-/// forever), whereas a read/read-write watchpoint traps at `LoadExclusive`.
+/// Handles `ldxr`/`ldaxr`/`ldxp` .. `stxr`/`stlxr`/`stxp` loops when a
+/// pre-access watchpoint traps at `pc`. A write watchpoint traps at
+/// `StoreExclusive` (whose debug exception clears the CPU's exclusive monitor
+/// so single-stepping `stxr` would fail and loop forever), whereas a
+/// read/read-write watchpoint traps at `LoadExclusive`.
 #[must_use]
 pub fn find_watchpoint_exclusive_end(pc: u64, words: &[u32]) -> Option<u64> {
     use microscope_debuginfo::aarch64::Insn;

@@ -8,29 +8,12 @@ use aya::{
     programs::{BtfTracePoint, KProbe},
 };
 
+pub use crate::backend::bpf::lifecycle::{LifecycleEvent, LifecycleKind};
+
 /// Compiled BPF ELF object built by `build.rs` from `lifecycle.bpf.c`.
 pub const LIFECYCLE_BPF_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/lifecycle.bpf.o"));
 
 pub const LIFECYCLE_RECORD_SIZE: usize = 176;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LifecycleKind {
-    Exec,
-    Exit,
-    OomKill,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LifecycleEvent {
-    pub ts_ns: u64,
-    pub kind: LifecycleKind,
-    pub pid: u32,
-    pub tgid: u32,
-    pub ppid: u32,
-    pub exit_code: i32,
-    pub comm: String,
-    pub filename: String,
-}
 
 /// Decodes a raw ringbuf record from `lifecycle.bpf.c` safely (zero `unsafe`).
 #[must_use]

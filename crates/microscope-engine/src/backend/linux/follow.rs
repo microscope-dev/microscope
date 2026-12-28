@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Context;
 
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -15,13 +15,63 @@ use crate::backend::{ControllerChannels, ControllerMessage, Executable};
 use crate::control::{Controller, Start};
 use crate::debug_info::{DebugFileSearch, DebugInfo};
 use crate::group::following::{
-    Capacity, Decision, Following, GroupNotice, Handover, Joined, Membership, Started, Transfer,
-    join_group,
+    Capacity, Decision, Following, GroupNotice, HandoverSink, Joined, Membership, Started,
+    Transfer, join_group,
 };
 use crate::target::events::{EVENT_CLONE, EVENT_EXEC, EVENT_FORK, EVENT_VFORK, WaitEvent};
 use crate::target::signals::Signal;
 use crate::target::traits::ControlOps as _;
 use crate::{ProcessId, ThreadId};
+
+pub(super) enum Handover {
+    Fork(Transfer),
+    Exec {
+        pid: ProcessId,
+        parent: Option<ProcessId>,
+        launched: bool,
+        status: WaitEvent,
+    },
+    Demote {
+        pid: ProcessId,
+        parent: Option<ProcessId>,
+        launched: bool,
+        program: PathBuf,
+    },
+}
+
+#[derive(Default)]
+pub(super) struct HandoverQueue(Mutex<VecDeque<Handover>>);
+
+impl HandoverQueue {
+    pub(super) fn push(&self, handover: Handover) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push_back(handover);
+    }
+
+    pub(super) fn take(&self) -> Option<Handover> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
+    }
+}
+
+impl HandoverSink for HandoverQueue {
+    fn transfer(&self, transfer: Transfer) {
+        self.push(Handover::Fork(transfer));
+    }
+
+    fn demote(&self, pid: ProcessId, parent: Option<ProcessId>, launched: bool, program: PathBuf) {
+        self.push(Handover::Demote {
+            pid,
+            parent,
+            launched,
+            program,
+        });
+    }
+}
 
 fn running_program(pid: ProcessId) -> Option<(PathBuf, u64)> {
     use std::os::unix::fs::MetadataExt as _;
@@ -34,6 +84,7 @@ fn running_program(pid: ProcessId) -> Option<(PathBuf, u64)> {
 
 pub(super) struct GroupSetup {
     pub(super) following: Arc<Following>,
+    pub(super) handovers: Arc<HandoverQueue>,
     pub(super) notices: mpsc::UnboundedSender<GroupNotice>,
     pub(super) capacity: Capacity,
     pub(super) debug_files: DebugFileSearch,
@@ -59,6 +110,7 @@ impl Group {
                 threads: BTreeMap::new(),
                 fresh: Vec::new(),
                 following: Arc::clone(&setup.following),
+                handovers: Arc::clone(&setup.handovers),
                 notices: setup.notices.clone(),
                 closing: false,
             },
@@ -70,7 +122,7 @@ impl Group {
         let mut served = self.watcher.serve();
         let mut members = Vec::new();
 
-        while let Some(handover) = self.setup.following.take() {
+        while let Some(handover) = self.setup.handovers.take() {
             served = true;
             if let Some(member) = self.hand_over(handover, host) {
                 members.push(member);
@@ -291,6 +343,7 @@ struct Watcher {
     threads: BTreeMap<ThreadId, ProcessId>,
     fresh: Vec<ThreadId>,
     following: Arc<Following>,
+    handovers: Arc<HandoverQueue>,
     notices: mpsc::UnboundedSender<GroupNotice>,
     closing: bool,
 }
@@ -478,7 +531,7 @@ impl Watcher {
 
         if decision == Decision::Debug && !self.closing {
             self.threads.remove(&tid);
-            self.following.push(Handover::Exec {
+            self.handovers.push(Handover::Exec {
                 pid: new_pid,
                 parent: watched.parent,
                 launched: watched.launched,

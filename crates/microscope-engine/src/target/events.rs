@@ -166,6 +166,7 @@ pub const fn siginfo_names_sender(code: i32) -> bool {
 }
 
 /// Returns whether a Linux `siginfo_t` populates `si_addr` for `(number, code)`.
+///
 /// Uses fixed Linux signal numbers (`SIGILL=4, SIGTRAP=5, SIGBUS=7, SIGFPE=8, SIGSEGV=11`)
 /// so Linux ELF core dumps decode identically on macOS hosts.
 #[must_use]

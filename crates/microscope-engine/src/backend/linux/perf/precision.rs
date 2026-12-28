@@ -105,10 +105,10 @@ pub fn is_fallback_error(error: &std::io::Error) -> bool {
     )
 }
 
-/// Returns true when a `perf_event_open` error on hardware `cycles` indicates
-/// missing permissions or unavailable hardware PMU (e.g. restricted
-/// `perf_event_paranoid`, containers, or VMs without a vPMU) and opportunistic
-/// CPU profiling should fall back to software `cpu-clock`.
+/// Returns true when a hardware `cycles` open error should fall back to `cpu-clock`.
+///
+/// Indicates missing permissions or an unavailable hardware PMU (for example
+/// restricted `perf_event_paranoid`, containers, or VMs without a vPMU).
 #[must_use]
 pub fn is_hardware_fallback_error(error: &std::io::Error) -> bool {
     matches!(

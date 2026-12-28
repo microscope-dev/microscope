@@ -306,16 +306,13 @@ impl Processor {
                 break;
             }
 
-            match decode::next(batches.record(record_at(records, index))) {
-                Some(Ok((
-                    decode::Record::Comm {
-                        pid, exec: true, ..
-                    },
-                    _,
-                ))) => {
+            match batches.decode_of(record_at(records, index), &[]) {
+                Some(Ok(decode::Record::Comm {
+                    pid, exec: true, ..
+                })) => {
                     executed.insert(pid);
                 }
-                Some(Ok((decode::Record::Mmap(mmap), _)))
+                Some(Ok(decode::Record::Mmap(mmap)))
                     if !executed.contains(&mmap.pid) && !perf::is_vdso(&mmap) =>
                 {
                     if let Some((file, bias)) = crate::backend::identify_mmap(&mmap) {

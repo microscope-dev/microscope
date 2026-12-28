@@ -431,14 +431,14 @@ fn free_threaded_resume_is_restricted_only_while_an_agent_may_be_active() {
         step: None,
         assignment: None,
         eval: None,
-        exceptions: crate::ExceptionStops::default(),
+        exceptions: crate::ExceptionStops::default().into_runtime(),
     });
     let idle = Some(Desired {
         breakpoints: Vec::new(),
         step: None,
         assignment: None,
         eval: None,
-        exceptions: crate::ExceptionStops::default(),
+        exceptions: crate::ExceptionStops::default().into_runtime(),
     });
     for (state, sent, restricted) in [
         (State::Ready, active.clone(), true),
@@ -508,7 +508,7 @@ fn partial_source_publication_revalidates_before_cleanup_and_retains_unproven_re
             step: None,
             assignment: None,
             eval: None,
-            exceptions: crate::ExceptionStops::default(),
+            exceptions: crate::ExceptionStops::default().into_runtime(),
         };
         let error =
             super::configure_agent(&mut harness.controller, &bound, &arming, &mut installation)
@@ -820,7 +820,7 @@ fn a_step_has_begun_once_its_agent_is_sent_it() {
         step: Some(stepping(1)),
         assignment: None,
         eval: None,
-        exceptions: crate::ExceptionStops::default(),
+        exceptions: crate::ExceptionStops::default().into_runtime(),
     });
     let inferior = harness.controller.session.inferior_mut().unwrap();
     inferior.runtimes.agents.insert(runtime, installation);

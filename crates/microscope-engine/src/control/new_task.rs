@@ -18,7 +18,7 @@ use super::{ActiveKind, Controller, StepOwner, StepStart};
 use crate::target::traits::{LiveTraceOps, TargetRead};
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Starter {
+pub struct Starter {
     runtime: RuntimeId,
 
     entry: ImageAddress,
@@ -27,7 +27,7 @@ pub(crate) struct Starter {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) enum NewTask {
+pub enum NewTask {
     Watching(BTreeMap<VirtualAddress, Starter>),
 
     Starting {

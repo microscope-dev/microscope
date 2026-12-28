@@ -3,13 +3,14 @@
 
 use crate::syscalls::stats::Folded;
 use crate::syscalls::{InFlight, TraceEvent};
+use crate::target::syscall_types::{Attachment, Shed};
 
 pub trait Sink {
     fn event(&mut self, event: TraceEvent);
 
     fn attached(&mut self, _process: u32) {}
 
-    fn attached_by(&mut self, _attachment: &crate::backend::syscall_engines::bpf::Attachment) {}
+    fn attached_by(&mut self, _attachment: &Attachment) {}
 
     fn in_flight(&mut self, _calls: &[InFlight]) {}
 
@@ -21,8 +22,8 @@ pub trait Sink {
 
     fn end_segment(&mut self, _time: u64) {}
 
-    fn shed(&self) -> crate::backend::syscall_engines::bpf::Shed {
-        crate::backend::syscall_engines::bpf::Shed::default()
+    fn shed(&self) -> Shed {
+        Shed::default()
     }
 
     fn cost(&mut self, _calls: u64, _nanoseconds: u64) {}

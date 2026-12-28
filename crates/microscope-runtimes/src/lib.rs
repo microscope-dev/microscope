@@ -13,6 +13,7 @@
     )
 )]
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
@@ -29,44 +30,32 @@ pub mod protocol {
     pub use microscope_core::{ExceptionFilter, LanguageExceptionKind};
 }
 
+/// Active language-exception stop filters and optional raised-exception type filter.
+///
+/// Language-agnostic at the `microscope-runtimes` layer: callers supply the
+/// active runtime catalog's [`runtime_model::RuntimeDescriptor`]s or
+/// [`ExceptionFilter`] slice when constructing defaults or toggling filters.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ExceptionStops {
-    stopping: u64,
+    stopping: BTreeSet<&'static str>,
     raised_filter: Option<Arc<str>>,
 }
 
-const _: () = assert!(runtime_model::EXCEPTION_FILTERS.len() <= 64);
-
 impl Default for ExceptionStops {
     fn default() -> Self {
-        Self::filters()
-            .iter()
-            .enumerate()
-            .filter(|(_, filter)| filter.default)
-            .fold(Self::NONE, |stops, (index, _)| Self {
-                stopping: stops.stopping | Self::bit_at(index),
-                raised_filter: None,
-            })
+        Self::defaults_for(&runtime_model::EXCEPTION_FILTERS)
     }
 }
 
 impl fmt::Debug for ExceptionStops {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_set()
-            .entries(
-                Self::filters()
-                    .iter()
-                    .filter(|filter| self.stops(filter.id))
-                    .map(|filter| filter.id),
-            )
-            .finish()
+        formatter.debug_set().entries(&self.stopping).finish()
     }
 }
 
 impl ExceptionStops {
     pub const NONE: Self = Self {
-        stopping: 0,
+        stopping: BTreeSet::new(),
         raised_filter: None,
     };
 
@@ -75,20 +64,22 @@ impl ExceptionStops {
         &runtime_model::EXCEPTION_FILTERS
     }
 
-    fn bit(filter: &str) -> Option<u64> {
-        Self::filters()
+    #[must_use]
+    pub fn defaults_for(filters: &[ExceptionFilter]) -> Self {
+        let stopping = filters
             .iter()
-            .position(|known| known.id == filter)
-            .map(Self::bit_at)
-    }
-
-    const fn bit_at(index: usize) -> u64 {
-        1 << index
+            .filter(|filter| filter.default)
+            .map(|filter| filter.id)
+            .collect();
+        Self {
+            stopping,
+            raised_filter: None,
+        }
     }
 
     #[must_use]
     pub fn stops(&self, filter: &str) -> bool {
-        Self::bit(filter).is_some_and(|bit| self.stopping & bit != 0)
+        self.stopping.contains(filter)
     }
 
     #[must_use]
@@ -98,25 +89,54 @@ impl ExceptionStops {
 
     #[must_use]
     pub fn with(self, filter: &str, stops: bool) -> Option<Self> {
-        let bit = Self::bit(filter)?;
-        let raised_filter = if filter == "python-raised" && !stops {
-            None
+        self.with_descriptors(&runtime_model::DESCRIPTORS, filter, stops)
+    }
+
+    #[must_use]
+    pub fn with_descriptors(
+        mut self,
+        descriptors: &[runtime_model::RuntimeDescriptor],
+        filter: &str,
+        stops: bool,
+    ) -> Option<Self> {
+        let known = descriptors
+            .iter()
+            .flat_map(|descriptor| descriptor.exception_filters)
+            .find(|known| known.id == filter)?;
+        let clears_raised_filter = !stops
+            && descriptors
+                .iter()
+                .any(|descriptor| descriptor.type_filtered_exception == Some(known.id));
+        if stops {
+            self.stopping.insert(known.id);
         } else {
-            self.raised_filter
-        };
-        Some(Self {
-            stopping: if stops {
-                self.stopping | bit
-            } else {
-                self.stopping & !bit
-            },
-            raised_filter,
-        })
+            self.stopping.remove(known.id);
+        }
+        if clears_raised_filter {
+            self.raised_filter = None;
+        }
+        Some(self)
     }
 
     #[must_use]
     pub fn with_raised_filter(mut self, filter: Option<Arc<str>>) -> Self {
         self.raised_filter = filter;
         self
+    }
+
+    pub fn fmt_with(
+        &self,
+        filters: &[ExceptionFilter],
+        formatter: &mut fmt::Formatter<'_>,
+    ) -> fmt::Result {
+        formatter
+            .debug_set()
+            .entries(
+                filters
+                    .iter()
+                    .filter(|filter| self.stops(filter.id))
+                    .map(|filter| filter.id),
+            )
+            .finish()
     }
 }

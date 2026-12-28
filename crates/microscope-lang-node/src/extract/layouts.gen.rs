@@ -49,7 +49,7 @@
 )]
 
 use super::Generated;
-use crate::image::v8::{Constant, Field};
+use crate::layout::{Constant, Field};
 
 pub(super) const GENERATED: &[Generated] = &[
     Generated {

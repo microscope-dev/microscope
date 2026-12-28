@@ -1,7 +1,7 @@
 //! OS-neutral multi-process follow policy, shared group settings, handover
 //! queue, and executable runtime detection (ELF and Mach-O).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -10,7 +10,6 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use crate::backend::{ControllerJoin, ControllerMessage, Executable};
 use crate::control::Controller;
 use crate::debug_info::DebugInfo;
-use crate::target::events::WaitEvent;
 use crate::target::signals::Signal;
 use crate::target::traits::{LiveTraceOps, TargetRead};
 use crate::{
@@ -18,8 +17,11 @@ use crate::{
     Result, StopId,
 };
 
-#[allow(dead_code)]
-pub(crate) struct Transfer {
+#[allow(
+    dead_code,
+    reason = "fields are consumed by the Linux handover queue in backend::linux::follow"
+)]
+pub struct Transfer {
     pub(crate) child: ProcessId,
     pub(crate) parent: ProcessId,
     pub(crate) vfork: bool,
@@ -27,26 +29,44 @@ pub(crate) struct Transfer {
     pub(crate) launched: bool,
 }
 
-#[allow(dead_code)]
-pub(crate) enum Handover {
-    Fork(Transfer),
-    Exec {
-        pid: ProcessId,
-        parent: Option<ProcessId>,
-        launched: bool,
-        status: WaitEvent,
-    },
-    Demote {
-        pid: ProcessId,
-        parent: Option<ProcessId>,
-        launched: bool,
-        program: PathBuf,
-    },
+/// Platform-specific sink for ptrace fork/demote handovers (implemented by
+/// Linux's `backend::linux::follow::HandoverQueue`; omitted on macOS where
+/// `MacosGroupHub` receives child handoffs directly via Mach ports).
+pub trait HandoverSink: Send + Sync {
+    fn transfer(&self, transfer: Transfer);
+    fn demote(&self, pid: ProcessId, parent: Option<ProcessId>, launched: bool, program: PathBuf);
 }
 
-pub(crate) struct Following {
+#[cfg(test)]
+#[derive(Default)]
+struct TestHandoverSink(Mutex<Vec<(ProcessId, ProcessId, bool)>>);
+
+#[cfg(test)]
+impl HandoverSink for TestHandoverSink {
+    fn transfer(&self, transfer: Transfer) {
+        let _ = (&transfer.program, transfer.launched);
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).push((
+            transfer.child,
+            transfer.parent,
+            transfer.vfork,
+        ));
+    }
+
+    fn demote(
+        &self,
+        _pid: ProcessId,
+        _parent: Option<ProcessId>,
+        _launched: bool,
+        _program: PathBuf,
+    ) {
+    }
+}
+
+pub struct Following {
     pub(crate) policy: Policy,
-    handovers: Mutex<VecDeque<Handover>>,
+    handovers: Option<Arc<dyn HandoverSink>>,
+    #[cfg(test)]
+    test_forks: Option<Arc<TestHandoverSink>>,
     settings: Mutex<Settings>,
 }
 
@@ -64,7 +84,7 @@ struct Settings {
     next_catchpoint: u64,
 }
 
-pub(crate) enum Setting {
+pub enum Setting {
     Signal(Signal, crate::SignalPolicy),
     ExceptionStops(crate::ExceptionStops),
     ExecStops(bool),
@@ -77,10 +97,18 @@ pub(crate) enum Setting {
 }
 
 impl Following {
-    pub(crate) fn new(policy: Policy) -> Self {
+    pub(crate) fn new(policy: Policy, handovers: Option<Arc<dyn HandoverSink>>) -> Self {
+        #[cfg(test)]
+        let test_forks = handovers
+            .is_none()
+            .then(|| Arc::new(TestHandoverSink::default()));
+        #[cfg(test)]
+        let handovers = handovers.or_else(|| test_forks.as_ref().map(|sink| Arc::clone(sink) as _));
         Self {
             policy,
-            handovers: Mutex::default(),
+            handovers,
+            #[cfg(test)]
+            test_forks,
             settings: Mutex::new(Settings {
                 next_catchpoint: 1,
                 ..Settings::default()
@@ -100,7 +128,9 @@ impl Following {
     }
 
     pub(crate) fn transfer(&self, transfer: Transfer) {
-        self.push(Handover::Fork(transfer));
+        if let Some(sink) = &self.handovers {
+            sink.transfer(transfer);
+        }
     }
 
     pub(crate) fn demote(
@@ -110,12 +140,9 @@ impl Following {
         launched: bool,
         program: PathBuf,
     ) {
-        self.push(Handover::Demote {
-            pid,
-            parent,
-            launched,
-            program,
-        });
+        if let Some(sink) = &self.handovers {
+            sink.demote(pid, parent, launched, program);
+        }
     }
 
     pub(crate) fn follows(&self) -> bool {
@@ -129,40 +156,22 @@ impl Following {
         self.policy.decide(program, inode) == Decision::Debug
     }
 
-    pub(crate) fn push(&self, handover: Handover) {
-        self.handovers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push_back(handover);
-    }
-
     #[cfg(test)]
     pub(crate) fn take_forks(&self) -> Vec<(ProcessId, ProcessId, bool)> {
-        std::iter::from_fn(|| self.take())
-            .filter_map(|handover| match handover {
-                Handover::Fork(transfer) => Some((transfer.child, transfer.parent, transfer.vfork)),
-                Handover::Exec { .. } | Handover::Demote { .. } => None,
-            })
-            .collect()
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn take(&self) -> Option<Handover> {
-        self.handovers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pop_front()
+        self.test_forks.as_ref().map_or_else(Vec::new, |sink| {
+            std::mem::take(&mut *sink.0.lock().unwrap_or_else(PoisonError::into_inner))
+        })
     }
 }
 
-pub(crate) struct Membership {
+pub struct Membership {
     pub(crate) following: Arc<Following>,
     pub(crate) root: bool,
     pub(crate) parent: Option<ProcessId>,
     pub(crate) settings_taken: u64,
 }
 
-pub(crate) fn share<P: TargetRead>(ctrl: &mut Controller<P>, setting: Setting) {
+pub fn share<P: TargetRead>(ctrl: &mut Controller<P>, setting: Setting) {
     let Some(membership) = ctrl.group.as_mut() else {
         return;
     };
@@ -207,11 +216,11 @@ pub(crate) fn share<P: TargetRead>(ctrl: &mut Controller<P>, setting: Setting) {
     }
 }
 
-pub(crate) fn join_group<P: LiveTraceOps>(ctrl: &mut Controller<P>, membership: Membership) {
+pub fn join_group<P: LiveTraceOps>(ctrl: &mut Controller<P>, membership: Membership) {
     ctrl.group = Some(membership);
 }
 
-pub(crate) fn take_group_settings<P: LiveTraceOps>(ctrl: &mut Controller<P>) {
+pub fn take_group_settings<P: LiveTraceOps>(ctrl: &mut Controller<P>) {
     let Some(membership) = ctrl.group.as_mut() else {
         return;
     };
@@ -288,7 +297,7 @@ pub(crate) fn take_group_settings<P: LiveTraceOps>(ctrl: &mut Controller<P>) {
     }
 }
 
-pub(crate) fn forked_program<P: LiveTraceOps>(
+pub fn forked_program<P: LiveTraceOps>(
     ctrl: &Controller<P>,
     child: ProcessId,
 ) -> Option<(Executable, DebugInfo)> {
@@ -311,11 +320,11 @@ pub(crate) fn forked_program<P: LiveTraceOps>(
     ))
 }
 
-pub(crate) fn following<P: LiveTraceOps>(ctrl: &Controller<P>) -> Option<&Arc<Following>> {
+pub fn following<P: LiveTraceOps>(ctrl: &Controller<P>) -> Option<&Arc<Following>> {
     ctrl.group.as_ref().map(|group| &group.following)
 }
 
-pub(crate) fn demotes_at_exec<P: LiveTraceOps>(ctrl: &Controller<P>, program: &Path) -> bool {
+pub fn demotes_at_exec<P: LiveTraceOps>(ctrl: &Controller<P>, program: &Path) -> bool {
     ctrl.group
         .as_ref()
         .is_some_and(|group| !group.root && !group.following.debugs(program))
@@ -325,12 +334,12 @@ pub(crate) fn demotes_at_exec<P: LiveTraceOps>(ctrl: &Controller<P>, program: &P
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Decision {
+pub enum Decision {
     Debug,
     Watch,
 }
 
-pub(crate) struct Policy {
+pub struct Policy {
     pub(crate) policy: FollowPolicy,
     pub(crate) launched: Option<u64>,
 }
@@ -519,7 +528,7 @@ pub fn program_runtime(program: &Path) -> Option<&'static str> {
     None
 }
 
-pub(crate) fn matches_glob(pattern: &str, name: &str) -> bool {
+pub fn matches_glob(pattern: &str, name: &str) -> bool {
     let pattern = pattern.chars().collect::<Vec<_>>();
     let name = name.chars().collect::<Vec<_>>();
     let (mut p, mut n) = (0, 0);

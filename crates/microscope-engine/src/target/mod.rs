@@ -6,10 +6,11 @@ pub mod events;
 #[cfg(test)]
 pub(crate) mod fake;
 pub mod perf_decode;
-pub mod perf_encode;
 pub mod perf_types;
+pub mod sample_event;
 pub mod signals;
 pub mod syscall_sink;
+pub mod syscall_types;
 pub mod tls;
 pub mod traits;
 

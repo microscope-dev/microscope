@@ -58,7 +58,7 @@ impl Seen {
     }
 }
 
-pub(crate) fn release_after_panic<P: LiveTraceOps>(ctrl: &mut Controller<P>) {
+pub fn release_after_panic<P: LiveTraceOps>(ctrl: &mut Controller<P>) {
     ctrl.shutdown.get_or_insert_with(Shutdown::default);
 
     let mut inferior = match std::mem::replace(&mut ctrl.session, Session::idle()) {

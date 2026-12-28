@@ -134,7 +134,7 @@ fn extracts_complete_v8_and_node_runtime_from_host_arm64_node() {
 
     use super::symbols::ExtractorSymbols;
     use super::{add_thread_locals, builtin_ranges, carries_runtime, runtime};
-    use crate::image::v8::CURRENT_ISOLATE;
+    use crate::layout::CURRENT_ISOLATE;
 
     let out = Command::new("node")
         .args(["-p", "process.execPath"])

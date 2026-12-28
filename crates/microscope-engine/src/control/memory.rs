@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::{Error, Result, VirtualAddress};
 
 #[cfg(test)]
-pub(crate) use crate::inspect::memory::read_logical_memory_with;
+pub use crate::inspect::memory::read_logical_memory_with;
 pub use crate::inspect::memory::{MemoryAccessError, read_logical_block, read_logical_memory};
 
 use super::trap::{Lift, Trap};

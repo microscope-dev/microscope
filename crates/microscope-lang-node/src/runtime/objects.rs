@@ -82,7 +82,7 @@ impl Reader<'_> {
     pub(super) fn object(&self, word: u64) -> Result<Option<Object>, Problem> {
         let mask = self.constant(Constant::HeapObjectTagMask)?.cast_unsigned();
         let tag = self.constant(Constant::HeapObjectTag)?.cast_unsigned();
-        Ok((word & mask == tag && word > tag).then_some(Object(word)))
+        Ok(crate::is_heap_object(word, mask, tag).then_some(Object(word)))
     }
 
     pub(super) fn field_address(&self, object: Object, field: Field) -> Result<u64, Problem> {

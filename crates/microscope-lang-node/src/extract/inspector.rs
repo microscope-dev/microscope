@@ -11,7 +11,7 @@ use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKi
 use object::{Object, ObjectSection};
 
 use super::symbols::{ExtractorSymbols, image_bytes};
-use crate::image::v8::NodeInspector;
+use crate::layout::NodeInspector;
 
 #[path = "inspector_targets.rs"]
 mod targets;
@@ -494,7 +494,7 @@ pub(super) fn layout(syms: &ExtractorSymbols<'_, '_>) -> Result<NodeInspector, A
 fn startup(
     syms: &ExtractorSymbols<'_, '_>,
     vector: bool,
-) -> Result<crate::image::v8::InspectorStartup, Arc<str>> {
+) -> Result<crate::layout::InspectorStartup, Arc<str>> {
     let (address, bytes) = super::inspector_activation::watchdog(syms)?;
     let body = instructions(&bytes, address).ok_or("Node's watchdog instructions are invalid")?;
     let waits = body
@@ -526,7 +526,7 @@ fn startup(
     } else {
         0
     };
-    Ok(crate::image::v8::InspectorStartup {
+    Ok(crate::layout::InspectorStartup {
         before_wait: microscope_core::ImageAddress::new(wait.ip()),
         after_wait: microscope_core::ImageAddress::new(wait.next_ip()),
         check: syms
