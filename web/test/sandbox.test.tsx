@@ -209,8 +209,16 @@ describe("the theme", () => {
       expect(colors.ink).not.toBe(colors.surface);
     }
     root.dataset.mode = "light";
-    const light = pagePalette().surface;
+    const light = pagePalette();
+    expect(pagePalette()).toBe(light);
+    const spy = vi.spyOn(window, "getComputedStyle");
+    try {
+      expect(pagePalette()).toBe(light);
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
     root.dataset.mode = "dark";
-    expect(pagePalette().surface).not.toBe(light);
+    expect(pagePalette().surface).not.toBe(light.surface);
   });
 });
