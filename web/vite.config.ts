@@ -157,6 +157,13 @@ function previewTransport(): Plugin {
   };
 }
 
+// Linux needs full Chromium (`channel: "chromium"`) so wild Wasm reads trap instead of crashing
+// `headless_shell`; headless macOS without a display crashes full Chromium in AppKit/CVDisplayLink.
+const browserProvider =
+  process.platform === "darwin"
+    ? playwright()
+    : playwright({ launchOptions: { channel: "chromium" } });
+
 export default defineConfig({
   plugins: [solid(), visualizerFrame(), previewTransport()],
 
@@ -211,7 +218,7 @@ export default defineConfig({
           browser: {
             enabled: true,
             headless: true,
-            provider: playwright({ launchOptions: { channel: "chromium" } }),
+            provider: browserProvider,
             instances: [{ browser: "chromium" }],
             screenshotFailures: false,
           },
@@ -232,7 +239,7 @@ export default defineConfig({
           browser: {
             enabled: true,
             headless: true,
-            provider: playwright({ launchOptions: { channel: "chromium" } }),
+            provider: browserProvider,
             instances: [{ browser: "chromium" }],
             screenshotFailures: false,
           },

@@ -2,6 +2,13 @@ import { availableParallelism } from "node:os";
 
 import { defineConfig, devices } from "@playwright/test";
 
+// Linux needs full Chromium (`channel: "chromium"`) so wild Wasm reads trap instead of crashing
+// `headless_shell`; headless macOS without a display crashes full Chromium in AppKit/CVDisplayLink.
+const chromiumUse =
+  process.platform === "darwin"
+    ? { ...devices["Desktop Chrome"] }
+    : { ...devices["Desktop Chrome"], channel: "chromium" };
+
 export default defineConfig({
   testDir: "e2e",
   testIgnore: process.env.MICROSCOPE_E2E_SOAK === "1" ? [] : [/soak\.spec\.ts/u],
@@ -14,5 +21,5 @@ export default defineConfig({
   expect: { timeout: 5_000 },
   reporter: [["list"]],
   use: { trace: "retain-on-failure" },
-  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"], channel: "chromium" } }],
+  projects: [{ name: "chromium", use: chromiumUse }],
 });

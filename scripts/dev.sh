@@ -76,11 +76,16 @@ fi
 
 # Isolate CARGO_HOME so host ~/.cargo/bin (which cargo searches before PATH) and
 # ~/.cargo/config.toml cannot override Nix-pinned tools, while still sharing the
-# host crate download cache when writable.
+# host crate download cache when writable and outside this repo checkout.
 if [[ -z "${CARGO_HOME:-}" ]]; then
     export CARGO_HOME="$cache_dir/cargo-home"
     mkdir -p "$CARGO_HOME"
-    if [[ -n "${HOME:-}" ]] \
+    repo_real="$(cd -- "$repo" 2>/dev/null && pwd -P || printf '%s' "$repo")"
+    home_real=""
+    if [[ -n "${HOME:-}" ]]; then
+        home_real="$(cd -- "$HOME" 2>/dev/null && pwd -P || printf '%s' "$HOME")"
+    fi
+    if [[ -n "$home_real" && "$home_real" != "$repo_real" && "$home_real" != "$repo_real/"* ]] \
         && mkdir -p "$HOME/.cargo/registry" "$HOME/.cargo/git" 2>/dev/null \
         && touch "$HOME/.cargo/registry/.probe.$$" 2>/dev/null; then
         rm -f "$HOME/.cargo/registry/.probe.$$"
