@@ -84,28 +84,13 @@ pub(super) fn eval_aggregate(
             operand,
             branches,
             else_expr,
-        } => {
-            let op_val = match operand {
-                Some(op) => Some(eval_aggregate(op, g, aliases)?),
-                None => None,
-            };
-            for branch in branches {
-                let cond = eval_aggregate(&branch.when, g, aliases)?;
-                let matched = match op_val {
-                    Some(ref ov) => matches!(
-                        apply_binary(BinaryOp::Eq, ov.clone(), cond)?,
-                        Value::Bool(true)
-                    ),
-                    None => matches!(cond, Value::Bool(true)),
-                };
-                if matched {
-                    return eval_aggregate(&branch.then, g, aliases);
-                }
-            }
-            else_expr
-                .as_ref()
-                .map_or(Ok(Value::Null), |e| eval_aggregate(e, g, aliases))
-        }
+        } => eval_aggregate_case(
+            operand.as_deref(),
+            branches,
+            else_expr.as_deref(),
+            g,
+            aliases,
+        ),
         ExprKind::Cast { expr, target } => {
             let v = eval_aggregate(expr, g, aliases)?;
             apply_cast(v, *target)
@@ -129,6 +114,35 @@ pub(super) fn eval_aggregate(
             }
         }
     }
+}
+
+fn eval_aggregate_case(
+    operand: Option<&Expr>,
+    branches: &[crate::ast::CaseBranch],
+    else_expr: Option<&Expr>,
+    g: &GroupCtx<'_>,
+    aliases: &BTreeMap<String, Expr>,
+) -> Result<Value, EvalError> {
+    let op_val = match operand {
+        Some(op) => Some(eval_aggregate(op, g, aliases)?),
+        None => None,
+    };
+    for branch in branches {
+        let cond = eval_aggregate(&branch.when, g, aliases)?;
+        let matched = match op_val {
+            Some(ref ov) => matches!(
+                apply_binary(BinaryOp::Eq, ov.clone(), cond)?,
+                Value::Bool(true)
+            ),
+            None => matches!(cond, Value::Bool(true)),
+        };
+        if matched {
+            return eval_aggregate(&branch.then, g, aliases);
+        }
+    }
+    else_expr
+        .as_ref()
+        .map_or(Ok(Value::Null), |e| eval_aggregate(e, g, aliases))
 }
 
 fn filter_group_rows<'a>(
@@ -158,172 +172,210 @@ fn eval_agg_func(
 ) -> Result<Value, EvalError> {
     let rows = filter_group_rows(g.rows, filter, g.now_ns)?;
     match name {
-        "count" => {
-            if star || args.is_empty() {
-                return Ok(Value::Int(i64::try_from(rows.len()).unwrap_or(i64::MAX)));
-            }
-            if distinct {
-                let mut seen = BTreeSet::new();
-                for row in rows {
-                    let v = eval_scalar(&args[0], row, g.now_ns)?;
-                    if !v.is_null() {
-                        seen.insert(v.canonical_key());
-                    }
-                }
-                Ok(Value::Int(i64::try_from(seen.len()).unwrap_or(i64::MAX)))
-            } else {
-                let mut count = 0_i64;
-                for row in rows {
-                    let v = eval_scalar(&args[0], row, g.now_ns)?;
-                    if !v.is_null() {
-                        count += 1;
-                    }
-                }
-                Ok(Value::Int(count))
-            }
-        }
-        "sum" => {
-            let mut any = false;
-            let mut is_duration = false;
-            let mut is_float = false;
-            let mut int_sum = 0_i64;
-            let mut float_sum = 0.0_f64;
-            for row in rows {
-                let v = eval_scalar(&args[0], row, g.now_ns)?;
-                match v {
-                    Value::Null => {}
-                    Value::Duration(d) => {
-                        any = true;
-                        is_duration = true;
-                        int_sum = int_sum.saturating_add(d);
-                    }
-                    Value::Int(n) => {
-                        any = true;
-                        int_sum = int_sum.saturating_add(n);
-                        float_sum += n as f64;
-                    }
-                    Value::Float(f) => {
-                        any = true;
-                        is_float = true;
-                        float_sum += f;
-                    }
-                    _ => return Err(EvalError::new("sum() expects numeric or duration values")),
-                }
-            }
-            if !any {
-                Ok(Value::Null)
-            } else if is_duration {
-                Ok(Value::Duration(int_sum))
-            } else if is_float {
-                Ok(Value::Float(float_sum))
-            } else {
-                Ok(Value::Int(int_sum))
-            }
-        }
-        "avg" => {
-            let mut count = 0_u64;
-            let mut sum = 0.0_f64;
-            let mut is_duration = false;
-            for row in rows {
-                let v = eval_scalar(&args[0], row, g.now_ns)?;
-                match v {
-                    Value::Null => {}
-                    Value::Duration(d) => {
-                        is_duration = true;
-                        sum += d as f64;
-                        count += 1;
-                    }
-                    Value::Int(n) => {
-                        sum += n as f64;
-                        count += 1;
-                    }
-                    Value::Float(f) => {
-                        sum += f;
-                        count += 1;
-                    }
-                    _ => return Err(EvalError::new("avg() expects numeric or duration values")),
-                }
-            }
-            if count == 0 {
-                Ok(Value::Null)
-            } else if is_duration {
-                Ok(Value::Duration((sum / count as f64).round() as i64))
-            } else {
-                Ok(Value::Float(sum / count as f64))
-            }
-        }
-        "min" | "max" => {
-            let mut best: Option<Value> = None;
-            for row in rows {
-                let v = eval_scalar(&args[0], row, g.now_ns)?;
-                if v.is_null() {
-                    continue;
-                }
-                let replace = best.as_ref().is_none_or(|cur| {
-                    let cmp = v.canonical_key().cmp(&cur.canonical_key());
-                    if name == "min" {
-                        cmp == Ordering::Less
-                    } else {
-                        cmp == Ordering::Greater
-                    }
-                });
-                if replace {
-                    best = Some(v);
-                }
-            }
-            Ok(best.unwrap_or(Value::Null))
-        }
-        "increase" => {
-            if rows.is_empty() {
-                return Ok(Value::Null);
-            }
-            let mut total = 0.0_f64;
-            for row in rows {
-                match row {
-                    RowRef::Metric(m) => total += m.increase,
-                    _ => return Err(EvalError::new("increase() is only supported on metrics")),
-                }
-            }
-            Ok(Value::Float(total))
-        }
-        "rate" => {
-            if rows.is_empty() {
-                return Ok(Value::Null);
-            }
-            let mut total = 0.0_f64;
-            for row in rows {
-                match row {
-                    RowRef::Metric(m) => total += m.increase,
-                    _ => return Err(EvalError::new("rate() is only supported on metrics")),
-                }
-            }
-            let denom_ns = rate_denom_ns(g);
-            if denom_ns <= 0 {
-                return Ok(Value::Null);
-            }
-            Ok(Value::Float(total / (denom_ns as f64 / 1e9)))
-        }
-        "last" => {
-            let mut latest: Option<(i64, Value)> = None;
-            for row in rows {
-                let ts = row
-                    .ts_ns()
-                    .ok_or_else(|| EvalError::new("last() requires a timestamped table"))?;
-                let v = eval_scalar(&args[0], row, g.now_ns)?;
-                if v.is_null() {
-                    continue;
-                }
-                if latest.as_ref().is_none_or(|(prev_ts, _)| ts >= *prev_ts) {
-                    latest = Some((ts, v));
-                }
-            }
-            Ok(latest.map_or(Value::Null, |(_, v)| v))
-        }
+        "count" => eval_count(&rows, distinct, star, args, g.now_ns),
+        "sum" => eval_sum(&rows, &args[0], g.now_ns),
+        "avg" => eval_avg(&rows, &args[0], g.now_ns),
+        "min" | "max" => eval_min_max(&rows, &args[0], name == "min", g.now_ns),
+        "increase" => eval_increase(&rows),
+        "rate" => eval_rate(&rows, g),
+        "last" => eval_last(&rows, &args[0], g.now_ns),
         "quantile" => eval_quantile(&rows, args, g.now_ns),
         _ => Err(EvalError::new(format!(
             "unknown aggregate function '{name}'"
         ))),
     }
+}
+
+fn eval_count(
+    rows: &[RowRef<'_>],
+    distinct: bool,
+    star: bool,
+    args: &[Expr],
+    now_ns: i64,
+) -> Result<Value, EvalError> {
+    if star || args.is_empty() {
+        return Ok(Value::Int(i64::try_from(rows.len()).unwrap_or(i64::MAX)));
+    }
+    if distinct {
+        let mut seen = BTreeSet::new();
+        for &row in rows {
+            let v = eval_scalar(&args[0], row, now_ns)?;
+            if !v.is_null() {
+                seen.insert(v.canonical_key());
+            }
+        }
+        Ok(Value::Int(i64::try_from(seen.len()).unwrap_or(i64::MAX)))
+    } else {
+        let mut count = 0_i64;
+        for &row in rows {
+            let v = eval_scalar(&args[0], row, now_ns)?;
+            if !v.is_null() {
+                count += 1;
+            }
+        }
+        Ok(Value::Int(count))
+    }
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "SQL mixed int/float sum widens integer operands to f64"
+)]
+fn eval_sum(rows: &[RowRef<'_>], arg: &Expr, now_ns: i64) -> Result<Value, EvalError> {
+    let mut any = false;
+    let mut is_duration = false;
+    let mut is_float = false;
+    let mut int_sum = 0_i64;
+    let mut float_sum = 0.0_f64;
+    for &row in rows {
+        let v = eval_scalar(arg, row, now_ns)?;
+        match v {
+            Value::Null => {}
+            Value::Duration(d) => {
+                any = true;
+                is_duration = true;
+                int_sum = int_sum.saturating_add(d);
+            }
+            Value::Int(n) => {
+                any = true;
+                int_sum = int_sum.saturating_add(n);
+                float_sum += n as f64;
+            }
+            Value::Float(f) => {
+                any = true;
+                is_float = true;
+                float_sum += f;
+            }
+            _ => return Err(EvalError::new("sum() expects numeric or duration values")),
+        }
+    }
+    if !any {
+        Ok(Value::Null)
+    } else if is_duration {
+        Ok(Value::Duration(int_sum))
+    } else if is_float {
+        Ok(Value::Float(float_sum))
+    } else {
+        Ok(Value::Int(int_sum))
+    }
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "SQL avg computes floating-point mean and rounds duration results back to i64"
+)]
+fn eval_avg(rows: &[RowRef<'_>], arg: &Expr, now_ns: i64) -> Result<Value, EvalError> {
+    let mut count = 0_u64;
+    let mut sum = 0.0_f64;
+    let mut is_duration = false;
+    for &row in rows {
+        let v = eval_scalar(arg, row, now_ns)?;
+        match v {
+            Value::Null => {}
+            Value::Duration(d) => {
+                is_duration = true;
+                sum += d as f64;
+                count += 1;
+            }
+            Value::Int(n) => {
+                sum += n as f64;
+                count += 1;
+            }
+            Value::Float(f) => {
+                sum += f;
+                count += 1;
+            }
+            _ => return Err(EvalError::new("avg() expects numeric or duration values")),
+        }
+    }
+    if count == 0 {
+        Ok(Value::Null)
+    } else if is_duration {
+        Ok(Value::Duration((sum / count as f64).round() as i64))
+    } else {
+        Ok(Value::Float(sum / count as f64))
+    }
+}
+
+fn eval_min_max(
+    rows: &[RowRef<'_>],
+    arg: &Expr,
+    is_min: bool,
+    now_ns: i64,
+) -> Result<Value, EvalError> {
+    let mut best: Option<Value> = None;
+    for &row in rows {
+        let v = eval_scalar(arg, row, now_ns)?;
+        if v.is_null() {
+            continue;
+        }
+        let replace = best.as_ref().is_none_or(|cur| {
+            let cmp = v.canonical_key().cmp(&cur.canonical_key());
+            if is_min {
+                cmp == Ordering::Less
+            } else {
+                cmp == Ordering::Greater
+            }
+        });
+        if replace {
+            best = Some(v);
+        }
+    }
+    Ok(best.unwrap_or(Value::Null))
+}
+
+fn eval_increase(rows: &[RowRef<'_>]) -> Result<Value, EvalError> {
+    if rows.is_empty() {
+        return Ok(Value::Null);
+    }
+    let mut total = 0.0_f64;
+    for &row in rows {
+        match row {
+            RowRef::Metric(m) => total += m.increase,
+            _ => return Err(EvalError::new("increase() is only supported on metrics")),
+        }
+    }
+    Ok(Value::Float(total))
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "nanosecond denominator converted to floating-point seconds for rate()"
+)]
+fn eval_rate(rows: &[RowRef<'_>], g: &GroupCtx<'_>) -> Result<Value, EvalError> {
+    if rows.is_empty() {
+        return Ok(Value::Null);
+    }
+    let mut total = 0.0_f64;
+    for &row in rows {
+        match row {
+            RowRef::Metric(m) => total += m.increase,
+            _ => return Err(EvalError::new("rate() is only supported on metrics")),
+        }
+    }
+    let denom_ns = rate_denom_ns(g);
+    if denom_ns <= 0 {
+        return Ok(Value::Null);
+    }
+    Ok(Value::Float(total / (denom_ns as f64 / 1e9)))
+}
+
+fn eval_last(rows: &[RowRef<'_>], arg: &Expr, now_ns: i64) -> Result<Value, EvalError> {
+    let mut latest: Option<(i64, Value)> = None;
+    for &row in rows {
+        let ts = row
+            .ts_ns()
+            .ok_or_else(|| EvalError::new("last() requires a timestamped table"))?;
+        let v = eval_scalar(arg, row, now_ns)?;
+        if v.is_null() {
+            continue;
+        }
+        if latest.as_ref().is_none_or(|(prev_ts, _)| ts >= *prev_ts) {
+            latest = Some((ts, v));
+        }
+    }
+    Ok(latest.map_or(Value::Null, |(_, v)| v))
 }
 
 fn rate_denom_ns(g: &GroupCtx<'_>) -> i64 {
@@ -340,6 +392,11 @@ fn rate_denom_ns(g: &GroupCtx<'_>) -> i64 {
     }
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "quantile interpolation operates in f64 and rounds duration results back to i64"
+)]
 fn eval_quantile(rows: &[RowRef<'_>], args: &[Expr], now_ns: i64) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::new("quantile(q, expr) expects 2 arguments"));
@@ -674,6 +731,15 @@ fn apply_binary(op: BinaryOp, left: Value, right: Value) -> Result<Value, EvalEr
             (Some(s), Some(pat)) => Ok(Value::Bool(sql_like(s, pat, true))),
             _ => Err(EvalError::new("ILIKE expects string operands")),
         },
+        BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => {
+            apply_arithmetic(op, left, right)
+        }
+        BinaryOp::And | BinaryOp::Or => Ok(Value::Null),
+    }
+}
+
+fn apply_arithmetic(op: BinaryOp, left: Value, right: Value) -> Result<Value, EvalError> {
+    match op {
         BinaryOp::Add => match (left, right) {
             (Value::Timestamp(t), Value::Duration(d))
             | (Value::Duration(d), Value::Timestamp(t)) => {
@@ -716,7 +782,7 @@ fn apply_binary(op: BinaryOp, left: Value, right: Value) -> Result<Value, EvalEr
                 _ => Err(EvalError::new("invalid operands for '/'")),
             }
         }
-        BinaryOp::And | BinaryOp::Or => Ok(Value::Null),
+        _ => Err(EvalError::new("unsupported arithmetic operator")),
     }
 }
 
@@ -750,6 +816,10 @@ fn compare_severity(num: u8, level: &str, op: BinaryOp) -> Result<Value, EvalErr
     Ok(Value::Bool(matched))
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "SQL cross-type int/float comparison promotes integer operand to f64"
+)]
 fn compare_values(a: &Value, b: &Value) -> Result<Ordering, EvalError> {
     match (a, b) {
         (Value::Bool(x), Value::Bool(y)) => Ok(x.cmp(y)),
@@ -802,6 +872,11 @@ fn apply_in_list(v: &Value, list: &[Value], negated: bool) -> Result<Value, Eval
     }
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "explicit SQL CAST converts between i64 and f64 with standard truncation/precision rules"
+)]
 fn apply_cast(v: Value, target: TypeName) -> Result<Value, EvalError> {
     if v.is_null() {
         return Ok(Value::Null);
@@ -873,50 +948,8 @@ fn apply_cast(v: Value, target: TypeName) -> Result<Value, EvalError> {
 fn eval_scalar_func(name: &str, args: &[Value], now_ns: i64) -> Result<Value, EvalError> {
     match name {
         "now" => Ok(Value::Timestamp(now_ns)),
-        "time_bucket" => {
-            if args.len() != 2 {
-                return Err(EvalError::new("time_bucket(ts, 'interval') expects 2 args"));
-            }
-            if args[0].is_null() || args[1].is_null() {
-                return Ok(Value::Null);
-            }
-            let Value::Timestamp(ts) = args[0] else {
-                return Err(EvalError::new(
-                    "time_bucket first argument must be timestamp",
-                ));
-            };
-            let iv = match &args[1] {
-                Value::String(s) => Interval::parse(s).map_err(EvalError::new)?.nanos,
-                Value::Duration(d) => *d,
-                _ => {
-                    return Err(EvalError::new(
-                        "time_bucket second argument must be interval string",
-                    ));
-                }
-            };
-            if iv <= 0 {
-                return Err(EvalError::new("time_bucket interval must be positive"));
-            }
-            let aligned = ts - ts.rem_euclid(iv);
-            Ok(Value::Timestamp(aligned))
-        }
-        "search" => {
-            if args.len() != 2 {
-                return Err(EvalError::new("search(body, 'words') expects 2 args"));
-            }
-            if args[0].is_null() || args[1].is_null() {
-                return Ok(Value::Bool(false));
-            }
-            let (Some(body), Some(query)) = (args[0].as_str(), args[1].as_str()) else {
-                return Err(EvalError::new("search() expects string arguments"));
-            };
-            let needles = tokenize_search(query);
-            if needles.is_empty() {
-                return Ok(Value::Bool(true));
-            }
-            let hay: BTreeSet<String> = tokenize_search(body).into_iter().collect();
-            Ok(Value::Bool(needles.iter().all(|n| hay.contains(n))))
-        }
+        "time_bucket" => eval_time_bucket(args),
+        "search" => eval_search(args),
         "lower" => Ok(match args.first() {
             Some(Value::Null) | None => Value::Null,
             Some(v) => Value::String(
@@ -942,60 +975,8 @@ fn eval_scalar_func(name: &str, args: &[Value], now_ns: i64) -> Result<Value, Ev
                 Value::Int(i64::try_from(s.chars().count()).unwrap_or(i64::MAX))
             }
         }),
-        "substr" => {
-            if args.len() < 2 || args.len() > 3 {
-                return Err(EvalError::new("substr() expects 2 or 3 arguments"));
-            }
-            if args.iter().any(Value::is_null) {
-                return Ok(Value::Null);
-            }
-            let s = args[0]
-                .as_str()
-                .ok_or_else(|| EvalError::new("substr() first arg must be string"))?;
-            let start_1 = args[1]
-                .as_i64()
-                .ok_or_else(|| EvalError::new("substr() start must be int"))?;
-            let start_0 = usize::try_from((start_1 - 1).max(0)).unwrap_or(0);
-            let chars: Vec<char> = s.chars().collect();
-            if start_0 >= chars.len() {
-                return Ok(Value::String(String::new()));
-            }
-            let slice = if args.len() == 3 {
-                let len = args[2]
-                    .as_i64()
-                    .ok_or_else(|| EvalError::new("substr() length must be int"))?;
-                let len = usize::try_from(len.max(0)).unwrap_or(0);
-                &chars[start_0..(start_0.saturating_add(len)).min(chars.len())]
-            } else {
-                &chars[start_0..]
-            };
-            Ok(Value::String(slice.iter().collect()))
-        }
-        "split_part" => {
-            if args.len() != 3 {
-                return Err(EvalError::new("split_part() expects 3 arguments"));
-            }
-            if args.iter().any(Value::is_null) {
-                return Ok(Value::Null);
-            }
-            let s = args[0]
-                .as_str()
-                .ok_or_else(|| EvalError::new("split_part() arg 1 must be string"))?;
-            let delim = args[1]
-                .as_str()
-                .ok_or_else(|| EvalError::new("split_part() arg 2 must be string"))?;
-            let idx = args[2]
-                .as_i64()
-                .ok_or_else(|| EvalError::new("split_part() arg 3 must be int"))?;
-            if idx <= 0 {
-                return Ok(Value::String(String::new()));
-            }
-            let part = usize::try_from(idx - 1)
-                .ok()
-                .and_then(|i| s.split(delim).nth(i))
-                .unwrap_or("");
-            Ok(Value::String(part.to_owned()))
-        }
+        "substr" => eval_substr(args),
+        "split_part" => eval_split_part(args),
         "abs" => match args.first() {
             Some(Value::Null) | None => Ok(Value::Null),
             Some(Value::Int(i)) => Ok(Value::Int(i.saturating_abs())),
@@ -1003,32 +984,7 @@ fn eval_scalar_func(name: &str, args: &[Value], now_ns: i64) -> Result<Value, Ev
             Some(Value::Duration(d)) => Ok(Value::Duration(d.saturating_abs())),
             _ => Err(EvalError::new("abs() expects numeric argument")),
         },
-        "round" => {
-            if args.is_empty() || args.len() > 2 {
-                return Err(EvalError::new("round() expects 1 or 2 arguments"));
-            }
-            if args[0].is_null() {
-                return Ok(Value::Null);
-            }
-            let x = args[0]
-                .as_f64()
-                .ok_or_else(|| EvalError::new("round() expects numeric argument"))?;
-            let digits = if args.len() == 2 {
-                if args[1].is_null() {
-                    return Ok(Value::Null);
-                }
-                i32::try_from(
-                    args[1]
-                        .as_i64()
-                        .ok_or_else(|| EvalError::new("round() digits must be int"))?,
-                )
-                .unwrap_or(0)
-            } else {
-                0
-            };
-            let factor = 10.0_f64.powi(digits);
-            Ok(Value::Float((x * factor).round() / factor))
-        }
+        "round" => eval_round(args),
         "floor" => match args.first() {
             Some(Value::Null) | None => Ok(Value::Null),
             Some(v) => Ok(Value::Float(
@@ -1073,6 +1029,135 @@ fn eval_scalar_func(name: &str, args: &[Value], now_ns: i64) -> Result<Value, Ev
         }
         _ => Err(EvalError::new(format!("unknown function '{name}'"))),
     }
+}
+
+fn eval_time_bucket(args: &[Value]) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::new("time_bucket(ts, 'interval') expects 2 args"));
+    }
+    if args[0].is_null() || args[1].is_null() {
+        return Ok(Value::Null);
+    }
+    let Value::Timestamp(ts) = args[0] else {
+        return Err(EvalError::new(
+            "time_bucket first argument must be timestamp",
+        ));
+    };
+    let iv = match &args[1] {
+        Value::String(s) => Interval::parse(s).map_err(EvalError::new)?.nanos,
+        Value::Duration(d) => *d,
+        _ => {
+            return Err(EvalError::new(
+                "time_bucket second argument must be interval string",
+            ));
+        }
+    };
+    if iv <= 0 {
+        return Err(EvalError::new("time_bucket interval must be positive"));
+    }
+    let aligned = ts - ts.rem_euclid(iv);
+    Ok(Value::Timestamp(aligned))
+}
+
+fn eval_search(args: &[Value]) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::new("search(body, 'words') expects 2 args"));
+    }
+    if args[0].is_null() || args[1].is_null() {
+        return Ok(Value::Bool(false));
+    }
+    let (Some(body), Some(query)) = (args[0].as_str(), args[1].as_str()) else {
+        return Err(EvalError::new("search() expects string arguments"));
+    };
+    let needles = tokenize_search(query);
+    if needles.is_empty() {
+        return Ok(Value::Bool(true));
+    }
+    let hay: BTreeSet<String> = tokenize_search(body).into_iter().collect();
+    Ok(Value::Bool(needles.iter().all(|n| hay.contains(n))))
+}
+
+fn eval_substr(args: &[Value]) -> Result<Value, EvalError> {
+    if args.len() < 2 || args.len() > 3 {
+        return Err(EvalError::new("substr() expects 2 or 3 arguments"));
+    }
+    if args.iter().any(Value::is_null) {
+        return Ok(Value::Null);
+    }
+    let s = args[0]
+        .as_str()
+        .ok_or_else(|| EvalError::new("substr() first arg must be string"))?;
+    let start_1 = args[1]
+        .as_i64()
+        .ok_or_else(|| EvalError::new("substr() start must be int"))?;
+    let start_0 = usize::try_from((start_1 - 1).max(0)).unwrap_or(0);
+    let chars: Vec<char> = s.chars().collect();
+    if start_0 >= chars.len() {
+        return Ok(Value::String(String::new()));
+    }
+    let slice = if args.len() == 3 {
+        let len = args[2]
+            .as_i64()
+            .ok_or_else(|| EvalError::new("substr() length must be int"))?;
+        let len = usize::try_from(len.max(0)).unwrap_or(0);
+        &chars[start_0..(start_0.saturating_add(len)).min(chars.len())]
+    } else {
+        &chars[start_0..]
+    };
+    Ok(Value::String(slice.iter().collect()))
+}
+
+fn eval_split_part(args: &[Value]) -> Result<Value, EvalError> {
+    if args.len() != 3 {
+        return Err(EvalError::new("split_part() expects 3 arguments"));
+    }
+    if args.iter().any(Value::is_null) {
+        return Ok(Value::Null);
+    }
+    let s = args[0]
+        .as_str()
+        .ok_or_else(|| EvalError::new("split_part() arg 1 must be string"))?;
+    let delim = args[1]
+        .as_str()
+        .ok_or_else(|| EvalError::new("split_part() arg 2 must be string"))?;
+    let idx = args[2]
+        .as_i64()
+        .ok_or_else(|| EvalError::new("split_part() arg 3 must be int"))?;
+    if idx <= 0 {
+        return Ok(Value::String(String::new()));
+    }
+    let part = usize::try_from(idx - 1)
+        .ok()
+        .and_then(|i| s.split(delim).nth(i))
+        .unwrap_or("");
+    Ok(Value::String(part.to_owned()))
+}
+
+fn eval_round(args: &[Value]) -> Result<Value, EvalError> {
+    if args.is_empty() || args.len() > 2 {
+        return Err(EvalError::new("round() expects 1 or 2 arguments"));
+    }
+    if args[0].is_null() {
+        return Ok(Value::Null);
+    }
+    let x = args[0]
+        .as_f64()
+        .ok_or_else(|| EvalError::new("round() expects numeric argument"))?;
+    let digits = if args.len() == 2 {
+        if args[1].is_null() {
+            return Ok(Value::Null);
+        }
+        i32::try_from(
+            args[1]
+                .as_i64()
+                .ok_or_else(|| EvalError::new("round() digits must be int"))?,
+        )
+        .unwrap_or(0)
+    } else {
+        0
+    };
+    let factor = 10.0_f64.powi(digits);
+    Ok(Value::Float((x * factor).round() / factor))
 }
 
 /// Standard SQL LIKE / ILIKE matcher (`%` = any sequence, `_` = any single char, `\` = escape).

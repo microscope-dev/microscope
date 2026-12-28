@@ -1,12 +1,18 @@
-//! Exact quantile math shared by the reference interpreter, DuckDB, and ClickHouse backends.
+//! Exact quantile math shared by the reference interpreter, `DuckDB`, and `ClickHouse` backends.
 
 use std::collections::BTreeMap;
 
 /// Sentinel `scale` value indicating an explicit-bucket histogram rather than exponential.
 pub const EXPLICIT_HISTOGRAM_SCALE: i8 = -128;
 
-/// Linear-interpolation continuous quantile matching DuckDB `quantile_cont` and
-/// ClickHouse `quantileExactInclusive`.
+/// Linear-interpolation continuous quantile matching `DuckDB` `quantile_cont` and
+/// `ClickHouse` `quantileExactInclusive`.
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "0 < q < 1 bounds pos in [0, len - 1] for continuous quantile interpolation"
+)]
 #[must_use]
 pub fn exact_quantile_cont(values: &mut [f64], q: f64) -> Option<f64> {
     if values.is_empty() || !(0.0 < q && q < 1.0) {
@@ -27,6 +33,10 @@ pub fn exact_quantile_cont(values: &mut [f64], q: f64) -> Option<f64> {
 ///
 /// `bounds` holds `k` sorted finite upper bounds; `counts` holds `k + 1` per-bucket counts
 /// (the final bucket is `(+Inf)`).
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "floating-point bucket interpolation over u64 histogram counts"
+)]
 #[must_use]
 pub fn explicit_histogram_quantile(bounds: &[f64], counts: &[u64], q: f64) -> Option<f64> {
     if !(0.0 < q && q < 1.0) || counts.is_empty() {
@@ -99,6 +109,10 @@ pub fn exp_bucket_lower(scale: i8, index: i32) -> f64 {
 
 /// Exponential bucket midpoint interpolation over merged `(neg_buckets, zero_count, pos_buckets)`
 /// at a single common `scale`.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "floating-point bucket interpolation over u64 histogram counts"
+)]
 #[must_use]
 pub fn exponential_histogram_quantile(
     scale: i8,
@@ -163,8 +177,12 @@ pub fn exponential_histogram_quantile(
     None
 }
 
-/// Quantile interpolation for ClickHouse `span_stats_{1m,1h}` log2 histograms where
+/// Quantile interpolation for `ClickHouse` `span_stats_{1m,1h}` log2 histograms where
 /// bucket key `k = floor(log2(greatest(duration_ns, 1)) * 8)`.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "floating-point bucket interpolation over u64 histogram counts"
+)]
 #[must_use]
 pub fn log2_span_hist_quantile(buckets: &BTreeMap<u16, u64>, q: f64) -> Option<f64> {
     if !(0.0 < q && q < 1.0) {

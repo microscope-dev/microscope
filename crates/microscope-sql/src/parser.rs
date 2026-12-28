@@ -459,7 +459,7 @@ impl Parser {
     fn parse_non_negative_u64(&mut self, clause: &str) -> Result<u64, SqlError> {
         let tok = self.advance();
         match tok.kind {
-            TokenKind::Int(n) if n >= 0 => Ok(n as u64),
+            TokenKind::Int(n) if n >= 0 => Ok(n.cast_unsigned()),
             _ => Err(SqlError::new(
                 Some(tok.span),
                 format!("{clause} expects a non-negative integer"),
@@ -572,49 +572,7 @@ impl Parser {
         };
 
         if self.eat_keyword("IN") {
-            if !matches!(self.peek().kind, TokenKind::LParen) {
-                return Err(SqlError::new(
-                    Some(self.peek().span),
-                    "expected '(' after IN",
-                ));
-            }
-            self.advance();
-            if self.peek().is_keyword("SELECT") {
-                return Err(SqlError::new(
-                    Some(self.peek().span),
-                    "subqueries inside IN (...) are not supported",
-                ));
-            }
-            let mut list = Vec::new();
-            if !matches!(self.peek().kind, TokenKind::RParen) {
-                loop {
-                    list.push(self.parse_expr()?);
-                    if matches!(self.peek().kind, TokenKind::Comma) {
-                        self.advance();
-                    } else {
-                        break;
-                    }
-                }
-            }
-            if !matches!(self.peek().kind, TokenKind::RParen) {
-                return Err(SqlError::new(
-                    Some(self.peek().span),
-                    "expected ')' closing IN list",
-                ));
-            }
-            self.advance();
-            if list.is_empty() {
-                return Err(SqlError::new(Some(span), "IN list cannot be empty"));
-            }
-            self.bump_node(span)?;
-            return Ok(Expr::new(
-                ExprKind::InList {
-                    expr: Box::new(left),
-                    list,
-                    negated,
-                },
-                span,
-            ));
+            return self.parse_in_list(left, span, negated);
         }
 
         if self.eat_keyword("BETWEEN") {
@@ -685,6 +643,52 @@ impl Parser {
             );
         }
         Ok(left)
+    }
+
+    fn parse_in_list(&mut self, left: Expr, span: Span, negated: bool) -> Result<Expr, SqlError> {
+        if !matches!(self.peek().kind, TokenKind::LParen) {
+            return Err(SqlError::new(
+                Some(self.peek().span),
+                "expected '(' after IN",
+            ));
+        }
+        self.advance();
+        if self.peek().is_keyword("SELECT") {
+            return Err(SqlError::new(
+                Some(self.peek().span),
+                "subqueries inside IN (...) are not supported",
+            ));
+        }
+        let mut list = Vec::new();
+        if !matches!(self.peek().kind, TokenKind::RParen) {
+            loop {
+                list.push(self.parse_expr()?);
+                if matches!(self.peek().kind, TokenKind::Comma) {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+        }
+        if !matches!(self.peek().kind, TokenKind::RParen) {
+            return Err(SqlError::new(
+                Some(self.peek().span),
+                "expected ')' closing IN list",
+            ));
+        }
+        self.advance();
+        if list.is_empty() {
+            return Err(SqlError::new(Some(span), "IN list cannot be empty"));
+        }
+        self.bump_node(span)?;
+        Ok(Expr::new(
+            ExprKind::InList {
+                expr: Box::new(left),
+                list,
+                negated,
+            },
+            span,
+        ))
     }
 
     fn parse_additive(&mut self) -> Result<Expr, SqlError> {
@@ -834,37 +838,41 @@ impl Parser {
             TokenKind::Ident(ref kw) if kw.eq_ignore_ascii_case("CASE") => self.parse_case(),
             TokenKind::Ident(ref kw) if kw.eq_ignore_ascii_case("CAST") => self.parse_cast(),
             TokenKind::Ident(name) | TokenKind::QuotedIdent(name) => {
-                self.advance();
-                if matches!(self.peek().kind, TokenKind::LParen) {
-                    return self.parse_function(name, tok.span);
-                }
-                if matches!(self.peek().kind, TokenKind::LBracket) {
-                    self.advance();
-                    let key_tok = self.advance();
-                    let TokenKind::String(key) = key_tok.kind else {
-                        return Err(SqlError::new(
-                            Some(key_tok.span),
-                            "map index key must be a string literal, e.g. attrs['user.id']",
-                        ));
-                    };
-                    if !matches!(self.peek().kind, TokenKind::RBracket) {
-                        return Err(SqlError::new(
-                            Some(self.peek().span),
-                            "expected ']' closing map index",
-                        ));
-                    }
-                    self.advance();
-                    self.bump_node(tok.span)?;
-                    return Ok(Expr::new(ExprKind::MapIndex { map: name, key }, tok.span));
-                }
-                self.bump_node(tok.span)?;
-                Ok(Expr::new(ExprKind::Column(name), tok.span))
+                self.parse_ident_expr(name, tok.span)
             }
             _ => Err(SqlError::new(
                 Some(tok.span),
                 format!("expected expression, found {:?}", tok.kind),
             )),
         }
+    }
+
+    fn parse_ident_expr(&mut self, name: String, span: Span) -> Result<Expr, SqlError> {
+        self.advance();
+        if matches!(self.peek().kind, TokenKind::LParen) {
+            return self.parse_function(name, span);
+        }
+        if matches!(self.peek().kind, TokenKind::LBracket) {
+            self.advance();
+            let key_tok = self.advance();
+            let TokenKind::String(key) = key_tok.kind else {
+                return Err(SqlError::new(
+                    Some(key_tok.span),
+                    "map index key must be a string literal, e.g. attrs['user.id']",
+                ));
+            };
+            if !matches!(self.peek().kind, TokenKind::RBracket) {
+                return Err(SqlError::new(
+                    Some(self.peek().span),
+                    "expected ']' closing map index",
+                ));
+            }
+            self.advance();
+            self.bump_node(span)?;
+            return Ok(Expr::new(ExprKind::MapIndex { map: name, key }, span));
+        }
+        self.bump_node(span)?;
+        Ok(Expr::new(ExprKind::Column(name), span))
     }
 
     fn parse_case(&mut self) -> Result<Expr, SqlError> {

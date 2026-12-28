@@ -1,7 +1,7 @@
 //! In-memory reference interpreter for Microscope SQL.
 //!
 //! Acts as the executable specification and third engine in differential testing
-//! alongside DuckDB and ClickHouse.
+//! alongside `DuckDB` and `ClickHouse`.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -158,6 +158,10 @@ impl Value {
         matches!(self, Self::Null)
     }
 
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "SQL numeric coercion promotes i64 values to f64"
+    )]
     #[must_use]
     pub const fn as_f64(&self) -> Option<f64> {
         match *self {
@@ -167,6 +171,10 @@ impl Value {
         }
     }
 
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "SQL float-to-int coercion truncates finite f64 toward zero"
+    )]
     #[must_use]
     pub const fn as_i64(&self) -> Option<i64> {
         match *self {
@@ -246,6 +254,10 @@ pub enum ValueKey {
 }
 
 impl Ord for ValueKey {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "SQL cross-type int/float ordering compares in f64"
+    )]
     fn cmp(&self, other: &Self) -> Ordering {
         match (self, other) {
             (Self::Null, Self::Null) => Ordering::Equal,
@@ -362,139 +374,140 @@ impl RowRef<'_> {
         }
     }
 
+    fn identity_column(id: &Identity, lower: &str) -> Option<Value> {
+        Some(Value::String(match lower {
+            "project" => id.project.clone(),
+            "service" => id.service.clone(),
+            "env" => id.env.clone(),
+            "version" => id.version.clone(),
+            "host" => id.host.clone(),
+            "process" => id.process.clone(),
+            "container" => id.container.clone(),
+            "namespace" => id.namespace.clone(),
+            "pod" => id.pod.clone(),
+            _ => return None,
+        }))
+    }
+
+    fn log_column(r: &LogRow, name: &str, lower: &str) -> Result<Value, EvalError> {
+        if lower == "pod" {
+            let pod = r
+                .resource
+                .get("k8s.pod.name")
+                .cloned()
+                .unwrap_or_else(|| r.id.pod.clone());
+            return Ok(Value::String(pod));
+        }
+        if let Some(val) = Self::identity_column(&r.id, lower) {
+            return Ok(val);
+        }
+        Ok(match lower {
+            "ts" => Value::Timestamp(r.ts_ns),
+            "observed_ts" => Value::Timestamp(r.observed_ts_ns),
+            "severity" => Value::Severity(r.severity),
+            "body" => Value::String(r.body.clone()),
+            "event" => Value::String(r.event.clone()),
+            "trace_id" => Value::String(format_trace_id(r.trace_id)),
+            "span_id" => Value::String(format_span_id(r.span_id)),
+            "pid" => Value::Int(r.pid),
+            "tid" => Value::Int(r.tid),
+            "attrs" => Value::Map(r.attrs.clone()),
+            "resource" => Value::Map(r.resource.clone()),
+            _ => return Err(EvalError::new(format!("unknown column '{name}' on logs"))),
+        })
+    }
+
+    fn span_column(r: &SpanRow, name: &str, lower: &str) -> Result<Value, EvalError> {
+        if lower == "pod" {
+            let pod = r
+                .resource
+                .get("k8s.pod.name")
+                .cloned()
+                .unwrap_or_else(|| r.id.pod.clone());
+            return Ok(Value::String(pod));
+        }
+        if let Some(val) = Self::identity_column(&r.id, lower) {
+            return Ok(val);
+        }
+        Ok(match lower {
+            "ts" => Value::Timestamp(r.ts_ns),
+            "duration" => Value::Duration(r.duration_ns),
+            "name" => Value::String(r.name.clone()),
+            "kind" => Value::String(SpanKind::from_u8(r.kind).as_str().to_owned()),
+            "status" => Value::String(SpanStatus::from_u8(r.status).as_str().to_owned()),
+            "status_message" => Value::String(r.status_message.clone()),
+            "trace_id" => Value::String(format_trace_id(r.trace_id)),
+            "span_id" => Value::String(format_span_id(r.span_id)),
+            "parent_id" => Value::String(format_span_id(r.parent_id)),
+            "pid" => Value::Int(r.pid),
+            "tid" => Value::Int(r.tid),
+            "attrs" => Value::Map(r.attrs.clone()),
+            "events" => Value::Events(r.events.clone()),
+            "resource" => Value::Map(r.resource.clone()),
+            _ => return Err(EvalError::new(format!("unknown column '{name}' on spans"))),
+        })
+    }
+
     fn column(self, name: &str) -> Result<Value, EvalError> {
         let lower = name.to_ascii_lowercase();
         match self {
-            Self::Log(r) => Ok(match lower.as_str() {
-                "project" => Value::String(r.id.project.clone()),
-                "service" => Value::String(r.id.service.clone()),
-                "env" => Value::String(r.id.env.clone()),
-                "version" => Value::String(r.id.version.clone()),
-                "host" => Value::String(r.id.host.clone()),
-                "process" => Value::String(r.id.process.clone()),
-                "container" => Value::String(r.id.container.clone()),
-                "namespace" => Value::String(r.id.namespace.clone()),
-                "pod" => {
-                    let pod = r
-                        .resource
-                        .get("k8s.pod.name")
-                        .cloned()
-                        .unwrap_or_else(|| r.id.pod.clone());
-                    Value::String(pod)
+            Self::Log(r) => Self::log_column(r, name, &lower),
+            Self::Span(r) => Self::span_column(r, name, &lower),
+            Self::Metric(r) => {
+                if let Some(val) = Self::identity_column(&r.id, &lower) {
+                    return Ok(val);
                 }
-                "ts" => Value::Timestamp(r.ts_ns),
-                "observed_ts" => Value::Timestamp(r.observed_ts_ns),
-                "severity" => Value::Severity(r.severity),
-                "body" => Value::String(r.body.clone()),
-                "event" => Value::String(r.event.clone()),
-                "trace_id" => Value::String(format_trace_id(r.trace_id)),
-                "span_id" => Value::String(format_span_id(r.span_id)),
-                "pid" => Value::Int(r.pid),
-                "tid" => Value::Int(r.tid),
-                "attrs" => Value::Map(r.attrs.clone()),
-                "resource" => Value::Map(r.resource.clone()),
-                _ => return Err(EvalError::new(format!("unknown column '{name}' on logs"))),
-            }),
-            Self::Span(r) => Ok(match lower.as_str() {
-                "project" => Value::String(r.id.project.clone()),
-                "service" => Value::String(r.id.service.clone()),
-                "env" => Value::String(r.id.env.clone()),
-                "version" => Value::String(r.id.version.clone()),
-                "host" => Value::String(r.id.host.clone()),
-                "process" => Value::String(r.id.process.clone()),
-                "container" => Value::String(r.id.container.clone()),
-                "namespace" => Value::String(r.id.namespace.clone()),
-                "pod" => {
-                    let pod = r
-                        .resource
-                        .get("k8s.pod.name")
-                        .cloned()
-                        .unwrap_or_else(|| r.id.pod.clone());
-                    Value::String(pod)
+                Ok(match lower.as_str() {
+                    "ts" => Value::Timestamp(r.ts_ns),
+                    "name" => Value::String(r.name.clone()),
+                    "kind" => Value::String(r.kind.clone()),
+                    "unit" => Value::String(r.unit.clone()),
+                    "value" => Value::Float(r.value),
+                    "labels" => Value::Map(r.labels.clone()),
+                    _ => {
+                        return Err(EvalError::new(format!(
+                            "unknown column '{name}' on metrics"
+                        )));
+                    }
+                })
+            }
+            Self::Histogram(r) => {
+                if let Some(val) = Self::identity_column(&r.id, &lower) {
+                    return Ok(val);
                 }
-                "ts" => Value::Timestamp(r.ts_ns),
-                "duration" => Value::Duration(r.duration_ns),
-                "name" => Value::String(r.name.clone()),
-                "kind" => Value::String(SpanKind::from_u8(r.kind).as_str().to_owned()),
-                "status" => Value::String(SpanStatus::from_u8(r.status).as_str().to_owned()),
-                "status_message" => Value::String(r.status_message.clone()),
-                "trace_id" => Value::String(format_trace_id(r.trace_id)),
-                "span_id" => Value::String(format_span_id(r.span_id)),
-                "parent_id" => Value::String(format_span_id(r.parent_id)),
-                "pid" => Value::Int(r.pid),
-                "tid" => Value::Int(r.tid),
-                "attrs" => Value::Map(r.attrs.clone()),
-                "events" => Value::Events(r.events.clone()),
-                "resource" => Value::Map(r.resource.clone()),
-                _ => return Err(EvalError::new(format!("unknown column '{name}' on spans"))),
-            }),
-            Self::Metric(r) => Ok(match lower.as_str() {
-                "project" => Value::String(r.id.project.clone()),
-                "service" => Value::String(r.id.service.clone()),
-                "env" => Value::String(r.id.env.clone()),
-                "version" => Value::String(r.id.version.clone()),
-                "host" => Value::String(r.id.host.clone()),
-                "process" => Value::String(r.id.process.clone()),
-                "container" => Value::String(r.id.container.clone()),
-                "namespace" => Value::String(r.id.namespace.clone()),
-                "pod" => Value::String(r.id.pod.clone()),
-                "ts" => Value::Timestamp(r.ts_ns),
-                "name" => Value::String(r.name.clone()),
-                "kind" => Value::String(r.kind.clone()),
-                "unit" => Value::String(r.unit.clone()),
-                "value" => Value::Float(r.value),
-                "labels" => Value::Map(r.labels.clone()),
-                _ => {
-                    return Err(EvalError::new(format!(
-                        "unknown column '{name}' on metrics"
-                    )));
+                Ok(match lower.as_str() {
+                    "ts" => Value::Timestamp(r.ts_ns),
+                    "name" => Value::String(r.name.clone()),
+                    "unit" => Value::String(r.unit.clone()),
+                    "count" => Value::Int(r.count),
+                    "sum" => Value::Float(r.sum),
+                    "labels" => Value::Map(r.labels.clone()),
+                    "value" => {
+                        return Err(EvalError::new(
+                            "histogram 'value' column is only valid inside quantile(q, value)",
+                        ));
+                    }
+                    _ => {
+                        return Err(EvalError::new(format!(
+                            "unknown column '{name}' on histograms"
+                        )));
+                    }
+                })
+            }
+            Self::Series(r) => {
+                if let Some(val) = Self::identity_column(&r.id, &lower) {
+                    return Ok(val);
                 }
-            }),
-            Self::Histogram(r) => Ok(match lower.as_str() {
-                "project" => Value::String(r.id.project.clone()),
-                "service" => Value::String(r.id.service.clone()),
-                "env" => Value::String(r.id.env.clone()),
-                "version" => Value::String(r.id.version.clone()),
-                "host" => Value::String(r.id.host.clone()),
-                "process" => Value::String(r.id.process.clone()),
-                "container" => Value::String(r.id.container.clone()),
-                "namespace" => Value::String(r.id.namespace.clone()),
-                "pod" => Value::String(r.id.pod.clone()),
-                "ts" => Value::Timestamp(r.ts_ns),
-                "name" => Value::String(r.name.clone()),
-                "unit" => Value::String(r.unit.clone()),
-                "count" => Value::Int(r.count),
-                "sum" => Value::Float(r.sum),
-                "labels" => Value::Map(r.labels.clone()),
-                "value" => {
-                    return Err(EvalError::new(
-                        "histogram 'value' column is only valid inside quantile(q, value)",
-                    ));
-                }
-                _ => {
-                    return Err(EvalError::new(format!(
-                        "unknown column '{name}' on histograms"
-                    )));
-                }
-            }),
-            Self::Series(r) => Ok(match lower.as_str() {
-                "project" => Value::String(r.id.project.clone()),
-                "service" => Value::String(r.id.service.clone()),
-                "env" => Value::String(r.id.env.clone()),
-                "version" => Value::String(r.id.version.clone()),
-                "host" => Value::String(r.id.host.clone()),
-                "process" => Value::String(r.id.process.clone()),
-                "container" => Value::String(r.id.container.clone()),
-                "namespace" => Value::String(r.id.namespace.clone()),
-                "pod" => Value::String(r.id.pod.clone()),
-                "name" => Value::String(r.name.clone()),
-                "kind" => Value::String(r.kind.clone()),
-                "unit" => Value::String(r.unit.clone()),
-                "first_seen" => Value::Timestamp(r.first_seen_ns),
-                "last_seen" => Value::Timestamp(r.last_seen_ns),
-                "labels" => Value::Map(r.labels.clone()),
-                _ => return Err(EvalError::new(format!("unknown column '{name}' on series"))),
-            }),
+                Ok(match lower.as_str() {
+                    "name" => Value::String(r.name.clone()),
+                    "kind" => Value::String(r.kind.clone()),
+                    "unit" => Value::String(r.unit.clone()),
+                    "first_seen" => Value::Timestamp(r.first_seen_ns),
+                    "last_seen" => Value::Timestamp(r.last_seen_ns),
+                    "labels" => Value::Map(r.labels.clone()),
+                    _ => return Err(EvalError::new(format!("unknown column '{name}' on series"))),
+                })
+            }
             Self::Attribute(r) => Ok(match lower.as_str() {
                 "project" => Value::String(r.project.clone()),
                 "service" => Value::String(r.service.clone()),
@@ -549,21 +562,12 @@ pub fn format_span_id(id: u64) -> String {
     format!("{id:016x}")
 }
 
-/// Evaluates `query` over `dataset` under `ctx`.
-pub fn eval_query(
+fn filter_dataset_rows<'a>(
     query: &Query,
-    dataset: &Dataset,
+    dataset: &'a Dataset,
     ctx: EvalContext,
-) -> Result<QueryResult, EvalError> {
-    let spec = table_spec(query.from);
-
-    // Resolve time window for timestamped tables.
-    let window = if spec.has_ts {
-        Some(resolve_window(query, ctx))
-    } else {
-        None
-    };
-
+    window: Option<TimeWindow>,
+) -> Result<Vec<RowRef<'a>>, EvalError> {
     let all_rows: Vec<RowRef<'_>> = match query.from {
         TableName::Logs => dataset.logs.iter().map(RowRef::Log).collect(),
         TableName::Spans => dataset.spans.iter().map(RowRef::Span).collect(),
@@ -606,8 +610,75 @@ pub fn eval_query(
             }
         }
     }
+    Ok(filtered)
+}
 
-    // Build alias map for GROUP BY / ORDER BY resolution.
+type ProjectedRow = (Vec<Value>, Vec<Value>);
+
+fn eval_aggregate_rows(
+    query: &Query,
+    filtered: Vec<RowRef<'_>>,
+    ctx: EvalContext,
+    window: Option<TimeWindow>,
+    alias_map: &BTreeMap<String, Expr>,
+) -> Result<Vec<ProjectedRow>, EvalError> {
+    let bucket_interval = find_group_time_bucket(&query.group_by, &query.select, alias_map);
+    let mut groups: BTreeMap<Vec<ValueKey>, Vec<RowRef<'_>>> = BTreeMap::new();
+    if query.group_by.is_empty() {
+        groups.insert(Vec::new(), filtered);
+    } else {
+        for row in filtered {
+            let mut key = Vec::with_capacity(query.group_by.len());
+            for item in &query.group_by {
+                let expr = resolve_group_item(item, &query.select, alias_map)?;
+                let v = eval_scalar(&expr, row, ctx.now_ns)?;
+                key.push(v.canonical_key());
+            }
+            groups.entry(key).or_default().push(row);
+        }
+    }
+
+    let mut output_rows = Vec::new();
+    for (group_key, rows) in groups {
+        let bucket_ts = extract_bucket_ts(&group_key, &query.group_by, &query.select, alias_map);
+        let group_ctx = GroupCtx {
+            rows: &rows,
+            now_ns: ctx.now_ns,
+            window,
+            bucket_interval,
+            bucket_ts,
+        };
+        if let Some(ref having) = query.having {
+            let keep = eval_aggregate(having, &group_ctx, alias_map)?;
+            if !matches!(keep, Value::Bool(true)) {
+                continue;
+            }
+        }
+        let mut projected = Vec::with_capacity(query.select.len());
+        for item in &query.select {
+            projected.push(eval_aggregate(&item.expr, &group_ctx, alias_map)?);
+        }
+        let sort_vals = eval_order_values_agg(&query.order_by, &projected, &group_ctx, alias_map)?;
+        output_rows.push((projected, sort_vals));
+    }
+    Ok(output_rows)
+}
+
+/// Evaluates `query` over `dataset` under `ctx`.
+pub fn eval_query(
+    query: &Query,
+    dataset: &Dataset,
+    ctx: EvalContext,
+) -> Result<QueryResult, EvalError> {
+    let spec = table_spec(query.from);
+    let window = if spec.has_ts {
+        Some(resolve_window(query, ctx))
+    } else {
+        None
+    };
+
+    let filtered = filter_dataset_rows(query, dataset, ctx, window)?;
+
     let alias_map = build_alias_map(&query.select);
     let is_aggregate = !query.group_by.is_empty()
         || query.having.is_some()
@@ -616,50 +687,10 @@ pub fn eval_query(
             .iter()
             .any(|item| expr_contains_aggregate(&item.expr));
 
-    let bucket_interval = find_group_time_bucket(&query.group_by, &query.select, &alias_map);
-    let mut output_rows: Vec<(Vec<Value>, Vec<Value>)> = Vec::new();
-
-    if is_aggregate {
-        let mut groups: BTreeMap<Vec<ValueKey>, Vec<RowRef<'_>>> = BTreeMap::new();
-        if query.group_by.is_empty() {
-            groups.insert(Vec::new(), filtered);
-        } else {
-            for row in filtered {
-                let mut key = Vec::with_capacity(query.group_by.len());
-                for item in &query.group_by {
-                    let expr = resolve_group_item(item, &query.select, &alias_map)?;
-                    let v = eval_scalar(&expr, row, ctx.now_ns)?;
-                    key.push(v.canonical_key());
-                }
-                groups.entry(key).or_default().push(row);
-            }
-        }
-
-        for (group_key, rows) in groups {
-            let bucket_ts =
-                extract_bucket_ts(&group_key, &query.group_by, &query.select, &alias_map);
-            let group_ctx = GroupCtx {
-                rows: &rows,
-                now_ns: ctx.now_ns,
-                window,
-                bucket_interval,
-                bucket_ts,
-            };
-            if let Some(ref having) = query.having {
-                let keep = eval_aggregate(having, &group_ctx, &alias_map)?;
-                if !matches!(keep, Value::Bool(true)) {
-                    continue;
-                }
-            }
-            let mut projected = Vec::with_capacity(query.select.len());
-            for item in &query.select {
-                projected.push(eval_aggregate(&item.expr, &group_ctx, &alias_map)?);
-            }
-            let sort_vals =
-                eval_order_values_agg(&query.order_by, &projected, &group_ctx, &alias_map)?;
-            output_rows.push((projected, sort_vals));
-        }
+    let mut output_rows = if is_aggregate {
+        eval_aggregate_rows(query, filtered, ctx, window, &alias_map)?
     } else {
+        let mut rows = Vec::with_capacity(filtered.len());
         for row in filtered {
             let mut projected = Vec::with_capacity(query.select.len());
             for item in &query.select {
@@ -667,9 +698,10 @@ pub fn eval_query(
             }
             let sort_vals =
                 eval_order_values_scalar(&query.order_by, &projected, row, ctx.now_ns, &alias_map)?;
-            output_rows.push((projected, sort_vals));
+            rows.push((projected, sort_vals));
         }
-    }
+        rows
+    };
 
     if query.distinct {
         let mut seen = BTreeSet::new();
@@ -984,12 +1016,12 @@ pub fn parse_rfc3339_ns(s: &str) -> Option<i64> {
 const fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = (y - era * 400) as u64;
+    let yoe = (y - era * 400).cast_unsigned();
     let m = m as u64;
     let d = d as u64;
     let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + (doe as i64) - 719_468
+    era * 146_097 + doe.cast_signed() - 719_468
 }
 
 #[must_use]

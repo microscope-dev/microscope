@@ -1,4 +1,4 @@
-//! Pure-Rust DuckDB SQL translator (emits SQL strings and typed positional parameters only).
+//! Pure-Rust `DuckDB` SQL translator (emits SQL strings and typed positional parameters only).
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -12,7 +12,7 @@ use crate::error::SqlError;
 use crate::interp::{ColumnMeta, TimeWindow, parse_rfc3339_ns};
 use crate::plan::Plan;
 
-/// Local DuckDB schema created by `microscope run` and used in differential tests.
+/// Local `DuckDB` schema created by `microscope run` and used in differential tests.
 pub const DUCKDB_SCHEMA_SQL: &str = "
 CREATE TABLE IF NOT EXISTS logs (
     project VARCHAR NOT NULL,
@@ -154,7 +154,7 @@ pub struct GaugeCheck {
     pub params: Vec<DuckParam>,
 }
 
-/// Translated DuckDB query ready for execution.
+/// Translated `DuckDB` query ready for execution.
 #[derive(Clone, Debug)]
 pub struct DuckQuery {
     pub sql: String,
@@ -167,7 +167,7 @@ pub struct DuckQuery {
     pub histogram_post_eval: bool,
 }
 
-/// Translates a planned Microscope SQL query into parameterized DuckDB SQL.
+/// Translates a planned Microscope SQL query into parameterized `DuckDB` SQL.
 pub fn translate(plan: &Plan) -> Result<DuckQuery, SqlError> {
     let q = &plan.checked.query;
     let table_sql = duck_table_name(q.from);
@@ -203,11 +203,37 @@ pub fn translate(plan: &Plan) -> Result<DuckQuery, SqlError> {
 
     let _ = write!(sql, " FROM {table_sql}");
 
-    let where_sql = ctx.build_where(plan)?;
-    if let Some(ref w) = where_sql {
+    if let Some(ref w) = ctx.build_where(plan)? {
         let _ = write!(sql, " WHERE {w}");
     }
 
+    emit_group_having_order(&mut ctx, plan, &mut sql)?;
+
+    if let Some(limit) = q.limit {
+        let _ = write!(sql, " LIMIT {limit}");
+    }
+    if let Some(offset) = q.offset {
+        let _ = write!(sql, " OFFSET {offset}");
+    }
+
+    let gauge_check = build_gauge_check(plan, table_sql)?;
+
+    Ok(DuckQuery {
+        sql,
+        params: ctx.params,
+        columns: plan.checked.columns.clone(),
+        window: plan.window,
+        gauge_check,
+        histogram_post_eval: false,
+    })
+}
+
+fn emit_group_having_order(
+    ctx: &mut EmitCtx<'_>,
+    plan: &Plan,
+    sql: &mut String,
+) -> Result<(), SqlError> {
+    let q = &plan.checked.query;
     if !q.group_by.is_empty() {
         sql.push_str(" GROUP BY ");
         for (i, item) in q.group_by.iter().enumerate() {
@@ -261,48 +287,34 @@ pub fn translate(plan: &Plan) -> Result<DuckQuery, SqlError> {
             }
         }
     }
+    Ok(())
+}
 
-    if let Some(limit) = q.limit {
-        let _ = write!(sql, " LIMIT {limit}");
-    }
-    if let Some(offset) = q.offset {
-        let _ = write!(sql, " OFFSET {offset}");
-    }
-
-    // Build optional gauge guard query for rate()/increase() on metrics.
-    let gauge_check = if q.from == TableName::Metrics
-        && plan.checked.uses_rate_or_increase
-        && !plan.checked.has_explicit_counter_filter
+fn build_gauge_check(plan: &Plan, table_sql: &str) -> Result<Option<GaugeCheck>, SqlError> {
+    let q = &plan.checked.query;
+    if q.from != TableName::Metrics
+        || !plan.checked.uses_rate_or_increase
+        || plan.checked.has_explicit_counter_filter
     {
-        let mut gctx = EmitCtx {
-            table: q.from,
-            now_ns: plan.now_ns,
-            window: plan.window,
-            bucket_ns: plan.checked.time_bucket_ns,
-            aliases: &plan.checked.aliases,
-            params: Vec::new(),
-        };
-        let gw = gctx.build_where(plan)?;
-        let gsql = gw.map_or_else(
-            || format!("SELECT name FROM {table_sql} WHERE kind = 'gauge' LIMIT 1"),
-            |w| format!("SELECT name FROM {table_sql} WHERE ({w}) AND kind = 'gauge' LIMIT 1"),
-        );
-        Some(GaugeCheck {
-            sql: gsql,
-            params: gctx.params,
-        })
-    } else {
-        None
-    };
-
-    Ok(DuckQuery {
-        sql,
-        params: ctx.params,
-        columns: plan.checked.columns.clone(),
+        return Ok(None);
+    }
+    let mut gctx = EmitCtx {
+        table: q.from,
+        now_ns: plan.now_ns,
         window: plan.window,
-        gauge_check,
-        histogram_post_eval: false,
-    })
+        bucket_ns: plan.checked.time_bucket_ns,
+        aliases: &plan.checked.aliases,
+        params: Vec::new(),
+    };
+    let gw = gctx.build_where(plan)?;
+    let gsql = gw.map_or_else(
+        || format!("SELECT name FROM {table_sql} WHERE kind = 'gauge' LIMIT 1"),
+        |w| format!("SELECT name FROM {table_sql} WHERE ({w}) AND kind = 'gauge' LIMIT 1"),
+    );
+    Ok(Some(GaugeCheck {
+        sql: gsql,
+        params: gctx.params,
+    }))
 }
 
 fn translate_histogram_fetch(plan: &Plan, table_sql: &str) -> Result<DuckQuery, SqlError> {
@@ -440,46 +452,18 @@ impl EmitCtx<'_> {
                 expr,
                 list,
                 negated,
-            } => {
-                if self.is_severity_col(expr) {
-                    return self.emit_severity_in_list(list, *negated);
-                }
-                let v = self.emit_expr(expr, allow_alias)?;
-                let mut items = Vec::with_capacity(list.len());
-                for item in list {
-                    items.push(self.emit_typed_rhs(expr, item, allow_alias)?);
-                }
-                Ok(if *negated {
-                    format!("(({v}) NOT IN ({}))", items.join(", "))
-                } else {
-                    format!("(({v}) IN ({}))", items.join(", "))
-                })
-            }
+            } => self.emit_in_list(expr, list, *negated, allow_alias),
             ExprKind::Binary { left, op, right } => self.emit_binary(left, *op, right, allow_alias),
             ExprKind::Case {
                 operand,
                 branches,
                 else_expr,
-            } => {
-                let mut s = String::from("CASE");
-                if let Some(op) = operand {
-                    let _ = write!(s, " {}", self.emit_expr(op, allow_alias)?);
-                }
-                for b in branches {
-                    let w = if let Some(op) = operand {
-                        self.emit_typed_rhs(op, &b.when, allow_alias)?
-                    } else {
-                        self.emit_expr(&b.when, allow_alias)?
-                    };
-                    let t = self.emit_expr(&b.then, allow_alias)?;
-                    let _ = write!(s, " WHEN {w} THEN {t}");
-                }
-                if let Some(e) = else_expr {
-                    let _ = write!(s, " ELSE {}", self.emit_expr(e, allow_alias)?);
-                }
-                s.push_str(" END");
-                Ok(s)
-            }
+            } => self.emit_case(
+                operand.as_deref(),
+                branches,
+                else_expr.as_deref(),
+                allow_alias,
+            ),
             ExprKind::Cast { expr, target } => {
                 let inner = self.emit_expr(expr, allow_alias)?;
                 let duck_ty = match target {
@@ -498,6 +482,55 @@ impl EmitCtx<'_> {
                 filter,
             } => self.emit_function(name, *distinct, *star, args, filter.as_deref(), allow_alias),
         }
+    }
+
+    fn emit_in_list(
+        &mut self,
+        expr: &Expr,
+        list: &[Expr],
+        negated: bool,
+        allow_alias: bool,
+    ) -> Result<String, SqlError> {
+        if self.is_severity_col(expr) {
+            return self.emit_severity_in_list(list, negated);
+        }
+        let v = self.emit_expr(expr, allow_alias)?;
+        let mut items = Vec::with_capacity(list.len());
+        for item in list {
+            items.push(self.emit_typed_rhs(expr, item, allow_alias)?);
+        }
+        Ok(if negated {
+            format!("(({v}) NOT IN ({}))", items.join(", "))
+        } else {
+            format!("(({v}) IN ({}))", items.join(", "))
+        })
+    }
+
+    fn emit_case(
+        &mut self,
+        operand: Option<&Expr>,
+        branches: &[crate::ast::CaseBranch],
+        else_expr: Option<&Expr>,
+        allow_alias: bool,
+    ) -> Result<String, SqlError> {
+        let mut s = String::from("CASE");
+        if let Some(op) = operand {
+            let _ = write!(s, " {}", self.emit_expr(op, allow_alias)?);
+        }
+        for b in branches {
+            let w = if let Some(op) = operand {
+                self.emit_typed_rhs(op, &b.when, allow_alias)?
+            } else {
+                self.emit_expr(&b.when, allow_alias)?
+            };
+            let t = self.emit_expr(&b.then, allow_alias)?;
+            let _ = write!(s, " WHEN {w} THEN {t}");
+        }
+        if let Some(e) = else_expr {
+            let _ = write!(s, " ELSE {}", self.emit_expr(e, allow_alias)?);
+        }
+        s.push_str(" END");
+        Ok(s)
     }
 
     fn emit_literal(&mut self, lit: &Literal) -> String {
@@ -561,55 +594,7 @@ impl EmitCtx<'_> {
             ExprKind::IsNull { .. } | ExprKind::Between { .. } | ExprKind::InList { .. } => {
                 Some(ColumnType::Bool)
             }
-            ExprKind::Binary { left, op, right } => match op {
-                BinaryOp::And
-                | BinaryOp::Or
-                | BinaryOp::Like
-                | BinaryOp::ILike
-                | BinaryOp::Eq
-                | BinaryOp::Neq
-                | BinaryOp::Lt
-                | BinaryOp::Lte
-                | BinaryOp::Gt
-                | BinaryOp::Gte => Some(ColumnType::Bool),
-                BinaryOp::Add | BinaryOp::Sub => {
-                    let lt = self.column_type_of(left)?;
-                    let rt = self.column_type_of(right)?;
-                    if (lt == ColumnType::Timestamp && rt == ColumnType::Duration)
-                        || (*op == BinaryOp::Add
-                            && lt == ColumnType::Duration
-                            && rt == ColumnType::Timestamp)
-                    {
-                        Some(ColumnType::Timestamp)
-                    } else if (*op == BinaryOp::Sub
-                        && lt == ColumnType::Timestamp
-                        && rt == ColumnType::Timestamp)
-                        || (lt == ColumnType::Duration && rt == ColumnType::Duration)
-                    {
-                        Some(ColumnType::Duration)
-                    } else if lt.is_numeric() && rt.is_numeric() {
-                        Some(if lt == ColumnType::Float || rt == ColumnType::Float {
-                            ColumnType::Float
-                        } else {
-                            ColumnType::Int
-                        })
-                    } else {
-                        None
-                    }
-                }
-                BinaryOp::Mul => {
-                    let lt = self.column_type_of(left)?;
-                    let rt = self.column_type_of(right)?;
-                    (lt.is_numeric() && rt.is_numeric()).then_some(
-                        if lt == ColumnType::Float || rt == ColumnType::Float {
-                            ColumnType::Float
-                        } else {
-                            ColumnType::Int
-                        },
-                    )
-                }
-                BinaryOp::Div => Some(ColumnType::Float),
-            },
+            ExprKind::Binary { left, op, right } => self.column_type_of_binary(left, *op, right),
             ExprKind::Case {
                 branches,
                 else_expr,
@@ -626,31 +611,87 @@ impl EmitCtx<'_> {
                 TypeName::Timestamp => ColumnType::Timestamp,
                 TypeName::Duration => ColumnType::Duration,
             }),
-            ExprKind::Function { name, args, .. } => match name.to_ascii_lowercase().as_str() {
-                "count" | "length" => Some(ColumnType::Int),
-                "rate" | "increase" | "round" | "floor" | "ceil" => Some(ColumnType::Float),
-                "now" | "time_bucket" => Some(ColumnType::Timestamp),
-                "search" => Some(ColumnType::Bool),
-                "lower" | "upper" | "substr" | "split_part" => Some(ColumnType::String),
-                "abs" | "min" | "max" | "last" | "sum" => {
-                    args.first().and_then(|a| self.column_type_of(a))
+            ExprKind::Function { name, args, .. } => self.column_type_of_function(name, args),
+        }
+    }
+
+    fn column_type_of_binary(&self, left: &Expr, op: BinaryOp, right: &Expr) -> Option<ColumnType> {
+        match op {
+            BinaryOp::And
+            | BinaryOp::Or
+            | BinaryOp::Like
+            | BinaryOp::ILike
+            | BinaryOp::Eq
+            | BinaryOp::Neq
+            | BinaryOp::Lt
+            | BinaryOp::Lte
+            | BinaryOp::Gt
+            | BinaryOp::Gte => Some(ColumnType::Bool),
+            BinaryOp::Add | BinaryOp::Sub => {
+                let lt = self.column_type_of(left)?;
+                let rt = self.column_type_of(right)?;
+                if (lt == ColumnType::Timestamp && rt == ColumnType::Duration)
+                    || (op == BinaryOp::Add
+                        && lt == ColumnType::Duration
+                        && rt == ColumnType::Timestamp)
+                {
+                    Some(ColumnType::Timestamp)
+                } else if (op == BinaryOp::Sub
+                    && lt == ColumnType::Timestamp
+                    && rt == ColumnType::Timestamp)
+                    || (lt == ColumnType::Duration && rt == ColumnType::Duration)
+                {
+                    Some(ColumnType::Duration)
+                } else if lt.is_numeric() && rt.is_numeric() {
+                    Some(if lt == ColumnType::Float || rt == ColumnType::Float {
+                        ColumnType::Float
+                    } else {
+                        ColumnType::Int
+                    })
+                } else {
+                    None
                 }
-                "avg" => match args.first().and_then(|a| self.column_type_of(a)) {
-                    Some(ColumnType::Int) => Some(ColumnType::Float),
-                    other => other,
-                },
-                "quantile" => match args.get(1).and_then(|a| self.column_type_of(a)) {
-                    Some(ColumnType::Duration) => Some(ColumnType::Duration),
-                    Some(_) => Some(ColumnType::Float),
-                    None => None,
-                },
-                "coalesce" | "nullif" => args
-                    .iter()
-                    .find(|a| !matches!(a.kind, ExprKind::Literal(Literal::Null)))
-                    .or_else(|| args.first())
-                    .and_then(|a| self.column_type_of(a)),
-                _ => None,
+            }
+            BinaryOp::Mul => {
+                let lt = self.column_type_of(left)?;
+                let rt = self.column_type_of(right)?;
+                (lt.is_numeric() && rt.is_numeric()).then_some(
+                    if lt == ColumnType::Float || rt == ColumnType::Float {
+                        ColumnType::Float
+                    } else {
+                        ColumnType::Int
+                    },
+                )
+            }
+            BinaryOp::Div => Some(ColumnType::Float),
+        }
+    }
+
+    fn column_type_of_function(&self, name: &str, args: &[Expr]) -> Option<ColumnType> {
+        match name.to_ascii_lowercase().as_str() {
+            "count" | "length" => Some(ColumnType::Int),
+            "rate" | "increase" | "round" | "floor" | "ceil" => Some(ColumnType::Float),
+            "now" | "time_bucket" => Some(ColumnType::Timestamp),
+            "search" => Some(ColumnType::Bool),
+            "lower" | "upper" | "substr" | "split_part" => Some(ColumnType::String),
+            "abs" | "min" | "max" | "last" | "sum" => {
+                args.first().and_then(|a| self.column_type_of(a))
+            }
+            "avg" => match args.first().and_then(|a| self.column_type_of(a)) {
+                Some(ColumnType::Int) => Some(ColumnType::Float),
+                other => other,
             },
+            "quantile" => match args.get(1).and_then(|a| self.column_type_of(a)) {
+                Some(ColumnType::Duration) => Some(ColumnType::Duration),
+                Some(_) => Some(ColumnType::Float),
+                None => None,
+            },
+            "coalesce" | "nullif" => args
+                .iter()
+                .find(|a| !matches!(a.kind, ExprKind::Literal(Literal::Null)))
+                .or_else(|| args.first())
+                .and_then(|a| self.column_type_of(a)),
+            _ => None,
         }
     }
 
@@ -838,49 +879,8 @@ impl EmitCtx<'_> {
 
         match lower.as_str() {
             "now" => Ok(self.push_param(DuckParam::Int(self.now_ns)).to_owned()),
-            "time_bucket" => {
-                let ts_sql = self.emit_expr(&args[0], allow_alias)?;
-                let iv_ns = match &args[1].kind {
-                    ExprKind::Literal(Literal::String(s)) => {
-                        Interval::parse(s)
-                            .map_err(|m| SqlError::new(Some(args[1].span), m))?
-                            .nanos
-                    }
-                    ExprKind::Literal(Literal::Interval(iv)) => iv.nanos,
-                    _ => {
-                        return Err(SqlError::new(
-                            Some(args[1].span),
-                            "time_bucket expects interval literal",
-                        ));
-                    }
-                };
-                let p1 = self.push_param(DuckParam::Int(iv_ns));
-                let p2 = self.push_param(DuckParam::Int(iv_ns));
-                let p3 = self.push_param(DuckParam::Int(iv_ns));
-                Ok(format!(
-                    "(({ts_sql}) - (((({ts_sql}) % {p1}) + {p2}) % {p3}))"
-                ))
-            }
-            "search" => {
-                let body_sql = self.emit_expr(&args[0], allow_alias)?;
-                let ExprKind::Literal(Literal::String(words)) = &args[1].kind else {
-                    return Err(SqlError::new(
-                        Some(args[1].span),
-                        "search() expects a string literal",
-                    ));
-                };
-                let tokens = tokenize_search(words);
-                if tokens.is_empty() {
-                    return Ok(format!("(({body_sql}) IS NOT NULL)"));
-                }
-                let mut checks = Vec::with_capacity(tokens.len());
-                for tok in tokens {
-                    let pattern = format!("(^|[^0-9a-z]){tok}($|[^0-9a-z])");
-                    let p = self.push_param(DuckParam::String(pattern));
-                    checks.push(format!("regexp_matches(lower({body_sql}), {p})"));
-                }
-                Ok(format!("COALESCE(({}), FALSE)", checks.join(" AND ")))
-            }
+            "time_bucket" => self.emit_time_bucket(args, allow_alias),
+            "search" => self.emit_search(args, allow_alias),
             "count" => {
                 if star || args.is_empty() {
                     Ok(format!("CAST(COUNT(*){filter_sql} AS BIGINT)"))
@@ -929,23 +929,7 @@ impl EmitCtx<'_> {
                 let a = self.emit_expr(&args[0], allow_alias)?;
                 Ok(format!("arg_max({a}, ts_ns){filter_sql}"))
             }
-            "quantile" => {
-                let q = match &args[0].kind {
-                    ExprKind::Literal(Literal::Float(f)) => *f,
-                    ExprKind::Literal(Literal::Int(i)) => *i as f64,
-                    _ => return Err(SqlError::new(Some(args[0].span), "invalid quantile q")),
-                };
-                let expr_sql = self.emit_expr(&args[1], allow_alias)?;
-                let pq = self.push_param(DuckParam::Float(q));
-                let is_dur = self.column_type_of(&args[1]) == Some(ColumnType::Duration);
-                if is_dur {
-                    Ok(format!(
-                        "CAST(ROUND(quantile_cont({expr_sql}, {pq}){filter_sql}) AS BIGINT)"
-                    ))
-                } else {
-                    Ok(format!("quantile_cont({expr_sql}, {pq}){filter_sql}"))
-                }
-            }
+            "quantile" => self.emit_quantile(args, &filter_sql, allow_alias),
             "lower" | "upper" | "abs" | "floor" | "ceil" | "nullif" => {
                 let emitted: Result<Vec<_>, _> = args
                     .iter()
@@ -984,6 +968,82 @@ impl EmitCtx<'_> {
         }
     }
 
+    fn emit_time_bucket(&mut self, args: &[Expr], allow_alias: bool) -> Result<String, SqlError> {
+        let ts_sql = self.emit_expr(&args[0], allow_alias)?;
+        let iv_ns = match &args[1].kind {
+            ExprKind::Literal(Literal::String(s)) => {
+                Interval::parse(s)
+                    .map_err(|m| SqlError::new(Some(args[1].span), m))?
+                    .nanos
+            }
+            ExprKind::Literal(Literal::Interval(iv)) => iv.nanos,
+            _ => {
+                return Err(SqlError::new(
+                    Some(args[1].span),
+                    "time_bucket expects interval literal",
+                ));
+            }
+        };
+        let p1 = self.push_param(DuckParam::Int(iv_ns));
+        let p2 = self.push_param(DuckParam::Int(iv_ns));
+        let p3 = self.push_param(DuckParam::Int(iv_ns));
+        Ok(format!(
+            "(({ts_sql}) - (((({ts_sql}) % {p1}) + {p2}) % {p3}))"
+        ))
+    }
+
+    fn emit_search(&mut self, args: &[Expr], allow_alias: bool) -> Result<String, SqlError> {
+        let body_sql = self.emit_expr(&args[0], allow_alias)?;
+        let ExprKind::Literal(Literal::String(words)) = &args[1].kind else {
+            return Err(SqlError::new(
+                Some(args[1].span),
+                "search() expects a string literal",
+            ));
+        };
+        let tokens = tokenize_search(words);
+        if tokens.is_empty() {
+            return Ok(format!("(({body_sql}) IS NOT NULL)"));
+        }
+        let mut checks = Vec::with_capacity(tokens.len());
+        for tok in tokens {
+            let pattern = format!("(^|[^0-9a-z]){tok}($|[^0-9a-z])");
+            let p = self.push_param(DuckParam::String(pattern));
+            checks.push(format!("regexp_matches(lower({body_sql}), {p})"));
+        }
+        Ok(format!("COALESCE(({}), FALSE)", checks.join(" AND ")))
+    }
+
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "SQL quantile parameter promoted to f64 for DuckDB"
+    )]
+    fn emit_quantile(
+        &mut self,
+        args: &[Expr],
+        filter_sql: &str,
+        allow_alias: bool,
+    ) -> Result<String, SqlError> {
+        let q = match &args[0].kind {
+            ExprKind::Literal(Literal::Float(f)) => *f,
+            ExprKind::Literal(Literal::Int(i)) => *i as f64,
+            _ => return Err(SqlError::new(Some(args[0].span), "invalid quantile q")),
+        };
+        let expr_sql = self.emit_expr(&args[1], allow_alias)?;
+        let pq = self.push_param(DuckParam::Float(q));
+        let is_dur = self.column_type_of(&args[1]) == Some(ColumnType::Duration);
+        if is_dur {
+            Ok(format!(
+                "CAST(ROUND(quantile_cont({expr_sql}, {pq}){filter_sql}) AS BIGINT)"
+            ))
+        } else {
+            Ok(format!("quantile_cont({expr_sql}, {pq}){filter_sql}"))
+        }
+    }
+
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "nanosecond duration converted to floating-point seconds for rate denominator"
+    )]
     fn emit_rate_denom_secs(&mut self) -> String {
         let Some(w) = self.window else {
             let secs = self.bucket_ns.unwrap_or(Interval::HOUR) as f64 / 1e9;
