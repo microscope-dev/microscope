@@ -150,21 +150,21 @@ impl<'a, P: TargetRead> StopMachine<'a, '_, P> {
             return Ok(present_as_shared(value, presentation));
         }
 
+        let nil = matches!(
+            &value.state,
+            VariableState::Available {
+                value: crate::VariableValue::Address(address),
+                ..
+            } if address.address.get() == 0
+        );
         if let Some(type_info) = &value.type_info
             && self.is_go_pointer(type_info)
             && let Some(raw) = self.place_of(type_info, &value.state)
         {
-            let nil = matches!(
-                &value.state,
-                VariableState::Available {
-                    value: crate::VariableValue::Address(address),
-                    ..
-                } if address.address.get() == 0
-            );
             let pointee = if nil {
                 Some(("nil".to_owned(), None))
             } else {
-                self.pointee_summary(&value.state)?
+                self.pointee_summary(&value.state, "*")?
             };
 
             if let Some((summary, lent)) = pointee {
@@ -179,6 +179,19 @@ impl<'a, P: TargetRead> StopMachine<'a, '_, P> {
                     built_in_presentation("Go pointers", shape, summary, &raw, lent),
                 ));
             }
+        }
+
+        // Rust prints what a reference points to, without a sign of the
+        // reference.
+        if !nil
+            && let Some(type_info) = &value.type_info
+            && type_info.name.starts_with('&')
+            && let Some(raw) = self.place_of(type_info, &value.state)
+            && let Some((summary, lent)) = self.pointee_summary(&value.state, "")?
+        {
+            let shape = PresentedShape::Value;
+            let shown = built_in_presentation("Rust references", shape, summary, &raw, lent);
+            return Ok(present_as(value, shown));
         }
 
         if let Some(tuple) = self.rust_tuple(&value)? {
@@ -524,7 +537,7 @@ impl<'a, P: TargetRead> StopMachine<'a, '_, P> {
                     .and_then(|info| info.identity.as_deref())
                     .is_some_and(|identity| identity.language == crate::SourceLanguage::Go);
                 let pointee = if go {
-                    self.pointee_summary(&presented.state)?
+                    self.pointee_summary(&presented.state, "*")?
                 } else {
                     None
                 };
@@ -597,6 +610,7 @@ impl<'a, P: TargetRead> StopMachine<'a, '_, P> {
     fn pointee_summary(
         &mut self,
         state: &VariableState,
+        sign: &str,
     ) -> std::result::Result<Option<(String, Option<Lent>)>, Stop> {
         let VariableState::Available {
             value: crate::VariableValue::Address(address),
@@ -636,14 +650,27 @@ impl<'a, P: TargetRead> StopMachine<'a, '_, P> {
             && presentation.shape != PresentedShape::Raw
         {
             return Ok(Some((
-                format!("*{}", presentation.summary),
+                format!("{sign}{}", presentation.summary),
                 lent(&presented.state),
             )));
         }
 
-        Ok(self
-            .record_summary(&pointee.state, 0)?
-            .map(|fields| (format!("*{fields}"), lent(&pointee.state))))
+        match &presented.state {
+            VariableState::Available {
+                text: Some(text), ..
+            } if sign.is_empty() => Ok(Some((crate::view::summary::quoted(text), None))),
+            VariableState::Available {
+                value: crate::VariableValue::Scalar(_),
+                ..
+            } if sign.is_empty() => {
+                let info = presented.type_info.as_ref();
+                let number = crate::view::summary::value(info, &presented.state);
+                Ok(Some((number, None)))
+            }
+            _ => Ok(self
+                .record_summary(&pointee.state, 0)?
+                .map(|fields| (format!("{sign}{fields}"), lent(&pointee.state)))),
+        }
     }
 
     fn coroutine(

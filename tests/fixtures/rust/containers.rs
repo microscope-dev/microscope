@@ -195,6 +195,14 @@ fn main() {
     let os_ref = OsStr::new("os"); // VIEW: os_ref => "os"
     let c_ref = c"c ref"; // VIEW: c_ref => "c ref"
     let c_ref_too: &CStr = c_text.as_c_str(); // VIEW: c_ref_too => "c text"
+    let point_ref = &Point { x: 5, y: -6 }; // VIEW: point_ref => {x: 5, y: -6}
+    let point_ref_ref = &point_ref; // VIEW: point_ref_ref => {x: 5, y: -6}
+    // VIEW: point_ref_ref => children: x = 5, y = -6, [raw]
+    let number_ref_ref = &&12_u8; // VIEW: number_ref_ref => 12
+    let text_ref_ref = &&"twice"; // VIEW: text_ref_ref => "twice"
+    let string_ref_ref = &&String::from("owned"); // VIEW: string_ref_ref => "owned"
+    let maybe_ref = Some(point_ref); // VIEW: maybe_ref => Some({x: 5, y: -6})
+    let point_pointer = black_box(&raw const *point_ref); // VIEW: point_pointer => stored
     let pinned = Box::pin(11_i32); // VIEW: pinned => 11
     // VIEW: *pinned => 11
     let pinned_ref: Pin<&mut Vec<u8>> = Pin::new(&mut pin_target);
@@ -257,6 +265,8 @@ fn main() {
         &shared,
     ));
     black_box((&pair, &meters, &nested, &wrapping, &saturating, &reversed));
+    black_box((point_ref_ref, number_ref_ref, text_ref_ref, string_ref_ref));
+    black_box((maybe_ref, point_pointer));
     black_box((&elapsed, &tiny, &no_time, &instant, &before_epoch, &uptime));
     black_box((
         &counter,
