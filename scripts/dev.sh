@@ -158,6 +158,38 @@ release_lock() {
         lock_held=0
     fi
 }
+current_boot_id=""
+if [[ -r /proc/sys/kernel/random/boot_id ]]; then
+    current_boot_id="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)"
+fi
+
+lock_holder_alive() {
+    local pid="$1"
+    local lock_boot_id=""
+    if [[ "$pid" == "$$" ]]; then
+        return 1
+    fi
+    if [[ -n "$current_boot_id" && -f "$lock_dir/boot_id" ]]; then
+        lock_boot_id="$(cat "$lock_dir/boot_id" 2>/dev/null || true)"
+        if [[ -n "$lock_boot_id" && "$lock_boot_id" != "$current_boot_id" ]]; then
+            return 1
+        fi
+    fi
+    if ! kill -0 "$pid" 2>/dev/null; then
+        return 1
+    fi
+    if [[ -r "/proc/$pid/cmdline" ]]; then
+        local cmdline
+        cmdline="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+        [[ "$cmdline" == *"dev.sh"* ]] || return 1
+    elif command -v ps >/dev/null 2>&1; then
+        local cmdline
+        cmdline="$(ps -p "$pid" -o command= 2>/dev/null || true)"
+        [[ "$cmdline" == *"dev.sh"* ]] || return 1
+    fi
+    return 0
+}
+
 acquire_lock() {
     local waited=0
     while ! mkdir "$lock_dir" 2>/dev/null; do
@@ -166,7 +198,7 @@ acquire_lock() {
             pid="$(cat "$lock_dir/pid" 2>/dev/null || true)"
         fi
         if [[ "$pid" =~ ^[0-9]+$ ]]; then
-            if ! kill -0 "$pid" 2>/dev/null; then
+            if ! lock_holder_alive "$pid"; then
                 rm -rf "$lock_dir"
                 continue
             fi
@@ -184,7 +216,11 @@ acquire_lock() {
     done
     lock_held=1
     trap release_lock EXIT INT TERM
-    printf '%s\n' "$$" > "$lock_dir/pid"
+    if [[ -n "$current_boot_id" ]]; then
+        printf '%s\n' "$current_boot_id" > "$lock_dir/boot_id"
+    fi
+    printf '%s\n' "$$" > "$lock_dir/pid.tmp"
+    mv "$lock_dir/pid.tmp" "$lock_dir/pid"
 }
 
 if [[ ! -s "$env_file" || ! -e "$profile" ]]; then
