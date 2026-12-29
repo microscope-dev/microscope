@@ -8,9 +8,9 @@
       "allocated_bytes": 12800000
     },
     "go": {
-      "sha256": "e00910fd76a043d46fb4a1002cdcc021e0d5b34ca1bb47ffeca5ba8a07b04420",
+      "sha256": "0a5e289ad1e9339e37988734d6e9795e42c54c85f110ce3703efb64113a4d1cd",
       "allocations": 170000,
-      "allocated_bytes": 62300000
+      "allocated_bytes": 60900000
     },
     "rust": {
       "sha256": "013a8984e022d52ed454343798cfd4d3a28ca7afc76d6227a95a08f8224b2f4e",

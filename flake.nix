@@ -52,11 +52,12 @@
         };
       });
       cargo-nextest = mkCargoNextest pkgs;
+      # Always the latest point release: the older ones lack security fixes.
       mkGoStable = targetPkgs: targetPkgs.go.overrideAttrs (_final: previous: {
-        version = "1.27.1";
+        version = "1.27.5";
         src = targetPkgs.fetchurl {
-          url = "https://go.dev/dl/go1.27.1.src.tar.gz";
-          hash = "sha256-TkCKuuEm2Ra2FkYnGT8sVPDjyhMS1pO4bbRfhiqyOLE=";
+          url = "https://go.dev/dl/go1.27.5.src.tar.gz";
+          hash = "sha256-cri6xmlmaxpycG8HA7q/iTbzFhg6/UzcR5rbKlmzR3k=";
         };
 
         patches = builtins.filter

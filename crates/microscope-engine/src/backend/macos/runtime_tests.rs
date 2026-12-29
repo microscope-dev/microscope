@@ -217,7 +217,7 @@ async fn stopped_task(handle: &crate::DebuggerHandle) -> u64 {
     }
 }
 
-/// 2) Live Go 1.27.1 darwin/arm64 debugger + goroutine inspection + panic hook +
+/// 2) Live Go 1.27 darwin/arm64 debugger + goroutine inspection + panic hook +
 ///    profiler goroutine snapshots.
 #[tokio::test]
 #[expect(
