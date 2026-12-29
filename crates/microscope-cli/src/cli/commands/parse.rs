@@ -563,7 +563,9 @@ pub fn executes_programs(images: &[std::sync::Arc<microscope_engine::ModuleImage
         "posix_spawnp",
     ];
 
-    images
-        .iter()
-        .any(|image| EXECUTES.iter().any(|name| image.imports_function(name)))
+    images.iter().any(|image| {
+        EXECUTES.iter().any(|name| image.imports_function(name))
+                // Go starts programs without libc.
+                || image.functions_named("syscall.forkExec").next().is_some()
+    })
 }

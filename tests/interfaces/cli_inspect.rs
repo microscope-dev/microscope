@@ -1020,3 +1020,21 @@ fn a_task_that_waits_in_a_macro_shows_a_line_of_its_function() {
         }
     }
 }
+
+#[test]
+fn a_go_program_that_starts_others_takes_breakpoints_for_them() {
+    let stdout = batch(
+        &["build/test-programs/exec-go-o0"],
+        &["break in_the_next_program"],
+    );
+    assert_in_order(
+        &stdout,
+        &["breakpoint 1 set, pending", "may execute one that does"],
+    );
+
+    let output = batch_output(
+        &["build/test-programs/steps-go-o0"],
+        &["break in_the_next_program"],
+    );
+    assert!(!output.status.success(), "a program that starts none");
+}
