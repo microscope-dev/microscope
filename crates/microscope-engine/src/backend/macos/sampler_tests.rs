@@ -330,27 +330,33 @@ int main(void) {
 /// rate the next scan of all regions is over 2 s away.
 #[test]
 fn live_macos_profiler_new_code_is_known_at_its_first_sample() {
+    use std::io::Write;
+
     let dir = temp_dir("newcode");
     let bin = compile_c(
         &dir,
         "newcode",
         r"
+#include <fcntl.h>
 #include <libkern/OSCacheControl.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <unistd.h>
 
 static volatile uint64_t sink;
 
 __attribute__((noinline)) static void before(void) {
-    for (uint64_t i = 0; i < 300000000ULL; i++) {
+    for (uint64_t i = 0; i < 1000000ULL; i++) {
         sink += i;
     }
 }
 
 int main(void) {
-    before();
+    if (fcntl(STDIN_FILENO, F_SETFL, O_NONBLOCK) < 0) return 2;
+    char advance;
+    while (read(STDIN_FILENO, &advance, 1) < 0) before();
 
     /* 1: subs x0, x0, #1; b.ne 1b; ret */
     const uint32_t code[] = {0xf1000400, 0x54ffffe1, 0xd65f03c0};
@@ -364,7 +370,9 @@ int main(void) {
     pthread_jit_write_protect_np(1);
     sys_icache_invalidate(page, sizeof(code));
 
-    ((void (*)(uint64_t))page)(1500000000ULL);
+    while (read(STDIN_FILENO, &advance, 1) < 0) {
+        ((void (*)(uint64_t))page)(10000000ULL);
+    }
     return 0;
 }
 ",
@@ -382,50 +390,65 @@ int main(void) {
         ring_pages: 64,
         switches: false,
     };
-    let launched = launch(
-        Command::new(&bin),
-        &options,
-        &LaunchOptions::default(),
-        |_, _| Ok(()),
-    )
-    .expect("launch new code");
+    // Advance each phase on observed samples. A fixed loop can finish between sampler
+    // ticks when the machine is busy. EOF also releases the child if the test fails.
+    let (input, mut advance) = std::io::pipe().expect("phase pipe");
+    let mut command = Command::new(&bin);
+    command.stdin(input);
+    let launched = launch(command, &options, &LaunchOptions::default(), |_, _| Ok(()))
+        .expect("launch new code");
     launched.gate.open().expect("open launch gate");
 
-    let mut events = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(30);
-    while !launched.exit.is_finished() {
-        launched.events.drain_events(&mut events);
-        assert!(Instant::now() < deadline, "the new code timed out");
-        std::thread::sleep(Duration::from_millis(5)); // sleep-ok: poll
-    }
-    launched.events.drain_events(&mut events);
-    let status = launched.exit.join().expect("join exit").expect("status");
-    assert!(status.success());
-
     let (mut images, mut generated, mut unowned) = (0, 0, Vec::new());
     let mut mapped: Vec<(std::ops::Range<u64>, bool)> = Vec::new();
-    for event in &events {
-        match event {
-            crate::target::sample_event::SampleEvent::Mmap {
-                start,
-                length,
-                path,
-                ..
-            } => {
-                let range = *start..*start + *length;
-                mapped.push((range, path == b"//anon"));
-            }
-            crate::target::sample_event::SampleEvent::Sample(sample) => {
-                let pc = sample.register_u64(32).expect("a program counter");
-                match mapped.iter().find(|(range, _)| range.contains(&pc)) {
-                    Some((_, true)) => generated += 1,
-                    Some((_, false)) => images += 1,
-                    None => unowned.push(pc),
+    loop {
+        let finished = launched.exit.is_finished();
+        let mut events = Vec::new();
+        launched.events.drain_events(&mut events);
+        for event in events {
+            match event {
+                crate::target::sample_event::SampleEvent::Mmap {
+                    start,
+                    length,
+                    path,
+                    ..
+                } => {
+                    let range = start..start + length;
+                    mapped.push((range, path == b"//anon"));
                 }
+                crate::target::sample_event::SampleEvent::Sample(sample) => {
+                    let pc = sample.register_u64(32).expect("a program counter");
+                    match mapped.iter().find(|(range, _)| range.contains(&pc)) {
+                        Some((_, true)) => {
+                            generated += 1;
+                            if generated == 20 {
+                                advance.write_all(b"x").expect("finish generated code");
+                            }
+                        }
+                        Some((_, false)) => {
+                            images += 1;
+                            if images == 5 {
+                                advance.write_all(b"x").expect("start generated code");
+                            }
+                        }
+                        None => unowned.push(pc),
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
+        if finished {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the new code timed out ({images} image samples, {generated} generated)"
+        );
+        std::thread::sleep(Duration::from_millis(5)); // sleep-ok: poll
     }
+    let status = launched.exit.join().expect("join exit").expect("status");
+    assert!(status.success());
     assert!(images >= 5, "{images} samples outside the new code");
     assert!(generated >= 20, "{generated} samples in the new code");
     assert!(unowned.is_empty(), "{generated} known, not {unowned:x?}");
