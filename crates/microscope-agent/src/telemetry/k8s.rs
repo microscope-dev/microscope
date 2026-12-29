@@ -5,14 +5,7 @@
 //!   core `v1/Event`, `events.k8s.io/v1/Event`, and `v1/Node` watch with persisted
 //!   `resourceVersion`.
 
-use std::{
-    collections::BTreeMap,
-    fs::{self, File},
-    io::Write as _,
-    net::IpAddr,
-    path::Path,
-    sync::Arc,
-};
+use std::{collections::BTreeMap, fs, net::IpAddr, path::Path, sync::Arc};
 
 use k8s_openapi::api::{
     core::v1::{Event as CoreEvent, Node, Pod},
@@ -429,17 +422,7 @@ pub fn events_v1_to_telemetry(ev: &EventsV1Event, default_project: Option<&str>)
 
 /// Atomically persists the last seen Kubernetes `resourceVersion`.
 pub fn save_resource_version(path: &Path, rv: &str) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("tmp");
-    {
-        let mut f = File::create(&tmp)?;
-        writeln!(f, "{rv}")?;
-        f.sync_all()?;
-    }
-    fs::rename(&tmp, path)?;
-    Ok(())
+    microscope_infra::fs::write_atomic(path, format!("{rv}\n").as_bytes())
 }
 
 /// Loads the persisted Kubernetes `resourceVersion` if present.

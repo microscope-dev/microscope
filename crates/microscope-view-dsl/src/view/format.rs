@@ -15,6 +15,7 @@ const MAX_BYTES: u64 = 64;
 const MAX_UTF16_BYTES: u64 = 512;
 
 const SECOND: u128 = 1_000_000_000;
+const DAYS_PER_ERA: i128 = 146_097;
 
 pub fn write<M: Machine>(
     format: BoundFormat,
@@ -313,20 +314,10 @@ fn time(value: i128, unit: TimeUnit) -> Option<String> {
     let (seconds, nanoseconds) = (total.div_euclid(second), total.rem_euclid(second));
     let (days, of_day) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
 
-    let shifted = days + 719_468;
-    let era = shifted.div_euclid(146_097);
-    let of_era = shifted.rem_euclid(146_097);
-    let year_of_era = (of_era - of_era / 1_460 + of_era / 36_524 - of_era / 146_096) / 365;
-    let day_of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let shifted_month = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
-    let month = if shifted_month < 10 {
-        shifted_month + 3
-    } else {
-        shifted_month - 9
-    };
-
-    let year = year_of_era + era * 400 + i128::from(month <= 2);
+    let extra_eras = days.div_euclid(DAYS_PER_ERA);
+    let local_days = i64::try_from(days.rem_euclid(DAYS_PER_ERA)).ok()?;
+    let (local_year, month, day) = microscope_primitives::time::civil_from_days(local_days);
+    let year = i128::from(local_year) + extra_eras * 400;
     let mut output = String::new();
 
     if year < 0 {
@@ -550,12 +541,13 @@ mod tests {
     }
 
     fn days_from_civil(year: i128, month: i128, day: i128) -> i128 {
-        let year = year - i128::from(month <= 2);
-        let era = year.div_euclid(400);
-        let of_era = year - era * 400;
-        let of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
-        let of_era_days = of_era * 365 + of_era / 4 - of_era / 100 + of_year;
-        era * 146_097 + of_era_days - 719_468
+        let extra_eras = year.div_euclid(400);
+        let local_year = i64::try_from(year.rem_euclid(400)).expect("0..400 fits in i64");
+        let month = u32::try_from(month).expect("month fits in u32");
+        let day = u32::try_from(day).expect("day fits in u32");
+        i128::from(microscope_primitives::time::days_from_civil(
+            local_year, month, day,
+        )) + extra_eras * DAYS_PER_ERA
     }
 
     fn parse_time(text: &str) -> i128 {

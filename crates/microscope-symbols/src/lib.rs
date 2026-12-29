@@ -33,6 +33,7 @@ use std::io::{self, SeekFrom};
 use std::path::{Component, Path};
 use std::time::Duration;
 
+use microscope_primitives::encoding::hex_nibble;
 use object::{
     Endian as _, Endianness, Object as _, ObjectSection as _, ObjectSymbolTable as _, elf,
 };
@@ -101,15 +102,6 @@ impl BuildId {
 impl fmt::Display for BuildId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
-    }
-}
-
-const fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
     }
 }
 

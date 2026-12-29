@@ -11,6 +11,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+use microscope_primitives::encoding::hex_nibble;
 use nix::{
     fcntl::{OFlag, openat, readlinkat},
     sys::stat::Mode,
@@ -676,15 +677,6 @@ fn sanitize_env_value(raw: &str) -> Option<String> {
         Some(trimmed.to_owned())
     } else {
         None
-    }
-}
-
-const fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
     }
 }
 
