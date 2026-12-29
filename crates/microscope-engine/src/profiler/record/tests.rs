@@ -1525,6 +1525,67 @@ fn samples_add_up_to_the_cpu_time_the_events_counted() {
 }
 
 #[test]
+fn dropped_user_samples_are_not_billed_to_unsampled_kernel_time() {
+    let run = |weight: Option<&str>, counted: u64, lost_samples: u64| {
+        let mut processor = Processor::new(DebugFileSearch::default(), 64);
+        processor.set_kernel_stacks(false);
+        let builder = processor.builder();
+        if let Some(weight) = weight {
+            builder.setting("weight", weight);
+        }
+        let thread = builder.thread(Pid::new(7), Tid::new(7), 0);
+        builder.sample(thread, 100, 100, NONE, NONE);
+        builder.sample(thread, 200, 100, NONE, NONE);
+        processor.observe(
+            1_000,
+            perf::Counts {
+                counted,
+                lost_samples,
+                ..perf::Counts::default()
+            },
+        );
+        processor.finish()
+    };
+
+    // 2 kept + 1 lost user samples -> estimated user = 300, kernel = 200.
+    let mixed = run(None, 500, 1);
+    assert_eq!(mixed.samples.weight, [150, 150, 200]);
+    assert_eq!(mixed.account(AccountKind::SampledCpu as u32), 300);
+
+    // Pure user workload with 50% ring loss -> no synthetic [kernel, not sampled] sample.
+    let pure_user = run(None, 400, 2);
+    assert_eq!(pure_user.samples.weight, [200, 200]);
+    assert_eq!(pure_user.account(AccountKind::SampledCpu as u32), 400);
+
+    // Same behavior for cycles-weighted recordings.
+    let cycles = run(Some("cycles"), 500, 1);
+    assert_eq!(cycles.samples.weight, [150, 150, 200]);
+    assert_eq!(cycles.account(AccountKind::SampledCpu as u32), 300);
+}
+
+#[test]
+fn unsampled_kernel_cap_recovers_hrtimer_slip_onto_user_samples() {
+    let mut processor = Processor::new(DebugFileSearch::default(), 64);
+    processor.set_kernel_stacks(false);
+    let builder = processor.builder();
+    let thread = builder.thread(Pid::new(7), Tid::new(7), 0);
+    builder.sample(thread, 100, 400, NONE, NONE);
+    builder.sample(thread, 200, 400, NONE, NONE);
+    processor.observe(
+        1_000,
+        perf::Counts {
+            counted: 1_000,
+            unsampled_kernel_cap: Some(20),
+            ..perf::Counts::default()
+        },
+    );
+    let capture = processor.finish();
+    // 200 missing with kernel cap 20 -> user scales from 800 to 980, kernel gets 20.
+    assert_eq!(capture.samples.weight, [490, 490, 20]);
+    assert_eq!(capture.account(AccountKind::SampledCpu as u32), 980);
+}
+
+#[test]
 fn an_event_without_a_counter_for_part_of_the_run_is_scaled_to_all_of_it() {
     const FIRST: u32 = 0;
     const SECOND: u32 = 1;

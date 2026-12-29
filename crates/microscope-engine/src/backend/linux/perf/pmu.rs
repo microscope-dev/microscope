@@ -767,13 +767,82 @@ fn parse_proc_stat_cpu(text: &str) -> Option<(u64, u64)> {
     ))
 }
 
+pub(super) fn tick_nanos() -> Option<u64> {
+    let per_second = nix::unistd::sysconf(nix::unistd::SysconfVar::CLK_TCK)
+        .ok()
+        .flatten()
+        .and_then(|ticks| u64::try_from(ticks).ok())
+        .filter(|ticks| *ticks > 0)?;
+    Some(1_000_000_000 / per_second)
+}
+
+/// Conservative upper bound on unsampled kernel nanoseconds for Linux
+/// `cpu-clock` (`exclude_kernel = 1`), derived from `/proc/<pid>/stat` ticks.
+///
+/// Accounts for 1 tick of quantization headroom plus any `counted` time not
+/// yet observed in `/proc/<pid>/stat` (such as a late burst before exit or
+/// unreaped children), so real kernel time is never under-attributed while
+/// software-clock hrtimer slip (e.g. inside a KVM guest) is bounded.
+pub(super) fn clock_kernel_cap(
+    counted: u64,
+    user_ticks: u64,
+    kernel_ticks: u64,
+    tick_ns: u64,
+) -> Option<u64> {
+    let total_ticks = user_ticks.saturating_add(kernel_ticks);
+    if counted == 0 || tick_ns == 0 || total_ticks == 0 {
+        return None;
+    }
+    let proc_ns = u128::from(total_ticks) * u128::from(tick_ns);
+    let counted_u128 = u128::from(counted);
+    // Ignore `/proc/<pid>/stat` if its ticks exceed `counted` by more than 2
+    // ticks (for example, a pre-attach child reaped during an attach session).
+    if proc_ns > counted_u128 + 2 * u128::from(tick_ns) {
+        return None;
+    }
+    let unobserved = counted_u128.saturating_sub(proc_ns);
+    let bound = u128::from(kernel_ticks.saturating_add(1)) * u128::from(tick_ns) + unobserved;
+    let cap = u64::try_from(bound).unwrap_or(u64::MAX);
+    (cap < counted).then_some(cap)
+}
+
 #[cfg(test)]
 mod proc_cpu_tests {
-    use super::parse_proc_stat_cpu;
+    use super::{clock_kernel_cap, parse_proc_stat_cpu};
 
     #[test]
     fn parses_user_and_kernel_ticks_with_spaces_and_parens_in_comm() {
         let stat = "1234 (py (worker) 1) R 1 2 3 4 5 6 7 8 9 10 42 18 5 7 20 0 1 0 99";
         assert_eq!(parse_proc_stat_cpu(stat), Some((47, 25)));
+    }
+
+    #[test]
+    fn clock_kernel_cap_bounds_pure_user_hrtimer_slip_without_hiding_kernel_time() {
+        const TICK: u64 = 10_000_000;
+
+        // Pure user workload (1.127s counted, 111 user ticks, 0 kernel ticks):
+        // bound = 1 tick headroom (10ms) + 17ms unobserved = 27ms.
+        assert_eq!(
+            clock_kernel_cap(1_127_000_000, 111, 0, TICK),
+            Some(27_000_000)
+        );
+
+        // 50/50 user/kernel workload (1.000s counted, 49 user, 49 kernel):
+        // bound = 500ms + 20ms unobserved = 520ms (preserves all real kernel time).
+        assert_eq!(
+            clock_kernel_cap(1_000_000_000, 49, 49, TICK),
+            Some(520_000_000)
+        );
+
+        // Late unobserved tail (polled at 420ms, exited at 500ms after 80ms kernel):
+        // bound = 10ms + 80ms unobserved = 90ms (never under-reports the tail).
+        assert_eq!(clock_kernel_cap(500_000_000, 42, 0, TICK), Some(90_000_000));
+
+        // Unreaped children (parent saw 10ms user while counted is 500ms):
+        // bound = 10ms + 490ms = 500ms >= counted -> None (no cap applied).
+        assert_eq!(clock_kernel_cap(500_000_000, 1, 0, TICK), None);
+
+        // Pre-attach reaped child skew (proc ticks far exceed counted): ignored.
+        assert_eq!(clock_kernel_cap(500_000_000, 200, 0, TICK), None);
     }
 }

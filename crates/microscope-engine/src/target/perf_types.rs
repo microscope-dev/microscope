@@ -308,6 +308,11 @@ pub struct Counts {
     pub program_ran: u64,
     /// How long each event had a counter in that time.
     pub events_ran: Vec<u64>,
+    /// Conservative upper bound on unsampled kernel time (in the primary event's
+    /// unit) when kernel sampling is off and the primary counter includes kernel
+    /// time (Linux `cpu-clock`). Keeps software-clock hrtimer slip out of
+    /// `[kernel, not sampled]`.
+    pub unsampled_kernel_cap: Option<u64>,
 }
 
 /// Executable memory mapping of a profiled process.

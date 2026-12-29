@@ -146,7 +146,7 @@ pub struct Events {
 
     total_cycles: Vec<OwnedFd>,
 
-    stat_cpu: Option<Mutex<pmu::ProcCpuTracker>>,
+    stat_cpu: Option<(StatCpuRole, Mutex<pmu::ProcCpuTracker>)>,
 
     event_ids: Vec<(u64, u32)>,
 
@@ -426,7 +426,7 @@ impl Events {
             extra_samplers.extend(fds);
         }
         let first_stacks = open_first_stacks(pid, options, &cpus, &rings, &mut event_ids);
-        let (total_cycles, stat_cpu) = open_user_cycles_accounting(pid, options, start);
+        let (total_cycles, stat_cpu) = open_user_accounting(pid, options, start);
         record!(
             "perf events for {pid}: {} CPUs, {pages} pages each",
             rings.len()
@@ -755,7 +755,15 @@ impl Events {
         let mut events = owner
             .ok_or_else(|| OpenError::NoProcess(std::io::Error::from_raw_os_error(libc::ESRCH)))?;
         if is_user_cycles(options) && events.total_cycles.is_empty() {
-            events.stat_cpu = Some(Mutex::new(pmu::ProcCpuTracker::attach(pids)));
+            events.stat_cpu = Some((
+                StatCpuRole::CyclesTotal,
+                Mutex::new(pmu::ProcCpuTracker::attach(pids)),
+            ));
+        } else if is_user_clock(options) {
+            events.stat_cpu = Some((
+                StatCpuRole::ClockKernelCap,
+                Mutex::new(pmu::ProcCpuTracker::attach(pids)),
+            ));
         }
         record!(
             "perf attach to {:?}: {} threads, {} CPUs, {} pages each",
@@ -1147,7 +1155,7 @@ impl Events {
     }
 
     pub fn wait(&self, timeout: Duration, exit: BorrowedFd<'_>) {
-        if let Some(stat) = &self.stat_cpu {
+        if let Some((_, stat)) = &self.stat_cpu {
             stat.lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .sample();
@@ -1183,6 +1191,7 @@ impl Events {
         };
         let own = self.rings.iter().map(sys::Ring::fd).chain(&self.followers);
         let (mut counted, lost) = sum(&mut own.map(|fd| (fd, 0)));
+        let mut unsampled_kernel_cap = None;
         if !self.total_cycles.is_empty() {
             let total_all: u64 = self
                 .total_cycles
@@ -1190,18 +1199,30 @@ impl Events {
                 .filter_map(|fd| sys::read_counter(fd).ok())
                 .sum();
             counted = counted.max(total_all);
-        } else if let Some(stat) = &self.stat_cpu {
+        } else if let Some((role, stat)) = &self.stat_cpu {
             let mut tracker = stat
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             tracker.sample();
-            if let Some((user, kernel)) = tracker.delta()
-                && kernel > 0
-                && counted > 0
-            {
-                let total = u128::from(counted) * u128::from(user.saturating_add(kernel))
-                    / u128::from(user.max(1));
-                counted = counted.max(u64::try_from(total).unwrap_or(u64::MAX));
+            match role {
+                StatCpuRole::CyclesTotal => {
+                    if let Some((user, kernel)) = tracker.delta()
+                        && kernel > 0
+                        && counted > 0
+                    {
+                        let total = u128::from(counted) * u128::from(user.saturating_add(kernel))
+                            / u128::from(user.max(1));
+                        counted = counted.max(u64::try_from(total).unwrap_or(u64::MAX));
+                    }
+                }
+                StatCpuRole::ClockKernelCap => {
+                    if let (Some((user, kernel)), Some(tick_ns)) =
+                        (tracker.delta(), pmu::tick_nanos())
+                    {
+                        unsampled_kernel_cap =
+                            pmu::clock_kernel_cap(counted, user, kernel, tick_ns);
+                    }
+                }
             }
         }
         let extra = self.extra_samplers.iter().zip(&self.event_ids);
@@ -1234,6 +1255,7 @@ impl Events {
             shortened: self.shortened.load(Ordering::Relaxed) + unsent_stacks,
             program_ran,
             events_ran,
+            unsampled_kernel_cap,
         }
     }
 
@@ -1315,6 +1337,15 @@ impl Events {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+enum StatCpuRole {
+    /// Scales user-only hardware `cycles` up to total user+kernel cycles.
+    CyclesTotal,
+    /// Caps unsampled `[kernel, not sampled]` time for `cpu-clock` so hrtimer
+    /// slip is not billed as kernel time.
+    ClockKernelCap,
+}
+
 const fn is_user_cycles(options: &EventOptions) -> bool {
     !options.kernel
         && matches!(
@@ -1324,6 +1355,10 @@ const fn is_user_cycles(options: &EventOptions) -> bool {
                 ..
             }
         )
+}
+
+const fn is_user_clock(options: &EventOptions) -> bool {
+    !options.kernel && matches!(options.source, Source::Clock { .. })
 }
 
 fn open_first_stacks(
@@ -1359,28 +1394,43 @@ fn open_first_stacks(
     fds
 }
 
-fn open_user_cycles_accounting(
+fn open_user_accounting(
     pid: i32,
     options: &EventOptions,
     start: u64,
-) -> (Vec<OwnedFd>, Option<Mutex<pmu::ProcCpuTracker>>) {
-    if !is_user_cycles(options) {
-        return (Vec::new(), None);
-    }
+) -> (
+    Vec<OwnedFd>,
+    Option<(StatCpuRole, Mutex<pmu::ProcCpuTracker>)>,
+) {
     let pid_u32 = u32::try_from(pid).unwrap_or(0);
-    pmu::open_total_cycles_counter(pid_u32, start).map_or_else(
-        || {
-            if pid_u32 > 0 {
-                (
-                    Vec::new(),
-                    Some(Mutex::new(pmu::ProcCpuTracker::launch(pid_u32))),
-                )
-            } else {
-                (Vec::new(), None)
-            }
-        },
-        |fd| (vec![fd], None),
-    )
+    if is_user_cycles(options) {
+        return pmu::open_total_cycles_counter(pid_u32, start).map_or_else(
+            || {
+                if pid_u32 > 0 {
+                    (
+                        Vec::new(),
+                        Some((
+                            StatCpuRole::CyclesTotal,
+                            Mutex::new(pmu::ProcCpuTracker::launch(pid_u32)),
+                        )),
+                    )
+                } else {
+                    (Vec::new(), None)
+                }
+            },
+            |fd| (vec![fd], None),
+        );
+    }
+    if is_user_clock(options) && pid_u32 > 0 {
+        return (
+            Vec::new(),
+            Some((
+                StatCpuRole::ClockKernelCap,
+                Mutex::new(pmu::ProcCpuTracker::launch(pid_u32)),
+            )),
+        );
+    }
+    (Vec::new(), None)
 }
 
 #[cfg(test)]

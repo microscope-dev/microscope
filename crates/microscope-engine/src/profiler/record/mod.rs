@@ -251,6 +251,7 @@ impl Processor {
                 event_by_id: HashMap::default(),
                 program_ran: 0,
                 events_ran: Vec::new(),
+                unsampled_kernel_cap: None,
                 raw_ids: Vec::new(),
                 instructions: InstructionStreams::default(),
             },
@@ -531,9 +532,11 @@ impl Processor {
             shortened,
             program_ran,
             events_ran,
+            unsampled_kernel_cap,
         } = counts;
         self.sink.program_ran = program_ran;
         self.sink.events_ran = events_ran;
+        self.sink.unsampled_kernel_cap = unsampled_kernel_cap;
         for (kind, total) in [
             (AccountKind::Counted, counted),
             (AccountKind::LostSamples, lost_samples),

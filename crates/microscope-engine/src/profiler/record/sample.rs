@@ -438,6 +438,24 @@ impl Processor {
         let sampled = if self.unwind.kernel_stacks {
             builder.fit_samples(counted)
         } else {
+            let lost = builder.account(AccountKind::LostSamples as u32);
+            let kept = builder.primary_sample_count();
+            let raw = builder.sample_weight();
+            let mut user_target = raw;
+            if lost > 0 && kept > 0 && raw > 0 && counted > 0 {
+                let recovered =
+                    u128::from(raw) * u128::from(kept.saturating_add(lost)) / u128::from(kept);
+                user_target =
+                    user_target.max(u64::try_from(recovered).unwrap_or(u64::MAX).min(counted));
+            }
+            if self.sink.cut.is_whole()
+                && let Some(cap) = self.sink.unsampled_kernel_cap
+            {
+                user_target = user_target.max(counted.saturating_sub(cap));
+            }
+            if user_target > raw {
+                builder.fit_samples(user_target);
+            }
             builder.attribute_unsampled(counted, "[kernel, not sampled]")
         };
         if let Some(sampled) = sampled {

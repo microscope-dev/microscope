@@ -461,6 +461,18 @@ impl CaptureRecorder {
             .fold(0, |total, (sample, _)| total.saturating_add(sample.weight))
     }
 
+    #[must_use]
+    pub fn primary_sample_count(&self) -> u64 {
+        u64::try_from(
+            self.samples
+                .iter()
+                .flatten()
+                .filter(|(_, event)| *event == 0)
+                .count(),
+        )
+        .unwrap_or(u64::MAX)
+    }
+
     pub fn scale_samples(&mut self, scale: impl Fn(i64) -> Option<(u64, u64)>) {
         for (sample, _) in self.samples.iter_mut().flatten() {
             if let Some((of, kept)) = scale(sample.time) {
@@ -484,12 +496,12 @@ impl CaptureRecorder {
     }
 
     pub fn fit_samples(&mut self, total: u64) -> Option<u64> {
-        let timed = self
+        let weighted = self
             .settings
             .get("weight")
-            .is_none_or(|unit| unit == "nanoseconds");
+            .is_none_or(|unit| matches!(unit.as_str(), "nanoseconds" | "cycles"));
         let sampled = self.sample_weight();
-        if !timed || sampled == 0 || total == 0 {
+        if !weighted || sampled == 0 || total == 0 {
             return None;
         }
 

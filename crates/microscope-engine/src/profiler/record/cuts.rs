@@ -41,6 +41,10 @@ pub(super) enum End<'a> {
 }
 
 impl Cut {
+    pub(super) const fn is_whole(&self) -> bool {
+        matches!(self, Self::Whole)
+    }
+
     pub(super) fn new(cuts: Cuts) -> Self {
         match cuts {
             Cuts::Whole => Self::Whole,
