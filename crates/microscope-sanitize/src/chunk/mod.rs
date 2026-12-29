@@ -1,8 +1,6 @@
 mod verbatim;
 
-pub use verbatim::{
-    capture_is_clean_for_sanitizer, decode_post_metadata, re_sanitize_sections_verbatim,
-};
+pub use verbatim::{capture_is_clean_for_sanitizer, decode_post_metadata};
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;

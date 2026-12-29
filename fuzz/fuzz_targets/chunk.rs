@@ -10,10 +10,9 @@ use microscope::object::codec::{
     relative_decode_u64,
 };
 use microscope::object::{
-    DEFAULT_ZSTD_LEVEL, ObjectReader, SectionKind, decode_flame_tables_budgeted,
-    decode_section_index, decode_tables_budgeted,
+    ObjectReader, SectionKind, decode_flame_tables_budgeted, decode_section_index,
+    decode_tables_budgeted,
 };
-use microscope::sanitize::{Builtin, HashKey, Sanitizer, re_sanitize_sections_verbatim};
 use microscope::symbols::{
     ParseBudget, SymbolIndex, extract_build_id, has_debug_or_symtab, parse_elf,
     read_elf_build_id_from_reader, strip_to_debug_elf,
@@ -22,7 +21,6 @@ use microscope::symbols::{
 const FUZZ_BUDGET: usize = 8 << 20;
 
 fn fuzz_object_reader(reader: &ObjectReader<'_>, unverified: bool) {
-    let sanitizer = Sanitizer::new(&Builtin::ALL, Vec::new(), HashKey::new(b"fuzz"));
     for idx in 0..reader.parts().len().min(8) {
         let sections = if unverified {
             reader.part_sections_unverified(idx)
@@ -32,7 +30,6 @@ fn fuzz_object_reader(reader: &ObjectReader<'_>, unverified: bool) {
         if let Ok(sections) = sections {
             let _ = decode_tables_budgeted(&sections, FUZZ_BUDGET);
             let _ = decode_flame_tables_budgeted(&sections, FUZZ_BUDGET);
-            let _ = re_sanitize_sections_verbatim(&sections, &sanitizer, DEFAULT_ZSTD_LEVEL);
         }
     }
 }

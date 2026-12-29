@@ -29,8 +29,7 @@ use serde::{Deserialize, Serialize};
 pub use builtin::Builtin;
 pub use chunk::{
     EncodedPost, SanitizedCapture, SanitizedChunk, capture_is_clean_for_sanitizer,
-    decode_post_metadata, encode_post, re_sanitize_sections_verbatim, sanitize_capture,
-    sanitize_chunk,
+    decode_post_metadata, encode_post, sanitize_capture, sanitize_chunk,
 };
 pub use policy::{
     BuiltSanitizers, SanitizerPolicyDirective, SanitizerRuleDirective, build_policy_sanitizers,
