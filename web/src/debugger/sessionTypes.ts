@@ -43,6 +43,7 @@ export interface OutputLine {
 }
 
 export interface LineBreakpoint {
+  boundLine?: number;
   line: number;
   enabled: boolean;
   condition: string;
@@ -139,6 +140,9 @@ export function bind<T extends Bound>(each: T, result: unknown): T {
     ...each,
     id: typeof result.id === "number" ? result.id : null,
     verified: result.verified === true,
+    ...("line" in each
+      ? { boundLine: result.verified && typeof result.line === "number" ? result.line : undefined }
+      : {}),
     message: str(result.message),
   };
 }

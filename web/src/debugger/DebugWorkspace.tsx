@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, lazy, Loading, onSettled, untrack } from "solid-js";
+import { lazy, Loading, onSettled, untrack } from "solid-js";
 
 import {
   createDock,
@@ -23,10 +23,12 @@ import { DisassemblyPane } from "./panes/Disassembly";
 import { CallStack, Output, RunToolbar, Stops, Tasks, Threads } from "./panes/Execution";
 import { MemoryPane } from "./panes/Memory";
 import { ModulesPane, SignalsPane } from "./panes/Program";
-import { type Focus, SourcePane } from "./panes/Source";
+import { createLocals, type Focus, SourcePane } from "./panes/Source";
 import { RegistersPane, VariablesPane, WatchPane } from "./panes/Values";
 import { debuggerProduct } from "./product";
 import { createDebugSession, type DebugSession } from "./session";
+import { SourceMenu, StoppedLine } from "./source/Browser";
+import { createNavigation, type Navigation } from "./source/navigation";
 
 import styles from "./panes.module.css";
 
@@ -44,7 +46,6 @@ const DrawingsPane = lazy(() => import("./panes/Drawings"), { export: "DrawingsP
 /** What the debugger's panes render with. */
 interface PaneContext {
   session: DebugSession;
-  focus: () => Focus;
   setFocus: (next: Focus) => void;
   showMemory: (address: string) => void;
 }
@@ -56,9 +57,7 @@ const of = (
 ): PaneDef<PaneContext> => ({ id, title, render });
 
 const PANES = definePanes({ product: debuggerProduct }, [
-  of("source", "Source", (c) => (
-    <SourcePane session={c.session} focus={c.focus} setFocus={c.setFocus} />
-  )),
+  of("source", "Source", () => null),
   of("disassembly", "Disassembly", (c) => <DisassemblyPane session={c.session} />),
   of("console", "Console", (c) => <ConsolePane session={c.session} />),
   of("output", "Output", (c) => <Output session={c.session} />),
@@ -246,53 +245,33 @@ function Debugger(props: DebuggerProps) {
   const connection = untrack(() => props.connection);
   const session = createDebugSession(connection);
   const [query, setQuery] = useQuery(FOCUS);
-  const focus = (): Focus => query();
-  const setFocus = (next: Focus) => setQuery(next, { replace: true });
-  // Each stop or frame pick moves the view to it, except the first: a shared link opened on a
-  // stopped program keeps the place it points at. Frames exist only while stopped, so running,
-  // and values changing in place, move nothing.
-  let keepLink = untrack(() => query().src !== "");
-  let followed: string | null = null;
-  let ledTo: Focus | null = null;
-  createEffect(
-    () => {
-      const frame = session.frame();
-      const stop = session.stops()[0]?.seq ?? 0;
-      return frame ? `${stop}:${session.threadId()}:${frame.id}` : null;
+  let dock: Dock;
+  const locals = createLocals(session);
+  dock = createDock({
+    panes: PANES,
+    context: () => context,
+    presets: DEBUG_PRESETS,
+    get documents() {
+      return nav.documents;
     },
-    (key) => {
-      // A stop's details filling in later runs this again, but it is not a new place to go.
-      const frame = untrack(session.frame);
-      if (key === null || key === followed || frame === null) {
-        return;
-      }
-      followed = key;
-      if (keepLink) {
-        keepLink = false;
-        return;
-      }
-      ledTo = { src: frame.source?.path ?? "", line: frame.line };
-      setFocus(ledTo);
-    },
+  });
+  const nav: Navigation = createNavigation(
+    session,
+    connection,
+    untrack(query),
+    (next) => setQuery({ src: next.src, line: next.line }, { replace: true }),
+    () => dock,
+    (id) => <SourcePane id={id} nav={nav} session={session} locals={locals} />,
   );
-  // The line it was last stopped at says nothing once the program ends. A line someone picked stays.
-  createEffect(
-    () => session.phase() === "ended",
-    (ended) => {
-      const now = untrack(focus);
-      if (ended && now.src === ledTo?.src && now.line === ledTo.line) {
-        setFocus({ src: now.src, line: 0 });
-      }
+  const context: PaneContext = {
+    session,
+    setFocus: (next) => nav.show(next),
+    showMemory: (address) => {
+      session.setMemoryAt(address);
+      dock.show("memory");
     },
-  );
-  // The dock is made below; Mem buttons only run after it exists.
-  let dock: Dock | undefined;
-  const showMemory = (address: string) => {
-    session.setMemoryAt(address);
-    dock?.show("memory");
   };
-  const context: PaneContext = { session, focus, setFocus, showMemory };
-  dock = createDock({ panes: PANES, context: () => context, presets: DEBUG_PRESETS });
+
   runKeys(session);
 
   const viewLink = () => {
@@ -309,6 +288,54 @@ function Debugger(props: DebuggerProps) {
     {
       label: "File",
       items: [
+        {
+          kind: "item",
+          id: "open-file",
+          label: "Open file…",
+          shortcut: /Mac/u.test(navigator.platform) ? "⌘P" : "Ctrl+P",
+          run: () => nav.openPicker(),
+        },
+        { kind: "item", id: "browse-files", label: "Files", run: () => nav.sidebar("files") },
+        {
+          kind: "item",
+          id: "search-files",
+          label: "Search in files…",
+          shortcut: "Ctrl+Shift+F",
+          get disabled() {
+            return !session.canControl();
+          },
+          run: () => nav.sidebar("search"),
+        },
+        {
+          kind: "item",
+          id: "go-line",
+          label: "Go to line…",
+          shortcut: "Ctrl+G",
+          run: () => nav.openPicker(":"),
+        },
+        { kind: "item", id: "outline", label: "File outline…", run: () => nav.openPicker("@") },
+        { kind: "item", id: "symbols", label: "Go to symbol…", run: () => nav.openPicker("#") },
+        {
+          kind: "item",
+          id: "definition",
+          label: "Go to Definition",
+          shortcut: "F12",
+          run: () => nav.symbol(nav.current()),
+        },
+        {
+          kind: "item",
+          id: "side-definition",
+          label: "Open Definition to Side",
+          run: () => nav.symbol(nav.current(), false, true),
+        },
+        {
+          kind: "item",
+          id: "references",
+          label: "Find References",
+          shortcut: "Shift+F12",
+          run: () => nav.symbol(nav.current(), true),
+        },
+        { kind: "separator", id: "sharing" },
         {
           kind: "item",
           id: "copy-link",
@@ -373,8 +400,10 @@ function Debugger(props: DebuggerProps) {
       <div class={styles.toolbar}>
         <WorkspaceMenus menus={menus} />
         <RunToolbar session={session} />
+        <StoppedLine nav={nav} />
         <ConnectionBar connection={connection} status={session.shownStatus()} />
       </div>
+      <SourceMenu nav={nav} />
       <DockView dock={dock} label={`${props.title} panes`} />
     </div>
   );

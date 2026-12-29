@@ -801,7 +801,7 @@ mod tests {
             routes: BTreeMap::new(),
             pages: BTreeMap::new(),
             next_client: 3,
-            session_key: String::new(),
+            session_key: "test-session".to_owned(),
             capabilities: Value::Null,
             status: Status::Idle,
             stop: Value::Null,

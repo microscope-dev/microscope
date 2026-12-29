@@ -208,7 +208,9 @@ export function createDock<C>(options: DockOptions<C>) {
 
   return {
     panes,
-    documents: options.documents,
+    get documents() {
+      return options.documents;
+    },
     presets,
     layout,
     setLayout,
@@ -414,8 +416,8 @@ export function DockView(props: { dock: Dock; label: string }): JSX.Element {
 
   createEffect(placements, (visible) => {
     requestAnimationFrame(() => {
-      for (const {tab} of visible.values()) {
-        document.getElementById(tab)?.scrollIntoView({block:"nearest",inline:"nearest"});
+      for (const { tab } of visible.values()) {
+        document.querySelector(`#${tab}`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
       }
     });
   });
@@ -562,7 +564,7 @@ export function DockView(props: { dock: Dock; label: string }): JSX.Element {
       const box = area?.getBoundingClientRect();
       const targets = over.group.panes.filter((p) => p !== moving);
       const tabs = targets.flatMap((p) => {
-        const el = document.getElementById(id + "-tab-" + p);
+        const el = document.querySelector("#" + CSS.escape(id + "-tab-" + p));
         return el ? [{ p, rect: el.getBoundingClientRect() }] : [];
       });
       const last = tabs.at(-1);
@@ -674,7 +676,11 @@ export function DockView(props: { dock: Dock; label: string }): JSX.Element {
             tabindex={pane === strip.active ? 0 : -1}
             class={styles.tab}
             title={specOf(pane)?.description}
-            aria-description={specOf(pane)?.description}
+            aria-label={
+              specOf(pane)?.description
+                ? title(pane) + " — " + specOf(pane)?.description
+                : undefined
+            }
             style={{ "font-style": specOf(pane)?.temporary ? "italic" : undefined }}
             onDblClick={() => documents?.moved(pane)}
             onContextMenu={(event) => documents?.menu(pane, event)}

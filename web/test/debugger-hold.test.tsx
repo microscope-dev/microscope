@@ -5,12 +5,13 @@ import type { Connection } from "../src/debugger/connection";
 import { CallStack, RunToolbar, Threads } from "../src/debugger/panes/Execution";
 import { MemoryPane } from "../src/debugger/panes/Memory";
 import { ModulesPane } from "../src/debugger/panes/Program";
-import { type Focus, SourcePane } from "../src/debugger/panes/Source";
+import { type Focus } from "../src/debugger/panes/Source";
 import { VariablesPane } from "../src/debugger/panes/Values";
 import type { SessionStatus } from "../src/debugger/protocol";
 import { createDebugSession, HOLD_MS } from "../src/debugger/session";
 import type { ConnectionState, DebuggerTransport, Reply } from "../src/debugger/transport";
 import { act, render } from "./render";
+import { SourceHarness as SourcePane } from "./sourceHarness";
 
 const OPEN: ConnectionState = {
   kind: "open",

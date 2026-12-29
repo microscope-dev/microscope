@@ -8,12 +8,14 @@ import { enableInstructionStepping, expect, localApp, root, showPane, test } fro
 const fixture = (name: string) => path.join(root, "build", "test-programs", name);
 /** Where the test programs were built: their debug info names sources there, not in a worktree. */
 const built =
-  /^checkout=(.+)$/mu.exec(
-    readFileSync(
-      path.join(root, "build", "test-programs", ".stamps", "build__test-programs__basic.stamp"),
-      "utf8",
-    ),
-  )?.[1] ?? root;
+  process.platform === "darwin"
+    ? root
+    : (/^checkout=(.+)$/mu.exec(
+        readFileSync(
+          path.join(root, "build", "test-programs", ".stamps", "build__test-programs__basic.stamp"),
+          "utf8",
+        ),
+      )?.[1] ?? root);
 const basicSource = path.join(built, "tests", "fixtures", "c", "basic.c");
 
 const toolbar = (page: Page) => page.getByRole("toolbar", { name: "Run controls" });
@@ -38,7 +40,7 @@ async function clickGutter(page: Page, line: number) {
 async function openBasic(page: Page, link: string) {
   await page.goto(link);
   await expect(status(page)).toContainText("Program loaded, not started");
-  await page.getByRole("combobox", { name: "Source file" }).selectOption({ label: "basic.c" });
+  await expect(page.getByRole("tab", { name: "basic.c" })).toBeVisible();
   await expect(editorLine(page, 6)).toContainText("return microscope_value;");
 }
 
@@ -270,8 +272,7 @@ test.describe("debugger source and breakpoints", () => {
       await expect(page.locator(".ms-bp-bound")).toHaveCount(1);
 
       await page.reload();
-      await page.getByRole("tab", { name: "Source" }).first().click();
-      await page.getByRole("combobox", { name: "Source file" }).selectOption({ label: "basic.c" });
+      await expect(page.getByRole("tab", { name: "basic.c" })).toBeVisible();
       await expect(page.locator(".ms-bp-bound")).toHaveCount(1);
 
       // A viewer opening a deep link lands on the linked line and sees the same breakpoint.
@@ -298,9 +299,9 @@ test.describe("debugger source and breakpoints", () => {
       link.searchParams.set("src", "/no/such/dir/missing.c");
       link.searchParams.set("line", "3");
       await page.goto(link.toString());
-      await expect(page.getByRole("tabpanel", { name: "Source" }).getByRole("alert")).toContainText(
-        "does not exist",
-      );
+      await expect(
+        page.getByRole("tabpanel", { name: "missing.c" }).getByRole("alert"),
+      ).toContainText("does not exist");
     } finally {
       await app.stop();
     }

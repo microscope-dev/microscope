@@ -117,6 +117,7 @@ describe("the protocol contract shared with src/web/hub.rs", () => {
       type: "hello",
       hello: {
         client: 3,
+        sessionKey: "test-session",
         role: "control",
         version: "0.1.0",
         capabilities: { supportsReadMemoryRequest: true },

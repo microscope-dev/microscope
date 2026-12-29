@@ -1,6 +1,10 @@
 // CodeMirror draws gutter markers and inline widgets from classes, so this file defines several.
 // oxlint-disable max-classes-per-file
 import {
+  codeFolding,
+  foldCode,
+  unfoldCode,
+  foldService,
   HighlightStyle,
   type LanguageSupport,
   StreamLanguage,
@@ -36,14 +40,31 @@ export interface SourceState {
   /** The line a link points at, shown apart from the PC. */
   target: number | null;
   marks: ReadonlyMap<number, Mark>;
+  hints?: ReadonlySet<number>;
   /** `name = value` hints shown after a line. */
   values: ReadonlyMap<number, string>;
 }
 
+export interface Position {
+  line: number;
+  column: number;
+  word: string;
+}
+export interface Snapshot {
+  anchor: number;
+  head: number;
+  top: number;
+  left: number;
+}
 export interface SourceEditor {
+  snapshot(): Snapshot;
+  restore(saved: Snapshot): void;
+  position(): Position;
+  focus(): void;
+  find(query: string, back: boolean): boolean;
   setText(text: string, path: string): void;
   setState(state: SourceState): void;
-  reveal(line: number): void;
+  reveal(line: number, column?: number): void;
   destroy(): void;
 }
 
@@ -91,6 +112,16 @@ class Spacer extends GutterMarker {
     return space;
   }
 }
+
+class HintDot extends GutterMarker {
+  override toDOM(): Node {
+    const el = document.createElement("span");
+    el.className = "ms-bp-hint";
+    el.title = "Executable line · Click to toggle breakpoint";
+    return el;
+  }
+}
+const executable = new HintDot();
 
 const DOTS: Record<Mark, Dot> = {
   bound: new Dot("bound"),
@@ -162,6 +193,12 @@ const breakpointGutter = (onToggle: (line: number) => void) =>
       }
       return RangeSet.of(ranges, true);
     },
+    lineMarker: (view, block) => {
+      const state = view.state.field(current);
+      const line = view.state.doc.lineAt(block.from).number;
+      return !state.marks.has(line) && state.hints?.has(line) ? executable : null;
+    },
+    lineMarkerChange: (update) => update.startState.field(current) !== update.state.field(current),
     initialSpacer: () => new Spacer(),
     domEventHandlers: {
       mousedown: (view, block) => {
@@ -222,6 +259,14 @@ const theme = EditorView.theme({
     borderRadius: "50%",
     marginTop: "5px",
   },
+  ".ms-bp-hint": {
+    display: "inline-block",
+    width: "9px",
+    height: "9px",
+    borderRadius: "50%",
+    marginTop: "5px",
+  },
+  ".ms-bp-hint:hover": { background: "var(--status-err)", opacity: "0.65" },
   ".ms-bp-bound": { background: "var(--status-err)" },
   ".ms-bp-conditional": {
     background: "var(--status-err)",
@@ -254,10 +299,24 @@ async function languageFor(path: string): Promise<LanguageSupport | StreamLangua
   return found ? StreamLanguage.define(await found[1]()) : [];
 }
 
+const position = (view: EditorView, head: number): Position => {
+  const line = view.state.doc.lineAt(head);
+  const word = view.state.wordAt(head);
+  return {
+    line: line.number,
+    column: head - line.from,
+    word: word ? view.state.sliceDoc(word.from, word.to) : "",
+  };
+};
 /** A read-only source view. F9 toggles a breakpoint on the cursor's line. */
 export function createSourceEditor(
   parent: HTMLElement,
-  options: { label: string; onToggle: (line: number) => void; onCursor: (line: number) => void },
+  options: {
+    label: string;
+    onToggle: (line: number) => void;
+    onCursor: (line: number) => void;
+    onSymbol?: (at: Position, event: MouseEvent, menu: boolean) => void;
+  },
 ): SourceEditor {
   const language = new Compartment();
   const toggleAtCursor = (view: EditorView) => {
@@ -265,6 +324,15 @@ export function createSourceEditor(
     return true;
   };
   let revealing = false;
+  const symbol = (event: MouseEvent, editor: EditorView, menu: boolean) => {
+    const pos = editor.posAtCoords({ x: event.clientX, y: event.clientY });
+    if (pos === null || !options.onSymbol) return false;
+    const at = position(editor, pos);
+    if (!at.word) return false;
+    event.preventDefault();
+    options.onSymbol(at, event, menu);
+    return true;
+  };
   const view = new EditorView({
     parent,
     state: EditorState.create({
@@ -273,6 +341,25 @@ export function createSourceEditor(
         current,
         decorations,
         breakpointGutter(options.onToggle),
+        EditorView.domEventHandlers({
+          mousedown: (event, editor) =>
+            event.button === 0 && (event.ctrlKey || event.metaKey) && symbol(event, editor, false),
+          contextmenu: (event, editor) => symbol(event, editor, true),
+        }),
+        codeFolding(),
+        foldService.of((state, start, end) => {
+          const first = state.doc.lineAt(start);
+          if (!first.text.trim()) return null;
+          const indentation = first.text.search(/\S/u);
+          let to = end;
+          for (let n = first.number + 1; n <= state.doc.lines; n += 1) {
+            const line = state.doc.line(n);
+            if (!line.text.trim()) continue;
+            if (line.text.search(/\S/u) <= indentation) break;
+            to = line.to;
+          }
+          return to > end ? { from: end, to } : null;
+        }),
         lineNumbers(),
         language.of([]),
         syntaxHighlighting(style),
@@ -280,7 +367,11 @@ export function createSourceEditor(
         EditorState.readOnly.of(true),
         // Keyboard users reach the text, and so can scroll it and press F9.
         EditorView.contentAttributes.of({ "aria-label": options.label, tabindex: "0" }),
-        keymap.of([{ key: "F9", run: toggleAtCursor }]),
+        keymap.of([
+          { key: "F9", run: toggleAtCursor },
+          { key: "Mod-Shift-[", run: foldCode },
+          { key: "Mod-Shift-]", run: unfoldCode },
+        ]),
         EditorView.updateListener.of((update) => {
           if (!revealing && update.selectionSet && update.view.hasFocus) {
             options.onCursor(update.state.doc.lineAt(update.state.selection.main.head).number);
@@ -299,6 +390,23 @@ export function createSourceEditor(
     const around = 2 * view.defaultLineHeight;
     return line.top - around >= scrollTop && line.bottom + around <= scrollTop + clientHeight;
   };
+  // A horizontal divider can cut off the caller when opening the callee below.
+  // Only keep the cursor in sight if it was visible before the resize.
+  let previousHeight = 0;
+  const resize = new ResizeObserver(() => {
+    const height = view.scrollDOM.clientHeight;
+    const at = view.state.selection.main.head;
+    const y = view.lineBlockAt(at).top - view.scrollDOM.scrollTop;
+    if (
+      height &&
+      previousHeight > height &&
+      y >= height - view.defaultLineHeight &&
+      y < previousHeight
+    )
+      view.dispatch({ effects: EditorView.scrollIntoView(at, { y: "center" }) });
+    if (height) previousHeight = height;
+  });
+  resize.observe(view.scrollDOM);
   return {
     setText(text, path) {
       textPath = path;
@@ -316,8 +424,46 @@ export function createSourceEditor(
     setState(state) {
       view.dispatch({ effects: setState.of(state) });
     },
-    reveal(line) {
-      const at = lineStart(view.state, line);
+    focus() {
+      view.focus();
+    },
+    position() {
+      return position(view, view.state.selection.main.head);
+    },
+    snapshot() {
+      const { anchor, head } = view.state.selection.main;
+      return { anchor, head, top: view.scrollDOM.scrollTop, left: view.scrollDOM.scrollLeft };
+    },
+    restore(saved) {
+      const clamp = (n: number) => Math.min(Math.max(0, n), view.state.doc.length);
+      revealing = true;
+      try {
+        view.dispatch({ selection: { anchor: clamp(saved.anchor), head: clamp(saved.head) } });
+      } finally {
+        revealing = false;
+      }
+      view.scrollDOM.scrollTo(saved.left, saved.top);
+      unplaced = false;
+    },
+    find(query, back) {
+      if (!query) return false;
+      const text = view.state.doc.toString();
+      const selection = view.state.selection.main;
+      const index = back
+        ? selection.from === 0
+          ? -1
+          : text.lastIndexOf(query, selection.from - 1)
+        : text.indexOf(query, selection.to);
+      const at = index < 0 ? (back ? text.lastIndexOf(query) : text.indexOf(query)) : index;
+      if (at < 0) return false;
+      view.dispatch({ selection: { anchor: at, head: at + query.length }, scrollIntoView: true });
+      options.onCursor(view.state.doc.lineAt(at).number);
+      return true;
+    },
+    reveal(line, column = 0) {
+      const from = lineStart(view.state, line);
+      const at =
+        from === null ? null : Math.min(from + Math.max(0, column), view.state.doc.line(line).to);
       // Text that stays put is easier to follow, so stepping only scrolls to leave the screen.
       if (at !== null) {
         // F9 and keyboard navigation use the actual cursor, even after a deep link.
@@ -335,6 +481,7 @@ export function createSourceEditor(
       unplaced = false;
     },
     destroy() {
+      resize.disconnect();
       view.destroy();
     },
   };

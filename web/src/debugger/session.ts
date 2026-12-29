@@ -98,6 +98,8 @@ export function createDebugSession(connection: Connection) {
   const [stops, setStops] = createSignal<Stop[]>([]);
   const [output, setOutput] = createSignal<OutputLine[]>([]);
   const [epoch, setEpoch] = createSignal(0);
+  const [framePick, pickFrame] = createSignal(0);
+  const [stepping, beginStep] = createSignal(0);
   const [program, setProgram] = createSignal(0);
   const [ending, setEnding] = createSignal("");
   const [hits, setHits] = createSignal<ReadonlyMap<number, number>>(new Map());
@@ -585,8 +587,15 @@ export function createDebugSession(connection: Connection) {
       const id = threadId() ?? threads()[0]?.id;
       return id === undefined ? {} : { threadId: id };
     }),
-    step: (kind: "next" | "stepIn" | "stepOut") =>
-      runIf(can.step, kind, () => ({ threadId: threadId(), granularity: granularity() }), true)(),
+    step: (kind: "next" | "stepIn" | "stepOut") => {
+      if (can.step()) beginStep((n) => n + 1);
+      return runIf(
+        can.step,
+        kind,
+        () => ({ threadId: threadId(), granularity: granularity() }),
+        true,
+      )();
+    },
     restart: runIf(can.restart, "restart", () => ({}), true),
     again: runIf(can.again, "restart", () => ({}), true),
     // The debugger decides: it ends a program it launched and lets go of one it attached to.
@@ -615,9 +624,12 @@ export function createDebugSession(connection: Connection) {
     selectThread,
     frames,
     frameIndex,
+    stepping,
+    framePick,
     selectFrame: (index: number) => {
       // A held stack can still be clicked, but its frames are gone.
       if (frame() !== null) {
+        pickFrame((n) => n + 1);
         setFrameIndex(index);
       }
     },
