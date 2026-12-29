@@ -235,6 +235,7 @@ function Debugger(props: DebuggerProps) {
   // and values changing in place, move nothing.
   let keepLink = untrack(() => query().src !== "");
   let followed: string | null = null;
+  let ledTo: Focus | null = null;
   createEffect(
     () => {
       const frame = session.frame();
@@ -252,7 +253,18 @@ function Debugger(props: DebuggerProps) {
         keepLink = false;
         return;
       }
-      setFocus({ src: frame.source?.path ?? "", line: frame.line });
+      ledTo = { src: frame.source?.path ?? "", line: frame.line };
+      setFocus(ledTo);
+    },
+  );
+  // The line it was last stopped at says nothing once the program ends. A line someone picked stays.
+  createEffect(
+    () => session.phase() === "ended",
+    (ended) => {
+      const now = untrack(focus);
+      if (ended && now.src === ledTo?.src && now.line === ledTo.line) {
+        setFocus({ src: now.src, line: 0 });
+      }
     },
   );
   // The dock is made below; Mem buttons only run after it exists.
