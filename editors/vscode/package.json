@@ -292,9 +292,13 @@
                 "description": "The most tasks listed as threads; a last entry says how many more there are."
               },
               "stepIntoRuntime": {
-                "type": "boolean",
+                "enum": [
+                  false,
+                  "library",
+                  true
+                ],
                 "default": false,
-                "description": "Let steps stop in a language runtime's own code, such as Go's or tokio's, rather than pass over it."
+                "description": "Where steps stop besides in your program: nowhere else, also in a language's standard library, or also in its runtime."
               },
               "skipFiles": {
                 "type": "array",
@@ -469,9 +473,13 @@
                 "description": "The most tasks listed as threads; a last entry says how many more there are."
               },
               "stepIntoRuntime": {
-                "type": "boolean",
+                "enum": [
+                  false,
+                  "library",
+                  true
+                ],
                 "default": false,
-                "description": "Let steps stop in a language runtime's own code, such as Go's or tokio's, rather than pass over it."
+                "description": "Where steps stop besides in your program: nowhere else, also in a language's standard library, or also in its runtime."
               },
               "skipFiles": {
                 "type": "array",

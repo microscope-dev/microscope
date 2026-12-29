@@ -200,7 +200,7 @@ async fn adopt(
         inherited,
         threads,
         debug_files: _,
-        step_into_runtime,
+        step_runtime,
         step_skips,
     } = configuration;
     let Phase::Initialized { configured } = session.phase else {
@@ -224,7 +224,7 @@ async fn adopt(
     if matches!(start, Start::Attach { member: None, .. }) {
         console.mark_attached();
     }
-    let default_policies = step_settings(&handle, step_into_runtime, step_skips).await?;
+    let default_policies = step_settings(&handle, step_runtime, step_skips).await?;
     let group_events = match &owner {
         Owner::Group { group, .. } => Some(group.subscribe()),
         Owner::Single(_) | Owner::Member(..) | Owner::Ended => None,

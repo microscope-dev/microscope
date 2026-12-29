@@ -652,8 +652,9 @@ impl Cli {
             .await;
         self.apply_signal_settings().await?;
 
-        if self.session.settings.config.step.runtime == config::StepRuntime::Enter {
-            self.debugger().set_step_into_runtime(true).await?;
+        let runtime = self.session.settings.config.step.runtime.into();
+        if runtime != microscope_engine::StepRuntime::Skip {
+            self.debugger().set_step_runtime(runtime).await?;
         }
         if !self.session.settings.config.step.skip.is_empty() {
             let skips =

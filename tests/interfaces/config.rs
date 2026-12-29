@@ -451,7 +451,7 @@ fn the_step_setting_enters_the_runtime_until_turned_off() {
         &[
             "stopped after source step in recv at ",
             "sync/mpsc/bounded.rs:",
-            "steps pass over runtime code",
+            "steps pass over runtime and library code",
             "stopped at breakpoint 2",
             "stopped after source step in shapes at ",
             &format!("{source}:{after}"),
@@ -485,4 +485,34 @@ fn the_step_setting_enters_std_until_turned_off() {
     let after = support::source_line(source, "// INTO: sort");
     let passed = steps(&["set step-runtime off"]);
     assert!(passed.contains(&format!("{source}:{after}")), "{passed}");
+}
+
+#[test]
+fn the_step_setting_enters_a_library_and_not_its_runtime() {
+    let project = Project::new("config-step-library");
+    project.project("[step]\nruntime = \"library\"\n");
+    let steps = |program: &str, source: &str, marker: &str, setting: &[&str]| {
+        let line = support::source_line(source, marker);
+        let program = fixture("build/test-programs").join(program);
+        let at = format!("break {source}:{line}");
+        let mut arguments = vec!["debug", "--batch", "-e", &at, "-e", "run"];
+        for command in setting {
+            arguments.extend(["-e", command]);
+        }
+        arguments.extend(["-e", "step", program.to_str().expect("UTF-8 path")]);
+        succeeded(&project.run(&arguments)).0
+    };
+
+    let go = |setting: &[&str]| {
+        let source = "tests/fixtures/go/library/main.go";
+        steps("library-go-o0", source, "sort.Slice(", setting)
+    };
+    let entered = go(&[]);
+    assert!(entered.contains("in sort.Slice at "), "{entered}");
+    let passed = go(&["set step-runtime off"]);
+    assert!(passed.contains("in main.main.func1 at "), "{passed}");
+
+    let tokio = "tests/fixtures/rust/tokio/shapes/src/main.rs";
+    let after = steps("tokio-shapes-o0", tokio, "// INTO: recv", &[]);
+    assert!(after.contains("source step in shapes at "), "{after}");
 }

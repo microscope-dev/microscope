@@ -1095,9 +1095,13 @@ impl DebuggerHandle {
         .await
     }
 
-    pub async fn set_step_into_runtime(&self, enter: bool) -> Result<bool> {
+    /// Returns what it was before.
+    pub async fn set_step_runtime(
+        &self,
+        runtime: crate::StepRuntime,
+    ) -> Result<crate::StepRuntime> {
         self.request(|reply| {
-            Request::SessionConfig(protocol::ConfigRequest::SetStepIntoRuntime { enter, reply })
+            Request::SessionConfig(protocol::ConfigRequest::SetStepRuntime { runtime, reply })
         })
         .await
     }

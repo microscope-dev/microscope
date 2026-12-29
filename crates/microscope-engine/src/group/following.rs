@@ -76,7 +76,7 @@ struct Settings {
     signals: BTreeMap<Signal, crate::SignalPolicy>,
     exception_stops: Option<crate::ExceptionStops>,
     exec_stops: Option<bool>,
-    step_into_runtime: Option<bool>,
+    step_runtime: Option<crate::StepRuntime>,
     step_skips: Option<crate::StepSkips>,
     views: Option<Arc<crate::view::ViewSet>>,
     views_enabled: Option<bool>,
@@ -88,7 +88,7 @@ pub enum Setting {
     Signal(Signal, crate::SignalPolicy),
     ExceptionStops(crate::ExceptionStops),
     ExecStops(bool),
-    StepIntoRuntime(bool),
+    StepRuntime(crate::StepRuntime),
     StepSkips(crate::StepSkips),
     Views(Arc<crate::view::ViewSet>),
     ViewsEnabled(bool),
@@ -183,7 +183,7 @@ pub fn share<P: TargetRead>(ctrl: &mut Controller<P>, setting: Setting) {
             settings.exception_stops.replace(stops.clone()) != Some(stops)
         }
         Setting::ExecStops(stops) => settings.exec_stops.replace(stops) != Some(stops),
-        Setting::StepIntoRuntime(enter) => settings.step_into_runtime.replace(enter) != Some(enter),
+        Setting::StepRuntime(runtime) => settings.step_runtime.replace(runtime) != Some(runtime),
         Setting::StepSkips(skips) => settings.step_skips.replace(skips.clone()) != Some(skips),
         Setting::Views(views) => !settings
             .views
@@ -239,8 +239,8 @@ pub fn take_group_settings<P: LiveTraceOps>(ctrl: &mut Controller<P>) {
     if let Some(stops) = settings.exec_stops {
         ctrl.traps.exec_stops = stops;
     }
-    if let Some(enter) = settings.step_into_runtime {
-        ctrl.steps.step_into_runtime = enter;
+    if let Some(runtime) = settings.step_runtime {
+        ctrl.steps.runtime = runtime;
     }
     if let Some(skips) = settings.step_skips {
         ctrl.steps.step_skips = skips;

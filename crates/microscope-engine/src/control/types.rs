@@ -243,7 +243,7 @@ pub struct StepStart {
 
     pub(crate) call_return: Option<(VirtualAddress, StackPosition)>,
 
-    pub(crate) enters_runtime: bool,
+    pub(crate) runtime: crate::StepRuntime,
 
     pub(crate) panic_guards: BTreeSet<VirtualAddress>,
 

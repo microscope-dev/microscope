@@ -810,7 +810,7 @@ pub(in crate::control) fn resume_inspectors<P: LiveTraceOps>(
 ) -> Result<()> {
     let skips = Skips {
         places: &ctrl.steps.step_skips,
-        enter_runtime: ctrl.steps.step_into_runtime,
+        runtime: ctrl.steps.runtime,
     };
     let Some(inferior) = ctrl.session.inferior_mut() else {
         return Ok(());

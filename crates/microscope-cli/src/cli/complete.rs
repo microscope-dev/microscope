@@ -288,7 +288,7 @@ fn exception_words(argument: usize, first: Option<&str>) -> Vec<String> {
     }
 }
 
-const TOGGLES: [&str; 3] = ["views", "step-runtime", "runtime-frames"];
+const TOGGLES: [&str; 2] = ["views", "runtime-frames"];
 
 fn split_completion_prefix(line: &str, position: usize) -> (&str, usize) {
     let mut pos = position.min(line.len());
@@ -384,6 +384,9 @@ pub fn complete(
             let mut candidates = words_of(&["var", "views", "step-runtime", "runtime-frames"]);
             candidates.extend(context.names.iter().cloned());
             candidates
+        }
+        Command::Set if words.get(1) == Some(&"step-runtime") => {
+            words_of(&["on", "library", "off"])
         }
         Command::Set if TOGGLES.contains(words.get(1).unwrap_or(&"")) => words_of(&["on", "off"]),
         Command::Condition | Command::Ignore | Command::Hits => {

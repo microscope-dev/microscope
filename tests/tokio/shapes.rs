@@ -1,6 +1,8 @@
 use std::process::Stdio;
 
-use microscope::{BreakpointSpec, CodeRole, LaunchOptions, LineNumber, StepKind, StopReason};
+use microscope::{
+    BreakpointSpec, CodeRole, LaunchOptions, LineNumber, StepKind, StepRuntime, StopReason,
+};
 
 use crate::support::Scenario;
 
@@ -103,11 +105,15 @@ async fn step_into_the_runtime_is_a_choice() {
     let entered = scenario
         .operation(
             "step into runtime",
-            scenario.handle().set_step_into_runtime(true),
+            scenario.handle().set_step_runtime(StepRuntime::Enter),
         )
         .await;
 
-    assert!(!entered, "steps skip runtime code by default");
+    assert_eq!(
+        entered,
+        StepRuntime::Skip,
+        "steps skip runtime code by default"
+    );
 
     step_in(&mut scenario, "on").await;
 
@@ -125,11 +131,11 @@ async fn step_into_the_runtime_is_a_choice() {
     let entered = scenario
         .operation(
             "step into runtime",
-            scenario.handle().set_step_into_runtime(false),
+            scenario.handle().set_step_runtime(StepRuntime::Skip),
         )
         .await;
 
-    assert!(entered);
+    assert_eq!(entered, StepRuntime::Enter);
 
     let reason = scenario.resume_to_stop().await;
     assert!(

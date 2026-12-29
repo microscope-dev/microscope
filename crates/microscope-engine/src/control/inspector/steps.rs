@@ -44,12 +44,12 @@ impl Stepping {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Skips<'a> {
     pub(super) places: &'a crate::StepSkips,
-    pub(super) enter_runtime: bool,
+    pub(super) runtime: crate::StepRuntime,
 }
 
 impl Skips<'_> {
     pub(super) fn skip(&self, url: &str) -> bool {
-        (url.starts_with("node:") && !self.enter_runtime)
+        (url.starts_with("node:") && self.runtime == crate::StepRuntime::Skip)
             || self.places.matches(&inspector_protocol::script_path(url))
     }
 }
@@ -110,7 +110,7 @@ pub(super) fn step_goes_on<P: LiveTraceOps>(
 ) -> bool {
     let skips = Skips {
         places: &ctrl.steps.step_skips,
-        enter_runtime: ctrl.steps.step_into_runtime,
+        runtime: ctrl.steps.runtime,
     };
     let Some((target, isolate, step)) = (ctrl.session.inferior_mut())
         .and_then(|inferior| inferior.runtimes.inspectors.stepping(runtime, session))

@@ -229,7 +229,18 @@ pub struct Stepping {
 pub enum StepRuntime {
     #[default]
     Skip,
+    Library,
     Enter,
+}
+
+impl From<StepRuntime> for microscope_engine::StepRuntime {
+    fn from(setting: StepRuntime) -> Self {
+        match setting {
+            StepRuntime::Skip => Self::Skip,
+            StepRuntime::Library => Self::Library,
+            StepRuntime::Enter => Self::Enter,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]

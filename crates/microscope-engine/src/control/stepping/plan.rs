@@ -22,6 +22,7 @@ use super::super::trap::Trap;
 
 use super::super::loops::{StepLoops, inline_loop_step_is_complete};
 use super::super::returns::Returning;
+use crate::StepRuntime;
 use crate::disassembly::{AssemblySyntax, ControlFlow, RawDecode, decoder_for};
 use crate::target::traits::LiveTraceOps;
 
@@ -498,8 +499,10 @@ pub(in crate::control) fn innermost_step_start<P: LiveTraceOps>(
         call_return,
         panic_guards,
         landing_pads: super::super::exceptions::step_landing_pads(ctrl, inferior, pid, kind),
-        enters_runtime: ctrl.steps.step_into_runtime
-            || code_role(ctrl, registers.program_counter()).is_some_and(is_runtime_role),
+        // A step that begins in a library or a runtime may stop there.
+        runtime: code_role(ctrl, registers.program_counter())
+            .map_or(StepRuntime::Skip, StepRuntime::needed)
+            .max(ctrl.steps.runtime),
         loops,
         returning,
         ..StepStart::default()
@@ -1119,8 +1122,7 @@ fn runs_for_runtime(
         });
     let passed = |instance: &CodeInstanceId| {
         function(*instance).is_some_and(|function| {
-            is_runtime_role(function.role())
-                && !start.enters_runtime
+            StepRuntime::needed(function.role()) > start.runtime
                 && !(called_back && function.role() == CodeRole::Library)
         })
     };
@@ -1235,22 +1237,14 @@ pub(in crate::control) const fn innermost_frame(native: &Registers) -> FrameCont
 
 const STEPS_OVER: &str = "a step into a new task runs as a step over";
 
-pub(in crate::control) const fn is_runtime_role(role: CodeRole) -> bool {
-    matches!(
-        role,
-        CodeRole::RuntimeInternal
-            | CodeRole::Library
-            | CodeRole::Outermost
-            | CodeRole::TrapEntry
-            | CodeRole::Dispatch
-            | CodeRole::Interpreter
-    )
+pub(in crate::control) fn is_runtime_role(role: CodeRole) -> bool {
+    StepRuntime::needed(role) > StepRuntime::Skip
 }
 
-pub(in crate::control) const fn passes_over(role: CodeRole, start: &StepStart) -> bool {
+pub(in crate::control) fn passes_over(role: CodeRole, start: &StepStart) -> bool {
     match role {
         CodeRole::Wrapper | CodeRole::StackSwitch | CodeRole::Panic => true,
-        role => is_runtime_role(role) && !start.enters_runtime,
+        role => StepRuntime::needed(role) > start.runtime,
     }
 }
 

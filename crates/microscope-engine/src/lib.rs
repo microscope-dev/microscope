@@ -124,7 +124,7 @@ pub use disassembly::{
     InstructionToken, InstructionTokenKind, MAX_BACKWARD_DISTANCE, MAX_FUNCTION_INSTRUCTIONS,
     MAX_WINDOW_AFTER, MAX_WINDOW_BEFORE, TargetBoundary,
 };
-pub use step_skip::StepSkips;
+pub use step_skip::{StepRuntime, StepSkips};
 
 pub use error::{Error, Result};
 pub use eval::Evaluation;

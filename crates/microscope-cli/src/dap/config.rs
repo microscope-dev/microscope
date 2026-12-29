@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use microscope_engine::{
     AssemblySyntax, CoreDumpOptions, DebugFileOptions, ProcessId, SignalPolicy, SourcePathMap,
+    StepRuntime,
 };
 use serde::Deserialize;
 use serde::de::{self, DeserializeOwned, Deserializer, MapAccess, SeqAccess, Visitor};
@@ -72,7 +73,7 @@ pub struct Configuration {
 
     pub debug_files: DebugFileOptions,
 
-    pub step_into_runtime: bool,
+    pub step_runtime: StepRuntime,
 
     pub step_skips: microscope_engine::StepSkips,
 }
@@ -174,8 +175,8 @@ struct Arguments {
     runtime_tasks: bool,
     max_tasks: Option<u32>,
 
-    #[serde(default)]
-    step_into_runtime: bool,
+    #[serde(default, deserialize_with = "step_into_runtime")]
+    step_into_runtime: StepRuntime,
 
     #[serde(default)]
     skip_files: Vec<String>,
@@ -186,6 +187,35 @@ struct Arguments {
 enum FollowSetting {
     Mode(crate::cli::config::FollowMode),
     Table(crate::cli::config::Follow),
+}
+
+fn step_into_runtime<'de, D: Deserializer<'de>>(from: D) -> Result<StepRuntime, D::Error> {
+    struct Setting;
+
+    impl Visitor<'_> for Setting {
+        type Value = StepRuntime;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("true, false, or \"library\"")
+        }
+
+        fn visit_bool<E: de::Error>(self, enter: bool) -> Result<StepRuntime, E> {
+            Ok(if enter {
+                StepRuntime::Enter
+            } else {
+                StepRuntime::Skip
+            })
+        }
+
+        fn visit_str<E: de::Error>(self, text: &str) -> Result<StepRuntime, E> {
+            match text {
+                "library" => Ok(StepRuntime::Library),
+                _ => Err(E::invalid_value(de::Unexpected::Str(text), &self)),
+            }
+        }
+    }
+
+    from.deserialize_any(Setting)
 }
 
 #[derive(Deserialize)]
@@ -399,7 +429,7 @@ fn common(
         view_files: parsed.view_files,
         working_directory: parsed.cwd,
         follow,
-        step_into_runtime: parsed.step_into_runtime,
+        step_runtime: parsed.step_into_runtime,
         step_skips: microscope_engine::StepSkips::parse(&parsed.skip_files)
             .map_err(|error| format!("skipFiles: {error}"))?,
         inherited,
@@ -509,7 +539,20 @@ mod tests {
                 max_tasks: 5,
             }
         );
-        assert!(configuration.step_into_runtime);
+        assert_eq!(configuration.step_runtime, StepRuntime::Enter);
+    }
+
+    #[test]
+    fn steps_enter_the_library_the_runtime_or_neither() {
+        for (value, expected) in [
+            (json!(false), Some(StepRuntime::Skip)),
+            (json!("library"), Some(StepRuntime::Library)),
+            (json!("runtime"), None),
+        ] {
+            let read = launch(json!({"program": "/bin/true", "stepIntoRuntime": value}));
+            let runtime = read.ok().map(|configuration| configuration.step_runtime);
+            assert_eq!(runtime, expected, "{value}");
+        }
     }
 
     #[test]
@@ -677,7 +720,11 @@ mod tests {
                 .as_object()
                 .expect("properties");
             for (key, schema) in properties {
-                let wrong = if schema["type"] == "boolean" {
+                let takes_true = schema["type"] == "boolean"
+                    || schema["enum"]
+                        .as_array()
+                        .is_some_and(|values| values.contains(&json!(true)));
+                let wrong = if takes_true {
                     json!("yes")
                 } else {
                     json!(true)

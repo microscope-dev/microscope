@@ -27,15 +27,17 @@ set in a file.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `runtime` | `"skip"` | What `step` does at a call into a language runtime, such as Go's, tokio's, or Rust's `core`, `alloc` and `std`. `skip` passes over the runtime's own code, and `enter` stops in it. |
+| `runtime` | `"skip"` | Where `step` stops besides in your program. `skip`: nowhere else. `library`: also in a language's standard library, such as Go's or Rust's `std`. `enter`: also in a language runtime, such as Go's or tokio's. |
 | `skip` | `[]` | Globs of source files that steps pass through, such as `"**/node_modules/**"`. Steps in JavaScript honor them. |
 
-`set step-runtime on` and `set step-runtime off` change `runtime` for the session.
-A breakpoint in the runtime still stops there, and steps go on from it.
+`set step-runtime on`, `library` and `off` change `runtime` for the session: `on` is
+`enter`, and `off` is `skip`. A step over a library still stops in the code of yours that
+it calls, such as a closure. A breakpoint in a library or a runtime still stops there,
+and steps go on from it.
 
 ```toml
 [step]
-runtime = "enter"
+runtime = "library"
 ```
 
 ## `[record]`

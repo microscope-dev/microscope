@@ -334,7 +334,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         "set",
         [],
         "set [var] <assignment...>",
-        "Change a number, truth value, enumeration, or pointer, such as set var x = y + 1; set views on|off shows values as their views present them or as stored; set step-runtime on|off makes steps stop in a language runtime's own code or pass over it; set runtime-frames on|off makes backtraces show a runtime's and an interpreter's own frames or fold them"
+        "Change a number, truth value, enumeration, or pointer, such as set var x = y + 1; set views on|off shows values as their views present them or as stored; set step-runtime on|library|off makes steps stop in a language's runtime and library, in its library only, or in neither; set runtime-frames on|off makes backtraces show a runtime's and an interpreter's own frames or fold them"
     ),
     command!(
         Views,

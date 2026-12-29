@@ -994,7 +994,7 @@ struct PostMortemDriver {
     signals: SignalPolicies,
     exception_stops: crate::ExceptionStops,
     exec_stops: bool,
-    step_into_runtime: bool,
+    step_runtime: crate::StepRuntime,
     step_skips: crate::StepSkips,
     revision: u64,
     messages: mpsc::Receiver<ControllerMessage>,
@@ -1095,7 +1095,7 @@ impl PostMortemDriver {
             signals: SignalPolicies::for_os(target_os),
             exception_stops: crate::ExceptionStops::default(),
             exec_stops: false,
-            step_into_runtime: false,
+            step_runtime: crate::StepRuntime::default(),
             step_skips: crate::StepSkips::default(),
             revision: 0,
             messages: channels.receiver,
@@ -1239,8 +1239,8 @@ impl PostMortemDriver {
                 self.views.enabled = enabled;
                 let _ = reply.send(Ok(()));
             }
-            ConfigRequest::SetStepIntoRuntime { enter, reply } => {
-                let _ = reply.send(Ok(std::mem::replace(&mut self.step_into_runtime, enter)));
+            ConfigRequest::SetStepRuntime { runtime, reply } => {
+                let _ = reply.send(Ok(std::mem::replace(&mut self.step_runtime, runtime)));
             }
             ConfigRequest::SetStepSkips { skips, reply } => {
                 self.step_skips = skips;

@@ -1,6 +1,7 @@
 use std::fmt::Write as _;
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use microscope_engine::StepRuntime;
 
 use super::super::CommandSession;
 use super::super::format::{self, plural};
@@ -364,16 +365,22 @@ pub(super) async fn set(
         });
     }
 
-    if let Some(setting @ ("on" | "off")) = text.strip_prefix("step-runtime ").map(str::trim) {
-        session
-            .debugger()
-            .set_step_into_runtime(setting == "on")
-            .await?;
-        return Ok(if setting == "on" {
-            "steps stop in runtime code".to_owned()
-        } else {
-            "steps pass over runtime code".to_owned()
-        });
+    if let Some(setting @ ("on" | "library" | "off")) =
+        text.strip_prefix("step-runtime ").map(str::trim)
+    {
+        let (runtime, says) = match setting {
+            "on" => (StepRuntime::Enter, "steps stop in runtime and library code"),
+            "library" => (
+                StepRuntime::Library,
+                "steps stop in library code and pass over runtime code",
+            ),
+            _ => (
+                StepRuntime::Skip,
+                "steps pass over runtime and library code",
+            ),
+        };
+        session.debugger().set_step_runtime(runtime).await?;
+        return Ok(says.to_owned());
     }
 
     let text = text.strip_prefix("var ").map_or(text, str::trim);

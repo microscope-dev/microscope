@@ -438,7 +438,7 @@ pub(super) async fn next_event(
 
 pub(super) async fn step_settings(
     handle: &DebuggerHandle,
-    step_into_runtime: bool,
+    step_runtime: microscope_engine::StepRuntime,
     step_skips: microscope_engine::StepSkips,
 ) -> Result<HashMap<u64, SignalPolicy>, ErrorBody> {
     let mut default_policies = HashMap::new();
@@ -448,8 +448,8 @@ pub(super) async fn step_settings(
         default_policies.insert(code, handle.signal_policy(code).await.map_err(error)?);
     }
 
-    if step_into_runtime {
-        handle.set_step_into_runtime(true).await.map_err(error)?;
+    if step_runtime != microscope_engine::StepRuntime::Skip {
+        handle.set_step_runtime(step_runtime).await.map_err(error)?;
     }
     if !step_skips.patterns().is_empty() {
         handle.set_step_skips(step_skips).await.map_err(error)?;

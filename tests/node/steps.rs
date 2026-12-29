@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use microscope::{BreakpointOptions, BreakpointSpec, LineNumber, StepSkips, StopReason};
+use microscope::{
+    BreakpointOptions, BreakpointSpec, LineNumber, StepRuntime, StepSkips, StopReason,
+};
 
 use crate::oracle::{self, BatchCase, Command, Pause, Skipping};
 use crate::session::NodeSession;
@@ -123,7 +125,11 @@ async fn configure_skipping(session: &NodeSession, skipping: Skipping<'_>) {
         .scenario
         .operation(
             "enter the runtime",
-            handle.set_step_into_runtime(skipping.enter),
+            handle.set_step_runtime(if skipping.enter {
+                StepRuntime::Library
+            } else {
+                StepRuntime::Skip
+            }),
         )
         .await;
 }

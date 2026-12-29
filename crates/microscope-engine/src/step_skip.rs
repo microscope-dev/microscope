@@ -5,6 +5,36 @@ use crate::{Error, Result};
 const MAX_PATTERNS: usize = 256;
 const MAX_PATTERN_BYTES: usize = 1024;
 
+/// Where steps may stop besides in the program's own code.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum StepRuntime {
+    /// Nowhere else.
+    #[default]
+    Skip,
+
+    /// Also in a language's standard library.
+    Library,
+
+    /// Also in a language runtime.
+    Enter,
+}
+
+impl StepRuntime {
+    /// What it takes for a step to stop in code of `role`.
+    pub(crate) const fn needed(role: crate::CodeRole) -> Self {
+        use crate::CodeRole as R;
+        match role {
+            R::Library => Self::Library,
+            R::RuntimeInternal | R::Outermost | R::TrapEntry | R::Dispatch | R::Interpreter => {
+                Self::Enter
+            }
+            R::Ordinary | R::Wrapper | R::Panic | R::StackSwitch | R::SignalTrampoline => {
+                Self::Skip
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct StepSkips {
     patterns: Arc<[Arc<str>]>,

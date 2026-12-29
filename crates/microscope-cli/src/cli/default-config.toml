@@ -50,9 +50,9 @@ syntax = "intel"          # intel | att
 show-bytes = true
 
 [step]
-runtime = "skip"          # skip | enter: stop in a language runtime's own code, such as
-                          # Go's, tokio's, or Rust's std, or pass over it to the program's
-                          # code it calls
+runtime = "skip"          # skip | library | enter: pass over a language's runtime and
+                          # standard library to the program's code they call, or stop in
+                          # the library too, such as Go's or Rust's std, or in both
 skip = []                 # globs of source files steps pass through, such as
                           # "**/node_modules/**"; JavaScript steps honor them
 

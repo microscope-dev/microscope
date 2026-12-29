@@ -147,10 +147,10 @@ pub struct ProcessTraps {
     pub(super) managed: managed::ManagedSites,
 }
 
-/// Session-persistent stepping configuration (`step_into_runtime`, `step_skips`).
+/// Session-persistent stepping configuration (`runtime`, `step_skips`).
 #[derive(Default)]
 pub struct StepEngine {
-    pub(crate) step_into_runtime: bool,
+    pub(crate) runtime: crate::StepRuntime,
     pub(crate) step_skips: crate::StepSkips,
 }
 

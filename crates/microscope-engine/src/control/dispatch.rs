@@ -500,12 +500,9 @@ impl<P: TargetRead> Controller<P> {
                 self.views.enabled = enabled;
                 let _ = reply.send(Ok(()));
             }
-            ConfigRequest::SetStepIntoRuntime { enter, reply } => {
-                follow::share(self, follow::Setting::StepIntoRuntime(enter));
-                let _ = reply.send(Ok(std::mem::replace(
-                    &mut self.steps.step_into_runtime,
-                    enter,
-                )));
+            ConfigRequest::SetStepRuntime { runtime, reply } => {
+                follow::share(self, follow::Setting::StepRuntime(runtime));
+                let _ = reply.send(Ok(std::mem::replace(&mut self.steps.runtime, runtime)));
             }
             ConfigRequest::SetStepSkips { skips, reply } => {
                 follow::share(self, follow::Setting::StepSkips(skips.clone()));

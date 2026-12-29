@@ -193,9 +193,9 @@ pub enum ConfigRequest {
         enabled: bool,
         reply: Reply<()>,
     },
-    SetStepIntoRuntime {
-        enter: bool,
-        reply: Reply<bool>,
+    SetStepRuntime {
+        runtime: crate::StepRuntime,
+        reply: Reply<crate::StepRuntime>,
     },
     SetStepSkips {
         skips: crate::StepSkips,
@@ -517,7 +517,7 @@ impl ConfigRequest {
         match self {
             Self::SetViews { .. } => "set views".to_owned(),
             Self::EnableViews { enabled, .. } => format!("enable views {enabled}"),
-            Self::SetStepIntoRuntime { enter, .. } => format!("step into runtime {enter}"),
+            Self::SetStepRuntime { runtime, .. } => format!("step runtime {runtime:?}"),
             Self::SetStepSkips { skips, .. } => format!("step skips {:?}", skips.patterns()),
             Self::SelectContext { context, .. } => format!("select {context}"),
             Self::SelectFrame { .. } => "select frame".to_owned(),

@@ -9,8 +9,8 @@ use crate::protocol::{
 
 use crate::unwind::DEFAULT_MAX_FRAMES;
 use crate::{
-    CodeInstanceKind, CodeRole, Error, InlineFrameLookup, Result, StackSegment, TaskId,
-    ThreadActivity, VirtualAddress,
+    CodeInstanceKind, CodeRole, Error, InlineFrameLookup, Result, StackSegment, StepRuntime,
+    TaskId, ThreadActivity, VirtualAddress,
 };
 
 use super::awaits::Followed;
@@ -121,23 +121,26 @@ fn enters_runtime_inline(
     image: &crate::ModuleImage,
     location: &crate::ImageLocation,
     visible: usize,
+    runtime: StepRuntime,
 ) -> bool {
     let InlineFrameLookup::Unique(chain) = &location.inline_frames else {
         return false;
     };
 
-    let passed = |instance: Option<crate::CodeInstanceId>| {
+    let needed = |instance: Option<crate::CodeInstanceId>| {
         instance
             .and_then(|instance| image.code_instance(instance))
             .and_then(|instance| image.function(instance.function()))
-            .is_some_and(|function| is_runtime_role(function.role()))
+            .map_or(StepRuntime::Skip, |function| {
+                StepRuntime::needed(function.role())
+            })
     };
     let caller = visible
         .checked_sub(1)
         .map_or(location.physical_instance, |outer| {
             chain.instances.get(outer).copied()
         });
-    passed(chain.instances.get(visible).copied()) && !passed(caller)
+    needed(chain.instances.get(visible).copied()) > needed(caller).max(runtime)
 }
 
 pub(super) fn try_virtual_step<P: LiveTraceOps>(
@@ -181,9 +184,8 @@ pub(super) fn try_virtual_step<P: LiveTraceOps>(
         }
 
         let visible = presentation_visible_count(&location, current)?;
-        if !ctrl.steps.step_into_runtime
-            && enters_runtime_inline(&ctrl.modules.main.image, &location, visible)
-        {
+        let image = &ctrl.modules.main.image;
+        if enters_runtime_inline(image, &location, visible, ctrl.steps.runtime) {
             return Ok(None);
         }
 
@@ -283,22 +285,17 @@ const MOST_FOLLOWED: u32 = 10_000;
 
 fn stopped_where_step_leaves<P: LiveTraceOps>(ctrl: &Controller<P>, pid: Pid) -> Result<bool> {
     let registers = ctrl.ptrace.registers(pid)?;
-    let enters_runtime = step_enters_runtime(ctrl);
+    let runtime = step_runtime(ctrl);
     let followed = super::loops::active_step(ctrl).map_or(0, |start| start.instructions);
     Ok(match code_role(ctrl, registers.program_counter()) {
         Some(CodeRole::StackSwitch) => true,
         Some(CodeRole::Wrapper) => followed > MOST_FOLLOWED,
-        Some(role) => is_runtime_role(role) && !enters_runtime,
+        Some(role) => StepRuntime::needed(role) > runtime,
         None => false,
     })
 }
-fn step_enters_runtime<P: LiveTraceOps>(ctrl: &Controller<P>) -> bool {
-    ctrl.session
-        .inferior()
-        .and_then(|inferior| inferior.run.execution())
-        .is_some_and(
-            |active| matches!(&active.kind, ActiveKind::Step { start, .. } if start.enters_runtime),
-        )
+fn step_runtime<P: LiveTraceOps>(ctrl: &Controller<P>) -> StepRuntime {
+    super::loops::active_step(ctrl).map_or(StepRuntime::Skip, |start| start.runtime)
 }
 fn escape_undescribed_code<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
@@ -579,7 +576,7 @@ pub(super) fn begin_following<P: LiveTraceOps>(
             let go =
                 |function: &crate::FunctionInfo| function.language == crate::SourceLanguage::Go;
             returned
-                && !step_enters_runtime(ctrl)
+                && StepRuntime::needed(role) > step_runtime(ctrl)
                 && (role == CodeRole::Library || location.function.as_ref().is_some_and(go))
         }
         _ => false,
