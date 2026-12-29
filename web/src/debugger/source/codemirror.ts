@@ -235,7 +235,13 @@ const theme = EditorView.theme({
     color: "var(--ink-primary)",
   },
   ".cm-scroller": { fontFamily: "var(--font-mono)", lineHeight: "1.5" },
-  ".cm-gutters": { background: "var(--bg-surface)", color: "var(--ink-muted)", border: "none" },
+  ".cm-gutters": {
+    background: "var(--bg-surface)",
+    color: "var(--ink-subtle)",
+    borderRight: "1px solid var(--border-subtle)",
+    paddingRight: "4px",
+  },
+  ".cm-line": { paddingLeft: "10px" },
   ".cm-content": { caretColor: "var(--ink-primary)" },
   // :focus-within shows at once; CodeMirror sets .cm-focused a moment after focus moves.
   "&:focus-within": FOCUS_RING,
@@ -251,7 +257,7 @@ const theme = EditorView.theme({
     background: "var(--bg-sunken)",
     color: "var(--ink-muted)",
   },
-  ".ms-bp-gutter": { width: "14px", cursor: "pointer" },
+  ".ms-bp-gutter": { width: "20px", paddingLeft: "5px", cursor: "pointer" },
   ".ms-bp": {
     display: "inline-block",
     width: "9px",

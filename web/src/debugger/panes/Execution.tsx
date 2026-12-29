@@ -1,7 +1,14 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 
 import { Button } from "../../ui/Button";
-import { type DebugSession, frameWhere, leadingSubtleCount, type Thread } from "../session";
+import { DebugIcon } from "../Icon";
+import {
+  type DebugSession,
+  frameLocation,
+  frameWhere,
+  leadingSubtleCount,
+  type Thread,
+} from "../session";
 
 import styles from "../panes.module.css";
 
@@ -31,13 +38,15 @@ export function RunToolbar(props: { session: DebugSession }) {
   return (
     <div class={styles.run} role="toolbar" aria-label="Run controls">
       <Show when={s.status() === "loaded"}>
-        <Button variant="primary" {...state("start")} onClick={s.run.start}>
-          Start
+        <Button variant="primary" {...state("start")} onClick={s.run.start} title="Start (F5)">
+          <DebugIcon name="play" />
+          <span>Start</span>
         </Button>
       </Show>
       <Show when={s.offered.again()}>
         <Button variant="primary" {...state("again")} onClick={s.run.again} title="Start (F5)">
-          Start
+          <DebugIcon name="play" />
+          <span>Start</span>
         </Button>
       </Show>
       <Show when={s.status() !== "loaded" && !s.offered.again()}>
@@ -47,30 +56,37 @@ export function RunToolbar(props: { session: DebugSession }) {
           onClick={s.run.continue}
           title="Continue (F5)"
         >
-          Continue
+          <DebugIcon name="play" />
+          <span>Continue</span>
         </Button>
       </Show>
       <Button {...state("pause")} onClick={s.run.pause} title="Pause (F6)">
-        Pause
+        <DebugIcon name="pause" />
+        <span>Pause</span>
       </Button>
       <Button {...state("step")} onClick={() => s.run.step("next")} title="Step over (F10)">
-        Step over
+        <DebugIcon name="next" />
+        <span>Step over</span>
       </Button>
       <Button {...state("step")} onClick={() => s.run.step("stepIn")} title="Step into (F11)">
-        Step into
+        <DebugIcon name="into" />
+        <span>Step into</span>
       </Button>
       <Button {...state("step")} onClick={() => s.run.step("stepOut")} title="Step out (Shift+F11)">
-        Step out
+        <DebugIcon name="out" />
+        <span>Step out</span>
       </Button>
       <Show when={s.core()}>
         <span class={styles.subtle}>Core dump: read only</span>
       </Show>
       <Show when={s.status() !== "ended"}>
         <Button {...state("restart")} onClick={s.run.restart} title="Restart (Ctrl+Shift+F5)">
-          Restart
+          <DebugIcon name="restart" />
+          <span>Restart</span>
         </Button>
         <Button variant="danger" {...state("stop")} onClick={s.run.stop} title="Stop (Shift+F5)">
-          Stop
+          <DebugIcon name="stop" />
+          <span>Stop</span>
         </Button>
       </Show>
       <Show when={s.ending()}>{(how) => <strong class={styles.ending}>{how()}</strong>}</Show>
@@ -127,7 +143,7 @@ export function CallStack(props: { session: DebugSession }) {
                 aria-expanded={expanded() ? "true" : "false"}
                 onClick={() => setExpanded((now) => !now)}
               >
-                <span class={styles.mono}>{expanded() ? "▾" : "▸"}</span>
+                <DebugIcon name={expanded() ? "down" : "forward"} />
                 <span class={styles.grow}>
                   {expanded()
                     ? `Hide ${leading()} runtime ${leading() === 1 ? "frame" : "frames"}`
@@ -143,10 +159,19 @@ export function CallStack(props: { session: DebugSession }) {
                   type="button"
                   class={[styles.row, item.frame.subtle ? styles.subtle : undefined]}
                   aria-current={item.index === s.frameIndex() ? "true" : undefined}
+                  title={frameWhere(item.frame)}
                   onClick={() => s.selectFrame(item.index)}
                 >
-                  <span class={[styles.mono, styles.subtle]}>#{item.index}</span>
-                  <span class={styles.grow}>{frameWhere(item.frame)}</span>
+                  <span class={styles.index}>#{item.index}</span>
+                  <span class={[styles.grow, styles.mono]}>{item.frame.name}</span>
+                  <Show when={frameLocation(item.frame)}>
+                    {(where) => (
+                      <span class={styles.location}>
+                        <span class="visually-hidden"> at </span>
+                        {where()}
+                      </span>
+                    )}
+                  </Show>
                 </button>
               </li>
             )}
@@ -178,6 +203,26 @@ export function Stops(props: { session: DebugSession }) {
   );
 }
 
+// The debugger puts the thread or task number in the name and appends any stop
+// reason or activity after an em dash. Keep that detail visible on long names.
+function ThreadLabel(props: { name: string }) {
+  const separator = " — ";
+  const split = () => props.name.indexOf(separator);
+  return (
+    <>
+      <span class={[styles.grow, styles.mono]}>
+        {split() < 0 ? props.name : props.name.slice(0, split())}
+      </span>
+      <Show when={split() >= 0}>
+        <span class={styles.detail}>
+          <span class="visually-hidden">{separator}</span>
+          {props.name.slice(split() + separator.length)}
+        </span>
+      </Show>
+    </>
+  );
+}
+
 function ThreadList(props: { session: DebugSession; kind: Thread["kind"]; label: string }) {
   const s = props.session;
   const shown = createMemo(() => s.threads().filter((thread) => thread.kind === props.kind));
@@ -200,10 +245,11 @@ function ThreadList(props: { session: DebugSession; kind: Thread["kind"]; label:
                   type="button"
                   class={styles.row}
                   aria-current={thread.id === s.threadId() ? "true" : undefined}
+                  title={thread.name}
                   onClick={() => s.selectThread(thread.id)}
                 >
-                  <span class={[styles.mono, styles.subtle]}>{thread.id}</span>
-                  <span class={styles.grow}>{thread.name}</span>
+                  <DebugIcon name={props.kind} />
+                  <ThreadLabel name={thread.name} />
                 </button>
               </li>
             )}

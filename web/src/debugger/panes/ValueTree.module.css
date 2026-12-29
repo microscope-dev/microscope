@@ -1,4 +1,5 @@
 .tree {
+  container-type: inline-size;
   min-width: 0;
   font-family: var(--font-mono);
   font-size: var(--font-code);
@@ -12,18 +13,19 @@
 
 .row {
   display: grid;
-  grid-template-columns: minmax(8ch, 2fr) minmax(8ch, 1fr) minmax(8ch, 4fr);
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 3fr);
   align-items: center;
   gap: var(--space-2);
   min-height: var(--row-h);
   padding: 0 var(--space-2);
+  border-bottom: 1px solid var(--debug-rule);
 }
 
 .row > * {
   min-width: 0;
 }
 
-.item > .row:hover {
+.item > .row:is(:hover, :focus-within) {
   background: var(--bg-hover);
 }
 
@@ -31,43 +33,74 @@
   position: sticky;
   top: 0;
   z-index: 1;
-  border-bottom: 1px solid var(--border-subtle);
+  border-color: var(--border-subtle);
   background: var(--bg-surface);
-  color: var(--ink-muted);
+  color: var(--ink-subtle);
+  font: 600 var(--font-ui) / 1.4 var(--font-sans);
 }
 
-.head > span {
-  font-family: var(--font-ui);
-  font-size: 0.85em;
+.name,
+.scope,
+.valueCell {
+  display: flex;
+  align-items: center;
 }
 
 .name {
-  display: flex;
-  align-items: center;
   gap: var(--space-1);
 }
 
-.twist {
-  flex: none;
-  width: 1.4em;
-  padding: 0;
+.scope,
+.twist,
+.action {
   border: 0;
+  padding: 0;
   background: none;
-  color: var(--ink-muted);
+  color: inherit;
   font: inherit;
   cursor: pointer;
 }
 
+.twist,
+.action {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+  color: var(--ink-subtle);
+}
+
+.twist {
+  width: 18px;
+}
+
+span.twist {
+  height: auto;
+  cursor: inherit;
+}
+
+.scope svg,
+.twist svg {
+  width: 14px;
+  height: 14px;
+}
+
+.action:hover,
+button.twist:hover {
+  background: var(--bg-selected);
+  color: var(--ink-primary);
+}
+
 .valueCell {
-  display: flex;
-  align-items: center;
   gap: 2px;
 }
 
 .value,
 .edit {
   flex: 1;
-  min-width: 8ch;
+  min-width: 0;
 }
 
 .type,
@@ -77,8 +110,12 @@
   white-space: nowrap;
 }
 
-.value {
-  color: var(--ink-primary);
+.item .type {
+  color: var(--ink-subtle);
+}
+
+:where(.value) {
+  color: var(--accent);
   text-align: left;
 }
 
@@ -91,9 +128,10 @@
 }
 
 .changed {
-  border-radius: var(--radius-sm);
   background: var(--status-warn-bg);
+  box-shadow: -3px 0 var(--status-warn);
   color: var(--status-warn);
+  font-weight: 600;
 }
 
 .edit {
@@ -102,27 +140,10 @@
   gap: 2px;
 }
 
-.action {
-  flex: none;
-  padding: 0 var(--space-1);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  background: var(--bg-surface);
-  color: var(--ink-muted);
-  font: inherit;
-  font-family: var(--font-ui);
-  font-size: 0.8em;
-  cursor: pointer;
-}
-
-.action:hover {
-  color: var(--ink-primary);
-}
-
 .note {
   margin: 0;
-  padding: 2px var(--space-2);
-  font-family: var(--font-ui);
+  padding: var(--space-1) var(--space-3);
+  font: var(--font-ui) / 1.5 var(--font-sans);
 }
 
 .more {
@@ -131,19 +152,84 @@
   border: 0;
   background: none;
   color: var(--accent);
-  font: inherit;
-  font-family: var(--font-ui);
+  font: var(--font-ui) / 1.5 var(--font-sans);
   cursor: pointer;
   text-decoration: underline;
 }
 
 .section {
   margin: 0;
-  padding: var(--space-1) var(--space-2);
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-sunken);
-  color: var(--ink-muted);
-  font-family: var(--font-ui);
-  font-size: 0.85em;
-  font-weight: 600;
+  font: 600 var(--font-ui) / 1.45 var(--font-sans);
+}
+
+.scope {
+  width: 100%;
+  min-height: var(--row-h);
+  padding: 0 var(--space-2);
+  gap: 6px;
+}
+
+.scope:hover {
+  background: var(--bg-hover);
+}
+
+.registers .row {
+  grid-template-columns: minmax(8ch, 25%) minmax(0, 1fr);
+}
+
+.registers .type,
+.registers .name > span.twist {
+  display: none;
+}
+
+@container (width < 475px) {
+  .row {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    row-gap: 0;
+    padding-block: 3px;
+  }
+  .head .type,
+  .type:empty {
+    display: none;
+  }
+  .item .type {
+    grid-column: 1;
+    padding-left: 22px;
+  }
+  .valueCell {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
+}
+
+@container (width < 430px) {
+  .tree:not(.registers) .row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .item .type {
+    grid-column: 2;
+    padding: 0;
+    text-align: right;
+  }
+  .tree:not(.registers) .valueCell {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    padding-left: 22px;
+  }
+  .tree:not(.registers) .head {
+    display: none;
+  }
+}
+
+@media (width < 1024px) {
+  .action {
+    width: var(--control-h);
+    height: var(--control-h);
+  }
+
+  button.twist {
+    height: var(--control-h);
+  }
 }

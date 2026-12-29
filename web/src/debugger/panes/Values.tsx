@@ -3,6 +3,7 @@ import { createEffect, createMemo, createSignal, For, Show, untrack } from "soli
 import { isRecord } from "../../api";
 import { Button } from "../../ui/Button";
 import { toast } from "../../ui/Toast";
+import { DebugIcon } from "../Icon";
 import type { DebugSession } from "../session";
 import {
   createRecall,
@@ -153,13 +154,13 @@ function ScopeSection(props: { session: DebugSession; scope: Scope }) {
       <h3 class={own.section}>
         <button
           type="button"
-          class={own.twist}
+          class={own.scope}
           aria-expanded={open() ? "true" : "false"}
           onClick={() => setOpen((now) => !now)}
         >
-          {open() ? "▾" : "▸"}
+          <DebugIcon name={open() ? "down" : "forward"} />
+          {props.scope.name}
         </button>
-        {props.scope.name}
       </h3>
       <Show when={open()}>
         <ScopeRows session={props.session} scope={props.scope} />
@@ -226,6 +227,7 @@ export function RegistersPane(props: ValuePaneProps) {
             {(scope) => (
               <ValueTree
                 label="Registers"
+                registers
                 session={s}
                 recall={recall}
                 set={(row, parentRef, text) => assign(s, row, parentRef, text)}
@@ -326,10 +328,13 @@ export function WatchPane(props: ValuePaneProps) {
           class={[styles.input, styles.grow]}
           name="expression"
           aria-label="Watch expression"
-          placeholder="Add an expression, such as record->inner.count"
+          placeholder="Expression, e.g. record->count"
           autocomplete="off"
         />
-        <Button type="submit">Add</Button>
+        <Button type="submit">
+          <DebugIcon name="add" />
+          Add
+        </Button>
       </form>
       <div class={styles.scroll}>
         <Show
@@ -373,7 +378,7 @@ export function WatchPane(props: ValuePaneProps) {
                               title="Stop when it changes"
                               onClick={() => stopOnChange(expression)}
                             >
-                              Stop
+                              <DebugIcon name="watchpoint" />
                             </button>
                           </Show>
                           <button
@@ -383,7 +388,7 @@ export function WatchPane(props: ValuePaneProps) {
                             title="Remove"
                             onClick={() => s.removeWatch(expression)}
                           >
-                            ✕
+                            <DebugIcon name="close" />
                           </button>
                         </>
                       }

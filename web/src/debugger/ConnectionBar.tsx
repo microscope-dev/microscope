@@ -6,12 +6,12 @@ import type { ConnectionState } from "./transport";
 
 import styles from "./ConnectionBar.module.css";
 
-const STATUS: Record<SessionStatus, string> = {
-  idle: "No program loaded",
-  loaded: "Program loaded, not started",
-  running: "Running",
-  stopped: "Stopped",
-  ended: "Program ended",
+const STATUS: Record<SessionStatus, { label: string; short?: string }> = {
+  idle: { label: "No program loaded", short: "Idle" },
+  loaded: { label: "Program loaded, not started", short: "Ready" },
+  running: { label: "Running" },
+  stopped: { label: "Stopped" },
+  ended: { label: "Program ended", short: "Ended" },
 };
 
 type Of<K extends ConnectionState["kind"]> = Extract<ConnectionState, { kind: K }>;
@@ -26,6 +26,7 @@ const narrow =
 /** One line that says whether the session is reachable and who is here. */
 export function ConnectionBar(props: { connection: Connection; status?: SessionStatus }) {
   const state = () => props.connection.state();
+  const status = () => props.status ?? props.connection.status();
   const pages = () => props.connection.presence()?.pages.length ?? 1;
 
   return (
@@ -48,8 +49,15 @@ export function ConnectionBar(props: { connection: Connection; status?: SessionS
         <Match when={narrow("open", state)()}>
           {(open) => (
             <output class={styles.text}>
-              <span>{STATUS[props.status ?? props.connection.status()]}</span>
-              <span>{pages() === 1 ? "Only you" : `${pages()} people watching`}</span>
+              <span class={styles.status} data-status={status()} title={STATUS[status()].label}>
+                <span>{STATUS[status()].label}</span>
+                <Show when={STATUS[status()].short}>
+                  {(short) => <span class={styles.short}>{short()}</span>}
+                </Show>
+              </span>
+              <span class={pages() === 1 ? styles.solo : undefined}>
+                {pages() === 1 ? "Only you" : `${pages()} people watching`}
+              </span>
               <Show when={open().hello.role === "view"}>
                 <span class={styles.badge}>View only</span>
               </Show>

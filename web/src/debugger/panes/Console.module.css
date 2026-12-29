@@ -37,6 +37,17 @@
   font-family: var(--font-mono);
 }
 
+.prompt > span,
+.line > span {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.prompt > span {
+  font-size: 18px;
+  padding-right: var(--space-1);
+}
+
 .completions {
   position: absolute;
   bottom: 100%;

@@ -422,7 +422,7 @@ function Debugger(props: DebuggerProps) {
   return (
     <div class={styles.workspace}>
       <h1 class="visually-hidden">{props.title}</h1>
-      <div class={styles.toolbar}>
+      <div class={[styles.toolbar, styles.top]}>
         <WorkspaceMenus menus={menus} />
         <RunToolbar session={session} />
         <StoppedLine nav={nav} />

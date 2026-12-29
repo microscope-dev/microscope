@@ -1,6 +1,6 @@
 .dock {
   /* The strip's 1px bottom border sits below a full control-height tab. */
-  --dock-strip: calc(var(--control-h) + 1px);
+  --dock-strip: calc(max(31px, var(--control-h)) + 1px);
   --dock-switcher: 44px;
 
   display: flex;
@@ -59,6 +59,7 @@
 }
 
 .tab:hover {
+  background: var(--bg-hover);
   color: var(--ink-primary);
 }
 
@@ -84,11 +85,19 @@
 .close {
   display: inline-grid;
   place-items: center;
-  width: 18px;
-  height: 18px;
+  width: 19px;
+  height: 20px;
+  font-size: 15px;
+  line-height: 1;
   border-radius: var(--radius-sm);
   color: var(--ink-subtle);
   font-weight: 400;
+}
+
+@media (hover: hover) {
+  .tab:not(:hover, :focus-visible, [aria-selected="true"]) .close {
+    visibility: hidden;
+  }
 }
 
 .close:hover {

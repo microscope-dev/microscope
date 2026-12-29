@@ -10,6 +10,7 @@ import {
   useContext,
 } from "solid-js";
 
+import { DebugIcon } from "../Icon";
 import type { DebugSession } from "../session";
 import { parseValues, type Recall, type Value } from "../values";
 
@@ -63,7 +64,9 @@ function useTree(): Tree {
 }
 
 /** Open rows stay open across stops, so a deep value is followed. */
-export function ValueTree(props: TreeHost & { label: string; children: JSX.Element }) {
+export function ValueTree(
+  props: TreeHost & { label: string; registers?: boolean; children: JSX.Element },
+) {
   const [open, setOpen] = createSignal<ReadonlySet<string>>(new Set());
   const tree: Tree = {
     get session() {
@@ -90,10 +93,14 @@ export function ValueTree(props: TreeHost & { label: string; children: JSX.Eleme
   };
   return (
     <TreeContext value={tree}>
-      <div class={own.tree} role="group" aria-label={props.label}>
+      <div
+        class={[own.tree, props.registers && own.registers]}
+        role="group"
+        aria-label={props.label}
+      >
         <div class={[own.row, own.head]} aria-hidden="true">
           <span>Name</span>
-          <span>Type</span>
+          <span class={own.type}>Type</span>
           <span>Value</span>
         </div>
         {props.children}
@@ -177,7 +184,7 @@ export function ValueRow(props: {
               aria-expanded={open() ? "true" : "false"}
               onClick={() => tree.toggle(props.id)}
             >
-              {open() ? "▾" : "▸"}
+              <DebugIcon name={open() ? "down" : "forward"} />
             </button>
           </Show>
           <span class={styles.grow} title={props.row.path ?? props.row.name}>
@@ -212,7 +219,7 @@ export function ValueRow(props: {
               title="Show in Memory"
               onClick={() => tree.showMemory?.(props.row.memory ?? "")}
             >
-              Memory
+              <DebugIcon name="memory" />
             </button>
           </Show>
           {props.actions}
@@ -268,9 +275,13 @@ function ValueText(props: {
     setError("");
   };
   const title = () =>
-    [props.changed ? `was ${props.was}` : "", props.editable ? "Double-click to change" : ""]
+    [
+      props.row.value,
+      props.changed ? `was ${props.was}` : "",
+      props.editable ? "Double-click to change" : "",
+    ]
       .filter(Boolean)
-      .join("\n") || props.row.value;
+      .join("\n");
 
   return (
     <Show

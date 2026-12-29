@@ -1,6 +1,8 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 
 import { aria, uniqueId } from "../../ui/focus";
+import { SearchIcon, SidebarIcon } from "../../ui/icons";
+import { DebugIcon } from "../Icon";
 import { basename, directory, fileTree, findFiles, treeRows, type Hit } from "./finder";
 import type { Navigation } from "./navigation";
 
@@ -82,7 +84,7 @@ export function SourceMenu(props: { nav: Navigation }) {
 export function SourceBar(props: Props) {
   const { nav, id } = props;
   const path = () => nav.path(id);
-  const label = () => nav.files().find((f) => f.path === path())?.label ?? path();
+  const label = createMemo(() => nav.files().find((f) => f.path === path())?.label ?? path());
   const files = () => nav.panel()?.id === id && nav.panel()?.mode === "files";
   const open = () => nav.openPicker("", id);
   return (
@@ -94,7 +96,7 @@ export function SourceBar(props: Props) {
         disabled={nav.back().length === 0}
         onClick={() => nav.travel(false)}
       >
-        ‹
+        <DebugIcon name="back" />
       </button>
       <button
         type="button"
@@ -103,29 +105,51 @@ export function SourceBar(props: Props) {
         disabled={nav.forward().length === 0}
         onClick={() => nav.travel(true)}
       >
-        ›
+        <DebugIcon name="forward" />
       </button>
       <button
         type="button"
+        aria-label="Files"
+        title="Files"
         aria-expanded={aria(files() || !path())}
         onClick={() => (files() ? nav.cancel() : nav.sidebar("files", id))}
       >
-        Files
+        <SidebarIcon />
+        <span>Files</span>
       </button>
       <button type="button" class={styles.path} title={path()} onClick={open}>
-        <bdi>{label().replaceAll("/", " / ")}</bdi>
+        <bdi>
+          <Show when={directory(label())}>
+            {(parent) => <span class={styles.parent}>{parent().replaceAll("/", " / ")} / </span>}
+          </Show>
+          {basename(label())}
+        </bdi>
       </button>
       <Show when={nav.view(id)?.temporary}>
-        <button type="button" onClick={() => nav.pin(id)}>
-          Keep Open
+        <button
+          type="button"
+          class={styles.keep}
+          aria-label="Keep Open"
+          title="Keep Open"
+          onClick={() => nav.pin(id)}
+        >
+          <DebugIcon name="pin" />
+          <span>Keep Open</span>
         </button>
       </Show>
-      <button type="button" aria-label="Open file" onClick={open}>
-        Open file… <kbd>{modifier}P</kbd>
+      <button
+        type="button"
+        class={styles.openFile}
+        aria-keyshortcuts="Control+p Meta+p"
+        title={`Open file (${modifier}P)`}
+        onClick={open}
+      >
+        <SearchIcon />
+        <span>Open file</span> <kbd>{modifier}P</kbd>
       </button>
       <Show when={nav.openTabs().length > 1}>
         <label class={styles.openTabs} title="Open tabs">
-          ▾
+          <DebugIcon name="down" />
           <select
             aria-label="Open tabs"
             value={id}
@@ -233,29 +257,35 @@ export function SidePanel(props: Props & { control: boolean }) {
         </Show>
         <button
           type="button"
+          class={styles.pin}
+          title={nav.pinned() ? "Unpin sidebar" : "Keep sidebar open"}
           aria-pressed={aria(nav.pinned())}
           onClick={() => nav.setPinned((v) => !v)}
         >
-          {nav.pinned() ? "Unpin" : "Pin"}
+          <DebugIcon name="pin" />
+          <span class="visually-hidden">{nav.pinned() ? "Unpin" : "Pin"}</span>
         </button>
         <Show when={nav.path(id)}>
           <button type="button" aria-label="Close sidebar" onClick={nav.cancel}>
-            ×
+            <DebugIcon name="close" />
           </button>
         </Show>
       </div>
       <Show when={mode() === "files"}>
-        <input
-          aria-label="Filter files"
-          type="search"
-          placeholder="Filter files"
-          value={nav.filter()}
-          onInput={(e) => nav.setFilter(e.currentTarget.value)}
-          onKeyDown={(e) => {
-            const path = rows().find((r) => r.path)?.path;
-            if (path && e.key === "Enter") go({ path, line: 0 }, e.ctrlKey || e.metaKey);
-          }}
-        />
+        <div class={styles.filter}>
+          <SearchIcon />
+          <input
+            aria-label="Filter files"
+            type="search"
+            placeholder="Filter files"
+            value={nav.filter()}
+            onInput={(e) => nav.setFilter(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              const path = rows().find((r) => r.path)?.path;
+              if (path && e.key === "Enter") go({ path, line: 0 }, e.ctrlKey || e.metaKey);
+            }}
+          />
+        </div>
       </Show>
       <Show when={mode() === "search"}>
         <form
@@ -329,8 +359,10 @@ export function SidePanel(props: Props & { control: boolean }) {
                           title={hit.text ?? hit.name}
                           onClick={(e) => go(hit, e.metaKey || e.ctrlKey)}
                         >
-                          {hit.path ? hit.line + "  " : "Break in function "}
-                          {hit.text ?? hit.name}
+                          <span class={styles.line}>
+                            {hit.path ? hit.line + "  " : "Break in function "}
+                          </span>
+                          <span class={styles.ellipsis}>{hit.text ?? hit.name}</span>
                         </button>
                       )}
                     </For>
@@ -348,7 +380,8 @@ export function SidePanel(props: Props & { control: boolean }) {
               <button
                 type="button"
                 title={row().path ?? row().name}
-                style={{ "padding-left": 8 + row().depth * 12 + "px" }}
+                class={[styles.entry, !row().depth && styles.root]}
+                style={{ "padding-left": 6 + Math.max(0, row().depth - 1) * 12 + "px" }}
                 draggable={aria(Boolean(row().path))}
                 onDragStart={(e) => {
                   if (row().path)
@@ -362,8 +395,13 @@ export function SidePanel(props: Props & { control: boolean }) {
                   else nav.setExpanded((map) => new Map(map).set(item.id, !item.open));
                 }}
               >
-                {row().path ? "" : row().open ? "▾ " : "▸ "}
-                {row().name}
+                <Show when={!row().path}>
+                  <DebugIcon name={row().open ? "down" : "forward"} />
+                </Show>
+                <Show when={row().depth > 0}>
+                  <DebugIcon name={row().path ? "file" : "folder"} />
+                </Show>
+                <span class={styles.ellipsis}>{row().name}</span>
               </button>
             )}
           </For>
@@ -374,6 +412,7 @@ export function SidePanel(props: Props & { control: boolean }) {
       </div>
       <Show when={props.control}>
         <button type="button" onClick={nav.addFolder}>
+          <DebugIcon name="add" />
           Add source folder…
         </button>
       </Show>
@@ -509,17 +548,33 @@ export function Picker(props: Props & { control: boolean }) {
         onInput={(e) => change(e.currentTarget.value)}
       />
       <div class={styles.tabs}>
-        <button type="button" onClick={() => change("")}>
+        <button
+          type="button"
+          aria-pressed={aria(!symbols() && !query().startsWith(":"))}
+          onClick={() => change("")}
+        >
           Files
         </button>
-        <button type="button" onClick={() => change(":")}>
+        <button
+          type="button"
+          aria-pressed={aria(query().startsWith(":"))}
+          onClick={() => change(":")}
+        >
           : Line
         </button>
         <Show when={props.control}>
-          <button type="button" onClick={() => change("@")}>
+          <button
+            type="button"
+            aria-pressed={aria(query().startsWith("@"))}
+            onClick={() => change("@")}
+          >
             @ Outline
           </button>
-          <button type="button" onClick={() => change("#")}>
+          <button
+            type="button"
+            aria-pressed={aria(query().startsWith("#"))}
+            onClick={() => change("#")}
+          >
             # Symbols
           </button>
         </Show>
@@ -535,11 +590,12 @@ export function Picker(props: Props & { control: boolean }) {
               title={hit.path}
               onClick={(e) => choose(hit, e.metaKey || e.ctrlKey)}
             >
-              <b>
+              <DebugIcon name={symbols() ? "thread" : "file"} />
+              <b class={styles.ellipsis}>
                 {hit.name ?? basename(hit.path)}
                 {hit.line ? ":" + hit.line : ""}
               </b>
-              <span>
+              <span class={styles.ellipsis}>
                 {hit.path
                   ? symbols()
                     ? directory(hit.path) + "/" + basename(hit.path)
@@ -554,6 +610,7 @@ export function Picker(props: Props & { control: boolean }) {
         <p role="status">{pending() ? "Finding symbols…" : "No matches"}</p>
         <Show when={props.control && !pending()}>
           <button type="button" onClick={nav.addFolder}>
+            <DebugIcon name="add" />
             Add source folder…
           </button>
         </Show>

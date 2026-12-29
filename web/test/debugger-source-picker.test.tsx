@@ -94,7 +94,7 @@ test("SourcePane lists program scripts first, updates on loadedSource, and hides
     const [focus, setFocus] = createSignal<Focus>({ src: "", line: 0 });
     render(() => <SourcePane session={session} focus={focus} setFocus={setFocus} />);
 
-    await userEvent.click(page.getByRole("button", { name: "Open file", exact: true }));
+    await userEvent.click(page.getByRole("button", { name: /^Open file/u }));
     const options = () =>
       Array.from(document.querySelectorAll("[role=option]"), (o) => o.getAttribute("title"));
     await expect.poll(options).toEqual(["/app/server.cjs"]);

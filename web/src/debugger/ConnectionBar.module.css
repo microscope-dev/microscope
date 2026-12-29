@@ -2,11 +2,11 @@
   display: flex;
   align-items: center;
   min-height: 24px;
-  padding: 0 var(--space-3);
-  border-bottom: 1px solid var(--border-subtle);
+  margin-left: auto;
+  padding-inline: var(--space-1);
   background: var(--bg-surface);
   color: var(--ink-muted);
-  font-size: 0.85em;
+  font-size: var(--font-ui);
 }
 
 .bar[data-state="reconnecting"] {
@@ -28,9 +28,59 @@
   min-width: 0;
 }
 
+.status {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--ink-primary);
+  font-weight: 600;
+  padding-right: var(--space-2);
+  border-right: 1px solid var(--border-strong);
+}
+
+.status::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ink-disabled);
+}
+
+.status[data-status="stopped"]::before {
+  background: var(--status-warn);
+}
+
+.status[data-status="running"]::before {
+  background: var(--accent);
+}
+
 .badge {
   padding: 0 var(--space-2);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   color: var(--ink-primary);
+}
+
+.short {
+  display: none;
+}
+
+/* Reserve one line through a change between loaded, running and stopped. */
+@media (width < 540px), (1024px <= width < 1140px) {
+  .status:has(.short) > :first-child {
+    display: none;
+  }
+  .short {
+    display: inline;
+  }
+}
+
+@media (width < 400px) {
+  .solo {
+    display: none;
+  }
+  .status:has(+ .solo) {
+    border: none;
+    padding-right: 0;
+  }
 }

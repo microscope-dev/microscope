@@ -1,16 +1,28 @@
+.workspace,
 .pane {
   display: flex;
   flex-direction: column;
-  height: 100%;
+  min-width: 0;
   min-height: 0;
-  font-size: 0.92em;
 }
 
 .workspace {
-  display: flex;
   flex: 1;
-  flex-direction: column;
-  min-height: 0;
+  --row-h: 28px;
+  --control-h: 28px;
+  --font-code: calc(13px * var(--code-scale, 1));
+  --debug-rule: color-mix(in oklab, var(--ink-primary) 8%, transparent);
+  --debug-field: color-mix(in oklab, var(--bg-canvas) 55%, var(--bg-surface));
+}
+
+:global([data-density="comfortable"]) .workspace {
+  --row-h: 32px;
+  --control-h: 32px;
+}
+
+.pane {
+  height: 100%;
+  font-size: var(--font-ui);
 }
 
 .toolbar,
@@ -21,6 +33,16 @@
   gap: var(--space-1);
 }
 
+.run button {
+  padding-inline: var(--space-2);
+  gap: 6px;
+}
+
+.run svg,
+.row > svg {
+  flex: none;
+}
+
 .ending {
   padding: var(--space-1) var(--space-2);
   border-radius: var(--radius-sm);
@@ -28,28 +50,29 @@
 }
 
 .toolbar {
-  gap: var(--space-1) var(--space-3);
-  padding: var(--space-1) var(--space-2);
+  gap: 6px;
+  padding: 6px var(--space-2);
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-surface);
 }
 
-.toolbar > :last-child {
-  flex: 1;
-  justify-content: flex-end;
-  border: 0;
+.top {
+  gap: var(--space-1) var(--space-3);
 }
 
 .scroll {
   flex: 1;
   min-height: 0;
   overflow: auto;
+  scrollbar-width: thin;
 }
 
 .empty {
   margin: 0;
   padding: var(--space-3);
-  color: var(--ink-muted);
+  color: var(--ink-subtle);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 
 .list {
@@ -64,26 +87,65 @@
   gap: var(--space-2);
   width: 100%;
   min-height: var(--row-h);
-  padding: 0 var(--space-2);
+  padding: 2px var(--space-3);
   border: 0;
+  border-bottom: 1px solid var(--debug-rule);
   background: none;
   color: inherit;
   font: inherit;
   text-align: left;
+}
+
+button.row {
   cursor: pointer;
 }
 
-.row:hover {
+button.row:hover {
   background: var(--bg-hover);
 }
 
 .row[aria-current="true"],
 .row[aria-selected="true"] {
   background: var(--bg-selected);
+  box-shadow: inset 3px 0 var(--accent);
+  color: var(--ink-primary);
+}
+
+.index,
+.location {
+  font-family: var(--font-mono);
+  font-size: var(--font-code);
+}
+
+.index {
+  color: var(--ink-subtle);
+  min-width: 3ch;
+  flex: none;
+}
+
+.detail,
+.location {
+  color: var(--ink-subtle);
+  white-space: nowrap;
+  max-width: 46%;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
+.row > svg {
+  color: var(--ink-subtle);
+}
+
+.row[aria-current="true"] :is(.index, svg) {
+  color: var(--accent);
+}
+
+.row[aria-current="true"] .grow {
+  font-weight: 600;
 }
 
 .subtle {
-  color: var(--ink-muted);
+  color: var(--ink-subtle);
 }
 
 .mono {
@@ -105,9 +167,39 @@
   padding: 0 var(--space-2);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
-  background: var(--bg-surface);
+  background: var(--debug-field);
   color: var(--ink-primary);
+}
+
+.input:not(.mono) {
   font: inherit;
+}
+
+.input::placeholder {
+  color: color-mix(in oklab, var(--ink-primary) 72%, var(--debug-field));
+}
+
+.input:hover:enabled {
+  border-color: var(--ink-subtle);
+}
+
+.input:focus {
+  border-color: var(--focus-ring);
+  outline: 1px solid var(--focus-ring);
+  outline-offset: 0;
+}
+
+.input:disabled {
+  opacity: 0.6;
+}
+
+.workspace input[type="checkbox"] {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.workspace :is(button, select):focus-visible {
+  outline-offset: -2px;
 }
 
 .error {
@@ -120,4 +212,38 @@
 
 .warn {
   color: var(--status-warn);
+}
+
+@media (width < 1024px) {
+  .workspace,
+  :global([data-density]) .workspace {
+    --row-h: 44px;
+    --control-h: 44px;
+  }
+
+  .run {
+    order: 1;
+    flex: 1 0 100%;
+  }
+  .run button {
+    flex: 1 0 auto;
+    padding-inline: var(--space-1);
+  }
+}
+
+@media (width < 680px) {
+  .run button span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .run button {
+    min-width: 38px;
+  }
+  .run svg {
+    width: 18px;
+    height: 18px;
+  }
 }

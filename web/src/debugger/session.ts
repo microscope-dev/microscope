@@ -27,6 +27,7 @@ export {
   type ExceptionChoice,
   type ExceptionFilter,
   type Frame,
+  frameLocation,
   frameWhere,
   type FunctionBreakpoint,
   type Granularity,

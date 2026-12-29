@@ -1,7 +1,7 @@
 import type { JSX } from "@solidjs/web";
 
 /** Inline icons, so they never depend on a font having the glyph. Decorative: name the control. */
-function Icon(props: { children: JSX.Element }) {
+export function Icon(props: { children: JSX.Element }) {
   return (
     <svg
       width="16"

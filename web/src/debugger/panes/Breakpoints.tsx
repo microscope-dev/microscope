@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 
 import { Button } from "../../ui/Button";
 import { toast } from "../../ui/Toast";
+import { DebugIcon } from "../Icon";
 import type { DebugSession, LineBreakpoint, Watchpoint } from "../session";
 import type { Focus } from "./Source";
 
@@ -81,6 +82,7 @@ export function BreakpointsPane(props: {
           onInput={(event) => setFn(event.currentTarget.value)}
         />
         <Button type="submit" disabled={off()}>
+          <DebugIcon name="add" />
           Add
         </Button>
       </form>
@@ -88,7 +90,7 @@ export function BreakpointsPane(props: {
         <input
           class={[styles.input, styles.grow]}
           aria-label="Expression to watch"
-          placeholder="Watch expression…"
+          placeholder="Expression…"
           value={watched()}
           disabled={off() || s.shownStatus() !== "stopped"}
           onInput={(event) => setWatched(event.currentTarget.value)}
@@ -104,6 +106,7 @@ export function BreakpointsPane(props: {
           <option value="readWrite">reads and writes</option>
         </select>
         <Button type="submit" disabled={off() || s.shownStatus() !== "stopped"}>
+          <DebugIcon name="add" />
           Watch
         </Button>
       </form>
@@ -129,16 +132,18 @@ export function BreakpointsPane(props: {
                   <button
                     type="button"
                     class={[own.link, styles.mono]}
+                    title={key}
                     onClick={() => props.setFocus({ src: key, line: each.line })}
                   >
                     {label}
                   </button>
                   <Status verified={each.verified} message={each.message} enabled={each.enabled} />
-                  <span class={[styles.grow, styles.subtle]}>
+                  <span class={own.hits}>
                     <Show when={hits(each.id) > 0}>hit {hits(each.id)}×</Show>
                   </span>
                   <Button
                     variant="ghost"
+                    title="Delete breakpoint"
                     aria-label={`Delete ${label}`}
                     disabled={off()}
                     onClick={() => {
@@ -148,7 +153,7 @@ export function BreakpointsPane(props: {
                       }
                     }}
                   >
-                    ✕
+                    <DebugIcon name="close" />
                   </Button>
                 </div>
                 <div class={own.fields}>
@@ -165,7 +170,8 @@ export function BreakpointsPane(props: {
                   <input
                     class={[styles.input, styles.mono]}
                     aria-label={`Hit count for ${label}`}
-                    placeholder="Hit count, e.g. >= 3"
+                    placeholder="Hit count (>= 3)"
+                    title="Hit count, for example >= 3"
                     value={each.hitCondition}
                     disabled={off()}
                     onChange={(event) =>
@@ -192,16 +198,17 @@ export function BreakpointsPane(props: {
                 />
                 <span class={styles.mono}>{each.name}()</span>
                 <Status verified={each.verified} message={each.message} enabled={each.enabled} />
-                <span class={[styles.grow, styles.subtle]}>
+                <span class={own.hits}>
                   <Show when={hits(each.id) > 0}>hit {hits(each.id)}×</Show>
                 </span>
                 <Button
                   variant="ghost"
+                  title="Delete breakpoint"
                   aria-label={`Delete ${each.name}`}
                   disabled={off()}
                   onClick={() => s.removeFunction(each.name)}
                 >
-                  ✕
+                  <DebugIcon name="close" />
                 </Button>
               </div>
               <div class={own.fields}>
@@ -227,11 +234,12 @@ export function BreakpointsPane(props: {
               <span class={styles.grow} />
               <Button
                 variant="ghost"
+                title="Delete breakpoint"
                 aria-label={`Delete ${each.address}`}
                 disabled={off()}
                 onClick={() => s.toggleInstruction(each.address)}
               >
-                ✕
+                <DebugIcon name="close" />
               </Button>
             </li>
           )}
@@ -256,22 +264,24 @@ export function BreakpointsPane(props: {
                   <button
                     type="button"
                     class={[own.link, styles.mono]}
+                    title={srcPath}
                     onClick={() => props.setFocus({ src: srcPath, line: each.line ?? 0 })}
                   >
                     {label}
                   </button>
                 </Show>
                 <Status verified={each.verified} message={statusMessage} enabled />
-                <span class={[styles.grow, styles.subtle]}>
+                <span class={own.hits}>
                   <Show when={hits(each.id) > 0}>hit {hits(each.id)}×</Show>
                 </span>
                 <Button
                   variant="ghost"
+                  title="Delete breakpoint"
                   aria-label={`Delete ${label}`}
                   disabled={off()}
                   onClick={() => s.removeConsoleBreakpoint(each.id)}
                 >
-                  ✕
+                  <DebugIcon name="close" />
                 </Button>
               </li>
             );
@@ -286,16 +296,17 @@ export function BreakpointsPane(props: {
                 {each.accessType === "write" ? "writes" : "reads and writes"}
               </span>
               <Status verified={each.verified} message={each.message} enabled />
-              <span class={[styles.grow, styles.subtle]}>
+              <span class={own.hits}>
                 <Show when={hits(each.id) > 0}>hit {hits(each.id)}×</Show>
               </span>
               <Button
                 variant="ghost"
+                title="Delete watchpoint"
                 aria-label={`Delete watch ${each.label}`}
                 disabled={off()}
                 onClick={() => s.unwatch(each.dataId)}
               >
-                ✕
+                <DebugIcon name="close" />
               </Button>
             </li>
           )}

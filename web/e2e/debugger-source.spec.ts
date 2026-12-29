@@ -3,7 +3,15 @@ import * as path from "node:path";
 
 import type { Page } from "@playwright/test";
 
-import { enableInstructionStepping, expect, localApp, root, showPane, test } from "./support";
+import {
+  enableInstructionStepping,
+  expect,
+  localApp,
+  root,
+  showPane,
+  test,
+  VIEWPORTS,
+} from "./support";
 
 const fixture = (name: string) => path.join(root, "build", "test-programs", name);
 /** Where the test programs were built: their debug info names sources there, not in a worktree. */
@@ -76,6 +84,39 @@ test.describe("debugger source and breakpoints", () => {
       await expect(page.getByRole("list", { name: "Breakpoints" })).toContainText("hit 2×");
       await button(page, "Continue").click();
       await expect(status(page)).toContainText("Program ended");
+    } finally {
+      await app.stop();
+    }
+  });
+
+  test("run controls and a 64-bit local fit in narrow layouts", async ({ page }) => {
+    const app = await localApp([fixture("basic")]);
+    try {
+      await openBasic(page, app.control);
+      await clickGutter(page, 12);
+      await expect(page.locator(".ms-bp-bound")).toHaveCount(1);
+      await button(page, "Start").click();
+      await expect(pcLine(page)).toContainText("return first");
+
+      for (const size of [{ ...VIEWPORTS.desktop, width: 1024 }, VIEWPORTS.phone]) {
+        await page.setViewportSize(size);
+        await tab(page, "Variables");
+        await expect(button(page, "Continue")).toBeEnabled();
+        const controls = toolbar(page).getByRole("button");
+        await expect(controls).toHaveCount(7);
+        for (const control of await controls.all()) {
+          await expect(control).toBeInViewport({ ratio: 1 });
+          expect(await control.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+        }
+        const first = page.getByRole("button", { name: /^first = 1234605616436508552/u });
+        await expect(first).toBeVisible();
+        expect(await first.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      }
+
+      const locals = page.getByRole("button", { name: "Locals", exact: true });
+      await locals.click();
+      await expect(locals).toHaveAttribute("aria-expanded", "false");
+      await expect(page.getByRole("button", { name: /^first = /u })).toBeHidden();
     } finally {
       await app.stop();
     }

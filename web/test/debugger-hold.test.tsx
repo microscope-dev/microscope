@@ -210,7 +210,8 @@ test("a value is marked changed against the stop before, not one it was only dra
   await step();
   expect(title()).toContain("was 1");
   expect(page.textContent).not.toContain("Plot");
-  expect(page.querySelector("svg")).toBeNull();
+  // Allow disclosure and action icons, but no inline plot beside the value.
+  expect(page.querySelector("svg:not(button svg)")).toBeNull();
   await step();
   expect(title()).not.toContain("was");
   p.dispose();

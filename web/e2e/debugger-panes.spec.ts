@@ -191,8 +191,8 @@ test.describe("debugger panes", () => {
       await tab(page, "Watch");
       await expect(watch).toContainText(value);
       await expect(watch).not.toContainText("Plot");
-      await expect(watch.locator("svg")).toHaveCount(0);
-      await expect(watch.locator("[title^='was']")).toHaveCount(0);
+      await expect(watch.locator("svg:not(button svg)")).toHaveCount(0);
+      await expect(watch.locator("[title*='was ']")).toHaveCount(0);
     } finally {
       await app.stop();
     }

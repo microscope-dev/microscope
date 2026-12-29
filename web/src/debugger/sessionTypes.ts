@@ -335,10 +335,15 @@ export function leadingSubtleCount(frames: readonly Frame[]): number {
   );
 }
 
+export function frameLocation(frame: Frame): string {
+  const file = frame.source?.name ?? frame.source?.path?.split("/").at(-1);
+  return file && frame.line > 0 ? `${file}:${frame.line}` : "";
+}
+
 /** Where a frame is, as people read it: `parse_json at batch.rs:142`. */
 export function frameWhere(frame: Frame): string {
-  const file = frame.source?.name ?? frame.source?.path?.split("/").at(-1);
-  return file && frame.line > 0 ? `${frame.name} at ${file}:${frame.line}` : frame.name;
+  const location = frameLocation(frame);
+  return location ? `${frame.name} at ${location}` : frame.name;
 }
 
 export const sourceKey = (source: Source) => source.path ?? source.name ?? "";

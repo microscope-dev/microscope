@@ -3,23 +3,64 @@
   border-bottom: 1px solid var(--border-subtle);
 }
 
+.item:has(.fields) {
+  padding-bottom: var(--space-2);
+}
+
+.item:is(:hover, :focus-within) {
+  background: color-mix(in oklab, var(--bg-hover) 55%, transparent);
+}
+
 .head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-1) var(--space-2);
   min-height: var(--row-h);
+  overflow-wrap: anywhere;
+}
+
+.head input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  vertical-align: middle;
+}
+
+.head button:last-child {
+  padding-inline: var(--space-1);
+  color: var(--ink-subtle);
+}
+
+.head button:last-child:enabled:hover {
+  color: var(--status-err);
+  background: var(--status-err-bg);
+}
+
+.hits {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-subtle);
+}
+
+.hits:not(:empty),
+.tag {
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-hover);
+  font-size: 0.95em;
 }
 
 .fields {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
-  padding-left: calc(var(--space-4) + var(--space-2));
+  padding-left: 23px;
+  margin-top: var(--space-1);
 }
 
 .fields input {
-  flex: 1 1 12ch;
+  flex: 1 1 15ch;
   min-width: 0;
 }
 
@@ -29,13 +70,21 @@
   background: none;
   color: var(--accent);
   cursor: pointer;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.link:hover {
   text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.head:has(input:not(:checked)) .link {
+  color: var(--ink-subtle);
 }
 
 .tag {
-  padding: 0 var(--space-1);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
   color: var(--ink-muted);
-  font-size: 0.85em;
 }

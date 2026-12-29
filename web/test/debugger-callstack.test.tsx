@@ -3,7 +3,7 @@ import { expect, test } from "vitest";
 import { page, userEvent } from "vitest/browser";
 
 import type { Connection } from "../src/debugger/connection";
-import { CallStack } from "../src/debugger/panes/Execution";
+import { CallStack, Tasks, Threads } from "../src/debugger/panes/Execution";
 import { VariablesPane, WatchPane } from "../src/debugger/panes/Values";
 import type { SessionStatus } from "../src/debugger/protocol";
 import { createDebugSession, type DebugSession, type Frame } from "../src/debugger/session";
@@ -229,6 +229,33 @@ test("CallStack folds leading subtle runtime frames and expands on demand", asyn
   await expect
     .element(page.getByRole("button", { name: /#0.*__libc_read/u }))
     .toHaveAttribute("aria-current", "true");
+});
+
+test("threads and tasks show their debugger labels once and select by their session IDs", async () => {
+  const [threadId, selectThread] = createSignal(17);
+  const thread = "Thread 17 — at breakpoint 2";
+  const task = "[6] main.serve — IO wait";
+  const session = {
+    shownStatus: () => "stopped",
+    threads: () => [
+      { id: 17, kind: "thread", name: thread },
+      { id: 101, kind: "task", name: task },
+    ],
+    threadId,
+    selectThread,
+  } as unknown as DebugSession;
+  render(() => (
+    <>
+      <Threads session={session} />
+      <Tasks session={session} />
+    </>
+  ));
+  const current = page.getByRole("button", { name: thread, exact: true });
+  const waiting = page.getByRole("button", { name: task, exact: true });
+  await expect.element(current).toHaveAttribute("aria-current", "true");
+  await userEvent.click(waiting);
+  expect(threadId()).toBe(101);
+  await expect.element(waiting).toHaveAttribute("aria-current", "true");
 });
 
 test("VariablesPane and WatchPane never query or display stale frame references on step", async () => {
