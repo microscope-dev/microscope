@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"runtime"
@@ -39,7 +40,37 @@ type node struct {
 	own int
 }
 
+type refused string
+
+func (r refused) Error() string { return string(r) }
+
+type code int
+
+func (c code) Error() string { return "code" }
+
+type ratio struct{ value float64 }
+
+type failures struct {
+	none    error
+	full    error
+	same    error
+	other   error
+	typed   error
+	code    error
+	code2   error
+	code3   error
+	word    error
+	word2   error
+	word3   error
+	empty   any
+	plain   any
+	ratio   any
+	ratio2  any
+	wrapped any
+}
+
 type fixture struct {
+	fails   failures
 	small   int8
 	byte_   uint8
 	count   int
@@ -162,9 +193,49 @@ func main() {
 	if _, held := f.squares[0]; !held {
 		expect("f.squares[0]", "error", "missing-key")
 	}
+
+	f.fails = interfaces()
+	for name, value := range map[string]any{
+		"none": f.fails.none, "full": f.fails.full, "typed": f.fails.typed,
+		"empty": f.fails.empty, "plain": f.fails.plain,
+	} {
+		expect("f.fails."+name+" == nil", "bool", value == nil)
+		expect("nil != f.fails."+name, "bool", value != nil)
+	}
+	expect("f.fails.full == f.fails.same", "bool", f.fails.full == f.fails.same)
+	expect("f.fails.full != f.fails.other", "bool", f.fails.full != f.fails.other)
+	expect("f.fails.full == f.fails.none", "bool", f.fails.full == f.fails.none)
+	expect("f.fails.none == f.fails.empty", "bool", f.fails.none == f.fails.empty)
+	expect("f.fails.full == f.fails.typed", "bool", f.fails.full == f.fails.typed)
+	expect("f.fails.code == f.fails.code2", "bool", f.fails.code == f.fails.code2)
+	expect("f.fails.code == f.fails.code3", "bool", f.fails.code == f.fails.code3)
+	expect("f.fails.word == f.fails.word2", "bool", f.fails.word == f.fails.word2)
+	expect("f.fails.word == f.fails.word3", "bool", f.fails.word == f.fails.word3)
+	expect("f.fails.full == f.fails.wrapped", "bool", f.fails.full == f.fails.wrapped)
+	if f.fails.ratio == f.fails.ratio2 {
+		// Go calls a function of the type for this, and we do not guess.
+		expect("f.fails.ratio == f.fails.ratio2", "error", "unsupported")
+	}
+	expect("f.fails.full < f.fails.same", "error", "type")
 	barrier(f)
 	runtime.KeepAlive(f)
 }
+
+//go:noinline
+func interfaces() failures {
+	full := errors.New("full")
+	word := "a longer word"
+	return failures{
+		full: full, same: full, other: errors.New("full"), typed: (*missingError)(nil),
+		code: code(3000), code2: code(3000 + len(word) - 13), code3: code(3001),
+		word: refused(word), word2: refused(strings.Clone(word)), word3: refused("a longer wire"),
+		plain: 7, wrapped: full, ratio: ratio{0.5}, ratio2: ratio{float64(len(word)) / 26},
+	}
+}
+
+type missingError struct{}
+
+func (*missingError) Error() string { return "missing" }
 
 func rangeText(elements []int32) string {
 	parts := make([]string, len(elements))

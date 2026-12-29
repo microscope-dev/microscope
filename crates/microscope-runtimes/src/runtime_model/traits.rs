@@ -62,6 +62,16 @@ pub trait RuntimeModel: Send + Sync + std::fmt::Debug {
         None
     }
 
+    /// Whether two dynamic values are equal, each with its representation.
+    fn dynamic_values_equal(
+        &self,
+        _stop: &dyn RuntimeStop,
+        _left: (&str, StoredValue<'_>),
+        _right: (&str, StoredValue<'_>),
+    ) -> Option<Result<bool, Arc<str>>> {
+        None
+    }
+
     fn task_runtime(&self) -> Option<&dyn TaskRuntime> {
         None
     }

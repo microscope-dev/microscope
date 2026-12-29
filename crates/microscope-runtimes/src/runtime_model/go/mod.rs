@@ -498,6 +498,18 @@ impl RuntimeModel for GoRuntime {
         }
     }
 
+    fn dynamic_values_equal(
+        &self,
+        stop: &dyn RuntimeStop,
+        left: (&str, StoredValue<'_>),
+        right: (&str, StoredValue<'_>),
+    ) -> Option<Result<bool, Arc<str>>> {
+        match &self.interfaces {
+            Ok(interfaces) => interfaces.equal(stop, left, right),
+            Err(missing) => Some(Err(Arc::clone(missing))),
+        }
+    }
+
     fn task_runtime(&self) -> Option<&dyn super::TaskRuntime> {
         Some(self)
     }

@@ -7,10 +7,10 @@ use microscope_core::TypeKind;
 use super::super::error::{ErrorKind, ExpressionError};
 use super::super::ir::{Comparison, Constant, Conversion, Op};
 use super::super::number::{BitOperator, Exact, FloatFormat, FloatOperator};
-use super::super::syntax::ast::{BinaryOp, NodeId, NodeKind, UnaryOp};
+use super::super::syntax::ast::{BinaryOp, Field, NodeId, NodeKind, UnaryOp};
 use super::super::syntax::{self, Span};
 use super::super::target::{Scope, StepKind};
-use super::super::types::{Category, Ty, representation, size_of, type_name};
+use super::super::types::{Category, Ty, interface_type_field, representation, size_of, type_name};
 use super::{BindResult, Binder, Bound, aggregate};
 
 impl<S: Scope> Binder<'_, S> {
@@ -595,45 +595,24 @@ impl<S: Scope> Binder<'_, S> {
         }
 
         if matches!(left.ty, Ty::Text) || matches!(right.ty, Ty::Text) {
-            let (text, other) = if matches!(left.ty, Ty::Text) {
-                (left, right)
-            } else {
-                (right, left)
-            };
+            return self.text_comparison(op, left, right, span);
+        }
 
-            if !ordering && matches!(other.ty, Ty::Text) {
-                return self.node(
-                    Op::Compare {
-                        op,
-                        how: Comparison::Texts,
-                        left: Box::new(other),
-                        right: Box::new(text),
-                    },
-                    Ty::Bool,
-                    span,
-                );
-            }
-
-            if ordering || !other.is_place() {
-                return Err(Self::error(
-                    span,
-                    ErrorKind::Type,
-                    "a string only compares, by `==` or `!=`, with text the program holds",
-                ));
-            }
-
+        if !ordering && self.interface(&left).is_some() && self.interface(&right).is_some() {
             return self.node(
                 Op::Compare {
                     op,
-                    how: Comparison::Text,
-                    left: Box::new(other),
-                    right: Box::new(text),
+                    how: Comparison::Interfaces,
+                    left: Box::new(left),
+                    right: Box::new(right),
                 },
                 Ty::Bool,
                 span,
             );
         }
 
+        let left = self.beside_nil(left, &right.ty)?;
+        let right = self.beside_nil(right, &left.ty)?;
         let left = self.referent(left, &right.ty)?;
         let right = self.referent(right, &left.ty)?;
         let left = self.operand(left)?;
@@ -683,6 +662,74 @@ impl<S: Scope> Binder<'_, S> {
             Ty::Bool,
             span,
         )
+    }
+
+    fn text_comparison(
+        &mut self,
+        op: BinaryOp,
+        left: Bound<S>,
+        right: Bound<S>,
+        span: Span,
+    ) -> BindResult<S> {
+        let ordering = !matches!(op, BinaryOp::Eq | BinaryOp::Ne);
+        let (text, other) = if matches!(left.ty, Ty::Text) {
+            (left, right)
+        } else {
+            (right, left)
+        };
+
+        if !ordering && matches!(other.ty, Ty::Text) {
+            return self.node(
+                Op::Compare {
+                    op,
+                    how: Comparison::Texts,
+                    left: Box::new(other),
+                    right: Box::new(text),
+                },
+                Ty::Bool,
+                span,
+            );
+        }
+
+        if ordering || !other.is_place() {
+            return Err(Self::error(
+                span,
+                ErrorKind::Type,
+                "a string only compares, by `==` or `!=`, with text the program holds",
+            ));
+        }
+
+        self.node(
+            Op::Compare {
+                op,
+                how: Comparison::Text,
+                left: Box::new(other),
+                right: Box::new(text),
+            },
+            Ty::Bool,
+            span,
+        )
+    }
+
+    /// The field that tells what a Go interface holds.
+    fn interface(&self, node: &Bound<S>) -> Option<&'static str> {
+        let Ty::Program(ty) = node.ty else {
+            return None;
+        };
+        let (_, record) = representation(self.scope, ty).ok()?;
+        interface_type_field(&record.name).filter(|_| node.is_place())
+    }
+
+    /// A Go interface is nil when it has no type. One that holds a nil pointer is
+    /// not nil.
+    fn beside_nil(&mut self, node: Bound<S>, beside: &Ty) -> BindResult<S> {
+        match self.interface(&node) {
+            Some(field) if matches!(self.category(beside), Category::Null) => {
+                let span = node.span;
+                self.member(node, &Field::Named(field.into()), span, false, span)
+            }
+            _ => Ok(node),
+        }
     }
 
     /// A Rust reference of the program beside a number means the number it

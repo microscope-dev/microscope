@@ -7,7 +7,7 @@ use crate::eval::target::{Machine as _, Refusal, Stop};
 
 use crate::eval::types::TypeSource;
 use crate::model::ValueStorage;
-use crate::runtime_model::{DynamicValue, HeldPlace, StoredValue};
+use crate::runtime_model::{DynamicValue, HeldPlace};
 use crate::view::run::Failure;
 use crate::view::scan::Checkpoints;
 use crate::{
@@ -455,14 +455,7 @@ impl<'a, P: TargetRead> StopMachine<'a, '_, P> {
         crate::eval::types::interface_type_field(&name)?;
 
         let whole = self.whole(place)?;
-        let stored = match &whole {
-            ValueStorage::Memory(address) => StoredValue::Memory(*address),
-            ValueStorage::Bytes {
-                raw, start, end, ..
-            } => StoredValue::Bytes(raw.get(*start..*end)?),
-            _ => return None,
-        };
-
+        let stored = crate::inspect::evaluation::stored(&whole)?;
         let Some(Ok(held)) = self.frame.runtime_dynamic(place.module, &name, stored) else {
             return None;
         };

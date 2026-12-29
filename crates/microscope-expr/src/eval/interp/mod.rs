@@ -836,6 +836,13 @@ impl<M: Machine> Interpreter<'_, M> {
                 let right = self.dynamic(right)?;
                 return Self::at(span, dynamic::compare(op, &left, &right));
             }
+            Comparison::Interfaces => {
+                let span = left.span.to(right.span);
+                let left = self.place(left)?;
+                let right = self.place(right)?;
+                let equal = Self::at(span, self.machine.interfaces_equal(&left, &right))?;
+                return Ok(equal == (op == BinaryOp::Eq));
+            }
             Comparison::Text => {
                 let place = self.place(left)?;
                 let Value::Text(literal) = self.eval(right)? else {

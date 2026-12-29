@@ -515,6 +515,15 @@ pub trait Machine: TypeSource {
         None
     }
 
+    /// Whether two interfaces of Go are equal.
+    fn interfaces_equal(&mut self, left: &Self::Place, right: &Self::Place) -> Result<bool, Stop> {
+        let _ = (left, right);
+        Err(Stop::Refused(Refusal::new(
+            ErrorKind::Unsupported,
+            "this machine holds no interfaces",
+        )))
+    }
+
     fn presented_length(&mut self, at: &Self::Place) -> Result<Option<u64>, Stop> {
         let _ = at;
         Ok(None)

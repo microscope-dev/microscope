@@ -98,6 +98,24 @@ impl<'a, P: TargetRead> Frame<'a, P> {
         )
     }
 
+    pub fn runtime_values_equal(
+        &self,
+        module: ModuleId,
+        left: (&str, crate::runtime_model::StoredValue<'_>),
+        right: (&str, crate::runtime_model::StoredValue<'_>),
+    ) -> Option<std::result::Result<bool, Arc<str>>> {
+        let runtime = crate::inspect::runtimes::runtimes(&self.view, &self.process)
+            .into_iter()
+            .find(|runtime| runtime.module.id == module)?;
+        crate::inspect::runtimes::with_runtime_stop(
+            &self.view,
+            &self.process,
+            &runtime,
+            self.root.reader(),
+            |stop| runtime.model.dynamic_values_equal(stop, left, right),
+        )
+    }
+
     pub(super) fn modules(&self) -> impl Iterator<Item = &'a RuntimeModule> + 'a {
         let first = self.code.map(|(module, ..)| module);
         let id = first.map(|module| module.loaded.id);

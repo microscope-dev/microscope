@@ -226,6 +226,9 @@ pub enum Comparison {
     Texts,
 
     Dynamic,
+
+    /// Two interfaces of Go.
+    Interfaces,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

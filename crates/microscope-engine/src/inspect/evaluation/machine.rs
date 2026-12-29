@@ -396,6 +396,41 @@ impl<P: TargetRead> Machine for StopMachine<'_, '_, P> {
         }
     }
 
+    fn interfaces_equal(&mut self, left: &Place, right: &Place) -> std::result::Result<bool, Stop> {
+        let refused = |reason: &str| Stop::Refused(Refusal::new(ErrorKind::Unsupported, reason));
+        let (Place::Native(left), Place::Native(right)) = (left, right) else {
+            return Err(refused("only a Go program's interfaces can be compared"));
+        };
+
+        let mut interface = |place: &StopPlace| {
+            let ty = TypeReference {
+                image: self.module(place.module).ok()?.loaded.image,
+                id: place.located.ty,
+            };
+            let name = crate::eval::types::representation(self, ty)
+                .map(|(_, record)| Arc::clone(&record.name));
+            Some((name.ok()?, self.whole(place)?))
+        };
+        let (Some((left_name, left_whole)), Some((right_name, right_whole))) =
+            (interface(left), interface(right))
+        else {
+            return Err(refused("one of the interfaces was optimized out"));
+        };
+        let (Some(left_stored), Some(right_stored)) = (stored(&left_whole), stored(&right_whole))
+        else {
+            return Err(refused("one of the interfaces has no place"));
+        };
+
+        self.frame
+            .runtime_values_equal(
+                left.module,
+                (&left_name, left_stored),
+                (&right_name, right_stored),
+            )
+            .unwrap_or_else(|| Err("no Go runtime is loaded".into()))
+            .map_err(|reason| refused(&reason))
+    }
+
     fn presented_length(&mut self, at: &Place) -> std::result::Result<Option<u64>, Stop> {
         match at {
             Place::Native(at) => self.view_length(at),
@@ -852,5 +887,17 @@ impl<P: TargetRead> Machine for StopMachine<'_, '_, P> {
             crate::SourceLanguage::JavaScript => Some(Rules::JavaScript),
             _ => None,
         }
+    }
+}
+
+/// Where the runtime model finds a value that is in one piece.
+pub fn stored(storage: &ValueStorage) -> Option<crate::runtime_model::StoredValue<'_>> {
+    use crate::runtime_model::StoredValue;
+    match storage {
+        ValueStorage::Memory(address) => Some(StoredValue::Memory(*address)),
+        ValueStorage::Bytes {
+            raw, start, end, ..
+        } => raw.get(*start..*end).map(StoredValue::Bytes),
+        _ => None,
     }
 }
