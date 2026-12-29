@@ -19,14 +19,11 @@ microscope visualizer build .microscope/views/pool
 microscope visualizer watch .microscope/views/pool
 ```
 
-Use `--lang rust` (default), `--lang c`, or `--lang zig`.
-
-- `microscope visualizer new <name>` creates a starter project (`Cargo.toml` + `src/lib.rs`,
-  `<name>.c`, or `<name>.zig`) with an interactive slider and selectable marks.
-- `microscope visualizer build [path]` compiles to `wasm32-unknown-unknown` (Rust) or
-  `wasm32-freestanding` (C/Zig), verifies zero imports and a valid `microscope.visualizers`
-  custom section, and writes `<name>.wasm`. Pass `--check` in CI to verify the rebuilt
-  binary matches the committed `.wasm` byte-for-byte.
+- `microscope visualizer new <name>` creates a starter Rust crate (`Cargo.toml` + `src/lib.rs`)
+  with an interactive slider and selectable marks.
+- `microscope visualizer build [path]` compiles to `wasm32-unknown-unknown`, verifies zero
+  imports and a valid `microscope.visualizers` custom section, and writes `<name>.wasm`.
+  Pass `--check` in CI to verify the rebuilt binary matches the committed `.wasm` byte-for-byte.
 - `microscope visualizer watch [path]` rebuilds on save, runs a `wasmi` validation draw
   printing the size, mark count, controls, and caption to your terminal, and serves a
   live-reloading preview endpoint. Pass `--once` to build, check, and exit.
@@ -146,16 +143,6 @@ offset so clicking item `0` in the drawing selects `pool[1]`.
 See `tests/fixtures/c/life/life.rs`, `tests/fixtures/cpp/tree/tree.rs`, and
 `tests/fixtures/rust/chess/chess-board.rs` for complete debugger visualizers, and
 `views/visualizers-wasm/src/` for all 15 built-ins.
-
-## C and Zig SDKs
-
-Header-only / single-file freestanding SDKs live at:
-
-- `sdk/c/microscope_visualizer.h`
-- `sdk/zig/microscope_visualizer.zig`
-
-Both produce zero-import `wasm32-freestanding` modules with the `microscope.visualizers`
-custom section and work identically under the browser sandbox and `wasmi`.
 
 ## Isolation
 

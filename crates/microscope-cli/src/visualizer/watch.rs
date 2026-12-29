@@ -397,7 +397,7 @@ fn watch_fingerprint(root: &Path) -> BTreeMap<PathBuf, (u64, Option<SystemTime>)
         };
         if meta.is_file() {
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-            if matches!(ext, "rs" | "toml" | "c" | "h" | "zig" | "json") {
+            if matches!(ext, "rs" | "toml" | "json") {
                 out.insert(path, (meta.len(), meta.modified().ok()));
             }
         } else if meta.is_dir() {

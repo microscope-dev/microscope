@@ -7,16 +7,11 @@ use std::time::Duration;
 use axum::extract::State;
 use axum::http::header;
 use http_body::Body as _;
-use microscope_visual::VisualEngine;
 use serde_json::json;
 use tokio::sync::broadcast;
 
-use super::watch::{
-    WatchSnapshot, WatchState, draw_preview, draw_summary, watch_events, watch_index,
-};
-use super::{
-    BuildArgs, EMBEDDED_C_SDK, Lang, NewArgs, TempBuildDir, build_c_with_clang, run_build, run_new,
-};
+use super::watch::{WatchSnapshot, WatchState, draw_summary, watch_events, watch_index};
+use super::{BuildArgs, NewArgs, run_build, run_new};
 
 fn scratch_dir(label: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -44,7 +39,6 @@ fn new_build_check_and_warm_rebuild_roundtrip_rust() {
     let sdk = repo_root().join("sdk/rust-visualizer");
     run_new(&NewArgs {
         name: "demo-bars".to_owned(),
-        lang: Lang::Rust,
         dir: dir.clone(),
         sdk: Some(sdk),
     })
@@ -99,102 +93,10 @@ fn new_build_check_and_warm_rebuild_roundtrip_rust() {
 }
 
 #[test]
-fn new_build_and_check_work_for_c_and_zig_outside_repo() {
-    // Temp dir lives in /tmp with no ancestor `sdk/` directory — proves embedded SDK works anywhere.
-    let dir = scratch_dir("c-zig-outside");
-    for (lang, name, ext) in [(Lang::C, "c-bars", "c"), (Lang::Zig, "zig-bars", "zig")] {
-        run_new(&NewArgs {
-            name: name.to_owned(),
-            lang,
-            dir: dir.clone(),
-            sdk: None,
-        })
-        .expect("scaffold");
-        let src = dir.join(format!("{name}.{ext}"));
-        let out_wasm = dir.join(format!("{name}.wasm"));
-        let built = run_build(&BuildArgs {
-            path: src.clone(),
-            out: Some(out_wasm.clone()),
-            check: false,
-        })
-        .expect("build");
-        assert_eq!(built.names, vec![name.to_owned()]);
-        assert!(out_wasm.is_file());
-
-        run_build(&BuildArgs {
-            path: src,
-            out: Some(out_wasm),
-            check: true,
-        })
-        .expect("check");
-
-        let preview = draw_preview(
-            &built.bytes,
-            None,
-            &json!({ "values": [10, 80, 40] }),
-            640,
-            240,
-        )
-        .expect("draw");
-        assert!(preview.summary.contains(name), "{}", preview.summary);
-        assert!(
-            preview.summary.contains("4 marks"),
-            "expected 3 bars + 1 title: {}",
-            preview.summary
-        );
-        assert!(
-            preview.summary.contains("1 controls"),
-            "expected Threshold slider: {}",
-            preview.summary
-        );
-        assert!(
-            preview.summary.contains("3 values"),
-            "expected caption: {}",
-            preview.summary
-        );
-        let svg = preview.svg.expect("rendered svg");
-        assert!(svg.starts_with("<svg ") && svg.ends_with("</svg>"));
-        assert!(svg.contains("<rect "), "{svg}");
-        assert!(svg.contains("<text "), "{svg}");
-    }
-    let _ = fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn build_c_with_clang_fallback_produces_valid_wasm() {
-    let dir = scratch_dir("c-clang");
-    run_new(&NewArgs {
-        name: "clang-bars".to_owned(),
-        lang: Lang::C,
-        dir: dir.clone(),
-        sdk: None,
-    })
-    .expect("scaffold C");
-    let src = dir.join("clang-bars.c");
-    let tmp = TempBuildDir::create("test-clang").expect("temp dir");
-    let _hdr = tmp
-        .write_exclusive("microscope_visualizer.h", EMBEDDED_C_SDK)
-        .expect("write embedded header");
-    let out_wasm = tmp.path().join("out.wasm");
-    let bytes = build_c_with_clang(&src, tmp.path(), &out_wasm).expect("clang build");
-
-    let engine = VisualEngine::new();
-    let compiled = engine.compile(&bytes).expect("compile clang wasm");
-    assert_eq!(compiled.names(), &["clang-bars".to_owned()]);
-    let summary = draw_summary(&bytes, None, &json!({ "values": [20, 90] }), 400, 160)
-        .expect("draw clang wasm");
-    assert!(summary.contains("clang-bars:"), "{summary}");
-    assert!(summary.contains("3 marks"), "{summary}");
-    assert!(summary.contains("1 controls"), "{summary}");
-    let _ = fs::remove_dir_all(&dir);
-}
-
-#[test]
 fn scaffold_rust_validates_explicit_sdk_and_handles_missing_sdk() {
     let dir = scratch_dir("rust-sdk-check");
     let missing = run_new(&NewArgs {
         name: "bad-sdk".to_owned(),
-        lang: Lang::Rust,
         dir: dir.clone(),
         sdk: Some(dir.join("does-not-exist")),
     });
@@ -204,7 +106,6 @@ fn scaffold_rust_validates_explicit_sdk_and_handles_missing_sdk() {
     fs::create_dir_all(&not_a_crate).expect("mkdir");
     let missing_toml = run_new(&NewArgs {
         name: "bad-sdk-2".to_owned(),
-        lang: Lang::Rust,
         dir: dir.clone(),
         sdk: Some(not_a_crate),
     });
