@@ -538,8 +538,8 @@ fn assert_inline_metadata(image: &ModuleImage, fixture: &str) {
 #[tokio::test]
 async fn go_code_roles_follow_the_runtimes_traceback() {
     use microscope::CodeRole::{
-        Ordinary, Outermost, Panic, RuntimeInternal, SignalTrampoline, StackSwitch, TrapEntry,
-        Wrapper,
+        Library, Ordinary, Outermost, Panic, RuntimeInternal, SignalTrampoline, StackSwitch,
+        TrapEntry, Wrapper,
     };
 
     for fixture in ["callers-go", "callers-go-stripped", "callers-go-next"] {
@@ -581,9 +581,9 @@ async fn go_code_roles_follow_the_runtimes_traceback() {
                 &[RuntimeInternal],
             ),
             ("gogo", &[StackSwitch]),
-            ("runtime.SetFinalizer", &[Ordinary]),
+            ("runtime.SetFinalizer", &[Library]),
             ("runtime.SetFinalizer.func2", &[RuntimeInternal]),
-            ("runtime.(*Frames).Next", &[Ordinary]),
+            ("runtime.(*Frames).Next", &[Library]),
             ("main.main", &[Ordinary]),
             ("main.(*walker).descend", &[Ordinary]),
             ("os.init", &[Ordinary]),

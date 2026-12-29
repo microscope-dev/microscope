@@ -567,6 +567,7 @@ pub(super) fn assign_go_function_roles(
 ) {
     let cgo = crate::debug_info::roles::cgo_generated(functions, source_files);
     let runtime_c = crate::debug_info::roles::cgo_runtime(functions, source_files);
+    let library = crate::debug_info::roles::go_library(functions, source_files);
     let generated = crate::debug_info::roles::abi_wrappers(functions, source_files)
         .into_iter()
         .zip(trampolines)
@@ -593,13 +594,15 @@ pub(super) fn assign_go_function_roles(
         }
     }
 
-    for ((function, (facts, generated)), runtime_c) in functions
+    for (((function, (facts, generated)), runtime_c), library) in functions
         .iter_mut()
         .zip(facts.into_iter().zip(generated))
         .zip(runtime_c)
+        .zip(library)
     {
         if function.language == SourceLanguage::Go {
-            function.role = crate::debug_info::roles::go_role(&function.name, facts, generated);
+            function.role =
+                crate::debug_info::roles::go_role(&function.name, facts, generated, library);
         } else if function.role == microscope_core::CodeRole::Ordinary {
             if generated {
                 function.role = microscope_core::CodeRole::Wrapper;

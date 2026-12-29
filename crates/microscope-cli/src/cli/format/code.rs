@@ -806,15 +806,22 @@ pub fn backtrace(
                     reason = "folds returns runs of two or more of the shown frames"
                 )]
                 let (first, last) = (&trace.frames[run.start], &trace.frames[run.end - 1]);
+                let library = trace
+                    .frames
+                    .iter()
+                    .take(run.end)
+                    .skip(run.start)
+                    .all(|frame| frame.role == CodeRole::Library);
                 lines.push(
                     renderer
                         .paint(
                             Role::Muted,
                             format_args!(
-                                "    … #{}–#{}: {} of the runtime; `bt -r` shows them",
+                                "    … #{}–#{}: {} of the {}; `bt -r` shows them",
                                 first.level,
                                 last.level,
-                                plural(run.len() as u64, "frame")
+                                plural(run.len() as u64, "frame"),
+                                if library { "library" } else { "runtime" }
                             ),
                         )
                         .to_string(),

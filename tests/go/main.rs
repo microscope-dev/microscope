@@ -11,6 +11,7 @@ mod failing;
 mod gofmt;
 mod hosted;
 mod invariants;
+mod library;
 mod maps;
 mod preemption;
 mod ranges;

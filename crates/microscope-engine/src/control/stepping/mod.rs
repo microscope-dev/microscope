@@ -115,6 +115,31 @@ pub(super) fn active_step_mut<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Opti
         _ => None,
     }
 }
+/// Whether the inlined call to show after `visible` of them leads from the
+/// program into code that steps pass over.
+fn enters_runtime_inline(
+    image: &crate::ModuleImage,
+    location: &crate::ImageLocation,
+    visible: usize,
+) -> bool {
+    let InlineFrameLookup::Unique(chain) = &location.inline_frames else {
+        return false;
+    };
+
+    let passed = |instance: Option<crate::CodeInstanceId>| {
+        instance
+            .and_then(|instance| image.code_instance(instance))
+            .and_then(|instance| image.function(instance.function()))
+            .is_some_and(|function| is_runtime_role(function.role()))
+    };
+    let caller = visible
+        .checked_sub(1)
+        .map_or(location.physical_instance, |outer| {
+            chain.instances.get(outer).copied()
+        });
+    passed(chain.instances.get(visible).copied()) && !passed(caller)
+}
+
 pub(super) fn try_virtual_step<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
     requested_process: ProcessId,
@@ -156,6 +181,12 @@ pub(super) fn try_virtual_step<P: LiveTraceOps>(
         }
 
         let visible = presentation_visible_count(&location, current)?;
+        if !ctrl.steps.step_into_runtime
+            && enters_runtime_inline(&ctrl.modules.main.image, &location, visible)
+        {
+            return Ok(None);
+        }
+
         let presentation =
             make_presentation(current.instruction, chain.instances.as_ref(), visible + 1)?;
 
@@ -315,7 +346,10 @@ fn escape_undescribed_code<P: LiveTraceOps>(
     if let Some(target) = call_out {
         escape.insert(target);
     }
-    if into && in_rust_std(ctrl, registers.program_counter()) {
+    if into
+        && (in_rust_std(ctrl, registers.program_counter())
+            || code_role(ctrl, registers.program_counter()) == Some(CodeRole::Library))
+    {
         escape.extend(functions_beside(&caller));
     }
 
@@ -342,22 +376,48 @@ fn in_rust_std<P: LiveTraceOps>(ctrl: &Controller<P>, pc: VirtualAddress) -> boo
         .is_some_and(|name| crate::runtime_model::rust::standard_library_function(&name))
 }
 
-/// The functions written in the file that calls std, which may call them back:
-/// a closure it is given, or a type's `Display`, `Ord` or `Iterator`.
+/// The functions written beside those that call a library, which may call them
+/// back: a closure it is given, or a type's `Display`, `Ord` or `Iterator`.
 fn functions_beside(caller: &Located<'_>) -> Vec<VirtualAddress> {
-    let Some(file) = caller.location.source.as_ref().map(|source| source.file) else {
-        return Vec::new();
+    let image = caller.image;
+    let location = &caller.location;
+    let inlined = match &location.inline_frames {
+        InlineFrameLookup::Unique(chain) => &*chain.instances,
+        _ => &[],
     };
 
-    caller
-        .image
+    // The call can be in a function of the library that is inlined here.
+    let program = location
+        .physical_instance
+        .iter()
+        .chain(inlined)
+        .filter_map(|instance| image.function(image.code_instance(*instance)?.function()))
+        .filter(|function| function.role() == CodeRole::Ordinary)
+        .collect::<Vec<_>>();
+    let file = location.source.as_ref().map(|source| source.file);
+
+    // Go's wrapper of a method, or the library, can hold the only copy.
+    let holds_it = |instance: &crate::image::functions::CodeInstance<'_>,
+                    entry: crate::ImageAddress| {
+        instance.is_out_of_line() || image.code_role(entry) != CodeRole::Ordinary
+    };
+    image
         .functions()
         .filter(|function| function.role() == CodeRole::Ordinary)
-        .filter(|function| function.declaration().is_some_and(|at| at.file == file))
+        .filter(|function| {
+            function
+                .declaration()
+                .is_some_and(|at| Some(at.file) == file)
+                || program
+                    .iter()
+                    .any(|calls| plan::written_beside(image, *function, *calls))
+        })
         .flat_map(crate::image::functions::Function::instances)
-        .filter(|instance| instance.is_out_of_line())
-        .filter_map(crate::image::functions::CodeInstance::breakpoint_entry)
-        .filter_map(|entry| caller.module.virtual_address(entry.address).ok())
+        .filter_map(|instance| {
+            let entry = instance.breakpoint_entry()?.address;
+            holds_it(&instance, entry).then_some(entry)
+        })
+        .filter_map(|entry| caller.module.virtual_address(entry).ok())
         .collect()
 }
 
@@ -514,6 +574,14 @@ pub(super) fn begin_following<P: LiveTraceOps>(
     let enters = match role {
         CodeRole::Panic => true,
         CodeRole::Wrapper => returned || left_inlined && !pending,
+        // Out of a callback, or out of `main`, unless the step began in there.
+        CodeRole::Library | CodeRole::RuntimeInternal => {
+            let go =
+                |function: &crate::FunctionInfo| function.language == crate::SourceLanguage::Go;
+            returned
+                && !step_enters_runtime(ctrl)
+                && (role == CodeRole::Library || location.function.as_ref().is_some_and(go))
+        }
         _ => false,
     };
 

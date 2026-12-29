@@ -1083,17 +1083,46 @@ pub(in crate::control) fn caller_statements(
     Ok(statements)
 }
 
+/// Whether two functions are in the same file, or in the same package of Go,
+/// which does not say in what file a function is that it inlines.
+pub(super) fn written_beside(
+    image: &ModuleImage,
+    function: crate::image::functions::Function<'_>,
+    other: crate::image::functions::Function<'_>,
+) -> bool {
+    match (function.declaration(), other.declaration()) {
+        (Some(function), Some(other)) => function.file == other.file,
+        _ => {
+            function.language() == crate::SourceLanguage::Go
+                && image
+                    .function_package(function.id())
+                    .is_some_and(|package| image.function_package(other.id()) == Some(package))
+        }
+    }
+}
+
 fn runs_for_runtime(
     image: &ModuleImage,
     location: &ImageLocation,
     current: Option<CodeInstanceId>,
     start: &StepStart,
 ) -> bool {
+    let function =
+        |instance: CodeInstanceId| image.function(image.code_instance(instance)?.function());
+
+    // A library that is inlined here calls the program back.
+    let called_back = current
+        .and_then(function)
+        .zip(start.physical_instance.and_then(function))
+        .is_some_and(|(current, start)| {
+            current.role() == CodeRole::Ordinary && written_beside(image, current, start)
+        });
     let passed = |instance: &CodeInstanceId| {
-        image
-            .code_instance(*instance)
-            .and_then(|instance| image.function(instance.function()))
-            .is_some_and(|function| is_runtime_role(function.role()) && !start.enters_runtime)
+        function(*instance).is_some_and(|function| {
+            is_runtime_role(function.role())
+                && !start.enters_runtime
+                && !(called_back && function.role() == CodeRole::Library)
+        })
     };
 
     let enclosing = match &location.inline_frames {

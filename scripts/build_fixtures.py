@@ -1408,6 +1408,7 @@ def _go_tasks() -> list[tuple]:
         ("waits", "profile-go-waits", ()), ("overhead", "overhead-go", ()),
         ("server", "server-go-o0", GO_O0), ("server", "server-go-trimpath", ("-trimpath",)), ("served", "served-go", GO_PIE),
         ("growing", "growing-go", GO_O0), ("crash", "crash-go-o0", GO_O0), ("crash", "crash-go-nodwarf", (*GO_O0, "-ldflags=-w")),
+        ("library", "library-go-o0", GO_O0), ("library", "library-go-o2", ()), ("library", "library-go-trimpath", ("-trimpath",)),
         ("callers", "callers-go", ()), ("callers", "callers-go-stripped", ("-buildmode=pie", "-ldflags=-s -w")),
     ]:
         tasks.append(task(build_go, GO_DIR / pkg, OUT / name, *fl))

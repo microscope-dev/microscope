@@ -1038,3 +1038,21 @@ fn a_go_program_that_starts_others_takes_breakpoints_for_them() {
     );
     assert!(!output.status.success(), "a program that starts none");
 }
+
+#[test]
+fn a_backtrace_folds_the_library_that_calls_the_program_back() {
+    let source = "tests/fixtures/go/library/main.go";
+    let line = support::source_line(source, "// INTO: sort.Slice");
+    let stdout = batch(
+        &["build/test-programs/library-go-o0"],
+        &[&format!("break {source}:{line}"), "run", "backtrace"],
+    );
+    assert_in_order(
+        &stdout,
+        &[
+            "in main.main.func1",
+            "3 frames of the library; `bt -r` shows them",
+            "in main.main ",
+        ],
+    );
+}

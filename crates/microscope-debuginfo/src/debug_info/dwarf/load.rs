@@ -1230,6 +1230,19 @@ pub(super) fn assign_go_symbol_roles(
     table: &crate::debug_info::gopclntab::GoTable,
     symbols: &mut [microscope_core::SymbolInfo],
 ) {
+    let file_at = |address: u64| {
+        let function = table.function_containing(address)?;
+        Some(table.position(function, address).ok()??.file)
+    };
+    let file_of = |name: &str| {
+        let symbol = symbols.iter().find(|symbol| &*symbol.name == name)?;
+        file_at(symbol.address.get())
+    };
+    let library = crate::debug_info::roles::GoStd::new(
+        file_of("runtime.main").as_deref(),
+        file_of("main.main").as_deref(),
+    );
+
     for symbol in symbols {
         let Some(function) = table
             .function_containing(symbol.address.get())
@@ -1239,7 +1252,9 @@ pub(super) fn assign_go_symbol_roles(
         };
 
         if let Ok(name) = table.name(function) {
-            symbol.role = crate::debug_info::roles::go_role(&name, Some(function.facts), false);
+            let library = file_at(symbol.address.get()).is_some_and(|file| library.contains(&file));
+            symbol.role =
+                crate::debug_info::roles::go_role(&name, Some(function.facts), false, library);
         }
     }
 }

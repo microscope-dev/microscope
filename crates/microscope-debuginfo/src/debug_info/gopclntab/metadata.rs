@@ -34,6 +34,17 @@ pub fn complete<'code>(
     catalog: &mut Catalog<'_>,
 ) -> Result<()> {
     let described = Described::new(catalog.code_instances, catalog.lines);
+    let file_of = |name: &str| {
+        let function = table
+            .functions()
+            .iter()
+            .find(|function| table.name(function).is_ok_and(|found| &*found == name))?;
+        Some(table.position(function, function.entry).ok()??.file)
+    };
+    let library = crate::debug_info::roles::GoStd::new(
+        file_of("runtime.main").as_deref(),
+        file_of("main.main").as_deref(),
+    );
     let mut builder = Builder {
         table,
         functions: Vec::new(),
@@ -43,6 +54,7 @@ pub fn complete<'code>(
         by_name: HashMap::new(),
         first_function: catalog.functions.len(),
         first_instance: catalog.code_instances.len(),
+        library,
         source_file: &mut *catalog.source_file,
     };
 
@@ -114,6 +126,7 @@ struct Builder<'a, 'catalog> {
     by_name: HashMap<Arc<str>, FunctionId>,
     first_function: usize,
     first_instance: usize,
+    library: crate::debug_info::roles::GoStd,
     source_file: &'catalog mut dyn FnMut(PathBuf) -> SourceFileId,
 }
 
@@ -204,8 +217,11 @@ impl Builder<'_, '_> {
         let cgo = declared
             .as_deref()
             .is_some_and(|file| crate::debug_info::roles::cgo_wrote(std::path::Path::new(file)));
+        let library = declared
+            .as_deref()
+            .is_some_and(|file| self.library.contains(file));
         let role = if go {
-            crate::debug_info::roles::go_role(&name, Some(function.facts), cgo)
+            crate::debug_info::roles::go_role(&name, Some(function.facts), cgo, library)
         } else {
             crate::debug_info::roles::symbol_role(&name)
         };
@@ -409,20 +425,22 @@ impl Builder<'_, '_> {
         name: Arc<str>,
         ranges: &[AddressRange<ImageAddress>],
     ) -> Result<FunctionId> {
-        let declaration = match ranges.first() {
-            Some(first) => self
-                .table
-                .position(function, first.start.get())?
-                .and_then(|position| self.location(&position.file, call.start_line)),
+        let position = match ranges.first() {
+            Some(first) => self.table.position(function, first.start.get())?,
             None => None,
         };
+        let library = position
+            .as_ref()
+            .is_some_and(|position| self.library.contains(&position.file));
+        let declaration =
+            position.and_then(|position| self.location(&position.file, call.start_line));
 
         let facts = super::GoFunctionFacts {
             special: call.special,
             ..super::GoFunctionFacts::default()
         };
 
-        let role = crate::debug_info::roles::go_role(&name, Some(facts), false);
+        let role = crate::debug_info::roles::go_role(&name, Some(facts), false, library);
         let id = self.new_function(Arc::clone(&name), declaration, SourceLanguage::Go, role)?;
         self.by_name.insert(name, id);
 
