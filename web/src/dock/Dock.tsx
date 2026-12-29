@@ -488,6 +488,11 @@ export function DockView(props: { dock: Dock; label: string }): JSX.Element {
   };
 
   const onTabPointerDown = (event: PointerEvent, pane: PaneId) => {
+    if (event.button === 1) {
+      // Suppress autoscroll on press. Close only after a completed middle-click.
+      event.preventDefault();
+      return;
+    }
     if (event.button !== 0 || (event.target as Element).closest("[data-close]")) {
       return;
     }
@@ -623,6 +628,12 @@ export function DockView(props: { dock: Dock; label: string }): JSX.Element {
                 strip.onPick(pane);
               }
             }}
+            onAuxClick={(event) => {
+              if (strip.desktop && event.button === 1) {
+                event.preventDefault();
+                closePane(pane);
+              }
+            }}
             onKeyDown={(event) => onTabKey(event, strip, pane)}
             onPointerDown={(event) => (strip.desktop ? onTabPointerDown(event, pane) : undefined)}
             onPointerMove={onTabPointerMove}
@@ -631,7 +642,12 @@ export function DockView(props: { dock: Dock; label: string }): JSX.Element {
           >
             <span class={styles.tabLabel}>{title(pane)}</span>
             <Show when={strip.desktop}>
-              <span data-close aria-hidden="true" class={styles.close} title="Close (Delete)">
+              <span
+                data-close
+                aria-hidden="true"
+                class={styles.close}
+                title="Close (Delete or middle-click)"
+              >
                 ×
               </span>
             </Show>

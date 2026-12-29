@@ -157,6 +157,22 @@ describe("Dock", () => {
     await expectAccessible();
   });
 
+  test("middle-click closes the targeted desktop tab without selecting a background pane", async () => {
+    await page.viewport(1440, 900);
+    const dock = mount(1200);
+    act(() => dock.applyPreset("one"));
+
+    await userEvent.click(tab("Pane B"), { button: "right" });
+    expect(dock.layout()).toEqual(PRESETS[1]?.layout);
+    await userEvent.click(tab("Pane B"), { button: "middle" });
+    expect(dock.layout()).toEqual(group(["a", "c", "d"]));
+    expect(visiblePanels()).toEqual(["a"]);
+
+    await userEvent.click(tab("Pane A"), { button: "middle" });
+    expect(visiblePanels()).toEqual(["c"]);
+    expect(document.activeElement).toBe(tabElement("Pane C"));
+  });
+
   test("closing every pane offers a reset", async () => {
     await page.viewport(1440, 900);
     const dock = mount(1200);
