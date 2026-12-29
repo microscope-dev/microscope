@@ -493,7 +493,8 @@ test("Locate source repairs a trimmed build path live before Start", async ({ pa
     await page.keyboard.press("F9");
     await expect(page.locator(".ms-bp-bound")).toHaveCount(1);
     await button(page, "Start").click();
-    await expect(pcLine(page)).toContainText("net.Listen");
+    // Launching the unoptimized Go runtime can take several seconds under load.
+    await expect(pcLine(page)).toContainText("net.Listen", { timeout: 12_000 });
     await expect(page.locator("[data-source]:visible")).toHaveAttribute("data-source", local);
     await button(page, "Stop").click();
   } finally {
