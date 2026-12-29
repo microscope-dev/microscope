@@ -751,6 +751,10 @@ impl MacosTask {
             }
         }
 
+        // A step can patch while other threads run. The page cannot be executed until it is
+        // restored, so a thread that runs in it meanwhile would die of SIGBUS.
+        let _stopped = self.suspend()?;
+
         self.with_port(|task| -> Result<()> {
             for (page, page_patches) in by_page {
                 // Every step patches. Listing all the regions here took most of a step's time.
