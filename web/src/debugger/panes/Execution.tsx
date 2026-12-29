@@ -82,6 +82,7 @@ export function RunToolbar(props: { session: DebugSession }) {
       <Button variant="danger" {...state("stop")} onClick={s.run.stop} title="Stop (Shift+F5)">
         Stop
       </Button>
+      <Show when={s.ending()}>{(how) => <strong class={styles.ending}>{how()}</strong>}</Show>
     </div>
   );
 }

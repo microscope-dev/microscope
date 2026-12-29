@@ -73,6 +73,9 @@ export const HOLD_MS = 400;
 
 export type DebugSession = ReturnType<typeof createDebugSession>;
 
+/** What the debugger prints just before a program that a signal killed exits. */
+const KILLED = /^the program was terminated by (\S+)/u;
+
 /**
  * Everything the debugger panes share about one session. Panes ask through `request`, never the
  * socket; `epoch` changes on every stop, so a pane that shows program state refetches on it, with
@@ -94,6 +97,7 @@ export function createDebugSession(connection: Connection) {
   const [output, setOutput] = createSignal<OutputLine[]>([]);
   const [epoch, setEpoch] = createSignal(0);
   const [program, setProgram] = createSignal(0);
+  const [ending, setEnding] = createSignal("");
   const [hits, setHits] = createSignal<ReadonlyMap<number, number>>(new Map());
   const [granularity, setGranularity] = createSignal<Granularity>("line");
   const [core, setCore] = createSignal(false);
@@ -108,6 +112,8 @@ export function createDebugSession(connection: Connection) {
   let framesAsked = 0;
   let threadsAsked = 0;
   let sourcesAsked = 0;
+  // The signal that killed the program, if one did.
+  let killedBy = "";
   // Modules came or went since the last stop.
   let modulesMoved = false;
   // What the panes asked at this stop, and the answers.
@@ -399,6 +405,8 @@ export function createDebugSession(connection: Connection) {
           break;
         case "process":
           setCore(isCoreDump(body));
+          killedBy = "";
+          setEnding("");
           moveEpoch();
           setProgram((now) => now + 1);
           break;
@@ -424,7 +432,11 @@ export function createDebugSession(connection: Connection) {
           break;
         case "output":
           if (isRecord(body)) {
-            pushOutput(str(body.category, "console"), str(body.output));
+            const category = str(body.category, "console");
+            pushOutput(category, str(body.output));
+            if (category === "important") {
+              killedBy = KILLED.exec(str(body.output))?.[1] ?? killedBy;
+            }
           }
           break;
         case "breakpoint":
@@ -438,6 +450,13 @@ export function createDebugSession(connection: Connection) {
           }
           break;
         case "exited":
+          if (killedBy !== "") {
+            setEnding(`Program killed by ${killedBy}`);
+          } else if (isRecord(body) && typeof body.exitCode === "number") {
+            setEnding(`Program finished, exit code ${body.exitCode}`);
+          }
+          clearProgramState();
+          break;
         case "terminated":
           clearProgramState();
           break;
@@ -577,6 +596,8 @@ export function createDebugSession(connection: Connection) {
     act,
     epoch,
     phase,
+    /** How the program ended, once it has and this page saw it. */
+    ending: () => (status() === "ended" ? ending() : ""),
     /** Changes when the program does, or its modules have at a stop. */
     program,
     threads,

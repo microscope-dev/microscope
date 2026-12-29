@@ -78,11 +78,11 @@ function program(values: readonly string[]) {
     status,
     presence: () => null,
   };
-  const emit = (event: string, next: SessionStatus) =>
+  const emit = (event: string, next: SessionStatus, about: object = {}) =>
     act(() => {
       setStatus(next);
       for (const listener of listeners) {
-        listener(event, { reason: "step", threadId: 1 });
+        listener(event, { reason: "step", threadId: 1, ...about });
       }
     });
 
@@ -99,11 +99,12 @@ function program(values: readonly string[]) {
     refuse: (command: string) => {
       refuse = command;
     },
+    starts: () => emit("process", "running"),
     runs: () => emit("continued", "running"),
-    ends: () => emit("exited", "ended"),
+    ends: (exitCode = 0) => emit("exited", "ended", { exitCode }),
     /** An event that leaves the status as it is. */
-    says: async (event: string) => {
-      emit(event, status());
+    says: async (event: string, about?: object) => {
+      emit(event, status(), about);
       await settle();
     },
     stops: async () => {
@@ -299,5 +300,24 @@ test("a step asks each thing once, and lists the program again only when it chan
   expect(await asked(() => p.says("invalidated"))).toEqual(["scopes", "variables"]);
   await p.says("module");
   expect(await asked(step)).toEqual(["loadedSources", "modules", ...once]);
+  p.dispose();
+});
+
+test("the run controls say how the program ended, until another starts", async () => {
+  const p = program(["1"]);
+  const page = render(() => <RunToolbar session={p.session} />);
+  const ending = () => page.querySelector("strong")?.textContent;
+  await p.stops();
+  expect(ending()).toBeUndefined();
+  p.ends(2);
+  expect(ending()).toBe("Program finished, exit code 2");
+
+  p.starts();
+  expect(ending()).toBeUndefined();
+  const output = "the program was terminated by SIGSEGV (invalid memory reference)\n";
+  await p.says("output", { category: "stdout", output: output.replace("SIGSEGV", "SIGFPE") });
+  await p.says("output", { category: "important", output });
+  p.ends(139);
+  expect(ending()).toBe("Program killed by SIGSEGV");
   p.dispose();
 });
