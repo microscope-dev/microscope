@@ -32,8 +32,11 @@ fn crash_dump(fixture: &str) -> BTreeMap<u64, Dumped> {
         let (id, rest) = header.split_once(' ').expect("a goroutine header");
         let (_, rest) = rest.split_once('[').expect("a status");
         let (status, rest) = rest.split_once(']').expect("a status");
+        // Go 1.26 has the labels within the brackets.
+        let (status, within) = status.split_once(" labels:").unwrap_or((status, ""));
         let status = status.split(',').next().expect("a status").to_owned();
-        let labels = rest
+        let labels = format!("{within}{rest}");
+        let labels = labels
             .trim_end_matches(':')
             .trim()
             .trim_start_matches('{')

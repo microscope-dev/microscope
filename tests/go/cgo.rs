@@ -101,7 +101,12 @@ async fn a_backtrace_from_c_reaches_the_go_that_called_it() {
 async fn go_that_c_called_shows_the_c_between_and_finishes_into_it() {
     for fixture in BUILDS {
         let mut scenario = stopped_at(fixture, "main.callback").await;
-        let found = segments(&scenario).await;
+        let mut found = segments(&scenario).await;
+        for (_, functions) in &mut found {
+            // Go 1.26 calls `cgocallbackg` through a wrapper of the same name.
+            functions.dedup();
+        }
+
         let context = format!("{fixture}: {found:#?}");
         let [
             (StackSegment::Task, callback),

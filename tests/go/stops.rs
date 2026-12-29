@@ -57,3 +57,20 @@ pub async fn place(scenario: &Scenario) -> (String, u64) {
         location.image.source.map_or(0, |source| source.line.get()),
     )
 }
+
+/// The 27 of the Go 1.27 that built a test program.
+pub fn go_minor(fixture: &str) -> u32 {
+    // The build information is a marker, padding up to 32 bytes, then the release.
+    const MARKER: &[u8] = b"\xff Go buildinf:";
+    let bytes = std::fs::read(Scenario::fixture(fixture)).expect("read the program");
+    let information = bytes
+        .windows(MARKER.len())
+        .position(|window| window == MARKER)
+        .expect("a Go program");
+    let release = String::from_utf8_lossy(&bytes[information + 33..][..16]).into_owned();
+    release
+        .strip_prefix("go1.")
+        .and_then(|minor| minor.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|minor| minor.parse().ok())
+        .unwrap_or_else(|| panic!("{fixture}: built by {release:?}"))
+}

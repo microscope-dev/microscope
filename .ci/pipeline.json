@@ -78,6 +78,13 @@
       "on": ["nightly"],
       "kernel": "lts-6.12",
       "timeout_minutes": 30
+    },
+    "go-latest": {
+      "labels": ["x86_64-linux"],
+      "run": "NEXTEST_PROFILE=ci ./scripts/hermetic.sh python3 scripts/check_latest_go.py",
+      "on": ["nightly"],
+      "kernel": "lts-6.12",
+      "timeout_minutes": 30
     }
   }
 }

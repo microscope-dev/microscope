@@ -1426,6 +1426,14 @@ def _go_tasks() -> list[tuple]:
     return tasks
 
 
+def _go_output_tasks() -> list[tuple]:
+    return [
+        *(task(generate_core, OUT / f"panic-go-{v}.core", 6, CORE_DEFAULT, [OUT / f"panic-go-{v}"], ["env", "GOTRACEBACK=crash", "GODEBUG=tracebacklabels=1", str(OUT / f"panic-go-{v}")]) for v in ("o0", "o2")),
+        task(generate_core, OUT / "crash-go-o0.core", 11, CORE_DEFAULT, [OUT / "crash-go-o0"], [str(OUT / "crash-go-o0")]),
+        *(task(generate_gosym_oracle, OUT / n) for n in ("callers-go", "callers-go-stripped")),
+    ]
+
+
 def _wave_a_rust_go_zig_gallery() -> list[tuple]:
     wave_a: list[tuple] = []
     for base in ("variables", "records", "enums", "globals", "expressions", "generics", "stepping-boundaries", "watch"):
@@ -1616,15 +1624,14 @@ def _wave_d_tasks(cpython_dir: Path, node_dir: Path) -> list[tuple]:
         task(generate_core_without, "executable", "crash-gcc-o0"),
         task(generate_foreign_core),
         task(generate_core, OUT / "tls-modules-musl-gcc-o0.core", 6, CORE_DEFAULT, [OUT / "tls-modules-musl-gcc-o0", OUT / "libtls-modules-musl.so", OUT / "libtls-plugin-musl.so"], [str(OUT / "tls-modules-musl-gcc-o0"), "abort"]),
-        *(task(generate_core, OUT / f"panic-go-{v}.core", 6, CORE_DEFAULT, [OUT / f"panic-go-{v}"], ["env", "GOTRACEBACK=crash", str(OUT / f"panic-go-{v}")]) for v in ("o0", "o2")),
-        *(task(generate_core, OUT / f"crash-{l}-o0.core", 11, CORE_DEFAULT, [OUT / f"crash-{l}-o0"], [str(OUT / f"crash-{l}-o0")]) for l in ("rust", "go", "zig")),
+        *_go_output_tasks(),
+        *(task(generate_core, OUT / f"crash-{l}-o0.core", 11, CORE_DEFAULT, [OUT / f"crash-{l}-o0"], [str(OUT / f"crash-{l}-o0")]) for l in ("rust", "zig")),
         *(task(generate_core, OUT / f"frames-{v}.core", 11, CORE_DEFAULT, [OUT / f"frames-{v}"], [str(OUT / f"frames-{v}"), "crash"]) for v in ("gcc-o0", "gcc-o2", "gcc-o2-nopie", "clang-o0", "clang-o2")),
         *(task(generate_core, OUT / f"tls-modules-{v}.core", 6, CORE_DEFAULT, [OUT / f"tls-modules-{v}"], [str(OUT / f"tls-modules-{v}"), "abort"]) for v in ("musl-clang-static-pie", "gcc-static", "single-thread-clang-static")),
         *(task(generate_core, OUT / f"tls-modules-glibc{v}.core", 6, CORE_DEFAULT, [OUT / f"tls-modules-glibc{v}", OUT / f"libtls-modules-glibc{v}.so", OUT / f"libtls-plugin-glibc{v}.so"], [str(OUT / f"tls-modules-glibc{v}"), "abort"]) for v in ("2.27", "2.31", "2.35")),
         *(task(generate_core, OUT / f"locations-{v}.core", 6, CORE_DEFAULT, [OUT / f"locations-{v}", OUT / "liblocations.so"], [str(OUT / f"locations-{v}"), "abort"]) for v in ("gcc-o2", "gcc-o2-nopie", "clang-o2")),
         *(task(generate_core, OUT / f"vdso-{v}-{m}.core", 11, CORE_DEFAULT, [OUT / f"vdso-{v}"], [str(OUT / f"vdso-{v}"), m]) for v in VDSO_VARIANTS for m in ("clock", "time")),
         *(task(generate_function_type_oracle, OUT / f"function-types-{c}-o0") for c in ("gcc", "clang")),
-        *(task(generate_gosym_oracle, OUT / n) for n in ("callers-go", "callers-go-stripped")),
         *(task(generate_disassembly_oracle, OUT / n) for n in ("crash-gcc-o0", "crash-gcc-o2-nopie", "crash-clang-o2", "crash-rust-o0", "crash-zig-o0", "libcrash.so", "libelf-symbols-gcc.so", "libelf-symbols-stripped.so")),
     ]
 
@@ -1693,7 +1700,8 @@ def main() -> int:
             return 0
         if sys.argv[1:] == ["go"]:
             with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_JOBS) as pool:
-                run_parallel(pool, _go_tasks())
+                run_parallel(pool, [*_go_tasks(), task(build_go, Path("scripts/gosym-oracle"), GOSYM_ORACLE)])
+                run_parallel(pool, _go_output_tasks())
             return 0
         if sys.argv[1:] != ["tokio"]:
             print(f"usage: {sys.argv[0]} [go|tokio|macho|visualizers]", file=sys.stderr)

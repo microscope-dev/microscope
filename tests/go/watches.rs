@@ -6,10 +6,16 @@ use microscope::{
     WatchpointInvalidation,
 };
 
-use crate::stops::{address, integer};
+use crate::stops::{address, go_minor, integer};
 use crate::support::Scenario;
 
-const BUILDS: [&str; 2] = ["watched-go-o0", "watched-go-o2"];
+/// Go 1.26 does not say where an optimized function keeps `counter`.
+fn builds() -> &'static [&'static str] {
+    match go_minor("watched-go-o2") {
+        ..=26 => &["watched-go-o0"],
+        27.. => &["watched-go-o0", "watched-go-o2"],
+    }
+}
 
 async fn watching(fixture: &str, access: WatchAccess) -> (Scenario, Watchpoint, i128, u64) {
     let mut scenario = crate::invariants::checked(fixture);
@@ -60,7 +66,7 @@ async fn select_caller(scenario: &Scenario) {
 
 #[tokio::test]
 async fn a_watched_local_follows_its_stack_until_its_function_returns() {
-    for fixture in BUILDS {
+    for fixture in builds() {
         for access in [WatchAccess::Change, WatchAccess::ReadWrite] {
             let context = format!("{fixture} {access:?}");
             let (mut scenario, watchpoint, task, before) = watching(fixture, access).await;
@@ -158,7 +164,7 @@ async fn a_watched_local_follows_its_stack_until_its_function_returns() {
 
 #[tokio::test]
 async fn a_disabled_watch_stays_disarmed_while_its_stack_moves() {
-    for fixture in BUILDS {
+    for fixture in builds() {
         let (mut scenario, watchpoint, _, _) = watching(fixture, WatchAccess::Change).await;
         let disabled = scenario
             .operation(

@@ -2,7 +2,7 @@ use std::process::Stdio;
 
 use microscope::{BreakpointSpec, LaunchOptions, LineNumber, StepKind, StopReason};
 
-use crate::stops::{integer, place};
+use crate::stops::{go_minor, integer, place};
 use crate::support::{self, Scenario};
 
 const BUILDS: [&str; 2] = ["ranges-go-o0", "ranges-go-o2"];
@@ -254,9 +254,15 @@ const fn over() -> StopReason {
 #[tokio::test]
 async fn a_backtrace_marks_the_iterators_between_a_body_and_its_loop() {
     for fixture in BUILDS {
+        // Go 1.26 names a closure after the function it was inlined into.
+        let evens = match go_minor(fixture) {
+            ..=26 if fixture == "ranges-go-o2" => "main.evens.Evens.func1",
+            _ => "main.Evens.func1",
+        };
+
         for (marker, function, iterator) in [
             ("// WALK: counted add", "main.counted", "main.Count.func1"),
-            ("// WALK: evens add", "main.evens", "main.Evens.func1"),
+            ("// WALK: evens add", "main.evens", evens),
         ] {
             let context = format!("{fixture} {function}");
             let scenario = in_the_body(fixture, marker).await;
