@@ -307,3 +307,154 @@ test.describe("debugger source and breakpoints", () => {
     }
   });
 });
+
+async function quick(page: Page, query: string, side = false) {
+  await page.keyboard.press("Control+p");
+  const input = page.getByRole("combobox", { name: "Open file" });
+  await input.fill(query);
+  await expect(page.getByRole("listbox").getByRole("option").first()).toBeVisible();
+  await input.press(side ? "Control+Enter" : "Enter");
+  await expect(input).toHaveCount(0);
+}
+
+test("a deep link, Quick Open and execution each put F9 on the right line", async ({ page }) => {
+  const app = await localApp([fixture("basic")]);
+  try {
+    const url = new URL(app.control);
+    url.searchParams.set("src", basicSource);
+    url.searchParams.set("line", "10");
+    await page.goto(url.toString());
+    await expect(page.locator(".ms-target")).toContainText("uint64_t first");
+    await page.locator(".cm-content").focus();
+    await page.keyboard.press("F9");
+    await expect(page.locator(".ms-bp-bound")).toHaveCount(1);
+    await button(page, "Start").click();
+    await expect(pcLine(page)).toContainText("uint64_t first");
+    await quick(page, ":12");
+    await expect(page.locator(".cm-content")).toBeFocused();
+    await page.keyboard.press("F9");
+    await expect(page.locator(".ms-bp-bound")).toHaveCount(2);
+    await expect(page.locator(".ms-target")).toContainText("return first");
+    await expect(pcLine(page)).toContainText("uint64_t first");
+    await page.getByRole("button", { name: /Paused at basic\.c:10/u }).click();
+    await expect(page.locator(".ms-target")).toHaveCount(0);
+    await button(page, "Continue").click();
+    await expect(pcLine(page)).toContainText("return first");
+  } finally {
+    await app.stop();
+  }
+});
+
+test("independent split cursors, history, preview cancellation and reload", async ({ page }) => {
+  const app = await localApp([fixture("basic")]);
+  try {
+    await openBasic(page, app.control);
+    await quick(page, ":10");
+    await page.getByRole("tab", { name: /basic\.c/u }).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Split Right" }).click();
+    const editors = page.locator("[data-source]:visible");
+    await expect(editors).toHaveCount(2);
+    await quick(page, ":12");
+    const markers = page.locator(".ms-target:visible");
+    await expect(markers).toHaveText([/uint64_t first/u, /return first/u]);
+    await page.keyboard.press("Control+p");
+    const input = page.getByRole("combobox", { name: "Open file" });
+    await input.fill(":6");
+    await input.press("ArrowDown");
+    await expect(markers.last()).toContainText("return microscope_value");
+    await expect(page).toHaveURL(/[?&]line=12/u);
+    await input.press("Escape");
+    await expect(editors.last().locator(".cm-content")).toBeFocused();
+    await page.keyboard.press("F9");
+    await expect(page.locator(".ms-bp-bound")).toHaveCount(2);
+    await editors.first().locator(".cm-content").focus();
+    await page.keyboard.press("F9");
+    await expect(page.locator(".ms-bp-bound")).toHaveCount(4);
+    await tab(page, "Breakpoints");
+    const list = page.getByRole("list", { name: "Breakpoints" });
+    await expect(list).toContainText("basic.c:10");
+    await expect(list).toContainText("basic.c:12");
+    await page.reload();
+    await expect(markers).toHaveText([/uint64_t first/u, /return first/u]);
+    await page
+      .getByRole("tab", { name: /basic\.c/u })
+      .last()
+      .click({ button: "middle" });
+    await expect(editors).toHaveCount(1);
+    await expect(page.locator(".ms-bp-bound")).toHaveCount(2);
+    await quick(page, ":6");
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await expect(markers).toHaveText(/uint64_t first/u);
+    await page.getByRole("button", { name: "Forward", exact: true }).click();
+    await expect(markers).toHaveText(/return microscope_value/u);
+  } finally {
+    await app.stop();
+  }
+});
+
+test("a project file can be found before launch, rearranged, searched, and reopened", async ({
+  page,
+}) => {
+  const app = await localApp([fixture("basic")]);
+  try {
+    await openBasic(page, app.control);
+    await quick(page, "line-sliding.c:6");
+    const first = page.getByRole("tab", { name: /basic\.c/u });
+    const moved = page.getByRole("tab", { name: /line-sliding\.c/u });
+    await expect(moved).toHaveAttribute("aria-selected", "true");
+    await moved.dragTo(first, { targetPosition: { x: 3, y: 10 } });
+    const strip = page.getByRole("tablist").first();
+    await expect(strip.getByRole("tab").first()).toHaveText(/line-sliding\.c/u);
+    await moved.click({ button: "middle" });
+    await page.getByRole("button", { name: "Files", exact: true }).click();
+    const side = page.getByRole("complementary", { name: "Source navigation" });
+    await side.getByRole("searchbox", { name: "Filter files" }).fill("line-sliding.c");
+    await side.getByRole("button", { name: "line-sliding.c", exact: true }).click();
+    await expect(moved).toBeVisible();
+    await page.keyboard.press("Control+Shift+f");
+    const input = side.getByRole("searchbox", { name: "Search text" });
+    await input.fill("uint64_t second = breakpoint_target();");
+    await input.press("Enter");
+    await side
+      .getByRole("button", { name: /^11 .*uint64_t second/u })
+      .first()
+      .click();
+    await expect(page.locator(".ms-target:visible")).toContainText("uint64_t second");
+    await expect(input).toHaveValue("uint64_t second = breakpoint_target();");
+    await side.getByRole("button", { name: "Close sidebar" }).click();
+    await page.locator(".cm-content:visible").focus();
+    await page.keyboard.press("Control+f");
+    const find = page.getByRole("textbox", { name: "Find in file" });
+    await find.fill("uint64_t first");
+    await find.press("Enter");
+    await expect(page).toHaveURL(/[?&]line=10/u);
+    await find.press("Escape");
+    await quick(page, "@breakpoint_target");
+    await expect(page.locator(".ms-target:visible")).toContainText("breakpoint_target(void)");
+  } finally {
+    await app.stop();
+  }
+});
+
+test("Locate source repairs a trimmed build path live before Start", async ({ page }) => {
+  const app = await localApp([fixture("server-go-trimpath")]);
+  const local = path.join(root, "tests", "fixtures", "go", "server", "main.go");
+  try {
+    await page.goto(app.control);
+    await expect(status(page)).toContainText("Program loaded");
+    await quick(page, "microscope.test/server/main.go:24");
+    const locate = page.getByRole("button", { name: "Locate source…" });
+    await expect(locate).toBeVisible();
+    page.on("dialog", (dialog) => dialog.accept(dialog.type() === "prompt" ? local : ""));
+    await locate.click();
+    await expect(page.locator(".ms-target")).toContainText("net.Listen");
+    await page.keyboard.press("F9");
+    await expect(page.locator(".ms-bp-bound")).toHaveCount(1);
+    await button(page, "Start").click();
+    await expect(pcLine(page)).toContainText("net.Listen");
+    await expect(page.locator("[data-source]:visible")).toHaveAttribute("data-source", local);
+    await button(page, "Stop").click();
+  } finally {
+    await app.stop();
+  }
+});

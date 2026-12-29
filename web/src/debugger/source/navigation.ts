@@ -71,11 +71,7 @@ export async function navigateApi<T>(body: object, signal?: AbortSignal): Promis
 }
 
 type Reply = { trust?: string; server: string; hits?: Hit[] };
-function waitForIndex(
-  action: object,
-  current: () => boolean,
-  waiting: () => void,
-): Promise<Reply> {
+function waitForIndex(action: object, current: () => boolean, waiting: () => void): Promise<Reply> {
   const started = performance.now();
   const poll = async (): Promise<Reply> => {
     if (!current()) throw new Error("Navigation cancelled");

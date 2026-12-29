@@ -662,6 +662,7 @@ fn initialize() -> Value {
         "supportsMemoryEvent": true,
         "supportsProgressReporting": true,
         "supportsMicroscopeDrawings": true,
+        "requireExactSourcePaths":true,
     })
 }
 

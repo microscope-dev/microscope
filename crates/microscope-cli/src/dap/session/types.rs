@@ -229,6 +229,7 @@ pub struct ClientSupport {
 
     /// The client draws values with renderers, as `microscope web` does.
     pub drawings: bool,
+    pub exact_paths: bool,
 }
 
 impl ClientSupport {
@@ -244,6 +245,7 @@ impl ClientSupport {
         run_in_terminal: false,
         start_debugging: false,
         drawings: false,
+        exact_paths: false,
     };
 }
 

@@ -355,6 +355,7 @@ impl Session {
             run_in_terminal: arguments.supports_run_in_terminal_request.unwrap_or(false),
             start_debugging: arguments.supports_start_debugging_request.unwrap_or(false),
             drawings: arguments.supports_microscope_drawings.unwrap_or(false),
+            exact_paths: arguments.require_exact_source_paths.unwrap_or(false),
         };
         self.phase = Phase::Initialized { configured: false };
         self.client.respond(header, Ok(capabilities())).await?;
@@ -591,23 +592,24 @@ impl Session {
             return recorded.clone();
         }
 
-        // An absolute path identifies one file. A different checkout (or an
-        // unloaded module) can have the same suffix. Require an explicit map.
-        if client.is_absolute() {
+        // Project browsers can open unrelated files. They only bind canonical
+        // identities or explicit maps. External editors also support Go trimpath
+        // builds via unique multi-component suffixes of relative build paths.
+        if self.support.exact_paths {
             return client.to_owned();
         }
 
         let components = client.components().collect::<Vec<_>>();
 
-        for kept in (1..=components.len()).rev() {
+        let minimum = if client.is_absolute() { 2 } else { 1 };
+        for kept in (minimum..=components.len()).rev() {
             let suffix = components
                 .iter()
                 .skip(components.len() - kept)
                 .collect::<PathBuf>();
-            let mut matches = image
-                .source_files()
-                .iter()
-                .filter(|file| file.path.ends_with(&suffix));
+            let mut matches = image.source_files().iter().filter(|file| {
+                (!client.is_absolute() || file.path.is_relative()) && file.path.ends_with(&suffix)
+            });
             if let (Some(only), None) = (matches.next(), matches.next()) {
                 return only.path.as_ref().clone();
             }
