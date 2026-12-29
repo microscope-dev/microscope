@@ -94,8 +94,11 @@ pub fn parse_text_level(text: &str) -> Option<(u8, &'static str)> {
     if first.is_empty() {
         return None;
     }
-    if is_rust_panic_header(first) {
+    if is_rust_panic_header(first) || is_go_panic(text) {
         return try_parse_level_str("ERROR");
+    }
+    if is_go_crash_header(first) {
+        return try_parse_level_str("FATAL");
     }
 
     let prefix = strip_ansi_prefix(first, 96);
@@ -220,6 +223,64 @@ pub fn is_stack_continuation(line: &str) -> bool {
 #[must_use]
 pub fn is_rust_panic_header(line: &str) -> bool {
     line.starts_with("thread '") && line.contains(" panicked at ")
+}
+
+/// `goroutine 7 [chan receive, 2 minutes]:`, and `[running] {job: resize}:` with
+/// labels since Go 1.27.
+fn is_go_stack_header(line: &str) -> bool {
+    line == "runtime stack:"
+        || (line.starts_with("goroutine ") && (line.ends_with("]:") || line.ends_with("}:")))
+}
+
+/// What Go prints before the stacks when it ends a program, besides `panic: `.
+fn is_go_crash_header(line: &str) -> bool {
+    line.starts_with("fatal error: ") || line == "SIGQUIT: quit"
+}
+
+/// Returns true for a panic that the program or `net/http` caught and logged.
+fn is_go_panic(text: &str) -> bool {
+    let mut lines = text.lines();
+    let first = lines.next().unwrap_or_default();
+    first.contains("http: panic serving ")
+        || (first.contains("panic") && lines.next().is_some_and(is_go_stack_header))
+}
+
+/// Returns true if `line` goes on the stacks, or what is before them, that Go
+/// prints for a panic. `pending` has the lines so far.
+#[must_use]
+pub fn continues_go_panic(pending: &str, line: &str) -> bool {
+    let first = pending.lines().next().unwrap_or_default();
+    let in_stack = is_go_stack_header(first)
+        || pending.contains("\ngoroutine ")
+        || pending.contains("\nruntime stack:");
+    if in_stack {
+        // `main.(*Store).Save(0x1, {0x2, 0x3})`
+        let call = line.ends_with(')')
+            && line.split_once('(').is_some_and(|(name, _)| {
+                name == "panic" || (name.contains('.') && !name.contains(' '))
+            });
+        // `rip    0x40d96e`
+        let mut words = line.split_whitespace();
+        let register = words.next().is_some_and(|name| name.len() <= 6)
+            && words.next().is_some_and(|value| value.starts_with("0x"))
+            && words.next().is_none();
+        return call
+            || register
+            || line.is_empty()
+            || is_go_stack_header(line)
+            || line.starts_with("created by ")
+            || (line.starts_with("...") && line.ends_with(" elided..."));
+    }
+
+    if first.starts_with("panic: ") || is_go_crash_header(first) {
+        return line.is_empty()
+            || is_go_stack_header(line)
+            || ["\t", "[signal ", "PC=0x"]
+                .iter()
+                .any(|start| line.starts_with(start));
+    }
+
+    first.contains("panic") && is_go_stack_header(line)
 }
 
 /// Returns true for lines that begin or chain a Python traceback.

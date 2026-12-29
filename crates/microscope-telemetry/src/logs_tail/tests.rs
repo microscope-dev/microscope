@@ -298,3 +298,79 @@ fn rotation_rename_truncation_partial_and_restart_torture_loses_and_duplicates_z
         "torture test must lose zero lines and duplicate zero lines in exact order"
     );
 }
+
+#[test]
+fn a_go_panic_is_one_record() {
+    let stack = "goroutine 1 [running]:\n\
+                 main.(*Store).Save(0x1, {0x2, 0x3})\n\
+                 \t/srv/main.go:21 +0x6b\n\
+                 panic({0x56e718?, 0x4aebf8?})\n\
+                 \t/usr/lib/go/src/runtime/panic.go:859 +0x125\n\
+                 ...12 frames elided...\n\
+                 main.main()\n\
+                 \t/srv/main.go:22 +0x176";
+    let worker = "goroutine 10 gp=0x5886c0 m=0 mp=0x589480 [chan receive, 2 minutes] {job: resize}:\n\
+                  main.work[...](...)\n\
+                  \t/srv/main.go:40\n\
+                  created by main.main in goroutine 1\n\
+                  \t/srv/main.go:75 +0x9bf";
+
+    for (header, report, severity) in [
+        ("a panic", format!("panic: disk failed\n\n{stack}"), 21),
+        (
+            "a panic in a deferred function",
+            format!("panic: first [recovered]\n\tpanic: again\n\tsecond line\n\n{stack}"),
+            21,
+        ),
+        (
+            "a nil pointer",
+            format!("panic: runtime error: nil\n[signal SIGSEGV: code=0x1 pc=0xad]\n\n{stack}"),
+            21,
+        ),
+        (
+            "a crash with several goroutines",
+            format!("fatal error: all goroutines are asleep - deadlock!\n\n{stack}\n\n{worker}"),
+            21,
+        ),
+        (
+            "SIGQUIT",
+            format!(
+                "SIGQUIT: quit\nPC=0x40d96e m=0 sigcode=0\n\n{worker}\n\nrax    0xca\nrip    0x40d96e"
+            ),
+            21,
+        ),
+        (
+            "a panic in a handler",
+            format!("2026/12/28 23:56:46 http: panic serving 127.0.0.1:57102: boom\n{stack}"),
+            17,
+        ),
+        (
+            "a panic that the program logs",
+            format!("2026/12/28 23:57:17 panic: boom\n{stack}"),
+            17,
+        ),
+        ("a stack on its own", stack.to_owned(), 0),
+    ] {
+        let mut joiner = MultilineJoiner::default();
+        let mut records = Vec::new();
+        let after = "2026/12/28 23:57:18 next (request)";
+        let lines = std::iter::once("server started").chain(report.lines());
+        for line in lines.chain([after, "saved (4 items)", "goroutine pool ready", ""]) {
+            records.extend(joiner.push(1, "stderr", line, 1).map(|(.., body)| body));
+        }
+
+        assert_eq!(
+            records,
+            [
+                "server started",
+                &report,
+                after,
+                "saved (4 items)",
+                "goroutine pool ready"
+            ],
+            "{header}"
+        );
+        let level = crate::logs_parse::parse_text_level(&report).map_or(0, |(level, _)| level);
+        assert_eq!(level, severity, "{header}");
+    }
+}

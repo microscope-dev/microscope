@@ -11,8 +11,9 @@ use regex::Regex;
 pub use crate::logs_parse::is_stack_continuation;
 use crate::{
     logs_parse::{
-        is_python_exception_line, is_python_traceback_chain, is_python_traceback_header,
-        is_rust_panic_header, parse_level_value, parse_text_level, strip_ansi_prefix,
+        continues_go_panic, is_python_exception_line, is_python_traceback_chain,
+        is_python_traceback_header, is_rust_panic_header, parse_level_value, parse_text_level,
+        strip_ansi_prefix,
     },
     normalizer::{RawLog, RawSenderContext, unix_now_ns},
     otlp_json::{parse_hex_16, parse_hex_u64},
@@ -281,7 +282,9 @@ impl MultilineJoiner {
         } else {
             let message_follows =
                 is_rust_panic_header(&self.pending_buf) && !self.pending_buf.contains('\n');
-            message_follows || is_stack_continuation(line)
+            message_follows
+                || is_stack_continuation(line)
+                || continues_go_panic(&self.pending_buf, line)
         };
 
         if is_cont && self.pending_buf.len() + 1 + line.len() <= MAX_LOG_BODY_BYTES {
