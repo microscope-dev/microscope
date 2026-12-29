@@ -18,8 +18,9 @@ export interface Focus {
 
 /** Reads a file through the local server; the error says why it cannot be shown. */
 export async function fetchSource(path: string, signal?: AbortSignal): Promise<string> {
-  // The server reads every path from the root, so a relative one needs its slash too.
-  const url = `/api/source${path.startsWith("/") ? "" : "/"}${path
+  // Only the adapter can resolve a relative path recorded at build time.
+  if (!path.startsWith("/")) throw new Error("Source path could not be resolved: " + path);
+  const url = `/api/source${path
     .split("/")
     .map((part) => encodeURIComponent(part))
     .join("/")}`;
@@ -304,9 +305,13 @@ function Editor(props: Props & { preview: boolean }) {
           onCursor: (line) => {
             if (!preview && ready()) nav.cursor(id, line);
           },
-          onSymbol: (at, e, menu) => {
-            if (!preview && ready()) nav.symbolMouse(id, at, e, menu);
-          },
+          ...(!preview && untrack(s.canControl)
+            ? {
+                onSymbol: (at, e, menu) => {
+                  if (ready()) nav.symbolMouse(id, at, e, menu);
+                },
+              }
+            : {}),
         });
         setEditor(instance);
         return instance;

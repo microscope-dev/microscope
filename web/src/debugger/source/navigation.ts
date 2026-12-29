@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect as effect, createMemo, createSignal, onSettled, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, onSettled, untrack } from "solid-js";
 
 import { isRecord } from "../../api";
 import type { Documents, Dock } from "../../dock/Dock";
@@ -23,8 +23,8 @@ import { basename, directory, inventory, titleOf, type Hit } from "./finder";
 
 // Navigation callbacks read the current dock once, without subscribing to
 // changes made by their own commands.
-function createEffect<T>(watch: () => T, run: (value: T) => void | (() => void)) {
-  effect(watch, (value) => untrack(() => run(value)));
+function watchNavigation<T>(watch: () => T, run: (value: T) => void | (() => void)) {
+  createEffect(watch, (value) => untrack(() => run(value)));
 }
 interface Place extends Focus {
   column?: number;
@@ -219,7 +219,21 @@ export function createNavigation(
           typeof tab.place.line !== "number"
         )
           continue;
-        make(tab.id, tab.place as unknown as Place, tab.temporary === true);
+        const { src, line, snapshot: savedPosition } = tab.place;
+        if (!Number.isSafeInteger(line) || line < 0) continue;
+        const place: Place = { src, line };
+        if (isRecord(savedPosition)) {
+          const { anchor, head, top, left } = savedPosition;
+          if (
+            typeof anchor === "number" &&
+            typeof head === "number" &&
+            typeof top === "number" &&
+            typeof left === "number" &&
+            [anchor, head, top, left].every((n) => Number.isFinite(n))
+          )
+            place.snapshot = { anchor, head, top, left };
+        }
+        make(tab.id, place, tab.temporary === true);
         sequence = Math.max(sequence, Number(tab.id.slice(5)) || 0);
       }
       const layout = parseLayout(
@@ -292,7 +306,7 @@ export function createNavigation(
       : ((how === "follow" && matching.includes(followingView) ? followingView : undefined) ??
         matching.find((id) => id === origin && !side) ??
         matching.find((id) => dest?.panes.includes(id)) ??
-        (side ? undefined : matching[0]));
+        (side ? matching.find((id) => !group.panes.includes(id)) : matching[0]));
     const prior = visit();
     const deliberate = how === "open" || how === "side";
     if (deliberate && prior && !same(prior.place, place)) {
@@ -370,6 +384,7 @@ export function createNavigation(
   const cursor = (id: string, line: number) => {
     const v = views.get(id);
     if (!v) return;
+    if (panel()?.mode === "results" && pendingSymbol === generation) cancel();
     v.line = line;
     following = s.status() === "loaded";
     interacted = true;
@@ -587,12 +602,22 @@ export function createNavigation(
         directory: directoryMap,
       });
       if (!isRecord(body) || typeof body.path !== "string") return;
-      const v = views.get(id);
-      if (v && v.place.src === recorded) {
-        v.place = { src: body.path, line: v.line, focus: true };
-        update();
-        publish(v);
+      const resolved = body.path;
+      for (const v of views.values()) {
+        if (v.place.src !== recorded) continue;
+        v.place = { src: resolved, line: v.line, focus: v.id === active };
+        if (v.id === active) publish(v);
       }
+      const remap = (list: Visit[]) =>
+        list.map((entry) =>
+          entry.place.src === recorded
+            ? { ...entry, place: { ...entry.place, src: resolved } }
+            : entry,
+        );
+      setBack(remap);
+      setForward(remap);
+      setRecent((list) => list.map((src) => (src === recorded ? resolved : src)));
+      update();
       await s.refreshLoadedSources();
       void scan();
     } catch (error) {
@@ -600,13 +625,13 @@ export function createNavigation(
     }
   }
   let scanKey = "";
-  createEffect(
+  watchNavigation(
     () => [s.phase(), s.program()] as const,
     ([phase]) => {
       if (phase !== "idle") s.refreshLoadedSources().catch(() => {});
     },
   );
-  createEffect(s.loadedSources, (list) => {
+  watchNavigation(s.loadedSources, (list) => {
     const program = list.filter((f) => !f.deemphasized && !f.path.startsWith("<"));
     const next = program.map((p) => p.path).join("\n");
     if (next && scanKey !== next) {
@@ -655,7 +680,7 @@ export function createNavigation(
     }
   });
 
-  createEffect(connection.state, (state) => {
+  watchNavigation(connection.state, (state) => {
     if (state.kind !== "open" || key) return;
     if (state.hello.sessionKey)
       key = "microscope-files:" + state.hello.role + ":" + state.hello.sessionKey;
@@ -664,7 +689,7 @@ export function createNavigation(
       queueMicrotask(() => show(initial, "initial"));
     }
   });
-  createEffect(
+  watchNavigation(
     () => [getDock().layout(), getDock().focus()] as const,
     ([layout, selected]) => {
       if (
@@ -679,7 +704,7 @@ export function createNavigation(
       }
     },
   );
-  createEffect(
+  watchNavigation(
     () => [getDock().layout(), revision(), pinned()] as const,
     () => {
       if (!key) return;
@@ -687,12 +712,21 @@ export function createNavigation(
       return () => clearTimeout(timer);
     },
   );
-  createEffect(s.stepping, (n) => {
-    if (n) following = true;
+  watchNavigation(s.status, (status) => {
+    const v = views.get(followingView);
+    if (status === "ended" && following && v) {
+      v.line = 0;
+      if (active === v.id) publish(v);
+      update();
+    }
+  });
+  let explicitStep = false;
+  watchNavigation(s.stepping, (n) => {
+    if (n) explicitStep = following = true;
   });
   let lastStop = "";
   let lastPick = 0;
-  createEffect(
+  watchNavigation(
     () => [s.frame(), s.stops()[0]?.seq, s.framePick()] as const,
     ([frame, seq, pick]) => {
       const explicit = pick !== lastPick;
@@ -702,7 +736,9 @@ export function createNavigation(
       const stamp = String(seq) + ":" + frame.id + ":" + frame.source.path + ":" + frame.line;
       if (!explicit && stamp === lastStop) return;
       lastStop = stamp;
-      if (following && !picker() && (explicit || panel()?.mode !== "search"))
+      const reveal = explicit || explicitStep || panel()?.mode !== "search";
+      explicitStep = false;
+      if (following && !picker() && reveal)
         show({ src: frame.source.path, line: frame.line }, "follow");
     },
   );
@@ -758,77 +794,81 @@ export function createNavigation(
           title: "Text matches",
           hits: data.hits,
           detail:
-            (data.limited ? "Partial results · " : "") +
+            (data.limited ? "Partial results, " : "") +
             data.hits.length +
             " matching lines" +
-            (data.skipped ? " · " + data.skipped + " skipped" : ""),
+            (data.skipped ? ", " + data.skipped + " skipped" : ""),
         });
     } catch (error) {
       if (ticket === generation) report(error);
     }
   }
+  let pendingSymbol = -1;
   async function resolve(id: string, at: Position, references = false, side = false) {
     const src = path(id);
     if (!src || !at.word || !s.canControl()) return;
     setQuery(at.word);
     following = false;
     const ticket = ++generation;
-    const action = { action: "resolve", path: src, line: at.line, column: at.column, references };
-    const title = (references ? "References to " : "Definitions of ") + at.word;
-    const display = (label: string, hits: Hit[], detail: string) => {
-      if (ticket !== generation) return;
-      setResults({ title: label, hits, detail });
-      sidebar("results", id);
-    };
-    display(title, [], "Checking language server…");
-    let reason = "No resolved target";
+    pendingSymbol = ticket;
+    const stillHere = () =>
+      ticket === generation && active === id && path(id) === src && here(id)?.active === id;
     try {
-      let result = await navigateApi<Reply>({ ...action, trusted: false });
-      if (ticket !== generation) return;
-      if (
-        result.trust &&
-        window.confirm(
-          "Trust " +
-            result.trust +
-            "? " +
-            result.server +
-            " can run project code. Start it for source navigation?",
-        )
-      ) {
-        // Newly started servers may legally return empty results while indexing.
-        // Keep the debugger usable, stop retrying as soon as the reader moves on.
-        result = await waitForIndex(
-          action,
-          () => ticket === generation,
-          () => {
+      const action = { action: "resolve", path: src, line: at.line, column: at.column, references };
+      const title = (references ? "References to " : "Definitions of ") + at.word;
+      const display = (label: string, hits: Hit[], detail: string) => {
+        if (!stillHere()) return;
+        setResults({ title: label, hits, detail });
+        sidebar("results", id);
+      };
+      display(title, [], "Checking language server…");
+      let reason = "No resolved target";
+      try {
+        let result = await navigateApi<Reply>({ ...action, trusted: false });
+        if (!stillHere()) return;
+        if (
+          result.trust &&
+          window.confirm(
+            "Trust " +
+              result.trust +
+              "? " +
+              result.server +
+              " can run project code. Start it for source navigation?",
+          )
+        ) {
+          // Newly started servers may legally return empty results while indexing.
+          // Keep the debugger usable, stop retrying as soon as the reader moves on.
+          result = await waitForIndex(action, stillHere, () => {
             display(title, [], "Waiting for the language server to index this project…");
-          },
-        );
+          });
+        }
+        if (!stillHere()) return;
+        if (result.hits?.length) {
+          if (!references && result.hits.length === 1 && result.hits[0]) {
+            jump(result.hits[0], side, id);
+            setPanel(null);
+          } else display(title, result.hits, basename(result.server));
+          return;
+        }
+        reason = result.trust
+          ? "Language server not started"
+          : basename(result.server) + " found no target or is indexing. Retry or search.";
+      } catch (error) {
+        reason = error instanceof Error ? error.message : String(error);
       }
-      if (ticket !== generation) return;
-      if (result.hits?.length) {
-        if (!references && result.hits.length === 1 && result.hits[0]) {
-          jump(result.hits[0], side, id);
-          setPanel(null);
-        } else display(title, result.hits, basename(result.server));
-        return;
-      }
-      reason = result.trust
-        ? "Language server not started"
-        : basename(result.server) + " found no target or is indexing. Retry or search.";
-    } catch (error) {
-      reason = error instanceof Error ? error.message : String(error);
+      const found = references ? [] : await symbols(at.word, "", all());
+      const exact = found.filter((hit) => hit.name?.split("::").at(-1) === at.word);
+      const candidates = exact.length > 0 ? exact : found;
+      if (!stillHere()) return;
+      display(
+        references ? "Search for “" + at.word + "”" : "Possible definitions of " + at.word,
+        candidates,
+        reason,
+      );
+      setQuery(at.word);
+    } finally {
+      if (pendingSymbol === ticket) pendingSymbol = -1;
     }
-    const found = references ? [] : await symbols(at.word, "", all());
-    const exact = found.filter((hit) => hit.name?.split("::").at(-1) === at.word);
-    const candidates = exact.length > 0 ? exact : found;
-    if (ticket !== generation) return;
-    display(
-      references ? "Search for “" + at.word + "”" : "Possible definitions of " + at.word,
-      candidates,
-      reason,
-    );
-    setQuery(at.word);
   }
   const symbol = (id: string, references = false, side = false) => {
     const at = view(id)?.editor?.position();
@@ -880,7 +920,7 @@ export function createNavigation(
       else if (pressed === "f" && path(active) && document.activeElement?.closest("[data-source]"))
         setFind({ id: active });
       else return;
-    } else if (pressed === "f12") symbol(active, e.shiftKey);
+    } else if (pressed === "f12" && s.canControl()) symbol(active, e.shiftKey);
     else if (pressed === "escape" && popup()) setPopup(null);
     else return;
     e.preventDefault();
@@ -933,7 +973,10 @@ export function createNavigation(
     all,
     setAll,
     filter,
-    setFilter,
+    setFilter: (value: string) => {
+      interacted = true;
+      setFilter(value);
+    },
     expanded,
     setExpanded,
     scroll,

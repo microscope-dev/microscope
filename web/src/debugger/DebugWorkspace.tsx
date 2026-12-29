@@ -313,11 +313,30 @@ function Debugger(props: DebuggerProps) {
           shortcut: "Ctrl+G",
           run: () => nav.openPicker(":"),
         },
-        { kind: "item", id: "outline", label: "File outline…", run: () => nav.openPicker("@") },
-        { kind: "item", id: "symbols", label: "Go to symbol…", run: () => nav.openPicker("#") },
+        {
+          kind: "item",
+          id: "outline",
+          get disabled() {
+            return !session.canControl();
+          },
+          label: "File outline…",
+          run: () => nav.openPicker("@"),
+        },
+        {
+          kind: "item",
+          id: "symbols",
+          get disabled() {
+            return !session.canControl();
+          },
+          label: "Go to symbol…",
+          run: () => nav.openPicker("#"),
+        },
         {
           kind: "item",
           id: "definition",
+          get disabled() {
+            return !session.canControl();
+          },
           label: "Go to Definition",
           shortcut: "F12",
           run: () => nav.symbol(nav.current()),
@@ -325,12 +344,18 @@ function Debugger(props: DebuggerProps) {
         {
           kind: "item",
           id: "side-definition",
+          get disabled() {
+            return !session.canControl();
+          },
           label: "Open Definition to Side",
           run: () => nav.symbol(nav.current(), false, true),
         },
         {
           kind: "item",
           id: "references",
+          get disabled() {
+            return !session.canControl();
+          },
           label: "Find References",
           shortcut: "Shift+F12",
           run: () => nav.symbol(nav.current(), true),

@@ -19,7 +19,7 @@ export function titleOf(path: string, others: readonly string[]) {
     peers.some((other) => other.endsWith("/" + parts.slice(-count).join("/")))
   )
     count += 1;
-  return basename(path) + " · " + parts.slice(-count, -1).join("/");
+  return basename(path) + " (" + parts.slice(-count, -1).join("/") + ")";
 }
 
 export function inventory(known: readonly LoadedSource[], extra: readonly string[]) {

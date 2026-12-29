@@ -706,7 +706,7 @@ fn success(id: u32, command: &str, body: &Value, binary: Option<&str>) -> Value 
     response
 }
 
-fn failure(id: u32, command: &str, code: &str, message: &str) -> Value {
+pub(super) fn failure(id: u32, command: &str, code: &str, message: &str) -> Value {
     json!({
         "type": "response",
         "id": id,

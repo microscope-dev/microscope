@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 
 import type { Page } from "@playwright/test";
@@ -455,6 +455,95 @@ test("Locate source repairs a trimmed build path live before Start", async ({ pa
     await expect(page.locator("[data-source]:visible")).toHaveAttribute("data-source", local);
     await button(page, "Stop").click();
   } finally {
+    await app.stop();
+  }
+});
+
+test("a file with the same name outside the build stays unbound", async ({ page }, info) => {
+  const elsewhere = info.outputPath("separate", "basic.c");
+  mkdirSync(path.dirname(elsewhere), { recursive: true });
+  copyFileSync(basicSource, elsewhere);
+  const app = await localApp([fixture("basic")]);
+  try {
+    const url = new URL(app.control);
+    url.searchParams.set("src", elsewhere);
+    url.searchParams.set("line", "10");
+    await page.goto(url.toString());
+    await expect(page.locator(".ms-target")).toContainText("uint64_t first");
+    await page.locator(".cm-content").focus();
+    await page.keyboard.press("F9");
+    await expect(page.locator(".ms-bp-pending")).toHaveCount(1);
+    await button(page, "Start").click();
+    await expect(status(page)).toContainText("Program ended");
+    await expect(page.locator(".ms-bp-bound")).toHaveCount(0);
+  } finally {
+    await app.stop();
+  }
+});
+
+test("a viewer cannot discover sources beyond the shared directory", async ({ page }) => {
+  const app = await localApp([fixture("basic")], {
+    cwd: path.join(root, "tests", "fixtures", "go"),
+  });
+  try {
+    await page.goto(app.view);
+    await expect(status(page)).toContainText("Program loaded, not started");
+    await page.keyboard.press("Control+p");
+    await page.getByRole("combobox", { name: "Open file" }).fill("basic.c");
+    await expect(page.getByRole("dialog", { name: "Quick Open" })).toContainText("No matches");
+    const code = await page.evaluate(
+      async (file) =>
+        (
+          await fetch("/api/navigation", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "discover", paths: [file] }),
+          })
+        ).status,
+      basicSource,
+    );
+    expect(code).toBe(403);
+  } finally {
+    await app.stop();
+  }
+});
+
+test("leaving a file while a definition is pending cancels the jump", async ({ page }) => {
+  const app = await localApp([fixture("basic")]);
+  let release = () => {};
+  const held = new Promise<void>((done) => {
+    release = done;
+  });
+  const waiting = page.waitForRequest(
+    (req) => req.url().endsWith("/api/navigation") && req.postDataJSON().action === "resolve",
+  );
+  try {
+    await page.route("**/api/navigation", async (route) => {
+      if (route.request().postDataJSON().action !== "resolve") return route.continue();
+      await held;
+      return route.fulfill({ json: { server: "test", hits: [{ path: basicSource, line: 5 }] } });
+    });
+    await openBasic(page, app.control);
+    await quick(page, ":6");
+    await page.keyboard.press("End");
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("F12");
+    await waiting;
+    await quick(page, "line-sliding.c:6");
+    const reply = page.waitForResponse(
+      (res) =>
+        res.url().endsWith("/api/navigation") && res.request().postDataJSON().action === "resolve",
+    );
+    release();
+    await (await reply).finished();
+    await expect(page.getByRole("tab", { name: "line-sliding.c" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(page).toHaveURL(/line-sliding\.c/u);
+  } finally {
+    release();
     await app.stop();
   }
 });

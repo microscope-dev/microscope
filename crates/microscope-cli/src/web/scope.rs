@@ -2,18 +2,25 @@
 use serde_json::Value;
 use std::path::Path;
 
+pub(super) fn in_scope(source: &Value, root: &Path) -> bool {
+    source
+        .get("path")
+        .and_then(Value::as_str)
+        .is_some_and(|path| {
+            Path::new(path).is_absolute()
+                && std::fs::canonicalize(path).is_ok_and(|real| real.starts_with(root))
+        })
+}
+
 pub(super) fn viewer_frame(text: String, root: &Path) -> Option<String> {
     if !text.contains("\"source\"") && !text.contains("\"sources\"") {
         return Some(text);
     }
     let mut frame: Value = serde_json::from_str(&text).ok()?;
-    let allowed = |source: &Value| {
-        source["path"].as_str().is_some_and(|path| {
-            Path::new(path).is_absolute()
-                && std::fs::canonicalize(path).is_ok_and(|real| real.starts_with(root))
-        })
-    };
-    if frame["event"] == "loadedSource" && !allowed(&frame["body"]["source"]) {
+    let allowed = |source: &Value| in_scope(source, root);
+    if frame.get("event").and_then(Value::as_str) == Some("loadedSource")
+        && !frame.pointer("/body/source").is_some_and(allowed)
+    {
         return None;
     }
     filter(&mut frame, &allowed);
@@ -56,6 +63,9 @@ mod tests {
             .expect("real");
         let source = json!({"path":here.join("Cargo.toml")});
         let outside = json!({"name":"secret","path":here.join("../Cargo.toml")});
+        assert!(in_scope(&source, &here));
+        assert!(!in_scope(&outside, &here));
+        assert!(!in_scope(&json!({"path":"Cargo.toml"}), &here));
         let frame=json!({"body":{"sources":[source,outside],"stackFrames":[{"source":outside}],"lines":[{"source":outside}]}}).to_string();
         let result = viewer_frame(frame, &here).expect("frame");
         assert!(!result.contains("secret"));

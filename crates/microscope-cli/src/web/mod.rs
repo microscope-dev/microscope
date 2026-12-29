@@ -307,7 +307,11 @@ pub async fn start_background(target: Target, opts: ServeOptions) -> Result<Runn
     } else {
         Router::new()
             .route("/api/ws", get(socket))
-            .route("/api/navigation", post(navigation::handle))
+            .route(
+                "/api/navigation",
+                post(navigation::handle)
+                    .layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024)),
+            )
             .route("/api/captures/{index}", get(capture))
             .route("/api/captures/{index}/upload", post(upload))
             .route("/api/source/{*path}", get(source))
@@ -542,7 +546,26 @@ async fn serve_page(app: Arc<App>, role: Role, mut socket: WebSocket) {
                     Some(Ok(Message::Close(_)) | Err(_)) | None => break,
                 };
                 match serde_json::from_str::<FromPage>(text.as_str()) {
-                    Ok(request) => app.hub.receive(client, request).await,
+                    Ok(request) => {
+                        // Do not disclose executable lines outside the shared source tree.
+                        if role == Role::View
+                            && let FromPage::Request { id, command, arguments } = &request
+                            && matches!(command.as_str(), "breakpointLocations" | "gotoTargets")
+                        {
+                            let source = arguments.get("source").cloned().unwrap_or_default();
+                            let root = app.root.clone();
+                            if !tokio::task::spawn_blocking(move || scope::in_scope(&source, &root))
+                                .await.unwrap_or(false)
+                            {
+                                let reply = hub::failure(*id, command, "refused", "Source unavailable");
+                                if socket.send(Message::Text(reply.to_string().into())).await.is_err() {
+                                    break;
+                                }
+                                continue;
+                            }
+                        }
+                        app.hub.receive(client, request).await;
+                    }
                     Err(error) => {
                         let reply = json!({
                             "type": "event",

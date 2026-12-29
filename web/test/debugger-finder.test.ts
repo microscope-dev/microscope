@@ -41,7 +41,7 @@ test("fuzzy files rank by filename and path, with independent line jumps and run
       lib,
       files.map((f) => f.path),
     ),
-  ).toBe("lib.rs · matcher/src");
+  ).toBe("lib.rs (matcher/src)");
 });
 
 test("tree folds runtime, compacts paths and remembers explicit folder choices", () => {

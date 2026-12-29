@@ -11,6 +11,7 @@ import {
 } from "../src/debugger/memory";
 import { complete, parseCompletions } from "../src/debugger/panes/Console";
 import { fetchSource } from "../src/debugger/panes/Source";
+import { parseShared } from "../src/debugger/sessionTypes";
 import { createRecall, parseValue } from "../src/debugger/values";
 
 describe("memory helpers", () => {
@@ -68,14 +69,29 @@ describe("memory helpers", () => {
 });
 
 describe("source files", () => {
-  test("a relative path is read from the root, not glued to the route", async () => {
+  test("a relocated breakpoint keeps its actual line on reload", () => {
+    const restored = parseShared({
+      lines: [
+        {
+          source: { path: "/app.c" },
+          breakpoints: [
+            { line: 3, verified: true, boundLine: 5 },
+            { line: 6, verified: false, boundLine: 7 },
+          ],
+        },
+      ],
+    });
+    expect(restored?.lines[0]?.breakpoints.map((bp) => bp.boundLine)).toEqual([5, undefined]);
+  });
+  test("only resolved absolute source paths reach the filesystem", async () => {
     const asked: string[] = [];
     vi.stubGlobal("fetch", (url: string) => {
       asked.push(url);
       return Promise.resolve(new Response("text"));
     });
     try {
-      await fetchSource("src/main rs.c");
+      await expect(fetchSource("src/main rs.c")).rejects.toThrow("src/main rs.c");
+      await fetchSource("/src/main rs.c");
       await fetchSource("/abs/x.c");
     } finally {
       vi.unstubAllGlobals();

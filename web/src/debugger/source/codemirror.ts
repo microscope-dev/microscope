@@ -117,7 +117,7 @@ class HintDot extends GutterMarker {
   override toDOM(): Node {
     const el = document.createElement("span");
     el.className = "ms-bp-hint";
-    el.title = "Executable line · Click to toggle breakpoint";
+    el.title = "Executable line. Click to toggle breakpoint";
     return el;
   }
 }
