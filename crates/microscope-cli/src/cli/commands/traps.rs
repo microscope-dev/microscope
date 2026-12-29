@@ -128,6 +128,7 @@ pub(super) async fn add_breakpoint(
         },
         None => frame_source(session, FrameLine::Offset(0)).await?,
     };
+    let location = qualify_local_source_for_launcher(session, location).await;
 
     let options = build_breakpoint_options(session, &location, &parsed, temporary).await?;
 
@@ -192,6 +193,21 @@ pub(super) async fn add_breakpoint(
             && let Some(guidance) = pending_function_guidance(session, name).await
         {
             let _ = write!(output, "\n{guidance}");
+        }
+        if session
+            .loaded_images()
+            .await
+            .iter()
+            .any(|image| is_go_toolchain(image))
+        {
+            let _ = write!(
+                output,
+                "\n{}",
+                renderer.paint(
+                    Role::Muted,
+                    "(note: `go run` and `go test` build without DWARF debug info and run a child process; build first with `go build -gcflags='all=-N -l'` for full debugging)"
+                )
+            );
         }
     }
 
@@ -296,6 +312,85 @@ pub(super) async fn save_breakpoint_commands(
     }
 
     Ok(output)
+}
+
+fn is_go_toolchain(image: &microscope_engine::ModuleImage) -> bool {
+    image
+        .source_files()
+        .iter()
+        .any(|file| file.path.ends_with("cmd/go/main.go"))
+}
+
+fn matched_elsewhere(
+    image: &microscope_engine::ModuleImage,
+    source: &microscope_engine::SourceFile,
+    local: &std::path::Path,
+    canonical: &std::path::Path,
+) -> bool {
+    let matched = source.path.as_path();
+    if matched.is_absolute() {
+        if matched == local || matched == canonical {
+            return false;
+        }
+        return std::fs::canonicalize(matched)
+            .ok()
+            .is_none_or(|resolved| resolved != canonical);
+    }
+
+    // Stripped/trimpath `go` records its own entrypoint as `cmd/go/main.go`.
+    is_go_toolchain(image) && !local.ends_with(matched) && !canonical.ends_with(matched)
+}
+
+async fn qualify_local_source_for_launcher(
+    session: &CommandSession,
+    location: BreakpointSpec,
+) -> BreakpointSpec {
+    let (BreakpointSpec::Source { path, .. } | BreakpointSpec::FileFunction { path, .. }) =
+        &location
+    else {
+        return location;
+    };
+    if !path.is_relative() {
+        return location;
+    }
+    let Ok(cwd) = std::env::current_dir() else {
+        return location;
+    };
+    let local = cwd.join(path);
+    if !local.is_file() {
+        return location;
+    }
+    let canonical = std::fs::canonicalize(&local).unwrap_or_else(|_| local.clone());
+    let images = session.loaded_images().await;
+    if !executes_programs(&images) {
+        return location;
+    }
+    let loaded_has_local = images.iter().any(|image| {
+        image.source_file_matching(&canonical).is_ok() || image.source_file_matching(&local).is_ok()
+    });
+    if loaded_has_local {
+        return location;
+    }
+    let launcher_collides = images.iter().any(|image| {
+        image
+            .source_file_matching(path)
+            .is_ok_and(|source| matched_elsewhere(image, source, &local, &canonical))
+    });
+    if !launcher_collides {
+        return location;
+    }
+
+    match location {
+        BreakpointSpec::Source { line, .. } => BreakpointSpec::Source {
+            path: canonical,
+            line,
+        },
+        BreakpointSpec::FileFunction { function, .. } => BreakpointSpec::FileFunction {
+            path: canonical,
+            function,
+        },
+        other => other,
+    }
 }
 
 async fn may_wait_for_exec(session: &CommandSession, error: &microscope_engine::Error) -> bool {

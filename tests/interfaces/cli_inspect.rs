@@ -1056,3 +1056,95 @@ fn a_backtrace_folds_the_library_that_calls_the_program_back() {
         ],
     );
 }
+
+#[test]
+fn go_run_bare_main_go_breakpoint_does_not_match_go_toolchain_main_go() {
+    let scratch = support::ScratchDir::new("cli-go-run-main");
+    std::fs::write(
+        scratch.path().join("go.mod"),
+        "module example.com/hello\n\ngo 1.26\n",
+    )
+    .expect("write go.mod");
+    std::fs::write(
+        scratch.path().join("main.go"),
+        "\
+package main
+
+import \"fmt\"
+
+func main() {
+\tfmt.Println(42)
+}
+",
+    )
+    .expect("write main.go");
+
+    let output = std::process::Command::new(support::microscope_bin())
+        .current_dir(scratch.path())
+        .args([
+            "debug",
+            "--batch",
+            "--no-config",
+            "-e",
+            "break main.go:6",
+            "-e",
+            "quit",
+            "--",
+            "go",
+            "run",
+            ".",
+        ])
+        .output()
+        .expect("run microscope debug go run .");
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.status.success(),
+        "break main.go:6 with `go run .` must not fail against cmd/go/main.go:\n{combined}"
+    );
+    assert!(
+        combined.contains("pending"),
+        "expected breakpoint on ./main.go to stay pending for the launched program:\n{combined}"
+    );
+    assert!(
+        !combined.contains("has no code"),
+        "must not match cmd/go/main.go:\n{combined}"
+    );
+
+    let follow = std::process::Command::new(support::microscope_bin())
+        .current_dir(scratch.path())
+        .args([
+            "debug",
+            "--batch",
+            "--no-config",
+            "--follow=children",
+            "-e",
+            "break main.go:6",
+            "-e",
+            "run",
+            "-e",
+            "where",
+            "-e",
+            "continue",
+            "--",
+            "go",
+            "run",
+            ".",
+        ])
+        .output()
+        .expect("run microscope debug --follow=children go run .");
+    let follow_combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&follow.stdout),
+        String::from_utf8_lossy(&follow.stderr)
+    );
+    assert!(
+        follow.status.success()
+            && follow_combined.contains("main.go:6")
+            && follow_combined.contains("42"),
+        "expected --follow=children with `go run .` to bind and hit ./main.go:6:\n{follow_combined}"
+    );
+}
