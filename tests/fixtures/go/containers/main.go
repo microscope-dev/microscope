@@ -28,6 +28,7 @@ func main() {
 	empty := map[int]int{}                      // VIEW: empty => len=0 {}
 	var none map[int]int                        // VIEW: none => nil
 	counts := Counts{"a": 1}                    // VIEW: counts => len=1 {"a": 1}
+	set := map[string]struct{}{"one": {}}       // VIEW: set => count: 1
 	big := map[int]int{}                        // VIEW: big => count: 300
 	for index := 0; index < 300; index++ {
 		big[index] = index * 10
@@ -68,6 +69,7 @@ func main() {
 	runtime.KeepAlive(empty)
 	runtime.KeepAlive(none)
 	runtime.KeepAlive(counts)
+	runtime.KeepAlive(set)
 	runtime.KeepAlive(big)
 	runtime.KeepAlive(huge)
 	runtime.KeepAlive(queue)

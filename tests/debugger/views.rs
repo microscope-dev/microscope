@@ -854,7 +854,11 @@ async fn d_containers_present_as_their_views_say() {
 async fn go_containers_present_as_their_views_say() {
     let mut seen = BTreeSet::new();
 
-    for (fixture, optimized) in [("containers-go-o0", false), ("containers-go-o2", true)] {
+    for (fixture, optimized) in [
+        ("containers-go-o0", false),
+        ("containers-go-o2", true),
+        ("containers-go-next", false),
+    ] {
         seen.extend(
             check_containers(fixture, "go/containers/main.go", "main.barrier", optimized).await,
         );

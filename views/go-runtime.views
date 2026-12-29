@@ -19,6 +19,26 @@ view go map<K, V> {
     }
 }
 
+# From Go 1.28 a group has its keys together, and then its values.
+view go map<K, V> {
+    type Group = typeof(*(**self.dirPtr).groups.data)
+    show if self == null {
+        empty("nil")
+    } else if self.dirLen == 0 {
+        map(self.used) for s in range(8)
+            let group = (Group*)self.dirPtr
+            if group->ctrl >> (8 * s) & 0x80 == 0
+            => group->keys[s] : group->elems[s]
+    } else {
+        map(self.used)
+            for d in range(self.dirLen) let table = self.dirPtr[d] if table->index == d
+            for g in range(table->groups.lengthMask + 1)
+                let group = &table->groups.data[g] let control = group->ctrl
+            for s in range(8) if control >> (8 * s) & 0x80 == 0
+            => group->keys[s] : group->elems[s]
+    }
+}
+
 view go chan<T> {
     show if self == null {
         empty("nil")
