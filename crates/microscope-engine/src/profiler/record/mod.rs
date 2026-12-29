@@ -390,6 +390,18 @@ impl Processor {
         ));
     }
 
+    /// Returns `true` when any loaded image or tracked process is Bun/JSC, which
+    /// resolves `LLInt` and JIT frames by reading live process memory.
+    #[must_use]
+    pub fn has_live_jsc(&self) -> bool {
+        self.modules.images.iter().any(|img| img.bun)
+            || self
+                .modules
+                .processes
+                .values()
+                .any(|process| process.is_jsc)
+    }
+
     pub fn walked_early(&mut self) -> Vec<Walked> {
         self.probes
             .interpreted

@@ -122,17 +122,12 @@ pub(super) fn drive(
 
         let watermark = monotonic().saturating_sub(WATERMARK_DELAY);
         if !finished {
-            let mut wait = if walker.is_some() {
-                if begun.elapsed() < EARLY_DRAINS {
-                    Duration::from_millis(1)
-                } else {
-                    WALK_REFRESH
-                }
-            } else if !watched && options.budget.is_some() {
-                Duration::from_millis(250)
-            } else {
-                Duration::from_millis(100)
-            }
+            let mut wait = drain_wait(
+                walker.is_some() || processor.has_live_jsc(),
+                watched,
+                options.budget.is_some(),
+                begun.elapsed(),
+            )
             .saturating_sub(drained_at.elapsed());
             if let Some(pacer) = &mut pacer {
                 wait = wait.min(pacer.pace(monotonic(), processor, events));
@@ -929,5 +924,41 @@ pub(super) fn percent(share: f64) -> String {
         format!("{percent:.1}%")
     } else {
         format!("{percent:.4}%")
+    }
+}
+
+fn drain_wait(eager: bool, watched: bool, has_budget: bool, since_start: Duration) -> Duration {
+    if eager {
+        if since_start < EARLY_DRAINS {
+            Duration::from_millis(1)
+        } else {
+            WALK_REFRESH
+        }
+    } else if !watched && has_budget {
+        Duration::from_millis(250)
+    } else {
+        Duration::from_millis(100)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eager_drains_wake_early_for_live_runtimes() {
+        assert_eq!(
+            drain_wait(true, false, false, Duration::ZERO),
+            Duration::from_millis(1)
+        );
+        assert_eq!(drain_wait(true, false, false, EARLY_DRAINS), WALK_REFRESH);
+        assert_eq!(
+            drain_wait(false, false, false, Duration::ZERO),
+            Duration::from_millis(100)
+        );
+        assert_eq!(
+            drain_wait(false, false, true, Duration::ZERO),
+            Duration::from_millis(250)
+        );
     }
 }
