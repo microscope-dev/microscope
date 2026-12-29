@@ -371,6 +371,7 @@ def forked():
     st.file_lines.clear()
     st.complete_files.clear()
     local.forking = local.busy = local.evaluating = False
+    local.internal = 0
     if st.configured_in == _getpid():
         return
     if st.shm_state is not None:

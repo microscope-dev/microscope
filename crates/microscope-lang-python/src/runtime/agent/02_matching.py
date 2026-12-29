@@ -351,7 +351,7 @@ def _flush_bindings():
             if report_hook is None or (st.shm_state is not None and st.shm_state[0] == 0xffffffff):
                 return
             try:
-                data = json.dumps(batch).encode('utf-8', 'backslashreplace')
+                data = _json_dumps(batch).encode('utf-8', 'backslashreplace')
                 if not data:
                     continue
                 buf = (ctypes.c_char * len(data)).from_buffer_copy(data)

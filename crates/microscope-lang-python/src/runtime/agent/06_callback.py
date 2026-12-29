@@ -279,7 +279,7 @@ def callback(event):
     def report(code, location, *unused):
         if id(code) in INTERNAL:
             return None
-        if getattr(local, 'evaluating', False):
+        if getattr(local, 'evaluating', False) or getattr(local, 'internal', 0):
             return None
         if getattr(local, 'busy', False):
             with lock:

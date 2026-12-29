@@ -93,7 +93,7 @@ def evaluating_call(frame):
             payload = [req.number, 0, 0, f'{type(exc).__name__}: {exc}', type(exc).__name__]
         finally:
             local.evaluating = was_eval
-    data = json.dumps(payload).encode('utf-8', 'backslashreplace')
+    data = _json_dumps(payload).encode('utf-8', 'backslashreplace')
     buf = (ctypes.c_char * len(data)).from_buffer_copy(data)
     return [(EVT_EVALUATED, len(data), ctypes.addressof(buf), buf)]
 
@@ -270,7 +270,7 @@ def finish():
     watch(DONE, None)
     if kind == OUT and ret is not None:
         func_name, retval = ret
-        data = json.dumps([number, id(retval), func_name]).encode('utf-8', 'backslashreplace')
+        data = _json_dumps([number, id(retval), func_name]).encode('utf-8', 'backslashreplace')
         buf = (ctypes.c_char * len(data)).from_buffer_copy(data)
         return [(EVT_STEP_RETURNED, len(data), ctypes.addressof(buf), (buf, retval))]
     return [(EVT_STEP, number, STEP_STATUS_DONE)]

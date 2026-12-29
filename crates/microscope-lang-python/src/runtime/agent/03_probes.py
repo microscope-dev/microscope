@@ -72,7 +72,7 @@ def _flush_logs():
     if report_hook is None or (st.shm_state is not None and st.shm_state[0] == 0xffffffff):
         return
     try:
-        data = json.dumps(batch).encode('utf-8', 'backslashreplace')
+        data = _json_dumps(batch).encode('utf-8', 'backslashreplace')
         if not data:
             return
         buf = (ctypes.c_char * len(data)).from_buffer_copy(data)
@@ -183,7 +183,7 @@ def _eval_extended_probes(probes_list, code, frame, compiled_map):
 
 
 def _pack_managed_hits(managed_hits):
-    data = json.dumps(managed_hits).encode('utf-8', 'backslashreplace')
+    data = _json_dumps(managed_hits).encode('utf-8', 'backslashreplace')
     buf = (ctypes.c_char * len(data)).from_buffer_copy(data)
     numbers = tuple(hit[0] for hit in managed_hits)
     return (EVT_MANAGED_HITS, len(data), ctypes.addressof(buf), (buf, numbers))

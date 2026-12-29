@@ -1211,3 +1211,65 @@ fn module_qualified_python_function_breakpoint_matches_only_named_module() {
         "expected stops only in alpha.util.helper and alpha.util.Klass.run, never beta/util.py:\n{combined}"
     );
 }
+
+#[test]
+fn bare_stdlib_filename_breakpoint_before_run_does_not_disarm_agent() {
+    let interp = python::interpreter("3.14");
+    let probe_line = std::process::Command::new(&interp)
+        .args([
+            "-I",
+            "-B",
+            "-c",
+            "import inspect, json.encoder; src, start = inspect.getsourcelines(json.encoder.JSONEncoder.encode); print(next(start + i for i, l in enumerate(src) if 'self.iterencode' in l))",
+        ])
+        .output()
+        .expect("find line in json.encoder");
+    assert!(probe_line.status.success(), "{probe_line:?}");
+    let line: u64 = String::from_utf8_lossy(&probe_line.stdout)
+        .trim()
+        .parse()
+        .expect("parse json.encoder line number");
+
+    let scratch = crate::support::ScratchDir::new("python-stdlib-bp");
+    let script = scratch.path().join("use_json.py");
+    std::fs::write(
+        &script,
+        "import json\ndef main():\n    return json.dumps({'a': 1})\nprint(main(), flush=True)\n",
+    )
+    .expect("write use_json.py");
+
+    let output = std::process::Command::new(crate::support::microscope_bin())
+        .current_dir(scratch.path())
+        .args([
+            "debug",
+            "--batch",
+            "-e",
+            &format!("break encoder.py:{line}"),
+            "-e",
+            "run",
+            "-e",
+            "bt",
+            "-e",
+            "continue",
+        ])
+        .arg(&interp)
+        .arg("--")
+        .arg(&script)
+        .output()
+        .expect("run microscope debug for bare stdlib breakpoint");
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        combined.contains(&format!("encoder.py:{line}"))
+            && combined.contains("in JSONEncoder.encode")
+            && combined.contains("in main")
+            && combined.contains("{\"a\": 1}")
+            && !combined.contains("reentered")
+            && !combined.contains("disarmed")
+            && !combined.contains("never bound"),
+        "expected bare encoder.py:{line} breakpoint to hit in user json.dumps without disarming the agent:\n{combined}"
+    );
+}

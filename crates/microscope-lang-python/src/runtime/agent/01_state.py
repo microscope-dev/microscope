@@ -26,12 +26,12 @@ from os import (
     write as _os_write,
 )
 from os.path import (
-    abspath as _abspath,
-    dirname as _dirname,
-    exists as _exists,
-    isfile as _isfile,
-    join as _join,
-    realpath as _realpath,
+    abspath as _os_abspath,
+    dirname as _os_dirname,
+    exists as _os_exists,
+    isfile as _os_isfile,
+    join as _os_join,
+    realpath as _os_realpath,
 )
 from types import FunctionType as _FUNCTION, ModuleType as _MODULE
 from types import TracebackType as _TRACEBACK
@@ -456,6 +456,52 @@ class _AgentState:
 
 
 _agent_state = _AgentState()
+
+
+def _internal_call(fn, *args, **kwargs):
+    local = _agent_state.local
+    depth = getattr(local, 'internal', 0)
+    local.internal = depth + 1
+    try:
+        return fn(*args, **kwargs)
+    finally:
+        local.internal = depth
+
+
+def _abspath(path):
+    return _internal_call(_os_abspath, path)
+
+
+def _dirname(path):
+    return _internal_call(_os_dirname, path)
+
+
+def _exists(path):
+    return _internal_call(_os_exists, path)
+
+
+def _isfile(path):
+    return _internal_call(_os_isfile, path)
+
+
+def _join(path, *paths):
+    return _internal_call(_os_join, path, *paths)
+
+
+def _realpath(path):
+    return _internal_call(_os_realpath, path)
+
+
+def _json_dumps(value):
+    return _internal_call(json.dumps, value)
+
+
+def _json_loads(text, **kwargs):
+    return _internal_call(json.loads, text, **kwargs)
+
+
+def _pydll(path):
+    return _internal_call(ctypes.PyDLL, path)
 
 _STATE_ALIASES = {
     'tool': 'tool',

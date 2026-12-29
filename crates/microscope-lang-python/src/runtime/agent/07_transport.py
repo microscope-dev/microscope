@@ -87,7 +87,7 @@ def request(payload):
                 raise CommandError('microscope command nesting exceeds its limit')
         elif byte in (93, 125):
             depth -= 1
-    return json.loads(text, parse_int=integer)
+    return _json_loads(text, parse_int=integer)
 
 
 def pending():
@@ -189,7 +189,7 @@ def emit_interruption():
 
 
 def transport(library):
-    native_lib = ctypes.PyDLL(library)
+    native_lib = _pydll(library)
     report_hook = getattr(native_lib, HOOK_SYMBOL)
     report_hook.argtypes = (ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64)
     report_hook.restype = None
