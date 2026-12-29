@@ -680,6 +680,9 @@
         ldc2 -g -w -O0 "-od=$build/dc0" "-of=$out/containers-d-o0" "$src/d/containers.d"
         ldc2 -g -w -O2 "-od=$build/dc2" "-of=$out/containers-d-o2" "$src/d/containers.d"
 
+        ldc2 -g -w -O0 "-od=$build/dl0" "-of=$out/library-d-o0" "$src/d/library.d"
+        ldc2 -g -w -O2 "-od=$build/dl2" "-of=$out/library-d-o2" "$src/d/library.d"
+
         nim c --skipUserCfg --skipParentCfg --hints:off --warningAsError:on --debugger:native \
           --cc:gcc --opt:none "--nimcache:$build/nim0" "--out:$out/values-nim-gcc-o0" "$src/nim/values.nim"
         nim c --skipUserCfg --skipParentCfg --hints:off --warningAsError:on --debugger:native \

@@ -47,6 +47,14 @@ async fn steps_pass_over_odins_library() {
     }
 }
 
+#[tokio::test]
+async fn steps_pass_over_ds_library() {
+    // The vectorized loop with `map` in it does not run for so few numbers.
+    for (build, folded) in [("d-o0", &[][..]), ("d-o2", &["map"])] {
+        steps_pass_over_the_library("d/library.d", build, folded).await;
+    }
+}
+
 /// `step` goes to the next call of a comparison. The others are the way out.
 #[tokio::test]
 async fn next_and_finish_leave_the_library_with_the_callback() {

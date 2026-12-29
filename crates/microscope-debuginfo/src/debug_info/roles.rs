@@ -113,6 +113,21 @@ pub fn is_zig_library(directory: &str) -> bool {
         .any(|library| directory.ends_with(library))
 }
 
+/// `_D3std9algorithm7sorting4sort`, for one: D's mangled names begin with the package.
+pub fn is_d_library(linkage_name: &str) -> bool {
+    [
+        "_D3std",
+        "_D4core",
+        "_D6object",
+        "_D3etc",
+        "_D3ldc",
+        "_D2rt",
+        "_D2gc",
+    ]
+    .iter()
+    .any(|package| linkage_name.starts_with(package))
+}
+
 /// `std::vector<int, std::allocator<int>>`, for one.
 pub fn is_cpp_library(namespace: &str) -> bool {
     let first = namespace.split("::").next().unwrap_or(namespace);

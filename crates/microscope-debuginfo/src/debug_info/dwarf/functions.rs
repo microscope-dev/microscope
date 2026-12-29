@@ -438,6 +438,16 @@ pub(super) fn origin_role(
         }
     }
 
+    if origin.language == SourceLanguage::D
+        && role == microscope_core::CodeRole::Ordinary
+        && origin
+            .linkage_name
+            .as_deref()
+            .is_some_and(crate::debug_info::roles::is_d_library)
+    {
+        return microscope_core::CodeRole::Library;
+    }
+
     // What the compiler writes for a class, such as its destructor, has no file.
     if origin.language == SourceLanguage::Cpp
         && origin.declaration.is_none()
