@@ -39,6 +39,20 @@ const _: () = assert!(
     "the table's offsets begin past the cookie, the version word, and the flag word"
 );
 
+const fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 #[expect(
     clippy::indexing_slicing,
     reason = "a const block fails the build on an index out of bounds"
@@ -58,6 +72,25 @@ const _: () = {
             "a generated free-threaded layout is of 3.13 or later"
         );
 
+        if let Some(base_name) = generated.base {
+            let mut found = false;
+            let mut prev = 0;
+            while prev < at {
+                if bytes_eq(
+                    layouts::GENERATED[prev].name.as_bytes(),
+                    base_name.as_bytes(),
+                ) {
+                    found = true;
+                    break;
+                }
+                prev += 1;
+            }
+            assert!(
+                found,
+                "a generated layout's base must name an earlier entry in GENERATED"
+            );
+        }
+
         let fields = generated.fields;
         let mut field = 0;
         while field < fields.len() {
@@ -74,6 +107,20 @@ const _: () = {
                 before += 1;
             }
             field += 1;
+        }
+
+        let removed = generated.removed_fields;
+        let mut rem = 0;
+        while rem < removed.len() {
+            let mut before = 0;
+            while before < rem {
+                assert!(
+                    removed[before] as usize != removed[rem] as usize,
+                    "a generated layout removes each field once"
+                );
+                before += 1;
+            }
+            rem += 1;
         }
 
         let constants = generated.constants;
@@ -226,16 +273,28 @@ const _: () = {
 
 pub(super) struct Generated {
     pub name: &'static str,
+    pub base: Option<&'static str>,
 
     pub version: u32,
     pub free_threaded: bool,
     pub fields: &'static [(Field, u32)],
+    pub removed_fields: &'static [Field],
     pub constants: &'static [(Constant, u8)],
 }
 
 impl Generated {
     fn layout(&self) -> PythonLayout {
-        let mut layout = PythonLayout::default();
+        let mut layout = self
+            .base
+            .and_then(|base_name| {
+                layouts::GENERATED
+                    .iter()
+                    .find(|entry| entry.name == base_name)
+            })
+            .map_or_else(PythonLayout::default, Self::layout);
+        for &field in self.removed_fields {
+            layout.clear_field(field);
+        }
         for &(field, offset) in self.fields {
             layout.set_field(field, u64::from(offset));
         }
