@@ -11,6 +11,7 @@ export type Role = "control" | "view";
 export type SessionStatus = "idle" | "loaded" | "running" | "stopped" | "ended";
 
 export interface Hello {
+  sessionKey?: string;
   client: number;
   role: Role;
   version: string;
@@ -98,6 +99,7 @@ function parseHello(message: Record<string, unknown>): Hello {
     throw new TypeError("the server's hello has an unexpected shape");
   }
   return {
+    ...(typeof message.sessionKey === "string" ? { sessionKey: message.sessionKey } : {}),
     client: message.client,
     role: message.role as Role,
     version: message.version,

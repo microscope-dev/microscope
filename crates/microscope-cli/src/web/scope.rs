@@ -16,34 +16,34 @@ pub(super) fn viewer_frame(text: String, root: &Path) -> Option<String> {
     if frame["event"] == "loadedSource" && !allowed(&frame["body"]["source"]) {
         return None;
     }
-    fn filter(value: &mut Value, allowed: &impl Fn(&Value) -> bool) {
-        match value {
-            Value::Array(values) => {
-                for v in values {
-                    filter(v, allowed);
-                }
-            }
-            Value::Object(fields) => {
-                if let Some(Value::Array(list)) = fields.get_mut("sources") {
-                    list.retain(allowed);
-                }
-                if let Some(Value::Array(lines)) = fields.get_mut("lines") {
-                    lines.retain(|line| line.get("source").is_none_or(allowed));
-                }
-                if fields.get("source").is_some_and(|s| !allowed(s)) {
-                    fields.remove("source");
-                }
-                for v in fields.values_mut() {
-                    filter(v, allowed);
-                }
-            }
-            _ => {}
-        }
-    }
     filter(&mut frame, &allowed);
     Some(frame.to_string())
 }
 
+fn filter(value: &mut Value, allowed: &impl Fn(&Value) -> bool) {
+    match value {
+        Value::Array(values) => {
+            for v in values {
+                filter(v, allowed);
+            }
+        }
+        Value::Object(fields) => {
+            if let Some(Value::Array(list)) = fields.get_mut("sources") {
+                list.retain(allowed);
+            }
+            if let Some(Value::Array(lines)) = fields.get_mut("lines") {
+                lines.retain(|line| line.get("source").is_none_or(allowed));
+            }
+            if fields.get("source").is_some_and(|s| !allowed(s)) {
+                fields.remove("source");
+            }
+            for v in fields.values_mut() {
+                filter(v, allowed);
+            }
+        }
+        _ => {}
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

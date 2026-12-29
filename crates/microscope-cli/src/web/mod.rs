@@ -5,6 +5,8 @@ mod assets;
 mod auth;
 pub mod frame;
 mod hub;
+mod lsp;
+mod navigation;
 mod processes;
 mod runs;
 mod scope;
@@ -178,6 +180,8 @@ struct App {
     views: ViewsDir,
     /// Where a viewer may read source files from.
     root: PathBuf,
+    servers: Arc<lsp::Servers>,
+    search_slots: Arc<tokio::sync::Semaphore>,
 }
 
 impl App {
@@ -294,6 +298,8 @@ pub async fn start_background(target: Target, opts: ServeOptions) -> Result<Runn
         links: json!({"control": control, "view": view}),
         views,
         root,
+        servers: Arc::default(),
+        search_slots: Arc::new(tokio::sync::Semaphore::new(4)),
     });
 
     let router = if matches!(app.target, Target::Run { .. }) {
@@ -301,6 +307,7 @@ pub async fn start_background(target: Target, opts: ServeOptions) -> Result<Runn
     } else {
         Router::new()
             .route("/api/ws", get(socket))
+            .route("/api/navigation", post(navigation::handle))
             .route("/api/captures/{index}", get(capture))
             .route("/api/captures/{index}/upload", post(upload))
             .route("/api/source/{*path}", get(source))
