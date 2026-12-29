@@ -39,6 +39,10 @@ const _: () = assert!(
     "the table's offsets begin past the cookie, the version word, and the flag word"
 );
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "const-evaluated byte comparison bounded by i < a.len() == b.len()"
+)]
 const fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
