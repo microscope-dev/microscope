@@ -209,6 +209,8 @@ pub enum WaitEvent {
     Stopped(ThreadId, Signal),
     PtraceEvent(ThreadId, Signal, i32),
     PtraceSyscall(ThreadId),
+    /// A new thread will report its birth stop without a corresponding parent stop.
+    ThreadDiscovered(ThreadId),
     Continued(ThreadId),
 }
 
@@ -221,6 +223,7 @@ impl WaitEvent {
             | Self::Stopped(tid, _)
             | Self::PtraceEvent(tid, _, _)
             | Self::PtraceSyscall(tid)
+            | Self::ThreadDiscovered(tid)
             | Self::Continued(tid) => tid,
         }
     }
@@ -252,6 +255,7 @@ impl fmt::Display for WaitEvent {
                 write!(f, "{tid} stopped by PTRACE_EVENT_{name}")
             }
             Self::PtraceSyscall(tid) => write!(f, "{tid} stopped at syscall"),
+            Self::ThreadDiscovered(tid) => write!(f, "discovered thread {tid}"),
             Self::Continued(tid) => write!(f, "{tid} continued"),
         }
     }

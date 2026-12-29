@@ -64,7 +64,7 @@ fn wait_stopped(
     let mut timed_out = false;
     loop {
         match wait.receiver.recv_timeout(Duration::from_secs(1)) {
-            Ok(WaitEvent::Continued(_)) => {}
+            Ok(WaitEvent::Continued(_) | WaitEvent::ThreadDiscovered(_)) => {}
             Ok(status) => return (status, timed_out),
             Err(_) => {
                 timed_out = true;

@@ -640,6 +640,7 @@ pub fn absorb_untracked_wait<P: LiveTraceOps>(
     }
 
     match status {
+        WaitEvent::ThreadDiscovered(child) => super::register_new_thread(inferior, *child),
         WaitEvent::Exited(..) | WaitEvent::Signaled(..) => match inferior.tracked.remove(&pid) {
             Some(Tracked::Retired | Tracked::Killed | Tracked::ForkChild { .. }) => {}
             None
@@ -758,9 +759,9 @@ pub fn handle_shutdown_wait<P: LiveTraceOps>(ctrl: &mut Controller<P>, status: W
             adopt_unannounced_fork_children(ctrl, pid);
             kill_inferior(ctrl).and_then(|()| ctrl.ptrace.continue_during_shutdown(pid))
         }
-        other @ WaitEvent::Continued(_) => Err(backend_error(TargetError::UnexpectedWait(
-            format!("{other:?}"),
-        ))),
+        other @ (WaitEvent::Continued(_) | WaitEvent::ThreadDiscovered(_)) => Err(backend_error(
+            TargetError::UnexpectedWait(format!("{other:?}")),
+        )),
     };
 
     if let Err(error) = result {
@@ -835,9 +836,9 @@ pub fn handle_detach_wait<P: LiveTraceOps>(ctrl: &mut Controller<P>, status: Wai
                 Ok(())
             })
         }
-        other @ WaitEvent::Continued(_) => Err(backend_error(TargetError::UnexpectedWait(
-            format!("{other:?}"),
-        ))),
+        other @ (WaitEvent::Continued(_) | WaitEvent::ThreadDiscovered(_)) => Err(backend_error(
+            TargetError::UnexpectedWait(format!("{other:?}")),
+        )),
     };
 
     if let Err(error) = result.and_then(|()| detach_when_stopped(ctrl)) {

@@ -686,9 +686,9 @@ impl<P: LiveTraceOps> Controller<P> {
                     run_control::handle_classified_stop(self, pid, stop)
                 }
             }
-            other @ WaitEvent::Continued(_) => Err(backend_error(TargetError::UnexpectedWait(
-                format!("{other:?}"),
-            ))),
+            other @ (WaitEvent::Continued(_) | WaitEvent::ThreadDiscovered(_)) => Err(
+                backend_error(TargetError::UnexpectedWait(format!("{other:?}"))),
+            ),
         }
     }
 

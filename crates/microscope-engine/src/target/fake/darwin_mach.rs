@@ -394,29 +394,43 @@ fn darwin_panic_release_restores_four_byte_brk_and_detaches() {
 }
 
 #[test]
-fn darwin_silent_thread_discovery_and_vanished_thread_exit() {
-    let mut harness = darwin_harness(1);
+fn darwin_discovery_during_a_stop_does_not_acknowledge_the_leaders_stop() {
+    let mut harness = darwin_hit_harness(2, ">=1");
     let leader = harness.threads[0];
-    let silent_worker = Pid::new(5099);
+    let worker = harness.threads[1];
+    let child = Pid::new(5099);
+    harness.hit_at(worker, HIT_SITE).expect("worker trapped");
 
-    // On Darwin Mach, new threads are discovered via `task_threads` polling without
-    // `PTRACE_EVENT_CLONE`, and threads that exit silently report `ESRCH` / `Exited`.
+    // A new thread appears while the controller is waiting for the leader to stop.
     harness
-        .trace()
-        .listed_threads
-        .replace(vec![leader, silent_worker]);
-    let (reply, mut rx) = oneshot::channel();
-    let _ = send(
-        &mut harness,
-        Request::Control(crate::protocol::ControlRequest::Attach {
-            process_id: ProcessId::new(leader.get()),
-            observe: false,
-            reply,
-        }),
-    );
-    // Already live, so Attach returns AlreadyRunning cleanly; test silent exit on live threads:
-    assert!(rx.try_recv().is_ok());
+        .controller
+        .process_wait(WaitEvent::ThreadDiscovered(child))
+        .expect("discover");
+    harness
+        .controller
+        .process_wait(WaitEvent::Stopped(child, Signal::MACOS_SIGSTOP))
+        .expect("birth stop");
+    assert_eq!(harness.published_stops(), 0);
+    harness.settle_requested_stops();
+    assert_eq!(harness.published_stops(), 1);
 
+    harness.resume().expect("repair worker");
+    harness.finish_step(worker).expect("step past the trap");
+    let actions = harness.trace().take_actions();
+    for tid in [leader, worker, child] {
+        assert_eq!(
+            actions
+                .iter()
+                .filter(|action| **action == format!("continue {tid} None"))
+                .count(),
+            1,
+            "{actions:?}"
+        );
+    }
+}
+
+#[test]
+fn darwin_vanished_thread_exit() {
     let mut two = darwin_harness(2);
     let [t0, t1] = two.threads[..] else {
         panic!("two threads");

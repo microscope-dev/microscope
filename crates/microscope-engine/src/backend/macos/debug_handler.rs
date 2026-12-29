@@ -14,8 +14,8 @@ use crate::arch::debug_registers;
 use crate::control::{TargetError, backend_error};
 use crate::target::errno::TargetErrno;
 use crate::target::events::{
-    EVENT_CLONE, EVENT_EXEC, EVENT_STOP, SI_KERNEL, SI_TKILL, SI_USER, SignalMetadata,
-    TRAP_HARDWARE_BREAKPOINT, TRAP_TRACE, WaitEvent,
+    EVENT_EXEC, EVENT_STOP, SI_KERNEL, SI_TKILL, SI_USER, SignalMetadata, TRAP_HARDWARE_BREAKPOINT,
+    TRAP_TRACE, WaitEvent,
 };
 use crate::target::signals::Signal;
 use crate::{Result, TargetOs, ThreadId};
@@ -134,21 +134,12 @@ pub(super) struct ProcessState {
     pub(super) held: BTreeMap<ThreadId, HeldStop>,
     /// Threads currently considered stopped by `Controller`.
     pub(super) stopped: BTreeSet<ThreadId>,
-    /// Newly discovered Darwin threads whose synthetic birth `SIGSTOP` is in
-    /// flight to `Controller`; resuming them must not touch `stopped`/`suspend`.
-    /// Newly discovered Darwin threads whose synthetic `EVENT_CLONE` + `SIGSTOP`
-    /// resume ack should not drop `SuspendToken`.
-    pub(super) starting_threads: BTreeSet<ThreadId>,
-    /// Synthetic `EVENT_CLONE` acks queued on `anchor` (`main_tid`) so
-    /// `Controller`'s `continue_execution(anchor)` after each synthetic clone
-    /// event does not prematurely reply to `anchor`'s real held exception.
-    pub(super) pending_clone_acks: BTreeMap<ThreadId, usize>,
     /// Last `SignalMetadata` delivered to `Controller` for each thread.
     pub(super) siginfo: BTreeMap<ThreadId, SignalMetadata>,
     /// Stops of threads that have reported one already. As under ptrace, a
     /// thread has one stop at a time, and reports the next when it goes on.
     pub(super) late_stops: BTreeMap<ThreadId, VecDeque<(WaitEvent, SignalMetadata)>>,
-    /// Queued `event_message` values (e.g. `EVENT_CLONE` new thread IDs).
+    /// Queued `event_message` values for exec.
     pub(super) event_messages: BTreeMap<ThreadId, VecDeque<i64>>,
     /// Threads currently executing a hardware single-step (`MDSCR_EL1.SS`).
     pub(super) stepping: BTreeMap<ThreadId, u64>,
@@ -410,7 +401,7 @@ impl ProcessState {
     /// Stops `thread` and reports it as `stop`. Returns false if the thread has exited.
     ///
     /// Darwin does not say when a thread starts or exits, so the first request of a stop looks.
-    /// It reports each new thread as a clone of `thread`, and its stop last, because
+    /// It announces all new threads before the requested stop, because
     /// `Controller` ends the stop as soon as every thread it knows of has stopped.
     pub(super) fn request_thread_stop(&mut self, thread: ThreadId, stop: WaitEvent) -> bool {
         let mut events = Vec::new();
@@ -424,13 +415,7 @@ impl ProcessState {
         let live = self.threads.contains_key(&thread);
         if live {
             let new_threads = std::mem::take(&mut self.unreported_threads);
-            for new in &new_threads {
-                self.event_messages
-                    .entry(thread)
-                    .or_default()
-                    .push_back(new.get().cast_signed());
-                events.push(WaitEvent::PtraceEvent(thread, Signal::SIGTRAP, EVENT_CLONE));
-            }
+            events.extend(new_threads.iter().copied().map(WaitEvent::ThreadDiscovered));
             let siginfo = SignalMetadata {
                 code: SI_TKILL,
                 sender: Some(i32::try_from(std::process::id()).unwrap_or(0)),
@@ -522,22 +507,11 @@ impl ProcessState {
     }
 
     pub(super) fn maybe_resume_target(&mut self, resumed_tid: ThreadId, single_step: bool) {
-        let started = !single_step && self.starting_threads.remove(&resumed_tid);
-        if !single_step
-            && let Some(count) = self.pending_clone_acks.get_mut(&resumed_tid)
-            && *count > 0
-        {
-            *count -= 1;
-            if *count == 0 {
-                self.pending_clone_acks.remove(&resumed_tid);
-            }
-            return;
-        }
         if !single_step && let Some(late) = self.late_stops.get_mut(&resumed_tid) {
             // The thread finished a step after another stop ended that step. Nobody waits for it.
             late.retain(|(_, siginfo)| siginfo.code != TRAP_TRACE);
         }
-        if self.report_late_stop(resumed_tid) || started {
+        if self.report_late_stop(resumed_tid) {
             return;
         }
         self.stopped.remove(&resumed_tid);
@@ -844,29 +818,11 @@ impl ExceptionHandler for DebugExceptionHandler {
             } else {
                 st.refresh_threads_locked()
             };
-            // Anchor silent Darwin thread discoveries on an already-tracked thread
-            // (`main_tid`) so `Controller::handle_clone_event` always finds `parent`.
-            let anchor = st.main_tid;
-            if !added.is_empty() && st.initial_stop_seen {
-                st.siginfo.insert(
-                    anchor,
-                    SignalMetadata {
-                        code: SI_KERNEL,
-                        sender: None,
-                        fault_address: None,
-                    },
-                );
-            }
-            for new_tid in added {
-                if st.initial_stop_seen {
-                    st.starting_threads.insert(new_tid);
-                    *st.pending_clone_acks.entry(anchor).or_insert(0) += 1;
-                    st.event_messages
-                        .entry(anchor)
-                        .or_default()
-                        .push_back(new_tid.get().cast_signed());
-                    events.push(WaitEvent::PtraceEvent(anchor, Signal::SIGTRAP, EVENT_CLONE));
-                    events.push(WaitEvent::Stopped(new_tid, Signal::MACOS_SIGSTOP));
+            if st.initial_stop_seen {
+                for tid in added {
+                    st.stopped.insert(tid);
+                    events.push(WaitEvent::ThreadDiscovered(tid));
+                    events.push(WaitEvent::Stopped(tid, Signal::MACOS_SIGSTOP));
                 }
             }
             for gone in removed {
@@ -876,7 +832,7 @@ impl ExceptionHandler for DebugExceptionHandler {
             let late: Vec<_> = batch
                 .iter()
                 .map(|exc| ThreadId::new(exc.thread_id))
-                .filter(|tid| st.stopped.contains(tid) || st.starting_threads.contains(tid))
+                .filter(|tid| st.stopped.contains(tid))
                 .map(|tid| (tid, st.siginfo.remove(&tid)))
                 .collect();
 
@@ -910,7 +866,6 @@ impl ExceptionHandler for DebugExceptionHandler {
                         st.suspend = st.task.suspend().ok();
                         st.stopped.clear();
                         st.late_stops.clear();
-                        st.starting_threads.clear();
                         st.threads.clear();
                         if let Some(ref send) = st.exc_send_right
                             && let Ok(saved) = install_dual_mask_send_right(&st.task, send)
@@ -1306,7 +1261,6 @@ pub(super) fn deliver_exec_handoff(
             st.suspend = None;
             st.stopped.clear();
             st.late_stops.clear();
-            st.starting_threads.clear();
             st.threads.clear();
             if let Some(ref send) = st.exc_send_right
                 && let Ok(saved) = install_dual_mask_send_right(&st.task, send)

@@ -442,7 +442,7 @@ impl Watcher {
 
         match status {
             WaitEvent::Exited(..) | WaitEvent::Signaled(..) => self.forget(tid, process),
-            WaitEvent::Continued(_) => {}
+            WaitEvent::Continued(_) | WaitEvent::ThreadDiscovered(_) => {}
             WaitEvent::PtraceEvent(_, _, EVENT_EXEC) => self.executed(tid),
             WaitEvent::PtraceEvent(_, _, event @ (EVENT_FORK | EVENT_VFORK | EVENT_CLONE)) => {
                 if let Ok(child) = self.ptrace.event_message(tid)

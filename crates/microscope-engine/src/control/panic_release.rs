@@ -53,7 +53,7 @@ impl Seen {
             WaitEvent::PtraceEvent(..) | WaitEvent::PtraceSyscall(_) => {
                 self.stopped.insert(pid);
             }
-            WaitEvent::Continued(_) => {}
+            WaitEvent::Continued(_) | WaitEvent::ThreadDiscovered(_) => {}
         }
     }
 }

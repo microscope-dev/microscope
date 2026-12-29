@@ -1045,6 +1045,19 @@ fn event_message_of<P: LiveTraceOps>(ctrl: &Controller<P>, pid: Pid) -> Result<O
     let message = u64::try_from(message).map_err(|_| Error::AddressOverflow)?;
     Ok(Some(Pid::new(message)))
 }
+fn register_new_thread(inferior: &mut Inferior, child: Pid) {
+    let previous = inferior
+        .threads
+        .insert(child, TraceThread::starting(ExpectedStop::None));
+    debug_assert!(previous.is_none(), "thread {child} is already live");
+
+    if let Some(active) = inferior.run.execution_mut()
+        && matches!(active.scope, ResumeScope::Process(_))
+    {
+        active.resume_threads.insert(child);
+    }
+}
+
 fn handle_clone_event<P: LiveTraceOps>(ctrl: &mut Controller<P>, parent: Pid) -> Result<()> {
     let Some(child) = event_message_of(ctrl, parent)? else {
         return super::run_control::handle_classified_stop(
@@ -1088,19 +1101,7 @@ fn handle_clone_event<P: LiveTraceOps>(ctrl: &mut Controller<P>, parent: Pid) ->
         );
     }
 
-    let previous = inferior
-        .threads
-        .insert(child, TraceThread::starting(ExpectedStop::None));
-    debug_assert!(
-        previous.is_none(),
-        "a clone event of {parent} names thread {child}, which is already live"
-    );
-
-    if let Some(active) = inferior.run.execution_mut()
-        && matches!(active.scope, ResumeScope::Process(_))
-    {
-        active.resume_threads.insert(child);
-    }
+    register_new_thread(inferior, child);
 
     let pending = match record {
         Some(Tracked::EarlyStop(status)) => Some(status),

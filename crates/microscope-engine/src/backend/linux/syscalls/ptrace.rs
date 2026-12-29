@@ -802,7 +802,7 @@ impl Tracer<'_> {
             WaitEvent::PtraceSyscall(pid) => self.syscall_stop(tid(pid), false),
             WaitEvent::PtraceEvent(pid, signal, event) => self.event(tid(pid), signal, event),
             WaitEvent::Stopped(pid, signal) => self.signal(tid(pid), signal),
-            WaitEvent::Continued(_) => Ok(()),
+            WaitEvent::Continued(_) | WaitEvent::ThreadDiscovered(_) => Ok(()),
         }
     }
 
