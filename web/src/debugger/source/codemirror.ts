@@ -289,9 +289,19 @@ export function createSourceEditor(
     }),
   });
   let textPath = "";
+  // Whether the view still sits where the last file left it.
+  let unplaced = true;
+  /** Whether a position is on screen, with a couple of lines around it. */
+  const inView = (at: number) => {
+    const line = view.lineBlockAt(at);
+    const { scrollTop, clientHeight } = view.scrollDOM;
+    const around = 2 * view.defaultLineHeight;
+    return line.top - around >= scrollTop && line.bottom + around <= scrollTop + clientHeight;
+  };
   return {
     setText(text, path) {
       textPath = path;
+      unplaced = true;
       view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
       const highlight = async () => {
         const support = await languageFor(path);
@@ -307,9 +317,11 @@ export function createSourceEditor(
     },
     reveal(line) {
       const at = lineStart(view.state, line);
-      if (at !== null) {
+      // Text that stays put is easier to follow, so stepping only scrolls to leave the screen.
+      if (at !== null && (unplaced || !inView(at))) {
         view.dispatch({ effects: EditorView.scrollIntoView(at, { y: "center" }) });
       }
+      unplaced = false;
     },
     destroy() {
       view.destroy();
