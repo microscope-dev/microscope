@@ -597,6 +597,11 @@ impl<'data> UnitWalker<'_, '_, '_, 'data> {
         let (name, name_error, nameless) =
             resolve_variable_name(self.cx.dwarf, units, self.unit, entry, &chain, kind);
 
+        // Go 1.26 describes a result twice when a deferred function changes it.
+        if self.flags.go && kind == VariableKind::Result && self.has_result(scope, &name) {
+            return Ok(());
+        }
+
         self.walked.order = self.walked.order.checked_add(1).ok_or_else(|| {
             DwarfError::MalformedVariable("data-object DIE order overflows".into())
         })?;
@@ -735,6 +740,22 @@ impl<'data> UnitWalker<'_, '_, '_, 'data> {
         Ok(())
     }
 
+    fn has_result(&self, scope: &Scope, name: &str) -> bool {
+        let Some(owner) = self.walked.functions.get(scope.function) else {
+            return false;
+        };
+
+        owner
+            .objects
+            .iter()
+            .filter_map(|row| self.walked.objects.get(*row as usize))
+            .any(|object| {
+                object.kind == VariableKind::Result
+                    && object.instance == scope.instance
+                    && *object.name == *name
+            })
+    }
+
     fn flush_abstract(&mut self, routine: &ConcreteRoutine) -> std::result::Result<(), DwarfError> {
         add_abstract_only_variables(
             self.cx.dwarf,
@@ -749,6 +770,7 @@ impl<'data> UnitWalker<'_, '_, '_, 'data> {
                 files: self.files,
                 bodies: &mut self.walked.abstract_bodies,
                 locals: self.cx.locals,
+                go: self.flags.go,
             },
         )
     }
@@ -837,6 +859,10 @@ fn unwrap_go_heap_escape(
     }
 }
 
+fn go_compilers(name: &str) -> bool {
+    name.starts_with(['.', '#'])
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "classifies compiler-generated/hidden status from language flags, scope, DIE, and declaration line"
@@ -852,7 +878,7 @@ fn classify_variable_visibility(
     declared_line: Option<microscope_core::LineNumber>,
 ) -> (Arc<str>, bool, bool) {
     let compilers = (nameless && strict_flag(entry, gimli::DW_AT_artificial) == Ok(true))
-        || (flags.go && name.starts_with(['.', '#']))
+        || (flags.go && go_compilers(&name))
         || (flags.fortran && !name.starts_with(|c: char| c.is_ascii_alphabetic()))
         || (flags.d && name.starts_with("__"))
         || (flags.nim && (name.ends_with('_') || name.contains("__")))
@@ -1031,6 +1057,7 @@ struct AbstractTargets<'a, 'data, 'units> {
 
     bodies: &'a mut Vec<(CodeInstanceId, TypeId)>,
     locals: Locals,
+    go: bool,
 }
 
 fn add_abstract_only_variables<'data>(
@@ -1097,11 +1124,14 @@ fn add_abstract_only_variables<'data>(
         *targets.order = targets.order.checked_add(1).ok_or_else(|| {
             DwarfError::MalformedVariable("data-object DIE order overflows".into())
         })?;
-        let hidden = routine.scope.rust.is_some()
-            && (rust_temporary(&name, false)
-                || (routine.scope.rust == Some(RustScope::AsyncCaptures)
-                    && kind == VariableKind::Local)
-                || (&*name == "result" && declared_line.is_some() && declared_line == awaitee));
+        let hidden = (targets.go && go_compilers(&name))
+            || (routine.scope.rust.is_some()
+                && (rust_temporary(&name, false)
+                    || (routine.scope.rust == Some(RustScope::AsyncCaptures)
+                        && kind == VariableKind::Local)
+                    || (&*name == "result"
+                        && declared_line.is_some()
+                        && declared_line == awaitee)));
         targets
             .types
             .budget

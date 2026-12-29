@@ -1897,3 +1897,91 @@ fn a_rust_typedef_is_a_synonym_of_its_target() {
         NamedTypeRelationship::Distinct
     );
 }
+
+/// The names of a Go function's variables, from an abstract routine with
+/// `declared` and its one copy, which has `kept` of them.
+fn go_variables(declared: &[(&str, bool)], kept: &[usize]) -> Vec<String> {
+    let mut written = WriteDwarf::new();
+    let unit_id = written.units.add(Unit::new(DWARF5, LineProgram::none()));
+    let unit = written.units.get_mut(unit_id);
+    let root = unit.root();
+    unit.get_mut(root).set(
+        gimli::DW_AT_language,
+        WriteAttributeValue::Language(gimli::DW_LANG_Go),
+    );
+    let text = |text: &str| WriteAttributeValue::String(text.as_bytes().to_vec());
+
+    let int = unit.add(root, gimli::DW_TAG_base_type);
+    let entry = unit.get_mut(int);
+    entry.set(gimli::DW_AT_name, text("int"));
+    entry.set(gimli::DW_AT_byte_size, WriteAttributeValue::Udata(8));
+    entry.set(
+        gimli::DW_AT_encoding,
+        WriteAttributeValue::Encoding(gimli::DW_ATE_signed),
+    );
+
+    let routine = unit.add(root, gimli::DW_TAG_subprogram);
+    unit.get_mut(routine)
+        .set(gimli::DW_AT_name, text("main.work"));
+    let variables = declared
+        .iter()
+        .map(|(name, result)| {
+            let id = unit.add(routine, gimli::DW_TAG_formal_parameter);
+            let entry = unit.get_mut(id);
+            entry.set(gimli::DW_AT_name, text(name));
+            entry.set(
+                gimli::DW_AT_variable_parameter,
+                WriteAttributeValue::Flag(*result),
+            );
+            entry.set(gimli::DW_AT_type, WriteAttributeValue::UnitRef(int));
+            id
+        })
+        .collect::<Vec<_>>();
+
+    let copy = unit.add(root, gimli::DW_TAG_subprogram);
+    let entry = unit.get_mut(copy);
+    entry.set(
+        gimli::DW_AT_abstract_origin,
+        WriteAttributeValue::UnitRef(routine),
+    );
+    entry.set(
+        gimli::DW_AT_low_pc,
+        WriteAttributeValue::Address(gimli::write::Address::Constant(0)),
+    );
+    entry.set(gimli::DW_AT_high_pc, WriteAttributeValue::Udata(0x20));
+    for index in kept {
+        let id = unit.add(copy, gimli::DW_TAG_formal_parameter);
+        unit.get_mut(id).set(
+            gimli::DW_AT_abstract_origin,
+            WriteAttributeValue::UnitRef(variables[*index]),
+        );
+    }
+
+    let debug_info = load_test_object(&mut written);
+    let function = debug_info
+        .variables
+        .function_at(ImageAddress::new(0x8))
+        .expect("the copy");
+    function
+        .objects()
+        .filter(|object| !object.hidden())
+        .map(|object| object.name().to_owned())
+        .collect()
+}
+
+#[test]
+fn names_the_go_compiler_made_are_hidden_where_it_left_their_code_out() {
+    let declared = [("value", false), ("#r", true), (".next", false)];
+    assert_eq!(go_variables(&declared, &[0, 1, 2]), ["value"]);
+    assert_eq!(go_variables(&declared, &[0]), ["value"]);
+}
+
+/// Go 1.26 has a result twice where a deferred function changes it.
+#[test]
+fn a_go_result_described_twice_is_one_result() {
+    let declared = [("n", false), ("total", true), ("err", true)];
+    assert_eq!(
+        go_variables(&declared, &[0, 1, 1, 2]),
+        ["n", "total", "err"]
+    );
+}
