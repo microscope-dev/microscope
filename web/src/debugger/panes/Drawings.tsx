@@ -55,19 +55,9 @@ export function DrawingsPane(props: { session: DebugSession }) {
     });
   });
 
-  // A new stop bumps the epoch before its frames load, and asking about the last stop's frame
-  // then fails. That failure would clear every card, so wait for a frame first seen at the
-  // latest stop.
-  const seenAt = new WeakMap<object, number>();
   const at = createMemo((): At | null => {
     const frame = s.frame();
-    const stop = s.stops()[0]?.seq ?? 0;
-    if (frame && !seenAt.has(frame)) {
-      seenAt.set(frame, stop);
-    }
-    return s.status() === "stopped" && frame && seenAt.get(frame) === stop
-      ? { frameId: frame.id, epoch: s.epoch(), views: views() }
-      : null;
+    return frame && { frameId: frame.id, epoch: s.epoch(), views: views() };
   });
 
   // The values with drawings in the selected frame. While the program runs the last ones stay,
@@ -84,7 +74,7 @@ export function DrawingsPane(props: { session: DebugSession }) {
       }
       let gone = false;
       const load = async () => {
-        const reply = await s.request("scopes", { frameId: now.frameId });
+        const reply = await s.read("scopes", { frameId: now.frameId });
         const scopes =
           isRecord(reply.body) && Array.isArray(reply.body.scopes) ? reply.body.scopes : [];
         const references = scopes.flatMap((scope) =>
@@ -96,7 +86,7 @@ export function DrawingsPane(props: { session: DebugSession }) {
             : [],
         );
         const replies = await Promise.all(
-          references.map((variablesReference) => s.request("variables", { variablesReference })),
+          references.map((variablesReference) => s.read("variables", { variablesReference })),
         );
         const found = replies.flatMap((variables) => offersOf(variables.body));
         if (!gone) {
@@ -116,9 +106,9 @@ export function DrawingsPane(props: { session: DebugSession }) {
 
   // Every renderer the session knows, for drawing any expression with one.
   createEffect(
-    () => [s.status(), views()] as const,
-    ([status]) => {
-      if (status === "idle" || status === "ended") {
+    () => [s.phase(), s.program(), views()] as const,
+    ([phase]) => {
+      if (phase === "idle" || phase === "ended") {
         setRenderers([]);
         return;
       }

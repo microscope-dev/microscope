@@ -106,9 +106,9 @@ export function ModulesPane(props: { session: DebugSession }) {
   const [rows, setRows] = createSignal<Module[]>([]);
   const [failure, setFailure] = createSignal("");
   createEffect(
-    () => [s.status(), s.epoch()] as const,
-    ([status]) => {
-      if (status === "idle" || status === "ended") {
+    () => [s.phase(), s.program()] as const,
+    ([phase]) => {
+      if (phase === "idle" || phase === "ended") {
         setRows([]);
         setFailure("");
         return;

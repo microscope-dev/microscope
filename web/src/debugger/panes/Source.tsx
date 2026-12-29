@@ -159,9 +159,9 @@ export function SourcePane(props: {
 
   // The files the program was built from, for setting breakpoints before it stops anywhere.
   createEffect(
-    () => [s.status(), s.epoch()] as const,
-    ([status]) => {
-      if (status === "idle") {
+    () => [s.phase(), s.program()] as const,
+    ([phase]) => {
+      if (phase === "idle") {
         return;
       }
       s.refreshLoadedSources().catch(() => {});
@@ -204,7 +204,7 @@ export function SourcePane(props: {
         return;
       }
       const load = async () => {
-        const reply = await s.request("scopes", { frameId: frame.id });
+        const reply = await s.read("scopes", { frameId: frame.id });
         const scopes =
           isRecord(reply.body) && Array.isArray(reply.body.scopes) ? reply.body.scopes : [];
         const localScopes = scopes.filter(
@@ -223,7 +223,7 @@ export function SourcePane(props: {
         )?.line;
         const replies = await Promise.all(
           localScopes.map((scope) =>
-            s.request("variables", { variablesReference: scope.variablesReference }),
+            s.read("variables", { variablesReference: scope.variablesReference }),
           ),
         );
         const found = new Map<string, string>();

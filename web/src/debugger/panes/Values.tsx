@@ -37,7 +37,7 @@ function assign(session: DebugSession, row: Value, parentRef: number, text: stri
 }
 
 /**
- * Matches `Drawings.tsx`: wait for a frame first seen at the latest stop so panes never query
+ * Waits for a frame first seen at the latest stop so panes never query
  * a frame reference belonging to an earlier stop while stepping or awaiting the new stack.
  */
 function useStopFrame(session: DebugSession) {
@@ -71,7 +71,7 @@ function useScopes(session: DebugSession) {
       const asking = () => current && activeFrame() === frame;
       const load = async () => {
         try {
-          const reply = await session.request("scopes", { frameId: frame.id });
+          const reply = await session.read("scopes", { frameId: frame.id });
           if (asking()) {
             setScopes(parseScopes(reply.body));
             setFailure("");
@@ -103,7 +103,7 @@ function ScopeRows(props: { session: DebugSession; scope: Scope }) {
       const { stop, left } = readingAt(props.session);
       const load = async () => {
         try {
-          const reply = await props.session.request("variables", { variablesReference: ref });
+          const reply = await props.session.read("variables", { variablesReference: ref });
           if (current) {
             setRows({ stop, list: parseValues(reply.body) });
             setFailure("");

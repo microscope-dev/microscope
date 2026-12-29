@@ -4,6 +4,8 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Connection } from "../src/debugger/connection";
 import { CallStack, RunToolbar, Threads } from "../src/debugger/panes/Execution";
 import { MemoryPane } from "../src/debugger/panes/Memory";
+import { ModulesPane } from "../src/debugger/panes/Program";
+import { type Focus, SourcePane } from "../src/debugger/panes/Source";
 import { VariablesPane } from "../src/debugger/panes/Values";
 import type { SessionStatus } from "../src/debugger/protocol";
 import { createDebugSession, HOLD_MS } from "../src/debugger/session";
@@ -99,6 +101,11 @@ function program(values: readonly string[]) {
     },
     runs: () => emit("continued", "running"),
     ends: () => emit("exited", "ended"),
+    /** An event that leaves the status as it is. */
+    says: async (event: string) => {
+      emit(event, status());
+      await settle();
+    },
     stops: async () => {
       stop += 1;
       emit("stopped", "stopped");
@@ -262,5 +269,35 @@ test("memory shows what it last read until it has been read again", async () => 
 
   p.ends();
   expect(byte()).toBe("··");
+  p.dispose();
+});
+
+test("a step asks each thing once, and lists the program again only when it changed", async () => {
+  const p = program(["1", "2", "3"]);
+  const [focus, setFocus] = createSignal<Focus>({ src: "", line: 0 });
+  render(() => (
+    <>
+      <VariablesPane session={p.session} showMemory={() => {}} />
+      <SourcePane session={p.session} focus={focus} setFocus={setFocus} />
+      <ModulesPane session={p.session} />
+    </>
+  ));
+  await p.stops();
+  const asked = async (what: () => Promise<void>) => {
+    p.sent.length = 0;
+    await what();
+    return p.sent.toSorted();
+  };
+  const step = async () => {
+    act(() => p.session.run.step("next"));
+    p.runs();
+    await p.stops();
+  };
+  const once = ["next", "scopes", "stackTrace", "threads", "variables"];
+
+  expect(await asked(step)).toEqual(once);
+  expect(await asked(() => p.says("invalidated"))).toEqual(["scopes", "variables"]);
+  await p.says("module");
+  expect(await asked(step)).toEqual(["loadedSources", "modules", ...once]);
   p.dispose();
 });

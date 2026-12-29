@@ -1,4 +1,4 @@
-import { createEffect, createSignal, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, untrack } from "solid-js";
 
 import { isRecord } from "../api";
 import { toast } from "../ui/Toast";
@@ -75,7 +75,8 @@ export type DebugSession = ReturnType<typeof createDebugSession>;
 
 /**
  * Everything the debugger panes share about one session. Panes ask through `request`, never the
- * socket; `epoch` changes on every stop, so a pane that shows program state refetches on it.
+ * socket; `epoch` changes on every stop, so a pane that shows program state refetches on it, with
+ * `read`. One that lists what the program is made of refetches on `phase` and `program` instead.
  *
  * Ask the debugger with `status` and `frame`, which are never out of date. Draw with `shownStatus`
  * and `shownFrame`, which keep the last stop on screen through a quick step.
@@ -92,6 +93,7 @@ export function createDebugSession(connection: Connection) {
   const [stops, setStops] = createSignal<Stop[]>([]);
   const [output, setOutput] = createSignal<OutputLine[]>([]);
   const [epoch, setEpoch] = createSignal(0);
+  const [program, setProgram] = createSignal(0);
   const [hits, setHits] = createSignal<ReadonlyMap<number, number>>(new Map());
   const [granularity, setGranularity] = createSignal<Granularity>("line");
   const [core, setCore] = createSignal(false);
@@ -106,10 +108,19 @@ export function createDebugSession(connection: Connection) {
   let framesAsked = 0;
   let threadsAsked = 0;
   let sourcesAsked = 0;
+  // Modules came or went since the last stop.
+  let modulesMoved = false;
+  // What the panes asked at this stop, and the answers.
+  const answers = new Map<string, Promise<Reply>>();
   // Set while a stop the program left is still drawn.
   let holding: ReturnType<typeof setTimeout> | null = null;
 
   const status = (): SessionStatus => connection.status();
+  /** The status, but the same whether a live program runs or is stopped. */
+  const phase = createMemo(() => {
+    const now = status();
+    return now === "running" || now === "stopped" ? "live" : now;
+  });
   const canControl = () => {
     const state = connection.state();
     return state.kind === "open" && state.hello.role === "control";
@@ -123,18 +134,41 @@ export function createDebugSession(connection: Connection) {
     return transport.request(command, args, options);
   };
 
+  /** Asks about this stop. Panes that ask the same share one answer, until the epoch moves. */
+  const read = (command: string, args: unknown): Promise<Reply> => {
+    const question = JSON.stringify([command, args]);
+    const known = answers.get(question);
+    if (known) {
+      return known;
+    }
+    const answer = request(command, args);
+    answers.set(question, answer);
+    answer.catch(() => {
+      if (answers.get(question) === answer) {
+        answers.delete(question);
+      }
+    });
+    return answer;
+  };
+
+  const moveEpoch = () => {
+    answers.clear();
+    setEpoch((now) => now + 1);
+  };
+
   /** Runs a request for a button or key; failures show as a toast rather than throw. */
   const act = (command: string, args?: unknown) => {
     request(command, args).catch(failed);
   };
 
-  const frame = (): Frame | null => {
+  // A memo, so what follows the frame does not run again when only the list of stops changed.
+  const frame = createMemo((): Frame | null => {
     const stop = stops()[0]?.seq ?? 0;
     if (status() !== "stopped" || framesStop() !== stop) {
       return null;
     }
     return frames()[frameIndex()] ?? null;
-  };
+  });
 
   const shownStatus = (): SessionStatus =>
     held() && status() === "running" ? "stopped" : status();
@@ -282,7 +316,11 @@ export function createDebugSession(connection: Connection) {
     }
     setFramesStop(null);
     setThreadId(thread);
-    setEpoch((now) => now + 1);
+    moveEpoch();
+    if (modulesMoved) {
+      modulesMoved = false;
+      setProgram((now) => now + 1);
+    }
     const [, loaded] = await Promise.all([
       refreshThreads().catch(() => {}),
       thread === null ? null : loadFrames(thread),
@@ -300,6 +338,7 @@ export function createDebugSession(connection: Connection) {
   const leaveStop = () => {
     framesAsked += 1;
     threadsAsked += 1;
+    answers.clear();
     setFramesStop(null);
   };
 
@@ -328,7 +367,8 @@ export function createDebugSession(connection: Connection) {
     forgetStop();
     sourcesAsked += 1;
     setLoadedSources([]);
-    setEpoch((now) => now + 1);
+    moveEpoch();
+    setProgram((now) => now + 1);
   };
 
   const pushOutput = (category: string, text: string) => {
@@ -359,14 +399,18 @@ export function createDebugSession(connection: Connection) {
           break;
         case "process":
           setCore(isCoreDump(body));
-          setEpoch((now) => now + 1);
+          moveEpoch();
+          setProgram((now) => now + 1);
+          break;
+        case "module":
+          modulesMoved = true;
           break;
         case "continued":
           onContinued();
           break;
         // An assignment from any page changes what every value pane shows; frames stay.
         case "invalidated":
-          setEpoch((now) => now + 1);
+          moveEpoch();
           break;
         case "capabilities":
           if (isRecord(body)) {
@@ -431,6 +475,7 @@ export function createDebugSession(connection: Connection) {
       setCore(isCoreDump(state.hello.process));
       setCapabilities(state.hello.capabilities);
       breakpoints.adopt(parseShared(state.hello.breakpoints));
+      setProgram((now) => now + 1);
       if (state.hello.status === "stopped") {
         onStopped(state.hello.stop, greeted).catch(() => {});
       } else if (greeted) {
@@ -528,8 +573,12 @@ export function createDebugSession(connection: Connection) {
     core,
     canControl,
     request,
+    read,
     act,
     epoch,
+    phase,
+    /** Changes when the program does, or its modules have at a stop. */
+    program,
     threads,
     threadId,
     selectThread,
