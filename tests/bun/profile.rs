@@ -1,16 +1,12 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::AtomicBool;
-#[cfg(target_os = "linux")]
-use std::sync::atomic::Ordering;
-use std::time::Duration;
-#[cfg(target_os = "linux")]
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use microscope::profiler::{
     Granularity, Look, Profile, Query, RecordOptions, Source, StackEnding, Watch, record,
-    record_attached,
+    record_attached, record_watched,
 };
 
 #[cfg(target_os = "linux")]
@@ -51,6 +47,30 @@ fn record_bun(cmd: Command) -> Profile {
     let options = RecordOptions::default();
     let recording = record(cmd, &options).expect("record bun");
     recording.profile
+}
+
+fn record_bun_until(
+    cmd: Command,
+    timeout: Duration,
+    mut ready: impl FnMut(&Profile) -> bool,
+) -> Profile {
+    let stop = AtomicBool::new(false);
+    let started = Instant::now();
+    let options = RecordOptions::default();
+    let mut publish = |profile: Profile| {
+        if ready(&profile) || started.elapsed() >= timeout {
+            stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let mut watch = Watch {
+        every: WATCH_EVERY,
+        publish: &mut publish,
+        stop: &stop,
+        save: None,
+    };
+    record_watched(cmd, &options, &mut watch)
+        .expect("record bun")
+        .profile
 }
 
 fn collect_code_functions(profile: &Profile, granularity: Granularity) -> BTreeMap<String, u64> {
@@ -261,7 +281,7 @@ function tierCaller(n) {
   return s;
 }
 const batch = process.env.BUN_JSC_useJIT === "0" ? 20000 : 200000;
-const deadline = Date.now() + 350;
+const deadline = Date.now() + 15000;
 let acc = 0;
 while (Date.now() < deadline) {
   acc = (acc + tierCaller(batch)) >>> 0;
@@ -285,7 +305,12 @@ console.log(acc);
             if let Some((k, v)) = env_pair {
                 cmd.env(k, v);
             }
-            let profile = record_bun(cmd);
+            let profile = record_bun_until(cmd, Duration::from_secs(15), |profile| {
+                profile.samples() >= 30
+                    && collect_code_functions(profile, Granularity::Function)
+                        .keys()
+                        .any(|k| k == "tierLeaf" || k == "tierCaller")
+            });
             let funcs = collect_code_functions(&profile, Granularity::Function);
             assert!(
                 funcs.keys().any(|k| k == "tierLeaf" || k == "tierCaller"),
@@ -316,7 +341,7 @@ fn bun_callbacks_async_and_worker_threads() {
   return h;
 }
 self.onmessage = () => {
-  const end = Date.now() + 400;
+  const end = Date.now() + 15000;
   let acc = 0;
   while (Date.now() < end) acc = (acc + workerBurn(20000)) >>> 0;
   self.postMessage(acc);
@@ -339,7 +364,7 @@ async function asyncDriver() {{
   const done = new Promise((resolve) => {{ w.onmessage = (e) => {{ w.terminate(); resolve(e.data); }}; }});
   w.postMessage("go");
   const arr = Array.from({{ length: 400 }}, (_, i) => i + 1);
-  const end = Date.now() + 450;
+  const end = Date.now() + 15000;
   let acc = 0;
   while (Date.now() < end) {{
     const mapped = arr.map(mapStep);
@@ -357,7 +382,10 @@ await asyncDriver();
 
     let mut cmd = Command::new(&bun);
     cmd.arg(&main_js);
-    let profile = record_bun(cmd);
+    let profile = record_bun_until(cmd, Duration::from_secs(15), |profile| {
+        let funcs = collect_code_functions(profile, Granularity::Function);
+        funcs.keys().any(|k| k == "mapStep") && funcs.keys().any(|k| k == "workerBurn")
+    });
     let funcs = collect_code_functions(&profile, Granularity::Function);
     assert!(
         funcs.keys().any(|k| k == "mapStep"),
