@@ -26,7 +26,29 @@ Microscope supports **Rust 1.85 and later**, with **Tokio 1.38 and later**. Prog
 
 ## Go
 
-Microscope reads both DWARF and `.gopclntab` tables so Go stack traces symbolize even in stripped binaries. `tasks` lists live goroutines and their stacks; `record --snapshots` captures goroutine wait states over time.
+Microscope supports **Go 1.26 and later**, the versions that the Go project supports. We also test the release candidate of the next one.
+
+To debug a program, build it without optimizations. A plain `go build` optimizes, and then many variables have no place where a debugger could read them.
+
+```sh
+go build -gcflags='all=-N -l' -o server .
+microscope debug ./server
+```
+
+`go run` and `go test` leave out the debug information, so build a test first, too. Start it in the folder of its package, as `go test` does.
+
+```sh
+cd store
+go test -c -gcflags='all=-N -l' -o store.test
+microscope debug -- ./store.test -test.run TestSave
+```
+
+To profile a program, use the one you ship. Go's own table of functions gives names and lines, so `-ldflags='-s -w'` and `-trimpath` are fine.
+
+- **Values:** An interface shows what it holds, such as the message of an `error`. Conditions can say `err != nil` or `err == io.EOF`. You write what is in the current package without its name, as in Go.
+- **Steps:** `step` passes over the standard library and stops in your functions that it calls. [`[step] runtime`](/reference/configuration) changes that.
+- **Goroutines:** `tasks` lists them with their stacks, and `record --snapshots` captures what they wait for over time.
+- **Panics:** An uncaught panic stops on your line. Under `microscope run`, a panic and its stacks are one log record, also one that `net/http` caught.
 
 ## Python
 

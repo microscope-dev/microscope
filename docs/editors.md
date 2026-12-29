@@ -30,6 +30,14 @@ Example `.vscode/launch.json`:
       "cwd": "${workspaceFolder}"
     },
     {
+      "name": "Launch Go",
+      "type": "microscope",
+      "request": "launch",
+      "program": "${workspaceFolder}/server",
+      "cwd": "${workspaceFolder}",
+      "preLaunchTask": "go build for the debugger"
+    },
+    {
       "name": "Launch Python",
       "type": "microscope",
       "request": "launch",
@@ -42,6 +50,21 @@ Example `.vscode/launch.json`:
       "type": "microscope",
       "request": "attach",
       "processId": "${command:pickProcess}"
+    }
+  ]
+}
+```
+
+The Go program needs to be built without optimizations (see [Languages](/languages#go)). This `.vscode/tasks.json` does it before each start:
+
+```json
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "go build for the debugger",
+      "type": "shell",
+      "command": "go build -gcflags='all=-N -l' -o server ."
     }
   ]
 }
