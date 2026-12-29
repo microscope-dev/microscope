@@ -43,6 +43,7 @@
   --ink-primary: var(--t-ink);
   --ink-muted: color-mix(in oklab, var(--t-canvas), var(--t-ink) 88%);
   --ink-subtle: color-mix(in oklab, var(--t-canvas), var(--t-ink) 81%);
+  --ink-disabled: color-mix(in oklab, var(--t-canvas), var(--t-ink) 45%);
 
   --accent: var(--t-data);
   --accent-fg: light-dark(#ffffff, #0b0d10);
@@ -153,6 +154,7 @@
   --ink-primary: var(--t-bar-ink);
   --ink-muted: color-mix(in oklab, var(--bar), var(--t-bar-ink) 90%);
   --ink-subtle: color-mix(in oklab, var(--bar), var(--t-bar-ink) 83%);
+  --ink-disabled: color-mix(in oklab, var(--bar), var(--t-bar-ink) 45%);
   --accent: var(--t-bar-ink);
   --accent-soft: color-mix(in oklab, var(--bar), var(--t-bar-ink) 16%);
   --focus-ring: var(--t-bar-ink);

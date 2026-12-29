@@ -130,6 +130,15 @@ describe("the theme library", () => {
     expect(low.map(({ pair, ratio }) => `${pair}: ${ratio.toFixed(2)}`)).toEqual([]);
   });
 
+  test.for(LOOKS)("$id sets disabled text apart from live text in $mode", ({ id, mode }) => {
+    const read = reader(id, mode);
+    for (const sidebar of [false, true]) {
+      const on = (text: string) => contrast(read(text, sidebar), read("--bg-surface", sidebar));
+      expect(on("--ink-disabled")).toBeGreaterThan(1.8);
+      expect(on("--ink-disabled")).toBeLessThan(on("--ink-primary") / 2);
+    }
+  });
+
   test.for(LOOKS)("$id shows plain text in the sidebar in $mode", ({ id, mode }) => {
     const read = reader(id, mode);
     const bar = document.createElement("header");
