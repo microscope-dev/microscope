@@ -103,7 +103,7 @@ impl FuncIdNumbering {
         match release {
             GoRelease {
                 major: 1,
-                minor: 25..=27,
+                minor: 25..=28,
             } => Some(Self::Go125),
             _ => None,
         }

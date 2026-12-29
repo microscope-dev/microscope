@@ -542,7 +542,7 @@ async fn go_code_roles_follow_the_runtimes_traceback() {
         Wrapper,
     };
 
-    for fixture in ["callers-go", "callers-go-stripped"] {
+    for fixture in ["callers-go", "callers-go-stripped", "callers-go-next"] {
         let image = load_fixture_image(fixture).await;
         let roles = |name: &str| {
             let mut roles = image
@@ -562,7 +562,6 @@ async fn go_code_roles_follow_the_runtimes_traceback() {
 
         for (name, expected) in [
             ("runtime.newproc", &[RuntimeInternal, Wrapper][..]),
-            ("runtime.asmcgocall", &[StackSwitch, Wrapper]),
             ("runtime.goexit", &[Outermost]),
             ("runtime.mstart", &[Outermost]),
             ("runtime.rt0_go", &[Outermost]),
@@ -596,6 +595,9 @@ async fn go_code_roles_follow_the_runtimes_traceback() {
             expected.sort();
             assert_eq!(roles(name), expected, "{fixture}: {name}");
         }
+
+        // Go 1.28 has no wrapper of it.
+        assert!(roles("runtime.asmcgocall").contains(&"StackSwitch".to_owned()));
 
         if fixture == "callers-go" {
             for (name, role) in [

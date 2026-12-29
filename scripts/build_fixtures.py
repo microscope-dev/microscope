@@ -1420,7 +1420,9 @@ def _go_tasks() -> list[tuple]:
         task(build_go, GO_DIR / "cgo", OUT / "cgo-go-pie", *GO_PIE, cgo=1, cc="gcc", cflags="-g -O2 -fomit-frame-pointer"),
         task(build_go, GO_DIR / "callers", OUT / "callers-go-external-stripped", "-ldflags=-linkmode=external -s -w", cgo=1),
     ])
-    tasks.append(task(build_go, GO_DIR / "containers", OUT / "containers-go-next", *GO_O0, go=require_env("MICROSCOPE_GO_NEXT")))
+    go_next = require_env("MICROSCOPE_GO_NEXT")
+    tasks.append(task(build_go, GO_DIR / "containers", OUT / "containers-go-next", *GO_O0, go=go_next))
+    tasks.append(task(build_go, GO_DIR / "callers", OUT / "callers-go-next", go=go_next))
     return tasks
 
 
