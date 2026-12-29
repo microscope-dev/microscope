@@ -361,20 +361,55 @@ impl Client {
             self.opened = Some(uri.clone());
         }
         let params = json!({"textDocument":{"uri":uri},"position":{"line":line.saturating_sub(1),"character":column},"context":{"includeDeclaration":false}});
-        self.call(
-            if references {
-                "textDocument/references"
-            } else {
-                "textDocument/definition"
-            },
-            &params,
-        )
+        if !references {
+            return self.call("textDocument/definition", &params);
+        }
+        let mut sites = self.call("textDocument/references", &params)?;
+        // tsserver includes declarations even when includeDeclaration is false.
+        // Compare the returned ranges instead of guessing from the text.
+        if matches!(
+            language,
+            "javascript" | "typescript" | "javascriptreact" | "typescriptreact"
+        ) && let Some(list) = sites.as_array_mut()
+            && !list.is_empty()
+        {
+            let targets = self.call("textDocument/definition", &params)?;
+            exclude_definitions(list, &targets);
+        }
+        Ok(sites)
     }
+}
+
+fn exclude_definitions(list: &mut Vec<Value>, targets: &Value) {
+    let definitions = targets
+        .as_array()
+        .map_or_else(|| std::slice::from_ref(targets), Vec::as_slice);
+    list.retain(|site| {
+        !definitions.iter().any(|def| {
+            let uri = def.get("uri").or_else(|| def.get("targetUri"));
+            let start = def
+                .pointer("/range/start")
+                .or_else(|| def.pointer("/targetSelectionRange/start"));
+            uri.is_some()
+                && start.is_some()
+                && uri == site.get("uri")
+                && start == site.pointer("/range/start")
+        })
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn references_exclude_only_identical_definition_sites() {
+        let declaration =
+            json!({"uri":"file:///file.ts","range":{"start":{"line":1,"character":5}}});
+        let call = json!({"uri":"file:///file.ts","range":{"start":{"line":1,"character":9}}});
+        let mut sites = vec![declaration.clone(), call.clone()];
+        exclude_definitions(&mut sites, &declaration);
+        assert_eq!(sites, vec![call]);
+    }
     #[test]
     fn file_uri_round_trip_and_content_length_bounds() {
         let path = Path::new("/tmp/100% #/β.rs");

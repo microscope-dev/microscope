@@ -562,7 +562,7 @@ impl Session {
             .source_paths
             .candidates(recorded)
             .into_iter()
-            .find(|candidate| candidate.exists())
+            .find_map(|candidate| candidate.canonicalize().ok())
             .unwrap_or_else(|| recorded.to_owned())
     }
 
