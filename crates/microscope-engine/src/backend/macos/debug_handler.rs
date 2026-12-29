@@ -542,7 +542,7 @@ impl ProcessState {
         }
         self.stopped.remove(&resumed_tid);
         let _ = self.task.release_preload();
-        if self.stopped.is_empty() {
+        if self.stopped.is_empty() && !single_step {
             // Every live thread is now running: drop sibling guards, reply to all held
             // Mach exceptions, and release task_suspend2.
             self.sibling_guards.clear();
@@ -819,9 +819,11 @@ impl ExceptionHandler for DebugExceptionHandler {
                     .iter()
                     .all(|e| st.stopped.contains(&ThreadId::new(e.thread_id)));
 
-            // Release any transient single-thread sibling guards now that `task_suspend2` holds the task.
             if !only_late {
-                st.sibling_guards.clear();
+                // A lifted trap can span several steps. Keep guards on threads the controller
+                // hasn't seen yet until a full resume or their own stop and resume.
+                st.sibling_guards
+                    .retain(|tid, _| !st.threads.contains_key(tid));
                 if suspend.is_some() {
                     st.suspend = suspend;
                 }

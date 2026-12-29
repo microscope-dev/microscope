@@ -805,6 +805,20 @@ impl ControlOps for MacosDebugBackend {
             let site = sites
                 .get_mut(&address)
                 .ok_or_else(|| Error::internal("lift unknown breakpoint site"))?;
+            if lift == Lift::Repair {
+                // An in-flight pthread_create can finish after the stop's thread census.
+                // Such a thread has no controller stop to hold it while the trap is out.
+                for sibling in threads::list_threads(&st.task)? {
+                    let tid = ThreadId::new(sibling.thread_id);
+                    if !st.threads.contains_key(&tid) && !st.sibling_guards.contains_key(&tid) {
+                        let guard =
+                            sys::ThreadSuspendGuard::suspend(&sibling.port).map_err(|e| {
+                                Error::internal(format!("suspend new thread {tid}: {e}"))
+                            })?;
+                        st.sibling_guards.insert(tid, guard);
+                    }
+                }
+            }
             st.task
                 .patch_instructions(&[(address.get(), site.saved.as_slice())])?;
             st.installed_traps.remove(&address.get());

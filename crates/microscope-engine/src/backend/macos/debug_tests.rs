@@ -1773,7 +1773,17 @@ async fn live_macos_optimized_locals_are_read_from_object_files() {
 /// and the program lives.
 #[tokio::test]
 async fn live_macos_threads_that_meet_at_a_breakpoint_all_stop_and_live() {
-    const HITS: u64 = 4 * 25;
+    meet_at_breakpoint(4).await;
+}
+
+/// The first trap can arrive while `pthread_create` is still starting a sibling.
+#[tokio::test]
+async fn live_macos_threads_starting_during_breakpoint_repair_cannot_skip_the_trap() {
+    meet_at_breakpoint(20).await;
+}
+
+async fn meet_at_breakpoint(workers: u32) {
+    const HITS: u64 = 100;
 
     let dir = temp_dir("meet");
     let source = dir.join("meet.c");
@@ -1785,20 +1795,22 @@ async fn live_macos_threads_that_meet_at_a_breakpoint_all_stop_and_live() {
 static _Atomic int calls;
 __attribute__((noinline)) void meet(void) { calls++; }
 static void *run(void *arg) {
-    for (int i = 0; i < 25; i++) meet();
+    for (int i = 0; i < HITS / WORKERS; i++) meet();
     return arg;
 }
 int main(void) {
-    pthread_t threads[4];
-    for (int i = 0; i < 4; i++) pthread_create(&threads[i], 0, run, 0);
-    for (int i = 0; i < 4; i++) pthread_join(threads[i], 0);
-    return calls == 100 ? 0 : 1;
+    pthread_t threads[WORKERS];
+    for (int i = 0; i < WORKERS; i++) pthread_create(&threads[i], 0, run, 0);
+    for (int i = 0; i < WORKERS; i++) pthread_join(threads[i], 0);
+    return calls == HITS ? 0 : 1;
 }
 ",
     )
     .expect("write meet.c");
     let status = Command::new("clang")
         .args(["-arch", "arm64", "-O0", "-g"])
+        .arg(format!("-DWORKERS={workers}"))
+        .arg(format!("-DHITS={HITS}"))
         .arg(&source)
         .arg("-o")
         .arg(&bin)
