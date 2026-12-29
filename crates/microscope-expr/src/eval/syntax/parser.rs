@@ -847,6 +847,7 @@ impl<'tokens> Parser<'tokens> {
         let Some(text) = self
             .text
             .get(segment.span.start as usize..close.end as usize)
+            .filter(|text| !text.contains('`'))
         else {
             return;
         };

@@ -839,3 +839,20 @@ fn children_are_named_by_expressions_that_parse_back() {
     assert!(pair.member("").is_none());
     assert!(pair.member("a`b").is_none());
 }
+
+#[test]
+fn backticked_names_in_type_instance_roundtrip() {
+    for text in [
+        "(`\0\0\0\0 `().S)a  ",
+        "(`x`().S)a",
+        "(T(`x`).S)a",
+        "(Pair(u32, []const u8).S)a",
+    ] {
+        if let Ok(expr) = Expression::parse(text) {
+            let rendered = expr.to_string();
+            let reparsed = Expression::parse(&rendered)
+                .unwrap_or_else(|e| panic!("formatted `{rendered}` from `{text:?}` failed: {e}"));
+            assert_eq!(reparsed.to_string(), rendered, "{text:?}");
+        }
+    }
+}
