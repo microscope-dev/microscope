@@ -272,7 +272,7 @@ pub(super) fn load_function_metadata_with_mode<'data>(
         code_instances(&raw, &definitions, &function_ids, &nameless)?;
     microscope_infra::count!("functions", functions.len());
     microscope_infra::count!("code_instances", code_instances.len());
-    let roles = microscope_infra::span!("functions.go_roles");
+    let roles = microscope_infra::span!("functions.roles");
     assign_go_function_roles(
         &mut functions,
         &trampolines,
@@ -280,6 +280,7 @@ pub(super) fn load_function_metadata_with_mode<'data>(
         &code_instances,
         go_table,
     );
+    crate::debug_info::roles::mark_library(&mut functions, files.paths());
     drop(roles);
     let records = raw.len();
     crate::model::free(raw, records);
@@ -430,6 +431,18 @@ pub(super) fn origin_role(
         {
             return rust;
         }
+    }
+
+    // What the compiler writes for a class, such as its destructor, has no file.
+    if origin.language == SourceLanguage::Cpp
+        && origin.declaration.is_none()
+        && role == microscope_core::CodeRole::Ordinary
+        && origin
+            .namespace
+            .as_deref()
+            .is_some_and(crate::debug_info::roles::is_cpp_library)
+    {
+        return microscope_core::CodeRole::Library;
     }
 
     role

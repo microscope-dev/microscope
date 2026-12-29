@@ -14,6 +14,7 @@ mod globals;
 mod group;
 mod identities;
 mod libraries;
+mod library_steps;
 mod locations;
 mod metadata;
 mod names;

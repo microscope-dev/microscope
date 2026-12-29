@@ -1356,6 +1356,8 @@ def _wave_a_cpp_fixtures(node_dir: Path, v8_torque: Path) -> list[tuple]:
     for opt in ("o0", "o2"):
         for comp, tag in (("g++", "gcc"), ("clang++", "clang"), ("clang++-libc++", "libcxx")):
             wave_a.append(task(build_cpp, comp, CPP_DIR / "containers.cpp", OUT / f"containers-cpp-{tag}-{opt}", f"-O{opt[1]}", "-std=c++23", "-g3", "-gdwarf-5", "-fPIE", "-pie"))
+    for comp, tag, opt in (("g++", "gcc", "o0"), ("g++", "gcc", "o2"), ("clang++", "clang", "o2"), ("clang++-libc++", "libcxx", "o0")):
+        wave_a.append(task(build_cpp, comp, CPP_DIR / "library.cpp", OUT / f"library-cpp-{tag}-{opt}", f"-O{opt[1]}", "-g3", "-gdwarf-5", "-fPIE", "-pie"))
     for comp, src, name, fl in [
         ("g++", "returns.cpp", "returns-cpp-gcc-o0", ("-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie")),
         ("g++", "returns.cpp", "returns-cpp-gcc-o2", ("-O2", "-g3", "-gdwarf-5", "-fPIE", "-pie")),

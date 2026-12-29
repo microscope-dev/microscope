@@ -313,9 +313,15 @@ fn step_into_source_is_complete<P: LiveTraceOps>(
     }
 
     let activation = top_activation(ctrl, pid, registers).ok();
-    let statement = image
-        .line_entry_containing(described.address)
-        .is_some_and(|entry| entry.statement);
+    // GCC marks no statement in some of what a library calls back.
+    let called_back = inlined_in_passed
+        && current_instance
+            .and_then(|instance| first_line(image, image.code_instance(instance)?))
+            .is_some_and(|(address, _)| address == described.address);
+    let statement = called_back
+        || image
+            .line_entry_containing(described.address)
+            .is_some_and(|entry| entry.statement);
 
     let same_module = in_step_module(ctrl, start, &located);
     let current_physical = described.physical_instance;
@@ -410,6 +416,15 @@ pub(in crate::control) fn innermost_step_start<P: LiveTraceOps>(
             source_for_code_instance(located.image, &located.location, instance)
         });
 
+    let inlined_role = located
+        .as_ref()
+        .zip(code_instance)
+        .filter(|(located, instance)| located.location.physical_instance != Some(*instance))
+        .and_then(|(located, instance)| {
+            let instance = located.image.code_instance(instance)?;
+            Some(located.image.function(instance.function())?.role())
+        });
+
     let activation = step_activation(ctrl, pid, &registers, kind, code_instance)?;
     let mut plan_addresses = BTreeSet::new();
     let call_return = if kind == StepKind::OverInstruction {
@@ -499,8 +514,13 @@ pub(in crate::control) fn innermost_step_start<P: LiveTraceOps>(
         call_return,
         panic_guards,
         landing_pads: super::super::exceptions::step_landing_pads(ctrl, inferior, pid, kind),
-        // A step that begins in a library or a runtime may stop there.
+        // A step that begins in a library or a runtime may stop there, but not
+        // one in a callback that is inlined in the library.
         runtime: code_role(ctrl, registers.program_counter())
+            .map(|role| match (role, inlined_role) {
+                (CodeRole::Library, Some(inlined)) => inlined,
+                _ => role,
+            })
             .map_or(StepRuntime::Skip, StepRuntime::needed)
             .max(ctrl.steps.runtime),
         loops,
@@ -957,6 +977,54 @@ pub(in crate::control) fn code_role<P: LiveTraceOps>(
     )?;
     Some(image.code_role(address))
 }
+/// `code_role`, but code of the program that is inlined in a library is the
+/// program's.
+pub(in crate::control) fn innermost_role<P: LiveTraceOps>(
+    ctrl: &Controller<P>,
+    address: VirtualAddress,
+) -> Option<CodeRole> {
+    let role = code_role(ctrl, address)?;
+    if role != CodeRole::Library {
+        return Some(role);
+    }
+
+    let shown =
+        located(ctrl, address).and_then(|located| shown_role(located.image, &located.location));
+    Some(match shown {
+        Some(CodeRole::Ordinary) => CodeRole::Ordinary,
+        _ => role,
+    })
+}
+
+/// The role of the inlined function that a stop here shows.
+pub(super) fn shown_role(image: &ModuleImage, location: &ImageLocation) -> Option<CodeRole> {
+    let InlineFrameLookup::Unique(chain) = &location.inline_frames else {
+        return None;
+    };
+    let visible = crate::inspect::frames::default_inline_visible_count(
+        image,
+        &chain.instances,
+        location.address,
+        false,
+    );
+    let instance = image.code_instance(*chain.instances.get(visible.checked_sub(1)?)?)?;
+    Some(image.function(instance.function())?.role())
+}
+
+/// Where the function that a library is inlined in goes on after this line.
+pub(super) fn statements_after_the_library(here: &Located<'_>) -> Result<BTreeSet<VirtualAddress>> {
+    let line = here
+        .location
+        .physical_instance
+        .and_then(|instance| source_for_code_instance(here.image, &here.location, instance));
+    let mut statements = caller_statements(here, line.as_ref())?;
+    statements.retain(|address| {
+        here.module.image_address(*address).is_ok_and(|address| {
+            shown_role(here.image, &here.image.locate(address)) != Some(CodeRole::Library)
+        })
+    });
+    Ok(statements)
+}
 pub(in crate::control) fn image_location<P: LiveTraceOps>(
     ctrl: &Controller<P>,
     address: VirtualAddress,
@@ -1086,6 +1154,38 @@ pub(in crate::control) fn caller_statements(
     Ok(statements)
 }
 
+/// Where a function's code first has a line, and the file of it. Clang can
+/// begin an inlined function at an address that has none.
+pub(super) fn first_line(
+    image: &ModuleImage,
+    instance: crate::image::functions::CodeInstance<'_>,
+) -> Option<(crate::ImageAddress, crate::SourceFileId)> {
+    let entry = instance.breakpoint_entry().and_then(|entry| {
+        let line = image.line_entry_containing(entry.address)?;
+        Some((entry.address, line.location.file))
+    });
+    entry.or_else(|| {
+        let line = image.line_entries_in(instance).next()?;
+        Some((line.range.start, line.location.file))
+    })
+}
+
+pub(super) fn file_of(
+    image: &ModuleImage,
+    function: crate::image::functions::Function<'_>,
+) -> Option<crate::SourceFileId> {
+    // GCC gives a lambda no file, but its lines have one.
+    let first = || {
+        (function.language() == crate::SourceLanguage::Cpp)
+            .then(|| function.instances().find_map(|it| first_line(image, it)))
+            .flatten()
+    };
+    function
+        .declaration()
+        .map(|at| at.file)
+        .or_else(|| first().map(|(_, file)| file))
+}
+
 /// Whether two functions are in the same file, or in the same package of Go,
 /// which does not say in what file a function is that it inlines.
 pub(super) fn written_beside(
@@ -1093,8 +1193,8 @@ pub(super) fn written_beside(
     function: crate::image::functions::Function<'_>,
     other: crate::image::functions::Function<'_>,
 ) -> bool {
-    match (function.declaration(), other.declaration()) {
-        (Some(function), Some(other)) => function.file == other.file,
+    match (file_of(image, function), file_of(image, other)) {
+        (Some(file), Some(other)) => file == other,
         _ => {
             function.language() == crate::SourceLanguage::Go
                 && image
@@ -1114,12 +1214,15 @@ fn runs_for_runtime(
         |instance: CodeInstanceId| image.function(image.code_instance(instance)?.function());
 
     // A library that is inlined here calls the program back.
-    let called_back = current
-        .and_then(function)
-        .zip(start.physical_instance.and_then(function))
-        .is_some_and(|(current, start)| {
-            current.role() == CodeRole::Ordinary && written_beside(image, current, start)
-        });
+    let called_back = current.and_then(function).is_some_and(|current| {
+        !start.following
+            && current.role() == CodeRole::Ordinary
+            && [start.code_instance, start.physical_instance]
+                .into_iter()
+                .flatten()
+                .filter_map(function)
+                .any(|start| written_beside(image, current, start))
+    });
     let passed = |instance: &CodeInstanceId| {
         function(*instance).is_some_and(|function| {
             StepRuntime::needed(function.role()) > start.runtime

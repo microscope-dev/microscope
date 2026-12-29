@@ -55,6 +55,38 @@ fn declared_in(
         .collect()
 }
 
+/// Marks the functions of a language's standard library, which the folder of
+/// their file tells.
+pub fn mark_library(functions: &mut [FunctionInfo], source_files: &[PathBuf]) {
+    let library = source_files
+        .iter()
+        .map(|path| path.to_str().and_then(library_language))
+        .collect::<Vec<_>>();
+
+    for function in functions {
+        let within = function
+            .declaration
+            .as_ref()
+            .and_then(|location| library.get(location.file.index()).copied().flatten());
+        if within == Some(function.language) && function.role == CodeRole::Ordinary {
+            function.role = CodeRole::Library;
+        }
+    }
+}
+
+/// The language whose standard library has the file.
+fn library_language(path: &str) -> Option<SourceLanguage> {
+    // GCC's is in `include/c++/16.2.0`, and Clang's in `include/c++/v1`.
+    path.contains("/include/c++/")
+        .then_some(SourceLanguage::Cpp)
+}
+
+/// `std::vector<int, std::allocator<int>>`, for one.
+pub fn is_cpp_library(namespace: &str) -> bool {
+    let first = namespace.split("::").next().unwrap_or(namespace);
+    matches!(first, "std" | "__gnu_cxx" | "__cxxabiv1")
+}
+
 /// With `-trimpath`, DWARF writes `./fmt/print.go` and the function table `fmt/print.go`.
 fn plain(path: &str) -> &str {
     path.strip_prefix("./").unwrap_or(path)

@@ -9,6 +9,7 @@ pub mod python;
 pub mod released;
 pub mod truth;
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -618,6 +619,87 @@ impl Scenario {
         });
 
         self.wait_for_request(task, "step").await
+    }
+
+    /// Steps from the line marked `STEP: begin` until the program ends. Every
+    /// stop is in `source`, and each line marked `INTO: ` has one, except those
+    /// that the compiler `folded` away.
+    pub async fn steps_stop_only_in(mut self, source: &str, folded: &[&str]) {
+        let text = std::fs::read_to_string(manifest_dir().join(source)).expect("read the program");
+        let wanted = (1..)
+            .zip(text.lines())
+            .filter(|(_, line)| {
+                line.split_once(" INTO: ")
+                    .is_some_and(|(_, into)| !folded.contains(&into))
+            })
+            .map(|(number, _)| number)
+            .collect::<BTreeSet<u64>>();
+        // Go's `-trimpath` keeps only a file and its folder.
+        let named = Path::new(source)
+            .components()
+            .rev()
+            .take(2)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<PathBuf>();
+        let begin = source_line(source, "STEP: begin");
+        let breakpoint = self
+            .add_source_breakpoint(named.to_str().expect("a UTF-8 path"), begin)
+            .await;
+        let reason = self
+            .run_with_to_stop(LaunchOptions {
+                stdout: Some(std::process::Stdio::null()),
+                ..LaunchOptions::default()
+            })
+            .await;
+        assert!(
+            matches!(reason, StopReason::Breakpoint { .. }),
+            "{reason:?}"
+        );
+        self.remove_breakpoint(breakpoint.id).await;
+
+        let mut lines = Vec::new();
+        let kind = StepKind::IntoSource;
+        loop {
+            let started = Instant::now();
+            let reason = self.step_to_stop(kind).await;
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "{}: a slow step after {lines:?}",
+                self.name
+            );
+            if reason == StopReason::Exited(ExitStatus::Code(0)) {
+                break;
+            }
+
+            let after = format!("{}: after {lines:?}", self.name);
+            assert_eq!(reason, StopReason::Step { kind }, "{after}");
+            let location = self
+                .operation("location", self.handle().current_location())
+                .await;
+            let at = location.image.source.expect("a line");
+            let image = self.handle().module_image();
+            let file = image.source_file(at.file).expect("its file");
+            assert!(
+                file.path.ends_with(&named),
+                "{after}: {}:{}",
+                file.path.display(),
+                at.line
+            );
+            lines.push(at.line.get());
+            assert!(lines.len() < 150, "{after}");
+        }
+
+        let missed = wanted
+            .iter()
+            .filter(|line| !lines.contains(line))
+            .collect::<Vec<_>>();
+        assert!(
+            missed.is_empty(),
+            "{}: no stop at {missed:?} in {lines:?}",
+            self.name
+        );
     }
 
     pub async fn advance_to_stop(&mut self, spec: BreakpointSpec) -> StopReason {

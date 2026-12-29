@@ -93,7 +93,8 @@ pub fn make_presentation(
 
 /// Stopping right at an inlined call's entry hides that inline frame unless
 /// `reveal_new_inline` is set (e.g. stepping into source), except for inlined
-/// loop bodies which are always shown.
+/// loop bodies which are always shown. A library is not revealed, only what it
+/// calls back.
 pub fn default_inline_visible_count(
     module_image: &ModuleImage,
     inline_chain: &[CodeInstanceId],
@@ -118,9 +119,27 @@ pub fn default_inline_visible_count(
                 .skip(index)
                 .position(|instance| is_loop_body(module_image, *instance))
                 .map_or_else(
-                    || index + usize::from(reveal_new_inline),
+                    || {
+                        let program = inline_chain
+                            .iter()
+                            .skip(index)
+                            .position(|instance| !is_library(module_image, *instance));
+                        match program {
+                            Some(inner) if reveal_new_inline => index + inner + 1,
+                            _ => index,
+                        }
+                    },
                     |body| index + body + 1,
                 )
+        })
+}
+
+fn is_library(image: &ModuleImage, instance: CodeInstanceId) -> bool {
+    image
+        .code_instance(instance)
+        .and_then(|instance| image.function(instance.function()))
+        .is_some_and(|function| {
+            crate::StepRuntime::needed(function.role()) > crate::StepRuntime::Skip
         })
 }
 
