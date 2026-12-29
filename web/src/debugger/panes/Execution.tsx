@@ -35,7 +35,12 @@ export function RunToolbar(props: { session: DebugSession }) {
           Start
         </Button>
       </Show>
-      <Show when={s.status() !== "loaded"}>
+      <Show when={s.offered.again()}>
+        <Button variant="primary" {...state("again")} onClick={s.run.again} title="Run again (F5)">
+          Run again
+        </Button>
+      </Show>
+      <Show when={s.status() !== "loaded" && !s.offered.again()}>
         <Button
           variant="primary"
           {...state("continue")}
@@ -71,17 +76,25 @@ export function RunToolbar(props: { session: DebugSession }) {
         />{" "}
         By instruction
       </label>
-      <Button
-        variant="ghost"
-        {...state("restart")}
-        onClick={s.run.restart}
-        title="Restart (Ctrl+Shift+F5)"
+      <Show
+        when={s.status() !== "ended"}
+        fallback={
+          <Button
+            {...state("stop")}
+            onClick={s.run.stop}
+            title="Close this program, to debug another (Shift+F5)"
+          >
+            Close
+          </Button>
+        }
       >
-        Restart
-      </Button>
-      <Button variant="danger" {...state("stop")} onClick={s.run.stop} title="Stop (Shift+F5)">
-        Stop
-      </Button>
+        <Button {...state("restart")} onClick={s.run.restart} title="Restart (Ctrl+Shift+F5)">
+          Restart
+        </Button>
+        <Button variant="danger" {...state("stop")} onClick={s.run.stop} title="Stop (Shift+F5)">
+          Stop
+        </Button>
+      </Show>
       <Show when={s.ending()}>{(how) => <strong class={styles.ending}>{how()}</strong>}</Show>
     </div>
   );

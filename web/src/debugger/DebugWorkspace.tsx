@@ -195,7 +195,7 @@ function runKeys(session: DebugSession) {
         ? run.stop()
         : session.status() === "loaded"
           ? run.start()
-          : run.continue() || session.moving();
+          : run.continue() || run.again() || session.moving();
     } else if (event.key === "F6" && !shift) {
       ran = run.pause();
     } else if (event.key === "F10" && !shift) {

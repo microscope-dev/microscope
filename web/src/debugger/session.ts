@@ -73,6 +73,8 @@ export const HOLD_MS = 400;
 
 export type DebugSession = ReturnType<typeof createDebugSession>;
 
+const isAttached = (process: unknown) => isRecord(process) && process.startMethod === "attach";
+
 /** What the debugger prints just before a program that a signal killed exits. */
 const KILLED = /^the program was terminated by (\S+)/u;
 
@@ -101,6 +103,7 @@ export function createDebugSession(connection: Connection) {
   const [hits, setHits] = createSignal<ReadonlyMap<number, number>>(new Map());
   const [granularity, setGranularity] = createSignal<Granularity>("line");
   const [core, setCore] = createSignal(false);
+  const [attached, setAttached] = createSignal(false);
   const [watches, setWatches] = createSignal<readonly string[]>(loadWatches());
   const [capabilities, setCapabilities] = createSignal<unknown>(null);
   const [loadedSources, setLoadedSources] = createSignal<readonly LoadedSource[]>([]);
@@ -375,6 +378,7 @@ export function createDebugSession(connection: Connection) {
     setLoadedSources([]);
     moveEpoch();
     setProgram((now) => now + 1);
+    setResumedFrom(null);
   };
 
   const pushOutput = (category: string, text: string) => {
@@ -405,6 +409,7 @@ export function createDebugSession(connection: Connection) {
           break;
         case "process":
           setCore(isCoreDump(body));
+          setAttached(isAttached(body));
           killedBy = "";
           setEnding("");
           moveEpoch();
@@ -492,6 +497,7 @@ export function createDebugSession(connection: Connection) {
         return;
       }
       setCore(isCoreDump(state.hello.process));
+      setAttached(isAttached(state.hello.process));
       setCapabilities(state.hello.capabilities);
       breakpoints.adopt(parseShared(state.hello.breakpoints));
       setProgram((now) => now + 1);
@@ -522,16 +528,19 @@ export function createDebugSession(connection: Connection) {
     pause: () => live() && now() === "running",
     step: () => live() && now() === "stopped" && threadId() !== null,
     restart: () => live() && now() !== "idle",
+    /** Only a program the debugger launched can run again once it has ended. */
+    again: () => live() && now() === "ended" && !attached(),
     stop: () => canControl() && now() !== "idle",
   });
   const offered = allowed(shownStatus);
   // One stop is left once: a second key press before the program runs would only be refused.
-  const resuming = () => resumedFrom() !== null && resumedFrom() === stops()[0]?.seq;
+  const resuming = () => resumedFrom() !== null && resumedFrom() === (stops()[0]?.seq ?? 0);
   const strict = allowed(status);
   const can: typeof strict = {
     ...strict,
     continue: () => strict.continue() && !resuming(),
     step: () => strict.step() && !resuming(),
+    again: () => strict.again() && !resuming(),
   };
 
   /** Sends a run request if it is allowed now, and says whether it did. */
@@ -579,6 +588,7 @@ export function createDebugSession(connection: Connection) {
     step: (kind: "next" | "stepIn" | "stepOut") =>
       runIf(can.step, kind, () => ({ threadId: threadId(), granularity: granularity() }), true)(),
     restart: runIf(can.restart, "restart", () => ({}), true),
+    again: runIf(can.again, "restart", () => ({}), true),
     // The debugger decides: it ends a program it launched and lets go of one it attached to.
     stop: runIf(can.stop, "disconnect", () => ({}), true),
     start: runIf(can.start, "configurationDone", () => ({})),

@@ -99,7 +99,7 @@ function program(values: readonly string[]) {
     refuse: (command: string) => {
       refuse = command;
     },
-    starts: () => emit("process", "running"),
+    starts: (startMethod = "launch") => emit("process", "running", { startMethod }),
     runs: () => emit("continued", "running"),
     ends: (exitCode = 0) => emit("exited", "ended", { exitCode }),
     /** An event that leaves the status as it is. */
@@ -319,5 +319,35 @@ test("the run controls say how the program ended, until another starts", async (
   await p.says("output", { category: "important", output });
   p.ends(139);
   expect(ending()).toBe("Program killed by SIGSEGV");
+  p.dispose();
+});
+
+test("a launched program that ended can run again, any number of times", async () => {
+  const p = program(["1"]);
+  const page = render(() => <RunToolbar session={p.session} />);
+  const button = (name: string) =>
+    [...page.querySelectorAll("button")].find((each) => each.textContent === name);
+  const restarts = () => p.sent.filter((command) => command === "restart").length;
+  p.starts();
+  await p.stops();
+  expect(button("Run again")).toBeUndefined();
+  act(() => p.session.run.continue());
+  p.runs();
+
+  for (const run of [1, 2]) {
+    p.ends();
+    expect(button("Stop")).toBeUndefined();
+    expect(button("Close")?.disabled).toBe(false);
+    // The program takes a moment to start; pressing again meanwhile must not start it twice.
+    act(() => button("Run again")?.click());
+    act(() => button("Run again")?.click());
+    expect(restarts()).toBe(run);
+    p.starts();
+    expect(button("Run again")).toBeUndefined();
+  }
+
+  p.starts("attach");
+  p.ends();
+  expect(button("Run again")).toBeUndefined();
   p.dispose();
 });
