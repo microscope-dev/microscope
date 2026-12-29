@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 
 import { isRecord } from "../../api";
 import type { Column } from "../../table/rows";
@@ -22,46 +22,51 @@ export function SignalsPane(props: { session: DebugSession }) {
         >
           <ul class={styles.list} aria-label="Signals and exceptions">
             <For each={s.filters()}>
-              {(filter) => (
-                <li class={own.item}>
-                  <div class={own.head}>
-                    <label class={styles.grow} title={filter.description}>
-                      <input
-                        type="checkbox"
-                        checked={choice(filter.filter)?.enabled ?? filter.default}
-                        disabled={off()}
-                        onChange={(event) =>
-                          s.editException(filter.filter, {
-                            enabled: event.currentTarget.checked,
-                          })
-                        }
-                      />{" "}
-                      {filter.label}
-                    </label>
-                  </div>
-                  <Show when={filter.supportsCondition && choice(filter.filter)?.enabled}>
-                    <div class={own.fields}>
-                      <input
-                        class={styles.input}
-                        aria-label={`Only these, for ${filter.label}`}
-                        placeholder={filter.conditionDescription}
-                        value={choice(filter.filter)?.condition ?? ""}
-                        disabled={off()}
-                        onChange={(event) =>
-                          s.editException(filter.filter, {
-                            condition: event.currentTarget.value.trim(),
-                          })
-                        }
-                      />
+              {(filter) => {
+                // Acknowledging the checkbox refreshes the choices. Only a new saved
+                // condition should replace text the user is still typing.
+                const condition = createMemo(() => choice(filter.filter)?.condition ?? "");
+                return (
+                  <li class={own.item}>
+                    <div class={own.head}>
+                      <label class={styles.grow} title={filter.description}>
+                        <input
+                          type="checkbox"
+                          checked={choice(filter.filter)?.enabled ?? filter.default}
+                          disabled={off()}
+                          onChange={(event) =>
+                            s.editException(filter.filter, {
+                              enabled: event.currentTarget.checked,
+                            })
+                          }
+                        />{" "}
+                        {filter.label}
+                      </label>
                     </div>
-                  </Show>
-                  <Show when={choice(filter.filter)?.verified === false}>
-                    <p class={[own.fields, styles.error]} role="alert">
-                      {choice(filter.filter)?.message}
-                    </p>
-                  </Show>
-                </li>
-              )}
+                    <Show when={filter.supportsCondition && choice(filter.filter)?.enabled}>
+                      <div class={own.fields}>
+                        <input
+                          class={styles.input}
+                          aria-label={`Only these, for ${filter.label}`}
+                          placeholder={filter.conditionDescription}
+                          value={condition()}
+                          disabled={off()}
+                          onChange={(event) =>
+                            s.editException(filter.filter, {
+                              condition: event.currentTarget.value.trim(),
+                            })
+                          }
+                        />
+                      </div>
+                    </Show>
+                    <Show when={choice(filter.filter)?.verified === false}>
+                      <p class={[own.fields, styles.error]} role="alert">
+                        {choice(filter.filter)?.message}
+                      </p>
+                    </Show>
+                  </li>
+                );
+              }}
             </For>
           </ul>
         </Show>

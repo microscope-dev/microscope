@@ -4,6 +4,7 @@ import { page, userEvent } from "vitest/browser";
 
 import type { Connection } from "../src/debugger/connection";
 import { BreakpointsPane } from "../src/debugger/panes/Breakpoints";
+import { SignalsPane } from "../src/debugger/panes/Program";
 import { type Focus } from "../src/debugger/panes/Source";
 import type { SessionStatus } from "../src/debugger/protocol";
 import { createDebugSession } from "../src/debugger/session";
@@ -59,6 +60,32 @@ function fakeConnection(
   };
   return { connection, emit, sent };
 }
+
+test("a filter refresh preserves a draft signal condition until the saved condition changes", async () => {
+  const { connection, emit } = fakeConnection(() => ({}));
+  render(() => <SignalsPane session={createDebugSession(connection)} />);
+  emit("capabilities", {
+    capabilities: {
+      exceptionBreakpointFilters: [
+        { filter: "routine", label: "Routine signals", default: true, supportsCondition: true },
+      ],
+    },
+  });
+  flush();
+  const field = page.getByRole("textbox", { name: "Only these, for Routine signals" });
+  await field.fill("SIGINT");
+  const refresh = (condition: string) => {
+    emit("microscope/breakpoints", {
+      client: 2,
+      breakpoints: { exceptions: [{ filter: "routine", enabled: true, condition }] },
+    });
+    flush();
+  };
+  refresh("");
+  await expect.element(field).toHaveValue("SIGINT");
+  refresh("SIGTERM");
+  await expect.element(field).toHaveValue("SIGTERM");
+});
 
 test("console breakpoints reconcile new/changed/removed without colliding with setBreakpoints", async () => {
   const { connection, emit, sent } = fakeConnection((command, args) => {
