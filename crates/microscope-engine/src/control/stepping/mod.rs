@@ -266,7 +266,7 @@ pub(super) fn start_user_step<P: LiveTraceOps>(
         start.instructions += 1;
         start.instructions
     });
-    if followed > MOST_INLINED
+    if followed > MOST_IN_A_LIBRARY
         && mode == StepKind::IntoSource
         && run_past_inlined_library(ctrl, pid, kind)?
     {
@@ -287,8 +287,10 @@ pub(super) fn start_user_step<P: LiveTraceOps>(
         ExpectedStop::UserStep { kind },
     )
 }
-/// A library that is inlined where the step is can loop for long.
-const MOST_INLINED: u32 = 1_000;
+/// A step follows wrappers and inlined libraries one instruction at a time, to
+/// see whom they call. One that takes this long works on its own, such as a
+/// search in a slice. Each instruction is slow, above all in a virtual machine.
+const MOST_IN_A_LIBRARY: u32 = 1_000;
 
 fn run_past_inlined_library<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
@@ -352,8 +354,7 @@ fn stopped_outside_described_code<P: LiveTraceOps>(ctrl: &Controller<P>, pid: Pi
         .is_none_or(|located| undescribed(&located.location)))
 }
 
-/// A step follows a wrapper one instruction at a time, to see whom it calls.
-/// One that takes this long works on its own, such as a search in a slice.
+/// How long a step looks for the program in other code, such as what runs after `main`.
 const MOST_FOLLOWED: u32 = 10_000;
 
 fn stopped_where_step_leaves<P: LiveTraceOps>(ctrl: &Controller<P>, pid: Pid) -> Result<bool> {
@@ -371,7 +372,7 @@ fn stopped_where_step_leaves<P: LiveTraceOps>(ctrl: &Controller<P>, pid: Pid) ->
         });
     Ok(match innermost_role(ctrl, registers.program_counter()) {
         Some(CodeRole::StackSwitch) => true,
-        Some(CodeRole::Wrapper) => followed > MOST_FOLLOWED,
+        Some(CodeRole::Wrapper) => followed > MOST_IN_A_LIBRARY,
         Some(role) => StepRuntime::needed(role) > runtime && (!within || followed > MOST_FOLLOWED),
         None => false,
     })

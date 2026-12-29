@@ -98,4 +98,11 @@ fn main() {
     numbers.sort(); // STEP: sort
     let sorted = numbers.is_sorted(); // INTO: sort, STEP: long loop
     assert!(sorted); // INTO: long loop
+
+    let text = "a".repeat(5_000) + "b";
+    let mut last = text.chars().skip(5_000).map(|letter| {
+        letter as u32 ^ 1 // INTO: late callback
+    });
+    let code = last.next(); // STEP: late callback
+    assert_eq!(code, Some(99));
 }

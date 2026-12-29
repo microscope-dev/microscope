@@ -1536,6 +1536,7 @@ async fn step_runs_through_rusts_std_into_the_programs_own_code() {
         ("// STEP: sort", "// INTO: sort"),
         // Its loop is in functions that a step follows, to see whom they call.
         ("STEP: long loop", "// INTO: long loop"),
+        ("// STEP: late callback", "// INTO: late callback"),
         // std calls these back, from deep inside.
         ("// STEP: collect", "// INTO: collect"),
         ("few.sort_by_key", "// INTO: compare"),
