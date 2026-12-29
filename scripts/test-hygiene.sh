@@ -16,7 +16,7 @@ failed=0
 while IFS= read -r file; do
     lines=$(wc -l < "$file")
     if (( lines > max_lines )); then
-        printf 'error: %s has %d lines (limit %d); split or trim instead of appending\n' \
+        printf 'error: %s has %d lines (limit %d); introduce builders, tables, or proptests instead of cloning helpers into an overflow file\n' \
             "$file" "$lines" "$max_lines" >&2
         failed=1
     fi

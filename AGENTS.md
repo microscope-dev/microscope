@@ -48,9 +48,11 @@ After changing the dev shell (`flake.nix`, `flake.lock`, `bench/corpus/`, or tok
 - Keep comments minimal and human-written: explain *why* (invariants, kernel/ABI quirks), prefer doc comments, and make invariants enforceable in types or tests rather than comments alone.
 - Test each behavior once at its owning layer:
   - Pure parsers, codecs, SQL/expr/view logic, state machines → fast `--lib` unit & property tests (`just check`) + `fuzz/` at untrusted boundaries.
+  - Default to `proptest!`, `prop_state_machine!`, golden snapshots, table-driven cases, and fuzz corpus seeds for bug fixes in parsers, codecs, evaluators, and state machines instead of standalone 80-line imperative tests.
   - `ptrace` / signal / `ESRCH` / DR0–DR3 kernel races → `FakeTrace` + `session_model.rs` in `microscope-engine` (do not mock happy-path debugger flows).
   - Real DWARF/ELF/unwind & language runtime semantics → batched real integration tests in `tests/`.
   - CLI, DAP, editors, Web UI → thin protocol, formatting, wiring, and sandbox tests only; do not re-test engine semantics in UI suites.
+  - Hitting the 2,000-line test file cap (`scripts/test-hygiene.sh`) is a signal to introduce builders, tables, or property tests—never to clone helper preambles into an overflow file.
 - Exercise production entry points (no test-only `pub` leaks or banned Cargo features: `fuzzing`, `loom`, `ring-lease`, `bpf-faults`, `bpf-walk-timing`, `testing`).
 - Cloud E2E specs require `../services` (`just up`) via `just web e2e-cloud`; `just web-e2e` runs local Chromium E2E without Docker.
 
