@@ -11,7 +11,6 @@ pub enum Language {
     Go,
     Zig,
     Odin,
-
     Fortran,
     D,
     Nim,
@@ -19,586 +18,165 @@ pub enum Language {
     Python,
 }
 
-const C_KEYWORDS: &[&str] = &[
-    "_Alignas",
-    "_Alignof",
-    "_Atomic",
-    "_Bool",
-    "_Noreturn",
-    "_Static_assert",
-    "_Thread_local",
-    "auto",
-    "bool",
-    "break",
-    "case",
-    "char",
-    "const",
-    "continue",
-    "default",
-    "do",
-    "double",
-    "else",
-    "enum",
-    "extern",
-    "false",
-    "float",
-    "for",
-    "goto",
-    "if",
-    "inline",
-    "int",
-    "long",
-    "register",
-    "restrict",
-    "return",
-    "short",
-    "signed",
-    "sizeof",
-    "static",
-    "struct",
-    "switch",
-    "true",
-    "typedef",
-    "union",
-    "unsigned",
-    "void",
-    "volatile",
-    "while",
-];
-const CPP_KEYWORDS: &[&str] = &[
-    "alignas",
-    "alignof",
-    "asm",
-    "auto",
-    "bool",
-    "break",
-    "case",
-    "catch",
-    "char",
-    "char8_t",
-    "char16_t",
-    "char32_t",
-    "class",
-    "co_await",
-    "co_return",
-    "co_yield",
-    "concept",
-    "const",
-    "const_cast",
-    "consteval",
-    "constexpr",
-    "constinit",
-    "continue",
-    "decltype",
-    "default",
-    "delete",
-    "do",
-    "double",
-    "dynamic_cast",
-    "else",
-    "enum",
-    "explicit",
-    "export",
-    "extern",
-    "false",
-    "final",
-    "float",
-    "for",
-    "friend",
-    "goto",
-    "if",
-    "inline",
-    "int",
-    "long",
-    "mutable",
-    "namespace",
-    "new",
-    "noexcept",
-    "nullptr",
-    "operator",
-    "override",
-    "private",
-    "protected",
-    "public",
-    "register",
-    "reinterpret_cast",
-    "requires",
-    "return",
-    "short",
-    "signed",
-    "sizeof",
-    "static",
-    "static_assert",
-    "static_cast",
-    "struct",
-    "switch",
-    "template",
-    "this",
-    "thread_local",
-    "throw",
-    "true",
-    "try",
-    "typedef",
-    "typeid",
-    "typename",
-    "union",
-    "unsigned",
-    "using",
-    "virtual",
-    "void",
-    "volatile",
-    "wchar_t",
-    "while",
-];
-const RUST_KEYWORDS: &[&str] = &[
-    "Self", "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum",
-    "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move",
-    "mut", "pub", "ref", "return", "self", "static", "struct", "super", "trait", "true", "type",
-    "union", "unsafe", "use", "where", "while", "yield",
-];
-const GO_KEYWORDS: &[&str] = &[
-    "break",
-    "case",
-    "chan",
-    "const",
-    "continue",
-    "default",
-    "defer",
-    "else",
-    "fallthrough",
-    "false",
-    "for",
-    "func",
-    "go",
-    "goto",
-    "if",
-    "import",
-    "interface",
-    "iota",
-    "map",
-    "nil",
-    "package",
-    "range",
-    "return",
-    "select",
-    "struct",
-    "switch",
-    "true",
-    "type",
-    "var",
-];
-const ZIG_KEYWORDS: &[&str] = &[
-    "addrspace",
-    "align",
-    "allowzero",
-    "and",
-    "anyframe",
-    "anytype",
-    "asm",
-    "break",
-    "callconv",
-    "catch",
-    "comptime",
-    "const",
-    "continue",
-    "defer",
-    "else",
-    "enum",
-    "errdefer",
-    "error",
-    "export",
-    "extern",
-    "false",
-    "fn",
-    "for",
-    "if",
-    "inline",
-    "linksection",
-    "noalias",
-    "noinline",
-    "nosuspend",
-    "null",
-    "opaque",
-    "or",
-    "orelse",
-    "packed",
-    "pub",
-    "resume",
-    "return",
-    "struct",
-    "suspend",
-    "switch",
-    "test",
-    "threadlocal",
-    "true",
-    "try",
-    "undefined",
-    "union",
-    "unreachable",
-    "usingnamespace",
-    "var",
-    "volatile",
-    "while",
-];
+const IGNORE_CASE: u8 = 1 << 0;
+const DOUBLED_QUOTES: u8 = 1 << 1;
+const MULTILINE_STRINGS: u8 = 1 << 2;
+const BACKTICK_STRINGS: u8 = 1 << 3;
+const PREPROCESSOR: u8 = 1 << 4;
+const SINGLE_QUOTE_STRINGS: u8 = 1 << 5;
 
-const ODIN_KEYWORDS: &[&str] = &[
-    "asm",
-    "auto_cast",
-    "bit_set",
-    "break",
-    "case",
-    "cast",
-    "context",
-    "continue",
-    "defer",
-    "distinct",
-    "do",
-    "dynamic",
-    "else",
-    "enum",
-    "fallthrough",
-    "false",
-    "for",
-    "foreign",
-    "if",
-    "import",
-    "in",
-    "map",
-    "matrix",
-    "nil",
-    "not_in",
-    "or_break",
-    "or_continue",
-    "or_else",
-    "or_return",
-    "package",
-    "proc",
-    "return",
-    "struct",
-    "switch",
-    "transmute",
-    "true",
-    "typeid",
-    "union",
-    "using",
-    "when",
-    "where",
-];
-const FORTRAN_KEYWORDS: &[&str] = &[
-    "allocatable",
-    "allocate",
-    "associate",
-    "block",
-    "call",
-    "case",
-    "character",
-    "class",
-    "close",
-    "complex",
-    "contains",
-    "contiguous",
-    "cycle",
-    "data",
-    "deallocate",
-    "default",
-    "dimension",
-    "do",
-    "elemental",
-    "else",
-    "elseif",
-    "end",
-    "enddo",
-    "endif",
-    "exit",
-    "external",
-    "function",
-    "goto",
-    "if",
-    "implicit",
-    "in",
-    "inout",
-    "integer",
-    "intent",
-    "interface",
-    "intrinsic",
-    "logical",
-    "module",
-    "none",
-    "nullify",
-    "only",
-    "open",
-    "optional",
-    "out",
-    "parameter",
-    "pointer",
-    "print",
-    "private",
-    "procedure",
-    "program",
-    "public",
-    "pure",
-    "read",
-    "real",
-    "recursive",
-    "result",
-    "return",
-    "save",
-    "select",
-    "stop",
-    "subroutine",
-    "target",
-    "then",
-    "type",
-    "use",
-    "value",
-    "where",
-    "while",
-    "write",
-];
-const D_KEYWORDS: &[&str] = &[
-    "abstract",
-    "alias",
-    "align",
-    "asm",
-    "assert",
-    "auto",
-    "bool",
-    "break",
-    "byte",
-    "case",
-    "cast",
-    "catch",
-    "char",
-    "class",
-    "const",
-    "continue",
-    "dchar",
-    "debug",
-    "default",
-    "delegate",
-    "delete",
-    "deprecated",
-    "do",
-    "double",
-    "else",
-    "enum",
-    "export",
-    "extern",
-    "false",
-    "final",
-    "finally",
-    "float",
-    "for",
-    "foreach",
-    "foreach_reverse",
-    "function",
-    "goto",
-    "if",
-    "immutable",
-    "import",
-    "in",
-    "inout",
-    "int",
-    "interface",
-    "invariant",
-    "is",
-    "lazy",
-    "long",
-    "mixin",
-    "module",
-    "new",
-    "nothrow",
-    "null",
-    "out",
-    "override",
-    "package",
-    "pragma",
-    "private",
-    "protected",
-    "public",
-    "pure",
-    "real",
-    "ref",
-    "return",
-    "scope",
-    "shared",
-    "short",
-    "static",
-    "struct",
-    "super",
-    "switch",
-    "synchronized",
-    "template",
-    "this",
-    "throw",
-    "true",
-    "try",
-    "typeid",
-    "typeof",
-    "ubyte",
-    "uint",
-    "ulong",
-    "union",
-    "unittest",
-    "ushort",
-    "version",
-    "void",
-    "wchar",
-    "while",
-    "with",
-];
-const NIM_KEYWORDS: &[&str] = &[
-    "addr",
-    "and",
-    "as",
-    "asm",
-    "bind",
-    "block",
-    "break",
-    "case",
-    "cast",
-    "concept",
-    "const",
-    "continue",
-    "converter",
-    "defer",
-    "discard",
-    "distinct",
-    "div",
-    "do",
-    "elif",
-    "else",
-    "end",
-    "enum",
-    "except",
-    "export",
-    "false",
-    "finally",
-    "for",
-    "from",
-    "func",
-    "if",
-    "import",
-    "in",
-    "include",
-    "interface",
-    "is",
-    "isnot",
-    "iterator",
-    "let",
-    "macro",
-    "method",
-    "mixin",
-    "mod",
-    "nil",
-    "not",
-    "notin",
-    "object",
-    "of",
-    "or",
-    "out",
-    "proc",
-    "ptr",
-    "raise",
-    "ref",
-    "return",
-    "shl",
-    "shr",
-    "static",
-    "template",
-    "true",
-    "try",
-    "tuple",
-    "type",
-    "using",
-    "var",
-    "when",
-    "while",
-    "xor",
-    "yield",
-];
-const ADA_KEYWORDS: &[&str] = &[
-    "abort",
-    "abs",
-    "abstract",
-    "accept",
-    "access",
-    "aliased",
-    "all",
-    "and",
-    "array",
-    "at",
-    "begin",
-    "body",
-    "case",
-    "constant",
-    "declare",
-    "delay",
-    "delta",
-    "digits",
-    "do",
-    "else",
-    "elsif",
-    "end",
-    "entry",
-    "exception",
-    "exit",
-    "for",
-    "function",
-    "generic",
-    "goto",
-    "if",
-    "in",
-    "interface",
-    "is",
-    "limited",
-    "loop",
-    "mod",
-    "new",
-    "not",
-    "null",
-    "of",
-    "or",
-    "others",
-    "out",
-    "overriding",
-    "package",
-    "parallel",
-    "pragma",
-    "private",
-    "procedure",
-    "protected",
-    "raise",
-    "range",
-    "record",
-    "rem",
-    "renames",
-    "requeue",
-    "return",
-    "reverse",
-    "select",
-    "separate",
-    "some",
-    "subtype",
-    "synchronized",
-    "tagged",
-    "task",
-    "terminate",
-    "then",
-    "type",
-    "until",
-    "use",
-    "when",
-    "while",
-    "with",
-    "xor",
-];
-const PYTHON_KEYWORDS: &[&str] = &[
-    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "case", "class",
-    "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if",
-    "import", "in", "is", "lambda", "match", "nonlocal", "not", "or", "pass", "raise", "return",
-    "try", "type", "while", "with", "yield",
-];
+const C_BLOCK: &[(&[u8], &[u8], bool)] = &[(b"/*", b"*/", false)];
+const NESTED_C_BLOCK: &[(&[u8], &[u8], bool)] = &[(b"/*", b"*/", true)];
+const D_BLOCK: &[(&[u8], &[u8], bool)] = &[(b"/*", b"*/", false), (b"/+", b"+/", true)];
+const NIM_BLOCK: &[(&[u8], &[u8], bool)] = &[(b"#[", b"]#", true)];
+
+#[derive(Clone, Copy)]
+struct LangRules {
+    keywords: &'static str,
+    line_comment: &'static [u8],
+    block_comments: &'static [(&'static [u8], &'static [u8], bool)],
+    flags: u8,
+}
+
+impl LangRules {
+    const fn has(self, flag: u8) -> bool {
+        self.flags & flag != 0
+    }
+
+    fn is_keyword(self, word: &str) -> bool {
+        if self.has(IGNORE_CASE) {
+            self.keywords
+                .split_ascii_whitespace()
+                .any(|keyword| keyword.eq_ignore_ascii_case(word))
+        } else {
+            self.keywords
+                .split_ascii_whitespace()
+                .any(|keyword| keyword == word)
+        }
+    }
+}
+
+const C_RULES: LangRules = LangRules {
+    keywords: "_Alignas _Alignof _Atomic _Bool _Noreturn _Static_assert _Thread_local auto bool \
+               break case char const continue default do double else enum extern false float for \
+               goto if inline int long register restrict return short signed sizeof static struct \
+               switch true typedef union unsigned void volatile while",
+    line_comment: b"//",
+    block_comments: C_BLOCK,
+    flags: PREPROCESSOR,
+};
+
+const CPP_RULES: LangRules = LangRules {
+    keywords: "alignas alignof asm auto bool break case catch char char8_t char16_t char32_t \
+               class co_await co_return co_yield concept const const_cast consteval constexpr \
+               constinit continue decltype default delete do double dynamic_cast else enum \
+               explicit export extern false final float for friend goto if inline int long \
+               mutable namespace new noexcept nullptr operator override private protected public \
+               register reinterpret_cast requires return short signed sizeof static static_assert \
+               static_cast struct switch template this thread_local throw true try typedef typeid \
+               typename union unsigned using virtual void volatile wchar_t while",
+    line_comment: b"//",
+    block_comments: C_BLOCK,
+    flags: PREPROCESSOR,
+};
+
+const RUST_RULES: LangRules = LangRules {
+    keywords: "Self as async await break const continue crate dyn else enum extern false fn for \
+               if impl in let loop match mod move mut pub ref return self static struct super \
+               trait true type union unsafe use where while yield",
+    line_comment: b"//",
+    block_comments: NESTED_C_BLOCK,
+    flags: MULTILINE_STRINGS,
+};
+
+const GO_RULES: LangRules = LangRules {
+    keywords: "break case chan const continue default defer else fallthrough false for func go \
+               goto if import interface iota map nil package range return select struct switch \
+               true type var",
+    line_comment: b"//",
+    block_comments: C_BLOCK,
+    flags: BACKTICK_STRINGS,
+};
+
+const ZIG_RULES: LangRules = LangRules {
+    keywords: "addrspace align allowzero and anyframe anytype asm break callconv catch comptime \
+               const continue defer else enum errdefer error export extern false fn for if inline \
+               linksection noalias noinline nosuspend null opaque or orelse packed pub resume \
+               return struct suspend switch test threadlocal true try undefined union unreachable \
+               usingnamespace var volatile while",
+    line_comment: b"//",
+    block_comments: &[],
+    flags: 0,
+};
+
+const ODIN_RULES: LangRules = LangRules {
+    keywords: "asm auto_cast bit_set break case cast context continue defer distinct do dynamic \
+               else enum fallthrough false for foreign if import in map matrix nil not_in \
+               or_break or_continue or_else or_return package proc return struct switch \
+               transmute true typeid union using when where",
+    line_comment: b"//",
+    block_comments: NESTED_C_BLOCK,
+    flags: BACKTICK_STRINGS,
+};
+
+const FORTRAN_RULES: LangRules = LangRules {
+    keywords: "allocatable allocate associate block call case character class close complex \
+               contains contiguous cycle data deallocate default dimension do elemental else \
+               elseif end enddo endif exit external function goto if implicit in inout integer \
+               intent interface intrinsic logical module none nullify only open optional out \
+               parameter pointer print private procedure program public pure read real recursive \
+               result return save select stop subroutine target then type use value where while \
+               write",
+    line_comment: b"!",
+    block_comments: &[],
+    flags: IGNORE_CASE | DOUBLED_QUOTES | SINGLE_QUOTE_STRINGS,
+};
+
+const D_RULES: LangRules = LangRules {
+    keywords: "abstract alias align asm assert auto bool break byte case cast catch char class \
+               const continue dchar debug default delegate delete deprecated do double else enum \
+               export extern false final finally float for foreach foreach_reverse function goto \
+               if immutable import in inout int interface invariant is lazy long mixin module new \
+               nothrow null out override package pragma private protected public pure real ref \
+               return scope shared short static struct super switch synchronized template this \
+               throw true try typeid typeof ubyte uint ulong union unittest ushort version void \
+               wchar while with",
+    line_comment: b"//",
+    block_comments: D_BLOCK,
+    flags: BACKTICK_STRINGS | MULTILINE_STRINGS,
+};
+
+const NIM_RULES: LangRules = LangRules {
+    keywords: "addr and as asm bind block break case cast concept const continue converter defer \
+               discard distinct div do elif else end enum except export false finally for from \
+               func if import in include interface is isnot iterator let macro method mixin mod \
+               nil not notin object of or out proc ptr raise ref return shl shr static template \
+               true try tuple type using var when while xor yield",
+    line_comment: b"#",
+    block_comments: NIM_BLOCK,
+    flags: 0,
+};
+
+const ADA_RULES: LangRules = LangRules {
+    keywords: "abort abs abstract accept access aliased all and array at begin body case constant \
+               declare delay delta digits do else elsif end entry exception exit for function \
+               generic goto if in interface is limited loop mod new not null of or others out \
+               overriding package parallel pragma private procedure protected raise range record \
+               rem renames requeue return reverse select separate some subtype synchronized \
+               tagged task terminate then type until use when while with xor",
+    line_comment: b"--",
+    block_comments: &[],
+    flags: IGNORE_CASE | DOUBLED_QUOTES,
+};
+
+const PYTHON_RULES: LangRules = LangRules {
+    keywords: "False None True and as assert async await break case class continue def del elif \
+               else except finally for from global if import in is lambda match nonlocal not or \
+               pass raise return try type while with yield",
+    line_comment: b"#",
+    block_comments: &[],
+    flags: 0,
+};
 
 fn python_soft_keyword_holds(text: &[u8], word: &str, end: usize, line_start: bool) -> bool {
     if !matches!(word, "match" | "case" | "type") {
@@ -680,47 +258,20 @@ impl Language {
         })
     }
 
-    const fn keywords(self) -> &'static [&'static str] {
+    const fn rules(self) -> LangRules {
         match self {
-            Self::C => C_KEYWORDS,
-            Self::Cpp => CPP_KEYWORDS,
-            Self::Rust => RUST_KEYWORDS,
-            Self::Go => GO_KEYWORDS,
-            Self::Zig => ZIG_KEYWORDS,
-            Self::Odin => ODIN_KEYWORDS,
-            Self::Fortran => FORTRAN_KEYWORDS,
-            Self::D => D_KEYWORDS,
-            Self::Nim => NIM_KEYWORDS,
-            Self::Ada => ADA_KEYWORDS,
-            Self::Python => PYTHON_KEYWORDS,
+            Self::C => C_RULES,
+            Self::Cpp => CPP_RULES,
+            Self::Rust => RUST_RULES,
+            Self::Go => GO_RULES,
+            Self::Zig => ZIG_RULES,
+            Self::Odin => ODIN_RULES,
+            Self::Fortran => FORTRAN_RULES,
+            Self::D => D_RULES,
+            Self::Nim => NIM_RULES,
+            Self::Ada => ADA_RULES,
+            Self::Python => PYTHON_RULES,
         }
-    }
-
-    const fn ignores_case(self) -> bool {
-        matches!(self, Self::Fortran | Self::Ada)
-    }
-
-    const fn line_comment(self) -> &'static [u8] {
-        match self {
-            Self::Fortran => b"!",
-            Self::Nim | Self::Python => b"#",
-            Self::Ada => b"--",
-            _ => b"//",
-        }
-    }
-
-    const fn block_comments(self) -> &'static [(&'static [u8], &'static [u8], bool)] {
-        match self {
-            Self::C | Self::Cpp | Self::Go => &[(b"/*", b"*/", false)],
-            Self::Rust | Self::Odin => &[(b"/*", b"*/", true)],
-            Self::D => &[(b"/*", b"*/", false), (b"/+", b"+/", true)],
-            Self::Nim => &[(b"#[", b"]#", true)],
-            Self::Zig | Self::Fortran | Self::Ada | Self::Python => &[],
-        }
-    }
-
-    const fn doubles_quotes(self) -> bool {
-        matches!(self, Self::Fortran | Self::Ada)
     }
 }
 
@@ -827,8 +378,8 @@ pub fn lex(text: &str, language: Language) -> Vec<Vec<Span>> {
     lines
 }
 
-#[expect(clippy::too_many_lines, reason = "one branch per kind of token")]
 fn tokens(text: &[u8], language: Language) -> Vec<Span> {
+    let rules = language.rules();
     let at = |index: usize| text.get(index).copied().unwrap_or(0);
     let starts = |index: usize, prefix: &[u8]| {
         text.get(index..)
@@ -842,21 +393,21 @@ fn tokens(text: &[u8], language: Language) -> Vec<Span> {
     while let Some(&byte) = text.get(index) {
         let previous_is_identifier = index > 0 && is_identifier(at(index - 1));
         let start = index;
-        let block = language
-            .block_comments()
+        let block = rules
+            .block_comments
             .iter()
             .find(|(open, _, _)| starts(index, open));
 
         let kind = if let Some((open, close, nests)) = block {
             index = block_comment_end(text, index, open, close, *nests);
             Some(Kind::Comment)
-        } else if starts(index, language.line_comment()) {
+        } else if starts(index, rules.line_comment) {
             index = memchr(text, index, b'\n');
             Some(Kind::Comment)
         } else if language == Language::Zig && starts(index, b"\\\\") {
             index = memchr(text, index, b'\n');
             Some(Kind::String)
-        } else if matches!(language, Language::Go | Language::Odin | Language::D) && byte == b'`' {
+        } else if rules.has(BACKTICK_STRINGS) && byte == b'`' {
             index = memchr(text, index + 1, b'`')
                 .saturating_add(1)
                 .min(text.len());
@@ -873,16 +424,11 @@ fn tokens(text: &[u8], language: Language) -> Vec<Span> {
         {
             index = end;
             Some(Kind::String)
-        } else if byte == b'"' || byte == b'\'' && language == Language::Fortran {
-            index = if language.doubles_quotes() {
+        } else if byte == b'"' || byte == b'\'' && rules.has(SINGLE_QUOTE_STRINGS) {
+            index = if rules.has(DOUBLED_QUOTES) {
                 doubled_end(text, index, byte)
             } else {
-                quoted_end(
-                    text,
-                    index,
-                    b'"',
-                    matches!(language, Language::Rust | Language::D),
-                )
+                quoted_end(text, index, b'"', rules.has(MULTILINE_STRINGS))
             };
 
             Some(Kind::String)
@@ -904,18 +450,12 @@ fn tokens(text: &[u8], language: Language) -> Vec<Span> {
 
             let word = std::str::from_utf8(text.get(start..index).unwrap_or_default());
             let word = word.unwrap_or_default();
-            let keyword = if language.ignores_case() {
-                language
-                    .keywords()
-                    .iter()
-                    .any(|keyword| keyword.eq_ignore_ascii_case(word))
-            } else {
-                language.keywords().contains(&word)
-            } && (language != Language::Python
-                || python_soft_keyword_holds(text, word, index, line_start));
+            let keyword = rules.is_keyword(word)
+                && (language != Language::Python
+                    || python_soft_keyword_holds(text, word, index, line_start));
 
             keyword.then_some(Kind::Keyword)
-        } else if byte == b'#' && line_start && matches!(language, Language::C | Language::Cpp) {
+        } else if byte == b'#' && line_start && rules.has(PREPROCESSOR) {
             index += 1;
             while matches!(at(index), b' ' | b'\t') {
                 index += 1;
