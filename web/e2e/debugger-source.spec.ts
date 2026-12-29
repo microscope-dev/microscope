@@ -650,3 +650,64 @@ test("a stop during Quick Open preserves the preview and offers a return to exec
     await app.stop();
   }
 });
+
+test("a preview gutter commits its file and closing every view keeps the breakpoint", async ({
+  page,
+}) => {
+  const app = await localApp([fixture("basic")]);
+  try {
+    await openBasic(page, app.control);
+    await quick(page, "line-sliding.c:6");
+    await page.getByRole("tab", { name: "basic.c" }).click({ button: "middle" });
+    await page.keyboard.press("Control+p");
+    const input = page.getByRole("combobox", { name: "Open file" });
+    await input.fill("basic.c:10");
+    await input.press("ArrowDown");
+    // A fuzzy query may have several matches. Move back to the exact match.
+    await input.press("ArrowUp");
+    const line = page.locator(".cm-line.ms-target:visible");
+    await expect(line).toContainText("uint64_t first");
+    const box = await line.boundingBox();
+    const gutter = await page.locator(".ms-bp-gutter:visible").boundingBox();
+    if (!box || !gutter) throw new Error("No preview gutter");
+    await page.mouse.click(gutter.x + gutter.width / 2, box.y + box.height / 2);
+    await expect(input).toHaveCount(0);
+    await expect(page.getByRole("tab", { name: "basic.c" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(page.locator(".ms-bp-bound:visible")).toHaveCount(1);
+    for (const name of ["basic.c", "line-sliding.c"]) {
+      await page.getByRole("tab", { name }).click({ button: "middle" });
+    }
+    await expect(page.locator("[data-source]:visible")).toHaveCount(0);
+    await quick(page, "basic.c:10");
+    await expect(line).toContainText("uint64_t first");
+    await expect(page.locator(".ms-bp-bound:visible")).toHaveCount(1);
+    await button(page, "Start").click();
+    await expect(pcLine(page)).toContainText("uint64_t first");
+  } finally {
+    await app.stop();
+  }
+});
+
+test("dragging from Files to a split leaves the caller visible", async ({ page }) => {
+  const app = await localApp([fixture("basic")]);
+  try {
+    await openBasic(page, app.control);
+    await quick(page, ":10");
+    await page.getByRole("button", { name: "Files", exact: true }).click();
+    await page.getByRole("searchbox", { name: "Filter files" }).fill("line-sliding.c");
+    const tabPanel = page.getByRole("tabpanel", { name: "basic.c" });
+    const box = await tabPanel.boundingBox();
+    if (!box) throw new Error("No source pane");
+    await page.getByRole("button", { name: "line-sliding.c", exact: true }).dragTo(tabPanel, {
+      targetPosition: { x: box.width - 4, y: box.height / 2 },
+    });
+    await expect(page.locator("[data-source]:visible")).toHaveCount(2);
+    await expect(tabPanel.locator(".ms-target")).toContainText("uint64_t first");
+    await expect(page.getByRole("tabpanel", { name: "line-sliding.c" })).toBeVisible();
+  } finally {
+    await app.stop();
+  }
+});
