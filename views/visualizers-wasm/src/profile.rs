@@ -526,6 +526,14 @@ fn fit(name: &str, space: f64) -> String {
     if len(&s) <= n {
         return s;
     }
+    if !s.contains("::") && !s.starts_with(['<', '[']) {
+        for shorter in shorter_go_names(&s) {
+            s = shorter;
+            if len(&s) <= n {
+                return s;
+            }
+        }
+    }
     if s.contains("::") {
         let parts: Vec<&str> = s.split("::").filter(|part| !part.is_empty()).collect();
         let shorter: Vec<String> = (1..parts.len())
@@ -543,6 +551,27 @@ fn fit(name: &str, space: f64) -> String {
     } else {
         format!("{}…", clip(&s, n - 1))
     }
+}
+
+/// `github.com/user/repo/pkg.(*T[K]).Method` says the most at its end: drops
+/// the type arguments, then the path, then the package.
+fn shorter_go_names(name: &str) -> [String; 3] {
+    let mut depth = 0;
+    let plain = name
+        .chars()
+        .filter(|c| {
+            depth += i32::from(*c == '[');
+            let outside = depth == 0;
+            depth -= i32::from(*c == ']');
+            outside
+        })
+        .collect::<String>();
+    let within = plain.rsplit('/').next().unwrap_or_default().to_owned();
+    let method = match within.split_once('.') {
+        Some((_, method)) if !method.is_empty() => method.to_owned(),
+        _ => within.clone(),
+    };
+    [plain, within, method]
 }
 
 fn without_arguments(text: &str) -> &str {

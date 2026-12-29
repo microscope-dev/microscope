@@ -173,11 +173,17 @@ test("comparison view gives symbol names width and strips namespaces/arguments b
       "<tokio::runtime::runtime::Runtime>::enter",
       "<alloc::vec::Vec<app::prof::Row>>::extend_desugared::<core::slice::iter::Iter<app::prof::Row>>",
       "app::prof::truth::<alloc::string::String, alloc::string::String>",
+      "github.com/user/repo/tpl/texttemplate.(*state).evalCall",
+      "github.com/user/repo/list.Map[github.com/user/repo/list.Item]",
+      "net/http.(*conn).serve",
     ].map((name) => label(name)),
   ).toEqual([
     ["entry::TimerEntry::poll"],
     ["runtime::Runtime::enter"],
     ["vec::Vec::extend_desugared"],
     ["app::prof::truth"],
+    ["(*state).evalCall"],
+    ["list.Map"],
+    ["net/http.(*conn).serve"],
   ]);
 });
