@@ -980,21 +980,112 @@ fn layouts_match_torque() {
     );
 }
 
-const SLICES_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/layout/slices.gen.rs");
+fn check_scope_info_version((major, minor): (u32, u32), torque: &Path) {
+    use crate::layout::{
+        SCOPE_INFO_CONTEXT_LOCAL_COUNT_OFFSET, SCOPE_INFO_FLAGS_OFFSET,
+        SCOPE_INFO_MAX_INLINED_LOCAL_NAMES, SCOPE_INFO_SPECS, ScopeInfoSlice,
+    };
 
-#[test]
-fn slices_match_torque() {
-    let expected = super::translate::generate(&torque_versions(), V8_NOTICE);
-    if std::env::var_os("MICROSCOPE_UPDATE_V8").is_some() {
-        std::fs::write(SLICES_FILE, &expected).expect("write the generated slices");
-        return;
+    let spec = SCOPE_INFO_SPECS
+        .iter()
+        .find(|s| (s.major, s.minor) == (major, minor))
+        .unwrap_or_else(|| panic!("no ScopeInfoSpec for V8 {major}.{minor}"));
+    let v8 = torque.parent().expect("version dir").join("v8");
+    let headers = Headers::read(&v8, false);
+    let fields = torque_fields(&read(torque, "class-debug-readers.cc"));
+    let bits = torque_bit_fields(&read(torque, "bit-fields.h"));
+
+    assert_eq!(
+        headers.constant("src/common/globals.h", "kScopeInfoMaxInlinedLocalNamesSize"),
+        i64::try_from(SCOPE_INFO_MAX_INLINED_LOCAL_NAMES).expect("fits i64"),
+    );
+    assert_eq!(
+        u64::from(fields["ScopeInfo::Flags"]),
+        SCOPE_INFO_FLAGS_OFFSET
+    );
+    assert_eq!(
+        u64::from(fields["ScopeInfo::ContextLocalCount"]),
+        SCOPE_INFO_CONTEXT_LOCAL_COUNT_OFFSET,
+    );
+    let expected_start = fields
+        .get("ScopeInfo::PositionInfo")
+        .map_or(32_u64, |&pos| u64::from(pos) + 16);
+    assert_eq!(spec.slices_start, expected_start);
+
+    let scope_types = headers.enumerators("src/common/globals.h", "enum ScopeType : uint8_t");
+    for (name, actual) in [
+        ("CLASS_SCOPE", spec.class_scope),
+        ("EVAL_SCOPE", spec.eval_scope),
+        ("FUNCTION_SCOPE", spec.function_scope),
+        ("MODULE_SCOPE", spec.module_scope),
+        ("SCRIPT_SCOPE", spec.script_scope),
+        ("SHADOW_REALM_SCOPE", spec.shadow_realm_scope),
+    ] {
+        assert_eq!(
+            i64::from(actual),
+            scope_types[name],
+            "V8 {major}.{minor}: {name}"
+        );
+    }
+    assert_eq!(
+        headers.enumerators("src/common/globals.h", "enum class VariableAllocationInfo")["NONE"],
+        0,
+    );
+
+    for (name, shift, size) in [
+        ("ScopeInfo::ScopeTypeBits", 0_u32, 4_u32),
+        ("ScopeInfo::SloppyEvalCanExtendVarsBit", 4, 1),
+        ("ScopeInfo::HasSavedClassVariableBit", 10, 1),
+        ("ScopeInfo::FunctionVariableBits", 12, 2),
+        ("ScopeInfo::HasInferredFunctionNameBit", 14, 1),
+        ("ScopeInfo::HasOuterScopeInfoBit", 22, 1),
+        ("ScopeInfo::IsEmptyBit", 29, 1),
+    ] {
+        assert_eq!(bits[name], (shift, size), "V8 {major}.{minor}: {name}");
+    }
+    if spec.slices.contains(&ScopeInfoSlice::LocalsBlockList) {
+        assert_eq!(bits["ScopeInfo::HasLocalsBlockListBit"], (28, 1));
     }
 
-    let actual = std::fs::read_to_string(SLICES_FILE).unwrap_or_default();
-    assert!(
-        actual == expected,
-        "src/layout/slices.gen.rs is stale; rerun with MICROSCOPE_UPDATE_V8=1"
+    let macros = read(torque, "debug-macros.cc");
+    let mut torque_slices: Vec<ScopeInfoSlice> = macros
+        .lines()
+        .filter_map(|line| {
+            let name = line
+                .split_once("TqDebugFieldSliceScopeInfo")?
+                .1
+                .split_once('(')?
+                .0;
+            Some(
+                ScopeInfoSlice::ALL
+                    .iter()
+                    .copied()
+                    .find(|s| format!("{s:?}") == name)
+                    .unwrap_or_else(|| panic!("V8 {major}.{minor}: unknown slice {name}")),
+            )
+        })
+        .collect();
+    torque_slices.sort();
+    torque_slices.dedup();
+    let mut spec_slices = spec.slices.to_vec();
+    spec_slices.sort();
+    assert_eq!(torque_slices, spec_slices, "V8 {major}.{minor}: slice set");
+
+    let tq = read(&v8.join("src/objects"), "scope-info.tq");
+    assert_eq!(
+        spec.flags_is_smi,
+        tq.contains("const flags: SmiTagged<ScopeFlags>;"),
+        "V8 {major}.{minor}: flags_is_smi",
     );
+}
+
+#[test]
+fn scope_info_slices_match_torque() {
+    let versions = torque_versions();
+    assert_eq!(versions.len(), crate::layout::SCOPE_INFO_SPECS.len());
+    for (version, torque) in versions {
+        check_scope_info_version(version, &torque);
+    }
 }
 
 const TRANSLATIONS_FILE: &str =

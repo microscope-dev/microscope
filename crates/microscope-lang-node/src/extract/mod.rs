@@ -34,9 +34,6 @@ mod bytecodes;
 mod builtins;
 
 #[cfg(test)]
-mod translate;
-
-#[cfg(test)]
 mod isolate_oracle;
 
 use std::collections::BTreeMap;
