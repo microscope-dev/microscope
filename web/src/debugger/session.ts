@@ -18,7 +18,12 @@ import {
   str,
   type Thread,
 } from "./sessionTypes";
-import { type LoadedSource, mergeLoadedSource, parseLoadedSources } from "./sources";
+import {
+  type LoadedSource,
+  type LoadedSourceEvent,
+  mergeLoadedSources,
+  parseLoadedSources,
+} from "./sources";
 import { DebuggerError, type Reply, type RequestOptions } from "./transport";
 
 export {
@@ -271,16 +276,27 @@ export function createDebugSession(connection: Connection) {
     }
   };
 
+  // Fold a burst into one explorer update per frame. A full snapshot supersedes
+  // earlier events, including any still waiting for the next frame.
+  let sourceFrame: number | undefined;
+  const sourceEvents: LoadedSourceEvent[] = [];
+  const discardSourceEvents = () => {
+    if (sourceFrame !== undefined) cancelAnimationFrame(sourceFrame);
+    sourceFrame = undefined;
+    sourceEvents.length = 0;
+  };
   const refreshLoadedSources = async () => {
     sourcesAsked += 1;
     const mine = sourcesAsked;
     try {
       const list = parseLoadedSources((await request("loadedSources")).body);
       if (mine === sourcesAsked) {
+        discardSourceEvents();
         setLoadedSources(list);
       }
     } catch {
       if (mine === sourcesAsked) {
+        discardSourceEvents();
         setLoadedSources([]);
       }
     }
@@ -378,6 +394,7 @@ export function createDebugSession(connection: Connection) {
   const clearProgramState = () => {
     forgetStop();
     sourcesAsked += 1;
+    discardSourceEvents();
     setLoadedSources([]);
     moveEpoch();
     setProgram((now) => now + 1);
@@ -454,7 +471,12 @@ export function createDebugSession(connection: Connection) {
           break;
         case "loadedSource":
           if (isRecord(body) && isRecord(body.source)) {
-            setLoadedSources((now) => mergeLoadedSource(now, str(body.reason), body.source));
+            sourceEvents.push({ reason: str(body.reason), source: body.source });
+            sourceFrame ??= requestAnimationFrame(() => {
+              sourceFrame = undefined;
+              const events = sourceEvents.splice(0);
+              setLoadedSources((now) => mergeLoadedSources(now, events));
+            });
           }
           break;
         case "exited":
@@ -516,6 +538,7 @@ export function createDebugSession(connection: Connection) {
     return () => {
       offEvent();
       offState();
+      discardSourceEvents();
       if (holding !== null) {
         clearTimeout(holding);
       }

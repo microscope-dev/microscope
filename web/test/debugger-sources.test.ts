@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 
 import {
   labelSources,
-  mergeLoadedSource,
+  mergeLoadedSources,
   parseLoadedSources,
   sortSources,
 } from "../src/debugger/sources";
@@ -52,45 +52,43 @@ describe("debugger source picker ordering and labels", () => {
     expect(parsed.filter((each) => !each.deemphasized)).toHaveLength(3);
   });
 
-  test("merges loadedSource new, changed, and removed events in sorted order", () => {
-    let list = parseLoadedSources({
-      sources: [
-        {
-          name: "api.cc",
-          path: "/build/node/deps/v8/src/api.cc",
-          origin: "runtime",
-          presentationHint: "deemphasize",
-        },
-      ],
-    });
-    list = mergeLoadedSource(list, "new", {
-      name: "server.cjs",
-      path: "/app/server.cjs",
-      origin: "script",
-      presentationHint: "normal",
-    });
-    expect(list.map((each) => each.path)).toEqual([
-      "/app/server.cjs",
-      "/build/node/deps/v8/src/api.cc",
-    ]);
+  test("replaying a launch snapshot leaves the explorer unchanged", () => {
+    const sources = Array.from({ length: 500 }, (_, i) => ({ path: `/app/lib${i}.rs` }));
+    const current = parseLoadedSources({ sources });
+    const replay = sources.map((source) => ({ reason: "new", source }));
+    expect(
+      mergeLoadedSources(current, [
+        ...replay,
+        { reason: "removed", source: { path: "/missing" } },
+        { reason: "changed", source: {} },
+      ]),
+    ).toBe(current);
+  });
 
-    list = mergeLoadedSource(list, "new", {
-      name: "orders.cjs",
-      path: "/app/routes/orders.cjs",
-      origin: "script",
-      presentationHint: "normal",
-    });
-    expect(list.map((each) => each.path)).toEqual([
-      "/app/routes/orders.cjs",
-      "/app/server.cjs",
-      "/build/node/deps/v8/src/api.cc",
+  test("applies a burst in order and sorts the resulting scripts, native and runtime files", () => {
+    const runtime = {
+      path: "/build/node/deps/v8/src/api.cc",
+      origin: "runtime",
+      presentationHint: "deemphasize",
+    };
+    const server = { path: "/app/server.cjs", origin: "script" };
+    const orders = { path: "/app/routes/orders.cjs", origin: "script" };
+    const current = parseLoadedSources({ sources: [runtime, { path: "/app/native.cc" }] });
+    const list = mergeLoadedSources(current, [
+      { reason: "new", source: server },
+      { reason: "new", source: orders },
+      { reason: "changed", source: { ...server, name: "renamed.cjs" } },
+      { reason: "removed", source: orders },
+      { reason: "new", source: orders },
     ]);
-
-    list = mergeLoadedSource(list, "removed", { path: "/app/routes/orders.cjs" });
-    expect(list.map((each) => each.path)).toEqual([
-      "/app/server.cjs",
-      "/build/node/deps/v8/src/api.cc",
+    expect(list.map((each) => each.name)).toEqual([
+      "orders.cjs",
+      "renamed.cjs",
+      "native.cc",
+      "api.cc",
     ]);
+    const removed = mergeLoadedSources(list, [{ reason: "removed", source: orders }]);
+    expect(removed.map((each) => each.path)).toEqual([server.path, "/app/native.cc", runtime.path]);
   });
 
   test("shows relative folder paths and disambiguates duplicate basenames like mod.rs", () => {

@@ -55,25 +55,36 @@ export function sortSources(sources: readonly LoadedSource[]): LoadedSource[] {
   });
 }
 
-/** Applies a DAP `loadedSource` event (`new`, `changed`, or `removed`) while keeping sort order. */
-export function mergeLoadedSource(
+export interface LoadedSourceEvent {
+  reason: string;
+  source: unknown;
+}
+
+/** A launch can replay the entire loadedSources list as individual DAP events. */
+export function mergeLoadedSources(
   current: readonly LoadedSource[],
-  reason: string,
-  raw: unknown,
-): LoadedSource[] {
-  const source = parseLoadedSource(raw);
-  if (!source) {
-    return [...current];
+  events: readonly LoadedSourceEvent[],
+): readonly LoadedSource[] {
+  const byPath = new Map(current.map((source) => [source.path, source]));
+  let changed = false;
+  for (const event of events) {
+    const source = parseLoadedSource(event.source);
+    if (!source) continue;
+    if (event.reason === "removed") {
+      if (byPath.delete(source.path)) changed = true;
+    } else if (event.reason === "new" || event.reason === "changed") {
+      const old = byPath.get(source.path);
+      if (
+        old?.name === source.name &&
+        old.origin === source.origin &&
+        old.deemphasized === source.deemphasized
+      )
+        continue;
+      byPath.set(source.path, source);
+      changed = true;
+    }
   }
-  if (reason === "removed") {
-    return current.filter((each) => each.path !== source.path);
-  }
-  if (reason !== "new" && reason !== "changed") {
-    return [...current];
-  }
-  const next = current.filter((each) => each.path !== source.path);
-  next.push(source);
-  return sortSources(next);
+  return changed ? sortSources([...byPath.values()]) : current;
 }
 
 /** Longest directory prefix shared by all given paths (including trailing `/`), or `""`. */

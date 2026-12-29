@@ -55,6 +55,42 @@ function fakeConnection(
   return { connection, emit };
 }
 
+test("a source burst updates once and cannot outlive its program", async () => {
+  const { connection, emit } = fakeConnection(() => ({}));
+  let dispose = () => {};
+  const session = createRoot((d) => {
+    dispose = d;
+    return createDebugSession(connection);
+  });
+  const add = (path: string) => emit("loadedSource", { reason: "new", source: { path } });
+  const nextFrame = () =>
+    new Promise<number>((resolve) => {
+      requestAnimationFrame(resolve);
+    });
+  try {
+    flush();
+    add("/app/b.rs");
+    flush();
+    add("/app/a.rs");
+    flush();
+    expect(session.loadedSources()).toEqual([]);
+    await nextFrame();
+    flush();
+    expect(session.loadedSources().map((source) => source.path)).toEqual([
+      "/app/a.rs",
+      "/app/b.rs",
+    ]);
+
+    add("/app/stale.rs");
+    emit("terminated", {});
+    await nextFrame();
+    flush();
+    expect(session.loadedSources()).toEqual([]);
+  } finally {
+    dispose();
+  }
+});
+
 test("SourcePane lists program scripts first, updates on loadedSource, and hides runtime sources behind a toggle", async () => {
   const { connection, emit } = fakeConnection((command) => {
     if (command === "loadedSources") {
