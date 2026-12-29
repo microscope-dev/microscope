@@ -83,8 +83,6 @@ impl GoArchRegs {
     }
 }
 
-const VERIFIED: (u64, u64) = (1, 27);
-
 pub(super) const TASK_NOUN: (&str, &str) = ("goroutine", "goroutines");
 
 pub(super) use exceptions::EXCEPTION_FILTERS;
@@ -173,8 +171,6 @@ struct GoRuntime {
     image: Arc<dyn RuntimeImage + Send + Sync>,
     layout: Layout,
 
-    unverified: Option<Arc<str>>,
-
     starting: Vec<AddressRange<ImageAddress>>,
 
     internal: Internal,
@@ -201,14 +197,6 @@ impl GoRuntime {
         if (major, minor) < OLDEST {
             return Err(format!("{release}'s runtime is too old to read").into());
         }
-
-        let unverified = ((major, minor) != VERIFIED).then(|| {
-            format!(
-                "{release} is unverified; its runtime is read as go{}.{}'s",
-                VERIFIED.0, VERIFIED.1
-            )
-            .into()
-        });
 
         let code = |name: &str| {
             let symbol = image
@@ -241,17 +229,9 @@ impl GoRuntime {
             })
             .collect(),
             image,
-            unverified,
             starting,
             names: OnceLock::new(),
         })
-    }
-
-    fn partial<T>(&self, value: T) -> Partial<T> {
-        Partial {
-            value,
-            gaps: self.unverified.iter().cloned().collect(),
-        }
     }
 
     fn goroutines(&self) -> Result<&Goroutines, Missing> {
@@ -425,10 +405,13 @@ impl GoRuntime {
         program_only: bool,
         least: u64,
     ) -> Partial<TaskPage> {
-        let mut page = self.partial(TaskPage {
-            tasks: Vec::new(),
-            next: None,
-        });
+        let mut page = Partial {
+            value: TaskPage {
+                tasks: Vec::new(),
+                next: None,
+            },
+            gaps: Vec::new(),
+        };
         let scanned = u64::try_from(limit)
             .unwrap_or(u64::MAX)
             .saturating_mul(SCAN_PER_TASK)

@@ -33,6 +33,8 @@ struct Image {
     hidden: Vec<&'static str>,
 
     tlsg: Option<ThreadLocal>,
+
+    producer: Option<&'static str>,
 }
 
 impl Image {
@@ -51,6 +53,7 @@ impl Image {
             module: Arc::clone(module),
             hidden: Vec::new(),
             tlsg: None,
+            producer: None,
         }
     }
 
@@ -70,7 +73,8 @@ impl RuntimeImage for Image {
     }
 
     fn producers(&self) -> Vec<&str> {
-        self.module.producers().collect()
+        self.producer
+            .map_or_else(|| self.module.producers().collect(), |name| vec![name])
     }
 
     fn constant(&self, name: &str) -> Option<IntegerValue> {
@@ -303,6 +307,7 @@ impl<'a> World<'a> {
             module: Arc::clone(&self.image.module),
             hidden: self.image.hidden.clone(),
             tlsg: self.image.tlsg,
+            producer: self.image.producer,
         };
 
         super::detect(Arc::new(image))
@@ -315,6 +320,7 @@ impl<'a> World<'a> {
             module: Arc::clone(&self.image.module),
             hidden: self.image.hidden.clone(),
             tlsg: self.image.tlsg,
+            producer: self.image.producer,
         };
         let version = image
             .producers()
@@ -397,6 +403,30 @@ fn a_goroutine_being_scanned_shows_the_status_it_returns_to() {
     let (scanned, gaps) = listed(world.model().as_ref(), &world.memory);
     assert_eq!(scanned, resting);
     assert!(gaps.is_empty(), "{gaps:?}");
+}
+
+fn one_waiting(world: &mut World<'_>) {
+    let g = G {
+        goid: 1,
+        status: world.status("_Gwaiting"),
+        wait_reason: world.status("waitReasonChanReceive"),
+        m: 0,
+    };
+    world.goroutines(&[g]);
+}
+
+#[test]
+fn a_goroutine_of_another_release_is_read_without_a_warning() {
+    for producer in ["Go cmd/compile go1.26.12", "Go cmd/compile go1.28rc1"] {
+        let mut image = Image::load();
+        image.producer = Some(producer);
+        let mut world = World::new(&image);
+        one_waiting(&mut world);
+
+        let (tasks, gaps) = listed(world.model().as_ref(), &world.memory);
+        assert_eq!(tasks.len(), 1, "{producer}");
+        assert!(gaps.is_empty(), "{producer}: {gaps:?}");
+    }
 }
 
 #[test]
