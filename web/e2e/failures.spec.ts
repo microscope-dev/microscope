@@ -159,8 +159,12 @@ test.describe("failure modes", () => {
     await page.goto(`${local.origin}/app/debug/s/local`);
     const failed = page.getByRole("alert");
     await expect(failed).toContainText("This page did not load");
-    // Another page clears it.
-    await page.getByRole("link", { name: "Dashboards" }).first().click();
+    // The shell shortcut must still open navigation when the debugger failed to load.
+    await page.keyboard.press("[");
+    await page
+      .getByRole("dialog", { name: "Navigation" })
+      .getByRole("link", { name: "Dashboards" })
+      .click();
     await expect(failed).toHaveCount(0);
     await expect(page).toHaveURL(/\/app\/dashboards/u);
     await page.goto(`${local.origin}/app/debug/s/local`);

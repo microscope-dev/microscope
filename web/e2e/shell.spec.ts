@@ -84,7 +84,8 @@ test.describe("local mode", () => {
     await logo.click();
     await expect(file).toHaveAttribute("aria-expanded", "false");
     await file.click();
-    await expect(page.getByRole("menuitem", { name: "Copy link" })).toBeFocused();
+    await expect(page.getByRole("menuitem", { name: /^Open file/u })).toBeFocused();
+    await expect(page.getByRole("menuitem", { name: "Copy link" })).toBeVisible();
     await page.keyboard.press("ArrowRight");
     await expect(page.getByRole("menuitem", { name: "Layout: Balanced" })).toBeFocused();
     await page.keyboard.press("Escape");
