@@ -844,10 +844,52 @@ mod call_site_cache_tests {
     use super::*;
     use crate::debug_info::DebugFileSearch;
 
+    fn write_tiny_native_object(path: &std::path::Path) {
+        use object::write::{Object as WriteObject, StandardSection, Symbol, SymbolSection};
+        use object::{
+            Architecture, BinaryFormat, Endianness, SymbolFlags, SymbolKind, SymbolScope,
+        };
+
+        let (format, arch, code): (BinaryFormat, Architecture, &[u8]) = if cfg!(target_os = "macos")
+        {
+            (
+                BinaryFormat::MachO,
+                Architecture::Aarch64,
+                &[
+                    0xfd, 0x7b, 0xbf, 0xa9, 0xfd, 0x03, 0x00, 0x91, 0xfd, 0x7b, 0xc1, 0xa8, 0xc0,
+                    0x03, 0x5f, 0xd6,
+                ],
+            )
+        } else {
+            (
+                BinaryFormat::Elf,
+                Architecture::X86_64,
+                &[0x55, 0x48, 0x89, 0xe5, 0x5d, 0xc3],
+            )
+        };
+        let mut writer = WriteObject::new(format, arch, Endianness::Little);
+        let text = writer.section_id(StandardSection::Text);
+        let offset = writer.append_section_data(text, code, 4);
+        writer.add_symbol(Symbol {
+            name: b"tiny_fn".to_vec(),
+            value: offset,
+            size: code.len() as u64,
+            kind: SymbolKind::Text,
+            scope: SymbolScope::Linkage,
+            weak: false,
+            section: SymbolSection::Section(text),
+            flags: SymbolFlags::None,
+        });
+        std::fs::write(path, writer.write().expect("write tiny object"))
+            .expect("write tiny object file");
+    }
+
     #[test]
     fn scan_object_call_sites_caches_across_processors_by_binary_identity() {
-        let exe = std::env::current_exe().expect("current exe path");
-        let meta = std::fs::metadata(&exe).expect("stat current exe");
+        let dir = crate::test_scratch::TempDir::new("call-site-cache");
+        let binary = dir.path().join("tiny.o");
+        write_tiny_native_object(&binary);
+        let meta = std::fs::metadata(&binary).expect("stat tiny binary");
         let key = BinaryIdentity::from_metadata(&meta);
 
         // Start from a clean state for this binary key.
@@ -867,12 +909,12 @@ mod call_site_cache_tests {
 
         let mut p1 = Processor::new(DebugFileSearch::default(), 64);
         let first = p1
-            .scan_object_call_sites(&exe)
-            .expect("scan current test binary");
+            .scan_object_call_sites(&binary)
+            .expect("scan tiny binary");
 
         let mut p2 = Processor::new(DebugFileSearch::default(), 64);
         let second = p2
-            .scan_object_call_sites(&exe)
+            .scan_object_call_sites(&binary)
             .expect("second scan hits cache");
 
         assert_eq!(first, second);

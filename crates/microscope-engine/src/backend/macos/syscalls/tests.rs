@@ -92,7 +92,7 @@ impl Sink for CollectSink {
 }
 
 #[test]
-fn records_bsd_success_enoent_indirect_and_full_buffers_on_macos() {
+fn live_macos_syscalls_records_bsd_success_enoent_indirect_and_full_buffers() {
     let bin = compile_c_fixture(
         "basic_syscalls",
         r#"
@@ -199,7 +199,7 @@ int main(void) {
 }
 
 #[test]
-fn handles_signals_sa_restart_eintr_siglongjmp_and_fork_exec() {
+fn live_macos_syscalls_handles_signals_sa_restart_eintr_siglongjmp_and_fork_exec() {
     let bin = compile_c_fixture(
         "signals_and_fork",
         r#"
@@ -319,7 +319,7 @@ int main(void) {
 }
 
 #[test]
-fn filters_bsd_and_mach_and_runs_concurrent_8_threads_with_1000hz_sampling() {
+fn live_macos_syscalls_filters_bsd_and_mach_and_runs_concurrent_8_threads_with_1000hz_sampling() {
     let bin = compile_c_fixture(
         "mt_8_threads",
         r"
@@ -414,7 +414,8 @@ int main(void) {
     clippy::too_many_lines,
     reason = "end-to-end 100-cycle zero-sleep attach/detach, port-leak, and latency benchmark gate"
 )]
-fn hundred_zero_sleep_attach_detach_cycles_leave_zero_modified_bytes_and_measure_latency() {
+fn live_macos_syscalls_hundred_zero_sleep_attach_detach_cycles_leave_zero_modified_bytes_and_measure_latency()
+ {
     let bin = compile_c_fixture(
         "steady_loop",
         r"

@@ -1138,7 +1138,7 @@ int main(void) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn launch_options_stdio_and_attached_execve_preserve_streams_and_swap_task_port() {
+async fn live_macos_launch_options_stdio_and_attached_execve_preserve_streams_and_swap_task_port() {
     use std::io::Read;
     use std::process::Stdio;
 
@@ -1250,7 +1250,8 @@ int main(int argc, char **argv) {
     clippy::too_many_lines,
     reason = "verifies fatal hardware fault forwarding, running external SIGKILL, and stopped SIGTERM trap-repair end-to-end"
 )]
-async fn fatal_hw_fault_continue_and_external_sigkill_report_signaled_exit_without_hanging() {
+async fn live_macos_fatal_hw_fault_continue_and_external_sigkill_report_signaled_exit_without_hanging()
+ {
     let dir = temp_dir("hw-fault-and-sigkill");
 
     // 1. Hardware `EXC_BAD_ACCESS` (`SIGSEGV`) stops once as an Exception and, when
@@ -1373,7 +1374,7 @@ int main(void) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn sigkill_at_breakpoint_never_forwards_residual_brk_to_saved_exception_port() {
+async fn live_macos_sigkill_at_breakpoint_never_forwards_residual_brk_to_saved_exception_port() {
     let dir = temp_dir("sigkill-brk-canary");
     // Child installs its own non-replying `EXC_MASK_BREAKPOINT` port before attach,
     // simulating an overloaded `ReportCrash` port stored in `saved_exc_ports`.
