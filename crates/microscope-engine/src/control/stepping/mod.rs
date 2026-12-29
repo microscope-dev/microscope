@@ -319,6 +319,11 @@ fn escape_undescribed_code<P: LiveTraceOps>(
         escape.extend(functions_beside(&caller));
     }
 
+    // A recovered panic does not come back here. It goes on in a frame above.
+    if code_role(ctrl, call) == Some(CodeRole::Panic) {
+        escape.extend(frame_return_guards(ctrl, pid));
+    }
+
     let execution = active_execution(ctrl)?;
     super::breakpoints::install_additional_plan_breakpoints(ctrl, execution, &escape)?;
 

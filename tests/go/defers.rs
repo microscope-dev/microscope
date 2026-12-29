@@ -180,3 +180,22 @@ async fn a_panic_stops_a_step_in_the_deferred_call_it_runs() {
         }
     }
 }
+
+/// The caller first stores the error, so the step passes two places in it.
+#[tokio::test]
+async fn leaving_a_deferred_call_that_recovered_stops_in_the_caller() {
+    use StepKind::{IntoSource, Out, OverSource};
+    for fixture in BUILDS {
+        for kind in [OverSource, IntoSource, Out] {
+            let mut scenario = stopped_at(fixture, "convert").await;
+            if kind != Out {
+                let end = (OverSource, "main.convert.func1", "converter end");
+                walk(&mut scenario, fixture, &[end]).await;
+            }
+
+            let caller = (kind, "main.main", "converted");
+            walk(&mut scenario, fixture, &[caller]).await;
+            scenario.shutdown().await;
+        }
+    }
+}

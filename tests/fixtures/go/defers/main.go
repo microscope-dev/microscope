@@ -1,6 +1,11 @@
 package main
 
-var sink int
+import "errors"
+
+var (
+	sink int
+	last error
+)
 
 //go:noinline
 func cleanup(note int) { // DEFER: cleanup
@@ -32,6 +37,17 @@ func rescue() (caught bool) {
 }
 
 //go:noinline
+func convert() (err error) {
+	defer func() {
+		if note := recover(); note != nil {
+			err = errors.New("converted") // DEFER: convert
+		}
+	}() // DEFER: converter end
+	explode()
+	return nil
+}
+
+//go:noinline
 func explode() {
 	panic("boom") // DEFER: panic
 }
@@ -41,4 +57,7 @@ func main() {
 	looped(2) // DEFER: looped call
 	rescue()  // DEFER: rescue call
 	sink++    // DEFER: done
+
+	last = convert() // DEFER: convert call
+	sink++           // DEFER: converted
 }
