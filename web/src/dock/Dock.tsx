@@ -59,10 +59,12 @@ export function definePanes<C>(
   return Object.freeze({ key, panes: Object.freeze([...panes]) });
 }
 
-interface PaneSpec {
+export interface PaneSpec {
   id: PaneId;
   title: string;
   render: () => JSX.Element;
+  readonly description?: string;
+  readonly temporary?: boolean;
 }
 
 export interface Preset {
@@ -71,7 +73,17 @@ export interface Preset {
   layout: Layout;
 }
 
+/** Optional document tabs live in one session, separate from a product's saved layout. */
+export interface Documents {
+  get: (id: PaneId) => PaneSpec | undefined;
+  persist: (layout: Layout) => Layout;
+  preset: (layout: Layout) => Layout;
+  moved: (id: PaneId) => void;
+  menu: (id: PaneId, event: MouseEvent) => void;
+  drop: (path: string, target: PaneId, zone: Zone, before?: PaneId) => void;
+}
 export interface DockOptions<C> {
+  documents?: Documents;
   panes: PaneRegistry<C>;
   /** Read when a pane renders, so it may be made after the dock. */
   context: () => C;
@@ -151,14 +163,14 @@ export function createDock<C>(options: DockOptions<C>) {
     if (store) {
       store.write(next);
     } else {
-      save(registry.key, next);
+      save(registry.key, options.documents ? options.documents.persist(next) : next);
     }
   };
 
   const applyPreset = (id: string) => {
     const preset = presets.find((each) => each.id === id);
     if (preset) {
-      commit(preset.layout);
+      commit(options.documents ? options.documents.preset(preset.layout) : preset.layout);
       setFocus(null);
       setSecond(null);
     }
@@ -196,6 +208,7 @@ export function createDock<C>(options: DockOptions<C>) {
 
   return {
     panes,
+    documents: options.documents,
     presets,
     layout,
     setLayout,
@@ -310,7 +323,7 @@ interface Drag {
   startX: number;
   startY: number;
   moving: boolean;
-  drop: { target: PaneId; zone: Zone; rect: Rect } | null;
+  drop: { target: PaneId; zone: Zone; rect: Rect; before?: PaneId } | null;
 }
 
 const FULL: Rect = { x: 0, y: 0, w: 1, h: 1 };
@@ -339,7 +352,9 @@ export function DockView(props: { dock: Dock; label: string }): JSX.Element {
   const id = uniqueId("dock");
   const form = useFormFactor();
   const specs = props.dock.panes;
-  const title = (pane: PaneId) => specs.find((each) => each.id === pane)?.title ?? pane;
+  const documents = props.dock.documents;
+  const specOf = (pane: PaneId) => documents?.get(pane) ?? specs.find((each) => each.id === pane);
+  const title = (pane: PaneId) => specOf(pane)?.title ?? pane;
   let area: HTMLDivElement | undefined;
 
   const layout = props.dock.layout;
@@ -397,6 +412,14 @@ export function DockView(props: { dock: Dock; label: string }): JSX.Element {
   const paneElement = (pane: PaneId) =>
     document.querySelector<HTMLElement>(`#${CSS.escape(`${id}-pane-${pane}`)}`);
 
+  createEffect(placements, (visible) => {
+    requestAnimationFrame(() => {
+      for (const {tab} of visible.values()) {
+        document.getElementById(tab)?.scrollIntoView({block:"nearest",inline:"nearest"});
+      }
+    });
+  });
+
   const select = (pane: PaneId) => {
     props.dock.commit(activate(layout(), pane));
     props.dock.setFocus(pane);
@@ -404,6 +427,7 @@ export function DockView(props: { dock: Dock; label: string }): JSX.Element {
 
   /** Applies a layout change and keeps the moved pane's tab focused. */
   const change = (next: Layout, pane: PaneId) => {
+    documents?.moved(pane);
     props.dock.commit(next);
     props.dock.setFocus(pane);
     focusAfter(`${id}-tab-${pane}`);
@@ -479,7 +503,7 @@ export function DockView(props: { dock: Dock; label: string }): JSX.Element {
   const [drag, setDrag] = createSignal<Drag | null>(null);
   let dragging: Drag | null = null;
 
-  const pointIn = (event: PointerEvent) => {
+  const pointIn = (event: MouseEvent) => {
     const box = area?.getBoundingClientRect();
     if (!box || box.width === 0 || box.height === 0) {
       return null;
@@ -518,6 +542,12 @@ export function DockView(props: { dock: Dock; label: string }): JSX.Element {
       }
       dragging.moving = true;
     }
+    dragging.drop = dropAt(event, dragging.pane);
+    setDrag({ ...dragging });
+  };
+  const [external, setExternal] = createSignal<Drag["drop"]>(null);
+  const preview = () => drag()?.drop ?? external();
+  const dropAt = (event: MouseEvent, moving?: PaneId): Drag["drop"] => {
     const point = pointIn(event);
     const over = point
       ? groups().find(
@@ -529,12 +559,32 @@ export function DockView(props: { dock: Dock; label: string }): JSX.Element {
         )
       : undefined;
     if (point && over) {
+      const box = area?.getBoundingClientRect();
+      const targets = over.group.panes.filter((p) => p !== moving);
+      const tabs = targets.flatMap((p) => {
+        const el = document.getElementById(id + "-tab-" + p);
+        return el ? [{ p, rect: el.getBoundingClientRect() }] : [];
+      });
+      const last = tabs.at(-1);
+      if (box && last && event.clientY <= last.rect.bottom) {
+        const before = tabs.find((t) => event.clientX < t.rect.left + t.rect.width / 2);
+        const x = (before?.rect.left ?? last.rect.right) - box.left;
+        return {
+          target: last.p,
+          zone: "center",
+          ...(before ? { before: before.p } : {}),
+          rect: {
+            x: x / box.width,
+            y: over.rect.y,
+            w: 3 / box.width,
+            h: last.rect.height / box.height,
+          },
+        };
+      }
       const zone = zoneAt(over.rect, point.x, point.y);
-      dragging.drop = { target: over.group.active, zone, rect: zoneRect(over.rect, zone) };
-    } else {
-      dragging.drop = null;
+      return { target: over.group.active, zone, rect: zoneRect(over.rect, zone) };
     }
-    setDrag({ ...dragging });
+    return null;
   };
 
   const endDrag = (event: PointerEvent, apply: boolean) => {
@@ -545,7 +595,10 @@ export function DockView(props: { dock: Dock; label: string }): JSX.Element {
     dragging = null;
     setDrag(null);
     if (apply && done.moving && done.drop) {
-      change(dock(layout(), done.pane, done.drop.target, done.drop.zone), done.pane);
+      change(
+        dock(layout(), done.pane, done.drop.target, done.drop.zone, done.drop.before),
+        done.pane,
+      );
     }
   };
 
@@ -620,6 +673,11 @@ export function DockView(props: { dock: Dock; label: string }): JSX.Element {
             aria-controls={`${id}-pane-${pane}`}
             tabindex={pane === strip.active ? 0 : -1}
             class={styles.tab}
+            title={specOf(pane)?.description}
+            aria-description={specOf(pane)?.description}
+            style={{ "font-style": specOf(pane)?.temporary ? "italic" : undefined }}
+            onDblClick={() => documents?.moved(pane)}
+            onContextMenu={(event) => documents?.menu(pane, event)}
             data-dragging={drag()?.pane === pane && drag()?.moving ? "" : undefined}
             onClick={(event) => {
               if ((event.target as Element).closest("[data-close]")) {
@@ -689,6 +747,24 @@ export function DockView(props: { dock: Dock; label: string }): JSX.Element {
     >
       <div
         class={styles.area}
+        onDragOver={(e) => {
+          if (documents && e.dataTransfer?.types.includes("application/x-microscope-source")) {
+            e.preventDefault();
+            setExternal(dropAt(e));
+          }
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setExternal(null);
+        }}
+        onDrop={(e) => {
+          setExternal(null);
+          const path = e.dataTransfer?.getData("application/x-microscope-source");
+          const to = dropAt(e);
+          if (path && to && documents) {
+            e.preventDefault();
+            documents.drop(path, to.target, to.zone, to.before);
+          }
+        }}
         ref={(element) => {
           area = element;
         }}
@@ -794,8 +870,10 @@ export function DockView(props: { dock: Dock; label: string }): JSX.Element {
               }}
             </For>
           </Show>
-          <For each={specs}>
-            {(spec) => {
+          <For each={openPanes()}>
+            {(pane) => {
+              const spec = untrack(() => specOf(pane));
+              if (!spec) return null;
               const place = () => placements().get(spec.id);
               return (
                 <Show when={openPanes().includes(spec.id)}>
@@ -831,7 +909,7 @@ export function DockView(props: { dock: Dock; label: string }): JSX.Element {
               );
             }}
           </For>
-          <Show when={drag()?.moving && drag()?.drop}>
+          <Show when={preview()}>
             {(drop) => (
               <div
                 class={styles.preview}

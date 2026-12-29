@@ -246,3 +246,12 @@ describe("dock layout", () => {
     );
   });
 });
+test("docking at a tab slot preserves order in the same group and across groups", () => {
+  const base = group(["a", "b", "c"]);
+  const moved = dock(base, "c", "a", "center", "a");
+  expect(panesOf(moved)).toEqual(["c", "a", "b"]);
+  expect(panesOf(dock(moved, "c", "b", "center", "b"))).toEqual(["a", "c", "b"]);
+  const across = dock(split("row", [base, group(["d"])]), "d", "c", "center", "b");
+  expect(across).toEqual(group(["a", "d", "b", "c"], "d"));
+  expect(validate(across)).toEqual([]);
+});

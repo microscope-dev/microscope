@@ -190,7 +190,13 @@ const ZONE_DIR: Record<Exclude<Zone, "center">, Direction> = {
  * Moves a pane next to the group that holds target: into it as a tab for center, or into a new
  * group on one of its edges. The pane may be new, or already elsewhere in the layout.
  */
-export function dock(layout: Layout, pane: PaneId, target: PaneId, zone: Zone): Layout {
+export function dock(
+  layout: Layout,
+  pane: PaneId,
+  target: PaneId,
+  zone: Zone,
+  before?: PaneId,
+): Layout {
   if (pane === target) {
     // Dropping a pane on itself: a no-op, except splitting it out of a shared group.
     const home = groupOf(layout, pane);
@@ -210,14 +216,17 @@ export function dock(layout: Layout, pane: PaneId, target: PaneId, zone: Zone): 
         return node;
       }
       if (zone === "center") {
-        return { kind: "group", panes: [...node.panes, pane], active: pane };
+        const panes = [...node.panes];
+        const index = before === undefined ? -1 : panes.indexOf(before);
+        panes.splice(index === -1 ? panes.length : index, 0, pane);
+        return group(panes, pane);
       }
       const fresh = group([pane]);
-      const before = zone === "left" || zone === "top";
+      const leading = zone === "left" || zone === "top";
       return {
         kind: "split",
         dir: ZONE_DIR[zone],
-        children: before ? [fresh, node] : [node, fresh],
+        children: leading ? [fresh, node] : [node, fresh],
         sizes: [0.5, 0.5],
       };
     }
