@@ -1481,10 +1481,11 @@ def _wave_a_rust_go_zig_gallery() -> list[tuple]:
         task(build_zig_self, ZIG_DIR / "containers.zig", OUT / "containers-zig-self-hosted", "-O", "Debug"),
     ])
 
-    # Exotic DWARF gallery fixtures (13 binaries: MICROSCOPE_GALLERY_FIXTURES or compiled)
+    # Exotic DWARF gallery fixtures (15 binaries: MICROSCOPE_GALLERY_FIXTURES or compiled)
     for lang, src, name, fl in [
         ("odin", "odin/values.odin", "values-odin-o0", ("-o:none",)), ("odin", "odin/values.odin", "values-odin-o2", ("-o:speed",)),
         ("odin", "odin/containers.odin", "containers-odin-o0", ("-o:none",)), ("odin", "odin/containers.odin", "containers-odin-o2", ("-o:speed",)),
+        ("odin", "odin/library.odin", "library-odin-o0", ("-o:none",)), ("odin", "odin/library.odin", "library-odin-o2", ("-o:speed",)),
         ("fortran", "fortran/values.f90", "values-fortran-o0", ("-O0",)), ("fortran", "fortran/values.f90", "values-fortran-o2", ("-O2",)),
         ("d", "d/values.d", "values-d-o0", ("-O0",)),
         ("d", "d/containers.d", "containers-d-o0", ("-O0",)), ("d", "d/containers.d", "containers-d-o2", ("-O2",)),

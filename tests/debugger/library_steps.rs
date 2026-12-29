@@ -40,6 +40,13 @@ async fn steps_pass_over_zigs_library() {
     }
 }
 
+#[tokio::test]
+async fn steps_pass_over_odins_library() {
+    for build in ["odin-o0", "odin-o2"] {
+        steps_pass_over_the_library("odin/library.odin", build, &[]).await;
+    }
+}
+
 /// `step` goes to the next call of a comparison. The others are the way out.
 #[tokio::test]
 async fn next_and_finish_leave_the_library_with_the_callback() {

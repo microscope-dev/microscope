@@ -57,7 +57,10 @@ fn declared_in(
 
 /// A file that every program of the language has, and that tells where its
 /// library is.
-const LIBRARY_ROOTS: &[(SourceLanguage, &str)] = &[(SourceLanguage::Zig, "std/start.zig")];
+const LIBRARY_ROOTS: &[(SourceLanguage, &str)] = &[
+    (SourceLanguage::Zig, "std/start.zig"),
+    (SourceLanguage::Odin, "base/runtime/core.odin"),
+];
 
 /// Marks the functions of a language's standard library, which the folder of
 /// their file tells.

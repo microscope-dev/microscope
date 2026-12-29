@@ -669,6 +669,9 @@
         odin build "$src/odin/containers.odin" -file -debug -vet -strict-style -o:none -out:"$out/containers-odin-o0"
         odin build "$src/odin/containers.odin" -file -debug -vet -strict-style -o:speed -out:"$out/containers-odin-o2"
 
+        odin build "$src/odin/library.odin" -file -debug -vet -strict-style -o:none -out:"$out/library-odin-o0"
+        odin build "$src/odin/library.odin" -file -debug -vet -strict-style -o:speed -out:"$out/library-odin-o2"
+
         mkdir -p "$build/f0" "$build/f2"
         gfortran -g -Wall -Werror -Wno-maybe-uninitialized -J "$build/f0" -O0 -o "$out/values-fortran-o0" "$src/fortran/values.f90"
         gfortran -g -Wall -Werror -Wno-maybe-uninitialized -J "$build/f2" -O2 -o "$out/values-fortran-o2" "$src/fortran/values.f90"
@@ -685,6 +688,7 @@
         mkdir -p "$build/ada0" "$build/ada2"
         (cd "$build/ada0" && gnatmake -q -g -gnat2022 -gnatwa -gnatwe -O0 -o "$out/values-ada-o0" "$src/ada/values.adb")
         (cd "$build/ada2" && gnatmake -q -g -gnat2022 -gnatwa -gnatwe -O2 -o "$out/values-ada-o2" "$src/ada/values.adb")
+
 
         nuke-refs \
           -e "${pkgs.glibc}" \
