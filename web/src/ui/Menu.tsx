@@ -35,10 +35,11 @@ export type MenuEntry =
 
 interface Opener {
   trigger: HTMLElement;
+  active: boolean;
   open: (focus: "first" | "last") => void;
 }
 
-/** Lets Left and Right arrows move between neighboring menus, like a desktop menu bar. */
+/** Lets the mouse and arrow keys switch between menus in an open menu bar. */
 const MenuGroupContext = createContext<{ members: Set<Opener> } | null>(null);
 
 export function MenuGroup(props: { label: string; children: JSX.Element; class?: string }) {
@@ -102,6 +103,10 @@ export function Menu(props: MenuProps) {
     get trigger() {
       return trigger as HTMLElement;
     },
+    get active() {
+      // A press-and-drag can reach the next button before the first click completes.
+      return this.trigger.matches(":active") || panel?.matches(":popover-open") === true;
+    },
     open: (focus) => show(focus),
   };
 
@@ -123,6 +128,15 @@ export function Menu(props: MenuProps) {
       hide(false);
       target.trigger.focus();
       target.open("first");
+    }
+  };
+
+  const onTriggerEnter = (event: PointerEvent) => {
+    if (!group || event.pointerType !== "mouse") {
+      return;
+    }
+    if ([...group.members].some((member) => member !== opener && member.active)) {
+      show("first");
     }
   };
 
@@ -221,6 +235,7 @@ export function Menu(props: MenuProps) {
         aria-label={props.ariaLabel}
         title={props.title}
         popovertarget={id}
+        onPointerEnter={onTriggerEnter}
         onKeyDown={onTriggerKey}
       >
         {props.label}

@@ -89,6 +89,30 @@ describe("Menu", () => {
     expect(focused()).toBe(trigger);
   });
 
+  test("hover switches menus only while the menu bar is open", async () => {
+    render(() => (
+      <MenuGroup label="Menus">
+        <Menu label="File" items={entries([], "File")} />
+        <Menu label="View" items={entries([], "View")} />
+        <Menu label="Debug" items={entries([], "Debug")} />
+      </MenuGroup>
+    ));
+    const file = page.getByRole("button", { name: "File" });
+    await userEvent.hover(file);
+    expect(document.querySelector(":popover-open")).toBeNull();
+
+    await userEvent.click(file);
+    await expect.element(page.getByRole("menu")).toHaveAccessibleName("File");
+    await userEvent.hover(page.getByRole("button", { name: "View" }));
+    await expect.element(page.getByRole("menu")).toHaveAccessibleName("View");
+    await userEvent.hover(page.getByRole("button", { name: "Debug" }));
+    await expect.element(page.getByRole("menuitem", { name: "Debug Alpha" })).toHaveFocus();
+
+    await press("{Escape}");
+    await userEvent.hover(file);
+    expect(document.querySelector(":popover-open")).toBeNull();
+  });
+
   test("Left and Right move between menus in a group, like a menu bar", async () => {
     render(() => (
       <MenuGroup label="Menus">
