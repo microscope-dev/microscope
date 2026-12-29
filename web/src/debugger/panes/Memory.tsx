@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 
 import { isRecord } from "../../api";
 import { Button } from "../../ui/Button";
@@ -34,8 +34,15 @@ const STEPS: Record<string, number> = {
   ArrowDown: ROW,
 };
 
-/** A read that failed has no bytes, and its rows show as unreadable. */
-type Block = { loading: true } | { bytes: Uint8Array };
+interface Block {
+  /** The epoch of the latest read. */
+  epoch: number;
+  /**
+   * What the last finished read got, or null before the first. One that failed has no bytes, and
+   * its rows show as unreadable.
+   */
+  bytes: Uint8Array | null;
+}
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -137,9 +144,12 @@ export function MemoryPane(props: { session: DebugSession }) {
     }
   });
 
-  // Every stop can change memory, so what was read is read again.
+  // Every stop can change memory, so what was read is read again, and shows until then. A program
+  // that ended has none.
   createEffect(s.epoch, () => {
-    setBlocks(new Map());
+    if (untrack(s.status) !== "stopped") {
+      setBlocks(new Map());
+    }
   });
 
   const first = () => Math.max(0, Math.floor(scrollTop() / rowHeight()) - OVERSCAN);
@@ -149,22 +159,33 @@ export function MemoryPane(props: { session: DebugSession }) {
   // Fetch the blocks the visible rows need.
   createEffect(
     () => {
+      const epoch = s.epoch();
       if (target() === null || s.status() !== "stopped") {
-        return [] as bigint[];
+        return { epoch, missing: [] as bigint[] };
       }
       const starts: bigint[] = [];
       for (let block = Math.floor(first() / BLOCK); block * BLOCK < last(); block++) {
         starts.push(base() + BigInt(block * BLOCK * ROW));
       }
-      return starts.filter((each) => !blocks().has(each));
+      return { epoch, missing: starts.filter((each) => blocks().get(each)?.epoch !== epoch) };
     },
-    (missing) => {
+    ({ epoch, missing }) => {
       for (const start of missing) {
-        setBlocks((now) => new Map(now).set(start, { loading: true }));
+        setBlocks((now) =>
+          new Map(now).set(start, { epoch, bytes: now.get(start)?.bytes ?? null }),
+        );
+        const got = (bytes: Uint8Array) =>
+          setBlocks((now) =>
+            now.get(start)?.epoch === epoch ? new Map(now).set(start, { epoch, bytes }) : now,
+          );
         s.request("readMemory", { memoryReference: hex(start), count: BLOCK * ROW }).then(
-          (reply) =>
-            setBlocks((now) => new Map(now).set(start, { bytes: reply.bytes ?? new Uint8Array() })),
-          () => setBlocks((now) => new Map(now).set(start, { bytes: new Uint8Array() })),
+          (reply) => got(reply.bytes ?? new Uint8Array()),
+          () => {
+            // Refused because the program moved on, it says nothing about the memory.
+            if (s.status() === "stopped") {
+              got(new Uint8Array());
+            }
+          },
         );
       }
     },
@@ -176,11 +197,11 @@ export function MemoryPane(props: { session: DebugSession }) {
       const block = Math.floor(row / BLOCK);
       const start = base() + BigInt(block * BLOCK * ROW);
       const found = blocks().get(start);
-      const bytes = found && "bytes" in found ? found.bytes : new Uint8Array();
+      const bytes = found?.bytes ?? new Uint8Array();
       const offset = (row - block * BLOCK) * ROW;
       const [dumped] = dumpRows(start + BigInt(offset), bytes.subarray(offset), 1);
       if (dumped) {
-        out.push({ index: row, ...dumped, loading: !found || "loading" in found });
+        out.push({ index: row, ...dumped, loading: !found?.bytes });
       }
     }
     return out;
@@ -194,7 +215,7 @@ export function MemoryPane(props: { session: DebugSession }) {
     const block = offset / BigInt(BLOCK * ROW);
     const found = blocks().get(base() + block * BigInt(BLOCK * ROW));
     const index = Number(offset % BigInt(BLOCK * ROW));
-    return found && "bytes" in found ? (found.bytes[index] ?? null) : null;
+    return found?.bytes?.[index] ?? null;
   };
 
   const readings = createMemo(() => {
@@ -213,7 +234,7 @@ export function MemoryPane(props: { session: DebugSession }) {
     return readAs(bytes);
   });
 
-  const writable = () => s.canControl() && !s.core() && s.status() === "stopped";
+  const writable = () => s.canControl() && !s.core() && s.shownStatus() === "stopped";
 
   const write = (event: SubmitEvent) => {
     event.preventDefault();
@@ -300,7 +321,7 @@ export function MemoryPane(props: { session: DebugSession }) {
           placeholder="0x7ffd… or an expression, such as &record"
           autocomplete="off"
         />
-        <Button type="submit" disabled={s.status() !== "stopped"}>
+        <Button type="submit" disabled={s.shownStatus() !== "stopped"}>
           Go
         </Button>
       </form>
@@ -311,7 +332,7 @@ export function MemoryPane(props: { session: DebugSession }) {
       </Show>
       <Show when={target() === null && !failure()}>
         <p class={styles.empty}>
-          {s.status() === "stopped"
+          {s.shownStatus() === "stopped"
             ? "Type an address or an expression, or press Mem on a value."
             : "Memory shows when the program stops."}
         </p>

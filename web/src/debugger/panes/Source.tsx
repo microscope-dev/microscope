@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack }
 
 import { isRecord } from "../../api";
 import { Button } from "../../ui/Button";
-import type { DebugSession, LineBreakpoint, Source as SourceRef } from "../session";
+import type { DebugSession, Frame, LineBreakpoint, Source as SourceRef } from "../session";
 import type { Mark, SourceEditor } from "../source/codemirror";
 import { labelSources } from "../sources";
 
@@ -73,6 +73,15 @@ function markOf(each: LineBreakpoint): Mark {
   return each.condition || each.hitCondition ? "conditional" : "bound";
 }
 
+/** The locals of a frame, read for the inline hints. */
+interface Locals {
+  of: Frame;
+  values: ReadonlyMap<string, string>;
+  startLine: number | null;
+}
+
+const sameFunction = (a: Frame, b: Frame) => a.name === b.name && a.source?.path === b.source?.path;
+
 const fileName = (path: string) => path.split("/").at(-1) ?? path;
 
 export function SourcePane(props: {
@@ -84,8 +93,7 @@ export function SourcePane(props: {
   const [editor, setEditor] = createSignal<SourceEditor | null>(null);
   const [text, setText] = createSignal<{ path: string; text: string } | null>(null);
   const [failure, setFailure] = createSignal("");
-  const [locals, setLocals] = createSignal<ReadonlyMap<string, string>>(new Map());
-  const [startLine, setStartLine] = createSignal<number | null>(null);
+  const [locals, setLocals] = createSignal<Locals | null>(null);
   const [showRuntime, setShowRuntime] = createSignal(false);
   let host: HTMLDivElement | undefined;
   // The line a click or the keyboard put the cursor on; the view is already there.
@@ -101,7 +109,7 @@ export function SourcePane(props: {
     return labelSources(shown, program);
   });
 
-  const framePath = () => s.frame()?.source?.path ?? "";
+  const framePath = () => s.shownFrame()?.source?.path ?? "";
   const path = () => props.focus().src || framePath();
   const source = (): SourceRef => {
     const now = path();
@@ -185,13 +193,14 @@ export function SourcePane(props: {
     return () => abort.abort();
   });
 
-  // Locals of the selected frame, for the inline hints.
+  // Locals of the selected frame, for the inline hints. The last ones stay until these arrive.
   createEffect(
-    () => [s.frame(), s.status(), s.epoch()] as const,
-    ([frame, status]) => {
-      setLocals(new Map());
-      setStartLine(null);
-      if (!frame || status !== "stopped") {
+    () => [s.frame(), s.held(), s.epoch()] as const,
+    ([frame, held]) => {
+      if (!frame) {
+        if (!held) {
+          setLocals(null);
+        }
         return;
       }
       const load = async () => {
@@ -206,6 +215,7 @@ export function SourcePane(props: {
             scope.variablesReference > 0,
         );
         if (localScopes.length === 0) {
+          setLocals(null);
           return;
         }
         const scopeLine = localScopes.find(
@@ -232,12 +242,19 @@ export function SourcePane(props: {
           }
         }
         if (s.frame() === frame) {
-          setLocals(found);
-          setStartLine(typeof scopeLine === "number" ? scopeLine : null);
+          setLocals({
+            of: frame,
+            values: found,
+            startLine: typeof scopeLine === "number" ? scopeLine : null,
+          });
         }
       };
       // No hints is fine when locals cannot be read.
-      load().catch(() => {});
+      load().catch(() => {
+        if (s.frame() === frame) {
+          setLocals(null);
+        }
+      });
     },
   );
 
@@ -255,8 +272,13 @@ export function SourcePane(props: {
     return found;
   });
 
-  const pc = () =>
-    s.status() === "stopped" && framePath() === path() ? (s.frame()?.line ?? null) : null;
+  const pc = () => (framePath() === path() ? (s.shownFrame()?.line ?? null) : null);
+
+  /** The text of the file to show, or null while the editor still has the last file's. */
+  const ready = () => {
+    const loaded = text();
+    return loaded?.path === path() ? loaded : null;
+  };
 
   createEffect(
     () => [editor(), text()] as const,
@@ -269,14 +291,16 @@ export function SourcePane(props: {
 
   createEffect(
     () => {
-      const loaded = text();
+      const loaded = ready();
       const stopped = pc();
+      const frame = s.shownFrame();
+      const read = locals();
       const focus = props.focus();
       const target =
         focus.src === path() && focus.line > 0 && focus.line !== stopped ? focus.line : null;
       const values =
-        loaded && stopped !== null
-          ? inlineValues(loaded.text.split("\n"), stopped, locals(), startLine())
+        loaded && stopped !== null && frame && read && sameFunction(read.of, frame)
+          ? inlineValues(loaded.text.split("\n"), stopped, read.values, read.startLine)
           : new Map<number, string>();
       return { view: editor(), loaded, state: { pc: stopped, target, marks: marks(), values } };
     },
@@ -294,7 +318,7 @@ export function SourcePane(props: {
       const stopped = pc();
       const focus = stopped === null ? props.focus() : null;
       const own = focus !== null && focus.src === picked?.src && focus.line === picked.line;
-      return [editor(), text(), stopped ?? focus?.line ?? 0, own] as const;
+      return [editor(), ready(), stopped ?? focus?.line ?? 0, own] as const;
     },
     ([view, loaded, line, own]) => {
       if (view && loaded && line > 0 && !own) {
@@ -362,7 +386,7 @@ export function SourcePane(props: {
       </Show>
       <Show when={path() === "" && !failure()}>
         <p class={styles.empty}>
-          {s.status() === "stopped"
+          {s.shownStatus() === "stopped"
             ? "This frame has no source. Try Disassembly."
             : "Pick a file to set breakpoints in."}
         </p>

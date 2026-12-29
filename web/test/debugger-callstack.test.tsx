@@ -155,7 +155,8 @@ function mockSession(initialFrames: Frame[], initialIndex: number) {
   const [epoch, setEpoch] = createSignal(1);
   const [threadId, setThreadId] = createSignal<number | null>(1);
   const session = {
-    status: () => "stopped" as const,
+    shownStatus: () => "stopped" as const,
+    shownFrame: () => frames()[frameIndex()] ?? null,
     frames,
     frameIndex,
     selectFrame: (index: number) => setFrameIndex(index),

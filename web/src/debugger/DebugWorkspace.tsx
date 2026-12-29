@@ -318,7 +318,7 @@ function Debugger(props: DebuggerProps) {
       <div class={styles.toolbar}>
         <WorkspaceMenus menus={menus} />
         <RunToolbar session={session} />
-        <ConnectionBar connection={connection} />
+        <ConnectionBar connection={connection} status={session.shownStatus()} />
       </div>
       <DockView dock={dock} label={`${props.title} panes`} />
     </div>

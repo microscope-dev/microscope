@@ -3,7 +3,7 @@ import { createSignal, For, Show } from "solid-js";
 import { isRecord } from "../../api";
 import type { DebugSession } from "../session";
 import { createRecall, parseValue, type Value } from "../values";
-import { ValueRow, ValueTree } from "./ValueTree";
+import { readingAt, ValueRow, ValueTree } from "./ValueTree";
 
 import styles from "../panes.module.css";
 import own from "./Console.module.css";
@@ -15,6 +15,8 @@ const HISTORY_KEY = "microscope.debug.console";
 interface Entry {
   id: number;
   line: string;
+  /** The stop it was evaluated at. */
+  stop: number;
   /** A value with children opens in place; plain text, such as `bt`, shows as is. */
   value: Value | null;
   text: string;
@@ -85,9 +87,10 @@ export function ConsolePane(props: { session: DebugSession }) {
 
   const run = (line: string) => {
     const id = next++;
+    const { stop } = readingAt(s);
     remember(line);
     setEntries((now) =>
-      [...now, { id, line, value: null, text: "", error: "", pending: true }].slice(-ENTRIES),
+      [...now, { id, line, stop, value: null, text: "", error: "", pending: true }].slice(-ENTRIES),
     );
     queueMicrotask(() => log?.scrollTo({ top: log.scrollHeight }));
     const frame = s.frame();
@@ -269,6 +272,7 @@ export function ConsolePane(props: { session: DebugSession }) {
                       <ul class={own.tree}>
                         <ValueRow
                           row={value()}
+                          stop={entry().stop}
                           id={`console/${entry().id}`}
                           parentRef={0}
                           depth={0}

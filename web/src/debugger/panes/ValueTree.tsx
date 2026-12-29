@@ -31,6 +31,24 @@ export interface TreeHost {
   plot?: boolean | undefined;
 }
 
+/** Values and the stop they were read at. */
+export interface ReadRows {
+  stop: number;
+  list: Value[];
+}
+
+/**
+ * The stop a read starts at. If the read fails once the program has `left` that stop, the failure
+ * says nothing: the next stop reads again.
+ */
+export function readingAt(session: DebugSession): { stop: number; left: () => boolean } {
+  const at = untrack(session.atStop);
+  return {
+    stop: at ?? untrack(session.stops)[0]?.seq ?? 0,
+    left: () => at !== null && session.atStop() !== at,
+  };
+}
+
 interface Tree extends TreeHost {
   readonly showPlot: boolean;
   isOpen(key: string): boolean;
@@ -100,6 +118,7 @@ export function ValueTree(props: TreeHost & { label: string; children: JSX.Eleme
 /** Rows that share a parent; names repeat for shadowed locals, so each gets its occurrence. */
 export function Rows(props: {
   rows: readonly Value[];
+  stop: number;
   parent: string;
   parentRef: number;
   depth: number;
@@ -118,6 +137,7 @@ export function Rows(props: {
         {(item) => (
           <ValueRow
             row={item().row}
+            stop={props.stop}
             id={item().key}
             parentRef={props.parentRef}
             depth={props.depth}
@@ -130,6 +150,8 @@ export function Rows(props: {
 
 export function ValueRow(props: {
   row: Value;
+  /** The stop the value was read at, which is not the latest one until it is read again. */
+  stop: number;
   id: string;
   parentRef: number;
   depth: number;
@@ -141,9 +163,10 @@ export function ValueRow(props: {
 }) {
   const tree = useTree();
   const open = () => props.row.ref > 0 && tree.isOpen(props.id);
-  const stop = () => tree.session.stops()[0]?.seq ?? 0;
   const was = createMemo(() =>
-    props.error || props.pending ? undefined : tree.recall.note(stop(), props.id, props.row.value),
+    props.error || props.pending
+      ? undefined
+      : tree.recall.note(props.stop, props.id, props.row.value),
   );
   const changed = () => was() !== undefined && was() !== props.row.value;
   // The history grows when the row is noted, so it is read after `was`.
@@ -158,7 +181,7 @@ export function ValueRow(props: {
     !props.error &&
     tree.session.canControl() &&
     !tree.session.core() &&
-    tree.session.status() === "stopped";
+    tree.session.shownStatus() === "stopped";
 
   return (
     <li class={own.item}>
@@ -383,7 +406,7 @@ function Sparkline(props: { points: readonly number[] }) {
  */
 function Children(props: { parent: Value; id: string; depth: number }) {
   const tree = useTree();
-  const [rows, setRows] = createSignal<Value[] | null>(null);
+  const [rows, setRows] = createSignal<ReadRows | null>(null);
   const [failure, setFailure] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const total = () =>
@@ -396,6 +419,7 @@ function Children(props: { parent: Value; id: string; depth: number }) {
   /** Reads `count` rows from `start`, in as many asks as the debugger's limit per ask needs. */
   const read = (ref: number, start: number, count: number) => {
     setBusy(true);
+    const { stop, left } = readingAt(tree.session);
     const load = async () => {
       try {
         const offsets: number[] = [];
@@ -413,11 +437,11 @@ function Children(props: { parent: Value; id: string; depth: number }) {
         );
         const got = replies.flatMap((reply) => parseValues(reply.body));
         if (ref === reading) {
-          setRows((now) => (start === 0 ? got : [...(now ?? []), ...got]));
+          setRows((now) => ({ stop, list: start === 0 ? got : [...(now?.list ?? []), ...got] }));
           setFailure("");
         }
       } catch (error) {
-        if (ref === reading) {
+        if (ref === reading && !left()) {
           setFailure(error instanceof Error ? error.message : String(error));
         }
       } finally {
@@ -434,18 +458,18 @@ function Children(props: { parent: Value; id: string; depth: number }) {
     () => props.parent.ref,
     (ref) => {
       reading = ref;
-      read(ref, 0, Math.max(PAGE, untrack(rows)?.length ?? 0));
+      read(ref, 0, Math.max(PAGE, untrack(rows)?.list.length ?? 0));
     },
   );
 
   const more = () => {
     const all = total();
-    const have = rows()?.length ?? 0;
+    const have = rows()?.list.length ?? 0;
     return all !== null && have < all ? Math.min(PAGE, all - have) : 0;
   };
   const showMore = () => {
     if (!busy()) {
-      read(reading, rows()?.length ?? 0, PAGE);
+      read(reading, rows()?.list.length ?? 0, PAGE);
     }
   };
 
@@ -460,8 +484,14 @@ function Children(props: { parent: Value; id: string; depth: number }) {
         </p>
       </Show>
       <Show when={rows()} fallback={<p class={[own.note, styles.subtle]}>Loading…</p>}>
-        {(list) => (
-          <Rows rows={list()} parent={props.id} parentRef={props.parent.ref} depth={props.depth} />
+        {(now) => (
+          <Rows
+            rows={now().list}
+            stop={now().stop}
+            parent={props.id}
+            parentRef={props.parent.ref}
+            depth={props.depth}
+          />
         )}
       </Show>
       <Show when={more() > 0}>

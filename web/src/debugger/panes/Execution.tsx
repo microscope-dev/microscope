@@ -22,38 +22,39 @@ const reasonText = (reason: string) => REASONS[reason] ?? reason;
 /** Continue, pause, and step. Keys follow the usual debuggers: F5, F6, F10, F11, Shift+F11. */
 export function RunToolbar(props: { session: DebugSession }) {
   const s = props.session;
-  const { can } = s;
+  // A control stays lit through a quick step, when a click does nothing, but does not claim to work.
+  const state = (control: keyof typeof s.can) => {
+    const offered = s.offered[control]();
+    const busy = offered && !s.can[control]() ? "true" : undefined;
+    return { disabled: !offered, "aria-busy": busy, "aria-disabled": busy } as const;
+  };
   return (
     <div class={styles.run} role="toolbar" aria-label="Run controls">
       <Show when={s.status() === "loaded"}>
-        <Button variant="primary" disabled={!can.start()} onClick={s.run.start}>
+        <Button variant="primary" {...state("start")} onClick={s.run.start}>
           Start
         </Button>
       </Show>
       <Show when={s.status() !== "loaded"}>
         <Button
           variant="primary"
-          disabled={!can.continue()}
+          {...state("continue")}
           onClick={s.run.continue}
           title="Continue (F5)"
         >
           Continue
         </Button>
       </Show>
-      <Button disabled={!can.pause()} onClick={s.run.pause} title="Pause (F6)">
+      <Button {...state("pause")} onClick={s.run.pause} title="Pause (F6)">
         Pause
       </Button>
-      <Button disabled={!can.step()} onClick={() => s.run.step("next")} title="Step over (F10)">
+      <Button {...state("step")} onClick={() => s.run.step("next")} title="Step over (F10)">
         Step over
       </Button>
-      <Button disabled={!can.step()} onClick={() => s.run.step("stepIn")} title="Step into (F11)">
+      <Button {...state("step")} onClick={() => s.run.step("stepIn")} title="Step into (F11)">
         Step into
       </Button>
-      <Button
-        disabled={!can.step()}
-        onClick={() => s.run.step("stepOut")}
-        title="Step out (Shift+F11)"
-      >
+      <Button {...state("step")} onClick={() => s.run.step("stepOut")} title="Step out (Shift+F11)">
         Step out
       </Button>
       <Show when={s.core()}>
@@ -72,13 +73,13 @@ export function RunToolbar(props: { session: DebugSession }) {
       </label>
       <Button
         variant="ghost"
-        disabled={!can.restart()}
+        {...state("restart")}
         onClick={s.run.restart}
         title="Restart (Ctrl+Shift+F5)"
       >
         Restart
       </Button>
-      <Button variant="danger" disabled={!can.stop()} onClick={s.run.stop} title="Stop (Shift+F5)">
+      <Button variant="danger" {...state("stop")} onClick={s.run.stop} title="Stop (Shift+F5)">
         Stop
       </Button>
     </div>
@@ -86,13 +87,13 @@ export function RunToolbar(props: { session: DebugSession }) {
 }
 
 const notStopped = (s: DebugSession) =>
-  s.status() === "running"
+  s.shownStatus() === "running"
     ? "Running. Pause to see where it is."
-    : s.status() === "loaded"
+    : s.shownStatus() === "loaded"
       ? "Loaded. Start the program to see its stack."
-      : s.status() === "idle"
+      : s.shownStatus() === "idle"
         ? "No program loaded."
-        : s.status() === "ended"
+        : s.shownStatus() === "ended"
           ? "The program ended."
           : "";
 
@@ -122,7 +123,7 @@ export function CallStack(props: { session: DebugSession }) {
   return (
     <div class={styles.pane}>
       <Show
-        when={s.status() === "stopped" && s.frames().length > 0}
+        when={s.shownFrame() !== null}
         fallback={<p class={styles.empty}>{notStopped(s) || "Loading the stack…"}</p>}
       >
         <ol class={[styles.list, styles.scroll]} aria-label="Call stack">
@@ -196,7 +197,7 @@ function ThreadList(props: { session: DebugSession; kind: Thread["kind"]; label:
   return (
     <div class={styles.pane}>
       <Show
-        when={s.status() === "stopped" && shown().length > 0}
+        when={s.shownStatus() === "stopped" && shown().length > 0}
         fallback={<p class={styles.empty}>{empty()}</p>}
       >
         <ul class={[styles.list, styles.scroll]} aria-label={props.label}>

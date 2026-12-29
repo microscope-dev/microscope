@@ -65,11 +65,20 @@ function loadWatches(): string[] {
 const MOST_STOPS = 200;
 const MOST_OUTPUT = 5_000;
 
+/**
+ * How long panes go on drawing a stop once the program leaves it. Most steps stop again sooner, so
+ * the panes change once, from stop to stop, and do not blink. A longer run shows as running.
+ */
+export const HOLD_MS = 400;
+
 export type DebugSession = ReturnType<typeof createDebugSession>;
 
 /**
  * Everything the debugger panes share about one session. Panes ask through `request`, never the
  * socket; `epoch` changes on every stop, so a pane that shows program state refetches on it.
+ *
+ * Ask the debugger with `status` and `frame`, which are never out of date. Draw with `shownStatus`
+ * and `shownFrame`, which keep the last stop on screen through a quick step.
  */
 export function createDebugSession(connection: Connection) {
   const [threads, setThreads] = createSignal<Thread[]>([]);
@@ -77,6 +86,7 @@ export function createDebugSession(connection: Connection) {
   const [frames, setFrames] = createSignal<Frame[]>([]);
   const [frameIndex, setFrameIndex] = createSignal(0);
   const [framesStop, setFramesStop] = createSignal<number | null>(null);
+  const [held, setHeld] = createSignal(false);
   const [stops, setStops] = createSignal<Stop[]>([]);
   const [output, setOutput] = createSignal<OutputLine[]>([]);
   const [epoch, setEpoch] = createSignal(0);
@@ -94,6 +104,8 @@ export function createDebugSession(connection: Connection) {
   let framesAsked = 0;
   let threadsAsked = 0;
   let sourcesAsked = 0;
+  // Set while a stop the program left is still drawn.
+  let holding: ReturnType<typeof setTimeout> | null = null;
 
   const status = (): SessionStatus => connection.status();
   const canControl = () => {
@@ -120,6 +132,42 @@ export function createDebugSession(connection: Connection) {
       return null;
     }
     return frames()[frameIndex()] ?? null;
+  };
+
+  const shownStatus = (): SessionStatus =>
+    held() && status() === "running" ? "stopped" : status();
+
+  const shownFrame = (): Frame | null =>
+    held() && shownStatus() === "stopped" ? (frames()[frameIndex()] ?? null) : frame();
+
+  /** The stop the debugger can answer about now, or null while the program moves. */
+  const atStop = (): number | null =>
+    status() === "stopped" && framesStop() === stopSeq ? stopSeq : null;
+
+  const endHold = () => {
+    if (holding !== null) {
+      clearTimeout(holding);
+      holding = null;
+      setHeld(false);
+    }
+  };
+
+  /**
+   * Keeps the stop on screen while the program moves on from it. Steps in a row share one hold, so
+   * what is drawn is never older than HOLD_MS.
+   */
+  const hold = () => {
+    const drawn = untrack(() => framesStop() === stopSeq && frames().length > 0);
+    if (holding !== null || !drawn) {
+      return;
+    }
+    holding = setTimeout(() => {
+      endHold();
+      if (status() !== "stopped") {
+        forgetStop();
+      }
+    }, HOLD_MS);
+    setHeld(true);
   };
 
   const breakpoints = createBreakpointsStore({
@@ -151,13 +199,17 @@ export function createDebugSession(connection: Connection) {
     setFrameIndex(selected);
     setFrames(list);
     setFramesStop(targetStop);
+    endHold();
     return { list, selected };
   };
 
   const selectThread = (thread: number, index?: number) => {
+    // A held list can still be clicked, but its threads are running.
+    if (status() !== "stopped") {
+      return;
+    }
+    hold();
     setThreadId(thread);
-    setFrameIndex(index ?? 0);
-    setFrames([]);
     setFramesStop(null);
     loadFrames(thread, index === undefined ? defaultFrameIndex : () => index).catch(() => {});
   };
@@ -187,10 +239,12 @@ export function createDebugSession(connection: Connection) {
   };
 
   /**
-   * The program stopped. Frames from before are gone, so panes see no frame until the new
-   * stack arrives, and then read it once. A replay, on reconnecting, is a stop already counted.
+   * The program stopped. Frames from before are gone, so panes have no frame to ask about until
+   * the new stack arrives, and then read it once. A replay, on reconnecting, is a stop already
+   * counted.
    */
   const onStopped = async (body: unknown, replay = false) => {
+    hold();
     const event = isRecord(body) ? body : {};
     const thread = typeof event.threadId === "number" ? event.threadId : threadId();
     const ids = Array.isArray(event.hitBreakpointIds)
@@ -220,10 +274,12 @@ export function createDebugSession(connection: Connection) {
       const added = stop;
       setStops((now) => [added, ...now].slice(0, MOST_STOPS));
     }
-    setFrames([]);
+    if (holding === null) {
+      setFrames([]);
+      setFrameIndex(0);
+    }
     setFramesStop(null);
     setThreadId(thread);
-    setFrameIndex(0);
     setEpoch((now) => now + 1);
     const [, loaded] = await Promise.all([
       refreshThreads().catch(() => {}),
@@ -238,18 +294,31 @@ export function createDebugSession(connection: Connection) {
     }
   };
 
-  /**
-   * The program runs: its threads and frames no longer exist. The epoch moves at the next stop,
-   * so it counts stops and changes, not runs.
-   */
-  const forgetStop = () => {
+  /** Answers still on their way are about threads and frames that no longer exist. */
+  const leaveStop = () => {
     framesAsked += 1;
     threadsAsked += 1;
+    setFramesStop(null);
+  };
+
+  /** Nothing of the last stop is left to draw. */
+  const forgetStop = () => {
+    leaveStop();
+    endHold();
     setThreads([]);
     setFrames([]);
-    setFramesStop(null);
     setThreadId(null);
     setFrameIndex(0);
+  };
+
+  /** The program runs. The epoch moves at the next stop, so it counts stops and changes, not runs. */
+  const onContinued = () => {
+    hold();
+    if (holding === null) {
+      forgetStop();
+    } else {
+      leaveStop();
+    }
   };
 
   /** The program is gone, or another took its place. */
@@ -291,7 +360,7 @@ export function createDebugSession(connection: Connection) {
           setEpoch((now) => now + 1);
           break;
         case "continued":
-          forgetStop();
+          onContinued();
           break;
         // An assignment from any page changes what every value pane shows; frames stay.
         case "invalidated":
@@ -372,30 +441,36 @@ export function createDebugSession(connection: Connection) {
     return () => {
       offEvent();
       offState();
+      if (holding !== null) {
+        clearTimeout(holding);
+      }
     };
   });
 
   // What each run control may do now. A core dump cannot run, so only Stop, which closes it,
   // works on one; a viewer can do none of it.
   const live = () => canControl() && !core();
-  const can = {
-    start: () => live() && status() === "loaded",
-    continue: () => live() && status() === "stopped",
-    pause: () => live() && status() === "running",
-    step: () => live() && status() === "stopped" && threadId() !== null,
-    restart: () => live() && status() !== "idle",
-    stop: () => canControl() && status() !== "idle",
-  };
+  const allowed = (now: () => SessionStatus) => ({
+    start: () => live() && now() === "loaded",
+    continue: () => live() && now() === "stopped",
+    pause: () => live() && now() === "running",
+    step: () => live() && now() === "stopped" && threadId() !== null,
+    restart: () => live() && now() !== "idle",
+    stop: () => canControl() && now() !== "idle",
+  });
+  const offered = allowed(shownStatus);
+  const can = allowed(status);
 
   /** Sends a run request if it is allowed now, and says whether it did. */
   const runIf =
-    (allowed: () => boolean, command: string, args: () => unknown, resumes = false) =>
+    (ready: () => boolean, command: string, args: () => unknown, resumes = false) =>
     () => {
-      if (!allowed()) {
+      if (!ready()) {
         return false;
       }
       const prevStop = framesStop();
       if (resumes) {
+        hold();
         // Drop the current frame reference before resuming so value panes never query a
         // frame ID that the debugger is about to invalidate.
         setFramesStop(null);
@@ -403,6 +478,7 @@ export function createDebugSession(connection: Connection) {
       request(command, args()).catch((error: unknown) => {
         if (resumes && status() === "stopped" && framesStop() === null) {
           setFramesStop(prevStop);
+          endHold();
         }
         failed(error);
       });
@@ -434,6 +510,7 @@ export function createDebugSession(connection: Connection) {
   return {
     connection,
     status,
+    shownStatus,
     /** A core dump: read its state, never run it. */
     core,
     canControl,
@@ -445,9 +522,18 @@ export function createDebugSession(connection: Connection) {
     selectThread,
     frames,
     frameIndex,
-    selectFrame: (index: number) => setFrameIndex(index),
+    selectFrame: (index: number) => {
+      // A held stack can still be clicked, but its frames are gone.
+      if (frame() !== null) {
+        setFrameIndex(index);
+      }
+    },
     frame,
+    shownFrame,
+    /** The last stop is still drawn, though the program has left it. */
+    held,
     stops,
+    atStop,
     output,
     clearOutput: () => setOutput([]),
     lines: breakpoints.lines,
@@ -486,6 +572,8 @@ export function createDebugSession(connection: Connection) {
     granularity,
     setGranularity,
     can,
+    /** What the run buttons draw as allowed, so a quick step does not dim and relight them. */
+    offered,
     run,
   };
 }

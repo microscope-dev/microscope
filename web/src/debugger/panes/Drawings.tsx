@@ -232,7 +232,7 @@ export function DrawingsPane(props: { session: DebugSession }) {
           when={cards().length > 0}
           fallback={
             <p class={panes.empty}>
-              {s.status() === "stopped"
+              {s.shownStatus() === "stopped"
                 ? "No value here has a drawing. Draw an expression above, or give its type a visualize in a .views file."
                 : "Drawings show when the program stops."}
             </p>
