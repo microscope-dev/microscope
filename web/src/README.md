@@ -61,6 +61,12 @@ board, `sessionPage(id)` for an investigation and `capturePage(id)` for an uploa
 Wrap a page in `EditorTime` from `dashboards/editor/time.ts` to show its time range in the panel
 editor. The editor runs its query again when the page's time changes.
 
+## Iterate on the debugger
+
+Start a session with `microscope debug --web --no-open PROGRAM` and open the link it prints, which
+sets the cookie. Then run `MICROSCOPE_SESSION_URL=http://127.0.0.1:7341 just web dev 127.0.0.1` and
+open `http://127.0.0.1:3000/app/debug/s/local`. Vite reloads UI changes and the session keeps going.
+
 ## Iterate on dashboards
 
 Run `just up` in the sibling `services` checkout, then `just checkout-example` in `microscope`.
