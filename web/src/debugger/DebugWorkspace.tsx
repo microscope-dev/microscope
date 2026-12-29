@@ -96,7 +96,10 @@ const DEBUG_PRESETS: readonly Preset[] = [
         split("column", [group(["source"]), group(["console", "output"])], [0.72, 0.28]),
         split(
           "column",
-          [group(["variables", "watch"]), group(["stack", "breakpoints", "threads"])],
+          [
+            group(["variables", "watch", "drawings", "registers"]),
+            group(["stack", "breakpoints", "threads", "tasks"]),
+          ],
           [0.61, 0.39],
         ),
       ],

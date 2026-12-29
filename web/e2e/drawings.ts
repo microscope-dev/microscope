@@ -3,7 +3,7 @@ import * as path from "node:path";
 
 import type { Page, TestInfo } from "@playwright/test";
 
-import { expect, type LocalApp, localApp, root, showPane } from "./support";
+import { expect, type LocalApp, localApp, root } from "./support";
 
 export const fixture = (name: string) => path.join(root, "build", "test-programs", name);
 export const fixtureViews = (dir: string) => path.join(root, "tests", "fixtures", dir);
@@ -46,7 +46,8 @@ export async function stopAt(
   }
 }
 
-export const openDrawings = (page: Page) => showPane(page, "Drawings");
+export const openDrawings = (page: Page) =>
+  page.getByRole("tab", { name: "Drawings" }).first().click();
 
 export const continueButton = (page: Page) =>
   toolbar(page).getByRole("button", { name: "Continue", exact: true });

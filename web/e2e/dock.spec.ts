@@ -6,22 +6,26 @@ const visiblePanes = (page: import("@playwright/test").Page) =>
     .evaluateAll((nodes) => nodes.map((node) => (node as HTMLElement).dataset.pane).toSorted());
 
 test.describe("workspace dock", () => {
-  test("Balanced opens four groups with the common debugger tabs", async ({ page, local }) => {
-    await page.setViewportSize(VIEWPORTS.desktop);
+  test("Balanced fits all four tab groups at the smallest desktop width", async ({
+    page,
+    local,
+  }) => {
+    await page.setViewportSize({ ...VIEWPORTS.desktop, width: 1024 });
     await page.goto(`${local.origin}/app/debug/s/local`);
     const strips = page.getByRole("tablist", { name: "Panes" });
     await expect(strips).toHaveCount(4);
     const groups = [
       ["Source"],
       ["Console", "Output"],
-      ["Variables", "Watch"],
-      ["Call Stack", "Breakpoints", "Threads"],
+      ["Variables", "Watch", "Drawings", "Registers"],
+      ["Call Stack", "Breakpoints", "Threads", "Tasks"],
     ];
     for (const [i, labels] of groups.entries()) {
       const tabs = strips.nth(i).getByRole("tab");
       await expect(tabs).toHaveCount(labels.length);
       for (const [j, label] of labels.entries()) {
         await expect(tabs.nth(j)).toHaveAccessibleName(label);
+        await expect(tabs.nth(j)).toBeInViewport({ ratio: 1 });
       }
     }
     const split = (name: string) => page.getByRole("separator", { name: `Resize ${name}` });
@@ -78,7 +82,7 @@ test.describe("workspace dock", () => {
     await page.getByRole("menuitem", { name: "Reset layout" }).click();
     await expect(page.getByRole("tabpanel", { name: "Source" })).toBeVisible();
     expect(await visiblePanes(page)).toEqual(balanced);
-    await expect(page.getByRole("tab")).toHaveCount(8);
+    await expect(page.getByRole("tab")).toHaveCount(11);
   });
 
   test("tablet shows two panes and phone shows one with a bottom switcher", async ({
@@ -111,7 +115,9 @@ test.describe("workspace dock", () => {
     expect((bar?.y ?? 0) + (bar?.height ?? 0)).toBeCloseTo(VIEWPORTS.phone.height, 0);
     await switcher.getByRole("tab", { name: "Watch" }).click();
     expect(await visiblePanes(page)).toEqual(["watch"]);
-    await showPane(page, "Drawings");
+    await switcher.getByRole("tab", { name: "Drawings" }).click();
     expect(await visiblePanes(page)).toEqual(["drawings"]);
+    await showPane(page, "Memory");
+    expect(await visiblePanes(page)).toEqual(["memory"]);
   });
 });

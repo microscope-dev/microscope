@@ -180,7 +180,7 @@ test.describe("debugger values", () => {
     const app = await localApp([records]);
     try {
       await stopInRecords(page, app.control);
-      await showPane(page, "Registers");
+      await tab(page, "Registers");
       const registers = page.getByRole("group", { name: "Registers" });
       await expect(registers).toContainText("rsp");
       await expect(registers).not.toContainText("Plot");

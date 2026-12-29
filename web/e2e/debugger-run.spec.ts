@@ -74,7 +74,7 @@ test.describe("debugger execution", () => {
       await page.goto(app.control);
       await button(page, "Start").click();
       await expect(stack(page)).toContainText("_start");
-      await showPane(page, "Tasks");
+      await page.getByRole("tab", { name: "Tasks" }).click();
       await expect(page.getByRole("tabpanel", { name: "Tasks" })).toContainText(
         "No runtime tasks.",
       );

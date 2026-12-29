@@ -279,8 +279,8 @@ test.describe("drawing any expression", () => {
 
 test.describe("canvas visualizations", () => {
   // Fixed size and pixel ratio, so the goldens are exact.
-  // View opens Drawings in a quarter of the window. Keep the golden's 605px pane.
-  const viewport = { ...VIEWPORTS.desktop, width: 605 * 4 };
+  // Balanced gives Drawings 37% of the window. Keep the golden's 605px pane.
+  const viewport = { ...VIEWPORTS.desktop, width: Math.round(605 / 0.37) };
   test.use({ viewport, deviceScaleFactor: 2, colorScheme: "light" });
 
   // Drawings use the theme's colors, so the goldens name one rather than follow the default.
