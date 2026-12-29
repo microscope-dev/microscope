@@ -2,7 +2,7 @@ import * as path from "node:path";
 
 import type { Page } from "@playwright/test";
 
-import { expect, localApp, pieSymbolAddress, root, test } from "./support";
+import { expect, localApp, pieSymbolAddress, root, showPane, test } from "./support";
 
 const records = path.join(root, "build", "test-programs", "records-c-gcc-o0");
 /** `global_record`, which `record` points at. Fixed, since the debugger turns off address randomization. */
@@ -21,6 +21,7 @@ async function stopInRecords(page: Page, link: string) {
   await fn.fill("inspect_records");
   await fn.press("Enter");
   await toolbar(page).getByRole("button", { name: "Start", exact: true }).click();
+  await tab(page, "Call Stack");
   await expect(stack(page).getByRole("button").first()).toContainText("inspect_records");
 }
 
@@ -179,14 +180,14 @@ test.describe("debugger values", () => {
     const app = await localApp([records]);
     try {
       await stopInRecords(page, app.control);
-      await tab(page, "Registers");
+      await showPane(page, "Registers");
       const registers = page.getByRole("group", { name: "Registers" });
       await expect(registers).toContainText("rsp");
       await expect(registers).not.toContainText("Plot");
       await expect(registers.locator("svg")).toHaveCount(0);
-      await tab(page, "Modules");
+      await showPane(page, "Modules");
       await expect(page.getByRole("grid", { name: "Modules" })).toContainText("libc.so.6");
-      await tab(page, "Signals");
+      await showPane(page, "Signals");
       const routine = page.getByRole("checkbox", { name: "Routine signals" });
       await expect(routine).not.toBeChecked();
       await expect(page.getByRole("checkbox", { name: "Fatal signals" })).toBeChecked();
@@ -204,7 +205,7 @@ test.describe("debugger values", () => {
     const app = await localApp([records]);
     try {
       await stopInRecords(page, app.control);
-      await tab(page, "Signals");
+      await showPane(page, "Signals");
       await page.getByRole("checkbox", { name: "Routine signals" }).check();
 
       const viewer = await browser.newPage();
@@ -229,7 +230,7 @@ test.describe("debugger values", () => {
         await expect(viewer.getByRole("textbox", { name: "Function to break in" })).toBeDisabled();
         await expect(viewer.getByRole("textbox", { name: "Expression to watch" })).toBeDisabled();
         // The controller's signal choice reached this page.
-        await tab(viewer, "Signals");
+        await showPane(viewer, "Signals");
         await expect(viewer.getByRole("checkbox", { name: "Routine signals" })).toBeChecked();
         await expect(viewer.getByRole("checkbox", { name: "Routine signals" })).toBeDisabled();
       } finally {

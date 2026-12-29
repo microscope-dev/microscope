@@ -4,7 +4,7 @@ import { createInterface } from "node:readline";
 
 import type { Page } from "@playwright/test";
 
-import { enableInstructionStepping, expect, localApp, root, test } from "./support";
+import { enableInstructionStepping, expect, localApp, root, showPane, test } from "./support";
 
 const fixture = (name: string) => path.join(root, "build", "test-programs", name);
 
@@ -15,7 +15,6 @@ const status = (page: Page) => page.locator("main output").first();
 const stack = (page: Page) => page.getByRole("list", { name: "Call stack" });
 const stops = (page: Page) =>
   page.getByRole("list", { name: "Stop history" }).getByRole("listitem");
-const tab = (page: Page, name: string) => page.getByRole("tab", { name, exact: true }).click();
 const toasts = (page: Page) => page.locator("[aria-live='polite'] li");
 
 /** Starts a fixture that prints READY once it waits to be attached to. */
@@ -129,7 +128,7 @@ test.describe("debugger session", () => {
       await expect(status(page)).toContainText("Program loaded, not started");
       await page.keyboard.press("F5");
       await expect(status(page)).toContainText("Stopped");
-      await tab(page, "Stops");
+      await showPane(page, "Stops");
       await expect(stops(page)).toHaveCount(1);
 
       await enableInstructionStepping(page);
@@ -170,7 +169,7 @@ test.describe("debugger session", () => {
       const viewer = await other.newPage();
       await viewer.goto(app.view);
       await expect(stack(viewer)).toContainText("_start");
-      await tab(viewer, "Stops");
+      await showPane(viewer, "Stops");
       await expect(stops(viewer)).toHaveCount(1);
 
       const step = await debugItem(viewer, "Step over");
@@ -198,7 +197,7 @@ test.describe("debugger session", () => {
       // _start has no lines to step by, so the controller steps one instruction.
       await enableInstructionStepping(page);
       await page.keyboard.press("F10");
-      await tab(page, "Stops");
+      await showPane(page, "Stops");
       await expect(stops(page)).toHaveCount(2);
       await expect(stops(viewer)).toHaveCount(2);
       await expect(toasts(viewer)).toHaveCount(0);
@@ -232,7 +231,7 @@ test.describe("debugger session", () => {
     // A step would be refused with a toast; the key sends nothing at all.
     await page.keyboard.press("F10");
     await page.keyboard.press("F11");
-    await tab(page, "Stops");
+    await showPane(page, "Stops");
     await expect(stops(page)).toHaveCount(1);
     await button(page, "Stop").click();
     await expect(status(page)).toContainText("No program loaded");

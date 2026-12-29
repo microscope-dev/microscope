@@ -2,7 +2,7 @@ import * as path from "node:path";
 
 import type { Page } from "@playwright/test";
 
-import { expect, localApp, pieSymbolAddress, root, test } from "./support";
+import { expect, localApp, pieSymbolAddress, root, showPane, test } from "./support";
 
 const fixture = (name: string) => path.join(root, "build", "test-programs", name);
 const records = fixture("records-c-gcc-o0");
@@ -32,6 +32,7 @@ async function stopIn(page: Page, link: string, fn: string) {
   await box.press("Enter");
   await expect(page.getByRole("list", { name: "Breakpoints" })).toContainText(`${fn}()`);
   await button(page, "Start").click();
+  await tab(page, "Call Stack");
   await expect(stack(page).getByRole("button").first()).toContainText(fn);
 }
 
@@ -137,7 +138,7 @@ test.describe("debugger panes", () => {
     const app = await localApp([records]);
     try {
       await stopIn(page, app.control, "inspect_records");
-      await tab(page, "Memory");
+      await showPane(page, "Memory");
       const at = page.getByRole("textbox", { name: "Address or expression" });
       // The view starts 32 KiB earlier, in pages nothing maps; reads stop at the first of them.
       await at.fill("0x555555554010");
@@ -152,7 +153,7 @@ test.describe("debugger panes", () => {
     const app = await localApp([records]);
     try {
       await stopIn(page, app.control, "inspect_records");
-      await tab(page, "Memory");
+      await showPane(page, "Memory");
       const at = page.getByRole("textbox", { name: "Address or expression" });
       await at.fill(RECORD);
       await at.press("Enter");
@@ -180,7 +181,7 @@ test.describe("debugger panes", () => {
       const watch = page.getByRole("group", { name: "Watch" });
       await expect(watch.locator("li").first()).toContainText("uint64_t");
 
-      await tab(page, "Stops");
+      await showPane(page, "Stops");
       await page.keyboard.press("F10");
       await expect(stops(page)).toHaveCount(2);
       await expect(watch.locator("svg[data-points='2']")).toBeVisible();
@@ -207,7 +208,7 @@ test.describe("debugger panes", () => {
       await expect(log(page)).toContainText("signed_value");
 
       await toolbar(page).getByRole("button", { name: "Step over", exact: true }).click();
-      await tab(page, "Stops");
+      await showPane(page, "Stops");
       await expect(stops(page)).toHaveCount(2);
       await fence(page, "1");
       await expect(log(page)).toContainText("signed_value");
@@ -335,7 +336,7 @@ test.describe("debugger panes", () => {
     try {
       const slow = await wire(page);
       await stopIn(page, app.control, "inspect_records");
-      await tab(page, "Memory");
+      await showPane(page, "Memory");
       const at = page.getByRole("textbox", { name: "Address or expression" });
       slow.hold("evaluate");
       await at.fill("record");
@@ -372,7 +373,7 @@ test.describe("debugger panes", () => {
     try {
       const odd = await wire(page);
       await stopIn(page, app.control, "main");
-      await tab(page, "Disassembly");
+      await showPane(page, "Disassembly");
       const listing = page.getByRole("list", { name: "Instructions" });
       await expect(listing).toBeVisible();
       for (const line of [11, 12]) {
@@ -421,7 +422,7 @@ test.describe("debugger panes", () => {
         message: "the module list broke",
       }));
       await page.goto(app.control);
-      await tab(page, "Modules");
+      await showPane(page, "Modules");
       const pane = page.getByRole("tabpanel", { name: "Modules" });
       await expect(pane.getByRole("alert")).toContainText("the module list broke");
       await expect(pane).not.toContainText("Modules show once");

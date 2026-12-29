@@ -157,6 +157,11 @@ export async function localApp(
   };
 }
 
+export async function showPane(page: Page, name: string) {
+  await page.getByRole("button", { name: "View", exact: true }).click();
+  await page.getByRole("menuitem", { name: `Show ${name}`, exact: true }).click();
+}
+
 export async function enableInstructionStepping(page: Page) {
   await page.getByRole("button", { name: "Debug", exact: true }).click();
   await page.getByRole("menuitemcheckbox", { name: "Step by instruction", checked: false }).click();

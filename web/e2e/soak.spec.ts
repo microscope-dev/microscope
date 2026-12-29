@@ -11,6 +11,7 @@ import {
   localApp,
   refreshDashboard,
   root,
+  showPane,
   skipServices,
   unique,
 } from "./support";
@@ -51,6 +52,7 @@ test.describe("soak", () => {
       await page.keyboard.press("F5");
       await expect(status).toContainText("Stopped");
       await enableInstructionStepping(page);
+      await showPane(page, "Stops");
 
       const step = async (times: number) => {
         for (let at = 0; at < times; at += 1) {
@@ -66,8 +68,8 @@ test.describe("soak", () => {
       // (MOST_STOPS in debugger/session.ts), so measuring while it fills counts its rows.
       // By then V8 has also compiled the hot code.
       await step(MOST_STOPS + 20);
-      // Its pane is a hidden tab, so count the rendered rows rather than what is on screen.
-      await expect(page.locator('ol[aria-label="Stop history"] > li')).toHaveCount(MOST_STOPS);
+      const history = page.getByRole("list", { name: "Stop history" });
+      await expect(history.getByRole("listitem")).toHaveCount(MOST_STOPS);
       const cdp = await cdpFor(page);
       const before = await usage(page, cdp);
       await step(100);

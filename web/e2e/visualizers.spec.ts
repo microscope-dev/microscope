@@ -11,6 +11,7 @@ import {
   fixture,
   fixtureViews,
   lifeViews,
+  openDrawings,
   visualization,
   stopAt,
   toolbar,
@@ -147,7 +148,7 @@ test.describe("drawing any expression", () => {
       const viewer = await other.newPage();
       await viewer.goto(app.view);
       await viewer.goto(`${app.origin}${link.pathname}${link.search}`);
-      await viewer.getByRole("tab", { name: "Drawings" }).click();
+      await openDrawings(viewer);
       await card(viewer, "m.cpu as line-plot").scrollIntoViewIfNeeded();
       await expect(
         card(viewer, "m.cpu as line-plot").locator("[data-visualization=svg]"),
@@ -278,8 +279,8 @@ test.describe("drawing any expression", () => {
 
 test.describe("canvas visualizations", () => {
   // Fixed size and pixel ratio, so the goldens are exact.
-  // Wide enough that the panes, which scale drawings to fit, are 1440px beside the sidebar.
-  const viewport = { ...VIEWPORTS.desktop, width: VIEWPORTS.desktop.width + 216 };
+  // View opens Drawings in a quarter of the window. Keep the golden's 605px pane.
+  const viewport = { ...VIEWPORTS.desktop, width: 605 * 4 };
   test.use({ viewport, deviceScaleFactor: 2, colorScheme: "light" });
 
   // Drawings use the theme's colors, so the goldens name one rather than follow the default.

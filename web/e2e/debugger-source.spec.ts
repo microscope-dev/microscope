@@ -3,7 +3,7 @@ import * as path from "node:path";
 
 import type { Page } from "@playwright/test";
 
-import { enableInstructionStepping, expect, localApp, root, test } from "./support";
+import { enableInstructionStepping, expect, localApp, root, showPane, test } from "./support";
 
 const fixture = (name: string) => path.join(root, "build", "test-programs", name);
 /** Where the test programs were built: their debug info names sources there, not in a worktree. */
@@ -20,6 +20,7 @@ const toolbar = (page: Page) => page.getByRole("toolbar", { name: "Run controls"
 const button = (page: Page, name: string) =>
   toolbar(page).getByRole("button", { name, exact: true });
 const status = (page: Page) => page.locator("main output").first();
+const tab = (page: Page, name: string) => page.getByRole("tab", { name, exact: true }).click();
 const stack = (page: Page) => page.getByRole("list", { name: "Call stack" });
 const editorLine = (page: Page, line: number) => page.locator(".cm-line").nth(line - 1);
 const pcLine = (page: Page) => page.locator(".cm-line.ms-pc");
@@ -55,14 +56,16 @@ test.describe("debugger source and breakpoints", () => {
       await clickGutter(page, 6);
       // A bound breakpoint is a solid dot; one the debugger did not bind is hollow.
       await expect(page.locator(".ms-bp-bound")).toHaveCount(1);
-      await page.getByRole("tab", { name: "Breakpoints" }).click();
+      await tab(page, "Breakpoints");
       await expect(page.getByRole("list", { name: "Breakpoints" })).toContainText("basic.c:6");
 
       await button(page, "Start").click();
       await expect(pcLine(page)).toContainText("return microscope_value;");
+      await tab(page, "Call Stack");
       await expect(stack(page).getByRole("button").first()).toContainText(
         "breakpoint_target at basic.c:6",
       );
+      await tab(page, "Breakpoints");
       await expect(page.getByRole("list", { name: "Breakpoints" })).toContainText("hit 1×");
       await expect(page).toHaveURL(/[?&]line=6(&|$)/u);
 
@@ -82,7 +85,7 @@ test.describe("debugger source and breakpoints", () => {
       await openBasic(page, app.control);
       await clickGutter(page, 6);
       await expect(page.locator(".ms-bp-bound")).toHaveCount(1);
-      await page.getByRole("tab", { name: "Breakpoints" }).click();
+      await tab(page, "Breakpoints");
       await page.getByRole("checkbox", { name: "Enable basic.c:6" }).uncheck();
       await expect(page.locator(".ms-bp-off")).toHaveCount(1);
 
@@ -100,7 +103,7 @@ test.describe("debugger source and breakpoints", () => {
       await clickGutter(page, 6);
       await clickGutter(page, 11);
       await expect(page.locator(".ms-bp-bound")).toHaveCount(2);
-      await page.getByRole("tab", { name: "Breakpoints" }).click();
+      await tab(page, "Breakpoints");
       for (const [line, holds] of [
         [6, "microscope_value == 0"],
         [11, "first == microscope_value"],
@@ -114,6 +117,7 @@ test.describe("debugger source and breakpoints", () => {
 
       // Line 6 runs first, but its condition is false; line 11's is true.
       await button(page, "Start").click();
+      await tab(page, "Call Stack");
       await expect(stack(page).getByRole("button").first()).toContainText("main at basic.c:11");
       await button(page, "Continue").click();
       await expect(status(page)).toContainText("Program ended");
@@ -126,15 +130,16 @@ test.describe("debugger source and breakpoints", () => {
     const app = await localApp([fixture("basic")]);
     try {
       await page.goto(app.control);
-      await page.getByRole("tab", { name: "Breakpoints" }).click();
+      await tab(page, "Breakpoints");
       await page.getByRole("textbox", { name: "Function to break in" }).fill("main");
       await page.getByRole("textbox", { name: "Function to break in" }).press("Enter");
       await expect(page.getByRole("list", { name: "Breakpoints" })).toContainText("main()");
 
       await button(page, "Start").click();
+      await tab(page, "Call Stack");
       await expect(stack(page).getByRole("button").first()).toContainText("main at basic.c:10");
 
-      await page.getByRole("tab", { name: "Disassembly" }).click();
+      await showPane(page, "Disassembly");
       const current = page
         .getByRole("list", { name: "Instructions" })
         .locator("[aria-current='true']");
@@ -157,13 +162,14 @@ test.describe("debugger source and breakpoints", () => {
     const app = await localApp([fixture("basic")]);
     try {
       await page.goto(app.control);
-      await page.getByRole("tab", { name: "Breakpoints" }).click();
+      await tab(page, "Breakpoints");
       await page.getByRole("textbox", { name: "Function to break in" }).fill("main");
       await page.getByRole("textbox", { name: "Function to break in" }).press("Enter");
       await button(page, "Start").click();
+      await tab(page, "Call Stack");
       await expect(stack(page).getByRole("button").first()).toContainText("main at basic.c:10");
 
-      await page.getByRole("tab", { name: "Disassembly" }).click();
+      await showPane(page, "Disassembly");
       const listing = page.getByRole("list", { name: "Instructions" });
       const current = listing.locator("[aria-current='true']");
       await expect(current).toBeVisible();
@@ -172,6 +178,7 @@ test.describe("debugger source and breakpoints", () => {
       const address = (await later.locator("span").nth(1).textContent()) ?? "";
       expect(address).toMatch(/^0x/u);
       await later.getByRole("button", { name: `Breakpoint at ${address}` }).click();
+      await tab(page, "Breakpoints");
       const list = page.getByRole("list", { name: "Breakpoints" });
       await expect(list).toContainText(address);
 
@@ -193,12 +200,14 @@ test.describe("debugger source and breakpoints", () => {
     const app = await localApp([fixture("watch-gcc-o0")]);
     try {
       await page.goto(app.control);
-      await page.getByRole("tab", { name: "Breakpoints" }).click();
+      await tab(page, "Breakpoints");
       await page.getByRole("textbox", { name: "Function to break in" }).fill("main");
       await page.getByRole("textbox", { name: "Function to break in" }).press("Enter");
       await button(page, "Start").click();
+      await tab(page, "Call Stack");
       await expect(stack(page).getByRole("button").first()).toContainText("main");
 
+      await tab(page, "Breakpoints");
       await page.getByRole("textbox", { name: "Expression to watch" }).fill("watch_i32");
       await page.getByRole("button", { name: "Watch", exact: true }).click();
       const list = page.getByRole("list", { name: "Breakpoints" });
@@ -206,11 +215,13 @@ test.describe("debugger source and breakpoints", () => {
       await expect(list).not.toContainText("not bound yet");
 
       await button(page, "Continue").click();
+      await tab(page, "Call Stack");
       await expect(stack(page).getByRole("button").first()).toContainText("scalar_stores");
-      await page.getByRole("tab", { name: "Stops" }).click();
+      await showPane(page, "Stops");
       await expect(
         page.getByRole("list", { name: "Stop history" }).getByRole("listitem").first(),
       ).toContainText("Watchpoint");
+      await tab(page, "Breakpoints");
       await expect(list).toContainText("hit 1×");
 
       await list.getByRole("button", { name: "Delete watch watch_i32" }).click();
@@ -224,12 +235,13 @@ test.describe("debugger source and breakpoints", () => {
     const app = await localApp([fixture("basic")]);
     try {
       await page.goto(app.control);
-      await page.getByRole("tab", { name: "Breakpoints" }).click();
+      await tab(page, "Breakpoints");
       await page.getByRole("textbox", { name: "Function to break in" }).fill("breakpoint_target");
       await page.getByRole("textbox", { name: "Function to break in" }).press("Enter");
       await button(page, "Start").click();
       await expect(pcLine(page)).toContainText("return microscope_value;");
 
+      await tab(page, "Call Stack");
       await stack(page).getByRole("button").nth(1).click();
       await expect(stack(page).getByRole("button").nth(1)).toHaveAttribute("aria-current", "true");
       await expect(pcLine(page)).toContainText("uint64_t first = breakpoint_target();");

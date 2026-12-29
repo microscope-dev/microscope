@@ -86,7 +86,7 @@ test.describe("local mode", () => {
     await file.click();
     await expect(page.getByRole("menuitem", { name: "Copy link" })).toBeFocused();
     await page.keyboard.press("ArrowRight");
-    await expect(page.getByRole("menuitem", { name: "Layout: Runtime first" })).toBeFocused();
+    await expect(page.getByRole("menuitem", { name: "Layout: Balanced" })).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(menus.getByRole("button", { name: "View" })).toBeFocused();
 

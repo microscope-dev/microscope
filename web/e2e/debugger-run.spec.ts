@@ -4,7 +4,7 @@ import { createInterface } from "node:readline";
 
 import type { Page } from "@playwright/test";
 
-import { enableInstructionStepping, expect, localApp, root, test } from "./support";
+import { enableInstructionStepping, expect, localApp, root, showPane, test } from "./support";
 
 const fixture = (name: string) => path.join(root, "build", "test-programs", name);
 
@@ -36,7 +36,7 @@ test.describe("debugger execution", () => {
     // One page is one connection, however often panes read it.
     await expect(status(page)).toContainText("Only you");
 
-    await page.getByRole("tab", { name: "Stops" }).click();
+    await showPane(page, "Stops");
     await expect(page.getByRole("list", { name: "Stop history" })).toContainText("Entry");
 
     // _start has no lines to step by, so step one instruction.
@@ -74,7 +74,7 @@ test.describe("debugger execution", () => {
       await page.goto(app.control);
       await button(page, "Start").click();
       await expect(stack(page)).toContainText("_start");
-      await page.getByRole("tab", { name: "Tasks" }).click();
+      await showPane(page, "Tasks");
       await expect(page.getByRole("tabpanel", { name: "Tasks" })).toContainText(
         "No runtime tasks.",
       );
@@ -102,7 +102,7 @@ test.describe("debugger execution", () => {
 
     // The SIGSEGV stops the program where it faulted.
     await expect(stack(page)).toContainText("crash_segv", { timeout: 10_000 });
-    await page.getByRole("tab", { name: "Stops" }).click();
+    await showPane(page, "Stops");
     await expect(
       page.getByRole("list", { name: "Stop history" }).getByRole("listitem").first(),
     ).toContainText(/Signal|Exception/u);

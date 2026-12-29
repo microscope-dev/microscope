@@ -86,8 +86,23 @@ const PANES = definePanes({ product: debuggerProduct }, [
   of("modules", "Modules", (c) => <ModulesPane session={c.session} />),
 ]);
 
-/** Runtime state gets most of the screen; the debugger inspects a process, it does not edit. */
 const DEBUG_PRESETS: readonly Preset[] = [
+  {
+    id: "balanced",
+    label: "Balanced",
+    layout: split(
+      "row",
+      [
+        split("column", [group(["source"]), group(["console", "output"])], [0.72, 0.28]),
+        split(
+          "column",
+          [group(["variables", "watch"]), group(["stack", "breakpoints", "threads"])],
+          [0.61, 0.39],
+        ),
+      ],
+      [0.63, 0.37],
+    ),
+  },
   {
     id: "runtime",
     label: "Runtime first",
