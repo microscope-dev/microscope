@@ -127,3 +127,67 @@ microscope record --web -- ./program
 microscope run --web -- ./server
 microscope web out.usprof
 ```
+
+### Reading source in the debugger
+
+Start with **Files** to browse the tree or **Open file…** to search by name or path.
+Microscope uses the source paths in the program immediately. When those paths
+identify one local project, it also looks for nearby files in the background.
+Use **Add source folder…** to include another directory for this session.
+Use **Locate source…** on a missing build path to choose the local file.
+For matching filenames you can apply the mapping to the recorded directory too.
+
+| Action | Shortcut |
+| --- | --- |
+| Open a file by name or path, such as `core/sea` or `main.rs:126` | Ctrl+P |
+| Go to a line in the current file | Ctrl+G or type `:126` in Open file |
+| Show the file outline or search project symbols | Type `@` or `#` in Open file |
+| Preview a result, open it, or cancel the preview | ↑ / ↓, Enter, Esc |
+| Open a file beside the current file | Ctrl+Enter in Open file |
+| Find text in this file or search files for literal text | Ctrl+F or Ctrl+Shift+F |
+| Go to the definition of the symbol under the cursor | F12 or Ctrl+click |
+| Find references to a symbol | Shift+F12 |
+| Toggle a breakpoint on the cursor line | F9 |
+
+Use Command in place of Ctrl on macOS. The **File** menu also lists navigation
+actions. If a browser reserves a shortcut, click the path or **Open file…**.
+Choose **Dependencies and runtime** to widen a search. Outlines and project
+symbols combine debug information with common declaration patterns and can
+miss symbols. A function without a readable location can still be a breakpoint.
+
+Drag a tab to reorder it or to an edge to split the group. Right-click the
+tab and choose **Split Right** or **Split Down** to see two locations in the
+same file. A middle click closes one view. Breakpoints apply to both views.
+
+Stepping into another file can open an italic temporary tab. Choose
+**Keep Open** to retain it. Use the back and forward arrows to retrace
+jumps. **Paused at** returns to the selected frame after browsing away.
+Reloading the page restores open tabs and splits for that session.
+
+### Language servers
+
+The first definition or references request looks for a server on the
+`PATH` of the process running Microscope. The controller confirms the
+project and executable before launch because a server can run project code.
+Microscope reuses the process for later queries. It ships no language servers
+and does not install them.
+
+| Language | Executables, in lookup order |
+| --- | --- |
+| C and C++ | `clangd` |
+| Rust | `rust-analyzer` |
+| Go | `gopls` |
+| Zig | `zls` |
+| Python | `ty`, `pyright-langserver`, `basedpyright-langserver`, `pylsp` |
+| JavaScript and TypeScript | `typescript-language-server` with TypeScript available |
+
+A server may need local dependencies, a compilation database or time to
+index the project. Microscope requests offline Cargo and Go module resolution
+and disables rust-analyzer build scripts and procedural macros. These choices
+can limit results. If resolution fails or you decline to start the server,
+use **Possible definitions** or search for literal text. A text match can
+refer to a different symbol with the same name.
+
+View-only links allow browsing known files inside the directory shared by
+Microscope. Adding folders, mapping paths, searching the project and running
+language servers require the controller link.
