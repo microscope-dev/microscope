@@ -185,6 +185,9 @@ fn reaches_step_destination<P: LiveTraceOps>(
             Ok(kind == StepKind::OverSource
                 && source_step_destination(image, location, kind)
                 && !super::super::awaits::is_on_the_way_in(start, source.as_ref())
+                && !source
+                    .as_ref()
+                    .is_some_and(|source| from_a_library(image, code_instance, source))
                 && source_line_changed(start.source.as_ref(), source.as_ref()))
         }
     }
@@ -309,6 +312,14 @@ fn step_into_source_is_complete<P: LiveTraceOps>(
         .zip(source.as_ref())
         .is_some_and(|(header, at)| header.file == at.file && header.line == at.line);
     if leads_into_body {
+        return Ok(false);
+    }
+
+    if start.runtime < StepRuntime::Library
+        && current_instance
+            .zip(source.as_ref())
+            .is_some_and(|(instance, source)| from_a_library(image, instance, source))
+    {
         return Ok(false);
     }
 
@@ -1152,6 +1163,33 @@ pub(in crate::control) fn caller_statements(
     }
 
     Ok(statements)
+}
+
+/// Whether a line in the program's own function is of a library: Nim keeps the
+/// lines of a template that it writes out there.
+fn from_a_library(
+    image: &ModuleImage,
+    instance: CodeInstanceId,
+    line: &crate::SourceLocation,
+) -> bool {
+    let Some(function) = image
+        .code_instance(instance)
+        .and_then(|instance| image.function(instance.function()))
+    else {
+        return false;
+    };
+
+    let declared_there = |function: crate::image::functions::Function<'_>| {
+        function
+            .declaration()
+            .is_some_and(|at| at.file == line.file)
+    };
+    function.language() == crate::SourceLanguage::Nim
+        && function.role() == CodeRole::Ordinary
+        && !declared_there(function)
+        && image
+            .functions()
+            .any(|other| other.role() == CodeRole::Library && declared_there(other))
 }
 
 /// Where a function's code first has a line, and the file of it. Clang can

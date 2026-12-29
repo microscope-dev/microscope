@@ -55,6 +55,13 @@ async fn steps_pass_over_ds_library() {
     }
 }
 
+#[tokio::test]
+async fn steps_pass_over_nims_library() {
+    for build in ["nim-gcc-o0", "nim-clang-o2"] {
+        steps_pass_over_the_library("nim/library.nim", build, &[]).await;
+    }
+}
+
 /// `step` goes to the next call of a comparison. The others are the way out.
 #[tokio::test]
 async fn next_and_finish_leave_the_library_with_the_callback() {

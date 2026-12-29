@@ -60,6 +60,7 @@ fn declared_in(
 const LIBRARY_ROOTS: &[(SourceLanguage, &str)] = &[
     (SourceLanguage::Zig, "std/start.zig"),
     (SourceLanguage::Odin, "base/runtime/core.odin"),
+    (SourceLanguage::Nim, "system.nim"),
 ];
 
 /// Marks the functions of a language's standard library, which the folder of

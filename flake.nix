@@ -688,6 +688,11 @@
         nim c --skipUserCfg --skipParentCfg --hints:off --warningAsError:on --debugger:native \
           --cc:clang --opt:speed "--nimcache:$build/nim2" "--out:$out/values-nim-clang-o2" "$src/nim/values.nim"
 
+        nim c --skipUserCfg --skipParentCfg --hints:off --warningAsError:on --debugger:native \
+          --cc:gcc --opt:none "--nimcache:$build/niml0" "--out:$out/library-nim-gcc-o0" "$src/nim/library.nim"
+        nim c --skipUserCfg --skipParentCfg --hints:off --warningAsError:on --debugger:native \
+          --cc:clang --opt:speed "--nimcache:$build/niml2" "--out:$out/library-nim-clang-o2" "$src/nim/library.nim"
+
         mkdir -p "$build/ada0" "$build/ada2"
         (cd "$build/ada0" && gnatmake -q -g -gnat2022 -gnatwa -gnatwe -O0 -o "$out/values-ada-o0" "$src/ada/values.adb")
         (cd "$build/ada2" && gnatmake -q -g -gnat2022 -gnatwa -gnatwe -O2 -o "$out/values-ada-o2" "$src/ada/values.adb")
