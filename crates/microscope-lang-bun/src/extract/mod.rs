@@ -17,8 +17,83 @@ struct Generated {
     version: &'static str,
     webkit_commit: &'static str,
     arch: Arch,
+    base: Option<(&'static str, Arch)>,
     fields: &'static [(Field, usize)],
     constants: &'static [(Constant, u64)],
+}
+
+const fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        #[allow(
+            clippy::indexing_slicing,
+            reason = "index is strictly less than equal slice lengths inside const fn"
+        )]
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[allow(
+    clippy::indexing_slicing,
+    reason = "const verification fails the build on out-of-bounds index"
+)]
+const _: () = {
+    let mut at = 0;
+    while at < layouts_gen::GENERATED.len() {
+        let entry = &layouts_gen::GENERATED[at];
+        if let Some((base_ver, base_arch)) = entry.base {
+            let mut found = false;
+            let mut prev = 0;
+            while prev < at {
+                let cand = &layouts_gen::GENERATED[prev];
+                if cand.arch as u8 == base_arch as u8
+                    && bytes_eq(cand.version.as_bytes(), base_ver.as_bytes())
+                {
+                    found = true;
+                    break;
+                }
+                prev += 1;
+            }
+            assert!(
+                found,
+                "a generated Bun layout's base must name an earlier entry in GENERATED"
+            );
+        }
+        at += 1;
+    }
+};
+
+impl Generated {
+    fn layout(&self) -> Option<BunLayout> {
+        let Some((base_ver, base_arch)) = self.base else {
+            return BunLayout::from_generated(
+                self.version,
+                self.webkit_commit,
+                self.arch,
+                self.fields,
+                self.constants,
+            );
+        };
+        let mut layout = layouts_gen::GENERATED
+            .iter()
+            .find(|e| e.version == base_ver && e.arch == base_arch)?
+            .layout()?;
+        layout.apply_overrides(
+            self.version,
+            self.webkit_commit,
+            self.arch,
+            self.fields,
+            self.constants,
+        )?;
+        Some(layout)
+    }
 }
 
 const RUNTIME_MAGIC: &[u8; 4] = b"BNR1";
@@ -310,16 +385,7 @@ pub fn candidate_layouts(arch: Arch) -> Vec<BunLayout> {
     let mut out: Vec<(Option<BunVersion>, BunLayout)> = layouts_gen::GENERATED
         .iter()
         .filter(|entry| entry.arch == arch)
-        .filter_map(|entry| {
-            let layout = BunLayout::from_generated(
-                entry.version,
-                entry.webkit_commit,
-                entry.arch,
-                entry.fields,
-                entry.constants,
-            )?;
-            Some((BunVersion::parse(entry.version), layout))
-        })
+        .filter_map(|entry| Some((BunVersion::parse(entry.version), entry.layout()?)))
         .collect();
     out.sort_by_key(|entry| std::cmp::Reverse(entry.0));
     out.into_iter().map(|(_, layout)| layout).collect()
@@ -337,26 +403,14 @@ pub fn lookup_layout(
             .iter()
             .find(|e| e.arch == arch && e.webkit_commit.eq_ignore_ascii_case(commit))
     {
-        return BunLayout::from_generated(
-            entry.version,
-            entry.webkit_commit,
-            entry.arch,
-            entry.fields,
-            entry.constants,
-        );
+        return entry.layout();
     }
     if let Some(ver) = version
         && let Some(entry) = layouts_gen::GENERATED
             .iter()
             .find(|e| e.arch == arch && BunVersion::parse(e.version) == Some(ver))
     {
-        return BunLayout::from_generated(
-            entry.version,
-            entry.webkit_commit,
-            entry.arch,
-            entry.fields,
-            entry.constants,
-        );
+        return entry.layout();
     }
     None
 }

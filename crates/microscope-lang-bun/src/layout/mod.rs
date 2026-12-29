@@ -201,6 +201,28 @@ impl BunLayout {
         })
     }
 
+    pub(crate) fn apply_overrides(
+        &mut self,
+        version: &str,
+        webkit_commit: &str,
+        arch: Arch,
+        field_pairs: &[(Field, usize)],
+        const_pairs: &[(Constant, u64)],
+    ) -> Option<()> {
+        version.clone_into(&mut self.version);
+        webkit_commit.clone_into(&mut self.webkit_commit);
+        self.arch = arch;
+        for &(field, value) in field_pairs {
+            let slot = self.fields.get_mut(field as usize)?;
+            *slot = u32::try_from(value).ok()?;
+        }
+        for &(constant, value) in const_pairs {
+            let slot = self.constants.get_mut(constant as usize)?;
+            *slot = value;
+        }
+        Some(())
+    }
+
     #[must_use]
     pub const fn field(&self, field: Field) -> u64 {
         let idx = field as usize;
