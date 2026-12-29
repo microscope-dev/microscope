@@ -18,6 +18,12 @@ view go bytes.Buffer {
     }
 }
 
+# What json.RawMessage is before Go 1.27, and since.
+view go `encoding/json`.RawMessage {
+    show sequence(len(self)) for i in range(len(self)) => self[i]
+    format self as utf8
+}
+
 view go `encoding/json/jsontext`.Value {
     show sequence(len(self)) for i in range(len(self)) => self[i]
     format self as utf8

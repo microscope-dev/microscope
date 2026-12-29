@@ -877,6 +877,12 @@ async fn go_library_values_present_as_go_shows_them() {
         );
     }
 
+    // The release of Go says which of the two a json.RawMessage is.
+    let raw_json = |view: &String| view.contains("RawMessage") || view.contains("jsontext");
+    assert!(seen.iter().any(raw_json));
+    let views = microscope::built_in_views();
+    seen.extend(views.iter().map(ToString::to_string).filter(raw_json));
+
     for library in [
         "go-time.views",
         "go-sync.views",
