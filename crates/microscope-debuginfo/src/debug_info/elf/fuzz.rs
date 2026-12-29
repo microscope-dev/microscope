@@ -44,6 +44,7 @@ pub(in crate::debug_info) fn fuzz(data: &[u8]) {
                 symbol.kind,
                 SymbolKind::Function | SymbolKind::IndirectFunction
             ) || symbol.role == microscope_core::CodeRole::Outermost
+                || (symbol.kind == SymbolKind::Unknown && symbol.binding != SymbolBinding::Local)
         );
         assert_eq!(extent.range.start, symbol.address);
         assert!(extent.range.start < extent.range.end);

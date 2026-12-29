@@ -692,3 +692,84 @@ fn a_plt_past_the_last_address_has_no_stubs() {
     let object = object::File::parse(&*data).expect("parse test object");
     assert_eq!(plt_frames(&object, |_| true), []);
 }
+
+#[test]
+fn global_and_weak_untyped_code_symbols_name_their_code() {
+    use write::SymbolSection::Section;
+
+    let data = object(
+        Architecture::X86_64,
+        |sections| {
+            let text = Section(sections.text);
+            vec![
+                Spec::new("crosscall1", text)
+                    .at(0x00, 0)
+                    .typed(elf::STT_NOTYPE, elf::STB_GLOBAL),
+                Spec::new("local_label", text)
+                    .at(0x08, 0)
+                    .typed(elf::STT_NOTYPE, elf::STB_LOCAL),
+                Spec::new("weak_asm", text)
+                    .at(0x10, 0)
+                    .typed(elf::STT_NOTYPE, elf::STB_WEAK),
+                Spec::new("next_fn", text)
+                    .at(0x20, 0x10)
+                    .typed(elf::STT_FUNC, elf::STB_GLOBAL),
+            ]
+        },
+        &[],
+    );
+
+    let table = load(&data, &[]);
+    assert_eq!(
+        summary(&table),
+        [
+            (
+                "crosscall1",
+                SymbolKind::Unknown,
+                SymbolBinding::Global,
+                Some((0x00, 0x10))
+            ),
+            (
+                "local_label",
+                SymbolKind::Unknown,
+                SymbolBinding::Local,
+                None
+            ),
+            (
+                "weak_asm",
+                SymbolKind::Unknown,
+                SymbolBinding::Weak,
+                Some((0x10, 0x20))
+            ),
+            (
+                "next_fn",
+                SymbolKind::Function,
+                SymbolBinding::Global,
+                Some((0x20, 0x30))
+            ),
+        ]
+    );
+}
+
+#[test]
+fn plt_resolver_header_is_symbolized() {
+    const HEADER: [u8; 16] = [
+        0xff, 0x35, 0xca, 0xef, 0x16, 0x00, // push qword ptr [rip + ...]
+        0xff, 0x25, 0xcc, 0xef, 0x16, 0x00, // jmp qword ptr [rip + ...]
+        0x0f, 0x1f, 0x40, 0x00, // nop
+    ];
+    let mut obj = write::Object::new(BinaryFormat::Elf, Architecture::X86_64, Endianness::Little);
+    let plt = obj.add_section(Vec::new(), b".plt".to_vec(), object::SectionKind::Text);
+    obj.append_section_data(plt, &HEADER, 16);
+    let bytes = obj.write().expect("write test object");
+    let parsed = object::File::parse(bytes.as_slice()).expect("parse test object");
+    let table = load_symbols(&parsed, None, &[]);
+    let plt_sym = table
+        .symbols
+        .iter()
+        .find(|symbol| symbol.name.as_ref() == ".plt")
+        .expect("synthetic .plt header symbol");
+    assert_eq!(plt_sym.kind, SymbolKind::Function);
+    let extent = plt_sym.extent.expect(".plt header extent");
+    assert_eq!(extent.range.end.get() - extent.range.start.get(), 16);
+}

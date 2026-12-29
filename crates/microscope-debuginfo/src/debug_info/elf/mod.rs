@@ -364,7 +364,7 @@ fn scan_sized_and_zero_addrs<'data, 'd, R2: object::ReadRef<'d>>(
             if !could_improve {
                 continue;
             }
-            if kind == SymbolKind::Unknown {
+            if kind == SymbolKind::Unknown && binding == SymbolBinding::Local {
                 let Ok(raw_name) = symbol.name_bytes() else {
                     continue;
                 };
@@ -390,7 +390,11 @@ fn scan_sized_and_zero_addrs<'data, 'd, R2: object::ReadRef<'d>>(
             continue;
         };
         let name = normalize_symbol_name(raw_name, is_macho);
-        if name.is_empty() || (kind == SymbolKind::Unknown && !entry_label(name)) {
+        if name.is_empty()
+            || (kind == SymbolKind::Unknown
+                && binding == SymbolBinding::Local
+                && !entry_label(name))
+        {
             continue;
         }
         let symbol_exported = exported || (is_macho && binding == SymbolBinding::Global);
@@ -652,7 +656,7 @@ pub fn load_symbols_for_pcs<'data, R: object::ReadRef<'data>>(
                     continue;
                 };
                 let addr = symbol.address();
-                if kind == SymbolKind::Unknown {
+                if kind == SymbolKind::Unknown && binding == SymbolBinding::Local {
                     let Ok(raw_name) = symbol.name_bytes() else {
                         continue;
                     };

@@ -400,7 +400,8 @@ fn collect_with<'data, 'src, R: object::ReadRef<'src>, S>(
 
         let defining = source.section_by_index(index).ok();
         let names_code = matches!(kind, SymbolKind::Function | SymbolKind::IndirectFunction)
-            || (kind == SymbolKind::Unknown && entry_label(name));
+            || (kind == SymbolKind::Unknown
+                && (binding != SymbolBinding::Local || entry_label(name)));
         let code_section = names_code
             .then_some(defining.as_ref())
             .flatten()
@@ -644,10 +645,6 @@ pub(super) fn collect_plt<'data, R: object::ReadRef<'data>>(
         })
         .collect::<BTreeMap<_, _>>();
 
-    if targets.is_empty() {
-        return;
-    }
-
     for section in elf.sections() {
         let Ok(section_name @ (b".plt" | b".plt.sec" | b".plt.got")) = section.name_bytes() else {
             continue;
@@ -681,17 +678,44 @@ pub(super) fn collect_plt<'data, R: object::ReadRef<'data>>(
             continue;
         };
 
-        for (index, entry) in code.chunks_exact(entry_bytes).enumerate() {
-            let address = start + index as u64 * entry_size;
-            let Some(name) = got_slot(entry, address).and_then(|slot| targets.get(&slot)) else {
-                continue;
-            };
+        let mut emitted_header = false;
+        if !targets.is_empty() {
+            for (index, entry) in code.chunks_exact(entry_bytes).enumerate() {
+                let address = start + index as u64 * entry_size;
+                let Some(name) = got_slot(entry, address).and_then(|slot| targets.get(&slot))
+                else {
+                    continue;
+                };
+                if index == 0 {
+                    emitted_header = true;
+                }
 
-            let mut stub = name.to_vec();
-            stub.extend_from_slice(b"@plt");
+                let mut stub = name.to_vec();
+                stub.extend_from_slice(b"@plt");
+                raw.push(
+                    SymbolName::Owned(stub.into()),
+                    address,
+                    RawSymbol {
+                        kind: SymbolKind::Function,
+                        binding: SymbolBinding::Local,
+                        exported: false,
+                        size: entry_size,
+                        code_section: Some((start, end)),
+                        storage_section: None,
+                        unversioned: true,
+                        versions: None,
+                    },
+                );
+            }
+        }
+
+        if section_name == b".plt"
+            && !emitted_header
+            && code.get(..entry_bytes).is_some_and(is_plt_resolver_header)
+        {
             raw.push(
-                SymbolName::Owned(stub.into()),
-                address,
+                SymbolName::Owned(b".plt".as_slice().into()),
+                start,
                 RawSymbol {
                     kind: SymbolKind::Function,
                     binding: SymbolBinding::Local,
@@ -705,6 +729,15 @@ pub(super) fn collect_plt<'data, R: object::ReadRef<'data>>(
             );
         }
     }
+}
+
+fn is_plt_resolver_header(entry: &[u8]) -> bool {
+    // x86-64 System V ABI lazy PLT[0]: `push qword ptr [rip + disp32]`
+    // followed by `[bnd] jmp qword ptr [rip + disp32]`.
+    entry.len() >= 12
+        && entry.get(0..2) == Some(&[0xff, 0x35][..])
+        && (entry.get(6..8) == Some(&[0xff, 0x25][..])
+            || (entry.len() >= 13 && entry.get(6..9) == Some(&[0xf2, 0xff, 0x25][..])))
 }
 
 pub fn plt_frames(

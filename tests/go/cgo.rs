@@ -264,3 +264,50 @@ async fn a_fault_in_c_is_fatal_where_it_faulted() {
         scenario.shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn cgo_thread_trampoline_and_plt_header_are_named() {
+    for fixture in BUILDS {
+        let mut scenario = checked(fixture);
+        let image = scenario.handle().module_image();
+
+        // `.plt[0]` lazy resolver header must be symbolized so stops inside it
+        // never produce an unnamed frame 0.
+        if let Some(plt) = image.sections().iter().find(|s| s.name.as_ref() == ".plt") {
+            let sym = image.symbolize(plt.range.start).unwrap_or_else(|| {
+                panic!("{fixture}: .plt[0] at {:?} is unnamed", plt.range.start)
+            });
+            assert_eq!(sym.name.as_ref(), ".plt", "{fixture}");
+        }
+
+        // `crosscall1` is an untyped global assembly trampoline in `.text`
+        // executed by every cgo-created Go OS thread; stopping inside it must
+        // name frame 0 `crosscall1` and satisfy the frame-naming invariant.
+        scenario.add_breakpoint("crosscall1").await;
+        let reason = scenario
+            .run_with_to_stop(LaunchOptions {
+                stdout: Some(Stdio::null()),
+                ..LaunchOptions::default()
+            })
+            .await;
+        assert!(
+            matches!(reason, StopReason::Breakpoint { .. }),
+            "{fixture}: {reason:?}"
+        );
+        let trace = scenario
+            .operation("backtrace", scenario.handle().backtrace())
+            .await;
+        let frame0_name = trace.frames[0]
+            .function
+            .as_ref()
+            .map(|f| f.name.as_ref())
+            .or_else(|| trace.frames[0].symbol.as_ref().map(|s| s.name.as_ref()));
+        assert_eq!(
+            frame0_name,
+            Some("crosscall1"),
+            "{fixture}: frame 0: {:?}",
+            trace.frames[0]
+        );
+        scenario.shutdown().await;
+    }
+}

@@ -517,7 +517,8 @@ fn validate_dense_ids(metadata: &ModuleMetadata) {
                     symbol.kind,
                     SymbolKind::Function | SymbolKind::IndirectFunction
                 ) || (symbol.kind == SymbolKind::Unknown
-                    && symbol.role == microscope_core::CodeRole::Outermost))
+                    && (symbol.binding != microscope_core::SymbolBinding::Local
+                        || symbol.role == microscope_core::CodeRole::Outermost)))
                     && extent.range.start == symbol.address
                     && extent.range.start < extent.range.end,
                 "symbol extents are non-empty code ranges beginning at the symbol"

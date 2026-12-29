@@ -680,14 +680,15 @@ fn validate_symbols(image: &Image) -> Result<(), String> {
         let extent = flags & symbol_flags::EXTENT != 0;
         let storage = flags & symbol_flags::STORAGE != 0;
         let kind = SYMBOL_KINDS.get(usize::from(symbol.kind));
+        let binding = BINDINGS.get(usize::from(symbol.binding));
         let shape = match (extent, storage) {
             (true, false) => {
                 (matches!(
                     kind,
                     Some(SymbolKind::Function | SymbolKind::IndirectFunction)
                 ) || (kind == Some(&SymbolKind::Unknown)
-                    && valid_role(symbol.role)
-                    && role(symbol.role) == CodeRole::Outermost))
+                    && (matches!(binding, Some(SymbolBinding::Global | SymbolBinding::Weak))
+                        || (valid_role(symbol.role) && role(symbol.role) == CodeRole::Outermost))))
                     && start < end
             }
             (false, true) => kind == Some(&SymbolKind::Data) && start <= end,

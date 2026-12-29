@@ -456,14 +456,14 @@ fn symbol_locations(
         }
 
         match symbol.kind() {
-            crate::SymbolKind::Function => {
+            crate::SymbolKind::Function | crate::SymbolKind::Unknown => {
                 entries.insert(symbol.address());
             }
             crate::SymbolKind::IndirectFunction => {
                 indirect = true;
                 entries.extend(chosen(symbol.address()));
             }
-            crate::SymbolKind::Data | crate::SymbolKind::Unknown => {}
+            crate::SymbolKind::Data => {}
         }
     }
 

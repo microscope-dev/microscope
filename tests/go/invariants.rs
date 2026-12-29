@@ -131,7 +131,7 @@ pub fn check_backtrace(trace: &Backtrace, main: ModuleId) -> Result<(), String> 
     }
 
     for (index, frame) in trace.frames.iter().enumerate() {
-        if frame.module == Some(main) && frame.function.is_none() {
+        if frame.module == Some(main) && frame.function.is_none() && frame.symbol.is_none() {
             return Err(format!(
                 "frame {index} in the program is unnamed: {trace:#?}"
             ));
@@ -200,6 +200,7 @@ async fn the_checks_fail_on_the_faults_they_look_for() {
         .position(|frame| frame.module == Some(main))
         .expect("a frame in the program");
     unnamed[program].function = None;
+    unnamed[program].symbol = None;
     let unnamed = Backtrace {
         frames: unnamed.into(),
         ..trace.clone()
