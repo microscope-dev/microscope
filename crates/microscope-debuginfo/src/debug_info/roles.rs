@@ -122,9 +122,11 @@ pub fn rust_role(namespace: &str, name: &str) -> Option<CodeRole> {
         || (within("alloc::boxed") && (named("poll") || named("deref_mut"))))
     .then_some(CodeRole::Wrapper)
     .or_else(|| {
-        // The rest of std is no wrapper, which profiles would fold into its
-        // caller, but it is not the user's code either: steps run through it.
-        (within("core") || within("alloc") || within("std")).then_some(CodeRole::RuntimeInternal)
+        if within("std::rt") || within("std::sys") {
+            return Some(CodeRole::RuntimeInternal);
+        }
+
+        (within("core") || within("alloc") || within("std")).then_some(CodeRole::Library)
     })
 }
 
@@ -486,6 +488,17 @@ mod tests {
             ("alloc::vec", "push"),
             ("std::collections::hash::map", "insert"),
             ("core::result::Result<u8, ()>", "expect"),
+        ] {
+            assert_eq!(
+                rust_role(namespace, name),
+                Some(CodeRole::Library),
+                "{namespace}::{name}"
+            );
+        }
+
+        for (namespace, name) in [
+            ("std::rt", "lang_start_internal"),
+            ("std::sys::thread::unix::Thread::new", "thread_start"),
         ] {
             assert_eq!(
                 rust_role(namespace, name),

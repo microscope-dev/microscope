@@ -331,6 +331,7 @@ fn code_role(capture: &Capture, kind: KeyKind) -> CodeRole {
         | KeyKind::Syscall { .. } => 0,
     };
 
+    // A newer version may have more of them.
     role_of(number).unwrap_or_default()
 }
 

@@ -184,7 +184,10 @@ fn machinery_runs(frames: &[StackFrame], kept: &BTreeSet<u32>) -> Vec<std::ops::
     let runtime = |frame: &StackFrame| {
         matches!(
             frame.role,
-            CodeRole::RuntimeInternal | CodeRole::Dispatch | CodeRole::Interpreter
+            CodeRole::RuntimeInternal
+                | CodeRole::Library
+                | CodeRole::Dispatch
+                | CodeRole::Interpreter
         )
     };
     let folds = |frame: &StackFrame| {
@@ -290,6 +293,14 @@ mod tests {
             CodeRole::Ordinary,
         ]);
         assert_eq!(folds(&runtime, 4, 3), vec![1..3]);
+
+        let callback = trace(&[
+            CodeRole::Ordinary,
+            CodeRole::Library,
+            CodeRole::Library,
+            CodeRole::Ordinary,
+        ]);
+        assert_eq!(folds(&callback, 4, 0), vec![1..3]);
     }
 
     #[test]

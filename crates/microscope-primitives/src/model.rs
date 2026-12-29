@@ -225,6 +225,11 @@ pub enum CodeRole {
     Dispatch,
 
     Interpreter,
+
+    /// A standard library, which is not the user's code: steps pass over it.
+    /// Unlike the runtime, it is what the program chose to call, so profiles
+    /// list it.
+    Library,
 }
 
 #[must_use]
@@ -240,6 +245,7 @@ pub const fn role_number(role: CodeRole) -> u8 {
         CodeRole::SignalTrampoline => 7,
         CodeRole::Dispatch => 8,
         CodeRole::Interpreter => 9,
+        CodeRole::Library => 10,
     }
 }
 
@@ -256,6 +262,7 @@ pub const fn role_of(number: u8) -> Option<CodeRole> {
         7 => CodeRole::SignalTrampoline,
         8 => CodeRole::Dispatch,
         9 => CodeRole::Interpreter,
+        10 => CodeRole::Library,
         _ => return None,
     })
 }

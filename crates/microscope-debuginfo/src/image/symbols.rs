@@ -108,7 +108,7 @@ const BINDINGS: [SymbolBinding; 3] = [
     SymbolBinding::Weak,
     SymbolBinding::Local,
 ];
-const ROLES: [CodeRole; 10] = [
+const ROLES: [CodeRole; 11] = [
     CodeRole::Ordinary,
     CodeRole::Wrapper,
     CodeRole::RuntimeInternal,
@@ -119,6 +119,7 @@ const ROLES: [CodeRole; 10] = [
     CodeRole::SignalTrampoline,
     CodeRole::Dispatch,
     CodeRole::Interpreter,
+    CodeRole::Library,
 ];
 
 pub(super) fn role_code(role: CodeRole) -> Option<u8> {

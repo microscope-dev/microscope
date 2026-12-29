@@ -656,10 +656,11 @@ fn the_table_leaves_out_runtime_code_without_own_time() {
     };
     let alloc = frame("std::alloc", CodeRole::RuntimeInternal, 0x1000);
     let work = frame("app::work", CodeRole::Ordinary, 0x2000);
+    let sort = frame("std::sort", CodeRole::Library, 0x2800);
     let main = frame("app::main", CodeRole::Ordinary, 0x3000);
     let start = frame("std::start", CodeRole::RuntimeInternal, 0x4000);
     let working = builder.stack(&[work, main, start]);
-    let allocating = builder.stack(&[alloc, work, main, start]);
+    let allocating = builder.stack(&[alloc, sort, work, main, start]);
     builder.sample(thread, 100, 3_000, working, NONE);
     builder.sample(thread, 200, 1_000, allocating, NONE);
     let mut bytes = Vec::new();
@@ -681,11 +682,15 @@ fn the_table_leaves_out_runtime_code_without_own_time() {
         " 75.00% 100.00%  app::work\n",
         " 25.00%  25.00%  std::alloc\n",
         "  0.00% 100.00%  app::main\n",
+        "  0.00%  25.00%  std::sort\n",
     );
     let left_out = "Left out: 1 function of the runtime without own time; \
                     `--stacks native` lists every function.\n";
     assert_eq!(table(&[]), format!("{shown}{left_out}"));
-    let every = format!("{shown}  0.00% 100.00%  std::start\n");
+    let every = shown.replace(
+        "  0.00%  25.00%",
+        "  0.00% 100.00%  std::start\n  0.00%  25.00%",
+    );
     assert_eq!(table(&["--stacks", "native"]), every);
 }
 

@@ -888,7 +888,7 @@ fn tasks(keys: &Keys<'_>, path: &mut Vec<u32>) {
         let machinery = |key: &u32| {
             matches!(
                 keys.role(*key),
-                CodeRole::RuntimeInternal | CodeRole::Wrapper
+                CodeRole::RuntimeInternal | CodeRole::Library | CodeRole::Wrapper
             )
         };
 

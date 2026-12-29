@@ -1210,6 +1210,7 @@ pub(in crate::control) const fn is_runtime_role(role: CodeRole) -> bool {
     matches!(
         role,
         CodeRole::RuntimeInternal
+            | CodeRole::Library
             | CodeRole::Outermost
             | CodeRole::TrapEntry
             | CodeRole::Dispatch

@@ -642,7 +642,7 @@ fn ending_paths(tree: &CallTree, keys: &Keys<'_>) -> BTreeMap<Vec<String>, u64> 
 
 #[test]
 fn a_logical_stack_is_a_tasks_own_under_its_dispatch() {
-    use crate::CodeRole::{Dispatch, Ordinary, Outermost, RuntimeInternal, Wrapper};
+    use crate::CodeRole::{Dispatch, Library, Ordinary, Outermost, RuntimeInternal, Wrapper};
     let mut builder = CaptureBuilder::new();
     let module = builder.module("/bin/server", None, [0; 16], 0);
     let mut frame = |name: &str, role: crate::CodeRole| {
@@ -662,6 +662,7 @@ fn a_logical_stack_is_a_tasks_own_under_its_dispatch() {
     let leaf = frame("decode", Ordinary);
     let pinned = frame("<Pin<Box<F>> as Future>::poll", Wrapper);
     let handler = frame("handler::{closure#0}", Ordinary);
+    let library = frame("LocalKey::with", Library);
     let core = frame("Core::poll", RuntimeInternal);
     let harness = frame("Harness::poll", Dispatch);
     let run = frame("run_task", RuntimeInternal);
@@ -669,7 +670,7 @@ fn a_logical_stack_is_a_tasks_own_under_its_dispatch() {
     let park = frame("park", RuntimeInternal);
     let coop = frame("coop::budget", RuntimeInternal);
     let stacks = [
-        builder.stack(&[leaf, pinned, handler, core, harness, run, start]),
+        builder.stack(&[leaf, pinned, handler, library, core, harness, run, start]),
         builder.stack(&[park, run, start]),
         builder.stack(&[coop, harness, run, start]),
     ];
@@ -725,6 +726,7 @@ fn a_logical_stack_is_a_tasks_own_under_its_dispatch() {
             "run_task",
             "Harness::poll",
             "Core::poll",
+            "LocalKey::with",
             "handler::{closure#0}",
             "<Pin<Box<F>> as Future>::poll",
             "decode",

@@ -62,8 +62,15 @@ impl Spliced {
             return;
         };
 
+        let native = |role| {
+            matches!(
+                role,
+                CodeRole::Ordinary | CodeRole::Library | CodeRole::Wrapper
+            )
+        };
+
         for frame in self.frames.iter_mut().take(agent) {
-            if matches!(frame.role, CodeRole::Ordinary | CodeRole::Wrapper) {
+            if native(frame.role) {
                 frame.role = CodeRole::Interpreter;
             }
         }
@@ -75,7 +82,7 @@ impl Spliced {
                 if !matches!(frame.kind, FrameKind::Interpreted { .. })
                     && frame.function.is_none()
                     && frame.symbol.is_none()
-                    && matches!(frame.role, CodeRole::Ordinary | CodeRole::Wrapper)
+                    && native(frame.role)
                 {
                     frame.role = CodeRole::Interpreter;
                 }

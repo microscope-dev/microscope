@@ -707,8 +707,8 @@ pub(super) fn ordinary_report(
 fn leave_out_runtime(keys: &Keys<'_>, costs: &mut Costs, view: StackView) -> String {
     let every = costs.rows.len();
     if view != StackView::Native {
-        let ordinary = |key| keys.role(key) == CodeRole::Ordinary;
-        costs.rows.retain(|cost| cost.own > 0 || ordinary(cost.key));
+        let chosen = |key| matches!(keys.role(key), CodeRole::Ordinary | CodeRole::Library);
+        costs.rows.retain(|cost| cost.own > 0 || chosen(cost.key));
     }
 
     match every - costs.rows.len() {

@@ -309,7 +309,7 @@ impl Walk<'_, '_> {
             .as_ref()
             .is_none_or(|place| place.path.starts_with("node:"))
         {
-            CodeRole::RuntimeInternal
+            CodeRole::Library
         } else {
             CodeRole::Ordinary
         };

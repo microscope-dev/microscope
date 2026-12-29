@@ -89,7 +89,7 @@ pub(super) fn describe(
         .and_then(|own| own.place.as_ref())
         .is_none_or(|place| place.path.starts_with("node:"))
     {
-        CodeRole::RuntimeInternal
+        CodeRole::Library
     } else {
         CodeRole::Ordinary
     };

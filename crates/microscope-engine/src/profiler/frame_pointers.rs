@@ -76,7 +76,7 @@ pub fn call_sites<'data, R: ReadRef<'data>>(
                     continue;
                 }
                 if let Some(target_pc) = target
-                    && image.code_role(ImageAddress::new(target_pc)) != CodeRole::Ordinary
+                    && !returns_plainly(image, target_pc)
                 {
                     continue;
                 }
@@ -108,8 +108,7 @@ pub fn call_sites<'data, R: ReadRef<'data>>(
             }
 
             if instruction.flow_control() == FlowControl::Call
-                && image.code_role(ImageAddress::new(instruction.near_branch_target()))
-                    != CodeRole::Ordinary
+                && !returns_plainly(image, instruction.near_branch_target())
             {
                 continue;
             }
@@ -126,6 +125,13 @@ pub fn call_sites<'data, R: ReadRef<'data>>(
     }
 
     sites
+}
+
+fn returns_plainly(image: &ModuleImage, target: u64) -> bool {
+    matches!(
+        image.code_role(ImageAddress::new(target)),
+        CodeRole::Ordinary | CodeRole::Library
+    )
 }
 
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
