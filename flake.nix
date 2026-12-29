@@ -66,6 +66,18 @@
       });
       goStable = mkGoStable pkgs;
 
+      # The next Go, for a few test programs. Take it from nixpkgs once it is there.
+      goNext = pkgs.runCommand "go-1.28rc1" {
+        src = pkgs.fetchurl {
+          url = "https://go.dev/dl/go1.28rc1.linux-amd64.tar.gz";
+          sha256 = "5c92e3a1f302de11de60a77b8ce7947f5ac9af3b9b42902b105ea480ccc62665";
+        };
+      } ''
+        mkdir "$out"
+        tar -xzf "$src" -C "$out" --strip-components=1 \
+          --exclude=go/api --exclude=go/doc --exclude=go/misc --exclude=go/test
+      '';
+
       libcxx = pkgs.llvmPackages.libcxx;
       clangLibcxx = pkgs.writeShellScriptBin "clang++-libc++" ''
         exec ${pkgs.clang}/bin/clang++ -stdlib=libc++ -nostdinc++ \
@@ -836,6 +848,8 @@
         MICROSCOPE_ESBUILD = "${pkgs.esbuild}/bin/esbuild";
 
         MICROSCOPE_V8_TORQUE = "${v8Torques}";
+
+        MICROSCOPE_GO_NEXT = "${goNext}/bin/go";
 
         MICROSCOPE_FIXTURE_CRATES = tokioFixtureCrates [
           ./tests/fixtures/rust/tokio/Cargo.lock

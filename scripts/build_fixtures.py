@@ -59,7 +59,7 @@ class State:
         self.rebuilt: dict[Path, bool] = {}
         self.declared: set[Path] = set()
         self.active_stamps: set[Path] = set()
-        self.go_info: tuple[str, str, str] | None = None
+        self.go_info: dict[str, tuple[str, str, str]] = {}
         self.zig_version: str | None = None
         self.crt_files: tuple[str, str] | None = None
 
@@ -166,15 +166,15 @@ def read_tool_version(tool: str, args: tuple[str, ...] = ("--version",)) -> str:
     return out
 
 
-def read_go_info() -> tuple[str, str, str]:
+def read_go_info(go: str = "go") -> tuple[str, str, str]:
     with STATE.lock:
-        if STATE.go_info is not None:
-            return STATE.go_info
-    ver = run_cmd(["go", "version"], capture=True).stdout.strip()
-    goos, goarch, goroot = run_cmd(["go", "env", "GOOS", "GOARCH", "GOROOT"], capture=True).stdout.splitlines()[:3]
+        if go in STATE.go_info:
+            return STATE.go_info[go]
+    ver = run_cmd([go, "version"], capture=True).stdout.strip()
+    goos, goarch, goroot = run_cmd([go, "env", "GOOS", "GOARCH", "GOROOT"], capture=True).stdout.splitlines()[:3]
     info = (ver, f"{goos}/{goarch}", goroot)
     with STATE.lock:
-        STATE.go_info = info
+        STATE.go_info[go] = info
     return info
 
 
@@ -345,15 +345,15 @@ def build_rust_plain(src: Path, out: Path, *flags: str) -> None:
     build_program("rustc", src, out, "--edition=2024", "-D", "warnings", "-C", "debuginfo=2", "-C", "codegen-units=1", *flags)
 
 
-def build_go(pkg_dir: Path, out: Path, *flags: str, cgo: int = 0, cc: str | None = None, cflags: str | None = None, extra_outputs: tuple[Path, ...] = ()) -> None:
-    ver, target, _ = read_go_info()
+def build_go(pkg_dir: Path, out: Path, *flags: str, cgo: int = 0, cc: str | None = None, cflags: str | None = None, extra_outputs: tuple[Path, ...] = (), go: str = "go") -> None:
+    ver, target, _ = read_go_info(go)
     if (pkg_dir / "go.mod").is_file():
-        cmd = ["go", "-C", str(pkg_dir), "build", "-buildvcs=false", *flags, "-o", str(ROOT / out), "."]
+        cmd = [go, "-C", str(pkg_dir), "build", "-buildvcs=false", *flags, "-o", str(ROOT / out), "."]
     else:
         sources = sorted(str(p) for p in pkg_dir.glob("*.go") if p.is_file())
         if not sources:
             raise BuildError(f"Go fixture has no source files: {pkg_dir}")
-        cmd = ["go", "build", "-buildvcs=false", *flags, "-o", str(out), *sources]
+        cmd = [go, "build", "-buildvcs=false", *flags, "-o", str(out), *sources]
     env_args: dict[str, str | None] = {"CGO_ENABLED": str(cgo)}
     sig_env = [f"CGO_ENABLED={cgo}"]
     if cc:
@@ -1050,7 +1050,7 @@ def build_wasm_kernels() -> list[tuple]:
 
 def suite_signature() -> str:
     tools = ("gcc", "g++", "clang", "clang++", "clang++-libc++", "musl-gcc", "musl-clang", "rustc", "cargo", "go", "zig", "odin", "gfortran", "ldc2", "nim", "gnatmake", "objdump", "gdb", "setarch", "dwz")
-    env_keys = ("GOOS", "GOARCH", "GLIBC_STATIC_LIBRARIES", "MICROSCOPE_FIXTURE_CRATES", "MICROSCOPE_NODE", "MICROSCOPE_CPYTHON", "MICROSCOPE_V8_TORQUE", "MICROSCOPE_UBUNTU_GLIBC", "MICROSCOPE_GALLERY_FIXTURES", "MICROSCOPE_ZIG_VERSION")
+    env_keys = ("GOOS", "GOARCH", "GLIBC_STATIC_LIBRARIES", "MICROSCOPE_FIXTURE_CRATES", "MICROSCOPE_NODE", "MICROSCOPE_CPYTHON", "MICROSCOPE_V8_TORQUE", "MICROSCOPE_UBUNTU_GLIBC", "MICROSCOPE_GALLERY_FIXTURES", "MICROSCOPE_ZIG_VERSION", "MICROSCOPE_GO_NEXT")
     lines = [CHECKOUT, "suite-v2", *(f"{k}={os.environ.get(k, '')}" for k in env_keys)]
     lines.extend(f"{p} {os.stat(p).st_mtime_ns}" for t in tools if (p := shutil.which(t)))
     return "\n".join(lines) + "\n"
@@ -1392,6 +1392,38 @@ def _wave_a_cpp_fixtures(node_dir: Path, v8_torque: Path) -> list[tuple]:
     return wave_a
 
 
+def _go_tasks() -> list[tuple]:
+    tasks: list[tuple] = []
+    for pkg in ("expressions", "records", "globals", "enums", "generics", "containers", "names", "stdlib", "values"):
+        tasks.append(task(build_go, GO_DIR / pkg, OUT / f"{pkg}-go-o0", *GO_O0))
+        tasks.append(task(build_go, GO_DIR / pkg, OUT / f"{pkg}-go-o2", *GO_PIE))
+    for pkg in ("workers", "stacks", "profile", "siblings", "watched", "torture", "steps", "defers", "failing", "ranges", "panic"):
+        tasks.append(task(build_go, GO_DIR / pkg, OUT / f"{pkg}-go-o0", *GO_O0))
+        tasks.append(task(build_go, GO_DIR / pkg, OUT / f"{pkg}-go-o2"))
+    for pkg, name, fl in [
+        ("variables", "variables-go-o0", GO_O0), ("exec", "exec-go-o0", GO_O0), ("strings", "strings-go-o0", GO_O0),
+        ("charts", "charts", GO_O0), ("watch", "watch-go-o0", GO_O0), ("frames", "frames-go-o2", GO_PIE),
+        ("preempt", "preempt-go", GO_PIE), ("corrupt", "corrupt-go", ()), ("scale", "scale-go", ()),
+        ("spin", "spin-go-o0", ("-gcflags=all=-N -l",)), ("spin", "spin-go-o2", ()), ("spin", "spin-go-stripped", ("-ldflags=-s -w",)),
+        ("waits", "profile-go-waits", ()), ("overhead", "overhead-go", ()),
+        ("server", "server-go-o0", GO_O0), ("server", "server-go-trimpath", ("-trimpath",)), ("served", "served-go", GO_PIE),
+        ("growing", "growing-go", GO_O0), ("crash", "crash-go-o0", GO_O0), ("crash", "crash-go-nodwarf", (*GO_O0, "-ldflags=-w")),
+        ("callers", "callers-go", ()), ("callers", "callers-go-stripped", ("-buildmode=pie", "-ldflags=-s -w")),
+    ]:
+        tasks.append(task(build_go, GO_DIR / pkg, OUT / name, *fl))
+    tasks.extend([
+        task(build_go_cmd, "cmd/gofmt", OUT / "gofmt-go-o0", *GO_O0),
+        task(build_go_cmd, "cmd/gofmt", OUT / "gofmt-go-o2"),
+        task(build_go, GO_DIR / "cgo", OUT / "cgo-go-gcc", *GO_O0, cgo=1, cc="gcc", cflags="-g -O0"),
+        task(build_go, GO_DIR / "cgo", OUT / "cgo-go-clang", cgo=1, cc="clang", cflags="-g -O2"),
+        task(build_go, GO_DIR / "cgo", OUT / "cgo-go-omitfp", cgo=1, cc="gcc", cflags="-g -O2 -fomit-frame-pointer"),
+        task(build_go, GO_DIR / "cgo", OUT / "cgo-go-pie", *GO_PIE, cgo=1, cc="gcc", cflags="-g -O2 -fomit-frame-pointer"),
+        task(build_go, GO_DIR / "callers", OUT / "callers-go-external-stripped", "-ldflags=-linkmode=external -s -w", cgo=1),
+    ])
+    tasks.append(task(build_go, GO_DIR / "containers", OUT / "containers-go-next", *GO_O0, go=require_env("MICROSCOPE_GO_NEXT")))
+    return tasks
+
+
 def _wave_a_rust_go_zig_gallery() -> list[tuple]:
     wave_a: list[tuple] = []
     for base in ("variables", "records", "enums", "globals", "expressions", "generics", "stepping-boundaries", "watch"):
@@ -1412,33 +1444,7 @@ def _wave_a_rust_go_zig_gallery() -> list[tuple]:
         wave_a.append(task(build_rust_plain, RUST_DIR / f"{base}.rs", OUT / f"{base}-rust", "-C", f"opt-level={level}"))
     wave_a.append(task(build_rust_plain, RUST_DIR / "profile/main.rs", OUT / "profile", "-C", "opt-level=0", "--crate-name", "profile"))
 
-    # Go fixtures
-    for pkg in ("expressions", "records", "globals", "enums", "generics", "containers", "names", "stdlib", "values"):
-        wave_a.append(task(build_go, GO_DIR / pkg, OUT / f"{pkg}-go-o0", *GO_O0))
-        wave_a.append(task(build_go, GO_DIR / pkg, OUT / f"{pkg}-go-o2", *GO_PIE))
-    for pkg in ("workers", "stacks", "profile", "siblings", "watched", "torture", "steps", "defers", "failing", "ranges", "panic"):
-        wave_a.append(task(build_go, GO_DIR / pkg, OUT / f"{pkg}-go-o0", *GO_O0))
-        wave_a.append(task(build_go, GO_DIR / pkg, OUT / f"{pkg}-go-o2"))
-    for pkg, name, fl in [
-        ("variables", "variables-go-o0", GO_O0), ("exec", "exec-go-o0", GO_O0), ("strings", "strings-go-o0", GO_O0),
-        ("charts", "charts", GO_O0), ("watch", "watch-go-o0", GO_O0), ("frames", "frames-go-o2", GO_PIE),
-        ("preempt", "preempt-go", GO_PIE), ("corrupt", "corrupt-go", ()), ("scale", "scale-go", ()),
-        ("spin", "spin-go-o0", ("-gcflags=all=-N -l",)), ("spin", "spin-go-o2", ()), ("spin", "spin-go-stripped", ("-ldflags=-s -w",)),
-        ("waits", "profile-go-waits", ()), ("overhead", "overhead-go", ()),
-        ("server", "server-go-o0", GO_O0), ("server", "server-go-trimpath", ("-trimpath",)), ("served", "served-go", GO_PIE),
-        ("growing", "growing-go", GO_O0), ("crash", "crash-go-o0", GO_O0), ("crash", "crash-go-nodwarf", (*GO_O0, "-ldflags=-w")),
-        ("callers", "callers-go", ()), ("callers", "callers-go-stripped", ("-buildmode=pie", "-ldflags=-s -w")),
-    ]:
-        wave_a.append(task(build_go, GO_DIR / pkg, OUT / name, *fl))
-    wave_a.extend([
-        task(build_go_cmd, "cmd/gofmt", OUT / "gofmt-go-o0", *GO_O0),
-        task(build_go_cmd, "cmd/gofmt", OUT / "gofmt-go-o2"),
-        task(build_go, GO_DIR / "cgo", OUT / "cgo-go-gcc", *GO_O0, cgo=1, cc="gcc", cflags="-g -O0"),
-        task(build_go, GO_DIR / "cgo", OUT / "cgo-go-clang", cgo=1, cc="clang", cflags="-g -O2"),
-        task(build_go, GO_DIR / "cgo", OUT / "cgo-go-omitfp", cgo=1, cc="gcc", cflags="-g -O2 -fomit-frame-pointer"),
-        task(build_go, GO_DIR / "cgo", OUT / "cgo-go-pie", *GO_PIE, cgo=1, cc="gcc", cflags="-g -O2 -fomit-frame-pointer"),
-        task(build_go, GO_DIR / "callers", OUT / "callers-go-external-stripped", "-ldflags=-linkmode=external -s -w", cgo=1),
-    ])
+    wave_a.extend(_go_tasks())
 
     # Zig fixtures
     for base in ("returns", "containers", "keys"):
@@ -1683,8 +1689,12 @@ def main() -> int:
             from build_macho_fixtures import build_macho_fixtures
             build_macho_fixtures()
             return 0
+        if sys.argv[1:] == ["go"]:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_JOBS) as pool:
+                run_parallel(pool, _go_tasks())
+            return 0
         if sys.argv[1:] != ["tokio"]:
-            print(f"usage: {sys.argv[0]} [tokio|macho|visualizers]", file=sys.stderr)
+            print(f"usage: {sys.argv[0]} [go|tokio|macho|visualizers]", file=sys.stderr)
             return 2
         with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_JOBS) as pool:
             run_parallel(pool, [
