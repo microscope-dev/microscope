@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 
 use super::gopclntab::{GoFunctionFacts, SpecialFunction};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use microscope_core::demangle::split_from;
 use microscope_core::{CodeRole, FunctionInfo, SourceLanguage};
@@ -177,9 +178,13 @@ fn plain(path: &str) -> &str {
     path.strip_prefix("./").unwrap_or(path)
 }
 
-/// Which functions are of Go's standard library. A function that is only
-/// inlined has no file, so the others of its package tell.
-pub fn go_library(functions: &[FunctionInfo], source_files: &[PathBuf]) -> Vec<bool> {
+/// Which functions are of Go's standard library. One that is only inlined has no
+/// file. Then the file of its lines tells, or else the others of its package.
+pub fn go_library(
+    functions: &[FunctionInfo],
+    source_files: &[PathBuf],
+    file_of_lines: impl Fn(&FunctionInfo) -> Option<Arc<str>>,
+) -> Vec<bool> {
     let file_of = |name: &str| {
         functions
             .iter()
@@ -212,7 +217,12 @@ pub fn go_library(functions: &[FunctionInfo], source_files: &[PathBuf]) -> Vec<b
     packages.retain(|package| !yours.contains(package));
 
     for (function, within) in functions.iter().zip(&mut within) {
-        *within |= function.declaration.is_none() && packages.contains(go_package(&function.name));
+        if function.declaration.is_none() && function.language == SourceLanguage::Go {
+            *within = file_of_lines(function).map_or_else(
+                || packages.contains(go_package(&function.name)),
+                |file| library.contains(&file),
+            );
+        }
     }
 
     within
@@ -626,6 +636,59 @@ mod tests {
             "_pthread_wqthread",
         ] {
             assert_eq!(symbol_role(outermost), CodeRole::Outermost, "{outermost}");
+        }
+    }
+
+    #[test]
+    fn a_go_function_that_is_only_inlined_belongs_where_its_lines_are() {
+        let files = ["/go/src/runtime/proc.go", "/app/main.go"].map(PathBuf::from);
+        // Name, the file it is declared in, the file of its lines, and whether it is Go's.
+        let cases = [
+            ("runtime.main", Some(0), None, true),
+            ("main.main", Some(1), None, false),
+            // Go 1.26 names what it inlines after the function around it.
+            (
+                "main.main.SplitSeq.splitSeq.func5",
+                None,
+                Some("/go/src/strings/iter.go"),
+                true,
+            ),
+            (
+                "strings.splitSeq.func1",
+                None,
+                Some("/go/src/strings/iter.go"),
+                true,
+            ),
+            ("main.main.func1", None, Some("/app/main.go"), false),
+            ("runtime.add", None, None, true),
+            ("main.add", None, None, false),
+        ];
+        let functions = cases
+            .iter()
+            .enumerate()
+            .map(|(index, (name, file, ..))| FunctionInfo {
+                id: microscope_core::FunctionId::new(u32::try_from(index).expect("few")),
+                name: Arc::from(*name),
+                linkage_name: None,
+                declaration: file.map(|file| microscope_core::SourceLocation {
+                    file: microscope_core::SourceFileId::new(file),
+                    line: microscope_core::LineNumber::new(1).expect("a line"),
+                    column: None,
+                }),
+                language: SourceLanguage::Go,
+                role: CodeRole::Ordinary,
+                enclosing: None,
+                coroutine: None,
+                generics: Arc::from([]),
+                main_subprogram: false,
+            })
+            .collect::<Vec<_>>();
+
+        let library = go_library(&functions, &files, |function| {
+            cases[function.id.index()].2.map(Arc::from)
+        });
+        for ((name, .., expected), library) in cases.iter().zip(library) {
+            assert_eq!(library, *expected, "{name}");
         }
     }
 

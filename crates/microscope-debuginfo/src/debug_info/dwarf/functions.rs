@@ -618,6 +618,46 @@ pub(super) fn breakpoint_entry(function: &RawFunction) -> Option<BreakpointEntry
         })
 }
 
+/// Where each function that has no file is inlined, and none is inlined in it.
+fn inlined_only(
+    functions: &[FunctionInfo],
+    instances: &[CodeInstanceInfo],
+) -> HashMap<FunctionId, ImageAddress> {
+    let mut within: HashMap<CodeInstanceId, Vec<AddressRange<ImageAddress>>> = HashMap::new();
+    let without_a_file = |instance: &&CodeInstanceInfo| {
+        functions
+            .get(instance.function.index())
+            .is_some_and(|function| {
+                function.declaration.is_none() && function.language == SourceLanguage::Go
+            })
+    };
+    for instance in instances.iter().filter(without_a_file) {
+        within.entry(instance.id).or_default();
+    }
+    for instance in instances {
+        if let Some(inner) = instance.parent.and_then(|parent| within.get_mut(&parent)) {
+            inner.extend(instance.ranges.iter().copied());
+        }
+    }
+
+    let mut places = HashMap::new();
+    for instance in instances.iter().filter(without_a_file) {
+        let inner = within.get(&instance.id).map_or(&[][..], Vec::as_slice);
+        // The first address, or the end of what is inlined there.
+        let own = instance
+            .ranges
+            .iter()
+            .map(|range| range.start)
+            .chain(inner.iter().map(|range| range.end))
+            .find(|at| instance.contains(*at) && !inner.iter().any(|range| range.contains(*at)));
+        if let Some(own) = own {
+            places.entry(instance.function).or_insert(own);
+        }
+    }
+
+    places
+}
+
 pub(super) fn assign_go_function_roles(
     functions: &mut [FunctionInfo],
     trampolines: &[bool],
@@ -627,7 +667,13 @@ pub(super) fn assign_go_function_roles(
 ) {
     let cgo = crate::debug_info::roles::cgo_generated(functions, source_files);
     let runtime_c = crate::debug_info::roles::cgo_runtime(functions, source_files);
-    let library = crate::debug_info::roles::go_library(functions, source_files);
+    let inlined = go_table.map(|table| (table, inlined_only(functions, instances)));
+    let library = crate::debug_info::roles::go_library(functions, source_files, |function| {
+        let (table, inlined) = inlined.as_ref()?;
+        let address = inlined.get(&function.id)?.get();
+        let around = table.function_containing(address)?;
+        Some(table.position(around, address).ok()??.file)
+    });
     let generated = crate::debug_info::roles::abi_wrappers(functions, source_files)
         .into_iter()
         .zip(trampolines)
