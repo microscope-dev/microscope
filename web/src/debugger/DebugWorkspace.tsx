@@ -322,6 +322,7 @@ function Debugger(props: DebuggerProps) {
         ),
         control("continue", "Continue", "F5", session.can.continue, session.run.continue),
         control("pause", "Pause", "F6", session.can.pause, session.run.pause),
+        { kind: "separator", id: "before-steps" },
         control("step-over", "Step over", "F10", session.can.step, () => session.run.step("next")),
         control("step-into", "Step into", "F11", session.can.step, () =>
           session.run.step("stepIn"),
@@ -329,6 +330,19 @@ function Debugger(props: DebuggerProps) {
         control("step-out", "Step out", "Shift+F11", session.can.step, () =>
           session.run.step("stepOut"),
         ),
+        {
+          kind: "item",
+          id: "step-by-instruction",
+          label: "Step by instruction",
+          get checked() {
+            return session.granularity() === "instruction";
+          },
+          get disabled() {
+            return !session.canControl() || session.core();
+          },
+          run: () => session.setGranularity((now) => (now === "line" ? "instruction" : "line")),
+        },
+        { kind: "separator", id: "after-steps" },
         control("restart", "Restart", "Ctrl+Shift+F5", session.can.restart, session.run.restart),
         control("stop", "Stop", "Shift+F5", session.can.stop, session.run.stop),
       ],

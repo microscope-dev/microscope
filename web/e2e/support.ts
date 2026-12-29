@@ -157,6 +157,11 @@ export async function localApp(
   };
 }
 
+export async function enableInstructionStepping(page: Page) {
+  await page.getByRole("button", { name: "Debug", exact: true }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Step by instruction", checked: false }).click();
+}
+
 function stopChild(child: ChildProcess, signal: NodeJS.Signals = "SIGKILL"): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) {
     return Promise.resolve();

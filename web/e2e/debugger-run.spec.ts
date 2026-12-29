@@ -4,7 +4,7 @@ import { createInterface } from "node:readline";
 
 import type { Page } from "@playwright/test";
 
-import { expect, localApp, root, test } from "./support";
+import { enableInstructionStepping, expect, localApp, root, test } from "./support";
 
 const fixture = (name: string) => path.join(root, "build", "test-programs", name);
 
@@ -40,7 +40,7 @@ test.describe("debugger execution", () => {
     await expect(page.getByRole("list", { name: "Stop history" })).toContainText("Entry");
 
     // _start has no lines to step by, so step one instruction.
-    await toolbar(page).getByLabel("By instruction").check();
+    await enableInstructionStepping(page);
     await button(page, "Step into").click();
     await expect(
       page.getByRole("list", { name: "Stop history" }).getByRole("listitem"),

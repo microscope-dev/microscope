@@ -65,17 +65,6 @@ export function RunToolbar(props: { session: DebugSession }) {
       <Show when={s.core()}>
         <span class={styles.subtle}>Core dump: read only</span>
       </Show>
-      <label class={styles.subtle}>
-        <input
-          type="checkbox"
-          checked={s.granularity() === "instruction"}
-          disabled={!s.canControl() || s.core()}
-          onChange={(event) =>
-            s.setGranularity(event.currentTarget.checked ? "instruction" : "line")
-          }
-        />{" "}
-        By instruction
-      </label>
       <Show when={s.status() !== "ended"}>
         <Button {...state("restart")} onClick={s.run.restart} title="Restart (Ctrl+Shift+F5)">
           Restart

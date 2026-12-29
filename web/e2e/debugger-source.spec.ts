@@ -3,7 +3,7 @@ import * as path from "node:path";
 
 import type { Page } from "@playwright/test";
 
-import { expect, localApp, root, test } from "./support";
+import { enableInstructionStepping, expect, localApp, root, test } from "./support";
 
 const fixture = (name: string) => path.join(root, "build", "test-programs", name);
 /** Where the test programs were built: their debug info names sources there, not in a worktree. */
@@ -142,7 +142,7 @@ test.describe("debugger source and breakpoints", () => {
       const before = await current.locator("span").nth(1).textContent();
       expect(before).toMatch(/^0x/u);
 
-      await toolbar(page).getByLabel("By instruction").check();
+      await enableInstructionStepping(page);
       await button(page, "Step over").click();
       await expect(current.locator("span").nth(1)).not.toHaveText(before ?? "");
       await expect(current).toBeInViewport();

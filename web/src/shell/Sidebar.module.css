@@ -51,9 +51,14 @@
 
 .mark {
   --logo-lens: light-dark(#96321f, #e58a68);
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+}
+
+.brand .mark {
   width: 24px;
   height: 24px;
-  flex-shrink: 0;
   margin-inline: -4px;
 }
 

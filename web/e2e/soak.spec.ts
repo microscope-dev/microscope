@@ -5,7 +5,15 @@ import type { Page } from "@playwright/test";
 import { expect, signedIn, test } from "./accounts";
 import { cdpFor, expectFlat, usage, watchErrors, watchWasm } from "./health";
 import { orgByApi } from "./orgs";
-import { capture, localApp, refreshDashboard, root, skipServices, unique } from "./support";
+import {
+  capture,
+  enableInstructionStepping,
+  localApp,
+  refreshDashboard,
+  root,
+  skipServices,
+  unique,
+} from "./support";
 
 const fixture = (name: string) => path.join(root, "build", "test-programs", name);
 
@@ -42,10 +50,7 @@ test.describe("soak", () => {
       await expect(status).toContainText("Program loaded, not started");
       await page.keyboard.press("F5");
       await expect(status).toContainText("Stopped");
-      await page
-        .getByRole("toolbar", { name: "Run controls" })
-        .getByLabel("By instruction")
-        .check();
+      await enableInstructionStepping(page);
 
       const step = async (times: number) => {
         for (let at = 0; at < times; at += 1) {

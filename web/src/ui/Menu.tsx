@@ -21,6 +21,8 @@ export type MenuEntry =
       label: string;
       shortcut?: string;
       disabled?: boolean;
+      /** A toggle when present, including when unchecked. */
+      checked?: boolean;
       run: () => void;
     }
   | {
@@ -45,7 +47,7 @@ const MenuGroupContext = createContext<{ members: Set<Opener> } | null>(null);
 export function MenuGroup(props: { label: string; children: JSX.Element; class?: string }) {
   return (
     <MenuGroupContext value={{ members: new Set() }}>
-      <div role="group" aria-label={props.label} class={props.class}>
+      <div role="group" aria-label={props.label} class={[styles.group, props.class]}>
         {props.children}
       </div>
     </MenuGroupContext>
@@ -281,14 +283,20 @@ export function Menu(props: MenuProps) {
                   data-menu-item
                   data-label={"label" in entry ? entry.label : ""}
                   tabindex="-1"
-                  role={entry.kind === "radio" ? "menuitemradio" : "menuitem"}
-                  aria-checked={entry.kind === "radio" ? aria(entry.checked) : undefined}
+                  role={
+                    entry.kind === "radio"
+                      ? "menuitemradio"
+                      : "checked" in entry
+                        ? "menuitemcheckbox"
+                        : "menuitem"
+                  }
+                  aria-checked={"checked" in entry ? aria(entry.checked) : undefined}
                   aria-disabled={entry.kind === "item" && entry.disabled ? "true" : undefined}
                   class={styles.item}
                   onClick={() => activate(entry)}
                 >
                   <span class={styles.check} aria-hidden="true">
-                    {entry.kind === "radio" && entry.checked ? "✓" : ""}
+                    {"checked" in entry && entry.checked ? "✓" : ""}
                   </span>
                   <span class={styles.label}>{"label" in entry ? entry.label : ""}</span>
                   <Show when={entry.kind === "item" && entry.shortcut}>

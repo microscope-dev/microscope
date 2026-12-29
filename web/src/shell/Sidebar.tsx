@@ -181,13 +181,19 @@ function AccountMenu(props: AccountActions & { rail: boolean }) {
   );
 }
 
+export function BrandMark() {
+  return (
+    <svg class={styles.mark} viewBox="80 80 864 864" aria-hidden="true">
+      <use href={`${import.meta.env.BASE_URL}logo.svg#mark`} />
+    </svg>
+  );
+}
+
 function Brand() {
   return (
     // The router marks links to the open page as current; only the nav should say that.
     <a href="/app" class={styles.brand} aria-current="false" aria-label="Microscope">
-      <svg class={styles.mark} viewBox="80 80 864 864" aria-hidden="true">
-        <use href={`${import.meta.env.BASE_URL}logo.svg#mark`} />
-      </svg>
+      <BrandMark />
       <span class={styles.label}>
         <svg class={styles.wordmark} viewBox="53 9.5 175.5 23" aria-hidden="true">
           <use href={`${import.meta.env.BASE_URL}logo.svg#wordmark`} />
