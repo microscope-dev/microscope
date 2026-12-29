@@ -16,6 +16,8 @@ kube.workspace = true
 microscope-cloud-wire.workspace = true
 microscope-data.workspace = true
 microscope-engine.workspace = true
+microscope-infra.workspace = true
+microscope-primitives.workspace = true
 microscope-telemetry.workspace = true
 nix = { workspace = true, features = ["feature", "fs", "net", "personality", "poll", "ptrace", "process", "resource", "sched", "signal", "socket", "term", "time", "uio"] }
 object = { workspace = true, features = ["write"] }

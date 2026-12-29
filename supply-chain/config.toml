@@ -10,6 +10,9 @@ url = "https://raw.githubusercontent.com/google/supply-chain/main/audits.toml"
 [imports.mozilla]
 url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
 
+[policy.const-hex]
+dependency-criteria = { proptest = "safe-to-run" }
+
 [policy.cpp_demangle]
 audit-as-crates-io = true
 
@@ -275,6 +278,10 @@ criteria = "safe-to-deploy"
 [[exemptions.conpty]]
 version = "0.5.1"
 criteria = "safe-to-run"
+
+[[exemptions.const-hex]]
+version = "1.20.0"
+criteria = "safe-to-deploy"
 
 [[exemptions.const-random]]
 version = "0.1.20"

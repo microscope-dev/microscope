@@ -704,6 +704,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "const-hex"
+version = "1.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dec64a10a1f3012c9950a1759c99e09444a61087441a9b1ced0039c21365f859"
+dependencies = [
+ "cfg-if",
+ "cpufeatures",
+ "proptest",
+ "serde_core",
+]
+
+[[package]]
 name = "const-random"
 version = "0.1.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2188,6 +2200,8 @@ dependencies = [
  "microscope-cloud-wire",
  "microscope-data",
  "microscope-engine",
+ "microscope-infra",
+ "microscope-primitives",
  "microscope-telemetry",
  "nix 0.31.3",
  "object",
@@ -2243,6 +2257,7 @@ dependencies = [
  "microscope-cloud-wire",
  "microscope-data",
  "microscope-engine",
+ "microscope-primitives",
  "microscope-sql",
  "microscope-telemetry",
  "microscope-visual",
@@ -2551,6 +2566,8 @@ dependencies = [
  "lz4_flex",
  "microscope-cloud-wire",
  "microscope-data",
+ "microscope-infra",
+ "microscope-primitives",
  "nix 0.31.3",
  "notify",
  "opentelemetry-proto",
@@ -2858,9 +2875,12 @@ version = "0.33.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d576f5dddc3299341bcd85a04be17b2564844c0c9563214f02d85f2524d1afae"
 dependencies = [
+ "base64 0.22.1",
+ "const-hex",
  "opentelemetry",
  "opentelemetry_sdk",
  "prost",
+ "serde",
  "tonic",
  "tonic-prost",
 ]

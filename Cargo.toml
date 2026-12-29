@@ -138,7 +138,7 @@ mimalloc = { version = "0.1", default-features = false }
 nix = { version = "0.31", default-features = false }
 notify = { version = "8.2", default-features = false }
 object = { version = "0.39", default-features = false, features = ["read", "std"] }
-opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic", "logs", "metrics", "trace"] }
+opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic", "logs", "metrics", "trace", "with-serde"] }
 perf-event = "0.4"
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
 proptest-state-machine = "0.6"
