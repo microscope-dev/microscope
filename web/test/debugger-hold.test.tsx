@@ -330,7 +330,7 @@ test("a launched program that ended can run again, any number of times", async (
   const restarts = () => p.sent.filter((command) => command === "restart").length;
   p.starts();
   await p.stops();
-  expect(button("Run again")).toBeUndefined();
+  expect(button("Start")).toBeUndefined();
   act(() => p.session.run.continue());
   p.runs();
 
@@ -339,15 +339,15 @@ test("a launched program that ended can run again, any number of times", async (
     expect(button("Stop")).toBeUndefined();
     expect(p.session.can.stop()).toBe(false);
     // The program takes a moment to start; pressing again meanwhile must not start it twice.
-    act(() => button("Run again")?.click());
-    act(() => button("Run again")?.click());
+    act(() => button("Start")?.click());
+    act(() => button("Start")?.click());
     expect(restarts()).toBe(run);
     p.starts();
-    expect(button("Run again")).toBeUndefined();
+    expect(button("Start")).toBeUndefined();
   }
 
   p.starts("attach");
   p.ends();
-  expect(button("Run again")).toBeUndefined();
+  expect(button("Start")).toBeUndefined();
   p.dispose();
 });

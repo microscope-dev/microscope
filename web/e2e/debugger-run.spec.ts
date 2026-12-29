@@ -55,7 +55,7 @@ test.describe("debugger execution", () => {
     // F5 continues, as in other debuggers.
     await page.keyboard.press("F5");
     await expect(status(page)).toContainText("Program ended");
-    await expect(button(page, "Run again")).toBeEnabled();
+    await expect(button(page, "Start")).toBeEnabled();
     await expect(page.locator(".ms-pc, .ms-target")).toHaveCount(0);
     await expect(page.getByRole("tabpanel", { name: "Threads" })).toContainText(
       "The program ended.",

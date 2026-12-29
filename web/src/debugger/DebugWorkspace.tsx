@@ -313,7 +313,13 @@ function Debugger(props: DebuggerProps) {
     {
       label: "Debug",
       items: [
-        control("start", "Start", "F5", session.can.start, session.run.start),
+        control(
+          "start",
+          "Start",
+          "F5",
+          () => session.can.start() || session.can.again(),
+          () => session.run.start() || session.run.again(),
+        ),
         control("continue", "Continue", "F5", session.can.continue, session.run.continue),
         control("pause", "Pause", "F6", session.can.pause, session.run.pause),
         control("step-over", "Step over", "F10", session.can.step, () => session.run.step("next")),

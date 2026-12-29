@@ -36,8 +36,8 @@ export function RunToolbar(props: { session: DebugSession }) {
         </Button>
       </Show>
       <Show when={s.offered.again()}>
-        <Button variant="primary" {...state("again")} onClick={s.run.again} title="Run again (F5)">
-          Run again
+        <Button variant="primary" {...state("again")} onClick={s.run.again} title="Start (F5)">
+          Start
         </Button>
       </Show>
       <Show when={s.status() !== "loaded" && !s.offered.again()}>
