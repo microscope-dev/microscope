@@ -721,10 +721,6 @@ pub fn validate_symbols(symbols: &SharedSymbols<'_>) -> Result<(), String> {
                 .map_err(|_| "a named frame's key refers to a missing string".to_owned())?;
             string(name, "a named frame's key")?;
         }
-
-        if role_of(frame.role).is_none() {
-            return Err(format!("a frame has unknown role {}", frame.role));
-        }
     }
 
     for (position, stack) in symbols.stacks.iter().enumerate() {
@@ -758,10 +754,6 @@ pub fn validate_symbols(symbols: &SharedSymbols<'_>) -> Result<(), String> {
     }
 
     for function in symbols.functions {
-        if role_of(function.role).is_none() {
-            return Err("a function has an unknown role".into());
-        }
-
         string(function.name, "a function")?;
         string(function.file, "a function's file")?;
         index(

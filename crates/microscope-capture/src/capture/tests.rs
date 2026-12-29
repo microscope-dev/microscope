@@ -324,6 +324,11 @@ fn validation_rejects_every_out_of_bounds_reference() {
     broken.frames.module[0] = 9;
     assert!(broken.validate().is_err(), "a frame of no module");
 
+    let mut newer = valid.clone();
+    newer.frames.role[0] = u8::MAX;
+    newer.functions.role[0] = u8::MAX;
+    assert_eq!(newer.validate(), Ok(()), "roles that a newer version added");
+
     let mut broken = valid.clone();
     broken.zones.end[0] = -1;
     assert!(broken.validate().is_err(), "a zone ending before it starts");
