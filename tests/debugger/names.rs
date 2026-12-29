@@ -173,6 +173,34 @@ async fn go_function_locations_stop_in_every_function_they_name() {
     }
 }
 
+/// The runtime has a `main` too, and a program that links C a third one.
+#[tokio::test]
+async fn a_bare_go_name_is_the_programs_own_function() {
+    for fixture in [
+        "names-go-o0",
+        "steps-go-o2",
+        "cgo-go-gcc",
+        "callers-go-stripped",
+        "callers-go-external-stripped",
+    ] {
+        let mut scenario = Scenario::launch(fixture);
+        for (name, expected) in [("main", "main.main"), ("runtime.main", "runtime.main")] {
+            let breakpoint = scenario.add_breakpoint(name).await;
+            let image = scenario.handle().module_image();
+            let located = breakpoint
+                .locations
+                .iter()
+                .flat_map(|location| location.code_instances.iter())
+                .filter_map(|instance| image.function(image.code_instance(*instance)?.function()))
+                .map(|function| function.name().to_owned())
+                .collect::<Vec<_>>();
+            assert_eq!(located, [expected], "{fixture}");
+        }
+
+        scenario.shutdown().await;
+    }
+}
+
 #[tokio::test]
 async fn go_locations_that_name_too_much_or_nothing_say_why() {
     let fixture = "names-go-o0";
@@ -180,14 +208,15 @@ async fn go_locations_that_name_too_much_or_nothing_say_why() {
 
     match scenario
         .handle()
-        .add_breakpoint(BreakpointSpec::Function("main".into()))
+        .add_breakpoint(BreakpointSpec::Function("fatal".into()))
         .await
     {
         Err(Error::AmbiguousFunction { name, candidates }) => {
-            assert_eq!(name, "main");
-            assert_eq!(candidates, ["main.main", "runtime.main"]);
+            assert_eq!(name, "fatal");
+            assert!(candidates.contains(&"runtime.fatal".to_owned()));
+            assert!(candidates.len() > 1, "{candidates:?}");
         }
-        other => panic!("bare main was not ambiguous: {other:?}"),
+        other => panic!("bare fatal was not ambiguous: {other:?}"),
     }
 
     let file_function = |path: &str, function: &str| BreakpointSpec::FileFunction {

@@ -76,8 +76,14 @@ impl ModuleImage {
             .functions_named(location)
             .filter(|function| Self::locatable(*function))
             .collect::<Vec<_>>();
-        if found.is_empty() {
-            found = self.packaged_functions(location);
+        // Beside C, Go's runtime has a `main` for the linker to begin at.
+        let runtimes = |function: &Function<'_>| {
+            function.language() == SourceLanguage::Go
+                && function.role() == CodeRole::RuntimeInternal
+                && self.function_package(function.id()).is_none()
+        };
+        if found.iter().all(runtimes) {
+            found.extend(self.packaged_functions(location));
         }
         if found.is_empty() {
             let clue = microscope_core::demangle::Clue::of(location);
@@ -113,6 +119,14 @@ impl ModuleImage {
                 .map(identity)
                 .collect::<BTreeSet<_>>();
             found.retain(|function| declared.contains(&identity(function)));
+        }
+
+        // A Go name without its package is the program's own before it is the
+        // runtime's or a library's.
+        let go = |function: &Function<'_>| function.language() == SourceLanguage::Go;
+        let own = |function: &Function<'_>| function.role() == CodeRole::Ordinary;
+        if found.iter().any(|function| go(function) && own(function)) {
+            found.retain(|function| !go(function) || own(function));
         }
 
         let packaged = found
