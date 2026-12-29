@@ -1,14 +1,12 @@
 //! V8 postmortem and Torque constant identifiers.
 
-use super::fields::entries;
-
-entries! {
+microscope_primitives::define_string_entries! {
     /// A V8 constant that no object holds.
     ///
     /// Covers exported binary constants (without `v8dbg_`), Torque
     /// `instance-types.h` instance types, and `Class::FieldBits::kShift` /
     /// `::kMask` bit-field descriptors from `bit-fields.h`.
-    Constant {
+    u16, Constant {
         /// Where a JavaScript frame keeps each of these, from its frame
         /// pointer; negative below it.
         OffFpFunction = "off_fp_function",

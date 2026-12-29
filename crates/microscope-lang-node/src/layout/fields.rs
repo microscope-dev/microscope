@@ -1,72 +1,11 @@
 //! V8 heap-object field offset identifiers.
 
-macro_rules! entries {
-    ($(#[$meta:meta])* $kind:ident { $($(#[$doc:meta])* $variant:ident = $name:literal,)* }) => {
-        $(#[$meta])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        #[repr(u16)]
-        pub enum $kind {
-            $($(#[$doc])* $variant,)*
-        }
-
-        impl $kind {
-            pub const ALL: &[Self] = &[$(Self::$variant,)*];
-            pub const COUNT: usize = Self::ALL.len();
-
-            #[must_use]
-            pub const fn name(self) -> &'static str {
-                match self {
-                    $(Self::$variant => $name,)*
-                }
-            }
-
-            #[must_use]
-            pub fn named(name: &str) -> Option<Self> {
-                let found = Self::ALL.iter().copied().find(|entry| entry.name() == name);
-                debug_assert!(
-                    found.is_none_or(|found| Self::ALL
-                        .iter()
-                        .skip(found.index() + 1)
-                        .all(|entry| entry.name() != name)),
-                    "{found:?} shares its name with a later {}",
-                    stringify!($kind),
-                );
-                found
-            }
-
-            pub(super) const fn index(self) -> usize {
-                self as usize
-            }
-        }
-
-        const _: () = assert!(
-            $kind::COUNT <= u16::MAX as usize + 1,
-            "a layout's entries outnumber their u16 discriminants",
-        );
-
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "evaluated at compile time, where an index out of bounds fails the build"
-        )]
-        const _: () = {
-            let mut at = 0;
-            while at < $kind::COUNT {
-                assert!(
-                    $kind::ALL[at].index() == at,
-                    "a layout entry's index is not its place in ALL",
-                );
-                at += 1;
-            }
-        };
-    };
-}
-
-entries! {
+microscope_primitives::define_string_entries! {
     /// A field of one of V8's heap objects by byte offset from its untagged address.
     ///
     /// Named `Class::Field` as Torque's `GetFieldAddress` readers spell it;
     /// where Torque renamed a field, the entry has the newest name.
-    Field {
+    u16, Field {
         HeapObjectMap = "HeapObject::Map",
 
         StringLength = "String::Length",
@@ -351,5 +290,3 @@ entries! {
         FunctionTemplateInfoCallbackData = "FunctionTemplateInfo::CallbackData",
     }
 }
-
-pub(super) use entries;

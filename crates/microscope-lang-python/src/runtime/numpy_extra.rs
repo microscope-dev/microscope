@@ -8,6 +8,8 @@ use super::text;
 use super::values::{Summary, Values, note};
 use crate::layout::Field;
 use microscope_core::VirtualAddress;
+pub(super) use microscope_primitives::encoding::f16_to_f64;
+use microscope_primitives::time::civil_from_days;
 use microscope_runtimes::runtime_model::InterpretedKind;
 
 const DTYPE_KIND: u64 = 8;
@@ -430,32 +432,6 @@ pub(super) fn scalar_text(scalar: &Scalar, summary: &mut Summary) -> String {
     }
 }
 
-pub(super) fn f16_to_f64(bits: u16) -> f64 {
-    let sign = u64::from((bits >> 15) & 1);
-    let exp = u64::from((bits >> 10) & 0x1f);
-    let frac = u64::from(bits & 0x3ff);
-    if exp == 0 {
-        if frac == 0 {
-            return f64::from_bits(sign << 63);
-        }
-        // Subnormal: (-1)^sign * frac * 2^-24 (frac < 1024 fits in u16/f64 exactly).
-        let magnitude = f64::from(bits & 0x3ff) * 2.0_f64.powi(-24);
-        return if sign != 0 { -magnitude } else { magnitude };
-    }
-    if exp == 31 {
-        if frac == 0 {
-            return if sign != 0 {
-                f64::NEG_INFINITY
-            } else {
-                f64::INFINITY
-            };
-        }
-        return f64::NAN;
-    }
-    let f64_bits = (sign << 63) | ((exp + 1008) << 52) | (frac << 42);
-    f64::from_bits(f64_bits)
-}
-
 pub(super) fn format_complex(real: f64, imag: f64) -> String {
     let component = |v: f64| -> String {
         let s = text::float(v);
@@ -495,24 +471,6 @@ pub(super) const fn datetime_unit_code(unit: i32) -> Option<&'static str> {
         14 => "",
         _ => return None,
     })
-}
-
-fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
-    let z = days_since_epoch.saturating_add(719_468);
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097).cast_unsigned();
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe.cast_signed() + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = y + i64::from(m <= 2);
-    (
-        year,
-        u32::try_from(m).unwrap_or(1),
-        u32::try_from(d).unwrap_or(1),
-    )
 }
 
 fn split_subday(total: i128, per_day: i128) -> (i64, u64) {

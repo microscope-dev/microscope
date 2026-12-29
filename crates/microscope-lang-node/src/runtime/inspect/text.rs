@@ -2,6 +2,8 @@ use std::fmt::Write as _;
 
 use super::BigInt;
 pub use microscope_core::js_number::number_to_string;
+pub use microscope_primitives::encoding::f16_to_f64;
+use microscope_primitives::time::civil_from_days;
 
 fn meta(unit: u16) -> Option<&'static str> {
     const LOW: [&str; 32] = [
@@ -237,29 +239,4 @@ pub fn iso_date(time: f64) -> Option<String> {
         ms / 1000 % 60,
         ms % 1000,
     ))
-}
-
-const fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
-    (year, month, day)
-}
-
-pub fn f16_to_f64(bits: u16) -> f64 {
-    let sign = if bits & 0x8000 == 0 { 1.0 } else { -1.0 };
-    let exponent = i32::from((bits >> 10) & 0x1f);
-    let fraction = f64::from(bits & 0x3ff);
-    match exponent {
-        0 => sign * fraction * 2f64.powi(-24),
-        0x1f if fraction == 0.0 => sign * f64::INFINITY,
-        0x1f => f64::NAN,
-        _ => sign * (1.0 + fraction / 1024.0) * 2f64.powi(exponent - 15),
-    }
 }

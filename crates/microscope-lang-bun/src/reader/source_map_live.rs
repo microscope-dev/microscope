@@ -3,6 +3,7 @@
 //! lines and columns.
 
 use foldhash::HashMap;
+use microscope_primitives::encoding::{read_u32_le, read_u64_le};
 
 use crate::decode::source_map::{self, OriginalLocation};
 use crate::reader::Memory;
@@ -269,12 +270,4 @@ fn try_read_blob_at<M: Memory + ?Sized>(mem: &mut M, addr: u64) -> Option<Vec<u8
 
 const fn is_plausible_heap_ptr(addr: u64) -> bool {
     addr >= 0x10000 && addr < 0x0001_0000_0000_0000 && addr.trailing_zeros() >= 3
-}
-
-fn read_u32_le(buf: &[u8], off: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(buf.get(off..off + 4)?.try_into().ok()?))
-}
-
-fn read_u64_le(buf: &[u8], off: usize) -> Option<u64> {
-    Some(u64::from_le_bytes(buf.get(off..off + 8)?.try_into().ok()?))
 }
