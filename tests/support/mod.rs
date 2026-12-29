@@ -1447,6 +1447,16 @@ impl EvaluatedValue {
         }
     }
 
+    pub fn integer(&self) -> i128 {
+        match &self.1 {
+            microscope::VariableValue::Scalar(microscope::ScalarValue::Signed(value)) => *value,
+            microscope::VariableValue::Scalar(microscope::ScalarValue::Unsigned(value)) => {
+                i128::try_from(*value).expect("unsigned integer fits in i128")
+            }
+            value => panic!("`{}` is not an integer: {value:?}", self.0),
+        }
+    }
+
     pub fn address(&self) -> u64 {
         match &self.1 {
             microscope::VariableValue::Address(address) => address.address.get(),

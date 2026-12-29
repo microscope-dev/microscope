@@ -398,6 +398,52 @@ async fn go_code_names_what_its_package_has_without_the_package() {
 }
 
 #[tokio::test]
+async fn go_untyped_and_builtin_constants_are_readable() {
+    let mut scenario = Scenario::launch("globals-go-o0");
+    scenario.add_breakpoint("shop.Check").await;
+    run_go_to_breakpoint(&mut scenario, "globals-go-o0").await;
+
+    for (expr, expected) in [
+        ("ShopLimit", 20),
+        ("TypedLimit", 30),
+        ("main.MainLimit", 10),
+        ("main.NegativeLimit", -5),
+        ("ShopLimit + main.MainLimit", 30),
+    ] {
+        assert_eq!(
+            evaluate_value(&scenario, expr).await.integer(),
+            expected,
+            "{expr}"
+        );
+    }
+
+    let trace = scenario
+        .operation("backtrace", scenario.handle().backtrace())
+        .await;
+    scenario
+        .operation(
+            "select main",
+            scenario.handle().select_frame(trace.frames[1].id),
+        )
+        .await;
+    for (expr, expected) in [
+        ("MainLimit", 10),
+        ("NegativeLimit", -5),
+        ("main.MainLimit", 10),
+        ("MainLimit + 5", 15),
+    ] {
+        assert_eq!(
+            evaluate_value(&scenario, expr).await.integer(),
+            expected,
+            "{expr}"
+        );
+    }
+    let missing = microscope::Expression::parse("ShopLimit").expect("an expression");
+    assert!(scenario.handle().evaluate(&missing).await.is_err());
+    scenario.shutdown().await;
+}
+
+#[tokio::test]
 async fn go_package_globals_are_printable_without_source_stepping() {
     let fixture = "globals-go-o0";
     let mut scenario = Scenario::launch(fixture);

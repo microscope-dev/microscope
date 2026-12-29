@@ -7,6 +7,11 @@ import (
 )
 
 var packageValue int64 = 161
+
+const (
+	MainLimit     = 10
+	NegativeLimit = -5
+)
 var packageMutable int32 = 162
 var packagePointer = &packageMutable
 var packagePointerPointer = &packagePointer

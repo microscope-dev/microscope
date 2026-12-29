@@ -344,6 +344,16 @@ impl<P: TargetRead> Frame<'_, P> {
 
         None
     }
+
+    fn lookup_constant(&self, name: &str) -> Option<Lookup<StopObject>> {
+        for module in self.modules() {
+            if let Some(value) = module.image.constant(name) {
+                return Some(Lookup::Constant(Exact::from(value)));
+            }
+        }
+
+        None
+    }
 }
 
 pub(super) fn object(module: &RuntimeModule, key: ObjectKey, local: bool) -> Lookup<StopObject> {
@@ -657,6 +667,10 @@ impl<P: TargetRead> Scope for Frame<'_, P> {
             }
 
             if let Some(found) = self.lookup_enumerator(name) {
+                return Ok(found);
+            }
+
+            if let Some(found) = self.lookup_constant(name) {
                 return Ok(found);
             }
         }

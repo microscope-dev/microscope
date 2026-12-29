@@ -7,6 +7,12 @@ type Level int
 // Limit is a constant.
 const Limit Level = 10
 
+// ShopLimit is an untyped constant.
+const ShopLimit = 20
+
+// TypedLimit is a constant with a predeclared Go type.
+const TypedLimit int = 30
+
 // Stock has the name of a parameter.
 var Stock = 5
 
