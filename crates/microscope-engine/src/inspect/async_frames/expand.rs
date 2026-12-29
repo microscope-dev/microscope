@@ -76,7 +76,8 @@ impl Spliced {
         }
 
         if let Some(user_offset) = self.frames.iter().skip(agent).position(|frame| {
-            matches!(frame.kind, FrameKind::Interpreted { .. }) && frame.role == CodeRole::Ordinary
+            matches!(frame.kind, FrameKind::Interpreted { .. })
+                && crate::inspect::frames::has_source(frame.role)
         }) {
             for frame in self.frames.iter_mut().skip(agent).take(user_offset) {
                 if !matches!(frame.kind, FrameKind::Interpreted { .. })

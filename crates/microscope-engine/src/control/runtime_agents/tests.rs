@@ -757,6 +757,7 @@ fn stepping(number: u64) -> crate::runtime_model::RuntimeStep {
         frame: Some(crate::VirtualAddress::new(0x9000)),
         returning: false,
         from_native: false,
+        library: false,
     }
 }
 

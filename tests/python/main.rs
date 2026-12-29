@@ -12,6 +12,7 @@ mod gallery;
 mod group;
 mod jit;
 mod layouts;
+mod library_steps;
 mod locals;
 mod oracles;
 mod profile;

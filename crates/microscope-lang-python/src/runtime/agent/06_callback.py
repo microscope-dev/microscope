@@ -251,6 +251,13 @@ def _run_slow_path(event, code, location, unused, frame):
                 and not snap_after.has_assign and not emitted and not ext_to_eval):
             if _can_disable(st, snap_after, st.sequence):
                 return _DISABLE
+        # A step that passes over the library needs none of its events, and the
+        # next command brings them back.
+        if (event in ('PY_START', 'PY_RESUME', 'LINE') and st.stepping is not None
+                and snap_after.step_active and not st.pause_requested
+                and not snap_after.has_assign and not emitted and not ext_to_eval
+                and passes_over(code) and _can_disable(st, snap_after, st.sequence)):
+            return _DISABLE
         return None
     except RecursionError:
         st.recursion_skips += 1

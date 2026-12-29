@@ -79,7 +79,7 @@ class Debugger:
             frame = frame.f_back
         self.number += 1
         thread = threading.get_native_id() if self.thread is None else self.thread
-        self.queue([self.number, kind, thread, depth(frame), id(frame.f_code)])
+        self.queue([self.number, kind, thread, depth(frame), id(frame.f_code), 0])
 
     def start(self):
         agent.apply(library, self.generation + 1, self.probes)
@@ -311,7 +311,7 @@ for mode in sys.argv[2].split(','):
                 frame = program_frame()
                 debugger.number += 1
                 debugger.queue([debugger.number, OVER, threading.get_native_id(), depth(frame),
-                                id(caller.__code__)])
+                                id(caller.__code__), 0])
         agent.hook = wrong
         debugger.start()
         debugger.probes = []
@@ -328,7 +328,7 @@ for mode in sys.argv[2].split(','):
                 frame = program_frame()
                 debugger.number += 1
                 debugger.queue([debugger.number, OVER, threading.get_native_id(), 10_000,
-                                id(frame.f_code)])
+                                id(frame.f_code), 0])
         agent.hook = too_deep
         debugger.probes = [breakpoint_at('STRAIGHT_FIRST')]
         debugger.start()
@@ -376,7 +376,7 @@ for mode in sys.argv[2].split(','):
         def configure():
             try:
                 agent.apply(library, agent.generation + 1, probes,
-                            [7, OVER, target_thread, frame_depth + 1, id(straight.__code__)])
+                            [7, OVER, target_thread, frame_depth + 1, id(straight.__code__), 0])
             finally:
                 done.release()
         waiter = {}
@@ -441,11 +441,11 @@ for mode in sys.argv[2].split(','):
         ], debugger.places()
         assert debugger.kinds()[2] == (2, 1, 0), debugger.kinds()
     elif mode == 'malformed':
-        good = [1, OVER, 1, 0, 1]
-        for bad in ([0, OVER, 1, 0, 1], [1, 7, 1, 0, 1], [1, OVER, 0, 0, 1],
-                    [1, OVER, 1, -1, 1], [1, OVER, 1, 0, 0], [1, OVER, 1, 0],
-                    [1, OVER, 1, 0, 1, 2], [1, OVER, 1, 0, True], {'step': 1},
-                    [1, OVER, 1, 0, 2**64], [1.0, OVER, 1, 0, 1]):
+        good = [1, OVER, 1, 0, 1, 0]
+        for bad in ([0, OVER, 1, 0, 1, 0], [1, 7, 1, 0, 1, 0], [1, OVER, 0, 0, 1, 0],
+                    [1, OVER, 1, -1, 1, 0], [1, OVER, 1, 0, 0, 0], [1, OVER, 1, 0, 1],
+                    [1, OVER, 1, 0, 1, 2], [1, OVER, 1, 0, 1, 0, 0], [1, OVER, 1, 0, 1, True],
+                    {'step': 1}, [1, OVER, 1, 0, 2**64, 0], [1.0, OVER, 1, 0, 1, 0]):
             before = agent.generation
             try:
                 agent.configure(agent._owner, before + 1, [], wanted_step=bad)

@@ -293,6 +293,9 @@ pub struct RuntimeStep {
     /// True when the step begins from a native stop (e.g. Pause/Ctrl-C) rather
     /// than a stop inside the agent's own hook.
     pub from_native: bool,
+
+    /// Whether the step may stop in the language's standard library.
+    pub library: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -688,6 +688,11 @@ pub fn stack_position<P: TargetRead>(
     stack_view(view, pid).position(native.stack_pointer())
 }
 
+/// The program's code or its library's, and not the interpreter's or the agent's.
+pub const fn has_source(role: crate::CodeRole) -> bool {
+    matches!(role, crate::CodeRole::Ordinary | crate::CodeRole::Library)
+}
+
 pub fn resolve_select_frame<P: TargetRead>(
     view: &TargetView<'_, P>,
     stop_id: StopId,

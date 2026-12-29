@@ -48,8 +48,15 @@ def bind(frame):
     if target is None:
         _refresh_snap()
         return [(EVT_STEP, st.step.number, STEP_LOSS_FRAME)]
+    if _in_library(target.f_code):
+        st.step = st.step.in_library()
     watch(FRAME, target)
     return []
+
+
+def passes_over(code):
+    step = _agent_state.step
+    return step is not None and not step.library and _in_library(code)
 
 
 def waiting(frame, started, event=None):
@@ -174,6 +181,11 @@ def native_step_waiting(frame, event):
     depth = len(chain) - 1
     target_depth = st.step.depth
     target_code = st.step.code_id
+    origin = _target_frame_at(frame, target_depth, target_code)
+    if origin is not None and _in_library(origin.f_code):
+        st.step = st.step.in_library()
+    if event == 'LINE' and passes_over(frame.f_code):
+        return []
     if event is None:
         st.step = st.step.with_kind(regular)
         index = len(chain) - 1 - target_depth
@@ -209,7 +221,7 @@ def returned(frame, event):
     st = _agent_state
     assert st.step.kind == BACK, f"step {st.step.number} of kind {st.step.kind} ends as a step back"
     assert st.stepping is None, f"step back {st.step.number} is already bound"
-    if event != 'LINE':
+    if event != 'LINE' or passes_over(frame.f_code):
         return []
     depth = 0
     caller = frame.f_back
@@ -232,6 +244,16 @@ def native(callable):
     if kind is _METHOD:
         return not builtin_type(_objclass(callable))
     return False
+
+
+def native_library(callable):
+    """Whether a native function is of the standard library, such as `math.sqrt`."""
+    owner = _objclass(callable) if type(callable) is _METHOD else _bound_to(callable)
+    if type(owner) is not _MODULE:
+        name = _module(owner if type(callable) is _METHOD else type(owner))
+        owner = sys.modules.get(name) if type(name) is str else None
+    file = dict.get(owner.__dict__, '__file__') if type(owner) is _MODULE else None
+    return type(file) is str and _is_stdlib_file(file)
 
 
 def builtin_type(cls):
@@ -260,6 +282,12 @@ def leave(frame):
         f"step {st.step.number} leaves a frame in phase {st.stepping.phase}"
     )
     caller = frame.f_back
+    while caller is not None and passes_over(caller.f_code):
+        if frame.f_code.co_flags & SUSPENDS and not caller.f_code.co_flags & SUSPENDS:
+            # Its event loop. What awaits the coroutine is not among the callers.
+            caller = None
+        else:
+            frame, caller = caller, caller.f_back
     if caller is None:
         watch(THREAD, None)
     else:
@@ -276,7 +304,8 @@ def step_event(event, code, frame, arguments):
     if frame is target:
         if phase == FRAME:
             if event == 'CALL':
-                if kind == INTO and native(arguments[0]):
+                if (kind == INTO and native(arguments[0])
+                        and (st.step.library or not native_library(arguments[0]))):
                     return [(EVT_STEP_CALLS, st.step.number, id(arguments[0]))]
                 return []
             if event == 'LINE' and kind != OUT:
@@ -299,6 +328,6 @@ def step_event(event, code, frame, arguments):
                 return leave(target)
         return []
     if (event == 'LINE' and (kind == INTO or phase == THREAD)
-            and _thread.get_native_id() == st.step.thread):
+            and _thread.get_native_id() == st.step.thread and not passes_over(code)):
         return finish()
     return []

@@ -7,7 +7,7 @@ use crate::protocol::{
 };
 use crate::runtime_model::RuntimeStep;
 use crate::{
-    CodeRole, Error, ExecutionContext, ImageAddress, LoadedModule, ModuleImage, Result, RuntimeId,
+    Error, ExecutionContext, ImageAddress, LoadedModule, ModuleImage, Result, RuntimeId,
     StackFrameId, StepKind, VirtualAddress,
 };
 
@@ -111,6 +111,7 @@ pub(super) fn begin_runtime_step<P: LiveTraceOps>(
         ));
     }
 
+    let library = ctrl.steps.runtime != crate::StepRuntime::Skip;
     super::managed::with_arming_notification(ctrl, runtime, |controller| {
         let inferior = controller.session.inferior_mut().ok_or(Error::NotRunning)?;
         let number = inferior.steps.next_runtime_step;
@@ -122,6 +123,7 @@ pub(super) fn begin_runtime_step<P: LiveTraceOps>(
             frame,
             returning: false,
             from_native: agent && !at_hook,
+            library,
         };
         inferior.steps.runtime_step = Some((runtime, step));
 
@@ -392,7 +394,7 @@ pub(super) fn return_to_runtime<P: LiveTraceOps>(ctrl: &mut Controller<P>, pid: 
                     .value
                     .frames_of(on)
                     .iter()
-                    .find(|frame| frame.role == CodeRole::Ordinary)?
+                    .find(|frame| crate::inspect::frames::has_source(frame.role))?
                     .frame;
                 Some((bound.id, Some(frame)))
             })
@@ -401,6 +403,7 @@ pub(super) fn return_to_runtime<P: LiveTraceOps>(ctrl: &mut Controller<P>, pid: 
         return;
     };
 
+    let library = ctrl.steps.runtime != crate::StepRuntime::Skip;
     super::managed::with_arming_notification(ctrl, runtime, |controller| {
         let Some(inferior) = controller.session.inferior_mut() else {
             return;
@@ -416,6 +419,7 @@ pub(super) fn return_to_runtime<P: LiveTraceOps>(ctrl: &mut Controller<P>, pid: 
                 frame,
                 returning: true,
                 from_native: false,
+                library,
             },
         ));
 

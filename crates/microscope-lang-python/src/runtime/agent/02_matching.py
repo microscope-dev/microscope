@@ -52,6 +52,20 @@ def _is_stdlib_file(filename):
     return False
 
 
+# Whether the program was given to `python -c`.
+_RUNS_STRING = tuple(getattr(sys, 'argv', ()))[:1] == ('-c',)
+
+
+def _in_library(code):
+    filename = code.co_filename
+    if filename == '<string>':
+        # A method that the library wrote, for a dataclass or a namedtuple.
+        return not _RUNS_STRING
+    # Another name, such as `<ipython-input-1>`, is the program's.
+    return _is_stdlib_file(filename) and (
+        filename[:1] != '<' or filename.startswith('<frozen '))
+
+
 def _is_user_file(filename):
     if not filename or _is_microscope_file(filename):
         return False

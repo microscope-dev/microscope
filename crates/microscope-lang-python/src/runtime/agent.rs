@@ -135,7 +135,9 @@ pub type Probe<'a> = (
     u64,
 );
 
-pub type Step = (u64, u8, u64, u32, u64);
+/// Its number, kind, thread, depth and code, and whether it may stop in the
+/// standard library.
+pub type Step = (u64, u8, u64, u32, u64, u8);
 
 pub type Assignment = (u64, u64, u32, u64, String, serde_json::Value);
 
@@ -493,7 +495,7 @@ mod tests {
                 Some("hit {x}"),
                 0,
             )],
-            Some((5, super::OVER, 7, 2, 0x1000)),
+            Some((5, super::OVER, 7, 2, 0x1000, 1)),
             3,
         )
         .expect("serialize the complete state");
@@ -539,7 +541,7 @@ mod tests {
                     "hit {x}",
                     0
                 ]],
-                [5, super::OVER, 7, 2, 0x1000],
+                [5, super::OVER, 7, 2, 0x1000, 1],
                 3
             ])
         );

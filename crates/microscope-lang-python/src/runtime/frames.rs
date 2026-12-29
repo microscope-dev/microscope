@@ -400,7 +400,49 @@ fn role(path: &str) -> microscope_core::CodeRole {
         || super::agent::is_script_filename(path)
     {
         microscope_core::CodeRole::Interpreter
+    } else if in_library(path) {
+        microscope_core::CodeRole::Library
     } else {
         microscope_core::CodeRole::Ordinary
+    }
+}
+
+/// The standard library is in `lib/python3.14`, with what is installed in its
+/// `site-packages`.
+fn in_library(path: &str) -> bool {
+    path.starts_with("<frozen ")
+        || path.match_indices("/python3.").any(|(at, folder)| {
+            let within = path[at + folder.len()..]
+                .trim_start_matches(|c: char| c.is_ascii_digit())
+                .trim_start_matches('t');
+            (path[..at].ends_with("/lib") || path[..at].ends_with("/lib64"))
+                && within.starts_with('/')
+                && !within.starts_with("/site-packages/")
+                && !within.starts_with("/dist-packages/")
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_path_tells_the_standard_library() {
+        for path in [
+            "/usr/lib64/python3.14/json/encoder.py",
+            "/usr/lib/python3.14t/threading.py",
+            "<frozen importlib._bootstrap>",
+        ] {
+            assert!(super::in_library(path), "{path}");
+        }
+
+        for path in [
+            "/venv/lib/python3.14/site-packages/numpy/ma/core.py",
+            "/usr/lib/python3/dist-packages/apt/cache.py",
+            "/usr/local/lib/python3.13/dist-packages/app.py",
+            "/home/me/python3.14/app.py",
+            "/home/me/lib/python3.14.py",
+            "<string>",
+        ] {
+            assert!(!super::in_library(path), "{path}");
+        }
     }
 }

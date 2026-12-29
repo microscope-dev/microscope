@@ -122,7 +122,7 @@ pub fn returned_variables<P: TargetRead>(
                 .frames
                 .iter()
                 .find(|candidate| {
-                    candidate.role == crate::CodeRole::Ordinary
+                    crate::inspect::frames::has_source(candidate.role)
                         && matches!(candidate.kind, crate::FrameKind::Interpreted { .. })
                 })
                 .map(|candidate| candidate.id);

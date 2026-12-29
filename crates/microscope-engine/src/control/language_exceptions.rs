@@ -309,8 +309,8 @@ pub(super) fn native_paused_interpreted_frame<P: LiveTraceOps>(
         .frames
         .iter()
         .find(|candidate| {
-            candidate.role == crate::CodeRole::Ordinary
-                && matches!(candidate.kind, crate::FrameKind::Interpreted { .. })
+            matches!(candidate.kind, crate::FrameKind::Interpreted { .. })
+                && crate::inspect::frames::has_source(candidate.role)
         })
         .map(|candidate| candidate.id)
 }
@@ -726,7 +726,7 @@ pub(super) fn blamed_frame<P: TargetRead>(
         .is_some_and(|site| matches!(site.purpose, HookPurpose::Internal(HookPlace::Companion(_))))
         && let Some(frame) = trace.frames.iter().find(|frame| {
             matches!(frame.kind, crate::FrameKind::Interpreted { .. })
-                && frame.role == crate::CodeRole::Ordinary
+                && crate::inspect::frames::has_source(frame.role)
         })
     {
         return Some(frame.id);

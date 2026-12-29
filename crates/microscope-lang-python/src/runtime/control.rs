@@ -365,6 +365,7 @@ impl super::Reading {
             origin.native,
             origin.depth,
             origin.code.get(),
+            u8::from(active.library),
         )))
     }
 }

@@ -35,12 +35,12 @@ fn command_publication_is_bounded_expected_and_last() {
         serde_json::json!([8, probes, null, 0])
     );
 
-    let step = (5, control_step::OVER, 7, 2, 0x1000);
+    let step = (5, control_step::OVER, 7, 2, 0x1000, 1);
     let writes =
         control::command(&memory, address, (7, 8), &probes, Some(step), 3, None).expect("command");
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&writes[0].bytes).unwrap(),
-        serde_json::json!([8, probes, [5, 1, 7, 2, 4096], 3])
+        serde_json::json!([8, probes, [5, 1, 7, 2, 4096, 1], 3])
     );
 
     for write in writes {

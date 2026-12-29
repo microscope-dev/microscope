@@ -63,12 +63,12 @@ def _validate_probes(wanted_probes):
 def _validate_step(wanted_step):
     if wanted_step is None:
         return None
-    if (type(wanted_step) not in (list, tuple) or len(wanted_step) != 5
+    if (type(wanted_step) not in (list, tuple) or len(wanted_step) != 6
             or any(type(field) is not int for field in wanted_step)
             or not 0 < wanted_step[0] < 2**64
             or wanted_step[1] not in (INTO, OVER, OUT, BACK, NATIVE_INTO, NATIVE_OVER, NATIVE_OUT)
             or not 0 < wanted_step[2] < 2**64 or not 0 <= wanted_step[3] < 2**32
-            or not 0 < wanted_step[4] < 2**64):
+            or not 0 < wanted_step[4] < 2**64 or wanted_step[5] not in (0, 1)):
         raise CommandError("invalid microscope step")
     return _Step(*wanted_step)
 

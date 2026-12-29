@@ -253,8 +253,8 @@ class _Snap:
 class _Step(tuple):
     __slots__ = ()
 
-    def __new__(cls, number, kind, thread, depth, code_id):
-        return tuple.__new__(cls, (number, kind, thread, depth, code_id))
+    def __new__(cls, number, kind, thread, depth, code_id, library):
+        return tuple.__new__(cls, (number, kind, thread, depth, code_id, library))
 
     @property
     def number(self):
@@ -276,8 +276,16 @@ class _Step(tuple):
     def code_id(self):
         return self[4]
 
+    @property
+    def library(self):
+        """Whether the step may stop in the standard library."""
+        return self[5]
+
     def with_kind(self, kind):
-        return _Step(self[0], kind, self[2], self[3], self[4])
+        return _Step(self[0], kind, *self[2:])
+
+    def in_library(self):
+        return _Step(*self[:5], 1)
 
 
 class _Stepping:
