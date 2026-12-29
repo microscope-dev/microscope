@@ -1060,14 +1060,21 @@ impl Names {
                 return Vec::new();
             };
 
-            let Some(count) = symbol.size.map(|size| size / 16) else {
-                return Vec::new();
-            };
+            // Mach-O symbols have no size: read until something is no name.
+            let sized = symbol.size.filter(|size| *size > 0);
+            let count = sized.map_or(64, |size| size / 16);
 
             let base = stop.load_bias().wrapping_load(symbol.address).get();
-            (0..count.min(256))
-                .map(|index| string(stop, VirtualAddress::new(base.wrapping_add(index * 16))))
-                .collect()
+            let mut names = (0..count.min(256))
+                .map(|index| string(stop, VirtualAddress::new(base.wrapping_add(index * 16))));
+            if sized.is_some() {
+                names.collect()
+            } else {
+                names
+                    .by_ref()
+                    .take_while(|name| name.as_deref().is_some_and(is_name))
+                    .collect()
+            }
         };
 
         Self {
@@ -1114,6 +1121,10 @@ fn read_labels(stop: &dyn RuntimeStop, layout: &Labels, g: u64) -> Result<TaskLa
             Ok((text(layout.key)?, text(layout.value)?))
         })
         .collect()
+}
+
+fn is_name(text: &str) -> bool {
+    text.len() < 64 && text.bytes().all(|byte| (b' '..=b'~').contains(&byte))
 }
 
 fn string(stop: &dyn RuntimeStop, header: VirtualAddress) -> Option<Arc<str>> {

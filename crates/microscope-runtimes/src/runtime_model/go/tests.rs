@@ -35,6 +35,7 @@ struct Image {
     tlsg: Option<ThreadLocal>,
 
     producer: Option<&'static str>,
+    sizeless: bool,
 }
 
 impl Image {
@@ -54,6 +55,7 @@ impl Image {
             hidden: Vec::new(),
             tlsg: None,
             producer: None,
+            sizeless: false,
         }
     }
 
@@ -83,8 +85,13 @@ impl RuntimeImage for Image {
     }
 
     fn symbol(&self, name: &str) -> Option<ImageSymbol> {
-        self.shows(name)
-            .then(|| RuntimeImage::symbol(self.module.as_ref(), name))?
+        let symbol = self
+            .shows(name)
+            .then(|| RuntimeImage::symbol(self.module.as_ref(), name))??;
+        Some(ImageSymbol {
+            size: symbol.size.filter(|_| !self.sizeless),
+            ..symbol
+        })
     }
 
     fn has_function(&self, name: &str) -> bool {
@@ -308,6 +315,7 @@ impl<'a> World<'a> {
             hidden: self.image.hidden.clone(),
             tlsg: self.image.tlsg,
             producer: self.image.producer,
+            sizeless: self.image.sizeless,
         };
 
         super::detect(Arc::new(image))
@@ -321,6 +329,7 @@ impl<'a> World<'a> {
             hidden: self.image.hidden.clone(),
             tlsg: self.image.tlsg,
             producer: self.image.producer,
+            sizeless: self.image.sizeless,
         };
         let version = image
             .producers()
@@ -427,6 +436,31 @@ fn a_goroutine_of_another_release_is_read_without_a_warning() {
         assert_eq!(tasks.len(), 1, "{producer}");
         assert!(gaps.is_empty(), "{producer}: {gaps:?}");
     }
+}
+
+/// Mach-O symbols have no size, so nothing says where the names end.
+#[test]
+fn a_goroutine_says_what_it_waits_for_without_the_size_of_the_table() {
+    let sized = Image::load();
+    let mut sizeless = Image::load();
+    sizeless.sizeless = true;
+
+    let mut world = World::new(&sizeless);
+    one_waiting(&mut world);
+    let (tasks, _) = listed(world.model().as_ref(), &world.memory);
+    let waits = Some("chan receive".to_owned());
+    assert_eq!(tasks, [(1, TaskState::Blocked, waits)]);
+
+    let names = |image| {
+        let world = World::new(image);
+        super::Names::read(&world.runtime(), &world.memory)
+    };
+    let (all, found) = (names(&sized), names(&sizeless));
+    assert_eq!(found.statuses.get(..5), all.statuses.get(..5));
+    assert_eq!(
+        found.wait_reasons.get(..all.wait_reasons.len()),
+        Some(all.wait_reasons.as_slice())
+    );
 }
 
 #[test]
