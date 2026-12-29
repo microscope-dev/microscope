@@ -502,6 +502,12 @@ impl Session {
             return recorded.clone();
         }
 
+        // An absolute path identifies one file. A different checkout (or an
+        // unloaded module) can have the same suffix. Require an explicit map.
+        if client.is_absolute() {
+            return client.to_owned();
+        }
+
         let components = client.components().collect::<Vec<_>>();
 
         for kept in (1..=components.len()).rev() {

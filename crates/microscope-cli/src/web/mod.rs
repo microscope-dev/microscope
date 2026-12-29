@@ -7,6 +7,7 @@ pub mod frame;
 mod hub;
 mod processes;
 mod runs;
+mod scope;
 mod target;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -506,6 +507,15 @@ async fn serve_page(app: Arc<App>, role: Role, mut socket: WebSocket) {
         tokio::select! {
             frame = frames.recv() => {
                 let message = match frame {
+                    Some(Frame::Text(text)) if role == Role::View => {
+                        let root = app.root.clone();
+                        // Canonicalization can touch network mounts. Keep it out of the shared hub.
+                        match tokio::task::spawn_blocking(move || scope::viewer_frame(text, &root)).await {
+                            Ok(Some(filtered)) => Message::Text(filtered.into()),
+                            Ok(None) => continue,
+                            Err(_) => break,
+                        }
+                    }
                     Some(Frame::Text(text)) => Message::Text(text.into()),
                     Some(Frame::Binary(bytes)) => Message::Binary(bytes.into()),
                     None => break,

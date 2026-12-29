@@ -60,6 +60,17 @@ fn modules_and_sources_describe_the_loaded_program() {
             .any(|source| source["path"] == source_path("c/basic.c"))
     );
 
+    let other = json!({"path": "/another-checkout/basic.c"});
+    let hints = dap.request(
+        "breakpointLocations",
+        json!({"source":other, "line":1, "endLine":14}),
+    );
+    assert_eq!(hints["breakpoints"], json!([]));
+    let response = dap.request(
+        "setBreakpoints",
+        json!({"source":other,"breakpoints":[{"line":10}]}),
+    );
+    assert_eq!(response["breakpoints"][0]["verified"], false);
     dap.finish();
 }
 

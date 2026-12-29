@@ -264,6 +264,7 @@ export function createSourceEditor(
     options.onToggle(view.state.doc.lineAt(view.state.selection.main.head).number);
     return true;
   };
+  let revealing = false;
   const view = new EditorView({
     parent,
     state: EditorState.create({
@@ -281,7 +282,7 @@ export function createSourceEditor(
         EditorView.contentAttributes.of({ "aria-label": options.label, tabindex: "0" }),
         keymap.of([{ key: "F9", run: toggleAtCursor }]),
         EditorView.updateListener.of((update) => {
-          if (update.selectionSet && update.view.hasFocus) {
+          if (!revealing && update.selectionSet && update.view.hasFocus) {
             options.onCursor(update.state.doc.lineAt(update.state.selection.main.head).number);
           }
         }),
@@ -318,8 +319,18 @@ export function createSourceEditor(
     reveal(line) {
       const at = lineStart(view.state, line);
       // Text that stays put is easier to follow, so stepping only scrolls to leave the screen.
-      if (at !== null && (unplaced || !inView(at))) {
-        view.dispatch({ effects: EditorView.scrollIntoView(at, { y: "center" }) });
+      if (at !== null) {
+        // F9 and keyboard navigation use the actual cursor, even after a deep link.
+        revealing = true;
+        try {
+          view.dispatch({
+            selection: { anchor: at },
+            effects:
+              unplaced || !inView(at) ? [EditorView.scrollIntoView(at, { y: "center" })] : [],
+          });
+        } finally {
+          revealing = false;
+        }
       }
       unplaced = false;
     },
