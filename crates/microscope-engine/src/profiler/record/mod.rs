@@ -182,7 +182,11 @@ fn match_exited_v8_builtin_copy(
     let page = crate::unwind::code_copies::PAGE;
     let mapped_len = code.end.checked_sub(code.start)?;
     v8.iter().find_map(|&(_, mapped, image, info)| {
-        let (start, end) = image.copied.or_else(|| v8_builtins_span(&info.image))?;
+        let (start, end) = image.copied.or_else(|| {
+            *image
+                .v8_builtins_span
+                .get_or_init(|| v8_builtins_span(&info.image))
+        })?;
         let length = end.get().checked_sub(start.get())?;
         let aligned = (length.checked_add(page - 1)?) & !(page - 1);
         (length > 0 && mapped_len == aligned).then_some((*mapped, start, length))

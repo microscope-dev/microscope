@@ -256,7 +256,7 @@ opt-level = 0
 debug = 0
 
 [profile.test.package.microscope-core]
-opt-level = 0
+opt-level = 1
 debug = 0
 
 [profile.test.package.microscope-infra]
@@ -264,7 +264,7 @@ opt-level = 0
 debug = 0
 
 [profile.test.package.microscope-primitives]
-opt-level = 0
+opt-level = 1
 debug = 0
 
 [profile.test.package.microscope-expr]

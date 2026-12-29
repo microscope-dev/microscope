@@ -17,8 +17,9 @@ use crate::profiler::{
     RecordOptions, SampleSource, SampledStack, StackEnding, StackView, Stopping, record,
 };
 use crate::{
-    BreakpointSpec, Debugger, DebuggerHandle, Evaluation, Expression, LaunchOptions, LineNumber,
-    StepKind, StopReason, TaskSnapshot, UnwindTermination, VariableState,
+    BreakpointSpec, DebugFileOptions, Debugger, DebuggerHandle, Evaluation, Expression,
+    LaunchOptions, LineNumber, Program, StepKind, StopReason, TaskSnapshot, UnwindTermination,
+    VariableState,
 };
 
 static SEQ: AtomicU64 = AtomicU64::new(1);
@@ -33,16 +34,58 @@ fn temp_dir(tag: &str) -> PathBuf {
     fs::canonicalize(&dir).unwrap_or(dir)
 }
 
-fn tokio_fixture_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/rust/tokio")
+fn workspace_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// Builds the Tokio programs, and says where they are.
+fn tokio_fixture_dir() -> PathBuf {
+    workspace_root().join("tests/fixtures/rust/tokio")
+}
+
+fn newest_mtime(path: &Path) -> Option<std::time::SystemTime> {
+    if path.is_file() {
+        return fs::metadata(path).ok()?.modified().ok();
+    }
+    let mut newest = None;
+    for entry in fs::read_dir(path).ok()?.flatten() {
+        if let Some(m) = newest_mtime(&entry.path()) {
+            newest = Some(newest.map_or(m, |cur: std::time::SystemTime| cur.max(m)));
+        }
+    }
+    newest
+}
+
+/// Returns the pre-built macOS Tokio fixture directory (`build/tokio-darwin-target/debug`),
+/// building into that persistent workspace target dir only when missing or stale.
 fn build_tokio_fixtures() -> PathBuf {
-    let target_dir = std::env::temp_dir().join("microscope-macos-tokio-fixture-target");
+    let target_dir = workspace_root().join("build/tokio-darwin-target");
+    let debug_dir = target_dir.join("debug");
+    let bins = ["workers", "panics", "steps"];
+
+    let src_dir = tokio_fixture_dir();
+    let newest_src = [
+        "Cargo.toml",
+        "Cargo.lock",
+        "truth",
+        "workers",
+        "panics",
+        "steps",
+    ]
+    .into_iter()
+    .filter_map(|rel| newest_mtime(&src_dir.join(rel)))
+    .max();
+    let up_to_date = bins.iter().all(|bin| {
+        fs::metadata(debug_dir.join(bin))
+            .and_then(|m| m.modified())
+            .is_ok_and(|bin_mtime| newest_src.is_none_or(|src_mtime| bin_mtime >= src_mtime))
+    });
+    if up_to_date {
+        return debug_dir;
+    }
+
     let build = |network: &[&str]| {
         Command::new("cargo")
-            .current_dir(tokio_fixture_dir())
+            .current_dir(&src_dir)
             .args(["build", "-p", "workers", "-p", "panics", "-p", "steps"])
             .args(["--features", "workers/wrapped"])
             .args(network)
@@ -57,91 +100,88 @@ fn build_tokio_fixtures() -> PathBuf {
         build(&["--offline"]) || build(&[]),
         "cargo build tokio fixtures failed"
     );
-    target_dir.join("debug")
+    debug_dir
 }
 
-/// 1) Live Tokio runtime + Rust panic hook on macOS arm64: builds the real
-///    `tests/fixtures/rust/tokio/{workers,panics}` binaries with full DWARF to
-///    verify `ThreadLocal::MachOTlv`, Darwin `Lock::PthreadOnceBox`, live async
-///    task inspection, and Rust panic argument decoding (`X0`/`X1`).
+/// 1a) Live Tokio async task inspection on macOS arm64 via `ThreadLocal::MachOTlv`
+///     and Darwin `Lock::PthreadOnceBox`.
 #[tokio::test]
-async fn live_macos_tokio_debugger_and_rust_panic() {
-    let bin = build_tokio_fixtures();
-    let (workers_bin, panics_bin) = (bin.join("workers"), bin.join("panics"));
+async fn live_macos_tokio_workers_async_tasks() {
+    let workers_bin = build_tokio_fixtures().join("workers");
 
-    // 1a) Live Tokio async task inspection via `ThreadLocal::MachOTlv` +
-    //     Darwin `Lock::PthreadOnceBox`.
-    {
-        let debugger = Debugger::new(&workers_bin).expect("create debugger for tokio workers");
-        let handle = debugger.handle();
+    let debugger = Debugger::new(&workers_bin).expect("create debugger for tokio workers");
+    let handle = debugger.handle();
 
-        handle
-            .add_breakpoint(BreakpointSpec::Function("truth_reached".into()))
-            .await
-            .expect("set truth_reached breakpoint");
+    handle
+        .add_breakpoint(BreakpointSpec::Function("truth_reached".into()))
+        .await
+        .expect("set truth_reached breakpoint");
 
-        let reason = handle.run().await.expect("launch tokio workers");
-        assert!(
-            matches!(reason, StopReason::Breakpoint { .. }),
-            "expected breakpoint at truth_reached, got {reason:?}"
-        );
+    let reason = handle.run().await.expect("launch tokio workers");
+    assert!(
+        matches!(reason, StopReason::Breakpoint { .. }),
+        "expected breakpoint at truth_reached, got {reason:?}"
+    );
 
-        let page = handle
-            .tasks(None, 64)
-            .await
-            .expect("read live Tokio tasks on macOS arm64");
-        eprintln!(
-            "macOS Tokio live tasks: count={} gaps={:?} first={:?}",
-            page.tasks.len(),
-            page.gaps,
-            page.tasks.first()
-        );
-        assert!(
-            page.tasks.len() >= 8,
-            "expected >= 8 live Tokio tasks on macOS arm64, got {} (gaps={:?})",
-            page.tasks.len(),
-            page.gaps
-        );
+    let page = handle
+        .tasks(None, 64)
+        .await
+        .expect("read live Tokio tasks on macOS arm64");
+    eprintln!(
+        "macOS Tokio live tasks: count={} gaps={:?} first={:?}",
+        page.tasks.len(),
+        page.gaps,
+        page.tasks.first()
+    );
+    assert!(
+        page.tasks.len() >= 8,
+        "expected >= 8 live Tokio tasks on macOS arm64, got {} (gaps={:?})",
+        page.tasks.len(),
+        page.gaps
+    );
 
-        the_awaits_of_waiting_tasks_are_whole(&handle, &page.tasks).await;
+    the_awaits_of_waiting_tasks_are_whole(&handle, &page.tasks).await;
 
-        let _ = handle.kill().await;
-    }
-
-    // 1b) Live Rust panic exception hook on arm64 (`X0`/`X1`).
-    {
-        let debugger = Debugger::new(&panics_bin).expect("create Rust panic debugger");
-        let handle = debugger.handle();
-
-        let reason = handle
-            .run_with(LaunchOptions {
-                arguments: vec!["main".into()],
-                ..LaunchOptions::default()
-            })
-            .await
-            .expect("launch Rust panic fixture");
-        eprintln!("macOS Rust panic stop: {reason:?}");
-        assert!(
-            matches!(
-                &reason,
-                StopReason::LanguageException(exc)
-                    if exc.message.contains("in main")
-                        || exc.value.as_deref().is_some_and(|v| v.contains("in main"))
-            ),
-            "expected Rust panic LanguageException, got {reason:?}"
-        );
-
-        let _ = handle.kill().await;
-    }
-
-    // 1c) `next` over an `.await`. One test builds these programs, since Cargo
-    //     replaces them on every build.
-    next_over_a_pending_await_stays_with_its_task(&bin.join("steps")).await;
+    let _ = handle.kill().await;
 }
 
-/// `next` over an `.await` ends on the next line of the same task, though two
-/// others run the same functions.
-/// Most of them wait behind a `Pin<Box<dyn Future>>`.
+/// 1b) Live Rust panic exception hook on macOS arm64 (`X0`/`X1`).
+#[tokio::test]
+async fn live_macos_rust_panic_exception() {
+    let panics_bin = build_tokio_fixtures().join("panics");
+
+    let debugger = Debugger::new(&panics_bin).expect("create Rust panic debugger");
+    let handle = debugger.handle();
+
+    let reason = handle
+        .run_with(LaunchOptions {
+            arguments: vec!["main".into()],
+            ..LaunchOptions::default()
+        })
+        .await
+        .expect("launch Rust panic fixture");
+    eprintln!("macOS Rust panic stop: {reason:?}");
+    assert!(
+        matches!(
+            &reason,
+            StopReason::LanguageException(exc)
+                if exc.message.contains("in main")
+                    || exc.value.as_deref().is_some_and(|v| v.contains("in main"))
+        ),
+        "expected Rust panic LanguageException, got {reason:?}"
+    );
+
+    let _ = handle.kill().await;
+}
+
+/// 1c) `next` over a pending `.await` stays with its task on macOS arm64.
+#[tokio::test]
+async fn live_macos_tokio_next_over_pending_await() {
+    let steps = build_tokio_fixtures().join("steps");
+    next_over_a_pending_await_stays_with_its_task(&steps).await;
+}
+
+/// Most waiting tasks sit behind a `Pin<Box<dyn Future>>`.
 async fn the_awaits_of_waiting_tasks_are_whole(handle: &DebuggerHandle, tasks: &[TaskSnapshot]) {
     for task in tasks.iter().filter(|task| task.thread.is_none()) {
         let selected = handle.select_context(task.id).await;
@@ -151,6 +191,41 @@ async fn the_awaits_of_waiting_tasks_are_whole(handle: &DebuggerHandle, tasks: &
     }
 }
 
+async fn step_over_await_case(program: Program, from_line: u64, to_line: u64, label: &str) {
+    let debugger = Debugger::for_program(program).expect("open the program");
+    let handle = debugger.handle();
+    let breakpoint = handle
+        .add_breakpoint(BreakpointSpec::Source {
+            path: "steps/src/main.rs".into(),
+            line: LineNumber::new(from_line).expect("one-based"),
+        })
+        .await
+        .expect("break at the await");
+    let reason = handle.run().await.expect("run to the await");
+    assert!(
+        matches!(reason, StopReason::Breakpoint { .. }),
+        "{label}: {reason:?}"
+    );
+    handle
+        .remove_breakpoint(breakpoint.id)
+        .await
+        .expect("remove the breakpoint");
+
+    let task = stopped_task(&handle).await;
+    let kind = StepKind::OverSource;
+    assert_eq!(
+        handle.step(kind).await.expect("step over the await"),
+        StopReason::Step { kind },
+        "{label}"
+    );
+
+    let place = handle.current_location().await.expect("where it stopped");
+    let stopped = place.image.source.map(|source| source.line.get());
+    assert_eq!(stopped, Some(to_line), "{label}");
+    assert_eq!(stopped_task(&handle).await, task, "{label}");
+    handle.kill().await.expect("end the program");
+}
+
 async fn next_over_a_pending_await_stays_with_its_task(steps: &Path) {
     let source = fs::read_to_string(tokio_fixture_dir().join("steps/src/main.rs"))
         .expect("read the source of steps");
@@ -158,46 +233,34 @@ async fn next_over_a_pending_await_stays_with_its_task(steps: &Path) {
         let at = source.lines().position(|line| line.contains(marker));
         1 + u64::try_from(at.expect(marker)).expect("small")
     };
+    let program = Program::load(steps, &DebugFileOptions::default()).expect("load steps program");
 
-    for (from, to) in [
-        ("// AWAIT: inner", "// STEP: inner-after"),
-        ("// AWAIT: outer", "// STEP: outer-after"),
-        ("// STEP: task", "// AWAIT: rounds"),
-        ("// AWAIT: rounds", "truth::end(me);"),
-    ] {
-        let debugger = Debugger::new(steps).expect("open the program");
-        let handle = debugger.handle();
-        let breakpoint = handle
-            .add_breakpoint(BreakpointSpec::Source {
-                path: "steps/src/main.rs".into(),
-                line: LineNumber::new(line(from)).expect("one-based"),
-            })
-            .await
-            .expect("break at the await");
-        let reason = handle.run().await.expect("run to the await");
-        assert!(
-            matches!(reason, StopReason::Breakpoint { .. }),
-            "{reason:?}"
-        );
-        handle
-            .remove_breakpoint(breakpoint.id)
-            .await
-            .expect("remove the breakpoint");
-
-        let task = stopped_task(&handle).await;
-        let kind = StepKind::OverSource;
-        assert_eq!(
-            handle.step(kind).await.expect("step over the await"),
-            StopReason::Step { kind },
-            "{from}"
-        );
-
-        let place = handle.current_location().await.expect("where it stopped");
-        let stopped = place.image.source.map(|source| source.line.get());
-        assert_eq!(stopped, Some(line(to)), "{from}");
-        assert_eq!(stopped_task(&handle).await, task, "{from}");
-        handle.kill().await.expect("end the program");
-    }
+    tokio::join!(
+        step_over_await_case(
+            program.clone(),
+            line("// AWAIT: inner"),
+            line("// STEP: inner-after"),
+            "// AWAIT: inner",
+        ),
+        step_over_await_case(
+            program.clone(),
+            line("// AWAIT: outer"),
+            line("// STEP: outer-after"),
+            "// AWAIT: outer",
+        ),
+        step_over_await_case(
+            program.clone(),
+            line("// STEP: task"),
+            line("// AWAIT: rounds"),
+            "// STEP: task",
+        ),
+        step_over_await_case(
+            program,
+            line("// AWAIT: rounds"),
+            line("truth::end(me);"),
+            "// AWAIT: rounds",
+        ),
+    );
 }
 
 async fn stopped_task(handle: &crate::DebuggerHandle) -> u64 {
@@ -571,7 +634,7 @@ else:
         let mut cmd = Command::new(&py_exe);
         cmd.arg(&script);
         let options = RecordOptions {
-            source: SampleSource::Clock { rate: 499 },
+            source: SampleSource::Clock { rate: 999 },
             fallback_to_clock: false,
             off_cpu: false,
             ..RecordOptions::default()
@@ -644,20 +707,29 @@ else:
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// 4) Live Node.js 24 on macOS arm64: verifies Mach-O V8/Node extraction,
-///    userspace V8 profiler stack walking, live JS source breakpoints via
-///    the inspector protocol, JS frame/locals inspection, and async timer tasks.
-#[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "end-to-end Node.js 24 profiler, live JS debugger breakpoint, locals, and async tasks gate"
-)]
-async fn live_macos_node_24_profiler_and_debugger() {
-    let dir = temp_dir("node");
+fn host_node_exe() -> PathBuf {
+    PathBuf::from(
+        String::from_utf8(
+            Command::new("node")
+                .args(["-p", "process.execPath"])
+                .output()
+                .expect("locate node")
+                .stdout,
+        )
+        .expect("utf8 path")
+        .trim(),
+    )
+}
+
+/// 4a) Live Node.js 24 on macOS arm64: verifies Mach-O V8/Node extraction and
+///     userspace V8 profiler stack walking.
+#[test]
+fn live_macos_node_24_profiler() {
+    let dir = temp_dir("node-profile");
     let script = dir.join("workload.js");
     fs::write(
         &script,
-        r#"function jsHotLeaf(n) {
+        r"function jsHotLeaf(n) {
   let acc = 0;
   for (let i = 0; i < n; i++) {
     acc = (acc + (i * 3)) | 0;
@@ -666,14 +738,78 @@ async fn live_macos_node_24_profiler_and_debugger() {
 }
 
 function jsOuterDriver() {
+  const deadline = performance.now() + 150;
   let total = 0;
-  for (let i = 0; i < 400; i++) {
-    total = (total + jsHotLeaf(1000000)) | 0;
-  }
+  do {
+    total = (total + jsHotLeaf(500000)) | 0;
+  } while (performance.now() < deadline);
   return total;
 }
 
-function jsBpTarget(val) {
+console.log(jsOuterDriver());
+",
+    )
+    .expect("write workload.js");
+
+    let node_exe = host_node_exe();
+    let mut cmd = Command::new(&node_exe);
+    cmd.arg(&script);
+    let options = RecordOptions {
+        source: SampleSource::Clock { rate: 999 },
+        fallback_to_clock: false,
+        off_cpu: false,
+        ..RecordOptions::default()
+    };
+    let recording = record(cmd, &options).expect("record Node.js 24 script");
+    assert!(recording.status.success());
+    let top = recording.profile.top(StackView::Code);
+    eprintln!(
+        "macOS Node.js 24 profile: samples={} top={:?}",
+        recording.profile.samples(),
+        &top[..top.len().min(10)]
+    );
+    assert!(
+        top.iter().any(|f| f.name.contains("jsHotLeaf")),
+        "expected jsHotLeaf in Node.js profile; top={top:?}"
+    );
+    assert!(
+        top.iter().any(|f| f.name.contains("jsOuterDriver")),
+        "expected jsOuterDriver in Node.js profile; top={top:?}"
+    );
+
+    // The driver does almost nothing but call the other.
+    let stacks = recording.profile.stacks();
+    let has = |stack: &&SampledStack, name: &str| {
+        stack
+            .functions
+            .iter()
+            .any(|function| function.contains(name))
+    };
+    let driven = stacks.iter().filter(|stack| has(stack, "jsOuterDriver"));
+    let hot = driven
+        .clone()
+        .filter(|stack| has(stack, "jsHotLeaf"))
+        .count();
+    let driven = driven.count();
+    assert!(
+        hot * 100 >= driven * 90,
+        "{hot} of {driven} samples name jsHotLeaf"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// 4b) Live Node.js 24 on macOS arm64: verifies live JS source breakpoints via
+///     the inspector protocol, JS frame/locals inspection, and async timer tasks.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end Node.js 24 live JS debugger breakpoint, locals, and async tasks gate"
+)]
+async fn live_macos_node_24_debugger() {
+    let dir = temp_dir("node-debug");
+    let script = dir.join("debug.js");
+    let script_src = r"function jsBpTarget(val) {
   const doubled = val * 2;
   return doubled + 1;
 }
@@ -685,176 +821,116 @@ function jsCaller() {
   return ans;
 }
 
-if (process.argv[2] === "debug") {
-  console.log(jsCaller());
-} else {
-  console.log(jsOuterDriver());
-}
-"#,
+console.log(jsCaller());
+";
+    fs::write(&script, script_src).expect("write debug.js");
+    let bp_line = 1 + u64::try_from(
+        script_src
+            .lines()
+            .position(|line| line.contains("return doubled + 1;"))
+            .expect("bp line"),
     )
-    .expect("write workload.js");
+    .expect("small line");
 
-    let node_exe = PathBuf::from(
-        String::from_utf8(
-            Command::new("node")
-                .args(["-p", "process.execPath"])
-                .output()
-                .expect("locate node")
-                .stdout,
-        )
-        .expect("utf8 path")
-        .trim(),
-    );
+    let node_exe = host_node_exe();
+    let debugger = Debugger::new(&node_exe).expect("create Node.js debugger");
+    let handle = debugger.handle();
 
-    // 4a) V8 profiler userspace stack walking on macOS arm64.
-    {
-        let mut cmd = Command::new(&node_exe);
-        cmd.arg(&script);
-        let options = RecordOptions {
-            source: SampleSource::Clock { rate: 499 },
-            fallback_to_clock: false,
-            off_cpu: false,
-            ..RecordOptions::default()
-        };
-        let recording = record(cmd, &options).expect("record Node.js 24 script");
-        assert!(recording.status.success());
-        let top = recording.profile.top(StackView::Code);
-        eprintln!(
-            "macOS Node.js 24 profile: samples={} top={:?}",
-            recording.profile.samples(),
-            &top[..top.len().min(10)]
-        );
-        assert!(
-            top.iter().any(|f| f.name.contains("jsHotLeaf")),
-            "expected jsHotLeaf in Node.js profile; top={top:?}"
-        );
-        assert!(
-            top.iter().any(|f| f.name.contains("jsOuterDriver")),
-            "expected jsOuterDriver in Node.js profile; top={top:?}"
-        );
-
-        // The driver does almost nothing but call the other.
-        let stacks = recording.profile.stacks();
-        let has = |stack: &&SampledStack, name: &str| {
-            stack
-                .functions
-                .iter()
-                .any(|function| function.contains(name))
-        };
-        let driven = stacks.iter().filter(|stack| has(stack, "jsOuterDriver"));
-        let hot = driven
-            .clone()
-            .filter(|stack| has(stack, "jsHotLeaf"))
-            .count();
-        let driven = driven.count();
-        assert!(
-            hot * 100 >= driven * 90,
-            "{hot} of {driven} samples name jsHotLeaf"
-        );
-    }
-
-    // 4b) Live Node.js debugger breakpoint + JS backtrace + async timer tasks.
-    {
-        let debugger = Debugger::new(&node_exe).expect("create Node.js debugger");
-        let handle = debugger.handle();
-
-        let bp = handle
-            .add_breakpoint_with(
-                BreakpointSpec::Source {
-                    path: script.clone(),
-                    line: LineNumber::new(19).expect("line 19"), // `return doubled + 1;`
-                },
-                crate::BreakpointOptions {
-                    pending: true,
-                    ..crate::BreakpointOptions::default()
-                },
-            )
-            .await
-            .expect("set Node.js source breakpoint");
-        eprintln!("macOS Node.js breakpoint added: {bp:?}");
-
-        let hit = if let Ok(res) = tokio::time::timeout(
-            std::time::Duration::from_secs(12),
-            handle.run_with(LaunchOptions {
-                arguments: vec![script.as_os_str().to_os_string(), "debug".into()],
-                ..LaunchOptions::default()
-            }),
+    let bp = handle
+        .add_breakpoint_with(
+            BreakpointSpec::Source {
+                path: script.clone(),
+                line: LineNumber::new(bp_line).expect("one-based line"),
+            },
+            crate::BreakpointOptions {
+                pending: true,
+                ..crate::BreakpointOptions::default()
+            },
         )
         .await
+        .expect("set Node.js source breakpoint");
+    eprintln!("macOS Node.js breakpoint added: {bp:?}");
+
+    let hit = if let Ok(res) = tokio::time::timeout(
+        std::time::Duration::from_secs(12),
+        handle.run_with(LaunchOptions {
+            arguments: vec![script.as_os_str().to_os_string()],
+            ..LaunchOptions::default()
+        }),
+    )
+    .await
+    {
+        res.expect("run node")
+    } else {
+        let dump = dir.join("flight.log");
+        #[cfg(debug_assertions)]
         {
-            res.expect("run node")
-        } else {
-            let dump = dir.join("flight.log");
-            #[cfg(debug_assertions)]
-            {
-                let _ = crate::flight_recorder::dump(&dump);
-                if let Ok(text) = fs::read_to_string(&dump) {
-                    let lines: Vec<&str> = text.lines().collect();
-                    let start = lines.len().saturating_sub(80);
-                    eprintln!(
-                        "=== flight recorder tail ===\n{}",
-                        lines[start..].join("\n")
-                    );
-                }
+            let _ = crate::flight_recorder::dump(&dump);
+            if let Ok(text) = fs::read_to_string(&dump) {
+                let lines: Vec<&str> = text.lines().collect();
+                let start = lines.len().saturating_sub(80);
+                eprintln!(
+                    "=== flight recorder tail ===\n{}",
+                    lines[start..].join("\n")
+                );
             }
-            let _ = handle.kill().await;
-            panic!("timed out waiting for Node.js breakpoint stop");
-        };
-        eprintln!("macOS Node.js breakpoint stop: {hit:?}");
-        assert!(
-            matches!(hit, StopReason::Breakpoint { .. }),
-            "expected Node.js breakpoint stop, got {hit:?}"
-        );
-
-        let bt = handle.backtrace().await.expect("unwind Node.js frames");
-        let js_frame = bt
-            .frames
-            .iter()
-            .find(|f| {
-                f.recorded
-                    .as_ref()
-                    .is_some_and(|r| r.function.as_ref() == "jsBpTarget")
-            })
-            .unwrap_or_else(|| panic!("expected jsBpTarget in live Node.js frames: {bt:?}"));
-        assert!(
-            bt.frames.iter().any(|f| {
-                f.recorded
-                    .as_ref()
-                    .is_some_and(|r| r.function.as_ref() == "jsCaller")
-            }),
-            "expected jsCaller in live Node.js frames: {bt:?}"
-        );
-
-        handle
-            .select_frame(js_frame.id)
-            .await
-            .expect("select jsBpTarget frame");
-        let vars = handle.variables().await.expect("inspect JS locals");
-        eprintln!("macOS Node.js locals: {vars:?}");
-        assert!(
-            vars.variables
-                .iter()
-                .any(|v| v.name.as_ref() == "doubled" && format!("{v:?}").contains("42")),
-            "expected doubled=42 in JS locals: {vars:?}"
-        );
-
-        let tasks = handle
-            .tasks(None, 32)
-            .await
-            .expect("inspect Node.js async tasks");
-        eprintln!("macOS Node.js tasks: {tasks:?}");
-        assert!(
-            tasks.tasks.iter().any(|t| {
-                t.labels
-                    .iter()
-                    .any(|(k, v)| k.as_ref() == "type" && v.as_ref() == "Timeout")
-            }),
-            "expected pending Timeout handle in Node.js tasks: {tasks:?}"
-        );
-
+        }
         let _ = handle.kill().await;
-    }
+        panic!("timed out waiting for Node.js breakpoint stop");
+    };
+    eprintln!("macOS Node.js breakpoint stop: {hit:?}");
+    assert!(
+        matches!(hit, StopReason::Breakpoint { .. }),
+        "expected Node.js breakpoint stop, got {hit:?}"
+    );
 
+    let bt = handle.backtrace().await.expect("unwind Node.js frames");
+    let js_frame = bt
+        .frames
+        .iter()
+        .find(|f| {
+            f.recorded
+                .as_ref()
+                .is_some_and(|r| r.function.as_ref() == "jsBpTarget")
+        })
+        .unwrap_or_else(|| panic!("expected jsBpTarget in live Node.js frames: {bt:?}"));
+    assert!(
+        bt.frames.iter().any(|f| {
+            f.recorded
+                .as_ref()
+                .is_some_and(|r| r.function.as_ref() == "jsCaller")
+        }),
+        "expected jsCaller in live Node.js frames: {bt:?}"
+    );
+
+    handle
+        .select_frame(js_frame.id)
+        .await
+        .expect("select jsBpTarget frame");
+    let vars = handle.variables().await.expect("inspect JS locals");
+    eprintln!("macOS Node.js locals: {vars:?}");
+    assert!(
+        vars.variables
+            .iter()
+            .any(|v| v.name.as_ref() == "doubled" && format!("{v:?}").contains("42")),
+        "expected doubled=42 in JS locals: {vars:?}"
+    );
+
+    let tasks = handle
+        .tasks(None, 32)
+        .await
+        .expect("inspect Node.js async tasks");
+    eprintln!("macOS Node.js tasks: {tasks:?}");
+    assert!(
+        tasks.tasks.iter().any(|t| {
+            t.labels
+                .iter()
+                .any(|(k, v)| k.as_ref() == "type" && v.as_ref() == "Timeout")
+        }),
+        "expected pending Timeout handle in Node.js tasks: {tasks:?}"
+    );
+
+    let _ = handle.kill().await;
     let _ = fs::remove_dir_all(&dir);
 }
 

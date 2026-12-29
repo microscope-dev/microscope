@@ -64,9 +64,14 @@ pub fn normalize_cpp(demangled: &str) -> String {
 
 /// Returns `true` if `raw_mangled` (ELF or Mach-O) demangles to `canonical`
 /// after ABI normalization, pre-filtering cheaply with `clue`.
+#[cfg(test)]
 #[must_use]
 pub fn matches_cpp(raw_mangled: &str, clue: &str, canonical: &str) -> bool {
-    if !raw_mangled.contains(clue) && !Clue::of(clue).is_in(raw_mangled) {
+    matches_cpp_clue(raw_mangled, Clue::of(clue), canonical)
+}
+
+fn matches_cpp_clue(raw_mangled: &str, clue: Clue<'_>, canonical: &str) -> bool {
+    if !clue.is_in(raw_mangled) {
         return false;
     }
     let Some(demangled) = demangle(raw_mangled) else {
@@ -227,9 +232,10 @@ impl<'a, 'data> ExtractorSymbols<'a, 'data> {
     /// canonical signature.
     #[must_use]
     pub fn find_cpp_function(&self, clue: &str, canonical: &str) -> Option<(u64, u64)> {
+        let clue = Clue::of(clue);
         let mut found = None;
         for &(raw, _, addr, size) in &self.text_fns {
-            if !matches_cpp(raw, clue, canonical) {
+            if !matches_cpp_clue(raw, clue, canonical) {
                 continue;
             }
             let value = (addr, size);

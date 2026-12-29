@@ -328,6 +328,7 @@ mod tests {
             v8: false,
             bun: false,
             code_keepers: std::sync::OnceLock::new(),
+            v8_builtins_span: std::sync::OnceLock::new(),
             copied: None,
             pending: None,
         }

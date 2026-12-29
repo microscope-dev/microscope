@@ -436,6 +436,7 @@ impl Processor {
             deferred: None,
             generated: false,
             code_keepers: std::sync::OnceLock::new(),
+            v8_builtins_span: std::sync::OnceLock::new(),
             copied: None,
             pending: Some(Pending {
                 path: path.to_owned(),
@@ -954,6 +955,7 @@ impl Processor {
             deferred: None,
             generated: false,
             code_keepers: std::sync::OnceLock::new(),
+            v8_builtins_span: std::sync::OnceLock::new(),
             copied: None,
             pending: None,
         });

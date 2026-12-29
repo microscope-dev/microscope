@@ -695,19 +695,8 @@ fn assert_conformance_module(compiled: &crate::CompiledVisualModule, expected_pr
     );
 }
 
-#[test]
 #[allow(clippy::too_many_lines)]
-fn c_sdk_full_conformance_zig_cc_and_clang() {
-    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap();
-    let scratch =
-        std::env::temp_dir().join(format!("microscope-visual-c-conf-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&scratch);
-    std::fs::create_dir_all(&scratch).unwrap();
-
+fn write_c_conformance_source(scratch: &std::path::Path) -> std::path::PathBuf {
     let c_src = scratch.join("conformance.c");
     std::fs::write(
         &c_src,
@@ -884,8 +873,30 @@ uint64_t draw(uint32_t which) {
 "#,
     )
     .unwrap();
+    c_src
+}
 
-    // Compile with zig cc
+fn c_sdk_scratch_dir(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let scratch = std::env::temp_dir().join(format!(
+        "microscope-visual-c-conf-{tag}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    (repo_root, scratch)
+}
+
+#[test]
+fn c_sdk_full_conformance_zig_cc() {
+    let (repo_root, scratch) = c_sdk_scratch_dir("zigcc");
+    let c_src = write_c_conformance_source(&scratch);
+
     let zig_wasm = scratch.join("conformance-zigcc.wasm");
     let st = std::process::Command::new("zig")
         .args([
@@ -909,7 +920,20 @@ uint64_t draw(uint32_t which) {
         .expect("run zig cc");
     assert!(st.success(), "zig cc failed");
 
-    // Compile the exact same C source with clang + wasm-ld
+    let engine = crate::VisualEngine::new();
+    let compiled = engine
+        .compile(&std::fs::read(&zig_wasm).unwrap())
+        .unwrap_or_else(|e| panic!("compile {}: {e}", zig_wasm.display()));
+    assert_conformance_module(&compiled, "c");
+
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+#[test]
+fn c_sdk_full_conformance_clang() {
+    let (repo_root, scratch) = c_sdk_scratch_dir("clang");
+    let c_src = write_c_conformance_source(&scratch);
+
     let clang_obj = scratch.join("conformance-clang.o");
     let clang_wasm = scratch.join("conformance-clang.wasm");
     let st_c = std::process::Command::new("clang")
@@ -944,12 +968,10 @@ uint64_t draw(uint32_t which) {
     assert!(st_ld.success(), "wasm-ld failed");
 
     let engine = crate::VisualEngine::new();
-    for path in [&zig_wasm, &clang_wasm] {
-        let compiled = engine
-            .compile(&std::fs::read(path).unwrap())
-            .unwrap_or_else(|e| panic!("compile {}: {e}", path.display()));
-        assert_conformance_module(&compiled, "c");
-    }
+    let compiled = engine
+        .compile(&std::fs::read(&clang_wasm).unwrap())
+        .unwrap_or_else(|e| panic!("compile {}: {e}", clang_wasm.display()));
+    assert_conformance_module(&compiled, "c");
 
     let _ = std::fs::remove_dir_all(&scratch);
 }

@@ -108,6 +108,8 @@ pub(super) struct Image {
 
     pub(super) code_keepers: std::sync::OnceLock<Vec<Arc<dyn crate::runtime_model::RuntimeModel>>>,
 
+    pub(super) v8_builtins_span: std::sync::OnceLock<Option<(ImageAddress, ImageAddress)>>,
+
     pub(super) copied: Option<(ImageAddress, ImageAddress)>,
 
     pub(super) pending: Option<Pending>,

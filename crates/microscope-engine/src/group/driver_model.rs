@@ -1058,8 +1058,10 @@ impl Harness {
 }
 
 fn run(scope: StopScope, ops: &[Op]) -> (Vec<String>, Vec<String>) {
+    // Pure in-memory channels: enable only timers (needed by `Debugger::shutdown`),
+    // omitting the kqueue/epoll I/O driver so `yield_now()` makes zero syscalls.
     let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
+        .enable_time()
         .build()
         .expect("a runtime");
     runtime.block_on(async {

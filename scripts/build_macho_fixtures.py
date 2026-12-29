@@ -15,6 +15,9 @@ ROOT = Path.cwd()
 SRC = ROOT / "tests/fixtures/macho"
 C_FIXTURES = ROOT / "tests/fixtures/c"
 GO_SERVER = ROOT / "tests/fixtures/go/server"
+TOKIO_DIR = ROOT / "tests/fixtures/rust/tokio"
+TOKIO_DARWIN_TARGET = ROOT / "build/tokio-darwin-target"
+DARWIN_TOKIO_BINS: tuple[str, ...] = ("workers", "panics", "steps")
 TEST_PROGRAMS = ROOT / "build/test-programs"
 OUT = TEST_PROGRAMS / "macho"
 STAMP = OUT / ".macho.stamp"
@@ -74,6 +77,16 @@ def inputs_hash() -> str:
             if gp.is_file():
                 h.update(str(gp.relative_to(ROOT)).encode())
                 h.update(gp.read_bytes())
+        for rel in ("Cargo.toml", "Cargo.lock", "truth", "workers", "panics", "steps"):
+            tp = TOKIO_DIR / rel
+            if tp.is_file():
+                h.update(str(tp.relative_to(ROOT)).encode())
+                h.update(tp.read_bytes())
+            elif tp.is_dir():
+                for tf in sorted(tp.rglob("*")):
+                    if tf.is_file():
+                        h.update(str(tf.relative_to(ROOT)).encode())
+                        h.update(tf.read_bytes())
     return h.hexdigest()
 
 
@@ -255,10 +268,39 @@ def _build_darwin_go_server(sign_script: Path) -> None:
         run([str(sign_script), "--get-task-allow", str(dst)])
 
 
+def _build_darwin_tokio_fixtures() -> None:
+    base = [
+        "cargo",
+        "build",
+        "--quiet",
+        "-p",
+        "workers",
+        "-p",
+        "panics",
+        "-p",
+        "steps",
+        "--features",
+        "workers/wrapped",
+        "--target-dir",
+        str(TOKIO_DARWIN_TARGET),
+    ]
+    env = os.environ.copy()
+    env["NIX_HARDENING_ENABLE"] = ""
+    res = subprocess.run([*base, "--offline"], cwd=TOKIO_DIR, env=env, text=True)
+    if res.returncode != 0:
+        res = subprocess.run(base, cwd=TOKIO_DIR, env=env, text=True)
+    if res.returncode != 0:
+        raise RuntimeError("cargo build failed for Darwin Tokio fixtures")
+
+
 def build_macho_fixtures() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     sig = inputs_hash()
-    darwin_ready = platform.system() != "Darwin" or (TEST_PROGRAMS / "server-go-o0").is_file()
+    tokio_debug = TOKIO_DARWIN_TARGET / "debug"
+    darwin_ready = platform.system() != "Darwin" or (
+        (TEST_PROGRAMS / "server-go-o0").is_file()
+        and all((tokio_debug / b).is_file() for b in DARWIN_TOKIO_BINS)
+    )
     if STAMP.is_file() and STAMP.read_text(encoding="utf-8").strip() == sig and darwin_ready:
         print(f"[cached] {OUT}", flush=True)
         return
@@ -266,6 +308,7 @@ def build_macho_fixtures() -> None:
     if platform.system() == "Darwin":
         build_darwin_fixtures()
         _build_darwin_go_server(ROOT / "scripts/sign.sh")
+        _build_darwin_tokio_fixtures()
     STAMP.write_text(sig + "\n", encoding="utf-8")
     print(f"[built ] {OUT}", flush=True)
 

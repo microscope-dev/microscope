@@ -24,6 +24,7 @@ fn exited_v8_process_maps_its_builtin_copy_instead_of_generated_code() {
         probes: None,
         copied: Some((ImageAddress::new(0x10_0000), ImageAddress::new(0x30_4d78))),
         code_keepers: std::sync::OnceLock::new(),
+        v8_builtins_span: std::sync::OnceLock::new(),
         anonymous: false,
         deferred: None,
         generated: false,
