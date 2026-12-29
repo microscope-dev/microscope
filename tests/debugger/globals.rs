@@ -1,4 +1,5 @@
 use super::*;
+use crate::support::evaluate_value;
 
 #[tokio::test]
 async fn structural_inspection_preserves_dots_in_global_roots_before_selecting_members() {
@@ -361,6 +362,39 @@ async fn rust_globals_preserve_module_qualification_and_honest_optimized_unavail
     );
 
     optimized.shutdown().await;
+}
+
+#[tokio::test]
+async fn go_code_names_what_its_package_has_without_the_package() {
+    let mut scenario = Scenario::launch("globals-go-o0");
+    scenario.add_breakpoint("shop.Check").await;
+    run_go_to_breakpoint(&mut scenario, "globals-go-o0").await;
+
+    // A parameter comes before the package's variable of the same name.
+    for (name, expected) in [("Stock", 1), ("packageValue", 6), ("Limit as i64", 10)] {
+        assert_eq!(
+            evaluate_value(&scenario, name).await.signed(),
+            expected,
+            "{name}"
+        );
+    }
+
+    let trace = scenario
+        .operation("backtrace", scenario.handle().backtrace())
+        .await;
+    scenario
+        .operation(
+            "select main",
+            scenario.handle().select_frame(trace.frames[1].id),
+        )
+        .await;
+    assert_eq!(
+        evaluate_value(&scenario, "packageValue").await.signed(),
+        161
+    );
+    let missing = microscope::Expression::parse("Limit").expect("an expression");
+    assert!(scenario.handle().evaluate(&missing).await.is_err());
+    scenario.shutdown().await;
 }
 
 #[tokio::test]

@@ -1,6 +1,10 @@
 package main
 
-import "runtime"
+import (
+	"runtime"
+
+	"globals/shop"
+)
 
 var packageValue int64 = 161
 var packageMutable int32 = 162
@@ -26,6 +30,7 @@ func inspectGlobals() {
 
 func main() {
 	inspectGlobals()
+	runtime.KeepAlive(shop.Check(shop.Stock - 4))
 	if globalSink != 323 {
 		globalSink = optimizedAway
 	}

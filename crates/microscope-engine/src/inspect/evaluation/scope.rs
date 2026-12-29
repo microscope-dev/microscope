@@ -304,6 +304,17 @@ impl<P: TargetRead> Frame<'_, P> {
         }
     }
 
+    /// The package of the frame's function, for one of Go.
+    fn go_package(&self) -> Option<&str> {
+        let (module, address, selected) = self.code?;
+        let instance = selected.or_else(|| module.image.locate(address).physical_instance)?;
+        let function = module.image.code_instance(instance)?.function();
+        let info = module.image.function(function)?.info();
+        (info.language == crate::SourceLanguage::Go)
+            .then(|| module.image.function_package(function))
+            .flatten()
+    }
+
     fn lookup_enumerator(&self, name: &str) -> Option<Lookup<StopObject>> {
         for module in self.modules() {
             let mut found = module
@@ -634,12 +645,20 @@ impl<P: TargetRead> Scope for Frame<'_, P> {
             return Ok(Lookup::NotFound);
         }
 
-        if let Some(global) = self.lookup_global(name)? {
-            return Ok(global);
-        }
+        // Go code names what its own package has without the package.
+        let packaged = (!outermost && !name.contains(['.', ':']))
+            .then(|| self.go_package())
+            .flatten()
+            .map(|package| format!("{package}.{name}"));
 
-        if let Some(found) = self.lookup_enumerator(name) {
-            return Ok(found);
+        for name in packaged.as_deref().into_iter().chain([name]) {
+            if let Some(global) = self.lookup_global(name)? {
+                return Ok(global);
+            }
+
+            if let Some(found) = self.lookup_enumerator(name) {
+                return Ok(found);
+            }
         }
 
         Ok(Lookup::NotFound)
