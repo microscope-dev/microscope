@@ -2,13 +2,10 @@
 //! `microscope visualizer watch`.
 
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::task::{Context as TaskContext, Poll};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result, anyhow};
@@ -18,7 +15,6 @@ use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
-use http_body::Frame;
 use microscope_visual::{
     Anchor, Control, Drawing, HostValue, Payload, Shape, ShapeBody, VisualEngine, encode_value,
 };
@@ -26,6 +22,7 @@ use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc};
 
 use super::{BuildArgs, WatchArgs, format_kb, run_build};
+use crate::telemetry_cli::uds_server::ChannelBody;
 
 fn json_to_host(value: &Value) -> HostValue {
     match value {
@@ -444,26 +441,6 @@ pub(super) struct WatchState {
     pub(super) tx: broadcast::Sender<String>,
 }
 
-struct SseStreamBody {
-    rx: mpsc::Receiver<Bytes>,
-}
-
-impl http_body::Body for SseStreamBody {
-    type Data = Bytes;
-    type Error = Infallible;
-
-    fn poll_frame(
-        mut self: Pin<&mut Self>,
-        cx: &mut TaskContext<'_>,
-    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
-        match self.rx.poll_recv(cx) {
-            Poll::Ready(Some(chunk)) => Poll::Ready(Some(Ok(Frame::data(chunk)))),
-            Poll::Ready(None) => Poll::Ready(None),
-            Poll::Pending => Poll::Pending,
-        }
-    }
-}
-
 pub(super) async fn watch_index(State(state): State<WatchState>) -> Response {
     let snap = state.snapshot.lock().map_or_else(
         |_| WatchSnapshot {
@@ -620,7 +597,7 @@ pub(super) async fn watch_events(State(state): State<WatchState>) -> Response {
                 HeaderValue::from_static("no"),
             ),
         ],
-        Body::new(SseStreamBody { rx }),
+        Body::new(ChannelBody { rx }),
     )
         .into_response()
 }

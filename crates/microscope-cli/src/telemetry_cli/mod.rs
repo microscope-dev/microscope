@@ -413,36 +413,6 @@ pub fn parse_byte_size(input: &str) -> Result<u64> {
         .ok_or_else(|| anyhow::anyhow!("byte size overflow in '{input}'"))
 }
 
-/// Converts civil date (UTC) to days since 1970-01-01 (Howard Hinnant's algorithm).
-const fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = (y - era * 400).cast_unsigned();
-    let m = month as u64;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + (day as u64) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe.cast_signed() - 719_468
-}
-
-/// Converts days since 1970-01-01 back to `(year, month, day)`.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "calendar month (1..=12) and day (1..=31) fit in u32"
-)]
-const fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097).cast_unsigned();
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe.cast_signed() + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    (year, m as u32, d as u32)
-}
-
 /// Formats Unix nanoseconds as RFC 3339 UTC (`YYYY-MM-DDTHH:MM:SS.mmmZ`).
 #[must_use]
 pub fn format_rfc3339_ns(ns: i64) -> String {
@@ -450,7 +420,7 @@ pub fn format_rfc3339_ns(ns: i64) -> String {
     let sub_ns = ns.rem_euclid(1_000_000_000);
     let days = secs.div_euclid(86_400);
     let sod = secs.rem_euclid(86_400);
-    let (year, month, day) = civil_from_days(days);
+    let (year, month, day) = microscope_primitives::time::civil_from_days(days);
     let hour = sod / 3600;
     let min = (sod % 3600) / 60;
     let sec = sod % 60;
@@ -468,91 +438,8 @@ pub fn parse_rfc3339_ns(input: &str) -> Result<i64> {
     if let Ok(raw) = s.parse::<i64>() {
         return Ok(raw);
     }
-    // Format: YYYY-MM-DD[T| ]HH:MM:SS[.frac](Z|+HH:MM|-HH:MM)
-    let min_len = 20;
-    if s.len() < min_len {
-        bail!("invalid RFC 3339 timestamp '{input}'");
-    }
-    let year: i64 = s
-        .get(0..4)
-        .and_then(|p| p.parse().ok())
-        .ok_or_else(|| anyhow::anyhow!("invalid year in '{input}'"))?;
-    let month: u32 = s
-        .get(5..7)
-        .and_then(|p| p.parse().ok())
-        .ok_or_else(|| anyhow::anyhow!("invalid month in '{input}'"))?;
-    let day: u32 = s
-        .get(8..10)
-        .and_then(|p| p.parse().ok())
-        .ok_or_else(|| anyhow::anyhow!("invalid day in '{input}'"))?;
-    let hour: i64 = s
-        .get(11..13)
-        .and_then(|p| p.parse().ok())
-        .ok_or_else(|| anyhow::anyhow!("invalid hour in '{input}'"))?;
-    let min: i64 = s
-        .get(14..16)
-        .and_then(|p| p.parse().ok())
-        .ok_or_else(|| anyhow::anyhow!("invalid minute in '{input}'"))?;
-    let sec: i64 = s
-        .get(17..19)
-        .and_then(|p| p.parse().ok())
-        .ok_or_else(|| anyhow::anyhow!("invalid second in '{input}'"))?;
-    if !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
-        || !(0..=23).contains(&hour)
-        || !(0..=59).contains(&min)
-        || !(0..=60).contains(&sec)
-    {
-        bail!("out-of-range date/time component in '{input}'");
-    }
-
-    let mut rest = s.get(19..).unwrap_or("");
-    let mut sub_ns: i64 = 0;
-    if let Some(after_dot) = rest.strip_prefix('.') {
-        let digits_end = after_dot
-            .find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(after_dot.len());
-        let frac = after_dot.get(..digits_end).unwrap_or("");
-        if !frac.is_empty() {
-            let mut padded = String::with_capacity(9);
-            for ch in frac.chars().take(9) {
-                padded.push(ch);
-            }
-            while padded.len() < 9 {
-                padded.push('0');
-            }
-            sub_ns = padded.parse().unwrap_or(0);
-        }
-        rest = after_dot.get(digits_end..).unwrap_or("");
-    }
-
-    let tz_offset_secs: i64 = if rest.eq_ignore_ascii_case("Z") {
-        0
-    } else if (rest.starts_with('+') || rest.starts_with('-')) && rest.len() == 6 {
-        let sign = if rest.starts_with('-') { -1 } else { 1 };
-        let th: i64 = rest
-            .get(1..3)
-            .and_then(|p| p.parse().ok())
-            .ok_or_else(|| anyhow::anyhow!("invalid tz hour in '{input}'"))?;
-        let tm: i64 = rest
-            .get(4..6)
-            .and_then(|p| p.parse().ok())
-            .ok_or_else(|| anyhow::anyhow!("invalid tz minute in '{input}'"))?;
-        sign * (th * 3600 + tm * 60)
-    } else {
-        bail!("invalid timezone suffix '{rest}' in '{input}' (expected Z or +/-HH:MM)");
-    };
-
-    let days = days_from_civil(year, month, day);
-    let total_secs = days
-        .checked_mul(86_400)
-        .and_then(|d| d.checked_add(hour * 3600 + min * 60 + sec))
-        .and_then(|d| d.checked_sub(tz_offset_secs))
-        .ok_or_else(|| anyhow::anyhow!("timestamp overflow in '{input}'"))?;
-    total_secs
-        .checked_mul(1_000_000_000)
-        .and_then(|n| n.checked_add(sub_ns))
-        .ok_or_else(|| anyhow::anyhow!("timestamp overflow in '{input}'"))
+    microscope_primitives::time::parse_rfc3339_ns_opts(s, false, true)
+        .ok_or_else(|| anyhow::anyhow!("invalid RFC 3339 timestamp '{input}'"))
 }
 
 /// Resolves `--since` / `--from` / `--to` into `(from_ns, to_ns)`.

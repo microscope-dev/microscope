@@ -63,6 +63,9 @@ fn parses_compound_durations_and_byte_sizes_and_rfc3339() {
     assert_eq!(format_rfc3339_ns(ts), "2026-12-11T15:30:45.123Z");
     let ts_offset = parse_rfc3339_ns("2026-12-11T10:30:45.123-05:00").unwrap();
     assert_eq!(ts_offset, ts);
+    assert_eq!(parse_rfc3339_ns(" 1234567890 ").unwrap(), 1_234_567_890);
+    assert!(parse_rfc3339_ns("not-a-timestamp").is_err());
+    assert!(parse_rfc3339_ns("2026-12-11T15:30:45").is_err());
 }
 
 #[test]
