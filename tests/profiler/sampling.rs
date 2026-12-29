@@ -1370,11 +1370,54 @@ fn the_recorded_command_keeps_each_argument_whole() {
 #[test]
 fn rusts_small_std_functions_count_for_their_caller() {
     let command = Command::new(Scenario::fixture("wrapped-rust"));
-    let recording = record(command, &RecordOptions::default()).expect("record");
+    let options = RecordOptions {
+        off_cpu: false,
+        stack: StackCopy::Bytes(SMALL_STACK_COPY),
+        ..RecordOptions::default()
+    };
+    let recording = record(command, &options).expect("record");
     assert!(recording.status.success(), "{}", recording.status);
 
-    let top = recording.profile.top(StackView::Code);
-    let all: u64 = top.iter().map(|cost| cost.own).sum();
-    assert_eq!(top[0].name, "wrapped::mixed", "{:?}", &top[..3]);
-    assert!(top[0].own * 10 >= all * 9, "{} of {all}", top[0].own);
+    let user_own = |view: StackView| {
+        let top = recording.profile.top(view);
+        let all: u64 = top
+            .iter()
+            .filter(|cost| cost.name != "[kernel, not sampled]")
+            .map(|cost| cost.own)
+            .sum();
+        let mixed = top
+            .iter()
+            .find(|cost| cost.name == "wrapped::mixed")
+            .map_or(0, |cost| cost.own);
+        (top, mixed, all)
+    };
+
+    // Without wrapper folding, most sampled user time sits in the inlined
+    // std/core helpers (`<u64>::*`, `core::intrinsics::*`), not `wrapped::mixed`.
+    let (native_top, native_mixed, native_all) = user_own(StackView::Native);
+    assert!(
+        native_all > 0,
+        "{:?}",
+        &native_top[..native_top.len().min(5)]
+    );
+    assert!(
+        native_mixed * 2 < native_all,
+        "expected native own time in std wrappers, not wrapped::mixed ({native_mixed} of {native_all}): {:?}",
+        &native_top[..native_top.len().min(5)]
+    );
+
+    // With wrapper folding (`StackView::Code`), those helpers roll up into
+    // `wrapped::mixed`.
+    let (code_top, code_mixed, code_all) = user_own(StackView::Code);
+    assert_eq!(
+        code_top[0].name,
+        "wrapped::mixed",
+        "{:?}",
+        &code_top[..code_top.len().min(5)]
+    );
+    assert!(
+        code_mixed * 10 >= code_all * 9,
+        "{code_mixed} of {code_all}: {:?}",
+        &code_top[..code_top.len().min(5)]
+    );
 }
