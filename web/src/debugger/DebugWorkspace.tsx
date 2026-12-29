@@ -177,7 +177,8 @@ const control = (
 /**
  * F5, F6, F10, F11 and their Shift and Ctrl forms, as in other debuggers. They work from text
  * fields too, since they type nothing; a key that does nothing now stays the browser's, so F5
- * still reloads a page with nothing to continue.
+ * still reloads a page with nothing to continue. While the program runs, though, it is a Continue
+ * pressed twice, and a reload would lose the console and the output.
  */
 function runKeys(session: DebugSession) {
   const onKey = (event: KeyboardEvent) => {
@@ -190,7 +191,11 @@ function runKeys(session: DebugSession) {
     if (event.ctrlKey) {
       ran = event.key === "F5" && shift && run.restart();
     } else if (event.key === "F5") {
-      ran = shift ? run.stop() : session.status() === "loaded" ? run.start() : run.continue();
+      ran = shift
+        ? run.stop()
+        : session.status() === "loaded"
+          ? run.start()
+          : run.continue() || session.moving();
     } else if (event.key === "F6" && !shift) {
       ran = run.pause();
     } else if (event.key === "F10" && !shift) {

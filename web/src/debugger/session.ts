@@ -87,6 +87,8 @@ export function createDebugSession(connection: Connection) {
   const [frameIndex, setFrameIndex] = createSignal(0);
   const [framesStop, setFramesStop] = createSignal<number | null>(null);
   const [held, setHeld] = createSignal(false);
+  // The stop a step or continue was last sent from. It takes a moment for the program to run.
+  const [resumedFrom, setResumedFrom] = createSignal<number | null>(null);
   const [stops, setStops] = createSignal<Stop[]>([]);
   const [output, setOutput] = createSignal<OutputLine[]>([]);
   const [epoch, setEpoch] = createSignal(0);
@@ -459,7 +461,14 @@ export function createDebugSession(connection: Connection) {
     stop: () => canControl() && now() !== "idle",
   });
   const offered = allowed(shownStatus);
-  const can = allowed(status);
+  // One stop is left once: a second key press before the program runs would only be refused.
+  const resuming = () => resumedFrom() !== null && resumedFrom() === stops()[0]?.seq;
+  const strict = allowed(status);
+  const can: typeof strict = {
+    ...strict,
+    continue: () => strict.continue() && !resuming(),
+    step: () => strict.step() && !resuming(),
+  };
 
   /** Sends a run request if it is allowed now, and says whether it did. */
   const runIf =
@@ -474,8 +483,12 @@ export function createDebugSession(connection: Connection) {
         // Drop the current frame reference before resuming so value panes never query a
         // frame ID that the debugger is about to invalidate.
         setFramesStop(null);
+        setResumedFrom(stopSeq);
       }
       request(command, args()).catch((error: unknown) => {
+        if (resumes) {
+          setResumedFrom(null);
+        }
         if (resumes && status() === "stopped" && framesStop() === null) {
           setFramesStop(prevStop);
           endHold();
@@ -572,6 +585,8 @@ export function createDebugSession(connection: Connection) {
     granularity,
     setGranularity,
     can,
+    /** The program runs, or is about to. */
+    moving: () => live() && (status() === "running" || resuming()),
     /** What the run buttons draw as allowed, so a quick step does not dim and relight them. */
     offered,
     run,

@@ -205,7 +205,7 @@ test("a value is marked changed against the stop before, not one it was only dra
   p.dispose();
 });
 
-test("run buttons stay lit through a step, but do not claim to work", async () => {
+test("run buttons stay lit through a step, and one stop is left only once", async () => {
   const p = program(["1", "2"]);
   const page = render(() => <RunToolbar session={p.session} />);
   const over = () => page.querySelector<HTMLButtonElement>("[title='Step over (F10)']");
@@ -213,10 +213,13 @@ test("run buttons stay lit through a step, but do not claim to work", async () =
   const lit = getComputedStyle(over() ?? page).color;
 
   act(() => over()?.click());
+  act(() => over()?.click());
+  expect(p.sent.filter((command) => command === "next")).toHaveLength(1);
   p.runs();
   expect(over()?.disabled).toBe(false);
   expect(over()?.getAttribute("aria-disabled")).toBe("true");
   expect(getComputedStyle(over() ?? page).color).toBe(lit);
+  expect(p.session.moving()).toBe(true);
 
   await vi.advanceTimersByTimeAsync(HOLD_MS);
   expect(over()?.disabled).toBe(true);
@@ -230,6 +233,7 @@ test("a refused step leaves the stop as it was, ready to step again", async () =
   await p.stops();
   p.refuse("next");
   act(() => p.session.run.step("next"));
+  expect(p.session.can.step()).toBe(false);
   await settle();
   expect(p.session.frame()?.line).toBe(1);
   expect(p.session.can.step()).toBe(true);
