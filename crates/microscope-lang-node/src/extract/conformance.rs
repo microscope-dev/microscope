@@ -823,7 +823,16 @@ fn add_property_details(headers: &Headers, check: &mut impl FnMut(&str, i64)) {
     }
 }
 
-fn generate_version(text: &mut String, (major, minor): (u32, u32), torque: &Path) -> [u32; 2] {
+struct VersionData {
+    version: (u32, u32),
+    fields: Vec<(Field, u32)>,
+    constants: Vec<(Constant, i64)>,
+    instance_types: Vec<(String, u16)>,
+    checked: Vec<(String, i64)>,
+    accessor_pair: [u32; 2],
+}
+
+fn collect_version((major, minor): (u32, u32), torque: &Path) -> VersionData {
     let readers = read(torque, "class-debug-readers.cc");
     let mut fields = torque_fields(&readers);
     let types = torque_instance_types(&read(torque, "instance-types.h"));
@@ -859,9 +868,7 @@ fn generate_version(text: &mut String, (major, minor): (u32, u32), torque: &Path
     );
     let checked = checked_constants(&headers, &constants, &bits);
 
-    writeln!(text, "    Generated {{").expect("write");
-    writeln!(text, "        major: {major},\n        minor: {minor},").expect("write");
-    writeln!(text, "        fields: &[").expect("write");
+    let mut out_fields = Vec::new();
     for &field in Field::ALL {
         let names = std::iter::once(field.name()).chain(
             RENAMED
@@ -876,21 +883,19 @@ fn generate_version(text: &mut String, (major, minor): (u32, u32), torque: &Path
                 "V8 {major}.{minor}'s Torque output has no {}",
                 field.name()
             ),
-            [offset] => writeln!(text, "            (Field::{field:?}, {offset}),").expect("write"),
+            [offset] => out_fields.push((field, *offset)),
             _ => panic!("V8 {major}.{minor} names {} twice", field.name()),
         }
     }
 
-    writeln!(text, "        ],\n        constants: &[").expect("write");
+    let mut out_constants = Vec::new();
     for &constant in Constant::ALL.iter().filter(|constant| constant.is_torque()) {
         let value = constants
             .get(constant.name())
             .copied()
             .or_else(|| torque_constant(constant, &types, &bits));
         match value {
-            Some(value) => {
-                writeln!(text, "            (Constant::{constant:?}, {value}),").expect("write");
-            }
+            Some(value) => out_constants.push((constant, value)),
             None => assert!(
                 !requires_constant(constant, (major, minor)),
                 "V8 {major}.{minor}'s Torque output has no {}",
@@ -899,18 +904,129 @@ fn generate_version(text: &mut String, (major, minor): (u32, u32), torque: &Path
         }
     }
 
-    writeln!(text, "        ],\n        instance_types: &[").expect("write");
-    for (name, value) in types {
-        writeln!(text, "            ({name:?}, {value}),").expect("write");
+    let accessor_pair =
+        [Field::AccessorPairGetter, Field::AccessorPairSetter].map(|field| fields[field.name()]);
+    VersionData {
+        version: (major, minor),
+        fields: out_fields,
+        constants: out_constants,
+        instance_types: types,
+        checked,
+        accessor_pair,
+    }
+}
+
+fn emit_version(text: &mut String, data: &VersionData, base: Option<&VersionData>) {
+    let (major, minor) = data.version;
+    writeln!(text, "    Generated {{").expect("write");
+    writeln!(text, "        major: {major},\n        minor: {minor},").expect("write");
+    match base {
+        Some(prev) => writeln!(
+            text,
+            "        base: Some(({}, {})),",
+            prev.version.0, prev.version.1
+        )
+        .expect("write"),
+        None => writeln!(text, "        base: None,").expect("write"),
     }
 
-    writeln!(text, "        ],\n        checked: &[").expect("write");
-    for (name, value) in checked {
-        writeln!(text, "            ({name:?}, {value}),").expect("write");
-    }
+    let base_fields: BTreeMap<Field, u32> = base
+        .map(|prev| prev.fields.iter().copied().collect())
+        .unwrap_or_default();
+    let cur_fields: BTreeMap<Field, u32> = data.fields.iter().copied().collect();
+    let diff_fields: Vec<(Field, u32)> = data
+        .fields
+        .iter()
+        .copied()
+        .filter(|&(f, v)| base_fields.get(&f) != Some(&v))
+        .collect();
+    let removed_fields: Vec<Field> = base
+        .into_iter()
+        .flat_map(|prev| prev.fields.iter().map(|&(f, _)| f))
+        .filter(|f| !cur_fields.contains_key(f))
+        .collect();
 
-    writeln!(text, "        ],\n    }},").expect("write");
-    [Field::AccessorPairGetter, Field::AccessorPairSetter].map(|field| fields[field.name()])
+    write_slice(text, "fields", &diff_fields, |t, (f, v)| {
+        writeln!(t, "            (Field::{f:?}, {v}),").expect("write");
+    });
+    write_slice(text, "removed_fields", &removed_fields, |t, f| {
+        writeln!(t, "            Field::{f:?},").expect("write");
+    });
+
+    let base_consts: BTreeMap<Constant, i64> = base
+        .map(|prev| prev.constants.iter().copied().collect())
+        .unwrap_or_default();
+    let cur_consts: BTreeMap<Constant, i64> = data.constants.iter().copied().collect();
+    let diff_consts: Vec<(Constant, i64)> = data
+        .constants
+        .iter()
+        .copied()
+        .filter(|&(c, v)| base_consts.get(&c) != Some(&v))
+        .collect();
+    let removed_consts: Vec<Constant> = base
+        .into_iter()
+        .flat_map(|prev| prev.constants.iter().map(|&(c, _)| c))
+        .filter(|c| !cur_consts.contains_key(c))
+        .collect();
+
+    write_slice(text, "constants", &diff_consts, |t, (c, v)| {
+        writeln!(t, "            (Constant::{c:?}, {v}),").expect("write");
+    });
+    write_slice(text, "removed_constants", &removed_consts, |t, c| {
+        writeln!(t, "            Constant::{c:?},").expect("write");
+    });
+
+    write_slice(
+        text,
+        "instance_types",
+        &data.instance_types,
+        |t, (name, value)| {
+            writeln!(t, "            ({name:?}, {value}),").expect("write");
+        },
+    );
+
+    let base_checked: BTreeMap<&str, i64> = base
+        .map(|prev| prev.checked.iter().map(|(k, v)| (k.as_str(), *v)).collect())
+        .unwrap_or_default();
+    let cur_checked: BTreeMap<&str, i64> =
+        data.checked.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+    let diff_checked: Vec<(&str, i64)> = data
+        .checked
+        .iter()
+        .filter(|(k, v)| base_checked.get(k.as_str()) != Some(v))
+        .map(|(k, v)| (k.as_str(), *v))
+        .collect();
+    let removed_checked: Vec<&str> = base
+        .into_iter()
+        .flat_map(|prev| prev.checked.iter().map(|(k, _)| k.as_str()))
+        .filter(|k| !cur_checked.contains_key(k))
+        .collect();
+
+    write_slice(text, "checked", &diff_checked, |t, (name, value)| {
+        writeln!(t, "            ({name:?}, {value}),").expect("write");
+    });
+    write_slice(text, "removed_checked", &removed_checked, |t, name| {
+        writeln!(t, "            {name:?},").expect("write");
+    });
+
+    writeln!(text, "    }},").expect("write");
+}
+
+fn write_slice<T>(
+    text: &mut String,
+    field: &str,
+    items: &[T],
+    mut fmt_item: impl FnMut(&mut String, &T),
+) {
+    if items.is_empty() {
+        writeln!(text, "        {field}: &[],").expect("write");
+        return;
+    }
+    writeln!(text, "        {field}: &[").expect("write");
+    for item in items {
+        fmt_item(text, item);
+    }
+    writeln!(text, "        ],").expect("write");
 }
 
 fn generate() -> String {
@@ -950,16 +1066,20 @@ fn generate() -> String {
          use crate::layout::{Constant, Field};\n\n\
          pub(super) const GENERATED: &[Generated] = &[\n",
     );
-    let mut accessor_pairs = Vec::new();
-    for (version, torque) in torque_versions() {
-        accessor_pairs.push((version, generate_version(&mut text, version, &torque)));
-    }
+    let collected: Vec<VersionData> = torque_versions()
+        .into_iter()
+        .map(|(version, torque)| collect_version(version, &torque))
+        .collect();
     assert!(
-        accessor_pairs
+        collected
             .iter()
-            .all(|(_, fields)| *fields == accessor_pairs[0].1),
-        "the versions' accessor pairs disagree: {accessor_pairs:?}"
+            .all(|v| v.accessor_pair == collected[0].accessor_pair),
+        "the versions' accessor pairs disagree"
     );
+    for (idx, data) in collected.iter().enumerate() {
+        let base = idx.checked_sub(1).map(|prev| &collected[prev]);
+        emit_version(&mut text, data, base);
+    }
 
     text.push_str("];\n");
     text
@@ -1253,21 +1373,20 @@ fn every_build_in_the_matrix_binds_to_its_layout() {
             6 if major == 13 => 215,
             _ => 217,
         };
-        let constants = generated
-            .checked
-            .iter()
-            .filter(|(name, _)| exports.values.contains_key(&format!("v8dbg_{name}")))
+        let checked_map = generated.checked_entries();
+        let constants = checked_map
+            .keys()
+            .filter(|name| exports.values.contains_key(&format!("v8dbg_{name}")))
             .count();
         assert!(checked >= 55, "{entry}: {checked} fields checked");
         assert!(
             types >= exported_types,
             "{entry}: {types} instance types checked"
         );
-        let unexported: Vec<_> = generated
-            .checked
-            .iter()
-            .filter(|(name, _)| !exports.values.contains_key(&format!("v8dbg_{name}")))
-            .map(|(name, _)| *name)
+        let unexported: Vec<_> = checked_map
+            .keys()
+            .copied()
+            .filter(|name| !exports.values.contains_key(&format!("v8dbg_{name}")))
             .filter(|name| !name.starts_with("DeoptimizationData"))
             .collect();
         assert!(

@@ -216,26 +216,33 @@ fn builtin_ranges_matching(
 pub(super) struct Generated {
     pub major: u32,
     pub minor: u32,
+    pub base: Option<(u32, u32)>,
     pub fields: &'static [(Field, u32)],
+    pub removed_fields: &'static [Field],
 
     pub constants: &'static [(Constant, i64)],
+    pub removed_constants: &'static [Constant],
 
     pub instance_types: &'static [(&'static str, u16)],
 
     pub checked: &'static [(&'static str, i64)],
+    pub removed_checked: &'static [&'static str],
 }
 
 impl Generated {
     fn layout(&self) -> V8Layout {
-        let mut layout = V8Layout::default();
+        let mut layout = self
+            .base
+            .and_then(|(major, minor)| {
+                layouts::GENERATED
+                    .iter()
+                    .find(|entry| (entry.major, entry.minor) == (major, minor))
+            })
+            .map_or_else(V8Layout::default, Self::layout);
+        for &field in self.removed_fields {
+            layout.clear_field(field);
+        }
         for &(field, offset) in self.fields {
-            debug_assert!(
-                !layout.has(field),
-                "V8 {}.{}'s generated layout gives {} twice",
-                self.major,
-                self.minor,
-                field.name()
-            );
             layout.set_field(field, u64::from(offset));
             debug_assert_eq!(
                 layout.field(field),
@@ -247,17 +254,13 @@ impl Generated {
             );
         }
 
+        for &constant in self.removed_constants {
+            layout.clear_constant(constant);
+        }
         for &(constant, value) in self.constants {
             debug_assert!(
                 constant.is_torque(),
                 "V8 {}.{}'s generated layout gives {}, which the binary exports",
-                self.major,
-                self.minor,
-                constant.name()
-            );
-            debug_assert!(
-                !layout.has_constant(constant),
-                "V8 {}.{}'s generated layout gives {} twice",
                 self.major,
                 self.minor,
                 constant.name()
@@ -275,6 +278,24 @@ impl Generated {
         layout
     }
 
+    pub(super) fn checked_entries(&self) -> BTreeMap<&'static str, i64> {
+        let mut map = self
+            .base
+            .and_then(|(major, minor)| {
+                layouts::GENERATED
+                    .iter()
+                    .find(|entry| (entry.major, entry.minor) == (major, minor))
+            })
+            .map_or_else(BTreeMap::new, Self::checked_entries);
+        for &name in self.removed_checked {
+            map.remove(name);
+        }
+        for &(name, value) in self.checked {
+            map.insert(name, value);
+        }
+        map
+    }
+
     fn instance_type(&self, name: &str) -> Option<u16> {
         self.instance_types
             .iter()
@@ -288,14 +309,58 @@ impl Generated {
     reason = "a const block fails the build on an index out of bounds"
 )]
 const _: () = {
-    let mut at = 1;
+    let mut at = 0;
     while at < layouts::GENERATED.len() {
-        let (before, after) = (&layouts::GENERATED[at - 1], &layouts::GENERATED[at]);
-        assert!(
-            before.major < after.major
-                || (before.major == after.major && before.minor < after.minor),
-            "the generated layouts' versions are not strictly ascending"
-        );
+        let entry = &layouts::GENERATED[at];
+        if at > 0 {
+            let before = &layouts::GENERATED[at - 1];
+            assert!(
+                before.major < entry.major
+                    || (before.major == entry.major && before.minor < entry.minor),
+                "the generated layouts' versions are not strictly ascending"
+            );
+        }
+        if let Some((base_major, base_minor)) = entry.base {
+            let mut found = false;
+            let mut prev = 0;
+            while prev < at {
+                if layouts::GENERATED[prev].major == base_major
+                    && layouts::GENERATED[prev].minor == base_minor
+                {
+                    found = true;
+                    break;
+                }
+                prev += 1;
+            }
+            assert!(
+                found,
+                "a generated layout's base must name an earlier entry in GENERATED"
+            );
+        }
+        let mut f = 0;
+        while f < entry.fields.len() {
+            let mut prev = 0;
+            while prev < f {
+                assert!(
+                    entry.fields[prev].0 as usize != entry.fields[f].0 as usize,
+                    "a generated layout places each field at most once"
+                );
+                prev += 1;
+            }
+            f += 1;
+        }
+        let mut c = 0;
+        while c < entry.constants.len() {
+            let mut prev = 0;
+            while prev < c {
+                assert!(
+                    entry.constants[prev].0 as usize != entry.constants[c].0 as usize,
+                    "a generated layout gives each constant at most once"
+                );
+                prev += 1;
+            }
+            c += 1;
+        }
         at += 1;
     }
 };
@@ -700,7 +765,7 @@ fn bind(
         Some(31),
         "V8 {version} bound with a Smi shift refuse_configuration refuses"
     );
-    for &(name, own) in generated.checked {
+    for (name, own) in generated.checked_entries() {
         let bound = Constant::named(name).and_then(|constant| layout.constant(constant));
         debug_assert!(
             bound.is_none_or(|value| value == own),
@@ -715,7 +780,7 @@ fn check_constants(
     generated: &Generated,
     values: &BTreeMap<String, i64>,
 ) -> Result<(), Arc<str>> {
-    for &(name, own) in generated.checked {
+    for (name, own) in generated.checked_entries() {
         if let Some(&value) = values.get(&format!("{PREFIX}{name}"))
             && value != own
         {
@@ -891,9 +956,6 @@ fn requires_field(field: Field, version: (u32, u32)) -> bool {
         | Field::SharedFunctionInfoUntrustedFunctionData
         | Field::SharedFunctionInfoWrapperSharedInfo
         | Field::ScopeInfoPositionInfo
-        | Field::FeedbackCellDispatchHandle
-        | Field::CodeDispatchHandle
-        | Field::CodeParameterCount
         | Field::TrustedWeakFixedArrayLength
         | Field::TrustedWeakFixedArrayObjects => version >= LEAPTIERING,
         Field::ErrorStackDataCallSiteInfosOrFormattedStack => version < (14, 6),
@@ -913,68 +975,18 @@ fn requires_constant(constant: Constant, version: (u32, u32)) -> bool {
     let since_13_6 = version >= LEAPTIERING;
     let since_14_6 = version >= (14, 6);
     match constant {
-        C::FrameEntry
-        | C::FrameConstructEntry
-        | C::FrameExit
-        | C::FrameBuiltinExit
-        | C::FrameInterpreted
-        | C::FrameBaseline
-        | C::FrameMaglev
-        | C::FrameStub
-        | C::FrameBuiltin
-        | C::FrameInternal
-        | C::FrameConstruct => true,
-        C::FrameTurbofan | C::DeoptimizationDataSharedFunctionInfoIndex => !since_13_6,
-        C::FrameTurbofanJS | C::DeoptimizationDataWrappedSharedFunctionInfoIndex => since_13_6,
+        C::FrameEntry | C::FrameConstructEntry | C::FrameExit | C::FrameBuiltinExit => true,
+        C::FrameTurbofan => !since_13_6,
         constant if constant.name().starts_with("frametype_") => false,
-
         C::TrustedWeakFixedArrayType
-        | C::ProtectedWeakFixedArrayType
-        | C::DeoptimizationDataProtectedLiteralArrayIndex
         | C::JSDispatchTableEntrySize
         | C::JSDispatchHandleShift
-        | C::JSDispatchEntryEntrypointOffset
         | C::JSDispatchEntryCodeObjectOffset
         | C::JSDispatchEntryObjectPointerShift
-        | C::JSDispatchEntryParameterCountMask
-        | C::FeedbackTieringInProgressShift
-        | C::FeedbackTieringInProgressMask
-        | C::FeedbackOsrTieringInProgressShift
-        | C::FeedbackOsrTieringInProgressMask
-        | C::SharedFunctionInfoWrapperType
-        | C::SfiLiveEditedShift
-        | C::SfiLiveEditedMask
-        | C::ScopeSomeContextHasExtensionShift
-        | C::ScopeSomeContextHasExtensionMask
-        | C::ScopeIsHiddenShift
-        | C::ScopeIsHiddenMask
-        | C::ScopeIsWrappedFunctionShift
-        | C::ScopeIsWrappedFunctionMask
-        | C::VariableModeAwaitUsing
-        | C::FunctionKindModuleWithTopLevelAwait
         | C::EntryFrameNextFastCallFrameFpOffset
         | C::EntryFrameNextFastCallFramePcOffset => since_13_6,
-        C::ScopeIsReplModeScopeShift
-        | C::ScopeIsReplModeScopeMask
-        | C::ScopeHasLocalsBlockListShift
-        | C::ScopeHasLocalsBlockListMask
-        | C::FeedbackMaybeHasMaglevCodeShift
-        | C::FeedbackMaybeHasMaglevCodeMask
-        | C::FeedbackMaybeHasTurbofanCodeShift
-        | C::FeedbackMaybeHasTurbofanCodeMask
-        | C::FunctionKindAsyncModule => !since_13_6,
-        C::ScopeHasNewTargetShift
-        | C::ScopeHasNewTargetMask
-        | C::SymbolIsPrivateShift
-        | C::SymbolIsPrivateMask
-        | C::SymbolIsPrivateNameShift
-        | C::SymbolIsPrivateNameMask
-        | C::SymbolIsPrivateBrandShift
-        | C::SymbolIsPrivateBrandMask => !since_14_6,
-        C::ScopeAllocatesArgumentsShift
-        | C::ScopeAllocatesArgumentsMask
-        | C::ScopeHasContextCellsShift
-        | C::ScopeHasContextCellsMask
+        C::ScopeHasNewTargetShift | C::SymbolIsPrivateMask => !since_14_6,
+        C::ScopeHasContextCellsMask
         | C::ContextCellType
         | C::ContextCellStateConst
         | C::ContextCellStateSmi
@@ -984,16 +996,11 @@ fn requires_constant(constant: Constant, version: (u32, u32)) -> bool {
         | C::SymbolPrivateSymbolKindShift
         | C::SymbolPrivateSymbolKindMask
         | C::PrivateSymbolKindPublic
-        | C::PrivateSymbolKindInternal
-        | C::PrivateSymbolKindFieldName
-        | C::PrivateSymbolKindBrand
-        | C::CallSiteInfoIsDeferredBaselineFrameShift
         | C::CallSiteInfoIsDeferredBaselineFrameMask
         | C::CallSiteInfoRawCode
         | C::CallSiteInfoRawReceiver
         | C::CallSiteInfoRawFunction
         | C::CallSiteInfoRawOffset
-        | C::CallSiteInfoRawParameters
         | C::CallSiteInfoRawFlags
         | C::CallSiteInfoRawCount
         | C::FunctionKindClassMembersInitializerFunctionPrecededByStatic
@@ -1122,7 +1129,7 @@ mod tests {
             .iter()
             .find(|generated| (generated.major, generated.minor) == (14, 6))
             .expect("14.6's layout");
-        for &(name, value) in generated.checked {
+        for (name, value) in generated.checked_entries() {
             values.insert(format!("{PREFIX}{name}"), value);
         }
         values.insert("v8dbg_TaggedSize".to_owned(), 8);
@@ -1291,8 +1298,8 @@ mod tests {
     #[test]
     fn a_build_missing_a_constant_or_field_it_needs_is_refused() {
         let mut values = exported();
-        values.remove("v8dbg_frametype_InterpretedFrame");
-        assert!(refused(&values, false).contains("layout has no v8dbg_frametype_InterpretedFrame"));
+        values.remove("v8dbg_frametype_ExitFrame");
+        assert!(refused(&values, false).contains("layout has no v8dbg_frametype_ExitFrame"));
 
         let mut values = exported();
         values.remove("v8dbg_CodeKindFieldMask");

@@ -16,8 +16,6 @@ entries! {
         OffFpContextOrFrameType = "off_fp_context_or_frame_type",
         OffFpBytecodeArray = "off_fp_bytecode_array",
         OffFpBytecodeOffset = "off_fp_bytecode_offset",
-        OffFpArgs = "off_fp_args",
-        OffFpConstantPool = "off_fp_constant_pool",
 
         /// The number of each type of frame, as a typed frame's marker
         /// holds it; a type a version does not have is absent.
@@ -26,33 +24,17 @@ entries! {
         FrameApiConstructExit = "frametype_ApiConstructExitFrame",
         FrameApiIndexedAccessorExit = "frametype_ApiIndexedAccessorExitFrame",
         FrameApiNamedAccessorExit = "frametype_ApiNamedAccessorExitFrame",
-        FrameBaseline = "frametype_BaselineFrame",
-        FrameBuiltinContinuation = "frametype_BuiltinContinuationFrame",
         FrameBuiltinExit = "frametype_BuiltinExitFrame",
-        FrameBuiltin = "frametype_BuiltinFrame",
         FrameConstructEntry = "frametype_ConstructEntryFrame",
-        FrameConstruct = "frametype_ConstructFrame",
         FrameCWasmEntry = "frametype_CWasmEntryFrame",
         FrameEntry = "frametype_EntryFrame",
         FrameExit = "frametype_ExitFrame",
-        FrameFastConstruct = "frametype_FastConstructFrame",
-        FrameInternal = "frametype_InternalFrame",
-        FrameInterpreted = "frametype_InterpretedFrame",
-        FrameIrregexp = "frametype_IrregexpFrame",
-        FrameJavaScriptBuiltinContinuation = "frametype_JavaScriptBuiltinContinuationFrame",
-        FrameJavaScriptBuiltinContinuationWithCatch =
-            "frametype_JavaScriptBuiltinContinuationWithCatchFrame",
         FrameJsToWasm = "frametype_JsToWasmFrame",
-        FrameMaglev = "frametype_MaglevFrame",
-        FrameNative = "frametype_NativeFrame",
         FrameStackSwitch = "frametype_StackSwitchFrame",
-        FrameStub = "frametype_StubFrame",
 
         /// Optimized code's frame: `TurbofanFrame` in 12.4, then
         /// `TurbofanJSFrame`.
         FrameTurbofan = "frametype_TurbofanFrame",
-        FrameTurbofanJS = "frametype_TurbofanJSFrame",
-        FrameTurbofanStubWithContext = "frametype_TurbofanStubWithContextFrame",
         FrameWasmDebugBreak = "frametype_WasmDebugBreakFrame",
         FrameWasmExit = "frametype_WasmExitFrame",
         FrameWasm = "frametype_WasmFrame",
@@ -69,13 +51,10 @@ entries! {
         SmiTag = "SmiTag",
         SmiTagMask = "SmiTagMask",
         SmiShiftSize = "SmiShiftSize",
-        SmiValueShift = "SmiValueShift",
         TaggedSize = "TaggedSize",
-        SystemPointerSize = "SystemPointerSize",
 
         /// How a string's instance type tells its encoding and
         /// representation.
-        IsNotStringMask = "IsNotStringMask",
         StringEncodingMask = "StringEncodingMask",
         StringRepresentationMask = "StringRepresentationMask",
         SeqStringTag = "SeqStringTag",
@@ -104,29 +83,12 @@ entries! {
         /// the kinds a JavaScript frame's code may be.
         CodeKindFieldMask = "CodeKindFieldMask",
         CodeKindFieldShift = "CodeKindFieldShift",
-        CodeKindInterpretedFunction = "CodeKindInterpretedFunction",
         CodeKindBaseline = "CodeKindBaseline",
-        CodeKindBytecodeHandler = "CodeKindBytecodeHandler",
 
         /// The slots of optimized code's deoptimization data; the shared
         /// info's is `SharedFunctionInfoIndex` in 12.4, then
         /// `WrappedSharedFunctionInfoIndex`.
-        DeoptimizationDataInlinedFunctionCountIndex = "DeoptimizationDataInlinedFunctionCountIndex",
-        DeoptimizationDataInliningPositionsIndex = "DeoptimizationDataInliningPositionsIndex",
         DeoptimizationDataLiteralArrayIndex = "DeoptimizationDataLiteralArrayIndex",
-        DeoptimizationDataOptimizationIdIndex = "DeoptimizationDataOptimizationIdIndex",
-        DeoptimizationDataSharedFunctionInfoIndex = "DeoptimizationDataSharedFunctionInfoIndex",
-        DeoptimizationDataWrappedSharedFunctionInfoIndex =
-            "DeoptimizationDataWrappedSharedFunctionInfoIndex",
-
-        /// A context's slots: its previous context and its scope info,
-        /// and how many slots every context has.
-        ContextIdxPrev = "context_idx_prev",
-        ContextIdxScopeInfo = "context_idx_scope_info",
-        ContextMinSlots = "context_min_slots",
-        ScopeInfoIdxFirstVars = "scopeinfo_idx_first_vars",
-        ScopeInfoIdxNcontextlocals = "scopeinfo_idx_ncontextlocals",
-        ScopeInfoIdxNparams = "scopeinfo_idx_nparams",
 
         /// A descriptor's words, from its descriptor array's
         /// [`Field::DescriptorArrayDescriptors`]: its key, its details,
@@ -139,25 +101,14 @@ entries! {
         /// The bits of a property's details, a Smi: its kind, where its
         /// value is, the field it is in, its representation, and its
         /// attributes.
-        PropKindData = "prop_kind_Data",
         PropKindAccessor = "prop_kind_Accessor",
         PropKindMask = "prop_kind_mask",
-        PropLocationField = "prop_location_Field",
         PropLocationDescriptor = "prop_location_Descriptor",
         PropLocationMask = "prop_location_mask",
         PropLocationShift = "prop_location_shift",
         PropIndexMask = "prop_index_mask",
         PropIndexShift = "prop_index_shift",
-        PropRepresentationSmi = "prop_representation_smi",
-        PropRepresentationDouble = "prop_representation_double",
-        PropRepresentationHeapObject = "prop_representation_heapobject",
-        PropRepresentationTagged = "prop_representation_tagged",
-        PropRepresentationMask = "prop_representation_mask",
-        PropRepresentationShift = "prop_representation_shift",
-        PropAttributesNone = "prop_attributes_NONE",
-        PropAttributesReadOnly = "prop_attributes_READ_ONLY",
         PropAttributesDontEnum = "prop_attributes_DONT_ENUM",
-        PropAttributesDontDelete = "prop_attributes_DONT_DELETE",
         PropAttributesMask = "prop_attributes_mask",
         PropAttributesShift = "prop_attributes_shift",
 
@@ -168,23 +119,16 @@ entries! {
         BitField3NumberOfOwnDescriptorsShift = "bit_field3_number_of_own_descriptors_shift",
 
         /// A dictionary's slots, in words from its first element.
-        NameDictionaryPrefixStartIndex = "namedictionary_prefix_start_index",
         NameDictionaryShapeEntrySize = "namedictionaryshape_entry_size",
         NameDictionaryShapePrefixSize = "namedictionaryshape_prefix_size",
         GlobalDictionaryShapeEntrySize = "globaldictionaryshape_entry_size",
         NumberDictionaryShapeEntrySize = "numberdictionaryshape_entry_size",
         NumberDictionaryShapePrefixSize = "numberdictionaryshape_prefix_size",
 
-        /// The elements kinds of an object's map's [`Field::MapBitField2`].
-        ElementsFastElements = "elements_fast_elements",
-        ElementsFastHoleyElements = "elements_fast_holey_elements",
-        ElementsDictionaryElements = "elements_dictionary_elements",
-
         ScriptType = "SCRIPT_TYPE",
         SharedFunctionInfoType = "SHARED_FUNCTION_INFO_TYPE",
 
         /// From 13.6.
-        SharedFunctionInfoWrapperType = "SHARED_FUNCTION_INFO_WRAPPER_TYPE",
         BytecodeArrayType = "BYTECODE_ARRAY_TYPE",
         BytecodeWrapperType = "BYTECODE_WRAPPER_TYPE",
         ScopeInfoType = "SCOPE_INFO_TYPE",
@@ -194,10 +138,6 @@ entries! {
         InterpreterDataType = "INTERPRETER_DATA_TYPE",
         UncompiledDataWithPreparseDataType = "UNCOMPILED_DATA_WITH_PREPARSE_DATA_TYPE",
         UncompiledDataWithoutPreparseDataType = "UNCOMPILED_DATA_WITHOUT_PREPARSE_DATA_TYPE",
-        UncompiledDataWithPreparseDataAndJobType =
-            "UNCOMPILED_DATA_WITH_PREPARSE_DATA_AND_JOB_TYPE",
-        UncompiledDataWithoutPreparseDataWithJobType =
-            "UNCOMPILED_DATA_WITHOUT_PREPARSE_DATA_WITH_JOB_TYPE",
         FixedArrayType = "FIXED_ARRAY_TYPE",
         TrustedFixedArrayType = "TRUSTED_FIXED_ARRAY_TYPE",
         ProtectedFixedArrayType = "PROTECTED_FIXED_ARRAY_TYPE",
@@ -214,7 +154,6 @@ entries! {
 
         /// From 13.6.
         TrustedWeakFixedArrayType = "TRUSTED_WEAK_FIXED_ARRAY_TYPE",
-        ProtectedWeakFixedArrayType = "PROTECTED_WEAK_FIXED_ARRAY_TYPE",
         DescriptorArrayType = "DESCRIPTOR_ARRAY_TYPE",
         StrongDescriptorArrayType = "STRONG_DESCRIPTOR_ARRAY_TYPE",
         PropertyArrayType = "PROPERTY_ARRAY_TYPE",
@@ -229,7 +168,6 @@ entries! {
         /// The kinds of code, as [`Constant::CodeKindFieldMask`] of its
         /// flags holds them: `CODE_KIND_LIST`'s order in `code-kind.h`.
         /// Optimized code is `TURBOFAN` in 12.4, then `TURBOFAN_JS`.
-        CodeKindBuiltin = "CodeKind::BUILTIN",
         CodeKindMaglev = "CodeKind::MAGLEV",
         CodeKindTurbofanJS = "CodeKind::TURBOFAN_JS",
 
@@ -238,11 +176,6 @@ entries! {
         /// 13.6 the inlined functions' shared infos are among the
         /// protected literals.
         DeoptimizationDataFrameTranslationIndex = "DeoptimizationData::kFrameTranslationIndex",
-        DeoptimizationDataProtectedLiteralArrayIndex =
-            "DeoptimizationData::kProtectedLiteralArrayIndex",
-        DeoptimizationDataOsrBytecodeOffsetIndex = "DeoptimizationData::kOsrBytecodeOffsetIndex",
-        DeoptimizationDataOsrPcOffsetIndex = "DeoptimizationData::kOsrPcOffsetIndex",
-        DeoptimizationDataDeoptExitStartIndex = "DeoptimizationData::kDeoptExitStartIndex",
         DeoptimizationDataFirstDeoptEntryIndex = "DeoptimizationData::kFirstDeoptEntryIndex",
 
         /// A deoptimization entry's slots from
@@ -301,41 +234,22 @@ entries! {
         FunctionEntryBytecodeOffset = "internal::kFunctionEntryBytecodeOffset",
         FirstBuiltinContinuationId = "BytecodeOffset::kFirstBuiltinContinuationId",
 
-        /// An inlining position, as the `InliningPositions` byte array
-        /// holds them: a `SourcePosition` and the index of the inlined
-        /// function, in `source-position.h`, laid out as C does.
-        InliningPositionSize = "sizeof(InliningPosition)",
-        InliningPositionPosition = "offsetof(InliningPosition, position)",
-        InliningPositionInlinedFunctionId = "offsetof(InliningPosition, inlined_function_id)",
-
         /// The bit fields of a `SourcePosition`'s 64-bit value, and the
         /// inlining id of a position in no inlined function. The
         /// `InliningIdField` holds the inlining id plus one, so that 0 is
         /// `kNotInlined`; a script offset is valid only where
         /// `IsExternalField` is 0.
-        SourcePositionIsExternalShift = "SourcePosition::IsExternalField::kShift",
         SourcePositionIsExternalMask = "SourcePosition::IsExternalField::kMask",
         SourcePositionScriptOffsetShift = "SourcePosition::ScriptOffsetField::kShift",
         SourcePositionScriptOffsetMask = "SourcePosition::ScriptOffsetField::kMask",
-        SourcePositionInliningIdShift = "SourcePosition::InliningIdField::kShift",
-        SourcePositionInliningIdMask = "SourcePosition::InliningIdField::kMask",
-        SourcePositionExternalLineShift = "SourcePosition::ExternalLineField::kShift",
-        SourcePositionExternalLineMask = "SourcePosition::ExternalLineField::kMask",
-        SourcePositionExternalFileIdShift = "SourcePosition::ExternalFileIdField::kShift",
-        SourcePositionExternalFileIdMask = "SourcePosition::ExternalFileIdField::kMask",
-        SourcePositionNotInlined = "SourcePosition::kNotInlined",
 
         /// A hash table's slots before its prefix, in words from its first
         /// element (`hash-table.h`), and a name dictionary's own (its
         /// prefix and its entries', `dictionary.h`).
         HashTableNumberOfElementsIndex = "HashTableBase::kNumberOfElementsIndex",
-        HashTableNumberOfDeletedElementsIndex = "HashTableBase::kNumberOfDeletedElementsIndex",
         HashTableCapacityIndex = "HashTableBase::kCapacityIndex",
         HashTablePrefixStartIndex = "HashTableBase::kPrefixStartIndex",
         HashTableEntryKeyIndex = "HashTable::kEntryKeyIndex",
-        NameDictionaryNextEnumerationIndexIndex = "BaseNameDictionary::kNextEnumerationIndexIndex",
-        NameDictionaryObjectHashIndex = "BaseNameDictionary::kObjectHashIndex",
-        NameDictionaryFlagsIndex = "NameDictionary::kFlagsIndex",
         NameDictionaryEntryValueIndex = "NameDictionary::kEntryValueIndex",
         NameDictionaryEntryDetailsIndex = "NameDictionary::kEntryDetailsIndex",
 
@@ -379,128 +293,30 @@ entries! {
         /// bits under `kParameterCountMask` are the parameter count.
         JSDispatchTableEntrySize = "internal::kJSDispatchTableEntrySize",
         JSDispatchHandleShift = "internal::kJSDispatchHandleShift",
-        JSDispatchEntryEntrypointOffset = "JSDispatchEntry::kEntrypointOffset",
         JSDispatchEntryCodeObjectOffset = "JSDispatchEntry::kCodeObjectOffset",
         JSDispatchEntryObjectPointerShift = "JSDispatchEntry::kObjectPointerShift",
-        JSDispatchEntryParameterCountMask = "JSDispatchEntry::kParameterCountMask",
 
         /// The bit fields of [`Field::SharedFunctionInfoFlags`].
         SfiFunctionKindShift = "SharedFunctionInfo::FunctionKindBits::kShift",
         SfiFunctionKindMask = "SharedFunctionInfo::FunctionKindBits::kMask",
-        SfiIsNativeShift = "SharedFunctionInfo::IsNativeBit::kShift",
         SfiIsNativeMask = "SharedFunctionInfo::IsNativeBit::kMask",
-        SfiIsStrictShift = "SharedFunctionInfo::IsStrictBit::kShift",
-        SfiIsStrictMask = "SharedFunctionInfo::IsStrictBit::kMask",
-        SfiFunctionSyntaxKindShift = "SharedFunctionInfo::FunctionSyntaxKindBits::kShift",
-        SfiFunctionSyntaxKindMask = "SharedFunctionInfo::FunctionSyntaxKindBits::kMask",
-        SfiIsClassConstructorShift = "SharedFunctionInfo::IsClassConstructorBit::kShift",
         SfiIsClassConstructorMask = "SharedFunctionInfo::IsClassConstructorBit::kMask",
-        SfiHasDuplicateParametersShift = "SharedFunctionInfo::HasDuplicateParametersBit::kShift",
-        SfiHasDuplicateParametersMask = "SharedFunctionInfo::HasDuplicateParametersBit::kMask",
-        SfiAllowLazyCompilationShift = "SharedFunctionInfo::AllowLazyCompilationBit::kShift",
-        SfiAllowLazyCompilationMask = "SharedFunctionInfo::AllowLazyCompilationBit::kMask",
-        SfiIsAsmWasmBrokenShift = "SharedFunctionInfo::IsAsmWasmBrokenBit::kShift",
-        SfiIsAsmWasmBrokenMask = "SharedFunctionInfo::IsAsmWasmBrokenBit::kMask",
-        SfiFunctionMapIndexShift = "SharedFunctionInfo::FunctionMapIndexBits::kShift",
-        SfiFunctionMapIndexMask = "SharedFunctionInfo::FunctionMapIndexBits::kMask",
-        SfiDisabledOptimizationReasonShift =
-            "SharedFunctionInfo::DisabledOptimizationReasonBits::kShift",
-        SfiDisabledOptimizationReasonMask =
-            "SharedFunctionInfo::DisabledOptimizationReasonBits::kMask",
-        SfiRequiresInstanceMembersInitializerShift =
-            "SharedFunctionInfo::RequiresInstanceMembersInitializerBit::kShift",
-        SfiRequiresInstanceMembersInitializerMask =
-            "SharedFunctionInfo::RequiresInstanceMembersInitializerBit::kMask",
-        SfiConstructAsBuiltinShift = "SharedFunctionInfo::ConstructAsBuiltinBit::kShift",
-        SfiConstructAsBuiltinMask = "SharedFunctionInfo::ConstructAsBuiltinBit::kMask",
-        SfiNameShouldPrintAsAnonymousShift =
-            "SharedFunctionInfo::NameShouldPrintAsAnonymousBit::kShift",
         SfiNameShouldPrintAsAnonymousMask =
             "SharedFunctionInfo::NameShouldPrintAsAnonymousBit::kMask",
-        SfiHasReportedBinaryCoverageShift =
-            "SharedFunctionInfo::HasReportedBinaryCoverageBit::kShift",
-        SfiHasReportedBinaryCoverageMask =
-            "SharedFunctionInfo::HasReportedBinaryCoverageBit::kMask",
-        SfiIsTopLevelShift = "SharedFunctionInfo::IsTopLevelBit::kShift",
-        SfiIsTopLevelMask = "SharedFunctionInfo::IsTopLevelBit::kMask",
-        SfiPropertiesAreFinalShift = "SharedFunctionInfo::PropertiesAreFinalBit::kShift",
-        SfiPropertiesAreFinalMask = "SharedFunctionInfo::PropertiesAreFinalBit::kMask",
-        SfiPrivateNameLookupSkipsOuterClassShift =
-            "SharedFunctionInfo::PrivateNameLookupSkipsOuterClassBit::kShift",
-        SfiPrivateNameLookupSkipsOuterClassMask =
-            "SharedFunctionInfo::PrivateNameLookupSkipsOuterClassBit::kMask",
-
-        /// From 13.6.
-        SfiLiveEditedShift = "SharedFunctionInfo::LiveEditedBit::kShift",
-        SfiLiveEditedMask = "SharedFunctionInfo::LiveEditedBit::kMask",
-
-        /// The bit fields of [`Field::ScopeInfoFlags`]; those only some
-        /// versions have are absent from the others.
-        ScopeTypeShift = "ScopeInfo::ScopeTypeBits::kShift",
-        ScopeTypeMask = "ScopeInfo::ScopeTypeBits::kMask",
-        ScopeSloppyEvalCanExtendVarsShift = "ScopeInfo::SloppyEvalCanExtendVarsBit::kShift",
-        ScopeSloppyEvalCanExtendVarsMask = "ScopeInfo::SloppyEvalCanExtendVarsBit::kMask",
-        ScopeLanguageModeShift = "ScopeInfo::LanguageModeBit::kShift",
-        ScopeLanguageModeMask = "ScopeInfo::LanguageModeBit::kMask",
-        ScopeDeclarationScopeShift = "ScopeInfo::DeclarationScopeBit::kShift",
-        ScopeDeclarationScopeMask = "ScopeInfo::DeclarationScopeBit::kMask",
-        ScopeReceiverVariableShift = "ScopeInfo::ReceiverVariableBits::kShift",
-        ScopeReceiverVariableMask = "ScopeInfo::ReceiverVariableBits::kMask",
-        ScopeClassScopeHasPrivateBrandShift = "ScopeInfo::ClassScopeHasPrivateBrandBit::kShift",
-        ScopeClassScopeHasPrivateBrandMask = "ScopeInfo::ClassScopeHasPrivateBrandBit::kMask",
-        ScopeHasSavedClassVariableShift = "ScopeInfo::HasSavedClassVariableBit::kShift",
-        ScopeHasSavedClassVariableMask = "ScopeInfo::HasSavedClassVariableBit::kMask",
 
         /// Through 13.6.
         ScopeHasNewTargetShift = "ScopeInfo::HasNewTargetBit::kShift",
-        ScopeHasNewTargetMask = "ScopeInfo::HasNewTargetBit::kMask",
 
         /// From 14.6.
-        ScopeAllocatesArgumentsShift = "ScopeInfo::AllocatesArgumentsBit::kShift",
-        ScopeAllocatesArgumentsMask = "ScopeInfo::AllocatesArgumentsBit::kMask",
         ScopeFunctionVariableShift = "ScopeInfo::FunctionVariableBits::kShift",
         ScopeFunctionVariableMask = "ScopeInfo::FunctionVariableBits::kMask",
-        ScopeHasInferredFunctionNameShift = "ScopeInfo::HasInferredFunctionNameBit::kShift",
         ScopeHasInferredFunctionNameMask = "ScopeInfo::HasInferredFunctionNameBit::kMask",
-        ScopeIsAsmModuleShift = "ScopeInfo::IsAsmModuleBit::kShift",
-        ScopeIsAsmModuleMask = "ScopeInfo::IsAsmModuleBit::kMask",
-        ScopeHasSimpleParametersShift = "ScopeInfo::HasSimpleParametersBit::kShift",
-        ScopeHasSimpleParametersMask = "ScopeInfo::HasSimpleParametersBit::kMask",
-        ScopeFunctionKindShift = "ScopeInfo::FunctionKindBits::kShift",
-        ScopeFunctionKindMask = "ScopeInfo::FunctionKindBits::kMask",
-        ScopeHasOuterScopeInfoShift = "ScopeInfo::HasOuterScopeInfoBit::kShift",
-        ScopeHasOuterScopeInfoMask = "ScopeInfo::HasOuterScopeInfoBit::kMask",
-        ScopeIsDebugEvaluateScopeShift = "ScopeInfo::IsDebugEvaluateScopeBit::kShift",
-        ScopeIsDebugEvaluateScopeMask = "ScopeInfo::IsDebugEvaluateScopeBit::kMask",
-        ScopeForceContextAllocationShift = "ScopeInfo::ForceContextAllocationBit::kShift",
-        ScopeForceContextAllocationMask = "ScopeInfo::ForceContextAllocationBit::kMask",
-        ScopePrivateNameLookupSkipsOuterClassShift =
-            "ScopeInfo::PrivateNameLookupSkipsOuterClassBit::kShift",
-        ScopePrivateNameLookupSkipsOuterClassMask =
-            "ScopeInfo::PrivateNameLookupSkipsOuterClassBit::kMask",
-        ScopeHasContextExtensionSlotShift = "ScopeInfo::HasContextExtensionSlotBit::kShift",
         ScopeHasContextExtensionSlotMask = "ScopeInfo::HasContextExtensionSlotBit::kMask",
 
-        /// 12.4 only.
-        ScopeIsReplModeScopeShift = "ScopeInfo::IsReplModeScopeBit::kShift",
-        ScopeIsReplModeScopeMask = "ScopeInfo::IsReplModeScopeBit::kMask",
-        ScopeHasLocalsBlockListShift = "ScopeInfo::HasLocalsBlockListBit::kShift",
-        ScopeHasLocalsBlockListMask = "ScopeInfo::HasLocalsBlockListBit::kMask",
-
         /// From 13.6.
-        ScopeSomeContextHasExtensionShift = "ScopeInfo::SomeContextHasExtensionBit::kShift",
-        ScopeSomeContextHasExtensionMask = "ScopeInfo::SomeContextHasExtensionBit::kMask",
-        ScopeIsHiddenShift = "ScopeInfo::IsHiddenBit::kShift",
-        ScopeIsHiddenMask = "ScopeInfo::IsHiddenBit::kMask",
-        ScopeIsEmptyShift = "ScopeInfo::IsEmptyBit::kShift",
         ScopeIsEmptyMask = "ScopeInfo::IsEmptyBit::kMask",
 
-        /// From 13.6.
-        ScopeIsWrappedFunctionShift = "ScopeInfo::IsWrappedFunctionBit::kShift",
-        ScopeIsWrappedFunctionMask = "ScopeInfo::IsWrappedFunctionBit::kMask",
-
         /// From 14.6.
-        ScopeHasContextCellsShift = "ScopeInfo::HasContextCellsBit::kShift",
         ScopeHasContextCellsMask = "ScopeInfo::HasContextCellsBit::kMask",
 
         /// The bit fields of [`Field::ScriptFlags`].
@@ -510,41 +326,6 @@ entries! {
         /// The compilation type of an `eval`'s script
         /// (`Script::CompilationType`, `script.h`).
         ScriptCompilationTypeEval = "Script::CompilationType::kEval",
-        ScriptCompilationStateShift = "Script::CompilationStateBit::kShift",
-        ScriptCompilationStateMask = "Script::CompilationStateBit::kMask",
-        ScriptIsReplModeShift = "Script::IsReplModeBit::kShift",
-        ScriptIsReplModeMask = "Script::IsReplModeBit::kMask",
-        ScriptOriginOptionsShift = "Script::OriginOptionsBits::kShift",
-        ScriptOriginOptionsMask = "Script::OriginOptionsBits::kMask",
-        ScriptBreakOnEntryShift = "Script::BreakOnEntryBit::kShift",
-        ScriptBreakOnEntryMask = "Script::BreakOnEntryBit::kMask",
-        ScriptProduceCompileHintsShift = "Script::ProduceCompileHintsBit::kShift",
-        ScriptProduceCompileHintsMask = "Script::ProduceCompileHintsBit::kMask",
-        ScriptDeserializedShift = "Script::DeserializedBit::kShift",
-        ScriptDeserializedMask = "Script::DeserializedBit::kMask",
-
-        /// The bits of [`Field::FeedbackVectorOsrState`]: whether a loop's
-        /// Maglev or Turbofan OSR code may be cached in a slot.
-        FeedbackOsrUrgencyShift = "FeedbackVector::OsrUrgencyBits::kShift",
-        FeedbackOsrUrgencyMask = "FeedbackVector::OsrUrgencyBits::kMask",
-        FeedbackMaybeHasMaglevOsrCodeShift = "FeedbackVector::MaybeHasMaglevOsrCodeBit::kShift",
-        FeedbackMaybeHasMaglevOsrCodeMask = "FeedbackVector::MaybeHasMaglevOsrCodeBit::kMask",
-        FeedbackMaybeHasTurbofanOsrCodeShift =
-            "FeedbackVector::MaybeHasTurbofanOsrCodeBit::kShift",
-        FeedbackMaybeHasTurbofanOsrCodeMask = "FeedbackVector::MaybeHasTurbofanOsrCodeBit::kMask",
-
-        /// The bits of [`Field::FeedbackVectorFlags`] in 12.4: whether
-        /// [`Field::FeedbackVectorMaybeOptimizedCode`] may hold code.
-        FeedbackMaybeHasMaglevCodeShift = "FeedbackVector::MaybeHasMaglevCodeBit::kShift",
-        FeedbackMaybeHasMaglevCodeMask = "FeedbackVector::MaybeHasMaglevCodeBit::kMask",
-        FeedbackMaybeHasTurbofanCodeShift = "FeedbackVector::MaybeHasTurbofanCodeBit::kShift",
-        FeedbackMaybeHasTurbofanCodeMask = "FeedbackVector::MaybeHasTurbofanCodeBit::kMask",
-
-        /// From 13.6.
-        FeedbackTieringInProgressShift = "FeedbackVector::TieringInProgressBit::kShift",
-        FeedbackTieringInProgressMask = "FeedbackVector::TieringInProgressBit::kMask",
-        FeedbackOsrTieringInProgressShift = "FeedbackVector::OsrTieringInProgressBit::kShift",
-        FeedbackOsrTieringInProgressMask = "FeedbackVector::OsrTieringInProgressBit::kMask",
 
         /// The instance types of JavaScript's values.
         HoleType = "HOLE_TYPE",
@@ -581,21 +362,15 @@ entries! {
         JSApiObjectType = "JS_API_OBJECT_TYPE",
         JSSpecialApiObjectType = "JS_SPECIAL_API_OBJECT_TYPE",
         JSArgumentsObjectType = "JS_ARGUMENTS_OBJECT_TYPE",
-        JSContextExtensionObjectType = "JS_CONTEXT_EXTENSION_OBJECT_TYPE",
         JSAsyncFunctionObjectType = "JS_ASYNC_FUNCTION_OBJECT_TYPE",
-        JSGeneratorObjectType = "JS_GENERATOR_OBJECT_TYPE",
         JSAsyncGeneratorObjectType = "JS_ASYNC_GENERATOR_OBJECT_TYPE",
         JSExternalObjectType = "JS_EXTERNAL_OBJECT_TYPE",
         PropertyCellType = "PROPERTY_CELL_TYPE",
         ScriptContextTableType = "SCRIPT_CONTEXT_TABLE_TYPE",
         EmbedderDataArrayType = "EMBEDDER_DATA_ARRAY_TYPE",
-        FunctionContextType = "FUNCTION_CONTEXT_TYPE",
-        BlockContextType = "BLOCK_CONTEXT_TYPE",
         ScriptContextType = "SCRIPT_CONTEXT_TYPE",
         ModuleContextType = "MODULE_CONTEXT_TYPE",
-        CatchContextType = "CATCH_CONTEXT_TYPE",
         WithContextType = "WITH_CONTEXT_TYPE",
-        EvalContextType = "EVAL_CONTEXT_TYPE",
         AwaitContextType = "AWAIT_CONTEXT_TYPE",
 
         /// 14.6's cell a context slot may keep a variable in; absent before 14.6.
@@ -632,17 +407,11 @@ entries! {
         LastJSSetIteratorType = "LAST_JS_SET_ITERATOR_TYPE",
         FirstJSObjectType = "FIRST_JS_OBJECT_TYPE",
         LastJSObjectType = "LAST_JS_OBJECT_TYPE",
-        FirstJSArrayBufferViewType = "FIRST_JS_ARRAY_BUFFER_VIEW_TYPE",
-        LastJSArrayBufferViewType = "LAST_JS_ARRAY_BUFFER_VIEW_TYPE",
 
         /// The bits of [`Field::MapBitField`] and [`Field::MapBitField2`]:
         /// an object's elements kind is one of the `ElementsKind::` ones.
         MapIsCallableShift = "Map::IsCallableBit::kShift",
         MapIsCallableMask = "Map::IsCallableBit::kMask",
-        MapIsConstructorShift = "Map::IsConstructorBit::kShift",
-        MapIsConstructorMask = "Map::IsConstructorBit::kMask",
-        MapIsUndetectableShift = "Map::IsUndetectableBit::kShift",
-        MapIsUndetectableMask = "Map::IsUndetectableBit::kMask",
         MapHasNamedInterceptorShift = "Map::HasNamedInterceptorBit::kShift",
         MapHasNamedInterceptorMask = "Map::HasNamedInterceptorBit::kMask",
         MapHasIndexedInterceptorShift = "Map::HasIndexedInterceptorBit::kShift",
@@ -661,12 +430,7 @@ entries! {
         /// The bits of [`Field::SymbolFlags`]. Through 13.6 a private
         /// symbol has `IsPrivateBit`, and a private name or brand its own
         /// bit too.
-        SymbolIsPrivateShift = "Symbol::IsPrivateBit::kShift",
         SymbolIsPrivateMask = "Symbol::IsPrivateBit::kMask",
-        SymbolIsPrivateNameShift = "Symbol::IsPrivateNameBit::kShift",
-        SymbolIsPrivateNameMask = "Symbol::IsPrivateNameBit::kMask",
-        SymbolIsPrivateBrandShift = "Symbol::IsPrivateBrandBit::kShift",
-        SymbolIsPrivateBrandMask = "Symbol::IsPrivateBrandBit::kMask",
 
         /// From 14.6, the three are one `PrivateSymbolKind` (`name.h`):
         /// public; private and internal to V8; a private name, `#field`;
@@ -674,15 +438,7 @@ entries! {
         SymbolPrivateSymbolKindShift = "Symbol::PrivateSymbolKindBits::kShift",
         SymbolPrivateSymbolKindMask = "Symbol::PrivateSymbolKindBits::kMask",
         PrivateSymbolKindPublic = "PrivateSymbolKind::kPublic",
-        PrivateSymbolKindInternal = "PrivateSymbolKind::kInternal",
-        PrivateSymbolKindFieldName = "PrivateSymbolKind::kFieldName",
-        PrivateSymbolKindBrand = "PrivateSymbolKind::kBrand",
-        SymbolIsWellKnownSymbolShift = "Symbol::IsWellKnownSymbolBit::kShift",
         SymbolIsWellKnownSymbolMask = "Symbol::IsWellKnownSymbolBit::kMask",
-        SymbolIsInPublicSymbolTableShift = "Symbol::IsInPublicSymbolTableBit::kShift",
-        SymbolIsInPublicSymbolTableMask = "Symbol::IsInPublicSymbolTableBit::kMask",
-        SymbolIsInterestingSymbolShift = "Symbol::IsInterestingSymbolBit::kShift",
-        SymbolIsInterestingSymbolMask = "Symbol::IsInterestingSymbolBit::kMask",
 
         /// The bits of [`Field::BigIntBaseBitfield`] (`bigint.h`): the
         /// sign, set for a negative `BigInt`, and the number of digits.
@@ -695,8 +451,6 @@ entries! {
         /// `Promise::` states.
         JSPromiseStatusShift = "JSPromise::StatusBits::kShift",
         JSPromiseStatusMask = "JSPromise::StatusBits::kMask",
-        JSPromiseHasHandlerShift = "JSPromise::HasHandlerBit::kShift",
-        JSPromiseHasHandlerMask = "JSPromise::HasHandlerBit::kMask",
 
         /// The bits of [`Field::JSArrayBufferBitField`].
         JSArrayBufferWasDetachedShift = "JSArrayBuffer::WasDetachedBit::kShift",
@@ -714,50 +468,26 @@ entries! {
 
         /// The bits of [`Field::JSRegExpFlags`], a Smi.
         JSRegExpGlobalShift = "JSRegExp::GlobalBit::kShift",
-        JSRegExpGlobalMask = "JSRegExp::GlobalBit::kMask",
         JSRegExpIgnoreCaseShift = "JSRegExp::IgnoreCaseBit::kShift",
-        JSRegExpIgnoreCaseMask = "JSRegExp::IgnoreCaseBit::kMask",
         JSRegExpMultilineShift = "JSRegExp::MultilineBit::kShift",
-        JSRegExpMultilineMask = "JSRegExp::MultilineBit::kMask",
         JSRegExpStickyShift = "JSRegExp::StickyBit::kShift",
-        JSRegExpStickyMask = "JSRegExp::StickyBit::kMask",
         JSRegExpUnicodeShift = "JSRegExp::UnicodeBit::kShift",
-        JSRegExpUnicodeMask = "JSRegExp::UnicodeBit::kMask",
         JSRegExpDotAllShift = "JSRegExp::DotAllBit::kShift",
-        JSRegExpDotAllMask = "JSRegExp::DotAllBit::kMask",
         JSRegExpLinearShift = "JSRegExp::LinearBit::kShift",
-        JSRegExpLinearMask = "JSRegExp::LinearBit::kMask",
         JSRegExpHasIndicesShift = "JSRegExp::HasIndicesBit::kShift",
-        JSRegExpHasIndicesMask = "JSRegExp::HasIndicesBit::kMask",
         JSRegExpUnicodeSetsShift = "JSRegExp::UnicodeSetsBit::kShift",
-        JSRegExpUnicodeSetsMask = "JSRegExp::UnicodeSetsBit::kMask",
 
         /// The bits of [`Field::CallSiteInfoFlags`], a Smi.
-        CallSiteInfoIsWasmShift = "CallSiteInfo::IsWasmBit::kShift",
         CallSiteInfoIsWasmMask = "CallSiteInfo::IsWasmBit::kMask",
-        CallSiteInfoIsAsmJsWasmShift = "CallSiteInfo::IsAsmJsWasmBit::kShift",
         CallSiteInfoIsAsmJsWasmMask = "CallSiteInfo::IsAsmJsWasmBit::kMask",
-        CallSiteInfoIsStrictShift = "CallSiteInfo::IsStrictBit::kShift",
-        CallSiteInfoIsStrictMask = "CallSiteInfo::IsStrictBit::kMask",
-        CallSiteInfoIsConstructorShift = "CallSiteInfo::IsConstructorBit::kShift",
         CallSiteInfoIsConstructorMask = "CallSiteInfo::IsConstructorBit::kMask",
-        CallSiteInfoIsAsmJsAtNumberConversionShift =
-            "CallSiteInfo::IsAsmJsAtNumberConversionBit::kShift",
-        CallSiteInfoIsAsmJsAtNumberConversionMask =
-            "CallSiteInfo::IsAsmJsAtNumberConversionBit::kMask",
-        CallSiteInfoIsAsyncShift = "CallSiteInfo::IsAsyncBit::kShift",
         CallSiteInfoIsAsyncMask = "CallSiteInfo::IsAsyncBit::kMask",
-        CallSiteInfoIsBuiltinShift = "CallSiteInfo::IsBuiltinBit::kShift",
         CallSiteInfoIsBuiltinMask = "CallSiteInfo::IsBuiltinBit::kMask",
-        CallSiteInfoIsSourcePositionComputedShift =
-            "CallSiteInfo::IsSourcePositionComputedBit::kShift",
         CallSiteInfoIsSourcePositionComputedMask =
             "CallSiteInfo::IsSourcePositionComputedBit::kMask",
 
         /// From 14.6, set only in the raw data of
         /// [`Field::ErrorStackDataRawDataForCallSiteInfosOrFormattedStack`].
-        CallSiteInfoIsDeferredBaselineFrameShift =
-            "CallSiteInfo::IsDeferredBaselineFrameBit::kShift",
         CallSiteInfoIsDeferredBaselineFrameMask =
             "CallSiteInfo::IsDeferredBaselineFrameBit::kMask",
 
@@ -767,44 +497,8 @@ entries! {
         CallSiteInfoRawReceiver = "CallSiteInfo::kReceiver",
         CallSiteInfoRawFunction = "CallSiteInfo::kFunction",
         CallSiteInfoRawOffset = "CallSiteInfo::kOffset",
-        CallSiteInfoRawParameters = "CallSiteInfo::kParameters",
         CallSiteInfoRawFlags = "CallSiteInfo::kFlags",
         CallSiteInfoRawCount = "CallSiteInfo::kCount",
-
-        /// The bits of a context local's info, a Smi of the `ScopeInfo`'s
-        /// `ContextLocalInfos` slice, beside its name in
-        /// `ContextLocalNames`: its mode, one of the `VariableMode::` ones,
-        /// and whether it must be initialized before use, one of the
-        /// `InitializationFlag::` ones.
-        ContextLocalVariableModeShift = "ScopeInfo::VariableModeBits::kShift",
-        ContextLocalVariableModeMask = "ScopeInfo::VariableModeBits::kMask",
-        ContextLocalInitFlagShift = "ScopeInfo::InitFlagBit::kShift",
-        ContextLocalInitFlagMask = "ScopeInfo::InitFlagBit::kMask",
-        ContextLocalMaybeAssignedFlagShift = "ScopeInfo::MaybeAssignedFlagBit::kShift",
-        ContextLocalMaybeAssignedFlagMask = "ScopeInfo::MaybeAssignedFlagBit::kMask",
-        ContextLocalParameterNumberShift = "ScopeInfo::ParameterNumberBits::kShift",
-        ContextLocalParameterNumberMask = "ScopeInfo::ParameterNumberBits::kMask",
-        ContextLocalIsStaticFlagShift = "ScopeInfo::IsStaticFlagBit::kShift",
-        ContextLocalIsStaticFlagMask = "ScopeInfo::IsStaticFlagBit::kMask",
-
-        /// A variable's modes (`globals.h`).
-        VariableModeLet = "VariableMode::kLet",
-        VariableModeConst = "VariableMode::kConst",
-        VariableModeUsing = "VariableMode::kUsing",
-
-        /// From 13.6.
-        VariableModeAwaitUsing = "VariableMode::kAwaitUsing",
-        VariableModeVar = "VariableMode::kVar",
-        VariableModeTemporary = "VariableMode::kTemporary",
-        VariableModeDynamic = "VariableMode::kDynamic",
-        VariableModeDynamicGlobal = "VariableMode::kDynamicGlobal",
-        VariableModeDynamicLocal = "VariableMode::kDynamicLocal",
-        VariableModePrivateMethod = "VariableMode::kPrivateMethod",
-        VariableModePrivateSetterOnly = "VariableMode::kPrivateSetterOnly",
-        VariableModePrivateGetterOnly = "VariableMode::kPrivateGetterOnly",
-        VariableModePrivateGetterAndSetter = "VariableMode::kPrivateGetterAndSetter",
-        InitializationFlagNeedsInitialization = "InitializationFlag::kNeedsInitialization",
-        InitializationFlagCreatedInitialized = "InitializationFlag::kCreatedInitialized",
 
         /// The elements kinds (`elements-kind.h`), as
         /// [`Constant::MapElementsKindMask`] of a map's second bit field
@@ -853,22 +547,7 @@ entries! {
         ElementsKindRabGsabBigInt64 = "ElementsKind::RAB_GSAB_BIGINT64_ELEMENTS",
         ElementsKindRabGsabFloat16 = "ElementsKind::RAB_GSAB_FLOAT16_ELEMENTS",
 
-        /// The kinds of function (`function-kind.h`), as
-        /// [`Constant::SfiFunctionKindMask`] holds them.
-        FunctionKindNormalFunction = "FunctionKind::kNormalFunction",
-        FunctionKindModule = "FunctionKind::kModule",
-
         /// 12.4 only; from 13.6 `kModuleWithTopLevelAwait`.
-        FunctionKindAsyncModule = "FunctionKind::kAsyncModule",
-        FunctionKindModuleWithTopLevelAwait = "FunctionKind::kModuleWithTopLevelAwait",
-        FunctionKindBaseConstructor = "FunctionKind::kBaseConstructor",
-        FunctionKindDefaultBaseConstructor = "FunctionKind::kDefaultBaseConstructor",
-        FunctionKindDefaultDerivedConstructor = "FunctionKind::kDefaultDerivedConstructor",
-        FunctionKindDerivedConstructor = "FunctionKind::kDerivedConstructor",
-        FunctionKindGetterFunction = "FunctionKind::kGetterFunction",
-        FunctionKindStaticGetterFunction = "FunctionKind::kStaticGetterFunction",
-        FunctionKindSetterFunction = "FunctionKind::kSetterFunction",
-        FunctionKindStaticSetterFunction = "FunctionKind::kStaticSetterFunction",
         FunctionKindArrowFunction = "FunctionKind::kArrowFunction",
         FunctionKindAsyncArrowFunction = "FunctionKind::kAsyncArrowFunction",
         FunctionKindAsyncFunction = "FunctionKind::kAsyncFunction",
@@ -881,8 +560,6 @@ entries! {
         FunctionKindGeneratorFunction = "FunctionKind::kGeneratorFunction",
         FunctionKindConciseGeneratorMethod = "FunctionKind::kConciseGeneratorMethod",
         FunctionKindStaticConciseGeneratorMethod = "FunctionKind::kStaticConciseGeneratorMethod",
-        FunctionKindConciseMethod = "FunctionKind::kConciseMethod",
-        FunctionKindStaticConciseMethod = "FunctionKind::kStaticConciseMethod",
         FunctionKindClassMembersInitializerFunction =
             "FunctionKind::kClassMembersInitializerFunction",
 
@@ -895,19 +572,11 @@ entries! {
         /// From 14.6.
         FunctionKindClassStaticInitializerFunctionPrecededByMember =
             "FunctionKind::kClassStaticInitializerFunctionPrecededByMember",
-        FunctionKindInvalid = "FunctionKind::kInvalid",
 
         /// A promise's states (`v8-promise.h`).
         PromisePending = "Promise::kPending",
         PromiseFulfilled = "Promise::kFulfilled",
         PromiseRejected = "Promise::kRejected",
-
-        /// The kinds of an oddball (`oddball.h`), as [`Field::OddballKind`]
-        /// holds them; the hole is a `Hole`, with no kind.
-        OddballKindUndefined = "Oddball::kUndefined",
-        OddballKindNull = "Oddball::kNull",
-        OddballKindTrue = "Oddball::kTrue",
-        OddballKindFalse = "Oddball::kFalse",
 
         /// The bits of the hole in a holey double array (`globals.h`): a
         /// NaN, as a 64-bit pattern.
@@ -926,24 +595,18 @@ entries! {
         /// chain at `kChainOffset`. An obsolete table's deleted count is
         /// `kClearedTableSentinel` when it was cleared.
         OrderedHashMapEntrySize = "OrderedHashMap::kEntrySize",
-        OrderedHashMapChainOffset = "OrderedHashMap::kChainOffset",
         OrderedHashMapValueOffset = "OrderedHashMap::kValueOffset",
         OrderedHashMapNumberOfElementsIndex = "OrderedHashMap::NumberOfElementsIndex()",
         OrderedHashMapNumberOfDeletedElementsIndex =
             "OrderedHashMap::NumberOfDeletedElementsIndex()",
         OrderedHashMapNumberOfBucketsIndex = "OrderedHashMap::NumberOfBucketsIndex()",
         OrderedHashMapHashTableStartIndex = "OrderedHashMap::HashTableStartIndex()",
-        OrderedHashMapClearedTableSentinel = "OrderedHashMap::kClearedTableSentinel",
-        OrderedHashMapNotFound = "OrderedHashMap::kNotFound",
         OrderedHashSetEntrySize = "OrderedHashSet::kEntrySize",
-        OrderedHashSetChainOffset = "OrderedHashSet::kChainOffset",
         OrderedHashSetNumberOfElementsIndex = "OrderedHashSet::NumberOfElementsIndex()",
         OrderedHashSetNumberOfDeletedElementsIndex =
             "OrderedHashSet::NumberOfDeletedElementsIndex()",
         OrderedHashSetNumberOfBucketsIndex = "OrderedHashSet::NumberOfBucketsIndex()",
         OrderedHashSetHashTableStartIndex = "OrderedHashSet::HashTableStartIndex()",
-        OrderedHashSetClearedTableSentinel = "OrderedHashSet::kClearedTableSentinel",
-        OrderedHashSetNotFound = "OrderedHashSet::kNotFound",
 
         /// A number dictionary's entry's value and details, from its key
         /// at [`Constant::HashTableEntryKeyIndex`] (`dictionary.h`).
@@ -1010,7 +673,6 @@ entries! {
         /// (`v8dbg_off_fp_args`), and its feedback vector.
         UnoptimizedFrameRegisterFileFromFp = "UnoptimizedFrameConstants::kRegisterFileFromFp",
         UnoptimizedFrameFirstParamFromFp = "UnoptimizedFrameConstants::kFirstParamFromFp",
-        UnoptimizedFrameFeedbackVectorFromFp = "UnoptimizedFrameConstants::kFeedbackVectorFromFp",
 
         /// How many of a JavaScript call's argument count are its receiver
         /// (`globals.h`).

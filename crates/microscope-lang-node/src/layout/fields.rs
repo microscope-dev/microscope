@@ -110,7 +110,6 @@ entries! {
         MapPrototype = "Map::Prototype",
         MapConstructorOrBackPointerOrNativeContext = "Map::ConstructorOrBackPointerOrNativeContext",
         MapInstanceDescriptors = "Map::InstanceDescriptors",
-        MapUsedOrUnusedInstanceSizeInWords = "Map::UsedOrUnusedInstanceSizeInWords",
 
         /// An object's out-of-object properties: a `PropertyArray`, a
         /// dictionary when its map is a dictionary map, or its hash.
@@ -121,7 +120,6 @@ entries! {
         /// A map's own descriptors, each `prop_desc_size` words from
         /// `Descriptors`: its key, its details, and its value.
         DescriptorArrayNumberOfAllDescriptors = "DescriptorArray::NumberOfAllDescriptors",
-        DescriptorArrayNumberOfDescriptors = "DescriptorArray::NumberOfDescriptors",
         DescriptorArrayDescriptors = "DescriptorArray::Descriptors",
         PropertyArrayLengthAndHash = "PropertyArray::LengthAndHash",
         PropertyArrayObjects = "PropertyArray::Objects",
@@ -130,10 +128,6 @@ entries! {
         /// The name an API constructor's template gives its instances, a
         /// string or undefined.
         FunctionTemplateInfoClassName = "FunctionTemplateInfo::ClassName",
-        SwissNameDictionaryHash = "SwissNameDictionary::Hash",
-        SwissNameDictionaryCapacity = "SwissNameDictionary::Capacity",
-        SwissNameDictionaryMetaTable = "SwissNameDictionary::MetaTable",
-        SwissNameDictionaryDataTable = "SwissNameDictionary::DataTable",
         WeakFixedArrayLength = "WeakFixedArray::Length",
         WeakFixedArrayObjects = "WeakFixedArray::Objects",
 
@@ -149,9 +143,6 @@ entries! {
         JSFunctionContext = "JSFunction::Context",
         JSFunctionFeedbackCell = "JSFunction::FeedbackCell",
         FeedbackCellValue = "FeedbackCell::Value",
-
-        /// From 13.6.
-        FeedbackCellDispatchHandle = "FeedbackCell::DispatchHandle",
 
         /// A function's feedback: `Length` slots from `RawFeedbackSlots`,
         /// among them, as weak references to `CodeWrapper`s, the code its
@@ -178,9 +169,7 @@ entries! {
         SharedFunctionInfoFormalParameterCount = "SharedFunctionInfo::FormalParameterCount",
         SharedFunctionInfoFunctionTokenOffset = "SharedFunctionInfo::FunctionTokenOffset",
         SharedFunctionInfoFlags = "SharedFunctionInfo::Flags",
-        SharedFunctionInfoFlags2 = "SharedFunctionInfo::Flags2",
         SharedFunctionInfoFunctionLiteralId = "SharedFunctionInfo::FunctionLiteralId",
-        SharedFunctionInfoUniqueId = "SharedFunctionInfo::UniqueId",
 
         /// From 13.6, the shared function info a trusted object's wrapper
         /// points to.
@@ -195,25 +184,19 @@ entries! {
         BytecodeArrayLength = "BytecodeArray::Length",
         BytecodeArrayWrapper = "BytecodeArray::Wrapper",
         BytecodeArraySourcePositionTable = "BytecodeArray::SourcePositionTable",
-        BytecodeArrayHandlerTable = "BytecodeArray::HandlerTable",
-        BytecodeArrayConstantPool = "BytecodeArray::ConstantPool",
         BytecodeArrayFrameSize = "BytecodeArray::FrameSize",
-        BytecodeArrayParameterSize = "BytecodeArray::ParameterSize",
         BytecodeArrayBytes = "BytecodeArray::Bytes",
 
         ScopeInfoFlags = "ScopeInfo::Flags",
-        ScopeInfoParameterCount = "ScopeInfo::ParameterCount",
         ScopeInfoContextLocalCount = "ScopeInfo::ContextLocalCount",
 
         /// From 13.6; 12.4 keeps a scope's positions among its slices.
         ScopeInfoPositionInfo = "ScopeInfo::PositionInfo",
-        ScopeInfoModuleVariableCount = "ScopeInfo::ModuleVariableCount",
 
         ScriptSource = "Script::Source",
         ScriptName = "Script::Name",
         ScriptLineOffset = "Script::LineOffset",
         ScriptColumnOffset = "Script::ColumnOffset",
-        ScriptScriptType = "Script::ScriptType",
         ScriptLineEnds = "Script::LineEnds",
         ScriptId = "Script::Id",
         ScriptEvalFromSharedOrWrappedArguments = "Script::EvalFromSharedOrWrappedArguments",
@@ -224,7 +207,6 @@ entries! {
         ScriptInfos = "Script::Infos",
         ScriptFlags = "Script::Flags",
         ScriptSourceUrl = "Script::SourceUrl",
-        ScriptSourceMappingUrl = "Script::SourceMappingUrl",
 
         /// A code object's fields, from `CODE_DATA_FIELDS` in `code.h`,
         /// which Torque has no readers of, as the release configuration
@@ -245,16 +227,9 @@ entries! {
         CodeInstructionStart = "Code::InstructionStart",
 
         /// From 13.6.
-        CodeDispatchHandle = "Code::DispatchHandle",
         CodeFlags = "Code::Flags",
         CodeInstructionSize = "Code::InstructionSize",
-        CodeMetadataSize = "Code::MetadataSize",
-        CodeInlinedBytecodeSize = "Code::InlinedBytecodeSize",
-        CodeOsrOffset = "Code::OsrOffset",
         CodeHandlerTableOffset = "Code::HandlerTableOffset",
-
-        /// From 13.6.
-        CodeParameterCount = "Code::ParameterCount",
 
         /// The builtin the code is, a 16-bit number; -1 for none.
         CodeBuiltinId = "Code::BuiltinId",
@@ -298,17 +273,12 @@ entries! {
         JSArrayBufferBackingStore = "JSArrayBuffer::BackingStore",
         JSArrayBufferBitField = "JSArrayBuffer::BitField",
         JSArrayBufferRawByteLength = "JSArrayBuffer::RawByteLength",
-        JSArrayBufferRawMaxByteLength = "JSArrayBuffer::RawMaxByteLength",
         JSPrimitiveWrapperValue = "JSPrimitiveWrapper::Value",
         JSProxyTarget = "JSProxy::Target",
-        JSProxyHandler = "JSProxy::Handler",
         JSBoundFunctionBoundTargetFunction = "JSBoundFunction::BoundTargetFunction",
-        JSBoundFunctionBoundThis = "JSBoundFunction::BoundThis",
-        JSBoundFunctionBoundArguments = "JSBoundFunction::BoundArguments",
         JSCollectionTable = "JSCollection::Table",
         JSWeakCollectionTable = "JSWeakCollection::Table",
         JSFunctionPrototypeOrInitialMap = "JSFunction::PrototypeOrInitialMap",
-        JSGlobalObjectGlobalProxy = "JSGlobalObject::GlobalProxy",
 
         /// Through 13.6: a `FixedArray` of `CallSiteInfo`s, or the
         /// formatted stack once `error.stack` was read.
@@ -340,10 +310,7 @@ entries! {
         CallSiteInfoCodeObject = "CallSiteInfo::CodeObject",
         CallSiteInfoCodeOffsetOrSourcePosition = "CallSiteInfo::CodeOffsetOrSourcePosition",
         CallSiteInfoFlags = "CallSiteInfo::Flags",
-        CallSiteInfoParameters = "CallSiteInfo::Parameters",
         ScriptContextTableLength = "ScriptContextTable::Length",
-        ScriptContextTableCapacity = "ScriptContextTable::Capacity",
-        ScriptContextTableNamesToContextIndex = "ScriptContextTable::NamesToContextIndex",
         ScriptContextTableObjects = "ScriptContextTable::Objects",
         PropertyCellName = "PropertyCell::Name",
         PropertyCellValue = "PropertyCell::Value",
